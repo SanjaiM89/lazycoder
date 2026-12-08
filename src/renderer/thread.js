@@ -13,7 +13,33 @@ export function threadEmpty() {
     '<h3>Start a task</h3><p>Describe what you want to change. Qoder will explore the project and propose a diff.</p></div>';
 }
 
+// A compaction note replaces the older turns with a summary: it is shown as a
+// card so the user can see what the model was handed after compaction.
+function renderCompaction(message) {
+  const meta = message.compaction || {};
+  const summary = String(message.content || '').replace(/^\[Conversation compacted[^\]]*\]\s*/, '').trim();
+  const el = document.createElement('article');
+  el.className = 'message compaction';
+  el.dataset.id = message.id;
+  el.innerHTML = '<div class="compaction-card">' +
+    '<div class="compaction-head">' + icon('refresh', 12) +
+      '<span class="compaction-title">' + (meta.automatic ? 'Context compacted automatically' : 'Context compacted') + '</span>' +
+      '<span class="compaction-meta">' + (meta.removed ? meta.removed + ' earlier messages' : 'Earlier messages') + (meta.summarized ? ' summarized' : ' removed') + '</span>' +
+    '</div>' +
+    (summary
+      ? '<details class="compaction-body" open><summary>Summary</summary><div class="compaction-text markdown"></div></details>'
+      : '<p class="compaction-empty">Earlier messages were removed to free context.</p>') +
+    '</div>';
+  if (summary) {
+    const text = el.querySelector('.compaction-text');
+    text.innerHTML = renderMarkdown(summary);
+    attachMarkdownExtras(text);
+  }
+  return el;
+}
+
 export function renderMessage(message, options = {}) {
+  if (message.compaction) return renderCompaction(message);
   const user = message.role === 'user';
   const el = document.createElement('article');
   el.className = 'message ' + message.role + (message.goalRound ? ' goal-round' : '') + (message.streaming ? ' streaming' : '');

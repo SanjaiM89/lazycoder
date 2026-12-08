@@ -8,6 +8,7 @@ import { toast } from './toasts.js';
 import { renderThread, updateAssistantStream, finalizeStream, threadEmpty } from './thread.js';
 import { EditorPanel } from './editor.js';
 import { TerminalPanel } from './terminal-panel.js';
+import { BrowserPreview } from './preview.js';
 import { AutomationsUI } from './automations-ui.js';
 import { UsageDashboard } from './usage.js';
 const MODE_LABELS = { agent: 'Agent', ask: 'Ask' };
@@ -49,6 +50,7 @@ class App {
     this.explorer = null;
     this.editor = null;
     this.terminal = null;
+    this.preview = null;
     this.usage = null;
     this.navHistory = [{ view: 'home' }];
     this.navSuppress = false;
@@ -80,6 +82,7 @@ class App {
     this.setupExplorer();
     this.setupEditor();
     this.setupTerminal();
+    this.setupPreview();
     this.setupAutomations();
     this.setupPalette();
     this.setupUsage();
@@ -106,7 +109,8 @@ class App {
       'tasks-panel', 'automations-panel', 'file-tree', 'files-empty', 'automation-list', 'automations-empty',
       'context', 'context-tabs', 'context-body', 'context-foot', 'palette', 'palette-input', 'palette-results',
       'modal-root', 'modal', 'toasts', 'popover-root', 'context-menu', 'terminal-panel', 'terminal-output',
-      'terminal-input', 'terminal-screen', 'terminal-cwd', 'terminal-prompt'];
+      'terminal-input', 'terminal-screen', 'terminal-cwd', 'terminal-prompt', 'preview', 'preview-body',
+      'preview-status', 'preview-url', 'preview-form', 'preview-title'];
     this.dom = {};
     for (const id of ids) this.dom[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
   }
@@ -152,6 +156,7 @@ class App {
     $('#task-menu')?.addEventListener('click', (event) => this.openTaskMenu(this.activeSession?.id, event.currentTarget));
     $('#task-files')?.addEventListener('click', () => this.toggleSidebarView('files'));
     $('#task-attach')?.addEventListener('click', () => this.taskComposer?.chooseFiles());
+    $('#task-preview')?.addEventListener('click', () => this.preview?.toggle());
     $('#project-chip')?.addEventListener('click', (event) => this.openProjectMenu(event.currentTarget));
     $('#context-toggle')?.addEventListener('click', () => this.toggleContextPanel());
     $('#context-rail')?.addEventListener('click', (event) => this.openContextPopover(event.currentTarget));
@@ -332,6 +337,22 @@ class App {
     });
   }
 
+  setupPreview() {
+    this.preview = new BrowserPreview({
+      dom: {
+        panel: this.dom.preview, body: this.dom.previewBody, status: this.dom.previewStatus,
+        form: this.dom.previewForm, input: this.dom.previewUrl, title: this.dom.previewTitle,
+        back: $('#preview-back'), forward: $('#preview-forward'), reload: $('#preview-reload'),
+        external: $('#preview-external'), close: $('#preview-close')
+      },
+      onToast: (message) => toast(message, 'error'),
+      onVisibleChange: (visible) => {
+        if (visible) setTimeout(() => this.dom.previewUrl?.focus(), 80);
+      }
+    });
+    window.addEventListener('beforeunload', () => this.preview?.destroy());
+  }
+
   setupAutomations() {
     this.automations = new AutomationsUI({
       mount: $('#automation-list'),
@@ -377,6 +398,7 @@ class App {
       { id: 'toggle-automations', label: 'Show automations', icon: 'bolt', group: 'Project', run: () => this.toggleSidebarView('automations') },
       { id: 'save', label: 'Save active file', icon: 'save', shortcut: 'Ctrl S', group: 'Editor', run: () => void this.editor.save() },
       { id: 'split', label: 'Split editor / diff', icon: 'split', group: 'Editor', run: () => this.editor.split() },
+      { id: 'preview', label: 'Toggle live preview', icon: 'monitor', hint: 'Chromium preview docked on the right', group: 'View', run: () => this.preview?.toggle() },
       { id: 'terminal', label: 'Toggle terminal', icon: 'terminal', shortcut: 'Ctrl ' + String.fromCharCode(96), group: 'View', run: () => void this.terminal.toggle() },
       { id: 'theme', label: 'Toggle dark theme', icon: 'moon', shortcut: 'Ctrl Shift T', group: 'View', run: () => this.toggleTheme() },
       { id: 'sidebar', label: 'Toggle sidebar', icon: 'sidebar', shortcut: 'Ctrl B', group: 'View', run: () => this.toggleSidebar() },
@@ -723,6 +745,13 @@ class App {
     if (!this.stream || payload.requestId !== this.stream.requestId) return;
     this.stream.messageId = payload.message?.id || null;
     if (!this.activeSession || this.activeSession.id !== payload.sessionId) return;
+    // The turn compacted the conversation before it was stored, so the note and
+    // the kept turns replace the local transcript instead of being appended.
+    if (Array.isArray(payload.compaction?.messages) && payload.compaction.messages.length) {
+      this.activeSession.messages = payload.compaction.messages.slice();
+      toast('Context compacted', (payload.compaction.removed || 0) + ' earlier messages summarized to fit the context window', 'info', { title: 'Auto-compaction', timeout: 4000 });
+      this.updateStatus();
+    }
     const messages = this.activeSession.messages || [];
     if (payload.userMessage && !messages.some((message) => message.id === payload.userMessage.id)) messages.push(payload.userMessage);
     if (payload.message && !messages.some((message) => message.id === payload.message.id)) messages.push(payload.message);
@@ -821,6 +850,8 @@ class App {
     } else if (existingIndex >= 0 && payload.tool) {
       this.stream.toolCalls[existingIndex] = payload.tool;
     }
+    if (payload.phase === 'start') this.preview?.noteToolStart(payload.tool);
+    else if (payload.phase === 'end') this.preview?.noteToolEnd(payload.tool);
     this.flushStreamRender();
     this.scrollThread();
   }
@@ -833,6 +864,7 @@ class App {
     if (stream?.renderTimer) clearTimeout(stream.renderTimer);
     this.stopWorkingTimer();
     this.stream = null;
+    this.preview?.noteTurnEnd();
     this.homeComposer.setBusy(false);
     this.taskComposer.setBusy(false);
     if (this.activeSession && payload.sessionId === this.activeSession.id) {
@@ -863,6 +895,7 @@ class App {
     this.stopWorkingTimer();
     if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
     this.stream = null;
+    this.preview?.noteTurnEnd();
     this.homeComposer.setBusy(false);
     this.taskComposer.setBusy(false);
     if (payload.code !== 'aborted') {
