@@ -3,19 +3,19 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 92/92 unit tests, 25/25 end-to-end checks, packaged-build smoke test,
+**Result:** 93/93 unit tests, 25/25 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **92 passed, 0 failed** | ~0.3 s |
+| `npm test` | **93 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
 | `npm run test:e2e` | **25 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,226,280-byte `app.asar` (code + artwork) |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,230,842-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
-| `npm run package:deb` | **pass** | 89,529,320-byte `.deb` |
+| `npm run package:deb` | **pass** | 89,530,104-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
 | `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
 | `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
@@ -29,7 +29,7 @@ Run with `node --test tests/unit/*.test.js`.
 | `sse.test.js` | 5 | chunk-split events, `[DONE]`, malformed JSON, comments/heartbeats, unterminated tail, delta extraction |
 | `settings.test.js` | 6 | defaults, encrypted key round-trip, plaintext fallback, field validation, persistence and key clearing |
 | `conversations.test.js` | 11 | create/list ordering, auto-title, title cap, message cap, update/rename/remove, corrupt-file recovery, goal lifecycle persistence, no-op rewrite keeps the recorded change |
-| `workspace.test.js` | 8 | directory ordering, skip rules, language detection, binary rejection, traversal and symlink escapes, filename search, async git state |
+| `workspace.test.js` | 9 | directory ordering, skip rules, language detection, binary rejection, traversal and symlink escapes, filename search, async git state, turn snapshot diff for engine-side writes/creations/deletions |
 | `markdown.test.js` | 10 | HTML escaping, fenced code metadata, headings/lists/quotes/inline styles, http(s)-only links, plain-text extraction |
 | `chat.test.js` | 14 | `/models` probe, auth failure, SSE streaming and request shape, JSON fallback, missing-key and HTTP errors, attachment preservation through agent rounds |
 | `compaction.test.js` | 4 | context size from provider usage and character fallback, auto-compaction threshold, cut index keeps recent turns |
@@ -123,7 +123,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `ae35579234e95256e535b5bb385326060abc945299cbf397918d1b4dd5868fd6`
+- `app.asar` SHA-256 `eb843992e0859d7d5d7cb9263098f006a2257dffaceb65e76801373f7d0874c7`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -136,9 +136,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,529,320 bytes
-- SHA-256 `e857036152da77afb22f13f46531f563b68da09d2e53d1fb4385e1742495f22e`
-- control: `lazycoder` `0.6.2` amd64, installed size 286,076 KB
+- size 89,530,104 bytes
+- SHA-256 `aed48a0d7d56128b4ab5cb7494f3abcb06f6ca6a8b0e1576f4282cfc8d51f558`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,080 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`
