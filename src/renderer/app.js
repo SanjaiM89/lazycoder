@@ -1176,8 +1176,6 @@ class App {
     if (phase) phase.textContent = goal.phase === 'active' ? 'Active' : goal.phase === 'paused' ? 'Paused' : 'Blocked';
     const objective = document.getElementById('goal-objective');
     if (objective) objective.textContent = goal.objective;
-    const rounds = document.getElementById('goal-rounds');
-    if (rounds) rounds.textContent = goal.roundsStarted + ' / ' + goal.maxRounds;
     const toggle = document.getElementById('goal-toggle');
     if (toggle) {
       toggle.innerHTML = icon(goal.phase === 'active' ? 'pause' : 'play', 12);
