@@ -87,6 +87,10 @@ test('snapshot diff detects engine-side writes, creations and deletions', async 
   assert.ok(!snapshot.files.has('node_modules/skip.js'), 'ignored directories are not snapshot');
 
   fs.writeFileSync(path.join(root, 'src', 'math.js'), 'export const add = (a, b) => b + a;\n');
+  // The rewrite keeps the size: force a later mtime so the fast path cannot
+  // mistake it for an untouched file within the same millisecond.
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(root, 'src', 'math.js'), later, later);
   fs.writeFileSync(path.join(root, 'src', 'new.js'), 'export const fresh = true;\n');
   fs.unlinkSync(path.join(root, 'README.md'));
 

@@ -21,6 +21,7 @@ import { ClaudeAgent, resolveClaudeExecutable } from './services/claude-agent.js
 import { OpenCodeAgent, resolveOpenCodeExecutable } from './services/opencode-agent.js';
 import { AntigravityAgent, resolveAntigravityExecutable } from './services/antigravity-agent.js';
 import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/sandbox.js';
+import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from './services/goal-marker.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact } from '../shared/compaction.js';
 const { CH } = channels;
@@ -486,22 +487,6 @@ function goalRoundPrompt(goal) {
 }
 
 
-// A message that asks for an outcome (rather than a question or greeting) gets
-// a goal automatically, shown above the composer. It starts active so the agent
-// keeps working through continuation rounds until it completes the goal.
-function looksLikeTask(text) {
-  const value = String(text || '').trim();
-  if (value.length < 10 || value.startsWith('/') || value.endsWith('?')) return false;
-  if (/^(hi|hello|hey|thanks|thank you|ok|okay|yes|no)\b/i.test(value)) return false;
-  if (/^(what|why|how|who|when|where|which|is|are|was|were|can|could|should|would|do|does|did|explain|tell me)\b/i.test(value)) return false;
-  return true;
-}
-
-function autoGoalObjective(text) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
-  return clean.length > 240 ? clean.slice(0, 239).trimEnd() + '…' : clean;
-}
-
 // Append a reasoning delta to the ordered parts list and stream it to the UI.
 function pushReasoning({ sender, sessionId, assistantMessage, requestId, delta }) {
   if (!delta) return;
@@ -535,9 +520,12 @@ function settleRunningTools({ toolIndex, sender, requestId, sessionId, messageId
   }
 }
 
-function buildEnginePrompt(session, { includePrior = false } = {}) {
+function buildEnginePrompt(session, { includePrior = false, goalInstruction = false } = {}) {
   const lastUser = [...(session?.messages || [])].reverse().find((m) => m.role === 'user');
   let prompt = String(lastUser?.content || '');
+  // Engines without app-side goal tools get the goal marker instruction on
+  // ordinary turns only: a continuation round already carries its goal.
+  if (goalInstruction && !lastUser?.goalRound) prompt = prompt + '\n\n' + GOAL_MARKER_INSTRUCTION;
   const attachments = Array.isArray(lastUser?.attachments) ? lastUser.attachments : [];
   if (attachments.length) {
     const extra = [];
@@ -647,35 +635,6 @@ async function runChat({ sender, payload, existingUserId = null }) {
   // Automatic compaction runs before the new message is stored, so the note and
   // the kept turns travel to the renderer with the turn that triggered it.
   const compaction = existingUserId ? null : await autoCompactSession(sessionId);
-  // Every new prompt reconciles the goal first: a finished or missing goal is
-  // replaced by one inferred from the prompt, and a paused or blocked goal is
-  // resumed (with its objective refreshed from the prompt) so the agent keeps
-  // working without the user pressing resume.
-  if (!payload?.goalRound && session.mode !== 'ask' && looksLikeTask(text)) {
-    try {
-      const existing = session.goal;
-      let goal = null;
-      if (!existing || existing.phase === 'complete') {
-        goal = store.setGoal(sessionId, {
-          objective: autoGoalObjective(text),
-          maxRounds: Math.max(1, Math.min(50, Number(settings.get().maxGoalRounds) || 8))
-        });
-      } else if (existing.phase === 'paused' || existing.phase === 'blocked') {
-        goal = store.updateGoal(sessionId, {
-          phase: 'active',
-          blockedReason: null,
-          objective: autoGoalObjective(text),
-          // A blocked goal may have used its whole round budget; a fresh
-          // prompt earns a fresh one.
-          ...(existing.phase === 'blocked' ? { roundsStarted: 0 } : {})
-        });
-      }
-      if (goal) {
-        sender.send(CH.EV_GOAL, { sessionId, goal });
-        broadcastSessions();
-      }
-    } catch { /* a goal is optional */ }
-  }
 
   let userMessage;
   if (existingUserId) {
@@ -705,13 +664,26 @@ async function runChat({ sender, payload, existingUserId = null }) {
   const active = settings.get();
   assistantMessage.model = active.model;
   let firstTokenAt = 0;
-  const emitDelta = (delta) => {
+  const emitRawDelta = (delta) => {
     if (!firstTokenAt) firstTokenAt = Date.now();
     const parts = assistantMessage.parts;
     const last = parts[parts.length - 1];
     if (last && last.type === 'text') last.text += delta;
     else parts.push({ type: 'text', text: delta });
     sender.send(CH.EV_CHUNK, { requestId, sessionId, messageId: assistantMessage.id, delta });
+  };
+  // Engines without goal tools declare their goal in the first line of the
+  // reply; the gate swallows that line before it reaches the UI.
+  let markerObjective = null;
+  const markerGate = engineHasGoalTools(active) || payload?.goalRound
+    ? null
+    : createGoalMarkerGate((objective) => { markerObjective = objective; });
+  const emitDelta = markerGate
+    ? (delta) => { const rest = markerGate.push(delta); if (rest) emitRawDelta(rest); }
+    : emitRawDelta;
+  const flushMarkerGate = () => {
+    const rest = markerGate?.flush();
+    if (rest) emitRawDelta(rest);
   };
   const toolIndex = new Map();
   let turnSnapshot = null;
@@ -863,6 +835,33 @@ async function runChat({ sender, payload, existingUserId = null }) {
           }
         });
       }
+      flushMarkerGate();
+      if (markerObjective) {
+        // The agent decided the goal; strip its marker line from the stored
+        // answer and reconcile the goal like a tool call would.
+        assistantMessage.content = stripGoalMarker(assistantMessage.content);
+        result.content = stripGoalMarker(String(result.content || ''));
+        try {
+          const existing = store.get(sessionId)?.goal;
+          let goal = null;
+          if (!existing || existing.phase === 'complete') {
+            goal = store.setGoal(sessionId, {
+              objective: markerObjective,
+              maxRounds: Math.max(1, Math.min(50, Number(settings.get().maxGoalRounds) || 8))
+            });
+          } else if (existing.phase === 'paused' || existing.phase === 'blocked') {
+            goal = store.updateGoal(sessionId, {
+              phase: 'active', blockedReason: null, objective: markerObjective,
+              ...(existing.phase === 'blocked' ? { roundsStarted: 0 } : {})
+            });
+          }
+          if (goal) {
+            sender.send(CH.EV_GOAL, { sessionId, goal });
+            broadcastSessions();
+          }
+        } catch { /* a goal is optional */ }
+        markerObjective = null;
+      }
       if (!assistantMessage.content && result.content) assistantMessage.content = result.content;
       const after = store.get(sessionId);
       if (!after) break;
@@ -971,6 +970,18 @@ function hostCliEngine(active) {
   if (active.acpHost === false) return false;
   if (active.agentEngine === 'opencode') return Boolean(String(active.opencodeApiKey || '').trim());
   return true;
+}
+
+/**
+ * Whether the engine can call this app's goal tools. The local engine and
+ * ACP-hosted CLIs get them through the tool set / MCP bridge; the plain CLI
+ * adapters and the Claude SDK engine do not, so they declare a goal marker
+ * in their reply instead.
+ */
+function engineHasGoalTools(active) {
+  if (active.agentEngine === 'local') return true;
+  if (active.agentEngine === 'opencode' || active.agentEngine === 'antigravity') return hostCliEngine(active);
+  return false;
 }
 
 /**
@@ -1310,7 +1321,7 @@ async function resumeActiveGoal() {
 
 async function runOpenCodeRound({ sender, sessionId, assistantMessage, requestId, controller, active, toolIndex, emitDelta, workspaceService = workspace }) {
   const session = store.get(sessionId);
-  const prompt = buildEnginePrompt(session, { includePrior: !session?.opencodeSessionId });
+  const prompt = buildEnginePrompt(session, { includePrior: !session?.opencodeSessionId, goalInstruction: !engineHasGoalTools(active) });
   const cwd = workspaceService?.root || process.cwd();
   const permissions = active.permissions || {};
   const autoApprove = Boolean(permissions.write && permissions.commands);
@@ -1359,7 +1370,7 @@ async function runOpenCodeRound({ sender, sessionId, assistantMessage, requestId
 
 async function runAntigravityRound({ sender, sessionId, assistantMessage, requestId, controller, active, toolIndex, emitDelta, workspaceService = workspace }) {
   const session = store.get(sessionId);
-  const prompt = buildEnginePrompt(session, { includePrior: !session?.antigravitySessionId });
+  const prompt = buildEnginePrompt(session, { includePrior: !session?.antigravitySessionId, goalInstruction: !engineHasGoalTools(active) });
   const cwd = workspaceService?.root || process.cwd();
   const permissions = active.permissions || {};
   const autoApprove = Boolean(permissions.write && permissions.commands);
@@ -1420,7 +1431,7 @@ const CLAUDE_SUBAGENTS = {
 
 async function runClaudeRound({ sender, sessionId, assistantMessage, requestId, controller, active, toolIndex, emitDelta, workspaceService = workspace }) {
   const session = store.get(sessionId);
-  const prompt = buildEnginePrompt(session, { includePrior: !session?.claudeSessionId });
+  const prompt = buildEnginePrompt(session, { includePrior: !session?.claudeSessionId, goalInstruction: !engineHasGoalTools(active) });
   const turnRoot = workspaceService?.root || null;
   const before = new Map();
   const hooks = {
