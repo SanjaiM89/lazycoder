@@ -329,6 +329,7 @@ function commandOutput(command, { cwd = workspace.root, signal = null } = {}) {
     let killed = false;
     let aborted = false;
     let killEscalation = null;
+    let timer = null;
     const killGroup = () => {
       try { process.kill(-child.pid, 'SIGTERM'); }
       catch { try { child.kill('SIGTERM'); } catch { /* already gone */ } }
@@ -351,7 +352,7 @@ function commandOutput(command, { cwd = workspace.root, signal = null } = {}) {
       killGroup();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       killed = true;
       // The shell starts a process group; killing only the shell would leave a
       // dev server or build watching the workspace running after the timeout.
@@ -551,7 +552,8 @@ function buildEnginePrompt(session, { includePrior = false } = {}) {
 async function runChat({ sender, payload, existingUserId = null }) {
   const { sessionId, requestId = randomUUID() } = payload || {};
   const text = String(payload?.content || '').trim();
-  if (!text) throw new Error('Message cannot be empty');
+  const hasAttachments = Array.isArray(payload?.attachments) && payload.attachments.length > 0;
+  if (!text && !hasAttachments) throw new Error('Message cannot be empty');
   if (text.length > 20000) throw new Error('Message is too long (limit 20,000 characters)');
   const session = store.get(sessionId);
   if (!session) throw new Error('Task not found');
@@ -918,7 +920,13 @@ function acpCreateTerminal({ command, args, cwd, env, outputByteLimit }, { sessi
     }
     if (acpTerminals.size >= MAX_TOTAL_ACP_TERMINALS) throw new Error('Too many ACP terminals (' + MAX_TOTAL_ACP_TERMINALS + ').');
   }
-  const dir = cwd ? workspaceService.absolutePath(workspaceRelative(cwd, workspaceService)) : workspaceService.root;
+  const relDir = cwd ? workspaceRelative(cwd, workspaceService) : '';
+  const dir = relDir ? workspaceService.absolutePath(relDir) : workspaceService.root;
+  const realDir = fs.realpathSync(dir);
+  const rootWithSep = workspaceService.root.endsWith(path.sep) ? workspaceService.root : workspaceService.root + path.sep;
+  if (realDir !== workspaceService.root && !realDir.startsWith(rootWithSep)) {
+    throw new Error('The agent asked for a directory outside the workspace: ' + realDir);
+  }
   const baseEnv = { ...process.env };
   for (const key of Object.keys(baseEnv)) {
     if (key.startsWith('LAZYCODER_MCP_')) delete baseEnv[key];
@@ -933,7 +941,7 @@ function acpCreateTerminal({ command, args, cwd, env, outputByteLimit }, { sessi
     { enabled: settings.get().sandbox !== false, privateTmp: true }
   );
   const child = spawn(wrapped.command, wrapped.args, {
-    cwd: dir,
+    cwd: realDir,
     env: { ...baseEnv, ...extra, TERM: 'dumb', CI: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true
@@ -1117,6 +1125,12 @@ async function runAcpRound({ sender, sessionId, assistantMessage, requestId, con
   settleRunningTools({ toolIndex, sender, requestId, sessionId, messageId: assistantMessage.id, status: 'done', fallbackOutput: '' });
   return { content: text, usage: null, exhausted: false, truncated: stopReason === 'max_tokens' };
 }
+
+const wrapSender = (target) => ({
+  send: (channel, payload) => {
+    try { if (target && !target.isDestroyed?.()) target.send(channel, payload); } catch { /* window closed or reloaded */ }
+  }
+});
 
 const appSender = { send: (channel, payload) => send(channel, payload) };
 
@@ -1450,6 +1464,7 @@ function registerIpc() {
   });
   ipcMain.handle(CH.WORKSPACE_DELETE, async (_e, rel) => {
     const target = workspace.absolutePath(rel);
+    if (target === workspace.root) throw new Error('Cannot delete the workspace root');
     await shell.trashItem(target);
     send(CH.EV_WORKSPACE, { ...workspace.info(), changedPath: rel });
     return { path: rel, deleted: true };
@@ -1460,7 +1475,7 @@ function registerIpc() {
     return true;
   });
   ipcMain.handle(CH.WORKSPACE_OPEN_PATH, async (_e, rel) => {
-    const target = workspace.absolutePath(rel);
+    const target = await workspace.existingPath(rel);
     const error = await shell.openPath(target);
     if (error) throw new Error(error);
     return true;
@@ -1527,7 +1542,7 @@ function registerIpc() {
     controller.abort();
     return true;
   });
-  ipcMain.handle(CH.CHAT_SEND, (event, payload) => runChat({ sender: event.sender, payload }));
+  ipcMain.handle(CH.CHAT_SEND, (event, payload) => runChat({ sender: wrapSender(event.sender), payload }));
   ipcMain.handle(CH.CHAT_COMPACT, async (_e, { sessionId } = {}) => {
     const session = store.get(sessionId);
     if (!session) throw new Error('Task not found');
@@ -1580,7 +1595,7 @@ function registerIpc() {
     const index = session.messages.findIndex((m) => m.id === user.id);
     session.messages = session.messages.slice(0, index + 1);
     store.save();
-    return runChat({ sender: event.sender, payload: { ...payload, content: user.content, attachments: user.attachments }, existingUserId: user.id });
+    return runChat({ sender: wrapSender(event.sender), payload: { ...payload, content: user.content, attachments: user.attachments }, existingUserId: user.id });
   });
 
   ipcMain.handle(CH.GOAL_SET, (_e, { sessionId, objective, maxRounds } = {}) => {

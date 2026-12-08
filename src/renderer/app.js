@@ -5,12 +5,11 @@ import { Composer } from './composer.js';import { openSettings } from './setting
 import { CommandPalette } from './palette.js';
 import { FileExplorer } from './explorer.js';
 import { toast } from './toasts.js';
-import { renderThread, renderAssistantStream, updateAssistantStream, finalizeStream, threadEmpty } from './thread.js';
+import { renderThread, updateAssistantStream, finalizeStream, threadEmpty } from './thread.js';
 import { EditorPanel } from './editor.js';
 import { TerminalPanel } from './terminal-panel.js';
 import { AutomationsUI } from './automations-ui.js';
 import { UsageDashboard } from './usage.js';
-const THEMES = ['forest-light', 'bee-light', 'mint-light', 'light-parchment', 'forest-dark', 'bee-dark', 'mint-dark', 'parchment-dark'];
 const MODE_LABELS = { agent: 'Agent', ask: 'Ask' };
 const SUGGESTIONS = [
   { icon: 'sparkle', title: 'Explain this codebase', prompt: 'Give me a guided tour of this project. What are the main modules, how do they fit together, and where should I start reading?' },
@@ -150,7 +149,7 @@ class App {
     $('#goal-edit')?.addEventListener('click', () => this.editGoal());
     $('#goal-toggle')?.addEventListener('click', () => void this.toggleGoal());
     $('#goal-clear')?.addEventListener('click', () => void this.clearGoal());
-    $('#task-menu')?.addEventListener('click', (event) => this.openTaskMenu(event.currentTarget));
+    $('#task-menu')?.addEventListener('click', (event) => this.openTaskMenu(this.activeSession?.id, event.currentTarget));
     $('#task-files')?.addEventListener('click', () => this.toggleSidebarView('files'));
     $('#task-attach')?.addEventListener('click', () => this.taskComposer?.chooseFiles());
     $('#project-chip')?.addEventListener('click', (event) => this.openProjectMenu(event.currentTarget));
@@ -648,7 +647,7 @@ class App {
   }
 
   async submitHome(payload) {
-    if (!payload.content.trim()) return;
+    if (!payload.content.trim() && !payload.attachments?.length) return;
     if (!(await this.ensureReady())) return;
     if (!this.workspaceInfo) {
       const opened = await this.openProject();
@@ -656,7 +655,7 @@ class App {
     }
     try {
       const session = await window.qoder.sessions.create({
-        title: titleFrom(payload.content), workspace: this.workspaceInfo.root, mode: payload.mode || 'agent'
+        title: titleFrom(payload.content || payload.attachments?.[0]?.name || ''), workspace: this.workspaceInfo.root, mode: payload.mode || 'agent'
       });
       await this.openSession(session.id);
       await this.runPrompt({ session: this.activeSession, content: payload.content, attachments: payload.attachments, mode: payload.mode });
@@ -664,7 +663,7 @@ class App {
   }
 
   async submitTask(payload) {
-    if (!this.activeSession || !payload.content.trim()) return;
+    if (!this.activeSession || (!payload.content.trim() && !payload.attachments?.length)) return;
     if (!(await this.ensureReady())) return;
     const session = this.activeSession;
     if (payload.mode && payload.mode !== session.mode) {
@@ -814,12 +813,13 @@ class App {
 
   onTool(payload) {
     if (!this.stream || payload.requestId !== this.stream.requestId) return;
-    if (payload.phase === 'start') {
+    const id = payload.tool?.id;
+    const existingIndex = id ? this.stream.toolCalls.findIndex((tool) => tool.id === id) : -1;
+    if (payload.phase === 'start' && existingIndex < 0) {
       this.stream.toolCalls.push(payload.tool);
-      this.stream.parts.push({ type: 'tool', id: payload.tool?.id });
-    } else {
-      const index = this.stream.toolCalls.findIndex((tool) => tool.id === payload.tool?.id);
-      if (index >= 0 && payload.tool) this.stream.toolCalls[index] = payload.tool;
+      this.stream.parts.push({ type: 'tool', id });
+    } else if (existingIndex >= 0 && payload.tool) {
+      this.stream.toolCalls[existingIndex] = payload.tool;
     }
     this.flushStreamRender();
     this.scrollThread();
@@ -1152,35 +1152,6 @@ class App {
     }
   }
 
-  async editGoal() {
-    if (!this.activeSession) return;
-    const current = this.activeSession.goal;
-    const objective = await promptDialog({
-      title: current ? 'Edit goal' : 'Set a goal',
-      label: 'What should the agent accomplish?',
-      value: current?.objective || '',
-      confirmLabel: current ? 'Save goal' : 'Set goal'
-    });
-    if (!objective) return;
-    try {
-      if (current) await window.qoder.goals.update({ sessionId: this.activeSession.id, patch: { objective } });
-      else await window.qoder.goals.set({ sessionId: this.activeSession.id, objective });
-    } catch (error) { toast(error.message, 'error'); }
-  }
-
-  async toggleGoal() {
-    const goal = this.activeSession?.goal;
-    if (!goal) return;
-    try { await window.qoder.goals.update({ sessionId: this.activeSession.id, patch: { phase: goal.phase === 'active' ? 'paused' : 'active' } }); }
-    catch (error) { toast(error.message, 'error'); }
-  }
-
-  async clearGoal() {
-    if (!this.activeSession) return;
-    try { await window.qoder.goals.clear(this.activeSession.id); }
-    catch (error) { toast(error.message, 'error'); }
-  }
-
   openTaskMenu(id, anchor) {
     const session = this.sessions.find((entry) => entry.id === id);
     if (!session) return;
@@ -1430,7 +1401,18 @@ class App {
         : 'Describe an outcome. LazyCoder explores your project, makes the change, and shows you every diff.';
     }
     const model = $('#home-model-label');
-    if (model) model.textContent = this.settings.hasApiKey ? this.settings.model : 'Configure a model';
+    if (model) {
+      const info = this.engineDisplay(this.settings);
+      model.textContent = info.connected ? info.model : 'Configure a model';
+    }
+  }
+
+  engineDisplay(s = {}) {
+    const engine = s.agentEngine || 'local';
+    if (engine === 'claude') return { connected: true, label: 'Claude', model: s.claudeModel || 'Claude default' };
+    if (engine === 'opencode') return { connected: true, label: 'OpenCode', model: s.opencodeModel || 'OpenCode' };
+    if (engine === 'antigravity') return { connected: true, label: 'Antigravity', model: s.antigravityModel || 'Antigravity' };
+    return { connected: Boolean(s.hasApiKey), label: 'Local', model: s.model || 'Local model' };
   }
 
   setView(name) {
@@ -1480,10 +1462,11 @@ class App {
     const name = s.profile?.name || 'Local user';
     for (const id of ['profile-name']) { const el = document.getElementById(id); if (el) el.textContent = name; }
     for (const id of ['profile-avatar', 'dock-profile']) { const el = document.getElementById(id); if (el) el.textContent = initials(name); }
+    const info = this.engineDisplay(s);
     const plan = $('#profile-plan');
-    if (plan) plan.textContent = s.hasApiKey ? 'Local workspace · model connected' : 'Local workspace';
+    if (plan) plan.textContent = info.connected ? 'Local workspace · model connected' : 'Local workspace';
     const usage = $('#usage-detail');
-    if (usage) usage.textContent = s.hasApiKey ? s.model + ' configured' : 'Bring your own key';
+    if (usage) usage.textContent = info.connected ? info.model + ' configured' : 'Bring your own key';
     this.homeComposer?.updateSettings();
     this.taskComposer?.updateSettings();
     this.updateStatus();
@@ -1534,10 +1517,11 @@ class App {
     }
     const connection = $('#status-connection');
     if (connection) {
-      connection.classList.toggle('status-ok', Boolean(this.settings.hasApiKey));
-      connection.classList.toggle('status-warn', !this.settings.hasApiKey);
+      const info = this.engineDisplay(this.settings);
+      connection.classList.toggle('status-ok', info.connected);
+      connection.classList.toggle('status-warn', !info.connected);
       const label = connection.querySelector('span:last-child');
-      if (label) label.textContent = this.settings.hasApiKey ? 'Local' : 'Not connected';
+      if (label) label.textContent = info.connected ? info.label : 'Not connected';
     }
     if (this.editor?.activeTab()?.kind === 'environment') this.editor.refreshActive();
   }
@@ -1770,10 +1754,12 @@ class App {
       subtitle: 'Type a path or filename in ' + this.workspaceInfo.name,
       className: 'quick-open-modal',
       body: '<div class="quick-open"><span data-icon="search"></span><input class="input" id="quick-open-input" placeholder="Search files…" autocomplete="off" spellcheck="false"></div><div class="quick-open-results" id="quick-open-results"></div>',
+      onClose: () => clearTimeout(timer),
       onMount: (node) => {
         const input = node.querySelector('#quick-open-input');
         const results = node.querySelector('#quick-open-results');
         const render = (files) => {
+          if (!results.isConnected) return;
           results.innerHTML = files.length ? files.slice(0, 40).map((file, index) => '<button type="button" class="quick-open-row ' + (index === 0 ? 'active' : '') + '" data-file="' + escapeHtml(file.path) + '">' + icon('file', 12) + '<span>' + escapeHtml(file.path) + '</span></button>').join('') : '<div class="popover-empty">No matching files</div>';
           for (const row of results.querySelectorAll('[data-file]')) row.addEventListener('click', () => { closeModal(); void this.openFile(row.dataset.file); });
         };
@@ -1858,7 +1844,7 @@ class App {
     else if (key === 'p' && event.shiftKey) { event.preventDefault(); this.showPalette(); }
     else if (key === 'p') { event.preventDefault(); this.openQuickOpen(); }
     else if (key === 's') { event.preventDefault(); void this.editor.save(); }
-    else if (key === 'w') { const tab = this.editor.activeTab(); if (tab) { event.preventDefault(); void this.editor.closeTab(tab.key); } }
+    else if (key === 'w') { const tab = !this.dom.context.classList.contains('is-hidden') && this.editor.activeTab(); if (tab) { event.preventDefault(); void this.editor.closeTab(tab.key); } }
     else if (key === ',') { event.preventDefault(); this.openAppSettings('general'); }
     else if (event.key === String.fromCharCode(96)) { event.preventDefault(); void this.terminal.toggle(); }
     else if (key === 'g' && event.shiftKey) { event.preventDefault(); this.showChangesPanel(); }
@@ -1875,7 +1861,7 @@ class App {
     else if (action === 'open-project') void this.openProject();
     else if (action === 'quick-open' || action === 'search-files') this.openQuickOpen();
     else if (action === 'save-file') void this.editor.save();
-    else if (action === 'close-tab') { const tab = this.editor.activeTab(); if (tab) void this.editor.closeTab(tab.key); }
+    else if (action === 'close-tab') { const tab = !this.dom.context.classList.contains('is-hidden') && this.editor.activeTab(); if (tab) void this.editor.closeTab(tab.key); }
     else if (action === 'settings') this.openAppSettings('general');
     else if (action === 'palette') this.showPalette();
     else if (action === 'toggle-sidebar') this.toggleSidebar();

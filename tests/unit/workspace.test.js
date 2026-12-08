@@ -78,3 +78,15 @@ test('reports git state asynchronously and tolerates a non-repository', async ()
   assert.equal(git.available, false);
   assert.equal(await new WorkspaceService().git(), null);
 });
+
+test('list omits symlinks pointing outside the workspace and write rejects root target', async () => {
+  const root = makeTree();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'qoder-out-'));
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+  fs.symlinkSync(outside, path.join(root, 'outside-link'));
+  const ws = new WorkspaceService(root);
+  const entries = await ws.list('');
+  assert.ok(!entries.some((e) => e.name === 'outside-link'));
+  await assert.rejects(() => ws.write('', 'nope'), /Invalid relative path/);
+  await assert.rejects(() => ws.mkdir('.'), /Invalid relative path/);
+});

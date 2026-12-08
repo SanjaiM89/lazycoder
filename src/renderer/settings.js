@@ -33,7 +33,6 @@ export async function openSettings(options = {}) {
   let settings = await window.qoder.settings.get();
   let active = options.tab || 'general';
   const originalTheme = settings.theme;
-  const original = settings;
   let saved = false;
   let clearKey = false;
   let models = [];
