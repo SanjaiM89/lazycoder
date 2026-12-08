@@ -3,7 +3,7 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 92/92 unit tests, 24/24 end-to-end checks, packaged-build smoke test,
+**Result:** 92/92 unit tests, 25/25 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
@@ -12,10 +12,10 @@ extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 | --- | --- | --- |
 | `npm test` | **92 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
-| `npm run test:e2e` | **24 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,225,470-byte `app.asar` (code + artwork) |
+| `npm run test:e2e` | **25 checks passed, 0 console/page errors** | real Electron window + local SSE server |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,226,280-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
-| `npm run package:deb` | **pass** | 89,542,720-byte `.deb` |
+| `npm run package:deb` | **pass** | 89,529,320-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
 | `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
 | `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
@@ -72,19 +72,20 @@ errors also fail the run (`"errors": []` on the last full run).
 | 8 | Paste images with Ctrl+V twice → two distinct attachments with data URLs; sent request contains two `image_url` parts | `.attachment img` count 2, unique names, multimodal request body |
 | 9 | Agent tool call creates a file, groups tools (collapse/re-expand), shows the changes card and diff pane, then Undo restores it | `.tool-group-head` "Ran 1 tool", `.tool-card.done`, `.tool-group` open state, `#status-changes` "1 change", `.changes-card` "Edited 1 file", `.popover-change`, `.diff-table tr.add`, after Undo `0 changes` and the file is gone |
 | 10 | Goal rounds: an inferred goal starts active, its objective is edited, one continuation round runs and the goal tool completes it, tokens recorded | `#goal-bar` phase `active`, `.goal-rounds`, session goal `complete` with `roundsStarted: 1`, `goalRound` message, `usage.totalTokens > 0` |
-| 11 | Environment panel shows the workspace rows and artifact section | `.env-panel` contains "Environment", "No changes", "Commit or push", "Artifact" |
-| 12 | Project menu: host row, add a project script, run it in the terminal | `.pm-head`, `[data-pm="script"]`, saved `projectScripts`, `#terminal-output` contains `project-script-ok` |
-| 13 | Usage dashboard: opens, provider rows, range and metric switches, closes | `.usage-figure`, `#usage-range` (4), `#usage-metric` (2), cost metric starts with `$`, overlay hidden after close |
-| 14 | Terminal opens, echoes a command | `#terminal-output` contains `e2e-ok` |
-| 15 | Command palette filters and closes; quick open finds a file | `#palette-results`, Escape, `.quick-open-results [data-file]` |
-| 16 | Automations: create through the editor | `.automation-item` shows "E2E review" |
-| 17 | Notifications popover and task list | `.popover` content, `#tasks-panel` |
-| 18 | Theme toggle flips `data-theme` | `documentElement.dataset.theme` |
-| 19 | Project chat grouping: collapse/expand, right-click project menu, new chat per project, pin/unpin from header and task menu | `.project-group`, `.pm-row`, `#pinned-list`, menu closes after pinning |
-| 20 | Project binding and zoom: a chat from another project switches the workspace; agent tools run there; Ctrl+= / Ctrl+- zoom | `#ws-name`, `workspace.info().root`, tool output, `webContents.getZoomFactor()` |
-| 21 | Slash commands: `/` menu filters, `/compact` shrinks the conversation | `.slash-item` count, `[data-menu-id]`, session `messageCount` 4 after compaction |
-| 22 | Reasoning block and context rail: streamed reasoning renders, rail reflects usage and opens the compress popover | `.reasoning-block` "Thinking", `#context-rail-fill`, `.popover [data-compress]` |
-| 23 | Goal is inferred automatically from a task request, starts active above the composer, and the agent can create and complete its own goal through tools | `#goal-bar`, `#goal-objective`, session goal objective/phase/rounds |
+| 11 | A new prompt resumes a paused goal: pause mid-turn, send a message, goal is active again with the prompt as objective, and its continuation round completes it | `#goal-bar` phase `paused` then `active`, `#goal-objective` "Implement the pages", bar hidden after completion |
+| 12 | Environment panel shows the workspace rows and artifact section | `.env-panel` contains "Environment", "No changes", "Commit or push", "Artifact" |
+| 13 | Project menu: host row, add a project script, run it in the terminal | `.pm-head`, `[data-pm="script"]`, saved `projectScripts`, `#terminal-output` contains `project-script-ok` |
+| 14 | Usage dashboard: opens, provider rows, range and metric switches, closes | `.usage-figure`, `#usage-range` (4), `#usage-metric` (2), cost metric starts with `$`, overlay hidden after close |
+| 15 | Terminal opens, echoes a command | `#terminal-output` contains `e2e-ok` |
+| 16 | Command palette filters and closes; quick open finds a file | `#palette-results`, Escape, `.quick-open-results [data-file]` |
+| 17 | Automations: create through the editor | `.automation-item` shows "E2E review" |
+| 18 | Notifications popover and task list | `.popover` content, `#tasks-panel` |
+| 19 | Theme toggle flips `data-theme` | `documentElement.dataset.theme` |
+| 20 | Project chat grouping: collapse/expand, right-click project menu, new chat per project, pin/unpin from header and task menu | `.project-group`, `.pm-row`, `#pinned-list`, menu closes after pinning |
+| 21 | Project binding and zoom: a chat from another project switches the workspace; agent tools run there; Ctrl+= / Ctrl+- zoom | `#ws-name`, `workspace.info().root`, tool output, `webContents.getZoomFactor()` |
+| 22 | Slash commands: `/` menu filters, `/compact` shrinks the conversation | `.slash-item` count, `[data-menu-id]`, session `messageCount` 4 after compaction |
+| 23 | Reasoning block and context rail: streamed reasoning renders, rail reflects usage and opens the compress popover | `.reasoning-block` "Thinking", `#context-rail-fill`, `.popover [data-compress]` |
+| 24 | Goal is inferred automatically from a task request, starts active above the composer, and the agent can create and complete its own goal through tools | `#goal-bar`, `#goal-objective`, session goal objective/phase/rounds |
 
 `tests/e2e/probe-auth.mjs` additionally measures the welcome screen against the
 running shipped build: card 690x446 with 12 px radius and `#222523`, 338 px copy
@@ -122,7 +123,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `20d6d7824c0b3e1abec37993ab50a4b540d97fe2ef3ccd20f1ccb927d8bb2f3f`
+- `app.asar` SHA-256 `ae35579234e95256e535b5bb385326060abc945299cbf397918d1b4dd5868fd6`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -135,8 +136,8 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,542,720 bytes
-- SHA-256 `8367f982a4142421342f7cf38b8798843c6ab370b9fc626cfc4829529b36b258`
+- size 89,529,320 bytes
+- SHA-256 `e857036152da77afb22f13f46531f563b68da09d2e53d1fb4385e1742495f22e`
 - control: `lazycoder` `0.6.2` amd64, installed size 286,076 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
