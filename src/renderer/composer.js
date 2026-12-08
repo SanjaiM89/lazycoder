@@ -423,6 +423,7 @@ export class Composer {
         renderReasoning();
         for (const provider of ['opencode', 'antigravity']) {
           window.qoder.app.detectedModels?.(provider).then((detected) => {
+            if (!node.isConnected) return;
             const models = detected?.[provider];
             const group = groups.find((entry) => entry.id === provider);
             if (group && Array.isArray(models) && models.length) {
@@ -433,7 +434,7 @@ export class Composer {
           }).catch(() => {});
         }
         window.qoder.settings.test({}).then((result) => {
-          if (!result?.ok || !Array.isArray(result.models) || !result.models.length) return;
+          if (!node.isConnected || !result?.ok || !Array.isArray(result.models) || !result.models.length) return;
           const endpoint = groups.find((group) => group.id === 'endpoint');
           let added = false;
           for (const model of result.models) {
