@@ -296,6 +296,11 @@ export class ConversationStore {
   addChange(id, change) {
     const session = this.get(id);
     if (!session) throw new Error('Chat not found');
+    const existing = session.changes.find((c) => c.path === change.path);
+    // Rewriting identical content is not a change (a repeated tool call does
+    // this): keep the earlier entry so its real diff is not replaced by an
+    // empty one.
+    if (existing && !existing.reverted && String(change.before ?? '') === String(change.after ?? '')) return existing;
     session.changes = session.changes.filter((c) => c.path !== change.path);
     session.changes.push({ ...change, id: crypto.randomUUID(), at: Date.now() });
     session.updatedAt = Date.now();
