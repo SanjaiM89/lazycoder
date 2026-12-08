@@ -113,6 +113,81 @@ test('keeps assistant tool calls and tool results in the outbound transcript', (
   assert.deepEqual(out[3], { role: 'assistant', content: 'Done.' });
 });
 
+test('trims the transcript by size without splitting a tool exchange', () => {
+  const messages = [];
+  for (let i = 0; i < 30; i += 1) {
+    messages.push({ role: 'user', content: 'turn ' + i });
+    messages.push({ role: 'assistant', content: 'calling', tool_calls: [{ id: 'call_' + i, type: 'function', function: { name: 'read_file', arguments: '{}' } }] });
+    messages.push({ role: 'tool', tool_call_id: 'call_' + i, content: 'x'.repeat(20000) });
+    messages.push({ role: 'assistant', content: 'done ' + i });
+  }
+  const { out } = outboundMessages(messages, '');
+  assert.ok(out.length < messages.length, 'old turns were dropped');
+  assert.equal(out[0].role, 'user');
+  assert.equal(out.at(-1).content, 'done 29');
+  const known = new Set();
+  for (const message of out) {
+    if (message.role === 'assistant') for (const call of message.tool_calls || []) known.add(call.id);
+    if (message.role === 'tool') assert.ok(known.has(message.tool_call_id), 'tool result kept its assistant call');
+  }
+});
+
+test('stops instead of running tools when the response was truncated', async () => {
+  const chat = new ChatService();
+  let executed = 0;
+  chat.request = async () => ({
+    content: 'partial',
+    toolCalls: [{ id: 'call_1', type: 'function', function: { name: 'write_file', arguments: '{"path":"a.js","content":"half' } }],
+    finishReason: 'length'
+  });
+  const result = await chat.runAgent({
+    settings: { enableTools: true },
+    messages: [{ role: 'user', content: 'write it' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => { executed += 1; return 'ok'; }
+  });
+  assert.equal(result.truncated, true);
+  assert.equal(result.finishReason, 'length');
+  assert.equal(executed, 0);
+});
+
+test('reports malformed tool arguments instead of running the tool', async () => {
+  const chat = new ChatService();
+  let executed = 0;
+  let seen = null;
+  chat.request = async () => {
+    if (!seen) {
+      seen = true;
+      return { content: '', toolCalls: [{ id: 'call_1', type: 'function', function: { name: 'write_file', arguments: '{oops' } }] };
+    }
+    return { content: 'retried', toolCalls: [] };
+  };
+  await chat.runAgent({
+    settings: { enableTools: true },
+    messages: [{ role: 'user', content: 'write it' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => { executed += 1; return 'ok'; }
+  });
+  assert.equal(executed, 0);
+});
+
+test('honours the configured tool-round limit', async () => {
+  const chat = new ChatService();
+  chat.request = async () => ({ content: '', toolCalls: [{ id: 'call_x', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] });
+  let executed = 0;
+  const result = await chat.runAgent({
+    settings: { enableTools: true, maxToolRounds: 2 },
+    messages: [{ role: 'user', content: 'loop' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => { executed += 1; return 'ok'; }
+  });
+  assert.equal(executed, 2);
+  assert.equal(result.exhausted, true);
+});
+
 test('runs a tool round and returns the final assistant text', async () => {
   const chat = new ChatService();
   const seen = [];
@@ -170,4 +245,95 @@ test('refuses to send without a key and surfaces HTTP errors', async () => {
     () => chat.send({ settings: { apiKey: 'good', baseUrl: 'http://127.0.0.1:1/v1', model: 'x' }, messages: [], onDelta: () => {} }),
     /Request failed|fetch failed/
   );
+});
+
+test('outboundMessages preserves text-only attachments and repairs dangling tool calls', () => {
+  const { out } = outboundMessages([
+    { role: 'user', content: 'check this', attachments: [{ name: 'notes.txt', type: 'text/plain', text: 'hello notes' }] },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'user', content: 'next turn' },
+    { role: 'tool', tool_call_id: 'orphan', content: 'stray' }
+  ], '');
+  assert.equal(out[0].role, 'user');
+  assert.match(out[0].content, /Attached file notes\.txt/);
+  assert.match(out[0].content, /hello notes/);
+  assert.equal(out[1].role, 'assistant');
+  assert.deepEqual(out[2], { role: 'tool', tool_call_id: 'c1', content: 'Tool call did not complete.' });
+  assert.deepEqual(out[3], { role: 'user', content: 'next turn' });
+  assert.equal(out.length, 4);
+});
+
+test('marks text-only max-token responses as truncated and preserves reasoning_content across tool calls', async () => {
+  const chat = new ChatService();
+  chat.request = async () => ({ content: 'cut off', reasoning: '', toolCalls: [], finishReason: 'length' });
+  const truncated = await chat.runAgent({
+    settings: { enableTools: true },
+    messages: [{ role: 'user', content: 'write essay' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => 'ok'
+  });
+  assert.equal(truncated.truncated, true);
+  assert.equal(truncated.finishReason, 'length');
+
+  const seen = [];
+  chat.request = async ({ messages }) => {
+    seen.push(messages);
+    if (seen.length === 1) {
+      return {
+        content: '',
+        reasoning: 'step by step',
+        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.js"}' } }],
+        finishReason: 'tool_calls'
+      };
+    }
+    return { content: 'Done', reasoning: '', toolCalls: [], finishReason: 'stop' };
+  };
+  await chat.runAgent({
+    settings: { enableTools: true },
+    messages: [{ role: 'user', content: 'read a.js' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => 'contents'
+  });
+  assert.equal(seen[1][1].reasoning_content, 'step by step');
+});
+
+test('stops doom-looping identical tool calls and supports dynamic goal activation', async () => {
+  const chat = new ChatService();
+  let calls = 0;
+  chat.request = async () => ({
+    content: '',
+    toolCalls: [{ id: 'c_' + calls, type: 'function', function: { name: 'read_file', arguments: '{"path":"same.js"}' } }]
+  });
+  const result = await chat.runAgent({
+    settings: { enableTools: true, maxToolRounds: 20 },
+    messages: [{ role: 'user', content: 'read' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => { calls += 1; return 'same'; }
+  });
+  assert.equal(result.doomLoop, true);
+  assert.equal(calls, 2);
+
+  let active = false;
+  const toolSets = [];
+  let step = 0;
+  chat.request = async ({ tools }) => {
+    toolSets.push(tools.map((t) => t.function.name));
+    step += 1;
+    if (step === 1) {
+      return { content: '', toolCalls: [{ id: 'g1', type: 'function', function: { name: 'create_goal', arguments: '{"objective":"test"}' } }] };
+    }
+    return { content: 'done', toolCalls: [] };
+  };
+  await chat.runAgent({
+    settings: { enableTools: true, isGoalActive: () => active },
+    messages: [{ role: 'user', content: 'work' }],
+    signal: new AbortController().signal,
+    onDelta: () => {},
+    executeTool: async () => { active = true; return 'ok'; }
+  });
+  assert.equal(toolSets[0].includes('goal_complete'), false);
+  assert.equal(toolSets[1].includes('goal_complete'), true);
 });
