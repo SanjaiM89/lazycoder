@@ -77,7 +77,11 @@ export class UsageService {
     this.cache = new Map();
   }
 
-  async summary({ days = 1, force = false } = {}) {
+  async summary(daysOrOptions = 1, extra = {}) {
+    const opts = typeof daysOrOptions === 'object' && daysOrOptions !== null
+      ? daysOrOptions
+      : { days: daysOrOptions, ...extra };
+    const { days = 1, force = false } = opts;
     const windowDays = [1, 7, 30, 90].includes(Number(days)) ? Number(days) : 1;
     const key = 'd' + windowDays;
     const cached = this.cache.get(key);
@@ -230,12 +234,7 @@ export class UsageService {
       const result = await readAntigravityUsage({ roots, appRoot: this.appRoot });
       for (const record of result.records) {
         if (record.timestampMs < from || record.timestampMs > to) continue;
-        records.push({
-          provider: 'antigravity', model: record.model, timestampMs: record.timestampMs, sessionId: record.sessionId,
-          input: record.totals.uncachedInputTokens, cacheRead: record.totals.cachedInputTokens,
-          cacheWrite: record.totals.cacheCreationTokens, output: record.totals.outputTokens,
-          reasoning: record.totals.reasoningTokens, costUsd: 0
-        });
+        records.push({ ...record, costUsd: record.costUsd || 0 });
       }
       const message = result.errors.length ? 'Some Antigravity databases could not be read.' : null;
       return { id: 'antigravity', label: 'Antigravity', status: message ? 'partial' : 'ok', sessions: result.sessions, message };

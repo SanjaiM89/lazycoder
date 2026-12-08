@@ -1,6 +1,6 @@
 import { _electron as electron } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { startMockModel } from './mock-server.mjs';
@@ -8,7 +8,9 @@ import { startMockModel } from './mock-server.mjs';
 delete process.env.ELECTRON_RUN_AS_NODE;
 
 const root = process.cwd();
-const fixture = join(root, 'tests/fixtures/workspace');
+const fixtureSource = join(root, 'tests/fixtures/workspace');
+const fixture = mkdtempSync(join(tmpdir(), 'qoder-e2e-ws-'));
+cpSync(fixtureSource, fixture, { recursive: true });
 const mathPath = join(fixture, 'src/math.js');
 const mathOriginal = readFileSync(mathPath, 'utf8');
 const createdPath = join(fixture, 'src/tool-created.js');
@@ -536,6 +538,50 @@ try {
   assert.equal(compactedCount, 3);
   pass(entry);
 
+  entry = step('resumes an interrupted goal after restart');
+  await app.close().catch(() => {});
+  const seeded = {
+    sessions: [{
+      id: 'resume-session',
+      title: 'Resumed goal task',
+      workspace: fixture,
+      mode: 'agent',
+      model: 'mock-model',
+      createdAt: Date.now() - 60000,
+      updatedAt: Date.now() - 60000,
+      messages: [{ id: 'seed-user', role: 'user', content: 'finish the seeded task', createdAt: Date.now() - 60000 }],
+      goal: {
+        id: 'seed-goal', objective: 'Seeded objective', phase: 'active',
+        maxRounds: 2, roundsStarted: 0, createdAt: Date.now() - 60000, updatedAt: Date.now() - 60000
+      }
+    }]
+  };
+  writeFileSync(join(userData, 'conversations.json'), JSON.stringify(seeded));
+  app = await electron.launch({
+    args: ['.', '--no-sandbox', '--workspace=' + fixture],
+    cwd: root,
+    env: { ...process.env, LAZYCODER_USER_DATA: userData, DISPLAY: process.env.DISPLAY || ':1' }
+  });
+  const resumedPage = await app.firstWindow();
+  await resumedPage.waitForSelector('#shell.ready', { timeout: 15000 });
+  let resumedState = null;
+  for (let i = 0; i < 40; i += 1) {
+    resumedState = await resumedPage.evaluate(async () => {
+      const session = await window.qoder.sessions.get('resume-session');
+      return {
+        phase: session.goal?.phase || null,
+        rounds: session.goal?.roundsStarted ?? null,
+        goalRound: session.messages.some((message) => message.goalRound)
+      };
+    });
+    if (resumedState.phase === 'complete') break;
+    await resumedPage.waitForTimeout(500);
+  }
+  assert.equal(resumedState.phase, 'complete');
+  assert.equal(resumedState.rounds, 1);
+  assert.equal(resumedState.goalRound, true);
+  pass(entry);
+
   await shot('e2e-final');
 } catch (error) {
   errors.push('[fatal] ' + (error.stack || error.message));
@@ -551,6 +597,7 @@ try {
   if (app) await app.close().catch(() => {});
   await server.close();
   rmSync(userData, { recursive: true, force: true });
+  rmSync(fixture, { recursive: true, force: true });
   if (secondProject) rmSync(secondProject, { recursive: true, force: true });
   console.log(JSON.stringify({ results, errors }, null, 2));
 }

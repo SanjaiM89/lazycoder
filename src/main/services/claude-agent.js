@@ -118,7 +118,10 @@ export class ClaudeAgent {
         pathToClaudeCodeExecutable: executable,        systemPrompt: {
           type: 'preset',
           preset: 'claude_code',
-          append: 'You are running inside LazyCoder, a desktop coding workspace. Keep responses concise and use the workspace tools.'
+          append: 'You are running inside LazyCoder, a desktop coding workspace. Keep responses concise and use the workspace tools. '
+            + 'If the task carries a goal round, keep working on that objective in this same session, verify the result, and ' +
+            'end the final message with the single line GOAL_COMPLETE only when the whole objective is achieved. '
+            + 'If work remains, leave the goal open and say what is left instead of claiming completion.'
         },
         canUseTool: async (toolName, input) => {
           const denial = permissionDenial(settings.permissions, toolName);

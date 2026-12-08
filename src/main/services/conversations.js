@@ -3,8 +3,30 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 const MAX_SESSIONS = 200;
-const MAX_MESSAGES = 400;
+const MAX_MESSAGES = 1000;
 const MAX_TITLE = 60;
+
+/**
+ * Drop stored history in whole turns (a user message up to the next one) so an
+ * assistant turn and the tool calls recorded on it are never separated. A
+ * single note marks where the transcript was cut.
+ */
+function trimMessages(messages) {
+  const noteIndex = messages[0]?.trimNote ? 1 : 0;
+  let cut = noteIndex;
+  while (messages.length - cut > MAX_MESSAGES) {
+    let end = cut + 1;
+    while (end < messages.length && messages[end].role !== 'user') end += 1;
+    // Never consume the newest turn, even when it alone exceeds the cap.
+    if (end >= messages.length) break;
+    cut = end;
+  }
+  if (cut <= noteIndex) return messages;
+  return [{
+    id: 'trim-note', role: 'user', trimNote: true, createdAt: Date.now(),
+    content: '[Earlier messages in this task were trimmed to keep its history within the limit.]'
+  }, ...messages.slice(cut)];
+}
 
 function normalize(session) {
   if (!session || typeof session !== 'object') return session;
@@ -30,6 +52,29 @@ function normalize(session) {
     };
   } else {
     session.goal = null;
+  }
+  // Repair interrupted streaming turns left behind by an unclean shutdown so
+  // tool calls do not stay spinning in the UI or poison future API replays.
+  for (const message of session.messages) {
+    if (message?.role !== 'assistant') continue;
+    let repaired = false;
+    if (message.streaming) {
+      message.streaming = false;
+      if (!message.error) message.error = 'Interrupted when the application closed.';
+      message.canContinue = true;
+      repaired = true;
+    }
+    if (Array.isArray(message.toolCalls)) {
+      for (const call of message.toolCalls) {
+        if (call && call.status === 'running') {
+          call.status = 'failed';
+          call.output = call.output ?? 'Tool call was interrupted when the application closed.';
+          call.finishedAt = call.finishedAt || Date.now();
+          repaired = true;
+        }
+      }
+    }
+    void repaired;
   }
   return session;
 }
@@ -201,61 +246,33 @@ export class ConversationStore {
     session.messages = [];
     session.changes = [];
     session.attachments = [];
+    session.goal = null;
+    session.engineWorkspace = null;
+    session.opencodeSessionId = null;
+    session.antigravitySessionId = null;
+    session.claudeSessionId = null;
+    session.opencodeAcpSessionId = null;
+    session.antigravityAcpSessionId = null;
     session.title = 'New task';
     session.updatedAt = Date.now();
     this.save();
     return session;
   }
 
-  append(id, message) {
-    const session = this.get(id);
-    if (!session) throw new Error('Chat not found');
-    if (session.messages.length >= MAX_MESSAGES) session.messages.splice(0, session.messages.length - MAX_MESSAGES + 1);
-    session.messages.push(message);
-    session.updatedAt = Date.now();
-    if (message.role === 'user' && (session.title === 'New task' || session.title === 'New chat')) {
-      session.title = message.content.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE) || 'New task';
-    }
-    this.save();
-    return session;
-  }
-
-  updateMessage(id, messageId, patch) {
-    const session = this.get(id);
-    if (!session) throw new Error('Chat not found');
-    const message = session.messages.find((m) => m.id === messageId);
-    if (!message) throw new Error('Message not found');
-    if (typeof patch === 'string') message.content = patch;
-    else Object.assign(message, patch);
-    session.updatedAt = Date.now();
-    this.save();
-    return message;
-  }
-
-  remove(id) {
-    const before = this.sessions.length;
-    this.sessions = this.sessions.filter((s) => s.id !== id);
-    if (this.sessions.length === before) throw new Error('Chat not found');
-    this.save();
-  }
-
-  clear(id) {
-    const session = this.get(id);
-    if (!session) throw new Error('Chat not found');
-    session.messages = [];
-    session.changes = [];
-    session.attachments = [];
-    session.title = 'New task';
-    session.updatedAt = Date.now();
-    this.save();
-    return session;
+  // Most recently updated task with an active goal that still has rounds left.
+  // Used to continue interrupted work once after a restart.
+  resumeCandidate() {
+    return this.sessions
+      .filter((s) => !s.archived && s.goal && s.goal.phase === 'active'
+        && s.goal.roundsStarted < s.goal.maxRounds && s.messages.length > 0)
+      .sort((a, b) => (b.goal.updatedAt || b.updatedAt) - (a.goal.updatedAt || a.updatedAt))[0] || null;
   }
 
   append(id, message) {
     const session = this.get(id);
     if (!session) throw new Error('Chat not found');
-    if (session.messages.length >= MAX_MESSAGES) session.messages.splice(0, session.messages.length - MAX_MESSAGES + 1);
     session.messages.push(message);
+    session.messages = trimMessages(session.messages);
     session.updatedAt = Date.now();
     if (message.role === 'user' && (session.title === 'New task' || session.title === 'New chat')) {
       session.title = message.content.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE) || 'New task';

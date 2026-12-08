@@ -22,7 +22,11 @@ export async function startMockModel() {
     const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
     const text = lastUser?.content || '';
     const review = /review/i.test(text);
-    const hasToolResult = body.messages.some((m) => m.role === 'tool');
+    // Only tool results produced after the latest user message belong to this
+    // turn. A continuation round carries the previous round's tool exchange in
+    // its history above the new user prompt, and that must not count.
+    const lastUserIndex = body.messages.map((m) => m.role).lastIndexOf('user');
+    const hasToolResult = body.messages.slice(lastUserIndex + 1).some((m) => m.role === 'tool');
     let forcedTool = null;
     if (!hasToolResult && /create file/i.test(text)) {
       forcedTool = { name: 'write_file', arguments: { path: 'src/tool-created.js', content: 'export const createdByTool = true;\n' } };
