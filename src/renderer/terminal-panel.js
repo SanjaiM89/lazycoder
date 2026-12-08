@@ -39,7 +39,7 @@ export class TerminalPanel {
     this.dom.panel.classList.toggle('is-hidden', !visible);
     this.onVisible(visible);
     if (!visible) return;
-    if (!this.cwd && !this.id) {
+    if (!this.id) {
       const started = await this.start();
       if (!started) return;
     }

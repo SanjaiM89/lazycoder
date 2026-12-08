@@ -61,6 +61,8 @@ export class WorkspaceService {
 
   absolutePath(rel) { return this.#resolve(rel); }
 
+  async existingPath(rel) { return this.#safeExisting(rel); }
+
   #resolve(rel) {
     if (!this.root) throw new Error('No workspace is open');
     if (typeof rel !== 'string') throw new Error('Invalid path');
@@ -84,6 +86,7 @@ export class WorkspaceService {
 
   async #safeParent(rel) {
     const abs = this.#resolve(rel);
+    if (abs === this.root) throw new Error('Invalid relative path');
     let existing = path.dirname(abs);
     while (existing !== this.root) {
       try { await fsp.access(existing); break; }
@@ -108,12 +111,17 @@ export class WorkspaceService {
       if (dirent.isDirectory() && SKIP_DIRS.has(dirent.name)) continue;
       if (entries.length >= MAX_ENTRIES) break;
       const child = path.join(real, dirent.name);
+      if (dirent.isSymbolicLink()) {
+        try { if (!this.#within(await fsp.realpath(child))) continue; } catch { continue; }
+      }
       let childStat;
       try { childStat = await fsp.stat(child); } catch { continue; }
+      const isDir = dirent.isDirectory() || childStat.isDirectory();
+      if (isDir && SKIP_DIRS.has(dirent.name)) continue;
       entries.push({
         name: dirent.name,
         path: path.relative(this.root, child).split(path.sep).join('/'),
-        type: dirent.isDirectory() ? 'directory' : 'file',
+        type: isDir ? 'directory' : 'file',
         size: childStat.size,
         mtime: childStat.mtimeMs,
         extension: path.extname(dirent.name).slice(1).toLowerCase()

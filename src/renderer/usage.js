@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { escapeHtml, formatTokens, formatExactTokens, formatUsd, openPopover, closePopover, menuHtml, wireMenu } from './ui.js';
+import { escapeHtml, formatTokens, formatUsd, openPopover, closePopover, menuHtml, wireMenu } from './ui.js';
 
 const PROVIDER = {
   lazycoder: { label: 'LazyCoder', color: '#4d9c61' },
