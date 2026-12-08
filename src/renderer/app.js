@@ -699,16 +699,28 @@ class App {
     } catch (error) {
       if (this.requestId === requestId) {
         this.busy = false;
+        this.stopWorkingTimer();
+        if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
         this.stream = null;
         this.requestId = null;
         this.homeComposer.setBusy(false);
         this.taskComposer.setBusy(false);
+        this.renderTaskLists();
         toast(error.message, 'error');
       }
     }
   }
 
   onAssistantStart(payload) {
+    if (!this.stream && payload?.sessionId && payload.sessionId === this.activeSession?.id && payload.requestId) {
+      this.busy = true;
+      this.requestId = payload.requestId;
+      this.stream = { requestId: payload.requestId, sessionId: payload.sessionId, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+      this.startWorkingTimer();
+      this.homeComposer.setBusy(true);
+      this.taskComposer.setBusy(true);
+      this.renderTaskLists();
+    }
     if (!this.stream || payload.requestId !== this.stream.requestId) return;
     this.stream.messageId = payload.message?.id || null;
     if (!this.activeSession || this.activeSession.id !== payload.sessionId) return;
@@ -868,29 +880,47 @@ class App {
   stopStream() {
     if (!this.requestId) return;
     const requestId = this.requestId;
-    const abort = window.qoder.chat.abort(requestId).catch(() => false);
-    this.busy = false;
-    this.requestId = null;
-    this.homeComposer.setBusy(false);
-    this.taskComposer.setBusy(false);
-    this.renderTaskLists();
     toast('Stopping generation…', 'info', { timeout: 1200 });
-    void abort;
+    window.qoder.chat.abort(requestId)
+      .then((aborted) => {
+        if (!aborted && this.requestId === requestId) {
+          this.busy = false;
+          this.requestId = null;
+          this.stopWorkingTimer();
+          if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
+          this.stream = null;
+          this.homeComposer.setBusy(false);
+          this.taskComposer.setBusy(false);
+          this.renderTaskLists();
+        }
+      })
+      .catch(() => {});
   }
 
   async retryActive() {
     if (!this.activeSession || this.busy) return;
+    if (!(await this.ensureReady())) return;
     const requestId = crypto.randomUUID();
     this.busy = true;
     this.requestId = requestId;
-    this.stream = { requestId, sessionId: this.activeSession.id, messageId: null, content: '', toolCalls: [], parts: [], article: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+    this.stream = { requestId, sessionId: this.activeSession.id, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+    this.startWorkingTimer();
     this.homeComposer.setBusy(true);
     this.taskComposer.setBusy(true);
+    this.renderTaskLists();
     try { await window.qoder.chat.retry({ sessionId: this.activeSession.id, requestId }); }
     catch (error) {
-      this.busy = false; this.requestId = null; this.stream = null;
-      this.homeComposer.setBusy(false); this.taskComposer.setBusy(false);
-      toast(error.message, 'error');
+      if (this.requestId === requestId) {
+        this.busy = false;
+        this.requestId = null;
+        this.stopWorkingTimer();
+        if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
+        this.stream = null;
+        this.homeComposer.setBusy(false);
+        this.taskComposer.setBusy(false);
+        this.renderTaskLists();
+        toast(error.message, 'error');
+      }
     }
   }
 

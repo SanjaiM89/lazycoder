@@ -199,12 +199,15 @@ export async function openSettings(options = {}) {
         '<div class="field"><label>Antigravity model</label><input class="input mono" data-field="antigravityModel" value="' + escapeHtml(settings.antigravityModel || '') + '" placeholder="gemini-4-hydrogen-high" spellcheck="false"><small>Any model id printed by <code>agy models</code>.</small></div>' +
         '<div class="field-row two"><div class="field"><label>Anthropic API key</label><div class="input-wrap"><input class="input mono" type="password" data-field="claudeApiKey" value="" placeholder="' + (settings.hasClaudeApiKey ? '•••••••••••• (stored)' : 'sk-ant-…') + '" autocomplete="off" spellcheck="false"><button type="button" class="input-addon" data-reveal-claude-key title="Show key">' + icon('eye', 13) + '</button></div></div>' +
         '<div class="field"><label>Claude model</label><input class="input mono" data-field="claudeModel" value="' + escapeHtml(settings.claudeModel || '') + '" placeholder="claude-sonnet-4-5" spellcheck="false"></div></div>' +
+        '<label class="switch-row"><span class="switch-copy"><strong>Host CLI engines (ACP)</strong><small>Run opencode and agy as ACP agents so file, terminal and permission actions go through this app.</small></span><span class="switch"><input type="checkbox" data-field="acpHost"' + (settings.acpHost !== false ? ' checked' : '') + '><span></span></span></label>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Sandbox commands</strong><small>Use the SDK sandbox for shell commands when the platform supports it.</small></span><span class="switch"><input type="checkbox" data-field="sandbox"' + (settings.sandbox !== false ? ' checked' : '') + '><span></span></span></label>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Subagents</strong><small>Let the agent delegate exploration and review to specialized subagents.</small></span><span class="switch"><input type="checkbox" data-field="subagents"' + (settings.subagents !== false ? ' checked' : '') + '><span></span></span></label>' +
         '</div></section>' +
         '<section class="settings-section"><div class="settings-section-head"><h4>Generation</h4><p>Controls for every request.</p></div>' +
         '<div class="field-row two"><div class="field"><label>Temperature <span class="field-value" data-label-for="temperature">' + Number(settings.temperature).toFixed(1) + '</span></label><input type="range" min="0" max="2" step="0.1" value="' + settings.temperature + '" data-field="temperature" data-live-label="temperature"></div>' +
         '<div class="field"><label>Max output tokens</label><input class="input" type="number" min="128" max="128000" step="128" data-field="maxTokens" value="' + settings.maxTokens + '"></div></div>' +
+        '<div class="field-row two"><div class="field"><label>Max tool rounds</label><input class="input" type="number" min="1" max="200" step="1" data-field="maxToolRounds" value="' + (settings.maxToolRounds || 25) + '"><small>Safety cap on tool calls inside one turn.</small></div>' +
+        '<div class="field"><label>Max goal rounds</label><input class="input" type="number" min="1" max="50" step="1" data-field="maxGoalRounds" value="' + (settings.maxGoalRounds || 8) + '"><small>Automatic continuation rounds for a goal.</small></div></div>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Agent tools</strong><small>Let the model list, read, search, edit and run commands in this project.</small></span><span class="switch"><input type="checkbox" data-field="enableTools"' + (settings.enableTools ? ' checked' : '') + '><span></span></span></label>' +
         '<div class="field"><label>Custom instructions</label><textarea class="textarea mono" data-field="systemPrompt" rows="5" placeholder="Project conventions, preferred libraries, response style…">' + escapeHtml(settings.systemPrompt || '') + '</textarea><small>Appended to the built-in agent instructions.</small></div></section>';
     }
@@ -251,9 +254,12 @@ export async function openSettings(options = {}) {
       patch.claudeModel = value('claudeModel')?.value ?? settings.claudeModel ?? '';
       patch.sandbox = value('sandbox') ? value('sandbox').checked : settings.sandbox;
       patch.subagents = value('subagents') ? value('subagents').checked : settings.subagents;
+      patch.acpHost = value('acpHost') ? value('acpHost').checked : settings.acpHost;
       if (value('claudeApiKey')?.value.trim()) patch.claudeApiKey = value('claudeApiKey').value.trim();
       patch.temperature = Number(value('temperature').value);
       patch.maxTokens = Number(value('maxTokens').value);
+      patch.maxToolRounds = Number(value('maxToolRounds')?.value) || settings.maxToolRounds;
+      patch.maxGoalRounds = Number(value('maxGoalRounds')?.value) || settings.maxGoalRounds;
       patch.enableTools = value('enableTools').checked;
       patch.systemPrompt = value('systemPrompt').value;
       patch.recentModels = [...new Set([value('model').value.trim(), ...(settings.recentModels || [])])].slice(0, 8);
