@@ -22,6 +22,7 @@ import { OpenCodeAgent, resolveOpenCodeExecutable } from './services/opencode-ag
 import { AntigravityAgent, resolveAntigravityExecutable } from './services/antigravity-agent.js';
 import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/sandbox.js';
 import { mergeUsage } from '../shared/tokens.js';
+import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact } from '../shared/compaction.js';
 const { CH } = channels;
 const execFileAsync = promisify(execFile);
 let detectedModelsCache = null;
@@ -230,6 +231,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
       spellcheck: true
     }
   });
@@ -250,6 +252,16 @@ function createWindow() {
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file:')) { event.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); }
+  });
+  // The live-preview <webview> hosts untrusted local pages: strip any preload
+  // and Node access, keep it sandboxed, and only let it load http(s) addresses.
+  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    if (!/^https?:\/\//i.test(String(params?.src || ''))) event.preventDefault();
   });
 
   if (cliWorkspace) {
@@ -549,6 +561,56 @@ function buildEnginePrompt(session, { includePrior = false } = {}) {
   return prompt;
 }
 
+/**
+ * Replace older turns with a short summary so the next request fits the context
+ * window. Manual (/compact) and automatic compaction share this path; the note
+ * it stores is rendered as a card in the thread.
+ */
+async function compactSession(sessionId, { automatic = false } = {}) {
+  const session = store.get(sessionId);
+  if (!session) throw new Error('Task not found');
+  if (sessionIsRunning(sessionId)) throw new Error('Stop the running response before compacting this task.');
+  const messages = session.messages || [];
+  const cutIndex = compactionCutIndex(messages);
+  if (!cutIndex) return { session, compacted: false, removed: 0, summarized: false, message: null };
+  const keep = messages.slice(cutIndex);
+  const older = messages.slice(0, cutIndex);
+  const transcript = older.map((message) =>
+    (message.role === 'user' ? 'User: ' : message.role === 'assistant' ? 'Assistant: ' : 'Tool: ') +
+    String(message.content || '').replace(/\s+/g, ' ').slice(0, 3000)
+  ).join('\n\n').slice(0, 60000);
+  let summary = '';
+  const active = settings.get();
+  if (active.apiKey) {
+    try {
+      summary = await chat.send({
+        settings: { ...active, maxTokens: 1200, temperature: 0.2 },
+        messages: [{ role: 'user', content: 'Summarize this coding conversation so it can continue later. Keep decisions, files touched, errors, open questions and next steps. Be concise.\n\n' + transcript }]
+      });
+    } catch { summary = ''; }
+  }
+  const note = {
+    id: randomUUID(), role: 'user', createdAt: Date.now(),
+    compaction: { automatic, removed: older.length, summarized: Boolean(summary) },
+    content: summary
+      ? '[Conversation compacted - summary of earlier messages]\n' + String(summary).trim()
+      : '[Conversation compacted - ' + older.length + ' earlier messages removed to save context]'
+  };
+  session.messages = [note, ...keep];
+  session.updatedAt = Date.now();
+  store.save();
+  broadcastSessions();
+  return { session, compacted: true, removed: older.length, summarized: Boolean(summary), message: note };
+}
+
+/** Compact before a turn once the estimated prompt crosses the budget. */
+async function autoCompactSession(sessionId) {
+  const session = store.get(sessionId);
+  if (!session || !shouldAutoCompact(session.messages || [])) return null;
+  try { return await compactSession(sessionId, { automatic: true }); }
+  catch { return null; }
+}
+
 async function runChat({ sender, payload, existingUserId = null }) {
   const { sessionId, requestId = randomUUID() } = payload || {};
   const text = String(payload?.content || '').trim();
@@ -582,6 +644,9 @@ async function runChat({ sender, payload, existingUserId = null }) {
     store.save();
   }
   if (!session.workspace && runRoot) { session.workspace = runRoot; store.save(); }
+  // Automatic compaction runs before the new message is stored, so the note and
+  // the kept turns travel to the renderer with the turn that triggered it.
+  const compaction = existingUserId ? null : await autoCompactSession(sessionId);
   if (!payload?.goalRound && session.mode !== 'ask' && (!session.goal || session.goal.phase === 'complete') && looksLikeTask(text)) {
     try {
       const goal = store.setGoal(sessionId, {
@@ -609,7 +674,12 @@ async function runChat({ sender, payload, existingUserId = null }) {
 
   const assistantMessage = { id: randomUUID(), role: 'assistant', content: '', createdAt: Date.now(), toolCalls: [], parts: [], streaming: true };
   store.append(sessionId, assistantMessage);
-  sender.send(CH.EV_ASSISTANT_START, { requestId, sessionId, message: assistantMessage, userMessage });
+  sender.send(CH.EV_ASSISTANT_START, {
+    requestId, sessionId, message: assistantMessage, userMessage,
+    compaction: compaction?.compacted
+      ? { message: compaction.message, removed: compaction.removed, summarized: compaction.summarized, automatic: true, messages: store.get(sessionId)?.messages || [] }
+      : null
+  });
 
   const controller = new AbortController();
   inflight.set(requestId, controller);
@@ -1564,47 +1634,7 @@ function registerIpc() {
     return true;
   });
   ipcMain.handle(CH.CHAT_SEND, (event, payload) => runChat({ sender: wrapSender(event.sender), payload }));
-  ipcMain.handle(CH.CHAT_COMPACT, async (_e, { sessionId } = {}) => {
-    const session = store.get(sessionId);
-    if (!session) throw new Error('Task not found');
-    if (sessionIsRunning(sessionId)) throw new Error('Stop the running response before compacting this task.');
-    const messages = session.messages || [];
-    if (messages.length <= 4) return { session, compacted: false, removed: 0, summarized: false };
-    let cutIndex = Math.max(1, messages.length - 2);
-    while (cutIndex > 0 && (messages[cutIndex].role !== 'user' || messages[cutIndex].goalRound)) cutIndex -= 1;
-    if (cutIndex <= 0) {
-      cutIndex = Math.max(1, messages.length - 2);
-      while (cutIndex > 0 && messages[cutIndex].role !== 'user') cutIndex -= 1;
-    }
-    if (cutIndex <= 0) return { session, compacted: false, removed: 0, summarized: false };
-    const keep = messages.slice(cutIndex);
-    const older = messages.slice(0, cutIndex);
-    const transcript = older.map((message) =>
-      (message.role === 'user' ? 'User: ' : message.role === 'assistant' ? 'Assistant: ' : 'Tool: ') +
-      String(message.content || '').replace(/\s+/g, ' ').slice(0, 3000)
-    ).join('\n\n').slice(0, 60000);
-    let summary = '';
-    const active = settings.get();
-    if (active.apiKey) {
-      try {
-        summary = await chat.send({
-          settings: { ...active, maxTokens: 1200, temperature: 0.2 },
-          messages: [{ role: 'user', content: 'Summarize this coding conversation so it can continue later. Keep decisions, files touched, errors, open questions and next steps. Be concise.\n\n' + transcript }]
-        });
-      } catch { summary = ''; }
-    }
-    const note = {
-      id: randomUUID(), role: 'user', createdAt: Date.now(),
-      content: summary
-        ? '[Conversation compacted - summary of earlier messages]\n' + String(summary).trim()
-        : '[Conversation compacted - ' + older.length + ' earlier messages removed to save context]'
-    };
-    session.messages = [note, ...keep];
-    session.updatedAt = Date.now();
-    store.save();
-    broadcastSessions();
-    return { session, compacted: true, removed: older.length, summarized: Boolean(summary) };
-  });
+  ipcMain.handle(CH.CHAT_COMPACT, async (_e, { sessionId } = {}) => compactSession(sessionId, { automatic: false }));
 
   ipcMain.handle(CH.CHAT_RETRY, (event, payload) => {
     const session = store.get(payload?.sessionId);
