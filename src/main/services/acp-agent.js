@@ -317,7 +317,7 @@ export class AcpAgent {
 
   async *run({
     kind, prompt, cwd, executable, model = '', sessionId = null, handlers = {},
-    mcpServers = [], signal, sandbox = null, sandboxEnabled = true
+    mcpServers = [], signal, sandbox = null, sandboxEnabled = true, env = {}
   }) {
     const label = kind === 'antigravity' ? 'Antigravity' : 'OpenCode';
     if (!executable) throw acpError(label + ' CLI not found. Install it or set its binary path in Settings.', 'acp_unavailable');
@@ -331,7 +331,7 @@ export class AcpAgent {
     try {
       child = this.spawnFn(wrapped.command, wrapped.args, {
         cwd,
-        env: { ...process.env, NO_COLOR: '1', TERM: 'dumb' },
+        env: { ...process.env, ...env, NO_COLOR: '1', TERM: 'dumb' },
         stdio: ['pipe', 'pipe', 'pipe']
       });
     } catch (error) {
