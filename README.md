@@ -37,6 +37,8 @@ exercised.
 | Project menu | Machine name, open the project in a detected editor, saved project scripts that run in the integrated terminal, one-click git init |
 | Home / tasks | "What can Qoder help you build in <project>?" home with suggestion cards, chats grouped under their project (collapsible, with a new-chat button per project), pinned list, per-task status, working-change indicator |
 | Terminal | Integrated terminal panel with a real shell in the workspace, capped output |
+| Context compaction | The transcript is summarised before it outgrows the window: once the last turn's usage (or a character estimate) crosses 75% of 200,000 tokens, older turns are replaced by a model-written summary and a card shows the compaction result in the thread. `/compact`, the context popover and the same card cover the manual case. |
+| Live preview | Chromium preview docked on the right (`<webview>`, sandboxed, no Node or preload) with an address bar, back/forward/reload, and open-in-browser. The guest process exists only while the panel is open: test commands run by the agent open it, and finishing the test tears the browser down again. Address defaults to `http://localhost:3000` and the last address is remembered. |
 | Automations | Create, edit, run and delete reusable prompts |
 | Sessions | Create, open, delete, auto-title, persistent history (200 chats / 1000 messages, trimmed in whole turns) |
 | Workspace | Folder picker, lazy file tree, filename search, file viewer with line numbers, "Ask about this file" context attachment |
@@ -72,7 +74,7 @@ login, telemetry or marketplace.
 | Command | Purpose |
 | --- | --- |
 | `npm start` | Run from source |
-| `npm test` | 84 unit tests (SSE, settings, sessions, workspace, markdown, chat, ACP host, MCP bridge) |
+| `npm test` | 90 unit tests (SSE, settings, sessions, workspace, markdown, chat, ACP host, MCP bridge, live preview, compaction) |
 | `npm run check` | Syntax, DOM-id, asset and script-target checks |
 | `npm run test:e2e` | 21 end-to-end checks in a real Electron window with a mock SSE model |
 | `npm run build` | Package `build/LazyCoder/` (Electron runtime + `app.asar`) |
