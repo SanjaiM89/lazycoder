@@ -39,6 +39,7 @@ export async function openSettings(options = {}) {
   let testState = null;
   let draftKey = '';
   let draftClaudeKey = '';
+  let draftOpenCodeKey = '';
   let rerendering = false;
   let closed = false;
 
@@ -136,6 +137,10 @@ export async function openSettings(options = {}) {
     const claudeKeyInput = node.querySelector('[data-field="claudeApiKey"]');
     if (claudeKeyInput) claudeKeyInput.addEventListener('input', () => { draftClaudeKey = claudeKeyInput.value; });
     if (revealClaude && claudeKeyInput) revealClaude.addEventListener('click', () => { claudeKeyInput.type = claudeKeyInput.type === 'password' ? 'text' : 'password'; revealClaude.classList.toggle('active', claudeKeyInput.type === 'text'); });
+    const revealOpenCode = node.querySelector('[data-reveal-opencode-key]');
+    const opencodeKeyInput = node.querySelector('[data-field="opencodeApiKey"]');
+    if (opencodeKeyInput) opencodeKeyInput.addEventListener('input', () => { draftOpenCodeKey = opencodeKeyInput.value; });
+    if (revealOpenCode && opencodeKeyInput) revealOpenCode.addEventListener('click', () => { opencodeKeyInput.type = opencodeKeyInput.type === 'password' ? 'text' : 'password'; revealOpenCode.classList.toggle('active', opencodeKeyInput.type === 'text'); });
     for (const card of node.querySelectorAll('[data-engine]')) {
       card.addEventListener('click', () => {
         for (const other of node.querySelectorAll('[data-engine]')) other.classList.toggle('active', other === card);
@@ -213,10 +218,11 @@ export async function openSettings(options = {}) {
         '<button type="button" class="engine-card ' + (settings.agentEngine === 'antigravity' ? 'active' : '') + '" data-engine="antigravity">' + icon('monitor', 15) + '<span><strong>Antigravity</strong><small>Drive the installed Antigravity CLI (agy) as the agent engine</small></span></button></div>' +
         '<div class="engine-extras' + ((settings.agentEngine && settings.agentEngine !== 'local') ? '' : ' is-hidden') + '" data-engine-extras>' +
         '<div class="field"><label>OpenCode model</label><input class="input mono" data-field="opencodeModel" value="' + escapeHtml(settings.opencodeModel || '') + '" placeholder="opencode/big-pickle" spellcheck="false"><small>Any model id printed by <code>opencode models</code>.</small></div>' +
+        '<div class="field"><label>OpenCode API key</label><div class="input-wrap"><input class="input mono" type="password" data-field="opencodeApiKey" value="' + escapeHtml(draftOpenCodeKey) + '" placeholder="' + (settings.hasOpenCodeApiKey ? '•••••••••••• (stored)' : 'opencode.ai/console key') + '" autocomplete="off" spellcheck="false"><button type="button" class="input-addon" data-reveal-opencode-key title="Show key">' + icon('eye', 13) + '</button></div><small>With a key, OpenCode runs hosted by LazyCoder (ACP) so its tools, permissions and goals come from this app. Without one, the installed CLI runs its own loop and its free usage.</small></div>' +
         '<div class="field"><label>Antigravity model</label><input class="input mono" data-field="antigravityModel" value="' + escapeHtml(settings.antigravityModel || '') + '" placeholder="gemini-4-hydrogen-high" spellcheck="false"><small>Any model id printed by <code>agy models</code>.</small></div>' +
         '<div class="field-row two"><div class="field"><label>Anthropic API key</label><div class="input-wrap"><input class="input mono" type="password" data-field="claudeApiKey" value="' + escapeHtml(draftClaudeKey) + '" placeholder="' + (settings.hasClaudeApiKey ? '•••••••••••• (stored)' : 'sk-ant-…') + '" autocomplete="off" spellcheck="false"><button type="button" class="input-addon" data-reveal-claude-key title="Show key">' + icon('eye', 13) + '</button></div></div>' +
         '<div class="field"><label>Claude model</label><input class="input mono" data-field="claudeModel" value="' + escapeHtml(settings.claudeModel || '') + '" placeholder="claude-sonnet-4-5" spellcheck="false"></div></div>' +
-        '<label class="switch-row"><span class="switch-copy"><strong>Host CLI engines (ACP)</strong><small>Run opencode and agy as ACP agents so file, terminal and permission actions go through this app.</small></span><span class="switch"><input type="checkbox" data-field="acpHost"' + (settings.acpHost !== false ? ' checked' : '') + '><span></span></span></label>' +
+        '<label class="switch-row"><span class="switch-copy"><strong>Host CLI engines (ACP)</strong><small>Run agy, and opencode once it has a key above, as ACP agents so file, terminal and permission actions go through this app.</small></span><span class="switch"><input type="checkbox" data-field="acpHost"' + (settings.acpHost !== false ? ' checked' : '') + '><span></span></span></label>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Sandbox commands</strong><small>Use the SDK sandbox for shell commands when the platform supports it.</small></span><span class="switch"><input type="checkbox" data-field="sandbox"' + (settings.sandbox !== false ? ' checked' : '') + '><span></span></span></label>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Subagents</strong><small>Let the agent delegate exploration and review to specialized subagents.</small></span><span class="switch"><input type="checkbox" data-field="subagents"' + (settings.subagents !== false ? ' checked' : '') + '><span></span></span></label>' +
         '</div></section>' +
@@ -273,6 +279,7 @@ export async function openSettings(options = {}) {
       patch.subagents = value('subagents') ? value('subagents').checked : settings.subagents;
       patch.acpHost = value('acpHost') ? value('acpHost').checked : settings.acpHost;
       if (value('claudeApiKey')?.value.trim()) patch.claudeApiKey = value('claudeApiKey').value.trim();
+      if (value('opencodeApiKey')?.value.trim()) patch.opencodeApiKey = value('opencodeApiKey').value.trim();
       patch.temperature = Number(value('temperature').value);
       patch.maxTokens = Number(value('maxTokens').value);
       patch.maxToolRounds = Number(value('maxToolRounds')?.value) || settings.maxToolRounds;
@@ -282,6 +289,7 @@ export async function openSettings(options = {}) {
       patch.recentModels = [...new Set([value('model').value.trim(), ...(settings.recentModels || [])])].slice(0, 8);
       if (value('apiKey')?.value.trim()) draftKey = value('apiKey').value.trim();
       if (value('claudeApiKey')?.value.trim()) draftClaudeKey = value('claudeApiKey').value.trim();
+      if (value('opencodeApiKey')?.value.trim()) draftOpenCodeKey = value('opencodeApiKey').value.trim();
     } else if (active === 'permissions') {
       const permissions = {};
       for (const input of node.querySelectorAll('[data-perm]')) permissions[input.dataset.perm] = input.checked;
@@ -307,6 +315,7 @@ export async function openSettings(options = {}) {
     if (clearKey) full.apiKey = '';
     else if (draftKey.trim()) full.apiKey = draftKey.trim();
     if (draftClaudeKey.trim()) full.claudeApiKey = draftClaudeKey.trim();
+    if (draftOpenCodeKey.trim()) full.opencodeApiKey = draftOpenCodeKey.trim();
     try {
       settings = await window.qoder.settings.update(full);
       saved = true;
