@@ -333,7 +333,11 @@ export class Composer {
         const reasoning = node.querySelector('#mp-reasoning');
         const sideModel = node.querySelector('#mp-side-model');
         const search = node.querySelector('#mp-search');
-        let selected = settings.model;
+        const currentKey = () => settings.agentEngine === 'claude' ? 'claude:' + settings.claudeModel
+          : settings.agentEngine === 'opencode' ? 'opencode:' + settings.opencodeModel
+            : settings.agentEngine === 'antigravity' ? 'antigravity:' + settings.antigravityModel
+              : 'endpoint:' + settings.model;
+        let selected = currentKey();
         let groups = [
           { id: 'endpoint', label: 'This endpoint', models: [...new Set([settings.model, ...(settings.recentModels || []), ...COMMON_MODELS].filter(Boolean))] },
           { id: 'claude', label: 'Claude Agent' + (settings.hasClaudeApiKey ? '' : ' · key required'), models: claudeModels },
@@ -341,10 +345,6 @@ export class Composer {
           { id: 'antigravity', label: 'Antigravity', models: [], note: 'The Antigravity CLI was not detected on this machine.' }
         ];
         let providerFilter = 'all';
-        const currentKey = () => settings.agentEngine === 'claude' ? 'claude:' + settings.claudeModel
-          : settings.agentEngine === 'opencode' ? 'opencode:' + settings.opencodeModel
-            : settings.agentEngine === 'antigravity' ? 'antigravity:' + settings.antigravityModel
-              : 'endpoint:' + settings.model;
         const selectedKey = () => selected.includes(':') ? selected : 'endpoint:' + selected;
         const renderReasoning = () => {
           const isEndpoint = !selected.includes(':') || selected.startsWith('endpoint:');

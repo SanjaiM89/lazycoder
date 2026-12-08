@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { $, escapeHtml, basename, languageLabel } from './ui.js';
+import { escapeHtml, basename, languageLabel } from './ui.js';
 import { confirmDialog } from './modal.js';
 import { computeDiff } from './diff.js';
 

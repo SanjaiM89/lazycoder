@@ -1,10 +1,12 @@
 // Usage collector for the Usage dashboard. Reads this app's own sessions plus
 // locally installed agent tools, without writing to any of them.
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { readAntigravityUsage } from './antigravity-usage.js';
 
 const execFileAsync = promisify(execFile);
 const HOUR_MS = 60 * 60 * 1000;
