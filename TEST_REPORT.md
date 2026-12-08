@@ -1,0 +1,213 @@
+# Test report — LazyCoder 0.6.2
+
+**Test date:** 2026-12-08
+**Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
+**Display:** `:1` (real X display; no xvfb)
+**Result:** 56/56 unit tests, 23/23 end-to-end checks, packaged-build smoke test,
+extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
+
+## 1. Commands and outcomes
+
+| Command | Result | Notes |
+| --- | --- | --- |
+| `npm test` | **56 passed, 0 failed** | ~0.2 s |
+| `npm run check` | **pass** | 56 files syntax-checked; DOM ids, assets, script targets resolve |
+| `npm run test:e2e` | **23 checks passed, 0 console/page errors** | real Electron window + local SSE server |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,094,612-byte `app.asar` (code + artwork) |
+| `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
+| `npm run package:deb` | **pass** | 89,512,760-byte `.deb` |
+| `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
+| `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
+| `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
+
+## 2. Unit tests
+
+Run with `node --test tests/unit/*.test.js`.
+
+| Suite | Tests | Coverage |
+| --- | --- | --- |
+| `sse.test.js` | 5 | chunk-split events, `[DONE]`, malformed JSON, comments/heartbeats, unterminated tail, delta extraction |
+| `settings.test.js` | 5 | defaults, encrypted key round-trip, plaintext fallback, field validation, persistence and key clearing |
+| `conversations.test.js` | 7 | create/list ordering, auto-title, title cap, message cap, update/rename/remove, corrupt-file recovery, goal lifecycle persistence |
+| `workspace.test.js` | 7 | directory ordering, skip rules, language detection, binary rejection, traversal and symlink escapes, filename search, async git state |
+| `markdown.test.js` | 10 | HTML escaping, fenced code metadata, headings/lists/quotes/inline styles, http(s)-only links, plain-text extraction |
+| `chat.test.js` | 7 | `/models` probe, auth failure, SSE streaming and request shape, JSON fallback, missing-key and HTTP errors, attachment preservation through agent rounds |
+| `antigravity-usage.test.js` | 2 | protobuf usage decoding against an in-memory SQLite conversation DB, non-conversation DB skip |
+| `claude-agent.test.js` | 3 | SDK message normalization (text, deduped tool use, tool results, result usage), permission mapping, injected-query lifecycle |
+| `sandbox.test.js` | 5 | project-root masking plan, ancestor/child roots never masked, nested masks collapse, bubblewrap argv order, disabled fallback |
+| `antigravity-agent.test.js` | 5 | `agy` stream-json parsing: conversation id, text deltas, tool start/end dedupe, normalized result usage, malformed line and failed result |
+
+Selected assertions worth noting:
+
+- Context: the chat test asserts the outbound body contains the system prompt,
+  the `File: ...` context block and the trimmed conversation history.
+- Workspace: `../...`, absolute outside paths and symlinks pointing outside the
+  root are all rejected; `src/data.bin` (NUL bytes) is not previewable.
+- Settings: the persisted file contains `apiKeyEnc` and not the raw key when the
+  encryption adapter is available; reloading decrypts correctly.
+
+## 3. End-to-end tests
+
+`tests/e2e/run-e2e.mjs` launches Electron through Playwright, points the app at
+`tests/e2e/mock-server.mjs` (an OpenAI-compatible SSE server), and drives the
+real UI. Each check below is a hard assertion; renderer page errors and console
+errors also fail the run (`"errors": []` on the last full run).
+
+| # | Check | Evidence |
+| --- | --- | --- |
+| 1 | Welcome screen → vendor sign-in notice → offline entry | `#onboarding`, `#signin-notice`, `#shell.ready` |
+| 2 | Settings: live endpoint test, draft retention across tabs, theme pick, permission switches, save | "Connected · 2 models available", 9 theme swatches, `settings.get()` state |
+| 3 | Model picker: search, model list, reasoning levels | `#mp-search`, `.mp-row`, `#mp-reasoning [data-reasoning="high"]`, saved `reasoningEffort: high` |
+| 4 | Home chat streams SSE deltas and completes | assistant message without `.streaming`, session and task row |
+| 5 | Stop a slow stream, then continue the task | `.send-btn.stop`, `.continue-btn`, "Generation stopped", next request contains "Continue from where you left off." |
+| 6 | Explorer opens a file, edit + `Ctrl+S` persists | `#context .editor-input`, "Saved" toast, file bytes |
+| 7 | Editor follows external file writes (agent or another process) without losing the cursor; clean tabs refresh in place | `.editor-input` updates after `workspace.write` |
+| 8 | Paste images with Ctrl+V twice → two distinct attachments with data URLs; sent request contains two `image_url` parts | `.attachment img` count 2, unique names, multimodal request body |
+| 9 | Agent tool call creates a file, groups tools (collapse/re-expand), shows the changes card and diff pane, then Undo restores it | `.tool-group-head` "Ran 1 tool", `.tool-card.done`, `.tool-group` open state, `#status-changes` "1 change", `.changes-card` "Edited 1 file", `.popover-change`, `.diff-table tr.add`, after Undo `0 changes` and the file is gone |
+| 10 | Goal rounds: set a goal, one continuation round, goal tool completes it, tokens recorded | `#goal-bar`, `.goal-rounds`, session goal `complete` with `roundsStarted: 1`, `goalRound` message, `usage.totalTokens > 0` |
+| 11 | Environment panel shows the workspace rows and artifact section | `.env-panel` contains "Environment", "No changes", "Commit or push", "Artifact" |
+| 12 | Project menu: host row, add a project script, run it in the terminal | `.pm-head`, `[data-pm="script"]`, saved `projectScripts`, `#terminal-output` contains `project-script-ok` |
+| 13 | Usage dashboard: opens, provider rows, range and metric switches, closes | `.usage-figure`, `#usage-range` (4), `#usage-metric` (2), cost metric starts with `$`, overlay hidden after close |
+| 14 | Terminal opens, echoes a command | `#terminal-output` contains `e2e-ok` |
+| 15 | Command palette filters and closes; quick open finds a file | `#palette-results`, Escape, `.quick-open-results [data-file]` |
+| 16 | Automations: create through the editor | `.automation-item` shows "E2E review" |
+| 17 | Notifications popover and task list | `.popover` content, `#tasks-panel` |
+| 18 | Theme toggle flips `data-theme` | `documentElement.dataset.theme` |
+| 19 | Project chat grouping: collapse/expand, right-click project menu, new chat per project, pin/unpin from header and task menu | `.project-group`, `.pm-row`, `#pinned-list`, menu closes after pinning |
+| 20 | Project binding and zoom: a chat from another project switches the workspace; agent tools run there; Ctrl+= / Ctrl+- zoom | `#ws-name`, `workspace.info().root`, tool output, `webContents.getZoomFactor()` |
+| 21 | Slash commands: `/` menu filters, `/compact` shrinks the conversation | `.slash-item` count, `[data-menu-id]`, session `messageCount` back to 3 |
+| 22 | Reasoning block and context rail: streamed reasoning renders, rail reflects usage and opens the compress popover | `.reasoning-block` "Thinking", `#context-rail-fill`, `.popover [data-compress]` |
+| 23 | Goal is inferred automatically from a task request and shown above the composer; the agent can create and complete its own goal through tools | `#goal-bar`, `#goal-objective`, session goal objective/phase/rounds |
+
+`tests/e2e/probe-auth.mjs` additionally measures the welcome screen against the
+running shipped build: card 690x446 with 12 px radius and `#222523`, 338 px copy
+column, 38 px logo, 20/32 title, 218x40 description, 216x28 sign-in pill
+`#4d9c61`, 54x28 language pill, 352 px artwork column with a 336x414 poster
+frame and a 336x382 video overlay, plus the 480 px reconstructed sign-in notice.
+The full measured table lives in `docs/RECONSTRUCTION_MAP.md`.
+
+### Reference capture of the shipped app
+
+The welcome reference was captured from the real binary, not from a screenshot
+guess. `decompiled/deb/opt/Qoder/qoder` was started on `DISPLAY=:1` with a
+temporary profile (`HOME`/`XDG_CONFIG_HOME` under `/tmp`) and
+`--remote-debugging-port`; Playwright connected over CDP and read DOM boxes and
+computed styles. No account was signed in and no network flow was used. The
+rebuild was then probed at 1360x864 and its card-relative values compared with
+the reference; all rows in the parity table agree to the pixel.
+
+
+
+- `docs/screenshots/01-welcome.png`
+- `docs/screenshots/02-settings.png`
+- `docs/screenshots/03-chat.png`
+- `docs/screenshots/04-file-viewer.png`
+- `docs/screenshots/05-review.png`
+- `docs/screenshots/06-palette.png`
+- `docs/screenshots/07-light-theme.png`
+- `docs/screenshots/08-restored.png`
+- `docs/screenshots/09-packaged.png` (written by the packaged smoke test)
+
+## 4. Packaging verification
+
+### Build
+
+`build/BUILD_INFO.json`:
+
+- product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
+- `app.asar` SHA-256 `3a3325382a40443f4d29081d5486149d67d9f7e63d22ddd355e4c61a07738a86`
+- packaged runtime `build/LazyCoder` (274 MB)
+
+The build now mirrors the whole `assets/` tree into the asar. An earlier build
+copied only `assets/icon.png`, so the packaged screenshot showed a broken
+window icon and the onboarding video/poster failed to resolve; the packaged and
+`.deb` smoke tests now wait for the rendered home screen to catch that class of
+regression.
+
+### Debian package
+
+`dist/lazycoder_0.6.2_amd64.deb`:
+
+- size 89,512,760 bytes
+- SHA-256 `2e402f067f58c373258e95b3afd74deef920f2ccb66c88db0d246c0113aabcee`
+- control: `lazycoder` `0.6.2` amd64, installed size 285,948 KB
+- layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
+  desktop entry and 512×512 icon
+- `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`
+  and launched successfully (see `tests/e2e/smoke-deb.mjs`)
+
+### Original artifact untouched
+
+`Qoder-linux-amd64.deb` still hashes to
+`29fb6bebafd9a0688ef8867e49184a8cd5118844e02dbd1020824310e61d6812`
+(318,451,792 bytes) after the whole chain was re-run.
+
+### AppImage
+
+Not produced. This host has no `appimagetool` or `mksquashfs`, so the optional
+AppImage step was skipped rather than shipping an untested image. The `.deb` and
+the portable `build/LazyCoder` directory are the tested artifacts.
+
+## 5. Coverage gaps and limitations
+
+- Window minimize/maximize/close are wired and visually present, but the E2E
+  suite does not click minimize/close (it would end the session under test).
+  Maximize state handling is exercised indirectly by window creation.
+- The mock server implements the OpenAI-compatible subset used by the app. No
+  vendor endpoint, account or license flow was contacted.
+- `safeStorage` availability is host-dependent. Unit tests cover both the
+  encrypted and plaintext fallback adapters; the E2E host may use either.
+- Extensions, marketplace, cloud agent, remote indexing and auto-update are
+  absent by design and are not tested.
+- The Claude Agent engine is covered by unit tests of its message
+  normalization, permission mapping and injected-query lifecycle
+  (`tests/unit/claude-agent.test.js`). No live Claude request was made in the
+  test suite: it would consume the account's credits and needs an API key. The
+  engine requires Claude Code to be installed on the host.
+- The project sandbox is unit-tested as a planner and exercised end-to-end by
+  the shell tool. On this host bubblewrap works with unprivileged user
+  namespaces; where bwrap is unavailable the app falls back to running the
+  engine directly. The Claude Agent SDK spawns its own executable, so it is not
+  wrapped by this sandbox; the terminal panel is deliberately not sandboxed.
+- The Antigravity engine adapter is unit-tested against event lines captured
+  from `agy` 1.5.25 and was exercised once against the real CLI
+  (`gemini-4-hydrogen-low`) outside the automated suite: it streamed text and
+  reported usage. The automation suite does not make live Antigravity calls, so
+  quota or account errors are not covered there.
+- Antigravity usage is decoded from its SQLite conversation databases with
+  `sql.js` (WASM SQLite, bundled because Electron 33 has no `node:sqlite`) and a
+  protobuf field decoder; on this machine 11 databases produced 2,873 usage
+  records with no read errors. The field mapping is a reconstruction and may
+  miss future Antigravity schema changes - errors are reported per database
+  instead of being hidden.
+- Visual checks combine screenshot review with the measured welcome-screen
+  table; there is no automated pixel-diff baseline for post-login surfaces.
+- Chat motion (tool-group expand/collapse, waiting dots, changes-card entry)
+  uses the shipped design tokens and transition curve
+  (`cubic-bezier(.4,0,.2,1)`, 150-200 ms) but was not frame-captured from the
+  vendor app, so exact animation durations beyond the measured welcome screen
+  are an approximation.
+- The original application was run only up to its signed-out welcome screen to
+  capture reference pixels. No post-login original state was observed and no
+  account, licence or auth check was bypassed; those screens are reconstructed
+  from recovered code and CSS.
+
+## 6. Re-running
+
+```bash
+npm install
+npm test
+npm run check
+npm run test:e2e
+npm run build
+npm run test:packaged
+npm run package:deb
+dpkg-deb -x dist/lazycoder_0.6.2_amd64.deb /tmp/qoder-deb-extract
+npm run test:deb
+DISPLAY=:1 node tests/e2e/capture-docs.mjs   # refresh docs screenshots
+```
+
+The E2E and smoke tests require a working `DISPLAY`. If `ELECTRON_RUN_AS_NODE`
+is set in the environment, unset it before launching Electron, or the binary
+will behave as Node instead of starting the app (every test script already
+deletes it).
