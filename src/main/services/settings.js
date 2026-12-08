@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   permissions: { read: true, write: false, commands: false },
   projectScripts: {},
   maxGoalRounds: 8,
+  maxToolRounds: 25,
   reasoningEffort: 'auto',
   agentEngine: 'local',
   claudeModel: '',
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS = {
   antigravityModel: '',
   sandbox: true,
   subagents: true,
+  acpHost: true,
   recentModels: []
 };
 
@@ -158,6 +160,11 @@ export class SettingsService {
       if (!Number.isInteger(rounds) || rounds < 1 || rounds > 50) throw new Error('Goal round limit must be 1-50');
       next.maxGoalRounds = rounds;
     }
+    if (patch.maxToolRounds !== undefined) {
+      const rounds = Number(patch.maxToolRounds);
+      if (!Number.isInteger(rounds) || rounds < 1 || rounds > 200) throw new Error('Tool round limit must be 1-200');
+      next.maxToolRounds = rounds;
+    }
     if (patch.enableTools !== undefined) next.enableTools = Boolean(patch.enableTools);
     if (patch.onboarded !== undefined) next.onboarded = Boolean(patch.onboarded);
     if (patch.profile !== undefined) {
@@ -200,6 +207,7 @@ export class SettingsService {
     if (patch.antigravityModel !== undefined) next.antigravityModel = String(patch.antigravityModel).trim().slice(0, 160);
     if (patch.sandbox !== undefined) next.sandbox = Boolean(patch.sandbox);
     if (patch.subagents !== undefined) next.subagents = Boolean(patch.subagents);
+    if (patch.acpHost !== undefined) next.acpHost = Boolean(patch.acpHost);
     this.data = next;
     this.save();
     return this.getPublic();

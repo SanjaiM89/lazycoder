@@ -36,13 +36,36 @@ test('truncates long titles to 60 characters', () => {
   assert.throws(() => store.rename(session.id, '   '), /empty/);
 });
 
-test('caps stored messages at 400', () => {
+test('caps stored messages without splitting a turn', () => {
   const store = new ConversationStore(dir());
   const session = store.create({ title: 'Long' });
-  for (let i = 0; i < 405; i += 1) store.append(session.id, { id: 'm' + i, role: 'user', content: 'msg ' + i, createdAt: i });
+  for (let i = 0; i < 600; i += 1) {
+    store.append(session.id, { id: 'u' + i, role: 'user', content: 'msg ' + i, createdAt: i });
+    store.append(session.id, { id: 'a' + i, role: 'assistant', content: 'reply ' + i, createdAt: i });
+  }
   const messages = store.get(session.id).messages;
-  assert.equal(messages.length, 400);
-  assert.equal(messages[0].content, 'msg 5');
+  assert.ok(messages.length <= 1001, 'kept ' + messages.length);
+  assert.equal(messages[0].trimNote, true);
+  assert.equal(messages[1].role, 'user');
+  assert.equal(messages.at(-1).content, 'reply 599');
+});
+
+test('selects the newest active goal for restart resume', () => {
+  const store = new ConversationStore(dir());
+  const running = store.create({ title: 'Running' });
+  store.append(running.id, { id: 'r1', role: 'user', content: 'work', createdAt: 1 });
+  store.setGoal(running.id, { objective: 'Finish the task', maxRounds: 3 });
+  const paused = store.create({ title: 'Paused' });
+  store.append(paused.id, { id: 'p1', role: 'user', content: 'work', createdAt: 2 });
+  store.setGoal(paused.id, { objective: 'Paused task', maxRounds: 3 });
+  store.updateGoal(paused.id, { phase: 'paused' });
+  const capped = store.create({ title: 'Capped' });
+  store.append(capped.id, { id: 'c1', role: 'user', content: 'work', createdAt: 3 });
+  store.setGoal(capped.id, { objective: 'Capped task', maxRounds: 1 });
+  store.updateGoal(capped.id, { roundsStarted: 1 });
+  assert.equal(store.resumeCandidate()?.id, running.id);
+  store.clearGoal(running.id);
+  assert.equal(store.resumeCandidate(), null);
 });
 
 test('updates, renames and removes sessions', () => {
@@ -82,5 +105,43 @@ test('goal lifecycle is persisted and validated', () => {
   assert.equal(store.get(session.id).goal.phase, 'complete');
   store.clearGoal(session.id);
   assert.equal(store.get(session.id).goal, null);
+});
+
+test('repairs interrupted streaming messages and running tools on load', () => {
+  const directory = dir();
+  const store = new ConversationStore(directory);
+  const session = store.create({ title: 'Interrupted' });
+  store.append(session.id, {
+    id: 'a1',
+    role: 'assistant',
+    content: 'Working...',
+    streaming: true,
+    toolCalls: [{ id: 't1', name: 'run_command', args: { command: 'sleep 10' }, status: 'running', startedAt: 100 }]
+  });
+  const reloaded = new ConversationStore(directory);
+  const msg = reloaded.get(session.id).messages[0];
+  assert.equal(msg.streaming, false);
+  assert.equal(msg.canContinue, true);
+  assert.match(msg.error, /Interrupted/);
+  assert.equal(msg.toolCalls[0].status, 'failed');
+  assert.match(msg.toolCalls[0].output, /interrupted/i);
+});
+
+test('clear resets messages, goal and bound engine session ids', () => {
+  const store = new ConversationStore(dir());
+  const session = store.create({ title: 'Used' });
+  store.append(session.id, { id: 'u1', role: 'user', content: 'hi', createdAt: 1 });
+  store.setGoal(session.id, { objective: 'Do thing', maxRounds: 3 });
+  session.claudeSessionId = 'c1';
+  session.opencodeAcpSessionId = 'o1';
+  session.antigravityAcpSessionId = 'a1';
+  store.save();
+
+  const cleared = store.clear(session.id);
+  assert.equal(cleared.messages.length, 0);
+  assert.equal(cleared.goal, null);
+  assert.equal(cleared.claudeSessionId, null);
+  assert.equal(cleared.opencodeAcpSessionId, null);
+  assert.equal(cleared.antigravityAcpSessionId, null);
 });
 

@@ -87,6 +87,11 @@ export class OpenCodeAgent {
     const binary = executable || resolveOpenCodeExecutable();
     if (!binary) throw new Error('OpenCode CLI not found. Install it or set OPENCODE_BIN.');
     if (!model) throw new Error('Choose an OpenCode model first.');
+    if (signal?.aborted) {
+      const stop = new Error('Generation stopped');
+      stop.name = 'AbortError';
+      throw stop;
+    }
     const args = ['run', '--format', 'json', '--model', model, '--archived'];
     if (sessionId) args.push('--session', sessionId);
     if (autoApprove) args.push('--auto');
@@ -96,12 +101,39 @@ export class OpenCodeAgent {
     const queue = [];
     let done = false;
     let error = null;
+    let aborted = false;
     let buffer = '';
+    let skipLine = false;
+    let killTimer = null;
+    let wakeup = null;
+    const notify = () => { const fn = wakeup; wakeup = null; fn?.(); };
     const state = { text: new Map(), tools: new Map() };
-    const push = (event) => queue.push(event);
+    const push = (event) => { queue.push(event); notify(); };
+    const killChild = () => {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }, 800);
+        killTimer.unref?.();
+      }
+    };
     child.stdout?.setEncoding?.('utf8');
     child.stdout?.on?.('data', (chunk) => {
       buffer += String(chunk);
+      if (skipLine) {
+        const nl = buffer.indexOf('\n');
+        if (nl === -1) { buffer = ''; return; }
+        buffer = buffer.slice(nl + 1);
+        skipLine = false;
+      }
+      // A CLI that emits one huge line must not grow the buffer without bound.
+      if (buffer.length > 8 * 1024 * 1024) {
+        buffer = '';
+        skipLine = true;
+        return;
+      }
       let index;
       while ((index = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, index).trim();
@@ -112,26 +144,41 @@ export class OpenCodeAgent {
     });
     let stderr = '';
     child.stderr?.setEncoding?.('utf8');
-    child.stderr?.on?.('data', (chunk) => { stderr += String(chunk).slice(0, 4000); });
-    child.on?.('error', (err) => { error = err; done = true; });
-    child.on?.('close', (code) => {
-      if (buffer.trim()) for (const event of parseOpenCodeEvent(buffer.trim(), state)) push(event);
-      if (code !== 0 && !error) error = new Error('OpenCode exited with code ' + code + (stderr ? ': ' + stderr.slice(0, 300) : ''));
+    child.stderr?.on?.('data', (chunk) => { if (stderr.length < 4000) stderr += String(chunk); });
+    child.on?.('error', (err) => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      error = err;
       done = true;
+      notify();
     });
-    const onAbort = () => { try { child.kill('SIGTERM'); } catch { /* ignore */ } };
+    child.on?.('close', (code) => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      if (!skipLine && buffer.trim()) for (const event of parseOpenCodeEvent(buffer.trim(), state)) push(event);
+      if (!aborted && code !== 0 && !error) error = new Error('OpenCode exited with code ' + code + (stderr ? ': ' + stderr.slice(0, 300) : ''));
+      done = true;
+      notify();
+    });
+    const onAbort = () => { aborted = true; killChild(); notify(); };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       while (true) {
         while (queue.length) yield queue.shift();
         if (done) break;
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await new Promise((resolve) => {
+          if (queue.length || done) { resolve(); return; }
+          wakeup = resolve;
+        });
       }
       while (queue.length) yield queue.shift();
+      if (aborted) {
+        const stop = new Error('Generation stopped');
+        stop.name = 'AbortError';
+        throw stop;
+      }
       if (error) throw error;
     } finally {
       signal?.removeEventListener('abort', onAbort);
-      if (!done) { try { child.kill('SIGTERM'); } catch { /* ignore */ } }
+      if (!done) killChild();
     }
   }
 }
