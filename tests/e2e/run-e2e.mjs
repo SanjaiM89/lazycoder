@@ -297,61 +297,15 @@ try {
   assert.match(await page.locator('.changes-card').innerText(), /reverted/);
   pass(entry);
 
-  entry = step('goal rounds and token usage');
+  entry = step('a task prompt does not set the goal by itself');
   await page.click('#new-task');
   await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
-  await page.fill('#home-composer .composer-input', 'start goal task slow stream');
+  await page.fill('#home-composer .composer-input', 'start goal task');
   await page.press('#home-composer .composer-input', 'Enter');
   await page.waitForSelector('#task-view:not(.is-hidden)', { timeout: 8000 });
-  // The goal is inferred from the request and shown above the composer, active
-  // by default so the agent keeps working through continuation rounds.
-  await page.waitForSelector('#goal-bar:not(.is-hidden)', { timeout: 5000 });
-  assert.match(await page.locator('#goal-objective').innerText(), /start goal task slow stream/i);
-  assert.equal(await page.evaluate(() => document.querySelector('#goal-bar')?.dataset.phase), 'active');
-  await page.click('#goal-edit');
-  await page.waitForSelector('#modal-root:not(.is-hidden)', { timeout: 5000 });
-  await page.fill('[data-prompt-input]', 'Ship the goal feature');
-  await page.click('[data-confirm]');
-  await page.waitForFunction(() => /Ship the goal feature/.test(document.querySelector('#goal-objective')?.textContent || ''), null, { timeout: 5000 });
-  // The continuation round calls goal_complete, which hides the goal bar.
-  await page.waitForFunction(() => document.querySelector('#goal-bar')?.classList.contains('is-hidden'), null, { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
-  const goalState = await page.evaluate(async () => {
-    const { sessions } = await window.qoder.sessions.list();
-    const session = await window.qoder.sessions.get(sessions[0].id);
-    return {
-      phase: session.goal?.phase || null,
-      rounds: session.goal?.roundsStarted ?? null,
-      hasGoalRound: session.messages.some((m) => m.goalRound),
-      tokens: session.messages.reduce((sum, m) => sum + (m.usage?.totalTokens || 0), 0)
-    };
-  });
-  assert.equal(goalState.phase, 'complete');
-  assert.equal(goalState.rounds, 1);
-  assert.equal(goalState.hasGoalRound, true);
-  assert.ok(goalState.tokens > 0);
-  await page.waitForFunction(() => (document.querySelector('#status-meter-label')?.textContent || '0') !== '0', null, { timeout: 5000 });
-  pass(entry);
-
-  entry = step('a new prompt resumes a paused goal');
-  await page.click('#new-task');
-  await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
-  await page.fill('#home-composer .composer-input', 'start goal task slow stream');
-  await page.press('#home-composer .composer-input', 'Enter');
-  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'active', null, { timeout: 8000 });
-  // Pause while the first round streams: it is not a goal round, so it keeps
-  // running and the goal loop stops when it ends.
-  await page.click('#goal-toggle');
-  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'paused', null, { timeout: 5000 });
-  await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
-  await page.fill('#task-composer .composer-input', 'Implement the pages');
-  await page.press('#task-composer .composer-input', 'Enter');
-  // The prompt reconciles the goal: active again, objective refreshed.
-  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'active', null, { timeout: 8000 });
-  assert.match(await page.locator('#goal-objective').innerText(), /Implement the pages/i);
-  // Its continuation round completes it through the goal tool.
-  await page.waitForFunction(() => document.querySelector('#goal-bar')?.classList.contains('is-hidden'), null, { timeout: 30000 });
-  await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
+  // The goal comes from the agent, not from copying the prompt into the bar.
+  assert.equal(await page.locator('#goal-bar:not(.is-hidden)').count(), 0, 'the prompt is not the goal');
   pass(entry);
 
   entry = step('agent creates its own goal');
@@ -559,8 +513,8 @@ try {
     const list = await window.qoder.sessions.list();
     return list.sessions.find((session) => session.title.includes('compact me'))?.messageCount;
   });
-  // The note, the last exchange, and the continuation message of the active goal.
-  assert.equal(compactedCount, 4);
+  // The note plus the last exchange.
+  assert.equal(compactedCount, 3);
   pass(entry);
 
   entry = step('resumes an interrupted goal after restart');
