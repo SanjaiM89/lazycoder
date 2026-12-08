@@ -1801,6 +1801,10 @@ button.composer-stat:hover { background: var(--bg-hover); color: var(--text-prim
 .working-line { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text-tertiary); font-size: 12px; line-height: 20px; }
 .working-spinner { width: 9px; height: 9px; flex: none; border: 1.5px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: spin .8s linear infinite; }
 .working-text { font-variant-numeric: tabular-nums; }
+.worked-line { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text-tertiary); font-size: 12px; line-height: 20px; }
+.worked-icon { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex: none; color: var(--text-secondary); }
+.worked-icon svg { width: 10px; height: 10px; }
+.worked-text { font-variant-numeric: tabular-nums; }
 
 /* ---------- slash command menu ---------- */
 .composer { position: relative; }

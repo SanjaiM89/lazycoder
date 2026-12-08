@@ -3,19 +3,19 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 56/56 unit tests, 23/23 end-to-end checks, packaged-build smoke test,
+**Result:** 92/92 unit tests, 24/24 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **56 passed, 0 failed** | ~0.2 s |
-| `npm run check` | **pass** | 56 files syntax-checked; DOM ids, assets, script targets resolve |
-| `npm run test:e2e` | **23 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,094,612-byte `app.asar` (code + artwork) |
+| `npm test` | **92 passed, 0 failed** | ~0.3 s |
+| `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
+| `npm run test:e2e` | **24 checks passed, 0 console/page errors** | real Electron window + local SSE server |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,225,470-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
-| `npm run package:deb` | **pass** | 89,512,760-byte `.deb` |
+| `npm run package:deb` | **pass** | 89,542,720-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
 | `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
 | `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
@@ -27,15 +27,22 @@ Run with `node --test tests/unit/*.test.js`.
 | Suite | Tests | Coverage |
 | --- | --- | --- |
 | `sse.test.js` | 5 | chunk-split events, `[DONE]`, malformed JSON, comments/heartbeats, unterminated tail, delta extraction |
-| `settings.test.js` | 5 | defaults, encrypted key round-trip, plaintext fallback, field validation, persistence and key clearing |
-| `conversations.test.js` | 7 | create/list ordering, auto-title, title cap, message cap, update/rename/remove, corrupt-file recovery, goal lifecycle persistence |
-| `workspace.test.js` | 7 | directory ordering, skip rules, language detection, binary rejection, traversal and symlink escapes, filename search, async git state |
+| `settings.test.js` | 6 | defaults, encrypted key round-trip, plaintext fallback, field validation, persistence and key clearing |
+| `conversations.test.js` | 11 | create/list ordering, auto-title, title cap, message cap, update/rename/remove, corrupt-file recovery, goal lifecycle persistence, no-op rewrite keeps the recorded change |
+| `workspace.test.js` | 8 | directory ordering, skip rules, language detection, binary rejection, traversal and symlink escapes, filename search, async git state |
 | `markdown.test.js` | 10 | HTML escaping, fenced code metadata, headings/lists/quotes/inline styles, http(s)-only links, plain-text extraction |
-| `chat.test.js` | 7 | `/models` probe, auth failure, SSE streaming and request shape, JSON fallback, missing-key and HTTP errors, attachment preservation through agent rounds |
+| `chat.test.js` | 14 | `/models` probe, auth failure, SSE streaming and request shape, JSON fallback, missing-key and HTTP errors, attachment preservation through agent rounds |
+| `compaction.test.js` | 4 | context size from provider usage and character fallback, auto-compaction threshold, cut index keeps recent turns |
+| `diff.test.js` | 2 | additions/deletions and the LCS matrix budget fallback |
+| `mcp-tools.test.js` | 2 | MCP bridge exposes the app tools and runs calls through the executor, rejects an unknown token |
+| `preview.test.js` | 2 | test commands trigger the live preview, addresses default to http and reject other schemes |
+| `usage.test.js` | 2 | session usage aggregation, Antigravity candidate roots |
+| `acp-agent.test.js` | 7 | ACP text streaming and file/tool handoff, missing CLI, aborted turn, permission option mapping, update pairing |
 | `antigravity-usage.test.js` | 2 | protobuf usage decoding against an in-memory SQLite conversation DB, non-conversation DB skip |
 | `claude-agent.test.js` | 3 | SDK message normalization (text, deduped tool use, tool results, result usage), permission mapping, injected-query lifecycle |
-| `sandbox.test.js` | 5 | project-root masking plan, ancestor/child roots never masked, nested masks collapse, bubblewrap argv order, disabled fallback |
+| `sandbox.test.js` | 6 | project-root masking plan, ancestor/child roots never masked, nested masks collapse, bubblewrap argv order, disabled fallback |
 | `antigravity-agent.test.js` | 5 | `agy` stream-json parsing: conversation id, text deltas, tool start/end dedupe, normalized result usage, malformed line and failed result |
+| `opencode-agent.test.js` | 3 | nested provider error message, flat error fallbacks, turn ends on CLI exit when a grandchild keeps stdout open |
 
 Selected assertions worth noting:
 
@@ -64,7 +71,7 @@ errors also fail the run (`"errors": []` on the last full run).
 | 7 | Editor follows external file writes (agent or another process) without losing the cursor; clean tabs refresh in place | `.editor-input` updates after `workspace.write` |
 | 8 | Paste images with Ctrl+V twice → two distinct attachments with data URLs; sent request contains two `image_url` parts | `.attachment img` count 2, unique names, multimodal request body |
 | 9 | Agent tool call creates a file, groups tools (collapse/re-expand), shows the changes card and diff pane, then Undo restores it | `.tool-group-head` "Ran 1 tool", `.tool-card.done`, `.tool-group` open state, `#status-changes` "1 change", `.changes-card` "Edited 1 file", `.popover-change`, `.diff-table tr.add`, after Undo `0 changes` and the file is gone |
-| 10 | Goal rounds: set a goal, one continuation round, goal tool completes it, tokens recorded | `#goal-bar`, `.goal-rounds`, session goal `complete` with `roundsStarted: 1`, `goalRound` message, `usage.totalTokens > 0` |
+| 10 | Goal rounds: an inferred goal starts active, its objective is edited, one continuation round runs and the goal tool completes it, tokens recorded | `#goal-bar` phase `active`, `.goal-rounds`, session goal `complete` with `roundsStarted: 1`, `goalRound` message, `usage.totalTokens > 0` |
 | 11 | Environment panel shows the workspace rows and artifact section | `.env-panel` contains "Environment", "No changes", "Commit or push", "Artifact" |
 | 12 | Project menu: host row, add a project script, run it in the terminal | `.pm-head`, `[data-pm="script"]`, saved `projectScripts`, `#terminal-output` contains `project-script-ok` |
 | 13 | Usage dashboard: opens, provider rows, range and metric switches, closes | `.usage-figure`, `#usage-range` (4), `#usage-metric` (2), cost metric starts with `$`, overlay hidden after close |
@@ -75,9 +82,9 @@ errors also fail the run (`"errors": []` on the last full run).
 | 18 | Theme toggle flips `data-theme` | `documentElement.dataset.theme` |
 | 19 | Project chat grouping: collapse/expand, right-click project menu, new chat per project, pin/unpin from header and task menu | `.project-group`, `.pm-row`, `#pinned-list`, menu closes after pinning |
 | 20 | Project binding and zoom: a chat from another project switches the workspace; agent tools run there; Ctrl+= / Ctrl+- zoom | `#ws-name`, `workspace.info().root`, tool output, `webContents.getZoomFactor()` |
-| 21 | Slash commands: `/` menu filters, `/compact` shrinks the conversation | `.slash-item` count, `[data-menu-id]`, session `messageCount` back to 3 |
+| 21 | Slash commands: `/` menu filters, `/compact` shrinks the conversation | `.slash-item` count, `[data-menu-id]`, session `messageCount` 4 after compaction |
 | 22 | Reasoning block and context rail: streamed reasoning renders, rail reflects usage and opens the compress popover | `.reasoning-block` "Thinking", `#context-rail-fill`, `.popover [data-compress]` |
-| 23 | Goal is inferred automatically from a task request and shown above the composer; the agent can create and complete its own goal through tools | `#goal-bar`, `#goal-objective`, session goal objective/phase/rounds |
+| 23 | Goal is inferred automatically from a task request, starts active above the composer, and the agent can create and complete its own goal through tools | `#goal-bar`, `#goal-objective`, session goal objective/phase/rounds |
 
 `tests/e2e/probe-auth.mjs` additionally measures the welcome screen against the
 running shipped build: card 690x446 with 12 px radius and `#222523`, 338 px copy
@@ -115,8 +122,8 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `3a3325382a40443f4d29081d5486149d67d9f7e63d22ddd355e4c61a07738a86`
-- packaged runtime `build/LazyCoder` (274 MB)
+- `app.asar` SHA-256 `20d6d7824c0b3e1abec37993ab50a4b540d97fe2ef3ccd20f1ccb927d8bb2f3f`
+- packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
 copied only `assets/icon.png`, so the packaged screenshot showed a broken
@@ -128,9 +135,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,512,760 bytes
-- SHA-256 `2e402f067f58c373258e95b3afd74deef920f2ccb66c88db0d246c0113aabcee`
-- control: `lazycoder` `0.6.2` amd64, installed size 285,948 KB
+- size 89,542,720 bytes
+- SHA-256 `8367f982a4142421342f7cf38b8798843c6ab370b9fc626cfc4829529b36b258`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,076 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`

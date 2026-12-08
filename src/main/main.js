@@ -487,8 +487,8 @@ function goalRoundPrompt(goal) {
 
 
 // A message that asks for an outcome (rather than a question or greeting) gets
-// a goal automatically, shown above the composer. It starts paused: the user
-// (or the agent through update_goal) resumes it to enable continuation rounds.
+// a goal automatically, shown above the composer. It starts active so the agent
+// keeps working through continuation rounds until it completes the goal.
 function looksLikeTask(text) {
   const value = String(text || '').trim();
   if (value.length < 10 || value.startsWith('/') || value.endsWith('?')) return false;
@@ -653,10 +653,8 @@ async function runChat({ sender, payload, existingUserId = null }) {
         objective: autoGoalObjective(text),
         maxRounds: Math.max(1, Math.min(50, Number(settings.get().maxGoalRounds) || 8))
       });
-      const paused = store.updateGoal(sessionId, { phase: 'paused' });
-      sender.send(CH.EV_GOAL, { sessionId, goal: paused });
+      sender.send(CH.EV_GOAL, { sessionId, goal });
       broadcastSessions();
-      void goal;
     } catch { /* a goal is optional */ }
   }
 

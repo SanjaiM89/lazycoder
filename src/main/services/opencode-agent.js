@@ -184,12 +184,27 @@ export class OpenCodeAgent {
       done = true;
       notify();
     });
-    child.on?.('close', (code) => {
+    // The CLI can exit while a process it started (a dev server) still holds
+    // its stdout pipe open, so 'close' may never fire. Treat 'exit' as the end
+    // of the turn and give the pipe a short grace period to flush.
+    let drainTimer = null;
+    const finish = (code) => {
+      if (done) return;
       if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       if (!skipLine && buffer.trim()) for (const event of parseOpenCodeEvent(buffer.trim(), state)) push(event);
+      buffer = '';
       if (!aborted && code !== 0 && !error) error = new Error('OpenCode exited with code ' + code + (stderr ? ': ' + stderr.slice(0, 300) : ''));
       done = true;
+      try { child.stdout?.destroy?.(); } catch { /* pipe already gone */ }
       notify();
+    };
+    child.on?.('exit', (code) => {
+      if (done || drainTimer) return;
+      drainTimer = setTimeout(() => { drainTimer = null; finish(code); }, 250);
+    });
+    child.on?.('close', (code) => {
+      if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
+      finish(code);
     });
     const onAbort = () => { aborted = true; killChild(); notify(); };
     signal?.addEventListener('abort', onAbort, { once: true });
