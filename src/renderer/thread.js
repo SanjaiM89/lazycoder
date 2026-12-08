@@ -151,7 +151,7 @@ export function renderTools(toolCalls) {
 export function renderTool(tool) {
   const card = document.createElement('div');
   const running = tool.status === 'running';
-  const failed = !running && /"error"|Error:|failed/i.test(String(tool.output || ''));
+  const failed = !running && (tool.status === 'failed' || (tool.status !== 'done' && /"error"|Error:|failed/i.test(String(tool.output || ''))));
   card.className = 'tool-card ' + (running ? 'running' : 'done') + (failed ? ' failed' : '');
   card.dataset.toolId = tool.id || '';
   const arg = tool.args?.path || tool.args?.query || tool.args?.command || tool.args?.pattern || '';
@@ -188,10 +188,6 @@ export function renderTool(tool) {
     card.appendChild(details);
   }
   return card;
-}
-
-function toolIcon(name) {
-  return ({ list_files: 'folder', read_file: 'eye', search_files: 'search', write_file: 'edit', run_command: 'terminal' })[name] || 'cpu';
 }
 
 function renderUsagePill(usage, timing) {
@@ -394,7 +390,9 @@ function updateToolStack(host, tools) {
 }
 
 function updateToolCard(card, tool) {
-  const signature = [tool.status, String(tool.output || '').length, Object.keys(tool.args || {}).length].join(':');
+  const arg = tool.args?.path || tool.args?.query || tool.args?.command || tool.args?.pattern || '';
+  const output = String(tool.output || '');
+  const signature = [tool.name || '', tool.status || '', String(arg).slice(0, 76), Boolean(tool.diff), output.length, output.slice(0, 64), Object.keys(tool.args || {}).length].join(':');
   if (card.dataset.signature === signature) return;
   card.dataset.signature = signature;
   const fresh = renderTool(tool);
