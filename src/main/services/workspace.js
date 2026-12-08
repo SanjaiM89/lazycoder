@@ -11,6 +11,11 @@ const MAX_ENTRIES = 800;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SEARCH_RESULTS = 300;
 const MAX_SEARCH_FILES = 2500;
+// A turn snapshot keeps small text files in memory so engine-side writes (the
+// CLI owns its own file tools) can still be diffed afterwards.
+const MAX_SNAPSHOT_FILES = 4000;
+const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
+const MAX_DETECTED_CHANGES = 40;
 
 const LANGUAGES = {
   '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jsx': 'jsx',
@@ -35,6 +40,27 @@ export function languageOf(file) {
 function isProbablyBinary(buffer) {
   const sample = buffer.subarray(0, Math.min(buffer.length, 8000));
   return sample.includes(0);
+}
+
+// Walk every file the explorer would show, skipping the same heavy directories.
+async function* walkWorkspaceFiles(root) {
+  const queue = [root];
+  while (queue.length) {
+    const dir = queue.shift();
+    let dirents;
+    try { dirents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const dirent of dirents) {
+      if (dirent.name === '.git') continue;
+      if (dirent.isDirectory() && SKIP_DIRS.has(dirent.name)) continue;
+      if (dirent.isSymbolicLink()) continue;
+      const abs = path.join(dir, dirent.name);
+      let stat;
+      try { stat = await fsp.stat(abs); } catch { continue; }
+      if (stat.isDirectory()) { queue.push(abs); continue; }
+      if (!stat.isFile()) continue;
+      yield { abs, rel: path.relative(root, abs).split(path.sep).join('/'), stat };
+    }
+  }
 }
 
 export class WorkspaceService {
@@ -235,6 +261,59 @@ export class WorkspaceService {
       }
     }
     return results;
+  }
+
+  /**
+   * Capture the workspace before a turn: metadata for every file plus the text
+   * of files that fit the memory budget. Engines that run their own file tools
+   * write behind the app's back; diffing against this snapshot afterwards lets
+   * the changes card and diff pane stay accurate.
+   */
+  async snapshot() {
+    if (!this.root) return null;
+    const files = new Map();
+    let budget = MAX_SNAPSHOT_BYTES;
+    for await (const file of walkWorkspaceFiles(this.root)) {
+      if (files.size >= MAX_SNAPSHOT_FILES) break;
+      const entry = { mtime: file.stat.mtimeMs, size: file.stat.size, content: null };
+      if (file.stat.size <= MAX_FILE_BYTES && file.stat.size <= budget) {
+        try {
+          const buffer = await fsp.readFile(file.abs);
+          if (!isProbablyBinary(buffer)) {
+            entry.content = buffer.toString('utf8');
+            budget -= buffer.length;
+          }
+        } catch { /* unreadable file */ }
+      }
+      files.set(file.rel, entry);
+    }
+    return { root: this.root, files };
+  }
+
+  /** Changes (content diffs) between a snapshot and the workspace now. */
+  async diffSince(snapshot) {
+    if (!snapshot || snapshot.root !== this.root) return [];
+    const changes = [];
+    const seen = new Set();
+    for await (const file of walkWorkspaceFiles(this.root)) {
+      seen.add(file.rel);
+      const before = snapshot.files.get(file.rel);
+      if (before && before.mtime === file.stat.mtimeMs && before.size === file.stat.size) continue;
+      let buffer;
+      try { buffer = await fsp.readFile(file.abs); } catch { continue; }
+      if (buffer.length > MAX_FILE_BYTES || isProbablyBinary(buffer)) continue;
+      const after = buffer.toString('utf8');
+      const prior = before?.content ?? '';
+      if (prior === after) continue;
+      changes.push({ path: file.rel, before: prior, after, created: !before });
+      if (changes.length >= MAX_DETECTED_CHANGES) return changes;
+    }
+    for (const [rel, entry] of snapshot.files) {
+      if (seen.has(rel) || entry.content === null) continue;
+      changes.push({ path: rel, before: entry.content, after: '', created: false, deleted: true });
+      if (changes.length >= MAX_DETECTED_CHANGES) break;
+    }
+    return changes;
   }
 
   async git() {

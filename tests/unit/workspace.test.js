@@ -79,6 +79,34 @@ test('reports git state asynchronously and tolerates a non-repository', async ()
   assert.equal(await new WorkspaceService().git(), null);
 });
 
+test('snapshot diff detects engine-side writes, creations and deletions', async () => {
+  const root = makeTree();
+  const ws = new WorkspaceService(root);
+  const snapshot = await ws.snapshot();
+  assert.ok(snapshot.files.has('src/math.js'));
+  assert.ok(!snapshot.files.has('node_modules/skip.js'), 'ignored directories are not snapshot');
+
+  fs.writeFileSync(path.join(root, 'src', 'math.js'), 'export const add = (a, b) => b + a;\n');
+  fs.writeFileSync(path.join(root, 'src', 'new.js'), 'export const fresh = true;\n');
+  fs.unlinkSync(path.join(root, 'README.md'));
+
+  const changes = await ws.diffSince(snapshot);
+  const byPath = new Map(changes.map((change) => [change.path, change]));
+  assert.equal(byPath.get('src/math.js').before, 'export const add = (a, b) => a + b;\n');
+  assert.equal(byPath.get('src/math.js').created, false);
+  assert.equal(byPath.get('src/new.js').created, true);
+  assert.equal(byPath.get('src/new.js').before, '');
+  assert.equal(byPath.get('README.md').deleted, true);
+  assert.equal(byPath.get('README.md').after, '');
+  assert.equal(byPath.get('src/data.bin'), undefined, 'binary files are skipped');
+
+  // Nothing changes between two snapshots taken back to back.
+  const quiet = await ws.snapshot();
+  assert.deepEqual(await ws.diffSince(quiet), []);
+  // A snapshot from another workspace is not comparable.
+  assert.deepEqual(await ws.diffSince({ root: '/elsewhere', files: new Map() }), []);
+});
+
 test('list omits symlinks pointing outside the workspace and write rejects root target', async () => {
   const root = makeTree();
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'qoder-out-'));
