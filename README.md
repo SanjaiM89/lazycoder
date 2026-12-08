@@ -72,7 +72,7 @@ login, telemetry or marketplace.
 | Command | Purpose |
 | --- | --- |
 | `npm start` | Run from source |
-| `npm test` | 82 unit tests (SSE, settings, sessions, workspace, markdown, chat, ACP host, MCP bridge) |
+| `npm test` | 84 unit tests (SSE, settings, sessions, workspace, markdown, chat, ACP host, MCP bridge) |
 | `npm run check` | Syntax, DOM-id, asset and script-target checks |
 | `npm run test:e2e` | 21 end-to-end checks in a real Electron window with a mock SSE model |
 | `npm run build` | Package `build/LazyCoder/` (Electron runtime + `app.asar`) |

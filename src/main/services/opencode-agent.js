@@ -7,6 +7,39 @@ import path from 'node:path';
 import { normalizeUsage } from '../../shared/tokens.js';
 import { sandboxCommand } from './sandbox.js';
 
+/**
+ * Build a readable message from an OpenCode `error` event. The CLI nests the
+ * provider message under `error.data.message`, while other versions report a
+ * flat `error.message`, a top-level `message`, or only an error name. Falling
+ * back to a generic label hides why the turn failed (for example a rate limit).
+ */
+export function openCodeErrorMessage(event = {}) {
+  const part = event.part || {};
+  const error = event.error;
+  const data = error && typeof error === 'object' ? error.data : null;
+  if (typeof error === 'string' && error.trim()) return error.trim().slice(0, 500);
+  const firstText = (...values) => {
+    for (const value of values) {
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return '';
+  };
+  const detail = firstText(
+    typeof data === 'string' ? data : '',
+    data?.message,
+    data?.responseBody,
+    error?.message,
+    event.message,
+    part.message,
+    part.state?.error && typeof part.state.error === 'object' ? part.state.error.message : part.state?.error
+  );
+  if (detail) return detail.slice(0, 500);
+  const name = firstText(error?.name, error?.type);
+  const status = Number(data?.statusCode ?? error?.statusCode);
+  if (name) return (name + (Number.isFinite(status) ? ' (HTTP ' + status + ')' : '')).slice(0, 500);
+  return 'OpenCode reported an error without details';
+}
+
 /** Parse one JSONL line from `opencode run --format json`. Exported for tests. */
 export function parseOpenCodeEvent(line, state = { text: new Map(), tools: new Map() }) {
   let event;
@@ -59,7 +92,7 @@ export function parseOpenCodeEvent(line, state = { text: new Map(), tools: new M
     });
     if (usage) events.push({ type: 'usage', usage });
   } else if (event.type === 'error') {
-    events.push({ type: 'error', message: String(part.message || event.message || 'OpenCode error').slice(0, 500) });
+    events.push({ type: 'error', message: openCodeErrorMessage(event) });
   }
   return events;
 }

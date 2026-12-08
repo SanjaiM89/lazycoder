@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseOpenCodeEvent, openCodeErrorMessage } from '../../src/main/services/opencode-agent.js';
+
+// Captured shape from `opencode run --format json`: the provider message is
+// nested under error.data.message, not on part.message or event.message.
+const NESTED_ERROR = JSON.stringify({
+  type: 'error',
+  timestamp: 1767036065000,
+  sessionID: 'ses_494719016ffe85dkDMj0FPRbHK',
+  error: {
+    name: 'APIError',
+    data: {
+      message: 'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.',
+      statusCode: 429,
+      isRetryable: true
+    }
+  }
+});
+
+test('opencode surfaces the provider message nested under error.data', () => {
+  assert.deepEqual(parseOpenCodeEvent(NESTED_ERROR), [
+    { type: 'session', sessionId: 'ses_494719016ffe85dkDMj0FPRbHK' },
+    { type: 'error', message: 'Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.' }
+  ]);
+});
+
+test('opencode falls back to flat messages, error names and status codes', () => {
+  assert.equal(
+    openCodeErrorMessage({ type: 'error', error: { type: 'unknown', message: 'Model not found: foo' } }),
+    'Model not found: foo'
+  );
+  assert.equal(
+    openCodeErrorMessage({ type: 'error', error: { name: 'APIError', data: { statusCode: 401 } } }),
+    'APIError (HTTP 401)'
+  );
+  assert.equal(openCodeErrorMessage({ type: 'error' }), 'OpenCode reported an error without details');
+  assert.equal(openCodeErrorMessage({ type: 'error', error: 'Connect a provider to keep going.' }), 'Connect a provider to keep going.');
+  assert.equal(
+    openCodeErrorMessage({ type: 'error', part: { state: { error: { message: 'Tool failed: command not found' } } } }),
+    'Tool failed: command not found'
+  );
+});
