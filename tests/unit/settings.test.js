@@ -19,7 +19,7 @@ function tmpdir() {
 
 test('starts with defaults and no key', () => {
   const service = new SettingsService(tmpdir(), fakeSecret());
-  assert.deepEqual(service.getPublic(), { ...DEFAULT_SETTINGS, hasApiKey: false, hasClaudeApiKey: false, encryptionAvailable: true });
+  assert.deepEqual(service.getPublic(), { ...DEFAULT_SETTINGS, hasApiKey: false, hasClaudeApiKey: false, hasOpenCodeApiKey: false, encryptionAvailable: true });
 });
 
 test('stores an encrypted key and never returns it publicly', () => {
@@ -45,6 +45,21 @@ test('falls back to plaintext when encryption is unavailable', () => {
   assert.ok(raw.includes('apiKeyPlain'));
   const reloaded = new SettingsService(dir, { available: () => false });
   assert.equal(reloaded.get().apiKey, 'plain-key');
+});
+
+test('stores an OpenCode API key encrypted and reports it publicly as a flag', () => {
+  const dir = tmpdir();
+  const service = new SettingsService(dir, fakeSecret());
+  const pub = service.update({ opencodeApiKey: 'oc-test-123' });
+  assert.equal(pub.hasOpenCodeApiKey, true);
+  assert.equal(pub.opencodeApiKey, undefined);
+  const raw = fs.readFileSync(path.join(dir, 'settings.json'), 'utf8');
+  assert.ok(raw.includes('opencodeApiKeyEnc'));
+  assert.ok(!raw.includes('oc-test-123'));
+
+  const reloaded = new SettingsService(dir, fakeSecret());
+  assert.equal(reloaded.get().opencodeApiKey, 'oc-test-123');
+  assert.equal(reloaded.update({ opencodeApiKey: '' }).hasOpenCodeApiKey, false);
 });
 
 test('validates settings fields', () => {
