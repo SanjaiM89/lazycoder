@@ -1229,7 +1229,14 @@ class App {
     if (!ok) return;
     try {
       await window.qoder.sessions.clear(id);
-      if (this.activeSession?.id === id) { this.activeSession = await window.qoder.sessions.get(id); this.renderActiveThread(); }
+      if (this.activeSession?.id === id) {
+        this.activeSession = await window.qoder.sessions.get(id);
+        this.renderActiveThread();
+        this.renderGoal(this.activeSession?.goal || null);
+        this.populateTaskHeader();
+        this.explorer?.setChanged([]);
+        this.updateStatus();
+      }
       toast('Conversation cleared', 'success', { timeout: 1200 });
     } catch (error) { toast(error.message, 'error'); }
   }

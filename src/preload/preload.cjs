@@ -19,7 +19,7 @@ contextBridge.exposeInMainWorld('qoder', {
     pasteImage: () => invoke(CH.APP_PASTE_IMAGE),
     showItem: (target) => invoke(CH.APP_SHOW_ITEM, target),
     openInEditor: (editorId) => invoke(CH.APP_OPEN_IN_EDITOR, editorId),
-    detectedModels: () => invoke(CH.APP_DETECTED_MODELS)
+    detectedModels: (provider) => invoke(CH.APP_DETECTED_MODELS, provider)
   },
   settings: {
     get: () => invoke(CH.SETTINGS_GET),

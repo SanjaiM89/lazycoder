@@ -20,13 +20,12 @@ export class TerminalManager {
     const terminalId = id || randomUUID();
     const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', QODER_TERMINAL: '1' };
     delete env.ELECTRON_RUN_AS_NODE;
+    const spawnOpts = { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' };
     let child;
     try {
-      child = spawn('script', ['-qfec', 'exec /bin/bash --noprofile --norc -i', '/dev/null'], {
-        cwd, env, stdio: ['pipe', 'pipe', 'pipe']
-      });
+      child = spawn('script', ['-qfec', 'exec /bin/bash --noprofile --norc -i', '/dev/null'], spawnOpts);
     } catch {
-      child = spawn('/bin/bash', ['--noprofile', '--norc', '-i'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn('/bin/bash', ['--noprofile', '--norc', '-i'], spawnOpts);
     }
     const session = { id: terminalId, child, cwd, startedAt: Date.now(), buffer: '' };
     this.sessions.set(terminalId, session);
@@ -64,8 +63,15 @@ export class TerminalManager {
     const session = this.sessions.get(id);
     if (!session) return false;
     this.sessions.delete(id);
-    try { session.child.kill('SIGTERM'); } catch { /* already gone */ }
-    setTimeout(() => { try { session.child.kill('SIGKILL'); } catch { /* gone */ } }, 800).unref?.();
+    try { session.child.stdin?.end(); } catch { /* already closed */ }
+    const killSignal = (sig) => {
+      if (process.platform !== 'win32' && session.child.pid) {
+        try { process.kill(-session.child.pid, sig); return; } catch { /* fallback below */ }
+      }
+      try { session.child.kill(sig); } catch { /* already gone */ }
+    };
+    killSignal('SIGTERM');
+    setTimeout(() => killSignal('SIGKILL'), 800).unref?.();
     return true;
   }
 
