@@ -28,7 +28,13 @@ export async function startMockModel() {
     const lastUserIndex = body.messages.map((m) => m.role).lastIndexOf('user');
     const hasToolResult = body.messages.slice(lastUserIndex + 1).some((m) => m.role === 'tool');
     let forcedTool = null;
-    if (!hasToolResult && /create file/i.test(text)) {
+    // A continuation round is recognized first: its prompt embeds the goal
+    // objective, which can contain words like "create file" from the original
+    // request and must not replay that tool. Only a real goal-round prompt
+    // starts with the marker - a summary prompt may quote one in its transcript.
+    if (!hasToolResult && /^<goal_round>/.test(text)) {
+      forcedTool = { name: 'goal_complete', arguments: { summary: 'Mock goal finished.' } };
+    } else if (!hasToolResult && /create file/i.test(text)) {
       forcedTool = { name: 'write_file', arguments: { path: 'src/tool-created.js', content: 'export const createdByTool = true;\n' } };
     } else if (!hasToolResult && /run command/i.test(text)) {
       forcedTool = { name: 'run_command', arguments: { command: 'printf tool-ok', cwd: '.' } };
@@ -38,8 +44,6 @@ export async function startMockModel() {
       forcedTool = { name: 'create_goal', arguments: { objective: 'Agent-set objective', max_rounds: 1 } };
     } else if (!hasToolResult && /ask write/i.test(text)) {
       forcedTool = { name: 'write_file', arguments: { path: 'src/ask-should-not-write.js', content: 'nope' } };
-    } else if (!hasToolResult && /Continue toward the goal/i.test(text)) {
-      forcedTool = { name: 'goal_complete', arguments: { summary: 'Mock goal finished.' } };
     }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     if (/reason please/i.test(text)) {

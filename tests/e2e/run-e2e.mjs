@@ -266,6 +266,9 @@ try {
   await page.click('.tool-group-head');
   assert.equal(await page.evaluate(() => document.querySelector('.tool-group').open), true);
   await page.waitForFunction(() => /Created src\/tool-created\.js/.test(document.querySelector('.task-view:not(.is-hidden) .message.assistant')?.innerText || ''), null, { timeout: 12000 });
+  // An active goal continues in another round after the first answer; settle
+  // the turn before poking at the finished transcript.
+  await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
   const blockOrder = await page.evaluate(() => {
     const messages = [...document.querySelectorAll('.task-view:not(.is-hidden) .message.assistant')];
     const content = messages.at(-1)?.querySelector('.msg-content');
@@ -297,22 +300,20 @@ try {
   entry = step('goal rounds and token usage');
   await page.click('#new-task');
   await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
-  await page.fill('#home-composer .composer-input', 'start goal task');
+  await page.fill('#home-composer .composer-input', 'start goal task slow stream');
   await page.press('#home-composer .composer-input', 'Enter');
   await page.waitForSelector('#task-view:not(.is-hidden)', { timeout: 8000 });
-  await page.waitForFunction(() => !document.querySelector('#task-view .message.assistant.streaming'), null, { timeout: 15000 });
-  // The goal is inferred from the request and shown above the composer, paused.
+  // The goal is inferred from the request and shown above the composer, active
+  // by default so the agent keeps working through continuation rounds.
   await page.waitForSelector('#goal-bar:not(.is-hidden)', { timeout: 5000 });
-  assert.match(await page.locator('#goal-objective').innerText(), /start goal task/i);
+  assert.match(await page.locator('#goal-objective').innerText(), /start goal task slow stream/i);
+  assert.equal(await page.evaluate(() => document.querySelector('#goal-bar')?.dataset.phase), 'active');
   await page.click('#goal-edit');
   await page.waitForSelector('#modal-root:not(.is-hidden)', { timeout: 5000 });
   await page.fill('[data-prompt-input]', 'Ship the goal feature');
   await page.click('[data-confirm]');
   await page.waitForFunction(() => /Ship the goal feature/.test(document.querySelector('#goal-objective')?.textContent || ''), null, { timeout: 5000 });
-  await page.click('#goal-toggle');
-  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'active', null, { timeout: 5000 });
-  await page.fill('#task-composer .composer-input', 'work on the goal');
-  await page.press('#task-composer .composer-input', 'Enter');
+  // The continuation round calls goal_complete, which hides the goal bar.
   await page.waitForFunction(() => document.querySelector('#goal-bar')?.classList.contains('is-hidden'), null, { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
   const goalState = await page.evaluate(async () => {
@@ -539,7 +540,8 @@ try {
     const list = await window.qoder.sessions.list();
     return list.sessions.find((session) => session.title.includes('compact me'))?.messageCount;
   });
-  assert.equal(compactedCount, 3);
+  // The note, the last exchange, and the continuation message of the active goal.
+  assert.equal(compactedCount, 4);
   pass(entry);
 
   entry = step('resumes an interrupted goal after restart');
