@@ -530,7 +530,11 @@ try {
   await page.fill('#task-composer .composer-input', '/comp');
   await page.waitForFunction(() => [...document.querySelectorAll('#task-composer .slash-item')].some((node) => node.textContent.includes('/compact')), null, { timeout: 5000 });
   await page.press('#task-composer .composer-input', 'Enter');
-  await page.waitForFunction(() => /Conversation compacted/.test(document.querySelector('.thread')?.innerText || ''), null, { timeout: 15000 });
+  // Compaction now renders as a card in the thread with the summary it stored.
+  await page.waitForFunction(() => {
+    const card = document.querySelector('.thread .compaction-card');
+    return Boolean(card && /Context compacted/.test(card.innerText) && document.querySelector('.thread .compaction-text')?.innerText.trim());
+  }, null, { timeout: 15000 });
   const compactedCount = await page.evaluate(async () => {
     const list = await window.qoder.sessions.list();
     return list.sessions.find((session) => session.title.includes('compact me'))?.messageCount;

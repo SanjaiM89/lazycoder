@@ -169,13 +169,15 @@ export function renderTools(toolCalls) {
     (running ? '<span class="tool-spinner"></span>' : '') + '</summary>' +
     '<div class="tool-group-body"><div class="tool-group-inner"></div></div>';
   const inner = group.querySelector('.tool-group-inner');
-  for (const tool of toolCalls) inner.appendChild(renderTool(tool));
+  toolCalls.forEach((tool, index) => inner.appendChild(renderTool(tool, index)));
   host.appendChild(group);
   return host;
 }
 
-export function renderTool(tool) {
+export function renderTool(tool, index = 0) {
   const card = document.createElement('div');
+  // Each card enters slightly after the one before it (see the CSS delay).
+  card.style.setProperty('--tool-index', String(Math.max(0, Number(index) || 0)));
   const running = tool.status === 'running';
   const failed = !running && (tool.status === 'failed' || (tool.status !== 'done' && /"error"|Error:|failed/i.test(String(tool.output || ''))));
   card.className = 'tool-card ' + (running ? 'running' : 'done') + (failed ? ' failed' : '');
@@ -190,9 +192,9 @@ export function renderTool(tool) {
   if (tool.diff && (tool.diff.before || tool.diff.after)) {
     const stats = diffStats(tool.diff.before || '', tool.diff.after || '');
     const unified = unifiedDiff(tool.diff.before || '', tool.diff.after || '', tool.diff.path || 'file', 2);
-    const lines = unified.split('\n').slice(0, 60).map((line) => {
+    const lines = unified.split('\n').slice(0, 60).map((line, lineIndex) => {
       const cls = line.startsWith('+++') || line.startsWith('---') ? 'meta' : line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
-      return '<span class="diff-line ' + cls + '">' + escapeHtml(line || ' ') + '</span>';
+      return '<span class="diff-line ' + cls + '" style="--line-index:' + lineIndex + '">' + escapeHtml(line || ' ') + '</span>';
     }).join('');
     const chunk = document.createElement('details');
     chunk.className = 'tool-diff';
@@ -397,14 +399,24 @@ function updateToolStack(host, tools) {
     host.appendChild(group);
   }
   const running = tools.some((tool) => tool.status === 'running');
-  group.querySelector('.tool-group-label').textContent = 'Ran ' + tools.length + ' tool' + (tools.length === 1 ? '' : 's');
+  const label = group.querySelector('.tool-group-label');
+  const nextLabel = 'Ran ' + tools.length + ' tool' + (tools.length === 1 ? '' : 's');
+  if (label.textContent !== nextLabel) {
+    label.textContent = nextLabel;
+    // Restart the bump so the header reacts every time the count grows.
+    label.classList.remove('count-bump');
+    void label.offsetWidth;
+    label.classList.add('count-bump');
+    clearTimeout(label._bumpTimer);
+    label._bumpTimer = setTimeout(() => label.classList.remove('count-bump'), 340);
+  }
   group.querySelector('.tool-spinner')?.classList.toggle('is-hidden', !running);
   const inner = group.querySelector('.tool-group-inner');
   let cursor = 0;
   for (const tool of tools) {
     let card = [...inner.children].find((child) => child.dataset.toolId === tool.id);
     if (!card) {
-      card = renderTool(tool);
+      card = renderTool(tool, cursor);
       inner.appendChild(card);
     } else {
       updateToolCard(card, tool);
@@ -421,11 +433,21 @@ function updateToolCard(card, tool) {
   const signature = [tool.name || '', tool.status || '', String(arg).slice(0, 76), Boolean(tool.diff), output.length, output.slice(0, 64), Object.keys(tool.args || {}).length].join(':');
   if (card.dataset.signature === signature) return;
   card.dataset.signature = signature;
+  const wasRunning = card.classList.contains('running');
   const fresh = renderTool(tool);
   const open = card.querySelector('.tool-output')?.open;
   card.className = fresh.className;
   card.innerHTML = fresh.innerHTML;
   if (open) card.querySelector('.tool-output')?.setAttribute('open', '');
+  // Only a call that actually finished pops; status refreshes on a finished
+  // call stay still so re-renders never replay the animation.
+  if (wasRunning && tool.status !== 'running') flashFinishedTool(card);
+}
+
+function flashFinishedTool(card) {
+  card.classList.add('just-finished');
+  clearTimeout(card._finishTimer);
+  card._finishTimer = setTimeout(() => card.classList.remove('just-finished'), 900);
 }
 
 export function finalizeStream(article, message, options = {}) {
