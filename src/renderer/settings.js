@@ -39,31 +39,45 @@ export async function openSettings(options = {}) {
   let models = [];
   let testState = null;
   let draftKey = '';
+  let draftClaudeKey = '';
+  let rerendering = false;
+  let closed = false;
 
   const root = document.getElementById('modal-root');
   root.classList.add('settings-open');
+  const finishClose = () => {
+    if (closed) return;
+    closed = true;
+    root.classList.remove('settings-open');
+    if (!saved) applyPreview(originalTheme);
+    options.onClosed?.(saved);
+  };
   const render = () => {
-    const body = mainPanel();
-    const modal = openModal({
-      title: 'Settings',
-      subtitle: 'Everything runs locally. Only your configured model endpoint receives prompts.',
-      className: 'settings-modal',
-      body: '<div class="settings-layout"><nav class="settings-nav">' + TABS.map((tab) =>
-        '<button type="button" class="settings-nav-item ' + (tab.id === active ? 'active' : '') + '" data-tab="' + tab.id + '">' + icon(tab.icon, 14) + '<span>' + tab.label + '</span></button>').join('') +
-        '<div class="settings-nav-foot"><span class="pill-dot"></span><span id="settings-key-state">' + (settings.hasApiKey ? 'Model connected' : 'No key stored') + '</span></div></nav>' +
-        '<div class="settings-main"><div class="settings-scroll">' + body + '</div><div class="settings-actions"><button type="button" class="btn btn-ghost" data-settings-cancel>Cancel</button><button type="button" class="btn btn-primary" data-settings-save>Save changes</button></div></div></div>',
-      onMount: (node) => {
-        bind(node);
-        bindTabs(node);
-        if (active === 'general') {
-          // nothing extra
+    rerendering = true;
+    try {
+      const body = mainPanel();
+      const modal = openModal({
+        title: 'Settings',
+        subtitle: 'Everything runs locally. Only your configured model endpoint receives prompts.',
+        className: 'settings-modal',
+        body: '<div class="settings-layout"><nav class="settings-nav">' + TABS.map((tab) =>
+          '<button type="button" class="settings-nav-item ' + (tab.id === active ? 'active' : '') + '" data-tab="' + tab.id + '">' + icon(tab.icon, 14) + '<span>' + tab.label + '</span></button>').join('') +
+          '<div class="settings-nav-foot"><span class="pill-dot"></span><span id="settings-key-state">' + (settings.hasApiKey ? 'Model connected' : 'No key stored') + '</span></div></nav>' +
+          '<div class="settings-main"><div class="settings-scroll">' + body + '</div><div class="settings-actions"><button type="button" class="btn btn-ghost" data-settings-cancel>Cancel</button><button type="button" class="btn btn-primary" data-settings-save>Save changes</button></div></div></div>',
+        onClose: () => { if (!rerendering) finishClose(); },
+        onMount: (node) => {
+          bind(node);
+          bindTabs(node);
+          if (active === 'about') void fillAbout(node, settings);
         }
-      }
-    });
-    // Keep scroll position per tab.
-    const scroll = modal?.querySelector('.settings-scroll');
-    if (scroll && options.scrollTop) scroll.scrollTop = options.scrollTop;
-    return modal;
+      });
+      // Keep scroll position per tab.
+      const scroll = modal?.querySelector('.settings-scroll');
+      if (scroll && options.scrollTop) scroll.scrollTop = options.scrollTop;
+      return modal;
+    } finally {
+      rerendering = false;
+    }
   };
 
   const bindTabs = (node) => {
@@ -121,6 +135,7 @@ export async function openSettings(options = {}) {
     if (reveal && keyInput) reveal.addEventListener('click', () => { keyInput.type = keyInput.type === 'password' ? 'text' : 'password'; reveal.classList.toggle('active', keyInput.type === 'text'); });
     const revealClaude = node.querySelector('[data-reveal-claude-key]');
     const claudeKeyInput = node.querySelector('[data-field="claudeApiKey"]');
+    if (claudeKeyInput) claudeKeyInput.addEventListener('input', () => { draftClaudeKey = claudeKeyInput.value; });
     if (revealClaude && claudeKeyInput) revealClaude.addEventListener('click', () => { claudeKeyInput.type = claudeKeyInput.type === 'password' ? 'text' : 'password'; revealClaude.classList.toggle('active', claudeKeyInput.type === 'text'); });
     for (const card of node.querySelectorAll('[data-engine]')) {
       card.addEventListener('click', () => {
@@ -140,6 +155,12 @@ export async function openSettings(options = {}) {
     for (const button of node.querySelectorAll('[data-copy-path]')) {
       button.addEventListener('click', async () => { await window.qoder.app.copy(button.dataset.copyPath); toast('Path copied', 'success'); });
     }
+    for (const chip of node.querySelectorAll('[data-use-model]')) {
+      chip.addEventListener('click', () => {
+        const input = node.querySelector('[data-field="model"]');
+        if (input) { input.value = chip.dataset.useModel; input.dataset.touched = '1'; }
+      });
+    }
     updateKeyState(node);
   };
 
@@ -153,9 +174,6 @@ export async function openSettings(options = {}) {
     else if (keyInput?.value.trim()) state.textContent = settings.hasApiKey ? 'A new key will replace the stored key.' : 'A key will be stored when you save.';
     else if (settings.hasApiKey) state.textContent = settings.encryptionAvailable ? 'A key is stored, encrypted with the OS keychain.' : 'A key is stored in plain text (no OS keychain available).';
     else state.textContent = 'No API key stored yet.';
-    const revealClaude = node.querySelector('[data-reveal-claude-key]');
-    const claudeKeyInput = node.querySelector('[data-field="claudeApiKey"]');
-    if (revealClaude && claudeKeyInput) revealClaude.addEventListener('click', () => { claudeKeyInput.type = claudeKeyInput.type === 'password' ? 'text' : 'password'; revealClaude.classList.toggle('active', claudeKeyInput.type === 'text'); });
     const clear = node.querySelector('[data-clear-key]');
     if (clear) clear.hidden = !settings.hasApiKey;
   };
@@ -197,7 +215,7 @@ export async function openSettings(options = {}) {
         '<div class="engine-extras' + ((settings.agentEngine && settings.agentEngine !== 'local') ? '' : ' is-hidden') + '" data-engine-extras>' +
         '<div class="field"><label>OpenCode model</label><input class="input mono" data-field="opencodeModel" value="' + escapeHtml(settings.opencodeModel || '') + '" placeholder="opencode/big-pickle" spellcheck="false"><small>Any model id printed by <code>opencode models</code>.</small></div>' +
         '<div class="field"><label>Antigravity model</label><input class="input mono" data-field="antigravityModel" value="' + escapeHtml(settings.antigravityModel || '') + '" placeholder="gemini-4-hydrogen-high" spellcheck="false"><small>Any model id printed by <code>agy models</code>.</small></div>' +
-        '<div class="field-row two"><div class="field"><label>Anthropic API key</label><div class="input-wrap"><input class="input mono" type="password" data-field="claudeApiKey" value="" placeholder="' + (settings.hasClaudeApiKey ? '•••••••••••• (stored)' : 'sk-ant-…') + '" autocomplete="off" spellcheck="false"><button type="button" class="input-addon" data-reveal-claude-key title="Show key">' + icon('eye', 13) + '</button></div></div>' +
+        '<div class="field-row two"><div class="field"><label>Anthropic API key</label><div class="input-wrap"><input class="input mono" type="password" data-field="claudeApiKey" value="' + escapeHtml(draftClaudeKey) + '" placeholder="' + (settings.hasClaudeApiKey ? '•••••••••••• (stored)' : 'sk-ant-…') + '" autocomplete="off" spellcheck="false"><button type="button" class="input-addon" data-reveal-claude-key title="Show key">' + icon('eye', 13) + '</button></div></div>' +
         '<div class="field"><label>Claude model</label><input class="input mono" data-field="claudeModel" value="' + escapeHtml(settings.claudeModel || '') + '" placeholder="claude-sonnet-4-5" spellcheck="false"></div></div>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Host CLI engines (ACP)</strong><small>Run opencode and agy as ACP agents so file, terminal and permission actions go through this app.</small></span><span class="switch"><input type="checkbox" data-field="acpHost"' + (settings.acpHost !== false ? ' checked' : '') + '><span></span></span></label>' +
         '<label class="switch-row"><span class="switch-copy"><strong>Sandbox commands</strong><small>Use the SDK sandbox for shell commands when the platform supports it.</small></span><span class="switch"><input type="checkbox" data-field="sandbox"' + (settings.sandbox !== false ? ' checked' : '') + '><span></span></span></label>' +
@@ -264,6 +282,7 @@ export async function openSettings(options = {}) {
       patch.systemPrompt = value('systemPrompt').value;
       patch.recentModels = [...new Set([value('model').value.trim(), ...(settings.recentModels || [])])].slice(0, 8);
       if (value('apiKey')?.value.trim()) draftKey = value('apiKey').value.trim();
+      if (value('claudeApiKey')?.value.trim()) draftClaudeKey = value('claudeApiKey').value.trim();
     } else if (active === 'permissions') {
       const permissions = {};
       for (const input of node.querySelectorAll('[data-perm]')) permissions[input.dataset.perm] = input.checked;
@@ -280,11 +299,15 @@ export async function openSettings(options = {}) {
       profile: merged.profile, theme: merged.theme, fontSize: merged.fontSize, uiDensity: merged.uiDensity,
       sendKey: merged.sendKey, animations: merged.animations, sidebarWidth: merged.sidebarWidth, language: merged.language,
       baseUrl: merged.baseUrl, model: merged.model, temperature: merged.temperature, maxTokens: merged.maxTokens,
+      maxToolRounds: merged.maxToolRounds, maxGoalRounds: merged.maxGoalRounds,
+      agentEngine: merged.agentEngine, claudeModel: merged.claudeModel, opencodeModel: merged.opencodeModel,
+      antigravityModel: merged.antigravityModel, acpHost: merged.acpHost, sandbox: merged.sandbox, subagents: merged.subagents,
       enableTools: merged.enableTools, systemPrompt: merged.systemPrompt, recentModels: merged.recentModels,
       permissions: merged.permissions, notifications: merged.notifications
     };
     if (clearKey) full.apiKey = '';
     else if (draftKey.trim()) full.apiKey = draftKey.trim();
+    if (draftClaudeKey.trim()) full.claudeApiKey = draftClaudeKey.trim();
     try {
       settings = await window.qoder.settings.update(full);
       saved = true;
@@ -317,8 +340,10 @@ export async function openSettings(options = {}) {
       testState = { ok: false, message: error.message };
     } finally {
       button.disabled = false;
-      options.scrollTop = node.querySelector('.settings-scroll')?.scrollTop || 0;
-      render();
+      if (!closed) {
+        options.scrollTop = node.querySelector('.settings-scroll')?.scrollTop || 0;
+        render();
+      }
     }
   };
 
@@ -334,16 +359,11 @@ export async function openSettings(options = {}) {
   };
 
   const closeSettings = () => {
-    root.classList.remove('settings-open');
     closeModal();
-    options.onClosed?.(saved);
+    finishClose();
   };
 
-  const modal = render();
-  // Fill environment values asynchronously.
-  if (active === 'about') fillAbout(modal, settings);
-  const modelChips = modal?.querySelectorAll('[data-use-model]');
-  for (const chip of modelChips || []) chip.addEventListener('click', () => { modal.querySelector('[data-field="model"]').value = chip.dataset.useModel; });
+  render();
   return { close: closeSettings };
 }
 
@@ -352,6 +372,7 @@ async function fillAbout(modal, settings) {
   if (!grid) return;
   try {
     const info = await window.qoder.app.info();
+    if (!grid.isConnected) return;
     grid.innerHTML = [
       ['Version', info.version],
       ['Electron', info.electron || '—'],

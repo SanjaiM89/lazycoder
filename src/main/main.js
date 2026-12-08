@@ -1367,7 +1367,7 @@ function registerIpc() {
     const kind = provider === 'antigravity' ? 'antigravity' : 'opencode';
     const ttl = kind === 'antigravity' ? 600_000 : 60_000;
     const cached = detectedModelsCache?.[kind];
-    if (cached && Date.now() - cached.at < ttl) return { [kind]: cached.value };
+    if (cached && Date.now() - cached.at < (cached.ttl ?? ttl)) return { [kind]: cached.value };
     let models = [];
     try {
       if (kind === 'antigravity') {
@@ -1386,7 +1386,8 @@ function registerIpc() {
         models = String(stdout).split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 80);
       }
     } catch { models = []; }
-    detectedModelsCache = { ...(detectedModelsCache || {}), [kind]: { at: Date.now(), value: models } };
+    // Cache empty results only briefly so a cold network error does not lock out model discovery.
+    detectedModelsCache = { ...(detectedModelsCache || {}), [kind]: { at: Date.now(), value: models, ttl: models.length ? ttl : 10_000 } };
     return { [kind]: models };
   });
   ipcMain.handle(CH.USAGE_SUMMARY, (_e, options) => {
