@@ -1028,19 +1028,54 @@ body.context-open .composer-bar { gap: 3px; padding-right: 6px; }
 .tool-group-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s var(--ease); }
 .tool-group[open] > .tool-group-body { grid-template-rows: 1fr; }
 .tool-group-inner { overflow: hidden; display: flex; flex-direction: column; gap: 1px; padding-left: 13px; }
-.tool-card { min-width: 0; animation: tool-in .2s var(--ease) both; }
-@keyframes tool-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
-.tool-head { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 4px; color: var(--text-secondary); font-size: 12px; }
+.tool-card {
+  min-width: 0; position: relative;
+  /* Cards arrive in the order the agent called them, not all at once. */
+  animation: tool-in .26s var(--ease) both;
+  animation-delay: calc(min(var(--tool-index, 0), 10) * 42ms);
+}
+@keyframes tool-in { from { opacity: 0; transform: translateY(-4px) scale(.99); } to { opacity: 1; transform: none; } }
+.tool-head { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 4px; border-radius: 5px; color: var(--text-secondary); font-size: 12px; }
 .tool-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; flex: none; color: var(--accent); }
+/* A slow highlight crosses a running call so activity is readable at a glance. */
+.tool-card.running .tool-head { position: relative; overflow: hidden; }
+.tool-card.running .tool-head::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 11%, transparent), transparent);
+  transform: translateX(-100%);
+  animation: tool-sweep 1.9s var(--ease) infinite;
+}
+@keyframes tool-sweep { 0% { transform: translateX(-100%); } 65%, 100% { transform: translateX(100%); } }
+/* Completion pops the status glyph and flashes the row once. */
+.tool-card.just-finished .tool-icon { animation: tool-pop .44s var(--ease-spring) both; }
+@keyframes tool-pop { 0% { transform: scale(.5); opacity: .35; } 55% { transform: scale(1.22); } 100% { transform: scale(1); opacity: 1; } }
+.tool-card.just-finished .tool-head { animation: tool-done-flash .85s var(--ease) both; }
+@keyframes tool-done-flash { 0% { background: color-mix(in srgb, var(--accent) 13%, transparent); } 100% { background: transparent; } }
+.tool-card.just-finished.failed .tool-head { animation-name: tool-fail-flash; }
+@keyframes tool-fail-flash { 0% { background: color-mix(in srgb, var(--danger) 15%, transparent); } 100% { background: transparent; } }
+.tool-card.just-finished:not(.failed) .tool-icon { color: var(--success); }
 .tool-card.failed .tool-icon { color: var(--danger); }
 .tool-name { white-space: nowrap; }
 .tool-arg { min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 5px; border-radius: 4px; background: var(--fill-secondary); color: var(--text-primary); font-family: var(--font-mono); font-size: 11px; }
 .tool-status { margin-left: auto; color: var(--danger); font-size: 11px; flex: none; }
 .tool-spinner { width: 10px; height: 10px; flex: none; border: 1.5px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* A halo pulses outward from the spinner of a running tool. */
+.tool-card.running .tool-spinner, .tool-group-head .tool-spinner {
+  animation: spin .7s linear infinite, tool-halo 1.7s var(--ease) infinite;
+}
+@keyframes tool-halo {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 30%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 4px transparent; }
+}
+.tool-group-label { transition: transform .2s var(--ease), opacity .2s var(--ease); }
+.tool-group-label.count-bump { animation: tool-count-bump .28s var(--ease) both; }
+@keyframes tool-count-bump { 0% { transform: translateY(3px); opacity: .35; } 100% { transform: none; opacity: 1; } }
 .tool-output { margin: 1px 0 5px 22px; border-left: 1px solid var(--border); }
 .tool-output summary { padding: 2px 8px; color: var(--text-tertiary); font-size: 10.5px; cursor: pointer; list-style: none; }
 .tool-output summary::-webkit-details-marker { display: none; }
+.tool-output[open] .tool-output-inner { animation: tool-detail-in .18s var(--ease) both; }
+@keyframes tool-detail-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
 .tool-output-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s var(--ease); }
 .tool-output[open] .tool-output-body { grid-template-rows: 1fr; }
 .tool-output-inner { overflow: hidden; min-height: 0; }
@@ -1215,7 +1250,14 @@ body.preview-open .context { max-width: 46%; }
 @keyframes viewEnter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 .shell.ready .dock, .shell.ready .sidebar, .shell.ready .titlebar { animation: chromeEnter .42s var(--ease) both; }
 @keyframes chromeEnter { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .task-live { animation: none; } .view-enter, .side-panel, .waiting-start, .waiting-model { animation: none !important; } .tool-group-body, .tool-output-body { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  .task-live { animation: none; }
+  .view-enter, .side-panel, .waiting-start, .waiting-model { animation: none !important; }
+  .tool-group-body, .tool-output-body { transition: none !important; }
+  .tool-card, .tool-card.just-finished .tool-icon, .tool-card.just-finished .tool-head,
+  .tool-card.running .tool-head::after, .tool-group-label.count-bump,
+  .tool-diff[open] .diff-line, .tool-output[open] .tool-output-inner { animation: none !important; }
+}
 .task-open { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; text-align: left; color: inherit; }
 .task-glyph { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--text-tertiary); }
 .task-item.active .task-glyph { color: var(--primary); }
@@ -1799,6 +1841,9 @@ button.composer-stat:hover { background: var(--bg-hover); color: var(--text-prim
 .tool-diff-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s var(--ease); }
 .tool-diff[open] .tool-diff-body { grid-template-rows: 1fr; }
 .tool-diff-inner { overflow: hidden; min-height: 0; }
+/* Diff lines settle in a short cascade instead of appearing all at once. */
+.tool-diff[open] .diff-line { animation: diff-line-in .22s var(--ease) both; animation-delay: calc(min(var(--line-index, 0), 24) * 9ms); }
+@keyframes diff-line-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }
 .tool-diff-body pre { overflow: auto; max-height: 240px; margin: 0; padding: 4px 0; border-top: 1px solid var(--border-tertiary); background: var(--bg-subtle); font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; }
 .diff-line { display: block; padding: 0 8px; white-space: pre; }
 .diff-line.add { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--text-primary); }
