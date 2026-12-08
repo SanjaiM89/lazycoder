@@ -49,6 +49,7 @@ export class SettingsService {
     this.data = clone(DEFAULT_SETTINGS);
     this.apiKey = '';
     this.claudeApiKey = '';
+    this.opencodeApiKey = '';
     this.load();
   }
 
@@ -74,6 +75,12 @@ export class SettingsService {
       } else if (raw.claudeApiKeyPlain) {
         this.claudeApiKey = raw.claudeApiKeyPlain;
       }
+      if (raw.opencodeApiKeyEnc) {
+        try { this.opencodeApiKey = this.secret.decrypt(raw.opencodeApiKeyEnc); }
+        catch { this.opencodeApiKey = ''; }
+      } else if (raw.opencodeApiKeyPlain) {
+        this.opencodeApiKey = raw.opencodeApiKeyPlain;
+      }
     } catch {
       this.data = clone(DEFAULT_SETTINGS);
     }
@@ -89,17 +96,25 @@ export class SettingsService {
       if (this.secret.available()) payload.claudeApiKeyEnc = this.secret.encrypt(this.claudeApiKey);
       else payload.claudeApiKeyPlain = this.claudeApiKey;
     }
+    if (this.opencodeApiKey) {
+      if (this.secret.available()) payload.opencodeApiKeyEnc = this.secret.encrypt(this.opencodeApiKey);
+      else payload.opencodeApiKeyPlain = this.opencodeApiKey;
+    }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2));
     fs.renameSync(tmp, this.file);
   }
 
-  get() { return { ...clone(this.data), apiKey: this.apiKey, claudeApiKey: this.claudeApiKey }; }
+  get() { return { ...clone(this.data), apiKey: this.apiKey, claudeApiKey: this.claudeApiKey, opencodeApiKey: this.opencodeApiKey }; }
 
   getPublic() {
-    const { apiKey, claudeApiKey, ...rest } = this.get();
-    return { ...rest, hasApiKey: Boolean(apiKey), hasClaudeApiKey: Boolean(claudeApiKey), encryptionAvailable: this.secret.available() };
+    const { apiKey, claudeApiKey, opencodeApiKey, ...rest } = this.get();
+    return {
+      ...rest,
+      hasApiKey: Boolean(apiKey), hasClaudeApiKey: Boolean(claudeApiKey), hasOpenCodeApiKey: Boolean(opencodeApiKey),
+      encryptionAvailable: this.secret.available()
+    };
   }
 
   update(patch = {}) {
@@ -198,6 +213,7 @@ export class SettingsService {
     }
     if (patch.apiKey !== undefined) this.apiKey = String(patch.apiKey).trim();
     if (patch.claudeApiKey !== undefined) this.claudeApiKey = String(patch.claudeApiKey).trim();
+    if (patch.opencodeApiKey !== undefined) this.opencodeApiKey = String(patch.opencodeApiKey).trim();
     if (patch.agentEngine !== undefined) {
       if (!['local', 'claude', 'opencode', 'antigravity'].includes(patch.agentEngine)) throw new Error('Unknown agent engine');
       next.agentEngine = patch.agentEngine;
@@ -217,6 +233,7 @@ export class SettingsService {
     this.data = clone(DEFAULT_SETTINGS);
     this.apiKey = '';
     this.claudeApiKey = '';
+    this.opencodeApiKey = '';
     this.save();
     return this.getPublic();
   }

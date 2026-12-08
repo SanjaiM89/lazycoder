@@ -712,11 +712,12 @@ async function runChat({ sender, payload, existingUserId = null }) {
       } else if (active.agentEngine === 'opencode' || active.agentEngine === 'antigravity') {
         // ACP host mode runs the CLI as an agent whose file, terminal and
         // permission work is handed back to this process (and its MCP tools
-        // cover engines that keep their own). The legacy adapters stay as a
-        // fallback for CLIs that predate `acp`.
-        result = active.acpHost === false
-          ? (active.agentEngine === 'opencode' ? await runOpenCodeRound(engineArgs) : await runAntigravityRound(engineArgs))
-          : await runAcpRound({ ...engineArgs, kind: active.agentEngine });
+        // cover engines that keep their own). OpenCode is hosted only when an
+        // OpenCode API key is stored, because its free usage belongs to the CLI
+        // running its own loop. The adapters also cover CLIs without `acp`.
+        result = hostCliEngine(active)
+          ? await runAcpRound({ ...engineArgs, kind: active.agentEngine })
+          : (active.agentEngine === 'opencode' ? await runOpenCodeRound(engineArgs) : await runAntigravityRound(engineArgs));
       } else {
         result = await chat.runAgent({
           settings: askMode
@@ -863,6 +864,24 @@ async function runChat({ sender, payload, existingUserId = null }) {
     sessionInflight.delete(requestId);
     sessionGoalRound.delete(requestId);
   }
+}
+
+/**
+ * Whether a CLI engine should run as an ACP agent hosted by this app. OpenCode
+ * keeps its own loop unless an OpenCode API key is stored: its free usage is
+ * granted to the CLI itself, so taking the loop over without a key would spend
+ * a key the user never provided.
+ */
+function hostCliEngine(active) {
+  if (active.acpHost === false) return false;
+  if (active.agentEngine === 'opencode') return Boolean(String(active.opencodeApiKey || '').trim());
+  return true;
+}
+
+/** Credentials passed to a CLI so OpenCode can authenticate as this app's user. */
+function opencodeEnv(active) {
+  const key = String(active?.opencodeApiKey || '').trim();
+  return key ? { OPENCODE_API_KEY: key } : {};
 }
 
 // ---- ACP host mode ------------------------------------------------------
@@ -1097,6 +1116,7 @@ async function runAcpRound({ sender, sessionId, assistantMessage, requestId, con
       sessionId: session[field] || null,
       signal: controller.signal,
       mcpServers,
+      env: kind === 'opencode' ? opencodeEnv(active) : {},
       sandbox: projectSandbox(workspaceService?.root, kind),
       sandboxEnabled: active.sandbox !== false,
       handlers: {
@@ -1192,6 +1212,7 @@ async function runOpenCodeRound({ sender, sessionId, assistantMessage, requestId
     model: active.opencodeModel,
     sessionId: session.opencodeSessionId || null,
     autoApprove,
+    env: opencodeEnv(active),
     sandbox: projectSandbox(workspaceService?.root, 'opencode'),
     sandboxEnabled: active.sandbox !== false,
     signal: controller.signal
