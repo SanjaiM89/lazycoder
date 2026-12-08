@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Qoder
+Exec=/opt/Qoder/qoder --open-file %U
+Terminal=false
+Type=Application
+Icon=qoder
+StartupWMClass=qoder
+Comment=Qoder - Agent workbench for human and AI software teams
+MimeType=text/plain;text/markdown;text/x-markdown;text/csv;text/tab-separated-values;text/html;application/xhtml+xml;application/json;application/xml;text/xml;application/yaml;text/yaml;application/toml;text/x-log;text/css;text/javascript;application/javascript;application/typescript;text/x-typescript;text/x-python;text/x-python3;text/x-script.python;text/x-c;text/x-csrc;text/x-chdr;text/x-c++;text/x-c++src;text/x-c++hdr;text/x-java;text/x-java-source;text/x-csharp;text/x-go;text/x-rust;text/x-ruby;application/x-ruby;text/x-php;application/x-php;text/x-perl;application/x-perl;text/x-lua;text/x-sql;text/x-shellscript;application/x-shellscript;text/x-makefile;text/x-cmake;text/x-patch;text/x-diff;text/x-tex;text/x-scala;text/x-objcsrc;text/x-objcppsrc;text/x-swift;text/x-kotlin;text/x-dart;text/x-groovy;text/x-clojure;text/x-lisp;text/x-ocaml;application/x-ipynb+json;application/x-wine-extension-ps1;application/x-bat;application/pdf;application/msword;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.ms-powerpoint;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-excel;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel.sheet.macroEnabled.12;image/png;image/jpeg;image/gif;image/webp;image/svg+xml;x-scheme-handler/qoder;x-scheme-handler/qoder-app;
+Categories=Development;

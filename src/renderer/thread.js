@@ -1,0 +1,432 @@
+import { icon } from './icons.js';
+import { renderMarkdown, attachMarkdownExtras } from './markdown.js';
+import { escapeHtml, formatTokens, formatExactTokens, openPopover } from './ui.js';
+import { diffStats, unifiedDiff } from './diff.js';
+
+const TOOL_LABELS = {
+  list_files: 'Listing files', read_file: 'Reading file', search_files: 'Searching project',
+  write_file: 'Writing file', run_command: 'Running command'
+};
+
+export function threadEmpty() {
+  return '<div class="thread-empty"><img src="../../assets/ui/discussion-empty-illustration-DYecMI49.webp" alt="">' +
+    '<h3>Start a task</h3><p>Describe what you want to change. Qoder will explore the project and propose a diff.</p></div>';
+}
+
+export function renderMessage(message, options = {}) {
+  const user = message.role === 'user';
+  const el = document.createElement('article');
+  el.className = 'message ' + message.role + (message.goalRound ? ' goal-round' : '') + (message.streaming ? ' streaming' : '');
+  el.dataset.id = message.id;
+  el.innerHTML = '<div class="msg-body"><div class="msg-content"></div><div class="msg-actions"></div></div>';
+  if (!user && message.streaming) el.querySelector('.msg-body').insertAdjacentHTML('afterbegin', workingLine());
+  const content = el.querySelector('.msg-content');
+  if (user) {
+    content.textContent = message.content || '';
+    if (message.attachments?.length) content.appendChild(renderAttachments(message.attachments));
+  } else {
+    content.className += ' markdown';
+    const blocks = messageBlocks(message);
+    if (!blocks.length) content.innerHTML = message.streaming ? waitingLine() : '';
+    for (const block of blocks) {
+      if (block.type === 'text') content.appendChild(textBlockNode(block.text));
+      else if (block.type === 'reasoning') content.appendChild(reasoningBlockNode(block.text));
+      else content.appendChild(renderTools(block.tools));
+    }
+    content.appendChild(renderAssistantExtras(message, options));
+    if (message.usage) content.appendChild(renderUsagePill(message.usage, message.timing));
+    attachMarkdownExtras(el);
+  }
+  const actions = el.querySelector('.msg-actions');
+  if (message.content) actions.appendChild(actionButton('copy', 'Copy', async () => {
+    await window.qoder.app.copy(message.content);
+    options.onCopied?.();
+  }));
+  if (!user && !message.streaming) actions.appendChild(actionButton('refresh', 'Retry', () => options.onRetry?.(message)));
+  if (options.onDelete) actions.appendChild(actionButton('trash', 'Delete', () => options.onDelete(message)));
+  return el;
+}
+
+// A message is an ordered list of blocks: text segments and runs of tool
+// calls, in the order the agent produced them. Older messages without a
+// `parts` list fall back to "text, then tools".
+function messageBlocks(message) {
+  const toolsById = new Map((message.toolCalls || []).map((tool) => [tool.id, tool]));
+  const blocks = [];
+  const pushTool = (tool) => {
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === 'tools') last.tools.push(tool);
+    else blocks.push({ type: 'tools', tools: [tool] });
+  };
+  if (Array.isArray(message.parts) && message.parts.length) {
+    for (const part of message.parts) {
+      if (part.type === 'text') {
+        const last = blocks[blocks.length - 1];
+        if (last && last.type === 'text') last.text += part.text;
+        else blocks.push({ type: 'text', text: part.text });
+      } else if (part.type === 'reasoning') {
+        const last = blocks[blocks.length - 1];
+        if (last && last.type === 'reasoning') last.text += part.text;
+        else blocks.push({ type: 'reasoning', text: part.text });
+      } else if (part.type === 'tool') {
+        pushTool(toolsById.get(part.id) || { id: part.id, name: 'tool', status: 'done' });
+      }
+    }
+  } else {
+    if (message.content) blocks.push({ type: 'text', text: message.content });
+    for (const tool of message.toolCalls || []) pushTool(tool);
+  }
+  return blocks.filter((block) => block.type !== 'text' || block.text.trim());
+}
+
+function reasoningBlockNode(text, streaming = false) {
+  const details = document.createElement('details');
+  details.className = 'reasoning-block';
+  details.dataset.blockType = 'reasoning';
+  details.dataset.text = text;
+  if (streaming) details.open = true;
+  details.innerHTML = '<summary class="reasoning-head"><span class="reasoning-chevron">' + icon('chevron-right', 10) + '</span>' +
+    '<span class="reasoning-label">Thinking</span>' + (streaming ? '<span class="reasoning-dots"><i></i><i></i><i></i></span>' : '') + '</summary>' +
+    '<div class="reasoning-body"><div class="reasoning-inner markdown">' + renderMarkdown(text) + '</div></div>';
+  return details;
+}
+
+function updateReasoningBlock(node, text, streaming) {
+  if (node.dataset.text === text) return;
+  node.dataset.text = text;
+  const inner = node.querySelector('.reasoning-inner');
+  if (inner) {
+    inner.innerHTML = renderMarkdown(text);
+    attachMarkdownExtras(inner);
+  }
+  if (streaming) node.open = true;
+}
+
+function textBlockNode(text) {
+  const node = document.createElement('div');
+  node.className = 'msg-text markdown';
+  node.dataset.blockType = 'text';
+  node.dataset.text = text;
+  node.innerHTML = renderMarkdown(text);
+  attachMarkdownExtras(node);
+  return node;
+}
+
+function actionButton(iconName, label, handler) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'msg-action';
+  button.innerHTML = icon(iconName, 11) + '<span>' + label + '</span>';
+  button.addEventListener('click', handler);
+  return button;
+}
+
+function renderAttachments(attachments) {
+  const host = document.createElement('div');
+  host.className = 'message-attachments';
+  host.innerHTML = (attachments || []).map((file) => file.dataUrl
+    ? '<img class="message-image" src="' + escapeHtml(file.dataUrl) + '" alt="' + escapeHtml(file.name) + '">'
+    : '<span class="attachment">' + icon('file', 12) + '<span>' + escapeHtml(file.name) + '</span></span>').join('');
+  return host;
+}
+
+export function renderTools(toolCalls) {
+  const host = document.createElement('div');
+  host.className = 'tool-stack';
+  if (!toolCalls?.length) { host.hidden = true; return host; }
+  const group = document.createElement('details');
+  group.className = 'tool-group';
+  group.open = true;
+  const running = toolCalls.some((tool) => tool.status === 'running');
+  group.innerHTML = '<summary class="tool-group-head"><span class="group-chevron">' + icon('chevron-right', 10) + '</span>' +
+    '<span class="tool-group-label">Ran ' + toolCalls.length + ' tool' + (toolCalls.length === 1 ? '' : 's') + '</span>' +
+    (running ? '<span class="tool-spinner"></span>' : '') + '</summary>' +
+    '<div class="tool-group-body"><div class="tool-group-inner"></div></div>';
+  const inner = group.querySelector('.tool-group-inner');
+  for (const tool of toolCalls) inner.appendChild(renderTool(tool));
+  host.appendChild(group);
+  return host;
+}
+
+export function renderTool(tool) {
+  const card = document.createElement('div');
+  const running = tool.status === 'running';
+  const failed = !running && /"error"|Error:|failed/i.test(String(tool.output || ''));
+  card.className = 'tool-card ' + (running ? 'running' : 'done') + (failed ? ' failed' : '');
+  card.dataset.toolId = tool.id || '';
+  const arg = tool.args?.path || tool.args?.query || tool.args?.command || tool.args?.pattern || '';
+  const shortArg = String(arg || '').replace(/\s+/g, ' ').slice(0, 76);
+  const statusIcon = running ? '<span class="tool-spinner"></span>' : icon(failed ? 'alert' : 'check', 12);
+  card.innerHTML = '<div class="tool-head"><span class="tool-icon">' + statusIcon + '</span>' +
+    '<span class="tool-name">' + escapeHtml(TOOL_LABELS[tool.name] || tool.name || 'Tool') + '</span>' +
+    (shortArg ? '<code class="tool-arg" title="' + escapeHtml(arg) + '">' + escapeHtml(shortArg) + '</code>' : '') +
+    (failed ? '<span class="tool-status">Failed</span>' : '') + '</div>';
+  if (tool.diff && (tool.diff.before || tool.diff.after)) {
+    const stats = diffStats(tool.diff.before || '', tool.diff.after || '');
+    const unified = unifiedDiff(tool.diff.before || '', tool.diff.after || '', tool.diff.path || 'file', 2);
+    const lines = unified.split('\n').slice(0, 60).map((line) => {
+      const cls = line.startsWith('+++') || line.startsWith('---') ? 'meta' : line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
+      return '<span class="diff-line ' + cls + '">' + escapeHtml(line || ' ') + '</span>';
+    }).join('');
+    const chunk = document.createElement('details');
+    chunk.className = 'tool-diff';
+    chunk.open = !tool.diff.created;
+    chunk.innerHTML = '<summary class="tool-diff-head">' + icon('diff', 11) + '<span class="tool-diff-path">' + escapeHtml(tool.diff.path || 'file') + '</span>' +
+      '<span class="tool-diff-stats"><span class="add">+' + stats.additions + '</span><span class="del">-' + stats.deletions + '</span></span></summary>' +
+      '<div class="tool-diff-body"><div class="tool-diff-inner"><pre>' + lines + '</pre></div></div>';
+    card.appendChild(chunk);
+  }
+  const argsText = tool.args && Object.keys(tool.args).length ? JSON.stringify(tool.args, null, 2) : '';
+  const outputText = tool.output ? String(tool.output).slice(0, 5000) : '';
+  if (argsText || outputText) {
+    const details = document.createElement('details');
+    details.className = 'tool-output';
+    details.innerHTML = '<summary>Details</summary><div class="tool-output-body"><div class="tool-output-inner">' +
+      (argsText ? '<div class="tool-detail-label">Arguments</div><pre>' + escapeHtml(argsText.slice(0, 4000)) + '</pre>' : '') +
+      (outputText ? '<div class="tool-detail-label">Output</div><pre>' + escapeHtml(outputText) + '</pre>' : '') +
+      '</div></div>';
+    card.appendChild(details);
+  }
+  return card;
+}
+
+function toolIcon(name) {
+  return ({ list_files: 'folder', read_file: 'eye', search_files: 'search', write_file: 'edit', run_command: 'terminal' })[name] || 'cpu';
+}
+
+function renderUsagePill(usage, timing) {
+  const total = Number(usage.totalTokens) || (Number(usage.inputTokens) || 0) + (Number(usage.outputTokens) || 0);
+  const speed = Number(timing?.tokensPerSecond) || 0;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'usage-pill';
+  button.title = 'Token usage for this turn';
+  button.innerHTML = icon('brackets', 10) + '<span>' + formatTokens(total) + ' tokens</span>' +
+    (speed ? '<span class="usage-speed">' + speed.toFixed(1) + ' tok/s</span>' : '');
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const rows = [
+      ['Input', usage.inputTokens],
+      ['Cache read', usage.cacheReadTokens],
+      ['Cache write', usage.cacheWriteTokens],
+      ['Output', usage.outputTokens],
+      ['Reasoning', usage.reasoningTokens],
+      ['Total', total]
+    ].filter(([, value]) => Number(value) > 0);
+    if (timing) {
+      if (timing.durationMs) rows.push(['Duration', formatDurationMs(timing.durationMs)]);
+      if (timing.ttftMs !== null && timing.ttftMs !== undefined) rows.push(['First token', formatDurationMs(timing.ttftMs)]);
+      if (speed) rows.push(['Speed', speed.toFixed(1) + ' tok/s']);
+    }
+    openPopover(button, '<div class="popover-title">Turn usage</div>' + rows.map(([label, value]) =>
+      '<div class="usage-detail-row"><span>' + label + '</span><b>' + (typeof value === 'number' ? formatExactTokens(value) : value) + '</b></div>').join(''), { align: 'left' });
+  });
+  return button;
+}
+
+export function formatDurationMs(ms) {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value < 1000) return Math.round(value) + ' ms';
+  const seconds = value / 1000;
+  if (seconds < 60) return seconds.toFixed(1) + ' s';
+  const whole = Math.round(seconds);
+  return Math.floor(whole / 60) + 'm ' + (whole % 60) + 's';
+}
+
+export function renderAssistantExtras(message, options = {}) {
+  const frag = document.createDocumentFragment();
+  if (message.error) {
+    const error = document.createElement('div');
+    error.className = 'error-card';
+    error.innerHTML = icon('alert', 13) + '<span>' + escapeHtml(message.error) + '</span>';
+    frag.appendChild(error);
+  }
+  if (message.canContinue) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'continue-btn';
+    button.textContent = 'continue';
+    button.addEventListener('click', () => options.onContinue?.(message));
+    frag.appendChild(button);
+  }
+  if (message.changes?.length) frag.appendChild(renderChanges(message.changes, options));
+  return frag;
+}
+
+export function renderChanges(changes, options = {}) {
+  const card = document.createElement('div');
+  card.className = 'changes-card';
+  const totals = { additions: 0, deletions: 0 };
+  const rows = changes.map((change) => {
+    const stats = diffStats(change.before || '', change.after || '');
+    if (!change.reverted) { totals.additions += stats.additions; totals.deletions += stats.deletions; }
+    return '<div class="change-row" data-path="' + escapeHtml(change.path) + '">' +
+      icon('file', 12) + '<span class="change-file">' + escapeHtml(change.path) + '</span>' +
+      (change.reverted ? '<span class="change-badge">reverted</span>' : '') +
+      '<span class="change-stats"><span class="add">+' + stats.additions + '</span><span class="del">-' + stats.deletions + '</span></span></div>';
+  }).join('');
+  const count = changes.filter((change) => !change.reverted).length;
+  card.innerHTML = '<div class="changes-head"><span class="changes-glyph">' + icon('file', 14) + '</span>' +
+    '<span class="changes-title"><strong>Edited ' + count + ' file' + (count === 1 ? '' : 's') + '</strong>' +
+    '<span class="changes-stats"><span class="add">+' + totals.additions + '</span><span class="del">-' + totals.deletions + '</span></span></span>' +
+    '<span class="spacer"></span>' +
+    (count ? '<button type="button" class="pill-btn" data-undo>Undo</button>' : '') +
+    '<button type="button" class="pill-btn" data-review>Review</button></div><div class="changes-rows">' + rows + '</div>';
+  for (const row of card.querySelectorAll('[data-path]')) {
+    row.addEventListener('click', () => options.onOpenChange?.(row.dataset.path));
+  }
+  card.querySelector('[data-undo]')?.addEventListener('click', () => options.onUndo?.());
+  card.querySelector('[data-review]')?.addEventListener('click', () => options.onReview?.(changes[0]?.path));
+  return card;
+}
+
+export function renderAssistantStream(message) {
+  const article = document.createElement('article');
+  article.className = 'message assistant streaming';
+  article.dataset.id = message.id || 'streaming';
+  article.innerHTML = '<div class="msg-body">' +
+    '<div class="msg-content markdown">' + waitingLine() + '</div>' +
+    '<div class="msg-actions"></div></div>';
+  return article;
+}
+
+function workingLine() {
+  return '<div class="working-line"><span class="working-spinner"></span><span class="working-text" data-working-text>Working for 0s</span></div>';
+}
+
+function ensureWorkingLine(article) {
+  if (!article.classList.contains('streaming')) return;
+  const body = article.querySelector('.msg-body');
+  if (body && !body.querySelector('.working-line')) body.insertAdjacentHTML('afterbegin', workingLine());
+}
+
+function waitingLine() {
+  return '<div class="assistant-waiting"><span class="waiting-glyph">' + icon('sparkle', 12) + '</span>' +
+    '<span class="waiting-label"><span class="waiting-start">Starting the environment</span><span class="waiting-model">Waiting for the model to reply</span></span>' +
+    '<span class="waiting-dots"><i></i><i></i><i></i></span></div>';
+}
+
+export function updateAssistantStream(article, parts, toolCalls) {
+  const contentEl = article.querySelector('.msg-content');
+  if (!contentEl) return;
+  ensureWorkingLine(article);
+  const blocks = messageBlocks({ parts, toolCalls });
+  const existing = article._blocks || (article._blocks = []);
+  if (!blocks.length) {
+    contentEl.innerHTML = waitingLine();
+    existing.length = 0;
+    return;
+  }
+  contentEl.querySelector('.assistant-waiting')?.remove();
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    let node = existing[index];
+    if (!node || node.dataset.blockType !== block.type) {
+      if (node) node.remove();
+      if (block.type === 'text') node = document.createElement('div');
+      else if (block.type === 'reasoning') node = reasoningBlockNode(block.text, true);
+      else node = document.createElement('div');
+      node.dataset.blockType = block.type;
+      if (block.type === 'text') node.className = 'msg-text markdown';
+      else if (block.type === 'tools') node.className = 'tool-stack';
+      existing[index] = node;
+    }
+    if (block.type === 'text') {
+      if (node.dataset.text !== block.text) {
+        node.dataset.text = block.text;
+        node.innerHTML = renderMarkdown(block.text);
+        attachMarkdownExtras(node);
+      }
+    } else if (block.type === 'reasoning') {
+      updateReasoningBlock(node, block.text, true);
+    } else {
+      updateToolStack(node, block.tools);
+    }
+    const target = contentEl.children[index] || null;
+    if (target !== node) contentEl.insertBefore(node, target);
+  }
+  for (let index = blocks.length; index < existing.length; index += 1) {
+    existing[index]?.remove();
+    existing[index] = null;
+  }
+  existing.length = blocks.length;
+  // A caret marks the growing text tail; it never sits after a tool group.
+  for (const caret of contentEl.querySelectorAll('.stream-caret')) caret.remove();
+  const last = blocks[blocks.length - 1];
+  if (last.type === 'text' && article.classList.contains('streaming')) {
+    const node = existing[blocks.length - 1];
+    const caret = document.createElement('span');
+    caret.className = 'stream-caret';
+    node.appendChild(caret);
+  }
+}
+
+// Reconcile one tool group in place: cards are keyed by tool id, so a status
+// change updates only that card and never replays the entry animation.
+function updateToolStack(host, tools) {
+  let group = host.querySelector('.tool-group');
+  if (!group) {
+    group = document.createElement('details');
+    group.className = 'tool-group';
+    group.open = true;
+    group.innerHTML = '<summary class="tool-group-head"><span class="group-chevron">' + icon('chevron-right', 10) + '</span>' +
+      '<span class="tool-group-label"></span><span class="tool-spinner"></span></summary>' +
+      '<div class="tool-group-body"><div class="tool-group-inner"></div></div>';
+    host.appendChild(group);
+  }
+  const running = tools.some((tool) => tool.status === 'running');
+  group.querySelector('.tool-group-label').textContent = 'Ran ' + tools.length + ' tool' + (tools.length === 1 ? '' : 's');
+  group.querySelector('.tool-spinner')?.classList.toggle('is-hidden', !running);
+  const inner = group.querySelector('.tool-group-inner');
+  let cursor = 0;
+  for (const tool of tools) {
+    let card = [...inner.children].find((child) => child.dataset.toolId === tool.id);
+    if (!card) {
+      card = renderTool(tool);
+      inner.appendChild(card);
+    } else {
+      updateToolCard(card, tool);
+    }
+    if (inner.children[cursor] !== card) inner.insertBefore(card, inner.children[cursor] || null);
+    cursor += 1;
+  }
+  while (inner.children.length > tools.length) inner.lastElementChild.remove();
+}
+
+function updateToolCard(card, tool) {
+  const signature = [tool.status, String(tool.output || '').length, Object.keys(tool.args || {}).length].join(':');
+  if (card.dataset.signature === signature) return;
+  card.dataset.signature = signature;
+  const fresh = renderTool(tool);
+  const open = card.querySelector('.tool-output')?.open;
+  card.className = fresh.className;
+  card.innerHTML = fresh.innerHTML;
+  if (open) card.querySelector('.tool-output')?.setAttribute('open', '');
+}
+
+export function finalizeStream(article, message, options = {}) {
+  const fresh = renderMessage(message, options);
+  article.replaceWith(fresh);
+  return fresh;
+}
+
+export function renderThread(threadEl, session, options = {}) {
+  const inner = document.createElement('div');
+  inner.className = 'thread-inner';
+  inner.innerHTML = '';
+  if (!session) { threadEl.innerHTML = threadEmpty(); return; }
+  const messages = session.messages || [];
+  if (!messages.length) {
+    threadEl.innerHTML = threadEmpty();
+    return;
+  }
+  const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
+  for (const message of messages) {
+    if (message.goalRound) continue;
+    const enriched = message === lastAssistant && session.changes?.length ? { ...message, changes: session.changes } : message;
+    inner.appendChild(renderMessage(enriched, options));
+  }
+  threadEl.innerHTML = '';
+  threadEl.appendChild(inner);
+  requestAnimationFrame(() => { threadEl.scrollTop = threadEl.scrollHeight; });
+}
