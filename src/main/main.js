@@ -647,14 +647,33 @@ async function runChat({ sender, payload, existingUserId = null }) {
   // Automatic compaction runs before the new message is stored, so the note and
   // the kept turns travel to the renderer with the turn that triggered it.
   const compaction = existingUserId ? null : await autoCompactSession(sessionId);
-  if (!payload?.goalRound && session.mode !== 'ask' && (!session.goal || session.goal.phase === 'complete') && looksLikeTask(text)) {
+  // Every new prompt reconciles the goal first: a finished or missing goal is
+  // replaced by one inferred from the prompt, and a paused or blocked goal is
+  // resumed (with its objective refreshed from the prompt) so the agent keeps
+  // working without the user pressing resume.
+  if (!payload?.goalRound && session.mode !== 'ask' && looksLikeTask(text)) {
     try {
-      const goal = store.setGoal(sessionId, {
-        objective: autoGoalObjective(text),
-        maxRounds: Math.max(1, Math.min(50, Number(settings.get().maxGoalRounds) || 8))
-      });
-      sender.send(CH.EV_GOAL, { sessionId, goal });
-      broadcastSessions();
+      const existing = session.goal;
+      let goal = null;
+      if (!existing || existing.phase === 'complete') {
+        goal = store.setGoal(sessionId, {
+          objective: autoGoalObjective(text),
+          maxRounds: Math.max(1, Math.min(50, Number(settings.get().maxGoalRounds) || 8))
+        });
+      } else if (existing.phase === 'paused' || existing.phase === 'blocked') {
+        goal = store.updateGoal(sessionId, {
+          phase: 'active',
+          blockedReason: null,
+          objective: autoGoalObjective(text),
+          // A blocked goal may have used its whole round budget; a fresh
+          // prompt earns a fresh one.
+          ...(existing.phase === 'blocked' ? { roundsStarted: 0 } : {})
+        });
+      }
+      if (goal) {
+        sender.send(CH.EV_GOAL, { sessionId, goal });
+        broadcastSessions();
+      }
     } catch { /* a goal is optional */ }
   }
 

@@ -333,7 +333,26 @@ try {
   await page.waitForFunction(() => (document.querySelector('#status-meter-label')?.textContent || '0') !== '0', null, { timeout: 5000 });
   pass(entry);
 
-
+  entry = step('a new prompt resumes a paused goal');
+  await page.click('#new-task');
+  await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
+  await page.fill('#home-composer .composer-input', 'start goal task slow stream');
+  await page.press('#home-composer .composer-input', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'active', null, { timeout: 8000 });
+  // Pause while the first round streams: it is not a goal round, so it keeps
+  // running and the goal loop stops when it ends.
+  await page.click('#goal-toggle');
+  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'paused', null, { timeout: 5000 });
+  await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
+  await page.fill('#task-composer .composer-input', 'Implement the pages');
+  await page.press('#task-composer .composer-input', 'Enter');
+  // The prompt reconciles the goal: active again, objective refreshed.
+  await page.waitForFunction(() => document.querySelector('#goal-bar')?.dataset.phase === 'active', null, { timeout: 8000 });
+  assert.match(await page.locator('#goal-objective').innerText(), /Implement the pages/i);
+  // Its continuation round completes it through the goal tool.
+  await page.waitForFunction(() => document.querySelector('#goal-bar')?.classList.contains('is-hidden'), null, { timeout: 30000 });
+  await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 20000 });
+  pass(entry);
 
   entry = step('agent creates its own goal');
   await page.click('#new-task');
