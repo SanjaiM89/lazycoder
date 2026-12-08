@@ -33,7 +33,7 @@ exercised.
 | Agent tools | Permission-gated file reads/writes and shell commands, collapsible "Ran N tool" groups with animated expand/collapse and hover states, inline diff previews on file writes, streamed reasoning blocks, change tracking per task, "Edited N files" card with Undo and Review, side-by-side diff pane, per-turn token usage |
 | Goals | Set an objective on a task; the agent keeps taking continuation rounds (bounded by a configurable round limit) until it calls the goal tool, the limit blocks it, or a round makes no progress; pause, resume, edit, clear; an interrupted goal resumes once after a restart |
 | Usage | Dashboard over this app's sessions plus locally installed agents (Claude Code, OpenCode, Antigravity): time ranges, cost/token metric, provider totals, hourly chart, token types, per-model breakdown |
-| Agent engines | Built-in local engine for any OpenAI-compatible endpoint, the Claude Agent SDK engine (Claude Code runtime, sandbox and permission mapping, explore/review subagents), an OpenCode engine that drives the installed `opencode` CLI, and an Antigravity engine that drives the installed `agy` CLI. Both CLIs run as ACP agents (`opencode acp`, `agy acp`) so the turn is hosted here: permission requests follow the Access permissions, their file and terminal calls run through the workspace, change tracker and project sandbox, and every tool they may call — including the goal tools — is executed by this app through an MCP bridge. The older JSON-output adapters remain as a fallback for CLIs without `acp`. |
+| Agent engines | Built-in local engine for any OpenAI-compatible endpoint, the Claude Agent SDK engine (Claude Code runtime, sandbox and permission mapping, explore/review subagents), an OpenCode engine that drives the installed `opencode` CLI, and an Antigravity engine that drives the installed `agy` CLI. Both CLIs can run as ACP agents (`opencode acp`, `agy acp`) so the turn is hosted here, and OpenCode is hosted that way once an OpenCode API key is stored — without a key the installed CLI keeps its own loop so its free usage still applies: permission requests follow the Access permissions, their file and terminal calls run through the workspace, change tracker and project sandbox, and every tool they may call — including the goal tools — is executed by this app through an MCP bridge. The older JSON-output adapters remain as a fallback for CLIs without `acp`. |
 | Project menu | Machine name, open the project in a detected editor, saved project scripts that run in the integrated terminal, one-click git init |
 | Home / tasks | "What can Qoder help you build in <project>?" home with suggestion cards, chats grouped under their project (collapsible, with a new-chat button per project), pinned list, per-task status, working-change indicator |
 | Terminal | Integrated terminal panel with a real shell in the workspace, capped output |
@@ -41,7 +41,7 @@ exercised.
 | Sessions | Create, open, delete, auto-title, persistent history (200 chats / 1000 messages, trimmed in whole turns) |
 | Workspace | Folder picker, lazy file tree, filename search, file viewer with line numbers, "Ask about this file" context attachment |
 | Token accounting | Per-turn usage pill with duration and tok/s, composer stats line (output speed, total tokens, cache-hit share, session total; click for a full input/cache/output breakdown), session token meter, provider/model aggregation in the usage dashboard; usage is captured from OpenAI-compatible responses and the Claude/Antigravity CLI results |
-| Settings | Base URL, model, API key, temperature, font size, theme; live endpoint test against `/models`; agent engine (local, Claude, OpenCode, Antigravity), Claude key/model, OpenCode and Antigravity model, tool-round and goal-round limits, sandbox, subagent and ACP host switches |
+| Settings | Base URL, model, API key, temperature, font size, theme; live endpoint test against `/models`; agent engine (local, Claude, OpenCode, Antigravity), Claude key/model, OpenCode key and model, Antigravity model, tool-round and goal-round limits, sandbox, subagent and ACP host switches |
 | Project sandbox | Agent processes and shell tools run under bubblewrap when available: the chat's workspace is writable, other known project roots are masked, `/tmp` is private to the tool. The terminal panel stays an unsandboxed user shell. |
 | Security | Renderer has no Node access; `contextIsolation` on; typed IPC allow-list; workspace path traversal guards; API key encrypted with Electron `safeStorage` when available |
 | Desktop | Frameless window, in-window File/Edit/View/Help menus with back/forward navigation, window controls, window-state persistence, single-instance lock, light/dark themes |
@@ -72,7 +72,7 @@ login, telemetry or marketplace.
 | Command | Purpose |
 | --- | --- |
 | `npm start` | Run from source |
-| `npm test` | 69 unit tests (SSE, settings, sessions, workspace, markdown, chat, ACP host, MCP bridge) |
+| `npm test` | 82 unit tests (SSE, settings, sessions, workspace, markdown, chat, ACP host, MCP bridge) |
 | `npm run check` | Syntax, DOM-id, asset and script-target checks |
 | `npm run test:e2e` | 21 end-to-end checks in a real Electron window with a mock SSE model |
 | `npm run build` | Package `build/LazyCoder/` (Electron runtime + `app.asar`) |
