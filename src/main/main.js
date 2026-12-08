@@ -714,6 +714,7 @@ async function runChat({ sender, payload, existingUserId = null }) {
     sender.send(CH.EV_CHUNK, { requestId, sessionId, messageId: assistantMessage.id, delta });
   };
   const toolIndex = new Map();
+  let turnSnapshot = null;
 
   try {
     // Rebuild the transcript the model sees from stored messages. A completed
@@ -786,6 +787,11 @@ async function runChat({ sender, payload, existingUserId = null }) {
     const askMode = session.mode === 'ask';
     let result;
     let stopReason = null;
+    // CLI engines run their own file tools, so the app never sees each write.
+    // Snapshot the workspace first so the turn's changes can still be shown and
+    // reviewed when it finishes.
+    const trackEngineChanges = (active.agentEngine === 'opencode' || active.agentEngine === 'antigravity') && !hostCliEngine(active);
+    turnSnapshot = trackEngineChanges && turnWorkspace?.root ? await turnWorkspace.snapshot() : null;
     while (true) {
       const current = store.get(sessionId);
       if (!current) throw Object.assign(new Error('Generation stopped'), { name: 'AbortError' });
@@ -919,11 +925,13 @@ async function runChat({ sender, payload, existingUserId = null }) {
     if (result.usage) assistantMessage.usage = result.usage;
     assistantMessage.timing = computeTiming(assistantMessage, firstTokenAt);
     store.updateMessage(sessionId, assistantMessage.id, { content: assistantMessage.content, toolCalls: assistantMessage.toolCalls, parts: assistantMessage.parts, canContinue: Boolean(assistantMessage.canContinue), usage: assistantMessage.usage || null, timing: assistantMessage.timing, streaming: false });
+    await recordEngineChanges(sessionId, turnWorkspace, turnSnapshot);
     const fresh = store.get(sessionId);
     sender.send(CH.EV_DONE, { requestId, sessionId, message: assistantMessage, session: fresh, changes: fresh.changes });
     return assistantMessage;
   } catch (err) {
     const aborted = err.name === 'AbortError';
+    await recordEngineChanges(sessionId, turnWorkspace, turnSnapshot);
     settleRunningTools({
       toolIndex, sender, requestId, sessionId, messageId: assistantMessage.id,
       status: 'failed',
@@ -963,6 +971,21 @@ function hostCliEngine(active) {
   if (active.acpHost === false) return false;
   if (active.agentEngine === 'opencode') return Boolean(String(active.opencodeApiKey || '').trim());
   return true;
+}
+
+/**
+ * Record the files a CLI engine changed during a turn. The engine executes its
+ * own write/edit tools, so the app diffs the workspace against the snapshot it
+ * took when the turn started and stores the result like an app-executed write.
+ */
+async function recordEngineChanges(sessionId, workspaceService, snapshot) {
+  if (!snapshot || !workspaceService) return [];
+  try {
+    const changes = await workspaceService.diffSince(snapshot);
+    for (const change of changes) store.addChange(sessionId, { ...change, source: 'engine' });
+    if (changes.length) broadcastSessions();
+    return changes;
+  } catch { return []; }
 }
 
 /** Credentials passed to a CLI so OpenCode can authenticate as this app's user. */
