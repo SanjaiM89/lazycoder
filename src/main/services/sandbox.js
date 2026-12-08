@@ -10,6 +10,11 @@ function isDir(target) {
   try { return fs.statSync(target).isDirectory(); } catch { return false; }
 }
 
+function canonicalPath(target) {
+  const resolved = path.resolve(String(target));
+  try { return fs.realpathSync.native(resolved); } catch { return resolved; }
+}
+
 export function findBwrap() {
   const explicit = process.env.BWRAP_PATH;
   if (explicit && fs.existsSync(explicit)) return explicit;
@@ -29,8 +34,8 @@ export function findBwrap() {
  * Exported for unit tests.
  */
 export function sandboxPlan({ root, otherRoots = [], writableRoots = [] }) {
-  const current = path.resolve(root);
-  const candidates = [...new Set(otherRoots.map((entry) => path.resolve(String(entry))))]
+  const current = canonicalPath(root);
+  const candidates = [...new Set(otherRoots.map((entry) => canonicalPath(entry)))]
     .filter((entry) => entry !== current && isDir(entry))
     .sort((a, b) => a.length - b.length);
   const hide = [];
@@ -42,7 +47,7 @@ export function sandboxPlan({ root, otherRoots = [], writableRoots = [] }) {
     if (hide.some((kept) => candidate === kept || candidate.startsWith(kept + path.sep))) continue;
     hide.push(candidate);
   }
-  const writable = [...new Set([current, ...writableRoots.map((entry) => path.resolve(String(entry)))])]
+  const writable = [...new Set([current, ...writableRoots.map((entry) => canonicalPath(entry))])]
     .filter((entry) => entry === current || isDir(entry));
   return { root: current, hide, writable };
 }

@@ -54,3 +54,14 @@ test('sandboxCommand is a no-op when disabled', () => {
   assert.deepEqual(result.args, ['run', 'hi']);
   assert.equal(result.sandboxed, false);
 });
+
+test('sandboxPlan canonicalizes symlinks so aliased workspace and otherRoots resolve cleanly', () => {
+  const { base, projectA, projectB } = tempTree();
+  const linkA = path.join(base, 'alias-a');
+  const linkB = path.join(base, 'alias-b');
+  fs.symlinkSync(projectA, linkA);
+  fs.symlinkSync(projectB, linkB);
+  const plan = sandboxPlan({ root: linkA, otherRoots: [projectA, linkB] });
+  assert.equal(plan.root, fs.realpathSync.native(projectA));
+  assert.deepEqual(plan.hide, [fs.realpathSync.native(projectB)]);
+});
