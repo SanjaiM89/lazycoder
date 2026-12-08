@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseOpenCodeEvent, openCodeErrorMessage } from '../../src/main/services/opencode-agent.js';
+import { EventEmitter } from 'node:events';
+import { OpenCodeAgent, parseOpenCodeEvent, openCodeErrorMessage } from '../../src/main/services/opencode-agent.js';
 
 // Captured shape from `opencode run --format json`: the provider message is
 // nested under error.data.message, not on part.message or event.message.
@@ -40,4 +41,31 @@ test('opencode falls back to flat messages, error names and status codes', () =>
     openCodeErrorMessage({ type: 'error', part: { state: { error: { message: 'Tool failed: command not found' } } } }),
     'Tool failed: command not found'
   );
+});
+
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdout.setEncoding = () => {};
+  child.stderr.setEncoding = () => {};
+  child.kill = () => {};
+  return child;
+}
+
+test('opencode turn ends on exit even when a grandchild keeps stdout open', async () => {
+  const child = fakeChild();
+  const agent = new OpenCodeAgent({ spawnFn: () => child });
+  const events = [];
+  const consume = (async () => {
+    for await (const event of agent.run({ prompt: 'hi', cwd: '/tmp', model: 'test/model', executable: '/fake/opencode' })) {
+      events.push(event);
+    }
+  })();
+  child.stdout.emit('data', JSON.stringify({ type: 'text', part: { id: 't1', text: 'hello' } }) + '\n');
+  // The CLI exits, but the pipe stays open (a dev server inherited it), so no
+  // 'close' event arrives: the turn must still finish.
+  child.emit('exit', 0);
+  await consume;
+  assert.deepEqual(events, [{ type: 'text', delta: 'hello' }]);
 });

@@ -46,6 +46,9 @@ export function renderMessage(message, options = {}) {
   el.dataset.id = message.id;
   el.innerHTML = '<div class="msg-body"><div class="msg-content"></div><div class="msg-actions"></div></div>';
   if (!user && message.streaming) el.querySelector('.msg-body').insertAdjacentHTML('afterbegin', workingLine());
+  else if (!user && !message.error && Number(message.timing?.durationMs) >= 1000) {
+    el.querySelector('.msg-body').insertAdjacentHTML('afterbegin', workedLine(message.timing.durationMs));
+  }
   const content = el.querySelector('.msg-content');
   if (user) {
     content.textContent = message.content || '';
@@ -316,6 +319,22 @@ export function renderAssistantStream(message) {
 
 function workingLine() {
   return '<div class="working-line"><span class="working-spinner"></span><span class="working-text" data-working-text>Working for 0s</span></div>';
+}
+
+// Elapsed time for the completed-turn line, e.g. "Worked for 1h 2m".
+export function formatElapsed(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours) return hours + 'h' + (minutes ? ' ' + minutes + 'm' : '');
+  if (minutes) return minutes + 'm ' + seconds + 's';
+  return seconds + 's';
+}
+
+function workedLine(ms) {
+  return '<div class="worked-line"><span class="worked-icon">' + icon('check', 10) + '</span>' +
+    '<span class="worked-text">Worked for ' + formatElapsed(ms) + '</span></div>';
 }
 
 function ensureWorkingLine(article) {
