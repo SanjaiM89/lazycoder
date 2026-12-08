@@ -314,10 +314,10 @@ export class Composer {
     const settings = this.settings();
     const levels = [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
     const claudeModels = ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'];
-    const providerIcon = (model, provider) => provider === 'claude' ? 'sparkle' : provider === 'antigravity' ? 'monitor' : /claude/i.test(model) ? 'sparkle' : /gpt|^o[1-9]|reason/i.test(model) ? 'cpu' : 'code';
+    const providerIcon = (model, provider) => provider === 'claude' ? 'claude' : provider === 'opencode' ? 'opencode' : provider === 'antigravity' ? 'antigravity' : /claude/i.test(model) ? 'claude' : /gpt|^o[1-9]|reason/i.test(model) ? 'openai' : 'code';
     const html = '<div class="model-picker">' +
       '<div class="mp-rail" id="mp-rail">' +
-        [['all', 'grid', 'All providers'], ['endpoint', 'code', 'Endpoint'], ['claude', 'sparkle', 'Claude Agent'], ['opencode', 'terminal', 'OpenCode'], ['antigravity', 'monitor', 'Antigravity']]
+        [['all', 'grid', 'All providers'], ['endpoint', 'code', 'Endpoint'], ['claude', 'claude', 'Claude Agent'], ['opencode', 'opencode', 'OpenCode'], ['antigravity', 'antigravity', 'Antigravity']]
           .map(([id, glyph, label]) => '<button type="button" class="mp-rail-btn ' + (id === 'all' ? 'active' : '') + '" data-rail="' + id + '" title="' + label + '">' + icon(glyph, 13) + '</button>').join('') +
       '</div>' +
       '<div class="mp-main"><div class="mp-search">' + icon('search', 12) + '<input id="mp-search" placeholder="Search models..." autocomplete="off" spellcheck="false"></div><div class="mp-list" id="mp-list"></div></div>' +
@@ -374,7 +374,7 @@ export class Composer {
               const shortcut = index < 9 ? '<kbd>Ctrl+' + (index + 1) + '</kbd>' : '';
               index += 1;
               return '<button type="button" class="mp-row ' + (key === chosen ? 'active' : '') + '" data-model="' + escapeHtml(model) + '" data-provider="' + group.id + '">' +
-                '<span class="mp-icon">' + icon(providerIcon(model, group.id), 12) + '</span><span class="mp-name">' + escapeHtml(model) + '</span>' +
+                '<span class="mp-icon">' + icon(providerIcon(model, group.id), 13) + '</span><span class="mp-name">' + escapeHtml(model) + '</span>' +
                 (key === current ? '<span class="mp-current">current</span>' : '') + shortcut + '</button>';
             }).join('') + '</div>';
           }).join('');
