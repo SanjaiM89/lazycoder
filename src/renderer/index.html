@@ -187,6 +187,7 @@
               <button class="icon-btn" id="task-attach" type="button" title="Attach files"><span data-icon="paperclip"></span></button>
               <button class="chip-btn" id="task-goal" type="button" title="Set a goal"><span data-icon="target"></span><span>Goal</span></button>
               <button class="chip-btn" id="task-pin" type="button" title="Pin task"><span data-icon="pin"></span></button>
+              <button class="icon-btn" id="task-preview" type="button" title="Live preview"><span data-icon="monitor"></span></button>
               <button class="icon-btn" id="context-toggle" type="button" title="Toggle right panel"><span data-icon="sidebar"></span></button>
             </div>
           </header>
@@ -221,6 +222,26 @@
         </div>
         <div class="context-body" id="context-body"></div>
         <div class="context-foot" id="context-foot"><span id="editor-position">Ln 1, Col 1</span><span id="editor-meta"></span></div>
+      </aside>
+
+      <aside class="preview is-hidden" id="preview" aria-label="Live preview">
+        <div class="preview-head">
+          <span class="preview-glyph" data-icon="monitor"></span>
+          <span class="preview-title" id="preview-title">Live preview</span>
+          <div class="preview-actions">
+            <button class="icon-btn" id="preview-external" type="button" title="Open in the default browser"><span data-icon="external"></span></button>
+            <button class="icon-btn" id="preview-close" type="button" title="Close preview"><span data-icon="close"></span></button>
+          </div>
+        </div>
+        <form class="preview-bar" id="preview-form">
+          <button class="icon-btn" id="preview-back" type="button" title="Back" disabled><span data-icon="arrow-left"></span></button>
+          <button class="icon-btn" id="preview-forward" type="button" title="Forward" disabled><span data-icon="arrow-right"></span></button>
+          <button class="icon-btn" id="preview-reload" type="button" title="Reload"><span data-icon="refresh"></span></button>
+          <input class="preview-url" id="preview-url" autocomplete="off" spellcheck="false" aria-label="Preview address" placeholder="http://localhost:3000">
+        </form>
+        <div class="preview-body" id="preview-body">
+          <div class="preview-status is-hidden" id="preview-status"></div>
+        </div>
       </aside>
     </div>
 
