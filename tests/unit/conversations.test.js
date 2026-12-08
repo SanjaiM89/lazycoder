@@ -36,6 +36,21 @@ test('truncates long titles to 60 characters', () => {
   assert.throws(() => store.rename(session.id, '   '), /empty/);
 });
 
+test('a no-op rewrite keeps the earlier recorded change', () => {
+  const store = new ConversationStore(dir());
+  const session = store.create({ title: 'Changes' });
+  const first = store.addChange(session.id, { path: 'src/a.js', before: '', after: 'export const a = 1;\n', created: true });
+  // A repeated tool call writes identical content: before === after.
+  const second = store.addChange(session.id, { path: 'src/a.js', before: 'export const a = 1;\n', after: 'export const a = 1;\n' });
+  assert.equal(second.id, first.id);
+  assert.equal(store.get(session.id).changes.length, 1);
+  assert.equal(store.get(session.id).changes[0].before, '');
+  // A real edit still replaces the entry.
+  const third = store.addChange(session.id, { path: 'src/a.js', before: 'export const a = 1;\n', after: 'export const a = 2;\n' });
+  assert.notEqual(third.id, first.id);
+  assert.equal(store.get(session.id).changes[0].after, 'export const a = 2;\n');
+});
+
 test('caps stored messages without splitting a turn', () => {
   const store = new ConversationStore(dir());
   const session = store.create({ title: 'Long' });

@@ -149,12 +149,27 @@ export class AntigravityAgent {
       done = true;
       notify();
     });
-    child.on?.('close', (code) => {
+    // Same as the OpenCode adapter: a tool-started background process can keep
+    // the stdout pipe open after the CLI exits, so finish on 'exit' after a
+    // short flush grace instead of waiting for 'close'.
+    let drainTimer = null;
+    const finish = (code) => {
+      if (done) return;
       if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       if (!skipLine && buffer.trim()) for (const event of parseAntigravityEvent(buffer.trim(), state)) push(event);
+      buffer = '';
       if (!aborted && code !== 0 && !error) error = new Error('Antigravity exited with code ' + code + (stderr ? ': ' + stderr.slice(0, 300) : ''));
       done = true;
+      try { child.stdout?.destroy?.(); } catch { /* pipe already gone */ }
       notify();
+    };
+    child.on?.('exit', (code) => {
+      if (done || drainTimer) return;
+      drainTimer = setTimeout(() => { drainTimer = null; finish(code); }, 250);
+    });
+    child.on?.('close', (code) => {
+      if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
+      finish(code);
     });
     const onAbort = () => { aborted = true; killChild(); notify(); };
     signal?.addEventListener('abort', onAbort, { once: true });
