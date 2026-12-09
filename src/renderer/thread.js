@@ -330,7 +330,15 @@ export function renderAssistantStream(message) {
 }
 
 function workingLine() {
-  return '<div class="working-line"><span class="working-spinner"></span><span class="working-text" data-working-text>Working for 0s</span></div>';
+  return '<div class="working-line thinking-panel" data-thinking-panel>' +
+    '<div class="thinking-head">' +
+      '<span class="thinking-orb" aria-hidden="true"></span>' +
+      '<span class="working-text thinking-title">Thinking</span>' +
+      '<span class="thinking-time" data-working-text>0s</span>' +
+      '<button class="thinking-toggle" type="button" data-thinking-toggle aria-expanded="true" title="Show or hide the steps">' + icon('chevron-down', 10) + '</button>' +
+    '</div>' +
+    '<div class="thinking-steps" data-thinking-steps aria-live="polite"></div>' +
+  '</div>';
 }
 
 // Elapsed time for the completed-turn line, e.g. "Worked for 1h 2m".
@@ -352,7 +360,95 @@ function workedLine(ms) {
 function ensureWorkingLine(article) {
   if (!article.classList.contains('streaming')) return;
   const body = article.querySelector('.msg-body');
-  if (body && !body.querySelector('.working-line')) body.insertAdjacentHTML('afterbegin', workingLine());
+  if (!body) return;
+  if (!body.querySelector('.working-line')) {
+    body.insertAdjacentHTML('afterbegin', workingLine());
+    const panel = body.querySelector('[data-thinking-panel]');
+    panel?.querySelector('[data-thinking-toggle]')?.addEventListener('click', () => {
+      article._thinkingCollapsed = !article._thinkingCollapsed;
+      paintThinkingCollapsed(article);
+    });
+  }
+  paintThinkingCollapsed(article);
+}
+
+function paintThinkingCollapsed(article) {
+  const panel = article.querySelector('[data-thinking-panel]');
+  if (!panel) return;
+  const collapsed = Boolean(article._thinkingCollapsed);
+  panel.classList.toggle('is-collapsed', collapsed);
+  panel.querySelector('[data-thinking-toggle]')?.setAttribute('aria-expanded', String(!collapsed));
+}
+
+// Activity verbs for each tool kind: present while running, past when done.
+const TOOL_VERBS = {
+  list_files: ['Listing files', 'Listed files'], search_files: ['Searching project', 'Searched project'],
+  read_file: ['Reading file', 'Read file'], write_file: ['Writing file', 'Wrote file'], run_command: ['Running command', 'Ran command'],
+  read: ['Reading file', 'Read file'], write: ['Writing file', 'Wrote file'], edit: ['Editing file', 'Edited file'],
+  glob: ['Searching files', 'Searched files'], grep: ['Searching project', 'Searched project'],
+  shell: ['Running command', 'Ran command'], bash: ['Running command', 'Ran command'],
+  webfetch: ['Fetching page', 'Fetched page'], web_search: ['Searching the web', 'Searched the web'],
+  create_goal: ['Setting goal', 'Set goal'], update_goal: ['Updating goal', 'Updated goal'], goal_complete: ['Completing goal', 'Completed goal']
+};
+
+function toolStepLabel(tool) {
+  const [doing, did] = TOOL_VERBS[tool.name] || [tool.name || 'Using tool', (tool.name || 'Tool') + ' finished'];
+  const arg = tool.args?.query || tool.args?.path || tool.args?.command || tool.args?.pattern || '';
+  return { label: tool.status === 'running' ? doing : did, arg: String(arg || '').replace(/\s+/g, ' ').slice(0, 120) };
+}
+
+// Ordered activity of the turn: reasoning runs and tool calls, as the model
+// produced them.
+function thinkingSteps(parts = [], toolCalls = []) {
+  const tools = new Map((toolCalls || []).map((tool) => [tool.id, tool]));
+  const steps = [];
+  let reasoning = '';
+  const flushReasoning = (streaming = false) => {
+    if (!reasoning.trim()) { reasoning = ''; return; }
+    steps.push({ kind: 'reasoning', text: reasoning, streaming });
+    reasoning = '';
+  };
+  for (const part of parts) {
+    if (part.type === 'reasoning') { reasoning += part.text; continue; }
+    flushReasoning();
+    if (part.type === 'tool') {
+      const tool = tools.get(part.id);
+      if (tool) steps.push({ kind: 'tool', tool });
+    }
+  }
+  flushReasoning(true);
+  return steps;
+}
+
+const MAX_THINKING_STEPS = 5;
+
+function updateThinkingSteps(article, parts, toolCalls) {
+  const host = article.querySelector('[data-thinking-steps]');
+  if (!host) return;
+  const steps = thinkingSteps(parts, toolCalls);
+  if (!steps.length) {
+    host.innerHTML = '';
+    article.querySelector('[data-thinking-panel]')?.classList.remove('has-steps');
+    return;
+  }
+  article.querySelector('[data-thinking-panel]')?.classList.add('has-steps');
+  const hidden = Math.max(0, steps.length - MAX_THINKING_STEPS);
+  const shown = steps.slice(-MAX_THINKING_STEPS);
+  host.innerHTML = (hidden ? '<div class="thinking-more">+' + hidden + ' earlier step' + (hidden === 1 ? '' : 's') + '</div>' : '') +
+    shown.map((step) => {
+      if (step.kind === 'reasoning') {
+        return '<div class="thinking-step reasoning' + (step.streaming ? ' active' : '') + '">' +
+          '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
+          '<div class="thinking-copy"><div class="thinking-reason">' + escapeHtml(step.text) + (step.streaming ? '<span class="thinking-caret"></span>' : '') + '</div></div></div>';
+      }
+      const { label, arg } = toolStepLabel(step.tool);
+      const running = step.tool.status === 'running';
+      const failed = step.tool.status === 'failed';
+      return '<div class="thinking-step tool' + (running ? ' active' : ' done') + (failed ? ' failed' : '') + '">' +
+        '<span class="thinking-dot">' + (running ? '<i class="thinking-spin"></i>' : '') + '</span>' +
+        '<div class="thinking-copy"><span class="thinking-label">' + escapeHtml(label) + '</span>' +
+        (arg ? '<code class="thinking-arg">' + escapeHtml(arg) + '</code>' : '') + '</div></div>';
+    }).join('');
 }
 
 function waitingLine() {
@@ -365,9 +461,10 @@ export function updateAssistantStream(article, parts, toolCalls) {
   const contentEl = article.querySelector('.msg-content');
   if (!contentEl) return;
   ensureWorkingLine(article);
-  // The thinking row is re-added below so it never shifts the block indexes.
-  contentEl.querySelector('.thinking-row')?.remove();
-  const blocks = messageBlocks({ parts, toolCalls });
+  updateThinkingSteps(article, parts, toolCalls);
+  // Reasoning and tool activity live in the thinking panel while streaming;
+  // the final render (renderMessage) shows them in place again.
+  const blocks = messageBlocks({ parts, toolCalls }).filter((block) => block.type !== 'reasoning');
   const existing = article._blocks || (article._blocks = []);
   if (!blocks.length) {
     contentEl.innerHTML = waitingLine();
@@ -415,14 +512,6 @@ export function updateAssistantStream(article, parts, toolCalls) {
     const caret = document.createElement('span');
     caret.className = 'stream-caret';
     node.appendChild(caret);
-  }
-  // After a tool group the model is thinking again: say so instead of leaving
-  // the last tool card as the end of the message.
-  if (last.type === 'tools' && article.classList.contains('streaming')) {
-    const row = document.createElement('div');
-    row.className = 'thinking-row';
-    row.innerHTML = '<span class="thinking-dots"><i></i><i></i><i></i></span><span>Thinking</span>';
-    contentEl.appendChild(row);
   }
 }
 
