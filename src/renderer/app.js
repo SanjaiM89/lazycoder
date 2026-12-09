@@ -632,10 +632,15 @@ class App {
     requestAnimationFrame(() => { this.scrollThread(true); this.updateThreadJump(); });
   }
 
-  async continueMessage() {
+  async continueMessage(message) {
     if (this.busy || !this.activeSession) return;
+    // Resume with the full context of why the turn stopped, so the agent picks
+    // up the interrupted step instead of starting over.
+    const last = message || [...(this.activeSession.messages || [])].reverse().find((entry) => entry.role === 'assistant');
+    const reason = last?.error ? ' The previous turn was interrupted: ' + last.error + '.' : '';
+    const content = 'Continue from where you left off.' + reason + ' Do not repeat steps that already completed; check the last result before continuing.';
     try {
-      await this.runPrompt({ session: this.activeSession, content: 'Continue from where you left off.', mode: this.activeSession.mode || 'agent' });
+      await this.runPrompt({ session: this.activeSession, content, mode: this.activeSession.mode || 'agent' });
     } catch (error) { toast(error.message, 'error'); }
   }
 

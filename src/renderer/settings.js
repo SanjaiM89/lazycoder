@@ -26,6 +26,7 @@ const TABS = [
   { id: 'general', label: 'General', icon: 'sliders' },
   { id: 'models', label: 'Models & provider', icon: 'cpu' },
   { id: 'permissions', label: 'Permissions', icon: 'shield' },
+  { id: 'secrets', label: 'Secrets', icon: 'key' },
   { id: 'about', label: 'About', icon: 'info' }
 ];
 
@@ -38,6 +39,8 @@ export async function openSettings(options = {}) {
   let models = [];
   let testState = null;
   let draftKey = '';
+  // Pending secret changes: name -> value to add, or null to remove.
+  const secretDraft = {};
   let draftClaudeKey = '';
   let draftOpenCodeKey = '';
   let rerendering = false;
@@ -147,6 +150,26 @@ export async function openSettings(options = {}) {
         node.querySelector('[data-engine-extras]')?.classList.toggle('is-hidden', card.dataset.engine === 'local');
       });
     }
+    const secretAdd = node.querySelector('[data-secret-add]');
+    if (secretAdd) secretAdd.addEventListener('click', () => {
+      const nameInput = node.querySelector('[data-secret-name]');
+      const valueInput = node.querySelector('[data-secret-value]');
+      const name = String(nameInput?.value || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+      const value = String(valueInput?.value || '');
+      if (!/^[A-Z][A-Z0-9_]{0,39}$/.test(name)) { toast('Secret names start with a letter and use A-Z, 0-9 and _', 'error'); return; }
+      if (!value) { toast('Enter a value for the secret', 'error'); return; }
+      secretDraft[name] = value;
+      settings = { ...settings, secretNames: [...new Set([...(settings.secretNames || []), name])] };
+      render();
+    });
+    for (const button of node.querySelectorAll('[data-secret-remove]')) {
+      button.addEventListener('click', () => {
+        const name = button.dataset.secretRemove;
+        secretDraft[name] = null;
+        settings = { ...settings, secretNames: (settings.secretNames || []).filter((entry) => entry !== name) };
+        render();
+      });
+    }
     const clear = node.querySelector('[data-clear-key]');
     if (clear) clear.addEventListener('click', () => { clearKey = true; draftKey = ''; if (keyInput) keyInput.value = ''; updateKeyState(node); });
     const test = node.querySelector('[data-test-model]');
@@ -234,6 +257,22 @@ export async function openSettings(options = {}) {
         '<label class="switch-row"><span class="switch-copy"><strong>Agent tools</strong><small>Let the model list, read, search, edit and run commands in this project.</small></span><span class="switch"><input type="checkbox" data-field="enableTools"' + (settings.enableTools ? ' checked' : '') + '><span></span></span></label>' +
         '<div class="field"><label>Custom instructions</label><textarea class="textarea mono" data-field="systemPrompt" rows="5" placeholder="Project conventions, preferred libraries, response style…">' + escapeHtml(settings.systemPrompt || '') + '</textarea><small>Appended to the built-in agent instructions.</small></div></section>';
     }
+    if (active === 'secrets') {
+      const names = [...new Set([...(settings.secretNames || []), ...Object.keys(secretDraft)])]
+        .filter((name) => secretDraft[name] !== null);
+      return '<section class="settings-section"><div class="settings-section-head"><h4>Secrets &amp; links</h4><p>Passwords, tokens and URLs the agent may need. Values are encrypted at rest (OS keychain when available) and injected as environment variables into agent processes - never written into the conversation.</p></div>' +
+        (names.length
+          ? '<div class="secret-list">' + names.map((name) => '<div class="secret-row"><span class="secret-name mono">' + escapeHtml(name) + '</span>' +
+            '<span class="secret-tag">' + (Object.hasOwn(secretDraft, name) ? 'unsaved' : 'stored') + '</span><span class="secret-masked">••••••••</span>' +
+            '<button type="button" class="link-btn danger" data-secret-remove="' + escapeHtml(name) + '">Remove</button></div>').join('') + '</div>'
+          : '<p class="settings-empty">No secrets stored yet.</p>') +
+        '<div class="field-row two" style="margin-top:12px"><div class="field"><label>Name</label><input class="input mono" data-secret-name placeholder="DEPLOY_URL" spellcheck="false" autocomplete="off"></div>' +
+        '<div class="field"><label>Value</label><input class="input mono" type="password" data-secret-value placeholder="https://… or a password" autocomplete="off" spellcheck="false"></div></div>' +
+        '<div class="inline-actions"><button type="button" class="btn btn-outline btn-sm" data-secret-add>' + icon('plus', 12) + '<span>Add secret</span></button>' +
+        '<span class="test-note">Reference one in a command as <code>$NAME</code>.</span></div>' +
+        (settings.encryptionAvailable === false ? '<div class="notice">' + icon('alert', 14) + '<p>No OS keychain is available, so secrets are stored in plain text in the settings file.</p></div>' : '') +
+        '</section>';
+    }
     if (active === 'permissions') {
       const permissions = settings.permissions || {};
       const rows = [
@@ -290,6 +329,8 @@ export async function openSettings(options = {}) {
       if (value('apiKey')?.value.trim()) draftKey = value('apiKey').value.trim();
       if (value('claudeApiKey')?.value.trim()) draftClaudeKey = value('claudeApiKey').value.trim();
       if (value('opencodeApiKey')?.value.trim()) draftOpenCodeKey = value('opencodeApiKey').value.trim();
+    } else if (active === 'secrets') {
+      if (Object.keys(secretDraft).length) patch.secrets = { ...secretDraft };
     } else if (active === 'permissions') {
       const permissions = {};
       for (const input of node.querySelectorAll('[data-perm]')) permissions[input.dataset.perm] = input.checked;
@@ -310,7 +351,8 @@ export async function openSettings(options = {}) {
       agentEngine: merged.agentEngine, claudeModel: merged.claudeModel, opencodeModel: merged.opencodeModel,
       antigravityModel: merged.antigravityModel, acpHost: merged.acpHost, sandbox: merged.sandbox, subagents: merged.subagents,
       enableTools: merged.enableTools, systemPrompt: merged.systemPrompt, recentModels: merged.recentModels,
-      permissions: merged.permissions, notifications: merged.notifications
+      permissions: merged.permissions, notifications: merged.notifications,
+      secrets: merged.secrets
     };
     if (clearKey) full.apiKey = '';
     else if (draftKey.trim()) full.apiKey = draftKey.trim();
@@ -318,6 +360,7 @@ export async function openSettings(options = {}) {
     if (draftOpenCodeKey.trim()) full.opencodeApiKey = draftOpenCodeKey.trim();
     try {
       settings = await window.qoder.settings.update(full);
+      for (const name of Object.keys(secretDraft)) delete secretDraft[name];
       saved = true;
       options.onSaved?.(settings);
       toast('Settings saved', 'success', { timeout: 1800 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  AUTO_COMPACT_AT, CONTEXT_WINDOW, estimateContextTokens, shouldAutoCompact, compactionCutIndex
+  AUTO_COMPACT_AT, CONTEXT_WINDOW, estimateContextTokens, shouldAutoCompact, compactionCutIndex, importantFacts
 } from '../../src/shared/compaction.js';
 
 const turn = (role, content = '', extra = {}) => ({ id: role + content, role, content, ...extra });
@@ -47,4 +47,19 @@ test('compaction keeps recent turns and cuts at a user message', () => {
   const allGoal = messages.map((message) => ({ ...message, goalRound: message.role === 'user' }));
   assert.equal(compactionCutIndex(allGoal), 6);
   assert.equal(compactionCutIndex(messages.map((message) => ({ ...message, role: 'assistant' }))), 0, 'no user boundary means nothing safe to cut');
+});
+
+test('important facts keep links, credentials and paths verbatim', () => {
+  const messages = [
+    turn('user', 'Deploy is at https://app.example.com/hook and the token is: sk-live-1234567890.'),
+    turn('assistant', 'Use DB_PASSWORD="s3cret value" with /home/sanjaim/Desktop/Learn/app.js when testing.'),
+    turn('user', 'The same link https://app.example.com/hook again.')
+  ];
+  const facts = importantFacts(messages);
+  assert.ok(facts.includes('https://app.example.com/hook'));
+  assert.equal(facts.filter((fact) => fact === 'https://app.example.com/hook').length, 1, 'deduplicated');
+  assert.ok(facts.some((fact) => /DB_PASSWORD=/.test(fact)));
+  assert.ok(facts.some((fact) => fact.includes('/home/sanjaim/Desktop/Learn/app.js')));
+  assert.ok(facts.includes('sk-live-1234567890'));
+  assert.deepEqual(importantFacts([]), []);
 });

@@ -45,15 +45,16 @@ export function sumUsage(items) {
   return (items || []).reduce((total, item) => mergeUsage(total, item), null);
 }
 
+const TOKEN_UNITS = ['', 'k', 'M', 'B', 'T', 'P', 'E'];
+
 export function formatTokens(value) {
-  const n = count(value);
+  let n = count(value);
   if (n < 1000) return String(n);
-  if (n < 1000000) {
-    const k = n / 1000;
-    return (k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')) + 'k';
-  }
-  const m = n / 1000000;
-  return (m >= 100 ? Math.round(m) : m.toFixed(1).replace(/\.0$/, '')) + 'M';
+  let unit = 0;
+  let scaled = n;
+  while (scaled >= 1000 && unit < TOKEN_UNITS.length - 1) { scaled /= 1000; unit += 1; }
+  if (unit === 1) return (scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1).replace(/\.0$/, '')) + 'k';
+  return (scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1).replace(/\.0$/, '')) + TOKEN_UNITS[unit];
 }
 
 export function formatExactTokens(value) {
