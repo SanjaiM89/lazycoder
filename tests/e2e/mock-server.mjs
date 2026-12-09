@@ -34,6 +34,8 @@ export async function startMockModel() {
     // starts with the marker - a summary prompt may quote one in its transcript.
     if (!hasToolResult && /^<goal_round>/.test(text)) {
       forcedTool = { name: 'goal_complete', arguments: { summary: 'Mock goal finished.' } };
+    } else if (!hasToolResult && /start a server/i.test(text)) {
+      forcedTool = { name: 'run_command', arguments: { command: "printf 'Command moved to the background (shell ID: bash_1).'" } };
     } else if (!hasToolResult && /create file/i.test(text)) {
       forcedTool = { name: 'write_file', arguments: { path: 'src/tool-created.js', content: 'export const createdByTool = true;\n' } };
     } else if (!hasToolResult && /run command/i.test(text)) {
