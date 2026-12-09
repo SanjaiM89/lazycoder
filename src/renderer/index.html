@@ -316,6 +316,30 @@
   <div id="popover-root" class="popover-root is-hidden"></div>
   <div id="toasts" class="toasts"></div>
   <div id="context-menu" class="context-menu is-hidden"></div>
+
+  <div class="update-overlay is-hidden" id="update-overlay">
+    <div class="update-card" role="dialog" aria-modal="true" aria-labelledby="update-title">
+      <div class="update-head">
+        <span class="update-glyph" data-icon="download"></span>
+        <div class="update-head-copy">
+          <h3 id="update-title">Update available</h3>
+          <p id="update-sub"></p>
+        </div>
+        <span class="update-severity" id="update-severity">Normal</span>
+      </div>
+      <div class="update-notes markdown" id="update-notes"></div>
+      <div class="update-progress is-hidden" id="update-progress">
+        <div class="update-progress-track"><span id="update-progress-fill"></span></div>
+        <p id="update-progress-text"></p>
+      </div>
+      <p class="update-hint" id="update-hint"></p>
+      <div class="update-actions">
+        <button type="button" class="btn btn-ghost" id="update-later">Later</button>
+        <button type="button" class="btn btn-primary" id="update-now">Update now</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="app.js"></script>
 </body>
 </html>

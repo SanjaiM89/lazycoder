@@ -57,6 +57,7 @@ export function hostPopover() { return document.getElementById('popover-root'); 
 export function closePopover() {
   const host = hostPopover();
   if (!host) return;
+  if (host._outside) { document.removeEventListener('mousedown', host._outside, true); host._outside = null; }
   host.classList.add('is-hidden');
   host.innerHTML = '';
   host.onmousedown = null;
@@ -65,6 +66,7 @@ export function closePopover() {
 export function openPopover(anchor, html, options = {}) {
   const host = hostPopover();
   if (!host) return null;
+  if (host._outside) { document.removeEventListener('mousedown', host._outside, true); host._outside = null; }
   host.classList.remove('is-hidden');
   host.innerHTML = '<div class="popover" role="menu">' + html + '</div>';
   const pop = host.querySelector('.popover');
@@ -79,9 +81,13 @@ export function openPopover(anchor, html, options = {}) {
   if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
   pop.style.left = left + 'px';
   pop.style.top = top + 'px';
-  host.onmousedown = (event) => {
-    if (event.target === host || !pop.contains(event.target)) { closePopover(); }
+  // The root layer ignores pointer events, so outside clicks are caught at the
+  // document level; a click anywhere outside the popover closes it.
+  host._outside = (event) => {
+    if (pop.contains(event.target)) return;
+    closePopover();
   };
+  document.addEventListener('mousedown', host._outside, true);
   if (options.onMount) options.onMount(pop);
   return pop;
 }
