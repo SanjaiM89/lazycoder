@@ -152,8 +152,14 @@ try {
   entry = step('reasoning and context rail');
   await page.fill('#task-composer .composer-input', 'reason please');
   await page.press('#task-composer .composer-input', 'Enter');
+  // While streaming, reasoning and tool activity live in the thinking panel.
+  await page.waitForSelector('.thinking-step.reasoning', { timeout: 8000 });
+  await shot('e2e-thinking');
   await page.waitForSelector('.reasoning-block', { timeout: 8000 });
-  assert.match(await page.locator('.reasoning-block').last().innerText(), /Thinking[\s\S]*Considering/);
+  // The finished block is collapsed, so read its summary and body separately.
+  const reasoningBlock = page.locator('.reasoning-block').last();
+  assert.match(await reasoningBlock.locator('summary').innerText(), /Thinking/);
+  assert.match(await reasoningBlock.locator('.reasoning-inner').textContent(), /Considering/);
   await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 15000 });
   const railHeight = await page.evaluate(() => document.querySelector('#context-rail-fill')?.style.height);
   assert.ok(railHeight && railHeight !== '0%', 'context rail shows usage: ' + railHeight);
