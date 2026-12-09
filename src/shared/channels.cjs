@@ -81,7 +81,12 @@ const CH = {
   EV_SESSION: 'chat-session:changed',
   EV_GOAL: 'goal:changed',
   EV_TERMINAL_DATA: 'terminal:data',
-  EV_TERMINAL_EXIT: 'terminal:exit'
+  EV_TERMINAL_EXIT: 'terminal:exit',
+  UPDATE_CHECK: 'update:check',
+  UPDATE_DOWNLOAD: 'update:download',
+  UPDATE_INSTALL: 'update:install',
+  UPDATE_DISMISS: 'update:dismiss',
+  EV_UPDATE: 'update:state'
 };
 
 module.exports = { CH };

@@ -24,6 +24,7 @@ import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/san
 import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from './services/goal-marker.js';
 import { stopProcessTree, stopBackgroundCommand, findBackgroundTargets } from './services/process-tree.js';
 import { AttachmentStore } from './services/attachments.js';
+import { Updater } from './services/updater.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact, importantFacts } from '../shared/compaction.js';
 const { CH } = channels;
@@ -64,6 +65,7 @@ let store;
 let automations;
 let usage;
 let attachments;
+let updater;
 const chat = new ChatService();
 const claudeAgent = new ClaudeAgent();
 const opencodeAgent = new OpenCodeAgent();
@@ -1806,6 +1808,10 @@ function registerIpc() {
   // Which listed background terminals still have a live process. `supported`
   // is false where there is no /proc, so the UI keeps the entries instead of
   // hiding every one of them.
+  ipcMain.handle(CH.UPDATE_CHECK, () => updater?.check() || null);
+  ipcMain.handle(CH.UPDATE_DOWNLOAD, () => updater?.download() || null);
+  ipcMain.handle(CH.UPDATE_INSTALL, () => updater?.install() || { ok: false, error: 'Updates are not configured.' });
+  ipcMain.handle(CH.UPDATE_DISMISS, () => Boolean(updater?.dismiss()));
   ipcMain.handle(CH.APP_BACKGROUND_STATUS, (_e, payload = {}) => {
     if (process.platform !== 'linux') return { supported: false, alive: [] };
     const workspaceRoot = String(payload?.workspace || workspace.root || '');
@@ -1868,6 +1874,30 @@ function registerIpc() {
   });
 }
 
+/**
+ * Install a downloaded update. The .deb goes through pkexec (the desktop asks
+ * for the admin password) and the app restarts when it succeeds; other formats
+ * are handed to the desktop to open.
+ */
+async function installUpdate({ path: filePath, format } = {}) {
+  if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'The installer file is missing.' };
+  if (format === 'deb' && app.isPackaged) {
+    return await new Promise((resolve) => {
+      const child = spawn('pkexec', ['dpkg', '-i', filePath], { stdio: 'ignore' });
+      child.on('error', () => resolve({ ok: false, error: 'Could not start the package installer.' }));
+      child.on('exit', (code) => {
+        if (code !== 0) { resolve({ ok: false, error: 'The package installer did not finish (code ' + code + ').' }); return; }
+        app.relaunch();
+        app.exit(0);
+        resolve({ ok: true, restarted: true });
+      });
+    });
+  }
+  const opened = await shell.openPath(filePath);
+  if (opened) return { ok: false, error: opened };
+  return { ok: true, opened: true };
+}
+
 async function bootstrap() {
   migrateLegacyUserData();
   settings = new SettingsService(userDir(), secret);
@@ -1880,6 +1910,15 @@ async function bootstrap() {
   usage = new UsageService({ store, appRoot: ROOT });
   attachments = new AttachmentStore(path.join(userDir(), 'attachments'));
   void attachments.prune();
+  updater = new Updater({
+    currentVersion: app.getVersion(),
+    manifestUrl: process.env.LAZYCODER_UPDATE_URL || 'https://lazychatapp.lazyconverter.space/updates/manifest.json',
+    stateDir: userDir(),
+    onState: (state) => send(CH.EV_UPDATE, state),
+    install: (file) => installUpdate(file),
+    log: (message) => console.error('[updater] ' + message)
+  });
+  updater.start();
   terminal.onData = (payload) => send(CH.EV_TERMINAL_DATA, payload);
   terminal.onExit = (payload) => send(CH.EV_TERMINAL_EXIT, payload);
   try {
