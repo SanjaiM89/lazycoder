@@ -41,6 +41,7 @@ export class Updater {
     this.file = null;
     this.policy = null;
     this.downloadedPath = null;
+    this.tokenUrl = null;
     this.state = { status: 'idle', currentVersion, latestVersion: null, severity: 'normal', forced: false, reason: null, notes: '', file: null, progress: null, error: null };
     this.timer = null;
     this.activeDownload = null;
@@ -85,6 +86,7 @@ export class Updater {
       if (!response.ok) throw new Error('Update server returned ' + response.status);
       const manifest = await response.json();
       this.manifest = manifest;
+      this.tokenUrl = typeof manifest.tokenUrl === 'string' ? manifest.tokenUrl : null;
       const now = Date.now();
       const firstSeenAt = this.meta.versions[manifest.version] ?? now;
       if (this.meta.versions[manifest.version] === undefined) { this.meta.versions[manifest.version] = firstSeenAt; await this.saveMeta(); }
@@ -129,29 +131,43 @@ export class Updater {
 
   /** Download the installer for this machine, verifying its SHA-256. */
   async download() {
-    if (!this.file?.url) return this.state;
+    const urls = Array.isArray(this.file?.parts) && this.file.parts.length ? this.file.parts : this.file?.url ? [this.file.url] : [];
+    if (!urls.length) return this.state;
     if (this.activeDownload) return this.activeDownload;
     this.activeDownload = (async () => {
       try {
-        const response = await this.fetchImpl(this.file.url, { cache: 'no-store' });
-        if (!response.ok || !response.body) throw new Error('Download failed (' + response.status + ')');
-        const total = Number(this.file.size) || Number(response.headers?.get?.('content-length')) || 0;
+        // The download host may require a short-lived token bound to this
+        // machine's IP; the manifest says where to get it.
+        let token = null;
+        if (this.tokenUrl) {
+          try {
+            const tokenResponse = await this.fetchImpl(this.tokenUrl, { method: 'POST' });
+            if (tokenResponse.ok) token = (await tokenResponse.json())?.token || null;
+          } catch { /* only the host can say whether it is required */ }
+        }
+        const withToken = (url) => token ? url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token) : url;
+        const total = Number(this.file.size) || 0;
         await fsp.mkdir(this.downloadDir(), { recursive: true });
-        const base = path.basename(String(this.file.url).split('?')[0]) || ('lazycoder-update' + extensionFor(this.file));
+        const firstPart = path.basename(String(urls[0]).split('?')[0]).replace(/\.part\d+$/, '');
+        const base = String(this.file.fileName || '') || firstPart || ('lazycoder-update' + extensionFor(this.file));
         const target = path.join(this.downloadDir(), base);
         const partial = target + '.part';
         const handle = await fsp.open(partial, 'w');
         const hash = crypto.createHash('sha256');
-        const reader = response.body.getReader();
         let received = 0;
         try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            hash.update(value);
-            await handle.write(value);
-            received += value.byteLength;
-            this.emit({ status: 'downloading', progress: { received, total, percent: total ? Math.min(100, Math.round((received / total) * 100)) : null } });
+          for (const url of urls) {
+            const response = await this.fetchImpl(withToken(url), { cache: 'no-store' });
+            if (!response.ok || !response.body) throw new Error('Download failed (' + response.status + ')');
+            const reader = response.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              hash.update(value);
+              await handle.write(value);
+              received += value.byteLength;
+              this.emit({ status: 'downloading', progress: { received, total, percent: total ? Math.min(100, Math.round((received / total) * 100)) : null } });
+            }
           }
         } finally { await handle.close(); }
         const digest = hash.digest('hex');

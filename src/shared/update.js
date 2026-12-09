@@ -63,7 +63,7 @@ function normalizeArch(value) {
 export function selectUpdateFile(manifest, { platform = process.platform, arch = process.arch } = {}) {
   const key = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : 'linux';
   const files = Array.isArray(manifest?.platforms?.[key]) ? manifest.platforms[key] : [];
-  const usable = files.filter((file) => file && file.url);
+  const usable = files.filter((file) => file && (file.url || (Array.isArray(file.parts) && file.parts.length)));
   if (!usable.length) return null;
   const wanted = normalizeArch(arch);
   const byArch = usable.filter((file) => !file.arch || normalizeArch(file.arch) === wanted);

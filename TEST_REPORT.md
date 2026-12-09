@@ -3,14 +3,14 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 126/126 unit tests, 29/29 end-to-end checks, packaged-build smoke test,
+**Result:** 127/127 unit tests, 29/29 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **126 passed, 0 failed** | ~0.3 s |
+| `npm test` | **127 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
 | `npm run test:e2e` | **29 checks passed, 0 console/page errors** | real Electron window + local SSE server |
 | `npm run build` | **pass** | `build/LazyCoder`, 18,269,268-byte `app.asar` (code + artwork) |
@@ -49,7 +49,7 @@ Run with `node --test tests/unit/*.test.js`.
 | `attachments.test.js` | 2 | per-session attachment files (text and image data URL), unique names, nothing to write, old-directory pruning, removal |
 | `tokens.test.js` | 1 | token counts scale through k, M, B, T, P and E |
 | `update.test.js` | 3 | version ordering with prereleases, per-platform installer selection (deb/AppImage, Windows variants, macOS arch), forced vs postponed policy |
-| `updater.test.js` | 5 | manifest check + verified download, bad checksum discarded, critical update installs automatically, dismiss rules, up-to-date and offline states |
+| `updater.test.js` | 6 | manifest check + verified download, bad checksum discarded, critical update installs automatically, dismiss rules, up-to-date and offline states, token-protected multi-part installers |
 | `paste.test.js` | 4 | 32 KB byte threshold, paste-as-text and non-attachable bypass, unique `pasted-text` names, Ctrl/Cmd+Shift+V detection |
 
 Selected assertions worth noting:
