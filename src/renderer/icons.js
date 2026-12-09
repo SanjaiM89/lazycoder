@@ -49,6 +49,7 @@ const PATHS = {
   shield: '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6Z"/><path d="m9 12 2 2 4-4"/>',
   pin: '<path d="m9 4 6 6M7 10l7-7 4 4-7 7-4-4ZM10 11l-4 9 9-4M14 14l6 6"/>',
   split: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  docker: '<path d="M4 10.5h4v-3H4v3Z"/><path d="M9 10.5h4v-3H9v3Z"/><path d="M14 10.5h4v-3h-4v3Z"/><path d="M9 6h4V3H9v3Z"/><path d="M2.5 12.5c1.8 3 4.2 4.5 7.5 4.5 4.2 0 7.8-2.5 10-6.5H17c-.3 1.3-1 2.2-2.2 2.7"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
   paperclip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L14 3a3.5 3.5 0 0 1 5 5L9.5 17.5a2 2 0 0 1-3-3L15 6"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',

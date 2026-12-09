@@ -25,6 +25,7 @@ import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from '
 import { stopProcessTree, stopBackgroundCommand, findBackgroundTargets } from './services/process-tree.js';
 import { AttachmentStore } from './services/attachments.js';
 import { Updater } from './services/updater.js';
+import { DockerService } from './services/docker.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact, importantFacts } from '../shared/compaction.js';
 const { CH } = channels;
@@ -75,6 +76,7 @@ let automations;
 let usage;
 let attachments;
 let updater;
+const docker = new DockerService({ workspaceRoot: () => workspace?.root || null });
 const chat = new ChatService();
 const claudeAgent = new ClaudeAgent();
 const opencodeAgent = new OpenCodeAgent();
@@ -1834,6 +1836,9 @@ function registerIpc() {
   // Which listed background terminals still have a live process. `supported`
   // is false where there is no /proc, so the UI keeps the entries instead of
   // hiding every one of them.
+  ipcMain.handle(CH.DOCKER_LIST, () => docker.list());
+  ipcMain.handle(CH.DOCKER_ACTION, (_e, payload) => docker.action(payload || {}));
+  ipcMain.handle(CH.DOCKER_LOGS, (_e, payload) => docker.logs(payload || {}));
   ipcMain.handle(CH.UPDATE_CHECK, () => updater?.check() || null);
   ipcMain.handle(CH.UPDATE_DOWNLOAD, () => updater?.download() || null);
   ipcMain.handle(CH.UPDATE_INSTALL, () => updater?.install() || { ok: false, error: 'Updates are not configured.' });
