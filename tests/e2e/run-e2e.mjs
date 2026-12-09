@@ -359,7 +359,7 @@ try {
   pass(entry);
 
   entry = step('project menu');
-  await page.click('#workspace-switch');
+  await page.click('#project-chip');
   await page.waitForSelector('.popover .pm-row', { timeout: 5000 });
   const pmText = await page.locator('.popover').innerText();
   assert.match(pmText, /Add project script/);
@@ -370,13 +370,24 @@ try {
   await page.fill('#script-command', 'echo project-script-ok');
   await page.click('[data-script-save]');
   await page.waitForTimeout(400);
-  await page.click('#workspace-switch');
+  await page.click('#project-chip');
   await page.waitForSelector('.popover [data-pm="run-script"]', { timeout: 5000 });
   assert.match(await page.locator('.popover').innerText(), /E2E script/);
   await page.click('.popover [data-pm="run-script"]');
   await page.waitForSelector('#terminal-panel:not(.is-hidden)', { timeout: 8000 });
   await page.waitForFunction(() => document.querySelector('#terminal-output')?.textContent.includes('project-script-ok'), null, { timeout: 10000 });
   await page.click('#terminal-close');
+  pass(entry);
+
+  entry = step('app menus toggle closed');
+  await page.click('.menu-btn[data-menu="file"]');
+  await page.waitForSelector('.popover', { timeout: 5000 });
+  await page.click('.menu-btn[data-menu="file"]');
+  await page.waitForSelector('.popover', { state: 'hidden', timeout: 5000 });
+  // Another menu still opens normally afterwards.
+  await page.click('.menu-btn[data-menu="help"]');
+  await page.waitForSelector('.popover', { timeout: 5000 });
+  await page.keyboard.press('Escape');
   pass(entry);
 
   entry = step('usage dashboard');
