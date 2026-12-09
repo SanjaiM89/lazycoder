@@ -22,6 +22,7 @@ import { OpenCodeAgent, resolveOpenCodeExecutable } from './services/opencode-ag
 import { AntigravityAgent, resolveAntigravityExecutable } from './services/antigravity-agent.js';
 import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/sandbox.js';
 import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from './services/goal-marker.js';
+import { stopProcessTree } from './services/process-tree.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact } from '../shared/compaction.js';
 const { CH } = channels;
@@ -1355,7 +1356,7 @@ async function runOpenCodeRound({ sender, sessionId, assistantMessage, requestId
       sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
     } else if (event.type === 'tool-end') {
       const record = toolIndex.get(event.id);
-      if (record) { record.status = event.isError ? 'failed' : 'done'; record.output = event.output; record.finishedAt = Date.now(); }
+      if (record) { record.status = event.isError ? 'failed' : 'done'; record.output = event.output; record.finishedAt = Date.now(); if (event.hostPid) record.hostPid = event.hostPid; }
       sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'end', tool: record || { id: event.id, name: 'tool', status: 'done', output: event.output } });
     } else if (event.type === 'usage') {
       usage = mergeUsage(usage, event.usage);
@@ -1403,7 +1404,7 @@ async function runAntigravityRound({ sender, sessionId, assistantMessage, reques
       sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
     } else if (event.type === 'tool-end') {
       const record = toolIndex.get(event.id);
-      if (record) { record.status = event.isError ? 'failed' : 'done'; record.output = event.output; record.finishedAt = Date.now(); }
+      if (record) { record.status = event.isError ? 'failed' : 'done'; record.output = event.output; record.finishedAt = Date.now(); if (event.hostPid) record.hostPid = event.hostPid; }
       sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'end', tool: record || { id: event.id, name: 'tool', status: 'done', output: event.output } });
     } else if (event.type === 'usage') {
       usage = mergeUsage(usage, event.usage);
@@ -1763,6 +1764,9 @@ function registerIpc() {
     child.unref();
     return true;
   });
+  // Stops a background terminal the agent left running. Only PIDs resolved
+  // from that engine's own process tree reach this handler.
+  ipcMain.handle(CH.APP_STOP_PROCESS, (_e, pid) => ({ stopped: stopProcessTree(Number(pid)) }));
   ipcMain.handle(CH.APP_SHOW_ITEM, (_e, target) => {
     if (typeof target !== 'string' || !fs.existsSync(target)) throw new Error('Item does not exist');
     shell.showItemInFolder(target);

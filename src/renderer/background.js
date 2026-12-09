@@ -35,6 +35,7 @@ export function backgroundEntries(messages = [], { includeRunning = false } = {}
         shellId: moved?.[1]?.trim() || null,
         toolId: tool.id || null,
         messageId: message.id || null,
+        hostPid: Number(tool.hostPid) || null,
         status: moved ? 'background' : 'running'
       });
     }

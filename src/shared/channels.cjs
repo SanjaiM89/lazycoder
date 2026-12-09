@@ -55,6 +55,7 @@ const CH = {
   APP_PASTE_IMAGE: 'app:paste-image',
   APP_SHOW_ITEM: 'app:show-item',
   APP_OPEN_IN_EDITOR: 'app:open-in-editor',
+  APP_STOP_PROCESS: 'app:stop-process',
   USAGE_SUMMARY: 'usage:summary',
   APP_DETECTED_MODELS: 'app:detected-models',
   MENU_ACTION: 'menu:action',
