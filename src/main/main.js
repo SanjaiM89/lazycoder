@@ -35,6 +35,15 @@ const ROOT = path.resolve(__dirname, '../..');
 
 if (process.env.LAZYCODER_USER_DATA) app.setPath('userData', process.env.LAZYCODER_USER_DATA);
 
+// Use software rendering when the user asked for it, or when the previous
+// launch never got the UI on screen (its marker is still there).
+if (process.env.LAZYCODER_DISABLE_GPU === '1' || process.argv.includes('--disable-gpu')) {
+  app.disableHardwareAcceleration();
+} else {
+  try { if (fs.existsSync(path.join(app.getPath('userData'), 'gpu-fallback'))) app.disableHardwareAcceleration(); }
+  catch { /* no user data dir yet */ }
+}
+
 // The app was previously branded "Qoder Rebuild". Keep existing settings and
 // conversations by copying them into the new per-product data directory once.
 function migrateLegacyUserData() {
@@ -217,6 +226,22 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// A launch that dies before the UI loads (a crashing GPU process under memory
+// pressure, for example) leaves this marker behind; the next launch then uses
+// software rendering instead of crashing the same way again.
+const gpuFallbackMarker = () => path.join(userDir(), 'gpu-fallback');
+
+function armGpuFallback() {
+  try {
+    fs.mkdirSync(userDir(), { recursive: true });
+    fs.writeFileSync(gpuFallbackMarker(), String(Date.now()));
+  } catch { /* best effort */ }
+}
+
+function clearGpuFallback() {
+  try { fs.rmSync(gpuFallbackMarker(), { force: true }); } catch { /* best effort */ }
+}
+
 function createWindow() {
   const state = readWindowState();
   const { workAreaSize } = screen.getPrimaryDisplay();
@@ -280,6 +305,7 @@ function createWindow() {
   // silently waiting for the user to send another message. Exactly one task is
   // resumed per launch, and only when its engine is configured.
   win.webContents.once('did-finish-load', () => {
+    clearGpuFallback();
     setTimeout(() => { resumeActiveGoal().catch(() => {}); }, 1200);
   });
 }
@@ -1900,6 +1926,7 @@ async function installUpdate({ path: filePath, format } = {}) {
 
 async function bootstrap() {
   migrateLegacyUserData();
+  armGpuFallback();
   settings = new SettingsService(userDir(), secret);
   workspace = new WorkspaceService();
   if (cliWorkspace) {
