@@ -652,6 +652,60 @@ try {
   assert.equal(resumedState.goalRound, true);
   pass(entry);
 
+  entry = step('update popup');
+  await app.close().catch(() => {});
+  const http = await import('node:http');
+  const manifestServer = (manifest) => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(manifest));
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+  };
+  const baseManifest = {
+    version: '9.9.9', severity: 'normal', minSupportedVersion: '0.0.1',
+    notes: '## What is new\n- A test note',
+    // No Linux file: the popup is shown without downloading anything.
+    platforms: { windows: [{ format: 'exe', variant: 'win11', url: 'https://example.invalid/lazy.exe' }] }
+  };
+  const launchWithUpdates = async (manifest) => {
+    const server = await manifestServer(manifest);
+    app = await electron.launch({
+      args: ['.', '--no-sandbox', '--workspace=' + fixture],
+      cwd: root,
+      env: {
+        ...process.env, LAZYCODER_USER_DATA: userData, DISPLAY: process.env.DISPLAY || ':1',
+        LAZYCODER_UPDATE_URL: 'http://127.0.0.1:' + server.address().port + '/updates/manifest.json'
+      }
+    });
+    const updatePage = await app.firstWindow();
+    await updatePage.waitForSelector('#shell.ready', { timeout: 15000 });
+    return { page: updatePage, server };
+  };
+  const normal = await launchWithUpdates(baseManifest);
+  await normal.page.waitForSelector('#update-overlay:not(.is-hidden)', { timeout: 15000 });
+  assert.match(await normal.page.locator('#update-notes').innerText(), /A test note/);
+  assert.match(await normal.page.locator('#update-sub').innerText(), /9\.9\.9/);
+  assert.equal(await normal.page.locator('#update-later').isVisible(), true);
+  assert.match(await normal.page.locator('#update-severity').innerText(), /normal/i);
+  // A normal update can be postponed.
+  await normal.page.click('#update-later');
+  await normal.page.waitForSelector('#update-overlay', { state: 'hidden', timeout: 5000 });
+  normal.server.close();
+  pass(entry);
+
+  entry = step('critical update is forced');
+  await app.close().catch(() => {});
+  const critical = await launchWithUpdates({ ...baseManifest, severity: 'critical', notes: 'Security fix' });
+  await critical.page.waitForSelector('#update-overlay:not(.is-hidden)', { timeout: 15000 });
+  assert.equal(await critical.page.locator('#update-title').innerText(), 'Update required');
+  assert.equal(await critical.page.locator('#update-later').isVisible(), false);
+  assert.match(await critical.page.locator('#update-severity').innerText(), /critical/i);
+  assert.ok(await critical.page.evaluate(() => document.querySelector('#update-overlay')?.classList.contains('forced')));
+  assert.match(await critical.page.locator('#update-hint').innerText(), /critical update/i);
+  critical.server.close();
+  pass(entry);
+
   await shot('e2e-final');
 } catch (error) {
   errors.push('[fatal] ' + (error.stack || error.message));
