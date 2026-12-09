@@ -132,16 +132,17 @@ export function openContextMenu(x, y, items, onPick) {
   window.addEventListener('blur', close);
 }
 
+const TOKEN_UNITS = ['', 'k', 'M', 'B', 'T', 'P', 'E'];
+
 export function formatTokens(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return '0';
-  if (n < 1000) return String(Math.round(n));
-  if (n < 1000000) {
-    const k = n / 1000;
-    return (k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')) + 'k';
-  }
-  const m = n / 1000000;
-  return (m >= 100 ? Math.round(m) : m.toFixed(2).replace(/0$/, '').replace(/\.$/, '')) + 'M';
+  let scaled = n;
+  let unit = 0;
+  while (scaled >= 1000 && unit < TOKEN_UNITS.length - 1) { scaled /= 1000; unit += 1; }
+  if (unit === 0) return String(Math.round(scaled));
+  if (unit === 1) return (scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1).replace(/\.0$/, '')) + 'k';
+  return (scaled >= 100 ? Math.round(scaled) : scaled.toFixed(2).replace(/0$/, '').replace(/\.$/, '')) + TOKEN_UNITS[unit];
 }
 
 export function formatExactTokens(value) {
