@@ -50,14 +50,19 @@ try {
   };
 
   let entry = step('onboarding and shell');
-  await page.waitForTimeout(1200);
+  // Wait until the boot overlay hands over to either the shell or onboarding.
+  await page.waitForFunction(() => document.querySelector('#shell.ready') || document.querySelector('#onboarding:not(.is-hidden)'), null, { timeout: 20000 });
   if (await page.locator('#onboarding:not(.is-hidden)').count()) {
     await page.click('#ob-signin');
-    await page.waitForTimeout(250);
+    // The dialog animates in for ~280 ms; clicking mid-animation can miss it.
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('#signin-notice .signin-dialog');
+      return Boolean(dialog) && dialog.getAnimations().every((animation) => animation.playState !== 'running');
+    }, null, { timeout: 5000 });
     await page.click('#signin-continue');
     await page.waitForTimeout(700);
   }
-  await page.waitForSelector('#shell.ready', { timeout: 8000 });
+  await page.waitForSelector('#shell.ready', { timeout: 20000 });
   await page.waitForSelector('#home:not(.is-hidden)', { timeout: 8000 });
   pass(entry);
 
