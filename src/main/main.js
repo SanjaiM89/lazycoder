@@ -22,7 +22,7 @@ import { OpenCodeAgent, resolveOpenCodeExecutable } from './services/opencode-ag
 import { AntigravityAgent, resolveAntigravityExecutable } from './services/antigravity-agent.js';
 import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/sandbox.js';
 import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from './services/goal-marker.js';
-import { stopProcessTree } from './services/process-tree.js';
+import { stopProcessTree, stopBackgroundCommand } from './services/process-tree.js';
 import { AttachmentStore } from './services/attachments.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact, importantFacts } from '../shared/compaction.js';
@@ -1797,9 +1797,12 @@ function registerIpc() {
     child.unref();
     return true;
   });
-  // Stops a background terminal the agent left running. Only PIDs resolved
-  // from that engine's own process tree reach this handler.
-  ipcMain.handle(CH.APP_STOP_PROCESS, (_e, pid) => ({ stopped: stopProcessTree(Number(pid)) }));
+  // Stops a background terminal the agent left running. A plain pid kills that
+  // process tree; a { pid, command, workspace } target is first resolved to
+  // live processes whose working directory is inside the session workspace.
+  ipcMain.handle(CH.APP_STOP_PROCESS, (_e, target) => target && typeof target === 'object'
+    ? { stopped: stopBackgroundCommand(target) }
+    : { stopped: stopProcessTree(Number(target)) });
   ipcMain.handle(CH.APP_SHOW_ITEM, (_e, target) => {
     if (typeof target !== 'string' || !fs.existsSync(target)) throw new Error('Item does not exist');
     shell.showItemInFolder(target);
