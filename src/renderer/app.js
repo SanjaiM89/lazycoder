@@ -138,8 +138,9 @@ class App {
     $('#view-all')?.addEventListener('click', () => { this.showAllTasks = !this.showAllTasks; this.renderTaskLists(); });
     $('#side-search')?.addEventListener('click', () => this.showPalette());
     $('#side-automations')?.addEventListener('click', () => this.toggleSidebarView('automations'));
-    $('#workspace-switch')?.addEventListener('click', (event) => this.openProjectMenu(event.currentTarget));
-    $('#workspace-switch')?.addEventListener('contextmenu', (event) => { event.preventDefault(); this.openProjectMenu(event.currentTarget); });
+    // The sidebar project name switches projects; environment actions (editor,
+    // scripts, git, close) live in the chat header's project chip instead.
+    $('#workspace-switch')?.addEventListener('click', () => void this.openProject());
     $('#home-project')?.addEventListener('click', (event) => this.openProjectMenu(event.currentTarget));
     $('#home-model')?.addEventListener('click', () => this.openAppSettings('models'));
     $('#usage-card')?.addEventListener('click', () => this.openAppSettings('models'));
@@ -1070,7 +1071,11 @@ class App {
   openAppMenu(name, anchor) {
     const items = this.menuItems(name);
     if (!items.length) return;
+    // Clicking the open menu's own button closes it instead of reopening it.
+    const wasOpen = anchor.classList.contains('open');
     for (const button of $$('.menu-btn.open')) button.classList.remove('open');
+    closePopover();
+    if (wasOpen) return;
     anchor.classList.add('open');
     openPopover(anchor, menuHtml(items), {
       align: 'left',
