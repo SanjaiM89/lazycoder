@@ -1,4 +1,5 @@
 import { _electron as electron } from 'playwright-core';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +29,11 @@ function pass(entry) { entry.ok = true; }
 // diff step needs a genuine create, so reset the fixture up front.
 try { if (existsSync(createdPath)) rmSync(createdPath, { force: true }); } catch {}
 const server = await startMockModel();
+// A real process inside the workspace: the background-terminal check resolves
+// it from its pid and the stop action must terminate it.
+const sleeper = spawn('sleep', ['120'], { cwd: fixture, stdio: 'ignore' });
+server.state.backgroundPid = sleeper.pid;
+const sleeperExited = new Promise((resolve) => sleeper.once('exit', resolve));
 let app;
 try {
   app = await electron.launch({
@@ -365,6 +371,10 @@ try {
   await page.waitForSelector('#background-bar [data-bg-kill]', { timeout: 5000 });
   await page.click('#background-bar [data-bg-kill]');
   await page.waitForSelector('#background-bar', { state: 'hidden', timeout: 5000 });
+  await Promise.race([
+    sleeperExited,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('the background process was not terminated')), 5000))
+  ]);
   pass(entry);
 
   entry = step('a task prompt does not set the goal by itself');
@@ -654,6 +664,7 @@ try {
 } finally {
   try { writeFileSync(mathPath, mathOriginal); } catch {}
   try { if (existsSync(createdPath)) rmSync(createdPath); } catch {}
+  try { sleeper.kill('SIGKILL'); } catch {}
   if (app) await app.close().catch(() => {});
   await server.close();
   rmSync(userData, { recursive: true, force: true });
