@@ -3,19 +3,19 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 116/116 unit tests, 27/27 end-to-end checks, packaged-build smoke test,
+**Result:** 118/118 unit tests, 27/27 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **116 passed, 0 failed** | ~0.3 s |
+| `npm test` | **118 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
 | `npm run test:e2e` | **27 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,263,185-byte `app.asar` (code + artwork) |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,266,708-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
-| `npm run package:deb` | **pass** | 89,536,128-byte `.deb` |
+| `npm run package:deb` | **pass** | 89,543,048-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
 | `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
 | `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
@@ -45,7 +45,7 @@ Run with `node --test tests/unit/*.test.js`.
 | `opencode-agent.test.js` | 3 | nested provider error message, flat error fallbacks, turn ends on CLI exit when a grandchild keeps stdout open |
 | `goal-marker.test.js` | 6 | marker line shapes (bold, bullet, full-width colon), gate swallows a split marker and releases the rest, normal first line unchanged, flush without newline, leading-only strip |
 | `background.test.js` | 3 | shell tools only, backgrounded commands detected from engine output (`shell ID` kept), running shells listed only after the turn, dedupe |
-| `process-tree.test.js` | 5 | descendant walk from a fake `/proc`, namespace PID resolution within the engine tree, host-PID fallback, children-first SIGTERM then SIGKILL escalation, refusal of unsafe targets |
+| `process-tree.test.js` | 7 | descendant walk from a fake `/proc`, namespace PID resolution within the engine tree, host-PID fallback, children-first SIGTERM then SIGKILL escalation, refusal of unsafe targets, background target resolution by host/namespace pid or command tokens with a workspace cwd guard, tree termination |
 | `attachments.test.js` | 2 | per-session attachment files (text and image data URL), unique names, nothing to write, old-directory pruning, removal |
 | `tokens.test.js` | 1 | token counts scale through k, M, B, T, P and E |
 | `paste.test.js` | 4 | 32 KB byte threshold, paste-as-text and non-attachable bypass, unique `pasted-text` names, Ctrl/Cmd+Shift+V detection |
@@ -132,7 +132,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `f499c634156ee4c87a4511ac6dbef4021bb22379a3589b317454cfbe6db9d6a8`
+- `app.asar` SHA-256 `1c0da5ad6d3b4e4af63eaa16a377d48b2e1389b51145a40b525f6cc1fd5f01a5`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -145,9 +145,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,536,128 bytes
-- SHA-256 `4c8ae5a661ef3500e25d84618c63a57a679b71f67a87861a7452623acbc9f2c5`
-- control: `lazycoder` `0.6.2` amd64, installed size 286,112 KB
+- size 89,543,048 bytes
+- SHA-256 `4c6e306d4e525238bfe6f91bcde534f67cd9737f543d2886c8701f526bd50311`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,116 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`

@@ -360,7 +360,10 @@ try {
   await page.waitForSelector('#background-bar:not(.is-hidden) .bg-item', { timeout: 10000 });
   assert.match(await page.locator('#background-bar .bg-label').innerText(), /moved to the background/);
   assert.match(await page.locator('#background-bar .bg-kind').innerText(), /background/i);
-  await page.click('#background-bar [data-bg-dismiss]');
+  // A reported pid turns the chip into a stop action; an unknown process is
+  // reported as already exited and the chip clears.
+  await page.waitForSelector('#background-bar [data-bg-kill]', { timeout: 5000 });
+  await page.click('#background-bar [data-bg-kill]');
   await page.waitForSelector('#background-bar', { state: 'hidden', timeout: 5000 });
   pass(entry);
 
