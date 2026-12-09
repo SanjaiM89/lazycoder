@@ -335,7 +335,6 @@ function workingLine() {
       '<span class="thinking-orb" aria-hidden="true"></span>' +
       '<span class="working-text thinking-title">Thinking</span>' +
       '<span class="thinking-time" data-working-text>0s</span>' +
-      '<button class="thinking-toggle" type="button" data-thinking-toggle aria-expanded="true" title="Show or hide the steps">' + icon('chevron-down', 10) + '</button>' +
     '</div>' +
     '<div class="thinking-steps" data-thinking-steps aria-live="polite"></div>' +
   '</div>';
@@ -364,10 +363,6 @@ function ensureWorkingLine(article) {
   if (!body.querySelector('.working-line')) {
     body.insertAdjacentHTML('afterbegin', workingLine());
     const panel = body.querySelector('[data-thinking-panel]');
-    panel?.querySelector('[data-thinking-toggle]')?.addEventListener('click', () => {
-      article._thinkingCollapsed = !article._thinkingCollapsed;
-      paintThinkingCollapsed(article);
-    });
     panel?.addEventListener('click', (event) => {
       const head = event.target.closest('[data-tool-step]');
       if (!head) return;
@@ -378,15 +373,6 @@ function ensureWorkingLine(article) {
       head.setAttribute('aria-expanded', String(set.has(id)));
     });
   }
-  paintThinkingCollapsed(article);
-}
-
-function paintThinkingCollapsed(article) {
-  const panel = article.querySelector('[data-thinking-panel]');
-  if (!panel) return;
-  const collapsed = Boolean(article._thinkingCollapsed);
-  panel.classList.toggle('is-collapsed', collapsed);
-  panel.querySelector('[data-thinking-toggle]')?.setAttribute('aria-expanded', String(!collapsed));
 }
 
 // Tool kind metadata: glyph plus present/past verbs for the activity line.
@@ -443,28 +429,6 @@ function toolBody(tool) {
   return output ? '<pre class="tt-pre">' + escapeHtml(output) + '</pre>' : '';
 }
 
-function toolStepHtml(tool, openSet) {
-  const meta = toolMeta(tool);
-  const running = tool.status === 'running';
-  const failed = tool.status === 'failed';
-  const open = openSet.has(tool.id);
-  const body = running && !tool.output
-    ? '<div class="tt-skel"><i></i><i></i><i></i><b></b></div>'
-    : toolBody(tool);
-  return '<div class="thinking-step tool' + (running ? ' active' : ' done') + (failed ? ' failed' : '') + '">' +
-    '<span class="thinking-dot">' + (running ? '<i class="thinking-spin"></i>' : '') + '</span>' +
-    '<div class="thinking-copy"><div class="tt' + (open ? ' open' : '') + '">' +
-      '<button type="button" class="tt-head" data-tool-step="' + escapeHtml(tool.id || '') + '" aria-expanded="' + open + '">' +
-        '<span class="tt-icon">' + icon(meta.icon, 12) + '</span>' +
-        '<b>' + escapeHtml(running ? meta.doing : meta.did) + '</b>' +
-        (toolArg(tool) ? '<code>' + escapeHtml(toolArg(tool)) + '</code>' : '') +
-        '<span class="tt-status">' + (running ? '<i class="thinking-spin"></i>' : failed ? icon('alert', 11) : '<span class="tt-ok">' + icon('check', 11) + '</span>') + '</span>' +
-        '<span class="tt-chev">' + icon('chevron-down', 9) + '</span>' +
-      '</button>' +
-      (body ? '<div class="tt-wrap"><div class="tt-body">' + body + '</div></div>' : '') +
-    '</div></div></div>';
-}
-
 // Ordered activity of the turn: reasoning runs and tool calls, as the model
 // produced them.
 function thinkingSteps(parts = [], toolCalls = []) {
@@ -488,28 +452,103 @@ function thinkingSteps(parts = [], toolCalls = []) {
   return steps;
 }
 
+function reasoningStepNode(step) {
+  const node = document.createElement('div');
+  node.className = 'thinking-step reasoning';
+  node.innerHTML = '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
+    '<div class="thinking-copy"><div class="thinking-reason"></div></div>';
+  updateReasoningStep(node, step);
+  return node;
+}
+
+function updateReasoningStep(node, step) {
+  node.classList.toggle('active', Boolean(step.streaming));
+  const reason = node.querySelector('.thinking-reason');
+  if (!reason) return;
+  // Same text node across updates: the reasoning streams without flicker.
+  reason.textContent = step.text;
+  if (step.streaming) {
+    const caret = document.createElement('span');
+    caret.className = 'thinking-caret';
+    reason.appendChild(caret);
+  }
+}
+
+function toolStepNode(tool, openSet) {
+  const node = document.createElement('div');
+  node.innerHTML = '<span class="thinking-dot"></span><div class="thinking-copy"><div class="tt' + (openSet.has(tool.id) ? ' open' : '') + '">' +
+    '<button type="button" class="tt-head" data-tool-step="' + escapeHtml(tool.id || '') + '">' +
+      '<span class="tt-icon"></span><b class="tt-verb"></b><code class="tt-arg"></code>' +
+      '<span class="tt-status"></span><span class="tt-chev">' + icon('chevron-down', 9) + '</span>' +
+    '</button><div class="tt-wrap"><div class="tt-body"></div></div></div></div>';
+  updateToolStep(node, tool);
+  return node;
+}
+
+// Updates a tool step in place: only the parts that changed are touched, so a
+// running call keeps its spinner and animation while new events arrive.
+function updateToolStep(node, tool) {
+  const meta = toolMeta(tool);
+  const running = tool.status === 'running';
+  const failed = tool.status === 'failed';
+  node.className = 'thinking-step tool' + (running ? ' active' : ' done') + (failed ? ' failed' : '');
+  const dot = node.querySelector('.thinking-dot');
+  if (dot) dot.innerHTML = running ? '<i class="thinking-spin"></i>' : '';
+  node.querySelector('.tt-icon').innerHTML = icon(meta.icon, 12);
+  node.querySelector('.tt-verb').textContent = running ? meta.doing : meta.did;
+  node.querySelector('.tt-arg').textContent = toolArg(tool);
+  node.querySelector('.tt-status').innerHTML = running
+    ? '<i class="thinking-spin"></i>'
+    : failed ? icon('alert', 11) : '<span class="tt-ok">' + icon('check', 11) + '</span>';
+  const body = node.querySelector('.tt-body');
+  const signature = (tool.status || '') + ':' + String(tool.output || '').length + ':' + (tool.diff ? 'd' : '');
+  if (body && body.dataset.signature !== signature) {
+    body.dataset.signature = signature;
+    body.innerHTML = running && !tool.output
+      ? '<div class="tt-skel"><i></i><i></i><i></i><b></b></div>'
+      : toolBody(tool);
+  }
+}
+
 const MAX_THINKING_STEPS = 8;
 
+// Reconciles the activity list by key (tool id, reasoning index) instead of
+// rebuilding it, so nothing flashes when another delta arrives.
 function updateThinkingSteps(article, parts, toolCalls) {
   const host = article.querySelector('[data-thinking-steps]');
   if (!host) return;
   const panel = article.querySelector('[data-thinking-panel]');
   const steps = thinkingSteps(parts, toolCalls);
   if (!steps.length) {
-    host.innerHTML = '';
+    host.replaceChildren();
     panel?.classList.remove('has-steps');
     return;
   }
   panel?.classList.add('has-steps');
   const openSet = article._openTools || (article._openTools = new Set());
+  const existing = new Map([...host.querySelectorAll('[data-step-key]')].map((node) => [node.dataset.stepKey, node]));
   const hidden = Math.max(0, steps.length - MAX_THINKING_STEPS);
-  const shown = steps.slice(-MAX_THINKING_STEPS);
-  host.innerHTML = (hidden ? '<div class="thinking-more">+' + hidden + ' earlier step' + (hidden === 1 ? '' : 's') + '</div>' : '') +
-    shown.map((step) => step.kind === 'reasoning'
-      ? '<div class="thinking-step reasoning' + (step.streaming ? ' active' : '') + '">' +
-        '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
-        '<div class="thinking-copy"><div class="thinking-reason">' + escapeHtml(step.text) + (step.streaming ? '<span class="thinking-caret"></span>' : '') + '</div></div></div>'
-      : toolStepHtml(step.tool, openSet)).join('');
+  const nodes = [];
+  steps.slice(hidden).forEach((step, offset) => {
+    const index = hidden + offset;
+    const key = step.kind === 'reasoning' ? 'reason:' + index : 'tool:' + step.tool.id;
+    let node = existing.get(key);
+    if (!node) {
+      node = step.kind === 'reasoning' ? reasoningStepNode(step) : toolStepNode(step.tool, openSet);
+      node.dataset.stepKey = key;
+    } else if (step.kind === 'reasoning') updateReasoningStep(node, step);
+    else updateToolStep(node, step.tool);
+    nodes.push(node);
+  });
+  let more = host.querySelector('.thinking-more');
+  if (hidden) {
+    if (!more) { more = document.createElement('div'); more.className = 'thinking-more'; }
+    more.textContent = '+' + hidden + ' earlier step' + (hidden === 1 ? '' : 's');
+  } else if (more) {
+    more.remove();
+    more = null;
+  }
+  host.replaceChildren(...(more ? [more] : []), ...nodes);
 }
 
 export function updateAssistantStream(article, parts, toolCalls) {
