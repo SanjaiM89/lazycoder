@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('qoder', {
     showItem: (target) => invoke(CH.APP_SHOW_ITEM, target),
     openInEditor: (editorId) => invoke(CH.APP_OPEN_IN_EDITOR, editorId),
     stopProcess: (target) => invoke(CH.APP_STOP_PROCESS, target),
+    backgroundStatus: (targets) => invoke(CH.APP_BACKGROUND_STATUS, targets),
     detectedModels: (provider) => invoke(CH.APP_DETECTED_MODELS, provider)
   },
   settings: {

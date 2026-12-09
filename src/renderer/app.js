@@ -1231,7 +1231,11 @@ class App {
     }
     const terminalId = this.terminal?.id;
     if (terminalId) entries.push({ key: 'terminal:' + terminalId, kind: 'terminal', command: this.terminal.cwd, terminalId });
-    const visible = entries.filter((entry) => !this.dismissedBackground.has(entry.key));
+    // A transcript entry may outlive its process; hide the ones the main
+    // process reports as gone.
+    const visible = entries.filter((entry) =>
+      !this.dismissedBackground.has(entry.key) && this.backgroundAlive?.get(entry.key)?.alive !== false);
+    void this.refreshBackgroundLiveness(entries);
     this.backgroundItems = visible;
     bar.classList.toggle('is-hidden', !visible.length);
     bar.innerHTML = visible.map((entry) => {
@@ -1247,6 +1251,34 @@ class App {
         '<span class="bg-kind">' + kind + '</span>' + action +
         '</div>';
     }).join('');
+  }
+
+  // Ask the main process which listed background shells still have a live
+  // process; results are cached briefly so renders do not scan /proc each time.
+  async refreshBackgroundLiveness(entries) {
+    if (this.backgroundChecking) return;
+    const checkable = (entries || []).filter((entry) => entry.kind === 'shell' && entry.pid);
+    if (!checkable.length) return;
+    this.backgroundAlive ||= new Map();
+    const now = Date.now();
+    const stale = checkable.filter((entry) => {
+      const cached = this.backgroundAlive.get(entry.key);
+      return !cached || now - cached.at > 5000;
+    });
+    if (!stale.length) return;
+    this.backgroundChecking = true;
+    try {
+      const result = await window.qoder.app.backgroundStatus({
+        workspace: this.workspaceInfo?.root || '',
+        entries: stale.map(({ key, pid, command }) => ({ key, pid, command }))
+      });
+      if (result?.supported) {
+        const alive = new Set(result.alive || []);
+        for (const entry of stale) this.backgroundAlive.set(entry.key, { alive: alive.has(entry.key), at: Date.now() });
+      }
+    } catch { /* keep showing the entry */ }
+    this.backgroundChecking = false;
+    this.renderBackground();
   }
 
   openBackground(key) {

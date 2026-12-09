@@ -116,6 +116,8 @@ test('stopBackgroundCommand terminates the resolved trees', () => {
     schedule: (fn) => { escalate = fn; return { unref() {} }; }
   });
   assert.deepEqual(signalled.sort((a, b) => a - b), [400]);
+  // The IPC target names the folder `workspace`; both spellings resolve.
+  assert.deepEqual(stopBackgroundCommand({ pid: 400, command: 'vite', workspace }, { procRoot: proc, kill: () => {}, schedule: () => ({ unref() {} }) }), [400]);
   escalate();
   assert.deepEqual(killed, ['400:SIGTERM', '400:SIGKILL']);
   // Nothing matches: nothing is killed.

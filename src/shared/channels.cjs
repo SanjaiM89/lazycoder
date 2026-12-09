@@ -56,6 +56,7 @@ const CH = {
   APP_SHOW_ITEM: 'app:show-item',
   APP_OPEN_IN_EDITOR: 'app:open-in-editor',
   APP_STOP_PROCESS: 'app:stop-process',
+  APP_BACKGROUND_STATUS: 'app:background-status',
   USAGE_SUMMARY: 'usage:summary',
   APP_DETECTED_MODELS: 'app:detected-models',
   MENU_ACTION: 'menu:action',

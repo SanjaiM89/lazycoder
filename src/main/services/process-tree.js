@@ -152,7 +152,12 @@ export function findBackgroundTargets({ pid, command, workspaceRoot }, procRoot 
  */
 export function stopBackgroundCommand(target, { procRoot = '/proc', kill = process.kill, schedule = setTimeout } = {}) {
   const pids = new Set();
-  for (const targetPid of findBackgroundTargets(target || {}, procRoot)) {
+  const resolved = findBackgroundTargets({
+    pid: target?.pid,
+    command: target?.command,
+    workspaceRoot: target?.workspaceRoot || target?.workspace
+  }, procRoot);
+  for (const targetPid of resolved) {
     for (const id of processTree(targetPid, procRoot)) pids.add(id);
   }
   pids.delete(process.pid);

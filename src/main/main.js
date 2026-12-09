@@ -22,7 +22,7 @@ import { OpenCodeAgent, resolveOpenCodeExecutable } from './services/opencode-ag
 import { AntigravityAgent, resolveAntigravityExecutable } from './services/antigravity-agent.js';
 import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/sandbox.js';
 import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from './services/goal-marker.js';
-import { stopProcessTree, stopBackgroundCommand } from './services/process-tree.js';
+import { stopProcessTree, stopBackgroundCommand, findBackgroundTargets } from './services/process-tree.js';
 import { AttachmentStore } from './services/attachments.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact, importantFacts } from '../shared/compaction.js';
@@ -1803,6 +1803,22 @@ function registerIpc() {
   ipcMain.handle(CH.APP_STOP_PROCESS, (_e, target) => target && typeof target === 'object'
     ? { stopped: stopBackgroundCommand(target) }
     : { stopped: stopProcessTree(Number(target)) });
+  // Which listed background terminals still have a live process. `supported`
+  // is false where there is no /proc, so the UI keeps the entries instead of
+  // hiding every one of them.
+  ipcMain.handle(CH.APP_BACKGROUND_STATUS, (_e, payload = {}) => {
+    if (process.platform !== 'linux') return { supported: false, alive: [] };
+    const workspaceRoot = String(payload?.workspace || workspace.root || '');
+    const entries = Array.isArray(payload?.entries) ? payload.entries.slice(0, 40) : [];
+    const alive = [];
+    for (const entry of entries) {
+      if (!entry?.pid || !workspaceRoot) continue;
+      try {
+        if (findBackgroundTargets({ pid: entry.pid, command: entry.command || '', workspaceRoot }).length) alive.push(String(entry.key));
+      } catch { /* treat as gone */ }
+    }
+    return { supported: true, alive };
+  });
   ipcMain.handle(CH.APP_SHOW_ITEM, (_e, target) => {
     if (typeof target !== 'string' || !fs.existsSync(target)) throw new Error('Item does not exist');
     shell.showItemInFolder(target);
