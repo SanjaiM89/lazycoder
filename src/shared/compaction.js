@@ -51,3 +51,40 @@ export function compactionCutIndex(messages = []) {
   }
   return Math.max(0, cutIndex);
 }
+
+// Details that matter after compaction and are easy for a model summary to
+// drop: links, credentials, environment values, ids and file paths.
+const IMPORTANT_PATTERNS = [
+  /https?:\/\/[^\s)\]"'<>`]+/g,
+  /\b[A-Z][A-Z0-9_]{2,}\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s]+)/g,
+  /\b(?:password|passwd|token|secret|api[_-]?key)\s*[:=]\s*\S+/gi,
+  /\b(?:sk|pk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}/g,
+  /(?:~|\.)?\/[\w.-]+(?:\/[\w.-]+)+/g
+];
+
+/**
+ * Distinct important details from a set of messages, in order of appearance.
+ * They are kept verbatim next to the summary so links, passwords and paths
+ * survive compaction.
+ */
+export function importantFacts(messages = [], { limit = 40, maxChars = 4000 } = {}) {
+  const seen = new Set();
+  const facts = [];
+  let chars = 0;
+  for (const message of messages) {
+    const text = String(message?.content || '');
+    if (!text) continue;
+    for (const pattern of IMPORTANT_PATTERNS) {
+      for (const match of text.match(pattern) || []) {
+        const fact = match.trim().slice(0, 500);
+        if (!fact || seen.has(fact)) continue;
+        seen.add(fact);
+        chars += fact.length + 1;
+        if (chars > maxChars) return facts;
+        facts.push(fact);
+        if (facts.length >= limit) return facts;
+      }
+    }
+  }
+  return facts;
+}

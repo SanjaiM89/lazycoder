@@ -82,7 +82,7 @@ export class AntigravityAgent {
   /**
    * Run one Antigravity turn. Yields normalized events. `signal` aborts the CLI.
    */
-  async *run({ prompt, cwd, model, sessionId = null, autoApprove = false, sandbox = null, sandboxEnabled = true, signal, executable = null }) {
+  async *run({ prompt, cwd, model, sessionId = null, autoApprove = false, sandbox = null, sandboxEnabled = true, signal, executable = null, env = {} }) {
     const binary = executable || resolveAntigravityExecutable();
     if (!binary) throw new Error('Antigravity CLI not found. Install it or set AGY_BIN.');
     if (!model) throw new Error('Choose an Antigravity model first.');
@@ -95,7 +95,7 @@ export class AntigravityAgent {
     if (sessionId) args.push('--conversation', sessionId);
     if (autoApprove) args.push('--dangerously-skip-permissions');
     const wrapped = sandboxCommand(binary, args, sandbox, { enabled: sandboxEnabled });
-    const child = this.spawnFn(wrapped.command, wrapped.args, { cwd, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = this.spawnFn(wrapped.command, wrapped.args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     const queue = [];
     let done = false;
     let error = null;

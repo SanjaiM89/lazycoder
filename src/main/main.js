@@ -25,7 +25,7 @@ import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from '
 import { stopProcessTree } from './services/process-tree.js';
 import { AttachmentStore } from './services/attachments.js';
 import { mergeUsage } from '../shared/tokens.js';
-import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact } from '../shared/compaction.js';
+import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact, importantFacts } from '../shared/compaction.js';
 const { CH } = channels;
 const execFileAsync = promisify(execFile);
 let detectedModelsCache = null;
@@ -336,7 +336,7 @@ function commandOutput(command, { cwd = workspace.root, signal = null } = {}) {
     });
     const child = spawn(wrapped.command, wrapped.args, {
       cwd,
-      env: { ...process.env, TERM: 'dumb', CI: '1' },
+      env: { ...process.env, ...(settings.get().secrets || {}), TERM: 'dumb', CI: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true
     });
@@ -576,16 +576,20 @@ async function compactSession(sessionId, { automatic = false } = {}) {
     try {
       summary = await chat.send({
         settings: { ...active, maxTokens: 1200, temperature: 0.2 },
-        messages: [{ role: 'user', content: 'Summarize this coding conversation so it can continue later. Keep decisions, files touched, errors, open questions and next steps. Be concise.\n\n' + transcript }]
+        messages: [{ role: 'user', content: 'Summarize this coding conversation so it can continue later. Keep decisions, files touched, errors, open questions and next steps. Preserve links, credentials or keys, environment values, ids, commands and file paths verbatim. Be concise.\n\n' + transcript }]
       });
     } catch { summary = ''; }
   }
+  // Keep links, credentials, env values and paths verbatim: a model summary
+  // can drop them, and they are exactly what a later turn needs to continue.
+  const facts = importantFacts(older);
   const note = {
     id: randomUUID(), role: 'user', createdAt: Date.now(),
-    compaction: { automatic, removed: older.length, summarized: Boolean(summary) },
-    content: summary
+    compaction: { automatic, removed: older.length, summarized: Boolean(summary), facts: facts.length },
+    content: (summary
       ? '[Conversation compacted - summary of earlier messages]\n' + String(summary).trim()
-      : '[Conversation compacted - ' + older.length + ' earlier messages removed to save context]'
+      : '[Conversation compacted - ' + older.length + ' earlier messages removed to save context]') +
+      (facts.length ? '\n\n[Important details kept verbatim]\n' + facts.join('\n') : '')
   };
   session.messages = [note, ...keep];
   session.updatedAt = Date.now();
@@ -1025,6 +1029,14 @@ function opencodeEnv(active) {
   return key ? { OPENCODE_API_KEY: key } : {};
 }
 
+/**
+ * Environment for agent-owned processes: engine credentials plus the stored
+ * secrets (links, passwords, tokens) the user keeps out of the transcript.
+ */
+function agentEnv(active) {
+  return { ...opencodeEnv(active), ...(active?.secrets || {}) };
+}
+
 // ---- ACP host mode ------------------------------------------------------
 // The CLI runs as an ACP agent; these handlers keep file, terminal and
 // permission effects inside this process, using the same workspace guards,
@@ -1102,7 +1114,7 @@ function acpCreateTerminal({ command, args, cwd, env, outputByteLimit }, { sessi
   );
   const child = spawn(wrapped.command, wrapped.args, {
     cwd: realDir,
-    env: { ...baseEnv, ...extra, TERM: 'dumb', CI: '1' },
+    env: { ...baseEnv, ...extra, ...(settings.get().secrets || {}), TERM: 'dumb', CI: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true
   });
@@ -1257,7 +1269,7 @@ async function runAcpRound({ sender, sessionId, assistantMessage, requestId, con
       sessionId: session[field] || null,
       signal: controller.signal,
       mcpServers,
-      env: kind === 'opencode' ? opencodeEnv(active) : {},
+      env: agentEnv(active),
       sandbox: projectSandbox(workspaceService?.root, kind),
       sandboxEnabled: active.sandbox !== false,
       handlers: {
@@ -1353,7 +1365,7 @@ async function runOpenCodeRound({ sender, sessionId, assistantMessage, requestId
     model: active.opencodeModel,
     sessionId: session.opencodeSessionId || null,
     autoApprove,
-    env: opencodeEnv(active),
+    env: agentEnv(active),
     sandbox: projectSandbox(workspaceService?.root, 'opencode'),
     sandboxEnabled: active.sandbox !== false,
     signal: controller.signal
@@ -1402,6 +1414,7 @@ async function runAntigravityRound({ sender, sessionId, assistantMessage, reques
     model: active.antigravityModel,
     sessionId: session.antigravitySessionId || null,
     autoApprove,
+    env: agentEnv(active),
     sandbox: projectSandbox(workspaceService?.root, 'antigravity'),
     sandboxEnabled: active.sandbox !== false,
     signal: controller.signal
