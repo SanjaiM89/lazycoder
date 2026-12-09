@@ -297,6 +297,19 @@ try {
   assert.match(await page.locator('.changes-card').innerText(), /reverted/);
   pass(entry);
 
+  entry = step('background terminal above the composer');
+  await page.click('#new-task');
+  await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
+  await page.fill('#home-composer .composer-input', 'start a server for me');
+  await page.press('#home-composer .composer-input', 'Enter');
+  await page.waitForSelector('.tool-card.done', { timeout: 10000 });
+  await page.waitForSelector('#background-bar:not(.is-hidden) .bg-item', { timeout: 10000 });
+  assert.match(await page.locator('#background-bar .bg-label').innerText(), /moved to the background/);
+  assert.match(await page.locator('#background-bar .bg-kind').innerText(), /background/i);
+  await page.click('#background-bar [data-bg-dismiss]');
+  await page.waitForSelector('#background-bar', { state: 'hidden', timeout: 5000 });
+  pass(entry);
+
   entry = step('a task prompt does not set the goal by itself');
   await page.click('#new-task');
   await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
