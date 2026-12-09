@@ -3,17 +3,17 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 127/127 unit tests, 29/29 end-to-end checks, packaged-build smoke test,
+**Result:** 129/129 unit tests, 30/30 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **127 passed, 0 failed** | ~0.3 s |
+| `npm test` | **129 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
-| `npm run test:e2e` | **29 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,314,301-byte `app.asar` (code + artwork) |
+| `npm run test:e2e` | **30 checks passed, 0 console/page errors** | real Electron window + local SSE server |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,331,010-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
 | `npm run package:deb` | **pass** | 89,549,896-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
@@ -51,6 +51,7 @@ Run with `node --test tests/unit/*.test.js`.
 | `update.test.js` | 3 | version ordering with prereleases, per-platform installer selection (deb/AppImage, Windows variants, macOS arch), forced vs postponed policy |
 | `updater.test.js` | 6 | manifest check + verified download, bad checksum discarded, critical update installs automatically, dismiss rules, up-to-date and offline states, token-protected multi-part installers |
 | `paste.test.js` | 4 | 32 KB byte threshold, paste-as-text and non-attachable bypass, unique `pasted-text` names, Ctrl/Cmd+Shift+V detection |
+| `docker.test.js` | 2 | containers matched only by compose working dir or project mounts (no sibling/parent leaks), volumes by label, project name or prefix |
 
 Selected assertions worth noting:
 
@@ -99,6 +100,7 @@ errors also fail the run (`"errors": []` on the last full run).
 | 27 | Resumes an interrupted goal after restart: a seeded active goal runs one continuation round on the next launch and completes | seeded session goal `complete`, `roundsStarted: 1`, `goalRound` message |
 | 28 | Update popup: a newer manifest shows the version jump and scrollable notes; a normal update can be postponed | `#update-overlay`, `#update-notes`, `#update-sub` 9.9.9, `#update-later`, overlay hidden after Later |
 | 29 | Critical update is forced: no Later button, forced styling and an explanation that it installs automatically | `#update-title` "Update required", `#update-severity` Critical, `#update-overlay.forced`, hint text |
+| 30 | Parallel tasks and queued messages: a slow turn in task A, a queued follow-up in A, and task B answers to completion while A still streams; A then sends and answers the queued message | task B assistant text, session A reaches 2 user + 2 assistant messages |
 | 27 | Resumes an interrupted goal after restart: a seeded active goal runs one continuation round on the next launch and completes | seeded session goal `complete`, `roundsStarted: 1`, `goalRound` message |
 
 `tests/e2e/probe-auth.mjs` additionally measures the welcome screen against the
@@ -137,7 +139,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `3e9fc438e42f5c0221d6b72fe1db57b014f91deac330a4ae610e07946afaeaff`
+- `app.asar` SHA-256 `5a1ba004c16821061c04721b872153639625210e906cc6810c978d36b0f271a8`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -150,9 +152,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,546,452 bytes
-- SHA-256 `e489393f0b47eb7efb5e15472569b2e6c68c5dad113e627f697d75453d73d539`
-- control: `lazycoder` `0.6.2` amd64, installed size 286,168 KB
+- size 89,557,200 bytes
+- SHA-256 `f79d5b4af6beec29242098bf1d13dc609c941908adaa5fd1d35101ded2493c26`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,184 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`

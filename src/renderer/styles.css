@@ -1989,3 +1989,17 @@ button.composer-stat:hover { background: var(--bg-hover); color: var(--text-prim
 .tt-skel i:nth-child(3) { width: 48%; }
 .tt-skel b { position: absolute; inset: 0 auto 0 0; width: 40%; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 25%, transparent), transparent); animation: tt-scan 1.1s ease-in-out infinite; }
 @keyframes tt-scan { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+
+/* ---------- docker panel ---------- */
+.docker-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; }
+.docker-row:not(.static):hover { background: var(--fill-secondary); }
+.docker-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--text-muted); }
+.docker-dot.on { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent); }
+.docker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: 12px; }
+.docker-state { padding: 1px 6px; border-radius: 999px; background: var(--fill-secondary); color: var(--text-tertiary); font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em; }
+.docker-actions { display: inline-flex; gap: 2px; opacity: 0; transition: opacity .15s var(--ease); }
+.docker-row:hover .docker-actions, .docker-actions:focus-within { opacity: 1; }
+.docker-row .mini-icon.danger:hover { color: var(--danger); }
+.docker-sub { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); font-family: var(--font-mono); font-size: 10px; }
+.docker-logs { grid-column: 1 / -1; max-height: 220px; overflow: auto; margin: 4px 0 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-container); color: var(--text-secondary); font-family: var(--font-mono); font-size: 10px; line-height: 1.5; white-space: pre-wrap; }
+.docker-logs.is-hidden { display: none; }
