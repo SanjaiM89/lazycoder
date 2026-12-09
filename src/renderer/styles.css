@@ -1730,6 +1730,7 @@ body.usage-open { overflow: hidden; }
 .bg-kind { flex: none; padding: 1px 6px; border-radius: 999px; background: var(--fill-secondary); color: var(--text-tertiary); font-size: 9px; text-transform: uppercase; letter-spacing: .04em; }
 .bg-action { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; color: var(--text-tertiary); }
 .bg-action:hover { background: var(--fill-secondary); color: var(--text-primary); }
+.bg-action.bg-kill:hover { background: var(--danger-soft); color: var(--danger); }
 .tool-card.bg-flash { animation: bg-flash 1.2s var(--ease); }
 @keyframes bg-flash { 0%, 100% { background: transparent; } 15% { background: var(--primary-soft); } }
 

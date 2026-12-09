@@ -3,19 +3,19 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 102/102 unit tests, 25/25 end-to-end checks, packaged-build smoke test,
+**Result:** 107/107 unit tests, 25/25 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **102 passed, 0 failed** | ~0.3 s |
+| `npm test` | **107 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
 | `npm run test:e2e` | **25 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,241,031-byte `app.asar` (code + artwork) |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,246,807-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
-| `npm run package:deb` | **pass** | 89,544,044-byte `.deb` |
+| `npm run package:deb` | **pass** | 89,539,320-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
 | `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
 | `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
@@ -45,6 +45,7 @@ Run with `node --test tests/unit/*.test.js`.
 | `opencode-agent.test.js` | 3 | nested provider error message, flat error fallbacks, turn ends on CLI exit when a grandchild keeps stdout open |
 | `goal-marker.test.js` | 6 | marker line shapes (bold, bullet, full-width colon), gate swallows a split marker and releases the rest, normal first line unchanged, flush without newline, leading-only strip |
 | `background.test.js` | 3 | shell tools only, backgrounded commands detected from engine output (`shell ID` kept), running shells listed only after the turn, dedupe |
+| `process-tree.test.js` | 5 | descendant walk from a fake `/proc`, namespace PID resolution within the engine tree, host-PID fallback, children-first SIGTERM then SIGKILL escalation, refusal of unsafe targets |
 
 Selected assertions worth noting:
 
@@ -126,7 +127,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `32ef3bebddf0aae8fd117ada052b2498ef9bac069577cc79840346fda2f5c4eb`
+- `app.asar` SHA-256 `2ab2b0a35f34c7c94a0155a493620b1a1f06f69f9ef40efc0aea3dc0b9a7f3b5`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -139,9 +140,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,544,044 bytes
-- SHA-256 `a1b10368265ade6a36ba025a6178e7652905e7ff99b316cf0ffd1b4d3c77543b`
-- control: `lazycoder` `0.6.2` amd64, installed size 286,092 KB
+- size 89,539,320 bytes
+- SHA-256 `8c4b54414a25101f80c1d272ff1f5df0078afd778b7c4c3c7b01a1eb8cef70e5`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,096 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`
