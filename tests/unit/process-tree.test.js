@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { childPids, processTree, resolveNamespacePid, stopProcessTree } from '../../src/main/services/process-tree.js';
+import { childPids, processTree, resolveNamespacePid, stopProcessTree, findBackgroundTargets, stopBackgroundCommand, commandTokens } from '../../src/main/services/process-tree.js';
 
 // A fake /proc with the tree 100 -> {200 -> 400, 300}.
 function fakeProc() {
@@ -68,4 +68,56 @@ test('stopProcessTree refuses unsafe targets and reports dead ones', () => {
   assert.throws(() => stopProcessTree(process.pid, { procRoot: proc }), /Refusing/);
   const none = stopProcessTree(999, { procRoot: proc, kill: () => { throw new Error('ESRCH'); } });
   assert.deepEqual(none, []);
+});
+
+// /proc with working directories and command lines, for the stop resolution.
+function fakeLiveProc(workspace) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proc-live-'));
+  const stat = (pid, ppid) => {
+    fs.mkdirSync(path.join(root, String(pid)), { recursive: true });
+    fs.writeFileSync(path.join(root, String(pid), 'stat'), pid + ' (p) S ' + ppid + ' ' + pid + ' ' + pid + ' 0 -1');
+  };
+  stat(100, 1); stat(200, 100); stat(400, 200); stat(300, 1); stat(500, 300);
+  fs.symlinkSync(workspace, path.join(root, '200', 'cwd'));
+  fs.symlinkSync(workspace, path.join(root, '400', 'cwd'));
+  fs.symlinkSync(workspace, path.join(root, '500', 'cwd'));
+  fs.symlinkSync('/tmp/other-project', path.join(root, '300', 'cwd'));
+  fs.writeFileSync(path.join(root, '200', 'cmdline'), Buffer.from('npm\0run\0dev\0'));
+  fs.writeFileSync(path.join(root, '400', 'cmdline'), Buffer.from('node\0/vite/bin/vite.js\0'));
+  fs.writeFileSync(path.join(root, '500', 'cmdline'), Buffer.from('.venv/bin/uvicorn\0main:app\0'));
+  fs.writeFileSync(path.join(root, '300', 'cmdline'), Buffer.from('npm\0run\0dev\0'));
+  fs.writeFileSync(path.join(root, '400', 'status'), 'NSpid:\t400 7\n');
+  return root;
+}
+
+test('finds background processes by reported pid, namespace pid or command', () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'));
+  const proc = fakeLiveProc(workspace);
+  // Direct host pid.
+  assert.deepEqual(findBackgroundTargets({ pid: 200, command: 'npm run dev', workspaceRoot: workspace }, proc), [200]);
+  // Namespace pid (vite sees 7, the host pid is 400).
+  assert.deepEqual(findBackgroundTargets({ pid: 7, command: 'whatever', workspaceRoot: workspace }, proc), [400]);
+  // Token fallback: the uvicorn process matches two command words.
+  assert.deepEqual(findBackgroundTargets({ pid: 999999, command: '.venv/bin/uvicorn main:app --host 0.0.0.0', workspaceRoot: workspace }, proc), [500]);
+  // A process outside the workspace is never a target, whatever its command.
+  assert.deepEqual(findBackgroundTargets({ pid: 300, command: 'npm run dev', workspaceRoot: workspace }, proc), []);
+  assert.deepEqual(findBackgroundTargets({ pid: 200, command: 'npm run dev', workspaceRoot: '' }, proc), []);
+  assert.deepEqual(commandTokens('.venv/bin/uvicorn main:app --host 0.0.0.0'), ['uvicorn', 'main:app']);
+});
+
+test('stopBackgroundCommand terminates the resolved trees', () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'));
+  const proc = fakeLiveProc(workspace);
+  const killed = [];
+  let escalate = null;
+  const signalled = stopBackgroundCommand({ pid: 400, command: 'vite', workspaceRoot: workspace }, {
+    procRoot: proc,
+    kill: (pid, sig) => { killed.push(pid + ':' + sig); },
+    schedule: (fn) => { escalate = fn; return { unref() {} }; }
+  });
+  assert.deepEqual(signalled.sort((a, b) => a - b), [400]);
+  escalate();
+  assert.deepEqual(killed, ['400:SIGTERM', '400:SIGKILL']);
+  // Nothing matches: nothing is killed.
+  assert.deepEqual(stopBackgroundCommand({ pid: 123456, command: 'unknown', workspaceRoot: workspace }, { procRoot: proc, kill: () => { throw new Error('ESRCH'); } }), []);
 });

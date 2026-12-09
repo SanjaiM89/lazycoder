@@ -5,6 +5,7 @@
 // OpenCode: "Command moved to the background (shell ID: bash_1)." or
 // "Command ran 30 seconds and was moved to the background. Do not start ..."
 const BACKGROUND_OUTPUT = /moved to the background(?:\s*\(shell ID:\s*([^)]+)\))?/i;
+const BACKGROUND_PID = /^PID:\s*(\d+)\s*$/m;
 
 export function isShellTool(tool) {
   const command = tool?.args?.command;
@@ -35,7 +36,9 @@ export function backgroundEntries(messages = [], { includeRunning = false } = {}
         shellId: moved?.[1]?.trim() || null,
         toolId: tool.id || null,
         messageId: message.id || null,
-        hostPid: Number(tool.hostPid) || null,
+        // The engine reports the pid it sees; it is resolved to a host process
+        // when the user stops the terminal.
+        pid: moved ? Number(BACKGROUND_PID.exec(String(tool.output || ''))?.[1]) || null : null,
         status: moved ? 'background' : 'running'
       });
     }
