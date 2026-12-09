@@ -38,12 +38,26 @@ export class TerminalPanel {
     this.visible = visible;
     this.dom.panel.classList.toggle('is-hidden', !visible);
     this.onVisible(visible);
-    if (!visible) return;
+    if (!visible) { await this.close(); return; }
     if (!this.id) {
       const started = await this.start();
       if (!started) return;
     }
     requestAnimationFrame(() => this.dom.input.focus());
+  }
+
+  // Closing the terminal ends its shell: reopening starts a clean session
+  // instead of resurrecting a terminal the user already closed.
+  async close() {
+    if (this.id) {
+      try { await window.qoder.terminal.stop(this.id); } catch { /* already gone */ }
+    }
+    this.id = null;
+    this.buffer = '';
+    this.dom.output.textContent = '';
+    this.dom.input.disabled = true;
+    this.dom.cwd.textContent = '';
+    this.onVisible(false);
   }
 
   async start() {

@@ -62,6 +62,8 @@ export async function startMockModel() {
       res.end();
       return;
     }
+    // Give the UI a moment to show the running tool in the thinking panel.
+    if (hasToolResult) await sleep(1200);
     const afterTool = hasToolResult && /create file/i.test(text)
       ? ['Created `src/tool-created.js` with the exported flag.\n']
       : hasToolResult && /run command/i.test(text)

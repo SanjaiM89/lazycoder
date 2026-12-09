@@ -66,7 +66,7 @@ export function renderMessage(message, options = {}) {
   } else {
     content.className += ' markdown';
     const blocks = messageBlocks(message);
-    if (!blocks.length) content.innerHTML = message.streaming ? waitingLine() : '';
+    if (!blocks.length) content.innerHTML = '';
     for (const block of blocks) {
       if (block.type === 'text') content.appendChild(textBlockNode(block.text));
       else if (block.type === 'reasoning') content.appendChild(reasoningBlockNode(block.text));
@@ -324,7 +324,7 @@ export function renderAssistantStream(message) {
   article.className = 'message assistant streaming';
   article.dataset.id = message.id || 'streaming';
   article.innerHTML = '<div class="msg-body">' +
-    '<div class="msg-content markdown">' + waitingLine() + '</div>' +
+    '<div class="msg-content markdown"></div>' +
     '<div class="msg-actions"></div></div>';
   return article;
 }
@@ -368,6 +368,15 @@ function ensureWorkingLine(article) {
       article._thinkingCollapsed = !article._thinkingCollapsed;
       paintThinkingCollapsed(article);
     });
+    panel?.addEventListener('click', (event) => {
+      const head = event.target.closest('[data-tool-step]');
+      if (!head) return;
+      const id = head.dataset.toolStep;
+      const set = article._openTools || (article._openTools = new Set());
+      if (set.has(id)) set.delete(id); else set.add(id);
+      head.closest('.tt')?.classList.toggle('open', set.has(id));
+      head.setAttribute('aria-expanded', String(set.has(id)));
+    });
   }
   paintThinkingCollapsed(article);
 }
@@ -380,21 +389,80 @@ function paintThinkingCollapsed(article) {
   panel.querySelector('[data-thinking-toggle]')?.setAttribute('aria-expanded', String(!collapsed));
 }
 
-// Activity verbs for each tool kind: present while running, past when done.
-const TOOL_VERBS = {
-  list_files: ['Listing files', 'Listed files'], search_files: ['Searching project', 'Searched project'],
-  read_file: ['Reading file', 'Read file'], write_file: ['Writing file', 'Wrote file'], run_command: ['Running command', 'Ran command'],
-  read: ['Reading file', 'Read file'], write: ['Writing file', 'Wrote file'], edit: ['Editing file', 'Edited file'],
-  glob: ['Searching files', 'Searched files'], grep: ['Searching project', 'Searched project'],
-  shell: ['Running command', 'Ran command'], bash: ['Running command', 'Ran command'],
-  webfetch: ['Fetching page', 'Fetched page'], web_search: ['Searching the web', 'Searched the web'],
-  create_goal: ['Setting goal', 'Set goal'], update_goal: ['Updating goal', 'Updated goal'], goal_complete: ['Completing goal', 'Completed goal']
+// Tool kind metadata: glyph plus present/past verbs for the activity line.
+const TOOL_META = {
+  list_files: { icon: 'folder', doing: 'Listing files', did: 'Listed files' },
+  search_files: { icon: 'search', doing: 'Searching project', did: 'Searched project' },
+  read_file: { icon: 'file', doing: 'Reading file', did: 'Read file' },
+  write_file: { icon: 'edit', doing: 'Writing file', did: 'Wrote file' },
+  run_command: { icon: 'terminal', doing: 'Running command', did: 'Ran command' },
+  read: { icon: 'file', doing: 'Reading file', did: 'Read file' },
+  write: { icon: 'edit', doing: 'Writing file', did: 'Wrote file' },
+  edit: { icon: 'edit', doing: 'Editing file', did: 'Edited file' },
+  multiedit: { icon: 'edit', doing: 'Editing file', did: 'Edited file' },
+  patch: { icon: 'diff', doing: 'Patching file', did: 'Patched file' },
+  glob: { icon: 'search', doing: 'Searching files', did: 'Searched files' },
+  grep: { icon: 'search', doing: 'Searching project', did: 'Searched project' },
+  shell: { icon: 'terminal', doing: 'Running command', did: 'Ran command' },
+  bash: { icon: 'terminal', doing: 'Running command', did: 'Ran command' },
+  webfetch: { icon: 'globe', doing: 'Fetching page', did: 'Fetched page' },
+  web_search: { icon: 'globe', doing: 'Searching the web', did: 'Searched the web' },
+  task: { icon: 'cpu', doing: 'Running subagent', did: 'Ran subagent' },
+  create_goal: { icon: 'target', doing: 'Setting goal', did: 'Set goal' },
+  update_goal: { icon: 'target', doing: 'Updating goal', did: 'Updated goal' },
+  goal_complete: { icon: 'target', doing: 'Completing goal', did: 'Completed goal' }
 };
+const SHELL_TOOLS = new Set(['run_command', 'shell', 'bash']);
 
-function toolStepLabel(tool) {
-  const [doing, did] = TOOL_VERBS[tool.name] || [tool.name || 'Using tool', (tool.name || 'Tool') + ' finished'];
-  const arg = tool.args?.query || tool.args?.path || tool.args?.command || tool.args?.pattern || '';
-  return { label: tool.status === 'running' ? doing : did, arg: String(arg || '').replace(/\s+/g, ' ').slice(0, 120) };
+function toolMeta(tool) {
+  return TOOL_META[tool.name] || { icon: 'command', doing: String(tool.name || 'Using tool'), did: String(tool.name || 'Tool') + ' finished' };
+}
+
+function toolArg(tool) {
+  const arg = tool.args?.query || tool.args?.path || tool.args?.command || tool.args?.pattern || tool.args?.objective || '';
+  return String(arg || '').replace(/\s+/g, ' ').slice(0, 120);
+}
+
+// The expandable body of a tool step: a file diff, a terminal transcript or a
+// plain output preview - the same content the finished transcript keeps.
+function toolBody(tool) {
+  const output = String(tool.output || '').slice(0, 8000);
+  if (tool.diff && (tool.diff.before || tool.diff.after)) {
+    const unified = unifiedDiff(tool.diff.before || '', tool.diff.after || '', tool.diff.path || 'file', 1);
+    const rows = unified.split('\n').slice(0, 40).map((line) => {
+      const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'meta'
+        : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
+      return '<div class="ln ' + cls + '"><span>' + escapeHtml(line || ' ') + '</span></div>';
+    }).join('');
+    return '<div class="tt-diff">' + rows + '</div>';
+  }
+  if (SHELL_TOOLS.has(tool.name)) {
+    return '<div class="tt-term"><div class="tt-term-cmd"><span class="tt-prompt">$</span> ' + escapeHtml(String(tool.args?.command || '')) + '</div>' +
+      (output ? '<pre class="tt-term-out">' + escapeHtml(output) + '</pre>' : '') + '</div>';
+  }
+  return output ? '<pre class="tt-pre">' + escapeHtml(output) + '</pre>' : '';
+}
+
+function toolStepHtml(tool, openSet) {
+  const meta = toolMeta(tool);
+  const running = tool.status === 'running';
+  const failed = tool.status === 'failed';
+  const open = openSet.has(tool.id);
+  const body = running && !tool.output
+    ? '<div class="tt-skel"><i></i><i></i><i></i><b></b></div>'
+    : toolBody(tool);
+  return '<div class="thinking-step tool' + (running ? ' active' : ' done') + (failed ? ' failed' : '') + '">' +
+    '<span class="thinking-dot">' + (running ? '<i class="thinking-spin"></i>' : '') + '</span>' +
+    '<div class="thinking-copy"><div class="tt' + (open ? ' open' : '') + '">' +
+      '<button type="button" class="tt-head" data-tool-step="' + escapeHtml(tool.id || '') + '" aria-expanded="' + open + '">' +
+        '<span class="tt-icon">' + icon(meta.icon, 12) + '</span>' +
+        '<b>' + escapeHtml(running ? meta.doing : meta.did) + '</b>' +
+        (toolArg(tool) ? '<code>' + escapeHtml(toolArg(tool)) + '</code>' : '') +
+        '<span class="tt-status">' + (running ? '<i class="thinking-spin"></i>' : failed ? icon('alert', 11) : '<span class="tt-ok">' + icon('check', 11) + '</span>') + '</span>' +
+        '<span class="tt-chev">' + icon('chevron-down', 9) + '</span>' +
+      '</button>' +
+      (body ? '<div class="tt-wrap"><div class="tt-body">' + body + '</div></div>' : '') +
+    '</div></div></div>';
 }
 
 // Ordered activity of the turn: reasoning runs and tool calls, as the model
@@ -420,41 +488,28 @@ function thinkingSteps(parts = [], toolCalls = []) {
   return steps;
 }
 
-const MAX_THINKING_STEPS = 5;
+const MAX_THINKING_STEPS = 8;
 
 function updateThinkingSteps(article, parts, toolCalls) {
   const host = article.querySelector('[data-thinking-steps]');
   if (!host) return;
+  const panel = article.querySelector('[data-thinking-panel]');
   const steps = thinkingSteps(parts, toolCalls);
   if (!steps.length) {
     host.innerHTML = '';
-    article.querySelector('[data-thinking-panel]')?.classList.remove('has-steps');
+    panel?.classList.remove('has-steps');
     return;
   }
-  article.querySelector('[data-thinking-panel]')?.classList.add('has-steps');
+  panel?.classList.add('has-steps');
+  const openSet = article._openTools || (article._openTools = new Set());
   const hidden = Math.max(0, steps.length - MAX_THINKING_STEPS);
   const shown = steps.slice(-MAX_THINKING_STEPS);
   host.innerHTML = (hidden ? '<div class="thinking-more">+' + hidden + ' earlier step' + (hidden === 1 ? '' : 's') + '</div>' : '') +
-    shown.map((step) => {
-      if (step.kind === 'reasoning') {
-        return '<div class="thinking-step reasoning' + (step.streaming ? ' active' : '') + '">' +
-          '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
-          '<div class="thinking-copy"><div class="thinking-reason">' + escapeHtml(step.text) + (step.streaming ? '<span class="thinking-caret"></span>' : '') + '</div></div></div>';
-      }
-      const { label, arg } = toolStepLabel(step.tool);
-      const running = step.tool.status === 'running';
-      const failed = step.tool.status === 'failed';
-      return '<div class="thinking-step tool' + (running ? ' active' : ' done') + (failed ? ' failed' : '') + '">' +
-        '<span class="thinking-dot">' + (running ? '<i class="thinking-spin"></i>' : '') + '</span>' +
-        '<div class="thinking-copy"><span class="thinking-label">' + escapeHtml(label) + '</span>' +
-        (arg ? '<code class="thinking-arg">' + escapeHtml(arg) + '</code>' : '') + '</div></div>';
-    }).join('');
-}
-
-function waitingLine() {
-  return '<div class="assistant-waiting"><span class="waiting-glyph">' + icon('sparkle', 12) + '</span>' +
-    '<span class="waiting-label"><span class="waiting-start">Starting the environment</span><span class="waiting-model">Thinking</span></span>' +
-    '<span class="waiting-dots"><i></i><i></i><i></i></span></div>';
+    shown.map((step) => step.kind === 'reasoning'
+      ? '<div class="thinking-step reasoning' + (step.streaming ? ' active' : '') + '">' +
+        '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
+        '<div class="thinking-copy"><div class="thinking-reason">' + escapeHtml(step.text) + (step.streaming ? '<span class="thinking-caret"></span>' : '') + '</div></div></div>'
+      : toolStepHtml(step.tool, openSet)).join('');
 }
 
 export function updateAssistantStream(article, parts, toolCalls) {
@@ -464,14 +519,13 @@ export function updateAssistantStream(article, parts, toolCalls) {
   updateThinkingSteps(article, parts, toolCalls);
   // Reasoning and tool activity live in the thinking panel while streaming;
   // the final render (renderMessage) shows them in place again.
-  const blocks = messageBlocks({ parts, toolCalls }).filter((block) => block.type !== 'reasoning');
+  const blocks = messageBlocks({ parts, toolCalls }).filter((block) => block.type !== 'reasoning' && block.type !== 'tools');
   const existing = article._blocks || (article._blocks = []);
   if (!blocks.length) {
-    contentEl.innerHTML = waitingLine();
+    contentEl.innerHTML = '';
     existing.length = 0;
     return;
   }
-  contentEl.querySelector('.assistant-waiting')?.remove();
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index];
     let node = existing[index];
