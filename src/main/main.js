@@ -23,6 +23,7 @@ import { AntigravityAgent, resolveAntigravityExecutable } from './services/antig
 import { sandboxPlan, sandboxCommand, engineWritableRoots } from './services/sandbox.js';
 import { GOAL_MARKER_INSTRUCTION, createGoalMarkerGate, stripGoalMarker } from './services/goal-marker.js';
 import { stopProcessTree } from './services/process-tree.js';
+import { AttachmentStore } from './services/attachments.js';
 import { mergeUsage } from '../shared/tokens.js';
 import { AUTO_COMPACT_AT, compactionCutIndex, shouldAutoCompact } from '../shared/compaction.js';
 const { CH } = channels;
@@ -62,6 +63,7 @@ let workspace;
 let store;
 let automations;
 let usage;
+let attachments;
 const chat = new ChatService();
 const claudeAgent = new ClaudeAgent();
 const opencodeAgent = new OpenCodeAgent();
@@ -642,9 +644,26 @@ async function runChat({ sender, payload, existingUserId = null }) {
     userMessage = session.messages.find((m) => m.id === existingUserId);
     if (!userMessage) throw new Error('Message not found');
   } else {
+    const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+    const pairs = rawAttachments.map((raw) => ({ raw, safe: safeAttachment(raw) })).filter((pair) => pair.safe).slice(0, 8);
+    // Persist each attachment under the session's attachments directory so
+    // engines get a real file path (CLI engines and the Claude SDK read from
+    // disk) and a large pasted text is not lost to the inline cap.
+    for (const { raw, safe } of pairs) {
+      if (safe.path) continue;
+      try {
+        const saved = await attachments?.save(sessionId, {
+          name: safe.name,
+          type: safe.type,
+          dataUrl: safe.dataUrl,
+          text: typeof raw?.text === 'string' ? raw.text.slice(0, 2 * 1024 * 1024) : safe.text
+        });
+        if (saved) safe.path = saved;
+      } catch { /* a missing path only limits engine access */ }
+    }
     userMessage = {
       id: randomUUID(), role: 'user', content: text, createdAt: Date.now(), goalRound: Boolean(payload.goalRound),
-      attachments: (Array.isArray(payload.attachments) ? payload.attachments : []).map(safeAttachment).filter(Boolean).slice(0, 8)
+      attachments: pairs.map((pair) => pair.safe)
     };
     store.append(sessionId, userMessage);
   }
@@ -1662,6 +1681,7 @@ function registerIpc() {
   });
   ipcMain.handle(CH.SESSION_DELETE, (_e, id) => {
     store.remove(id);
+    void attachments?.remove(id);
     toolBridge?.revokeSession(id);
     for (const [requestId, controller] of inflight) {
       if (sessionInflight.get(requestId) === id) controller.abort();
@@ -1826,6 +1846,8 @@ async function bootstrap() {
   store = new ConversationStore(userDir());
   automations = new AutomationStore(userDir());
   usage = new UsageService({ store, appRoot: ROOT });
+  attachments = new AttachmentStore(path.join(userDir(), 'attachments'));
+  void attachments.prune();
   terminal.onData = (payload) => send(CH.EV_TERMINAL_DATA, payload);
   terminal.onExit = (payload) => send(CH.EV_TERMINAL_EXIT, payload);
   try {
