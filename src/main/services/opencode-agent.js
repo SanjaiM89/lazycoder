@@ -48,14 +48,14 @@ export function parseOpenCodeEvent(line, state = { text: new Map(), tools: new M
   const part = event.part || {};
   const events = [];
   if (event.sessionID) events.push({ type: 'session', sessionId: String(event.sessionID) });
-  if (event.type === 'text' && typeof part.text === 'string') {
+  if ((event.type === 'text' || part.type === 'text') && typeof part.text === 'string') {
     const id = String(part.id || 'text');
     const previous = state.text.get(id) || '';
     const next = part.text;
     const delta = next.startsWith(previous) ? next.slice(previous.length) : next;
     state.text.set(id, next);
     if (delta) events.push({ type: 'text', delta });
-  } else if (event.type === 'reasoning' && typeof part.text === 'string') {
+  } else if ((event.type === 'reasoning' || part.type === 'reasoning') && typeof part.text === 'string') {
     const id = 'reasoning:' + String(part.id || 'text');
     const previous = state.text.get(id) || '';
     const next = part.text;
