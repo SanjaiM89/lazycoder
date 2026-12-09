@@ -211,14 +211,11 @@ try {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.fill('#task-composer .composer-input', 'slow stream please');
   await page.press('#task-composer .composer-input', 'Enter');
-  await page.waitForSelector('.assistant-waiting', { timeout: 8000 });
   await page.waitForSelector('.message.assistant.streaming .working-line', { timeout: 8000 });
-  assert.equal(await page.locator('#working-line').count(), 0);
-  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.waiting-start')).opacity), '1');
-  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.waiting-model')).opacity), '0');
-  await page.waitForTimeout(1400);
-  assert.ok(Number(await page.evaluate(() => getComputedStyle(document.querySelector('.waiting-start')).opacity)) < 0.01);
-  assert.ok(Number(await page.evaluate(() => getComputedStyle(document.querySelector('.waiting-model')).opacity)) > 0.99);
+  // One thinking indicator only: the panel header, no separate waiting line.
+  assert.equal(await page.locator('.assistant-waiting').count(), 0);
+  await page.waitForSelector('[data-thinking-panel] .thinking-head', { timeout: 8000 });
+  assert.match(await page.locator('[data-thinking-panel] [data-working-text]').innerText(), /\d/);
   await page.waitForSelector('#task-composer .send-btn.stop', { timeout: 8000 });
   await page.waitForFunction(() => /tok\/s/.test(document.querySelector('#task-composer [data-composer-stats]')?.textContent || ''), null, { timeout: 8000 });
   await page.waitForTimeout(500);
@@ -329,6 +326,11 @@ try {
   await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
   await page.fill('#home-composer .composer-input', 'create file with the tool');
   await page.press('#home-composer .composer-input', 'Enter');
+  // The thinking panel shows the running tool with its expandable body.
+  const toolStep = page.locator('[data-thinking-panel] .tt-head').first();
+  await toolStep.waitFor({ timeout: 8000 });
+  await toolStep.click();
+  await shot('e2e-tool-step');
   await page.waitForSelector('.tool-card.done', { timeout: 10000 });
   assert.ok(await page.locator('.tool-diff .diff-line.add').count() > 0, 'write tool shows an inline diff');
   assert.match(await page.locator('.tool-group-head').innerText(), /Ran 1 tool/);
