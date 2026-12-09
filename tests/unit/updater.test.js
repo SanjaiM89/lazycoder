@@ -109,3 +109,28 @@ test('no update when the version matches or the server fails', async () => {
   await offline.check();
   assert.equal(offline.state.status, 'error');
 });
+
+test('multi-part installers download in order with a token', async () => {
+  const parts = [Buffer.from('deb-'), Buffer.from('payload')];
+  const full = Buffer.concat(parts);
+  const manifest = {
+    version: '0.7.0', severity: 'normal', minSupportedVersion: '0.5.0', notes: '',
+    tokenUrl: 'https://host/api/download-token',
+    platforms: { linux: [{ format: 'deb', arch: 'amd64', size: full.length, sha256: crypto.createHash('sha256').update(full).digest('hex'), parts: ['https://host/files/a.part1', 'https://host/files/a.part2'] }] }
+  };
+  const requested = [];
+  const fetchImpl = async (url) => {
+    requested.push(url);
+    if (url.includes('manifest')) return response({ json: manifest });
+    if (url.includes('download-token')) return response({ json: { token: 'tok-1' } });
+    if (url.includes('part1')) return response({ bytes: parts[0] });
+    if (url.includes('part2')) return response({ bytes: parts[1] });
+    throw new Error('unexpected ' + url);
+  };
+  const updater = new Updater({ currentVersion: '0.6.2', manifestUrl: 'https://host/manifest.json', stateDir: dir(), platform: 'linux', arch: 'amd64', fetchImpl });
+  await updater.check();
+  assert.equal(updater.state.status, 'ready');
+  assert.equal(fs.readFileSync(updater.downloadedPath, 'utf8'), 'deb-payload');
+  assert.ok(requested.some((url) => url === 'https://host/files/a.part1?token=tok-1'));
+  assert.ok(requested.some((url) => url === 'https://host/files/a.part2?token=tok-1'));
+});
