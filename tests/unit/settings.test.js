@@ -19,7 +19,7 @@ function tmpdir() {
 
 test('starts with defaults and no key', () => {
   const service = new SettingsService(tmpdir(), fakeSecret());
-  assert.deepEqual(service.getPublic(), { ...DEFAULT_SETTINGS, hasApiKey: false, hasClaudeApiKey: false, hasOpenCodeApiKey: false, encryptionAvailable: true });
+  assert.deepEqual(service.getPublic(), { ...DEFAULT_SETTINGS, secretNames: [], hasApiKey: false, hasClaudeApiKey: false, hasOpenCodeApiKey: false, encryptionAvailable: true });
 });
 
 test('stores an encrypted key and never returns it publicly', () => {
@@ -82,4 +82,26 @@ test('persists valid updates and clears keys', () => {
   const reloaded = new SettingsService(dir, fakeSecret());
   assert.equal(reloaded.get().apiKey, '');
   assert.equal(reloaded.get().theme, 'forest-light');
+});
+
+test('stores named secrets encrypted and only exposes their names', () => {
+  const dir = tmpdir();
+  const service = new SettingsService(dir, fakeSecret());
+  const pub = service.update({ secrets: { deploy_url: 'https://example.com/hook', DB_PASSWORD: 'hunter2' } });
+  assert.deepEqual(pub.secretNames.sort(), ['DB_PASSWORD', 'DEPLOY_URL'].sort());
+  assert.equal(pub.secrets, undefined);
+  const raw = fs.readFileSync(path.join(dir, 'settings.json'), 'utf8');
+  assert.ok(raw.includes('secretsEnc'));
+  assert.ok(!raw.includes('hunter2'));
+  assert.equal(service.secretEnv().DB_PASSWORD, 'hunter2');
+
+  const reloaded = new SettingsService(dir, fakeSecret());
+  assert.equal(reloaded.secretEnv().DEPLOY_URL, 'https://example.com/hook');
+  // A null value removes the secret.
+  const afterRemove = reloaded.update({ secrets: { DB_PASSWORD: null } });
+  assert.deepEqual(afterRemove.secretNames, ['DEPLOY_URL']);
+  assert.equal(reloaded.secretEnv().DB_PASSWORD, undefined);
+  // Names are normalized to environment-variable style; an empty one is rejected.
+  assert.ok(reloaded.update({ secrets: { '9bad name': 'x' } }).secretNames.includes('S_9BAD_NAME'));
+  assert.throws(() => reloaded.update({ secrets: { '': 'x' } }), /Secret names/);
 });

@@ -50,6 +50,9 @@ export class SettingsService {
     this.apiKey = '';
     this.claudeApiKey = '';
     this.opencodeApiKey = '';
+    // Named secrets (links, passwords, tokens) kept out of the transcript and
+    // injected into agent processes as environment variables.
+    this.secrets = {};
     this.load();
   }
 
@@ -81,6 +84,16 @@ export class SettingsService {
       } else if (raw.opencodeApiKeyPlain) {
         this.opencodeApiKey = raw.opencodeApiKeyPlain;
       }
+      try {
+        const stored = raw.secretsEnc
+          ? JSON.parse(this.secret.decrypt(raw.secretsEnc))
+          : raw.secretsPlain ? JSON.parse(raw.secretsPlain) : null;
+        if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+          for (const [name, value] of Object.entries(stored)) {
+            if (/^[A-Z][A-Z0-9_]{0,39}$/.test(name) && typeof value === 'string') this.secrets[name] = value;
+          }
+        }
+      } catch { this.secrets = {}; }
     } catch {
       this.data = clone(DEFAULT_SETTINGS);
     }
@@ -100,21 +113,38 @@ export class SettingsService {
       if (this.secret.available()) payload.opencodeApiKeyEnc = this.secret.encrypt(this.opencodeApiKey);
       else payload.opencodeApiKeyPlain = this.opencodeApiKey;
     }
+    if (Object.keys(this.secrets).length) {
+      const json = JSON.stringify(this.secrets);
+      if (this.secret.available()) payload.secretsEnc = this.secret.encrypt(json);
+      else payload.secretsPlain = json;
+    }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2));
     fs.renameSync(tmp, this.file);
   }
 
-  get() { return { ...clone(this.data), apiKey: this.apiKey, claudeApiKey: this.claudeApiKey, opencodeApiKey: this.opencodeApiKey }; }
+  get() {
+    return {
+      ...clone(this.data), apiKey: this.apiKey, claudeApiKey: this.claudeApiKey,
+      opencodeApiKey: this.opencodeApiKey, secrets: { ...this.secrets }
+    };
+  }
 
   getPublic() {
-    const { apiKey, claudeApiKey, opencodeApiKey, ...rest } = this.get();
+    const { apiKey, claudeApiKey, opencodeApiKey, secrets, ...rest } = this.get();
     return {
       ...rest,
+      // Values never leave the main process; the UI only lists the names.
+      secretNames: Object.keys(secrets),
       hasApiKey: Boolean(apiKey), hasClaudeApiKey: Boolean(claudeApiKey), hasOpenCodeApiKey: Boolean(opencodeApiKey),
       encryptionAvailable: this.secret.available()
     };
+  }
+
+  /** Environment variables for agent-owned processes (never the transcript). */
+  secretEnv() {
+    return { ...this.secrets };
   }
 
   update(patch = {}) {
@@ -211,6 +241,17 @@ export class SettingsService {
     if (patch.recentModels !== undefined && Array.isArray(patch.recentModels)) {
       next.recentModels = patch.recentModels.map((m) => String(m).slice(0, 120)).filter(Boolean).slice(0, 8);
     }
+    if (patch.secrets !== undefined && patch.secrets && typeof patch.secrets === 'object') {
+      const nextSecrets = {};
+      for (const [rawName, rawValue] of Object.entries(this.secrets)) nextSecrets[rawName] = rawValue;
+      for (const [rawName, rawValue] of Object.entries(patch.secrets).slice(0, 100)) {
+        const name = String(rawName || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^([0-9])/, 'S_$1').slice(0, 40);
+        if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error('Secret names use letters, digits and underscores, starting with a letter');
+        if (rawValue === null || rawValue === '') delete nextSecrets[name];
+        else nextSecrets[name] = String(rawValue).slice(0, 8192);
+      }
+      this.secrets = nextSecrets;
+    }
     if (patch.apiKey !== undefined) this.apiKey = String(patch.apiKey).trim();
     if (patch.claudeApiKey !== undefined) this.claudeApiKey = String(patch.claudeApiKey).trim();
     if (patch.opencodeApiKey !== undefined) this.opencodeApiKey = String(patch.opencodeApiKey).trim();
@@ -234,6 +275,7 @@ export class SettingsService {
     this.apiKey = '';
     this.claudeApiKey = '';
     this.opencodeApiKey = '';
+    this.secrets = {};
     this.save();
     return this.getPublic();
   }

@@ -79,6 +79,14 @@ try {
   await page.click('[data-tab="permissions"]');
   await page.check('[data-perm="write"]');
   await page.check('[data-perm="commands"]');
+  // Secrets are write-only: the value is stored encrypted and never listed.
+  await page.click('[data-tab="secrets"]');
+  await page.fill('[data-secret-name]', 'E2E_SECRET');
+  await page.fill('[data-secret-value]', 'value-123');
+  await page.click('[data-secret-add]');
+  await page.waitForSelector('.secret-row', { timeout: 5000 });
+  assert.match(await page.locator('.secret-row').innerText(), /E2E_SECRET/);
+  assert.equal(await page.locator('.secret-row').innerText().then((text) => text.includes('value-123')), false);
   await page.click('[data-settings-save]');
   await page.waitForSelector('.settings-modal', { state: 'hidden', timeout: 5000 });
   const saved = await page.evaluate(() => window.qoder.settings.get());
@@ -87,6 +95,8 @@ try {
   assert.equal(saved.theme, 'forest-light');
   assert.equal(saved.permissions.write, true);
   assert.equal(saved.permissions.commands, true);
+  assert.deepEqual(saved.secretNames, ['E2E_SECRET']);
+  assert.equal(saved.secrets, undefined, 'secret values never reach the renderer');
   await shot('e2e-home');
   pass(entry);
 

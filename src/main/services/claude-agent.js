@@ -129,7 +129,7 @@ export class ClaudeAgent {
             ? { behavior: 'deny', message: denial }
             : { behavior: 'allow', updatedInput: input };
         },
-        env: { ...process.env, ...(settings.claudeApiKey ? { ANTHROPIC_API_KEY: settings.claudeApiKey } : {}) }
+        env: { ...process.env, ...(settings.secrets || {}), ...(settings.claudeApiKey ? { ANTHROPIC_API_KEY: settings.claudeApiKey } : {}) }
       };
       if (settings.claudeModel) options.model = settings.claudeModel;
       if (resume) options.resume = resume;
