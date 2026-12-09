@@ -13,9 +13,9 @@ extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 | `npm test` | **118 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
 | `npm run test:e2e` | **27 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,266,708-byte `app.asar` (code + artwork) |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,269,268-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
-| `npm run package:deb` | **pass** | 89,543,048-byte `.deb` |
+| `npm run package:deb` | **pass** | 89,549,896-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
 | `tests/e2e/probe-auth.mjs` | **pass** | welcome geometry/styles match the running shipped app (section 3) |
 | `tests/e2e/capture-docs.mjs` | **pass** | regenerates `docs/screenshots/01…08` from the current build |
@@ -132,7 +132,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `1c0da5ad6d3b4e4af63eaa16a377d48b2e1389b51145a40b525f6cc1fd5f01a5`
+- `app.asar` SHA-256 `cbba15a6fd127b4672277a31aa4afa73e8d0d66ba76bfce178ab8748a66a4983`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -145,9 +145,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,543,048 bytes
-- SHA-256 `4c6e306d4e525238bfe6f91bcde534f67cd9737f543d2886c8701f526bd50311`
-- control: `lazycoder` `0.6.2` amd64, installed size 286,116 KB
+- size 89,549,896 bytes
+- SHA-256 `8c49a82cbb98cfc5cb8309b9dfba4bd584b616645c1f9d6740f7d59bf7623d45`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,120 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`
