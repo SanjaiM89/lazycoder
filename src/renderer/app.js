@@ -159,7 +159,9 @@ class App {
       const item = event.target.closest('[data-bg-key]');
       if (!item) return;
       const key = item.dataset.bgKey;
+      const entry = (this.backgroundItems || []).find((candidate) => candidate.key === key);
       if (event.target.closest('[data-bg-stop]')) { void this.stopBackground(key); return; }
+      if (event.target.closest('[data-bg-kill]')) { void this.stopBackgroundProcess(key, entry?.hostPid); return; }
       if (event.target.closest('[data-bg-dismiss]')) {
         this.dismissedBackground.add(key);
         this.renderBackground();
@@ -1217,18 +1219,21 @@ class App {
     const terminalId = this.terminal?.id;
     if (terminalId) entries.push({ key: 'terminal:' + terminalId, kind: 'terminal', command: this.terminal.cwd, terminalId });
     const visible = entries.filter((entry) => !this.dismissedBackground.has(entry.key));
+    this.backgroundItems = visible;
     bar.classList.toggle('is-hidden', !visible.length);
     bar.innerHTML = visible.map((entry) => {
       const label = entry.kind === 'terminal' ? 'Terminal' : entry.command;
       const kind = entry.kind === 'terminal' ? 'running' : entry.status === 'running' ? 'running' : 'background';
+      const action = entry.kind === 'terminal'
+        ? '<button class="bg-action" type="button" data-bg-stop title="Stop terminal">' + icon('close', 10) + '</button>'
+        : entry.hostPid
+          ? '<button class="bg-action bg-kill" type="button" data-bg-kill title="Terminate this process">' + icon('stop', 9) + '</button>'
+          : '<button class="bg-action" type="button" data-bg-dismiss title="Hide">' + icon('close', 10) + '</button>';
       return '<div class="bg-item" data-bg-key="' + escapeHtml(entry.key) + '">' +
         '<span class="bg-pulse"></span>' +
         '<button class="bg-open" type="button" title="' + escapeHtml(entry.command || label) + '">' +
           '<span class="bg-label">' + escapeHtml(label) + '</span></button>' +
-        '<span class="bg-kind">' + kind + '</span>' +
-        (entry.kind === 'terminal'
-          ? '<button class="bg-action" type="button" data-bg-stop title="Stop terminal">' + icon('close', 10) + '</button>'
-          : '<button class="bg-action" type="button" data-bg-dismiss title="Hide">' + icon('close', 10) + '</button>') +
+        '<span class="bg-kind">' + kind + '</span>' + action +
         '</div>';
     }).join('');
   }
@@ -1250,6 +1255,17 @@ class App {
     if (!key.startsWith('terminal:')) return;
     const id = key.slice('terminal:'.length);
     try { await window.qoder.terminal.stop(id); } catch { /* already stopped */ }
+    this.renderBackground();
+  }
+
+  async stopBackgroundProcess(key, hostPid) {
+    if (!hostPid) return;
+    try {
+      const result = await window.qoder.app.stopProcess(hostPid);
+      if (result?.stopped?.length) toast('Terminated process ' + hostPid, 'success', { timeout: 1400 });
+      else toast('That process already exited', 'info', { timeout: 1400 });
+    } catch (error) { toast(error.message, 'error'); }
+    this.dismissedBackground.add(key);
     this.renderBackground();
   }
 
