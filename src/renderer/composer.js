@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { closePopover, escapeHtml, openPopover, formatTokens, formatExactTokens } from './ui.js';
 import { formatDurationMs } from './thread.js';
+import { pastedTextDisposition, nextPastedTextName, isPasteAsTextShortcut } from './paste.js';
 
 const MODES = {
   agent: { label: 'Agent', icon: 'sparkle', hint: 'Explore, edit files and run commands' },
@@ -50,6 +51,7 @@ export class Composer {
     this.mode = 'agent';
     this.value = '';
     this.disabled = false;
+    this.pasteAsText = false;
     this.render();
   }
 
@@ -106,6 +108,9 @@ export class Composer {
   }
 
   onKeyDown(event) {
+    // Ctrl/Cmd+Shift+V pastes as plain text: the next paste never becomes a file.
+    if (isPasteAsTextShortcut(event, window.navigator.platform.includes('Mac'))) this.pasteAsText = true;
+    else if (!(event.ctrlKey || event.metaKey)) this.pasteAsText = false;
     if (this.slashOpen) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -228,10 +233,25 @@ export class Composer {
   // paste produces a distinct attachment, so the same image can be added many
   // times. The browser usually exposes the image in clipboardData.items; if it
   // does not, ask the main process to read the native clipboard instead.
+  // Large plain-text pastes become a text attachment (like T3 Code) so a log or
+  // file dump does not flood the input; Ctrl+Shift+V always pastes inline.
   async onPaste(event) {
     const data = event.clipboardData;
     const items = data ? [...data.items] : [];
     const images = items.filter((item) => item.kind === 'file' && /^image\//i.test(item.type || ''));
+    const plain = data ? data.getData('text/plain') : '';
+    const bypass = this.pasteAsText;
+    this.pasteAsText = false;
+    if (!images.length && plain &&
+      pastedTextDisposition(plain, { canAttach: this.attachments.length < 8, bypass }) === 'attachment') {
+      event.preventDefault();
+      this.addRecords([{
+        name: nextPastedTextName(this.attachments.map((file) => file.name)),
+        type: 'text/plain', size: new TextEncoder().encode(plain).byteLength, text: plain
+      }]);
+      setTimeout(() => this.autoGrow(), 0);
+      return;
+    }
     if (images.length) {
       event.preventDefault();
       const records = [];
