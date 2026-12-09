@@ -251,6 +251,50 @@ try {
   const imageMessage = pasteRequest.body.messages.find((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url'));
   assert.ok(imageMessage, 'request should contain a multimodal user message');
   assert.ok(imageMessage.content.filter((part) => part.type === 'image_url').length >= 2);
+  // Attachments are also written to the session's attachments directory so
+  // engines that read files from disk get a real path.
+  const savedAttachment = await page.evaluate(async () => {
+    const { sessions } = await window.qoder.sessions.list();
+    for (const summary of sessions) {
+      const session = await window.qoder.sessions.get(summary.id);
+      for (const message of session.messages) {
+        for (const attachment of message.attachments || []) {
+          if (attachment.dataUrl) return { path: attachment.path, name: attachment.name };
+        }
+      }
+    }
+    return null;
+  });
+  assert.ok(savedAttachment?.path, 'pasted image is written to disk with a path');
+  assert.equal(existsSync(savedAttachment.path), true);
+  pass(entry);
+
+  entry = step('large text paste becomes an attachment unless pasted as text');
+  const bigText = 'line of log text\n'.repeat(3000);
+  // A plain paste of the same text is prevented and stored as pasted-text.txt.
+  const prevented = await page.evaluate((text) => {
+    const input = document.querySelector('#task-composer .composer-input');
+    input.focus();
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', text);
+    return !input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, bigText);
+  assert.equal(prevented, true, 'the large paste is intercepted');
+  await page.waitForFunction(() => document.querySelectorAll('#task-composer .attachment').length === 1, null, { timeout: 5000 });
+  assert.match(await page.locator('#task-composer .attachment').innerText(), /pasted-text\.txt/);
+  assert.equal(await page.inputValue('#task-composer .composer-input'), '');
+  await page.click('#task-composer .attachment [data-remove]');
+  // Ctrl+Shift+V (paste as text) is left to the browser and adds no attachment.
+  const preventedAsText = await page.evaluate((text) => {
+    const input = document.querySelector('#task-composer .composer-input');
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', text);
+    return !input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, bigText);
+  assert.equal(preventedAsText, false, 'paste-as-text is not intercepted');
+  assert.equal(await page.locator('#task-composer .attachment').count(), 0);
   pass(entry);
 
   entry = step('agent tool call, changes popover and diff');
