@@ -8,6 +8,7 @@ import { toast } from './toasts.js';
 import { renderThread, updateAssistantStream, finalizeStream, threadEmpty } from './thread.js';
 import { EditorPanel } from './editor.js';
 import { TerminalPanel } from './terminal-panel.js';
+import { backgroundEntries } from './background.js';
 import { BrowserPreview } from './preview.js';
 import { AutomationsUI } from './automations-ui.js';
 import { UsageDashboard } from './usage.js';
@@ -55,6 +56,7 @@ class App {
     this.navHistory = [{ view: 'home' }];
     this.navSuppress = false;
     this.lastEditable = null;
+    this.dismissedBackground = new Set();
   }
 
   async init() {
@@ -153,6 +155,18 @@ class App {
     $('#goal-edit')?.addEventListener('click', () => this.editGoal());
     $('#goal-toggle')?.addEventListener('click', () => void this.toggleGoal());
     $('#goal-clear')?.addEventListener('click', () => void this.clearGoal());
+    $('#background-bar')?.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-bg-key]');
+      if (!item) return;
+      const key = item.dataset.bgKey;
+      if (event.target.closest('[data-bg-stop]')) { void this.stopBackground(key); return; }
+      if (event.target.closest('[data-bg-dismiss]')) {
+        this.dismissedBackground.add(key);
+        this.renderBackground();
+        return;
+      }
+      this.openBackground(key);
+    });
     $('#task-menu')?.addEventListener('click', (event) => this.openTaskMenu(this.activeSession?.id, event.currentTarget));
     $('#task-files')?.addEventListener('click', () => this.toggleSidebarView('files'));
     $('#task-attach')?.addEventListener('click', () => this.taskComposer?.chooseFiles());
@@ -333,6 +347,7 @@ class App {
       },
       onVisible: (visible) => {
         if (visible) setTimeout(() => this.dom.terminalInput?.focus(), 80);
+        this.renderBackground();
       }
     });
   }
@@ -574,6 +589,7 @@ class App {
       this.reattachStream();
       this.updateStatus();
       this.renderGoal(session.goal);
+      this.renderBackground();
       this.renderTaskLists();
       closePopover();
       setTimeout(() => this.taskComposer.focus(), 80);
@@ -657,6 +673,7 @@ class App {
     this.dom.home.classList.add('view-enter');
     this.dom.thread.innerHTML = '';
     this.renderGoal(null);
+    this.renderBackground();
     this.homeComposer.setBusy(this.busy);
     this.homeComposer.focus();
     this.renderTaskLists();
@@ -853,6 +870,7 @@ class App {
     if (payload.phase === 'start') this.preview?.noteToolStart(payload.tool);
     else if (payload.phase === 'end') this.preview?.noteToolEnd(payload.tool);
     this.flushStreamRender();
+    this.renderBackground();
     this.scrollThread();
   }
 
@@ -885,6 +903,7 @@ class App {
     }
     this.renderTaskLists();
     this.updateStatus();
+    this.renderBackground();
     if (this.activeSession) void this.refreshTree({ collapse: false, preserve: true });
   }
 
@@ -908,6 +927,7 @@ class App {
     }
     this.updateStatus();
     this.renderTaskLists();
+    this.renderBackground();
   }
 
   stopStream() {
@@ -1181,6 +1201,56 @@ class App {
       toggle.innerHTML = icon(goal.phase === 'active' ? 'pause' : 'play', 12);
       toggle.title = goal.phase === 'active' ? 'Pause goal' : 'Resume goal';
     }
+  }
+
+  // Background terminals above the composer: agent shells the engine moved to
+  // the background (a dev server) and the app's own terminal while it runs.
+  renderBackground() {
+    const bar = document.getElementById('background-bar');
+    if (!bar) return;
+    const entries = [];
+    if (this.activeSession) {
+      const messages = [...(this.activeSession.messages || [])];
+      if (this.stream) messages.push({ id: 'stream', toolCalls: this.stream.toolCalls });
+      entries.push(...backgroundEntries(messages, { includeRunning: !this.busy }));
+    }
+    const terminalId = this.terminal?.id;
+    if (terminalId) entries.push({ key: 'terminal:' + terminalId, kind: 'terminal', command: this.terminal.cwd, terminalId });
+    const visible = entries.filter((entry) => !this.dismissedBackground.has(entry.key));
+    bar.classList.toggle('is-hidden', !visible.length);
+    bar.innerHTML = visible.map((entry) => {
+      const label = entry.kind === 'terminal' ? 'Terminal' : entry.command;
+      const kind = entry.kind === 'terminal' ? 'running' : entry.status === 'running' ? 'running' : 'background';
+      return '<div class="bg-item" data-bg-key="' + escapeHtml(entry.key) + '">' +
+        '<span class="bg-pulse"></span>' +
+        '<button class="bg-open" type="button" title="' + escapeHtml(entry.command || label) + '">' +
+          '<span class="bg-label">' + escapeHtml(label) + '</span></button>' +
+        '<span class="bg-kind">' + kind + '</span>' +
+        (entry.kind === 'terminal'
+          ? '<button class="bg-action" type="button" data-bg-stop title="Stop terminal">' + icon('close', 10) + '</button>'
+          : '<button class="bg-action" type="button" data-bg-dismiss title="Hide">' + icon('close', 10) + '</button>') +
+        '</div>';
+    }).join('');
+  }
+
+  openBackground(key) {
+    if (key.startsWith('terminal:')) { void this.terminal?.toggle(true); return; }
+    const toolId = key.slice('shell:'.length);
+    const card = [...document.querySelectorAll('.thread .tool-card')].find((node) => node.dataset.toolId === toolId);
+    if (!card) return;
+    const group = card.closest('details.tool-group');
+    if (group) group.open = true;
+    card.querySelector('details.tool-output')?.setAttribute('open', '');
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    card.classList.add('bg-flash');
+    setTimeout(() => card.classList.remove('bg-flash'), 1200);
+  }
+
+  async stopBackground(key) {
+    if (!key.startsWith('terminal:')) return;
+    const id = key.slice('terminal:'.length);
+    try { await window.qoder.terminal.stop(id); } catch { /* already stopped */ }
+    this.renderBackground();
   }
 
   openTaskMenu(id, anchor) {
