@@ -71,6 +71,13 @@ contextBridge.exposeInMainWorld('qoder', {
     onAssistantStart: (cb) => listen(CH.EV_ASSISTANT_START, cb),
     onTool: (cb) => listen(CH.EV_TOOL, cb)
   },
+  update: {
+    onState: (callback) => listen(CH.EV_UPDATE, callback),
+    check: () => invoke(CH.UPDATE_CHECK),
+    download: () => invoke(CH.UPDATE_DOWNLOAD),
+    install: () => invoke(CH.UPDATE_INSTALL),
+    dismiss: () => invoke(CH.UPDATE_DISMISS)
+  },
   terminal: {
     start: (payload) => invoke(CH.TERMINAL_START, payload),
     input: (payload) => invoke(CH.TERMINAL_INPUT, payload),

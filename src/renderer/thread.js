@@ -8,6 +8,16 @@ const TOOL_LABELS = {
   write_file: 'Writing file', run_command: 'Running command'
 };
 
+// Each tool kind gets its own glyph, like T3 Code: a write shows a pen, a
+// running shell a terminal, a read a document.
+const TOOL_ICONS = {
+  list_files: 'folder', read_file: 'file', search_files: 'search', write_file: 'edit',
+  run_command: 'terminal', read: 'file', write: 'edit', edit: 'edit', multiedit: 'edit',
+  patch: 'diff', glob: 'search', grep: 'search', shell: 'terminal', bash: 'terminal',
+  webfetch: 'globe', web_search: 'globe', task: 'cpu', goal_complete: 'target',
+  create_goal: 'target', update_goal: 'target'
+};
+
 export function threadEmpty() {
   return '<div class="thread-empty"><img src="../../assets/ui/discussion-empty-illustration-DYecMI49.webp" alt="">' +
     '<h3>Start a task</h3><p>Describe what you want to change. Qoder will explore the project and propose a diff.</p></div>';
@@ -188,7 +198,9 @@ export function renderTool(tool, index = 0) {
   const arg = tool.args?.path || tool.args?.query || tool.args?.command || tool.args?.pattern || '';
   const shortArg = String(arg || '').replace(/\s+/g, ' ').slice(0, 76);
   const statusIcon = running ? '<span class="tool-spinner"></span>' : icon(failed ? 'alert' : 'check', 12);
+  const kindIcon = TOOL_ICONS[tool.name] || 'command';
   card.innerHTML = '<div class="tool-head"><span class="tool-icon">' + statusIcon + '</span>' +
+    '<span class="tool-kind" data-icon="' + kindIcon + '">' + icon(kindIcon, 11) + '</span>' +
     '<span class="tool-name">' + escapeHtml(TOOL_LABELS[tool.name] || tool.name || 'Tool') + '</span>' +
     (shortArg ? '<code class="tool-arg" title="' + escapeHtml(arg) + '">' + escapeHtml(shortArg) + '</code>' : '') +
     (failed ? '<span class="tool-status">Failed</span>' : '') + '</div>';
@@ -345,7 +357,7 @@ function ensureWorkingLine(article) {
 
 function waitingLine() {
   return '<div class="assistant-waiting"><span class="waiting-glyph">' + icon('sparkle', 12) + '</span>' +
-    '<span class="waiting-label"><span class="waiting-start">Starting the environment</span><span class="waiting-model">Waiting for the model to reply</span></span>' +
+    '<span class="waiting-label"><span class="waiting-start">Starting the environment</span><span class="waiting-model">Thinking</span></span>' +
     '<span class="waiting-dots"><i></i><i></i><i></i></span></div>';
 }
 
@@ -353,6 +365,8 @@ export function updateAssistantStream(article, parts, toolCalls) {
   const contentEl = article.querySelector('.msg-content');
   if (!contentEl) return;
   ensureWorkingLine(article);
+  // The thinking row is re-added below so it never shifts the block indexes.
+  contentEl.querySelector('.thinking-row')?.remove();
   const blocks = messageBlocks({ parts, toolCalls });
   const existing = article._blocks || (article._blocks = []);
   if (!blocks.length) {
@@ -401,6 +415,14 @@ export function updateAssistantStream(article, parts, toolCalls) {
     const caret = document.createElement('span');
     caret.className = 'stream-caret';
     node.appendChild(caret);
+  }
+  // After a tool group the model is thinking again: say so instead of leaving
+  // the last tool card as the end of the message.
+  if (last.type === 'tools' && article.classList.contains('streaming')) {
+    const row = document.createElement('div');
+    row.className = 'thinking-row';
+    row.innerHTML = '<span class="thinking-dots"><i></i><i></i><i></i></span><span>Thinking</span>';
+    contentEl.appendChild(row);
   }
 }
 

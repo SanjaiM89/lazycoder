@@ -6,6 +6,7 @@ import { CommandPalette } from './palette.js';
 import { FileExplorer } from './explorer.js';
 import { toast } from './toasts.js';
 import { renderThread, updateAssistantStream, finalizeStream, threadEmpty } from './thread.js';
+import { renderMarkdown } from './markdown.js';
 import { EditorPanel } from './editor.js';
 import { TerminalPanel } from './terminal-panel.js';
 import { backgroundEntries } from './background.js';
@@ -112,7 +113,9 @@ class App {
       'context', 'context-tabs', 'context-body', 'context-foot', 'palette', 'palette-input', 'palette-results',
       'modal-root', 'modal', 'toasts', 'popover-root', 'context-menu', 'terminal-panel', 'terminal-output',
       'terminal-input', 'terminal-screen', 'terminal-cwd', 'terminal-prompt', 'preview', 'preview-body',
-      'preview-status', 'preview-url', 'preview-form', 'preview-title'];
+      'preview-status', 'preview-url', 'preview-form', 'preview-title',
+      'update-overlay', 'update-title', 'update-sub', 'update-severity', 'update-notes',
+      'update-progress', 'update-progress-fill', 'update-progress-text', 'update-hint', 'update-later', 'update-now'];
     this.dom = {};
     for (const id of ids) this.dom[id.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = document.getElementById(id);
   }
@@ -138,9 +141,9 @@ class App {
     $('#view-all')?.addEventListener('click', () => { this.showAllTasks = !this.showAllTasks; this.renderTaskLists(); });
     $('#side-search')?.addEventListener('click', () => this.showPalette());
     $('#side-automations')?.addEventListener('click', () => this.toggleSidebarView('automations'));
-    // The sidebar project name switches projects; environment actions (editor,
-    // scripts, git, close) live in the chat header's project chip instead.
-    $('#workspace-switch')?.addEventListener('click', () => void this.openProject());
+    // The sidebar project name opens an in-app switcher; a native folder
+    // dialog is only opened from its explicit "Open folder…" entry.
+    $('#workspace-switch')?.addEventListener('click', (event) => this.openProjectSwitcher(event.currentTarget));
     $('#home-project')?.addEventListener('click', (event) => this.openProjectMenu(event.currentTarget));
     $('#home-model')?.addEventListener('click', () => this.openAppSettings('models'));
     $('#usage-card')?.addEventListener('click', () => this.openAppSettings('models'));
@@ -153,6 +156,11 @@ class App {
     $('#task-back')?.addEventListener('click', () => this.showHome());
     $('#task-pin')?.addEventListener('click', () => void this.togglePin());
     $('#task-goal')?.addEventListener('click', () => this.editGoal());
+    $('#update-now')?.addEventListener('click', () => this.updateAction());
+    $('#update-later')?.addEventListener('click', () => {
+      window.qoder.update?.dismiss();
+      this.dom.updateOverlay?.classList.add('is-hidden');
+    });
     $('#goal-edit')?.addEventListener('click', () => this.editGoal());
     $('#goal-toggle')?.addEventListener('click', () => void this.toggleGoal());
     $('#goal-clear')?.addEventListener('click', () => void this.clearGoal());
@@ -256,6 +264,63 @@ class App {
     window.qoder.workspace.onChanged((payload) => this.onWorkspaceChanged(payload));
     window.qoder.window.onMaximized((maximized) => this.paintWindowState(maximized));
     window.qoder.menu.onAction((action) => this.handleMenuAction(action));
+    window.qoder.update?.onState((state) => this.onUpdateState(state));
+    window.qoder.update?.check().then((state) => { if (state) this.onUpdateState(state); });
+  }
+
+  // Update popup: normal updates can be postponed, critical or long-ignored
+  // ones are forced and install themselves.
+  onUpdateState(state) {
+    if (!state) return;
+    this.updateState = state;
+    const overlay = this.dom.updateOverlay;
+    if (!overlay) return;
+    const show = !state.postponed && ['available', 'downloading', 'ready', 'installing'].includes(state.status);
+    overlay.classList.toggle('is-hidden', !show);
+    if (!show) return;
+    const forced = Boolean(state.forced);
+    overlay.classList.toggle('forced', forced);
+    this.dom.updateTitle.textContent = forced ? 'Update required' : 'Update available';
+    this.dom.updateSub.textContent = 'LazyCoder ' + (state.currentVersion || '') + ' → ' + (state.latestVersion || '');
+    const critical = state.severity === 'critical';
+    this.dom.updateSeverity.textContent = critical ? 'Critical' : 'Normal';
+    this.dom.updateSeverity.className = 'update-severity ' + (critical ? 'critical' : 'normal');
+    if (this.dom.updateNotes.dataset.notes !== (state.notes || '')) {
+      this.dom.updateNotes.dataset.notes = state.notes || '';
+      this.dom.updateNotes.innerHTML = renderMarkdown(state.notes || 'No release notes were published for this update.');
+    }
+    const progress = state.progress;
+    const active = state.status === 'downloading' || state.status === 'installing';
+    this.dom.updateProgress.classList.toggle('is-hidden', !progress && !active);
+    const percent = progress?.percent ?? (progress?.total ? Math.round((progress.received / progress.total) * 100) : 0);
+    if (this.dom.updateProgressFill) this.dom.updateProgressFill.style.width = percent + '%';
+    if (this.dom.updateProgressText) {
+      this.dom.updateProgressText.textContent = state.status === 'installing' ? 'Installing the update…'
+        : state.status === 'downloading' ? 'Downloading the installer… ' + percent + '%'
+        : state.status === 'ready' ? 'The installer is downloaded and verified.'
+        : '';
+    }
+    this.dom.updateHint.textContent = [
+      forced
+        ? (critical
+          ? 'This is a critical update. It downloads and installs automatically - the app restarts when it is done.'
+          : 'This update is required before you can keep using the app. It installs automatically.')
+        : 'You can keep working and update later.',
+      state.error || ''
+    ].filter(Boolean).join(' ');
+    this.dom.updateLater.classList.toggle('is-hidden', forced);
+    this.dom.updateNow.textContent = state.status === 'downloading' ? 'Downloading…'
+      : state.status === 'installing' ? 'Installing…'
+      : state.status === 'ready' ? 'Restart and install'
+      : 'Update now';
+    this.dom.updateNow.disabled = active;
+  }
+
+  updateAction() {
+    const state = this.updateState;
+    if (!state) return;
+    if (state.status === 'ready') void window.qoder.update.install();
+    else if (state.status === 'available' || state.status === 'error') void window.qoder.update.download();
   }
 
   async editGoal() {
@@ -1756,8 +1821,27 @@ class App {
     wireMenu(pop, items, (item) => item.id === 'usage' ? this.openUsage() : this.openAppSettings(item.id === 'settings' ? 'general' : item.id));
   }
 
-  openProjectMenu(anchor) {
-    if (!this.workspaceInfo) {
+  // Quick project switcher for the sidebar: known project roots plus an
+  // explicit folder picker entry.
+  openProjectSwitcher(anchor) {
+    const roots = [...new Set([this.workspaceInfo?.root, ...this.sessions.map((session) => session.workspace)].filter(Boolean))];
+    const html = '<div class="popover-title">Projects</div>' +
+      (roots.length ? roots.map((root) => '<button type="button" class="popover-item ' + (root === this.workspaceInfo?.root ? 'active' : '') + '" data-project-root="' + escapeHtml(root) + '">' +
+        icon('folder', 13) + '<span class="pi-main">' + escapeHtml(basename(root)) + '<small>' + escapeHtml(root) + '</small></span>' +
+        (root === this.workspaceInfo?.root ? '<span class="pi-check">' + icon('check', 13) + '</span>' : '') + '</button>').join('')
+        : '<div class="popover-empty">No projects yet</div>') +
+      '<div class="popover-sep"></div>' +
+      '<button type="button" class="popover-item" data-open-folder>' + icon('folder', 13) + '<span class="pi-main">Open folder…</span></button>';
+    const pop = openPopover(anchor, html, { align: 'left' });
+    hydrateIcons(pop);
+    pop.addEventListener('click', (event) => {
+      const row = event.target.closest('[data-project-root]');
+      if (row) { closePopover(); void this.switchWorkspace(row.dataset.projectRoot); return; }
+      if (event.target.closest('[data-open-folder]')) { closePopover(); void this.openProject(); }
+    });
+  }
+
+  openProjectMenu(anchor) {    if (!this.workspaceInfo) {
       const items = [{ id: 'open', icon: 'folder-open', label: 'Open project folder…' }];
       const pop = openPopover(anchor, menuHtml(items), { align: 'left' });
       hydrateIcons(pop); wireMenu(pop, items, () => void this.openProject());

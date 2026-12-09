@@ -3,16 +3,16 @@
 **Test date:** 2026-12-08
 **Host:** Linux 6.12.115+deb13.1-amd64, Node.js 22.23.5, Electron 33.0.0, Playwright 1.65.2
 **Display:** `:1` (real X display; no xvfb)
-**Result:** 118/118 unit tests, 27/27 end-to-end checks, packaged-build smoke test,
+**Result:** 126/126 unit tests, 29/29 end-to-end checks, packaged-build smoke test,
 extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 
 ## 1. Commands and outcomes
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `npm test` | **118 passed, 0 failed** | ~0.3 s |
+| `npm test` | **126 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
-| `npm run test:e2e` | **27 checks passed, 0 console/page errors** | real Electron window + local SSE server |
+| `npm run test:e2e` | **29 checks passed, 0 console/page errors** | real Electron window + local SSE server |
 | `npm run build` | **pass** | `build/LazyCoder`, 18,269,268-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
 | `npm run package:deb` | **pass** | 89,549,896-byte `.deb` |
@@ -48,6 +48,8 @@ Run with `node --test tests/unit/*.test.js`.
 | `process-tree.test.js` | 7 | descendant walk from a fake `/proc`, namespace PID resolution within the engine tree, host-PID fallback, children-first SIGTERM then SIGKILL escalation, refusal of unsafe targets, background target resolution by host/namespace pid or command tokens with a workspace cwd guard, tree termination |
 | `attachments.test.js` | 2 | per-session attachment files (text and image data URL), unique names, nothing to write, old-directory pruning, removal |
 | `tokens.test.js` | 1 | token counts scale through k, M, B, T, P and E |
+| `update.test.js` | 3 | version ordering with prereleases, per-platform installer selection (deb/AppImage, Windows variants, macOS arch), forced vs postponed policy |
+| `updater.test.js` | 5 | manifest check + verified download, bad checksum discarded, critical update installs automatically, dismiss rules, up-to-date and offline states |
 | `paste.test.js` | 4 | 32 KB byte threshold, paste-as-text and non-attachable bypass, unique `pasted-text` names, Ctrl/Cmd+Shift+V detection |
 
 Selected assertions worth noting:
@@ -94,6 +96,9 @@ errors also fail the run (`"errors": []` on the last full run).
 | 24 | Theme toggle flips `data-theme` | `documentElement.dataset.theme` |
 | 25 | Project binding and zoom: a chat from another project switches the workspace; agent tools run there; Ctrl+= / Ctrl+- zoom | `#ws-name`, `workspace.info().root`, tool output, `webContents.getZoomFactor()` |
 | 26 | Slash commands: `/` menu filters, `/compact` shrinks the conversation | `.slash-item` count, `[data-menu-id]`, session `messageCount` 3 after compaction |
+| 27 | Resumes an interrupted goal after restart: a seeded active goal runs one continuation round on the next launch and completes | seeded session goal `complete`, `roundsStarted: 1`, `goalRound` message |
+| 28 | Update popup: a newer manifest shows the version jump and scrollable notes; a normal update can be postponed | `#update-overlay`, `#update-notes`, `#update-sub` 9.9.9, `#update-later`, overlay hidden after Later |
+| 29 | Critical update is forced: no Later button, forced styling and an explanation that it installs automatically | `#update-title` "Update required", `#update-severity` Critical, `#update-overlay.forced`, hint text |
 | 27 | Resumes an interrupted goal after restart: a seeded active goal runs one continuation round on the next launch and completes | seeded session goal `complete`, `roundsStarted: 1`, `goalRound` message |
 
 `tests/e2e/probe-auth.mjs` additionally measures the welcome screen against the
