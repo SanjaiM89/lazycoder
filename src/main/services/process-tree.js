@@ -3,6 +3,7 @@
 // namespace that is not a host PID, so it is resolved against the descendants
 // of the CLI process before it may be stopped. /proc is injectable for tests.
 import fs from 'node:fs';
+import path from 'node:path';
 
 /** Direct children of a pid, read from /proc. */
 export function childPids(pid, procRoot = '/proc') {
@@ -72,6 +73,95 @@ export function stopProcessTree(pid, { procRoot = '/proc', kill = process.kill, 
   const signalled = [];
   // Children first so a dying parent cannot orphan a still-running server.
   for (const id of pids.reverse()) {
+    try { kill(id, 'SIGTERM'); signalled.push(id); } catch { /* already gone */ }
+  }
+  if (!signalled.length) return [];
+  schedule(() => {
+    for (const id of signalled) { try { kill(id, 'SIGKILL'); } catch { /* exited */ } }
+  }, 1200)?.unref?.();
+  return signalled;
+}
+
+function within(root, target) {
+  const base = path.resolve(root);
+  const value = path.resolve(target);
+  return value === base || value.startsWith(base + path.sep);
+}
+
+function readCmdline(pid, procRoot) {
+  try { return fs.readFileSync(procRoot + '/' + pid + '/cmdline', 'utf8').split('\0').filter(Boolean).join(' '); }
+  catch { return ''; }
+}
+
+function readCwd(pid, procRoot) {
+  try { return fs.readlinkSync(procRoot + '/' + pid + '/cwd'); } catch { return ''; }
+}
+
+function innermostNsPid(pid, procRoot) {
+  try {
+    const line = /^NSpid:\s*(.+)$/m.exec(fs.readFileSync(procRoot + '/' + pid + '/status', 'utf8'));
+    if (!line) return Number(pid);
+    const ids = line[1].trim().split(/\s+/).map(Number);
+    return ids[ids.length - 1];
+  } catch { return null; }
+}
+
+/** Meaningful words of a shell command, for matching a live process. */
+export function commandTokens(command) {
+  const tokens = String(command || '')
+    .split(/\s+/)
+    .map((token) => token.replace(/^[('"\[]+|[)'"\];,]+$/g, ''))
+    .map((token) => token.split('/').filter(Boolean).at(-1) || '')
+    .filter((token) => token.length >= 4 && !token.startsWith('-') && !/^[0-9.:]+$/.test(token));
+  return [...new Set(tokens)].slice(0, 8);
+}
+
+/**
+ * Live host processes that belong to a background shell. Every candidate must
+ * have its working directory inside the session's workspace, so a stop can
+ * never reach another project. The engine's reported pid is matched first
+ * directly and then through its namespace view; a command-token match is the
+ * fallback for shells whose pid was reported from inside a sandbox.
+ */
+export function findBackgroundTargets({ pid, command, workspaceRoot }, procRoot = '/proc') {
+  if (!workspaceRoot) return [];
+  const reported = Number(pid) || null;
+  const tokens = commandTokens(command).map((token) => token.toLowerCase());
+  const targets = [];
+  let entries = [];
+  try { entries = fs.readdirSync(procRoot); } catch { return targets; }
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const hostPid = Number(name);
+    if (hostPid <= 1 || hostPid === process.pid || hostPid === process.ppid) continue;
+    const cwd = readCwd(hostPid, procRoot);
+    if (!cwd || !within(workspaceRoot, cwd)) continue;
+    const cmdline = readCmdline(hostPid, procRoot).toLowerCase();
+    if (!cmdline) continue;
+    const direct = reported !== null && hostPid === reported;
+    const inNamespace = reported !== null && innermostNsPid(hostPid, procRoot) === reported;
+    const matchedTokens = tokens.filter((token) => cmdline.includes(token)).length;
+    if (direct || inNamespace || matchedTokens >= 2) targets.push(hostPid);
+  }
+  return targets;
+}
+
+/**
+ * Stop the processes behind one background terminal chip: resolve the targets,
+ * then terminate their trees. Returns the signalled pids (empty when gone).
+ */
+export function stopBackgroundCommand(target, { procRoot = '/proc', kill = process.kill, schedule = setTimeout } = {}) {
+  const pids = new Set();
+  for (const targetPid of findBackgroundTargets(target || {}, procRoot)) {
+    for (const id of processTree(targetPid, procRoot)) pids.add(id);
+  }
+  pids.delete(process.pid);
+  pids.delete(process.ppid);
+  pids.delete(1);
+  if (!pids.size) return [];
+  const ordered = [...pids].sort((a, b) => b - a);
+  const signalled = [];
+  for (const id of ordered) {
     try { kill(id, 'SIGTERM'); signalled.push(id); } catch { /* already gone */ }
   }
   if (!signalled.length) return [];
