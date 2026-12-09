@@ -1,7 +1,7 @@
 {
   "name": "lazycoder",
   "productName": "LazyCoder",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "LazyCoder - an independent reconstruction of the Qoder 0.6.2 desktop workspace client",
   "main": "src/main/main.js",
   "author": "Reconstruction project",
