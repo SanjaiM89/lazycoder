@@ -891,7 +891,7 @@ class App {
     this.stopWorkingTimer();
     this.workingSince = since;
     const paint = () => {
-      const elapsed = 'Working for ' + this.formatDuration(Date.now() - this.workingSince);
+      const elapsed = this.formatDuration(Date.now() - this.workingSince);
       for (const text of document.querySelectorAll('.thread .working-line [data-working-text]')) text.textContent = elapsed;
       this.updateLiveStats();
     };
