@@ -13,7 +13,7 @@ extracted `.deb` smoke test and the welcome-screen parity probe — all passing.
 | `npm test` | **127 passed, 0 failed** | ~0.3 s |
 | `npm run check` | **pass** | 70 files syntax-checked; DOM ids, assets, script targets resolve |
 | `npm run test:e2e` | **29 checks passed, 0 console/page errors** | real Electron window + local SSE server |
-| `npm run build` | **pass** | `build/LazyCoder`, 18,306,783-byte `app.asar` (code + artwork) |
+| `npm run build` | **pass** | `build/LazyCoder`, 18,314,301-byte `app.asar` (code + artwork) |
 | `npm run test:packaged` | **pass** | launches `build/LazyCoder/lazycoder` |
 | `npm run package:deb` | **pass** | 89,549,896-byte `.deb` |
 | `npm run test:deb` | **pass** | launches the payload extracted from the built `.deb` |
@@ -137,7 +137,7 @@ the reference; all rows in the parity table agree to the pixel.
 `build/BUILD_INFO.json`:
 
 - product `LazyCoder`, version `0.6.2`, Electron `33.0.0`
-- `app.asar` SHA-256 `f6bd52780e1e258c16027dca29946f93ffc2df66d33bc813660a16bb2ec6ab91`
+- `app.asar` SHA-256 `3e9fc438e42f5c0221d6b72fe1db57b014f91deac330a4ae610e07946afaeaff`
 - packaged runtime `build/LazyCoder` (280 MB)
 
 The build now mirrors the whole `assets/` tree into the asar. An earlier build
@@ -150,9 +150,9 @@ regression.
 
 `dist/lazycoder_0.6.2_amd64.deb`:
 
-- size 89,556,040 bytes
-- SHA-256 `5c3e8343bac1ee273e140772f8f29a1ddc65e28d84daf84ce47e98e846047bc5`
-- control: `lazycoder` `0.6.2` amd64, installed size 286,156 KB
+- size 89,546,452 bytes
+- SHA-256 `e489393f0b47eb7efb5e15472569b2e6c68c5dad113e627f697d75453d73d539`
+- control: `lazycoder` `0.6.2` amd64, installed size 286,168 KB
 - layout: `/opt/lazycoder` runtime, `/usr/bin/lazycoder` symlink,
   desktop entry and 512×512 icon
 - `dpkg-deb -c` verified; the package was extracted to `/tmp/qoder-deb-extract`
