@@ -71,6 +71,11 @@ contextBridge.exposeInMainWorld('qoder', {
     onAssistantStart: (cb) => listen(CH.EV_ASSISTANT_START, cb),
     onTool: (cb) => listen(CH.EV_TOOL, cb)
   },
+  docker: {
+    list: () => invoke(CH.DOCKER_LIST),
+    action: (payload) => invoke(CH.DOCKER_ACTION, payload),
+    logs: (payload) => invoke(CH.DOCKER_LOGS, payload)
+  },
   update: {
     onState: (callback) => listen(CH.EV_UPDATE, callback),
     check: () => invoke(CH.UPDATE_CHECK),

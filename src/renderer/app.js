@@ -41,6 +41,10 @@ class App {
     this.activeSession = null;
     this.workspaceInfo = null;
     this.view = 'tasks';
+    // One running turn per task: streams are keyed by request id and
+    // this.stream always points at the active task's stream.
+    this.streams = new Map();
+    this.queued = new Map();
     this.stream = null;
     this.busy = false;
     this.requestId = null;
@@ -58,6 +62,15 @@ class App {
     this.navSuppress = false;
     this.lastEditable = null;
     this.dismissedBackground = new Set();
+  }
+
+  streamsFor(sessionId) { return [...this.streams.values()].filter((stream) => stream.sessionId === sessionId); }
+  sessionRunning(sessionId) { return this.streamsFor(sessionId).length > 0; }
+  activeStream() { return this.activeSession ? this.streamsFor(this.activeSession.id)[0] || null : null; }
+  syncActiveStream() {
+    this.stream = this.activeStream();
+    this.busy = Boolean(this.stream);
+    this.requestId = this.stream?.requestId || null;
   }
 
   async init() {
@@ -187,6 +200,7 @@ class App {
     $('#task-preview')?.addEventListener('click', () => this.preview?.toggle());
     $('#project-chip')?.addEventListener('click', (event) => this.openProjectMenu(event.currentTarget));
     $('#context-toggle')?.addEventListener('click', () => this.toggleContextPanel());
+    $('#task-docker')?.addEventListener('click', () => this.openDockerPanel());
     $('#context-rail')?.addEventListener('click', (event) => this.openContextPopover(event.currentTarget));
     $('#context-rail')?.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.openContextPopover(event.currentTarget); }
@@ -404,6 +418,7 @@ class App {
         if (kind === 'context') {
           this.dom.context.classList.toggle('is-hidden', !value);
           document.body.classList.toggle('context-open', !!value);
+          if (!value) { clearTimeout(this.dockerTimer); this.dockerHost = null; }
         }
       }
     });
@@ -630,7 +645,7 @@ class App {
 
   taskRow(session) {
     const active = this.activeSession?.id === session.id;
-    const running = this.stream?.sessionId === session.id;
+    const running = this.sessionRunning(session.id);
     return '<div class="task-item ' + (active ? 'active' : '') + ' ' + (running ? 'running' : '') + '">' +
       '<button type="button" class="task-open" data-task-open="' + escapeHtml(session.id) + '" title="' + escapeHtml(session.title) + '">' +
       '<span class="task-glyph">' + icon(session.pinned ? 'pin' : 'chat', 12) + '</span>' +
@@ -646,6 +661,7 @@ class App {
       if (session.workspace && this.workspaceInfo?.root !== session.workspace) await this.switchWorkspace(session.workspace);
       this.recordNav({ view: 'task', id });
       this.activeSession = session;
+      this.syncActiveStream();
       this.view = 'tasks';
       this.dom.home.classList.add('is-hidden');
       this.dom.taskView.classList.remove('is-hidden');
@@ -654,7 +670,7 @@ class App {
       this.dom.taskView.classList.add('view-enter');
       this.taskComposer.setMode(session.mode || 'agent');
       this.taskComposer.clear();
-      this.taskComposer.setBusy(this.stream?.sessionId === id);
+      this.taskComposer.setBusy(Boolean(this.stream));
       this.renderActiveThread();
       this.populateTaskHeader();
       this.reattachStream();
@@ -701,7 +717,7 @@ class App {
   }
 
   async continueMessage(message) {
-    if (this.busy || !this.activeSession) return;
+    if (!this.activeSession || this.sessionRunning(this.activeSession.id)) return;
     // Resume with the full context of why the turn stopped, so the agent picks
     // up the interrupted step instead of starting over.
     const last = message || [...(this.activeSession.messages || [])].reverse().find((entry) => entry.role === 'assistant');
@@ -750,7 +766,7 @@ class App {
     this.dom.thread.innerHTML = '';
     this.renderGoal(null);
     this.renderBackground();
-    this.homeComposer.setBusy(this.busy);
+    this.homeComposer.setBusy(false);
     this.homeComposer.focus();
     this.renderTaskLists();
     this.updateHomeCopy();
@@ -799,45 +815,61 @@ class App {
   }
 
   async runPrompt({ session, content, attachments, mode }) {
-    if (!session || this.busy) return;
+    if (!session) return;
+    // A running turn in this task takes the message as a queued follow-up
+    // instead of refusing it (other tasks keep their own turns).
+    if (this.sessionRunning(session.id)) {
+      const queue = this.queued.get(session.id) || [];
+      queue.push({ content, attachments, mode });
+      this.queued.set(session.id, queue);
+      toast('Message queued - it is sent when the current turn finishes', 'info', { timeout: 1800 });
+      return;
+    }
     const requestId = crypto.randomUUID();
-    this.busy = true;
-    this.requestId = requestId;
-    this.stream = { requestId, sessionId: session.id, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
-    this.startWorkingTimer();
-    this.homeComposer.setBusy(true);
-    this.taskComposer.setBusy(true);
+    const stream = { requestId, sessionId: session.id, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+    this.streams.set(requestId, stream);
+    const active = session.id === this.activeSession?.id;
+    if (active) {
+      this.syncActiveStream();
+      this.startWorkingTimer();
+      this.taskComposer.setBusy(true);
+    }
     this.renderTaskLists();
     try {
       await window.qoder.chat.send({ sessionId: session.id, requestId, content, attachments, mode: mode || session.mode || 'agent' });
     } catch (error) {
-      if (this.requestId === requestId) {
-        this.busy = false;
+      this.streams.delete(requestId);
+      if (active) {
+        this.syncActiveStream();
         this.stopWorkingTimer();
-        if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
-        this.stream = null;
-        this.requestId = null;
-        this.homeComposer.setBusy(false);
         this.taskComposer.setBusy(false);
-        this.renderTaskLists();
-        toast(error.message, 'error');
       }
+      this.renderTaskLists();
+      toast(error.message, 'error');
     }
   }
 
+  // Send the next queued message of a task once its turn ended.
+  async flushQueue(sessionId, session) {
+    const queue = this.queued.get(sessionId);
+    if (!queue?.length) return;
+    const next = queue.shift();
+    if (!queue.length) this.queued.delete(sessionId);
+    let target = session;
+    if (!target) { try { target = await window.qoder.sessions.get(sessionId); } catch { return; } }
+    await this.runPrompt({ session: target, ...next });
+  }
+
   onAssistantStart(payload) {
-    if (!this.stream && payload?.sessionId && payload.sessionId === this.activeSession?.id && payload.requestId) {
-      this.busy = true;
-      this.requestId = payload.requestId;
-      this.stream = { requestId: payload.requestId, sessionId: payload.sessionId, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
-      this.startWorkingTimer();
-      this.homeComposer.setBusy(true);
-      this.taskComposer.setBusy(true);
-      this.renderTaskLists();
+    let stream = payload?.requestId ? this.streams.get(payload.requestId) : null;
+    if (!stream && payload?.sessionId && payload.requestId) {
+      stream = { requestId: payload.requestId, sessionId: payload.sessionId, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+      this.streams.set(payload.requestId, stream);
     }
-    if (!this.stream || payload.requestId !== this.stream.requestId) return;
-    this.stream.messageId = payload.message?.id || null;
+    if (!stream) return;
+    stream.messageId = payload.message?.id || null;
     if (!this.activeSession || this.activeSession.id !== payload.sessionId) return;
+    this.syncActiveStream();
     // The turn compacted the conversation before it was stored, so the note and
     // the kept turns replace the local transcript instead of being appended.
     if (Array.isArray(payload.compaction?.messages) && payload.compaction.messages.length) {
@@ -853,7 +885,7 @@ class App {
     const article = this.dom.thread.querySelector('[data-id="' + payload.message.id + '"]');
     if (article) {
       article.classList.add('streaming');
-      this.stream.article = article;
+      stream.article = article;
       updateAssistantStream(article, [], []);
       this.scrollThread();
     }
@@ -861,30 +893,34 @@ class App {
   }
 
   onChunk(payload) {
-    if (!this.stream || payload.requestId !== this.stream.requestId) return;
+    const stream = this.streams.get(payload.requestId);
+    if (!stream) return;
     const delta = payload.delta || '';
-    if (!this.stream.firstDeltaAt) this.stream.firstDeltaAt = Date.now();
-    this.stream.outputChars += delta.length;
-    this.stream.content += delta;
-    const parts = this.stream.parts;
+    if (!stream.firstDeltaAt) stream.firstDeltaAt = Date.now();
+    stream.outputChars += delta.length;
+    stream.content += delta;
+    const parts = stream.parts;
     const last = parts[parts.length - 1];
     if (last && last.type === 'text') last.text += delta;
     else parts.push({ type: 'text', text: delta });
-    if (this.stream.article) {
-      this.scheduleStreamRender();
+    if (stream.article) {
+      this.scheduleStreamRender(stream);
       this.scrollThread();
     }
   }
 
   onReasoning(payload) {
-    if (!this.stream || payload.requestId !== this.stream.requestId) return;
-    if (!this.stream.firstDeltaAt) this.stream.firstDeltaAt = Date.now();
-    const parts = this.stream.parts;
+    const stream = this.streams.get(payload.requestId);
+    if (!stream) return;
+    if (!stream.firstDeltaAt) stream.firstDeltaAt = Date.now();
+    const parts = stream.parts;
     const last = parts[parts.length - 1];
     if (last && last.type === 'reasoning') last.text += payload.delta || '';
     else parts.push({ type: 'reasoning', text: payload.delta || '' });
-    this.scheduleStreamRender();
-    this.scrollThread();
+    if (stream.article) {
+      this.scheduleStreamRender(stream);
+      this.scrollThread();
+    }
   }
 
   startWorkingTimer(since = Date.now()) {
@@ -914,54 +950,54 @@ class App {
     return seconds + 's';
   }
 
-  scheduleStreamRender() {
-    const stream = this.stream;
+  scheduleStreamRender(stream = this.stream) {
     if (!stream || !stream.article || !stream.article.isConnected || stream.renderTimer) return;
     // Long answers cost more per markdown pass; ease the cadence as they grow.
     const delay = stream.content.length > 12000 ? 140 : stream.content.length > 4000 ? 90 : 60;
     stream.renderTimer = setTimeout(() => {
       stream.renderTimer = null;
-      if (this.stream !== stream || !stream.article?.isConnected) return;
+      if (!stream.article?.isConnected) return;
       updateAssistantStream(stream.article, stream.parts, stream.toolCalls);
     }, delay);
   }
 
-  flushStreamRender() {
-    const stream = this.stream;
+  flushStreamRender(stream = this.stream) {
     if (!stream) return;
     if (stream.renderTimer) { clearTimeout(stream.renderTimer); stream.renderTimer = null; }
     if (stream.article) updateAssistantStream(stream.article, stream.parts, stream.toolCalls);
   }
 
   onTool(payload) {
-    if (!this.stream || payload.requestId !== this.stream.requestId) return;
+    const stream = this.streams.get(payload.requestId);
+    if (!stream) return;
     const id = payload.tool?.id;
-    const existingIndex = id ? this.stream.toolCalls.findIndex((tool) => tool.id === id) : -1;
+    const existingIndex = id ? stream.toolCalls.findIndex((tool) => tool.id === id) : -1;
     if (payload.phase === 'start' && existingIndex < 0) {
-      this.stream.toolCalls.push(payload.tool);
-      this.stream.parts.push({ type: 'tool', id });
+      stream.toolCalls.push(payload.tool);
+      stream.parts.push({ type: 'tool', id });
     } else if (existingIndex >= 0 && payload.tool) {
-      this.stream.toolCalls[existingIndex] = payload.tool;
+      stream.toolCalls[existingIndex] = payload.tool;
     }
     if (payload.phase === 'start') this.preview?.noteToolStart(payload.tool);
     else if (payload.phase === 'end') this.preview?.noteToolEnd(payload.tool);
-    this.flushStreamRender();
-    this.renderBackground();
-    this.scrollThread();
+    if (stream.sessionId === this.activeSession?.id) {
+      this.flushStreamRender(stream);
+      this.renderBackground();
+      this.scrollThread();
+    }
   }
 
   onDone(payload) {
-    if (!this.stream || payload.requestId !== this.stream.requestId) return;
-    this.busy = false;
-    this.requestId = null;
-    const stream = this.stream;
-    if (stream?.renderTimer) clearTimeout(stream.renderTimer);
-    this.stopWorkingTimer();
-    this.stream = null;
+    const stream = this.streams.get(payload.requestId);
+    if (!stream) return;
+    this.streams.delete(payload.requestId);
+    if (stream.renderTimer) clearTimeout(stream.renderTimer);
     this.preview?.noteTurnEnd();
-    this.homeComposer.setBusy(false);
-    this.taskComposer.setBusy(false);
-    if (this.activeSession && payload.sessionId === this.activeSession.id) {
+    const active = Boolean(this.activeSession) && payload.sessionId === this.activeSession.id;
+    if (active) {
+      this.syncActiveStream();
+      if (!this.stream) this.stopWorkingTimer();
+      this.taskComposer.setBusy(Boolean(this.stream));
       this.activeSession = payload.session || this.activeSession;
       const doneMessage = payload.message || [...(this.activeSession.messages || [])].reverse().find((message) => message.role === 'assistant');
       if (stream?.article?.isConnected && doneMessage) {
@@ -974,51 +1010,54 @@ class App {
         this.explorer?.setChanged(payload.changes.map((change) => change.path));
         this.notify('Files changed', payload.changes.map((change) => change.path).join(', '), 'success');
       }
-    } else if (stream?.article) {
+    } else if (stream.article) {
       stream.article.classList.remove('streaming');
     }
     this.renderTaskLists();
     this.updateStatus();
     this.renderBackground();
-    if (this.activeSession) void this.refreshTree({ collapse: false, preserve: true });
+    if (active && this.activeSession) void this.refreshTree({ collapse: false, preserve: true });
+    void this.flushQueue(payload.sessionId, payload.session);
   }
 
   async onError(payload) {
-    if (!this.stream || (payload.requestId && payload.requestId !== this.stream.requestId)) return;
-    this.busy = false;
-    this.requestId = null;
-    this.stopWorkingTimer();
-    if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
-    this.stream = null;
+    const stream = payload.requestId ? this.streams.get(payload.requestId) : this.stream;
+    if (!stream) return;
+    this.streams.delete(stream.requestId);
+    if (stream.renderTimer) clearTimeout(stream.renderTimer);
     this.preview?.noteTurnEnd();
-    this.homeComposer.setBusy(false);
-    this.taskComposer.setBusy(false);
+    const active = Boolean(this.activeSession) && payload.sessionId === this.activeSession.id;
+    if (active) {
+      this.syncActiveStream();
+      if (!this.stream) this.stopWorkingTimer();
+      this.taskComposer.setBusy(Boolean(this.stream));
+    }
     if (payload.code !== 'aborted') {
       toast(payload.message || 'Generation failed', 'error', { title: 'Model error' });
       this.notify('Model request failed', payload.message || 'Unknown error', 'error');
     }
-    if (this.activeSession && payload.sessionId === this.activeSession.id) {
+    if (active) {
       try { this.activeSession = await window.qoder.sessions.get(this.activeSession.id); } catch { /* keep local */ }
       this.renderActiveThread();
     }
     this.updateStatus();
     this.renderTaskLists();
     this.renderBackground();
+    if (payload.code === 'aborted') void this.flushQueue(payload.sessionId, null);
   }
 
   stopStream() {
-    if (!this.requestId) return;
-    const requestId = this.requestId;
+    const stream = this.stream;
+    if (!stream) return;
+    const requestId = stream.requestId;
     toast('Stopping generation…', 'info', { timeout: 1200 });
     window.qoder.chat.abort(requestId)
       .then((aborted) => {
-        if (!aborted && this.requestId === requestId) {
-          this.busy = false;
-          this.requestId = null;
+        if (!aborted && this.streams.has(requestId)) {
+          if (this.streams.get(requestId).renderTimer) clearTimeout(this.streams.get(requestId).renderTimer);
+          this.streams.delete(requestId);
+          this.syncActiveStream();
           this.stopWorkingTimer();
-          if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
-          this.stream = null;
-          this.homeComposer.setBusy(false);
           this.taskComposer.setBusy(false);
           this.renderTaskLists();
         }
@@ -1027,29 +1066,24 @@ class App {
   }
 
   async retryActive() {
-    if (!this.activeSession || this.busy) return;
+    if (!this.activeSession || this.sessionRunning(this.activeSession.id)) return;
     if (!(await this.ensureReady())) return;
+    const session = this.activeSession;
     const requestId = crypto.randomUUID();
-    this.busy = true;
-    this.requestId = requestId;
-    this.stream = { requestId, sessionId: this.activeSession.id, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+    const stream = { requestId, sessionId: session.id, messageId: null, content: '', toolCalls: [], parts: [], article: null, renderTimer: null, startedAt: Date.now(), firstDeltaAt: 0, outputChars: 0 };
+    this.streams.set(requestId, stream);
+    this.syncActiveStream();
     this.startWorkingTimer();
-    this.homeComposer.setBusy(true);
     this.taskComposer.setBusy(true);
     this.renderTaskLists();
-    try { await window.qoder.chat.retry({ sessionId: this.activeSession.id, requestId }); }
+    try { await window.qoder.chat.retry({ sessionId: session.id, requestId }); }
     catch (error) {
-      if (this.requestId === requestId) {
-        this.busy = false;
-        this.requestId = null;
-        this.stopWorkingTimer();
-        if (this.stream?.renderTimer) clearTimeout(this.stream.renderTimer);
-        this.stream = null;
-        this.homeComposer.setBusy(false);
-        this.taskComposer.setBusy(false);
-        this.renderTaskLists();
-        toast(error.message, 'error');
-      }
+      this.streams.delete(requestId);
+      this.syncActiveStream();
+      this.stopWorkingTimer();
+      this.taskComposer.setBusy(false);
+      this.renderTaskLists();
+      toast(error.message, 'error');
     }
   }
 
@@ -1573,6 +1607,98 @@ class App {
   openEnvironmentPanel() {
     if (!this.editor) return;
     this.editor.openEnvironment('Environment', (body) => this.renderEnvironment(body));
+  }
+
+  openDockerPanel() {
+    if (!this.editor) return;
+    this.editor.openEnvironment('Docker', (body) => {
+      this.dockerHost = body;
+      void this.loadDocker();
+    });
+  }
+
+  async loadDocker() {
+    const host = this.dockerHost;
+    if (!host?.isConnected) return;
+    clearTimeout(this.dockerTimer);
+    let data;
+    try { data = await window.qoder.docker.list(); }
+    catch (error) {
+      host.innerHTML = '<div class="env-panel"><div class="env-empty">' + escapeHtml(error.message) + '</div></div>';
+      return;
+    }
+    if (!host.isConnected) return;
+    this.paintDocker(host, data);
+    this.dockerTimer = setTimeout(() => void this.loadDocker(), 5000);
+  }
+
+  paintDocker(host, data) {
+    if (!data?.available) {
+      host.innerHTML = '<div class="env-panel docker-panel"><section class="env-section"><h3 class="env-title">Docker</h3>' +
+        '<div class="env-empty">' + escapeHtml(data?.error || 'Docker is not available') + '</div></section></div>';
+      return;
+    }
+    const containers = data.containers || [];
+    const volumes = data.volumes || [];
+    host.innerHTML = '<div class="env-panel docker-panel">' +
+      '<section class="env-section"><div class="env-section-head"><h3 class="env-title">Containers · ' + containers.length + '</h3>' +
+        '<button type="button" class="mini-icon" data-docker-refresh title="Refresh">' + icon('refresh', 12) + '</button></div>' +
+        (containers.length ? containers.map((container) => this.dockerRow(container)).join('') : '<div class="env-empty">No containers for this project</div>') +
+      '</section>' +
+      '<section class="env-section"><h3 class="env-title">Volumes · ' + volumes.length + '</h3>' +
+        (volumes.length ? volumes.map((volume) => '<div class="docker-row static"><span class="docker-dot"></span><span class="docker-name">' + escapeHtml(volume.name) + '</span>' +
+          '<span class="docker-state">' + escapeHtml(volume.driver) + '</span><div class="docker-sub">' + escapeHtml(volume.mountpoint || '') + '</div></div>').join('') : '<div class="env-empty">No volumes for this project</div>') +
+      '</section>' +
+      '<p class="env-empty">Only containers and volumes that belong to this project are listed. Agents create them with normal docker commands and they appear here.</p>' +
+    '</div>';
+    host.querySelector('[data-docker-refresh]')?.addEventListener('click', () => void this.loadDocker());
+    for (const button of host.querySelectorAll('[data-docker-action]')) {
+      button.addEventListener('click', () => void this.onDockerAction(button));
+    }
+  }
+
+  dockerRow(container) {
+    const running = container.running;
+    const action = (name, iconName, title, danger = false) =>
+      '<button class="mini-icon' + (danger ? ' danger' : '') + '" data-docker-action="' + name + '" title="' + title + '">' + icon(iconName, 11) + '</button>';
+    return '<div class="docker-row" data-docker-row="' + escapeHtml(container.id) + '">' +
+      '<span class="docker-dot ' + (running ? 'on' : 'off') + '"></span>' +
+      '<span class="docker-name" title="' + escapeHtml(container.name) + '">' + escapeHtml(container.name) + '</span>' +
+      '<span class="docker-state">' + escapeHtml(container.state) + '</span>' +
+      '<span class="docker-actions">' +
+        (running ? action('stop', 'stop', 'Stop') + action('restart', 'refresh', 'Restart') : action('start', 'play', 'Start')) +
+        action('logs', 'terminal', 'Logs') +
+        action('remove', 'trash', 'Remove', true) +
+      '</span>' +
+      '<div class="docker-sub">' + escapeHtml(container.image) + (container.ports?.length ? ' · ' + escapeHtml(container.ports.join(' ')) : '') + '</div>' +
+      '<pre class="docker-logs is-hidden"></pre>' +
+    '</div>';
+  }
+
+  async onDockerAction(button) {
+    const row = button.closest('[data-docker-row]');
+    const id = row?.dataset.dockerRow;
+    const action = button.dataset.dockerAction;
+    if (!id || !action) return;
+    if (action === 'logs') {
+      const pre = row.querySelector('.docker-logs');
+      if (!pre) return;
+      if (!pre.classList.contains('is-hidden')) { pre.classList.add('is-hidden'); return; }
+      pre.classList.remove('is-hidden');
+      pre.textContent = 'Loading logs…';
+      try { pre.textContent = (await window.qoder.docker.logs({ id, tail: 200 })) || '(no logs)'; }
+      catch (error) { pre.textContent = error.message; }
+      return;
+    }
+    if (action === 'remove') {
+      const ok = await confirmDialog({ title: 'Remove container?', message: 'Container ' + id + ' is removed. Its volumes are kept.', confirmLabel: 'Remove', danger: true });
+      if (!ok) return;
+    }
+    try {
+      await window.qoder.docker.action({ id, action });
+      toast('Docker: ' + action + ' · ' + id, 'success', { timeout: 1400 });
+    } catch (error) { toast(error.message, 'error'); }
+    void this.loadDocker();
   }
 
   renderEnvironment(body) {

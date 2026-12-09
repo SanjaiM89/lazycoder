@@ -146,10 +146,6 @@ export class Composer {
 
   setBusy(busy) {
     this.busy = Boolean(busy);
-    this.sendButton.classList.toggle('stop', this.busy);
-    this.sendButton.innerHTML = icon(this.busy ? 'stop' : 'send', this.busy ? 12 : 14);
-    this.sendButton.title = this.busy ? 'Stop generating' : 'Send';
-    this.sendButton.disabled = this.busy ? false : !this.canSend();
     for (const button of this.form.querySelectorAll('[data-mode]')) button.disabled = this.busy;
     this.updateSend();
   }
@@ -158,12 +154,24 @@ export class Composer {
 
   updateSend() {
     if (!this.sendButton) return;
-    this.sendButton.disabled = this.busy ? false : !this.canSend();
+    const canSend = this.canSend();
+    // While a turn runs an empty composer shows stop; typing turns the button
+    // back into send, which queues the message for when the turn ends.
+    if (this.busy) {
+      this.sendButton.disabled = false;
+      this.sendButton.classList.toggle('stop', !canSend);
+      this.sendButton.innerHTML = icon(canSend ? 'send' : 'stop', canSend ? 14 : 12);
+      this.sendButton.title = canSend ? 'Queue message' : 'Stop generating';
+      return;
+    }
+    this.sendButton.classList.remove('stop');
+    this.sendButton.innerHTML = icon('send', 14);
+    this.sendButton.title = 'Send';
+    this.sendButton.disabled = !canSend;
   }
 
   submit() {
-    if (this.busy) { this.onStop?.(); return; }
-    if (!this.canSend()) return;
+    if (!this.canSend()) { if (this.busy) this.onStop?.(); return; }
     const content = this.value.trim();
     const attachments = this.attachments.slice();
     this.value = '';

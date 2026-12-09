@@ -229,6 +229,45 @@ try {
   await page.waitForFunction(() => !document.querySelector('#task-composer .send-btn')?.classList.contains('stop'), null, { timeout: 15000 });
   pass(entry);
 
+  entry = step('parallel tasks and queued messages');
+  // Task A starts a slow turn, then gets a queued follow-up.
+  await page.click('#new-task');
+  await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
+  await page.fill('#home-composer .composer-input', 'slow stream please');
+  await page.press('#home-composer .composer-input', 'Enter');
+  await page.waitForSelector('#task-composer .send-btn.stop', { timeout: 8000 });
+  await page.fill('#task-composer .composer-input', 'queued follow up');
+  await page.press('#task-composer .composer-input', 'Enter');
+  // Task B runs to completion while task A is still streaming.
+  await page.click('#new-task');
+  await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
+  await page.fill('#home-composer .composer-input', 'Explain this project');
+  await page.press('#home-composer .composer-input', 'Enter');
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.task-view:not(.is-hidden) .message.assistant');
+    return node && !node.classList.contains('streaming') && /tiny demo/i.test(node.innerText);
+  }, null, { timeout: 15000 });
+  // Back in task A the queued message was sent after the slow turn finished.
+  const slowId = await page.evaluate(async () => {
+    const { sessions } = await window.qoder.sessions.list();
+    return sessions.find((session) => session.title.includes('slow stream'))?.id || null;
+  });
+  assert.ok(slowId, 'the slow task exists');
+  let slowState = null;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    slowState = await page.evaluate(async (id) => {
+      const session = await window.qoder.sessions.get(id);
+      const users = session.messages.filter((message) => message.role === 'user');
+      const assistants = session.messages.filter((message) => message.role === 'assistant' && String(message.content || '').trim());
+      return { users: users.length, assistants: assistants.length };
+    }, slowId);
+    if (slowState.users >= 2 && slowState.assistants >= 2) break;
+    await page.waitForTimeout(500);
+  }
+  assert.ok(slowState.users >= 2, 'the queued message was sent: ' + JSON.stringify(slowState));
+  assert.ok(slowState.assistants >= 2, 'the queued message got an answer: ' + JSON.stringify(slowState));
+  pass(entry);
+
   entry = step('open file, edit and save');
   await page.click('.dock [data-view="files"]');
   await page.waitForSelector('.tree-row[data-dir="src"]', { timeout: 6000 });
@@ -434,6 +473,13 @@ try {
   assert.match(envText, /No changes/);
   assert.match(envText, /Commit or push/);
   assert.match(envText, /artifact/i);
+  // Docker view: project-scoped list with actions.
+  await page.click('#task-docker');
+  await page.waitForSelector('.docker-panel', { timeout: 10000 });
+  const dockerText = await page.locator('.docker-panel').innerText();
+  assert.match(dockerText, /containers/i);
+  assert.match(dockerText, /volumes/i);
+  assert.match(dockerText, /No containers for this project/);
   await page.click('#context-close');
   await page.waitForSelector('#context', { state: 'hidden', timeout: 5000 });
   pass(entry);
