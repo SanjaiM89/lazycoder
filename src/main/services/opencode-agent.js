@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { normalizeUsage } from '../../shared/tokens.js';
 import { sandboxCommand } from './sandbox.js';
+import { resolveNamespacePid } from './process-tree.js';
 
 /**
  * Build a readable message from an OpenCode `error` event. The CLI nests the
@@ -142,6 +143,20 @@ export class OpenCodeAgent {
     const notify = () => { const fn = wakeup; wakeup = null; fn?.(); };
     const state = { text: new Map(), tools: new Map() };
     const push = (event) => { queue.push(event); notify(); };
+    // A command moved to the background reports the PID the engine sees. Under
+    // the bubblewrap sandbox that is a namespace PID, so resolve it to the host
+    // PID within this CLI's process tree while the tree is still alive.
+    const enrich = (event) => {
+      if (event.type === 'tool-end' && child.pid) {
+        const reported = /^PID:\s*(\d+)\s*$/m.exec(String(event.output || ''));
+        if (reported) {
+          const hostPid = resolveNamespacePid(Number(reported[1]), child.pid);
+          if (hostPid) event.hostPid = hostPid;
+        }
+      }
+      return event;
+    };
+    const pushLine = (line) => { for (const event of parseOpenCodeEvent(line, state)) push(enrich(event)); };
     const killChild = () => {
       try { child.kill('SIGTERM'); } catch { /* ignore */ }
       if (!killTimer) {
@@ -172,7 +187,7 @@ export class OpenCodeAgent {
         const line = buffer.slice(0, index).trim();
         buffer = buffer.slice(index + 1);
         if (!line) continue;
-        for (const event of parseOpenCodeEvent(line, state)) push(event);
+        pushLine(line);
       }
     });
     let stderr = '';
@@ -191,7 +206,7 @@ export class OpenCodeAgent {
     const finish = (code) => {
       if (done) return;
       if (killTimer) { clearTimeout(killTimer); killTimer = null; }
-      if (!skipLine && buffer.trim()) for (const event of parseOpenCodeEvent(buffer.trim(), state)) push(event);
+      if (!skipLine && buffer.trim()) pushLine(buffer.trim());
       buffer = '';
       if (!aborted && code !== 0 && !error) error = new Error('OpenCode exited with code ' + code + (stderr ? ': ' + stderr.slice(0, 300) : ''));
       done = true;
