@@ -4,7 +4,9 @@
 
 // OpenCode: "Command moved to the background (shell ID: bash_1)." or
 // "Command ran 30 seconds and was moved to the background. Do not start ..."
-const BACKGROUND_OUTPUT = /moved to the background(?:\s*\(shell ID:\s*([^)]+)\))?/i;
+// Require the line-anchored CLI notice so grep/sed/test output quoting the phrase
+// "moved to the background" does not register ordinary commands as background shells.
+const BACKGROUND_OUTPUT = /^[ \t]*(?:command\s+(?:was\s+)?moved to the background|command ran \d+\s+(?:s|sec|secs|second|seconds)\s+and\s+was\s+moved to the background)(?:\s*\(shell ID:\s*([^)]+)\))?/im;
 const BACKGROUND_PID = /^PID:\s*(\d+)\s*$/m;
 
 export function isShellTool(tool) {

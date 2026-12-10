@@ -64,6 +64,9 @@ const CH = {
   APP_DETECTED_MODELS: 'app:detected-models',
   MENU_ACTION: 'menu:action',
 
+  PREVIEW_RPC_REQ: 'preview:rpc-req',
+  PREVIEW_RPC_RES: 'preview:rpc-res',
+
   TERMINAL_START: 'terminal:start',
   TERMINAL_INPUT: 'terminal:input',
   TERMINAL_STOP: 'terminal:stop',
@@ -80,6 +83,7 @@ const CH = {
   EV_ERROR: 'chat:error',
   EV_ASSISTANT_START: 'chat:assistant-start',
   EV_TOOL: 'chat:tool',
+  EV_RETRY: 'chat:retry-status',
   EV_WORKSPACE: 'workspace:changed',
   EV_SESSION: 'chat-session:changed',
   EV_GOAL: 'goal:changed',

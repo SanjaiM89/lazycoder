@@ -11,11 +11,12 @@ if (!fs.existsSync(binary)) {
   console.error('Packaged binary not found. Run npm run build first.');
   process.exit(1);
 }
-const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':1', LAZYCODER_USER_DATA: fs.mkdtempSync(path.join(os.tmpdir(), 'qoder-pkg-')) };
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qoder-pkg-'));
+const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':1', LAZYCODER_USER_DATA: userDataDir };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({
   executablePath: binary,
-  args: ['--no-sandbox', '--workspace=' + path.join(root, 'tests', 'fixtures', 'workspace')],
+  args: ['--no-sandbox', '--user-data-dir=' + userDataDir, '--workspace=' + path.join(root, 'tests', 'fixtures', 'workspace')],
   cwd: root,
   env
 });

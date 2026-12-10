@@ -152,6 +152,36 @@ test('normalizeAcpUpdate pairs tool calls with their updates', () => {
   assert.deepEqual(normalizeAcpUpdate({ sessionUpdate: 'available_commands_update' }), []);
 });
 
+test('normalizeAcpUpdate handles direct completed tools, full messages, and OpenCode envelopes', () => {
+  const state = { tools: new Map(), text: new Map() };
+  const oneshot = normalizeAcpUpdate({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'r1',
+    title: 'read',
+    kind: 'read',
+    status: 'completed',
+    rawInput: { path: 'src/a.js' },
+    rawOutput: '<path>src/a.js</path>\n<type>file</type>\n<content>\nconsole.log(1)\n</content>'
+  }, state);
+  assert.equal(oneshot.length, 2);
+  assert.equal(oneshot[0].type, 'tool-start');
+  assert.equal(oneshot[1].type, 'tool-end');
+  assert.equal(oneshot[1].output, 'console.log(1)');
+
+  const fullMsg1 = normalizeAcpUpdate({
+    sessionUpdate: 'agent_message',
+    messageId: 'm1',
+    content: [{ type: 'text', text: 'Hello ' }]
+  }, state);
+  const fullMsg2 = normalizeAcpUpdate({
+    sessionUpdate: 'agent_message',
+    messageId: 'm1',
+    content: [{ type: 'text', text: 'Hello world' }]
+  }, state);
+  assert.deepEqual(fullMsg1, [{ type: 'text', delta: 'Hello ' }]);
+  assert.deepEqual(fullMsg2, [{ type: 'text', delta: 'world' }]);
+});
+
 test('ACP host fails fast on an already aborted signal', async () => {
   const controller = new AbortController();
   controller.abort();
@@ -170,4 +200,52 @@ test('ACP host fails fast on an already aborted signal', async () => {
     (error) => error.name === 'AbortError'
   );
   assert.equal(spawned, false);
+});
+
+test('normalizeAcpUpdate preserves canonical tool name across title updates, unwraps metadata output, and emits retries', () => {
+  const state = { tools: new Map(), text: new Map() };
+  const started = normalizeAcpUpdate({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'cmd1',
+    title: 'bash',
+    kind: 'execute',
+    rawInput: {}
+  }, state);
+  assert.deepEqual(started, [{ type: 'tool-start', id: 'cmd1', name: 'bash', input: {} }]);
+
+  const updated = normalizeAcpUpdate({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'cmd1',
+    title: 'echo hi_acp',
+    status: 'in_progress',
+    rawInput: { command: 'echo hi_acp' }
+  }, state);
+  assert.deepEqual(updated, [{
+    type: 'tool-update',
+    id: 'cmd1',
+    title: 'echo hi_acp',
+    input: { command: 'echo hi_acp' }
+  }]);
+  assert.equal(state.tools.get('cmd1').name, 'bash');
+
+  const ended = normalizeAcpUpdate({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'cmd1',
+    title: 'echo hi_acp',
+    status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'hi_acp\n' } }],
+    rawOutput: { metadata: { status: 0, truncated: false, exit: 0 } }
+  }, state);
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0].type, 'tool-end');
+  assert.equal(ended[0].output, 'hi_acp');
+  assert.equal(ended[0].exitCode, 0);
+
+  const retried = normalizeAcpUpdate({
+    sessionUpdate: 'session_retry',
+    attempt: 2,
+    reason: 'Temporary 429',
+    delayMs: 2500
+  }, state);
+  assert.deepEqual(retried, [{ type: 'retry', attempt: 2, message: 'Temporary 429', delayMs: 2500 }]);
 });

@@ -30,6 +30,18 @@ test('entries come from outputs that moved the command to the background', () =>
   assert.equal(entries[0].toolId, 'a');
 });
 
+test('ignores grep/code output mentioning moved to the background mid-line', () => {
+  const messages = [{
+    id: 'm2',
+    toolCalls: [
+      shellTool({ id: 'g1', args: { command: 'grep -n background src/renderer/background.js' }, output: '12: const msg = "Command moved to the background";' }),
+      shellTool({ id: 'g2', output: 'Command was moved to the background.' })
+    ]
+  }];
+  const entries = backgroundEntries(messages);
+  assert.deepEqual(entries.map((e) => e.toolId), ['g2']);
+});
+
 test('running shells are only listed once the turn is over', () => {
   const messages = [{ id: 'm1', toolCalls: [shellTool({ id: 'live', status: 'running', output: '' })] }];
   assert.deepEqual(backgroundEntries(messages), []);

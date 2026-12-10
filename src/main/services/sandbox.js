@@ -69,8 +69,13 @@ export function bwrapArgs(plan, { privateTmp = false } = {}) {
  */
 export function sandboxCommand(command, args, plan, { enabled = true, privateTmp = false } = {}) {
   const bwrap = enabled ? findBwrap() : null;
-  if (!bwrap || !plan) return { command, args, sandboxed: false };
-  return { command: bwrap, args: [...bwrapArgs(plan, { privateTmp }), command, ...args], sandboxed: true };
+  if (!bwrap || !plan) return { command, args, sandboxed: false, env: {} };
+  return {
+    command: bwrap,
+    args: [...bwrapArgs(plan, { privateTmp }), command, ...args],
+    sandboxed: true,
+    env: privateTmp ? { TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp' } : {}
+  };
 }
 
 /** Home-relative state directories an engine needs to keep writing. */

@@ -69,7 +69,8 @@ contextBridge.exposeInMainWorld('qoder', {
     onDone: (cb) => listen(CH.EV_DONE, cb),
     onError: (cb) => listen(CH.EV_ERROR, cb),
     onAssistantStart: (cb) => listen(CH.EV_ASSISTANT_START, cb),
-    onTool: (cb) => listen(CH.EV_TOOL, cb)
+    onTool: (cb) => listen(CH.EV_TOOL, cb),
+    onRetry: (cb) => listen(CH.EV_RETRY, cb)
   },
   docker: {
     list: () => invoke(CH.DOCKER_LIST),
@@ -106,6 +107,10 @@ contextBridge.exposeInMainWorld('qoder', {
     onMaximized: (cb) => listen(CH.WINDOW_STATE, cb)
   },
   menu: { onAction: (cb) => listen(CH.MENU_ACTION, cb) },
+  preview: {
+    onRpc: (cb) => listen(CH.PREVIEW_RPC_REQ, cb),
+    replyRpc: (payload) => ipcRenderer.send(CH.PREVIEW_RPC_RES, payload)
+  },
   goals: {
     set: (payload) => invoke(CH.GOAL_SET, payload),
     update: (payload) => invoke(CH.GOAL_UPDATE, payload),
