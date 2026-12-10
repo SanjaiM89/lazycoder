@@ -92,6 +92,7 @@ struct AgentLoop::Turn {
   QString mode;
   QJsonArray attachments;
   bool goalRound = false;
+  bool goalComplete = false; // reply carried a GOAL_COMPLETE marker line
   QString goalPrompt;
   int round = 0;
   std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
@@ -778,7 +779,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   // tools via the bridge; continuation rounds carry their own goal).
   const Message *lastUser = nullptr;
   for (const Message &message : session.messages) {
-    if (message.isUser()) lastUser = &message;
+    if (message.isUser() && !message.extra.value(QStringLiteral("goalRound")).toBool()) lastUser = &message;
   }
   QString prompt;
   if (turn->goalRound && !turn->goalPrompt.isEmpty()) prompt = turn->goalPrompt;
@@ -802,6 +803,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     QStringList prior;
     for (const Message &message : session.messages) {
       if (message.id == turn->messageId || message.content.isEmpty()) continue;
+      if (message.extra.value(QStringLiteral("goalRound")).toBool()) continue;
       prior << message.role + QStringLiteral(": ") + message.content.left(1500);
     }
     if (prior.size() > 8) prior = prior.mid(prior.size() - 8);
@@ -1043,7 +1045,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   // engine session, and attachment text.
   const Message *lastUser = nullptr;
   for (const Message &message : session.messages) {
-    if (message.isUser()) lastUser = &message;
+    if (message.isUser() && !message.extra.value(QStringLiteral("goalRound")).toBool()) lastUser = &message;
   }
   QString prompt;
   if (turn->goalRound && !turn->goalPrompt.isEmpty()) prompt = turn->goalPrompt;
@@ -1070,6 +1072,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     QStringList prior;
     for (const Message &message : session.messages) {
       if (message.id == turn->messageId || message.content.isEmpty()) continue;
+      if (message.extra.value(QStringLiteral("goalRound")).toBool()) continue;
       prior << message.role + QStringLiteral(": ") + message.content.left(1500);
     }
     if (prior.size() > 8) prior = prior.mid(prior.size() - 8);
@@ -1553,6 +1556,9 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
     turn->message.content += QStringLiteral(
         "\n\n_The model reached the max token limit, so this turn stopped before it finished._");
   }
+  // GOAL_COMPLETE is protocol, not prose: record it for the continuation
+  // logic, then strip the marker line so it never renders as content.
+  turn->goalComplete = stripGoalCompleteMarker(turn->message.content);
   turn->message.extra[QStringLiteral("workedMs")] = double(nowMs() - turn->startedAt);
   recordEngineChanges(turn);
   embedTurnChanges(turn);
@@ -1636,9 +1642,9 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
   if (goal.phase != QStringLiteral("active")) return;
 
   // main.js runChat loop: GOAL_COMPLETE in the result text completes the
-  // goal; every way automatic continuation can stop blocks it with a reason.
-  static const QRegularExpression goalComplete(QStringLiteral("(^|\\n)\\s*GOAL_COMPLETE\\b"));
-  if (goalComplete.match(turn->message.content).hasMatch()) {
+  // goal (detected and stripped in finalizeTurn); every way automatic
+  // continuation can stop blocks it with a reason.
+  if (turn->goalComplete) {
     goal.phase = QStringLiteral("complete");
     goal.completionSummary = QStringLiteral("Completed by the agent.");
     store_->updateGoal(session->id, goal);
@@ -1679,6 +1685,21 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
   next.model = turn->model;
   next.isGoalRound = true;
   next.goalPrompt = goalRoundPrompt(goal.objective, goal.roundsStarted, goal.maxRounds);
+  // Visible in the transcript (main.js appends the same goalMsg): without
+  // it the continuation turn starts with no user prompt in sight and looks
+  // like the app thinking on its own. Rendered as a goal-round row.
+  Message goalMsg;
+  goalMsg.id = uuid();
+  goalMsg.role = QStringLiteral("user");
+  goalMsg.content = next.goalPrompt;
+  goalMsg.createdAt = nowMs();
+  goalMsg.extra[QStringLiteral("goalRound")] = true;
+  goalMsg.extra[QStringLiteral("objective")] = goal.objective;
+  goalMsg.extra[QStringLiteral("roundsStarted")] = double(goal.roundsStarted);
+  goalMsg.extra[QStringLiteral("maxRounds")] = double(goal.maxRounds);
+  if (Message *stored = store_->append(session->id, goalMsg)) {
+    emit userMessageAdded(session->id, *stored);
+  }
   start(next);
 }
 
@@ -1746,6 +1767,9 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
     out.append(ChatTurnMessage{QStringLiteral("system"), goalLine, {}, {}, {}, {}});
   }
   for (const Message &message : context.messages) {
+    // Stored goal-round prompts are represented by the goalPrompt user turn
+    // appended below; including both would double them in the history.
+    if (message.extra.value(QStringLiteral("goalRound")).toBool()) continue;
     if (message.role == QStringLiteral("user") || message.role == QStringLiteral("system")) {
       QString content = message.content;
       ChatTurnMessage entry;
