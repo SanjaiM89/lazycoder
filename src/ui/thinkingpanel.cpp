@@ -152,10 +152,24 @@ class DiffHighlighter : public QSyntaxHighlighter {
 public:
   explicit DiffHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {}
 
+  // Only actual diffs get +/- colouring. Plain command output must stay
+  // uncoloured - `ls -la` lines start with '-' and rendered as deletions.
+  void setDiffMode(bool on)
+  {
+    diffMode_ = on;
+    rehighlight();
+  }
+
 protected:
   void highlightBlock(const QString &text) override
   {
     const Theme &t = theme();
+    if (!diffMode_) {
+      QTextCharFormat plain;
+      plain.setForeground(t.textSecondary);
+      setFormat(0, int(text.size()), plain);
+      return;
+    }
     QTextCharFormat format;
     if (text.startsWith(QLatin1Char('+'))) {
       format.setForeground(t.success);
@@ -172,6 +186,9 @@ protected:
     }
     setFormat(0, int(text.size()), format);
   }
+
+private:
+  bool diffMode_ = true;
 };
 
 // T3 WorkLogRow (WorkLog.tsx): a flat 24px row - 24px icon slot with a
@@ -1057,7 +1074,7 @@ public:
     body_->setPalette(palette);
     body_->setMaximumHeight(0);
     body_->setVisible(false);
-    new DiffHighlighter(body_->document());
+    highlighter_ = new DiffHighlighter(body_->document());
     // T3 WorkLogDetails "text" indent: ms-7 under the row edge
     // (2px row padding + 26px here = 28px from the step edge).
     auto *bodyHost = new QWidget(this);
@@ -1115,6 +1132,7 @@ private:
       text = toolBodyText(call_).left(8000);
     }
     const bool diffCase = !diff.isEmpty() && (!before.isEmpty() || !after.isEmpty());
+    if (highlighter_) highlighter_->setDiffMode(diffCase);
     if (!diffCase && !lastBodyText_.isEmpty() && text.startsWith(lastBodyText_)
         && text.size() > lastBodyText_.size()) {
       const bool atBottom = body_->verticalScrollBar()->value()
@@ -1130,8 +1148,16 @@ private:
     hasBody_ = !text.trimmed().isEmpty();
     head_->setChevronVisible(hasBody_);
     if (expanded_) {
-      body_->setMaximumHeight(qMin(int(body_->document()->size().height()) + 12, 256));
+      body_->setMaximumHeight(qMin(int(body_->document()->size().height()) + 12, bodyCap()));
     }
+  }
+
+  // Command output shows in full (the thread scrolls, not a nested box);
+  // other bodies keep the 256px cap. Command text is already truncated
+  // to 8000 chars upstream, so the uncapped height stays bounded.
+  int bodyCap() const
+  {
+    return toolActionKind(call_.name) == ToolAction::Command ? 100000 : 256;
   }
 
   void toggle()
@@ -1143,7 +1169,7 @@ private:
     auto *animation = new QPropertyAnimation(body_, "maximumHeight", this);
     animation->setDuration(uiAnimationsEnabled() ? 180 : 0);
     animation->setEasingCurve(QEasingCurve::OutCubic);
-    const int target = expanded_ ? qMin(int(body_->document()->size().height()) + 12, 256) : 0;
+    const int target = expanded_ ? qMin(int(body_->document()->size().height()) + 12, bodyCap()) : 0;
     animation->setStartValue(body_->maximumHeight());
     animation->setEndValue(target);
     connect(animation, &QPropertyAnimation::finished, this, [this] {
@@ -1156,6 +1182,7 @@ private:
   QString lastBodyText_;
   WorkLogHeadWidget *head_ = nullptr;
   QPlainTextEdit *body_ = nullptr;
+  DiffHighlighter *highlighter_ = nullptr;
   QString signature_;
   bool expanded_ = false;
   bool hasBody_ = false;
