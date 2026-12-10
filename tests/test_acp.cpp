@@ -1,4 +1,5 @@
 #include "agent/acpagent.h"
+#include "agent/agentloop.h"
 
 #include <QtTest>
 #include <QTemporaryDir>
@@ -10,6 +11,29 @@ using namespace lazycoder;
 class TestAcp : public QObject {
   Q_OBJECT
 private slots:
+  void hostingGateFollowsOpenCodeKey()
+  {
+    // OpenCode: hosted (our loop) only with a stored key and the toggle on;
+    // without a key the CLI keeps its own loop (free usage stays with it).
+    QVERIFY(hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("sk-test")));
+    QVERIFY(!hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("")));
+    QVERIFY(!hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("   ")));
+    QVERIFY(!hostCliEngine(QStringLiteral("opencode"), false, QStringLiteral("sk-test")));
+    // Antigravity has no key here: the toggle alone decides.
+    QVERIFY(hostCliEngine(QStringLiteral("antigravity"), true, QStringLiteral("")));
+    QVERIFY(!hostCliEngine(QStringLiteral("antigravity"), false, QStringLiteral("")));
+    // Other engines are never ACP-hosted.
+    QVERIFY(!hostCliEngine(QStringLiteral("claude"), true, QStringLiteral("sk-test")));
+    QVERIFY(!hostCliEngine(QStringLiteral("local"), true, QStringLiteral("sk-test")));
+
+    // Goal tools follow hosting (MCP bridge), except the local engine.
+    QVERIFY(engineHasGoalTools(QStringLiteral("local"), false, QStringLiteral("")));
+    QVERIFY(engineHasGoalTools(QStringLiteral("opencode"), true, QStringLiteral("sk-test")));
+    QVERIFY(!engineHasGoalTools(QStringLiteral("opencode"), true, QStringLiteral("")));
+    QVERIFY(engineHasGoalTools(QStringLiteral("antigravity"), true, QStringLiteral("")));
+    QVERIFY(!engineHasGoalTools(QStringLiteral("claude"), true, QStringLiteral("sk-test")));
+  }
+
   void hostedTurnRoundTrips()
   {
     const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));

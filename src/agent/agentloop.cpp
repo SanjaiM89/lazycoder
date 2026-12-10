@@ -29,6 +29,20 @@
 
 namespace lazycoder {
 
+bool hostCliEngine(const QString &engine, bool acpHost, const QString &opencodeApiKey)
+{
+  if (!acpHost) return false;
+  if (engine == QStringLiteral("antigravity")) return true;
+  if (engine == QStringLiteral("opencode")) return !opencodeApiKey.trimmed().isEmpty();
+  return false;
+}
+
+bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &opencodeApiKey)
+{
+  if (engine == QStringLiteral("local")) return true;
+  return hostCliEngine(engine, acpHost, opencodeApiKey);
+}
+
 namespace {
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
@@ -362,11 +376,9 @@ bool AgentLoop::beginTurn(const Request &request)
   // main.js: engines without goal tools declare their goal in the first
   // reply line; the gate swallows it. Local engine has goal tools, and
   // continuation rounds already carry their goal.
-  const bool engineHasGoalTools = settings_->agentEngine == QStringLiteral("local")
-      || ((settings_->agentEngine == QStringLiteral("opencode")
-           || settings_->agentEngine == QStringLiteral("antigravity"))
-          && settings_->acpHost);
-  if (!engineHasGoalTools && !request.isGoalRound) {
+  const bool hasGoalTools = engineHasGoalTools(settings_->agentEngine, settings_->acpHost,
+                                                 settings_->opencodeApiKey);
+  if (!hasGoalTools && !request.isGoalRound) {
     turn->gate = std::make_unique<GoalMarkerGate>([this, turn](const QString &objective) {
       Session *current = store_->find(turn->sessionId);
       if (!current) return;
@@ -1005,9 +1017,10 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   turn->round += 1;
   const QString engine = settings_->agentEngine;
   // ACP host mode (main.js runAcpRound): opencode/agy as hosted agents whose
-  // file/terminal/permission work comes back to this app.
-  if ((engine == QStringLiteral("opencode") || engine == QStringLiteral("antigravity"))
-      && settings_->acpHost && !turn->acpFallbackDone) {
+  // file/terminal/permission work comes back to this app. OpenCode is
+  // hosted only with a stored API key (hostCliEngine); without one the CLI
+  // keeps its own loop below so its free usage still applies.
+  if (hostCliEngine(engine, settings_->acpHost, settings_->opencodeApiKey) && !turn->acpFallbackDone) {
     runAcpEngine(turn, session);
     return;
   }
