@@ -2462,7 +2462,7 @@ void MainWindow::buildTaskView()
     store_->save();
     refreshTask();
   });
-  taskComposer_->setMaximumWidth(1845); // Electron 820px cap widened 1.5x twice per request
+  taskComposer_->setMaximumWidth(1107); // 25% below the 1476px it rendered at 1858px window width
   {
     // Centered stretch host: a bare AlignHCenter would shrink the composer
     // to its size hint (~380px) instead of filling up to the cap. The
