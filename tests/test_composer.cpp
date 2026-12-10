@@ -72,10 +72,31 @@ private slots:
     QVERIFY(search->isVisible());
     search->setText(QStringLiteral("claude-sonnet-4-5"));
 
+    QSignalSpy effort(&composer, &Composer::reasoningChanged);
     QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
     QTRY_VERIFY(picked.count() >= 1);
     QCOMPARE(picked.first().at(0).toString(), QStringLiteral("claude"));
     QCOMPARE(picked.first().at(1).toString(), QStringLiteral("claude-sonnet-4-5"));
+
+    // The picker stays open after a model pick so the reasoning effort
+    // beside it can still be chosen; picking an effort closes it.
+    QVERIFY(search->isVisible());
+    bool clickedEffort = false;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      bool isHigh = false;
+      for (const QLabel *label : button->findChildren<QLabel *>()) {
+        if (label->text() == QStringLiteral("High")) isHigh = true;
+      }
+      if (isHigh && button->isVisible()) {
+        button->click();
+        clickedEffort = true;
+        break;
+      }
+    }
+    QVERIFY(clickedEffort);
+    QTRY_VERIFY(effort.count() >= 1);
+    QCOMPARE(effort.first().at(0).toString(), QStringLiteral("high"));
+    QTRY_VERIFY(!search->isVisible());
   }
 };
 

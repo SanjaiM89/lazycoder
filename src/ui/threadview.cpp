@@ -1141,33 +1141,25 @@ public:
   }
 };
 
+// T3 error row (TimelineWorkEntryRow error case): circle-alert icon plus
+// medium destructive label inline - no filled banner behind it.
 class ErrorCardFinal : public QWidget {
 public:
   ErrorCardFinal(const QString &error, QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(11, 9, 11, 9);
-    layout->setSpacing(7);
+    layout->setContentsMargins(2, 6, 2, 6);
+    layout->setSpacing(6);
     auto *icon = new QLabel(this);
-    icon->setPixmap(iconPixmap(QStringLiteral("alert"), 13, theme().danger, devicePixelRatioF()));
-    icon->setFixedSize(13, 13);
+    icon->setPixmap(iconPixmap(QStringLiteral("circle-alert"), 16, theme().danger, devicePixelRatioF(), 1.9));
+    icon->setFixedSize(24, 24);
+    icon->setAlignment(Qt::AlignCenter);
     layout->addWidget(icon, 0, Qt::AlignTop);
-    auto *label = makeTextLabel(error, 11.5, theme().danger, this);
+    auto *label = makeTextLabel(error, 13, theme().danger, this, QFont::Medium);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(label, 1);
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme().alpha(theme().danger, 0.35), 1));
-    painter.setBrush(theme().dangerSoft);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
   }
 };
 
@@ -1457,8 +1449,8 @@ public:
 
     auto *box = new BubbleBox(this);
     auto *layout = new QVBoxLayout(box);
-    // .message.user .msg-content: padding 8px 11px, 10px radius, 3px top-left.
-    layout->setContentsMargins(11, 8, 11, 8);
+    // T3 user bubble: px-3-ish padding inside a rounded-2xl bubble.
+    layout->setContentsMargins(12, 10, 12, 10);
     layout->setSpacing(0);
     auto *label = new QLabel(message.content, box);
     label->setWordWrap(true);
@@ -1522,8 +1514,8 @@ public:
       copyButton_->setLabel(QStringLiteral("Copied"));
       QTimer::singleShot(1200, this, [this] { copyButton_->setLabel(QStringLiteral("Copy")); });
     });
-    actionsLayout->addWidget(copyButton_);
     actionsLayout->addStretch(1);
+    actionsLayout->addWidget(copyButton_);
     outer->addWidget(actions);
 
     setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
@@ -1549,23 +1541,8 @@ private:
       const Theme &t = theme();
       painter.setPen(QPen(t.borderTertiary, 1));
       painter.setBrush(t.bgSubtle);
-      QPainterPath path;
-      const QRectF box = rect().adjusted(0.5, 0.5, -0.5, -0.5);
-      const qreal r = 10;
-      const qreal tl = 3;
-      path.moveTo(box.left() + tl, box.top());
-      path.lineTo(box.right() - r, box.top());
-      path.quadTo(box.right(), box.top(), box.right(), box.top() + r);
-      path.lineTo(box.right(), box.bottom() - r);
-      path.quadTo(box.right(), box.bottom(), box.right() - r, box.bottom());
-      path.lineTo(box.left() + r, box.bottom());
-      path.quadTo(box.left(), box.bottom(), box.left() + r, box.bottom());
-      path.lineTo(box.left(), box.bottom() - r);
-      path.quadTo(box.left(), box.bottom(), box.left(), box.bottom() - r);
-      path.lineTo(box.left(), box.top() + tl);
-      path.quadTo(box.left(), box.top(), box.left() + tl, box.top());
-      path.closeSubpath();
-      painter.drawPath(path);
+      // T3 bubble: uniform rounded-2xl corners.
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
     }
   };
 
@@ -2046,8 +2023,9 @@ void ThreadView::addUserMessage(const Message &message)
   auto *row = new QWidget(content_);
   auto *layout = new QHBoxLayout(row);
   layout->setContentsMargins(0, 0, 0, 0);
-  layout->addWidget(bubble, 0, Qt::AlignLeft);
+  // T3 user rows: right-aligned bubble (items-end), max ~80% of the column.
   layout->addStretch(1);
+  layout->addWidget(bubble, 0, Qt::AlignRight);
   layout_->insertWidget(layout_->count() - 1, row);
 }
 
