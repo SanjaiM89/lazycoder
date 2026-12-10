@@ -241,12 +241,13 @@ public:
     if (shimmer && uiAnimationsEnabled()) {
       if (!shineTimer_) {
         shineTimer_ = new QTimer(this);
-        shineTimer_->setInterval(73); // 2.2s in 30 steps, like steps(30)
+        shineTimer_->setInterval(shineIntervalMs());
         connect(shineTimer_, &QTimer::timeout, this, [this] {
           shinePhase_ = (shinePhase_ + 1) % 31;
           update();
         });
       }
+      shineTimer_->setInterval(shineIntervalMs());
       if (!shineTimer_->isActive()) shineTimer_->start();
     } else if (shineTimer_) {
       shineTimer_->stop();
@@ -312,9 +313,13 @@ protected:
     painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, shown);
 
     if (shimmer_ && uiAnimationsEnabled()) {
-      const qreal bandW = 88;
-      const qreal travel = qMax(0, textAvail) + bandW;
-      const qreal start = textX - bandW + travel * (shinePhase_ / 30.0);
+      // T3 live-tool-shine: a 4.5rem (72px) band sweeps the full row in
+      // 30 steps (2.2s at their 736px column). Our pane is wider, so the
+      // step interval scales with width to keep the same band speed
+      // (~400px/s) instead of crossing twice as fast.
+      const qreal bandW = 72;
+      const qreal travel = qMax(0, width()) + 2 * bandW;
+      const qreal start = -bandW + travel * (shinePhase_ / 30.0);
       QLinearGradient gradient(start, 0, start + bandW, 0);
       gradient.setColorAt(0, Qt::transparent);
       gradient.setColorAt(0.35, t.alpha(t.textPrimary, 0.35));
@@ -342,6 +347,20 @@ protected:
       paintIcon(painter, QStringLiteral("close"), QRectF(right - 14, (height() - 12) / 2.0, 12, 12),
                 t.alpha(t.danger, 0.4), 1.9);
     }
+  }
+
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    if (shineTimer_) shineTimer_->setInterval(shineIntervalMs());
+  }
+
+  // 2.2s/30 steps at T3's 736px column width => ~400px/s band speed;
+  // wider panes stretch the period proportionally (73ms floor = T3 exact).
+  int shineIntervalMs() const
+  {
+    const qreal travel = qMax(0, width()) + 144.0;
+    return qBound(73, int(travel / 30.0 / 400.0 * 1000.0), 500);
   }
 
   void mousePressEvent(QMouseEvent *event) override
