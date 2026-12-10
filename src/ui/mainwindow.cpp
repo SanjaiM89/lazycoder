@@ -2465,7 +2465,7 @@ void MainWindow::buildTaskView()
     store_->save();
     refreshTask();
   });
-  taskComposer_->setMaximumWidth(1107); // 25% below the 1476px it rendered at 1858px window width
+  taskComposer_->setMaximumWidth(941); // rendered 1476px at 1858px window, cut 25% then 15%
   {
     // Centered stretch host: a bare AlignHCenter would shrink the composer
     // to its size hint (~380px) instead of filling up to the cap. The
