@@ -184,7 +184,7 @@ class WorkLogHeadWidget : public QWidget {
 public:
   explicit WorkLogHeadWidget(QWidget *parent = nullptr) : QWidget(parent)
   {
-    setFixedHeight(24);
+    setFixedHeight(28);
     setFocusPolicy(Qt::StrongFocus);
     repaintOnThemeChange(this);
   }
@@ -295,12 +295,14 @@ protected:
     painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, shown);
 
     if (shimmer_ && uiAnimationsEnabled()) {
-      const qreal bandW = 72;
+      const qreal bandW = 88;
       const qreal travel = qMax(0, textAvail) + bandW;
       const qreal start = textX - bandW + travel * (shinePhase_ / 30.0);
       QLinearGradient gradient(start, 0, start + bandW, 0);
       gradient.setColorAt(0, Qt::transparent);
-      gradient.setColorAt(0.5, t.alpha(t.textPrimary, 0.9));
+      gradient.setColorAt(0.35, t.alpha(t.textPrimary, 0.35));
+      gradient.setColorAt(0.5, t.alpha(t.textPrimary, 0.95));
+      gradient.setColorAt(0.65, t.alpha(t.textPrimary, 0.35));
       gradient.setColorAt(1, Qt::transparent);
       painter.save();
       painter.setClipRect(textRect);
@@ -931,7 +933,7 @@ public:
   {
     streaming_ = streaming;
     head_->setShimmer(streaming_ && running_);
-    if (streaming_ && !userSet_) applyExpanded(true);
+    if (!userSet_) applyExpanded(streaming_);
     refreshHead();
   }
 
@@ -1066,14 +1068,22 @@ public:
     layout->addWidget(bodyHost);
   }
 
+  // T3 work-live row: the latest step of a running turn reads present-tense
+  // with the shine sweep even after the call itself finished, until the
+  // next step replaces it as the tail.
+  void setActive(bool active)
+  {
+    if (active_ == active) return;
+    active_ = active;
+    refreshHead();
+  }
+
   void update(const ToolCall &call)
   {
     setProperty("toolCallId", call.id); // background bar openBackground target
     call_ = call;
     head_->setIcon(toolKindIcon(call.name));
-    head_->setLabel(toolWorkLabel(call));
-    head_->setFailed(toolCallFailed(call));
-    head_->setShimmer(call.status == QStringLiteral("running"));
+    refreshHead();
     const QString signature = call.status + QLatin1Char('|') + QString::number(call.output.size())
         + QLatin1Char('|') + QString::number(QJsonDocument(call.input).toJson().size());
     if (signature == signature_) return;
@@ -1082,6 +1092,17 @@ public:
   }
 
 private:
+  void refreshHead()
+  {
+    if (call_.name.isEmpty() && call_.id.isEmpty()) return;
+    const bool failed = toolCallFailed(call_);
+    ToolCall labelCall = call_;
+    if (active_ && !failed) labelCall.status = QStringLiteral("running");
+    head_->setLabel(toolWorkLabel(labelCall));
+    head_->setFailed(failed);
+    head_->setShimmer(active_ || call_.status == QStringLiteral("running"));
+  }
+
   void rebuildBody()
   {
     QString text;
@@ -1138,6 +1159,7 @@ private:
   QString signature_;
   bool expanded_ = false;
   bool hasBody_ = false;
+  bool active_ = false;
 };
 
 // -------------------------------------------------------------- ThinkingPanel
@@ -1175,7 +1197,7 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
-  stepsLayout_->setSpacing(0);
+  stepsLayout_->setSpacing(2);
   stepsLayout_->addStretch(1);
   layout->addWidget(stepsHost_);
 
@@ -1290,17 +1312,31 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     }
   }
 
-  // The group head summarises the calls in stream order and must refresh
-  // even when the order is unchanged (a call finishing changes tense and
-  // failure state without moving any row).
+  // T3 live structure (MessagesTimeline work-live / work-toggle rows):
+  // the latest step is the live row; every completed step before it folds
+  // behind one summary toggle, collapsed by default. The head must refresh
+  // even when the order is unchanged (a call finishing changes tense,
+  // failure state and which step is the tail without moving any row).
+  const auto nodeFor = [this](const QString &key) -> QWidget * {
+    if (key.startsWith(QStringLiteral("reason:"))) return reasoningNodes_.value(key);
+    if (key.startsWith(QStringLiteral("note:"))) return noteNodes_.value(key);
+    if (key.startsWith(QStringLiteral("retry:"))) return retryNodes_.value(key);
+    return toolNodes_.value(key);
+  };
+  const QString tailKey = nextOrder.isEmpty() ? QString() : nextOrder.last();
+  const QStringList completedKeys = nextOrder.mid(0, qMax(0, nextOrder.size() - 1));
   {
-    QVector<ToolCall> orderedTools;
-    for (const QString &key : nextOrder) {
-      if (!key.startsWith(QStringLiteral("tool:"))) continue;
-      const auto tool = toolMap.constFind(key.mid(5));
-      if (tool != toolMap.constEnd()) orderedTools.append(tool.value());
+    QVector<ToolCall> completedTools;
+    int completedReasoning = 0;
+    for (const QString &key : completedKeys) {
+      if (key.startsWith(QStringLiteral("reason:"))) {
+        ++completedReasoning;
+      } else if (key.startsWith(QStringLiteral("tool:"))) {
+        const auto tool = toolMap.constFind(key.mid(5));
+        if (tool != toolMap.constEnd()) completedTools.append(tool.value());
+      }
     }
-    if (!orderedTools.isEmpty() && !toolsHead_) {
+    if (!completedKeys.isEmpty() && !toolsHead_) {
       auto *head = new WorkLogHeadWidget(stepsHost_);
       head->setChevronVisible(true);
       head->onClick = [this] { setToolsOpen(!toolsOpen_); };
@@ -1308,13 +1344,32 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     }
     if (toolsHead_) {
       bool hasFailure = false;
-      const QString summary = toolGroupSummary(orderedTools, &hasFailure);
+      QString summary;
+      QString icon;
+      if (!completedTools.isEmpty()) {
+        summary = toolGroupSummary(completedTools, &hasFailure);
+        icon = toolGroupSummaryIcon(completedTools);
+      } else {
+        summary = completedReasoning == 1
+            ? QStringLiteral("Thought")
+            : QStringLiteral("Thought (\u00D7%1)").arg(completedReasoning);
+        icon = QStringLiteral("brain");
+      }
       auto *head = static_cast<WorkLogHeadWidget *>(toolsHead_);
-      head->setIcon(toolGroupSummaryIcon(orderedTools));
+      head->setIcon(icon);
       head->setLabel(summary);
       head->setFailed(hasFailure);
       head->setExpanded(toolsOpen_);
-      toolsHead_->setVisible(!orderedTools.isEmpty());
+      toolsHead_->setVisible(!completedKeys.isEmpty());
+    }
+    for (const QString &key : nextOrder) {
+      QWidget *node = nodeFor(key);
+      if (!node) continue;
+      const bool isTail = key == tailKey;
+      node->setVisible(isTail || toolsOpen_);
+      if (key.startsWith(QStringLiteral("tool:"))) {
+        if (auto *step = toolNodes_.value(key)) step->setActive(isTail && running_);
+      }
     }
   }
 
@@ -1338,28 +1393,17 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     if (!wanted.contains(it.key())) { it.value()->deleteLater(); it = toolNodes_.erase(it); }
     else ++it;
   }
-  // Tool calls share one summary head (T3 WorkGroupToggle row).
-  int toolCount = 0;
-  for (const QString &key : nextOrder) if (key.startsWith(QStringLiteral("tool:"))) ++toolCount;
-  const auto nodeFor = [this](const QString &key) -> QWidget * {
-    if (key.startsWith(QStringLiteral("reason:"))) return reasoningNodes_.value(key);
-    if (key.startsWith(QStringLiteral("note:"))) return noteNodes_.value(key);
-    if (key.startsWith(QStringLiteral("retry:"))) return retryNodes_.value(key);
-    return toolNodes_.value(key);
-  };
+  // Layout order: summary head, completed steps, then the live tail row.
   // Move only misplaced widgets (detach-all + re-add thrashed the layout on
   // every new step, making the whole tool list flicker and jump).
-  if (toolCount > 0) {
+  {
     QVector<QWidget *> desired;
-    bool headPlaced = false;
-    for (const QString &key : nextOrder) {
-      QWidget *node = nodeFor(key);
-      if (!node) continue;
-      if (key.startsWith(QStringLiteral("tool:")) && !headPlaced && toolsHead_) {
-        desired.append(toolsHead_);
-        headPlaced = true;
-      }
-      desired.append(node);
+    if (!completedKeys.isEmpty() && toolsHead_) desired.append(toolsHead_);
+    for (const QString &key : completedKeys) {
+      if (QWidget *node = nodeFor(key)) desired.append(node);
+    }
+    if (!tailKey.isEmpty()) {
+      if (QWidget *node = nodeFor(tailKey)) desired.append(node);
     }
     for (int i = 0; i < desired.size(); ++i) {
       QWidget *widget = desired[i];
@@ -1372,7 +1416,6 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       stepsLayout_->insertWidget(i, widget);
     }
   }
-  for (ToolStep *step : toolNodes_) step->setVisible(toolsOpen_);
   order_ = nextOrder;
 }
 
@@ -1380,7 +1423,16 @@ void ThinkingPanel::setToolsOpen(bool open)
 {
   toolsOpen_ = open;
   if (toolsHead_) static_cast<WorkLogHeadWidget *>(toolsHead_)->setExpanded(open);
-  for (ToolStep *step : toolNodes_) step->setVisible(open);
+  const QString tailKey = order_.isEmpty() ? QString() : order_.last();
+  const auto nodeFor = [this](const QString &key) -> QWidget * {
+    if (key.startsWith(QStringLiteral("reason:"))) return reasoningNodes_.value(key);
+    if (key.startsWith(QStringLiteral("note:"))) return noteNodes_.value(key);
+    if (key.startsWith(QStringLiteral("retry:"))) return retryNodes_.value(key);
+    return toolNodes_.value(key);
+  };
+  for (const QString &key : order_) {
+    if (QWidget *node = nodeFor(key)) node->setVisible(open || key == tailKey);
+  }
 }
 
 void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)

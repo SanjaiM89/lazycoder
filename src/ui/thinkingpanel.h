@@ -102,7 +102,7 @@ private:
   QHash<QString, RetryStep *> retryNodes_;
   QStringList order_;
   QWidget *toolsHead_ = nullptr;
-  bool toolsOpen_ = true;
+  bool toolsOpen_ = false; // completed history folded; only the live tail row shows
   bool running_ = false;
   qint64 elapsed_ = 0;
 };
