@@ -41,9 +41,11 @@ public:
   QStringList sandboxMasks;
   QJsonObject projectScripts; // Electron projectScripts: root -> [{name, command}]
   bool subagents = true;
+  int subagentDepth = 1; // max delegation depth (0 = subagents cannot delegate; DSH/Kilo default)
   bool acpHost = true;
   int maxToolRounds = 25;
   int maxGoalRounds = 8;
+  int goalBlockedAfterRounds = 3; // DSH blockedAfterConsecutiveRounds default
   QString agentEngine = QStringLiteral("local");
   QString cliEngineCommand;
   // Optional explicit CLI paths for the external agent engines.

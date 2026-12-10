@@ -189,8 +189,10 @@ QJsonObject Goal::toJson() const
 {
   return QJsonObject{
       {QStringLiteral("id"), id},
+      {QStringLiteral("revision"), revision},
       {QStringLiteral("objective"), objective},
       {QStringLiteral("phase"), phase},
+      {QStringLiteral("blockedCode"), blockedCode},
       {QStringLiteral("blockedReason"), blockedReason.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(blockedReason)},
       {QStringLiteral("completionSummary"), completionSummary},
       {QStringLiteral("maxRounds"), maxRounds},
@@ -204,6 +206,8 @@ Goal Goal::fromJson(const QJsonObject &obj)
 {
   Goal goal;
   goal.id = obj.value(QStringLiteral("id")).toString(uuid());
+  goal.revision = qMax(1, obj.value(QStringLiteral("revision")).toInt(1));
+  goal.blockedCode = obj.value(QStringLiteral("blockedCode")).toString();
   goal.objective = obj.value(QStringLiteral("objective")).toString().left(4000);
   const QString phase = obj.value(QStringLiteral("phase")).toString();
   goal.phase = (phase == QStringLiteral("paused") || phase == QStringLiteral("blocked")
@@ -500,7 +504,11 @@ void ConversationStore::updateGoal(const QString &sessionId, const Goal &goal)
 {
   Session *session = find(sessionId);
   if (!session || !session->hasGoal) return;
+  // The store owns the revision: every durable mutation bumps it, whatever
+  // stale copy the caller mutated. Callers must re-read to learn the new one.
+  const int nextRevision = session->goal.revision + 1;
   session->goal = goal;
+  session->goal.revision = nextRevision;
   session->goal.updatedAt = nowMs();
   session->updatedAt = session->goal.updatedAt;
   save();

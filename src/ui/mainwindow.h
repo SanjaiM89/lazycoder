@@ -248,7 +248,9 @@ private:
   class QTimer *liveStatsTimer_ = nullptr;
   class QNetworkAccessManager *modelsNam_ = nullptr;
   QHash<QString, QStringList> modelEfforts_;    // models.dev catalog: "provider/model" + bare id -> levels
+  QHash<QString, int> modelLimits_;             // models.dev catalog: "provider/model" + bare id -> context window
   QHash<QString, QStringList> endpointEfforts_; // effort fields from endpoint /models, by model id
+  int contextLimitForModel(const QString &model) const;
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
   QHash<QString, int> agentPreviewTabs_;

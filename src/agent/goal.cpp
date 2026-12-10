@@ -86,6 +86,13 @@ QString stripGoalMarker(const QString &text)
   return result;
 }
 
+QString goalBlockedCode(const QString &reason)
+{
+  static const QRegularExpression code(QStringLiteral("^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\\s*:\\s*\\S"));
+  const QRegularExpressionMatch match = code.match(reason);
+  return match.hasMatch() ? match.captured(1) : QStringLiteral("model-reported");
+}
+
 bool stripGoalCompleteMarker(QString &content)
 {
   static const QRegularExpression marker(QStringLiteral("(^|\\n)[ \\t]*GOAL_COMPLETE\\b[^\\n]*"));

@@ -188,6 +188,85 @@ private slots:
     QCOMPARE(update.data.value(QStringLiteral("goalUpdate")).toObject().value(QStringLiteral("action")).toString(),
              QStringLiteral("complete"));
   }
+
+  void goalRevisionFencingRejectsStale()
+  {
+    context.goal.hasGoal = true;
+    context.goal.id = QStringLiteral("g1");
+    context.goal.revision = 3;
+    context.goal.phase = QStringLiteral("active");
+    context.goal.objective = QStringLiteral("Do the thing");
+    context.goal.roundsStarted = 1;
+    context.goal.maxRounds = 8;
+
+    const ToolResult stale = call(QStringLiteral("update_goal"),
+                                  {{QStringLiteral("action"), QStringLiteral("complete")},
+                                   {QStringLiteral("revision"), 2.0}});
+    QVERIFY(!stale.ok);
+    QVERIFY(stale.output.contains(QStringLiteral("stale revision")));
+
+    const ToolResult fresh = call(QStringLiteral("update_goal"),
+                                  {{QStringLiteral("action"), QStringLiteral("complete")},
+                                   {QStringLiteral("revision"), 3.0}});
+    QVERIFY(fresh.ok);
+    QCOMPARE(fresh.data.value(QStringLiteral("goalUpdate")).toObject().value(QStringLiteral("action")).toString(),
+             QStringLiteral("complete"));
+
+    // get_goal exposes the fence so the model can quote it back.
+    const ToolResult read = call(QStringLiteral("get_goal"), {});
+    QVERIFY(read.output.contains(QStringLiteral("\"revision\":3")));
+    QVERIFY(read.output.contains(QStringLiteral("\"armed\":false")));
+  }
+
+  void goalAuthorityAndBlockedThreshold()
+  {
+    context.goal.hasGoal = true;
+    context.goal.id = QStringLiteral("g1");
+    context.goal.revision = 1;
+    context.goal.phase = QStringLiteral("active");
+    context.goal.objective = QStringLiteral("Do the thing");
+    context.goal.roundsStarted = 1;
+    context.goal.maxRounds = 8;
+    context.goalBlockedAfterRounds = 3;
+
+    // Blocked before the consecutive-rounds threshold: rejected.
+    const ToolResult early = call(QStringLiteral("update_goal"),
+                                  {{QStringLiteral("action"), QStringLiteral("blocked")},
+                                   {QStringLiteral("reason"), QStringLiteral("no network")}});
+    QVERIFY(!early.ok);
+    QVERIFY(early.output.contains(QStringLiteral("blocked may only be reported after")));
+
+    // Control-plane actions need a direct human turn.
+    context.isDirectHuman = false;
+    QVERIFY(!call(QStringLiteral("update_goal"), {{QStringLiteral("action"), QStringLiteral("pause")}}).ok);
+    QVERIFY(!call(QStringLiteral("create_goal"),
+                  {{QStringLiteral("objective"), QStringLiteral("Nested goal")}}).ok);
+    // Completion inside a continuation round stays allowed.
+    QVERIFY(call(QStringLiteral("update_goal"), {{QStringLiteral("action"), QStringLiteral("complete")}}).ok);
+
+    // The model may not resume a goal the human paused.
+    context.isDirectHuman = true;
+    context.goal.phase = QStringLiteral("paused");
+    QVERIFY(!call(QStringLiteral("update_goal"), {{QStringLiteral("action"), QStringLiteral("resume")}}).ok);
+
+    // Blocked accepted once the threshold is met.
+    context.goal.phase = QStringLiteral("active");
+    context.goal.roundsStarted = 3;
+    QVERIFY(call(QStringLiteral("update_goal"),
+                 {{QStringLiteral("action"), QStringLiteral("blocked")},
+                  {QStringLiteral("reason"), QStringLiteral("network-down: api unreachable")}}).ok);
+  }
+
+  void taskDelegationStubAndSchema()
+  {
+    const ToolResult stub = call(QStringLiteral("task"),
+                                 {{QStringLiteral("description"), QStringLiteral("research x")},
+                                  {QStringLiteral("prompt"), QStringLiteral("look around")}});
+    QVERIFY(!stub.ok);
+    QVERIFY(stub.output.contains(QStringLiteral("unavailable in this runtime")));
+    QVERIFY(ToolRegistry::known(QStringLiteral("task")));
+    QCOMPARE(ToolRegistry::taskSchema().name, QStringLiteral("task"));
+  }
 };
 
 QTEST_MAIN(TestTools)
