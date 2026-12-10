@@ -1194,6 +1194,15 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   header->addStretch(1);
   layout->addLayout(header);
 
+  // T3 ThinkingTimelineRow: while the turn runs but no step has arrived
+  // yet, a brain row shines under the header instead of a bare timer (a
+  // slow first token must not look like a dead hang).
+  waitingRow_ = new WorkLogHeadWidget(this);
+  static_cast<WorkLogHeadWidget *>(waitingRow_)->setIcon(QStringLiteral("brain"));
+  static_cast<WorkLogHeadWidget *>(waitingRow_)->setLabel(QStringLiteral("Thinking"));
+  waitingRow_->hide();
+  layout->addWidget(waitingRow_);
+
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
@@ -1222,6 +1231,10 @@ void ThinkingPanel::setRunning(bool running)
     it.value()->setRunning(running);
   }
   title_->setText(running ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
+  if (waitingRow_) {
+    static_cast<WorkLogHeadWidget *>(waitingRow_)->setShimmer(running);
+    waitingRow_->setVisible(running && !hasSteps_);
+  }
   orb_->setRunning(running);
   if (!timer_) return;
   if (running) timer_->start();
@@ -1438,7 +1451,9 @@ void ThinkingPanel::setToolsOpen(bool open)
 void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)
 {
   reconcile(parts, tools);
-  setVisible(!parts.isEmpty());
+  hasSteps_ = !parts.isEmpty();
+  if (waitingRow_) waitingRow_->setVisible(running_ && !hasSteps_);
+  setVisible(!parts.isEmpty() || running_);
   if (!parts.isEmpty()) {
     int toolCount = 0;
     for (const ThinkingPart &part : parts) if (part.kind == ThinkingPart::Tool) ++toolCount;

@@ -1583,7 +1583,12 @@ void Composer::showModelPopover()
     return groups;
   };
 
-  auto renderList = [this, listLayout, listHost, search, currentKey, buildGroups]() mutable {
+  // Shared holders: model rows re-render the list and the reasoning pane,
+  // and reasoning buttons re-render themselves, so both std::functions must
+  // exist before either is defined.
+  auto renderList = std::make_shared<std::function<void()>>();
+  auto renderReasoning = std::make_shared<std::function<void()>>();
+  *renderList = [this, listLayout, listHost, search, currentKey, buildGroups, renderList, renderReasoning]() mutable {
     while (listLayout->count() > 1) {
       QLayoutItem *item = listLayout->takeAt(0);
       if (QWidget *widget = item->widget()) widget->deleteLater();
@@ -1651,10 +1656,14 @@ void Composer::showModelPopover()
         }
         ++index;
         pickerRows_.append({group.id, model});
-        connect(row, &QAbstractButton::clicked, this, [this, group, model] {
+        connect(row, &QAbstractButton::clicked, this, [this, group, model, renderList, renderReasoning] {
+          // Stay open: the reasoning effort pane beside the list is the
+          // next choice (T3's picker works the same way). Selecting an
+          // effort, Esc, or clicking away closes it.
           pickerSelected_ = group.id + QLatin1Char(':') + model;
-          hidePopovers();
           emit providerModelSelected(group.id, model);
+          (*renderList)();
+          (*renderReasoning)();
         });
         listLayout->insertWidget(listLayout->count() - 1, row);
       }
@@ -1666,12 +1675,8 @@ void Composer::showModelPopover()
     }
   };
 
-  // Shared holder: level buttons outlive this stack frame, so the recursive
-  // std::function must not reference a local by reference.
-  auto renderReasoning = std::make_shared<std::function<void()>>();
   *renderReasoning = [this, levelsLayout, levelsHost, sideModel, renderReasoning]() mutable {
     const QString &selected = pickerSelected_;
-    const bool isEndpoint = !selected.contains(QLatin1Char(':')) || selected.startsWith(QStringLiteral("endpoint:"));
     sideModel->setText(selected.mid(selected.indexOf(QLatin1Char(':')) + 1));
     while (levelsLayout->count() > 0) {
       QLayoutItem *item = levelsLayout->takeAt(0);
@@ -1687,7 +1692,6 @@ void Composer::showModelPopover()
     for (const auto &level : levels) {
       auto *button = new PickerRowButton(levelsHost);
       button->setFixedHeight(26);
-      button->setEnabled(isEndpoint);
       button->activeRow = reasoningEffort_ == level.first;
       auto *buttonLayout = new QHBoxLayout(button);
       buttonLayout->setContentsMargins(7, 0, 7, 0);
@@ -1702,6 +1706,7 @@ void Composer::showModelPopover()
         reasoningEffort_ = level.first;
         emit reasoningChanged(level.first);
         (*renderReasoning)();
+        hidePopovers();
       });
       levelsLayout->addWidget(button);
     }
@@ -1714,12 +1719,12 @@ void Composer::showModelPopover()
       for (auto other = railButtons.constBegin(); other != railButtons.constEnd(); ++other) {
         other.value()->setActive(other.key() == id);
       }
-      renderList();
+      (*renderList)();
     });
   }
-  connect(search, &QLineEdit::textChanged, this, [renderList](const QString &) mutable { renderList(); });
+  connect(search, &QLineEdit::textChanged, this, [renderList](const QString &) mutable { (*renderList)(); });
 
-  renderList();
+  (*renderList)();
   (*renderReasoning)();
 
   card->adjustSize();
