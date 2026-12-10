@@ -1,0 +1,256 @@
+// Application shell: titlebar, dock, sidebar, home/task stack, context panel
+// and status bar. Owns the store and the agent loop and routes their events to
+// the active task while other tasks keep running in the background.
+#pragma once
+
+#include "agent/agentloop.h"
+#include "core/conversationstore.h"
+#include "core/settings.h"
+#include "platform/workspace.h"
+#include "ui/threadview.h"
+
+#include <QHash>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QMainWindow>
+
+class QLabel;
+class QStackedWidget;
+
+namespace lazycoder {
+
+class Composer;
+class ContextPanel;
+class Dock;
+class HomeView;
+class IconButton;
+class PillButton;
+class Sidebar;
+class TitleBar;
+class ToastHost;
+class PreviewPanel;
+class UsageService;
+class Updater;
+class McpManager;
+
+class MainWindow : public QMainWindow {
+  Q_OBJECT
+public:
+  struct BackgroundEntry {
+    QString key;
+    QString kind; // shell | terminal
+    QString command;
+    QString shellId;
+    QString toolId;
+    QString messageId;
+    int pid = 0;
+    QString status; // running | background
+  };
+
+  explicit MainWindow(const QString &workspaceOverride = QString(), QWidget *parent = nullptr);
+  void openSettingsTab(const QString &tab) { showSettingsTab(tab); }
+  void openTask(const QString &id) { openSession(id); }
+  void openUsage() { showUsage(); }
+
+protected:
+  void closeEvent(QCloseEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
+
+private:
+  struct Queued {
+    QString content;
+    QString mode;
+    QJsonArray attachments;
+  };
+  struct Notification {
+    QString title;
+    QString detail;
+    QString kind = QStringLiteral("info"); // info | success | error | warning
+    qint64 at = 0;
+    bool read = false;
+  };
+
+  void buildUi();
+  void buildTaskView();
+  void rebuildUi();
+  void restoreWindowState();
+  void saveWindowState();
+  void applySettings();
+  void saveSettings();
+
+  void setWorkspace(const QString &root, bool persist = true);
+  void openProject();
+  void showProjectSwitcher();
+  void loadProjects();
+  void saveProjects();
+  void newTask();
+  void openSession(const QString &id);
+
+  void refreshSidebar();
+  void refreshHome();
+  void refreshTask();
+  void refreshStatus();
+  void updateGoalBar();
+  void updateComposerState();
+
+  void submitFromHome(const QString &content, const QString &mode, const QJsonArray &attachments);
+  void submitFromTask(const QString &content, const QString &mode, const QJsonArray &attachments);
+  void startTurn(const QString &sessionId, const QString &content, const QString &mode,
+                 const QJsonArray &attachments, bool retry = false);
+  void stopActive();
+  void retryActive();
+  void flushQueue(const QString &sessionId);
+
+  void showSettings();
+  void showSettingsTab(const QString &tab);
+  void showUsage();
+  void updatePermissions(bool read, bool write, bool commands);
+  void selectModel(const QString &model);
+  void openFile(const QString &relativePath);
+  void handleCommand(const QString &command, const QString &argument);
+  void showTaskMenu(const QPoint &position);
+  void showTaskMenuFor(const QString &sessionId, const QPoint &position);
+  QString transcriptMarkdown(const Session &session) const;
+  void loadAutomations();
+  void saveAutomations();
+  void refreshAutomations();
+  void newAutomation();
+  void editAutomation(const QString &id);
+  void runAutomation(const QString &id);
+  void toggleAutomation(const QString &id);
+  void deleteAutomation(const QString &id);
+  bool automationDue(const QJsonObject &item, const QDateTime &now) const;
+  void toggleContextPanel();
+  void toggleTerminal();
+  void togglePreview();
+  void applyPanelWidths();
+  void toggleDarkTheme();
+  void showShortcuts();
+  void applyZoom();
+  void recordView(const QString &sessionId);
+  void goBack();
+  void goForward();
+  void showDockerPanel();
+  void showEnvironmentPanel();
+  void showPalette();
+  void showQuickOpen();
+  void showMenu(const QString &name, const QPoint &position);
+  void toast(const QString &message, bool error = false);
+  void notify(const QString &title, const QString &detail, const QString &kind);
+  void updateNotificationBell();
+  void refreshBackgroundBar();
+  void refreshBackgroundLiveness(const QVector<BackgroundEntry> &entries);
+  void renderBackgroundBar(const QVector<BackgroundEntry> &visible);
+  void openBackground(const QString &key);
+  void stopBackgroundTerminal();
+  void stopBackgroundProcess(const BackgroundEntry &entry);
+  void showNotifications(const QPoint &anchor);
+  void checkForUpdates(bool userInitiated);
+
+  ModelConfig modelConfig() const;
+  bool ensureModelReady();
+  const Session *activeSession() const;
+
+  void onAssistantStarted(const QString &sessionId, const QString &requestId, const QString &messageId);
+  void onTextDelta(const QString &requestId, const QString &delta);
+  void onReasoningDelta(const QString &requestId, const QString &delta);
+  void onToolStarted(const QString &requestId, const ToolCall &call);
+  void onToolUpdated(const QString &requestId, const ToolCall &call);
+  void onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
+  void onContinueMessage(const Message &message);
+  void updateComposerStats();
+  void pushModelData();
+  void selectProviderModel(const QString &provider, const QString &model);
+  void onReasoningLevel(const QString &level);
+  void fetchPickerModels();
+  void fetchEndpointModels(const std::function<void(bool, const QStringList &, const QString &)> &done);
+  void fetchEndpointModelsFor(const QString &baseUrl, const QString &apiKey,
+                              const std::function<void(bool, const QStringList &, const QString &)> &done);
+  void resetAllSettings(class SettingsDialog *dialog);
+  ToolResult previewTool(const QString &name, const QJsonObject &arguments);
+  ToolResult previewToolOnUi(const QString &name, const QJsonObject &arguments);
+  void openChangePath(const QString &path);
+  void undoActiveChanges();
+  void onToolFinished(const QString &requestId, const ToolCall &call);
+  void onTurnFinished(const QString &sessionId, const QString &requestId);
+  void onTurnFailed(const QString &sessionId, const QString &requestId, const QString &message,
+                    bool aborted);
+
+  AppSettings settings_;
+  QString apiKey_;
+  ConversationStore *store_ = nullptr;
+  AgentLoop *agent_ = nullptr;
+  WorkspaceService workspace_;
+  QString activeSessionId_;
+  QHash<QString, LiveStream> live_;        // requestId -> streaming state
+  QHash<QString, QString> requestSession_; // requestId -> sessionId
+  QHash<QString, QVector<Queued>> queues_;
+  QVector<Notification> notifications_;
+  QVector<BackgroundEntry> backgroundItems_;
+  QHash<QString, QPair<bool, qint64>> backgroundAlive_;
+  QSet<QString> dismissedBackground_;
+  bool backgroundChecking_ = false;
+  bool backgroundWasBusy_ = false;
+  QWidget *backgroundBar_ = nullptr;
+  class QHBoxLayout *backgroundLayout_ = nullptr;
+  QHash<QString, int> notifiedChangeCounts_;
+  QStringList recentProjects_;
+  QJsonArray automations_;
+  class QTimer *automationTimer_ = nullptr;
+  class QTimer *updateTimer_ = nullptr;
+  QMetaObject::Connection updateCheckedConn_;
+  QMetaObject::Connection updateCheckFailedConn_;
+  QStringList recentFiles_;
+
+  TitleBar *titleBar_ = nullptr;
+  Dock *dock_ = nullptr;
+  Sidebar *sidebar_ = nullptr;
+  HomeView *home_ = nullptr;
+  QStackedWidget *pages_ = nullptr;
+  QWidget *taskView_ = nullptr;
+  QLabel *taskTitle_ = nullptr;
+  QLabel *taskSub_ = nullptr;
+  PillButton *projectChip_ = nullptr;
+  PillButton *goalPill_ = nullptr;
+  IconButton *pinButton_ = nullptr;
+  ThreadView *thread_ = nullptr;
+  Composer *taskComposer_ = nullptr;
+  QWidget *goalBar_ = nullptr;
+  QLabel *goalPhase_ = nullptr;
+  QLabel *goalObjective_ = nullptr;
+  IconButton *goalToggle_ = nullptr;
+  ContextPanel *context_ = nullptr;
+  ToastHost *toasts_ = nullptr;
+  QWidget *boot_ = nullptr;
+  QWidget *statusBar_ = nullptr;
+  QWidget *contextRail_ = nullptr;
+  void positionContextRail();
+  void openContextPopover();
+  void showBranchInfo(QWidget *anchorWidget = nullptr);
+  void showProjectMenu(QWidget *anchor);
+  void showProjectMenuAt(const QPoint &topLeft);
+  void showProjectMenuRect(const QRect &anchorRect);
+  void showProfileMenu(QWidget *anchor);
+  void showChangesPopover();
+  void editGoalPrompt();
+  void clearActiveSession();
+  void clearSession(const QString &sessionId);
+  QWidget *terminal_ = nullptr;
+  PreviewPanel *preview_ = nullptr;
+  QStringList viewHistory_;
+  int viewHistoryIndex_ = -1;
+  bool navigatingHistory_ = false;
+  double uiZoom_ = 1.0;
+  QString resumedSessionId_;
+  UsageService *usageService_ = nullptr;
+  class QTimer *liveStatsTimer_ = nullptr;
+  class QNetworkAccessManager *modelsNam_ = nullptr;
+  QHash<QString, QPair<qint64, QStringList>> detectedCache_;
+  QHash<QString, int> agentPreviewTabs_;
+  int agentPreviewCounter_ = 0;
+  Updater *updater_ = nullptr;
+  McpManager *mcp_ = nullptr;
+};
+
+} // namespace lazycoder

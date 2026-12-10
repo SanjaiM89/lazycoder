@@ -1,0 +1,112 @@
+// Design tokens measured from the shipped Qoder 0.6.2 client and carried over
+// from the Electron reconstruction's stylesheet. Every colour used by the Qt
+// UI comes from here - no widget hard-codes a palette value.
+#pragma once
+
+#include <QColor>
+#include <QFont>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+namespace lazycoder {
+
+struct Theme {
+  QString name = QStringLiteral("forest-dark");
+  bool dark = true;
+
+  QColor bgLayout;
+  QColor bgContainer;
+  QColor bgBase;
+  QColor bgElevated;
+  QColor bgSubtle;
+  QColor bgMuted;
+  QColor bgInset;
+  QColor bgHover;
+  QColor bgActive;
+
+  QColor textPrimary;
+  QColor textSecondary;
+  QColor textTertiary;
+  QColor textMuted;
+  QColor textInverse;
+
+  QColor border;
+  QColor borderSecondary;
+  QColor borderTertiary;
+  QColor borderStrong;
+
+  QColor primary;
+  QColor primaryHover;
+  QColor primaryActive;
+  QColor primarySoft;
+  QColor primarySofter;
+  QColor primaryFg;
+
+  QColor accent;
+  QColor danger;
+  QColor dangerSoft;
+  QColor warning;
+  QColor warningSoft;
+  QColor success;
+  QColor successSoft;
+  QColor info;
+  QColor infoSoft;
+
+  QColor codeBg;
+  QColor selection;
+  QColor scrollbar;
+  QColor heroTint;
+  QColor statusBg;
+  QColor fillSecondary;
+  QColor fillTertiary;
+  QColor shadowSm;
+  QColor shadowMd;
+  QColor shadowLg;
+
+  static Theme forestLight();
+  static Theme forestDark();
+  static Theme byName(const QString &name);
+  static QStringList names();
+
+  // Alpha-composited helper used for hover washes and glows.
+  QColor alpha(const QColor &color, qreal opacity) const;
+};
+
+// Fonts: Inter is the design font when present, with the same fallback order
+// the original stylesheet uses.
+QFont uiFont(qreal pixelSize = 13, int weight = QFont::Normal, bool italic = false);
+QFont displayFont(qreal pixelSize = 42, int weight = QFont::Medium);
+QFont codeFont(qreal pixelSize = 12);
+
+// Window zoom (Ctrl+= / Ctrl+- / Ctrl+0): scales every uiFont/codeFont size.
+void setUiFontScale(qreal scale);
+qreal uiFontScale();
+
+// Settings -> animations toggle (.no-motion in the shipped stylesheet).
+void setUiAnimationsEnabled(bool enabled);
+bool uiAnimationsEnabled();
+
+// Applies the theme to the QApplication palette so native menus and dialogs
+// follow the same colours as the custom-painted widgets.
+void applyApplicationPalette(const Theme &theme);
+
+// Process-wide current theme; widgets repaint on changed().
+class ThemeManager : public QObject {
+  Q_OBJECT
+public:
+  static ThemeManager &instance();
+  const Theme &theme() const { return theme_; }
+  void setTheme(const QString &name);
+  void refresh(); // re-emit changed() without switching theme (zoom repaint)
+  bool isDark() const { return theme_.dark; }
+
+signals:
+  void changed();
+
+private:
+  explicit ThemeManager(QObject *parent = nullptr);
+  Theme theme_ = Theme::forestDark();
+};
+
+} // namespace lazycoder

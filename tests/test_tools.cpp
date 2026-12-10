@@ -1,0 +1,194 @@
+#include "agent/tools.h"
+
+#include <QtTest>
+#include <QTemporaryDir>
+
+using namespace lazycoder;
+
+class TestTools : public QObject {
+  Q_OBJECT
+private:
+  QTemporaryDir dir;
+  ToolContext context;
+
+  ToolResult call(const QString &name, const QJsonObject &args)
+  {
+    return ToolRegistry(context).execute(name, args);
+  }
+
+  QString write(const QString &path, const QString &content)
+  {
+    QDir().mkpath(QFileInfo(dir.path() + QLatin1Char('/') + path).absolutePath());
+    QFile file(dir.path() + QLatin1Char('/') + path);
+    if (!file.open(QIODevice::WriteOnly)) return {};
+    file.write(content.toUtf8());
+    return file.fileName();
+  }
+
+private slots:
+  void init()
+  {
+    context = ToolContext{};
+    context.workspaceRoot = dir.path();
+    context.allowRead = true;
+    context.allowWrite = true;
+    context.allowCommands = true;
+  }
+
+  void resolveInsideConfinesToRoot()
+  {
+    const QString root = QStringLiteral("/a/b");
+    QCOMPARE(ToolRegistry::resolveInside(root, QStringLiteral("c.txt")), QStringLiteral("/a/b/c.txt"));
+    QCOMPARE(ToolRegistry::resolveInside(root, QStringLiteral("sub/../c.txt")), QStringLiteral("/a/b/c.txt"));
+    QCOMPARE(ToolRegistry::resolveInside(root, QStringLiteral("/a/b/c.txt")), QStringLiteral("/a/b/c.txt"));
+    QVERIFY(ToolRegistry::resolveInside(root, QStringLiteral("../x")).isEmpty());
+    QVERIFY(ToolRegistry::resolveInside(root, QStringLiteral("/a/bc/x")).isEmpty());
+    QVERIFY(ToolRegistry::resolveInside(root, QStringLiteral("/etc/passwd")).isEmpty());
+  }
+
+  void readsFilesWithLineNumbers()
+  {
+    write(QStringLiteral("a.txt"), QStringLiteral("alpha\nbeta\ngamma"));
+    const ToolResult result = call(QStringLiteral("read_file"),
+                                   {{QStringLiteral("path"), QStringLiteral("a.txt")},
+                                    {QStringLiteral("offset"), 2}});
+    QVERIFY(result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("2\tbeta")));
+    QVERIFY(result.output.contains(QStringLiteral("3\tgamma")));
+    QVERIFY(!result.output.contains(QStringLiteral("1\talpha")));
+  }
+
+  void refusesPathsOutsideTheProject()
+  {
+    const ToolResult result = call(QStringLiteral("read_file"),
+                                   {{QStringLiteral("path"), QStringLiteral("../../etc/passwd")}});
+    QVERIFY(!result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("outside")));
+  }
+
+  void writesAndEditsWithChangeRecords()
+  {
+    const ToolResult created = call(QStringLiteral("write_file"),
+                                    {{QStringLiteral("path"), QStringLiteral("sub/new.txt")},
+                                     {QStringLiteral("content"), QStringLiteral("one two one")}});
+    QVERIFY(created.ok);
+    QCOMPARE(created.data.value(QStringLiteral("change")).toObject().value(QStringLiteral("path")).toString(),
+             QStringLiteral("sub/new.txt"));
+    QFile file(dir.path() + QStringLiteral("/sub/new.txt"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(file.readAll()), QStringLiteral("one two one"));
+    file.close();
+
+    // Ambiguous without replace_all.
+    ToolResult edited = call(QStringLiteral("edit_file"),
+                             {{QStringLiteral("path"), QStringLiteral("sub/new.txt")},
+                              {QStringLiteral("old_string"), QStringLiteral("one")},
+                              {QStringLiteral("new_string"), QStringLiteral("1")}});
+    QVERIFY(!edited.ok);
+    QVERIFY(edited.output.contains(QStringLiteral("2 times")));
+
+    edited = call(QStringLiteral("edit_file"),
+                  {{QStringLiteral("path"), QStringLiteral("sub/new.txt")},
+                   {QStringLiteral("old_string"), QStringLiteral("one")},
+                   {QStringLiteral("new_string"), QStringLiteral("1")},
+                   {QStringLiteral("replace_all"), true}});
+    QVERIFY(edited.ok);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(file.readAll()), QStringLiteral("1 two 1"));
+  }
+
+  void permissionsGateTools()
+  {
+    context.allowWrite = false;
+    const ToolResult result = call(QStringLiteral("write_file"),
+                                   {{QStringLiteral("path"), QStringLiteral("x.txt")},
+                                    {QStringLiteral("content"), QStringLiteral("x")}});
+    QVERIFY(!result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("Permissions")));
+
+    context.allowCommands = false;
+    QVERIFY(!call(QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("true")}}).ok);
+  }
+
+  void listsGlobsAndSearches()
+  {
+    write(QStringLiteral("src/a.cpp"), QStringLiteral("int main() { return 0; }\n// needle here\n"));
+    write(QStringLiteral("src/b.txt"), QStringLiteral("needle in text\n"));
+    write(QStringLiteral("docs/c.md"), QStringLiteral("nothing\n"));
+
+    const ToolResult listing = call(QStringLiteral("list_directory"), {});
+    QVERIFY(listing.ok);
+    QVERIFY(listing.output.contains(QStringLiteral("[dir] src")));
+
+    const ToolResult glob = call(QStringLiteral("glob_files"),
+                                 {{QStringLiteral("pattern"), QStringLiteral("src/**/*.cpp")}});
+    QVERIFY(glob.ok);
+    QVERIFY(glob.output.contains(QStringLiteral("src/a.cpp")));
+    QVERIFY(!glob.output.contains(QStringLiteral("src/b.txt")));
+
+    const ToolResult search = call(QStringLiteral("search_files"),
+                                   {{QStringLiteral("pattern"), QStringLiteral("needle")}});
+    QVERIFY(search.ok);
+    QVERIFY(search.output.contains(QStringLiteral("src/a.cpp:2:")));
+    QVERIFY(search.output.contains(QStringLiteral("src/b.txt:1:")));
+    QVERIFY(!search.output.contains(QStringLiteral("docs/c.md")));
+
+    const ToolResult filtered = call(QStringLiteral("search_files"),
+                                     {{QStringLiteral("pattern"), QStringLiteral("needle")},
+                                      {QStringLiteral("include"), QStringLiteral("*.txt")}});
+    QVERIFY(filtered.ok);
+    QVERIFY(!filtered.output.contains(QStringLiteral("a.cpp")));
+  }
+
+  void runsCommandsInTheWorkspace()
+  {
+    const ToolResult result = call(QStringLiteral("run_command"),
+                                   {{QStringLiteral("command"), QStringLiteral("pwd && echo hello")}});
+    QVERIFY(result.ok);
+    QVERIFY(result.output.contains(QDir::cleanPath(dir.path())));
+    QVERIFY(result.output.contains(QStringLiteral("hello")));
+    QVERIFY(result.output.contains(QStringLiteral("[exit 0]")));
+  }
+
+  void cancellationStopsTools()
+  {
+    auto flag = std::make_shared<std::atomic_bool>(true);
+    context.cancelled = flag;
+    const ToolResult result = call(QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("sleep 5")}});
+    QVERIFY(!result.ok);
+    QCOMPARE(result.output, QStringLiteral("Cancelled"));
+  }
+
+  void schemasAreWellFormed()
+  {
+    const QVector<ToolSchema> schemas = ToolRegistry::schemas();
+    QVERIFY(schemas.size() >= 10);
+    for (const ToolSchema &schema : schemas) {
+      QVERIFY(ToolRegistry::known(schema.name));
+      QVERIFY(!schema.description.isEmpty());
+      QCOMPARE(schema.parameters.value(QStringLiteral("type")).toString(), QStringLiteral("object"));
+    }
+  }
+
+  void goalToolsReportData()
+  {
+    const ToolResult set = call(QStringLiteral("set_goal"), {{QStringLiteral("objective"), QStringLiteral("Do the thing")}});
+    QVERIFY(set.ok);
+    QCOMPARE(set.data.value(QStringLiteral("goalCreate")).toObject().value(QStringLiteral("objective")).toString(),
+             QStringLiteral("Do the thing"));
+    context.goal.hasGoal = true;
+    context.goal.phase = QStringLiteral("active");
+    context.goal.objective = QStringLiteral("Do the thing");
+    context.goal.roundsStarted = 1;
+    context.goal.maxRounds = 8;
+    const ToolResult update = call(QStringLiteral("update_goal"),
+                                   {{QStringLiteral("phase"), QStringLiteral("complete")},
+                                    {QStringLiteral("summary"), QStringLiteral("done")}});
+    QVERIFY(update.ok);
+    QCOMPARE(update.data.value(QStringLiteral("goalUpdate")).toObject().value(QStringLiteral("action")).toString(),
+             QStringLiteral("complete"));
+  }
+};
+
+QTEST_MAIN(TestTools)
+#include "test_tools.moc"
