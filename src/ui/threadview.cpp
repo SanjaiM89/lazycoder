@@ -1439,6 +1439,51 @@ private:
 
 
 
+// Visible marker for an automatic goal continuation round (stored with
+// extra.goalRound): explains why a new turn started with no user prompt.
+class GoalRoundRow : public QWidget {
+public:
+  explicit GoalRoundRow(const Message &message, QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 10, 0, 10);
+    layout->setSpacing(8);
+    layout->addStretch(1);
+    auto *icon = new QLabel(this);
+    icon->setPixmap(iconPixmap(QStringLiteral("target"), 13, theme().alpha(theme().textMuted, 0.8),
+                               devicePixelRatioF()));
+    icon->setFixedSize(16, 16);
+    icon->setAlignment(Qt::AlignCenter);
+    layout->addWidget(icon);
+    const int round = int(message.extra.value(QStringLiteral("roundsStarted")).toDouble());
+    const int maxRounds = int(message.extra.value(QStringLiteral("maxRounds")).toDouble());
+    labelFull_ = QStringLiteral("Goal round %1/%2 \u2014 continuing: %3")
+                     .arg(round)
+                     .arg(maxRounds)
+                     .arg(message.extra.value(QStringLiteral("objective")).toString());
+    label_ = makeTextLabel(labelFull_, 11.5, theme().textMuted, this);
+    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    label_->setToolTip(labelFull_);
+    label_->installEventFilter(this);
+    layout->addWidget(label_);
+    layout->addStretch(1);
+  }
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+private:
+  QLabel *label_ = nullptr;
+  QString labelFull_;
+};
+
 class UserBubble : public QWidget {
 public:
   explicit UserBubble(const Message &message, QWidget *parent = nullptr) : QWidget(parent), content_(message.content)
@@ -1856,6 +1901,9 @@ public:
     thinking_->setRunning(false);
     worked_->setElapsed(nowMs() - startedAt_);
     footer_->setActions(!content_.isEmpty(), false);
+    // A round that produced nothing visible (e.g. marker-only goal reply)
+    // must not leave a bare "Worked for Ns" stub behind.
+    if (content_.trimmed().isEmpty() && tools_.isEmpty()) hide();
   }
 
   void fail(const QString &error)
@@ -2018,6 +2066,11 @@ void ThreadView::addUserMessage(const Message &message)
     layout_->insertWidget(layout_->count() - 1, row);
     return;
   }
+  if (message.extra.value(QStringLiteral("goalRound")).toBool()) {
+    auto *row = new GoalRoundRow(message, content_);
+    layout_->insertWidget(layout_->count() - 1, row);
+    return;
+  }
   auto *bubble = new UserBubble(message, content_);
   bubble->onCopy = [this](const QString &text) { emit copyRequested(text); };
   auto *row = new QWidget(content_);
@@ -2031,6 +2084,15 @@ void ThreadView::addUserMessage(const Message &message)
 
 void ThreadView::addAssistantMessage(const Message &message)
 {
+  // Marker-only/empty rounds render nothing instead of a stray stub.
+  bool hasPartText = false;
+  for (const QJsonValue &part : message.parts) {
+    if (!part.toObject().value(QStringLiteral("text")).toString().trimmed().isEmpty()) hasPartText = true;
+  }
+  if (message.content.trimmed().isEmpty() && message.reasoning.trimmed().isEmpty()
+      && message.toolCalls.isEmpty() && message.error.isEmpty() && !hasPartText) {
+    return;
+  }
   auto *view = new AssistantMessage(content_);
   view->onCopy = [this](const QString &text) { emit copyRequested(text); };
   view->onRetry = [this] { emit retryRequested(); };

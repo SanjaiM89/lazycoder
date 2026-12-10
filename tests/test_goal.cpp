@@ -46,6 +46,21 @@ private slots:
     QCOMPARE(gate.flush(), QStringLiteral("short"));
   }
 
+  void stripsCompleteMarker()
+  {
+    QString done = QStringLiteral("All mapped.\n\nGOAL_COMPLETE");
+    QVERIFY(stripGoalCompleteMarker(done));
+    QCOMPARE(done, QStringLiteral("All mapped."));
+
+    QString only = QStringLiteral("GOAL_COMPLETE");
+    QVERIFY(stripGoalCompleteMarker(only));
+    QVERIFY(only.isEmpty());
+
+    QString plain = QStringLiteral("No marker here");
+    QVERIFY(!stripGoalCompleteMarker(plain));
+    QCOMPARE(plain, QStringLiteral("No marker here"));
+  }
+
   void stripsLeadingMarker()
   {
     QCOMPARE(stripGoalMarker(QStringLiteral("GOAL: do it\nActual text")), QStringLiteral("Actual text"));

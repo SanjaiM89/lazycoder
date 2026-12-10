@@ -86,4 +86,13 @@ QString stripGoalMarker(const QString &text)
   return result;
 }
 
+bool stripGoalCompleteMarker(QString &content)
+{
+  static const QRegularExpression marker(QStringLiteral("(^|\\n)[ \\t]*GOAL_COMPLETE\\b[^\\n]*"));
+  const QRegularExpressionMatch match = marker.match(content);
+  if (!match.hasMatch()) return false;
+  content = (content.left(match.capturedStart()) + content.mid(match.capturedEnd())).trimmed();
+  return true;
+}
+
 } // namespace lazycoder
