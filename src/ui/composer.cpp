@@ -414,8 +414,17 @@ public:
   {
     entries = std::move(next);
     selected = 0;
-    setFixedHeight(entries.isEmpty() ? 0 : entries.size() * 28 + 10);
+    setFixedHeight(entries.isEmpty() ? 0 : qMin(entries.size(), kMaxVisible) * 28 + 10);
     update();
+  }
+
+  static constexpr int kMaxVisible = 8;
+
+  // First row painted: keep the selection inside the capped window.
+  int firstVisible() const
+  {
+    if (entries.size() <= kMaxVisible) return 0;
+    return qBound(0, selected - kMaxVisible + 1, entries.size() - kMaxVisible);
   }
 
   void moveSelection(int delta)
@@ -440,8 +449,11 @@ protected:
     painter.setPen(QPen(t.borderTertiary, 1));
     painter.setBrush(t.bgElevated);
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
-    for (int i = 0; i < entries.size(); ++i) {
-      const QRectF row(5, 5 + i * 28, width() - 10, 28);
+    const int first = firstVisible();
+    const int visible = qMin(entries.size() - first, kMaxVisible);
+    for (int v = 0; v < visible; ++v) {
+      const int i = first + v;
+      const QRectF row(5, 5 + v * 28, width() - 10, 28);
       if (i == selected) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(t.bgHover);
@@ -458,7 +470,7 @@ protected:
 
   void mousePressEvent(QMouseEvent *event) override
   {
-    const int index = int((event->position().y() - 5) / 28);
+    const int index = firstVisible() + int((event->position().y() - 5) / 28);
     if (index >= 0 && index < entries.size() && onChosen) onChosen(entries[index].command);
   }
 };
@@ -584,7 +596,8 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   slash_ = slash;
   slash->hide();
   slash->onChosen = [this](const QString &command) { applyCommand(command); };
-  layout->addWidget(slash);
+  // Floating overlay above the input (not in the layout): positioning in
+  // updateSlashMenu keeps the composer card size stable while typing "/".
 
   auto *input = new ComposerInput(this);
   input_ = input;
@@ -1849,6 +1862,7 @@ void Composer::resizeEvent(QResizeEvent *event)
   QWidget::resizeEvent(event);
   // Rewrap when the width changes, then resize to the wrapped content.
   grow();
+  if (slash_ && slash_->isVisible()) updateSlashMenu();
 }
 
 void Composer::paintEvent(QPaintEvent *)
@@ -1917,7 +1931,12 @@ void Composer::updateSlashMenu()
     return;
   }
   slash->setEntries(filtered);
+  // Overlay directly above the input, same width, clamped inside the composer.
+  slash->setFixedWidth(qMax(180, input_->width()));
+  const int y = qMax(0, input_->y() - slash->height() - 6);
+  slash->move(input_->x(), y);
   slash->show();
+  slash->raise();
 }
 
 void Composer::applyCommand(const QString &command)

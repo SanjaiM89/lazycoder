@@ -61,6 +61,17 @@ private slots:
     QCOMPARE(plain, QStringLiteral("No marker here"));
   }
 
+  void blockedCodeDerivation()
+  {
+    QCOMPARE(goalBlockedCode(QStringLiteral("round-limit: reached 8 rounds.")),
+             QStringLiteral("round-limit"));
+    QCOMPARE(goalBlockedCode(QStringLiteral("queue-failed: could not start.")),
+             QStringLiteral("queue-failed"));
+    QCOMPARE(goalBlockedCode(QStringLiteral("The API is down and nothing works")),
+             QStringLiteral("model-reported"));
+    QCOMPARE(goalBlockedCode(QStringLiteral("Blocked.")), QStringLiteral("model-reported"));
+  }
+
   void stripsLeadingMarker()
   {
     QCOMPARE(stripGoalMarker(QStringLiteral("GOAL: do it\nActual text")), QStringLiteral("Actual text"));

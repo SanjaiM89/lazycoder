@@ -70,9 +70,13 @@ struct Change {
 
 struct Goal {
   QString id;
+  // Compare-and-set fence (DSH GoalRef.revision): incremented by the store
+  // on every mutation so a stale model view can never update blindly.
+  int revision = 1;
   QString objective;
   QString phase = QStringLiteral("active"); // active | paused | blocked | complete
-  QString blockedReason;
+  QString blockedCode;     // machine code while blocked (e.g. "round-limit"), else empty
+  QString blockedReason;   // human explanation while blocked
   QString completionSummary;
   int maxRounds = 8;
   int roundsStarted = 0;

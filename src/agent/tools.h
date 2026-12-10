@@ -29,6 +29,8 @@ struct ToolResult {
 struct GoalSnapshot {
   bool hasGoal = false;
   QString id;
+  int revision = 0; // CAS fence; 0 = unknown (legacy contexts)
+  bool armed = false; // process-local auto-continuation eligibility (DSH activation)
   QString objective;
   QString phase;
   int roundsStarted = 0;
@@ -47,6 +49,11 @@ struct ToolContext {
   std::shared_ptr<std::atomic_bool> cancelled;
   QProcessEnvironment extraEnvironment;
   GoalSnapshot goal;
+  // Goal authority (DSH tool-goal): create/edit/pause/resume need a direct
+  // human turn; complete/blocked are also allowed in continuation rounds.
+  bool isDirectHuman = true;
+  int goalBlockedAfterRounds = 3;
+  int subagentDepth = 0; // delegation depth of the calling turn
   // Browser preview RPC (AgentLoop installs a handler bound to the panel).
   std::function<ToolResult(const QString &name, const QJsonObject &arguments)> previewHandler;
 };
@@ -62,6 +69,10 @@ public:
   // The goal_complete schema is only offered while a goal is active
   // (chat.js runAgent appends GOAL_TOOL conditionally).
   static ToolSchema goalCompleteSchema();
+  // Foreground subagent delegation (AgentLoop executes it as a child turn;
+  // the registry only holds the safety-net stub). Offered by the loop only
+  // when subagents are enabled and depth allows.
+  static ToolSchema taskSchema();
   static bool known(const QString &name);
 
   ToolResult execute(const QString &name, const QJsonObject &arguments) const;

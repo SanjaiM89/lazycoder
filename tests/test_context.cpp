@@ -1,6 +1,7 @@
 #include "agent/context.h"
 
 #include <QtTest>
+#include <QJsonDocument>
 
 using namespace lazycoder;
 
@@ -115,6 +116,88 @@ private slots:
   void tokenEstimateGrowsWithText()
   {
     QVERIFY(estimateTokens(QString(400, QLatin1Char('x'))) > estimateTokens(QStringLiteral("x")));
+  }
+
+  void thresholdFollowsModelWindow()
+  {
+    // Unknown window keeps the legacy 150k policy.
+    QCOMPARE(autoCompactThresholdTokens(0), AUTO_COMPACT_AT_TOKENS);
+    // 32k window: 80% = 26214 (headroom would go negative, ratio wins).
+    QCOMPARE(autoCompactThresholdTokens(32768), 26214);
+    // 1M window: 80% ratio (800k) is below the headroom cap (934464); min wins.
+    QCOMPARE(autoCompactThresholdTokens(1000000), 800000);
+
+    QVector<Message> many(10);
+    for (Message &message : many) {
+      message.role = QStringLiteral("user");
+      message.content = QString(40000, QLatin1Char('x')); // ~10k tokens each, 100k total
+    }
+    QVERIFY(!shouldAutoCompact(many)); // below legacy 150k
+    QVERIFY(shouldAutoCompact(many, 32768)); // way over a 32k window's 25.6k threshold
+    QVERIFY(!shouldAutoCompact(many, 1000000));
+  }
+
+  void parsesContextLimitsFromCatalog()
+  {
+    const QJsonObject catalog = QJsonDocument::fromJson(
+        QByteArrayLiteral(R"JSON({
+          "opencode": {"models": {
+            "muse-ember-1.1-free": {"limit": {"context": 128000, "output": 8192}},
+            "no-limit": {}
+          }},
+          "openai": {"models": {
+            "gpt-5": {"limit": {"context": 400000}}
+          }}
+        })JSON"))
+                                      .object();
+    const auto limits = parseModelContextLimits(catalog);
+    QCOMPARE(limits.value(QStringLiteral("opencode/muse-ember-1.1-free")), 128000);
+    QCOMPARE(limits.value(QStringLiteral("muse-ember-1.1-free")), 128000);
+    QCOMPARE(limits.value(QStringLiteral("gpt-5")), 400000);
+    QVERIFY(!limits.contains(QStringLiteral("no-limit")));
+  }
+
+  void transcriptIncludesToolCallsAndResults()
+  {
+    QVector<Message> messages(2);
+    messages[0].role = QStringLiteral("user");
+    messages[0].content = QStringLiteral("fix the build");
+    messages[1].role = QStringLiteral("assistant");
+    messages[1].content = QStringLiteral("running tests");
+    ToolCall call;
+    call.id = QStringLiteral("t1");
+    call.name = QStringLiteral("run_command");
+    call.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("make test")}};
+    call.output = QStringLiteral("BUILD FAILED: undefined reference to foo");
+    call.status = QStringLiteral("failed");
+    messages[1].toolCalls.append(call);
+
+    const QString transcript = compactionTranscript(messages);
+    QVERIFY(transcript.contains(QStringLiteral("fix the build")));
+    QVERIFY(transcript.contains(QStringLiteral("run_command")));
+    QVERIFY(transcript.contains(QStringLiteral("BUILD FAILED"))); // tool result survives summarization
+    QVERIFY(transcript.contains(QStringLiteral("Tool error")));
+  }
+
+  void pruneClearsOldToolOutputsKeepsRecent()
+  {
+    QVector<Message> messages;
+    for (int turn = 0; turn < 4; ++turn) {
+      Message user;
+      user.role = QStringLiteral("user");
+      user.content = QStringLiteral("turn %1").arg(turn);
+      messages.append(user);
+      Message assistant;
+      assistant.role = QStringLiteral("assistant");
+      ToolCall call;
+      call.output = QString(5000, QLatin1Char('y'));
+      assistant.toolCalls.append(call);
+      messages.append(assistant);
+    }
+    const int cleared = pruneOldToolOutputs(messages, 2, 2000);
+    QCOMPARE(cleared, 2); // turns 0-1 pruned, last two turns protected
+    QCOMPARE(messages[1].toolCalls.first().output, QStringLiteral("[Old tool result content cleared]"));
+    QCOMPARE(messages[7].toolCalls.first().output.size(), 5000);
   }
 };
 
