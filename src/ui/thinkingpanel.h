@@ -93,6 +93,7 @@ private:
   Orb *orb_ = nullptr;
   QLabel *title_ = nullptr;
   QLabel *time_ = nullptr;
+  QWidget *waitingRow_ = nullptr; // T3 Thinking row while no step has arrived yet
   QTimer *timer_ = nullptr;
   QWidget *stepsHost_ = nullptr;
   QVBoxLayout *stepsLayout_ = nullptr;
@@ -104,6 +105,7 @@ private:
   QWidget *toolsHead_ = nullptr;
   bool toolsOpen_ = false; // completed history folded; only the live tail row shows
   bool running_ = false;
+  bool hasSteps_ = false;
   qint64 elapsed_ = 0;
 };
 
