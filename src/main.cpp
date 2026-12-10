@@ -1,0 +1,110 @@
+#include "core/paths.h"
+#include "core/settings.h"
+#include "core/theme.h"
+#include "ui/authwindow.h"
+#include "ui/icons.h"
+#include "agent/mcpbridge.h"
+#include "ui/mainwindow.h"
+#include <cstdio>
+#include "ui/composer.h"
+
+#include <QAbstractButton>
+
+#include <QApplication>
+#include <QCoreApplication>
+
+#include <signal.h>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QTimer>
+
+int main(int argc, char *argv[])
+{
+  signal(SIGPIPE, SIG_IGN); // QProcess children must not kill the app on EPIPE
+  for (int i = 1; i < argc; ++i) {
+    if (QString::fromUtf8(argv[i]) == QStringLiteral("--mcp-bridge")) {
+      QCoreApplication bridgeApp(argc, argv);
+      return lazycoder::runMcpBridgeClient();
+    }
+  }
+    QApplication app(argc, argv);
+  QApplication::setApplicationName(QStringLiteral("Qoder"));
+  QApplication::setApplicationDisplayName(QStringLiteral("Qoder"));
+  QApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
+  QApplication::setOrganizationName(QStringLiteral("Qoder"));
+  // Keep the lazycoder desktop entry so an installed Qoder package is not
+  // overwritten; only the visible product name changes.
+  QApplication::setDesktopFileName(QStringLiteral("lazycoder"));
+  QApplication::setWindowIcon(lazycoder::appIcon());
+  QApplication::setFont(lazycoder::uiFont(13));
+
+  QCommandLineParser parser;
+  parser.setApplicationDescription(QStringLiteral("Qoder - agent workbench for human and AI software teams"));
+  parser.addHelpOption();
+  parser.addVersionOption();
+  QCommandLineOption workspaceOption(
+      QStringList{QStringLiteral("w"), QStringLiteral("workspace")},
+      QStringLiteral("Project folder to open"), QStringLiteral("path"));
+  parser.addOption(workspaceOption);
+  parser.process(app);
+
+  // The shipped client opens on its signed-out welcome window. The native
+  // build does the same until a model endpoint has been connected once.
+  const QString screenshot = qEnvironmentVariable("LAZYCODER_SCREENSHOT");
+  lazycoder::AppSettings settings = lazycoder::AppSettings::load(lazycoder::paths::settingsFile());
+  // The saved proxy applies to every request of this run.
+  lazycoder::applyProxy(settings);
+  const QString authShot = qEnvironmentVariable("LAZYCODER_AUTH_SCREENSHOT");
+  if (!authShot.isEmpty()) {
+    lazycoder::AuthWindow auth(&settings);
+    // Render one of the three ported card states for the screenshot check.
+    // LAZYCODER_AUTH_STATE=notice renders the sign-in notice dialog.
+    const QString state = qEnvironmentVariable("LAZYCODER_AUTH_STATE");
+    if (state == QStringLiteral("notice")) auth.showNotice(true);
+    auth.show();
+    QTimer::singleShot(400, &app, [&auth, authShot] {
+      auth.grab().save(authShot);
+      QApplication::quit();
+    });
+    return app.exec();
+  }
+  if (!settings.signedIn && screenshot.isEmpty()) {
+    lazycoder::AuthWindow auth(&settings);
+    if (auth.exec() != QDialog::Accepted) return 0;
+    settings.signedIn = true;
+    settings.save(lazycoder::paths::settingsFile());
+  }
+
+  lazycoder::MainWindow window(parser.value(workspaceOption));
+  window.show();
+  // Debug aid: LAZYCODER_SCREENSHOT=<file> renders the window once and exits.
+  // LAZYCODER_SCREENSHOT_TAB=general|models|permissions|secrets|about opens
+  // the settings overlay first so its layout can be captured too.
+  const QString screenshotSession = qEnvironmentVariable("LAZYCODER_SCREENSHOT_SESSION");
+  if (!screenshotSession.isEmpty()) {
+    QTimer::singleShot(300, &window, [&window, screenshotSession] {
+      window.openTask(screenshotSession);
+    });
+  }
+  const QString settingsTab = qEnvironmentVariable("LAZYCODER_SCREENSHOT_TAB");
+  if (!settingsTab.isEmpty()) {
+    QTimer::singleShot(300, &window, [&window, settingsTab] {
+      window.openSettingsTab(settingsTab);
+    });
+  }
+  if (qEnvironmentVariableIsSet("LAZYCODER_OPEN_PICKER")) {
+    QTimer::singleShot(800, &window, [&window] {
+      if (auto *composer = window.findChild<lazycoder::Composer *>()) composer->showModelPopover();
+    });
+  }
+  if (qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT_USAGE")) {
+    QTimer::singleShot(400, &window, [&window] { window.openUsage(); });
+  }
+  if (!screenshot.isEmpty()) {
+    QTimer::singleShot(1600, &app, [&window, screenshot] {
+      window.grab().save(screenshot);
+      QApplication::quit();
+    });
+  }
+  return app.exec();
+}

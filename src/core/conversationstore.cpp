@@ -1,0 +1,579 @@
+#include "core/conversationstore.h"
+
+#include "core/paths.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QUuid>
+
+#include <algorithm>
+
+namespace lazycoder {
+
+namespace {
+void appendMergedPart(QJsonArray &parts, const QString &type, const QString &delta)
+{
+  if (delta.isEmpty()) return;
+  if (!parts.isEmpty()
+      && parts.last().toObject().value(QStringLiteral("type")).toString() == type) {
+    QJsonObject part = parts.last().toObject();
+    part[QStringLiteral("text")] = part.value(QStringLiteral("text")).toString() + delta;
+    parts[parts.size() - 1] = part;
+  } else {
+    parts.append(QJsonObject{{QStringLiteral("type"), type}, {QStringLiteral("text"), delta}});
+  }
+}
+} // namespace
+
+void appendMessageTextPart(QJsonArray &parts, const QString &delta)
+{
+  appendMergedPart(parts, QStringLiteral("text"), delta);
+}
+
+void appendMessageReasoningPart(QJsonArray &parts, const QString &delta)
+{
+  appendMergedPart(parts, QStringLiteral("reasoning"), delta);
+}
+
+void appendMessageToolPart(QJsonArray &parts, const QString &toolId)
+{
+  parts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")},
+                           {QStringLiteral("id"), toolId}});
+}
+
+void appendMessageRetryPart(QJsonArray &parts, int attempt, const QString &message, qint64 delayMs)
+{
+  QJsonObject part{{QStringLiteral("type"), QStringLiteral("retry")},
+                   {QStringLiteral("attempt"), double(attempt)},
+                   {QStringLiteral("message"), message}};
+  if (delayMs > 0) part[QStringLiteral("delayMs")] = double(delayMs);
+  parts.append(part);
+}
+
+namespace {
+
+constexpr int kMaxSessions = 200;
+constexpr int kMaxMessages = 1000;
+constexpr int kMaxTitle = 60;
+
+qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+
+QString titleFrom(const QString &content)
+{
+  const QString clean = content.simplified();
+  return clean.left(kMaxTitle);
+}
+
+} // namespace
+
+// ----------------------------------------------------------------- ToolCall
+QJsonObject ToolCall::toJson() const
+{
+  QJsonObject obj = extra;
+  obj[QStringLiteral("id")] = id;
+  obj[QStringLiteral("name")] = name;
+  obj[QStringLiteral("input")] = input;
+  obj[QStringLiteral("output")] = output;
+  obj[QStringLiteral("status")] = status;
+  if (startedAt) obj[QStringLiteral("startedAt")] = double(startedAt);
+  if (finishedAt) obj[QStringLiteral("finishedAt")] = double(finishedAt);
+  return obj;
+}
+
+ToolCall ToolCall::fromJson(const QJsonObject &obj)
+{
+  ToolCall call;
+  call.extra = obj;
+  call.id = obj.value(QStringLiteral("id")).toString();
+  call.name = obj.value(QStringLiteral("name")).toString();
+  call.input = obj.value(QStringLiteral("input")).toObject();
+  call.output = obj.value(QStringLiteral("output")).toString();
+  call.status = obj.value(QStringLiteral("status")).toString(QStringLiteral("running"));
+  call.startedAt = qint64(obj.value(QStringLiteral("startedAt")).toDouble());
+  call.finishedAt = qint64(obj.value(QStringLiteral("finishedAt")).toDouble());
+  call.extra.remove(QStringLiteral("id"));
+  call.extra.remove(QStringLiteral("name"));
+  call.extra.remove(QStringLiteral("input"));
+  call.extra.remove(QStringLiteral("output"));
+  call.extra.remove(QStringLiteral("status"));
+  call.extra.remove(QStringLiteral("startedAt"));
+  call.extra.remove(QStringLiteral("finishedAt"));
+  return call;
+}
+
+// ------------------------------------------------------------------ Message
+QJsonObject Message::toJson() const
+{
+  QJsonObject obj = extra;
+  obj[QStringLiteral("id")] = id;
+  obj[QStringLiteral("role")] = role;
+  obj[QStringLiteral("content")] = content;
+  obj[QStringLiteral("createdAt")] = double(createdAt);
+  if (!reasoning.isEmpty()) obj[QStringLiteral("reasoning")] = reasoning;
+  if (streaming) obj[QStringLiteral("streaming")] = true;
+  if (canContinue) obj[QStringLiteral("canContinue")] = true;
+  if (!error.isEmpty()) obj[QStringLiteral("error")] = error;
+  if (!toolCalls.isEmpty()) {
+    QJsonArray calls;
+    for (const ToolCall &call : toolCalls) calls.append(call.toJson());
+    obj[QStringLiteral("toolCalls")] = calls;
+  }
+  if (!parts.isEmpty()) obj[QStringLiteral("parts")] = parts;
+  if (!attachments.isEmpty()) obj[QStringLiteral("attachments")] = attachments;
+  if (!usage.isEmpty()) obj[QStringLiteral("usage")] = usage;
+  return obj;
+}
+
+Message Message::fromJson(const QJsonObject &obj)
+{
+  Message message;
+  message.extra = obj;
+  message.id = obj.value(QStringLiteral("id")).toString();
+  message.role = obj.value(QStringLiteral("role")).toString();
+  message.content = obj.value(QStringLiteral("content")).toString();
+  message.reasoning = obj.value(QStringLiteral("reasoning")).toString();
+  message.createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
+  message.streaming = obj.value(QStringLiteral("streaming")).toBool();
+  message.canContinue = obj.value(QStringLiteral("canContinue")).toBool();
+  message.error = obj.value(QStringLiteral("error")).toString();
+  message.parts = obj.value(QStringLiteral("parts")).toArray();
+  message.attachments = obj.value(QStringLiteral("attachments")).toArray();
+  message.usage = obj.value(QStringLiteral("usage")).toObject();
+  for (const QJsonValue &value : obj.value(QStringLiteral("toolCalls")).toArray()) {
+    if (value.isObject()) message.toolCalls.append(ToolCall::fromJson(value.toObject()));
+  }
+  for (const char *key : {"id", "role", "content", "reasoning", "createdAt", "streaming",
+                         "canContinue", "error", "toolCalls", "attachments", "usage", "parts"}) {
+    message.extra.remove(QLatin1String(key));
+  }
+  if (message.id.isEmpty()) message.id = uuid();
+  return message;
+}
+
+// ------------------------------------------------------------------- Change
+QJsonObject Change::toJson() const
+{
+  QJsonObject obj = extra;
+  obj[QStringLiteral("id")] = id;
+  obj[QStringLiteral("path")] = path;
+  obj[QStringLiteral("before")] = before;
+  obj[QStringLiteral("after")] = after;
+  obj[QStringLiteral("at")] = double(at);
+  if (reverted) obj[QStringLiteral("reverted")] = true;
+  return obj;
+}
+
+Change Change::fromJson(const QJsonObject &obj)
+{
+  Change change;
+  change.extra = obj;
+  change.id = obj.value(QStringLiteral("id")).toString();
+  change.path = obj.value(QStringLiteral("path")).toString();
+  change.before = obj.value(QStringLiteral("before")).toString();
+  change.after = obj.value(QStringLiteral("after")).toString();
+  change.at = qint64(obj.value(QStringLiteral("at")).toDouble());
+  change.reverted = obj.value(QStringLiteral("reverted")).toBool();
+  for (const char *key : {"id", "path", "before", "after", "at", "reverted"}) {
+    change.extra.remove(QLatin1String(key));
+  }
+  return change;
+}
+
+// --------------------------------------------------------------------- Goal
+QJsonObject Goal::toJson() const
+{
+  return QJsonObject{
+      {QStringLiteral("id"), id},
+      {QStringLiteral("objective"), objective},
+      {QStringLiteral("phase"), phase},
+      {QStringLiteral("blockedReason"), blockedReason.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(blockedReason)},
+      {QStringLiteral("completionSummary"), completionSummary},
+      {QStringLiteral("maxRounds"), maxRounds},
+      {QStringLiteral("roundsStarted"), roundsStarted},
+      {QStringLiteral("createdAt"), double(createdAt)},
+      {QStringLiteral("updatedAt"), double(updatedAt)},
+  };
+}
+
+Goal Goal::fromJson(const QJsonObject &obj)
+{
+  Goal goal;
+  goal.id = obj.value(QStringLiteral("id")).toString(uuid());
+  goal.objective = obj.value(QStringLiteral("objective")).toString().left(4000);
+  const QString phase = obj.value(QStringLiteral("phase")).toString();
+  goal.phase = (phase == QStringLiteral("paused") || phase == QStringLiteral("blocked")
+                || phase == QStringLiteral("complete")) ? phase : QStringLiteral("active");
+  goal.blockedReason = obj.value(QStringLiteral("blockedReason")).toString();
+  goal.completionSummary = obj.value(QStringLiteral("completionSummary")).toString();
+  goal.maxRounds = qBound(1, obj.value(QStringLiteral("maxRounds")).toInt(8), 50);
+  goal.roundsStarted = qMax(0, obj.value(QStringLiteral("roundsStarted")).toInt());
+  goal.createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
+  goal.updatedAt = qint64(obj.value(QStringLiteral("updatedAt")).toDouble());
+  return goal;
+}
+
+// ------------------------------------------------------------------ Session
+QJsonObject Session::toJson() const
+{
+  QJsonObject obj = extra;
+  obj[QStringLiteral("id")] = id;
+  obj[QStringLiteral("title")] = title;
+  obj[QStringLiteral("workspace")] = workspace.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(workspace);
+  obj[QStringLiteral("mode")] = mode;
+  obj[QStringLiteral("model")] = model;
+  obj[QStringLiteral("createdAt")] = double(createdAt);
+  obj[QStringLiteral("updatedAt")] = double(updatedAt);
+  obj[QStringLiteral("pinned")] = pinned;
+  obj[QStringLiteral("archived")] = archived;
+  obj[QStringLiteral("draft")] = draft;
+  obj[QStringLiteral("attachments")] = attachments;
+  QJsonArray messageArray;
+  for (const Message &message : messages) messageArray.append(message.toJson());
+  obj[QStringLiteral("messages")] = messageArray;
+  QJsonArray changeArray;
+  for (const Change &change : changes) changeArray.append(change.toJson());
+  obj[QStringLiteral("changes")] = changeArray;
+  obj[QStringLiteral("goal")] = hasGoal ? QJsonValue(goal.toJson()) : QJsonValue(QJsonValue::Null);
+  return obj;
+}
+
+Session Session::fromJson(const QJsonObject &obj)
+{
+  Session session;
+  session.extra = obj;
+  session.id = obj.value(QStringLiteral("id")).toString(uuid());
+  session.title = obj.value(QStringLiteral("title")).toString(QStringLiteral("New task")).left(kMaxTitle);
+  if (session.title.isEmpty()) session.title = QStringLiteral("New task");
+  session.workspace = obj.value(QStringLiteral("workspace")).toString();
+  session.mode = obj.value(QStringLiteral("mode")).toString() == QStringLiteral("ask")
+      ? QStringLiteral("ask") : QStringLiteral("agent");
+  session.model = obj.value(QStringLiteral("model")).toString();
+  session.createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
+  session.updatedAt = qint64(obj.value(QStringLiteral("updatedAt")).toDouble());
+  session.pinned = obj.value(QStringLiteral("pinned")).toBool();
+  session.archived = obj.value(QStringLiteral("archived")).toBool();
+  session.draft = obj.value(QStringLiteral("draft")).toString();
+  session.attachments = obj.value(QStringLiteral("attachments")).toArray();
+  for (const QJsonValue &value : obj.value(QStringLiteral("messages")).toArray()) {
+    if (value.isObject()) session.messages.append(Message::fromJson(value.toObject()));
+  }
+  for (const QJsonValue &value : obj.value(QStringLiteral("changes")).toArray()) {
+    if (value.isObject()) session.changes.append(Change::fromJson(value.toObject()));
+  }
+  const QJsonValue goalValue = obj.value(QStringLiteral("goal"));
+  if (goalValue.isObject()) {
+    session.goal = Goal::fromJson(goalValue.toObject());
+    session.hasGoal = true;
+  }
+  for (const char *key : {"id", "title", "workspace", "mode", "model", "createdAt", "updatedAt",
+                         "pinned", "archived", "draft", "attachments", "messages", "changes", "goal"}) {
+    session.extra.remove(QLatin1String(key));
+  }
+  if (!session.createdAt) session.createdAt = nowMs();
+  if (!session.updatedAt) session.updatedAt = session.createdAt;
+
+  // Repair turns interrupted by an unclean shutdown: a streaming assistant
+  // message becomes continuable, and running tool calls become failed.
+  for (Message &message : session.messages) {
+    if (!message.isAssistant()) continue;
+    if (message.streaming) {
+      message.streaming = false;
+      if (message.error.isEmpty()) message.error = QStringLiteral("Interrupted when the application closed.");
+      message.canContinue = true;
+    }
+    for (ToolCall &call : message.toolCalls) {
+      if (call.status == QStringLiteral("running")) {
+        call.status = QStringLiteral("failed");
+        if (call.output.isEmpty()) call.output = QStringLiteral("Tool call was interrupted when the application closed.");
+        if (!call.finishedAt) call.finishedAt = nowMs();
+      }
+    }
+  }
+  return session;
+}
+
+QString Session::displayWorkspace() const
+{
+  if (workspace.isEmpty()) return QStringLiteral("No project");
+  return QFileInfo(workspace).fileName();
+}
+
+// -------------------------------------------------------------------- Store
+ConversationStore::ConversationStore(QString directory) : directory_(std::move(directory))
+{
+  load();
+}
+
+void ConversationStore::load()
+{
+  sessions_.clear();
+  QFile handle(directory_ + QStringLiteral("/conversations.json"));
+  if (!handle.open(QIODevice::ReadOnly)) return;
+  const QJsonDocument doc = QJsonDocument::fromJson(handle.readAll());
+  if (!doc.isObject()) return;
+  for (const QJsonValue &value : doc.object().value(QStringLiteral("sessions")).toArray()) {
+    if (value.isObject()) sessions_.append(Session::fromJson(value.toObject()));
+  }
+}
+
+void ConversationStore::save()
+{
+  QDir().mkpath(directory_);
+  QJsonArray array;
+  for (const Session &session : sessions_) array.append(session.toJson());
+  const QJsonObject root{{QStringLiteral("sessions"), array}};
+
+  const QString file = directory_ + QStringLiteral("/conversations.json");
+  QSaveFile out(file);
+  if (!out.open(QIODevice::WriteOnly)) return;
+  out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+  out.commit();
+}
+
+int ConversationStore::indexOf(const QString &id) const
+{
+  for (int i = 0; i < sessions_.size(); ++i) {
+    if (sessions_[i].id == id) return i;
+  }
+  return -1;
+}
+
+Session *ConversationStore::find(const QString &id)
+{
+  const int index = indexOf(id);
+  return index < 0 ? nullptr : &sessions_[index];
+}
+
+const Session *ConversationStore::find(const QString &id) const
+{
+  const int index = indexOf(id);
+  return index < 0 ? nullptr : &sessions_[index];
+}
+
+Session &ConversationStore::create(const QString &title, const QString &workspace,
+                                   const QString &mode, const QString &model)
+{
+  const qint64 now = nowMs();
+  Session session;
+  session.id = uuid();
+  session.title = title.isEmpty() ? QStringLiteral("New task") : title.left(kMaxTitle);
+  session.workspace = workspace;
+  session.mode = mode == QStringLiteral("ask") ? QStringLiteral("ask") : QStringLiteral("agent");
+  session.model = model;
+  session.createdAt = now;
+  session.updatedAt = now;
+  sessions_.prepend(session);
+
+  if (sessions_.size() > kMaxSessions) {
+    int oldest = -1;
+    for (int i = 0; i < sessions_.size(); ++i) {
+      if (sessions_[i].pinned) continue;
+      if (oldest < 0 || sessions_[i].updatedAt < sessions_[oldest].updatedAt) oldest = i;
+    }
+    if (oldest >= 0) sessions_.remove(oldest);
+    if (sessions_.size() > kMaxSessions) sessions_.resize(kMaxSessions);
+  }
+  save();
+  return sessions_[indexOf(session.id)];
+}
+
+void ConversationStore::remove(const QString &id)
+{
+  const int index = indexOf(id);
+  if (index < 0) return;
+  sessions_.remove(index);
+  save();
+}
+
+Message *ConversationStore::append(const QString &sessionId, const Message &message)
+{
+  Session *session = find(sessionId);
+  if (!session) return nullptr;
+  Message stored = message;
+  if (stored.id.isEmpty()) stored.id = uuid();
+  if (!stored.createdAt) stored.createdAt = nowMs();
+  session->messages.append(stored);
+  session->messages = trimmed(session->messages, kMaxMessages);
+  session->updatedAt = nowMs();
+  if (stored.isUser()
+      && (session->title == QStringLiteral("New task") || session->title == QStringLiteral("New chat"))) {
+    const QString title = titleFrom(stored.content);
+    if (!title.isEmpty()) session->title = title;
+  }
+  save();
+  return findMessage(sessionId, stored.id);
+}
+
+Message *ConversationStore::findMessage(const QString &sessionId, const QString &messageId)
+{
+  Session *session = find(sessionId);
+  if (!session) return nullptr;
+  for (Message &message : session->messages) {
+    if (message.id == messageId) return &message;
+  }
+  return nullptr;
+}
+
+void ConversationStore::updateMessage(const QString &sessionId, const QString &messageId,
+                                      const Message &message)
+{
+  Message *target = findMessage(sessionId, messageId);
+  if (!target) return;
+  *target = message;
+  if (Session *session = find(sessionId)) session->updatedAt = nowMs();
+  save();
+}
+
+Change ConversationStore::addChange(const QString &sessionId, const QString &path,
+                                    const QString &before, const QString &after, const QJsonObject &extra)
+{
+  Session *session = find(sessionId);
+  if (!session) return {};
+  for (const Change &existing : session->changes) {
+    if (existing.path == path && !existing.reverted && existing.before == before && existing.after == after) {
+      return existing;
+    }
+  }
+  session->changes.erase(std::remove_if(session->changes.begin(), session->changes.end(),
+                                       [&](const Change &c) { return c.path == path; }),
+                         session->changes.end());
+  Change change;
+  change.extra = extra;
+  change.id = uuid();
+  change.path = path;
+  change.before = before;
+  change.after = after;
+  change.at = nowMs();
+  session->changes.append(change);
+  session->updatedAt = nowMs();
+  save();
+  return change;
+}
+
+void ConversationStore::revertChange(const QString &sessionId, const QString &changeId)
+{
+  Session *session = find(sessionId);
+  if (!session) return;
+  for (Change &change : session->changes) {
+    if (change.id != changeId || change.reverted) continue;
+    QString target = change.path;
+    if (QFileInfo(target).isRelative() && !session->workspace.isEmpty()) {
+      target = session->workspace + QLatin1Char('/') + target;
+    }
+    QFile file(target);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+      file.write(change.before.toUtf8());
+      file.close();
+      change.reverted = true;
+      session->updatedAt = nowMs();
+      save();
+    }
+    return;
+  }
+}
+
+Goal ConversationStore::setGoal(const QString &sessionId, const QString &objective, int maxRounds)
+{
+  Session *session = find(sessionId);
+  if (!session) return {};
+  const qint64 now = nowMs();
+  Goal goal;
+  goal.id = uuid();
+  goal.objective = objective.trimmed().left(4000);
+  goal.maxRounds = qBound(1, maxRounds, 50);
+  goal.phase = QStringLiteral("active");
+  goal.createdAt = now;
+  goal.updatedAt = now;
+  session->goal = goal;
+  session->hasGoal = true;
+  session->updatedAt = now;
+  save();
+  return goal;
+}
+
+void ConversationStore::updateGoal(const QString &sessionId, const Goal &goal)
+{
+  Session *session = find(sessionId);
+  if (!session || !session->hasGoal) return;
+  session->goal = goal;
+  session->goal.updatedAt = nowMs();
+  session->updatedAt = session->goal.updatedAt;
+  save();
+}
+
+void ConversationStore::clearGoal(const QString &sessionId)
+{
+  Session *session = find(sessionId);
+  if (!session) return;
+  session->hasGoal = false;
+  session->goal = Goal();
+  session->updatedAt = nowMs();
+  save();
+}
+
+Session *ConversationStore::resumeCandidate()
+{
+  Session *best = nullptr;
+  for (Session &session : sessions_) {
+    if (session.archived || !session.hasGoal) continue;
+    if (session.goal.phase != QStringLiteral("active")) continue;
+    if (session.goal.roundsStarted >= session.goal.maxRounds) continue;
+    if (session.messages.isEmpty()) continue;
+    if (!best || session.goal.updatedAt > best->goal.updatedAt) best = &session;
+  }
+  return best;
+}
+
+QVector<Session *> ConversationStore::ordered()
+{
+  QVector<Session *> result;
+  for (Session &session : sessions_) {
+    if (!session.archived) result.append(&session);
+  }
+  std::sort(result.begin(), result.end(), [](const Session *a, const Session *b) {
+    if (a->pinned != b->pinned) return a->pinned;
+    return a->updatedAt > b->updatedAt;
+  });
+  return result;
+}
+
+QVector<Session *> ConversationStore::orderedForWorkspace(const QString &workspace)
+{
+  QVector<Session *> result;
+  for (Session *session : ordered()) {
+    if (workspace.isEmpty() || session->workspace == workspace) result.append(session);
+  }
+  return result;
+}
+
+QVector<Message> ConversationStore::trimmed(const QVector<Message> &messages, int maxMessages)
+{
+  if (messages.size() <= maxMessages) return messages;
+  const bool hasNote = !messages.isEmpty() && messages.first().extra.value(QStringLiteral("trimNote")).toBool();
+  int cut = hasNote ? 1 : 0;
+  while (messages.size() - cut > maxMessages) {
+    int end = cut + 1;
+    while (end < messages.size() && messages[end].role != QStringLiteral("user")) ++end;
+    if (end >= messages.size()) break;
+    cut = end;
+  }
+  if (cut <= (hasNote ? 1 : 0)) return messages;
+
+  Message note;
+  note.id = QStringLiteral("trim-note");
+  note.role = QStringLiteral("user");
+  note.content = QStringLiteral("[Earlier messages in this task were trimmed to keep its history within the limit.]");
+  note.createdAt = nowMs();
+  note.extra[QStringLiteral("trimNote")] = true;
+
+  QVector<Message> result{note};
+  for (int i = cut; i < messages.size(); ++i) result.append(messages[i]);
+  return result;
+}
+
+} // namespace lazycoder
