@@ -197,7 +197,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("preview_snapshot"), QStringLiteral("preview_act"), QStringLiteral("preview_evaluate"),
       QStringLiteral("preview_close"),
       QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
-      QStringLiteral("goal_complete"), QStringLiteral("set_goal"),
+      QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("task"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
   };
   return names.contains(name);
@@ -209,8 +209,36 @@ ToolSchema ToolRegistry::goalCompleteSchema()
       QStringLiteral("goal_complete"),
       QStringLiteral("Mark the active goal as fully complete. Only call this after verifying every part of the goal is done."),
       objectSchema({{QStringLiteral("summary"),
-                     stringProp(QStringLiteral("Short summary of what was accomplished"))}},
+                     stringProp(QStringLiteral("Short summary of what was accomplished"))},
+                    {QStringLiteral("revision"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                 {QStringLiteral("description"), QStringLiteral("Exact revision from get_goal; stale revisions are rejected")}}}},
                    QJsonArray{QStringLiteral("summary")})};
+}
+
+ToolSchema ToolRegistry::taskSchema()
+{
+  return ToolSchema{
+      QStringLiteral("task"),
+      QStringLiteral("Delegate a self-contained task to a subagent that works in its own context and "
+                     "returns only its final result. Use for focused, independent work (research, a scoped "
+                     "implementation, an analysis) so it does not consume this conversation's context. "
+                     "Start independent delegations together in one message and continue useful work while "
+                     "they run; collect every required result before your final answer. Coordinate file edits: "
+                     "the subagent and you must not overwrite the same files concurrently."),
+      objectSchema({{QStringLiteral("description"),
+                     stringProp(QStringLiteral("Short (3-5 words) description of the delegated task"))},
+                    {QStringLiteral("prompt"),
+                     stringProp(QStringLiteral("The complete, self-contained task. The subagent does not share "
+                                               "this conversation, so include everything it needs"))},
+                    {QStringLiteral("subagent_type"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                 {QStringLiteral("enum"), QJsonArray{QStringLiteral("general"), QStringLiteral("explore")}},
+                                 {QStringLiteral("description"), QStringLiteral("general = full agent; explore = read-only explorer")}}},
+                    {QStringLiteral("task_id"),
+                     stringProp(QStringLiteral("Optional child session id returned by an earlier task call; "
+                                               "resumes that subagent with this prompt instead of starting fresh"))}},
+                   QJsonArray{QStringLiteral("description"), QStringLiteral("prompt")})};
 }
 
 // chat.js AGENT_TOOLS + PREVIEW_TOOLS + GOAL_MANAGE_TOOLS verbatim, then this
@@ -310,7 +338,9 @@ QVector<ToolSchema> ToolRegistry::schemas()
                                                             {QStringLiteral("description"), QStringLiteral("What to do with the goal")}}},
                     {QStringLiteral("objective"), stringProp(QStringLiteral("Replacement objective; only with action edit"))},
                     {QStringLiteral("max_rounds"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}, {QStringLiteral("description"), QStringLiteral("Replacement continuation cap; only with action edit")}}},
-                    {QStringLiteral("reason"), stringProp(QStringLiteral("Required for blocked: the concrete condition blocking progress. Optional summary for complete."))}},
+                    {QStringLiteral("reason"), stringProp(QStringLiteral("Required for blocked: the concrete condition blocking progress. Optional summary for complete."))},
+                    {QStringLiteral("revision"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                                             {QStringLiteral("description"), QStringLiteral("Exact revision from get_goal; stale revisions are rejected")}}}},
                    QJsonArray{QStringLiteral("action")})});
   tools.append(ToolSchema{
       QStringLiteral("edit_file"),
@@ -359,6 +389,11 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
       || name == QStringLiteral("set_goal")) {
     return goalTool(name, arguments);
   }
+  if (name == QStringLiteral("task")) {
+    // Safety net: AgentLoop intercepts task before the registry; reaching
+    // here means no loop is driving this call (direct registry use).
+    return ToolResult{false, QStringLiteral("Subagent delegation is unavailable in this runtime."), {}};
+  }
   if (name == QStringLiteral("read_file")) return readFile(arguments);
   if (name == QStringLiteral("write_file")) return writeFile(arguments);
   if (name == QStringLiteral("edit_file")) return editFile(arguments);
@@ -377,10 +412,29 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
 ToolResult ToolRegistry::goalTool(const QString &name, const QJsonObject &arguments) const
 {
   const GoalSnapshot &goal = context_.goal;
+  // DSH authority fences: control-plane mutations need a direct human turn,
+  // and every mutation may carry the exact revision from get_goal (CAS).
+  const auto staleRevision = [&]() -> ToolResult {
+    if (goal.revision <= 0 || !arguments.contains(QStringLiteral("revision"))) return {};
+    if (int(arguments.value(QStringLiteral("revision")).toDouble()) == goal.revision) return {};
+    return ToolResult{false,
+                      QStringLiteral("Goal update rejected: stale revision %1 (current %2). Call get_goal and retry with the current revision.")
+                          .arg(int(arguments.value(QStringLiteral("revision")).toDouble()))
+                          .arg(goal.revision),
+                      {}};
+  };
+  const auto notDirectHuman = [&]() -> ToolResult {
+    if (context_.isDirectHuman) return {};
+    return ToolResult{false,
+                      QStringLiteral("Goal control rejected: this action requires a direct human request, not an automatic goal round or subagent turn."),
+                      {}};
+  };
 
   if (name == QStringLiteral("get_goal")) {
-    if (!goal.hasGoal) return ToolResult{true, QStringLiteral("No goal is set on this task."), {}};
+    if (!goal.hasGoal) return ToolResult{true, QStringLiteral("{\"goal\":null}"), {}};
     const QJsonObject out{{QStringLiteral("id"), goal.id},
+                          {QStringLiteral("revision"), goal.revision},
+                          {QStringLiteral("armed"), goal.armed},
                           {QStringLiteral("objective"), goal.objective},
                           {QStringLiteral("phase"), goal.phase},
                           {QStringLiteral("roundsStarted"), goal.roundsStarted},
@@ -391,6 +445,7 @@ ToolResult ToolRegistry::goalTool(const QString &name, const QJsonObject &argume
   }
 
   if (name == QStringLiteral("goal_complete")) {
+    if (const ToolResult stale = staleRevision(); !stale.output.isEmpty()) return stale;
     if (!goal.hasGoal || goal.phase != QStringLiteral("active")) {
       return ToolResult{true, QStringLiteral("No active goal is set on this task."), {}};
     }
@@ -404,6 +459,7 @@ ToolResult ToolRegistry::goalTool(const QString &name, const QJsonObject &argume
   }
 
   if (name == QStringLiteral("create_goal") || name == QStringLiteral("set_goal")) {
+    if (const ToolResult authority = notDirectHuman(); !authority.output.isEmpty()) return authority;
     if (goal.hasGoal && goal.phase != QStringLiteral("complete")) {
       return ToolResult{true,
                         QStringLiteral("A goal already exists (%1): %2. Use update_goal to change or complete it.")
@@ -437,6 +493,22 @@ ToolResult ToolRegistry::goalTool(const QString &name, const QJsonObject &argume
   }
   if (!goal.hasGoal) {
     return ToolResult{true, QStringLiteral("No goal is set on this task. Use create_goal first."), {}};
+  }
+  if (const ToolResult stale = staleRevision(); !stale.output.isEmpty()) return stale;
+  if (action == QStringLiteral("edit") || action == QStringLiteral("pause") || action == QStringLiteral("resume")) {
+    if (const ToolResult authority = notDirectHuman(); !authority.output.isEmpty()) return authority;
+    // DSH: the model may not resume a goal the human paused; only the human
+    // (goal bar / /goal resume) rearms a paused goal.
+    if (action == QStringLiteral("resume") && goal.phase == QStringLiteral("paused")) {
+      return ToolResult{false, QStringLiteral("Goal update rejected: the model cannot resume a paused goal; ask the user to resume it."), {}};
+    }
+  }
+  if (action == QStringLiteral("blocked") && goal.roundsStarted < context_.goalBlockedAfterRounds) {
+    return ToolResult{false,
+                      QStringLiteral("Goal update rejected: blocked may only be reported after the same condition persists for at least %1 goal rounds (currently round %2). Keep working or report progress.")
+                          .arg(context_.goalBlockedAfterRounds)
+                          .arg(goal.roundsStarted),
+                      {}};
   }
   QJsonObject patch{{QStringLiteral("action"), action}};
   QString resultPhase = goal.phase;

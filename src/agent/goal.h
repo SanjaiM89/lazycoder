@@ -37,4 +37,9 @@ QString stripGoalMarker(const QString &text);
 // message in place. Returns true when a marker was present.
 bool stripGoalCompleteMarker(QString &content);
 
+// Machine code for a blocked reason (DSH GoalBlockReason.code): the leading
+// lower-kebab-case token before ": " when present ("round-limit: ..."),
+// else "model-reported" for free-form model explanations.
+QString goalBlockedCode(const QString &reason);
+
 } // namespace lazycoder

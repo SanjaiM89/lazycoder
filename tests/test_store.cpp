@@ -133,6 +133,30 @@ private slots:
     QVERIFY(!store.find(id)->hasGoal);
   }
 
+  void goalRevisionBumpsOnEveryMutation()
+  {
+    QTemporaryDir dir;
+    ConversationStore store(dir.path());
+    const QString id = store.create(QStringLiteral("Task"), QString(), QStringLiteral("agent")).id;
+    Goal goal = store.setGoal(id, QStringLiteral("Ship it"), 8);
+    QCOMPARE(goal.revision, 1);
+
+    goal.objective = QStringLiteral("Ship it properly");
+    store.updateGoal(id, goal);
+    QCOMPARE(store.find(id)->goal.revision, 2);
+
+    // Revision + blocked code survive a JSON round trip.
+    Goal blocked = store.find(id)->goal;
+    blocked.phase = QStringLiteral("blocked");
+    blocked.blockedCode = QStringLiteral("round-limit");
+    blocked.blockedReason = QStringLiteral("round-limit: hit the cap.");
+    store.updateGoal(id, blocked);
+    const Goal restored = Goal::fromJson(store.find(id)->goal.toJson());
+    QCOMPARE(restored.revision, 3);
+    QCOMPARE(restored.blockedCode, QStringLiteral("round-limit"));
+    QCOMPARE(restored.blockedReason, QStringLiteral("round-limit: hit the cap."));
+  }
+
   void changesDedupeByPath()
   {
     QTemporaryDir dir;

@@ -116,10 +116,21 @@ int estimateContextTokens(const QVector<Message> &messages)
   return int(chars / 4);
 }
 
-bool shouldAutoCompact(const QVector<Message> &messages)
+int autoCompactThresholdTokens(int contextLimit)
+{
+  if (contextLimit <= 0) return AUTO_COMPACT_AT_TOKENS;
+  // DSH: min(window * 0.8, window - headroom); keep a sane floor so tiny
+  // windows still leave room for system prompt + tools + reply.
+  const int byRatio = int(contextLimit * 0.8);
+  const int byHeadroom = contextLimit - 65536;
+  const int threshold = byHeadroom > 0 ? qMin(byRatio, byHeadroom) : byRatio;
+  return qBound(8000, threshold, qMax(8000, contextLimit - 4096));
+}
+
+bool shouldAutoCompact(const QVector<Message> &messages, int contextLimit)
 {
   if (messages.size() <= 6) return false;
-  return estimateContextTokens(messages) >= AUTO_COMPACT_AT_TOKENS;
+  return estimateContextTokens(messages) >= autoCompactThresholdTokens(contextLimit);
 }
 
 int compactionCutIndex(const QVector<Message> &messages)
@@ -170,17 +181,88 @@ QStringList importantFacts(const QVector<Message> &messages, int limit, int maxC
 
 QString compactionTranscript(const QVector<Message> &older)
 {
+  const auto collapse = [](const QString &text) {
+    return QString(text).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
+  };
   QStringList parts;
   qint64 total = 0;
-  for (const Message &message : older) {
-    const QString prefix = message.isUser() ? QStringLiteral("User: ")
-        : message.isAssistant() ? QStringLiteral("Assistant: ") : QStringLiteral("Tool: ");
-    const QString line = prefix + QString(message.content).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).left(3000);
+  const auto appendCapped = [&](const QString &line) {
     parts.append(line);
     total += line.size() + 2;
+  };
+  for (const Message &message : older) {
     if (total > 60000) break;
+    if (message.isUser()) {
+      appendCapped(QStringLiteral("User: ") + collapse(message.content).left(3000));
+      continue;
+    }
+    if (!message.isAssistant()) {
+      appendCapped(QStringLiteral("Tool: ") + collapse(message.content).left(3000));
+      continue;
+    }
+    if (!message.content.isEmpty()) {
+      appendCapped(QStringLiteral("Assistant: ") + collapse(message.content).left(3000));
+    }
+    if (!message.reasoning.isEmpty()) {
+      appendCapped(QStringLiteral("Assistant reasoning: ") + collapse(message.reasoning).left(1000));
+    }
+    for (const ToolCall &call : message.toolCalls) {
+      if (total > 60000) break;
+      const QString args = QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact)).left(500);
+      appendCapped(QStringLiteral("Assistant tool call: %1(%2)").arg(call.name, args));
+      const QString output = call.output.isEmpty() ? QStringLiteral("(no output)") : collapse(call.output).left(2000);
+      appendCapped((call.status == QStringLiteral("failed") ? QStringLiteral("Tool error: ")
+                                                            : QStringLiteral("Tool result: "))
+                   + output);
+    }
   }
   return parts.join(QStringLiteral("\n\n")).left(60000);
+}
+
+int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns, int maxChars)
+{
+  // Protected tail: the last keepRecentTurns user-opened turns stay verbatim
+  // (Kilo PRUNE_PROTECT semantics, turn-granular).
+  int userTurns = 0;
+  int protectFrom = messages.size();
+  for (int i = messages.size() - 1; i >= 0; --i) {
+    if (messages[i].isUser()) {
+      ++userTurns;
+      if (userTurns > keepRecentTurns) break; // protectFrom already at the oldest kept turn
+      protectFrom = i;
+    }
+  }
+  int cleared = 0;
+  for (int i = 0; i < protectFrom && i < messages.size(); ++i) {
+    for (ToolCall &call : messages[i].toolCalls) {
+      if (call.output.size() <= maxChars) continue;
+      call.output = QStringLiteral("[Old tool result content cleared]");
+      ++cleared;
+    }
+  }
+  return cleared;
+}
+
+QHash<QString, int> parseModelContextLimits(const QJsonObject &catalog)
+{
+  QHash<QString, int> result;
+  QStringList providers = {QStringLiteral("opencode"), QStringLiteral("openai"), QStringLiteral("anthropic"),
+                           QStringLiteral("google"), QStringLiteral("xai"), QStringLiteral("mistral"),
+                           QStringLiteral("deepseek"), QStringLiteral("qwen")};
+  for (auto it = catalog.constBegin(); it != catalog.constEnd(); ++it) {
+    if (!providers.contains(it.key())) providers.append(it.key());
+  }
+  for (const QString &provider : providers) {
+    const QJsonObject models = catalog.value(provider).toObject().value(QStringLiteral("models")).toObject();
+    for (auto it = models.constBegin(); it != models.constEnd(); ++it) {
+      const int limit = int(it.value().toObject().value(QStringLiteral("limit")).toObject()
+                                .value(QStringLiteral("context")).toDouble());
+      if (limit <= 0) continue;
+      result.insert(provider + QLatin1Char('/') + it.key(), limit);
+      if (!result.contains(it.key())) result.insert(it.key(), limit);
+    }
+  }
+  return result;
 }
 
 } // namespace lazycoder
