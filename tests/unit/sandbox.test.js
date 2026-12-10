@@ -48,11 +48,17 @@ test('bwrap args bind writable roots and mask hidden ones before chdir', () => {
   assert.equal(args.at(-1), '--');
 });
 
-test('sandboxCommand is a no-op when disabled', () => {
-  const result = sandboxCommand('opencode', ['run', 'hi'], { root: '/ws', hide: [], writable: ['/ws'] }, { enabled: false });
+test('sandboxCommand is a no-op when disabled and pins temp vars to /tmp with privateTmp', () => {
+  const result = sandboxCommand('opencode', ['run', 'hi'], { root: '/ws', hide: [], writable: ['/ws'] }, { enabled: false, privateTmp: true });
   assert.equal(result.command, 'opencode');
   assert.deepEqual(result.args, ['run', 'hi']);
   assert.equal(result.sandboxed, false);
+  assert.deepEqual(result.env, {});
+
+  const wrapped = sandboxCommand('opencode', ['run', 'hi'], { root: '/ws', hide: [], writable: ['/ws'] }, { enabled: true, privateTmp: true });
+  if (wrapped.sandboxed) {
+    assert.deepEqual(wrapped.env, { TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp' });
+  }
 });
 
 test('sandboxPlan canonicalizes symlinks so aliased workspace and otherRoots resolve cleanly', () => {

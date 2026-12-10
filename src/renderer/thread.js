@@ -5,7 +5,11 @@ import { diffStats, unifiedDiff } from './diff.js';
 
 const TOOL_LABELS = {
   list_files: 'Listing files', read_file: 'Reading file', search_files: 'Searching project',
-  write_file: 'Writing file', run_command: 'Running command'
+  write_file: 'Writing file', run_command: 'Running command',
+  preview_open: 'Opening browser tab', preview_list: 'Listing browser tabs',
+  preview_navigate: 'Navigating browser', preview_snapshot: 'Inspecting page',
+  preview_act: 'Interacting with page', preview_evaluate: 'Evaluating in browser',
+  preview_close: 'Closing browser tab'
 };
 
 // Each tool kind gets its own glyph, like T3 Code: a write shows a pen, a
@@ -15,7 +19,10 @@ const TOOL_ICONS = {
   run_command: 'terminal', read: 'file', write: 'edit', edit: 'edit', multiedit: 'edit',
   patch: 'diff', glob: 'search', grep: 'search', shell: 'terminal', bash: 'terminal',
   webfetch: 'globe', web_search: 'globe', task: 'cpu', goal_complete: 'target',
-  create_goal: 'target', update_goal: 'target'
+  create_goal: 'target', update_goal: 'target',
+  preview_open: 'monitor', preview_list: 'monitor', preview_navigate: 'globe',
+  preview_snapshot: 'search', preview_act: 'command', preview_evaluate: 'terminal',
+  preview_close: 'monitor'
 };
 
 export function threadEmpty() {
@@ -70,6 +77,7 @@ export function renderMessage(message, options = {}) {
     for (const block of blocks) {
       if (block.type === 'text') content.appendChild(textBlockNode(block.text));
       else if (block.type === 'reasoning') content.appendChild(reasoningBlockNode(block.text));
+      else if (block.type === 'retry') content.appendChild(retryNoteNode(block.retry));
       else content.appendChild(renderTools(block.tools));
     }
     content.appendChild(renderAssistantExtras(message, options));
@@ -107,6 +115,8 @@ function messageBlocks(message) {
         const last = blocks[blocks.length - 1];
         if (last && last.type === 'reasoning') last.text += part.text;
         else blocks.push({ type: 'reasoning', text: part.text });
+      } else if (part.type === 'retry') {
+        blocks.push({ type: 'retry', retry: part });
       } else if (part.type === 'tool') {
         pushTool(toolsById.get(part.id) || { id: part.id, name: 'tool', status: 'done' });
       }
@@ -118,19 +128,30 @@ function messageBlocks(message) {
   return blocks.filter((block) => block.type !== 'text' || block.text.trim());
 }
 
+function retryNoteNode(retry) {
+  const el = document.createElement('div');
+  el.className = 'retry-inline';
+  const delay = Number.isFinite(Number(retry?.delayMs)) && retry.delayMs > 0
+    ? ' (' + (retry.delayMs >= 1000 ? (retry.delayMs / 1000).toFixed(1) + 's' : retry.delayMs + 'ms') + ')'
+    : '';
+  el.innerHTML = icon('refresh', 11) + '<span>Retrying (attempt ' + Number(retry?.attempt || 1) + ')' + escapeHtml(delay) +
+    (retry?.message ? ': ' + escapeHtml(retry.message) : '') + '</span>';
+  return el;
+}
+
 function reasoningBlockNode(text, streaming = false) {
   const details = document.createElement('details');
   details.className = 'reasoning-block';
   details.dataset.blockType = 'reasoning';
   details.dataset.text = text;
-  if (streaming) details.open = true;
+  details.open = false;
   details.innerHTML = '<summary class="reasoning-head"><span class="reasoning-chevron">' + icon('chevron-right', 10) + '</span>' +
     '<span class="reasoning-label">Thinking</span>' + (streaming ? '<span class="reasoning-dots"><i></i><i></i><i></i></span>' : '') + '</summary>' +
     '<div class="reasoning-body"><div class="reasoning-inner markdown">' + renderMarkdown(text) + '</div></div>';
   return details;
 }
 
-function updateReasoningBlock(node, text, streaming) {
+function updateReasoningBlock(node, text) {
   if (node.dataset.text === text) return;
   node.dataset.text = text;
   const inner = node.querySelector('.reasoning-inner');
@@ -138,7 +159,6 @@ function updateReasoningBlock(node, text, streaming) {
     inner.innerHTML = renderMarkdown(text);
     attachMarkdownExtras(inner);
   }
-  if (streaming) node.open = true;
 }
 
 function textBlockNode(text) {
@@ -195,8 +215,8 @@ export function renderTool(tool, index = 0) {
   const failed = !running && (tool.status === 'failed' || (tool.status !== 'done' && /"error"|Error:|failed/i.test(String(tool.output || ''))));
   card.className = 'tool-card ' + (running ? 'running' : 'done') + (failed ? ' failed' : '');
   card.dataset.toolId = tool.id || '';
-  const arg = tool.args?.path || tool.args?.query || tool.args?.command || tool.args?.pattern || '';
-  const shortArg = String(arg || '').replace(/\s+/g, ' ').slice(0, 76);
+  const arg = tool.args?.url || tool.args?.path || tool.args?.filePath || tool.args?.query || tool.args?.command || tool.args?.pattern || tool.args?.tabId || tool.title || '';
+  const shortArg = String(arg || '').replace(/\s+/g, ' ').slice(0, 120);
   const statusIcon = running ? '<span class="tool-spinner"></span>' : icon(failed ? 'alert' : 'check', 12);
   const kindIcon = TOOL_ICONS[tool.name] || 'command';
   card.innerHTML = '<div class="tool-head"><span class="tool-icon">' + statusIcon + '</span>' +
@@ -213,7 +233,7 @@ export function renderTool(tool, index = 0) {
     }).join('');
     const chunk = document.createElement('details');
     chunk.className = 'tool-diff';
-    chunk.open = !tool.diff.created;
+    chunk.open = false;
     chunk.innerHTML = '<summary class="tool-diff-head">' + icon('diff', 11) + '<span class="tool-diff-path">' + escapeHtml(tool.diff.path || 'file') + '</span>' +
       '<span class="tool-diff-stats"><span class="add">+' + stats.additions + '</span><span class="del">-' + stats.deletions + '</span></span></summary>' +
       '<div class="tool-diff-body"><div class="tool-diff-inner"><pre>' + lines + '</pre></div></div>';
@@ -224,12 +244,21 @@ export function renderTool(tool, index = 0) {
   if (argsText || outputText) {
     const details = document.createElement('details');
     details.className = 'tool-output';
+    details.open = false;
     details.innerHTML = '<summary>Details</summary><div class="tool-output-body"><div class="tool-output-inner">' +
       (argsText ? '<div class="tool-detail-label">Arguments</div><pre>' + escapeHtml(argsText.slice(0, 4000)) + '</pre>' : '') +
       (outputText ? '<div class="tool-detail-label">Output</div><pre>' + escapeHtml(outputText) + '</pre>' : '') +
       '</div></div>';
     card.appendChild(details);
   }
+  // Clicking the tool header row toggles its collapsed diff/output panels.
+  card.addEventListener('click', (event) => {
+    if (!event.target.closest?.('.tool-head')) return;
+    const panels = [...card.querySelectorAll('details.tool-diff, details.tool-output')];
+    if (!panels.length) return;
+    const next = panels.some((panel) => !panel.open);
+    for (const panel of panels) panel.open = next;
+  });
   return card;
 }
 
@@ -333,7 +362,7 @@ function workingLine() {
   return '<div class="working-line thinking-panel" data-thinking-panel>' +
     '<div class="thinking-head">' +
       '<span class="thinking-orb" aria-hidden="true"></span>' +
-      '<span class="working-text thinking-title">Thinking</span>' +
+      '<span class="working-text thinking-title shim">Thinking\u2026</span>' +
       '<span class="thinking-time" data-working-text>0s</span>' +
     '</div>' +
     '<div class="thinking-steps" data-thinking-steps aria-live="polite"></div>' +
@@ -362,16 +391,6 @@ function ensureWorkingLine(article) {
   if (!body) return;
   if (!body.querySelector('.working-line')) {
     body.insertAdjacentHTML('afterbegin', workingLine());
-    const panel = body.querySelector('[data-thinking-panel]');
-    panel?.addEventListener('click', (event) => {
-      const head = event.target.closest('[data-tool-step]');
-      if (!head) return;
-      const id = head.dataset.toolStep;
-      const set = article._openTools || (article._openTools = new Set());
-      if (set.has(id)) set.delete(id); else set.add(id);
-      head.closest('.tt')?.classList.toggle('open', set.has(id));
-      head.setAttribute('aria-expanded', String(set.has(id)));
-    });
   }
 }
 
@@ -396,7 +415,14 @@ const TOOL_META = {
   task: { icon: 'cpu', doing: 'Running subagent', did: 'Ran subagent' },
   create_goal: { icon: 'target', doing: 'Setting goal', did: 'Set goal' },
   update_goal: { icon: 'target', doing: 'Updating goal', did: 'Updated goal' },
-  goal_complete: { icon: 'target', doing: 'Completing goal', did: 'Completed goal' }
+  goal_complete: { icon: 'target', doing: 'Completing goal', did: 'Completed goal' },
+  preview_open: { icon: 'monitor', doing: 'Opening browser tab', did: 'Opened browser tab' },
+  preview_list: { icon: 'monitor', doing: 'Listing browser tabs', did: 'Listed browser tabs' },
+  preview_navigate: { icon: 'globe', doing: 'Navigating browser', did: 'Navigated browser' },
+  preview_snapshot: { icon: 'search', doing: 'Inspecting page', did: 'Inspected page' },
+  preview_act: { icon: 'command', doing: 'Acting on page', did: 'Acted on page' },
+  preview_evaluate: { icon: 'terminal', doing: 'Evaluating in browser', did: 'Evaluated in browser' },
+  preview_close: { icon: 'monitor', doing: 'Closing browser tab', did: 'Closed browser tab' }
 };
 const SHELL_TOOLS = new Set(['run_command', 'shell', 'bash']);
 
@@ -405,150 +431,440 @@ function toolMeta(tool) {
 }
 
 function toolArg(tool) {
-  const arg = tool.args?.query || tool.args?.path || tool.args?.command || tool.args?.pattern || tool.args?.objective || '';
-  return String(arg || '').replace(/\s+/g, ' ').slice(0, 120);
+  const arg = tool.args?.url || tool.args?.query || tool.args?.path || tool.args?.filePath || tool.args?.command || tool.args?.pattern || tool.args?.objective || tool.args?.tabId || tool.title || '';
+  return String(arg || '').replace(/\s+/g, ' ').slice(0, 140);
 }
 
-// The expandable body of a tool step: a file diff, a terminal transcript or a
-// plain output preview - the same content the finished transcript keeps.
-function toolBody(tool) {
-  const output = String(tool.output || '').slice(0, 8000);
-  if (tool.diff && (tool.diff.before || tool.diff.after)) {
-    const unified = unifiedDiff(tool.diff.before || '', tool.diff.after || '', tool.diff.path || 'file', 1);
-    const rows = unified.split('\n').slice(0, 40).map((line) => {
-      const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'meta'
-        : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
-      return '<div class="ln ' + cls + '"><span>' + escapeHtml(line || ' ') + '</span></div>';
-    }).join('');
-    return '<div class="tt-diff">' + rows + '</div>';
+const READ_TOOLS = new Set(['read_file', 'read', 'list_files', 'glob', 'grep', 'search_files']);
+const EDIT_TOOLS = new Set(['write_file', 'write', 'edit', 'multiedit', 'patch', 'apply_patch']);
+
+function toolStepStatusHtml(tool, running, failed) {
+  if (running) return '<i class="thinking-spin"></i>';
+  if (failed) return '<span class="tt-exit err">failed</span>';
+  if (EDIT_TOOLS.has(tool.name) && tool.diff && (tool.diff.before || tool.diff.after)) {
+    const stats = diffStats(tool.diff.before || '', tool.diff.after || '');
+    return '<span class="tt-pl">+' + stats.additions + '</span><span class="tt-mi">\u2212' + stats.deletions + '</span>';
   }
   if (SHELL_TOOLS.has(tool.name)) {
-    return '<div class="tt-term"><div class="tt-term-cmd"><span class="tt-prompt">$</span> ' + escapeHtml(String(tool.args?.command || '')) + '</div>' +
-      (output ? '<pre class="tt-term-out">' + escapeHtml(output) + '</pre>' : '') + '</div>';
+    const code = Number.isFinite(Number(tool.exitCode)) ? Number(tool.exitCode) : 0;
+    return '<span class="tt-exit' + (code !== 0 ? ' err' : '') + '">exit ' + code + '</span>';
   }
-  return output ? '<pre class="tt-pre">' + escapeHtml(output) + '</pre>' : '';
+  if (READ_TOOLS.has(tool.name)) {
+    const out = String(tool.output || '').trim();
+    const lines = out ? out.split('\n').length : 0;
+    return '<span class="tt-ok">' + icon('check', 11) + '</span>' +
+      (lines ? '<span class="tt-meta">' + lines + ' line' + (lines === 1 ? '' : 's') + '</span>' : '');
+  }
+  return '<span class="tt-ok">' + icon('check', 11) + '</span>';
 }
 
-// Ordered activity of the turn: reasoning runs and tool calls, as the model
-// produced them.
+function toolStepStatusSig(tool, running, failed) {
+  if (running) return 'run';
+  if (failed) return 'fail';
+  if (EDIT_TOOLS.has(tool.name) && tool.diff && (tool.diff.before || tool.diff.after)) {
+    const stats = diffStats(tool.diff.before || '', tool.diff.after || '');
+    return 'diff:' + stats.additions + ':' + stats.deletions;
+  }
+  if (SHELL_TOOLS.has(tool.name)) {
+    return 'exit:' + (Number.isFinite(Number(tool.exitCode)) ? Number(tool.exitCode) : 0);
+  }
+  if (READ_TOOLS.has(tool.name)) {
+    const out = String(tool.output || '').trim();
+    return 'read:' + (out ? out.split('\n').length : 0);
+  }
+  return 'ok';
+}
+
+// Reconcile the expandable tool body in place so streaming terminal/diff/read
+// lines slide in as they arrive without wiping or re-animating existing rows.
+function syncToolStepBody(body, tool, running) {
+  if (!body) return;
+  const output = String(tool.output || '').slice(0, 8000);
+  const state = body._bodyState || (body._bodyState = { mode: '', cmd: '', count: 0, sig: '' });
+
+  if (!SHELL_TOOLS.has(tool.name) && running && !output && !(tool.diff && (tool.diff.before || tool.diff.after))) {
+    if (state.mode !== 'skel') {
+      state.mode = 'skel';
+      state.count = 0;
+      state.sig = 'skel';
+      body.innerHTML = '<div class="tt-skel"><i></i><i></i><i></i><b></b></div>';
+    }
+    return;
+  }
+
+  if (tool.diff && (tool.diff.before || tool.diff.after)) {
+    const sig = 'diff:' + (tool.diff.path || '') + ':' + (tool.diff.before || '').length + ':' + (tool.diff.after || '').length;
+    if (state.sig === sig) return;
+    state.sig = sig;
+    const unified = unifiedDiff(tool.diff.before || '', tool.diff.after || '', tool.diff.path || 'file', 1);
+    const lines = unified.split('\n').slice(0, 50);
+    if (state.mode !== 'diff') {
+      state.mode = 'diff';
+      state.count = 0;
+      body.innerHTML = '<div class="tt-diff"></div>';
+    }
+    const diffBox = body.querySelector('.tt-diff');
+    if (lines.length < state.count) { diffBox.innerHTML = ''; state.count = 0; }
+    for (let i = state.count; i < lines.length; i += 1) {
+      const line = lines[i];
+      const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'meta'
+        : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
+      const gutter = cls === 'add' ? '+' : cls === 'del' ? '\u2212' : cls === 'meta' ? '@' : ' ';
+      const text = cls === 'add' || cls === 'del' ? line.slice(1) : line;
+      const row = document.createElement('div');
+      row.className = 'ln ' + cls;
+      row.style.animationDelay = Math.min(i - state.count, 16) * 28 + 'ms';
+      row.innerHTML = '<span class="n">' + gutter + '</span><span>' + (escapeHtml(text) || '&nbsp;') + '</span>';
+      diffBox.appendChild(row);
+    }
+    state.count = lines.length;
+    return;
+  }
+
+  if (SHELL_TOOLS.has(tool.name)) {
+    const cmdText = String(tool.args?.command || tool.title || '');
+    const outLines = output ? output.replace(/\r\n/g, '\n').split('\n').slice(0, 80) : [];
+    const skelActive = running && !output;
+    const sig = 'term:' + cmdText + ':' + (skelActive ? 'skel' : 'out') + ':' + output.length + ':' + outLines.length;
+    if (state.sig === sig) return;
+    state.sig = sig;
+    if (state.mode !== 'term') {
+      state.mode = 'term';
+      state.count = 0;
+      state.cmd = '';
+      body.innerHTML = '<div class="tt-term"><div class="tt-term-cmd"><span class="tt-prompt">$</span> <span class="tt-cmd-txt"></span></div><div class="tt-term-out"></div><div class="tt-term-skel"></div></div>';
+    }
+    if (state.cmd !== cmdText) {
+      state.cmd = cmdText;
+      const cmdEl = body.querySelector('.tt-cmd-txt');
+      if (cmdEl) cmdEl.textContent = cmdText;
+    }
+    const skelEl = body.querySelector('.tt-term-skel');
+    if (skelEl) {
+      const wanted = skelActive ? '<div class="tt-skel"><i></i><i></i><b></b></div>' : '';
+      if (skelEl.dataset.active !== String(skelActive)) {
+        skelEl.dataset.active = String(skelActive);
+        skelEl.innerHTML = wanted;
+      }
+    }
+    const outBox = body.querySelector('.tt-term-out');
+    if (outBox) {
+      const startIdx = outLines.length < state.count ? 0 : Math.max(0, state.count - 1);
+      if (startIdx === 0 && outLines.length < state.count) outBox.innerHTML = '';
+      while (outBox.children.length > startIdx) outBox.lastElementChild.remove();
+      for (let i = startIdx; i < outLines.length; i += 1) {
+        const line = outLines[i];
+        const row = document.createElement('div');
+        row.className = 'tl' + (/^(?:\u2713|PASS\b|Tests\b|\s*# pass\b)/.test(line) ? ' g' : '');
+        if (i >= state.count) row.style.animationDelay = Math.min(i - state.count, 12) * 22 + 'ms';
+        else row.style.animation = 'none';
+        row.textContent = line || '\u00a0';
+        outBox.appendChild(row);
+      }
+      state.count = outLines.length;
+    }
+    return;
+  }
+
+  if (READ_TOOLS.has(tool.name) && output) {
+    const lines = output.replace(/\r\n/g, '\n').split('\n').slice(0, 60);
+    const sig = 'read:' + output.length + ':' + lines.length;
+    if (state.sig === sig) return;
+    state.sig = sig;
+    if (state.mode !== 'read') {
+      state.mode = 'read';
+      state.count = 0;
+      body.innerHTML = '<div class="tt-read"></div>';
+    }
+    const readBox = body.querySelector('.tt-read');
+    if (lines.length < state.count) { readBox.innerHTML = ''; state.count = 0; }
+    for (let i = state.count; i < lines.length; i += 1) {
+      const row = document.createElement('div');
+      row.className = 'ln';
+      row.style.animationDelay = Math.min(i - state.count, 16) * 20 + 'ms';
+      row.innerHTML = '<span class="n">' + (i + 1) + '</span><span>' + (escapeHtml(lines[i]) || '&nbsp;') + '</span>';
+      readBox.appendChild(row);
+    }
+    state.count = lines.length;
+    return;
+  }
+
+  const sig = 'pre:' + output.length;
+  if (state.sig === sig) return;
+  state.sig = sig;
+  state.mode = 'pre';
+  state.count = 0;
+  body.innerHTML = output ? '<pre class="tt-pre">' + escapeHtml(output) + '</pre>' : '';
+}
+
+// Trailing plain text sits below in `.msg-content`; any narration or reasoning
+// emitted before/between tool calls renders in exact chronological order here.
+function trailingTextStartIndex(parts = []) {
+  let lastActivity = -1;
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i] && parts[i].type !== 'text') lastActivity = i;
+  }
+  return lastActivity + 1;
+}
+
+// Ordered activity of the turn: reasoning runs, intermediate narration, tool
+// calls, and provider retries in exact execution order without hiding any step.
 function thinkingSteps(parts = [], toolCalls = []) {
   const tools = new Map((toolCalls || []).map((tool) => [tool.id, tool]));
+  const tailStart = trailingTextStartIndex(parts);
   const steps = [];
   let reasoning = '';
+  let note = '';
+  let reasoningIndex = 0;
+  let noteIndex = 0;
+  let retryIndex = 0;
   const flushReasoning = (streaming = false) => {
     if (!reasoning.trim()) { reasoning = ''; return; }
-    steps.push({ kind: 'reasoning', text: reasoning, streaming });
+    steps.push({ kind: 'reasoning', key: 'reason:' + reasoningIndex, text: reasoning, streaming });
+    reasoningIndex += 1;
     reasoning = '';
   };
-  for (const part of parts) {
-    if (part.type === 'reasoning') { reasoning += part.text; continue; }
+  const flushNote = () => {
+    if (!note.trim()) { note = ''; return; }
+    steps.push({ kind: 'note', key: 'note:' + noteIndex, text: note });
+    noteIndex += 1;
+    note = '';
+  };
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!part) continue;
+    if (part.type === 'reasoning') { flushNote(); reasoning += part.text; continue; }
+    if (part.type === 'text' && i < tailStart) { flushReasoning(); note += part.text; continue; }
     flushReasoning();
+    flushNote();
     if (part.type === 'tool') {
       const tool = tools.get(part.id);
-      if (tool) steps.push({ kind: 'tool', tool });
+      if (tool) steps.push({ kind: 'tool', key: 'tool:' + String(tool.id || steps.length), tool });
+    } else if (part.type === 'retry') {
+      steps.push({ kind: 'retry', key: 'retry:' + retryIndex, retry: part });
+      retryIndex += 1;
     }
   }
   flushReasoning(true);
   return steps;
 }
 
+function noteStepNode(step) {
+  const node = document.createElement('div');
+  node.className = 'thinking-step note done';
+  node.innerHTML = '<span class="thinking-dot"></span>' +
+    '<div class="thinking-copy"><div class="thinking-note markdown"></div></div>';
+  node._state = { text: '' };
+  updateNoteStep(node, step);
+  return node;
+}
+
+function updateNoteStep(node, step) {
+  const state = node._state || (node._state = { text: '' });
+  if (state.text === step.text) return;
+  state.text = step.text;
+  const el = node.querySelector('.thinking-note');
+  if (el) {
+    el.innerHTML = renderMarkdown(step.text);
+    attachMarkdownExtras(el);
+  }
+}
+
+function retryStepNode(step) {
+  const node = document.createElement('div');
+  node.className = 'thinking-step retry active';
+  node.innerHTML = '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
+    '<div class="thinking-copy"><div class="thinking-retry"></div></div>';
+  node._state = { sig: '' };
+  updateRetryStep(node, step);
+  return node;
+}
+
+function updateRetryStep(node, step) {
+  const state = node._state || (node._state = { sig: '' });
+  const r = step.retry || {};
+  const delay = Number.isFinite(Number(r.delayMs)) && r.delayMs > 0
+    ? ' (' + (r.delayMs >= 1000 ? (r.delayMs / 1000).toFixed(1) + 's' : r.delayMs + 'ms') + ')'
+    : '';
+  const sig = String(r.attempt || 1) + ':' + delay + ':' + String(r.message || '');
+  if (state.sig === sig) return;
+  state.sig = sig;
+  const el = node.querySelector('.thinking-retry');
+  if (el) {
+    el.innerHTML = '<strong class="shim">Retrying (attempt ' + Number(r.attempt || 1) + ')' + escapeHtml(delay) + '</strong>' +
+      (r.message ? ' <span>' + escapeHtml(r.message) + '</span>' : '');
+  }
+}
+
 function reasoningStepNode(step) {
   const node = document.createElement('div');
   node.className = 'thinking-step reasoning';
-  node.innerHTML = '<span class="thinking-dot"><i class="thinking-spin"></i></span>' +
-    '<div class="thinking-copy"><div class="thinking-reason"></div></div>';
+  node.innerHTML = '<span class="thinking-dot"></span>' +
+    '<div class="thinking-copy"><div class="thinking-reason-box">' +
+      '<button type="button" class="thinking-reason-head" aria-expanded="false">' +
+        '<span class="thinking-step-title"></span>' +
+        '<span class="thinking-reason-chev">' + icon('chevron-right', 11) + '</span>' +
+      '</button>' +
+      '<div class="thinking-reason-wrap"><div class="thinking-reason"><span class="thinking-reason-text"></span></div></div>' +
+    '</div></div>';
+  const box = node.querySelector('.thinking-reason-box');
+  const head = node.querySelector('.thinking-reason-head');
+  head?.addEventListener('click', () => {
+    const next = !box.classList.contains('open');
+    box.classList.toggle('open', next);
+    head.setAttribute('aria-expanded', String(next));
+  });
+  node._state = { dotMode: '', streaming: null, text: '' };
   updateReasoningStep(node, step);
   return node;
 }
 
 function updateReasoningStep(node, step) {
-  node.classList.toggle('active', Boolean(step.streaming));
+  const state = node._state || (node._state = { dotMode: '', streaming: null, text: '' });
+  const streaming = Boolean(step.streaming);
+  const dotMode = streaming ? 'run' : 'done';
+  if (state.dotMode !== dotMode) {
+    state.dotMode = dotMode;
+    node.classList.toggle('active', streaming);
+    node.classList.toggle('done', !streaming);
+    const dot = node.querySelector('.thinking-dot');
+    if (dot) dot.innerHTML = streaming ? '<i class="thinking-spin"></i>' : '';
+    const title = node.querySelector('.thinking-step-title');
+    if (title) {
+      title.className = 'thinking-step-title' + (streaming ? ' shim' : '');
+      title.textContent = streaming ? 'Reasoning\u2026' : 'Thought';
+    }
+  }
   const reason = node.querySelector('.thinking-reason');
-  if (!reason) return;
-  // Same text node across updates: the reasoning streams without flicker.
-  reason.textContent = step.text;
-  if (step.streaming) {
-    const caret = document.createElement('span');
-    caret.className = 'thinking-caret';
-    reason.appendChild(caret);
+  const txt = node.querySelector('.thinking-reason-text');
+  if (txt && state.text !== step.text) {
+    state.text = step.text;
+    txt.textContent = step.text;
+  }
+  if (reason && state.streaming !== streaming) {
+    state.streaming = streaming;
+    const existingCaret = reason.querySelector('.thinking-caret');
+    if (streaming && !existingCaret) {
+      const caret = document.createElement('span');
+      caret.className = 'thinking-caret';
+      reason.appendChild(caret);
+    } else if (!streaming && existingCaret) {
+      existingCaret.remove();
+    }
   }
 }
 
-function toolStepNode(tool, openSet) {
+function toolStepNode(tool) {
   const node = document.createElement('div');
-  node.innerHTML = '<span class="thinking-dot"></span><div class="thinking-copy"><div class="tt' + (openSet.has(tool.id) ? ' open' : '') + '">' +
-    '<button type="button" class="tt-head" data-tool-step="' + escapeHtml(tool.id || '') + '">' +
+  node.className = 'thinking-step tool';
+  node.innerHTML = '<span class="thinking-dot"></span><div class="thinking-copy"><div class="tt">' +
+    '<button type="button" class="tt-head" data-tool-step="' + escapeHtml(tool.id || '') + '" aria-expanded="false">' +
       '<span class="tt-icon"></span><b class="tt-verb"></b><code class="tt-arg"></code>' +
-      '<span class="tt-status"></span><span class="tt-chev">' + icon('chevron-down', 9) + '</span>' +
+      '<span class="tt-status"></span><span class="tt-chev">' + icon('chevron-right', 11) + '</span>' +
     '</button><div class="tt-wrap"><div class="tt-body"></div></div></div></div>';
+  const tt = node.querySelector('.tt');
+  const head = node.querySelector('.tt-head');
+  head?.addEventListener('click', () => {
+    const next = !tt.classList.contains('open');
+    tt.classList.toggle('open', next);
+    head.setAttribute('aria-expanded', String(next));
+  });
+  node._state = { dotMode: '', iconName: '', verb: '', verbRunning: null, arg: '', badgeSig: '' };
   updateToolStep(node, tool);
   return node;
 }
 
-// Updates a tool step in place: only the parts that changed are touched, so a
-// running call keeps its spinner and animation while new events arrive.
+// Updates a tool step in place: only fields whose value or phase changed are
+// touched, so a running tool never restarts its spinner, shimmer, or entry animation.
 function updateToolStep(node, tool) {
   const meta = toolMeta(tool);
   const running = tool.status === 'running';
   const failed = tool.status === 'failed';
-  node.className = 'thinking-step tool' + (running ? ' active' : ' done') + (failed ? ' failed' : '');
-  const dot = node.querySelector('.thinking-dot');
-  if (dot) dot.innerHTML = running ? '<i class="thinking-spin"></i>' : '';
-  node.querySelector('.tt-icon').innerHTML = icon(meta.icon, 12);
-  node.querySelector('.tt-verb').textContent = running ? meta.doing : meta.did;
-  node.querySelector('.tt-arg').textContent = toolArg(tool);
-  node.querySelector('.tt-status').innerHTML = running
-    ? '<i class="thinking-spin"></i>'
-    : failed ? icon('alert', 11) : '<span class="tt-ok">' + icon('check', 11) + '</span>';
-  const body = node.querySelector('.tt-body');
-  const signature = (tool.status || '') + ':' + String(tool.output || '').length + ':' + (tool.diff ? 'd' : '');
-  if (body && body.dataset.signature !== signature) {
-    body.dataset.signature = signature;
-    body.innerHTML = running && !tool.output
-      ? '<div class="tt-skel"><i></i><i></i><i></i><b></b></div>'
-      : toolBody(tool);
+  const state = node._state || (node._state = { dotMode: '', iconName: '', verb: '', verbRunning: null, arg: '', badgeSig: '' });
+  const dotMode = running ? 'run' : failed ? 'fail' : 'done';
+  if (state.dotMode !== dotMode) {
+    state.dotMode = dotMode;
+    node.classList.toggle('active', running);
+    node.classList.toggle('done', !running);
+    node.classList.toggle('failed', failed);
+    const dot = node.querySelector('.thinking-dot');
+    if (dot) dot.innerHTML = running ? '<i class="thinking-spin"></i>' : '';
   }
+  if (state.iconName !== meta.icon) {
+    state.iconName = meta.icon;
+    const iconEl = node.querySelector('.tt-icon');
+    if (iconEl) iconEl.innerHTML = icon(meta.icon, 12);
+  }
+  const verb = running ? meta.doing : meta.did;
+  const verbEl = node.querySelector('.tt-verb');
+  if (verbEl && (state.verb !== verb || state.verbRunning !== running)) {
+    state.verb = verb;
+    state.verbRunning = running;
+    verbEl.textContent = verb;
+    verbEl.classList.toggle('shim', running);
+  }
+  const arg = toolArg(tool);
+  if (state.arg !== arg) {
+    state.arg = arg;
+    const argEl = node.querySelector('.tt-arg');
+    if (argEl) {
+      argEl.textContent = arg;
+      argEl.title = arg;
+    }
+  }
+  const badgeSig = toolStepStatusSig(tool, running, failed);
+  if (state.badgeSig !== badgeSig) {
+    state.badgeSig = badgeSig;
+    const statusEl = node.querySelector('.tt-status');
+    if (statusEl) statusEl.innerHTML = toolStepStatusHtml(tool, running, failed);
+  }
+  syncToolStepBody(node.querySelector('.tt-body'), tool, running);
 }
 
-const MAX_THINKING_STEPS = 8;
-
-// Reconciles the activity list by key (tool id, reasoning index) instead of
-// rebuilding it, so nothing flashes when another delta arrives.
+// Reconciles ALL activity steps in place by stable key without hiding earlier
+// commands or calling `replaceChildren`, so running animations never reset.
 function updateThinkingSteps(article, parts, toolCalls) {
   const host = article.querySelector('[data-thinking-steps]');
   if (!host) return;
   const panel = article.querySelector('[data-thinking-panel]');
   const steps = thinkingSteps(parts, toolCalls);
   if (!steps.length) {
-    host.replaceChildren();
+    if (host.firstChild) host.replaceChildren();
     panel?.classList.remove('has-steps');
     return;
   }
   panel?.classList.add('has-steps');
-  const openSet = article._openTools || (article._openTools = new Set());
-  const existing = new Map([...host.querySelectorAll('[data-step-key]')].map((node) => [node.dataset.stepKey, node]));
-  const hidden = Math.max(0, steps.length - MAX_THINKING_STEPS);
-  const nodes = [];
-  steps.slice(hidden).forEach((step, offset) => {
-    const index = hidden + offset;
-    const key = step.kind === 'reasoning' ? 'reason:' + index : 'tool:' + step.tool.id;
-    let node = existing.get(key);
+  const stepMap = article._stepNodes || (article._stepNodes = new Map());
+  const desired = [];
+  for (const step of steps) {
+    let node = stepMap.get(step.key);
     if (!node) {
-      node = step.kind === 'reasoning' ? reasoningStepNode(step) : toolStepNode(step.tool, openSet);
-      node.dataset.stepKey = key;
-    } else if (step.kind === 'reasoning') updateReasoningStep(node, step);
-    else updateToolStep(node, step.tool);
-    nodes.push(node);
-  });
-  let more = host.querySelector('.thinking-more');
-  if (hidden) {
-    if (!more) { more = document.createElement('div'); more.className = 'thinking-more'; }
-    more.textContent = '+' + hidden + ' earlier step' + (hidden === 1 ? '' : 's');
-  } else if (more) {
-    more.remove();
-    more = null;
+      if (step.kind === 'reasoning') node = reasoningStepNode(step);
+      else if (step.kind === 'note') node = noteStepNode(step);
+      else if (step.kind === 'retry') node = retryStepNode(step);
+      else node = toolStepNode(step.tool);
+      node.dataset.stepKey = step.key;
+      stepMap.set(step.key, node);
+    } else if (step.kind === 'reasoning') {
+      updateReasoningStep(node, step);
+    } else if (step.kind === 'note') {
+      updateNoteStep(node, step);
+    } else if (step.kind === 'retry') {
+      updateRetryStep(node, step);
+    } else {
+      updateToolStep(node, step.tool);
+    }
+    desired.push(node);
   }
-  host.replaceChildren(...(more ? [more] : []), ...nodes);
+  const keep = new Set(desired);
+  for (const child of [...host.children]) {
+    if (!keep.has(child)) child.remove();
+  }
+  for (let i = 0; i < desired.length; i += 1) {
+    const node = desired[i];
+    const current = host.children[i] || null;
+    if (current !== node) host.insertBefore(node, current);
+  }
 }
 
 export function updateAssistantStream(article, parts, toolCalls) {
@@ -556,9 +872,10 @@ export function updateAssistantStream(article, parts, toolCalls) {
   if (!contentEl) return;
   ensureWorkingLine(article);
   updateThinkingSteps(article, parts, toolCalls);
-  // Reasoning and tool activity live in the thinking panel while streaming;
-  // the final render (renderMessage) shows them in place again.
-  const blocks = messageBlocks({ parts, toolCalls }).filter((block) => block.type !== 'reasoning' && block.type !== 'tools');
+  // Activity steps (reasoning, intermediate narration, tools, retries) live in
+  // chronological order in `.thinking-panel`; `.msg-content` streams the trailing answer.
+  const tailParts = Array.isArray(parts) ? parts.slice(trailingTextStartIndex(parts)) : [];
+  const blocks = messageBlocks({ parts: tailParts, toolCalls }).filter((block) => block.type === 'text');
   const existing = article._blocks || (article._blocks = []);
   if (!blocks.length) {
     contentEl.innerHTML = '';

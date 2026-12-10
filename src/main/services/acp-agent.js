@@ -4,6 +4,12 @@
 // writes, shell commands and permission decisions are requested from this app
 // and executed by our workspace service, sandbox and change tracker.
 import { spawn } from 'node:child_process';
+import {
+  createThinkTagSplitter,
+  extractToolDiff,
+  extractToolExitCode,
+  stripOpenCodeEnvelope
+} from './opencode-normalize.js';
 import { sandboxCommand } from './sandbox.js';
 
 const MAX_LINE = 32 * 1024 * 1024;
@@ -17,28 +23,104 @@ export function acpError(message, code) {
 function contentText(content) {
   if (!content) return '';
   if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map(contentText).join('');
+  if (Array.isArray(content)) return content.map(contentText).filter(Boolean).join('\n');
   if (typeof content === 'object') {
+    if (content.type === 'content' && content.content) return contentText(content.content);
     if (content.type === 'text' && typeof content.text === 'string') return content.text;
+    if (content.type === 'resource_link') {
+      const label = String(content.title || content.name || 'resource').trim();
+      const description = typeof content.description === 'string' ? content.description.trim() : '';
+      const uri = typeof content.uri === 'string' ? content.uri.trim() : '';
+      const head = description ? `${label}: ${description}` : label;
+      return uri ? `${head}\n${uri}` : head;
+    }
+    if (content.type === 'resource' && content.resource && typeof content.resource === 'object') {
+      if (typeof content.resource.text === 'string') return content.resource.text;
+      const mimeType = content.resource.mimeType ? ` (${content.resource.mimeType})` : '';
+      const uri = content.resource.uri ? `: ${content.resource.uri}` : '';
+      return `[ACP binary resource${mimeType}${uri}]`;
+    }
+    if (content.type === 'image') {
+      const mimeType = content.mimeType || 'unknown type';
+      const uri = content.uri ? `: ${content.uri}` : '';
+      return `[ACP image (${mimeType})${uri}]`;
+    }
+    if (content.type === 'audio') {
+      return `[ACP audio (${content.mimeType || 'unknown type'})]`;
+    }
     if (typeof content.text === 'string') return content.text;
   }
   return '';
 }
 
+const ACP_KIND_TO_TOOL = {
+  execute: 'shell',
+  read: 'read',
+  edit: 'edit',
+  delete: 'edit',
+  move: 'edit',
+  search: 'glob',
+  fetch: 'webfetch'
+};
+
+function canonicalAcpToolName(update, known = null) {
+  if (update.name) return String(update.name);
+  if (known?.name && known.name !== 'tool') return known.name;
+  const title = typeof update.title === 'string' ? update.title.trim() : '';
+  if (title && /^[A-Za-z][A-Za-z0-9_.:-]*$/.test(title)) return title;
+  if (update.kind && ACP_KIND_TO_TOOL[update.kind]) return ACP_KIND_TO_TOOL[update.kind];
+  return title || String(update.kind || 'tool');
+}
+
+function isMetadataOnlyOutput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const keys = Object.keys(raw);
+  if (keys.length === 1 && keys[0] === 'metadata' && raw.metadata && typeof raw.metadata === 'object') {
+    return raw.metadata.output === undefined && raw.metadata.text === undefined;
+  }
+  return false;
+}
+
 function toolOutputText(update) {
-  if (typeof update.rawOutput === 'string') return update.rawOutput;
-  if (update.rawOutput && typeof update.rawOutput === 'object') return JSON.stringify(update.rawOutput);
-  const text = contentText(update.content);
-  return text || '';
+  const raw = update.rawOutput;
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (raw && typeof raw === 'object') {
+    if (typeof raw.text === 'string') text = raw.text;
+    else if (typeof raw.output === 'string') text = raw.output;
+    else if (typeof raw.metadata?.output === 'string') text = raw.metadata.output;
+    else if (Array.isArray(raw.content)) text = contentText(raw.content);
+    else if (typeof raw.stdout === 'string' || typeof raw.stderr === 'string') {
+      text = [raw.stdout, raw.stderr].filter(Boolean).join('\n');
+    } else {
+      const fromContent = contentText(update.content);
+      text = fromContent || (isMetadataOnlyOutput(raw) ? '' : JSON.stringify(raw));
+    }
+  } else {
+    text = contentText(update.content);
+  }
+  const name = String(update.name || update.kind || update.title || '');
+  return stripOpenCodeEnvelope(text, name);
 }
 
 /**
  * Map one `session/update` payload to shell events. Exported for tests.
  * `state.tools` remembers which call ids have already been announced.
  */
-export function normalizeAcpUpdate(update, state = { tools: new Map() }) {
+export function normalizeAcpUpdate(update, state = { tools: new Map(), text: new Map() }) {
   const events = [];
   if (!update || typeof update !== 'object') return events;
+  const textStore = state.text || (state.text = new Map());
+  const pushCumulative = (type, key, nextText) => {
+    if (!nextText) return;
+    const prev = textStore.get(key) || '';
+    const delta = prev && nextText.startsWith(prev) ? nextText.slice(prev.length) : nextText;
+    textStore.set(key, nextText);
+    if (delta) events.push({ type, delta });
+  };
+  const isTerminalStatus = (status) => status === 'completed' || status === 'done' || status === 'failed';
+  const isFailedStatus = (status) => status === 'failed';
   switch (update.sessionUpdate) {
     case 'agent_message_chunk': {
       const delta = contentText(update.content);
@@ -50,37 +132,124 @@ export function normalizeAcpUpdate(update, state = { tools: new Map() }) {
       if (delta) events.push({ type: 'thinking', delta });
       break;
     }
+    case 'agent_message': {
+      const id = 'msg:' + String(update.messageId || 'default');
+      pushCumulative('text', id, contentText(update.content));
+      break;
+    }
+    case 'agent_thought': {
+      const id = 'thought:' + String(update.messageId || 'default');
+      pushCumulative('thinking', id, contentText(update.content));
+      break;
+    }
+    case 'retry':
+    case 'session_retry': {
+      events.push({
+        type: 'retry',
+        attempt: Math.max(1, Number(update.attempt) || 1),
+        message: String(update.message || update.reason || 'Retrying provider request…').slice(0, 400),
+        ...(Number.isFinite(Number(update.delayMs)) ? { delayMs: Math.max(0, Number(update.delayMs)) } : {})
+      });
+      break;
+    }
     case 'tool_call': {
       const id = String(update.toolCallId || '');
       if (!id) break;
-      const name = String(update.title || update.name || update.kind || 'tool');
-      state.tools.set(id, { name });
-      events.push({ type: 'tool-start', id, name, input: update.rawInput || {} });
+      const name = canonicalAcpToolName(update);
+      const input = update.rawInput || {};
+      state.tools.set(id, { name, input, kind: update.kind || '' });
+      events.push({
+        type: 'tool-start',
+        id,
+        name,
+        input,
+        ...(update.title && update.title !== name ? { title: String(update.title) } : {})
+      });
+      if (isTerminalStatus(update.status)) {
+        state.tools.delete(id);
+        const isError = isFailedStatus(update.status);
+        const diff = extractToolDiff(name, input, update._meta, update.content);
+        const exitCode = extractToolExitCode(update._meta, update.rawOutput, isError);
+        events.push({
+          type: 'tool-end',
+          id,
+          output: toolOutputText(update).slice(0, 8000),
+          isError,
+          ...(diff ? { diff } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {})
+        });
+      }
+      break;
+    }
+    case 'tool_call_content_chunk': {
+      const id = String(update.toolCallId || '');
+      if (!id) break;
+      const text = update.content?.type === 'content'
+        ? contentText(update.content.content)
+        : update.content?.type === 'diff'
+          ? (update.content.newText || '')
+          : '';
+      if (text) events.push({ type: 'tool-update', id, outputDelta: text });
       break;
     }
     case 'tool_call_update': {
       const id = String(update.toolCallId || '');
       if (!id) break;
       const known = state.tools.get(id);
-      if (!known && (!update.status || update.status === 'pending' || update.status === 'in_progress')) {
-        const name = String(update.title || update.name || update.kind || 'tool');
-        state.tools.set(id, { name });
-        events.push({ type: 'tool-start', id, name, input: update.rawInput || {} });
+      if (!known && !isTerminalStatus(update.status)) {
+        const name = canonicalAcpToolName(update);
+        const input = update.rawInput || {};
+        state.tools.set(id, { name, input, kind: update.kind || '' });
+        events.push({
+          type: 'tool-start',
+          id,
+          name,
+          input,
+          ...(update.title && update.title !== name ? { title: String(update.title) } : {})
+        });
         break;
       }
-      if (known && (!update.status || update.status === 'pending' || update.status === 'in_progress')) {
-        const name = update.title || update.name;
-        if (name || update.rawInput) {
-          events.push({ type: 'tool-update', id, ...(name ? { name: String(name) } : {}), ...(update.rawInput ? { input: update.rawInput } : {}) });
+      if (known && !isTerminalStatus(update.status)) {
+        const nextName = update.name ? String(update.name) : null;
+        const nextTitle = update.title ? String(update.title) : null;
+        const chunkOutput = contentText(update.content);
+        if (nextName || nextTitle || update.rawInput || chunkOutput) {
+          if (nextName) known.name = nextName;
+          if (update.rawInput) known.input = update.rawInput;
+          events.push({
+            type: 'tool-update',
+            id,
+            ...(nextName ? { name: nextName } : {}),
+            ...(nextTitle ? { title: nextTitle } : {}),
+            ...(update.rawInput ? { input: update.rawInput } : {}),
+            ...(chunkOutput ? { outputDelta: chunkOutput } : {})
+          });
         }
         break;
       }
-      if (update.status === 'completed' || update.status === 'failed') {
+      if (isTerminalStatus(update.status)) {
+        const name = canonicalAcpToolName(update, known);
+        const input = update.rawInput || known?.input || {};
+        if (!known) {
+          events.push({
+            type: 'tool-start',
+            id,
+            name,
+            input,
+            ...(update.title && update.title !== name ? { title: String(update.title) } : {})
+          });
+        }
         state.tools.delete(id);
+        const isError = isFailedStatus(update.status);
+        const diff = extractToolDiff(name, input, update._meta, update.content);
+        const exitCode = extractToolExitCode(update._meta, update.rawOutput, isError);
         events.push({
-          type: 'tool-end', id,
-          output: toolOutputText(update).slice(0, 4000),
-          isError: update.status === 'failed'
+          type: 'tool-end',
+          id,
+          output: toolOutputText(update).slice(0, 8000),
+          isError,
+          ...(diff ? { diff } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {})
         });
       }
       break;
@@ -289,7 +458,7 @@ export class AcpAgent {
     const wrapped = sandboxCommand(executable, ['acp'], sandbox, { enabled: sandboxEnabled, privateTmp: true });
     const child = this.spawnFn(wrapped.command, wrapped.args, {
       cwd,
-      env: { ...process.env, NO_COLOR: '1', TERM: 'dumb' },
+      env: { ...process.env, ...wrapped.env, NO_COLOR: '1', TERM: 'dumb' },
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const connection = new AcpConnection({ child, onRequest: () => ({}), onNotification: () => {} });
@@ -331,7 +500,7 @@ export class AcpAgent {
     try {
       child = this.spawnFn(wrapped.command, wrapped.args, {
         cwd,
-        env: { ...process.env, ...env, NO_COLOR: '1', TERM: 'dumb' },
+        env: { ...process.env, ...env, ...wrapped.env, NO_COLOR: '1', TERM: 'dumb' },
         stdio: ['pipe', 'pipe', 'pipe']
       });
     } catch (error) {
@@ -339,10 +508,19 @@ export class AcpAgent {
     }
 
     const queue = [];
-    const state = { tools: new Map() };
+    const state = { tools: new Map(), text: new Map() };
+    const thinkSplitter = createThinkTagSplitter();
     let wakeup = null;
     const notify = () => { const fn = wakeup; wakeup = null; fn?.(); };
-    const push = (event) => { queue.push(event); notify(); };
+    const push = (event) => {
+      if (event.type === 'text') {
+        for (const piece of thinkSplitter.push(event.delta)) queue.push(piece);
+        notify();
+        return;
+      }
+      queue.push(event);
+      notify();
+    };
     const session = { id: null };
     // `session/load` replays the stored transcript as updates. That history is
     // already in this app's transcript, so those events are dropped instead of
@@ -485,6 +663,7 @@ export class AcpAgent {
         if (aborted && Date.now() - abortedAt >= 2000) break;
         await waitNext();
       }
+      for (const piece of thinkSplitter.flush()) queue.push(piece);
       while (queue.length) yield queue.shift();
       if (aborted) {
         const stop = new Error('Generation stopped');

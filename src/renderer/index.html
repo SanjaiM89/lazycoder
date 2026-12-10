@@ -234,13 +234,20 @@
             <button class="icon-btn" id="preview-close" type="button" title="Close preview"><span data-icon="close"></span></button>
           </div>
         </div>
+        <div class="preview-tabs" id="preview-tabs" role="tablist">
+          <div class="preview-tab-list" id="preview-tab-list"></div>
+          <button class="icon-btn preview-new-tab" id="preview-new-tab" type="button" title="New browser tab"><span data-icon="plus"></span></button>
+        </div>
         <form class="preview-bar" id="preview-form">
           <button class="icon-btn" id="preview-back" type="button" title="Back" disabled><span data-icon="arrow-left"></span></button>
           <button class="icon-btn" id="preview-forward" type="button" title="Forward" disabled><span data-icon="arrow-right"></span></button>
           <button class="icon-btn" id="preview-reload" type="button" title="Reload"><span data-icon="refresh"></span></button>
-          <input class="preview-url" id="preview-url" autocomplete="off" spellcheck="false" aria-label="Preview address" placeholder="http://localhost:3000">
+          <input class="preview-url" id="preview-url" autocomplete="off" spellcheck="false" aria-label="Preview address" placeholder="Enter http:// or https:// URL">
         </form>
         <div class="preview-body" id="preview-body">
+          <div class="preview-empty is-hidden" id="preview-empty">
+            <p>Enter an <code>http://</code> or <code>https://</code> URL above, or let the agent open browser tabs here.</p>
+          </div>
           <div class="preview-status is-hidden" id="preview-status"></div>
         </div>
       </aside>

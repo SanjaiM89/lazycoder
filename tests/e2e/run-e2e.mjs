@@ -37,7 +37,7 @@ const sleeperExited = new Promise((resolve) => sleeper.once('exit', resolve));
 let app;
 try {
   app = await electron.launch({
-    args: ['.', '--no-sandbox', '--workspace=' + fixture],
+    args: ['.', '--no-sandbox', '--user-data-dir=' + userData, '--workspace=' + fixture],
     cwd: root,
     env: { ...process.env, LAZYCODER_USER_DATA: userData, DISPLAY: process.env.DISPLAY || ':1' }
   });
@@ -414,6 +414,10 @@ try {
   await page.waitForSelector('#home:not(.is-hidden)', { timeout: 5000 });
   await page.fill('#home-composer .composer-input', 'start a server for me');
   await page.press('#home-composer .composer-input', 'Enter');
+  // While the turn is streaming, background shells stay hidden above the composer
+  // until the LLM finishes its turn.
+  await page.waitForSelector('[data-thinking-panel] .tt', { timeout: 8000 });
+  assert.equal(await page.locator('#background-bar:not(.is-hidden)').count(), 0, 'background bar stays hidden until the LLM turn finishes');
   await page.waitForSelector('.tool-card.done', { timeout: 10000 });
   await page.waitForSelector('#background-bar:not(.is-hidden) .bg-item', { timeout: 10000 });
   assert.match(await page.locator('#background-bar .bg-label').innerText(), /moved to the background/);
@@ -687,7 +691,7 @@ try {
   };
   writeFileSync(join(userData, 'conversations.json'), JSON.stringify(seeded));
   app = await electron.launch({
-    args: ['.', '--no-sandbox', '--workspace=' + fixture],
+    args: ['.', '--no-sandbox', '--user-data-dir=' + userData, '--workspace=' + fixture],
     cwd: root,
     env: { ...process.env, LAZYCODER_USER_DATA: userData, DISPLAY: process.env.DISPLAY || ':1' }
   });
@@ -730,7 +734,7 @@ try {
   const launchWithUpdates = async (manifest) => {
     const server = await manifestServer(manifest);
     app = await electron.launch({
-      args: ['.', '--no-sandbox', '--workspace=' + fixture],
+      args: ['.', '--no-sandbox', '--user-data-dir=' + userData, '--workspace=' + fixture],
       cwd: root,
       env: {
         ...process.env, LAZYCODER_USER_DATA: userData, DISPLAY: process.env.DISPLAY || ':1',
