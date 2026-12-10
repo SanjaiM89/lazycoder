@@ -30,7 +30,7 @@ function waitForRetry(signal, delay) {
   });
 }
 
-async function fetchWithRetry(url, init, { signal, retries = 2 } = {}) {
+async function fetchWithRetry(url, init, { signal, retries = 2, onRetry = null } = {}) {
   for (let attempt = 0; ; attempt += 1) {
     let res;
     try {
@@ -38,6 +38,7 @@ async function fetchWithRetry(url, init, { signal, retries = 2 } = {}) {
     } catch (err) {
       if (signal?.aborted || err?.name === 'AbortError' || attempt >= retries) throw err;
       const delay = Math.min(400 * 2 ** attempt, 4000);
+      onRetry?.({ attempt: attempt + 1, message: err.message || 'Network error', delayMs: delay });
       await waitForRetry(signal, delay);
       continue;
     }
@@ -46,6 +47,7 @@ async function fetchWithRetry(url, init, { signal, retries = 2 } = {}) {
     const delay = Number.isFinite(retryAfter) && retryAfter > 0
       ? Math.min(retryAfter * 1000, 5000)
       : Math.min(400 * 2 ** attempt, 4000);
+    onRetry?.({ attempt: attempt + 1, message: 'HTTP ' + res.status, delayMs: delay });
     res.body?.cancel().catch(() => {});
     await waitForRetry(signal, delay);
   }
@@ -107,6 +109,108 @@ export const AGENT_TOOLS = [
       parameters: {
         type: 'object', properties: { command: { type: 'string', description: 'Command to run' } },
         required: ['command']
+      }
+    }
+  }
+];
+
+export const PREVIEW_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'preview_open',
+      description: 'Open a multi-tab Chromium browser tab in the app preview panel at a given http/https URL (optionally reusing an existing tabId). Agents can open as many tabs as needed and close them with preview_close when done.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'http:// or https:// URL (or bare host/localhost:port)' },
+          tabId: { type: 'string', description: 'Optional existing tabId to reuse instead of creating a new tab' },
+          reuseExistingTab: { type: 'boolean', description: 'Default false: open a new tab unless tabId is given' },
+          open: { type: 'boolean', description: 'Show the preview panel to the user (default true)' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preview_list',
+      description: 'List all currently open browser tabs (tabId, url, title, active, loading, owner).',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preview_navigate',
+      description: 'Navigate a browser tab (by tabId, or the active tab) to a new URL and wait for load.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'string', description: 'Optional tabId; defaults to the active tab' },
+          url: { type: 'string', description: 'Target http:// or https:// URL' }
+        },
+        required: ['url']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preview_snapshot',
+      description: 'Inspect the current DOM of a browser tab: returns URL, title, visible text excerpt, and clickable/input element refs (`e1`, `e2`, ...) for preview_act.',
+      parameters: {
+        type: 'object',
+        properties: { tabId: { type: 'string', description: 'Optional tabId; defaults to active tab' } }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preview_act',
+      description: 'Interact with a page in a browser tab using an element `ref` from preview_snapshot or a CSS `selector`.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'string', description: 'Optional tabId; defaults to active tab' },
+          action: { type: 'string', enum: ['click', 'type', 'select', 'press', 'scroll', 'hover'] },
+          ref: { type: 'string', description: 'Element ref from preview_snapshot (e.g. e1)' },
+          selector: { type: 'string', description: 'CSS selector fallback when ref is not used' },
+          text: { type: 'string', description: 'Text to enter when action is type' },
+          clear: { type: 'boolean', description: 'Clear existing value before typing' },
+          value: { type: 'string', description: 'Option value or label when action is select' },
+          key: { type: 'string', description: 'Key name when action is press (e.g. Enter)' },
+          deltaX: { type: 'number' },
+          deltaY: { type: 'number' }
+        },
+        required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preview_evaluate',
+      description: 'Evaluate JavaScript in a browser tab and return the JSON-serializable result.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tabId: { type: 'string', description: 'Optional tabId; defaults to active tab' },
+          expression: { type: 'string', description: 'JavaScript expression or function body to run in the page' }
+        },
+        required: ['expression']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'preview_close',
+      description: 'Close a browser tab by `tabId`, or pass `tabId: "agent"` to close all tabs opened by the agent (or `"all"` to close all tabs).',
+      parameters: {
+        type: 'object',
+        properties: { tabId: { type: 'string', description: 'Tab ID to close, "agent" for all agent tabs, or "all"' } }
       }
     }
   }
@@ -181,6 +285,7 @@ function systemPrompt(settings) {
     'After changes, summarize what changed and how it can be validated.',
     'When a request needs several steps, call create_goal once with a concrete completion objective so the work can be tracked; mark it complete only after verifying the result.',
     'When a goal is active and the goal tools are unavailable in this engine, finish the final message of a completed round with the single line GOAL_COMPLETE only after verifying the objective is fully achieved; never claim completion without evidence.',
+    'Use preview_open, preview_list, preview_navigate, preview_snapshot, preview_act, preview_evaluate, and preview_close when you need to inspect or interact with web pages; you can open multiple tabs and close tabs you opened with preview_close when finished.',
     settings.systemPrompt ? 'User instructions: ' + settings.systemPrompt : ''
   ].filter(Boolean).join(' ');
 }
@@ -351,7 +456,7 @@ export class ChatService {
     }
   }
 
-  async request({ settings, messages, context, signal, onDelta, onReasoning, tools, transcriptBudget = MAX_TRANSCRIPT_CHARS, overflowAttempted = false }) {
+  async request({ settings, messages, context, signal, onDelta, onReasoning, onRetry, tools, transcriptBudget = MAX_TRANSCRIPT_CHARS, overflowAttempted = false }) {
     if (!settings.apiKey) {
       const err = new Error('No API key configured. Open Settings, then Models, to connect a provider.');
       err.code = 'not_configured';
@@ -379,7 +484,7 @@ export class ChatService {
 
     const res = await fetchWithRetry(endpoint(settings, '/chat/completions'), {
       method: 'POST', headers: authHeaders(settings), body: JSON.stringify(payload)
-    }, { signal });
+    }, { signal, onRetry });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       if (!overflowAttempted && isContextOverflowError(res.status, text)) {
@@ -453,7 +558,7 @@ export class ChatService {
     return result.content;
   }
 
-  async runAgent({ settings, messages, context, signal, onDelta, onReasoning, onTool, executeTool }) {
+  async runAgent({ settings, messages, context, signal, onDelta, onReasoning, onTool, onRetry, executeTool }) {
     // Preserve attachments: outboundMessages() turns image/text attachments
     // into multimodal content parts. Flattening to {role, content} here would
     // silently drop images pasted into the composer.
@@ -478,7 +583,8 @@ export class ChatService {
       Number(settings.maxToolRounds) || DEFAULT_MAX_TOOL_ROUNDS));
     for (let round = 0; round < maxRounds; round += 1) {
       if (signal?.aborted) throw abortError();
-      const allow = Array.isArray(settings.tools) ? AGENT_TOOLS.filter((tool) => settings.tools.includes(tool.function.name)) : AGENT_TOOLS;
+      const allTools = [...AGENT_TOOLS, ...PREVIEW_TOOLS];
+      const allow = Array.isArray(settings.tools) ? allTools.filter((tool) => settings.tools.includes(tool.function.name)) : allTools;
       const goalActive = typeof settings.isGoalActive === 'function' ? Boolean(settings.isGoalActive()) : Boolean(settings.goalActive);
       const goalTools = settings.goalTools === false ? [] : [...GOAL_MANAGE_TOOLS, ...(goalActive ? [GOAL_TOOL] : [])];
       const tools = settings.enableTools === false ? undefined : [...allow, ...goalTools];
@@ -486,7 +592,8 @@ export class ChatService {
       const result = await this.request({
         settings, messages: apiMessages, context, signal, tools,
         onDelta: (delta) => { roundContent += delta; onDelta?.(delta, round > 0 && roundContent === delta && Boolean(finalText)); },
-        onReasoning
+        onReasoning,
+        onRetry
       });
       totalUsage = mergeUsage(totalUsage, normalizeUsage(result.usage));
       if (result.content) finalText += (finalText ? '\n\n' : '') + result.content;

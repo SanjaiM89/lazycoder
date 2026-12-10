@@ -11,7 +11,7 @@ import channels from '../shared/channels.cjs';
 import { SettingsService } from './services/settings.js';
 import { WorkspaceService } from './services/workspace.js';
 import { ConversationStore } from './services/conversations.js';
-import { ChatService, AGENT_TOOLS, GOAL_MANAGE_TOOLS, GOAL_TOOL } from './services/chat.js';
+import { ChatService, AGENT_TOOLS, PREVIEW_TOOLS, GOAL_MANAGE_TOOLS, GOAL_TOOL } from './services/chat.js';
 import { AcpAgent, choosePermissionOption } from './services/acp-agent.js';
 import { startToolBridge, mcpToolDefinitions } from './services/mcp-tools.js';
 import { TerminalManager } from './services/terminal.js';
@@ -312,6 +312,17 @@ function createWindow() {
   });
 }
 
+// Forget the per-engine session ids so the next turn starts a fresh engine
+// session (the transcript is replayed as prior context instead).
+function resetEngineSessions(session) {
+  if (!session) return;
+  session.opencodeSessionId = null;
+  session.antigravitySessionId = null;
+  session.claudeSessionId = null;
+  session.opencodeAcpSessionId = null;
+  session.antigravityAcpSessionId = null;
+}
+
 function sessionIsRunning(sessionId) {
   for (const running of sessionInflight.values()) if (running === sessionId) return true;
   return false;
@@ -366,7 +377,7 @@ function commandOutput(command, { cwd = workspace.root, signal = null } = {}) {
     });
     const child = spawn(wrapped.command, wrapped.args, {
       cwd,
-      env: { ...process.env, ...(settings.get().secrets || {}), TERM: 'dumb', CI: '1' },
+      env: { ...process.env, ...(settings.get().secrets || {}), ...wrapped.env, TERM: 'dumb', CI: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true
     });
@@ -424,8 +435,35 @@ function commandOutput(command, { cwd = workspace.root, signal = null } = {}) {
   });
 }
 
+const PREVIEW_TOOL_NAMES = new Set(PREVIEW_TOOLS.map((tool) => tool.function.name));
+const pendingPreviewRpcs = new Map();
+
+function sendPreviewRpc(op, params = {}, timeoutMs = 20000) {
+  if (!win || win.isDestroyed()) throw new Error('The LazyCoder window is not open.');
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingPreviewRpcs.delete(id);
+      reject(new Error('Browser preview timed out on ' + op));
+    }, timeoutMs);
+    timer.unref?.();
+    pendingPreviewRpcs.set(id, {
+      resolve: (value) => { clearTimeout(timer); resolve(value); },
+      reject: (error) => { clearTimeout(timer); reject(error); }
+    });
+    win.webContents.send(CH.PREVIEW_RPC_REQ, { id, op, params });
+  });
+}
+
 async function executeTool(session, name, args, { workspaceService = workspace, signal = null } = {}) {
   if (!session) throw new Error('Task not found.');
+  if (PREVIEW_TOOL_NAMES.has(name)) {
+    if (session.mode === 'ask' && (name === 'preview_act' || name === 'preview_evaluate')) {
+      throw new Error('Ask mode is read-only. Switch to Agent mode to interact with or run scripts in browser tabs.');
+    }
+    const result = await sendPreviewRpc(name, args || {});
+    return typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+  }
   if (name === 'goal_complete') {
     if (!session.goal || session.goal.phase !== 'active') return 'No active goal is set on this task.';
     const summary = String(args?.summary || '').slice(0, 2000);
@@ -661,11 +699,15 @@ async function runChat({ sender, payload, existingUserId = null }) {
   const turnWorkspace = runRoot ? new WorkspaceService(runRoot) : workspace;
   if (runRoot && session.engineWorkspace !== runRoot) {
     session.engineWorkspace = runRoot;
-    session.opencodeSessionId = null;
-    session.antigravitySessionId = null;
-    session.claudeSessionId = null;
-    session.opencodeAcpSessionId = null;
-    session.antigravityAcpSessionId = null;
+    resetEngineSessions(session);
+    store.save();
+  }
+  // A turn interrupted by an app close (or a crash) can leave the CLI session
+  // waiting on its own unfinished turn forever. Start that engine fresh and
+  // replay the stored transcript instead of resuming a stuck session.
+  const lastAssistant = [...(session.messages || [])].reverse().find((message) => message.role === 'assistant');
+  if (!payload?.goalRound && !existingUserId && lastAssistant?.canContinue) {
+    resetEngineSessions(session);
     store.save();
   }
   if (!session.workspace && runRoot) { session.workspace = runRoot; store.save(); }
@@ -855,6 +897,7 @@ async function runChat({ sender, payload, existingUserId = null }) {
             emitDelta(delta);
           },
           onReasoning: (delta) => pushReasoning({ sender, sessionId, assistantMessage, requestId, delta }),
+          onRetry: (retry) => pushRetry({ sender, sessionId, assistantMessage, requestId, retry }),
           onTool: (tool) => {
             if (tool.phase === 'start') {
               const record = { id: tool.id, name: tool.name, args: tool.args, status: 'running', startedAt: Date.now() };
@@ -1015,15 +1058,12 @@ async function runChat({ sender, payload, existingUserId = null }) {
 }
 
 /**
- * Whether a CLI engine should run as an ACP agent hosted by this app. OpenCode
- * keeps its own loop unless an OpenCode API key is stored: its free usage is
- * granted to the CLI itself, so taking the loop over without a key would spend
- * a key the user never provided.
+ * Whether a CLI engine should run as an ACP agent hosted by this app. Both
+ * OpenCode and Antigravity stream live thinking, running tool starts, and
+ * incremental output over ACP using the local CLI's own configured auth.
  */
 function hostCliEngine(active) {
-  if (active.acpHost === false) return false;
-  if (active.agentEngine === 'opencode') return Boolean(String(active.opencodeApiKey || '').trim());
-  return true;
+  return active.acpHost !== false;
 }
 
 /**
@@ -1144,7 +1184,7 @@ function acpCreateTerminal({ command, args, cwd, env, outputByteLimit }, { sessi
   );
   const child = spawn(wrapped.command, wrapped.args, {
     cwd: realDir,
-    env: { ...baseEnv, ...extra, ...(settings.get().secrets || {}), TERM: 'dumb', CI: '1' },
+    env: { ...baseEnv, ...extra, ...(settings.get().secrets || {}), ...wrapped.env, TERM: 'dumb', CI: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true
   });
@@ -1242,6 +1282,96 @@ function stopAcpTerminals() {
   for (const id of [...acpTerminals.keys()]) acpReleaseTerminal({ terminalId: id });
 }
 
+function pushRetry({ sender, sessionId, assistantMessage, requestId, retry }) {
+  if (!retry) return;
+  const parts = assistantMessage.parts;
+  const entry = {
+    type: 'retry',
+    attempt: Math.max(1, Number(retry.attempt) || 1),
+    message: String(retry.message || 'Retrying request…'),
+    ...(Number.isFinite(Number(retry.delayMs)) ? { delayMs: Number(retry.delayMs) } : {}),
+    ts: Date.now()
+  };
+  const last = parts[parts.length - 1];
+  if (last && last.type === 'retry' && last.attempt === entry.attempt) {
+    Object.assign(last, entry);
+  } else {
+    parts.push(entry);
+  }
+  sender.send(CH.EV_RETRY, { requestId, sessionId, messageId: assistantMessage.id, retry: entry });
+}
+
+function applyExternalEngineEvent({ event, sender, session, sessionId, sessionField, assistantMessage, requestId, toolIndex, emitDelta, onText, onUsage, onStopReason }) {
+  if (event.type === 'session') {
+    if (sessionField && session) {
+      session[sessionField] = event.sessionId;
+      store.save();
+    }
+  } else if (event.type === 'text') {
+    const parts = assistantMessage.parts;
+    const prevPart = parts[parts.length - 1];
+    // Separate text resumed after a tool call so stored message.content does not
+    // jam markdown headings, tables or fences against prior prose.
+    if (prevPart && prevPart.type === 'tool' && assistantMessage.content && !assistantMessage.content.endsWith('\n\n')) {
+      const sep = assistantMessage.content.endsWith('\n') ? '\n' : '\n\n';
+      assistantMessage.content += sep;
+      onText?.(sep);
+    }
+    assistantMessage.content += event.delta;
+    onText?.(event.delta);
+    emitDelta(event.delta);
+  } else if (event.type === 'thinking') {
+    pushReasoning({ sender, sessionId, assistantMessage, requestId, delta: event.delta });
+  } else if (event.type === 'retry') {
+    pushRetry({ sender, sessionId, assistantMessage, requestId, retry: event });
+  } else if (event.type === 'tool-start') {
+    const record = {
+      id: event.id,
+      name: event.name,
+      ...(event.title ? { title: event.title } : {}),
+      args: event.input,
+      status: 'running',
+      startedAt: Date.now()
+    };
+    toolIndex.set(event.id, record);
+    assistantMessage.toolCalls.push(record);
+    assistantMessage.parts.push({ type: 'tool', id: event.id });
+    sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
+  } else if (event.type === 'tool-update') {
+    const record = toolIndex.get(event.id);
+    if (record && record.status === 'running') {
+      if (event.name && record.name === 'tool') record.name = event.name;
+      if (event.title) record.title = event.title;
+      if (event.input && Object.keys(event.input).length) record.args = event.input;
+      if (event.outputDelta) record.output = (String(record.output || '') + String(event.outputDelta)).slice(-8000);
+      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
+    }
+  } else if (event.type === 'tool-end') {
+    const record = toolIndex.get(event.id);
+    if (record) {
+      record.status = event.isError ? 'failed' : 'done';
+      if (event.output !== undefined) record.output = String(event.output).slice(0, 8000);
+      if (event.diff) record.diff = event.diff;
+      if (event.exitCode !== undefined) record.exitCode = event.exitCode;
+      if (event.hostPid) record.hostPid = event.hostPid;
+      record.finishedAt = Date.now();
+    }
+    sender.send(CH.EV_TOOL, {
+      requestId,
+      sessionId,
+      messageId: assistantMessage.id,
+      phase: 'end',
+      tool: record || { id: event.id, name: 'tool', status: event.isError ? 'failed' : 'done', output: event.output }
+    });
+  } else if (event.type === 'usage') {
+    onUsage?.(event.usage);
+  } else if (event.type === 'result') {
+    onStopReason?.(event.stopReason);
+  } else if (event.type === 'error') {
+    throw new Error(event.message);
+  }
+}
+
 async function runAcpRound({ sender, sessionId, assistantMessage, requestId, controller, active, toolIndex, emitDelta, kind, workspaceService = workspace }) {
   const session = store.get(sessionId);
   const field = kind === 'opencode' ? 'opencodeAcpSessionId' : 'antigravityAcpSessionId';
@@ -1253,41 +1383,19 @@ async function runAcpRound({ sender, sessionId, assistantMessage, requestId, con
   let text = '';
   let stopReason = 'end_turn';
 
-  const handleEvent = (event) => {
-    if (event.type === 'session') {
-      session[field] = event.sessionId;
-      store.save();
-    } else if (event.type === 'text') {
-      text += event.delta;
-      assistantMessage.content += event.delta;
-      emitDelta(event.delta);
-    } else if (event.type === 'thinking') {
-      pushReasoning({ sender, sessionId, assistantMessage, requestId, delta: event.delta });
-    } else if (event.type === 'tool-start') {
-      const record = { id: event.id, name: event.name, args: event.input, status: 'running', startedAt: Date.now() };
-      toolIndex.set(event.id, record);
-      assistantMessage.toolCalls.push(record);
-      assistantMessage.parts.push({ type: 'tool', id: event.id });
-      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
-    } else if (event.type === 'tool-update') {
-      const record = toolIndex.get(event.id);
-      if (record && record.status === 'running') {
-        if (event.name) record.name = event.name;
-        if (event.input && Object.keys(event.input).length) record.args = event.input;
-        sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
-      }
-    } else if (event.type === 'tool-end') {
-      const record = toolIndex.get(event.id);
-      if (record) {
-        record.status = event.isError ? 'failed' : 'done';
-        record.output = String(event.output || '').slice(0, 4000);
-        record.finishedAt = Date.now();
-      }
-      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'end', tool: record || { id: event.id, name: 'tool', status: 'done', output: event.output } });
-    } else if (event.type === 'result') {
-      stopReason = event.stopReason || stopReason;
-    }
-  };
+  const handleEvent = (event) => applyExternalEngineEvent({
+    event,
+    sender,
+    session,
+    sessionId,
+    sessionField: field,
+    assistantMessage,
+    requestId,
+    toolIndex,
+    emitDelta,
+    onText: (chunk) => { text += chunk; },
+    onStopReason: (reason) => { stopReason = reason || stopReason; }
+  });
 
   try {
     for await (const event of acpAgent.run({
@@ -1400,30 +1508,19 @@ async function runOpenCodeRound({ sender, sessionId, assistantMessage, requestId
     sandboxEnabled: active.sandbox !== false,
     signal: controller.signal
   })) {
-    if (event.type === 'session') {
-      session.opencodeSessionId = event.sessionId;
-      store.save();
-    } else if (event.type === 'text') {
-      text += event.delta;
-      assistantMessage.content += event.delta;
-      emitDelta(event.delta);
-    } else if (event.type === 'thinking') {
-      pushReasoning({ sender, sessionId, assistantMessage, requestId, delta: event.delta });
-    } else if (event.type === 'tool-start') {
-      const record = { id: event.id, name: event.name, args: event.input, status: 'running', startedAt: Date.now() };
-      toolIndex.set(event.id, record);
-      assistantMessage.toolCalls.push(record);
-      assistantMessage.parts.push({ type: 'tool', id: event.id });
-      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
-    } else if (event.type === 'tool-end') {
-      const record = toolIndex.get(event.id);
-      if (record) { record.status = event.isError ? 'failed' : 'done'; record.output = event.output; record.finishedAt = Date.now(); if (event.hostPid) record.hostPid = event.hostPid; }
-      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'end', tool: record || { id: event.id, name: 'tool', status: 'done', output: event.output } });
-    } else if (event.type === 'usage') {
-      usage = mergeUsage(usage, event.usage);
-    } else if (event.type === 'error') {
-      throw new Error(event.message);
-    }
+    applyExternalEngineEvent({
+      event,
+      sender,
+      session,
+      sessionId,
+      sessionField: 'opencodeSessionId',
+      assistantMessage,
+      requestId,
+      toolIndex,
+      emitDelta,
+      onText: (chunk) => { text += chunk; },
+      onUsage: (partUsage) => { usage = mergeUsage(usage, partUsage); }
+    });
   }
   settleRunningTools({ toolIndex, sender, requestId, sessionId, messageId: assistantMessage.id, status: 'done', fallbackOutput: '' });
   if (usage) assistantMessage.usage = usage;
@@ -1449,30 +1546,19 @@ async function runAntigravityRound({ sender, sessionId, assistantMessage, reques
     sandboxEnabled: active.sandbox !== false,
     signal: controller.signal
   })) {
-    if (event.type === 'session') {
-      session.antigravitySessionId = event.sessionId;
-      store.save();
-    } else if (event.type === 'text') {
-      text += event.delta;
-      assistantMessage.content += event.delta;
-      emitDelta(event.delta);
-    } else if (event.type === 'thinking') {
-      pushReasoning({ sender, sessionId, assistantMessage, requestId, delta: event.delta });
-    } else if (event.type === 'tool-start') {
-      const record = { id: event.id, name: event.name, args: event.input, status: 'running', startedAt: Date.now() };
-      toolIndex.set(event.id, record);
-      assistantMessage.toolCalls.push(record);
-      assistantMessage.parts.push({ type: 'tool', id: event.id });
-      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'start', tool: record });
-    } else if (event.type === 'tool-end') {
-      const record = toolIndex.get(event.id);
-      if (record) { record.status = event.isError ? 'failed' : 'done'; record.output = event.output; record.finishedAt = Date.now(); if (event.hostPid) record.hostPid = event.hostPid; }
-      sender.send(CH.EV_TOOL, { requestId, sessionId, messageId: assistantMessage.id, phase: 'end', tool: record || { id: event.id, name: 'tool', status: 'done', output: event.output } });
-    } else if (event.type === 'usage') {
-      usage = mergeUsage(usage, event.usage);
-    } else if (event.type === 'error') {
-      throw new Error(event.message);
-    }
+    applyExternalEngineEvent({
+      event,
+      sender,
+      session,
+      sessionId,
+      sessionField: 'antigravitySessionId',
+      assistantMessage,
+      requestId,
+      toolIndex,
+      emitDelta,
+      onText: (chunk) => { text += chunk; },
+      onUsage: (partUsage) => { usage = mergeUsage(usage, partUsage); }
+    });
   }
   settleRunningTools({ toolIndex, sender, requestId, sessionId, messageId: assistantMessage.id, status: 'done', fallbackOutput: '' });
   if (usage) assistantMessage.usage = usage;
@@ -1760,6 +1846,9 @@ function registerIpc() {
     if (!user) throw new Error('No message to retry');
     const index = session.messages.findIndex((m) => m.id === user.id);
     session.messages = session.messages.slice(0, index + 1);
+    // A retry after a failed or interrupted turn must not resume the engine
+    // session that got stuck; the transcript is sent as context instead.
+    resetEngineSessions(session);
     store.save();
     return runChat({ sender: wrapSender(event.sender), payload: { ...payload, content: user.content, attachments: user.attachments }, existingUserId: user.id });
   });
@@ -1849,9 +1938,9 @@ function registerIpc() {
     const entries = Array.isArray(payload?.entries) ? payload.entries.slice(0, 40) : [];
     const alive = [];
     for (const entry of entries) {
-      if (!entry?.pid || !workspaceRoot) continue;
+      if ((!entry?.pid && !entry?.command) || !workspaceRoot) continue;
       try {
-        if (findBackgroundTargets({ pid: entry.pid, command: entry.command || '', workspaceRoot }).length) alive.push(String(entry.key));
+        if (findBackgroundTargets({ pid: entry.pid || null, command: entry.command || '', workspaceRoot }).length) alive.push(String(entry.key));
       } catch { /* treat as gone */ }
     }
     return { supported: true, alive };
@@ -1885,6 +1974,14 @@ function registerIpc() {
       } catch { /* skip unreadable */ }
     }
     return out;
+  });
+
+  ipcMain.on(CH.PREVIEW_RPC_RES, (_e, payload) => {
+    const pending = payload?.id ? pendingPreviewRpcs.get(payload.id) : null;
+    if (!pending) return;
+    pendingPreviewRpcs.delete(payload.id);
+    if (payload.error) pending.reject(new Error(String(payload.error)));
+    else pending.resolve(payload.result);
   });
 
   ipcMain.handle(CH.TERMINAL_START, () => terminal.start({ cwd: workspace.root }));
@@ -1956,7 +2053,7 @@ async function bootstrap() {
   try {
     toolBridge = await startToolBridge({
       userDataDir: userDir(),
-      tools: mcpToolDefinitions([...AGENT_TOOLS, ...GOAL_MANAGE_TOOLS, GOAL_TOOL]),
+      tools: mcpToolDefinitions([...AGENT_TOOLS, ...PREVIEW_TOOLS, ...GOAL_MANAGE_TOOLS, GOAL_TOOL]),
       executeTool: (sessionId, name, args) => {
         const session = store.get(sessionId);
         if (!session) throw new Error('Task not found.');
@@ -1978,7 +2075,7 @@ async function bootstrap() {
   createWindow();
 }
 
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = process.env.LAZYCODER_USER_DATA ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
@@ -1986,7 +2083,16 @@ if (!gotLock) {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   app.whenReady().then(bootstrap);
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('child-process-gone', (_event, details) => {
+    if (details?.type === 'GPU' && details.reason !== 'clean-exit') armGpuFallback();
+  });
+  app.on('window-all-closed', () => {
+    for (const [id, pending] of pendingPreviewRpcs) {
+      pendingPreviewRpcs.delete(id);
+      pending.reject(new Error('Window closed'));
+    }
+    if (process.platform !== 'darwin') app.quit();
+  });
   app.on('will-quit', () => { try { toolBridge?.stop(); } catch { /* already stopped */ } });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 }

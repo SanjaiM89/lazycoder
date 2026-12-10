@@ -123,3 +123,26 @@ test('stopBackgroundCommand terminates the resolved trees', () => {
   // Nothing matches: nothing is killed.
   assert.deepEqual(stopBackgroundCommand({ pid: 123456, command: 'unknown', workspaceRoot: workspace }, { procRoot: proc, kill: () => { throw new Error('ESRCH'); } }), []);
 });
+
+test('commandTokens strips cd prefix, redirections, workspace name, and never matches harness binaries by token', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram_stream-'));
+  const base = path.basename(ws);
+  const proc = fakeLiveProc(ws);
+  fs.mkdirSync(path.join(proc, '700'), { recursive: true });
+  fs.writeFileSync(path.join(proc, '700', 'stat'), '700 (opencode) S 1 700 700 0 -1');
+  fs.symlinkSync(ws, path.join(proc, '700', 'cwd'));
+  fs.writeFileSync(path.join(proc, '700', 'cmdline'), Buffer.from('opencode\0acp\0--dir\0' + ws + '\0uvicorn\0main:app\0'));
+
+  assert.deepEqual(
+    commandTokens(`cd ${ws} && grep -n "describe" test/stream.test.mjs 2>&1 | tail -40`, ws),
+    ['describe', 'stream.test.mjs']
+  );
+  assert.deepEqual(
+    findBackgroundTargets({ pid: null, command: `cd ${ws} && uvicorn main:app`, workspaceRoot: ws }, proc),
+    [500]
+  );
+  assert.deepEqual(
+    findBackgroundTargets({ pid: null, command: `cd ${ws} && ${base} test`, workspaceRoot: ws }, proc),
+    []
+  );
+});
