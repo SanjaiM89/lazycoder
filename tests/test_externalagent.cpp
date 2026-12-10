@@ -56,6 +56,35 @@ private slots:
     QCOMPARE(args.value(1), QStringLiteral("hi"));
     QVERIFY(!args.contains(QStringLiteral("--dangerously-skip-permissions")));
   }
+
+  void effortArgumentsPassThrough()
+  {
+    ExternalAgent::Config config;
+    config.kind = ExternalAgent::Claude;
+    config.prompt = QStringLiteral("hi");
+    config.effort = QStringLiteral("high");
+    QStringList args = ExternalAgent::argumentsFor(config);
+    const int effortIndex = args.indexOf(QStringLiteral("--effort"));
+    QVERIFY(effortIndex >= 0);
+    QCOMPARE(args.value(effortIndex + 1), QStringLiteral("high"));
+
+    // Provider-catalog values Claude doesn't accept clamp onto its set;
+    // "auto" (provider default) sends nothing.
+    config.effort = QStringLiteral("xhigh");
+    args = ExternalAgent::argumentsFor(config);
+    QCOMPARE(args.value(args.indexOf(QStringLiteral("--effort")) + 1), QStringLiteral("max"));
+    config.effort = QStringLiteral("auto");
+    args = ExternalAgent::argumentsFor(config);
+    QVERIFY(!args.contains(QStringLiteral("--effort")));
+
+    config.kind = ExternalAgent::Antigravity;
+    config.effort = QStringLiteral("minimal");
+    args = ExternalAgent::argumentsFor(config);
+    QCOMPARE(args.value(args.indexOf(QStringLiteral("--effort")) + 1), QStringLiteral("low"));
+    config.effort = QStringLiteral("xhigh");
+    args = ExternalAgent::argumentsFor(config);
+    QCOMPARE(args.value(args.indexOf(QStringLiteral("--effort")) + 1), QStringLiteral("xhigh"));
+  }
   void readsOpenCodeJsonlFromAProcess()
   {
     QTemporaryDir dir;

@@ -3657,7 +3657,7 @@ void MainWindow::fetchEndpointModelsFor(
     state->timedOut = true;
     if (state->reply) state->reply->abort();
   });
-  connect(reply, &QNetworkReply::finished, this, [reply, state, done] {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, state, done] {
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     QStringList models;
     bool ok = false;
@@ -3679,6 +3679,11 @@ void MainWindow::fetchEndpointModelsFor(
       for (const QJsonValue &value : body.value(QStringLiteral("data")).toArray()) {
         const QString id = value.toObject().value(QStringLiteral("id")).toString();
         if (!id.isEmpty()) models.append(id);
+        if (!id.isEmpty()) {
+          if (const QStringList levels = effortValuesFromModelObject(value.toObject()); !levels.isEmpty()) {
+            endpointEfforts_.insert(id, levels);
+          }
+        }
         if (models.size() >= 80) break;
       }
     }
@@ -3687,9 +3692,34 @@ void MainWindow::fetchEndpointModelsFor(
   });
 }
 
+// Reasoning effort levels are provider-reported (they vary per model), so
+// the picker's effort column is fed from the models.dev catalog - the same
+// source OpenCode itself reads - fetched once per run.
+void MainWindow::fetchProviderEfforts()
+{
+  if (effortsFetchStarted_) return;
+  effortsFetchStarted_ = true;
+  if (!modelsNam_) modelsNam_ = new QNetworkAccessManager(this);
+  QNetworkRequest request{QUrl(QStringLiteral("https://models.dev/api.json"))};
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCoder/0.7")); // api 403s without a UA
+  request.setTransferTimeout(20000);
+  QNetworkReply *reply = modelsNam_->get(request);
+  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    reply->deleteLater();
+    if (reply->error() != QNetworkReply::NoError) return;
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) return;
+    modelEfforts_ = parseProviderEffortCatalog(doc.object());
+    if (home_ && home_->composer()) home_->composer()->setProviderEfforts(modelEfforts_);
+    if (taskComposer_) taskComposer_->setProviderEfforts(modelEfforts_);
+  });
+}
+
 // main.js APP_DETECTED_MODELS: per-provider CLI model lists with caches.
 void MainWindow::fetchPickerModels()
 {
+  fetchProviderEfforts();
   const auto pushDetected = [this](const QString &provider, const QStringList &models) {
     if (home_ && home_->composer()) home_->composer()->setDetectedModels(provider, models);
     if (taskComposer_) taskComposer_->setDetectedModels(provider, models);
@@ -3768,6 +3798,8 @@ void MainWindow::fetchPickerModels()
     if (!ok || models.isEmpty()) return;
     if (home_ && home_->composer()) home_->composer()->addEndpointModels(models);
     if (taskComposer_) taskComposer_->addEndpointModels(models);
+    if (home_ && home_->composer()) home_->composer()->setEndpointEfforts(endpointEfforts_);
+    if (taskComposer_) taskComposer_->setEndpointEfforts(endpointEfforts_);
   });
 }
 
