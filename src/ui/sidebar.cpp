@@ -1,0 +1,1284 @@
+#include "ui/sidebar.h"
+
+#include "platform/workspace.h"
+#include "ui/icons.h"
+#include "ui/widgets.h"
+
+#include <QContextMenuEvent>
+#include <QTimer>
+
+#include <cmath>
+#include <QDir>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QMouseEvent>
+#include <QPushButton>
+#include <QHeaderView>
+#include <QLabel>
+#include <QToolTip>
+#include <QPropertyAnimation>
+#include <QMenu>
+#include <QPainter>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+namespace lazycoder {
+
+namespace {
+
+void paintText(QPainter &painter, const QRectF &rect, const QString &text, const QFont &font,
+               const QColor &color, Qt::Alignment alignment = Qt::AlignVCenter | Qt::AlignLeft)
+{
+  painter.setFont(font);
+  painter.setPen(color);
+  const QFontMetrics metrics(font);
+  const QString elided = metrics.elidedText(text, Qt::ElideRight, int(rect.width()));
+  painter.drawText(rect, alignment, elided);
+}
+
+class NavRow : public QAbstractButton {
+public:
+  NavRow(const QString &iconName, const QString &text, const QString &trailing = {}, QWidget *parent = nullptr)
+      : QAbstractButton(parent), icon_(iconName), text_(text), trailing_(trailing)
+  {
+    // .nav-item: 30px tall, padding 0 8, radius 6, 12.5px label, 8px gap.
+    setFixedHeight(30);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(text);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool hot = underMouse() || isDown();
+    if (hot) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.fillSecondary);
+      painter.drawRoundedRect(rect(), 6, 6);
+    }
+    paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),
+              hot ? t.textSecondary : t.textTertiary);
+    paintText(painter, QRectF(24, 0, width() - 80, height()), text_, uiFont(12.5),
+              hot ? t.textPrimary : t.textSecondary);
+    if (!trailing_.isEmpty()) {
+      paintText(painter, QRectF(width() - 62, 0, 54, height()), trailing_, uiFont(10), t.textMuted,
+                Qt::AlignVCenter | Qt::AlignRight);
+    }
+  }
+
+private:
+  QString icon_;
+  QString text_;
+  QString trailing_;
+};
+
+class WorkspaceRow : public QAbstractButton {
+public:
+  explicit WorkspaceRow(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedHeight(38);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(QStringLiteral("Switch project"));
+  }
+  void setWorkspace(const QString &path)
+  {
+    path_ = path;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    }
+    const QString name = path_.isEmpty() ? QStringLiteral("No project")
+                                         : QFileInfo(QDir::cleanPath(path_)).fileName();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.primarySoft);
+    painter.drawRoundedRect(QRectF(8, 9, 20, 20), 5, 5);
+    painter.setPen(t.primary);
+    painter.setFont(uiFont(10, QFont::DemiBold));
+    painter.drawText(QRectF(8, 9, 20, 20), Qt::AlignCenter, name.left(1).toUpper());
+
+    painter.setFont(uiFont(8.5));
+    painter.setPen(t.textMuted);
+    painter.drawText(QRectF(36, 5, width() - 60, 12), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("PROJECT"));
+    paintText(painter, QRectF(36, 17, width() - 60, 16), name, uiFont(11.5, QFont::Medium), t.textPrimary);
+    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 22, 14, 10, 10), t.textTertiary);
+  }
+
+private:
+  QString path_;
+};
+
+class TaskRow : public QAbstractButton {
+public:
+  explicit TaskRow(const TaskSummary &task, QWidget *parent = nullptr)
+      : QAbstractButton(parent), task_(task)
+  {
+    setFixedHeight(38);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(task.title);
+  }
+  void setActive(bool active) { active_ = active; update(); }
+  const TaskSummary &task() const { return task_; }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (active_) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgActive);
+      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    } else if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    }
+    paintIcon(painter, task_.pinned ? QStringLiteral("pin") : QStringLiteral("chat"),
+              QRectF(7, 11, 16, 16), active_ ? t.primary : t.textTertiary);
+    paintText(painter, QRectF(31, 3, width() - 66, 17), task_.title, uiFont(11.5), t.textPrimary);
+
+    const QString meta = relativeTime(task_.updatedAt) + QStringLiteral(" · ")
+        + (task_.mode == QStringLiteral("ask") ? QStringLiteral("Ask") : QStringLiteral("Agent"));
+    paintText(painter, QRectF(31, 19, width() - 66, 14), meta, uiFont(9), t.textMuted);
+
+    if (task_.running) {
+      // .task-live: 6px primary dot with soft halo, pulsing.
+      const qreal pulse = uiAnimationsEnabled() ? 0.5 + 0.5 * std::sin(angle_ * 3.14159265 / 180.0) : 0.5;
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.primarySoft, 0.55 + 0.45 * pulse));
+      painter.drawEllipse(QPointF(width() - 24, height() / 2.0), 5.5, 5.5);
+      painter.setBrush(t.primary);
+      const qreal r = 2.7 + 0.5 * pulse;
+      painter.drawEllipse(QPointF(width() - 24, height() / 2.0), r, r);
+    } else if (underMouse() || active_) {
+      // .task-more: 22px hover menu button.
+      paintIcon(painter, QStringLiteral("more"), QRectF(width() - 29, 11, 14, 14), t.textMuted);
+    }
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && underMouse()
+        && event->position().x() >= width() - 34 && onMenu) {
+      onMenu(event->globalPosition().toPoint());
+      event->accept();
+      return;
+    }
+    QAbstractButton::mousePressEvent(event);
+  }
+
+public:
+  void animate(bool running)
+  {
+    if (running) {
+      if (!timer_) {
+        timer_ = new QTimer(this);
+        timer_->setInterval(16);
+        connect(timer_, &QTimer::timeout, this, [this] {
+          angle_ = std::fmod(angle_ + 7.0, 360.0);
+          update();
+        });
+      }
+      if (!timer_->isActive()) timer_->start();
+    } else if (timer_) {
+      timer_->stop();
+    }
+  }
+
+  void contextMenuEvent(QContextMenuEvent *event) override
+  {
+    if (onMenu) onMenu(event->globalPos());
+  }
+
+public:
+  std::function<void(const QPoint &)> onMenu;
+
+private:
+  TaskSummary task_;
+  bool active_ = false;
+  QTimer *timer_ = nullptr;
+  qreal angle_ = 0;
+};
+
+
+// .project-head: caret + folder + name + count, hover "+" for a new chat.
+class GroupHead : public QWidget {
+public:
+  GroupHead(const QString &root, const QString &name, int count, bool collapsed, bool current,
+            QWidget *parent = nullptr)
+      : QWidget(parent)
+  {
+    setFixedHeight(24);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(6, 2, 4, 2);
+    layout->setSpacing(5);
+    auto *caret = new QLabel(this);
+    caret->setPixmap(iconPixmap(collapsed ? QStringLiteral("chevron-right") : QStringLiteral("chevron-down"),
+                                10, theme().textTertiary, devicePixelRatioF()));
+    caret->setFixedSize(10, 10);
+    layout->addWidget(caret);
+    auto *folder = new QLabel(this);
+    folder->setPixmap(iconPixmap(QStringLiteral("folder"), 12, theme().textTertiary, devicePixelRatioF()));
+    folder->setFixedSize(12, 12);
+    layout->addWidget(folder);
+    auto *nameLabel = new QLabel(name, this);
+    QFont nameFont = uiFont(10.5, QFont::DemiBold);
+    nameFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.3);
+    nameLabel->setFont(nameFont);
+    QPalette namePalette;
+    namePalette.setColor(QPalette::WindowText, current ? theme().textSecondary : theme().textTertiary);
+    nameLabel->setPalette(namePalette);
+    nameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    layout->addWidget(nameLabel, 1);
+    auto *countLabel = new QLabel(QString::number(count), this);
+    countLabel->setFont(uiFont(9.5, QFont::Medium));
+    QPalette countPalette;
+    countPalette.setColor(QPalette::WindowText, theme().textMuted);
+    countLabel->setPalette(countPalette);
+    layout->addWidget(countLabel);
+    plusButton_ = new IconButton(QStringLiteral("plus"), 11, this);
+    plusButton_->setFixedSize(20, 20);
+    plusButton_->setRadius(5);
+    plusButton_->setToolTip(QStringLiteral("New chat in ") + name);
+    plusButton_->hide();
+    connect(plusButton_, &QAbstractButton::clicked, this, [this, root] {
+      if (onNew) onNew(root);
+    });
+    layout->addWidget(plusButton_);
+    setToolTip(root.isEmpty() ? QStringLiteral("Chats without a project") : root);
+  }
+
+  std::function<void()> onToggle;
+  std::function<void(const QString &)> onNew;
+  std::function<void(const QPoint &)> onMenu;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    if (!underMouse()) return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme().bgHover);
+    painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+  }
+
+  void enterEvent(QEnterEvent *) override { if (plusButton_) plusButton_->show(); }
+  void leaveEvent(QEvent *) override { if (plusButton_) plusButton_->hide(); }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onToggle) onToggle();
+    QWidget::mousePressEvent(event);
+  }
+
+  void contextMenuEvent(QContextMenuEvent *event) override
+  {
+    if (onMenu) onMenu(event->globalPos());
+  }
+
+private:
+  IconButton *plusButton_ = nullptr;
+};
+
+QString scheduleLabel(const QString &schedule)
+{
+  if (schedule == QStringLiteral("hourly")) return QStringLiteral("Every hour");
+  if (schedule == QStringLiteral("daily")) return QStringLiteral("Every day");
+  if (schedule == QStringLiteral("weekly")) return QStringLiteral("Every week");
+  return QStringLiteral("On demand");
+}
+
+class AutomationRow : public QAbstractButton {
+public:
+  explicit AutomationRow(const AutomationSummary &automation, QWidget *parent = nullptr)
+      : QAbstractButton(parent), automation_(automation)
+  {
+    setFixedHeight(40);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(automation.title);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    }
+    paintIcon(painter, QStringLiteral("bolt"), QRectF(8, 12, 13, 13),
+              automation_.enabled ? t.primary : t.textMuted);
+    paintText(painter, QRectF(28, 3, width() - 44, 18), automation_.title, uiFont(11.5),
+              automation_.enabled ? t.textPrimary : t.textMuted);
+    const QString meta = scheduleLabel(automation_.schedule) + QStringLiteral(" · ")
+        + (automation_.lastRun > 0 ? relativeTime(automation_.lastRun) : QStringLiteral("never run"));
+    paintText(painter, QRectF(28, 20, width() - 60, 14), meta, uiFont(9), t.textMuted);
+    if (automation_.enabled) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.success);
+      painter.drawEllipse(QPointF(width() - 16, height() / 2.0), 2.6, 2.6);
+    }
+  }
+
+  void contextMenuEvent(QContextMenuEvent *event) override
+  {
+    if (onMenu) onMenu(event->globalPos());
+  }
+
+public:
+  std::function<void(const QPoint &)> onMenu;
+
+private:
+  AutomationSummary automation_;
+};
+
+class UsageCard : public QAbstractButton {
+public:
+  explicit UsageCard(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedHeight(38);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+  }
+  void setCopy(const QString &title, const QString &detail)
+  {
+    title_ = title;
+    detail_ = detail;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    }
+    const QRectF ring(8, 7, 24, 24);
+    painter.setPen(QPen(t.alpha(t.border, 0.9), 3.5));
+    painter.drawArc(ring.adjusted(1.75, 1.75, -1.75, -1.75), 0, 360 * 16);
+    painter.setPen(QPen(t.primary, 3.5, Qt::SolidLine, Qt::RoundCap));
+    painter.drawArc(ring.adjusted(1.75, 1.75, -1.75, -1.75), 90 * 16, -122 * 16);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.bgSubtle);
+    painter.drawEllipse(ring.center(), 6.5, 6.5);
+    paintText(painter, QRectF(40, 4, width() - 60, 16), title_, uiFont(11.5, QFont::DemiBold), t.textPrimary);
+    paintText(painter, QRectF(40, 21, width() - 60, 14), detail_, uiFont(10), t.textMuted);
+    paintIcon(painter, QStringLiteral("chevron-right"), QRectF(width() - 20, 16, 10, 10), t.textMuted);
+  }
+
+private:
+  QString title_ = QStringLiteral("Local session");
+  QString detail_ = QStringLiteral("Bring your own key");
+};
+
+class ProfileRow : public QAbstractButton {
+public:
+  explicit ProfileRow(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedHeight(40);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+  }
+  void setProfile(const QString &name, const QString &plan, const QString &color)
+  {
+    name_ = name;
+    plan_ = plan;
+    color_ = QColor(color);
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    }
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color_.isValid() ? color_ : t.primary);
+    painter.drawEllipse(QRectF(8, 9, 22, 22));
+    painter.setPen(t.primaryFg);
+    painter.setFont(uiFont(10, QFont::DemiBold));
+    painter.drawText(QRectF(8, 9, 22, 22), Qt::AlignCenter, name_.left(1).toUpper());
+
+    paintText(painter, QRectF(38, 5, width() - 60, 16), name_, uiFont(11, QFont::Medium), t.textPrimary);
+    paintText(painter, QRectF(38, 20, width() - 60, 14), plan_, uiFont(9), t.textMuted);
+    paintIcon(painter, QStringLiteral("more"), QRectF(width() - 22, 14, 12, 12), t.textMuted);
+  }
+
+private:
+  QString name_ = QStringLiteral("Local user");
+  QString plan_ = QStringLiteral("Local workspace");
+  QColor color_;
+};
+
+QLabel *sectionLabel(const QString &text, QWidget *parent)
+{
+  // .side-section-head: 10px/600, letter-spacing .06em, uppercase, tertiary.
+  auto *label = new QLabel(text.toUpper(), parent);
+  QFont font = uiFont(10, QFont::DemiBold);
+  font.setLetterSpacing(QFont::AbsoluteSpacing, 0.6);
+  label->setFont(font);
+  QPalette palette;
+  palette.setColor(QPalette::WindowText, theme().textTertiary);
+  label->setPalette(palette);
+  label->setContentsMargins(7, 12, 7, 5);
+  return label;
+}
+
+// .dock-logo: a 28px tile with the 18px product mark.
+class DockLogo : public QAbstractButton {
+public:
+  explicit DockLogo(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedSize(28, 28);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    mark_ = QPixmap(QStringLiteral(":/resources/qoder-mark.png"));
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse() || isDown()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 14, 14);
+    }
+    if (mark_.isNull()) return;
+    // The shipped dock logo is the full-colour product mark.
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.drawPixmap(QRectF(5, 5, 18, 18), mark_, QRectF(mark_.rect()));
+  }
+
+private:
+  QPixmap mark_;
+};
+
+} // namespace
+
+// ------------------------------------------------------------------- Dock
+Dock::Dock(QWidget *parent) : QWidget(parent)
+{
+  // .dock: a 40px rail with 8px/4px margins, padding 4, radius 20, tiles 28x28
+  // with a 14px radius and 2px gaps.
+  setFixedWidth(metrics::dockWidth + 2 * metrics::dockMarginX);
+  setAttribute(Qt::WA_Hover);
+  repaintOnThemeChange(this);
+
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(10, 8, 10, 8);
+  layout->setSpacing(2);
+  layout->setAlignment(Qt::AlignHCenter);
+
+  auto *logo = new DockLogo(this);
+  logo->setProperty("dockTip", QStringLiteral("Home"));
+  logo->installEventFilter(this);
+  connect(logo, &QAbstractButton::clicked, this, &Dock::homeRequested);
+  layout->addWidget(logo, 0, Qt::AlignHCenter);
+  layout->addSpacing(4);
+
+  struct Item { QString view; QString icon; QString tip; };
+  const QVector<Item> items{
+      {QStringLiteral("tasks"), QStringLiteral("chat"), QStringLiteral("Tasks")},
+      {QStringLiteral("files"), QStringLiteral("files"), QStringLiteral("Project")},
+      {QStringLiteral("automations"), QStringLiteral("bolt"), QStringLiteral("Automations")},
+  };
+  for (const Item &item : items) {
+    auto *button = new IconButton(item.icon, 16, this);
+    button->setFixedSize(28, 28);
+    button->setRadius(14);
+    button->setProperty("view", item.view);
+    button->setProperty("dockTip", item.tip);
+    button->installEventFilter(this);
+    connect(button, &QAbstractButton::clicked, this, [this, view = item.view] {
+      setActiveView(view);
+      emit viewChanged(view);
+      if (view == QStringLiteral("tasks")) emit tasksRequested();
+      else if (view == QStringLiteral("files")) emit filesRequested();
+      else emit automationsRequested();
+    });
+    items_.append(button);
+    layout->addWidget(button, 0, Qt::AlignHCenter);
+  }
+
+  auto *palette = new IconButton(QStringLiteral("command"), 16, this);
+  palette->setFixedSize(28, 28);
+  palette->setRadius(14);
+  palette->setProperty("dockTip", QStringLiteral("Command palette (Ctrl+K)"));
+  palette->installEventFilter(this);
+  connect(palette, &QAbstractButton::clicked, this, &Dock::paletteRequested);
+  layout->addWidget(palette, 0, Qt::AlignHCenter);
+
+  layout->addStretch(1);
+
+  avatar_ = new Avatar(QStringLiteral("L"), 24, this);
+  avatar_->setCursor(Qt::PointingHandCursor);
+  avatar_->setProperty("dockTip", QStringLiteral("Profile"));
+  avatar_->installEventFilter(this);
+  layout->addWidget(avatar_, 0, Qt::AlignHCenter);
+  setActiveView(QStringLiteral("tasks"));
+}
+
+QWidget *Dock::avatarWidget() const
+{
+  return avatar_;
+}
+
+void Dock::setProfileName(const QString &name)
+{
+  const QString trimmed = name.trimmed();
+  if (avatar_) avatar_->setInitial(trimmed.isEmpty() ? QStringLiteral("L") : trimmed.left(1).toUpper());
+}
+
+bool Dock::eventFilter(QObject *watched, QEvent *event)
+{
+  // .dock-tip: floating label right of the hovered dock item.
+  if (auto *button = qobject_cast<QAbstractButton *>(watched)) {
+    if (event->type() == QEvent::Enter) {
+      const QString tip = button->property("dockTip").toString();
+      if (!tip.isEmpty()) {
+        const QPoint global = button->mapToGlobal(QPoint(0, 0));
+        QToolTip::showText(QPoint(global.x() + button->width() + 8,
+                                  global.y() + button->height() / 2 - 10),
+                           tip, button);
+      }
+    } else if (event->type() == QEvent::Leave) {
+      QToolTip::hideText();
+    }
+  }
+  if (watched == avatar_ && event->type() == QEvent::MouseButtonRelease) {
+    auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() == Qt::LeftButton) {
+      emit profileRequested();
+      return true;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void Dock::setActiveView(const QString &view)
+{
+  active_ = view;
+  for (auto *item : items_) item->setActive(item->property("view").toString() == view);
+}
+
+void Dock::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  painter.setPen(QPen(t.borderTertiary, 1));
+  painter.setBrush(t.bgContainer);
+  const int inset = metrics::dockMarginX;
+  painter.drawRoundedRect(QRectF(rect()).adjusted(inset + 0.5, 0.5, -inset - 0.5, -0.5),
+                          20, 20);
+}
+
+// ----------------------------------------------------------------- Sidebar
+Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
+{
+  setAttribute(Qt::WA_StyledBackground, false);
+  repaintOnThemeChange(this);
+
+  auto *outer = new QVBoxLayout(this);
+  outer->setContentsMargins(0, 0, 0, 0);
+  outer->setSpacing(0);
+
+  auto *head = new QWidget(this);
+  auto *headLayout = new QVBoxLayout(head);
+  // .sidebar-head { padding: 11px 10px 8px; gap: 7px; }
+  headLayout->setContentsMargins(10, 11, 10, 8);
+  headLayout->setSpacing(7);
+  auto *newTask = new NavRow(QStringLiteral("plus"), QStringLiteral("New Task"),
+                             QString(), head);
+  auto *automations = new NavRow(QStringLiteral("bolt"), QStringLiteral("Automations"), {}, head);
+  auto *search = new NavRow(QStringLiteral("search"), QStringLiteral("Search"), QStringLiteral("Ctrl K"), head);
+  connect(newTask, &QAbstractButton::clicked, this, &Sidebar::newTaskRequested);
+  connect(automations, &QAbstractButton::clicked, this, &Sidebar::automationsRequested);
+  connect(search, &QAbstractButton::clicked, this, &Sidebar::searchRequested);
+  headLayout->addWidget(newTask);
+  headLayout->addWidget(automations);
+  headLayout->addWidget(search);
+  outer->addWidget(head);
+
+  auto *scroll = new ScrollArea(this);
+  scroll->setBackgroundRole(true);
+  auto *content = new QWidget;
+  auto *contentLayout = new QVBoxLayout(content);
+  contentLayout->setContentsMargins(10, 2, 10, 12);
+  contentLayout->setSpacing(1);
+
+  // ---- tasks view
+  tasksPanel_ = new QWidget(content);
+  auto *tasksLayout = new QVBoxLayout(tasksPanel_);
+  tasksLayout->setContentsMargins(0, 0, 0, 0);
+  tasksLayout->setSpacing(1);
+
+  // index.html order: Workspaces head and switch, then Pinned, then Recent.
+  auto *workspaceHead = new QWidget(tasksPanel_);
+  auto *workspaceHeadLayout = new QHBoxLayout(workspaceHead);
+  workspaceHeadLayout->setContentsMargins(0, 8, 0, 2);
+  workspaceHeadLayout->addWidget(sectionLabel(QStringLiteral("Workspaces"), workspaceHead), 1);
+  auto *collapse = new IconButton(QStringLiteral("sidebar"), 13, workspaceHead);
+  collapse->setFixedSize(20, 20);
+  collapse->setRadius(4);
+  collapse->setToolTip(QStringLiteral("Collapse sidebar (Ctrl+B)"));
+  connect(collapse, &QAbstractButton::clicked, this, &Sidebar::collapseRequested);
+  workspaceHeadLayout->addWidget(collapse);
+  tasksLayout->addWidget(workspaceHead);
+
+  auto *workspace = new WorkspaceRow(tasksPanel_);
+  connect(workspace, &QAbstractButton::clicked, this, &Sidebar::projectSwitchRequested);
+  workspaceRow_ = workspace;
+  tasksLayout->addWidget(workspace);
+  tasksLayout->addSpacing(4);
+
+  auto *pinnedHead = sectionLabel(QStringLiteral("Pinned"), tasksPanel_);
+  pinnedHead->setContentsMargins(0, 6, 0, 2);
+  pinnedHead_ = pinnedHead;
+  tasksLayout->addWidget(pinnedHead);
+
+  auto *pinnedHost = new QWidget(tasksPanel_);
+  auto *pinnedLayout = new QVBoxLayout(pinnedHost);
+  pinnedLayout->setContentsMargins(0, 0, 0, 0);
+  pinnedLayout->setSpacing(1);
+  pinnedHost->setObjectName(QStringLiteral("pinnedHost"));
+  tasksLayout->addWidget(pinnedHost);
+
+  auto *recentHead = new QWidget(tasksPanel_);
+  auto *recentLayout = new QHBoxLayout(recentHead);
+  recentLayout->setContentsMargins(0, 8, 4, 2);
+  recentLayout->addWidget(sectionLabel(QStringLiteral("Recent tasks"), recentHead), 1);
+  auto *allTasks = new QPushButton(QStringLiteral("All"), recentHead);
+  allTasks->setFlat(true);
+  allTasks->setCursor(Qt::PointingHandCursor);
+  allTasks->setFont(uiFont(10, QFont::Medium));
+  {
+    QPalette allPalette = allTasks->palette();
+    allPalette.setColor(QPalette::ButtonText, theme().textTertiary);
+    allTasks->setPalette(allPalette);
+  }
+  connect(allTasks, &QPushButton::clicked, this, [this] {
+    showAllTasks_ = !showAllTasks_;
+    rebuildTasks();
+  });
+  recentLayout->addWidget(allTasks);
+  tasksLayout->addWidget(recentHead);
+
+  auto *taskHost = new QWidget(tasksPanel_);
+  auto *taskLayout = new QVBoxLayout(taskHost);
+  taskLayout->setContentsMargins(0, 0, 0, 0);
+  taskLayout->setSpacing(1);
+  taskHost->setObjectName(QStringLiteral("taskHost"));
+  tasksLayout->addWidget(taskHost);
+
+  auto *empty = new QWidget(tasksPanel_);
+  auto *emptyLayout = new QVBoxLayout(empty);
+  emptyLayout->setContentsMargins(10, 18, 10, 10);
+  emptyLayout->setSpacing(6);
+  auto *emptyArt = new QLabel(empty);
+  emptyArt->setAlignment(Qt::AlignCenter);
+  const QPixmap art(QStringLiteral(":/resources/empty-discussion.webp"));
+  if (!art.isNull()) emptyArt->setPixmap(art.scaled(72, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+  auto *emptyText = new QLabel(QStringLiteral("No tasks yet.\nStart with an outcome."), empty);
+  emptyText->setAlignment(Qt::AlignCenter);
+  emptyText->setFont(uiFont(10.5));
+  QPalette emptyPalette;
+  emptyPalette.setColor(QPalette::WindowText, theme().textMuted);
+  emptyText->setPalette(emptyPalette);
+  emptyLayout->addWidget(emptyArt);
+  emptyLayout->addWidget(emptyText);
+  tasksEmpty_ = empty;
+  tasksLayout->addWidget(empty);
+  tasksLayout->addStretch(1);
+
+  // The Workspaces head + switch live in the scroll area above every panel
+  // (index.html sidebar-scroll order), visible in all views.
+  auto *sharedHead = new QWidget(content);
+  auto *sharedLayout = new QVBoxLayout(sharedHead);
+  sharedLayout->setContentsMargins(0, 0, 0, 0);
+  sharedLayout->setSpacing(1);
+  sharedLayout->addWidget(workspaceHead);
+  sharedLayout->addWidget(workspace);
+  contentLayout->addWidget(sharedHead);
+  contentLayout->addWidget(tasksPanel_);
+
+  // ---- files view
+  filesPanel_ = new QWidget(content);
+  auto *filesLayout = new QVBoxLayout(filesPanel_);
+  filesLayout->setContentsMargins(0, 0, 0, 0);
+  filesLayout->setSpacing(2);
+  auto *filesHead = new QWidget(filesPanel_);
+  auto *filesHeadLayout = new QHBoxLayout(filesHead);
+  filesHeadLayout->setContentsMargins(8, 0, 4, 4);
+  filesTitle_ = sectionLabel(QStringLiteral("Project files"), filesHead);
+  filesHeadLayout->addWidget(filesTitle_, 1);
+  auto *refresh = new QPushButton(QStringLiteral("Refresh"), filesHead);
+  refresh->setFlat(true);
+  refresh->setCursor(Qt::PointingHandCursor);
+  refresh->setFont(uiFont(10, QFont::Medium));
+  {
+    QPalette refreshPalette = refresh->palette();
+    refreshPalette.setColor(QPalette::ButtonText, theme().textTertiary);
+    refresh->setPalette(refreshPalette);
+  }
+  connect(refresh, &QPushButton::clicked, this, &Sidebar::refreshFiles);
+  filesHeadLayout->addWidget(refresh);
+  filesLayout->addWidget(filesHead);
+
+  fileTree_ = new QTreeWidget(filesPanel_);
+  fileTree_->setHeaderHidden(true);
+  fileTree_->setColumnCount(2); // column 1: changed-file dot (explorer.js tree-dot)
+  fileTree_->setColumnWidth(1, 14);
+  fileTree_->setFrameShape(QFrame::NoFrame);
+  fileTree_->setIndentation(13);
+  fileTree_->setIconSize(QSize(14, 14));
+  fileTree_->setFont(uiFont(11));
+  fileTree_->setUniformRowHeights(true);
+  fileTree_->setAnimated(true);
+  fileTree_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+  QPalette treePalette = fileTree_->palette();
+  treePalette.setColor(QPalette::Base, Qt::transparent);
+  treePalette.setColor(QPalette::Text, theme().textSecondary);
+  treePalette.setColor(QPalette::Highlight, theme().fillTertiary);
+  treePalette.setColor(QPalette::HighlightedText, theme().textPrimary);
+  fileTree_->setPalette(treePalette);
+  connect(fileTree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
+    if (item->data(0, Qt::UserRole + 1).toBool()) return;
+    populateFiles(item, item->data(0, Qt::UserRole).toString());
+  });
+  connect(fileTree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
+    if (item->data(0, Qt::UserRole + 2).toBool()) return;
+    emit fileOpenRequested(item->data(0, Qt::UserRole).toString());
+  });
+  connect(fileTree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
+    if (item->data(0, Qt::UserRole + 2).toBool()) return;
+    emit fileOpenRequested(item->data(0, Qt::UserRole).toString());
+  });
+  connect(fileTree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
+    if (item->data(0, Qt::UserRole + 2).toBool()) return;
+    emit fileOpenRequested(item->data(0, Qt::UserRole).toString());
+  });
+  fileTree_->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(fileTree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+    QTreeWidgetItem *item = fileTree_->itemAt(position);
+    if (!item) return;
+    const QString relative = item->data(0, Qt::UserRole).toString();
+    const bool isDir = item->data(0, Qt::UserRole + 2).toBool();
+    // explorer.js menu: open, reveal, rename, move to trash.
+    QMenu menu;
+    QAction *open = menu.addAction(isDir ? QStringLiteral("Open folder") : QStringLiteral("Open file"));
+    QAction *reveal = menu.addAction(QStringLiteral("Reveal in file manager"));
+    menu.addSeparator();
+    QAction *rename = menu.addAction(QStringLiteral("Rename\u2026"));
+    QAction *remove = menu.addAction(QStringLiteral("Move to trash"));
+    QAction *chosen = menu.exec(fileTree_->viewport()->mapToGlobal(position));
+    if (!chosen) return;
+    if (chosen == open) {
+      if (isDir) emit fileOpenFolderRequested(relative);
+      else emit fileOpenRequested(relative);
+      return;
+    }
+    const QString action = chosen == reveal ? QStringLiteral("reveal")
+        : chosen == rename ? QStringLiteral("rename")
+        : chosen == remove ? QStringLiteral("delete") : QString();
+    if (!action.isEmpty()) emit fileActionRequested(action, relative, isDir);
+  });
+  filesLayout->addWidget(fileTree_, 1);
+
+  filesEmpty_ = new QWidget(filesPanel_);
+  auto *filesEmptyLayout = new QVBoxLayout(filesEmpty_);
+  filesEmptyLayout->setContentsMargins(10, 18, 10, 10);
+  filesEmptyLayout->setSpacing(8);
+  auto *filesEmptyText = new QLabel(QStringLiteral("Open a project folder to browse files."), filesEmpty_);
+  filesEmptyText->setAlignment(Qt::AlignCenter);
+  filesEmptyText->setWordWrap(true);
+  filesEmptyText->setFont(uiFont(11.5));
+  QPalette filesEmptyPalette;
+  filesEmptyPalette.setColor(QPalette::WindowText, theme().textTertiary);
+  filesEmptyText->setPalette(filesEmptyPalette);
+  filesEmptyLayout->addWidget(filesEmptyText);
+  auto *openFolderButton = new PillButton(QStringLiteral("Open folder"), QString(), filesEmpty_);
+  connect(openFolderButton, &QAbstractButton::clicked, this, &Sidebar::projectSwitchRequested);
+  filesEmptyLayout->addWidget(openFolderButton, 0, Qt::AlignHCenter);
+  filesEmptyLayout->addStretch(1);
+  filesLayout->addWidget(filesEmpty_);
+  contentLayout->addWidget(filesPanel_);
+
+  // ---- automations view
+  automationsPanel_ = new QWidget(content);
+  auto *automationsLayout = new QVBoxLayout(automationsPanel_);
+  automationsLayout->setContentsMargins(0, 0, 0, 0);
+  automationsLayout->setSpacing(1);
+  auto *automationsHead = new QWidget(automationsPanel_);
+  auto *automationsHeadLayout = new QHBoxLayout(automationsHead);
+  automationsHeadLayout->setContentsMargins(8, 0, 4, 4);
+  automationsHeadLayout->addWidget(sectionLabel(QStringLiteral("Automations"), automationsHead), 1);
+  auto *automationNew = new QLabel(QStringLiteral("New"), automationsHead);
+  automationNew->setFont(uiFont(9.5));
+  automationNew->setCursor(Qt::PointingHandCursor);
+  QPalette newPalette;
+  newPalette.setColor(QPalette::WindowText, theme().textMuted);
+  automationNew->setPalette(newPalette);
+  automationsHeadLayout->addWidget(automationNew);
+  automationsLayout->addWidget(automationsHead);
+
+  auto *automationHost = new QWidget(automationsPanel_);
+  auto *automationHostLayout = new QVBoxLayout(automationHost);
+  automationHostLayout->setContentsMargins(0, 0, 0, 0);
+  automationHostLayout->setSpacing(1);
+  automationHost->setObjectName(QStringLiteral("automationHost"));
+  automationList_ = automationHost;
+  automationsLayout->addWidget(automationHost);
+
+  auto *automationsEmpty = new QWidget(automationsPanel_);
+  auto *emptyAutomationsLayout = new QVBoxLayout(automationsEmpty);
+  emptyAutomationsLayout->setContentsMargins(10, 14, 10, 10);
+  emptyAutomationsLayout->setSpacing(8);
+  auto *automationHint = new QLabel(QStringLiteral("Repeat a prompt on demand or on a schedule."), automationsEmpty);
+  automationHint->setAlignment(Qt::AlignCenter);
+  automationHint->setWordWrap(true);
+  automationHint->setFont(uiFont(10.5));
+  QPalette hintPalette;
+  hintPalette.setColor(QPalette::WindowText, theme().textMuted);
+  automationHint->setPalette(hintPalette);
+  emptyAutomationsLayout->addWidget(automationHint);
+  auto *createAutomation = new PillButton(QStringLiteral("Create automation"), QStringLiteral("plus"), automationsEmpty);
+  connect(createAutomation, &QAbstractButton::clicked, this, &Sidebar::automationNewRequested);
+  emptyAutomationsLayout->addWidget(createAutomation, 0, Qt::AlignHCenter);
+  automationsEmpty_ = automationsEmpty;
+  automationsLayout->addWidget(automationsEmpty);
+  automationsLayout->addStretch(1);
+  contentLayout->addWidget(automationsPanel_);
+  automationsPanel_->hide();
+
+  scroll->setWidget(content);
+  outer->addWidget(scroll, 1);
+
+  auto *foot = new QWidget(this);
+  auto *footLayout = new QVBoxLayout(foot);
+  footLayout->setContentsMargins(8, 8, 8, 8);
+  footLayout->setSpacing(3);
+  auto *usage = new UsageCard(foot);
+  connect(usage, &QAbstractButton::clicked, this, &Sidebar::usageRequested);
+  usageCard_ = usage;
+  footLayout->addWidget(usage);
+  auto *profile = new ProfileRow(foot);
+  connect(profile, &QAbstractButton::clicked, this, &Sidebar::profileRequested);
+  profileRow_ = profile;
+  footLayout->addWidget(profile);
+  outer->addWidget(foot);
+
+  automationNew->installEventFilter(this);
+  connect(newTask, &QAbstractButton::clicked, this, [this] { activateView(QStringLiteral("tasks")); });
+
+  setWorkspace({});
+  setTasks({});
+  activateView(view_);
+}
+
+Sidebar::~Sidebar() = default;
+
+void Sidebar::setWorkspace(const QString &path)
+{
+  workspace_ = path;
+  static_cast<WorkspaceRow *>(workspaceRow_)->setWorkspace(path);
+  if (filesTitle_) {
+    filesTitle_->setText(path.isEmpty() ? QStringLiteral("PROJECT FILES")
+                                        : QFileInfo(path).fileName().toUpper());
+  }
+  if (filesEmpty_) filesEmpty_->setVisible(path.isEmpty());
+  if (fileTree_) fileTree_->setVisible(!path.isEmpty());
+  refreshFiles();
+}
+
+void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
+{
+  tasks_ = tasks;
+  rebuildTasks();
+}
+
+void Sidebar::rebuildTasks()
+{
+  auto *pinnedHost = findChild<QWidget *>(QStringLiteral("pinnedHost"));
+  auto *taskHost = findChild<QWidget *>(QStringLiteral("taskHost"));
+  if (!pinnedHost || !taskHost) return;
+  auto *pinnedLayout = qobject_cast<QVBoxLayout *>(pinnedHost->layout());
+  auto *taskLayout = qobject_cast<QVBoxLayout *>(taskHost->layout());
+  if (!pinnedLayout || !taskLayout) return;
+  const auto clear = [](QVBoxLayout *layout) {
+    while (layout->count() > 0) {
+      QLayoutItem *item = layout->takeAt(0);
+      if (QWidget *widget = item->widget()) widget->deleteLater();
+      delete item;
+    }
+  };
+  clear(pinnedLayout);
+  clear(taskLayout);
+
+  const auto makeRow = [this](const TaskSummary &task, QWidget *host) {
+    auto *row = new TaskRow(task, host);
+    row->setActive(task.id == activeTask_);
+    row->animate(task.running);
+    row->onMenu = [this, id = task.id](const QPoint &position) {
+      emit taskMenuRequested(id, position);
+    };
+    connect(row, &QAbstractButton::clicked, this, [this, id = task.id] { emit taskActivated(id); });
+    return row;
+  };
+
+  // Pinned first, capped at six (app.js renderTaskLists).
+  int pinnedCount = 0;
+  for (const TaskSummary &task : tasks_) {
+    if (!task.pinned || pinnedCount >= 6) continue;
+    pinnedLayout->addWidget(makeRow(task, pinnedHost));
+    ++pinnedCount;
+  }
+  pinnedHead_->setVisible(pinnedCount > 0);
+
+  // Unpinned chats grouped under their project, current project first.
+  QStringList groupOrder;
+  QHash<QString, QVector<TaskSummary>> groups;
+  for (const TaskSummary &task : tasks_) {
+    if (task.pinned) continue;
+    if (!groups.contains(task.workspace)) groupOrder.append(task.workspace);
+    groups[task.workspace].append(task);
+  }
+  // The open project always appears as a group (even with no chats yet) so
+  // a new chat can be started in it from the hover + button.
+  if (!workspace_.isEmpty() && !groups.contains(workspace_)) {
+    groups[workspace_] = {};
+    groupOrder.append(workspace_);
+  }
+  std::sort(groupOrder.begin(), groupOrder.end(), [this, &groups](const QString &a, const QString &b) {
+    const bool aCurrent = !a.isEmpty() && a == workspace_;
+    const bool bCurrent = !b.isEmpty() && b == workspace_;
+    if (aCurrent != bCurrent) return aCurrent;
+    const auto maxAt = [&groups](const QString &key) {
+      qint64 best = 0;
+      for (const TaskSummary &task : groups[key]) best = qMax(best, task.updatedAt);
+      return best;
+    };
+    return maxAt(a) > maxAt(b);
+  });
+
+  const int limit = showAllTasks_ ? 100 : 9;
+  int shown = 0;
+  for (const QString &root : groupOrder) {
+    if (shown >= limit) break;
+    const QVector<TaskSummary> &sessions = groups[root];
+    const int visibleCount = qMin(int(sessions.size()), qMax(1, limit - shown));
+    shown += visibleCount;
+    const bool collapsed = collapsedProjects_.contains(root);
+    auto *head = new GroupHead(root, root.isEmpty() ? QStringLiteral("No project")
+                                                     : QFileInfo(root).fileName(),
+                               sessions.size(), collapsed, !root.isEmpty() && root == workspace_, taskHost);
+    head->onToggle = [this, root] {
+      if (collapsedProjects_.contains(root)) collapsedProjects_.remove(root);
+      else collapsedProjects_.insert(root);
+      rebuildTasks();
+    };
+    head->onNew = [this](const QString &newRoot) { emit projectNewRequested(newRoot); };
+    head->onMenu = [this, root](const QPoint &position) { emit projectMenuRequested(root, position); };
+    taskLayout->addWidget(head);
+    if (collapsed) continue;
+    auto *chatsHost = new QWidget(taskHost);
+    auto *chatsLayout = new QVBoxLayout(chatsHost);
+    chatsLayout->setContentsMargins(7, 0, 0, 0);
+    chatsLayout->setSpacing(1);
+    for (int i = 0; i < visibleCount; ++i) {
+      chatsLayout->addWidget(makeRow(sessions[i], chatsHost));
+    }
+    taskLayout->addWidget(chatsHost);
+  }
+  tasksEmpty_->setVisible(tasks_.isEmpty());
+}
+
+void Sidebar::setActiveTask(const QString &id)
+{
+  activeTask_ = id;
+  rebuildTasks();
+}
+
+void Sidebar::setAutomations(const QVector<AutomationSummary> &automations)
+{
+  automations_ = automations;
+  rebuildAutomations();
+}
+
+void Sidebar::rebuildAutomations()
+{
+  auto *host = automationList_;
+  if (!host) return;
+  if (QLayout *layout = host->layout()) {
+    while (QLayoutItem *item = layout->takeAt(0)) {
+      if (QWidget *widget = item->widget()) widget->deleteLater();
+      delete item;
+    }
+  }
+  for (const AutomationSummary &automation : automations_) {
+    auto *row = new AutomationRow(automation, host);
+    connect(row, &QAbstractButton::clicked, this, [this, id = automation.id] {
+      emit automationEditRequested(id);
+    });
+    row->onMenu = [this, id = automation.id](const QPoint &position) {
+      QMenu menu;
+      QAction *run = menu.addAction(QStringLiteral("Run now"));
+      QAction *edit = menu.addAction(QStringLiteral("Edit…"));
+      QAction *toggle = menu.addAction(QStringLiteral("Enable / disable"));
+      menu.addSeparator();
+      QAction *remove = menu.addAction(QStringLiteral("Delete"));
+      QAction *chosen = menu.exec(position);
+      if (chosen == run) emit automationRunRequested(id);
+      else if (chosen == edit) emit automationEditRequested(id);
+      else if (chosen == toggle) emit automationToggleRequested(id);
+      else if (chosen == remove) emit automationDeleteRequested(id);
+    };
+    host->layout()->addWidget(row);
+  }
+  automationsEmpty_->setVisible(automations_.isEmpty());
+}
+
+void Sidebar::refreshFiles()
+{
+  if (!fileTree_) return;
+  fileTree_->clear();
+  if (workspace_.isEmpty() || !QFileInfo(workspace_).isDir()) return;
+  auto *root = new QTreeWidgetItem(fileTree_);
+  root->setText(0, QFileInfo(workspace_).fileName());
+  root->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder"), 13, theme().textTertiary)));
+  root->setData(0, Qt::UserRole, QString());
+  root->setData(0, Qt::UserRole + 1, false);
+  root->setData(0, Qt::UserRole + 2, true);
+  new QTreeWidgetItem(root); // placeholder so it is expandable
+  root->setExpanded(true);
+}
+
+namespace {
+QIcon treeDotIcon()
+{
+  QPixmap pixmap(14, 14);
+  pixmap.fill(Qt::transparent);
+  QPainter painter(&pixmap);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(theme().primary);
+  painter.drawEllipse(QPointF(7, 7), 2.5, 2.5);
+  painter.end();
+  return QIcon(pixmap);
+}
+} // namespace
+
+void Sidebar::populateFiles(QTreeWidgetItem *item, const QString &relative)
+{
+  if (!item) return;
+  item->takeChildren();
+  const WorkspaceService workspace(workspace_);
+  for (const QString &entry : workspace.tree(relative, 800)) {
+    const bool isDir = entry.endsWith(QLatin1Char('/'));
+    const QString path = isDir ? entry.left(entry.size() - 1) : entry;
+    auto *child = new QTreeWidgetItem(item);
+    child->setText(0, QFileInfo(path).fileName());
+    child->setIcon(0, QIcon(iconPixmap(isDir ? QStringLiteral("folder") : QStringLiteral("file"), 13,
+                                       theme().textTertiary)));
+    child->setData(0, Qt::UserRole, path);
+    child->setData(0, Qt::UserRole + 1, false);
+    child->setData(0, Qt::UserRole + 2, isDir);
+    if (changedFiles_.contains(path)) child->setIcon(1, treeDotIcon());
+    if (isDir) new QTreeWidgetItem(child); // placeholder
+  }
+  item->setData(0, Qt::UserRole + 1, true);
+}
+
+// explorer.js setActive: highlight the file open in the editor tab.
+void Sidebar::setActiveFile(const QString &relativePath)
+{
+  if (!fileTree_) return;
+  QTreeWidgetItem *found = nullptr;
+  const std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+    if (found || !item) return;
+    if (!relativePath.isEmpty() && item->data(0, Qt::UserRole).toString() == relativePath
+        && !item->data(0, Qt::UserRole + 2).toBool()) {
+      found = item;
+      return;
+    }
+    for (int i = 0; i < item->childCount(); ++i) walk(item->child(i));
+  };
+  for (int i = 0; i < fileTree_->topLevelItemCount(); ++i) walk(fileTree_->topLevelItem(i));
+  if (found) {
+    fileTree_->setCurrentItem(found);
+    fileTree_->scrollToItem(found);
+  } else if (relativePath.isEmpty()) {
+    fileTree_->setCurrentItem(nullptr);
+  }
+}
+
+// explorer.js setChanged: dot files the agent modified in the tree.
+void Sidebar::setChangedFiles(const QStringList &relativePaths)
+{
+  changedFiles_ = QSet<QString>(relativePaths.begin(), relativePaths.end());
+  if (!fileTree_) return;
+  const std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+    if (!item) return;
+    const QString path = item->data(0, Qt::UserRole).toString();
+    item->setIcon(1, changedFiles_.contains(path) ? treeDotIcon() : QIcon());
+    for (int i = 0; i < item->childCount(); ++i) walk(item->child(i));
+  };
+  for (int i = 0; i < fileTree_->topLevelItemCount(); ++i) walk(fileTree_->topLevelItem(i));
+}
+
+void Sidebar::setUsage(const QString &title, const QString &detail)
+{
+  static_cast<UsageCard *>(usageCard_)->setCopy(title, detail);
+}
+
+void Sidebar::setProfile(const QString &name, const QString &plan, const QString &color)
+{
+  static_cast<ProfileRow *>(profileRow_)->setProfile(name, plan, color);
+}
+
+void Sidebar::activateView(const QString &view)
+{
+  view_ = view;
+  if (tasksPanel_) tasksPanel_->setVisible(view == QStringLiteral("tasks"));
+  if (filesPanel_) filesPanel_->setVisible(view == QStringLiteral("files"));
+  if (automationsPanel_) automationsPanel_->setVisible(view == QStringLiteral("automations"));
+}
+
+void Sidebar::setView(const QString &view)
+{
+  activateView(view);
+}
+
+void Sidebar::setCollapsed(bool collapsed)
+{
+  if (collapsed_ == collapsed) return;
+  collapsed_ = collapsed;
+  auto *animation = new QPropertyAnimation(this, "maximumWidth", this);
+  animation->setDuration(uiAnimationsEnabled() ? 180 : 0);
+  animation->setEasingCurve(QEasingCurve::OutCubic);
+  if (collapsed) {
+    setMinimumWidth(0);
+    animation->setStartValue(width());
+    animation->setEndValue(0);
+    connect(animation, &QPropertyAnimation::finished, this, [this] {
+      if (collapsed_) hide();
+    });
+  } else {
+    show();
+    setMinimumWidth(0);
+    animation->setStartValue(0);
+    animation->setEndValue(targetWidth_);
+    connect(animation, &QPropertyAnimation::finished, this, [this] {
+      if (!collapsed_) setFixedWidth(targetWidth_);
+    });
+  }
+  animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void Sidebar::setWidth(int width)
+{
+  targetWidth_ = qBound(200, width, 420);
+  if (!collapsed_) setFixedWidth(targetWidth_);
+}
+
+void Sidebar::mousePressEvent(QMouseEvent *event)
+{
+  if (event->button() == Qt::LeftButton && event->position().x() >= width() - 7) {
+    resizing_ = true;
+    resizeStartX_ = event->globalPosition().x();
+    resizeStartWidth_ = width();
+    event->accept();
+    return;
+  }
+  QWidget::mousePressEvent(event);
+}
+
+void Sidebar::mouseMoveEvent(QMouseEvent *event)
+{
+  if (resizing_) {
+    const int width = int(resizeStartWidth_ + (event->globalPosition().x() - resizeStartX_));
+    setWidth(width);
+    event->accept();
+    return;
+  }
+  setCursor(event->position().x() >= width() - 7 ? Qt::SplitHCursor : Qt::ArrowCursor);
+  QWidget::mouseMoveEvent(event);
+}
+
+void Sidebar::mouseReleaseEvent(QMouseEvent *event)
+{
+  if (resizing_) {
+    resizing_ = false;
+    emit widthChanged(width());
+    event->accept();
+    return;
+  }
+  QWidget::mouseReleaseEvent(event);
+}
+
+void Sidebar::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  const Theme &t = theme();
+  painter.fillRect(rect(), t.bgSubtle);
+  painter.setPen(QPen(t.borderTertiary, 1));
+  painter.drawLine(width() - 1, 0, width() - 1, height());
+  if (resizing_) {
+    painter.setPen(QPen(t.primary, 1));
+    painter.drawLine(width() - 2, 0, width() - 2, height());
+  }
+}
+
+bool Sidebar::eventFilter(QObject *watched, QEvent *event)
+{
+  // "New" in the automations header is a plain label; treat a click as a button.
+  if (event->type() == QEvent::MouseButtonRelease && watched->inherits("QLabel")) {
+    auto *label = static_cast<QLabel *>(watched);
+    if (label->text() == QStringLiteral("New") && automationsPanel_->isVisible()) {
+      emit automationNewRequested();
+      return true;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+} // namespace lazycoder

@@ -1,0 +1,154 @@
+// Small themed widgets shared by the whole UI. Everything paints itself from
+// the Theme tokens - no stylesheet strings are used.
+#pragma once
+
+#include "core/theme.h"
+
+#include <QAbstractButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTimer>
+#include <QWidget>
+
+#include <functional>
+
+namespace lazycoder {
+
+namespace metrics {
+// Metrics of the Electron stylesheet (qoder-rebuild/src/renderer/styles.css):
+// --titlebar-h: 40px, --statusbar-h: 24px, --sidebar-width: 244px, a 40px
+// dock with 8px/4px margins and a 20px radius, and a plain main area (no card).
+constexpr int titlebarHeight = 40;
+constexpr int statusbarHeight = 24;
+constexpr int sidebarWidth = 244;
+constexpr int dockWidth = 40;
+constexpr int dockMarginX = 4;
+constexpr int dockMarginY = 8;
+constexpr int taskHeadHeight = 60; // styles.css .task-head flex-basis
+} // namespace metrics
+
+const Theme &theme();
+void repaintOnThemeChange(QWidget *widget);
+QString relativeTime(qint64 epochMs);
+
+// Fades a widget in with an opacity effect, then removes the effect. Used for
+// view transitions and the startup splash; a no-op when animations are off.
+void fadeIn(QWidget *widget, int durationMs = 240, int delayMs = 0);
+
+enum class Tone { Normal, Muted, Primary, Danger };
+enum class ToastKind { Info, Success, Error, Warning };
+
+class IconButton : public QAbstractButton {
+  Q_OBJECT
+public:
+  explicit IconButton(const QString &iconName, int iconSize = 16, QWidget *parent = nullptr);
+  void setIconName(const QString &name);
+  void setIconSize(int pixels);
+  void setTone(Tone tone);
+  void setActive(bool active);
+  void setRadius(int radius) { radius_ = radius; update(); }
+  QSize sizeHint() const override;
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void enterEvent(QEnterEvent *event) override;
+  void leaveEvent(QEvent *event) override;
+
+private:
+  QString icon_;
+  int iconSize_ = 16;
+  int radius_ = 7; // .icon-btn radius; dock/nav pass 14 explicitly
+  Tone tone_ = Tone::Normal;
+  bool active_ = false;
+  bool hovered_ = false;
+};
+
+class PillButton : public QAbstractButton {
+  Q_OBJECT
+public:
+  explicit PillButton(const QString &text, const QString &iconName = QString(), QWidget *parent = nullptr);
+  void setText(const QString &text);
+  QString text() const { return text_; }
+  void setIconName(const QString &name);
+  void setCheckedLook(bool checked);
+  QSize sizeHint() const override;
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void enterEvent(QEnterEvent *event) override;
+  void leaveEvent(QEvent *event) override;
+
+private:
+  QString text_;
+  QString icon_;
+  bool checkedLook_ = false;
+  bool hovered_ = false;
+};
+
+class Avatar : public QWidget {
+  Q_OBJECT
+public:
+  explicit Avatar(const QString &initial, int diameter = 24, QWidget *parent = nullptr);
+  void setInitial(const QString &initial);
+  void setDiameter(int diameter);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
+private:
+  QString initial_;
+  int diameter_ = 24;
+};
+
+class Spinner : public QWidget {
+  Q_OBJECT
+public:
+  explicit Spinner(QWidget *parent = nullptr);
+  void setColor(const QColor &color);
+  void setThickness(qreal thickness) { thickness_ = thickness; update(); }
+  void start();
+  void stop();
+  bool isSpinning() const { return timer_.isActive(); }
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
+private:
+  QTimer timer_;
+  qreal angle_ = 0;
+  qreal thickness_ = 1.8;
+  QColor color_;
+};
+
+class ToastHost : public QWidget {
+  Q_OBJECT
+public:
+  explicit ToastHost(QWidget *parent = nullptr);
+  void showToast(const QString &message, ToastKind kind = ToastKind::Info, int timeoutMs = 3600,
+               const QString &title = QString());
+  void setAnchorMargin(int margin) { margin_ = margin; }
+  void reposition();
+
+private:
+  class Toast;
+  int margin_ = 16;
+};
+
+// Slim themed scrollbar (8px, rounded handle) used by every scroll area.
+class SlimScrollBar : public QScrollBar {
+  Q_OBJECT
+public:
+  explicit SlimScrollBar(Qt::Orientation orientation, QWidget *parent = nullptr);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+};
+
+class ScrollArea : public QScrollArea {
+  Q_OBJECT
+public:
+  explicit ScrollArea(QWidget *parent = nullptr);
+  void setBackgroundRole(bool useSubtle);
+};
+
+} // namespace lazycoder

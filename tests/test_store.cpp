@@ -1,0 +1,166 @@
+#include "core/conversationstore.h"
+
+#include <QtTest>
+#include <QTemporaryDir>
+
+using namespace lazycoder;
+
+class TestStore : public QObject {
+  Q_OBJECT
+private slots:
+  void createsAndPersistsSessions()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    {
+      ConversationStore store(dir.path());
+      Session &session = store.create(QStringLiteral("Fix the build"), QStringLiteral("/tmp/ws"),
+                                      QStringLiteral("agent"), QStringLiteral("model-x"));
+      QVERIFY(!session.id.isEmpty());
+
+      Message user;
+      user.role = QStringLiteral("user");
+      user.content = QStringLiteral("Please fix");
+      Message *stored = store.append(session.id, user);
+      QVERIFY(stored);
+      QVERIFY(!stored->id.isEmpty());
+    }
+    ConversationStore reloaded(dir.path());
+    QCOMPARE(reloaded.sessions().size(), 1);
+    const Session &session = reloaded.sessions().first();
+    QCOMPARE(session.title, QStringLiteral("Fix the build"));
+    QCOMPARE(session.workspace, QStringLiteral("/tmp/ws"));
+    QCOMPARE(session.mode, QStringLiteral("agent"));
+    QCOMPARE(session.messages.size(), 1);
+    QCOMPARE(session.messages.first().role, QStringLiteral("user"));
+  }
+
+  void titleComesFromFirstUserMessage()
+  {
+    QTemporaryDir dir;
+    ConversationStore store(dir.path());
+    Session &session = store.create(QStringLiteral("New task"), QString(), QStringLiteral("agent"));
+    const QString id = session.id;
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("Explain the streaming pipeline in this project please");
+    store.append(id, user);
+    QCOMPARE(store.find(id)->title,
+             QStringLiteral("Explain the streaming pipeline in this project please"));
+  }
+
+  void preservesUnknownSchemaFields()
+  {
+    QTemporaryDir dir;
+    const QString file = dir.path() + QStringLiteral("/conversations.json");
+    QFile handle(file);
+    QVERIFY(handle.open(QIODevice::WriteOnly));
+    handle.write(R"({"sessions":[{"id":"s1","title":"Old","workspace":null,"mode":"agent",
+      "vendor-only-field":{"kept":true},"messages":[{"id":"m1","role":"user","content":"hi",
+      "createdAt":1,"vendor-message-field":7}],"changes":[],"attachments":[]}]})");
+    handle.close();
+
+    ConversationStore store(dir.path());
+    QCOMPARE(store.sessions().size(), 1);
+    store.save();
+
+    QFile again(file);
+    QVERIFY(again.open(QIODevice::ReadOnly));
+    const QJsonObject root = QJsonDocument::fromJson(again.readAll()).object();
+    const QJsonObject session = root.value(QStringLiteral("sessions")).toArray().first().toObject();
+    QVERIFY(session.contains(QStringLiteral("vendor-only-field")));
+    QCOMPARE(session.value(QStringLiteral("vendor-only-field")).toObject().value(QStringLiteral("kept")).toBool(), true);
+    const QJsonObject message = session.value(QStringLiteral("messages")).toArray().first().toObject();
+    QCOMPARE(message.value(QStringLiteral("vendor-message-field")).toInt(), 7);
+  }
+
+  void repairsInterruptedTurnsOnLoad()
+  {
+    QTemporaryDir dir;
+    const QString file = dir.path() + QStringLiteral("/conversations.json");
+    QFile handle(file);
+    QVERIFY(handle.open(QIODevice::WriteOnly));
+    handle.write(R"({"sessions":[{"id":"s1","title":"T","mode":"agent","messages":[
+      {"id":"m1","role":"assistant","content":"partial","streaming":true,
+       "toolCalls":[{"id":"t1","name":"read_file","status":"running"}]}],
+      "changes":[],"attachments":[]}]})");
+    handle.close();
+
+    ConversationStore store(dir.path());
+    const Session &session = store.sessions().first();
+    QVERIFY(!session.messages.first().streaming);
+    QVERIFY(session.messages.first().canContinue);
+    QVERIFY(!session.messages.first().error.isEmpty());
+    QCOMPARE(session.messages.first().toolCalls.first().status, QStringLiteral("failed"));
+  }
+
+  void trimsHistoryInWholeTurns()
+  {
+    QVector<Message> messages;
+    for (int i = 0; i < 12; ++i) {
+      Message message;
+      message.id = QString::number(i);
+      message.role = i % 2 ? QStringLiteral("assistant") : QStringLiteral("user");
+      message.content = QStringLiteral("m%1").arg(i);
+      messages.append(message);
+    }
+    const QVector<Message> trimmed = ConversationStore::trimmed(messages, 6);
+    QVERIFY(trimmed.size() <= 7);
+    QVERIFY(trimmed.first().extra.value(QStringLiteral("trimNote")).toBool());
+    QCOMPARE(trimmed.last().content, QStringLiteral("m11"));
+    QCOMPARE(trimmed[1].role, QStringLiteral("user"));
+  }
+
+  void tracksGoals()
+  {
+    QTemporaryDir dir;
+    ConversationStore store(dir.path());
+    const QString id = store.create(QStringLiteral("Task"), QString(), QStringLiteral("agent")).id;
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("start");
+    store.append(id, user);
+    Goal goal = store.setGoal(id, QStringLiteral("Ship it"), 8);
+    QVERIFY(goal.isActive());
+    QCOMPARE(goal.objective, QStringLiteral("Ship it"));
+    QVERIFY(store.resumeCandidate() != nullptr);
+
+    goal.roundsStarted = 8;
+    store.updateGoal(id, goal);
+    QVERIFY(store.resumeCandidate() == nullptr);
+
+    store.clearGoal(id);
+    QVERIFY(!store.find(id)->hasGoal);
+  }
+
+  void changesDedupeByPath()
+  {
+    QTemporaryDir dir;
+    ConversationStore store(dir.path());
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    const Change first = store.addChange(id, QStringLiteral("a.txt"), QStringLiteral("old"), QStringLiteral("new"));
+    const Change repeated = store.addChange(id, QStringLiteral("a.txt"), QStringLiteral("old"), QStringLiteral("new"));
+    QCOMPARE(first.id, repeated.id);
+    QCOMPARE(store.find(id)->changes.size(), 1);
+    const Change second = store.addChange(id, QStringLiteral("a.txt"), QStringLiteral("new"), QStringLiteral("newer"));
+    QVERIFY(second.id != first.id);
+    QCOMPARE(store.find(id)->changes.size(), 1);
+  }
+
+  void ordersPinnedFirstThenRecent()
+  {
+    QTemporaryDir dir;
+    ConversationStore store(dir.path());
+    const QString a = store.create(QStringLiteral("A"), QString(), QStringLiteral("agent")).id;
+    const QString b = store.create(QStringLiteral("B"), QString(), QStringLiteral("agent")).id;
+    store.find(a)->pinned = true;
+    store.find(a)->updatedAt = 1;
+    store.find(b)->updatedAt = 9999;
+    const QVector<Session *> ordered = store.ordered();
+    QCOMPARE(ordered.first()->id, a);
+    QCOMPARE(ordered.at(1)->id, b);
+  }
+};
+
+QTEST_MAIN(TestStore)
+#include "test_store.moc"

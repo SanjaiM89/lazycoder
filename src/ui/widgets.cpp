@@ -1,0 +1,532 @@
+#include "ui/widgets.h"
+
+#include "ui/icons.h"
+
+#include <QDateTime>
+#include <QEnterEvent>
+#include <QGraphicsOpacityEffect>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPropertyAnimation>
+#include <QStyle>
+#include <QStyleOptionSlider>
+#include <QVBoxLayout>
+
+namespace lazycoder {
+
+const Theme &theme() { return ThemeManager::instance().theme(); }
+
+void repaintOnThemeChange(QWidget *widget)
+{
+  QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, widget,
+                   qOverload<>(&QWidget::update));
+}
+
+void fadeIn(QWidget *widget, int durationMs, int delayMs)
+{
+  if (!widget || !uiAnimationsEnabled()) return;
+  auto *effect = new QGraphicsOpacityEffect(widget);
+  effect->setOpacity(0.0);
+  widget->setGraphicsEffect(effect);
+  auto *animation = new QPropertyAnimation(effect, "opacity", widget);
+  animation->setDuration(durationMs);
+  animation->setStartValue(0.0);
+  animation->setEndValue(1.0);
+  animation->setEasingCurve(QEasingCurve::OutCubic);
+  QObject::connect(animation, &QPropertyAnimation::finished, widget, [widget] {
+    if (widget) widget->setGraphicsEffect(nullptr);
+  });
+  if (delayMs > 0) QTimer::singleShot(delayMs, widget, [animation] { animation->start(QAbstractAnimation::DeleteWhenStopped); });
+  else animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+QString relativeTime(qint64 epochMs)
+{
+  if (epochMs <= 0) return QStringLiteral("now");
+  const qint64 delta = QDateTime::currentMSecsSinceEpoch() - epochMs;
+  if (delta < 60 * 1000) return QStringLiteral("just now");
+  if (delta < 60 * 60 * 1000) return QStringLiteral("%1m ago").arg(delta / (60 * 1000));
+  if (delta < 24 * 60 * 60 * 1000LL) return QStringLiteral("%1h ago").arg(delta / (60 * 60 * 1000));
+  if (delta < 7 * 24 * 60 * 60 * 1000LL) return QStringLiteral("%1d ago").arg(delta / (24 * 60 * 60 * 1000));
+  return QDateTime::fromMSecsSinceEpoch(epochMs).toString(QStringLiteral("MMM d"));
+}
+
+// ------------------------------------------------------------- IconButton
+IconButton::IconButton(const QString &iconName, int iconSize, QWidget *parent)
+    : QAbstractButton(parent), icon_(iconName), iconSize_(iconSize)
+{
+  setCursor(Qt::PointingHandCursor);
+  setFocusPolicy(Qt::NoFocus);
+  setAttribute(Qt::WA_Hover);
+  repaintOnThemeChange(this);
+}
+
+void IconButton::setIconName(const QString &name)
+{
+  icon_ = name;
+  update();
+}
+
+void IconButton::setIconSize(int pixels)
+{
+  iconSize_ = pixels;
+  updateGeometry();
+  update();
+}
+
+void IconButton::setTone(Tone tone)
+{
+  tone_ = tone;
+  update();
+}
+
+void IconButton::setActive(bool active)
+{
+  active_ = active;
+  update();
+}
+
+QSize IconButton::sizeHint() const
+{
+  return QSize(iconSize_ + 12, iconSize_ + 12);
+}
+
+void IconButton::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  const QRectF bounds = rect().adjusted(1, 1, -1, -1);
+  if (active_ || hovered_ || isDown()) {
+    QColor wash = t.bgHover;
+    // .dock-item.active { color: text-primary; background: fill-secondary; }
+    if (active_) wash = t.fillSecondary;
+    else if (isDown()) wash = t.bgActive;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(wash);
+    painter.drawRoundedRect(bounds, radius_, radius_);
+  }
+  QColor color = active_ ? t.textPrimary : t.textTertiary;
+  if (tone_ == Tone::Muted) color = t.textTertiary;
+  else if (tone_ == Tone::Primary) color = t.primary;
+  else if (tone_ == Tone::Danger) color = t.danger;
+  if (hovered_ && tone_ == Tone::Normal) color = t.textPrimary;
+  if (!isEnabled()) color.setAlphaF(0.35);
+  const qreal size = qMin(iconSize_, qMin(width(), height()) - 4);
+  paintIcon(painter, icon_, QRectF((width() - size) / 2, (height() - size) / 2, size, size), color);
+}
+
+void IconButton::enterEvent(QEnterEvent *) { hovered_ = true; update(); }
+void IconButton::leaveEvent(QEvent *) { hovered_ = false; update(); }
+
+// ------------------------------------------------------------- PillButton
+PillButton::PillButton(const QString &text, const QString &iconName, QWidget *parent)
+    : QAbstractButton(parent), text_(text), icon_(iconName)
+{
+  setCursor(Qt::PointingHandCursor);
+  setFocusPolicy(Qt::NoFocus);
+  setAttribute(Qt::WA_Hover);
+  repaintOnThemeChange(this);
+}
+
+void PillButton::setText(const QString &text)
+{
+  text_ = text;
+  updateGeometry();
+  update();
+}
+
+void PillButton::setIconName(const QString &name)
+{
+  icon_ = name;
+  update();
+}
+
+void PillButton::setCheckedLook(bool checked)
+{
+  checkedLook_ = checked;
+  update();
+}
+
+QSize PillButton::sizeHint() const
+{
+  const QFontMetrics metrics(uiFont(11, QFont::Medium));
+  int width = metrics.horizontalAdvance(text_) + 16;
+  if (!icon_.isEmpty()) width += 16;
+  return QSize(width, 26);
+}
+
+void PillButton::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+  painter.setPen(QPen(checkedLook_ ? t.border : t.borderTertiary, 1));
+  painter.setBrush(checkedLook_ ? t.bgHover : (hovered_ ? t.bgHover : Qt::transparent));
+  painter.drawRoundedRect(bounds, 7, 7);
+
+  qreal x = 8;
+  const QColor color = checkedLook_ ? t.textPrimary : t.textSecondary;
+  if (!icon_.isEmpty()) {
+    paintIcon(painter, icon_, QRectF(x, (height() - 13) / 2.0, 13, 13), color);
+    x += 16;
+  }
+  painter.setPen(color);
+  painter.setFont(uiFont(11, QFont::Medium));
+  painter.drawText(QRectF(x, 0, width() - x - 8, height()), Qt::AlignVCenter | Qt::AlignLeft, text_);
+}
+
+void PillButton::enterEvent(QEnterEvent *) { hovered_ = true; update(); }
+void PillButton::leaveEvent(QEvent *) { hovered_ = false; update(); }
+
+// ----------------------------------------------------------------- Avatar
+Avatar::Avatar(const QString &initial, int diameter, QWidget *parent)
+    : QWidget(parent), initial_(initial), diameter_(diameter)
+{
+  setFixedSize(diameter, diameter);
+  repaintOnThemeChange(this);
+}
+
+void Avatar::setInitial(const QString &initial)
+{
+  initial_ = initial;
+  update();
+}
+
+void Avatar::setDiameter(int diameter)
+{
+  diameter_ = diameter;
+  setFixedSize(diameter, diameter);
+  update();
+}
+
+void Avatar::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(t.primary);
+  painter.drawEllipse(rect());
+  painter.setPen(t.primaryFg);
+  painter.setFont(uiFont(qMax(8, diameter_ * 2 / 5), QFont::DemiBold));
+  painter.drawText(rect(), Qt::AlignCenter, initial_.left(1).toUpper());
+}
+
+// ---------------------------------------------------------------- Spinner
+Spinner::Spinner(QWidget *parent) : QWidget(parent)
+{
+  setFixedSize(14, 14);
+  color_ = theme().primary;
+  timer_.setInterval(16);
+  connect(&timer_, &QTimer::timeout, this, [this] {
+    angle_ = std::fmod(angle_ + 7.0, 360.0);
+    update();
+  });
+  repaintOnThemeChange(this);
+}
+
+void Spinner::setColor(const QColor &color)
+{
+  color_ = color;
+  update();
+}
+
+void Spinner::start()
+{
+  if (!timer_.isActive()) timer_.start();
+  show();
+}
+
+void Spinner::stop()
+{
+  timer_.stop();
+  update();
+}
+
+void Spinner::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const qreal inset = thickness_;
+  const QRectF bounds = rect().adjusted(inset, inset, -inset, -inset);
+  QPen track(color_);
+  track.setWidthF(thickness_);
+  track.setCapStyle(Qt::RoundCap);
+  QColor faint = color_;
+  faint.setAlphaF(0.2);
+  QPen faintPen = track;
+  faintPen.setColor(faint);
+  painter.setPen(faintPen);
+  painter.drawArc(bounds, 0, 360 * 16);
+  painter.setPen(track);
+  painter.drawArc(bounds, int(-angle_ * 16), 110 * 16);
+}
+
+// -------------------------------------------------------------- ToastHost
+class ToastHost::Toast : public QWidget {
+  Q_OBJECT
+signals:
+  void closeRequested();
+public:
+  Toast(QWidget *parent, const QString &message, ToastKind kind, const QString &title)
+      : QWidget(parent), kind_(kind), title_(title)
+  {
+    // .toast: min(340px, 100vw-32px) wide, 9px padding, 3px kind accent bar,
+    // 18px kind icon disc, optional title, wrapped message, close button.
+    const int hostWidth = parentWidget() ? parentWidget()->width() : 0;
+    const int fixedW = hostWidth > 0 ? qMin(340, qMax(160, hostWidth - 32)) : 340;
+    setFixedWidth(fixedW);
+    const int bodyWidth = fixedW - 65; // 10 pad + 18 disc + 8 gap + 20 close + 9 pad
+    messageLines_ = wrapText(message, uiFont(10.5), qMax(40, bodyWidth));
+    const QFontMetrics msgMetrics(uiFont(10.5));
+    lineHeight_ = int(msgMetrics.height() * 1.17);
+    const int titleHeight = title.isEmpty() ? 0 : QFontMetrics(uiFont(11, QFont::DemiBold)).height() + 1;
+    const int bodyHeight = titleHeight + int(messageLines_.size()) * lineHeight_;
+    setFixedHeight(18 + qMax(18, bodyHeight));
+
+    auto *close = new IconButton(QStringLiteral("close"), 11, this);
+    close->setFixedSize(20, 20);
+    close->setRadius(5);
+    close->setToolTip(QStringLiteral("Dismiss"));
+    close->move(fixedW - 29, 9);
+    connect(close, &QAbstractButton::clicked, this, [this] {
+      emit closeRequested();
+      fadeOut();
+    });
+
+    effect_ = new QGraphicsOpacityEffect(this);
+    effect_->setOpacity(0.0);
+    setGraphicsEffect(effect_);
+  }
+
+  void showAnimated()
+  {
+    if (!uiAnimationsEnabled()) {
+      effect_->setOpacity(1.0);
+      show();
+      return;
+    }
+    show();
+    if (!uiAnimationsEnabled()) { effect_->setOpacity(1.0); return; }
+    auto *animation = new QPropertyAnimation(effect_, "opacity", this);
+    animation->setDuration(220);
+    animation->setStartValue(0.0);
+    animation->setEndValue(1.0);
+    animation->setEasingCurve(QEasingCurve::OutCubic);
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
+  }
+
+  void fadeOut()
+  {
+    if (!uiAnimationsEnabled()) {
+      deleteLater();
+      return;
+    }
+    if (fading_) return;
+    fading_ = true;
+    if (!uiAnimationsEnabled()) { deleteLater(); return; }
+    auto *animation = new QPropertyAnimation(effect_, "opacity", this);
+    animation->setDuration(180);
+    animation->setStartValue(effect_->opacity());
+    animation->setEndValue(0.0);
+    connect(animation, &QPropertyAnimation::finished, this, &QObject::deleteLater);
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+
+    QColor tone = t.info;
+    QString glyph = QStringLiteral("info");
+    if (kind_ == ToastKind::Success) { tone = t.success; glyph = QStringLiteral("check"); }
+    if (kind_ == ToastKind::Error) { tone = t.danger; glyph = QStringLiteral("alert"); }
+    if (kind_ == ToastKind::Warning) { tone = t.warning; glyph = QStringLiteral("alert"); }
+
+    // Soft offset shadow approximating shadow-md, then the card itself.
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 16));
+    painter.drawRoundedRect(rect().adjusted(0, 3, 0, -3), 9, 9);
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+
+    // 3px left accent in the kind colour.
+    painter.save();
+    {
+      QPainterPath clip;
+      clip.addRoundedRect(QRectF(rect()), 9, 9);
+      painter.setClipPath(clip);
+    }
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(tone);
+    painter.drawRect(QRectF(0, 0, 3, height()));
+    painter.restore();
+
+    // 18px kind disc with soft fill.
+    const QPointF discCenter(19, 18);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.alpha(tone, 0.15));
+    painter.drawEllipse(discCenter, 9, 9);
+    paintIcon(painter, glyph, QRectF(discCenter.x() - 5.5, discCenter.y() - 5.5, 11, 11), tone);
+
+    int y = 9;
+    if (!title_.isEmpty()) {
+      painter.setFont(uiFont(11, QFont::DemiBold));
+      painter.setPen(t.textPrimary);
+      painter.drawText(QRectF(36, y, width() - 65, lineHeight_), Qt::AlignLeft | Qt::AlignTop, title_);
+      y += QFontMetrics(uiFont(11, QFont::DemiBold)).height() + 1;
+    }
+    painter.setFont(uiFont(10.5));
+    painter.setPen(t.textSecondary);
+    for (const QString &line : messageLines_) {
+      painter.drawText(QRectF(36, y, width() - 65, lineHeight_), Qt::AlignLeft | Qt::AlignTop, line);
+      y += lineHeight_;
+    }
+  }
+
+private:
+  // overflow-wrap: anywhere word wrap for the message body.
+  static QStringList wrapText(const QString &text, const QFont &font, int maxWidth)
+  {
+    const QFontMetrics metrics(font);
+    QStringList lines;
+    for (const QString &paragraph : text.split(QLatin1Char('\n'))) {
+      QString current;
+      const auto flush = [&] {
+        lines.append(current);
+        current.clear();
+      };
+      for (QString word : paragraph.split(QLatin1Char(' '), Qt::KeepEmptyParts)) {
+        while (metrics.horizontalAdvance(word) > maxWidth && !word.isEmpty()) {
+          if (!current.isEmpty()) {
+            flush();
+            continue;
+          }
+          int take = 1;
+          while (take < word.size() && metrics.horizontalAdvance(word.left(take + 1)) <= maxWidth) ++take;
+          lines.append(word.left(take));
+          word = word.mid(take);
+        }
+        if (word.isEmpty() && current.isEmpty()) continue;
+        const QString candidate = current.isEmpty() ? word : current + QLatin1Char(' ') + word;
+        if (metrics.horizontalAdvance(candidate) <= maxWidth || current.isEmpty()) {
+          current = candidate;
+        } else {
+          flush();
+          current = word;
+        }
+      }
+      flush();
+    }
+    if (lines.isEmpty()) lines.append(QString());
+    return lines;
+  }
+
+  ToastKind kind_;
+  QString title_;
+  QStringList messageLines_;
+  int lineHeight_ = 15;
+  bool fading_ = false;
+  QGraphicsOpacityEffect *effect_ = nullptr;
+};
+
+ToastHost::ToastHost(QWidget *parent) : QWidget(parent)
+{
+  setAttribute(Qt::WA_TransparentForMouseEvents);
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(8);
+  layout->addStretch();
+  setLayout(layout);
+}
+
+void ToastHost::showToast(const QString &message, ToastKind kind, int timeoutMs, const QString &title)
+{
+  auto *layout = qobject_cast<QVBoxLayout *>(this->layout());
+  if (!layout) return;
+  auto *toast = new Toast(this, message, kind, title);
+  layout->addWidget(toast, 0, Qt::AlignRight);
+  toast->showAnimated();
+  connect(toast, &Toast::closeRequested, this, [this] {
+    QTimer::singleShot(210, this, [this] { reposition(); });
+  });
+  if (timeoutMs > 0) QTimer::singleShot(timeoutMs, toast, [toast] { toast->fadeOut(); });
+  QTimer::singleShot(timeoutMs + 260, this, [this] { reposition(); });
+  reposition();
+}
+
+void ToastHost::reposition()
+{
+  if (!parentWidget()) return;
+  const QSize hint = sizeHint();
+  setGeometry(parentWidget()->width() - hint.width() - margin_,
+              parentWidget()->height() - hint.height() - margin_, hint.width(), hint.height());
+  raise();
+}
+
+// --------------------------------------------------------- SlimScrollBar
+SlimScrollBar::SlimScrollBar(Qt::Orientation orientation, QWidget *parent)
+    : QScrollBar(orientation, parent)
+{
+  // Electron scrollbar: 10px track, thumb inset by a 3px transparent border.
+  if (orientation == Qt::Horizontal) setFixedHeight(10);
+  else setFixedWidth(10);
+  repaintOnThemeChange(this);
+}
+
+void SlimScrollBar::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  QStyleOptionSlider option;
+  initStyleOption(&option);
+  const QRect handle = style()->subControlRect(QStyle::CC_ScrollBar, &option,
+                                              QStyle::SC_ScrollBarSlider, this);
+  if (handle.isEmpty()) return;
+  const Theme &t = theme();
+  QRectF bar = handle;
+  if (orientation() == Qt::Horizontal) {
+    bar.setHeight(4);
+    bar.moveTop((height() - 4) / 2.0);
+    bar.adjust(3, 0, -3, 0);
+  } else {
+    bar.setWidth(4);
+    bar.moveLeft((width() - 4) / 2.0);
+    bar.adjust(0, 3, 0, -3);
+  }
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(underMouse() ? t.borderStrong : t.scrollbar);
+  painter.drawRoundedRect(bar, 2, 2);
+}
+
+// -------------------------------------------------------------- ScrollArea
+ScrollArea::ScrollArea(QWidget *parent) : QScrollArea(parent)
+{
+  setFrameShape(QFrame::NoFrame);
+  setWidgetResizable(true);
+  setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+  setBackgroundRole(true);
+}
+
+void ScrollArea::setBackgroundRole(bool useSubtle)
+{
+  const QColor color = useSubtle ? theme().bgSubtle : theme().bgLayout;
+  QPalette pal = palette();
+  pal.setColor(QPalette::Window, color);
+  pal.setColor(QPalette::Base, color);
+  setPalette(pal);
+  viewport()->setPalette(pal);
+  viewport()->setAutoFillBackground(true);
+}
+
+} // namespace lazycoder
+
+#include "widgets.moc"

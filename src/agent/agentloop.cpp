@@ -1,0 +1,1789 @@
+#include "agent/agentloop.h"
+
+#include "agent/acpagent.h"
+#include "agent/cliengine.h"
+#include "agent/context.h"
+#include "agent/externalagent.h"
+#include "agent/goal.h"
+#include "agent/mcpbridge.h"
+#include "agent/mcpmanager.h"
+#include "core/logger.h"
+#include "core/tokens.h"
+#include "platform/sandbox.h"
+#include "platform/workspace.h"
+#include "core/paths.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QSet>
+
+#include <stdexcept>
+#include <QTimer>
+#include <QUuid>
+#include <QtConcurrent/QtConcurrentRun>
+
+namespace lazycoder {
+
+namespace {
+qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+
+// thread.js parts model helpers live in conversationstore (shared with the
+// live thread mirror). Thin wrappers keep the call sites short.
+void appendTextPart(Message &message, const QString &delta)
+{
+  appendMessageTextPart(message.parts, delta);
+}
+
+void appendReasoningPart(Message &message, const QString &delta)
+{
+  appendMessageReasoningPart(message.parts, delta);
+}
+
+void appendToolPart(Message &message, const QString &toolId)
+{
+  appendMessageToolPart(message.parts, toolId);
+}
+
+void appendRetryPart(Message &message, int attempt, const QString &text, qint64 delayMs)
+{
+  appendMessageRetryPart(message.parts, attempt, text, delayMs);
+}
+
+// applyExternalEngineEvent: text resumed after a tool call gets a blank-line
+// separator so markdown blocks do not jam against prior prose.
+QString withToolSeparator(const Message &message, const QString &visible)
+{
+  if (message.parts.isEmpty()
+      || message.parts.last().toObject().value(QStringLiteral("type")).toString() != QStringLiteral("tool")
+      || message.content.isEmpty() || message.content.endsWith(QStringLiteral("\n\n"))) {
+    return visible;
+  }
+  return (message.content.endsWith(QLatin1Char('\n')) ? QStringLiteral("\n") : QStringLiteral("\n\n")) + visible;
+}
+
+} // namespace
+
+struct AgentLoop::Turn {
+  QString sessionId;
+  QString requestId;
+  QString messageId;
+  Message message;
+  ModelConfig model;
+  QString mode;
+  QJsonArray attachments;
+  bool goalRound = false;
+  QString goalPrompt;
+  int round = 0;
+  std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
+  ChatClient *client = nullptr;
+  std::unique_ptr<GoalMarkerGate> gate;
+  CliEngine *cli = nullptr;
+  ExternalAgent *external = nullptr;
+  AcpAgent *acp = nullptr;
+  bool acpFallbackDone = false;
+  // File content before an external write tool ran, by tool id.
+  QHash<QString, QPair<QString, QString>> externalFiles;
+  // chat.js runAgent bookkeeping: merged usage, overflow retry, doom loop.
+  QJsonObject usageBase;
+  QJsonObject usageRound;
+  bool overflowRetried = false;
+  double contextScale = 1.0;
+  QString lastBatchSignature;
+  int repeatCount = 0;
+  bool doomLoop = false;
+  bool appendTruncatedNote = false;
+  bool appendDoomNote = false;
+  bool toolRoundsExhausted = false;
+  WorkspaceSnapshot snapshot;
+  bool hasSnapshot = false;
+  qint64 firstTokenAt = 0;
+  QStringList changeIds;
+  bool finalized = false;
+  qint64 startedAt = 0;
+};
+
+struct AgentLoop::PendingCompaction {
+  QString sessionId;
+  bool automatic = false;
+  QVector<Message> older;
+  QVector<Message> keep;
+  QStringList facts;
+  std::function<void(bool, int, bool)> done;
+  ChatClient *client = nullptr;
+  QString summary;
+};
+
+AgentLoop::AgentLoop(ConversationStore *store, AppSettings *settings, QObject *parent)
+    : QObject(parent), store_(store), settings_(settings)
+{
+  bridge_ = new McpBridge(
+      [this](const QString &sessionId, const QString &name, const QJsonObject &args,
+             const std::function<void(const QString &, bool)> &done) {
+        executeBridgeTool(sessionId, name, args, done);
+      },
+      this);
+}
+
+QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
+{
+  if (!bridge_ || !bridge_->listening()) return {};
+  return QJsonArray{bridge_->mcpServerFor(sessionId)};
+}
+
+void AgentLoop::revokeBridgeSession(const QString &sessionId)
+{
+  if (bridge_) bridge_->revokeSession(sessionId);
+}
+
+// mcp-tools.js bridge executor: app-side tools for ACP engines, executed
+// through the same registry/guards as the built-in engine.
+void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name, const QJsonObject &args,
+                                  const std::function<void(const QString &text, bool ok)> &done)
+{
+  Session *session = store_->find(sessionId);
+  if (!session) {
+    done(QStringLiteral("Task not found"), false);
+    return;
+  }
+  if (session->mode == QStringLiteral("ask")
+      && (name == QStringLiteral("write_file") || name == QStringLiteral("run_command")
+          || name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate"))) {
+    done(name.startsWith(QStringLiteral("preview_"))
+             ? QStringLiteral("Ask mode is read-only. Switch to Agent mode to interact with or run scripts in browser tabs.")
+             : QStringLiteral("Ask mode is read-only. Switch to Agent mode to edit files or run commands."),
+         false);
+    return;
+  }
+
+  ToolContext context;
+  context.workspaceRoot = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+  context.allowRead = settings_->permissionRead;
+  context.allowWrite = settings_->permissionWrite;
+  context.allowCommands = settings_->permissionCommands;
+  context.sandbox = settings_->sandbox;
+  context.sandboxMasks = settings_->sandboxMasks;
+  context.previewHandler = previewHandler_;
+  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+    if (it.value().isString()) context.extraEnvironment.insert(it.key(), it.value().toString());
+  }
+  if (settings_->agentEngine == QStringLiteral("opencode")
+      && !settings_->opencodeApiKey.trimmed().isEmpty()) {
+    context.extraEnvironment.insert(QStringLiteral("OPENCODE_API_KEY"), settings_->opencodeApiKey);
+  }
+  if (session->hasGoal) {
+    context.goal.hasGoal = true;
+    context.goal.id = session->goal.id;
+    context.goal.objective = session->goal.objective;
+    context.goal.phase = session->goal.phase;
+    context.goal.roundsStarted = session->goal.roundsStarted;
+    context.goal.maxRounds = session->goal.maxRounds;
+    context.goal.blockedReason = session->goal.blockedReason;
+    context.goal.completionSummary = session->goal.completionSummary;
+  }
+
+  auto *watcher = new QFutureWatcher<ToolResult>(this);
+  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, sessionId, done] {
+    const ToolResult result = watcher->result();
+    watcher->deleteLater();
+    if (result.data.contains(QStringLiteral("change"))) {
+      const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
+      QJsonObject extra{{QStringLiteral("source"), QStringLiteral("agent")}};
+      if (change.contains(QStringLiteral("created"))) extra[QStringLiteral("created")] = change.value(QStringLiteral("created"));
+      store_->addChange(sessionId, change.value(QStringLiteral("path")).toString(),
+                        change.value(QStringLiteral("before")).toString(),
+                        change.value(QStringLiteral("after")).toString(), extra);
+      emit sessionChanged(sessionId);
+    }
+    applyGoalData(sessionId, result.data);
+    done(result.output, result.ok);
+  });
+  watcher->setFuture(QtConcurrent::run([context, name, args] {
+    return ToolRegistry(context).execute(name, args);
+  }));
+}
+
+void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data)
+{
+  Session *session = store_->find(sessionId);
+  if (!session) return;
+  if (data.contains(QStringLiteral("goalCreate"))) {
+    const QJsonObject create = data.value(QStringLiteral("goalCreate")).toObject();
+    if (!session->hasGoal || session->goal.phase == QStringLiteral("complete")) {
+      Goal goal = store_->setGoal(session->id, create.value(QStringLiteral("objective")).toString(),
+                                  int(create.value(QStringLiteral("maxRounds")).toDouble()));
+      if (goal.phase != QStringLiteral("active")) {
+        goal.phase = QStringLiteral("active");
+        store_->updateGoal(session->id, goal);
+      }
+      emit goalChanged(session->id);
+    }
+    return;
+  }
+  if (!session->hasGoal) return;
+  if (data.contains(QStringLiteral("goalUpdate"))) {
+    const QJsonObject patch = data.value(QStringLiteral("goalUpdate")).toObject();
+    const QString action = patch.value(QStringLiteral("action")).toString();
+    Goal goal = session->goal;
+    if (action == QStringLiteral("edit")) {
+      if (patch.contains(QStringLiteral("objective"))) {
+        goal.objective = patch.value(QStringLiteral("objective")).toString();
+      }
+      if (patch.contains(QStringLiteral("maxRounds"))) {
+        goal.maxRounds = qBound(1, int(patch.value(QStringLiteral("maxRounds")).toDouble()), 50);
+      }
+    } else if (action == QStringLiteral("resume")) {
+      goal.phase = QStringLiteral("active");
+    } else if (action == QStringLiteral("pause")) {
+      goal.phase = QStringLiteral("paused");
+    } else if (action == QStringLiteral("complete")) {
+      goal.phase = QStringLiteral("complete");
+      goal.completionSummary = patch.value(QStringLiteral("reason")).toString().left(4000);
+    } else if (action == QStringLiteral("blocked")) {
+      goal.phase = QStringLiteral("blocked");
+      goal.blockedReason = patch.value(QStringLiteral("reason")).toString().left(4000);
+    }
+    store_->updateGoal(session->id, goal);
+    emit goalChanged(session->id);
+    return;
+  }
+  if (data.contains(QStringLiteral("goalComplete"))
+      && session->goal.phase == QStringLiteral("active")) {
+    Goal goal = session->goal;
+    goal.phase = QStringLiteral("complete");
+    goal.completionSummary = data.value(QStringLiteral("goalComplete")).toObject()
+                                 .value(QStringLiteral("summary")).toString().left(2000);
+    store_->updateGoal(session->id, goal);
+    emit goalChanged(session->id);
+  }
+}
+
+AgentLoop::~AgentLoop() = default;
+
+bool AgentLoop::isRunning(const QString &sessionId) const
+{
+  for (const auto &turn : turns_) {
+    if (turn->sessionId == sessionId && !turn->finalized) return true;
+  }
+  return false;
+}
+
+QString AgentLoop::requestIdFor(const QString &sessionId) const
+{
+  for (const auto &turn : turns_) {
+    if (turn->sessionId == sessionId && !turn->finalized) return turn->requestId;
+  }
+  return {};
+}
+
+bool AgentLoop::start(const Request &request)
+{
+  Session *session = store_->find(request.sessionId);
+  if (!session || isRunning(request.sessionId)) return false;
+
+  // Automatic compaction runs before the new message is stored, so the note
+  // and the kept turns are what the thread shows for this turn (main.js).
+  if (!request.isRetry && shouldAutoCompact(session->messages)) {
+    compactSession(request.sessionId, request.model, true,
+                   [this, request](bool, int, bool) { beginTurn(request); });
+    return true;
+  }
+  return beginTurn(request);
+}
+
+void AgentLoop::resetEngineSessions(Session *session)
+{
+  if (!session) return;
+  // conversations.js clear(): forget every per-engine session id.
+  static const QStringList fields{QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
+                                  QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
+                                  QStringLiteral("antigravityAcpSessionId")};
+  for (const QString &field : fields) session->extra.remove(field);
+}
+
+bool AgentLoop::beginTurn(const Request &request)
+{
+  Session *session = store_->find(request.sessionId);
+  if (!session || isRunning(request.sessionId)) return false;
+
+  // A turn interrupted by an app close can leave the CLI session waiting on
+  // its own unfinished turn forever: start that engine fresh (main.js).
+  if (!request.isGoalRound && !request.isRetry) {
+    for (int i = session->messages.size() - 1; i >= 0; --i) {
+      if (!session->messages[i].isAssistant()) continue;
+      if (session->messages[i].canContinue) {
+        resetEngineSessions(session);
+        store_->save();
+      }
+      break;
+    }
+  }
+
+  if (!request.isGoalRound) {
+    if (request.isRetry) {
+      int lastUser = -1;
+      for (int i = 0; i < session->messages.size(); ++i) {
+        if (session->messages[i].isUser()) lastUser = i;
+      }
+      if (lastUser >= 0) session->messages.resize(lastUser + 1);
+      store_->save();
+    } else {
+      Message user;
+      user.id = uuid();
+      user.role = QStringLiteral("user");
+      user.content = request.content;
+      user.createdAt = nowMs();
+      user.attachments = request.attachments;
+      if (Message *stored = store_->append(session->id, user)) {
+        emit userMessageAdded(session->id, *stored);
+      }
+    }
+  }
+
+  auto turn = std::make_shared<Turn>();
+  turn->sessionId = request.sessionId;
+  turn->requestId = request.requestId;
+  turn->model = request.model;
+  turn->mode = request.mode.isEmpty() ? session->mode : request.mode;
+  turn->attachments = request.attachments;
+  turn->goalRound = request.isGoalRound;
+  turn->goalPrompt = request.goalPrompt;
+  turn->messageId = uuid();
+  turn->message.id = turn->messageId;
+  turn->message.role = QStringLiteral("assistant");
+  turn->message.createdAt = nowMs();
+  turn->message.streaming = true;
+  turn->startedAt = nowMs();
+  // main.js: engines without goal tools declare their goal in the first
+  // reply line; the gate swallows it. Local engine has goal tools, and
+  // continuation rounds already carry their goal.
+  const bool engineHasGoalTools = settings_->agentEngine == QStringLiteral("local")
+      || ((settings_->agentEngine == QStringLiteral("opencode")
+           || settings_->agentEngine == QStringLiteral("antigravity"))
+          && settings_->acpHost);
+  if (!engineHasGoalTools && !request.isGoalRound) {
+    turn->gate = std::make_unique<GoalMarkerGate>([this, turn](const QString &objective) {
+      Session *current = store_->find(turn->sessionId);
+      if (!current) return;
+      if (!current->hasGoal || current->goal.phase == QStringLiteral("complete")) {
+        store_->setGoal(current->id, objective, settings_->maxGoalRounds);
+      } else if (current->goal.phase == QStringLiteral("paused")
+                 || current->goal.phase == QStringLiteral("blocked")) {
+        Goal goal = current->goal;
+        const bool wasBlocked = goal.phase == QStringLiteral("blocked");
+        goal.phase = QStringLiteral("active");
+        goal.blockedReason.clear();
+        goal.objective = objective;
+        if (wasBlocked) goal.roundsStarted = 0;
+        store_->updateGoal(current->id, goal);
+      } else {
+        return;
+      }
+      emit goalChanged(current->id);
+    });
+  }
+  store_->append(session->id, turn->message);
+  turns_.insert(turn->requestId, turn);
+
+  emit assistantStarted(turn->sessionId, turn->requestId, turn->messageId);
+  emit sessionChanged(turn->sessionId);
+
+  // CLI engines run their own file tools, so the app never sees each write:
+  // snapshot the workspace first and diff afterwards (main.js
+  // trackEngineChanges / recordEngineChanges).
+  const QString engineId = settings_->agentEngine;
+  const bool trackChanges = engineId == QStringLiteral("claude") || engineId == QStringLiteral("opencode")
+      || engineId == QStringLiteral("antigravity") || engineId == QStringLiteral("cli");
+  if (trackChanges) {
+    const QString root = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    auto *watcher = new QFutureWatcher<WorkspaceSnapshot>(this);
+    connect(watcher, &QFutureWatcher<WorkspaceSnapshot>::finished, this, [this, watcher, turn] {
+      turn->snapshot = watcher->result();
+      turn->hasSnapshot = true;
+      watcher->deleteLater();
+      if (!turn->finalized && !turn->cancelled->load()) runModel(turn);
+      else if (!turn->finalized) failTurn(turn, QStringLiteral("Stopped"), true);
+    });
+    watcher->setFuture(QtConcurrent::run([root] { return WorkspaceService(root).snapshot(); }));
+    return true;
+  }
+
+  runModel(turn);
+  return true;
+}
+
+void AgentLoop::recordEngineChanges(const std::shared_ptr<Turn> &turn)
+{
+  if (!turn->hasSnapshot) return;
+  Session *session = store_->find(turn->sessionId);
+  if (!session) return;
+  const QVector<QJsonObject> changes = WorkspaceService(turn->snapshot.root).diffSince(turn->snapshot);
+  for (const QJsonObject &change : changes) {
+    QJsonObject extra{{QStringLiteral("source"), QStringLiteral("engine")}};
+    if (change.value(QStringLiteral("created")).toBool(false)) extra[QStringLiteral("created")] = true;
+    if (change.value(QStringLiteral("deleted")).toBool(false)) extra[QStringLiteral("deleted")] = true;
+    const Change created = store_->addChange(turn->sessionId, change.value(QStringLiteral("path")).toString(),
+                                             change.value(QStringLiteral("before")).toString(),
+                                             change.value(QStringLiteral("after")).toString(), extra);
+    if (!created.id.isEmpty()) turn->changeIds.append(created.id);
+  }
+  if (!changes.isEmpty()) emit sessionChanged(turn->sessionId);
+}
+
+void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &model, bool automatic,
+                               const std::function<void(bool, int, bool)> &done)
+{
+  const auto finish = [done](bool compacted, int removed, bool summarized) {
+    if (done) done(compacted, removed, summarized);
+  };
+  Session *session = store_->find(sessionId);
+  if (!session || isRunning(sessionId) || compactions_.contains(sessionId)) {
+    finish(false, 0, false);
+    return;
+  }
+  const int cut = compactionCutIndex(session->messages);
+  if (cut <= 0) {
+    emit compactionFinished(sessionId, automatic, 0, false);
+    finish(false, 0, false);
+    return;
+  }
+
+  auto pending = std::make_shared<PendingCompaction>();
+  pending->sessionId = sessionId;
+  pending->automatic = automatic;
+  pending->done = done;
+  pending->older = session->messages.mid(0, cut);
+  pending->keep = session->messages.mid(cut);
+  pending->facts = importantFacts(pending->older);
+  compactions_.insert(sessionId, pending);
+
+  const auto complete = [this, pending, automatic](const QString &modelSummary) {
+    compactions_.remove(pending->sessionId);
+    if (pending->client) {
+      pending->client->disconnect(this);
+      pending->client->deleteLater();
+      pending->client = nullptr;
+    }
+    Session *current = store_->find(pending->sessionId);
+    if (!current) {
+      if (pending->done) pending->done(false, 0, false);
+      return;
+    }
+    const QString summary = modelSummary.trimmed();
+    const bool summarized = !summary.isEmpty();
+    QString content = summarized
+        ? QStringLiteral("[Conversation compacted - summary of earlier messages]\n") + summary
+        : QStringLiteral("[Conversation compacted - %1 earlier messages removed to save context]")
+              .arg(pending->older.size());
+    if (!pending->facts.isEmpty()) {
+      content += QStringLiteral("\n\n[Important details kept verbatim]\n")
+          + pending->facts.join(QLatin1Char('\n'));
+    }
+    Message note;
+    note.id = uuid();
+    note.role = QStringLiteral("user");
+    note.createdAt = nowMs();
+    note.content = content;
+    note.extra[QStringLiteral("compaction")] = QJsonObject{
+        {QStringLiteral("automatic"), QJsonValue(automatic)},
+        {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
+        {QStringLiteral("summarized"), QJsonValue(summarized)},
+        {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))}};
+    current->messages = QVector<Message>{note};
+    current->messages += pending->keep;
+    store_->save();
+    emit sessionChanged(pending->sessionId);
+    emit compactionFinished(pending->sessionId, automatic, pending->older.size(), summarized);
+    if (pending->done) pending->done(true, pending->older.size(), summarized);
+  };
+
+  // Only a configured key produces a model summary (main.js `if (active.apiKey)`).
+  if (model.apiKey.trimmed().isEmpty()) {
+    complete(QString());
+    return;
+  }
+  const QString prompt = QStringLiteral(
+      "Summarize this coding conversation so it can continue later. Keep decisions, "
+      "files touched, errors, open questions and next steps. Preserve links, "
+      "credentials or keys, environment values, ids, commands and file paths "
+      "verbatim. Be concise.\n\n") + compactionTranscript(pending->older);
+  auto *client = new ChatClient(this);
+  pending->client = client;
+  client->configure(model.baseUrl, model.apiKey, model.model, 0.2, 1200);
+  client->setProviderHint(model.providerHint);
+  connect(client, &ChatClient::textDelta, this,
+          [pending](const QString &, const QString &delta) { pending->summary += delta; });
+  connect(client, &ChatClient::finished, this,
+          [complete, pending](const QString &, const QString &) { complete(pending->summary); });
+  connect(client, &ChatClient::failed, this,
+          [complete](const QString &, const QString &, bool) { complete(QString()); });
+  client->start(QStringLiteral("compact-%1").arg(uuid()),
+                QVector<ChatTurnMessage>{ChatTurnMessage{QStringLiteral("user"), prompt, {}, {}, {}, {}}},
+                {});
+}
+
+void AgentLoop::cancel(const QString &requestId)
+{
+  const std::shared_ptr<Turn> turn = turns_.value(requestId);
+  if (!turn || turn->finalized) return;
+  turn->cancelled->store(true);
+  if (turn->client) turn->client->abort();
+  if (turn->cli) turn->cli->abort();
+  if (turn->external) turn->external->abort();
+  if (turn->acp) turn->acp->abort();
+  if (turn->acp) turn->acp->abort();
+}
+
+void AgentLoop::cancelSession(const QString &sessionId)
+{
+  const QString requestId = requestIdFor(sessionId);
+  if (!requestId.isEmpty()) cancel(requestId);
+}
+
+void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
+{
+  if (turn->finalized || turn->cancelled->load()) {
+    failTurn(turn, QStringLiteral("Stopped"), true);
+    return;
+  }
+  Session *session = store_->find(turn->sessionId);
+  if (!session) {
+    failTurn(turn, QStringLiteral("Task was removed"), true);
+    return;
+  }
+  if (turn->round >= qMax(1, settings_->maxToolRounds)) {
+    if (!turn->message.toolCalls.isEmpty()) turn->toolRoundsExhausted = true;
+    finalizeTurn(turn);
+    return;
+  }
+
+  // An external agent CLI handles the whole turn itself (its own tools).
+  if (settings_->agentEngine == QStringLiteral("cli")
+      && !settings_->cliEngineCommand.trimmed().isEmpty()) {
+    runCliEngine(turn, *session);
+    return;
+  }
+  if (settings_->agentEngine == QStringLiteral("claude")
+      || settings_->agentEngine == QStringLiteral("opencode")
+      || settings_->agentEngine == QStringLiteral("antigravity")) {
+    runExternalEngine(turn, *session);
+    return;
+  }
+  turn->round += 1;
+
+  if (turn->client) turn->client->deleteLater();
+  auto *client = new ChatClient(this);
+  turn->client = client;
+  client->configure(turn->model.baseUrl, turn->model.apiKey, turn->model.model,
+                    turn->model.temperature, turn->model.maxTokens);
+  client->setProviderHint(turn->model.providerHint);
+
+  connect(client, &ChatClient::textDelta, this, [this, turn](const QString &, const QString &delta) {
+    if (turn->finalized) return;
+    const QString gated = turn->gate ? turn->gate->push(delta) : delta;
+    if (gated.isEmpty()) return;
+    const QString visible = withToolSeparator(turn->message, gated);
+    if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    turn->message.content += visible;
+    appendTextPart(turn->message, visible);
+    emit textDelta(turn->requestId, visible);
+  });
+  connect(client, &ChatClient::reasoningDelta, this, [this, turn](const QString &, const QString &delta) {
+    if (turn->finalized) return;
+    turn->message.reasoning += delta;
+    appendReasoningPart(turn->message, delta);
+    emit reasoningDelta(turn->requestId, delta);
+  });
+  connect(client, &ChatClient::toolCallReady, this, [this, turn](const QString &, const ChatToolCall &call) {
+    if (turn->finalized) return;
+    ToolCall record;
+    record.id = call.id;
+    record.name = call.name;
+    record.input = call.arguments;
+    if (!call.argumentsText.trimmed().isEmpty()) {
+      record.extra[QStringLiteral("argumentsText")] = call.argumentsText;
+      QJsonParseError parseError;
+      QJsonDocument::fromJson(call.argumentsText.toUtf8(), &parseError);
+      if (parseError.error != QJsonParseError::NoError) {
+        record.extra[QStringLiteral("invalidArgs")] = parseError.errorString();
+      }
+    }
+    record.status = QStringLiteral("running");
+    record.startedAt = nowMs();
+    turn->message.toolCalls.append(record);
+    appendToolPart(turn->message, record.id);
+    emit toolStarted(turn->requestId, record);
+  });
+  connect(client, &ChatClient::finished, this, [this, turn](const QString &, const QString &reason) {
+    onStreamFinished(turn, reason);
+  });
+  connect(client, &ChatClient::failed, this, [this, turn](const QString &, const QString &message, bool aborted) {
+    failTurn(turn, message, aborted);
+  });
+  client->setReasoningEffort(settings_->reasoningEffort);
+  turn->usageBase = turn->message.usage;
+  turn->usageRound = QJsonObject();
+  connect(client, &ChatClient::usageReceived, this, [this, turn](const QString &, const QJsonObject &usage) {
+    if (turn->finalized) return;
+    turn->usageRound = usage;
+    turn->message.usage = mergeUsage(turn->usageBase, usage);
+  });
+  connect(client, &ChatClient::retrying, this,
+          [this, turn](const QString &, int attempt, const QString &message, qint64 delayMs) {
+    logInfo(QStringLiteral("turn %1 retry %2: %3").arg(turn->requestId.left(8)).arg(attempt).arg(message));
+    if (turn->finalized) return;
+    appendRetryPart(turn->message, attempt, message, delayMs);
+    emit retryStatus(turn->requestId, attempt, message, delayMs);
+  });
+  connect(client, &ChatClient::contextOverflow, this, [this, turn](const QString &, const QString &message) {
+    if (turn->finalized) return;
+    if (!turn->overflowRetried) {
+      // chat.js: retry once with a third of the transcript budget.
+      turn->overflowRetried = true;
+      const double reduced = qMax(16000.0, 240000.0 * turn->contextScale / 3.0);
+      turn->contextScale = reduced / 240000.0;
+      turn->round = qMax(0, turn->round - 1);
+      runModel(turn);
+    } else {
+      failTurn(turn, message, false);
+    }
+  });
+
+  const QVector<ChatTurnMessage> messages = buildMessages(*session, *turn);
+  QVector<ToolSchema> tools;
+  if (settings_->enableTools) {
+    QStringList allow;
+    if (turn->mode == QStringLiteral("ask")) {
+      // main.js ask mode: read-only tools only, no goal tools.
+      allow = {QStringLiteral("list_files"), QStringLiteral("read_file"), QStringLiteral("search_files")};
+    } else if (!settings_->tools.isEmpty()) {
+      static const QHash<QString, QString> aliases{
+          {QStringLiteral("list_files"), QStringLiteral("list_files")},
+          {QStringLiteral("read_file"), QStringLiteral("read_file")},
+          {QStringLiteral("write_file"), QStringLiteral("write_file")},
+          {QStringLiteral("edit_file"), QStringLiteral("edit_file")},
+          {QStringLiteral("search_files"), QStringLiteral("search_files")},
+          {QStringLiteral("run_command"), QStringLiteral("run_command")},
+          {QStringLiteral("glob_files"), QStringLiteral("glob_files")},
+      };
+      for (const QString &name : settings_->tools) allow.append(aliases.value(name, name));
+    }
+    for (const ToolSchema &schema : ToolRegistry::schemas()) {
+      if (allow.isEmpty() || allow.contains(schema.name)) tools.append(schema);
+    }
+  }
+  if (settings_->enableTools && turn->mode != QStringLiteral("ask") && session && session->hasGoal
+      && session->goal.phase == QStringLiteral("active")) {
+    tools.append(ToolRegistry::goalCompleteSchema());
+  }
+  if (mcp_ && settings_->enableTools && turn->mode != QStringLiteral("ask")) {
+    for (const McpTool &tool : mcp_->tools()) {
+      tools.append(ToolSchema{
+          tool.qualifiedName(),
+          tool.description.isEmpty() ? QStringLiteral("MCP tool from %1").arg(tool.server)
+                                     : tool.description,
+          tool.inputSchema.isEmpty()
+              ? QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                            {QStringLiteral("properties"), QJsonObject{}}}
+              : tool.inputSchema});
+    }
+  }
+  logInfo(QStringLiteral("turn %1 round %2: %3 messages, %4 tools")
+              .arg(turn->requestId.left(8)).arg(turn->round).arg(messages.size()).arg(tools.size()));
+  client->start(turn->requestId + QLatin1Char(':') + QString::number(turn->round), messages, tools);
+}
+
+void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &session)
+{
+  turn->round += 1;
+  QString prompt;
+  if (turn->goalRound) {
+    prompt = turn->goalPrompt;
+  } else {
+    for (int i = session.messages.size() - 1; i >= 0; --i) {
+      if (session.messages[i].isUser()) { prompt = session.messages[i].content; break; }
+    }
+  }
+  if (prompt.isEmpty()) {
+    finalizeTurn(turn);
+    return;
+  }
+  if (!turn->goalRound) prompt += QStringLiteral("\n\n") + goalMarkerInstruction();
+  auto *engine = new CliEngine(this);
+  turn->cli = engine;
+  connect(engine, &CliEngine::textDelta, this, [this, turn](const QString &delta) {
+    if (turn->finalized) return;
+    const QString gated = turn->gate ? turn->gate->push(delta) : delta;
+    if (gated.isEmpty()) return;
+    const QString visible = withToolSeparator(turn->message, gated);
+    if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    turn->message.content += visible;
+    appendTextPart(turn->message, visible);
+    emit textDelta(turn->requestId, visible);
+  });
+  connect(engine, &CliEngine::finished, this, [this, turn](const QString &, int exitCode) {
+    if (turn->finalized) return;
+    const QString tail = turn->gate ? turn->gate->flush() : QString();
+    if (!tail.isEmpty()) {
+      turn->message.content += tail;
+      emit textDelta(turn->requestId, tail);
+    }
+    if (exitCode == 0) finalizeTurn(turn);
+    else failTurn(turn, QStringLiteral("The agent exited with code %1").arg(exitCode), false);
+  });
+  connect(engine, &CliEngine::failed, this, [this, turn](const QString &message, bool aborted) {
+    failTurn(turn, message, aborted);
+  });
+  const QString workspace = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
+  engine->start(settings_->cliEngineCommand, prompt, workspace, turn->model.model);
+}
+
+void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session)
+{
+  // main.js runAcpRound: the CLI runs as an ACP agent; file, terminal and
+  // permission work is handed back to this app through the client handlers.
+  const QString engine = settings_->agentEngine;
+  const ExternalAgent::Kind kind = ExternalAgent::kindFromEngine(engine);
+  const QString field = engine == QStringLiteral("opencode") ? QStringLiteral("opencodeAcpSessionId")
+                                                              : QStringLiteral("antigravityAcpSessionId");
+  const QString acpSessionId = session.extra.value(field).toString();
+  const QString explicitPath = engine == QStringLiteral("opencode") ? settings_->opencodePath
+                                                                    : settings_->antigravityPath;
+  const QString executable = ExternalAgent::resolveExecutable(kind, explicitPath);
+  if (executable.isEmpty()) {
+    failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines.")
+                      .arg(ExternalAgent::label(kind)), false);
+    return;
+  }
+  const QString root = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
+
+  // buildEnginePrompt without the goal marker (hosted engines have goal
+  // tools via the bridge; continuation rounds carry their own goal).
+  const Message *lastUser = nullptr;
+  for (const Message &message : session.messages) {
+    if (message.isUser()) lastUser = &message;
+  }
+  QString prompt;
+  if (turn->goalRound && !turn->goalPrompt.isEmpty()) prompt = turn->goalPrompt;
+  else if (lastUser) prompt = lastUser->content;
+  if (lastUser && !turn->goalRound) {
+    QStringList attachments;
+    for (const QJsonValue &value : lastUser->attachments) {
+      const QJsonObject attachment = value.toObject();
+      const QString name = attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
+      const QString text = attachment.value(QStringLiteral("text")).toString();
+      if (!text.isEmpty()) attachments << QStringLiteral("Attached file %1:\n%2").arg(name, text.left(30000));
+      else if (attachment.contains(QStringLiteral("path"))) {
+        attachments << QStringLiteral("Attached file path: %1").arg(attachment.value(QStringLiteral("path")).toString());
+      } else {
+        attachments << QStringLiteral("Attached file: %1").arg(name);
+      }
+    }
+    if (!attachments.isEmpty()) prompt += QStringLiteral("\n\n") + attachments.join(QStringLiteral("\n\n"));
+  }
+  if (acpSessionId.isEmpty()) {
+    QStringList prior;
+    for (const Message &message : session.messages) {
+      if (message.id == turn->messageId || message.content.isEmpty()) continue;
+      prior << message.role + QStringLiteral(": ") + message.content.left(1500);
+    }
+    if (prior.size() > 8) prior = prior.mid(prior.size() - 8);
+    if (!prior.isEmpty()) {
+      prompt = QStringLiteral("Previous conversation:\n") + prior.join(QLatin1Char('\n'))
+          + QStringLiteral("\n\nUser: ") + prompt;
+    }
+  }
+  if (prompt.trimmed().isEmpty()) {
+    finalizeTurn(turn);
+    return;
+  }
+
+  auto *agent = new AcpAgent(this);
+  turn->acp = agent;
+
+  agent->readTextFileHandler = [this, root](const QJsonObject &params) -> QJsonObject {
+    if (!settings_->permissionRead) {
+      throw std::runtime_error("Reading the project is disabled in Access permissions.");
+    }
+    const QString path = ToolRegistry::resolveInside(root, params.value(QStringLiteral("path")).toString());
+    if (path.isEmpty()) throw std::runtime_error("Path is outside the project");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("File not found");
+    if (file.size() > 2 * 1024 * 1024) throw std::runtime_error("File is too large to preview (limit 2 MB)");
+    const QByteArray bytes = file.readAll();
+    if (bytes.left(qMin(bytes.size(), 8000)).contains('\0')) {
+      throw std::runtime_error("Binary files cannot be previewed");
+    }
+    QString text = QString::fromUtf8(bytes);
+    const int line = int(params.value(QStringLiteral("line")).toDouble());
+    const int limit = int(params.value(QStringLiteral("limit")).toDouble());
+    if (line > 0 || limit > 0) {
+      const QStringList lines = text.split(QLatin1Char('\n'));
+      const int start = qMax(0, line - 1);
+      text = lines.mid(start, limit > 0 ? limit : lines.size()).join(QLatin1Char('\n'));
+    }
+    return QJsonObject{{QStringLiteral("content"), text}};
+  };
+  agent->writeTextFileHandler = [this, root, turn](const QJsonObject &params) -> QJsonObject {
+    if (!settings_->permissionWrite) {
+      throw std::runtime_error("Editing files is disabled in Access permissions.");
+    }
+    const QString path = ToolRegistry::resolveInside(root, params.value(QStringLiteral("path")).toString());
+    if (path.isEmpty()) throw std::runtime_error("The agent asked for a path outside the workspace");
+    if (QFileInfo(path).isSymLink()) throw std::runtime_error("Refusing to write through a symlink");
+    const QString text = params.value(QStringLiteral("content")).toString();
+    if (text.toUtf8().size() > 2 * 1024 * 1024) {
+      throw std::runtime_error("File exceeds the 2 MB write limit");
+    }
+    QString before;
+    bool created = false;
+    QFile existing(path);
+    if (existing.open(QIODevice::ReadOnly)) before = QString::fromUtf8(existing.readAll());
+    else created = true;
+    existing.close();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly) || !out.write(text.toUtf8()) || !out.commit()) {
+      throw std::runtime_error("Cannot write the file");
+    }
+    const QString relative = QDir(root).relativeFilePath(path);
+    Session *current = store_->find(turn->sessionId);
+    if (current) {
+      const Change createdChange = store_->addChange(
+          current->id, relative, before, text,
+          QJsonObject{{QStringLiteral("source"), QStringLiteral("acp")},
+                      {QStringLiteral("created"), created}});
+      if (!createdChange.id.isEmpty()) turn->changeIds.append(createdChange.id);
+      emit sessionChanged(current->id);
+    }
+    return QJsonObject();
+  };
+  agent->permissionHandler = [this](const QJsonObject &params) {
+    return QJsonObject{{QStringLiteral("outcome"),
+                        choosePermissionOption(settings_->permissionRead, settings_->permissionWrite,
+                                               settings_->permissionCommands,
+                                               params.value(QStringLiteral("toolCall")).toObject(),
+                                               params.value(QStringLiteral("options")).toArray())}};
+  };
+
+  connect(agent, &AcpAgent::textDelta, this, [this, turn](const QString &delta) {
+    if (turn->finalized) return;
+    const QString visible = withToolSeparator(turn->message, delta);
+    if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    turn->message.content += visible;
+    appendTextPart(turn->message, visible);
+    emit textDelta(turn->requestId, visible);
+  });
+  connect(agent, &AcpAgent::reasoningDelta, this, [this, turn](const QString &delta) {
+    if (turn->finalized) return;
+    turn->message.reasoning += delta;
+    appendReasoningPart(turn->message, delta);
+    emit reasoningDelta(turn->requestId, delta);
+  });
+  connect(agent, &AcpAgent::sessionId, this, [this, turn, field](const QString &id) {
+    Session *current = store_->find(turn->sessionId);
+    if (!current || current->extra.value(field).toString() == id) return;
+    current->extra[field] = id;
+    store_->save();
+  });
+  connect(agent, &AcpAgent::toolStarted, this, [this, turn](const QString &id, const QString &name, const QJsonObject &input) {
+    if (turn->finalized) return;
+    ToolCall record;
+    record.id = id;
+    record.name = name;
+    record.input = input;
+    record.status = QStringLiteral("running");
+    record.startedAt = nowMs();
+    turn->message.toolCalls.append(record);
+    appendToolPart(turn->message, record.id);
+    emit toolStarted(turn->requestId, record);
+  });
+  connect(agent, &AcpAgent::toolUpdated, this,
+          [this, turn](const QString &id, const QJsonObject &input, const QString &outputDelta) {
+    if (turn->finalized) return;
+    for (ToolCall &call : turn->message.toolCalls) {
+      if (call.id != id) continue;
+      if (!input.isEmpty()) call.input = input;
+      call.output = (call.output + outputDelta).right(8000);
+      emit toolUpdated(turn->requestId, call);
+      return;
+    }
+  });
+  connect(agent, &AcpAgent::toolFinished, this,
+          [this, turn](const QString &id, const QString &output, bool failedTool, const QJsonObject &extra) {
+    if (turn->finalized) return;
+    for (ToolCall &call : turn->message.toolCalls) {
+      if (call.id != id) continue;
+      call.status = failedTool ? QStringLiteral("failed") : QStringLiteral("done");
+      call.output = output;
+      call.finishedAt = nowMs();
+      for (auto it = extra.constBegin(); it != extra.constEnd(); ++it) {
+        if (it.key() != QStringLiteral("rawOutput")) call.extra[it.key()] = it.value();
+      }
+      if (extra.contains(QStringLiteral("diff"))) {
+        const QJsonObject diff = extra.value(QStringLiteral("diff")).toObject();
+        const QString path = diff.value(QStringLiteral("path")).toString();
+        const QString before = diff.value(QStringLiteral("before")).toString();
+        const QString after = diff.value(QStringLiteral("after")).toString();
+        if (!path.isEmpty() && before != after) {
+          Session *current = store_->find(turn->sessionId);
+          if (current && !current->workspace.isEmpty()) {
+            QString relative = path;
+            if (QFileInfo(path).isAbsolute()) relative = QDir(current->workspace).relativeFilePath(path);
+            if (!relative.isEmpty() && !relative.startsWith(QStringLiteral(".."))) {
+              const Change created = store_->addChange(current->id, relative, before, after);
+              if (!created.id.isEmpty()) turn->changeIds.append(created.id);
+            }
+          }
+        }
+      }
+      emit toolFinished(turn->requestId, call);
+      return;
+    }
+  });
+  connect(agent, &AcpAgent::retrying, this, [this, turn](int attempt, const QString &message, qint64 delayMs) {
+    if (turn->finalized) return;
+    appendRetryPart(turn->message, attempt, message, delayMs);
+    emit retryStatus(turn->requestId, attempt, message, delayMs);
+  });
+  connect(agent, &AcpAgent::unavailable, this, [this, turn](const QString &message) {
+    if (turn->finalized) return;
+    const bool pristine = turn->message.content.isEmpty() && turn->message.toolCalls.isEmpty();
+    if (pristine && !turn->acpFallbackDone) {
+      // main.js runAcpRound fallback: the legacy adapter covers CLIs without acp.
+      turn->acpFallbackDone = true;
+      if (turn->acp) {
+        turn->acp->disconnect(this);
+        turn->acp->deleteLater();
+        turn->acp = nullptr;
+      }
+      turn->round = qMax(0, turn->round - 1);
+      if (Session *current = store_->find(turn->sessionId)) runExternalEngine(turn, *current);
+      return;
+    }
+    failTurn(turn, message, false);
+  });
+  connect(agent, &AcpAgent::failed, this, [this, turn](const QString &message, bool aborted) {
+    failTurn(turn, message, aborted);
+  });
+  connect(agent, &AcpAgent::finished, this, [this, turn] {
+    if (turn->finalized) return;
+    settleRunningTools(turn);
+    finalizeTurn(turn);
+  });
+
+  AcpAgent::Config config;
+  config.label = ExternalAgent::label(kind);
+  config.executable = executable;
+  config.model = engine == QStringLiteral("opencode") ? settings_->opencodeModel : settings_->antigravityModel;
+  config.sessionId = acpSessionId;
+  config.workspace = root;
+  config.prompt = prompt;
+  config.mcpServers = bridgeMcpServers(turn->sessionId);
+  config.sandboxEnabled = settings_->sandbox;
+  config.sandbox.workspaceRoot = root;
+  config.sandbox.maskPaths = settings_->sandboxMasks;
+  config.sandbox.writableRoots = Sandbox::engineWritableRoots(engine);
+  config.sandbox.privateTmp = true;
+  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+    if (it.value().isString()) config.environment.insert(it.key(), it.value().toString());
+  }
+  if (kind == ExternalAgent::OpenCode && !settings_->opencodeApiKey.trimmed().isEmpty()) {
+    config.environment.insert(QStringLiteral("OPENCODE_API_KEY"), settings_->opencodeApiKey);
+  }
+  logInfo(QStringLiteral("acp turn %1: %2 (%3)").arg(turn->requestId.left(8), config.label, config.model));
+  agent->start(config);
+}
+
+void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Session &session)
+{
+  turn->round += 1;
+  const QString engine = settings_->agentEngine;
+  // ACP host mode (main.js runAcpRound): opencode/agy as hosted agents whose
+  // file/terminal/permission work comes back to this app.
+  if ((engine == QStringLiteral("opencode") || engine == QStringLiteral("antigravity"))
+      && settings_->acpHost && !turn->acpFallbackDone) {
+    runAcpEngine(turn, session);
+    return;
+  }
+  const ExternalAgent::Kind kind = ExternalAgent::kindFromEngine(engine);
+  const QString field = engine == QStringLiteral("claude") ? QStringLiteral("claudeSessionId")
+      : engine == QStringLiteral("opencode") ? QStringLiteral("opencodeSessionId")
+                                             : QStringLiteral("antigravitySessionId");
+  const QString engineSession = session.extra.value(field).toString();
+  const QString explicitPath = engine == QStringLiteral("claude") ? settings_->claudePath
+      : engine == QStringLiteral("opencode") ? settings_->opencodePath
+                                             : settings_->antigravityPath;
+  const QString executable = ExternalAgent::resolveExecutable(kind, explicitPath);
+  if (executable.isEmpty()) {
+    failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines.")
+                      .arg(ExternalAgent::label(kind)), false);
+    return;
+  }
+
+  // buildEnginePrompt: last user turn, prior turns only without a stored
+  // engine session, and attachment text.
+  const Message *lastUser = nullptr;
+  for (const Message &message : session.messages) {
+    if (message.isUser()) lastUser = &message;
+  }
+  QString prompt;
+  if (turn->goalRound && !turn->goalPrompt.isEmpty()) prompt = turn->goalPrompt;
+  else if (lastUser) prompt = lastUser->content;
+  // buildEnginePrompt: engines without goal tools get the marker instruction
+  // on ordinary turns only (continuation rounds already carry their goal).
+  if (!turn->goalRound) prompt += QStringLiteral("\n\n") + goalMarkerInstruction();
+  if (lastUser && !turn->goalRound) {
+    QStringList attachments;
+    for (const QJsonValue &value : lastUser->attachments) {
+      const QJsonObject attachment = value.toObject();
+      const QString name = attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
+      const QString text = attachment.value(QStringLiteral("text")).toString();
+      if (!text.isEmpty()) attachments << QStringLiteral("Attached file %1:\n%2").arg(name, text.left(30000));
+      else if (attachment.contains(QStringLiteral("path"))) {
+        attachments << QStringLiteral("Attached file path: %1").arg(attachment.value(QStringLiteral("path")).toString());
+      } else {
+        attachments << QStringLiteral("Attached file: %1").arg(name);
+      }
+    }
+    if (!attachments.isEmpty()) prompt += QStringLiteral("\n\n") + attachments.join(QStringLiteral("\n\n"));
+  }
+  if (engineSession.isEmpty()) {
+    QStringList prior;
+    for (const Message &message : session.messages) {
+      if (message.id == turn->messageId || message.content.isEmpty()) continue;
+      prior << message.role + QStringLiteral(": ") + message.content.left(1500);
+    }
+    if (prior.size() > 8) prior = prior.mid(prior.size() - 8);
+    if (!prior.isEmpty()) {
+      prompt = QStringLiteral("Previous conversation:\n") + prior.join(QLatin1Char('\n'))
+          + QStringLiteral("\n\nUser: ") + prompt;
+    }
+  }
+  if (prompt.trimmed().isEmpty()) {
+    finalizeTurn(turn);
+    return;
+  }
+
+  ExternalAgent::Config config;
+  config.kind = kind;
+  config.executable = executable;
+  config.workspace = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
+  config.prompt = prompt;
+  config.sessionId = engineSession;
+  config.model = engine == QStringLiteral("claude") ? settings_->claudeModel
+      : engine == QStringLiteral("opencode") ? settings_->opencodeModel
+                                             : settings_->antigravityModel;
+  config.autoApprove = settings_->permissionWrite && settings_->permissionCommands;
+  config.sandboxEnabled = settings_->sandbox;
+  config.sandbox.workspaceRoot = config.workspace;
+  config.sandbox.maskPaths = settings_->sandboxMasks;
+  config.sandbox.writableRoots = Sandbox::engineWritableRoots(engine);
+  config.sandbox.privateTmp = true;
+  if (kind == ExternalAgent::Claude) {
+    // claude-agent.js permissionDenial categories.
+    if (!settings_->permissionRead) {
+      config.disallowedTools << QStringLiteral("Read") << QStringLiteral("Glob") << QStringLiteral("Grep")
+                             << QStringLiteral("LS") << QStringLiteral("NotebookRead")
+                             << QStringLiteral("WebFetch") << QStringLiteral("WebSearch")
+                             << QStringLiteral("TodoWrite") << QStringLiteral("Task") << QStringLiteral("Agent");
+    }
+    if (!settings_->permissionWrite) {
+      config.disallowedTools << QStringLiteral("Write") << QStringLiteral("Edit")
+                             << QStringLiteral("MultiEdit") << QStringLiteral("NotebookEdit");
+    }
+    if (!settings_->permissionCommands) {
+      config.disallowedTools << QStringLiteral("Bash") << QStringLiteral("BashOutput")
+                             << QStringLiteral("KillShell");
+    }
+  }
+
+  auto *agent = new ExternalAgent(this);
+  turn->external = agent;
+
+  connect(agent, &ExternalAgent::textDelta, this, [this, turn](const QString &delta) {
+    if (turn->finalized) return;
+    const QString gated = turn->gate ? turn->gate->push(delta) : delta;
+    if (gated.isEmpty()) return;
+    const QString visible = withToolSeparator(turn->message, gated);
+    if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    turn->message.content += visible;
+    appendTextPart(turn->message, visible);
+    emit textDelta(turn->requestId, visible);
+  });
+  connect(agent, &ExternalAgent::reasoningDelta, this, [this, turn](const QString &delta) {
+    if (turn->finalized) return;
+    turn->message.reasoning += delta;
+    appendReasoningPart(turn->message, delta);
+    emit reasoningDelta(turn->requestId, delta);
+  });
+  connect(agent, &ExternalAgent::sessionId, this, [this, turn, field](const QString &id) {
+    Session *session = store_->find(turn->sessionId);
+    if (!session || session->extra.value(field).toString() == id) return;
+    session->extra[field] = id;
+    store_->save();
+  });
+  connect(agent, &ExternalAgent::toolStarted, this,
+          [this, turn, config](const QString &id, const QString &name, const QJsonObject &input) {
+    if (turn->finalized) return;
+    ToolCall record;
+    record.id = id;
+    record.name = name;
+    record.input = input;
+    record.status = QStringLiteral("running");
+    record.startedAt = nowMs();
+    turn->message.toolCalls.append(record);
+    appendToolPart(turn->message, record.id);
+    emit toolStarted(turn->requestId, record);
+
+    // Remember the file so a finished write tool can record a change.
+    QString path = input.value(QStringLiteral("path")).toString(
+        input.value(QStringLiteral("filePath")).toString(
+            input.value(QStringLiteral("file_path")).toString(
+                input.value(QStringLiteral("file")).toString())));
+    if (path.isEmpty()) return;
+    if (!QFileInfo(path).isAbsolute()) path = config.workspace + QLatin1Char('/') + path;
+    QFile file(path);
+    QString before;
+    if (file.open(QIODevice::ReadOnly)) before = QString::fromUtf8(file.readAll());
+    turn->externalFiles.insert(id, {path, before});
+  });
+  connect(agent, &ExternalAgent::toolFinished, this,
+          [this, turn](const QString &id, const QString &output, bool failed, const QJsonObject &extra) {
+    if (turn->finalized) return;
+    for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
+      ToolCall &call = turn->message.toolCalls[i];
+      if (call.id != id) continue;
+      call.status = failed ? QStringLiteral("failed") : QStringLiteral("done");
+      call.output = output;
+      call.finishedAt = nowMs();
+      for (auto it = extra.constBegin(); it != extra.constEnd(); ++it) call.extra[it.key()] = it.value();
+      if (extra.contains(QStringLiteral("diff"))) {
+        const QJsonObject diff = extra.value(QStringLiteral("diff")).toObject();
+        const QString path = diff.value(QStringLiteral("path")).toString();
+        const QString before = diff.value(QStringLiteral("before")).toString();
+        const QString after = diff.value(QStringLiteral("after")).toString();
+        if (!path.isEmpty() && (before != after)) {
+          Session *session = store_->find(turn->sessionId);
+          if (session && !session->workspace.isEmpty()) {
+            QString relative = path;
+            if (QFileInfo(path).isAbsolute()) relative = QDir(session->workspace).relativeFilePath(path);
+            if (!relative.isEmpty() && !relative.startsWith(QStringLiteral(".."))) {
+              const Change created = store_->addChange(session->id, relative, before, after);
+              if (!created.id.isEmpty()) turn->changeIds.append(created.id);
+            }
+          }
+        }
+      } else if (turn->externalFiles.contains(id)) {
+        const QPair<QString, QString> entry = turn->externalFiles.take(id);
+        QFile file(entry.first);
+        if (file.open(QIODevice::ReadOnly)) {
+          const QString after = QString::fromUtf8(file.readAll());
+          if (after != entry.second) {
+            Session *session = store_->find(turn->sessionId);
+            if (session && !session->workspace.isEmpty()) {
+              const QString relative = QDir(session->workspace).relativeFilePath(entry.first);
+              if (!relative.startsWith(QStringLiteral(".."))) {
+                store_->addChange(session->id, relative, entry.second, after);
+              }
+            }
+          }
+        }
+      }
+      emit toolFinished(turn->requestId, call);
+      return;
+    }
+  });
+  connect(agent, &ExternalAgent::usage, this, [this, turn](const QJsonObject &usage) {
+    if (turn->finalized) return;
+    turn->message.usage = usage;
+  });
+  connect(agent, &ExternalAgent::retrying, this,
+          [this, turn](int attempt, const QString &message, qint64 delayMs) {
+    if (turn->finalized) return;
+    appendRetryPart(turn->message, attempt, message, delayMs);
+    emit retryStatus(turn->requestId, attempt, message, delayMs);
+  });
+  connect(agent, &ExternalAgent::toolUpdated, this,
+          [this, turn](const QString &id, const QJsonObject &input, const QString &outputDelta) {
+    if (turn->finalized) return;
+    for (ToolCall &call : turn->message.toolCalls) {
+      if (call.id != id) continue;
+      if (!input.isEmpty()) call.input = input;
+      call.output += outputDelta;
+      emit toolUpdated(turn->requestId, call);
+      return;
+    }
+  });
+  connect(agent, &ExternalAgent::failed, this, [this, turn](const QString &message, bool aborted) {
+    failTurn(turn, message, aborted);
+  });
+  connect(agent, &ExternalAgent::finished, this, [this, turn] {
+    if (turn->finalized) return;
+    settleRunningTools(turn);
+    const QString tail = turn->gate ? turn->gate->flush() : QString();
+    if (!tail.isEmpty()) {
+      turn->message.content += tail;
+      emit textDelta(turn->requestId, tail);
+    }
+    finalizeTurn(turn);
+  });
+
+  QHash<QString, QString> environment;
+  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+    if (it.value().isString()) environment.insert(it.key(), it.value().toString());
+  }
+  // claude-agent.js / opencodeEnv: engine credentials ride the environment.
+  if (kind == ExternalAgent::Claude && !settings_->claudeApiKey.trimmed().isEmpty()) {
+    environment.insert(QStringLiteral("ANTHROPIC_API_KEY"), settings_->claudeApiKey);
+  }
+  if (kind == ExternalAgent::OpenCode && !settings_->opencodeApiKey.trimmed().isEmpty()) {
+    environment.insert(QStringLiteral("OPENCODE_API_KEY"), settings_->opencodeApiKey);
+  }
+  logInfo(QStringLiteral("engine turn %1: %2 (%3)")
+              .arg(turn->requestId.left(8), ExternalAgent::engineId(kind), config.model));
+  agent->start(config, environment);
+}
+
+void AgentLoop::onStreamFinished(const std::shared_ptr<Turn> &turn, const QString &reason)
+{
+  if (turn->finalized) return;
+  const QString tail = turn->gate ? turn->gate->flush() : QString();
+  if (!tail.isEmpty()) {
+    turn->message.content += tail;
+    emit textDelta(turn->requestId, tail);
+  }
+
+  QVector<int> running;
+  for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
+    if (turn->message.toolCalls[i].status == QStringLiteral("running")) running.append(i);
+  }
+  if (running.isEmpty()) {
+    finalizeTurn(turn);
+    return;
+  }
+
+  const auto failRunning = [this, turn, &running](const QString &outputFor) {
+    for (int index : running) {
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = QStringLiteral("failed");
+      call.output = outputFor;
+      call.finishedAt = nowMs();
+      emit toolFinished(turn->requestId, call);
+    }
+  };
+
+  // chat.js: a truncated (length) response can carry half-written tool
+  // arguments; executing them could overwrite a file with partial content.
+  if (reason == QStringLiteral("length")) {
+    turn->appendTruncatedNote = true;
+    failRunning(QStringLiteral(
+        "Tool call discarded: the response hit the output limit (length) before the arguments were complete."));
+    finalizeTurn(turn);
+    return;
+  }
+
+  // chat.js doom loop: identical batch three times warns, four stops.
+  QStringList signatureParts;
+  for (int index : running) {
+    const ToolCall &call = turn->message.toolCalls[index];
+    signatureParts.append(call.name + QLatin1Char(':')
+                          + call.extra.value(QStringLiteral("argumentsText")).toString().trimmed());
+  }
+  const QString signature = signatureParts.join(QLatin1Char('|'));
+  if (signature == turn->lastBatchSignature) {
+    turn->repeatCount += 1;
+  } else {
+    turn->lastBatchSignature = signature;
+    turn->repeatCount = 1;
+  }
+  turn->doomLoop = turn->repeatCount >= 3;
+  if (turn->repeatCount >= 4) {
+    turn->appendDoomNote = true;
+    failRunning(QStringLiteral(
+        "Repeated identical tool call detected. Change your approach, inspect a different input, or summarize your findings for the user."));
+    finalizeTurn(turn);
+    return;
+  }
+
+  persistAssistant(turn);
+  executeNextTool(turn);
+}
+
+void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
+{
+  if (turn->finalized) return;
+  if (turn->cancelled->load()) {
+    failTurn(turn, QStringLiteral("Stopped"), true);
+    return;
+  }
+  int index = -1;
+  for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
+    if (turn->message.toolCalls[i].status == QStringLiteral("running")) { index = i; break; }
+  }
+  if (index < 0) {
+    if (turn->round >= qMax(1, settings_->maxToolRounds)) {
+      finalizeTurn(turn);
+      return;
+    }
+    runModel(turn);
+    return;
+  }
+
+  Session *session = store_->find(turn->sessionId);
+  if (!session) {
+    failTurn(turn, QStringLiteral("Task was removed"), true);
+    return;
+  }
+
+  ToolContext context;
+  context.workspaceRoot = session->workspace;
+  context.allowRead = settings_->permissionRead;
+  context.allowWrite = settings_->permissionWrite;
+  context.allowCommands = settings_->permissionCommands;
+  context.sandbox = settings_->sandbox;
+  context.sandboxMasks = settings_->sandboxMasks;
+  context.cancelled = turn->cancelled;
+  context.previewHandler = previewHandler_;
+  if (session->hasGoal) {
+    context.goal.hasGoal = true;
+    context.goal.id = session->goal.id;
+    context.goal.objective = session->goal.objective;
+    context.goal.phase = session->goal.phase;
+    context.goal.roundsStarted = session->goal.roundsStarted;
+    context.goal.maxRounds = session->goal.maxRounds;
+    context.goal.blockedReason = session->goal.blockedReason;
+    context.goal.completionSummary = session->goal.completionSummary;
+  }
+  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+    if (it.value().isString()) context.extraEnvironment.insert(it.key(), it.value().toString());
+  }
+  const ToolRegistry registry(context);
+  const QString name = turn->message.toolCalls[index].name;
+  const QJsonObject input = turn->message.toolCalls[index].input;
+
+  {
+    const QString invalidArgs =
+        turn->message.toolCalls[index].extra.value(QStringLiteral("invalidArgs")).toString();
+    const QString shortCircuit = !invalidArgs.isEmpty()
+        ? QStringLiteral("Invalid tool arguments (not valid JSON): %1. Re-issue the call with valid JSON arguments.")
+              .arg(invalidArgs)
+        : turn->doomLoop
+            ? QStringLiteral("Repeated identical tool call detected (%1). Change your approach, inspect a different input, or summarize your findings for the user.")
+                  .arg(name)
+            : QString();
+    if (!shortCircuit.isEmpty()) {
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = QStringLiteral("failed");
+      call.output = shortCircuit;
+      call.finishedAt = nowMs();
+      emit toolFinished(turn->requestId, call);
+      persistAssistant(turn);
+      executeNextTool(turn);
+      return;
+    }
+  }
+
+  // Tools coming from an external MCP server are asynchronous: the result
+  // arrives on the manager's signal instead of the thread pool.
+  if (mcp_ && mcp_->knows(name)) {
+    mcp_->callTool(name, input, [this, turn, index](const QString &output, bool ok) {
+      if (turn->finalized) return;
+      if (turn->cancelled->load()) {
+        failTurn(turn, QStringLiteral("Stopped"), true);
+        return;
+      }
+      if (index < turn->message.toolCalls.size()) {
+        ToolCall &call = turn->message.toolCalls[index];
+        call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
+        call.output = output;
+        call.finishedAt = nowMs();
+        emit toolFinished(turn->requestId, call);
+      }
+      persistAssistant(turn);
+      executeNextTool(turn);
+    });
+    return;
+  }
+
+  auto *watcher = new QFutureWatcher<ToolResult>(this);
+  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, turn, index] {
+    const ToolResult result = watcher->result();
+    watcher->deleteLater();
+    if (turn->finalized) return;
+    if (turn->cancelled->load()) {
+      failTurn(turn, QStringLiteral("Stopped"), true);
+      return;
+    }
+    if (index < turn->message.toolCalls.size()) {
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = result.ok ? QStringLiteral("done") : QStringLiteral("failed");
+      call.output = result.output;
+      call.finishedAt = nowMs();
+      if (result.data.contains(QStringLiteral("change"))) {
+        const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
+        QJsonObject diff{{QStringLiteral("path"), change.value(QStringLiteral("path"))},
+                         {QStringLiteral("before"), change.value(QStringLiteral("before"))},
+                         {QStringLiteral("after"), change.value(QStringLiteral("after"))}};
+        if (change.contains(QStringLiteral("created"))) diff[QStringLiteral("created")] = change.value(QStringLiteral("created"));
+        call.extra[QStringLiteral("diff")] = diff;
+      }
+      if (result.data.contains(QStringLiteral("exitCode"))) {
+        call.extra[QStringLiteral("exitCode")] = result.data.value(QStringLiteral("exitCode"));
+      }
+      emit toolFinished(turn->requestId, call);
+    }
+    applyToolData(turn, result);
+    persistAssistant(turn);
+    executeNextTool(turn);
+  });
+  watcher->setFuture(QtConcurrent::run([registry, name, input] {
+    return registry.execute(name, input);
+  }));
+}
+
+void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResult &result)
+{
+  if (result.data.contains(QStringLiteral("change"))) {
+    const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
+    const Change created = store_->addChange(turn->sessionId, change.value(QStringLiteral("path")).toString(),
+                                             change.value(QStringLiteral("before")).toString(),
+                                             change.value(QStringLiteral("after")).toString());
+    if (!created.id.isEmpty()) turn->changeIds.append(created.id);
+    emit sessionChanged(turn->sessionId);
+  }
+  applyGoalData(turn->sessionId, result.data);
+}
+
+void AgentLoop::embedTurnChanges(const std::shared_ptr<Turn> &turn)
+{
+  if (turn->changeIds.isEmpty()) return;
+  Session *session = store_->find(turn->sessionId);
+  if (!session) return;
+  QJsonArray changes;
+  QSet<QString> seen;
+  for (const QString &id : turn->changeIds) {
+    if (seen.contains(id)) continue;
+    seen.insert(id);
+    for (const Change &change : session->changes) {
+      if (change.id == id) {
+        changes.append(change.toJson());
+        break;
+      }
+    }
+  }
+  if (!changes.isEmpty()) turn->message.extra[QStringLiteral("changes")] = changes;
+}
+
+// main.js computeTiming: duration, time-to-first-token, decode and speed.
+void AgentLoop::finishTiming(const std::shared_ptr<Turn> &turn)
+{
+  const qint64 finishedAt = nowMs();
+  const qint64 createdAt = turn->message.createdAt;
+  QJsonObject timing{{QStringLiteral("startedAt"), double(createdAt)},
+                     {QStringLiteral("finishedAt"), double(finishedAt)},
+                     {QStringLiteral("durationMs"), double(qMax<qint64>(0, finishedAt - createdAt))}};
+  if (turn->firstTokenAt > 0) {
+    const qint64 ttft = qMax<qint64>(0, turn->firstTokenAt - createdAt);
+    const qint64 decode = qMax<qint64>(0, finishedAt - turn->firstTokenAt);
+    timing[QStringLiteral("ttftMs")] = double(ttft);
+    timing[QStringLiteral("decodeMs")] = double(decode);
+    const double outputTokens = turn->message.usage.value(QStringLiteral("outputTokens")).toDouble();
+    if (decode > 0 && outputTokens > 0) {
+      timing[QStringLiteral("tokensPerSecond")] =
+          double(qRound((outputTokens / (double(decode) / 1000.0)) * 10.0) / 10.0);
+    }
+  }
+  turn->message.extra[QStringLiteral("timing")] = timing;
+}
+
+void AgentLoop::persistAssistant(const std::shared_ptr<Turn> &turn)
+{
+  if (Message *stored = store_->findMessage(turn->sessionId, turn->messageId)) {
+    *stored = turn->message;
+    store_->save();
+  }
+}
+
+// main.js settleRunningTools (success path): running calls finish as done.
+void AgentLoop::settleRunningTools(const std::shared_ptr<Turn> &turn)
+{
+  for (ToolCall &call : turn->message.toolCalls) {
+    if (call.status != QStringLiteral("running")) continue;
+    call.status = QStringLiteral("done");
+    call.finishedAt = nowMs();
+    emit toolFinished(turn->requestId, call);
+  }
+}
+
+void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
+{
+  if (turn->finalized) return;
+  turn->finalized = true;
+  turn->message.streaming = false;
+  turn->message.canContinue = false;
+  if (turn->toolRoundsExhausted) {
+    turn->message.content += QStringLiteral("\n\n_Stopped after the maximum number of tool rounds._");
+    turn->message.canContinue = true;
+  }
+  if (turn->appendDoomNote) {
+    turn->message.content += QStringLiteral(
+        "\n\n_Stopped because the model repeated the identical tool call multiple times._");
+    turn->message.canContinue = true;
+  }
+  if (turn->appendTruncatedNote) {
+    turn->message.content += QStringLiteral(
+        "\n\n_The model reached the max token limit, so this turn stopped before it finished._");
+  }
+  turn->message.extra[QStringLiteral("workedMs")] = double(nowMs() - turn->startedAt);
+  recordEngineChanges(turn);
+  embedTurnChanges(turn);
+  finishTiming(turn);
+  persistAssistant(turn);
+  if (turn->client) {
+    turn->client->deleteLater();
+    turn->client = nullptr;
+  }
+  if (turn->cli) {
+    turn->cli->deleteLater();
+    turn->cli = nullptr;
+  }
+  if (turn->external) {
+    turn->external->deleteLater();
+    turn->external = nullptr;
+  }
+  if (turn->acp) {
+    turn->acp->deleteLater();
+    turn->acp = nullptr;
+  }
+  turns_.remove(turn->requestId);
+  emit turnFinished(turn->sessionId, turn->requestId);
+  emit sessionChanged(turn->sessionId);
+  maybeStartGoalRound(turn);
+}
+
+void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted)
+{
+  if (turn->finalized) return;
+  turn->finalized = true;
+  turn->message.streaming = false;
+  turn->message.canContinue = true;
+  turn->message.error = aborted ? QStringLiteral("Stopped") : message;
+  // main.js settleRunningTools on the error path.
+  for (ToolCall &call : turn->message.toolCalls) {
+    if (call.status != QStringLiteral("running")) continue;
+    call.status = QStringLiteral("failed");
+    if (call.output.isEmpty()) {
+      call.output = aborted ? QStringLiteral("Interrupted by user.")
+                            : QStringLiteral("Tool failed: ") + message;
+    }
+    call.finishedAt = nowMs();
+    emit toolFinished(turn->requestId, call);
+  }
+  turn->message.extra[QStringLiteral("workedMs")] = double(nowMs() - turn->startedAt);
+  recordEngineChanges(turn);
+  embedTurnChanges(turn);
+  finishTiming(turn);
+  persistAssistant(turn);
+  if (turn->client) {
+    turn->client->disconnect(this);
+    turn->client->deleteLater();
+    turn->client = nullptr;
+  }
+  if (turn->cli) {
+    turn->cli->disconnect(this);
+    turn->cli->deleteLater();
+    turn->cli = nullptr;
+  }
+  if (turn->external) {
+    turn->external->disconnect(this);
+    turn->external->deleteLater();
+    turn->external = nullptr;
+  }
+  if (turn->acp) {
+    turn->acp->disconnect(this);
+    turn->acp->deleteLater();
+    turn->acp = nullptr;
+  }
+  turns_.remove(turn->requestId);
+  emit turnFailed(turn->sessionId, turn->requestId, message, aborted);
+  emit sessionChanged(turn->sessionId);
+}
+
+void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
+{
+  Session *session = store_->find(turn->sessionId);
+  if (!session || !session->hasGoal) return;
+  Goal goal = session->goal;
+  if (goal.phase != QStringLiteral("active")) return;
+
+  // main.js runChat loop: GOAL_COMPLETE in the result text completes the
+  // goal; every way automatic continuation can stop blocks it with a reason.
+  static const QRegularExpression goalComplete(QStringLiteral("(^|\\n)\\s*GOAL_COMPLETE\\b"));
+  if (goalComplete.match(turn->message.content).hasMatch()) {
+    goal.phase = QStringLiteral("complete");
+    goal.completionSummary = QStringLiteral("Completed by the agent.");
+    store_->updateGoal(session->id, goal);
+    emit goalChanged(session->id);
+    return;
+  }
+  const auto block = [this, session, &goal](const QString &reason) {
+    goal.phase = QStringLiteral("blocked");
+    goal.blockedReason = reason;
+    store_->updateGoal(session->id, goal);
+    emit goalChanged(session->id);
+  };
+  if (goal.roundsStarted >= goal.maxRounds) {
+    block(QStringLiteral("round-limit: the goal reached its configured limit of %1 rounds.").arg(goal.maxRounds));
+    return;
+  }
+  if (turn->toolRoundsExhausted) {
+    block(QStringLiteral("tool-round-limit: the agent hit the maximum number of tool rounds before the goal was complete."));
+    return;
+  }
+  if (turn->appendDoomNote) {
+    block(QStringLiteral("doom-loop: the agent repeated the same failing or identical tool call."));
+    return;
+  }
+  if (turn->message.content.trimmed().isEmpty() && turn->message.toolCalls.isEmpty()) {
+    block(QStringLiteral("no-progress: the agent produced no new text or tool calls in this round."));
+    return;
+  }
+
+  goal.roundsStarted += 1;
+  store_->updateGoal(session->id, goal);
+  emit goalChanged(session->id);
+
+  Request next;
+  next.sessionId = session->id;
+  next.requestId = uuid();
+  next.mode = session->mode;
+  next.model = turn->model;
+  next.isGoalRound = true;
+  next.goalPrompt = goalRoundPrompt(goal.objective, goal.roundsStarted, goal.maxRounds);
+  start(next);
+}
+
+QString AgentLoop::systemPrompt(const Session &session) const
+{
+  Q_UNUSED(session);
+  // chat.js systemPrompt(settings), line for line.
+  const QStringList lines{
+      QStringLiteral("You are Qoder, an agentic coding assistant inside a local desktop workspace."),
+      QStringLiteral("Help the user understand, modify and validate their project. Be direct and concise."),
+      QStringLiteral("Use Markdown. Put code in fenced blocks with a language tag."),
+      QStringLiteral("Never invent file contents. If you need project facts, call the provided tools instead of guessing."),
+      QStringLiteral("Before writing a file, read it. Preserve unrelated code and make focused changes."),
+      QStringLiteral("After changes, summarize what changed and how it can be validated."),
+      QStringLiteral("When a request needs several steps, call create_goal once with a concrete completion objective so the work can be tracked; mark it complete only after verifying the result."),
+      QStringLiteral("When a goal is active and the goal tools are unavailable in this engine, finish the final message of a completed round with the single line GOAL_COMPLETE only after verifying the objective is fully achieved; never claim completion without evidence."),
+      QStringLiteral("Use preview_open, preview_list, preview_navigate, preview_snapshot, preview_act, preview_evaluate, and preview_close when you need to inspect or interact with web pages; you can open multiple tabs and close tabs you opened with preview_close when finished."),
+      settings_->systemPrompt.trimmed().isEmpty()
+          ? QString()
+          : QStringLiteral("User instructions: ") + settings_->systemPrompt.trimmed(),
+  };
+  QStringList kept;
+  for (const QString &line : lines) {
+    if (!line.isEmpty()) kept.append(line);
+  }
+  return kept.join(QLatin1Char(' '));
+}
+
+QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const Turn &turn) const
+{
+  QVector<Message> history;
+  for (const Message &message : session.messages) {
+    if (message.id == turn.messageId) continue;
+    history.append(message);
+  }
+
+  ContextOptions options;
+  options.maxChars = int(240000.0 * turn.contextScale);
+  const ContextResult context = buildContext(history, options);
+
+  QVector<ChatTurnMessage> out;
+  out.append(ChatTurnMessage{QStringLiteral("system"), systemPrompt(session), {}, {}, {}, {}});
+  {
+    // main.js buildContext + chat.js outboundMessages context cap.
+    const QString root = session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+    QStringList parts{QStringLiteral("Workspace: ") + root};
+    QStringList seenPaths;
+    for (const Change &change : session.changes) {
+      if (seenPaths.contains(change.path) || seenPaths.size() >= 20) continue;
+      seenPaths.append(change.path);
+      const QString after = change.after.left(6000);
+      if (!after.isEmpty()) {
+        parts.append(QStringLiteral("File changed in this task: ") + change.path + QLatin1Char('\n') + after);
+      }
+    }
+    const QString workspaceContext = parts.join(QStringLiteral("\n\n")).left(22000);
+    const int contextLimit = turn.contextScale < 1.0 ? 8000 : 24000;
+    out.append(ChatTurnMessage{QStringLiteral("system"),
+                               QStringLiteral("Workspace file context:\n\n") + workspaceContext.left(contextLimit),
+                               {}, {}, {}, {}});
+  }
+  if (session.hasGoal) {
+    QString goalLine = QStringLiteral("Active goal (%1): %2").arg(session.goal.phase, session.goal.objective);
+    if (!session.goal.completionSummary.isEmpty()) goalLine += QStringLiteral("\nGoal note: ") + session.goal.completionSummary;
+    out.append(ChatTurnMessage{QStringLiteral("system"), goalLine, {}, {}, {}, {}});
+  }
+  for (const Message &message : context.messages) {
+    if (message.role == QStringLiteral("user") || message.role == QStringLiteral("system")) {
+      QString content = message.content;
+      ChatTurnMessage entry;
+      entry.role = message.role;
+      entry.content = content;
+      if (message.isUser()) {
+        QStringList names;
+        for (const QJsonValue &value : message.attachments) {
+          const QJsonObject attachment = value.toObject();
+          names << attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
+          const QString dataUrl = attachment.value(QStringLiteral("dataUrl")).toString();
+          const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
+          if (!dataUrl.startsWith(QStringLiteral("data:")) || comma < 0) continue;
+          const QString header = dataUrl.mid(5, comma - 5);
+          if (!header.contains(QStringLiteral("base64"))) continue;
+          const QString mime = header.section(QLatin1Char(';'), 0, 0);
+          if (!mime.startsWith(QStringLiteral("image/"))) continue;
+          ChatImage image;
+          image.mimeType = mime;
+          image.data = QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1());
+          entry.images.append(image);
+        }
+        if (!names.isEmpty() && entry.images.isEmpty()) {
+          entry.content += QStringLiteral("\n[Attached files: %1]").arg(names.join(QStringLiteral(", ")));
+        }
+      }
+      out.append(entry);
+      continue;
+    }
+    if (message.role != QStringLiteral("assistant")) continue;
+    QVector<ChatToolCall> calls;
+    for (const ToolCall &tool : message.toolCalls) {
+      ChatToolCall call;
+      call.id = tool.id;
+      call.name = tool.name;
+      call.arguments = tool.input;
+      call.argumentsText = QString::fromUtf8(QJsonDocument(tool.input).toJson(QJsonDocument::Compact));
+      calls.append(call);
+    }
+    if (message.content.isEmpty() && calls.isEmpty()) continue;
+    out.append(ChatTurnMessage{QStringLiteral("assistant"), message.content, {}, calls, {}, {}});
+    for (const ToolCall &tool : message.toolCalls) {
+      if (tool.status == QStringLiteral("running")) continue;
+      const QString output = (tool.output.isEmpty() ? QStringLiteral("(no output)") : tool.output).left(24000);
+      out.append(ChatTurnMessage{QStringLiteral("tool"), output, {}, {}, tool.id, {}});
+    }
+  }
+  if (turn.goalRound && !turn.goalPrompt.isEmpty()) {
+    out.append(ChatTurnMessage{QStringLiteral("user"), turn.goalPrompt, {}, {}, {}, {}});
+  }
+  return out;
+}
+
+} // namespace lazycoder

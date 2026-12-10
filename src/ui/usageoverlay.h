@@ -1,0 +1,123 @@
+// Usage dashboard (renderer/usage.js): provider rows, an area chart over the
+// selected range, totals by token type, a share bar and a breakdown table.
+// Aggregated from the stored sessions and their models.
+#pragma once
+
+#include "platform/usageservice.h"
+
+#include <QRectF>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QWidget>
+
+#include <functional>
+
+class QVBoxLayout;
+
+namespace lazycoder {
+
+// Small equal-width segmented control with one active pill.
+class SegmentedControl : public QWidget {
+public:
+  explicit SegmentedControl(const QStringList &labels, QWidget *parent = nullptr);
+  void setCurrent(int index);
+  int current() const { return current_; }
+  QSize sizeHint() const override;
+  std::function<void(int)> onChanged;
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void mousePressEvent(QMouseEvent *event) override;
+  void mouseMoveEvent(QMouseEvent *event) override;
+  void leaveEvent(QEvent *event) override;
+
+private:
+  QRectF itemRect(int index) const;
+
+  QStringList labels_;
+  int current_ = 0;
+  int hover_ = -1;
+};
+
+// Area chart of processed tokens per bucket, one line and gradient per provider.
+class UsageChart : public QWidget {
+public:
+  struct Series {
+    QColor color;
+    QVector<double> values;
+  };
+
+  explicit UsageChart(QWidget *parent = nullptr);
+  void setData(const QStringList &labels, const QVector<Series> &series);
+  QSize sizeHint() const override { return QSize(760, 220); }
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
+private:
+  QStringList labels_;
+  QVector<Series> series_;
+};
+
+// Horizontal stacked share bar (tokens by type).
+class ShareBar : public QWidget {
+public:
+  explicit ShareBar(QWidget *parent = nullptr);
+  void setSegments(const QVector<QPair<QColor, double>> &segments);
+  QSize sizeHint() const override { return QSize(200, 8); }
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
+private:
+  QVector<QPair<QColor, double>> segments_;
+};
+
+// Rounded panel with a border, used for the summary block.
+class SurfacePanel : public QWidget {
+  Q_OBJECT
+public:
+  explicit SurfacePanel(QWidget *parent = nullptr);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+};
+
+class UsageOverlay : public QWidget {
+  Q_OBJECT
+public:
+  explicit UsageOverlay(QWidget *parent = nullptr);
+  void setSummary(const UsageSummary &summary);
+
+signals:
+  void closed();
+  void rangeChanged(int days);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
+  void mousePressEvent(QMouseEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
+
+private:
+  void rebuild();
+  void openFilterMenu();
+  QRectF cardRect() const;
+
+  UsageSummary summary_;
+  QWidget *card_ = nullptr;
+  QWidget *body_ = nullptr;
+  QVBoxLayout *bodyLayout_ = nullptr;
+  class ScrollArea *scroll_ = nullptr;
+  SegmentedControl *range_ = nullptr;
+  SegmentedControl *metricControl_ = nullptr;
+  SegmentedControl *breakdownControl_ = nullptr;
+  class PillButton *filterButton_ = nullptr;
+  int days_ = 1;
+  QString metricId_ = QStringLiteral("tokens");
+  QString breakdownId_ = QStringLiteral("model");
+  QString filterId_ = QStringLiteral("all");
+};
+
+} // namespace lazycoder
