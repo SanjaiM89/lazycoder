@@ -164,6 +164,7 @@ private:
   void selectProviderModel(const QString &provider, const QString &model);
   void onReasoningLevel(const QString &level);
   void fetchPickerModels();
+  void fetchProviderEfforts();
   void fetchEndpointModels(const std::function<void(bool, const QStringList &, const QString &)> &done);
   void fetchEndpointModelsFor(const QString &baseUrl, const QString &apiKey,
                               const std::function<void(bool, const QStringList &, const QString &)> &done);
@@ -246,6 +247,9 @@ private:
   UsageService *usageService_ = nullptr;
   class QTimer *liveStatsTimer_ = nullptr;
   class QNetworkAccessManager *modelsNam_ = nullptr;
+  QHash<QString, QStringList> modelEfforts_;    // models.dev catalog: "provider/model" + bare id -> levels
+  QHash<QString, QStringList> endpointEfforts_; // effort fields from endpoint /models, by model id
+  bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
   QHash<QString, int> agentPreviewTabs_;
   int agentPreviewCounter_ = 0;

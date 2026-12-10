@@ -363,6 +363,36 @@ QString ExternalAgent::resolveExecutable(Kind kind, const QString &explicitPath)
                                                          : QStringLiteral("agy"));
 }
 
+namespace {
+
+// Claude's --effort accepts low|medium|high|max; provider catalogs also use
+// minimal/xhigh, which clamp onto the nearest accepted level. Unknown
+// values are dropped rather than failing the turn.
+QString claudeEffort(const QString &effort)
+{
+  if (effort == QStringLiteral("minimal")) return QStringLiteral("low");
+  if (effort == QStringLiteral("xhigh")) return QStringLiteral("max");
+  if (effort == QStringLiteral("low") || effort == QStringLiteral("medium")
+      || effort == QStringLiteral("high") || effort == QStringLiteral("max")) {
+    return effort;
+  }
+  return {};
+}
+
+// agy --effort accepts low|medium|high|xhigh|max.
+QString antigravityEffort(const QString &effort)
+{
+  if (effort == QStringLiteral("minimal")) return QStringLiteral("low");
+  if (effort == QStringLiteral("low") || effort == QStringLiteral("medium")
+      || effort == QStringLiteral("high") || effort == QStringLiteral("xhigh")
+      || effort == QStringLiteral("max")) {
+    return effort;
+  }
+  return {};
+}
+
+} // namespace
+
 QStringList ExternalAgent::argumentsFor(const Config &config)
 {
   switch (config.kind) {
@@ -373,6 +403,9 @@ QStringList ExternalAgent::argumentsFor(const Config &config)
                      QStringLiteral("--permission-mode"),
                      config.autoApprove ? QStringLiteral("bypassPermissions") : QStringLiteral("default")};
     if (!config.model.isEmpty()) args << QStringLiteral("--model") << config.model;
+    if (const QString effort = claudeEffort(config.effort); !effort.isEmpty()) {
+      args << QStringLiteral("--effort") << effort;
+    }
     if (!config.sessionId.isEmpty()) args << QStringLiteral("--resume") << config.sessionId;
     if (!config.disallowedTools.isEmpty()) {
       args << QStringLiteral("--disallowedTools") << config.disallowedTools.join(QLatin1Char(','));
@@ -414,6 +447,9 @@ QStringList ExternalAgent::argumentsFor(const Config &config)
     QStringList args{QStringLiteral("--print"), config.prompt, QStringLiteral("--output-format"),
                      QStringLiteral("stream-json")};
     if (!config.model.isEmpty()) args << QStringLiteral("--model") << config.model;
+    if (const QString effort = antigravityEffort(config.effort); !effort.isEmpty()) {
+      args << QStringLiteral("--effort") << effort;
+    }
     if (!config.sessionId.isEmpty()) args << QStringLiteral("--conversation") << config.sessionId;
     if (config.autoApprove) args << QStringLiteral("--dangerously-skip-permissions");
     return args;
