@@ -2,6 +2,7 @@
 
 #include <QtTest>
 #include <QAbstractButton>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -54,6 +55,9 @@ private slots:
     composer.setEngineState(QStringLiteral("local"), QStringLiteral("gpt-4o-mini"),
                             {QStringLiteral("gpt-4o")}, QString(), QString(), QString(), false,
                             QStringLiteral("auto"));
+    composer.setProviderEfforts(
+        {{QStringLiteral("claude-sonnet-4-5"), {QStringLiteral("low"), QStringLiteral("high"), QStringLiteral("max")}},
+         {QStringLiteral("gpt-4o-mini"), {QStringLiteral("low"), QStringLiteral("high")}},});
     composer.show();
     QVERIFY(QTest::qWaitForWindowExposed(&composer));
 
@@ -79,8 +83,21 @@ private slots:
     QCOMPARE(picked.first().at(1).toString(), QStringLiteral("claude-sonnet-4-5"));
 
     // The picker stays open after a model pick so the reasoning effort
-    // beside it can still be chosen; picking an effort closes it.
+    // beside it can still be chosen; picking an effort closes it. The
+    // effort list is the picked model's provider-reported levels:
+    // claude-sonnet-4-5 offers low/high/max here - no Medium row.
     QVERIFY(search->isVisible());
+    const auto hasLevelButton = [&composer](const QString &label) {
+      for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+        if (!button->isVisible()) continue;
+        for (const QLabel *child : button->findChildren<QLabel *>()) {
+          if (child->text() == label) return true;
+        }
+      }
+      return false;
+    };
+    QTRY_VERIFY(hasLevelButton(QStringLiteral("Max")));
+    QVERIFY(!hasLevelButton(QStringLiteral("Medium")));
     bool clickedEffort = false;
     for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
       bool isHigh = false;
@@ -97,6 +114,37 @@ private slots:
     QTRY_VERIFY(effort.count() >= 1);
     QCOMPARE(effort.first().at(0).toString(), QStringLiteral("high"));
     QTRY_VERIFY(!search->isVisible());
+  }
+
+  void providerCatalogParsesEffortValues()
+  {
+    const QJsonObject catalog = QJsonDocument::fromJson(
+        QByteArrayLiteral(R"JSON({
+          "opencode": {"models": {
+            "subq-savant-1.4-free": {"reasoning_options": [{"type": "effort", "values": ["low", "high", "max"]}]},
+            "plain-model": {"reasoning": true}
+          }},
+          "openai": {"models": {
+            "gpt-5": {"reasoning_options": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]}
+          }},
+          "anthropic": {"models": {
+            "claude-sonnet-4-5": {"reasoning_options": [{"type": "budget_tokens", "min": 1024}]}
+          }}
+        })JSON"))
+                                      .object();
+    const auto efforts = parseProviderEffortCatalog(catalog);
+    QCOMPARE(efforts.value(QStringLiteral("opencode/subq-savant-1.4-free")),
+             (QStringList{QStringLiteral("low"), QStringLiteral("high"), QStringLiteral("max")}));
+    QCOMPARE(efforts.value(QStringLiteral("subq-savant-1.4-free")),
+             (QStringList{QStringLiteral("low"), QStringLiteral("high"), QStringLiteral("max")}));
+    QCOMPARE(efforts.value(QStringLiteral("gpt-5")),
+             (QStringList{QStringLiteral("minimal"), QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}));
+    QVERIFY(!efforts.contains(QStringLiteral("plain-model")));
+    QVERIFY(!efforts.contains(QStringLiteral("claude-sonnet-4-5"))); // budget_tokens only: no effort values
+
+    QCOMPARE(effortValuesFromModelObject(QJsonObject{{QStringLiteral("reasoning_efforts"),
+                                                      QJsonArray{QStringLiteral("low"), QStringLiteral("high")}}}),
+             (QStringList{QStringLiteral("low"), QStringLiteral("high")}));
   }
 };
 
