@@ -271,6 +271,7 @@ class App {
     window.qoder.chat.onChunk((payload) => this.onChunk(payload));
     window.qoder.chat.onReasoning((payload) => this.onReasoning(payload));
     window.qoder.chat.onTool((payload) => this.onTool(payload));
+    window.qoder.chat.onRetry?.((payload) => this.onRetry(payload));
     window.qoder.chat.onDone((payload) => this.onDone(payload));
     window.qoder.chat.onError((payload) => this.onError(payload));
     window.qoder.sessions.onChanged((payload) => this.onSessionsChanged(payload));
@@ -443,12 +444,22 @@ class App {
       dom: {
         panel: this.dom.preview, body: this.dom.previewBody, status: this.dom.previewStatus,
         form: this.dom.previewForm, input: this.dom.previewUrl, title: this.dom.previewTitle,
+        tabList: $('#preview-tab-list'), newTab: $('#preview-new-tab'), empty: $('#preview-empty'),
         back: $('#preview-back'), forward: $('#preview-forward'), reload: $('#preview-reload'),
         external: $('#preview-external'), close: $('#preview-close')
       },
       onToast: (message) => toast(message, 'error'),
       onVisibleChange: (visible) => {
-        if (visible) setTimeout(() => this.dom.previewUrl?.focus(), 80);
+        if (visible && !this.preview?.activeTab()?.url) setTimeout(() => this.dom.previewUrl?.focus(), 80);
+      }
+    });
+    window.qoder.preview?.onRpc?.(async (req) => {
+      if (!req?.id) return;
+      try {
+        const result = await this.preview.handleRpc(req);
+        window.qoder.preview.replyRpc({ id: req.id, result });
+      } catch (error) {
+        window.qoder.preview.replyRpc({ id: req.id, error: error?.message || String(error) });
       }
     });
     window.addEventListener('beforeunload', () => this.preview?.destroy());
@@ -923,6 +934,20 @@ class App {
     }
   }
 
+  onRetry(payload) {
+    const stream = this.streams.get(payload.requestId);
+    if (!stream || !payload.retry) return;
+    const parts = stream.parts;
+    const entry = { type: 'retry', ...payload.retry };
+    const last = parts[parts.length - 1];
+    if (last && last.type === 'retry' && last.attempt === entry.attempt) Object.assign(last, entry);
+    else parts.push(entry);
+    if (stream.sessionId === this.activeSession?.id && stream.article) {
+      this.flushStreamRender(stream);
+      this.scrollThread();
+    }
+  }
+
   startWorkingTimer(since = Date.now()) {
     this.stopWorkingTimer();
     this.workingSince = since;
@@ -1037,6 +1062,11 @@ class App {
       this.notify('Model request failed', payload.message || 'Unknown error', 'error');
     }
     if (active) {
+      const targetMsg = (this.activeSession?.messages || []).find((m) => m.id === stream.messageId);
+      if (targetMsg) {
+        targetMsg.streaming = false;
+        targetMsg.error = payload.code === 'aborted' ? 'Generation stopped' : (payload.message || 'Generation failed');
+      }
       try { this.activeSession = await window.qoder.sessions.get(this.activeSession.id); } catch { /* keep local */ }
       this.renderActiveThread();
     }
@@ -1317,30 +1347,47 @@ class App {
     }
   }
 
-  // Background terminals above the composer: agent shells the engine moved to
-  // the background (a dev server) and the app's own terminal while it runs.
+  // Background terminals above the composer: shown only once the LLM turn in
+  // this chat has finished so mid-turn commands stay inside the thread timeline.
   renderBackground() {
     const bar = document.getElementById('background-bar');
     if (!bar) return;
+    if (this.busy) {
+      this.backgroundWasBusy = true;
+      this.backgroundItems = [];
+      bar.classList.add('is-hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    if (this.backgroundWasBusy) {
+      this.backgroundWasBusy = false;
+      this.backgroundAlive?.clear();
+    }
     const entries = [];
     if (this.activeSession) {
       const messages = [...(this.activeSession.messages || [])];
-      if (this.stream) messages.push({ id: 'stream', toolCalls: this.stream.toolCalls });
-      entries.push(...backgroundEntries(messages, { includeRunning: !this.busy }));
+      entries.push(...backgroundEntries(messages, { includeRunning: true }));
     }
     const terminalId = this.terminal?.id;
     if (terminalId) entries.push({ key: 'terminal:' + terminalId, kind: 'terminal', command: this.terminal.cwd, terminalId });
-    // A transcript entry may outlive its process; hide the ones the main
-    // process reports as gone.
-    const visible = entries.filter((entry) =>
-      !this.dismissedBackground.has(entry.key) && this.backgroundAlive?.get(entry.key)?.alive !== false);
+    // Only show shell chips that have a live process (or a reported pid not yet
+    // found dead); entries without a reported pid appear only after /proc confirms
+    // they are actually still running.
+    const visible = entries.filter((entry) => {
+      if (this.dismissedBackground.has(entry.key)) return false;
+      if (entry.kind !== 'shell') return true;
+      const cached = this.backgroundAlive?.get(entry.key);
+      if (entry.pid) return cached?.alive !== false;
+      return cached?.alive === true;
+    });
     void this.refreshBackgroundLiveness(entries);
     this.backgroundItems = visible;
     bar.classList.toggle('is-hidden', !visible.length);
     bar.innerHTML = visible.map((entry) => {
       const label = entry.kind === 'terminal' ? 'Terminal' : entry.command;
       const kind = entry.kind === 'terminal' ? 'running' : entry.status === 'running' ? 'running' : 'background';
-      const action = entry.kind === 'terminal' || entry.pid
+      const liveKnown = this.backgroundAlive?.get(entry.key)?.alive === true;
+      const action = entry.kind === 'terminal' || entry.pid || liveKnown
         ? '<button class="bg-action bg-kill" type="button" data-bg-kill title="' + (entry.kind === 'terminal' ? 'Stop terminal' : 'Terminate this process') + '">' + icon('stop', 9) + '</button>'
         : '<button class="bg-action" type="button" data-bg-dismiss title="Hide">' + icon('close', 10) + '</button>';
       return '<div class="bg-item" data-bg-key="' + escapeHtml(entry.key) + '">' +
@@ -1356,7 +1403,7 @@ class App {
   // process; results are cached briefly so renders do not scan /proc each time.
   async refreshBackgroundLiveness(entries) {
     if (this.backgroundChecking) return;
-    const checkable = (entries || []).filter((entry) => entry.kind === 'shell' && entry.pid);
+    const checkable = (entries || []).filter((entry) => entry.kind === 'shell' && (entry.pid || entry.command));
     if (!checkable.length) return;
     this.backgroundAlive ||= new Map();
     const now = Date.now();
@@ -1369,7 +1416,7 @@ class App {
     try {
       const result = await window.qoder.app.backgroundStatus({
         workspace: this.workspaceInfo?.root || '',
-        entries: stale.map(({ key, pid, command }) => ({ key, pid, command }))
+        entries: stale.map(({ key, pid, command }) => ({ key, pid: pid || null, command }))
       });
       if (result?.supported) {
         const alive = new Set(result.alive || []);
@@ -1383,7 +1430,8 @@ class App {
   openBackground(key) {
     if (key.startsWith('terminal:')) { void this.terminal?.toggle(true); return; }
     const toolId = key.slice('shell:'.length);
-    const card = [...document.querySelectorAll('.thread .tool-card')].find((node) => node.dataset.toolId === toolId);
+    const card = [...document.querySelectorAll('.thread .tool-card')].find((node) => node.dataset.toolId === toolId)
+      || [...document.querySelectorAll('.thread .tt[data-step-key]')].find((node) => node.dataset.stepKey === 'tool:' + toolId);
     if (!card) return;
     const group = card.closest('details.tool-group');
     if (group) group.open = true;
