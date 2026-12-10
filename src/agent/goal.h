@@ -33,4 +33,8 @@ private:
 // Removes a leading goal marker line from a finished message.
 QString stripGoalMarker(const QString &text);
 
+// Removes a GOAL_COMPLETE marker line (protocol, not prose) from a finished
+// message in place. Returns true when a marker was present.
+bool stripGoalCompleteMarker(QString &content);
+
 } // namespace lazycoder
