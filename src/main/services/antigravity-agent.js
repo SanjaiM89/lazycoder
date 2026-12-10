@@ -94,8 +94,8 @@ export class AntigravityAgent {
     const args = ['--print', String(prompt), '--output-format', 'stream-json', '--model', model];
     if (sessionId) args.push('--conversation', sessionId);
     if (autoApprove) args.push('--dangerously-skip-permissions');
-    const wrapped = sandboxCommand(binary, args, sandbox, { enabled: sandboxEnabled });
-    const child = this.spawnFn(wrapped.command, wrapped.args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const wrapped = sandboxCommand(binary, args, sandbox, { enabled: sandboxEnabled, privateTmp: true });
+    const child = this.spawnFn(wrapped.command, wrapped.args, { cwd, env: { ...process.env, ...env, ...wrapped.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     const queue = [];
     let done = false;
     let error = null;

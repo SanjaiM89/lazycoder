@@ -106,13 +106,25 @@ function innermostNsPid(pid, procRoot) {
   } catch { return null; }
 }
 
+const IGNORED_COMMAND_TOKENS = new Set(['2>&1', '1>&2', '/dev/null', 'true', 'false', 'echo', 'printf', 'grep', 'head', 'tail', 'sort', 'kill', 'pkill']);
+const HARNESS_BINARY_RE = /(?:^|[\s/])(?:opencode|antigravity|agy|lazycoder|electron|bwrap)(?:\s|$)/i;
+
 /** Meaningful words of a shell command, for matching a live process. */
-export function commandTokens(command) {
-  const tokens = String(command || '')
+export function commandTokens(command, workspaceRoot = '') {
+  // Strip leading `cd <dir> &&` / `cd <dir>;` clauses so directory path names do not pose as command tokens.
+  const stripped = String(command || '').replace(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?:&&|;)\s*)+/i, '');
+  const wsBase = workspaceRoot ? path.basename(path.resolve(workspaceRoot)).toLowerCase() : '';
+  const tokens = stripped
     .split(/\s+/)
     .map((token) => token.replace(/^[('"\[]+|[)'"\];,]+$/g, ''))
+    .filter((token) => !/^\d*>[>&]?\d*$/.test(token) && token !== '&&' && token !== '||')
     .map((token) => token.split('/').filter(Boolean).at(-1) || '')
-    .filter((token) => token.length >= 4 && !token.startsWith('-') && !/^[0-9.:]+$/.test(token));
+    .filter((token) => {
+      const lower = token.toLowerCase();
+      return token.length >= 4 && !token.startsWith('-') && !/^[0-9.:]+$/.test(token)
+        && !IGNORED_COMMAND_TOKENS.has(lower)
+        && (!wsBase || lower !== wsBase);
+    });
   return [...new Set(tokens)].slice(0, 8);
 }
 
@@ -126,7 +138,7 @@ export function commandTokens(command) {
 export function findBackgroundTargets({ pid, command, workspaceRoot }, procRoot = '/proc') {
   if (!workspaceRoot) return [];
   const reported = Number(pid) || null;
-  const tokens = commandTokens(command).map((token) => token.toLowerCase());
+  const tokens = commandTokens(command, workspaceRoot).map((token) => token.toLowerCase());
   const targets = [];
   let entries = [];
   try { entries = fs.readdirSync(procRoot); } catch { return targets; }
@@ -140,7 +152,10 @@ export function findBackgroundTargets({ pid, command, workspaceRoot }, procRoot 
     if (!cmdline) continue;
     const direct = reported !== null && hostPid === reported;
     const inNamespace = reported !== null && innermostNsPid(hostPid, procRoot) === reported;
-    const matchedTokens = tokens.filter((token) => cmdline.includes(token)).length;
+    const isHarness = HARNESS_BINARY_RE.test(cmdline);
+    const matchedTokens = !isHarness && tokens.length >= 2
+      ? tokens.filter((token) => cmdline.includes(token)).length
+      : 0;
     if (direct || inNamespace || matchedTokens >= 2) targets.push(hostPid);
   }
   return targets;
