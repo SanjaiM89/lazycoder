@@ -2462,16 +2462,19 @@ void MainWindow::buildTaskView()
     store_->save();
     refreshTask();
   });
-  taskComposer_->setMaximumWidth(1230); // Electron 820px cap widened 1.5x per request
+  taskComposer_->setMaximumWidth(1845); // Electron 820px cap widened 1.5x twice per request
   {
     // Centered stretch host: a bare AlignHCenter would shrink the composer
-    // to its size hint (~380px) instead of filling up to the cap.
+    // to its size hint (~380px) instead of filling up to the cap. The
+    // composer needs the dominant stretch factor - with equal factors the
+    // two side stretches take two thirds of the slack and the composer
+    // renders ~540px wide however wide the window is.
     auto *composerHost = new QWidget(shell);
     auto *hostLayout = new QHBoxLayout(composerHost);
     hostLayout->setContentsMargins(0, 0, 0, 0);
     hostLayout->setSpacing(0);
     hostLayout->addStretch(1);
-    hostLayout->addWidget(taskComposer_, 1);
+    hostLayout->addWidget(taskComposer_, 100);
     hostLayout->addStretch(1);
     shellLayout->addWidget(composerHost);
   }

@@ -1240,17 +1240,6 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       if (node == reasoningNodes_.end()) {
         auto *step = new ReasoningStep(stepsHost_);
         fadeIn(step, 180);
-        QTimer::singleShot(0, step, [step] {
-          if (!step) return;
-          const QPoint finalPos = step->pos();
-          step->move(finalPos.x(), finalPos.y() + 4);
-          auto *anim = new QPropertyAnimation(step, "pos", step);
-          anim->setDuration(180);
-          anim->setEasingCurve(QEasingCurve::OutCubic);
-          anim->setStartValue(step->pos());
-          anim->setEndValue(finalPos);
-          anim->start(QAbstractAnimation::DeleteWhenStopped);
-        });
         reasoningNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = reasoningNodes_.find(key);
@@ -1267,17 +1256,6 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       if (node == noteNodes_.end()) {
         auto *step = new NoteStep(stepsHost_);
         fadeIn(step, 180);
-        QTimer::singleShot(0, step, [step] {
-          if (!step) return;
-          const QPoint finalPos = step->pos();
-          step->move(finalPos.x(), finalPos.y() + 4);
-          auto *anim = new QPropertyAnimation(step, "pos", step);
-          anim->setDuration(180);
-          anim->setEasingCurve(QEasingCurve::OutCubic);
-          anim->setStartValue(step->pos());
-          anim->setEndValue(finalPos);
-          anim->start(QAbstractAnimation::DeleteWhenStopped);
-        });
         noteNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = noteNodes_.find(key);
@@ -1290,17 +1268,6 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       if (node == retryNodes_.end()) {
         auto *step = new RetryStep(stepsHost_);
         fadeIn(step, 180);
-        QTimer::singleShot(0, step, [step] {
-          if (!step) return;
-          const QPoint finalPos = step->pos();
-          step->move(finalPos.x(), finalPos.y() + 4);
-          auto *anim = new QPropertyAnimation(step, "pos", step);
-          anim->setDuration(180);
-          anim->setEasingCurve(QEasingCurve::OutCubic);
-          anim->setStartValue(step->pos());
-          anim->setEndValue(finalPos);
-          anim->start(QAbstractAnimation::DeleteWhenStopped);
-        });
         retryNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = retryNodes_.find(key);
@@ -1313,17 +1280,6 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       if (node == toolNodes_.end()) {
         auto *step = new ToolStep(stepsHost_);
         fadeIn(step, 180);
-        QTimer::singleShot(0, step, [step] {
-          if (!step) return;
-          const QPoint finalPos = step->pos();
-          step->move(finalPos.x(), finalPos.y() + 4);
-          auto *anim = new QPropertyAnimation(step, "pos", step);
-          anim->setDuration(180);
-          anim->setEasingCurve(QEasingCurve::OutCubic);
-          anim->setStartValue(step->pos());
-          anim->setEndValue(finalPos);
-          anim->start(QAbstractAnimation::DeleteWhenStopped);
-        });
         toolNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = toolNodes_.find(key);
