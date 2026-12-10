@@ -431,6 +431,7 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
   aborted_ = false;
   done_ = false;
   skipLine_ = false;
+  firstLineLogged_ = false;
   textState_.clear();
   partTypes_.clear();
   toolOutLen_.clear();
@@ -563,6 +564,13 @@ void ExternalAgent::handleLine(const QString &line)
   const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8(), &error);
   if (error.error != QJsonParseError::NoError || !document.isObject()) return;
   const QJsonObject object = document.object();
+  if (!firstLineLogged_) {
+    // Distinguishes "engine never produced output" (spawn/sandbox hang)
+    // from "output arrived but normalized to nothing visible" in the log.
+    firstLineLogged_ = true;
+    logInfo(QStringLiteral("engine %1 first event: %2")
+                .arg(label(kind_), object.value(QStringLiteral("type")).toString()));
+  }
   switch (kind_) {
   case Claude: parseClaude(object); break;
   case OpenCode: parseOpenCode(object); break;
