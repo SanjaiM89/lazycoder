@@ -441,6 +441,11 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
 
   process_ = new QProcess(this);
   process_->setWorkingDirectory(config.workspace.isEmpty() ? QDir::currentPath() : config.workspace);
+  // The prompt travels in argv, so stdin must be /dev/null rather than
+  // Qt's open pipe: opencode slurps piped stdin to EOF before it starts
+  // (verified: first event delayed until EOF, forever with an open pipe),
+  // which hung CLI turns silently with no output at all.
+  process_->setStandardInputFile(QProcess::nullDevice());
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   for (auto it = environment.constBegin(); it != environment.constEnd(); ++it) env.insert(it.key(), it.value());
   process_->setProcessEnvironment(env);
