@@ -95,6 +95,7 @@ private:
   QString buffer_;
   QString stderrText_;
   bool skipLine_ = false;
+  bool firstLineLogged_ = false;
   bool aborted_ = false;
   bool done_ = false;
   QHash<QString, QString> textState_;
