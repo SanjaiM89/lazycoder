@@ -1,4 +1,5 @@
 #include "ui/thinkingpanel.h"
+#include "ui/threadview.h"
 
 #include <QtTest>
 
@@ -21,6 +22,27 @@ ToolCall makeTool(const QString &name, const QJsonObject &input, const QString &
 ToolCall readCall(const QString &path, const QString &status = QStringLiteral("done"))
 {
   return makeTool(QStringLiteral("read_file"), {{QStringLiteral("path"), path}}, status);
+}
+
+// Visible widgets (excluding ancestor/descendant pairs) whose global rects
+// intersect by more than a few pixels - the live-panel overlap regression.
+int countOverlappingWidgets(const QWidget &root)
+{
+  const QList<QWidget *> widgets = root.findChildren<QWidget *>();
+  int overlaps = 0;
+  for (int i = 0; i < widgets.size(); ++i) {
+    const QWidget *a = widgets[i];
+    if (!a->isVisible() || a->width() <= 0 || a->height() <= 0) continue;
+    const QRect ra = QRect(a->mapToGlobal(QPoint(0, 0)), a->size());
+    for (int j = i + 1; j < widgets.size(); ++j) {
+      const QWidget *b = widgets[j];
+      if (!b->isVisible() || b->width() <= 0 || b->height() <= 0) continue;
+      if (a->isAncestorOf(b) || b->isAncestorOf(a)) continue;
+      const QRect inter = ra.intersected(QRect(b->mapToGlobal(QPoint(0, 0)), b->size()));
+      if (inter.width() > 8 && inter.height() > 4) ++overlaps;
+    }
+  }
+  return overlaps;
 }
 
 } // namespace
@@ -155,6 +177,38 @@ private slots:
     const QPixmap shot = panel.grab();
     QVERIFY(!shot.isNull());
     shot.save(QStringLiteral("/tmp/opencode/thinkingpanel-fixture.png"));
+  }
+
+  void streamingStepsDoNotOverlap()
+  {
+    // Regression: step widgets must never stack on top of each other while
+    // a turn streams (the old slide-in animation set layout-managed
+    // geometry directly and left steps at stale positions).
+    ThreadView view;
+    view.resize(1100, 900);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    view.beginAssistant(QStringLiteral("r1"), QStringLiteral("m1"));
+    const QString chunk =
+        QStringLiteral("Exploring the codebase structure. I need to read the key files in parallel "
+                       "to get a clear picture of how this project fits together before I explain it. ");
+    const auto commandCall = [](const QString &id, const QString &status) {
+      ToolCall call;
+      call.id = id;
+      call.name = QStringLiteral("run_command");
+      call.input = {{QStringLiteral("command"), QStringLiteral("sed -n 1,5 file.txt")}};
+      call.status = status;
+      return call;
+    };
+    for (int i = 0; i < 6; ++i) view.appendReasoning(QStringLiteral("r1"), chunk);
+    view.toolStarted(QStringLiteral("r1"), commandCall(QStringLiteral("c1"), QStringLiteral("running")));
+    for (int i = 0; i < 4; ++i) view.appendReasoning(QStringLiteral("r1"), chunk);
+    view.toolStarted(QStringLiteral("r1"), commandCall(QStringLiteral("c2"), QStringLiteral("running")));
+    view.appendText(QStringLiteral("r1"), QStringLiteral("Here is the summary of the codebase. "));
+
+    QTest::qWait(400);
+    QCOMPARE(countOverlappingWidgets(view), 0);
   }
 };
 
