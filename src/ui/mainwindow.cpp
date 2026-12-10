@@ -37,11 +37,14 @@
 #include "ui/usageoverlay.h"
 #include "ui/widgets.h"
 
+#include <memory>
+
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QPointer>
 #include <QCheckBox>
 #include <QDirIterator>
 #include <QNetworkAccessManager>
@@ -3641,17 +3644,25 @@ void MainWindow::fetchEndpointModelsFor(
                          (QStringLiteral("Bearer ") + apiKey).toLatin1());
   }
   QNetworkReply *reply = modelsNam_->get(request);
-  auto *timedOut = new bool(false);
-  QTimer::singleShot(15000, this, [reply, timedOut] {
-    *timedOut = true;
-    reply->abort();
+  // Shared by the timeout and finished handlers. The raw reply/bool this
+  // replaces outlived neither: the finished handler deleted both, then the
+  // 15s timer fired into freed memory (SIGSEGV ~15s after a fast reply
+  // such as an auth error). The QPointer guard nulls out on reply deletion.
+  struct FetchState {
+    bool timedOut = false;
+    QPointer<QNetworkReply> reply;
+  };
+  auto state = std::shared_ptr<FetchState>(new FetchState{false, reply});
+  QTimer::singleShot(15000, this, [state] {
+    state->timedOut = true;
+    if (state->reply) state->reply->abort();
   });
-  connect(reply, &QNetworkReply::finished, this, [reply, timedOut, done] {
+  connect(reply, &QNetworkReply::finished, this, [reply, state, done] {
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     QStringList models;
     bool ok = false;
     QString message;
-    if (*timedOut) {
+    if (state->timedOut) {
       message = QStringLiteral("Connection timed out");
     } else if (reply->error() != QNetworkReply::NoError) {
       message = QStringLiteral("Could not reach endpoint: ") + reply->errorString();
@@ -3672,7 +3683,6 @@ void MainWindow::fetchEndpointModelsFor(
       }
     }
     reply->deleteLater();
-    delete timedOut;
     if (done) done(ok, models, message);
   });
 }
