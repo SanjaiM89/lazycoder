@@ -236,7 +236,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   auto *center = new QHBoxLayout;
   center->addStretch(1);
   inner_ = new QWidget(this);
-  inner_->setMaximumWidth(1185); // home column widened 1.5x per request
+  inner_->setMaximumWidth(1777); // home column widened 1.5x twice per request
   inner_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   auto *column = new QVBoxLayout(inner_);
   column->setContentsMargins(0, 0, 0, 0);
@@ -315,7 +315,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   meta->addStretch(1);
   column->addLayout(meta);
 
-  center->addWidget(inner_, 0, Qt::AlignTop);
+  center->addWidget(inner_, 100, Qt::AlignTop); // dominant factor: fill to the cap (see task composer host)
   center->addStretch(1);
   outer->addLayout(center);
   outer->addStretch(1);
@@ -347,7 +347,7 @@ void HomeView::setBusy(bool busy)
 void HomeView::setCompact(bool compact)
 {
   compact_ = compact;
-  inner_->setMaximumWidth(compact ? 620 : 790);
+  inner_->setMaximumWidth(compact ? 930 : 1777);
   for (QWidget *widget : suggestions_) static_cast<SuggestionCard *>(widget)->setCompact(compact);
   if (hintLabel_) {
     // composer.js: the kbd send hint hides in the compact (task) composer.
