@@ -1,0 +1,122 @@
+// One running turn per task, many tasks in parallel. Streams a model reply,
+// executes its tool calls off the UI thread, persists the transcript and
+// continues goal rounds until the goal completes or runs out of rounds.
+#pragma once
+
+#include "agent/chatclient.h"
+#include "agent/tools.h"
+#include "core/conversationstore.h"
+#include "core/settings.h"
+
+#include <QHash>
+#include <QJsonArray>
+#include <QObject>
+#include <QString>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+
+namespace lazycoder {
+
+class AcpAgent;
+class McpBridge;
+class McpManager;
+
+struct ModelConfig {
+  QString baseUrl;
+  QString apiKey;
+  QString model;
+  QString providerHint;
+  double temperature = 0.7;
+  int maxTokens = 4096;
+};
+
+class AgentLoop : public QObject {
+  Q_OBJECT
+public:
+  AgentLoop(ConversationStore *store, AppSettings *settings, QObject *parent = nullptr);
+  ~AgentLoop() override;
+
+  struct Request {
+    QString sessionId;
+    QString requestId;
+    QString content;
+    QString mode;
+    QJsonArray attachments;
+    ModelConfig model;
+    bool isRetry = false;
+    bool isGoalRound = false;
+    QString goalPrompt;
+  };
+
+  void setMcpManager(McpManager *manager) { mcp_ = manager; }
+  void setPreviewHandler(std::function<ToolResult(const QString &, const QJsonObject &)> handler)
+  {
+    previewHandler_ = std::move(handler);
+  }
+  QJsonArray bridgeMcpServers(const QString &sessionId);
+  void executeBridgeTool(const QString &sessionId, const QString &name, const QJsonObject &args,
+                         const std::function<void(const QString &text, bool ok)> &done);
+  void revokeBridgeSession(const QString &sessionId);
+
+  bool start(const Request &request);
+  // main.js compactSession: replace older turns with a model summary (when a
+  // key is configured) plus the verbatim important facts. `done` reports
+  // (compacted, removed, summarized); compactionFinished carries the same.
+  void compactSession(const QString &sessionId, const ModelConfig &model, bool automatic,
+                      const std::function<void(bool, int, bool)> &done = {});
+  void cancel(const QString &requestId);
+  void cancelSession(const QString &sessionId);
+  bool isRunning(const QString &sessionId) const;
+  QString requestIdFor(const QString &sessionId) const;
+
+signals:
+  void userMessageAdded(const QString &sessionId, const Message &message);
+  void assistantStarted(const QString &sessionId, const QString &requestId, const QString &messageId);
+  void textDelta(const QString &requestId, const QString &delta);
+  void reasoningDelta(const QString &requestId, const QString &delta);
+  void toolStarted(const QString &requestId, const ToolCall &call);
+  void toolFinished(const QString &requestId, const ToolCall &call);
+  void turnFinished(const QString &sessionId, const QString &requestId);
+  void turnFailed(const QString &sessionId, const QString &requestId, const QString &message, bool aborted);
+  void sessionChanged(const QString &sessionId);
+  void goalChanged(const QString &sessionId);
+  void compactionFinished(const QString &sessionId, bool automatic, int removed, bool summarized);
+  void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
+  void toolUpdated(const QString &requestId, const ToolCall &call);
+
+private:
+  struct Turn;
+  struct PendingCompaction;
+  void recordEngineChanges(const std::shared_ptr<Turn> &turn);
+  void applyGoalData(const QString &sessionId, const QJsonObject &data);
+  void embedTurnChanges(const std::shared_ptr<Turn> &turn);
+  void finishTiming(const std::shared_ptr<Turn> &turn);
+  static void resetEngineSessions(Session *session);
+  bool beginTurn(const Request &request);
+  void runModel(const std::shared_ptr<Turn> &turn);
+  void runCliEngine(const std::shared_ptr<Turn> &turn, const Session &session);
+  void runExternalEngine(const std::shared_ptr<Turn> &turn, const Session &session);
+  void runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session);
+  void settleRunningTools(const std::shared_ptr<Turn> &turn);
+  void onStreamFinished(const std::shared_ptr<Turn> &turn, const QString &reason);
+  void executeNextTool(const std::shared_ptr<Turn> &turn);
+  void applyToolData(const std::shared_ptr<Turn> &turn, const ToolResult &result);
+  void finalizeTurn(const std::shared_ptr<Turn> &turn);
+  void failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted);
+  void maybeStartGoalRound(const std::shared_ptr<Turn> &turn);
+  QVector<ChatTurnMessage> buildMessages(const Session &session, const Turn &turn) const;
+  QString systemPrompt(const Session &session) const;
+  void persistAssistant(const std::shared_ptr<Turn> &turn);
+
+  ConversationStore *store_;
+  AppSettings *settings_;
+  QHash<QString, std::shared_ptr<Turn>> turns_; // by request id
+  QHash<QString, std::shared_ptr<PendingCompaction>> compactions_;
+  McpManager *mcp_ = nullptr;
+  McpBridge *bridge_ = nullptr;
+  std::function<ToolResult(const QString &, const QJsonObject &)> previewHandler_;
+};
+
+} // namespace lazycoder

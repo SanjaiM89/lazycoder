@@ -1,0 +1,110 @@
+// Settings compatible with the Electron app's settings.json schema: unknown
+// keys survive a load/save round trip so the two apps can share one profile
+// directory during migration. Secrets live in a separate owner-only file.
+#pragma once
+
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+
+namespace lazycoder {
+
+class AppSettings {
+public:
+  AppSettings();
+
+  static AppSettings load(const QString &file);
+  bool save(const QString &file) const;
+  void sanitize(); // settings.js update() rules, applied on load
+
+  // Appearance
+  // index.html of the Electron build sets data-theme="forest-dark".
+  QString theme = QStringLiteral("forest-dark");
+  int fontSize = 13;
+  QString uiDensity = QStringLiteral("comfortable");
+  bool animations = true;
+  QString language = QStringLiteral("en");
+
+  // Model endpoint
+  QString baseUrl = QStringLiteral("https://api.openai.com/v1");
+  QString model = QStringLiteral("gpt-4o-mini");
+  double temperature = 0.7;
+  int maxTokens = 4096;
+  QString systemPrompt;
+  QString reasoningEffort = QStringLiteral("auto");
+  QStringList recentModels;
+
+  // Agent
+  bool enableTools = true;
+  QStringList tools; // optional per-tool whitelist (Electron settings.tools); empty = all
+  bool sandbox = true;
+  QStringList sandboxMasks;
+  QJsonObject projectScripts; // Electron projectScripts: root -> [{name, command}]
+  bool subagents = true;
+  bool acpHost = true;
+  int maxToolRounds = 25;
+  int maxGoalRounds = 8;
+  QString agentEngine = QStringLiteral("local");
+  QString cliEngineCommand;
+  // Optional explicit CLI paths for the external agent engines.
+  QString claudePath;
+  QString opencodePath;
+  QString antigravityPath;
+  QString claudeModel;
+  QString opencodeModel;
+  QString antigravityModel;
+  // Engine credentials live in secrets.json beside apiKey (never settings.json).
+  QString claudeApiKey;
+  QString opencodeApiKey;
+  QString sendKey = QStringLiteral("enter");
+
+  // Permissions
+  bool permissionRead = true;
+  bool permissionWrite = false;
+  bool permissionCommands = false;
+  bool notifications = false;
+
+  // Network / proxy. "system" uses the desktop proxy, "manual" uses proxyUrl,
+  // "none" is direct. Kept from the vendor profile schema.
+  QString proxyMode = QStringLiteral("system");
+  QString proxyUrl;
+  QString proxyBypass;
+  QString proxyUser;
+
+  // Shell (the Electron stylesheet uses --sidebar-width: 244px)
+  int sidebarWidth = 244;
+  bool onboarded = false;
+  bool signedIn = false;
+  QString lastWorkspace;
+  QString updateUrl = QStringLiteral("https://lazychatapp.lazyconverter.space/updates/manifest.json");
+
+  // Profile
+  QString profileName = QStringLiteral("Local user");
+  QString profileEmail;
+  QString profileColor = QStringLiteral("#4d9c61");
+
+  // Named secrets (links, tokens, passwords) injected into agent env.
+  QJsonObject namedSecrets;
+  QJsonObject mcpServers;
+
+  QJsonObject raw() const { return extra_; }
+
+private:
+  QJsonObject extra_; // keys this build does not manage, preserved verbatim
+};
+
+// Owner-only secrets file (keys are never written to settings.json).
+class SecretStore {
+public:
+  static QJsonObject load(const QString &file);
+  static bool save(const QJsonObject &secrets, const QString &file);
+  static QString get(const QString &key, const QString &file);
+  static void put(const QString &key, const QString &value, const QString &file);
+};
+
+// Applies the saved proxy mode to Qt Network. Every request (chat streaming,
+// model lists, MCP over HTTP) uses the application proxy, so one call at
+// startup and one after the dialog is enough.
+void applyProxy(const AppSettings &settings);
+
+} // namespace lazycoder

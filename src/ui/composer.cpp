@@ -1,0 +1,1831 @@
+#include "ui/composer.h"
+
+#include <memory>
+
+#include "ui/icons.h"
+#include "core/tokens.h"
+#include "ui/widgets.h"
+
+#include <QBuffer>
+#include <QCheckBox>
+#include <QDateTime>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFrame>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QScreen>
+#include <QImage>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMimeData>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QTextBlock>
+#include <QTextLayout>
+#include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
+#include <QUrl>
+#include <QVBoxLayout>
+
+namespace lazycoder {
+
+namespace {
+
+class ComposerInput : public QPlainTextEdit {
+public:
+  explicit ComposerInput(QWidget *parent = nullptr) : QPlainTextEdit(parent)
+  {
+    setFrameShape(QFrame::NoFrame);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    setTabChangesFocus(true);
+  }
+
+  std::function<bool(QKeyEvent *)> onKey;
+  std::function<bool(const QMimeData *)> onPasteData;
+
+protected:
+  void keyPressEvent(QKeyEvent *event) override
+  {
+    if (onKey && onKey(event)) return;
+    QPlainTextEdit::keyPressEvent(event);
+  }
+
+  // paste.js / composer.js: a large text paste becomes an attachment and an
+  // image on the clipboard becomes an image attachment instead of input text.
+  void insertFromMimeData(const QMimeData *source) override
+  {
+    if (source && onPasteData && onPasteData(source)) return;
+    QPlainTextEdit::insertFromMimeData(source);
+  }
+};
+
+// Agent / Ask segmented switch.
+class ModeSwitch : public QWidget {
+public:
+  explicit ModeSwitch(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(24);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+  }
+
+  std::function<void(const QString &)> onChanged;
+  QString mode = QStringLiteral("agent");
+  bool enabled = true;
+
+  void setMode(const QString &value)
+  {
+    mode = value;
+    updateGeometry();
+    update();
+  }
+
+  QSize sizeHint() const override
+  {
+    const QFontMetrics metrics(uiFont(10.5, QFont::Medium));
+    const int width = 2 * (qMax(metrics.horizontalAdvance(QStringLiteral("Agent")),
+                               metrics.horizontalAdvance(QStringLiteral("Ask"))) + 14) + 6;
+    return QSize(width, 24);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgSubtle);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+
+    const QRectF inner = rect().adjusted(2, 2, -2, -2);
+    const qreal half = inner.width() / 2;
+    const bool agent = mode == QStringLiteral("agent");
+    const QRectF active = agent ? QRectF(inner.left(), inner.top(), half, inner.height())
+                               : QRectF(inner.left() + half, inner.top(), half, inner.height());
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(active, 5, 5);
+
+    painter.setFont(uiFont(10.5, QFont::Medium));
+    painter.setPen(agent ? t.textPrimary : (enabled ? t.textTertiary : t.textMuted));
+    painter.drawText(QRectF(inner.left(), inner.top(), half, inner.height()), Qt::AlignCenter,
+                     QStringLiteral("Agent"));
+    painter.setPen(!agent ? t.textPrimary : (enabled ? t.textTertiary : t.textMuted));
+    painter.drawText(QRectF(inner.left() + half, inner.top(), half, inner.height()), Qt::AlignCenter,
+                     QStringLiteral("Ask"));
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (!enabled) return;
+    const QString next = event->position().x() > width() / 2.0 ? QStringLiteral("ask")
+                                                               : QStringLiteral("agent");
+    if (next == mode) return;
+    setMode(next);
+    if (onChanged) onChanged(next);
+  }
+};
+
+class ModelChip : public QWidget {
+public:
+  explicit ModelChip(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(24);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+  }
+  std::function<void()> onPressed;
+  QString label = QStringLiteral("Configure a model");
+  bool connected = true;
+
+  void setLabel(const QString &text, bool isConnected)
+  {
+    label = text;
+    connected = isConnected;
+    updateGeometry();
+    update();
+  }
+
+  QSize sizeHint() const override
+  {
+    return QSize(qMin(190, QFontMetrics(uiFont(10.5)).horizontalAdvance(label) + 34), 24);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 6, 6);
+    }
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(connected ? t.accent : t.textMuted);
+    painter.drawEllipse(QPointF(8, height() / 2.0), 3, 3);
+    painter.setFont(uiFont(10.5));
+    painter.setPen(t.textTertiary);
+    const QRectF textRect(16, 0, width() - 32, height());
+    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                     QFontMetrics(uiFont(10.5)).elidedText(label, Qt::ElideRight, int(textRect.width())));
+    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 14, (height() - 9) / 2.0, 9, 9),
+              t.textMuted);
+  }
+
+  void mousePressEvent(QMouseEvent *) override
+  {
+    if (onPressed) onPressed();
+  }
+};
+
+// composer.js "data-act=access": shield, level label and caret. The level is
+// the strongest permission currently granted.
+class AccessChip : public QWidget {
+public:
+  explicit AccessChip(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(24);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+  }
+
+  std::function<void()> onPressed;
+  bool read = true;
+  bool write = false;
+  bool commands = false;
+
+  int count() const { return (read ? 1 : 0) + (write ? 1 : 0) + (commands ? 1 : 0); }
+
+  QString label() const
+  {
+    const int n = count();
+    if (n == 3) return QStringLiteral("Full access");
+    if (n == 0) return QStringLiteral("No access");
+    if (n == 1 && read) return QStringLiteral("Read");
+    return QStringLiteral("%1 of 3").arg(n);
+  }
+
+  QSize sizeHint() const override
+  {
+    return QSize(QFontMetrics(uiFont(10.5, QFont::Medium)).horizontalAdvance(label()) + 46, 24);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 6, 6);
+    }
+    const bool full = count() == 3;
+    paintIcon(painter, full ? QStringLiteral("alert") : QStringLiteral("shield"),
+              QRectF(5, 6, 12, 12), full ? t.danger : t.textTertiary, 1.5);
+    painter.setFont(uiFont(10.5, QFont::Medium));
+    painter.setPen(t.textSecondary);
+    painter.drawText(QRectF(21, 0, width() - 34, height()), Qt::AlignVCenter | Qt::AlignLeft, label());
+    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 12, 8, 9, 9), t.textMuted);
+  }
+
+  void mousePressEvent(QMouseEvent *) override
+  {
+    if (onPressed) onPressed();
+  }
+};
+
+// Small floating card shared by the access and model popovers.
+
+// .composer-stat pill (speed / token usage), painted like the usage pill.
+class StatPillButton : public QAbstractButton {
+public:
+  StatPillButton(const QString &text, bool liveDot, QWidget *parent = nullptr)
+      : QAbstractButton(parent), text_(text), liveDot_(liveDot)
+  {
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  QSize sizeHint() const override
+  {
+    int w = QFontMetrics(uiFont(9.5)).horizontalAdvance(text_) + 14;
+    if (liveDot_) w += 9;
+    return QSize(w, 19);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 9, 9);
+    }
+    qreal x = 6;
+    if (liveDot_) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.primary);
+      painter.drawEllipse(QPointF(x + 3, height() / 2.0), 2.5, 2.5);
+      x += 9;
+    }
+    painter.setFont(uiFont(9.5));
+    painter.setPen(underMouse() ? t.textPrimary : t.textMuted);
+    painter.drawText(QRectF(x, 0, width() - x - 4, height()), Qt::AlignLeft | Qt::AlignVCenter, text_);
+  }
+
+private:
+  QString text_;
+  bool liveDot_ = false;
+};
+
+QString formatStatsDuration(qint64 ms)
+{
+  const qint64 value = qMax<qint64>(0, ms);
+  if (value < 1000) return QStringLiteral("%1 ms").arg(value);
+  const double seconds = value / 1000.0;
+  if (seconds < 60) return QStringLiteral("%1 s").arg(seconds, 0, 'f', 1);
+  const qint64 whole = qint64(std::round(seconds));
+  return QStringLiteral("%1m %2s").arg(whole / 60).arg(whole % 60);
+}
+
+// Anchored detail popover (.popover-title + .usage-detail-row rows).
+void showStatPopover(QWidget *anchor, const QString &title,
+                     const QVector<QPair<QString, QString>> &rows)
+{
+  auto *pop = new QWidget(nullptr, Qt::Popup | Qt::FramelessWindowHint);
+  pop->setAttribute(Qt::WA_DeleteOnClose);
+  pop->setAttribute(Qt::WA_TranslucentBackground);
+  auto *layout = new QVBoxLayout(pop);
+  layout->setContentsMargins(4, 5, 4, 5);
+  layout->setSpacing(0);
+  auto *titleHost = new QWidget(pop);
+  auto *titleLayout = new QHBoxLayout(titleHost);
+  titleLayout->setContentsMargins(9, 0, 9, 0);
+  auto *titleLabel = new QLabel(title.toUpper(), titleHost);
+  titleLabel->setFont(uiFont(9.5, QFont::DemiBold));
+  QPalette titlePalette;
+  titlePalette.setColor(QPalette::WindowText, theme().textTertiary);
+  titleLabel->setPalette(titlePalette);
+  titleLayout->addWidget(titleLabel);
+  layout->addWidget(titleHost);
+  for (const auto &row : rows) {
+    auto *host = new QWidget(pop);
+    auto *rowLayout = new QHBoxLayout(host);
+    rowLayout->setContentsMargins(9, 4, 9, 4);
+    rowLayout->setSpacing(20);
+    auto *label = new QLabel(row.first, host);
+    label->setFont(uiFont(11));
+    QPalette labelPalette;
+    labelPalette.setColor(QPalette::WindowText, theme().textSecondary);
+    label->setPalette(labelPalette);
+    auto *value = new QLabel(row.second, host);
+    value->setFont(uiFont(11, QFont::Medium));
+    QPalette valuePalette;
+    valuePalette.setColor(QPalette::WindowText, theme().textPrimary);
+    value->setPalette(valuePalette);
+    rowLayout->addWidget(label);
+    rowLayout->addStretch(1);
+    rowLayout->addWidget(value);
+    layout->addWidget(host);
+  }
+  pop->setFixedSize(qMax(214, pop->sizeHint().width()), pop->sizeHint().height());
+  const QRect anchorRect = anchor->rect();
+  const QPoint global = anchor->mapToGlobal(anchorRect.topLeft());
+  const QScreen *screen = QGuiApplication::screenAt(global);
+  const QRect available = screen ? screen->availableGeometry() : QRect(global, pop->size());
+  int x = qBound(available.left(), global.x(), available.right() - pop->width());
+  int y = global.y() - pop->height() - 6;
+  if (y < available.top()) y = global.y() + anchorRect.height() + 6;
+  pop->move(x, y);
+  pop->show();
+}
+
+inline QPalette paletteWithColor(const QColor &color)
+{
+  QPalette palette;
+  palette.setColor(QPalette::Window, color);
+  palette.setColor(QPalette::Base, color);
+  return palette;
+}
+
+
+QRect screenAvailable(const QPoint &globalPoint)
+{
+  const QScreen *screen = QGuiApplication::screenAt(globalPoint);
+  return screen ? screen->availableGeometry() : QRect(globalPoint, QSize(800, 600));
+}
+
+class PopoverCard : public QWidget {
+public:
+  explicit PopoverCard(QWidget *parent = nullptr)
+      : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint)
+  {
+    setAttribute(Qt::WA_StyledBackground, false);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+  }
+};
+
+class SlashMenu : public QWidget
+{
+public:
+  explicit SlashMenu(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFont(uiFont(11));
+    repaintOnThemeChange(this);
+  }
+
+  struct Entry { QString command; QString description; };
+  QVector<Entry> entries;
+  int selected = 0;
+  std::function<void(const QString &)> onChosen;
+
+  void setEntries(QVector<Entry> next)
+  {
+    entries = std::move(next);
+    selected = 0;
+    setFixedHeight(entries.isEmpty() ? 0 : entries.size() * 28 + 10);
+    update();
+  }
+
+  void moveSelection(int delta)
+  {
+    if (entries.isEmpty()) return;
+    selected = (selected + delta + entries.size()) % entries.size();
+    update();
+  }
+
+  QString currentCommand() const
+  {
+    return entries.isEmpty() ? QString() : entries[qBound(0, selected, entries.size() - 1)].command;
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    if (entries.isEmpty()) return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    for (int i = 0; i < entries.size(); ++i) {
+      const QRectF row(5, 5 + i * 28, width() - 10, 28);
+      if (i == selected) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(row, 5, 5);
+      }
+      painter.setFont(codeFont(10.5));
+      painter.setPen(i == selected ? t.primary : t.textSecondary);
+      painter.drawText(row.adjusted(8, 0, -180, 0), Qt::AlignVCenter | Qt::AlignLeft, entries[i].command);
+      painter.setFont(uiFont(10.5));
+      painter.setPen(t.textMuted);
+      painter.drawText(row.adjusted(120, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, entries[i].description);
+    }
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    const int index = int((event->position().y() - 5) / 28);
+    if (index >= 0 && index < entries.size() && onChosen) onChosen(entries[index].command);
+  }
+};
+
+class SendButton : public QAbstractButton {
+public:
+  explicit SendButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedSize(28, 28);
+    setCursor(Qt::PointingHandCursor);
+  }
+  void setState(bool busy, bool canSend)
+  {
+    busy_ = busy;
+    canSend_ = canSend;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool stop = busy_ && !canSend_;
+    QColor background = stop ? t.textPrimary : t.primary;
+    if (!isEnabled()) background.setAlphaF(0.38);
+    if (underMouse() && isEnabled()) background = stop ? t.textSecondary : t.primaryHover;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(background);
+    painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 8, 8);
+    paintIcon(painter, stop ? QStringLiteral("stop") : QStringLiteral("send"),
+              QRectF(7, 7, 14, 14), stop ? t.bgContainer : t.primaryFg, 1.7);
+  }
+
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+
+private:
+  bool busy_ = false;
+  bool canSend_ = false;
+};
+
+class AttachmentChip : public QWidget {
+public:
+  AttachmentChip(const QString &name, const QString &dataUrl, QWidget *parent = nullptr)
+      : QWidget(parent), name_(name)
+  {
+    setFixedHeight(26);
+    setToolTip(name);
+    const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
+    if (dataUrl.startsWith(QStringLiteral("data:")) && comma > 0) {
+      QImage image;
+      if (image.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) {
+        thumbnail_ = QPixmap::fromImage(image).scaled(16, 16, Qt::KeepAspectRatioByExpanding,
+                                                     Qt::SmoothTransformation);
+      }
+    }
+  }
+  std::function<void()> onRemove;
+  QSize sizeHint() const override
+  {
+    return QSize(qMin(200, QFontMetrics(uiFont(10.5)).horizontalAdvance(name_) + 40), 26);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgSubtle);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+    if (!thumbnail_.isNull()) {
+      QPainterPath clip;
+      clip.addRoundedRect(QRectF(6, 5, 16, 16), 4, 4);
+      painter.save();
+      painter.setClipPath(clip);
+      painter.drawPixmap(QRectF(6, 5, 16, 16), thumbnail_, thumbnail_.rect());
+      painter.restore();
+    } else {
+      paintIcon(painter, QStringLiteral("file"), QRectF(7, 7, 12, 12), t.textTertiary);
+    }
+    painter.setFont(uiFont(10.5));
+    painter.setPen(t.textSecondary);
+    const QRectF textRect(24, 0, width() - 44, height());
+    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                     QFontMetrics(uiFont(10.5)).elidedText(name_, Qt::ElideMiddle, int(textRect.width())));
+    paintIcon(painter, QStringLiteral("close"), QRectF(width() - 17, 8, 9, 9), t.textMuted);
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->position().x() > width() - 22 && onRemove) onRemove();
+  }
+
+private:
+  QString name_;
+  QPixmap thumbnail_;
+};
+
+} // namespace
+
+Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(compact)
+{
+  repaintOnThemeChange(this);
+  setAttribute(Qt::WA_Hover);
+
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(compact ? 12 : 13, compact ? 6 : 10, compact ? 10 : 13, compact ? 6 : 9);
+  layout->setSpacing(4);
+
+  attachmentHost_ = new QWidget(this);
+  auto *attachmentLayout = new QHBoxLayout(attachmentHost_);
+  attachmentLayout->setContentsMargins(0, 0, 0, 2);
+  attachmentLayout->setSpacing(6);
+  attachmentLayout->addStretch(1);
+  attachmentHost_->hide();
+  layout->addWidget(attachmentHost_);
+
+  auto *slash = new SlashMenu(this);
+  slash_ = slash;
+  slash->hide();
+  slash->onChosen = [this](const QString &command) { applyCommand(command); };
+  layout->addWidget(slash);
+
+  auto *input = new ComposerInput(this);
+  input_ = input;
+  input->setPlaceholderText(QStringLiteral("Describe what you want to build, fix, or understand…"));
+  input->setFont(uiFont(compact ? 13 : 14));
+  QPalette inputPalette = input->palette();
+  inputPalette.setColor(QPalette::Base, Qt::transparent);
+  inputPalette.setColor(QPalette::Text, theme().textPrimary);
+  inputPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
+  input->setPalette(inputPalette);
+  input->setMinimumHeight(compact ? 30 : 36);
+  input->setMaximumHeight(210);
+  layout->addWidget(input);
+
+  // .composer-stats line: speed pill, token pill, session total.
+  statsHost_ = new QWidget(this);
+  auto *statsLayout = new QHBoxLayout(statsHost_);
+  statsLayout->setContentsMargins(4, 0, 4, 5);
+  statsLayout->setSpacing(3);
+  statsLayout->addStretch(1);
+  statsHost_->hide();
+  layout->addWidget(statsHost_);
+
+  input->onKey = [this](QKeyEvent *event) {
+    auto *slash = static_cast<SlashMenu *>(slash_);
+    if (slash && slash->isVisible()) {
+      if (event->key() == Qt::Key_Down) { slash->moveSelection(1); return true; }
+      if (event->key() == Qt::Key_Up) { slash->moveSelection(-1); return true; }
+      if (event->key() == Qt::Key_Escape) { slash->hide(); return true; }
+      if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        applyCommand(slash->currentCommand());
+        return true;
+      }
+    }
+    if (event->key() == Qt::Key_V && (event->modifiers() & Qt::ShiftModifier)
+        && (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier))) {
+      pasteAsText_ = true;
+      return false;
+    }
+    if (event->key() != Qt::Key_Return && event->key() != Qt::Key_Enter) return false;
+    const bool mod = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
+    const bool shift = event->modifiers() & Qt::ShiftModifier;
+    const bool modToSend = sendKey_ == QStringLiteral("mod-enter");
+    const bool shouldSend = modToSend ? mod : (!shift && !mod);
+    if (shouldSend) {
+      submit();
+      return true;
+    }
+    return false;
+  };
+
+  input->onPasteData = [this](const QMimeData *data) { return addPasted(data); };
+
+  connect(input->document(), &QTextDocument::contentsChanged, this, [this] {
+    grow();
+    updateSend();
+    updateSlashMenu();
+  });
+  connect(input->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
+          this, [this] { grow(); });
+
+  auto *bar = new QHBoxLayout;
+  bar->setContentsMargins(0, 0, 0, 0);
+  bar->setSpacing(5);
+
+  attach_ = new IconButton(QStringLiteral("paperclip"), 14, this);
+  attach_->setFixedSize(26, 26);
+  attach_->setToolTip(QStringLiteral("Add files"));
+  connect(attach_, &QAbstractButton::clicked, this, &Composer::openAttachDialog);
+  bar->addWidget(attach_);
+
+  auto *access = new AccessChip(this);
+  accessChip_ = access;
+  access->onPressed = [this] { showAccessPopover(); };
+  bar->addWidget(access);
+
+  auto *mode = new ModeSwitch(this);
+  modeSwitchWidget_ = mode;
+  mode->onChanged = [this](const QString &value) {
+    mode_ = value;
+    emit modeChanged(value);
+  };
+  bar->addWidget(mode);
+
+  auto *model = new ModelChip(this);
+  modelChip_ = model;
+  model->onPressed = [this] { showModelPopover(); };
+  bar->addWidget(model);
+
+  bar->addStretch(1);
+
+  setAcceptDrops(true);
+
+  auto *send = new SendButton(this);
+  send_ = send;
+  connect(send, &QAbstractButton::clicked, this, [this] {
+    if (!input_->toPlainText().trimmed().isEmpty() || !attachments_.isEmpty()) submit();
+    else if (busy_) emit stopRequested();
+  });
+  bar->addWidget(send);
+
+  layout->addLayout(bar);
+  grow();
+  updateSend();
+}
+
+void Composer::grow()
+{
+  if (!input_) return;
+  const int minimum = compact_ ? 26 : 32;
+  const int viewportWidth = input_->viewport()->width();
+  if (viewportWidth <= 0) {
+    if (input_->height() != minimum) input_->setFixedHeight(minimum);
+    return;
+  }
+  // Deterministic greedy wrap count: document layout heights are stale
+  // before the first layout pass at a new width, which used to pin the
+  // composer at its 210px maximum.
+  const qreal avail = qMax(10.0, qreal(viewportWidth) - 2.0 * input_->document()->documentMargin());
+  const QFontMetricsF metrics(input_->font());
+  const qreal spaceWidth = metrics.horizontalAdvance(QLatin1Char(' '));
+  qreal content = 0;
+  for (QTextBlock block = input_->document()->begin(); block.isValid(); block = block.next()) {
+    const QString text = block.text();
+    if (text.isEmpty()) {
+      content += metrics.lineSpacing();
+      continue;
+    }
+    int lines = 1;
+    qreal current = 0;
+    for (const QString &piece : text.split(QLatin1Char(' '))) {
+      QString word = piece;
+      qreal wordWidth = metrics.horizontalAdvance(word);
+      if (current > 0 && current + spaceWidth + wordWidth <= avail) {
+        current += spaceWidth + wordWidth;
+        continue;
+      }
+      if (current > 0) {
+        ++lines;
+        current = 0;
+      }
+      while (wordWidth > avail) {
+        qreal take = 0;
+        int count = 0;
+        for (const QChar ch : word) {
+          const qreal cw = metrics.horizontalAdvance(QString(ch));
+          if (count > 0 && take + cw > avail) break;
+          take += cw;
+          ++count;
+        }
+        if (count == 0) count = 1;
+        ++lines;
+        word = word.mid(count);
+        if (word.isEmpty()) break;
+        wordWidth = metrics.horizontalAdvance(word);
+      }
+      current = wordWidth;
+    }
+    content += lines * metrics.lineSpacing();
+  }
+  const int wanted = qBound(minimum, int(content) + int(2.0 * input_->document()->documentMargin()), 210);
+  if (wanted == input_->height()) return;
+  input_->setFixedHeight(wanted);
+  input_->setVerticalScrollBarPolicy(wanted >= 210 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+}
+
+void Composer::updateSend()
+{
+  auto *send = static_cast<SendButton *>(send_);
+  const bool canSend = !input_->toPlainText().trimmed().isEmpty() || !attachments_.isEmpty();
+  send->setState(busy_, canSend);
+  send->setToolTip(busy_ ? (canSend ? QStringLiteral("Queue message") : QStringLiteral("Stop generating"))
+                        : QStringLiteral("Send"));
+}
+
+void Composer::submit()
+{
+  const QString raw = input_->toPlainText().trimmed();
+  if (raw.isEmpty() && attachments_.isEmpty()) {
+    if (busy_) emit stopRequested();
+    return;
+  }
+  if (raw.startsWith(QLatin1Char('/'))) {
+    const QString command = raw.section(QLatin1Char(' '), 0, 0);
+    const QString argument = raw.section(QLatin1Char(' '), 1).trimmed();
+    clear();
+    emit commandRequested(command, argument);
+    return;
+  }
+  QString content = raw;
+  QJsonArray files;
+  for (const QJsonValue &value : attachments_) {
+    const QJsonObject attachment = value.toObject();
+    const QString path = attachment.value(QStringLiteral("path")).toString();
+    const QString name = attachment.value(QStringLiteral("name")).toString();
+    const QString mime = attachment.value(QStringLiteral("mime")).toString();
+    const QString pastedText = attachment.value(QStringLiteral("text")).toString();
+    if (!pastedText.isEmpty()) {
+      files.append(QJsonObject{{QStringLiteral("name"), name},
+                               {QStringLiteral("mime"), QStringLiteral("text/plain")},
+                               {QStringLiteral("text"), pastedText}});
+      content += QStringLiteral("\n\n[Attached file: %1]\n```\n%2\n```").arg(name, pastedText);
+      continue;
+    }
+    if (mime.startsWith(QStringLiteral("image/"))) {
+      files.append(QJsonObject{{QStringLiteral("name"), name},
+                               {QStringLiteral("path"), path},
+                               {QStringLiteral("mime"), mime},
+                               {QStringLiteral("dataUrl"), attachment.value(QStringLiteral("dataUrl"))}});
+      continue;
+    }
+    files.append(QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("path"), path}});
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) {
+      const QByteArray data = file.read(200 * 1024);
+      if (!data.contains('\0')) {
+        content += QStringLiteral("\n\n[Attached file: %1]\n```\n%2\n```").arg(name, QString::fromUtf8(data));
+      } else {
+        content += QStringLiteral("\n\n[Attached binary file: %1 - not included]").arg(name);
+      }
+    }
+  }
+  emit submitted(content.trimmed(), mode_, files);
+  clear();
+}
+
+void Composer::clear()
+{
+  input_->clear();
+  attachments_ = QJsonArray();
+  auto *layout = qobject_cast<QHBoxLayout *>(attachmentHost_->layout());
+  if (layout) {
+    while (QLayoutItem *item = layout->takeAt(0)) {
+      if (QWidget *widget = item->widget()) widget->deleteLater();
+      delete item;
+    }
+    layout->addStretch(1);
+  }
+  attachmentHost_->hide();
+  if (accessPopover_) { accessPopover_->deleteLater(); accessPopover_ = nullptr; }
+  if (modelPopover_) { modelPopover_->deleteLater(); modelPopover_ = nullptr; }
+  grow();
+  updateSend();
+}
+
+QString Composer::text() const { return input_->toPlainText(); }
+
+void Composer::setText(const QString &text)
+{
+  input_->setPlainText(text);
+  input_->moveCursor(QTextCursor::End);
+}
+
+void Composer::focusInput()
+{
+  input_->setFocus(Qt::OtherFocusReason);
+}
+
+void Composer::setBusy(bool busy)
+{
+  busy_ = busy;
+  if (modeSwitchWidget_) static_cast<ModeSwitch *>(modeSwitchWidget_)->enabled = !busy;
+  updateSend();
+  update();
+}
+
+void Composer::setPlaceholder(const QString &text)
+{
+  input_->setPlaceholderText(text);
+}
+
+void Composer::setMode(const QString &mode)
+{
+  mode_ = mode == QStringLiteral("ask") ? QStringLiteral("ask") : QStringLiteral("agent");
+  if (modeSwitchWidget_) static_cast<ModeSwitch *>(modeSwitchWidget_)->setMode(mode_);
+}
+
+void Composer::setModelLabel(const QString &label, bool connected)
+{
+  modelLabel_ = label;
+  modelConnected_ = connected;
+  if (auto *chip = static_cast<ModelChip *>(modelChip_)) chip->setLabel(label, connected);
+}
+
+void Composer::addRecord(const QJsonObject &record)
+{
+  if (attachments_.size() >= 8) return;
+  const QString key = record.value(QStringLiteral("key")).toString();
+  for (const QJsonValue &value : attachments_) {
+    if (value.toObject().value(QStringLiteral("key")).toString() == key) return;
+  }
+  attachments_.append(record);
+  auto *chip = new AttachmentChip(record.value(QStringLiteral("name")).toString(),
+                                 record.value(QStringLiteral("dataUrl")).toString(),
+                                 attachmentHost_);
+  chip->onRemove = [this, key, chip] {
+    QJsonArray next;
+    for (const QJsonValue &value : attachments_) {
+      if (value.toObject().value(QStringLiteral("key")).toString() != key) next.append(value);
+    }
+    attachments_ = next;
+    chip->deleteLater();
+    if (attachments_.isEmpty()) attachmentHost_->hide();
+    updateSend();
+  };
+  auto *layout = qobject_cast<QHBoxLayout *>(attachmentHost_->layout());
+  if (layout) layout->insertWidget(layout->count() - 1, chip);
+  attachmentHost_->show();
+  updateSend();
+}
+
+void Composer::addAttachment(const QString &path)
+{
+  const QFileInfo info(path);
+  if (!info.exists() || info.isDir()) return;
+  QJsonObject record{{QStringLiteral("key"), path},
+                     {QStringLiteral("name"), info.fileName()},
+                     {QStringLiteral("path"), path}};
+  static const QStringList imageSuffixes{QStringLiteral("png"), QStringLiteral("jpg"),
+                                         QStringLiteral("jpeg"), QStringLiteral("webp"),
+                                         QStringLiteral("gif"), QStringLiteral("bmp")};
+  const QString suffix = info.suffix().toLower();
+  if (imageSuffixes.contains(suffix)) {
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly)) {
+      const QByteArray data = file.read(5 * 1024 * 1024);
+      const QString mime = suffix == QStringLiteral("png") ? QStringLiteral("image/png")
+          : suffix == QStringLiteral("gif") ? QStringLiteral("image/gif")
+          : suffix == QStringLiteral("webp") ? QStringLiteral("image/webp")
+          : suffix == QStringLiteral("bmp") ? QStringLiteral("image/bmp")
+                                            : QStringLiteral("image/jpeg");
+      record[QStringLiteral("mime")] = mime;
+      record[QStringLiteral("dataUrl")] = QStringLiteral("data:") + mime + QStringLiteral(";base64,")
+          + QString::fromLatin1(data.toBase64());
+    }
+  }
+  addRecord(record);
+}
+
+// composer.js onPaste: images become attachments; a plain-text paste above
+// 32 KiB becomes a text file attachment so a log dump does not flood the input.
+bool Composer::addPasted(const QMimeData *data)
+{
+  if (!data) return false;
+  if (pasteAsText_) {
+    pasteAsText_ = false;
+    return false; // fall through to the default inline paste
+  }
+  const QImage image = data->hasImage() ? qvariant_cast<QImage>(data->imageData()) : QImage();
+  if (!image.isNull()) {
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+    addRecord(QJsonObject{{QStringLiteral("key"), QStringLiteral("paste-") + stamp},
+                          {QStringLiteral("name"), QStringLiteral("pasted-image-%1.png").arg(stamp)},
+                          {QStringLiteral("mime"), QStringLiteral("image/png")},
+                          {QStringLiteral("dataUrl"),
+                           QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64())}});
+    return true;
+  }
+  const QString text = data->hasText() ? data->text() : QString();
+  if (!text.isEmpty() && text.toUtf8().size() >= 32 * 1024 && attachments_.size() < 8) {
+    QString name = QStringLiteral("pasted-text.txt");
+    int sequence = 2;
+    const auto taken = [this](const QString &candidate) {
+      for (const QJsonValue &value : attachments_) {
+        if (value.toObject().value(QStringLiteral("name")).toString().compare(candidate, Qt::CaseInsensitive) == 0)
+          return true;
+      }
+      return false;
+    };
+    while (taken(name)) name = QStringLiteral("pasted-text-%1.txt").arg(sequence++);
+    addRecord(QJsonObject{{QStringLiteral("key"), QStringLiteral("text-") + name},
+                          {QStringLiteral("name"), name},
+                          {QStringLiteral("mime"), QStringLiteral("text/plain")},
+                          {QStringLiteral("text"), text},
+                          {QStringLiteral("size"), text.toUtf8().size()}});
+    return true;
+  }
+  return false;
+}
+
+void Composer::addFiles(const QList<QUrl> &urls)
+{
+  for (const QUrl &url : urls) {
+    if (!url.isLocalFile()) continue;
+    addAttachment(url.toLocalFile());
+  }
+}
+
+void Composer::dragEnterEvent(QDragEnterEvent *event)
+{
+  if (event->mimeData()->hasUrls()) {
+    event->acceptProposedAction();
+    return;
+  }
+  QWidget::dragEnterEvent(event);
+}
+
+void Composer::dropEvent(QDropEvent *event)
+{
+  if (!event->mimeData()->hasUrls()) {
+    QWidget::dropEvent(event);
+    return;
+  }
+  addFiles(event->mimeData()->urls());
+  event->acceptProposedAction();
+}
+
+void Composer::setPermissions(bool read, bool write, bool commands)
+{
+  permissionRead_ = read;
+  permissionWrite_ = write;
+  permissionCommands_ = commands;
+  updateAccessLabel();
+}
+
+void Composer::updateAccessLabel()
+{
+  auto *access = static_cast<AccessChip *>(accessChip_);
+  if (!access) return;
+  access->read = permissionRead_;
+  access->write = permissionWrite_;
+  access->commands = permissionCommands_;
+  access->updateGeometry();
+  access->update();
+}
+
+void Composer::setModelOptions(const QStringList &models)
+{
+  modelOptions_ = models;
+}
+
+void Composer::setEngineState(const QString &engine, const QString &endpointModel,
+                              const QStringList &recentModels, const QString &claudeModel,
+                              const QString &opencodeModel, const QString &antigravityModel,
+                              bool hasClaudeKey, const QString &reasoningEffort)
+{
+  engineId_ = engine.isEmpty() ? QStringLiteral("local") : engine;
+  endpointModel_ = endpointModel;
+  recentModels_ = recentModels;
+  claudeModel_ = claudeModel;
+  opencodeModel_ = opencodeModel;
+  antigravityModel_ = antigravityModel;
+  hasClaudeKey_ = hasClaudeKey;
+  reasoningEffort_ = reasoningEffort.isEmpty() ? QStringLiteral("auto") : reasoningEffort;
+}
+
+void Composer::setDetectedModels(const QString &provider, const QStringList &models)
+{
+  detectedModels_.insert(provider, models);
+}
+
+void Composer::addEndpointModels(const QStringList &models)
+{
+  for (const QString &model : models) {
+    if (!model.isEmpty() && !endpointFetchedModels_.contains(model)) {
+      endpointFetchedModels_.append(model);
+    }
+  }
+}
+
+// composer.js updateStats: speed pill, usage pill, session total.
+void Composer::updateStats(const ComposerStats &stats)
+{
+  if (!statsHost_) return;
+  auto *layout = qobject_cast<QHBoxLayout *>(statsHost_->layout());
+  if (!layout) return;
+  while (layout->count() > 1) {
+    QLayoutItem *item = layout->takeAt(1);
+    if (QWidget *widget = item->widget()) widget->deleteLater();
+    delete item;
+  }
+
+  const QJsonObject &totals = stats.sessionUsage;
+  const qint64 total = qint64(totals.value(QStringLiteral("totalTokens")).toDouble());
+  const qint64 billedInput = qint64(totals.value(QStringLiteral("inputTokens")).toDouble())
+      + qint64(totals.value(QStringLiteral("cacheReadTokens")).toDouble())
+      + qint64(totals.value(QStringLiteral("cacheWriteTokens")).toDouble());
+  const bool hasCacheHit = billedInput > 0;
+  const int cacheHit = hasCacheHit
+      ? int(qMin<qint64>(100, qRound(double(totals.value(QStringLiteral("cacheReadTokens")).toDouble())
+                                         / double(billedInput) * 100.0)))
+      : 0;
+  const double speed = stats.liveSpeed > 0 ? stats.liveSpeed : stats.tokensPerSecond;
+  const qint64 usageTotal = (stats.live && stats.liveTokens > 0) ? stats.liveTokens : total;
+
+  if (!usageTotal && !stats.sessionTokens && speed <= 0) {
+    statsHost_->hide();
+    return;
+  }
+  statsHost_->show();
+
+  if (speed > 0) {
+    auto *pill = new StatPillButton(
+        QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1), stats.live, statsHost_);
+    pill->setToolTip(QStringLiteral("Output speed"));
+    connect(pill, &QAbstractButton::clicked, this, [this, pill, stats, speed] {
+      const QJsonObject &timing = stats.timing;
+      QVector<QPair<QString, QString>> rows{
+          {QStringLiteral("Output speed"), speed > 0 ? QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1) : QStringLiteral("n/a")},
+          {QStringLiteral("Last turn"),
+           timing.value(QStringLiteral("durationMs")).toDouble() > 0
+               ? formatStatsDuration(qint64(timing.value(QStringLiteral("durationMs")).toDouble()))
+               : QStringLiteral("n/a")},
+          {QStringLiteral("First token"),
+           timing.contains(QStringLiteral("ttftMs"))
+               ? formatStatsDuration(qint64(timing.value(QStringLiteral("ttftMs")).toDouble()))
+               : QStringLiteral("n/a")},
+          {QStringLiteral("Decode time"),
+           timing.value(QStringLiteral("decodeMs")).toDouble() > 0
+               ? formatStatsDuration(qint64(timing.value(QStringLiteral("decodeMs")).toDouble()))
+               : QStringLiteral("n/a")},
+          {QStringLiteral("Output tokens"),
+           formatExactTokens(qint64(stats.lastUsage.value(QStringLiteral("outputTokens")).toDouble()) > 0
+                                 ? qint64(stats.lastUsage.value(QStringLiteral("outputTokens")).toDouble())
+                                 : stats.liveTokens)},
+      };
+      showStatPopover(pill, QStringLiteral("Speed"), rows);
+    });
+    layout->addWidget(pill);
+  }
+  if (usageTotal > 0) {
+    const QString text = QStringLiteral("%1 tokens%2")
+                             .arg(formatTokens(usageTotal))
+                             .arg(hasCacheHit ? QStringLiteral(" · %1% cache").arg(cacheHit) : QString());
+    auto *pill = new StatPillButton(text, false, statsHost_);
+    pill->setToolTip(QStringLiteral("Token usage"));
+    connect(pill, &QAbstractButton::clicked, this, [this, pill, stats, totals, hasCacheHit, cacheHit, usageTotal] {
+      QVector<QPair<QString, QString>> rows{
+          {QStringLiteral("Cache hit"), hasCacheHit ? QStringLiteral("%1%").arg(cacheHit) : QStringLiteral("n/a")},
+          {QStringLiteral("Input"), formatExactTokens(qint64(totals.value(QStringLiteral("inputTokens")).toDouble()))},
+          {QStringLiteral("Cache read"), formatExactTokens(qint64(totals.value(QStringLiteral("cacheReadTokens")).toDouble()))},
+          {QStringLiteral("Cache write"), formatExactTokens(qint64(totals.value(QStringLiteral("cacheWriteTokens")).toDouble()))},
+          {QStringLiteral("Output"), formatExactTokens(qint64(totals.value(QStringLiteral("outputTokens")).toDouble()))},
+          {QStringLiteral("Total"), formatExactTokens(usageTotal)},
+      };
+      Q_UNUSED(stats);
+      showStatPopover(pill, QStringLiteral("Token usage"), rows);
+    });
+    layout->addWidget(pill);
+  }
+  if (stats.sessionTokens > 0 && stats.sessionTokens != usageTotal) {
+    auto *label = new QLabel(QStringLiteral("%1 this session").arg(formatTokens(stats.sessionTokens)),
+                             statsHost_);
+    label->setFont(uiFont(9.5));
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    label->setPalette(palette);
+    layout->addWidget(label);
+  }
+}
+
+void Composer::trackPopover(QWidget *card)
+{
+  if (QWidget *top = window()) top->installEventFilter(this);
+  Q_UNUSED(card);
+}
+
+void Composer::hidePopovers()
+{
+  pickerSearch_ = nullptr;
+  if (accessPopover_) {
+    accessPopover_->deleteLater();
+    accessPopover_ = nullptr;
+  }
+  if (modelPopover_) {
+    modelPopover_->deleteLater();
+    modelPopover_ = nullptr;
+  }
+  if (QWidget *top = window()) top->removeEventFilter(this);
+}
+
+bool Composer::eventFilter(QObject *watched, QEvent *event)
+{
+  // composer.js openModel: Ctrl+1..9 picks the Nth visible model row.
+  if (modelPopover_ && watched == pickerSearch_ && event->type() == QEvent::KeyPress) {
+    auto *key = static_cast<QKeyEvent *>(event);
+    const bool mod = key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
+    if (mod && key->key() >= Qt::Key_1 && key->key() <= Qt::Key_9) {
+      const int index = key->key() - Qt::Key_1;
+      if (index < pickerRows_.size()) {
+        const QPair<QString, QString> picked = pickerRows_[index];
+        hidePopovers();
+        emit providerModelSelected(picked.first, picked.second);
+        return true;
+      }
+    }
+  }
+  QWidget *open = accessPopover_ ? accessPopover_ : modelPopover_;
+  if (open && watched == window()) {
+    if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+      hidePopovers();
+      return true;
+    }
+    if (event->type() == QEvent::MouseButtonPress) {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->button() != Qt::LeftButton) return false;
+      const QPoint globalPress = mouse->globalPosition().toPoint();
+      const QRect popRect(open->mapToGlobal(QPoint(0, 0)), open->size());
+      // The chip that opened the popover toggles it itself; let its handler run.
+      const bool onChip = (accessChip_ && QRect(accessChip_->mapToGlobal(QPoint(0, 0)), accessChip_->size()).contains(globalPress))
+          || (modelChip_ && QRect(modelChip_->mapToGlobal(QPoint(0, 0)), modelChip_->size()).contains(globalPress));
+      if (!popRect.contains(globalPress) && !onChip) hidePopovers();
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void Composer::showAccessPopover()
+{
+  if (!accessChip_) return;
+  if (accessPopover_) {
+    hidePopovers();
+    return;
+  }
+  auto *card = new PopoverCard(this);
+  accessPopover_ = card;
+  trackPopover(card);
+  card->setFixedWidth(248);
+  auto *layout = new QVBoxLayout(card);
+  layout->setContentsMargins(9, 9, 9, 8);
+  layout->setSpacing(4);
+
+  auto *title = new QLabel(QStringLiteral("Access permissions"), card);
+  title->setFont(uiFont(10, QFont::DemiBold));
+  QPalette titlePalette;
+  titlePalette.setColor(QPalette::WindowText, theme().textTertiary);
+  title->setPalette(titlePalette);
+  layout->addWidget(title);
+
+  const auto row = [&](const QString &label, const QString &hintText, bool checked,
+                       std::function<void(bool)> changed) {
+    auto *widget = new QWidget(card);
+    auto *widgetLayout = new QHBoxLayout(widget);
+    widgetLayout->setContentsMargins(2, 3, 2, 3);
+    widgetLayout->setSpacing(8);
+    auto *copy = new QWidget(widget);
+    auto *copyLayout = new QVBoxLayout(copy);
+    copyLayout->setContentsMargins(0, 0, 0, 0);
+    copyLayout->setSpacing(0);
+    auto *name = new QLabel(label, copy);
+    name->setFont(uiFont(11, QFont::DemiBold));
+    QPalette namePalette;
+    namePalette.setColor(QPalette::WindowText, theme().textPrimary);
+    name->setPalette(namePalette);
+    auto *detail = new QLabel(hintText, copy);
+    detail->setFont(uiFont(9.5));
+    QPalette detailPalette;
+    detailPalette.setColor(QPalette::WindowText, theme().textMuted);
+    detail->setPalette(detailPalette);
+    copyLayout->addWidget(name);
+    copyLayout->addWidget(detail);
+    auto *box = new QCheckBox(widget);
+    box->setChecked(checked);
+    QObject::connect(box, &QCheckBox::toggled, card, [changed](bool value) { changed(value); });
+    widgetLayout->addWidget(copy, 1);
+    widgetLayout->addWidget(box);
+    layout->addWidget(widget);
+  };
+  row(QStringLiteral("Read project files"), QStringLiteral("List and read files for context"),
+      permissionRead_, [this](bool value) {
+        permissionRead_ = value;
+        updateAccessLabel();
+        emit permissionsChanged(permissionRead_, permissionWrite_, permissionCommands_);
+      });
+  row(QStringLiteral("Edit files"), QStringLiteral("Create and modify files, with diffs"),
+      permissionWrite_, [this](bool value) {
+        permissionWrite_ = value;
+        updateAccessLabel();
+        emit permissionsChanged(permissionRead_, permissionWrite_, permissionCommands_);
+      });
+  row(QStringLiteral("Run commands"), QStringLiteral("Execute shell commands in the project"),
+      permissionCommands_, [this](bool value) {
+        permissionCommands_ = value;
+        updateAccessLabel();
+        emit permissionsChanged(permissionRead_, permissionWrite_, permissionCommands_);
+      });
+
+  auto *separator = new QWidget(card);
+  separator->setFixedHeight(1);
+  separator->setAutoFillBackground(true);
+  QPalette linePalette = separator->palette();
+  linePalette.setColor(QPalette::Window, theme().borderTertiary);
+  separator->setPalette(linePalette);
+  layout->addWidget(separator);
+
+  auto *manage = new QPushButton(QStringLiteral("All settings…"), card);
+  manage->setFlat(true);
+  manage->setCursor(Qt::PointingHandCursor);
+  manage->setFont(uiFont(11));
+  connect(manage, &QPushButton::clicked, this, [this] {
+    if (accessPopover_) { accessPopover_->deleteLater(); accessPopover_ = nullptr; }
+    emit settingsRequested();
+  });
+  layout->addWidget(manage);
+
+  card->adjustSize();
+  const QPoint anchor = accessChip_->mapToGlobal(QPoint(0, 0));
+  const QRect avail = screenAvailable(anchor);
+  const int x = qBound(avail.left() + 4, anchor.x(), qMax(avail.left() + 4, avail.right() - card->width() - 4));
+  int y = anchor.y() - card->height() - 6;
+  if (y < avail.top()) y = anchor.y() + accessChip_->height() + 6;
+  card->move(x, y);
+  card->show();
+  card->raise();
+}
+
+// composer.js openModel: recent models for this endpoint plus a reasoning
+// level. Choosing a row switches the model for the next request.
+namespace {
+
+// .mp-row / .mp-level painted row button (hover + active washes).
+class PickerRowButton : public QAbstractButton {
+public:
+  explicit PickerRowButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  bool activeRow = false;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    const Theme &t = theme();
+    if (activeRow) {
+      QPainter painter(this);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.fillSecondary);
+      painter.drawRoundedRect(rect(), 6, 6);
+    } else if (underMouse() && isEnabled()) {
+      QPainter painter(this);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 6, 6);
+    }
+  }
+};
+
+QLabel *pickerLabel(const QString &text, double size, const QColor &color, QWidget *parent,
+                    QFont::Weight weight = QFont::Normal)
+{
+  auto *label = new QLabel(text, parent);
+  label->setFont(uiFont(size, weight));
+  QPalette palette;
+  palette.setColor(QPalette::WindowText, color);
+  label->setPalette(palette);
+  return label;
+}
+
+} // namespace
+
+// composer.js openModel: provider rail + searchable grouped models +
+// reasoning side panel + settings footer.
+void Composer::showModelPopover()
+{
+  if (!modelChip_) return;
+  if (modelPopover_) {
+    hidePopovers();
+    return;
+  }
+  emit modelPickerOpened();
+
+  auto *card = new PopoverCard(this);
+  modelPopover_ = card;
+  trackPopover(card);
+  card->setFixedWidth(qMin(560, qMax(320, width() - 16)));
+  auto *root = new QVBoxLayout(card);
+  root->setContentsMargins(0, 0, 0, 0);
+  root->setSpacing(0);
+
+  auto *bodyRow = new QWidget(card);
+  auto *bodyLayout = new QHBoxLayout(bodyRow);
+  bodyLayout->setContentsMargins(0, 0, 0, 0);
+  bodyLayout->setSpacing(0);
+  root->addWidget(bodyRow);
+
+  // Provider rail.
+  auto *rail = new QWidget(bodyRow);
+  rail->setFixedWidth(38);
+  auto *railLayout = new QVBoxLayout(rail);
+  railLayout->setContentsMargins(0, 8, 0, 8);
+  railLayout->setSpacing(2);
+  railLayout->addStretch(1);
+  struct RailEntry { QString id; QString icon; QString label; };
+  const QVector<RailEntry> railEntries{
+      {QStringLiteral("all"), QStringLiteral("grid"), QStringLiteral("All providers")},
+      {QStringLiteral("endpoint"), QStringLiteral("code"), QStringLiteral("Endpoint")},
+      {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent")},
+      {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode")},
+      {QStringLiteral("antigravity"), QStringLiteral("antigravity"), QStringLiteral("Antigravity")},
+  };
+  QHash<QString, IconButton *> railButtons;
+  for (const auto &entry : railEntries) {
+    auto *button = new IconButton(entry.icon, 13, rail);
+    button->setFixedSize(26, 26);
+    button->setRadius(13);
+    button->setToolTip(entry.label);
+    button->setActive(entry.id == QStringLiteral("all"));
+    railButtons.insert(entry.id, button);
+    railLayout->addWidget(button, 0, Qt::AlignHCenter);
+  }
+  railLayout->addStretch(1);
+  bodyLayout->addWidget(rail);
+
+  // Main column: search + list.
+  auto *mainCol = new QWidget(bodyRow);
+  auto *mainLayout = new QVBoxLayout(mainCol);
+  mainLayout->setContentsMargins(0, 0, 0, 0);
+  mainLayout->setSpacing(0);
+  auto *searchRow = new QWidget(mainCol);
+  auto *searchLayout = new QHBoxLayout(searchRow);
+  searchLayout->setContentsMargins(10, 8, 10, 8);
+  searchLayout->setSpacing(6);
+  auto *searchIcon = new QLabel(searchRow);
+  searchIcon->setPixmap(iconPixmap(QStringLiteral("search"), 12, theme().textTertiary, devicePixelRatioF()));
+  searchLayout->addWidget(searchIcon);
+  auto *search = new QLineEdit(searchRow);
+  pickerSearch_ = search;
+  search->setFrame(false);
+  search->setFont(uiFont(12));
+  search->setPlaceholderText(QStringLiteral("Search models..."));
+  search->installEventFilter(this);
+  {
+    QPalette searchPalette = search->palette();
+    searchPalette.setColor(QPalette::Base, Qt::transparent);
+    searchPalette.setColor(QPalette::Text, theme().textPrimary);
+    searchPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
+    searchPalette.setColor(QPalette::Highlight, theme().selection);
+    searchPalette.setColor(QPalette::HighlightedText, theme().textPrimary);
+    search->setPalette(searchPalette);
+  }
+  searchLayout->addWidget(search, 1);
+  mainLayout->addWidget(searchRow);
+  auto *searchDivider = new QFrame(mainCol);
+  searchDivider->setFrameShape(QFrame::HLine);
+  searchDivider->setFixedHeight(1);
+  searchDivider->setAutoFillBackground(true);
+  searchDivider->setPalette(paletteWithColor(theme().borderTertiary));
+  mainLayout->addWidget(searchDivider);
+
+  auto *listScroll = new QScrollArea(mainCol);
+  listScroll->setFrameShape(QFrame::NoFrame);
+  listScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  listScroll->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+  listScroll->setWidgetResizable(true);
+  listScroll->setMaximumHeight(300);
+  listScroll->setBackgroundRole(QPalette::Window);
+  auto *listHost = new QWidget;
+  auto *listLayout = new QVBoxLayout(listHost);
+  listLayout->setContentsMargins(4, 4, 4, 4);
+  listLayout->setSpacing(1);
+  listLayout->addStretch(1);
+  listScroll->setWidget(listHost);
+  mainLayout->addWidget(listScroll);
+  bodyLayout->addWidget(mainCol, 1);
+
+  // Reasoning side.
+  auto *side = new QWidget(bodyRow);
+  side->setFixedWidth(195);
+  auto *sideLayout = new QVBoxLayout(side);
+  sideLayout->setContentsMargins(10, 10, 10, 10);
+  sideLayout->setSpacing(6);
+  auto *sideTitle = pickerLabel(QStringLiteral("REASONING"), 10, theme().textTertiary, side, QFont::DemiBold);
+  auto *sideModel = pickerLabel(QString(), 11, theme().textPrimary, side, QFont::Medium);
+  sideModel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  sideLayout->addWidget(sideTitle);
+  sideLayout->addWidget(sideModel);
+  auto *levelsHost = new QWidget(side);
+  auto *levelsLayout = new QVBoxLayout(levelsHost);
+  levelsLayout->setContentsMargins(0, 0, 0, 0);
+  levelsLayout->setSpacing(2);
+  sideLayout->addWidget(levelsHost);
+  auto *sideHint = new QLabel(
+      QStringLiteral("Sent as <span style='font-family:monospace'>reasoning_effort</span> when the model supports it."),
+      side);
+  sideHint->setFont(uiFont(10));
+  sideHint->setWordWrap(true);
+  {
+    QPalette hintPalette;
+    hintPalette.setColor(QPalette::WindowText, theme().textMuted);
+    sideHint->setPalette(hintPalette);
+  }
+  sideLayout->addStretch(1);
+  sideLayout->addWidget(sideHint);
+  auto *sideNoteLine = new QFrame(side);
+  sideNoteLine->setFrameShape(QFrame::HLine);
+  sideNoteLine->setFixedHeight(1);
+  sideNoteLine->setAutoFillBackground(true);
+  sideNoteLine->setPalette(paletteWithColor(theme().borderTertiary));
+  sideLayout->addWidget(sideNoteLine);
+  auto *sideNote = pickerLabel(
+      QStringLiteral("Endpoint, Claude Agent, OpenCode and Antigravity are all available as agent engines."),
+      9.5, theme().textMuted, side);
+  sideNote->setWordWrap(true);
+  sideLayout->addWidget(sideNote);
+  bodyLayout->addWidget(side);
+
+  // Footer.
+  auto *foot = new QWidget(card);
+  auto *footLayout = new QHBoxLayout(foot);
+  footLayout->setContentsMargins(8, 6, 8, 6);
+  footLayout->setSpacing(10);
+  auto *footDivider = new QFrame(card);
+  footDivider->setFrameShape(QFrame::HLine);
+  footDivider->setFixedHeight(1);
+  footDivider->setAutoFillBackground(true);
+  footDivider->setPalette(paletteWithColor(theme().borderTertiary));
+  root->addWidget(footDivider);
+  auto *accessHost = new QWidget(foot);
+  auto *accessLayout = new QHBoxLayout(accessHost);
+  accessLayout->setContentsMargins(0, 0, 0, 0);
+  accessLayout->setSpacing(5);
+  auto *shield = new QLabel(accessHost);
+  shield->setPixmap(iconPixmap(QStringLiteral("shield"), 11, theme().textTertiary, devicePixelRatioF()));
+  accessLayout->addWidget(shield);
+  accessLayout->addWidget(pickerLabel(QStringLiteral("Access from the composer"), 10, theme().textTertiary, accessHost));
+  footLayout->addWidget(accessHost);
+  footLayout->addStretch(1);
+  auto *manage = new QPushButton(foot);
+  manage->setFlat(true);
+  manage->setCursor(Qt::PointingHandCursor);
+  manage->setFixedHeight(22);
+  auto *manageLayout = new QHBoxLayout(manage);
+  manageLayout->setContentsMargins(7, 0, 7, 0);
+  manageLayout->setSpacing(5);
+  auto *manageIcon = new QLabel(manage);
+  manageIcon->setPixmap(iconPixmap(QStringLiteral("sliders"), 12, theme().textTertiary, devicePixelRatioF()));
+  manageLayout->addWidget(manageIcon);
+  manageLayout->addWidget(pickerLabel(QStringLiteral("Model settings"), 10.5, theme().textTertiary, manage));
+  connect(manage, &QPushButton::clicked, this, [this] {
+    hidePopovers();
+    emit modelSettingsRequested();
+  });
+  footLayout->addWidget(manage);
+  root->addWidget(foot);
+  root->addWidget(bodyRow);
+  // Move the foot below the body row (it was appended after bodyRow logically
+  // by construction order; enforce visual order).
+  root->removeWidget(foot);
+  root->removeWidget(footDivider);
+  root->addWidget(footDivider);
+  root->addWidget(foot);
+
+  const auto currentKey = [this] {
+    if (engineId_ == QStringLiteral("claude")) return QStringLiteral("claude:") + claudeModel_;
+    if (engineId_ == QStringLiteral("opencode")) return QStringLiteral("opencode:") + opencodeModel_;
+    if (engineId_ == QStringLiteral("antigravity")) return QStringLiteral("antigravity:") + antigravityModel_;
+    return QStringLiteral("endpoint:") + endpointModel_;
+  };
+  pickerSelected_ = currentKey();
+  pickerFilter_ = QStringLiteral("all");
+
+  struct Group {
+    QString id;
+    QString label;
+    QString note;
+    QStringList models;
+  };
+  const auto buildGroups = [this] {
+    QVector<Group> groups;
+    QStringList endpointModels;
+    const auto addUnique = [&endpointModels](const QString &model) {
+      if (!model.isEmpty() && !endpointModels.contains(model)) endpointModels.append(model);
+    };
+    addUnique(endpointModel_);
+    for (const QString &model : recentModels_) addUnique(model);
+    for (const QString &model : endpointFetchedModels_) addUnique(model);
+    for (const QString &model : {QStringLiteral("gpt-4o-mini"), QStringLiteral("gpt-4o"),
+                                  QStringLiteral("gpt-4.1-mini"), QStringLiteral("claude-sonnet-4"),
+                                  QStringLiteral("claude-3-5-haiku"), QStringLiteral("qwen2.5-coder-32b-instruct"),
+                                  QStringLiteral("deepseek-chat")}) {
+      addUnique(model);
+    }
+    groups.append({QStringLiteral("endpoint"), QStringLiteral("This endpoint"), QString(), endpointModels});
+    groups.append({QStringLiteral("claude"),
+                   QStringLiteral("Claude Agent") + (hasClaudeKey_ ? QString() : QStringLiteral(" · key required")),
+                   QString(),
+                   {QStringLiteral("claude-sonnet-4-5"), QStringLiteral("claude-opus-4-5"),
+                    QStringLiteral("claude-haiku-4-5")}});
+    const QStringList opencodeModels = detectedModels_.value(QStringLiteral("opencode"));
+    groups.append({QStringLiteral("opencode"), QStringLiteral("OpenCode"), QString(), opencodeModels});
+    const QStringList antigravityModels = detectedModels_.value(QStringLiteral("antigravity"));
+    groups.append({QStringLiteral("antigravity"), QStringLiteral("Antigravity"),
+                   antigravityModels.isEmpty()
+                       ? QStringLiteral("The Antigravity CLI was not detected on this machine.")
+                       : QString(),
+                   antigravityModels});
+    return groups;
+  };
+
+  auto renderList = [this, listLayout, listHost, search, currentKey, buildGroups]() mutable {
+    while (listLayout->count() > 1) {
+      QLayoutItem *item = listLayout->takeAt(0);
+      if (QWidget *widget = item->widget()) widget->deleteLater();
+      delete item;
+    }
+    pickerRows_.clear();
+    const QString term = search->text().trimmed().toLower();
+    const QString current = currentKey();
+    const QString &selected = pickerSelected_;
+    const QString chosen = selected.contains(QLatin1Char(':')) ? selected : QStringLiteral("endpoint:") + selected;
+    int index = 0;
+    bool anyVisible = false;
+    for (const Group &group : buildGroups()) {
+      if (pickerFilter_ != QStringLiteral("all") && group.id != pickerFilter_) continue;
+      QStringList visible;
+      for (const QString &model : group.models) {
+        if (term.isEmpty() || (group.id + QLatin1Char(':') + model).toLower().contains(term)
+            || model.toLower().contains(term)) {
+          visible.append(model);
+        }
+      }
+      if (visible.isEmpty()) {
+        if (!group.note.isEmpty()) {
+          auto *host = new QWidget(listHost);
+          auto *hostLayout = new QVBoxLayout(host);
+          hostLayout->setContentsMargins(8, 4, 8, 3);
+          hostLayout->addWidget(pickerLabel(group.label.toUpper(), 9.5, theme().textMuted, host, QFont::DemiBold));
+          auto *note = pickerLabel(group.note, 10.5, theme().textTertiary, host);
+          note->setWordWrap(true);
+          hostLayout->addWidget(note);
+          listLayout->insertWidget(listLayout->count() - 1, host);
+          anyVisible = true;
+        }
+        continue;
+      }
+      anyVisible = true;
+      auto *groupLabel = pickerLabel(group.label.toUpper(), 9.5, theme().textMuted, listHost, QFont::DemiBold);
+      groupLabel->setContentsMargins(8, 4, 8, 3);
+      listLayout->insertWidget(listLayout->count() - 1, groupLabel);
+      for (const QString &model : visible) {
+        const QString key = group.id + QLatin1Char(':') + model;
+        auto *row = new PickerRowButton(listHost);
+        row->setFixedHeight(30);
+        row->activeRow = key == chosen;
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(8, 0, 8, 0);
+        rowLayout->setSpacing(8);
+        QString iconName = QStringLiteral("code");
+        if (group.id == QStringLiteral("claude")) iconName = QStringLiteral("claude");
+        else if (group.id == QStringLiteral("opencode")) iconName = QStringLiteral("opencode");
+        else if (group.id == QStringLiteral("antigravity")) iconName = QStringLiteral("antigravity");
+        else if (QRegularExpression(QStringLiteral("claude"), QRegularExpression::CaseInsensitiveOption).match(model).hasMatch()) iconName = QStringLiteral("claude");
+        else if (QRegularExpression(QStringLiteral("gpt|^o[1-9]|reason"), QRegularExpression::CaseInsensitiveOption).match(model).hasMatch()) iconName = QStringLiteral("openai");
+        auto *icon = new QLabel(row);
+        icon->setPixmap(iconPixmap(iconName, 13, theme().textTertiary, devicePixelRatioF()));
+        rowLayout->addWidget(icon);
+        auto *name = pickerLabel(model, 12, key == chosen ? theme().textPrimary : theme().textSecondary, row);
+        name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        rowLayout->addWidget(name, 1);
+        if (key == current) {
+          rowLayout->addWidget(pickerLabel(QStringLiteral("current"), 9, theme().accent, row, QFont::Bold));
+        }
+        if (index < 9) {
+          rowLayout->addWidget(pickerLabel(QStringLiteral("Ctrl+%1").arg(index + 1), 9.5, theme().textMuted, row));
+        }
+        ++index;
+        pickerRows_.append({group.id, model});
+        connect(row, &QAbstractButton::clicked, this, [this, group, model] {
+          pickerSelected_ = group.id + QLatin1Char(':') + model;
+          hidePopovers();
+          emit providerModelSelected(group.id, model);
+        });
+        listLayout->insertWidget(listLayout->count() - 1, row);
+      }
+    }
+    if (!anyVisible) {
+      auto *empty = pickerLabel(QStringLiteral("No matching models"), 11, theme().textTertiary, listHost);
+      empty->setAlignment(Qt::AlignCenter);
+      listLayout->insertWidget(listLayout->count() - 1, empty);
+    }
+  };
+
+  // Shared holder: level buttons outlive this stack frame, so the recursive
+  // std::function must not reference a local by reference.
+  auto renderReasoning = std::make_shared<std::function<void()>>();
+  *renderReasoning = [this, levelsLayout, levelsHost, sideModel, renderReasoning]() mutable {
+    const QString &selected = pickerSelected_;
+    const bool isEndpoint = !selected.contains(QLatin1Char(':')) || selected.startsWith(QStringLiteral("endpoint:"));
+    sideModel->setText(selected.mid(selected.indexOf(QLatin1Char(':')) + 1));
+    while (levelsLayout->count() > 0) {
+      QLayoutItem *item = levelsLayout->takeAt(0);
+      if (QWidget *widget = item->widget()) widget->deleteLater();
+      delete item;
+    }
+    const QVector<QPair<QString, QString>> levels{
+        {QStringLiteral("auto"), QStringLiteral("Auto")},
+        {QStringLiteral("low"), QStringLiteral("Low")},
+        {QStringLiteral("medium"), QStringLiteral("Medium")},
+        {QStringLiteral("high"), QStringLiteral("High")},
+    };
+    for (const auto &level : levels) {
+      auto *button = new PickerRowButton(levelsHost);
+      button->setFixedHeight(26);
+      button->setEnabled(isEndpoint);
+      button->activeRow = reasoningEffort_ == level.first;
+      auto *buttonLayout = new QHBoxLayout(button);
+      buttonLayout->setContentsMargins(7, 0, 7, 0);
+      buttonLayout->setSpacing(6);
+      buttonLayout->addWidget(pickerLabel(level.second, 12,
+                                           button->activeRow ? theme().textPrimary : theme().textSecondary, button));
+      buttonLayout->addStretch(1);
+      if (level.first == QStringLiteral("auto")) {
+        buttonLayout->addWidget(pickerLabel(QStringLiteral("Default"), 9.5, theme().textMuted, button));
+      }
+      connect(button, &QAbstractButton::clicked, this, [this, level, renderReasoning]() mutable {
+        reasoningEffort_ = level.first;
+        emit reasoningChanged(level.first);
+        (*renderReasoning)();
+      });
+      levelsLayout->addWidget(button);
+    }
+  };
+
+  for (auto it = railButtons.constBegin(); it != railButtons.constEnd(); ++it) {
+    const QString id = it.key();
+    connect(it.value(), &QAbstractButton::clicked, this, [this, id, railButtons, renderList]() mutable {
+      pickerFilter_ = id;
+      for (auto other = railButtons.constBegin(); other != railButtons.constEnd(); ++other) {
+        other.value()->setActive(other.key() == id);
+      }
+      renderList();
+    });
+  }
+  connect(search, &QLineEdit::textChanged, this, [renderList](const QString &) mutable { renderList(); });
+
+  renderList();
+  (*renderReasoning)();
+
+  card->adjustSize();
+  const QPoint chipGlobal = modelChip_->mapToGlobal(QPoint(0, 0));
+  const QRect avail = screenAvailable(chipGlobal);
+  const int x = qBound(avail.left() + 4, chipGlobal.x(), qMax(avail.left() + 4, avail.right() - card->width() - 4));
+  int y = chipGlobal.y() - card->height() - 6;
+  if (y < avail.top()) y = chipGlobal.y() + modelChip_->height() + 6;
+  card->move(x, y);
+  card->show();
+  card->raise();
+  search->setFocus();
+}
+
+void Composer::resizeEvent(QResizeEvent *event)
+{
+  QWidget::resizeEvent(event);
+  // Rewrap when the width changes, then resize to the wrapped content.
+  grow();
+}
+
+void Composer::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+  const bool focused = input_ && input_->hasFocus();
+
+  // Soft focus ring, then the card itself.
+  if (focused) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.alpha(t.primary, 0.09));
+    painter.drawRoundedRect(bounds.adjusted(-3, -3, 3, 3), 17, 17);
+  }
+  painter.setPen(QPen(focused ? t.alpha(t.primary, 0.55) : t.border, 1));
+  painter.setBrush(t.bgContainer);
+  painter.drawRoundedRect(bounds, 14, 14);
+}
+
+void Composer::openAttachDialog()
+{
+  const QStringList files = QFileDialog::getOpenFileNames(
+      this, QStringLiteral("Attach files"), QString(),
+      QStringLiteral("All files (*);;Images (*.png *.jpg *.jpeg *.webp *.gif *.bmp)"));
+  for (const QString &file : files) addAttachment(file);
+}
+
+void Composer::updateSlashMenu()
+{
+  auto *slash = static_cast<SlashMenu *>(slash_);
+  if (!slash || !input_) return;
+  const QString text = input_->toPlainText();
+  if (!text.startsWith(QLatin1Char('/')) || QRegularExpression(QStringLiteral("\\s")).match(text).hasMatch()) {
+    slash->hide();
+    return;
+  }
+  const QString query = text.mid(1).toLower();
+  // composer.js SLASH_COMMANDS, in the same order.
+  const QVector<SlashMenu::Entry> all{
+      {QStringLiteral("/model"), QStringLiteral("Switch the model for this task")},
+      {QStringLiteral("/agent"), QStringLiteral("Agent mode: explore, edit files and run commands")},
+      {QStringLiteral("/ask"), QStringLiteral("Ask mode: read-only answers")},
+      {QStringLiteral("/compact"), QStringLiteral("Summarize and shrink this conversation")},
+      {QStringLiteral("/clear"), QStringLiteral("Clear this conversation")},
+      {QStringLiteral("/new"), QStringLiteral("Start a new task")},
+      {QStringLiteral("/goal"), QStringLiteral("Set or edit the task goal")},
+      {QStringLiteral("/pin"), QStringLiteral("Pin or unpin this task")},
+      {QStringLiteral("/rename"), QStringLiteral("Rename this task")},
+      {QStringLiteral("/files"), QStringLiteral("Toggle the project files panel")},
+      {QStringLiteral("/terminal"), QStringLiteral("Toggle the terminal")},
+      {QStringLiteral("/settings"), QStringLiteral("Open settings")},
+      {QStringLiteral("/theme"), QStringLiteral("Switch light or dark theme")},
+      {QStringLiteral("/usage"), QStringLiteral("Open the usage dashboard")},
+      {QStringLiteral("/help"), QStringLiteral("List the available commands")},
+  };
+  QVector<SlashMenu::Entry> filtered;
+  for (const SlashMenu::Entry &entry : all) {
+    if (entry.command.mid(1).toLower().startsWith(query) || entry.description.toLower().contains(query)) {
+      filtered.append(entry);
+    }
+  }
+  if (filtered.isEmpty()) {
+    slash->hide();
+    return;
+  }
+  slash->setEntries(filtered);
+  slash->show();
+}
+
+void Composer::applyCommand(const QString &command)
+{
+  if (!input_ || command.isEmpty()) return;
+  input_->clear();
+  if (slash_) slash_->hide();
+  grow();
+  updateSend();
+  if (command == QStringLiteral("/model")) {
+    showModelPopover();
+    return;
+  }
+  if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")) {
+    setMode(command.mid(1));
+    return;
+  }
+  emit commandRequested(command, QString());
+}
+
+} // namespace lazycoder

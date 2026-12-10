@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Qoder
+GenericName=Coding agent
+Comment=Agent workbench for human and AI software teams
+Exec=lazycoder %F
+Icon=lazycoder
+Terminal=false
+Categories=Development;IDE;
+MimeType=inode/directory;
+Keywords=coding;agent;ai;development;
+StartupWMClass=lazycoder
