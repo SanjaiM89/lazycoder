@@ -690,12 +690,17 @@ public:
     if (highlight) new ToolDiffHighlighter(document());
   }
 
+  void setMaxHeight(int maxHeight) { maxHeight_ = maxHeight; }
+
   void setLines(const QStringList &lines)
   {
     setPlainText(lines.join(QLatin1Char('\n')));
     const int docH = int(document()->size().height()) + 10;
-    setFixedHeight(qBound(24, docH, 256)); // T3 expanded body max-h-64
+    setFixedHeight(qBound(24, docH, maxHeight_)); // T3 expanded body max-h-64 unless uncapped
   }
+
+private:
+  int maxHeight_ = 256;
 };
 
 
@@ -814,9 +819,11 @@ public:
       auto *bodyLayout = new QVBoxLayout(bodyHost);
       bodyLayout->setContentsMargins(0, 0, 0, 0);
       bodyLayout->setSpacing(2);
-      const auto addDetail = [&bodyLayout, bodyHost](const QString &label, const QString &text) {
+      const auto addDetail = [&bodyLayout, bodyHost, &call](const QString &label, const QString &text) {
         bodyLayout->addWidget(makeTextLabel(label, 9.5, theme().textTertiary, bodyHost, QFont::DemiBold));
         auto *view = new ToolBodyView(false, bodyHost);
+        // Command output shows in full; other bodies keep the 256px cap.
+        if (toolActionKind(call.name) == ToolAction::Command) view->setMaxHeight(100000);
         view->setLines(text.split(QLatin1Char('\n')));
         bodyLayout->addWidget(view);
       };
