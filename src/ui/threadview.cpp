@@ -720,7 +720,7 @@ public:
     head_ = new QWidget(this);
     head_->installEventFilter(this);
     auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(2, 0, 2, 0);
+    headLayout->setContentsMargins(2, 2, 2, 2);
     headLayout->setSpacing(6);
 
     auto *kindIcon = new QLabel(head_);
@@ -876,102 +876,6 @@ private:
   QWidget *detailsBody_ = nullptr;
 };
 
-// T3 WorkGroupToggle row: summary icon + summarizeToolGroup sentence
-// ("Read 2 files and ran 1 command"). Folded by default - a failure keeps
-// the group open so the failed row stays visible. Single calls render as
-// plain rows with no head (see AssistantMessage::setMessage).
-class ToolGroupFinal : public QWidget {
-public:
-  ToolGroupFinal(const QVector<ToolCall> &tools, QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    bool hasFailure = false;
-    const QString summary = toolGroupSummary(tools, &hasFailure);
-    open_ = hasFailure;
-
-    head_ = new QWidget(this);
-    head_->setCursor(Qt::PointingHandCursor);
-    head_->installEventFilter(this);
-    auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(2, 0, 2, 0);
-    headLayout->setSpacing(6);
-    auto *kindIcon = new QLabel(head_);
-    kindIcon->setPixmap(iconPixmap(toolGroupSummaryIcon(tools), 16,
-                                   hasFailure ? theme().alpha(theme().danger, 0.4)
-                                              : theme().alpha(theme().textTertiary, 0.7),
-                                   devicePixelRatioF(), 1.9));
-    kindIcon->setFixedSize(24, 24);
-    kindIcon->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
-    labelFull_ = summary;
-    label_ = makeTextLabel(summary, 13, theme().textSecondary, head_);
-    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label_->setToolTip(summary);
-    label_->installEventFilter(this);
-    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
-    if (hasFailure) {
-      auto *x = new QLabel(head_);
-      x->setPixmap(iconPixmap(QStringLiteral("close"), 12, theme().alpha(theme().danger, 0.4),
-                              devicePixelRatioF(), 1.9));
-      x->setFixedSize(16, 16);
-      x->setAlignment(Qt::AlignCenter);
-      headLayout->addWidget(x, 0, Qt::AlignVCenter);
-    }
-    chevron_ = new QLabel(head_);
-    chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-                                   12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-    chevron_->setFixedSize(16, 16);
-    chevron_->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
-    layout->addWidget(head_);
-
-    body_ = new QWidget(this);
-    auto *bodyLayout = new QVBoxLayout(body_);
-    bodyLayout->setContentsMargins(0, 0, 0, 0);
-    bodyLayout->setSpacing(0);
-    for (const ToolCall &tool : tools) bodyLayout->addWidget(new ToolCardFinal(tool, body_));
-    body_->setVisible(open_);
-    layout->addWidget(body_);
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QWidget::resizeEvent(event);
-    if (label_ && label_->width() > 0) {
-      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
-    }
-  }
-
-  bool eventFilter(QObject *watched, QEvent *event) override
-  {
-    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
-      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
-    }
-    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
-      open_ = !open_;
-      body_->setVisible(open_);
-      chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-                                     12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-      updateGeometry();
-      return true;
-    }
-    return QWidget::eventFilter(watched, event);
-  }
-
-private:
-  QWidget *head_ = nullptr;
-  QWidget *body_ = nullptr;
-  QLabel *label_ = nullptr;
-  QLabel *chevron_ = nullptr;
-  QString labelFull_;
-  bool open_ = false;
-};
-
 // T3 reasoning entry row: brain icon + flattened preview line when
 // collapsed; expanding swaps the label to "Thought" and shows the full
 // markdown trace indented 28px (no border rail, no italic restyle).
@@ -987,7 +891,7 @@ public:
     head_ = new QWidget(this);
     head_->installEventFilter(this);
     auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(2, 0, 2, 0);
+    headLayout->setContentsMargins(2, 2, 2, 2);
     headLayout->setSpacing(6);
     auto *kindIcon = new QLabel(head_);
     kindIcon->setPixmap(iconPixmap(QStringLiteral("brain"), 16,
@@ -1075,6 +979,137 @@ private:
   QLabel *label_ = nullptr;
   QLabel *chevron_ = nullptr;
   QString text_;
+  bool open_ = false;
+};
+
+// One entry of a finished work run: a reasoning trace or a single tool call.
+struct WorkRowFinal {
+  bool reasoning = false;
+  QString text;
+  ToolCall tool;
+};
+
+// T3 finished work group (work-toggle row): consecutive reasoning/tool
+// entries with no assistant text between them fold behind one summary
+// toggle - summary icon + sentence ("Read 2 files and ran 1 command",
+// "Thought (\u00D7N)" for reasoning-only) - collapsed by default, open when
+// a call failed so the failure stays visible. Expanding reveals the
+// individual flat rows, each expandable as usual. A run of one entry
+// renders as a plain row with no head (see AssistantMessage::setMessage).
+class WorkGroupFinal : public QWidget {
+public:
+  WorkGroupFinal(const QVector<WorkRowFinal> &rows, QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    QVector<ToolCall> tools;
+    int reasoningCount = 0;
+    bool hasFailure = false;
+    for (const WorkRowFinal &row : rows) {
+      if (row.reasoning) {
+        ++reasoningCount;
+      } else {
+        tools.append(row.tool);
+        hasFailure = hasFailure || toolCallFailed(row.tool);
+      }
+    }
+    open_ = hasFailure;
+
+    QString summary;
+    QString icon;
+    if (!tools.isEmpty()) {
+      summary = toolGroupSummary(tools, &hasFailure);
+      icon = toolGroupSummaryIcon(tools);
+    } else {
+      summary = reasoningCount == 1
+          ? QStringLiteral("Thought")
+          : QStringLiteral("Thought (\u00D7%1)").arg(reasoningCount);
+      icon = QStringLiteral("brain");
+    }
+
+    head_ = new QWidget(this);
+    head_->setCursor(Qt::PointingHandCursor);
+    head_->installEventFilter(this);
+    auto *headLayout = new QHBoxLayout(head_);
+    headLayout->setContentsMargins(2, 2, 2, 2);
+    headLayout->setSpacing(6);
+    auto *kindIcon = new QLabel(head_);
+    kindIcon->setPixmap(iconPixmap(icon, 16,
+                                   hasFailure ? theme().alpha(theme().danger, 0.4)
+                                              : theme().alpha(theme().textTertiary, 0.7),
+                                   devicePixelRatioF(), 1.9));
+    kindIcon->setFixedSize(24, 24);
+    kindIcon->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
+    labelFull_ = summary;
+    label_ = makeTextLabel(summary, 13, theme().textSecondary, head_);
+    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    label_->setToolTip(summary);
+    label_->installEventFilter(this);
+    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
+    if (hasFailure) {
+      auto *x = new QLabel(head_);
+      x->setPixmap(iconPixmap(QStringLiteral("close"), 12, theme().alpha(theme().danger, 0.4),
+                              devicePixelRatioF(), 1.9));
+      x->setFixedSize(16, 16);
+      x->setAlignment(Qt::AlignCenter);
+      headLayout->addWidget(x, 0, Qt::AlignVCenter);
+    }
+    chevron_ = new QLabel(head_);
+    chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                                   12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+    chevron_->setFixedSize(16, 16);
+    chevron_->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
+    layout->addWidget(head_);
+
+    body_ = new QWidget(this);
+    auto *bodyLayout = new QVBoxLayout(body_);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+    for (const WorkRowFinal &row : rows) {
+      bodyLayout->addWidget(row.reasoning
+                                ? static_cast<QWidget *>(new ReasoningBlockFinal(row.text, body_))
+                                : static_cast<QWidget *>(new ToolCardFinal(row.tool, body_)));
+    }
+    body_->setVisible(open_);
+    layout->addWidget(body_);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    if (label_ && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
+      open_ = !open_;
+      body_->setVisible(open_);
+      chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                                     12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+      updateGeometry();
+      return true;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+private:
+  QWidget *head_ = nullptr;
+  QWidget *body_ = nullptr;
+  QLabel *label_ = nullptr;
+  QLabel *chevron_ = nullptr;
+  QString labelFull_;
   bool open_ = false;
 };
 
@@ -1670,22 +1705,40 @@ public:
     if (worked <= 0) worked = qint64(message.extra.value(QStringLiteral("workedMs")).toDouble());
     worked_->setElapsed(worked);
 
-    for (const MsgBlock &block : messageBlocksOf(message)) {
+    const QVector<MsgBlock> blocks = messageBlocksOf(message);
+    for (int bi = 0; bi < blocks.size();) {
+      const MsgBlock &block = blocks[bi];
       QWidget *node = nullptr;
-      if (block.type == QStringLiteral("text")) {
+      if (block.type == QStringLiteral("reasoning") || block.type == QStringLiteral("tools")) {
+        // T3 finished timeline: consecutive reasoning/tool entries with no
+        // assistant text between them form one work run. A run of one
+        // entry is a plain row; longer runs fold behind the summary
+        // toggle (WorkGroupFinal).
+        QVector<WorkRowFinal> run;
+        while (bi < blocks.size()
+               && (blocks[bi].type == QStringLiteral("reasoning") || blocks[bi].type == QStringLiteral("tools"))) {
+          if (blocks[bi].type == QStringLiteral("reasoning")) {
+            run.append({true, blocks[bi].text, ToolCall()});
+          } else {
+            for (const ToolCall &tool : blocks[bi].tools) run.append({false, {}, tool});
+          }
+          ++bi;
+        }
+        node = run.size() == 1
+            ? (run.first().reasoning
+                   ? static_cast<QWidget *>(new ReasoningBlockFinal(run.first().text, blocksHost_))
+                   : static_cast<QWidget *>(new ToolCardFinal(run.first().tool, blocksHost_)))
+            : static_cast<QWidget *>(new WorkGroupFinal(run, blocksHost_));
+      } else if (block.type == QStringLiteral("text")) {
         auto *view = new MarkdownView(blocksHost_);
         view->setMarkdown(block.text);
         node = view;
-      } else if (block.type == QStringLiteral("reasoning")) {
-        node = new ReasoningBlockFinal(block.text, blocksHost_);
+        ++bi;
       } else if (block.type == QStringLiteral("retry")) {
         node = new RetryNoteFinal(block.attempt, block.message, block.delayMs, blocksHost_);
-      } else if (block.type == QStringLiteral("tools")) {
-        // T3: a lone call is a plain row; only runs of calls fold behind
-        // the summary toggle row.
-        node = block.tools.size() == 1
-            ? static_cast<QWidget *>(new ToolCardFinal(block.tools.first(), blocksHost_))
-            : static_cast<QWidget *>(new ToolGroupFinal(block.tools, blocksHost_));
+        ++bi;
+      } else {
+        ++bi;
       }
       if (node) blocksLayout_->insertWidget(blocksLayout_->count() - 1, node);
     }
