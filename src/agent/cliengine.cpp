@@ -44,6 +44,9 @@ void CliEngine::start(const QString &commandTemplate, const QString &prompt,
   process_ = new QProcess(this);
   process_->setWorkingDirectory(workspace.isEmpty() ? QDir::currentPath() : workspace);
   process_->setProcessChannelMode(QProcess::MergedChannels);
+  // Prompt is shell-quoted into argv; give the command /dev/null stdin so
+  // CLIs that slurp piped stdin to EOF don't hang on Qt's open pipe.
+  process_->setStandardInputFile(QProcess::nullDevice());
 
   connect(process_, &QProcess::readyRead, this, [this] {
     const QString chunk = QString::fromUtf8(process_->readAll());

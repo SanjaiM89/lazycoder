@@ -96,6 +96,42 @@ private slots:
     QCOMPARE(tools.first().at(1).toString(), QStringLiteral("read"));
   }
 
+  void engineStdinIsAtEOF()
+  {
+    // Regression: real opencode drains stdin to EOF before its first event,
+    // and a QProcess stdin pipe is held open forever by default - CLI turns
+    // hung silently. The fake engine mimics that: it must see EOF at once
+    // (prompt arrives via argv, stdin is /dev/null) or this times out.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString script = dir.path() + QStringLiteral("/fake-opencode-stdin.sh");
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("#!/bin/sh\n"
+               "cat >/dev/null\n"
+               "cat <<'EOF'\n"
+               "{\"type\":\"text\",\"sessionID\":\"s1\",\"part\":{\"type\":\"text\",\"id\":\"p1\",\"text\":\"Hello\"}}\n"
+               "EOF\n");
+    file.close();
+    QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+    ExternalAgent agent;
+    QSignalSpy text(&agent, &ExternalAgent::textDelta);
+    QSignalSpy finished(&agent, &ExternalAgent::finished);
+    QSignalSpy failed(&agent, &ExternalAgent::failed);
+
+    ExternalAgent::Config config;
+    config.kind = ExternalAgent::OpenCode;
+    config.executable = script;
+    config.prompt = QStringLiteral("hi");
+    config.workspace = dir.path();
+    agent.start(config, {});
+
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() + failed.count() > 0, 5000);
+    QVERIFY2(failed.isEmpty(), "the fake engine must not report an error");
+    QVERIFY(!text.isEmpty());
+  }
+
   void readsClaudeStreamJsonFromAProcess()
   {
     QTemporaryDir dir;
