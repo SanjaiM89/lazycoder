@@ -23,6 +23,20 @@ class AcpAgent;
 class McpBridge;
 class McpManager;
 
+// Whether a CLI engine runs as an ACP agent hosted by this app (our loop:
+// the app's workspace/sandbox/permissions execute its file, terminal and
+// permission work, and the MCP bridge exposes this app's tools to it).
+// OpenCode is hosted only when an OpenCode API key is stored, because its
+// free usage belongs to the CLI running its own loop; Antigravity has no
+// key of its own here and follows the acpHost toggle alone. Engines that
+// are not hosted run as plain CLI adapters (`opencode run`, `agy …`).
+bool hostCliEngine(const QString &engine, bool acpHost, const QString &opencodeApiKey);
+
+// Goal tools reach an engine only through this app (local tool set or the
+// MCP bridge in hosted mode); plain CLI adapters declare a GOAL: marker
+// in their first reply line instead.
+bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &opencodeApiKey);
+
 struct ModelConfig {
   QString baseUrl;
   QString apiKey;
