@@ -95,6 +95,10 @@ struct AgentLoop::Turn {
   bool goalComplete = false; // reply carried a GOAL_COMPLETE marker line
   QString goalPrompt;
   int round = 0;
+  int depth = 0; // subagent delegation depth
+  int successfulTools = 0;
+  QString childRequestId; // running `task` delegation, if any
+  QString childSessionId;
   std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
   ChatClient *client = nullptr;
   std::unique_ptr<GoalMarkerGate> gate;
@@ -107,7 +111,7 @@ struct AgentLoop::Turn {
   // chat.js runAgent bookkeeping: merged usage, overflow retry, doom loop.
   QJsonObject usageBase;
   QJsonObject usageRound;
-  bool overflowRetried = false;
+  int overflowRetries = 0;
   double contextScale = 1.0;
   QString lastBatchSignature;
   int repeatCount = 0;
@@ -130,6 +134,9 @@ struct AgentLoop::PendingCompaction {
   QVector<Message> keep;
   QStringList facts;
   std::function<void(bool, int, bool)> done;
+  // Turns that arrived while this compaction runs; begun after it settles so
+  // the completion splice can never overwrite a just-stored user message.
+  QVector<std::function<void()>> waiters;
   ChatClient *client = nullptr;
   QString summary;
 };
@@ -194,6 +201,8 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
   if (session->hasGoal) {
     context.goal.hasGoal = true;
     context.goal.id = session->goal.id;
+    context.goal.revision = session->goal.revision;
+    context.goal.armed = armedGoals_.contains(sessionId);
     context.goal.objective = session->goal.objective;
     context.goal.phase = session->goal.phase;
     context.goal.roundsStarted = session->goal.roundsStarted;
@@ -201,9 +210,12 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     context.goal.blockedReason = session->goal.blockedReason;
     context.goal.completionSummary = session->goal.completionSummary;
   }
+  context.isDirectHuman = !sessionTurnIsGoalRound(sessionId);
+  context.goalBlockedAfterRounds = settings_->goalBlockedAfterRounds;
 
+  const bool directHuman = context.isDirectHuman;
   auto *watcher = new QFutureWatcher<ToolResult>(this);
-  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, sessionId, done] {
+  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, sessionId, done, directHuman] {
     const ToolResult result = watcher->result();
     watcher->deleteLater();
     if (result.data.contains(QStringLiteral("change"))) {
@@ -215,7 +227,7 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
                         change.value(QStringLiteral("after")).toString(), extra);
       emit sessionChanged(sessionId);
     }
-    applyGoalData(sessionId, result.data);
+    applyGoalData(sessionId, result.data, directHuman);
     done(result.output, result.ok);
   });
   watcher->setFuture(QtConcurrent::run([context, name, args] {
@@ -223,7 +235,28 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
   }));
 }
 
-void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data)
+void AgentLoop::setGoalArmed(const QString &sessionId, bool armed)
+{
+  if (armed)
+    armedGoals_.insert(sessionId);
+  else
+    armedGoals_.remove(sessionId);
+}
+
+bool AgentLoop::goalArmed(const QString &sessionId) const
+{
+  return armedGoals_.contains(sessionId);
+}
+
+bool AgentLoop::sessionTurnIsGoalRound(const QString &sessionId) const
+{
+  for (const auto &turn : turns_) {
+    if (turn->sessionId == sessionId && !turn->finalized) return turn->goalRound;
+  }
+  return false;
+}
+
+void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data, bool directHuman)
 {
   Session *session = store_->find(sessionId);
   if (!session) return;
@@ -236,6 +269,9 @@ void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data)
         goal.phase = QStringLiteral("active");
         store_->updateGoal(session->id, goal);
       }
+      // A goal born in a direct human turn is armed for auto-continuation;
+      // one born inside a continuation/subagent turn stays disarmed (DSH).
+      if (directHuman) armedGoals_.insert(sessionId);
       emit goalChanged(session->id);
     }
     return;
@@ -254,14 +290,23 @@ void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data)
       }
     } else if (action == QStringLiteral("resume")) {
       goal.phase = QStringLiteral("active");
+      goal.blockedCode.clear();
+      goal.blockedReason.clear();
+      if (directHuman) armedGoals_.insert(sessionId);
     } else if (action == QStringLiteral("pause")) {
       goal.phase = QStringLiteral("paused");
+      armedGoals_.remove(sessionId);
     } else if (action == QStringLiteral("complete")) {
       goal.phase = QStringLiteral("complete");
       goal.completionSummary = patch.value(QStringLiteral("reason")).toString().left(4000);
+      armedGoals_.remove(sessionId);
     } else if (action == QStringLiteral("blocked")) {
       goal.phase = QStringLiteral("blocked");
       goal.blockedReason = patch.value(QStringLiteral("reason")).toString().left(4000);
+      goal.blockedCode = goalBlockedCode(goal.blockedReason);
+      armedGoals_.remove(sessionId);
+    } else {
+      return;
     }
     store_->updateGoal(session->id, goal);
     emit goalChanged(session->id);
@@ -274,6 +319,7 @@ void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data)
     goal.completionSummary = data.value(QStringLiteral("goalComplete")).toObject()
                                  .value(QStringLiteral("summary")).toString().left(2000);
     store_->updateGoal(session->id, goal);
+    armedGoals_.remove(sessionId);
     emit goalChanged(session->id);
   }
 }
@@ -301,9 +347,19 @@ bool AgentLoop::start(const Request &request)
   Session *session = store_->find(request.sessionId);
   if (!session || isRunning(request.sessionId)) return false;
 
+  // A compaction for this session is already summarizing: queue behind it.
+  // Beginning now would store the user message, and the completion splice
+  // (snapshot taken earlier) would silently overwrite it.
+  if (auto pending = compactions_.value(request.sessionId)) {
+    pending->waiters.append([this, request] { beginTurn(request); });
+    return true;
+  }
+
   // Automatic compaction runs before the new message is stored, so the note
   // and the kept turns are what the thread shows for this turn (main.js).
-  if (!request.isRetry && shouldAutoCompact(session->messages)) {
+  // The threshold follows the effective model's provider-reported window,
+  // whatever engine runs the turn (local loop, OpenCode, Antigravity, ...).
+  if (!request.isRetry && shouldAutoCompact(session->messages, request.model.contextLimit)) {
     compactSession(request.sessionId, request.model, true,
                    [this, request](bool, int, bool) { beginTurn(request); });
     return true;
@@ -368,6 +424,14 @@ bool AgentLoop::beginTurn(const Request &request)
   turn->attachments = request.attachments;
   turn->goalRound = request.isGoalRound;
   turn->goalPrompt = request.goalPrompt;
+  turn->depth = request.depth;
+  // A human speaking in a goal session rearms auto-continuation (DSH: the
+  // human resume path). Nothing is armed at startup, so a restored active
+  // goal never continues until the user actually sends a message.
+  if (!request.isGoalRound && !request.isRetry && session->hasGoal
+      && session->goal.phase == QStringLiteral("active")) {
+    armedGoals_.insert(session->id);
+  }
   turn->messageId = uuid();
   turn->message.id = turn->messageId;
   turn->message.role = QStringLiteral("assistant");
@@ -509,10 +573,30 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
         {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))}};
     current->messages = QVector<Message>{note};
     current->messages += pending->keep;
+    // Prune bulk still riding in the kept span (DSH tool-result-pruner):
+    // oldest tool outputs collapse to a placeholder so they stop costing
+    // context on every future turn.
+    const int pruned = pruneOldToolOutputs(current->messages);
+    if (pruned > 0) {
+      current->messages.first().extra[QStringLiteral("compaction")] =
+          QJsonObject{{QStringLiteral("automatic"), QJsonValue(automatic)},
+                      {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
+                      {QStringLiteral("summarized"), QJsonValue(summarized)},
+                      {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))},
+                      {QStringLiteral("pruned"), QJsonValue(double(pruned))}};
+    }
+    // CLI/ACP engines resume their own server-side sessions; without a reset
+    // the compacted transcript would be cosmetic while the engine keeps its
+    // bloated history. Forgetting the ids makes the next engine turn start
+    // fresh from the compacted prefix (runExternalEngine/runAcpEngine).
+    resetEngineSessions(current);
     store_->save();
     emit sessionChanged(pending->sessionId);
     emit compactionFinished(pending->sessionId, automatic, pending->older.size(), summarized);
     if (pending->done) pending->done(true, pending->older.size(), summarized);
+    for (const auto &waiter : pending->waiters) {
+      if (waiter) waiter();
+    }
   };
 
   // Only a configured key produces a model summary (main.js `if (active.apiKey)`).
@@ -549,7 +633,8 @@ void AgentLoop::cancel(const QString &requestId)
   if (turn->cli) turn->cli->abort();
   if (turn->external) turn->external->abort();
   if (turn->acp) turn->acp->abort();
-  if (turn->acp) turn->acp->abort();
+  // Stopping a parent turn stops its running subagent too.
+  if (!turn->childRequestId.isEmpty()) cancel(turn->childRequestId);
 }
 
 void AgentLoop::cancelSession(const QString &sessionId)
@@ -655,9 +740,11 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   });
   connect(client, &ChatClient::contextOverflow, this, [this, turn](const QString &, const QString &message) {
     if (turn->finalized) return;
-    if (!turn->overflowRetried) {
-      // chat.js: retry once with a third of the transcript budget.
-      turn->overflowRetried = true;
+    // DSH overflow recovery: compact/shrink and retry, bounded
+    // (maxOverflowRetries=1 there; the extractive budget shrink here needs
+    // a couple of steps to reach small windows, so allow 3).
+    if (turn->overflowRetries < 3) {
+      turn->overflowRetries += 1;
       const double reduced = qMax(16000.0, 240000.0 * turn->contextScale / 3.0);
       turn->contextScale = reduced / 240000.0;
       turn->round = qMax(0, turn->round - 1);
@@ -693,6 +780,11 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   if (settings_->enableTools && turn->mode != QStringLiteral("ask") && session && session->hasGoal
       && session->goal.phase == QStringLiteral("active")) {
     tools.append(ToolRegistry::goalCompleteSchema());
+  }
+  // Subagent delegation (DSH/Kilo task tool): offered only while enabled and
+  // below the depth cap; the loop executes it as a child turn.
+  if (settings_->enableTools && settings_->subagents && turn->depth < settings_->subagentDepth) {
+    tools.append(ToolRegistry::taskSchema());
   }
   if (mcp_ && settings_->enableTools && turn->mode != QStringLiteral("ask")) {
     for (const McpTool &tool : mcp_->tools()) {
@@ -1241,7 +1333,9 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     for (ToolCall &call : turn->message.toolCalls) {
       if (call.id != id) continue;
       if (!input.isEmpty()) call.input = input;
-      call.output += outputDelta;
+      // ACP output is tail-capped at 8k; external deltas accumulated without
+      // bound and rode in every future prompt. Cap at the registry limit.
+      call.output = (call.output + outputDelta).right(240000);
       emit toolUpdated(turn->requestId, call);
       return;
     }
@@ -1379,6 +1473,8 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   if (session->hasGoal) {
     context.goal.hasGoal = true;
     context.goal.id = session->goal.id;
+    context.goal.revision = session->goal.revision;
+    context.goal.armed = armedGoals_.contains(session->id);
     context.goal.objective = session->goal.objective;
     context.goal.phase = session->goal.phase;
     context.goal.roundsStarted = session->goal.roundsStarted;
@@ -1386,6 +1482,9 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     context.goal.blockedReason = session->goal.blockedReason;
     context.goal.completionSummary = session->goal.completionSummary;
   }
+  context.isDirectHuman = !turn->goalRound && turn->depth == 0;
+  context.goalBlockedAfterRounds = settings_->goalBlockedAfterRounds;
+  context.subagentDepth = turn->depth;
   for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
     if (it.value().isString()) context.extraEnvironment.insert(it.key(), it.value().toString());
   }
@@ -1415,6 +1514,13 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     }
   }
 
+  // Subagent delegation runs as a nested child turn (depth-capped), never
+  // through the synchronous registry.
+  if (name == QStringLiteral("task")) {
+    handleTaskTool(turn, index);
+    return;
+  }
+
   // Tools coming from an external MCP server are asynchronous: the result
   // arrives on the manager's signal instead of the thread pool.
   if (mcp_ && mcp_->knows(name)) {
@@ -1429,6 +1535,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
         call.output = output;
         call.finishedAt = nowMs();
+        if (ok) turn->successfulTools += 1;
         emit toolFinished(turn->requestId, call);
       }
       persistAssistant(turn);
@@ -1451,6 +1558,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       call.status = result.ok ? QStringLiteral("done") : QStringLiteral("failed");
       call.output = result.output;
       call.finishedAt = nowMs();
+      if (result.ok) turn->successfulTools += 1;
       if (result.data.contains(QStringLiteral("change"))) {
         const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
         QJsonObject diff{{QStringLiteral("path"), change.value(QStringLiteral("path"))},
@@ -1483,7 +1591,107 @@ void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResul
     if (!created.id.isEmpty()) turn->changeIds.append(created.id);
     emit sessionChanged(turn->sessionId);
   }
-  applyGoalData(turn->sessionId, result.data);
+  applyGoalData(turn->sessionId, result.data, !turn->goalRound && turn->depth == 0);
+}
+
+void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text)
+{
+  if (index >= 0 && index < turn->message.toolCalls.size()) {
+    ToolCall &call = turn->message.toolCalls[index];
+    call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
+    call.output = text;
+    call.finishedAt = nowMs();
+    if (ok) turn->successfulTools += 1;
+    emit toolFinished(turn->requestId, call);
+  }
+  persistAssistant(turn);
+  executeNextTool(turn);
+}
+
+void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  const QString prompt = input.value(QStringLiteral("prompt")).toString().trimmed();
+  const QString description = input.value(QStringLiteral("description")).toString().trimmed();
+  const QString type = input.value(QStringLiteral("subagent_type")).toString(QStringLiteral("general"));
+  const QString resumeId = input.value(QStringLiteral("task_id")).toString();
+  const auto fail = [this, turn, index](const QString &message) { finishTaskTool(turn, index, false, message); };
+
+  if (!settings_->subagents) return fail(QStringLiteral("Subagents are disabled in Settings."));
+  if (turn->depth >= settings_->subagentDepth) {
+    return fail(QStringLiteral("Subagent depth limit reached (%1). This subagent cannot delegate further.")
+                    .arg(settings_->subagentDepth));
+  }
+  if (input.value(QStringLiteral("background")).toBool(false)) {
+    return fail(QStringLiteral("Background subagents are not supported; omit background to run in the foreground."));
+  }
+  if (prompt.isEmpty()) return fail(QStringLiteral("task requires a non-empty prompt."));
+
+  Session *parent = store_->find(turn->sessionId);
+  if (!parent) return fail(QStringLiteral("Parent task not found."));
+
+  QString childSessionId;
+  if (!resumeId.isEmpty()) {
+    Session *child = store_->find(resumeId);
+    if (!child || child->extra.value(QStringLiteral("subagentParent")).toString() != turn->sessionId) {
+      return fail(QStringLiteral("Cannot resume subagent %1: not a child of this task.").arg(resumeId));
+    }
+    childSessionId = resumeId;
+  } else {
+    Session &child = store_->create(description.isEmpty() ? QStringLiteral("Subagent") : description.left(60),
+                                    parent->workspace, type == QStringLiteral("explore")
+                                                           ? QStringLiteral("ask")
+                                                           : QStringLiteral("agent"));
+    child.extra[QStringLiteral("subagentParent")] = turn->sessionId;
+    child.archived = true; // hidden from the sidebar; result returns via the tool call
+    store_->save();
+    childSessionId = child.id;
+  }
+
+  Request child;
+  child.sessionId = childSessionId;
+  child.requestId = uuid();
+  child.content = prompt;
+  child.mode = type == QStringLiteral("explore") ? QStringLiteral("ask") : QStringLiteral("agent");
+  child.model = turn->model;
+  child.depth = turn->depth + 1;
+  turn->childRequestId = child.requestId;
+  turn->childSessionId = childSessionId;
+
+  const QString childRequestId = child.requestId;
+  connect(this, &AgentLoop::turnFinished, this, [this, turn, index, childRequestId](const QString &, const QString &requestId) {
+    if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
+    turn->childRequestId.clear();
+    if (turn->finalized) return;
+    Session *childSession = store_->find(turn->childSessionId);
+    QString text;
+    if (childSession) {
+      for (int i = childSession->messages.size() - 1; i >= 0; --i) {
+        if (childSession->messages[i].isAssistant() && !childSession->messages[i].content.isEmpty()) {
+          text = childSession->messages[i].content;
+          break;
+        }
+      }
+    }
+    if (text.isEmpty()) text = QStringLiteral("(subagent finished without a final text answer)");
+    finishTaskTool(turn, index, true,
+                   text.left(12000) + QStringLiteral("\n[task_id: %1 - pass it as task_id to continue this subagent]")
+                       .arg(turn->childSessionId));
+  });
+  connect(this, &AgentLoop::turnFailed, this,
+          [this, turn, index, childRequestId](const QString &, const QString &requestId, const QString &message, bool) {
+            if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
+            turn->childRequestId.clear();
+            if (turn->finalized) return;
+            finishTaskTool(turn, index, false,
+                           QStringLiteral("Subagent failed: %1\n[task_id: %2 - pass it as task_id to resume this subagent]")
+                               .arg(message, turn->childSessionId));
+          });
+
+  if (!start(child)) {
+    turn->childRequestId.clear();
+    fail(QStringLiteral("Could not start the subagent turn."));
+  }
 }
 
 void AgentLoop::embedTurnChanges(const std::shared_ptr<Turn> &turn)
@@ -1600,6 +1808,9 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
 {
   if (turn->finalized) return;
   turn->finalized = true;
+  // DSH: an agent error disarms automatic continuation (phase stays active;
+  // the user rearms by speaking again or via /goal resume).
+  armedGoals_.remove(turn->sessionId);
   turn->message.streaming = false;
   turn->message.canContinue = true;
   turn->message.error = aborted ? QStringLiteral("Stopped") : message;
@@ -1650,6 +1861,12 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
   if (!session || !session->hasGoal) return;
   Goal goal = session->goal;
   if (goal.phase != QStringLiteral("active")) return;
+  // DSH activation fence: durable phase active is not enough — the process
+  // must currently be armed. Disarmed (restart, error, explicit disarm)
+  // stops continuation silently; the user rearms by sending a message,
+  // /goal resume, or the goal bar.
+  if (!armedGoals_.contains(session->id)) return;
+  if (turn->depth > 0) return; // subagent turns never drive the parent goal
 
   // main.js runChat loop: GOAL_COMPLETE in the result text completes the
   // goal (detected and stripped in finalizeTurn); every way automatic
@@ -1658,13 +1875,16 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
     goal.phase = QStringLiteral("complete");
     goal.completionSummary = QStringLiteral("Completed by the agent.");
     store_->updateGoal(session->id, goal);
+    armedGoals_.remove(session->id);
     emit goalChanged(session->id);
     return;
   }
   const auto block = [this, session, &goal](const QString &reason) {
     goal.phase = QStringLiteral("blocked");
     goal.blockedReason = reason;
+    goal.blockedCode = goalBlockedCode(reason);
     store_->updateGoal(session->id, goal);
+    armedGoals_.remove(session->id);
     emit goalChanged(session->id);
   };
   if (goal.roundsStarted >= goal.maxRounds) {
@@ -1679,8 +1899,12 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
     block(QStringLiteral("doom-loop: the agent repeated the same failing or identical tool call."));
     return;
   }
-  if (turn->message.content.trimmed().isEmpty() && turn->message.toolCalls.isEmpty()) {
-    block(QStringLiteral("no-progress: the agent produced no new text or tool calls in this round."));
+  // No-progress (Kilo outcome tracking): an empty round, or — local loop
+  // only, where successes are counted — a round whose every tool failed.
+  const bool localEngine = settings_->agentEngine == QStringLiteral("local");
+  if (turn->message.content.trimmed().isEmpty()
+      && (turn->message.toolCalls.isEmpty() || (localEngine && turn->successfulTools == 0))) {
+    block(QStringLiteral("no-progress: the agent produced no new text or successful tool calls in this round."));
     return;
   }
 
@@ -1710,7 +1934,11 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
   if (Message *stored = store_->append(session->id, goalMsg)) {
     emit userMessageAdded(session->id, *stored);
   }
-  start(next);
+  // DSH queue-failed: a continuation that cannot even start blocks the goal
+  // loudly instead of vanishing with the phase left active.
+  if (!start(next)) {
+    block(QStringLiteral("queue-failed: could not start the continuation round."));
+  }
 }
 
 QString AgentLoop::systemPrompt(const Session &session) const

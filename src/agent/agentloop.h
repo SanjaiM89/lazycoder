@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
+#include <QSet>
 #include <QString>
 
 #include <atomic>
@@ -44,6 +45,7 @@ struct ModelConfig {
   QString providerHint;
   double temperature = 0.7;
   int maxTokens = 4096;
+  int contextLimit = 0; // provider-reported window (0 = unknown, legacy 200k policy)
 };
 
 class AgentLoop : public QObject {
@@ -62,6 +64,7 @@ public:
     bool isRetry = false;
     bool isGoalRound = false;
     QString goalPrompt;
+    int depth = 0; // subagent delegation depth (0 = top-level human turn)
   };
 
   void setMcpManager(McpManager *manager) { mcp_ = manager; }
@@ -75,6 +78,11 @@ public:
   void revokeBridgeSession(const QString &sessionId);
 
   bool start(const Request &request);
+  // Process-local goal activation (DSH armed/disarmed): automatic rounds
+  // only continue while armed. Nothing is armed at startup; a human turn,
+  // /goal, the goal bar, or a model resume in a human turn arms it.
+  void setGoalArmed(const QString &sessionId, bool armed);
+  bool goalArmed(const QString &sessionId) const;
   // main.js compactSession: replace older turns with a model summary (when a
   // key is configured) plus the verbatim important facts. `done` reports
   // (compacted, removed, summarized); compactionFinished carries the same.
@@ -104,7 +112,10 @@ private:
   struct Turn;
   struct PendingCompaction;
   void recordEngineChanges(const std::shared_ptr<Turn> &turn);
-  void applyGoalData(const QString &sessionId, const QJsonObject &data);
+  void applyGoalData(const QString &sessionId, const QJsonObject &data, bool directHuman = true);
+  bool sessionTurnIsGoalRound(const QString &sessionId) const;
+  void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
+  void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);
   void embedTurnChanges(const std::shared_ptr<Turn> &turn);
   void finishTiming(const std::shared_ptr<Turn> &turn);
   static void resetEngineSessions(Session *session);
@@ -128,6 +139,7 @@ private:
   AppSettings *settings_;
   QHash<QString, std::shared_ptr<Turn>> turns_; // by request id
   QHash<QString, std::shared_ptr<PendingCompaction>> compactions_;
+  QSet<QString> armedGoals_; // session ids whose goal may auto-continue now
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;
   std::function<ToolResult(const QString &, const QJsonObject &)> previewHandler_;

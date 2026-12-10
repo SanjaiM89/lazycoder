@@ -1888,46 +1888,11 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   refreshSidebar();
   refreshHome();
   refreshStatus();
-  // main.js resumeActiveGoal: an interrupted goal continues once, 1.2s after
-  // load, when its engine is configured; a failure pauses it.
-  QTimer::singleShot(1200, this, [this] {
-    Session *candidate = store_->resumeCandidate();
-    if (!candidate) return;
-    const QString engine = settings_.agentEngine;
-    bool ready = false;
-    if (engine == QStringLiteral("claude")) {
-      ready = !ExternalAgent::resolveExecutable(ExternalAgent::Kind::Claude, settings_.claudePath).isEmpty();
-    } else if (engine == QStringLiteral("opencode")) {
-      ready = !ExternalAgent::resolveExecutable(ExternalAgent::Kind::OpenCode, settings_.opencodePath).isEmpty();
-    } else if (engine == QStringLiteral("antigravity")) {
-      ready = !ExternalAgent::resolveExecutable(ExternalAgent::Kind::Antigravity, settings_.antigravityPath).isEmpty();
-    } else if (engine == QStringLiteral("cli")) {
-      ready = !settings_.cliEngineCommand.trimmed().isEmpty();
-    } else {
-      ready = !apiKey_.isEmpty() || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
-              || settings_.baseUrl.contains(QStringLiteral("localhost"));
-    }
-    if (!ready) return;
-    const QString sessionId = candidate->id;
-    Goal goal = candidate->goal;
-    goal.roundsStarted = qMin(goal.roundsStarted + 1, goal.maxRounds);
-    store_->updateGoal(sessionId, goal);
-    resumedSessionId_ = sessionId;
-    AgentLoop::Request request;
-    request.sessionId = sessionId;
-    request.requestId = uuid();
-    request.mode = candidate->mode;
-    request.model = modelConfig();
-    request.isGoalRound = true;
-    request.goalPrompt = goalRoundPrompt(goal.objective, goal.roundsStarted, goal.maxRounds);
-    if (!agent_->start(request)) {
-      resumedSessionId_.clear();
-      goal.phase = QStringLiteral("paused");
-      store_->updateGoal(sessionId, goal);
-      refreshSidebar();
-      if (sessionId == activeSessionId_) updateGoalBar();
-    }
-  });
+  // DSH activation: goals are disarmed at startup. An interrupted active
+  // goal does NOT continue on its own after relaunch; it rearms when the
+  // user sends a message in that task, runs /goal resume, or uses the goal
+  // bar. (The Electron build auto-resumed once here — that silent
+  // continuation across restarts is exactly the leak DSH fences against.)
   home_->focusInput();
   mcp_->start();
   QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
@@ -2399,7 +2364,10 @@ void MainWindow::buildTaskView()
     if (!session || !session->hasGoal) return;
     Goal value = session->goal;
     value.phase = value.phase == QStringLiteral("active") ? QStringLiteral("paused") : QStringLiteral("active");
+    if (value.phase == QStringLiteral("paused")) value.blockedCode.clear();
     store_->updateGoal(session->id, value);
+    // The bar is a direct human control: resuming here rearms continuation.
+    agent_->setGoalArmed(session->id, value.phase == QStringLiteral("active"));
     updateGoalBar();
   });
   connect(goal->edit, &QAbstractButton::clicked, this, [this] {
@@ -2417,6 +2385,7 @@ void MainWindow::buildTaskView()
   });
   connect(goal->clear, &QAbstractButton::clicked, this, [this] {
     if (activeSessionId_.isEmpty()) return;
+    agent_->setGoalArmed(activeSessionId_, false);
     store_->clearGoal(activeSessionId_);
     updateGoalBar();
   });
@@ -2752,7 +2721,10 @@ void MainWindow::updateGoalBar()
     if (goalPill_) goalPill_->setCheckedLook(false);
     return;
   }
-  goalPhase_->setText(session->goal.phase.left(1).toUpper() + session->goal.phase.mid(1));
+  goalPhase_->setText(session->goal.phase.left(1).toUpper() + session->goal.phase.mid(1)
+                      + (session->goal.phase == QStringLiteral("active") && !agent_->goalArmed(session->id)
+                             ? QStringLiteral(" · idle")
+                             : QString()));
   goalObjective_->setText(session->goal.objective);
   goalToggle_->setIconName(session->goal.phase == QStringLiteral("active")
                                ? QStringLiteral("pause") : QStringLiteral("play"));
@@ -3369,6 +3341,15 @@ const Session *MainWindow::activeSession() const
   return store_->find(activeSessionId_);
 }
 
+int MainWindow::contextLimitForModel(const QString &model) const
+{
+  const QString bare = model.section(QLatin1Char('#'), 0, 0);
+  if (modelLimits_.contains(bare)) return modelLimits_.value(bare);
+  const QString tail = bare.section(QLatin1Char('/'), -1);
+  if (modelLimits_.contains(tail)) return modelLimits_.value(tail);
+  return 0;
+}
+
 ModelConfig MainWindow::modelConfig() const
 {
   ModelConfig config;
@@ -3379,6 +3360,15 @@ ModelConfig MainWindow::modelConfig() const
       ? QStringLiteral("anthropic") : QStringLiteral("openai");
   config.temperature = settings_.temperature;
   config.maxTokens = settings_.maxTokens;
+  // Auto-compaction pressure follows the effective model's window, whichever
+  // engine will actually run the turn (DSH/Kilo per-route policy).
+  const QString &engine = settings_.agentEngine;
+  const QString effective = engine == QStringLiteral("claude") ? settings_.claudeModel
+      : engine == QStringLiteral("opencode") ? settings_.opencodeModel
+      : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
+      : engine == QStringLiteral("cli") ? QString()
+                                         : settings_.model;
+  config.contextLimit = contextLimitForModel(effective);
   return config;
 }
 
@@ -3711,6 +3701,7 @@ void MainWindow::fetchProviderEfforts()
     const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll(), &error);
     if (error.error != QJsonParseError::NoError || !doc.isObject()) return;
     modelEfforts_ = parseProviderEffortCatalog(doc.object());
+    modelLimits_ = parseModelContextLimits(doc.object());
     if (home_ && home_->composer()) home_->composer()->setProviderEfforts(modelEfforts_);
     if (taskComposer_) taskComposer_->setProviderEfforts(modelEfforts_);
   });
@@ -4447,6 +4438,10 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   }
 
   if (command == QStringLiteral("/compact")) {
+    if (!argument.trimmed().isEmpty()) {
+      toast(QStringLiteral("Usage: /compact (no arguments)"), true);
+      return;
+    }
     if (agent_->isRunning(session->id)) {
       toast(QStringLiteral("Stop the running response before compacting this task."), true);
       return;
@@ -4459,12 +4454,60 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     return;
   }
   if (command == QStringLiteral("/goal")) {
-    if (argument.trimmed().isEmpty()) {
+    // DSH command-goal grammar: /goal [<objective>|clear|edit <objective>|pause|resume]
+    const QString arg = argument.trimmed();
+    const QString control = arg.toLower();
+    if (arg.isEmpty()) {
       if (goalBar_) goalBar_->setVisible(true);
       updateGoalBar();
       return;
     }
-    store_->setGoal(session->id, argument.trimmed(), settings_.maxGoalRounds);
+    if (control == QStringLiteral("clear")) {
+      agent_->setGoalArmed(session->id, false);
+      store_->clearGoal(session->id);
+      updateGoalBar();
+      refreshSidebar();
+      toast(QStringLiteral("Goal cleared"));
+      return;
+    }
+    if (control == QStringLiteral("pause") || control == QStringLiteral("resume")) {
+      if (!session->hasGoal) {
+        toast(QStringLiteral("No goal is currently set; /goal %1 requires one.").arg(control), true);
+        return;
+      }
+      Goal goal = session->goal;
+      goal.phase = control == QStringLiteral("pause") ? QStringLiteral("paused") : QStringLiteral("active");
+      if (goal.phase == QStringLiteral("paused")) goal.blockedCode.clear();
+      store_->updateGoal(session->id, goal);
+      agent_->setGoalArmed(session->id, goal.phase == QStringLiteral("active"));
+      updateGoalBar();
+      toast(control == QStringLiteral("pause") ? QStringLiteral("Goal paused") : QStringLiteral("Goal resumed"));
+      return;
+    }
+    if (control == QStringLiteral("edit")) {
+      toast(QStringLiteral("Goal editing requires a replacement objective. Usage: /goal edit <objective>"), true);
+      return;
+    }
+    if (control.startsWith(QStringLiteral("edit "))) {
+      if (!session->hasGoal) {
+        toast(QStringLiteral("No goal is currently set to edit."), true);
+        return;
+      }
+      Goal goal = session->goal;
+      goal.objective = arg.mid(5).trimmed().left(4000);
+      store_->updateGoal(session->id, goal);
+      updateGoalBar();
+      toast(QStringLiteral("Goal objective updated"));
+      return;
+    }
+    if (session->hasGoal && session->goal.phase != QStringLiteral("complete")) {
+      toast(QStringLiteral("A goal is already %1. Use /goal edit <objective> to change it or /goal clear first.")
+                .arg(session->goal.phase),
+            true);
+      return;
+    }
+    store_->setGoal(session->id, arg, settings_.maxGoalRounds);
+    agent_->setGoalArmed(session->id, true); // direct human creation arms continuation
     updateGoalBar();
     refreshSidebar();
     toast(QStringLiteral("Goal set"));

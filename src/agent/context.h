@@ -5,6 +5,8 @@
 
 #include "core/conversationstore.h"
 
+#include <QHash>
+#include <QJsonObject>
 #include <QString>
 #include <QVector>
 
@@ -38,10 +40,24 @@ QStringList preservedFacts(const QString &text);
 // compaction.js ports: provider-usage-aware estimate, auto-compact policy,
 // the safe cut index, and the verbatim facts kept beside a model summary.
 int estimateContextTokens(const QVector<Message> &messages);
-bool shouldAutoCompact(const QVector<Message> &messages);
+// Auto-compact pressure threshold in tokens. With a known model window this
+// follows DSH compaction-basic / Kilo overflow: 80% of the window, never
+// above window-minus-headroom. Unknown window (0) keeps the legacy 150k.
+int autoCompactThresholdTokens(int contextLimit);
+bool shouldAutoCompact(const QVector<Message> &messages, int contextLimit = 0);
 int compactionCutIndex(const QVector<Message> &messages);
 QStringList importantFacts(const QVector<Message> &messages, int limit = 40, int maxChars = 4000);
-// Transcript in the main.js compactSession shape (Role: collapsed content).
+// Transcript fed to the summarizer: prose plus tool calls/results (outputs
+// truncated per tool like Kilo's serialize), so decisions made through
+// tools survive compaction instead of vanishing from the summary.
 QString compactionTranscript(const QVector<Message> &older);
+// Clear oversized tool outputs outside the protected recent turns in place
+// (DSH tool-result-pruner / Kilo prune): the kept span stays readable while
+// its oldest bulk stops costing context on every future turn. Returns the
+// number of outputs cleared.
+int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns = 2, int maxChars = 2000);
+// models.dev catalog -> per-model context windows, keyed by "provider/model"
+// and bare id (same provider priority as parseProviderEffortCatalog).
+QHash<QString, int> parseModelContextLimits(const QJsonObject &catalog);
 
 } // namespace lazycoder
