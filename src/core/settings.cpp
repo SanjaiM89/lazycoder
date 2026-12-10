@@ -90,9 +90,11 @@ AppSettings AppSettings::load(const QString &file)
     if (value.isString()) settings.sandboxMasks << value.toString();
   }
   settings.subagents = boolean(raw, "subagents", settings.subagents);
+  settings.subagentDepth = integer(raw, "subagentDepth", settings.subagentDepth);
   settings.acpHost = boolean(raw, "acpHost", settings.acpHost);
   settings.maxToolRounds = integer(raw, "maxToolRounds", settings.maxToolRounds);
   settings.maxGoalRounds = integer(raw, "maxGoalRounds", settings.maxGoalRounds);
+  settings.goalBlockedAfterRounds = integer(raw, "goalBlockedAfterRounds", settings.goalBlockedAfterRounds);
   settings.agentEngine = str(raw, "agentEngine", settings.agentEngine);
   settings.cliEngineCommand = str(raw, "cliEngineCommand", settings.cliEngineCommand);
   settings.claudePath = str(raw, "claudePath", settings.claudePath);
@@ -160,6 +162,8 @@ void AppSettings::sanitize()
   }
   maxGoalRounds = qBound(1, maxGoalRounds, 50);
   maxToolRounds = qBound(1, maxToolRounds, 200);
+  subagentDepth = qBound(0, subagentDepth, 5);
+  goalBlockedAfterRounds = qBound(1, goalBlockedAfterRounds, 50);
   profileName = profileName.trimmed().left(60);
   if (profileName.isEmpty()) profileName = QStringLiteral("Local user");
   profileEmail = profileEmail.trimmed().left(120);
@@ -249,9 +253,11 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("sandboxMasks")] = QJsonArray::fromStringList(sandboxMasks);
   raw[QStringLiteral("projectScripts")] = projectScripts;
   raw[QStringLiteral("subagents")] = subagents;
+  raw[QStringLiteral("subagentDepth")] = subagentDepth;
   raw[QStringLiteral("acpHost")] = acpHost;
   raw[QStringLiteral("maxToolRounds")] = maxToolRounds;
   raw[QStringLiteral("maxGoalRounds")] = maxGoalRounds;
+  raw[QStringLiteral("goalBlockedAfterRounds")] = goalBlockedAfterRounds;
   raw[QStringLiteral("agentEngine")] = agentEngine;
   raw[QStringLiteral("cliEngineCommand")] = cliEngineCommand;
   raw[QStringLiteral("claudePath")] = claudePath;
