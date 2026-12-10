@@ -45,6 +45,7 @@ public:
     QString sessionId;
     QString workspace;
     QString prompt;
+    QString effort; // provider-reported reasoning effort ("auto"/empty = provider default)
     QStringList disallowedTools; // Claude only: tools the access switches deny
     bool autoApprove = false;
     bool subagents = true; // Claude only: --agents definitions (main.js)

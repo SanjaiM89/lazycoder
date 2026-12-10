@@ -10,6 +10,9 @@
 #include <QMimeData>
 #include <QWidget>
 
+#include <functional>
+#include <memory>
+
 class QPlainTextEdit;
 
 namespace lazycoder {
@@ -27,6 +30,18 @@ struct ComposerStats {
   QJsonObject timing;
   double tokensPerSecond = 0;
 };
+
+// Provider-reported reasoning effort levels. Levels vary per model (a
+// gpt-5 offers minimal..high, an OpenCode free model low/high/max), so the
+// picker list comes from the provider catalog (models.dev, the same source
+// OpenCode itself uses) and from effort fields on endpoint /models entries
+// when a gateway exposes them - never from a hardcoded list.
+QStringList effortValuesFromOptions(const QJsonArray &reasoningOptions);
+QStringList effortValuesFromModelObject(const QJsonObject &model);
+// Catalog shape: {provider: {models: {id: {reasoning_options: [...]}}}}.
+// Result is keyed by both "provider/model" and the bare model id (first
+// provider in priority order wins the bare key).
+QHash<QString, QStringList> parseProviderEffortCatalog(const QJsonObject &catalog);
 
 class Composer : public QWidget {
   Q_OBJECT
@@ -52,6 +67,8 @@ public:
                       bool hasClaudeKey, const QString &reasoningEffort);
   void setDetectedModels(const QString &provider, const QStringList &models);
   void addEndpointModels(const QStringList &models);
+  void setProviderEfforts(const QHash<QString, QStringList> &efforts);
+  void setEndpointEfforts(const QHash<QString, QStringList> &efforts);
   void focusInput();
   void clear();
   QString text() const;
@@ -101,6 +118,7 @@ private:
   bool pasteAsText_ = false;
   void trackPopover(QWidget *card);
   void hidePopovers();
+  QStringList effortsFor(const QString &selectedKey) const;
   QWidget *modelPopover_ = nullptr;
   QWidget *attachmentHost_ = nullptr;
   QWidget *statsHost_ = nullptr;
@@ -115,6 +133,10 @@ private:
   QString reasoningEffort_ = QStringLiteral("auto");
   QStringList endpointFetchedModels_;
   QHash<QString, QStringList> detectedModels_;
+  QHash<QString, QStringList> providerEfforts_;
+  QHash<QString, QStringList> endpointEfforts_;
+  std::shared_ptr<std::function<void()>> pickerRenderList_;
+  std::shared_ptr<std::function<void()>> pickerRenderReasoning_;
   QVector<QPair<QString, QString>> pickerRows_;
   QString pickerSelected_;
   QString pickerFilter_ = QStringLiteral("all");

@@ -1035,9 +1035,95 @@ void Composer::setEngineState(const QString &engine, const QString &endpointMode
   reasoningEffort_ = reasoningEffort.isEmpty() ? QStringLiteral("auto") : reasoningEffort;
 }
 
+QStringList effortValuesFromOptions(const QJsonArray &reasoningOptions)
+{
+  for (const QJsonValue &optionValue : reasoningOptions) {
+    const QJsonObject option = optionValue.toObject();
+    if (option.value(QStringLiteral("type")).toString() != QStringLiteral("effort")) continue;
+    QStringList values;
+    for (const QJsonValue &value : option.value(QStringLiteral("values")).toArray()) {
+      const QString id = value.toString();
+      if (!id.isEmpty() && id != QStringLiteral("auto") && !values.contains(id)) values.append(id);
+    }
+    return values;
+  }
+  return {};
+}
+
+QStringList effortValuesFromModelObject(const QJsonObject &model)
+{
+  QStringList values = effortValuesFromOptions(model.value(QStringLiteral("reasoning_options")).toArray());
+  if (!values.isEmpty()) return values;
+  for (const char *key : {"reasoning_efforts", "effort_levels", "thinking_levels", "efforts"}) {
+    for (const QJsonValue &value : model.value(QLatin1String(key)).toArray()) {
+      const QString id = value.toString();
+      if (!id.isEmpty() && id != QStringLiteral("auto") && !values.contains(id)) values.append(id);
+    }
+    if (!values.isEmpty()) return values;
+  }
+  const QJsonObject variants = model.value(QStringLiteral("variants")).toObject();
+  for (auto it = variants.constBegin(); it != variants.constEnd(); ++it) {
+    if (!it.key().isEmpty() && it.key() != QStringLiteral("auto") && !values.contains(it.key())) {
+      values.append(it.key());
+    }
+  }
+  return values;
+}
+
+QHash<QString, QStringList> parseProviderEffortCatalog(const QJsonObject &catalog)
+{
+  QHash<QString, QStringList> result;
+  // Bare-id priority: the providers whose catalogs T3-style drivers read.
+  QStringList providers = {QStringLiteral("opencode"), QStringLiteral("openai"), QStringLiteral("anthropic"),
+                           QStringLiteral("google"), QStringLiteral("xai"), QStringLiteral("mistral"),
+                           QStringLiteral("deepseek"), QStringLiteral("qwen")};
+  for (auto it = catalog.constBegin(); it != catalog.constEnd(); ++it) {
+    if (!providers.contains(it.key())) providers.append(it.key());
+  }
+  for (const QString &provider : providers) {
+    const QJsonObject models = catalog.value(provider).toObject().value(QStringLiteral("models")).toObject();
+    for (auto it = models.constBegin(); it != models.constEnd(); ++it) {
+      const QStringList values =
+          effortValuesFromOptions(it.value().toObject().value(QStringLiteral("reasoning_options")).toArray());
+      if (values.isEmpty()) continue;
+      result.insert(provider + QLatin1Char('/') + it.key(), values);
+      if (!result.contains(it.key())) result.insert(it.key(), values);
+    }
+  }
+  return result;
+}
+
 void Composer::setDetectedModels(const QString &provider, const QStringList &models)
 {
   detectedModels_.insert(provider, models);
+}
+
+void Composer::setProviderEfforts(const QHash<QString, QStringList> &efforts)
+{
+  providerEfforts_ = efforts;
+  if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+}
+
+void Composer::setEndpointEfforts(const QHash<QString, QStringList> &efforts)
+{
+  endpointEfforts_ = efforts;
+  if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+}
+
+QStringList Composer::effortsFor(const QString &selectedKey) const
+{
+  const int colon = selectedKey.indexOf(QLatin1Char(':'));
+  const QString engine = colon >= 0 ? selectedKey.left(colon) : QStringLiteral("endpoint");
+  const QString model = colon >= 0 ? selectedKey.mid(colon + 1) : selectedKey;
+  if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
+    return endpointEfforts_.value(model);
+  }
+  if (providerEfforts_.contains(model)) return providerEfforts_.value(model);
+  const QString qualified = engine + QLatin1Char('/') + model;
+  if (providerEfforts_.contains(qualified)) return providerEfforts_.value(qualified);
+  const QString tail = model.section(QLatin1Char('/'), -1);
+  if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
+  return {};
 }
 
 void Composer::addEndpointModels(const QStringList &models)
@@ -1148,6 +1234,8 @@ void Composer::trackPopover(QWidget *card)
 
 void Composer::hidePopovers()
 {
+  pickerRenderList_.reset();
+  pickerRenderReasoning_.reset();
   pickerSearch_ = nullptr;
   if (accessPopover_) {
     accessPopover_->deleteLater();
@@ -1170,8 +1258,16 @@ bool Composer::eventFilter(QObject *watched, QEvent *event)
       const int index = key->key() - Qt::Key_1;
       if (index < pickerRows_.size()) {
         const QPair<QString, QString> picked = pickerRows_[index];
-        hidePopovers();
+        pickerSelected_ = picked.first + QLatin1Char(':') + picked.second;
         emit providerModelSelected(picked.first, picked.second);
+        // Stay open for the reasoning pick beside the list (as with clicks).
+        if (reasoningEffort_ != QStringLiteral("auto")
+            && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
+          reasoningEffort_ = QStringLiteral("auto");
+          emit reasoningChanged(reasoningEffort_);
+        }
+        if (pickerRenderList_) (*pickerRenderList_)();
+        if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
         return true;
       }
     }
@@ -1662,6 +1758,11 @@ void Composer::showModelPopover()
           // effort, Esc, or clicking away closes it.
           pickerSelected_ = group.id + QLatin1Char(':') + model;
           emit providerModelSelected(group.id, model);
+          if (reasoningEffort_ != QStringLiteral("auto")
+              && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
+            reasoningEffort_ = QStringLiteral("auto");
+            emit reasoningChanged(reasoningEffort_);
+          }
           (*renderList)();
           (*renderReasoning)();
         });
@@ -1683,12 +1784,13 @@ void Composer::showModelPopover()
       if (QWidget *widget = item->widget()) widget->deleteLater();
       delete item;
     }
-    const QVector<QPair<QString, QString>> levels{
-        {QStringLiteral("auto"), QStringLiteral("Auto")},
-        {QStringLiteral("low"), QStringLiteral("Low")},
-        {QStringLiteral("medium"), QStringLiteral("Medium")},
-        {QStringLiteral("high"), QStringLiteral("High")},
-    };
+    // Levels come from the provider catalog for this model (Auto = the
+    // provider default, nothing sent). Models whose provider reports no
+    // effort values (thinking toggle/budget instead) show Auto only.
+    QVector<QPair<QString, QString>> levels{{QStringLiteral("auto"), QStringLiteral("Auto")}};
+    for (const QString &value : effortsFor(selected)) {
+      levels.append({value, value.left(1).toUpper() + value.mid(1)});
+    }
     for (const auto &level : levels) {
       auto *button = new PickerRowButton(levelsHost);
       button->setFixedHeight(26);
@@ -1708,6 +1810,7 @@ void Composer::showModelPopover()
         (*renderReasoning)();
         hidePopovers();
       });
+      button->show(); // created after the popover showed: starts hidden otherwise
       levelsLayout->addWidget(button);
     }
   };
@@ -1724,6 +1827,8 @@ void Composer::showModelPopover()
   }
   connect(search, &QLineEdit::textChanged, this, [renderList](const QString &) mutable { (*renderList)(); });
 
+  pickerRenderList_ = renderList;
+  pickerRenderReasoning_ = renderReasoning;
   (*renderList)();
   (*renderReasoning)();
 
