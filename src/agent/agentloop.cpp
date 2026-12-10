@@ -995,6 +995,10 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   config.label = ExternalAgent::label(kind);
   config.executable = executable;
   config.model = engine == QStringLiteral("opencode") ? settings_->opencodeModel : settings_->antigravityModel;
+  if (engine == QStringLiteral("opencode") && !config.model.isEmpty()
+      && !settings_->reasoningEffort.isEmpty() && settings_->reasoningEffort != QStringLiteral("auto")) {
+    config.model += QLatin1Char('#') + settings_->reasoningEffort;
+  }
   config.sessionId = acpSessionId;
   config.workspace = root;
   config.prompt = prompt;
@@ -1095,6 +1099,12 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   config.model = engine == QStringLiteral("claude") ? settings_->claudeModel
       : engine == QStringLiteral("opencode") ? settings_->opencodeModel
                                              : settings_->antigravityModel;
+  config.effort = settings_->reasoningEffort;
+  // OpenCode selects effort as a model variant: provider/model#variant.
+  if (engine == QStringLiteral("opencode") && !config.model.isEmpty()
+      && !config.effort.isEmpty() && config.effort != QStringLiteral("auto")) {
+    config.model += QLatin1Char('#') + config.effort;
+  }
   config.autoApprove = settings_->permissionWrite && settings_->permissionCommands;
   config.sandboxEnabled = settings_->sandbox;
   config.sandbox.workspaceRoot = config.workspace;
