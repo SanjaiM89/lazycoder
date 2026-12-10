@@ -1,0 +1,261 @@
+#include "agent/mcpbridge.h"
+
+#include "agent/tools.h"
+#include "core/logger.h"
+
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QPointer>
+#include <QTcpServer>
+#include <QTcpSocket>
+
+#include <iostream>
+#include <string>
+
+namespace lazycoder {
+
+namespace {
+
+constexpr int kMaxBridgeLine = 4 * 1024 * 1024;
+
+// mcp-tools.js mcpToolDefinitions: OpenAI-style definitions -> MCP tools.
+QJsonArray mcpToolDefinitions()
+{
+  QJsonArray out;
+  QVector<ToolSchema> definitions = ToolRegistry::schemas();
+  definitions.append(ToolRegistry::goalCompleteSchema());
+  for (const ToolSchema &definition : definitions) {
+    out.append(QJsonObject{{QStringLiteral("name"), definition.name},
+                           {QStringLiteral("description"), definition.description},
+                           {QStringLiteral("inputSchema"), definition.parameters}});
+  }
+  return out;
+}
+
+} // namespace
+
+McpBridge::McpBridge(ExecuteFn execute, QObject *parent)
+    : QObject(parent), execute_(std::move(execute)), server_(new QTcpServer(this))
+{
+  connect(server_, &QTcpServer::newConnection, this, &McpBridge::onNewConnection);
+  if (!server_->listen(QHostAddress::LocalHost, 0)) {
+    logWarn(QStringLiteral("mcp bridge: ") + server_->errorString());
+    return;
+  }
+  port_ = server_->serverPort();
+  logInfo(QStringLiteral("mcp bridge listening on 127.0.0.1:%1").arg(port_));
+}
+
+McpBridge::~McpBridge()
+{
+  for (QTcpSocket *socket : buffers_.keys()) socket->disconnectFromHost();
+  server_->close();
+}
+
+QString McpBridge::tokenFor(const QString &sessionId)
+{
+  for (auto it = sessionsByToken_.constBegin(); it != sessionsByToken_.constEnd(); ++it) {
+    if (it.value() == sessionId) return it.key();
+  }
+  const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  sessionsByToken_.insert(token, sessionId);
+  return token;
+}
+
+void McpBridge::revokeSession(const QString &sessionId)
+{
+  const QStringList tokens = sessionsByToken_.keys(sessionId);
+  for (const QString &token : tokens) sessionsByToken_.remove(token);
+}
+
+QJsonObject McpBridge::mcpServerFor(const QString &sessionId)
+{
+  if (port_ <= 0) return QJsonObject();
+  return QJsonObject{
+      {QStringLiteral("name"), QStringLiteral("lazycoder")},
+      {QStringLiteral("command"), QCoreApplication::applicationFilePath()},
+      {QStringLiteral("args"), QJsonArray{QStringLiteral("--mcp-bridge")}},
+      {QStringLiteral("env"),
+       QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("LAZYCODER_MCP_PORT")},
+                              {QStringLiteral("value"), QString::number(port_)}},
+                  QJsonObject{{QStringLiteral("name"), QStringLiteral("LAZYCODER_MCP_TOKEN")},
+                              {QStringLiteral("value"), tokenFor(sessionId)}}}}};
+}
+
+void McpBridge::onNewConnection()
+{
+  while (server_->hasPendingConnections()) {
+    QTcpSocket *socket = server_->nextPendingConnection();
+    buffers_[socket] = QByteArray();
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket] { onSocketData(socket); });
+    connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+      buffers_.remove(socket);
+      socket->deleteLater();
+    });
+  }
+}
+
+void McpBridge::onSocketData(QTcpSocket *socket)
+{
+  QByteArray &stored = buffers_[socket];
+  stored += socket->readAll();
+  if (stored.size() > kMaxBridgeLine) {
+    socket->disconnectFromHost();
+    return;
+  }
+  // Detach the buffered bytes before executing: replies disconnect the
+  // socket, which removes its buffer entry mid-loop.
+  const QByteArray buffer = stored;
+  stored.clear();
+
+  int offset = 0;
+  int index = 0;
+  while ((index = int(buffer.indexOf('\n', offset))) >= 0) {
+    const QString line = QString::fromUtf8(buffer.mid(offset, index - offset)).trimmed();
+    offset = index + 1;
+    if (line.isEmpty()) continue;
+    const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8());
+    if (!doc.isObject()) continue;
+    const QJsonObject request = doc.object();
+    const QString sessionId = sessionsByToken_.value(request.value(QStringLiteral("token")).toString());
+    if (sessionId.isEmpty()) {
+      socket->write(QJsonDocument(QJsonObject{{QStringLiteral("error"),
+                                                QStringLiteral("Unknown tool bridge token")}})
+                        .toJson(QJsonDocument::Compact)
+                    + '\n');
+      socket->disconnectFromHost();
+      return;
+    }
+    const QString name = request.value(QStringLiteral("name")).toString();
+    const QJsonObject args = request.value(QStringLiteral("args")).toObject();
+    QPointer<QTcpSocket> guard(socket);
+    execute_(sessionId, name, args, [guard](const QString &text, bool ok) {
+      if (!guard) return;
+      const QJsonObject reply = ok ? QJsonObject{{QStringLiteral("text"), text}}
+                                   : QJsonObject{{QStringLiteral("error"), text}};
+      guard->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
+      guard->disconnectFromHost();
+    });
+  }
+}
+
+// ------------------------------------------------------------------- client
+// mcp-tools.js serverSource: newline-delimited JSON-RPC over stdio, one TCP
+// round-trip per tool call (180s timeout, 4 MiB line cap).
+int runMcpBridgeClient()
+{
+  const int port = qEnvironmentVariableIntValue("LAZYCODER_MCP_PORT");
+  const QString token = qEnvironmentVariable("LAZYCODER_MCP_TOKEN");
+  const QJsonArray tools = mcpToolDefinitions();
+
+  const auto writeLine = [](const QJsonObject &message) {
+    std::cout << QJsonDocument(message).toJson(QJsonDocument::Compact).constData() << '\n';
+    std::cout.flush();
+  };
+
+  std::string rawLine;
+  while (std::getline(std::cin, rawLine)) {
+    const QString line = QString::fromStdString(rawLine).trimmed();
+    if (line.isEmpty()) continue;
+    const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8());
+    if (!doc.isObject()) continue;
+    const QJsonObject message = doc.object();
+    const QString method = message.value(QStringLiteral("method")).toString();
+    const bool hasId = message.contains(QStringLiteral("id")) && !message.value(QStringLiteral("id")).isNull();
+    const QJsonValue id = message.value(QStringLiteral("id"));
+    const QJsonObject params = message.value(QStringLiteral("params")).toObject();
+
+    QJsonObject result;
+    QString errorMessage;
+    bool handled = true;
+
+    if (method == QStringLiteral("initialize")) {
+      const QString protocol = params.value(QStringLiteral("protocolVersion")).toString();
+      result = QJsonObject{
+          {QStringLiteral("protocolVersion"), protocol.isEmpty() ? QStringLiteral("2024-11-05") : protocol},
+          {QStringLiteral("capabilities"),
+           QJsonObject{{QStringLiteral("tools"), QJsonObject()},
+                       {QStringLiteral("resources"), QJsonObject()},
+                       {QStringLiteral("prompts"), QJsonObject()}}},
+          {QStringLiteral("serverInfo"),
+           QJsonObject{{QStringLiteral("name"), QStringLiteral("lazycoder-tools")},
+                       {QStringLiteral("version"), QStringLiteral("1.0.0")}}},
+      };
+    } else if (method == QStringLiteral("notifications/initialized")
+               || method == QStringLiteral("notifications/cancelled")) {
+      handled = false;
+    } else if (method == QStringLiteral("ping")) {
+      result = QJsonObject();
+    } else if (method == QStringLiteral("tools/list")) {
+      result = QJsonObject{{QStringLiteral("tools"), tools}};
+    } else if (method == QStringLiteral("resources/list")) {
+      result = QJsonObject{{QStringLiteral("resources"), QJsonArray{}}};
+    } else if (method == QStringLiteral("prompts/list")) {
+      result = QJsonObject{{QStringLiteral("prompts"), QJsonArray{}}};
+    } else if (method == QStringLiteral("tools/call")) {
+      const QString name = params.value(QStringLiteral("name")).toString();
+      const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
+      QString text;
+      bool ok = false;
+      if (port <= 0 || token.isEmpty()) {
+        text = QStringLiteral("The LazyCoder tool bridge is not configured.");
+      } else {
+        QTcpSocket socket;
+        socket.connectToHost(QHostAddress::LocalHost, quint16(port));
+        if (!socket.waitForConnected(5000)) {
+          text = QStringLiteral("Tool bridge timed out.");
+        } else {
+          socket.write(QJsonDocument(QJsonObject{{QStringLiteral("token"), token},
+                                                  {QStringLiteral("name"), name},
+                                                  {QStringLiteral("args"), args}})
+                           .toJson(QJsonDocument::Compact)
+                       + '\n');
+          socket.waitForReadyRead(180000);
+          QString replyText;
+          while (socket.bytesAvailable() > 0 || socket.state() == QAbstractSocket::ConnectedState) {
+            const QByteArray chunk = socket.readAll();
+            if (chunk.isEmpty()) break;
+            replyText += QString::fromUtf8(chunk);
+            if (replyText.size() > kMaxBridgeLine) break;
+            if (replyText.contains(QLatin1Char('\n'))) break;
+            if (!socket.waitForReadyRead(180000)) break;
+          }
+          const int newline = replyText.indexOf(QLatin1Char('\n'));
+          const QJsonDocument replyDoc =
+              QJsonDocument::fromJson(replyText.left(newline < 0 ? replyText.size() : newline).toUtf8());
+          const QJsonObject reply = replyDoc.object();
+          if (reply.value(QStringLiteral("error")).isString() && !reply.value(QStringLiteral("error")).toString().isEmpty()) {
+            text = reply.value(QStringLiteral("error")).toString();
+          } else if (replyDoc.isObject()) {
+            ok = true;
+            text = reply.value(QStringLiteral("text")).toString();
+          } else {
+            text = QStringLiteral("Tool bridge timed out.");
+          }
+        }
+      }
+      result = QJsonObject{{QStringLiteral("content"),
+                            QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                                   {QStringLiteral("text"), text}}}},
+                           {QStringLiteral("isError"), !ok}};
+    } else {
+      errorMessage = QStringLiteral("Unsupported method: ") + method;
+    }
+
+    if (!hasId) continue;
+    if (!errorMessage.isEmpty()) {
+      writeLine(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                            {QStringLiteral("id"), id},
+                            {QStringLiteral("error"),
+                             QJsonObject{{QStringLiteral("code"), -32601},
+                                         {QStringLiteral("message"), errorMessage}}}});
+    } else if (handled) {
+      writeLine(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                            {QStringLiteral("id"), id},
+                            {QStringLiteral("result"), result}});
+    }
+  }
+  return 0;
+}
+
+} // namespace lazycoder

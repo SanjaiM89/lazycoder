@@ -1,0 +1,153 @@
+// Conversation storage compatible with the Electron app's conversations.json.
+// Sessions keep their full schema - unknown fields are preserved on save - so
+// an existing profile can be opened by either application during migration.
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QVector>
+
+namespace lazycoder {
+
+struct ToolCall {
+  QString id;
+  QString name;
+  QJsonObject input;
+  QString output;
+  QString status = QStringLiteral("running");
+  qint64 startedAt = 0;
+  qint64 finishedAt = 0;
+  QJsonObject extra;
+
+  QJsonObject toJson() const;
+  static ToolCall fromJson(const QJsonObject &obj);
+};
+
+struct Message {
+  QString id;
+  QString role; // user | assistant | system
+  QString content;
+  QString reasoning;
+  qint64 createdAt = 0;
+  bool streaming = false;
+  bool canContinue = false;
+  QString error;
+  QVector<ToolCall> toolCalls;
+  // Ordered activity: [{type:text|reasoning|retry|tool, text|id|attempt...}],
+  // the thread.js messageBlocks/tail order. Empty for legacy messages.
+  QJsonArray parts;
+  QJsonArray attachments;
+  QJsonObject usage;
+  QJsonObject extra;
+
+  QJsonObject toJson() const;
+  static Message fromJson(const QJsonObject &obj);
+  bool isUser() const { return role == QStringLiteral("user"); }
+  bool isAssistant() const { return role == QStringLiteral("assistant"); }
+};
+
+// Ordered-parts maintenance shared by the agent loop and the live thread
+// mirror. Parts are {type:"text"|"reasoning",text}, {type:"tool",id} and
+// {type:"retry",attempt,message[,delayMs]} in stream order.
+void appendMessageTextPart(QJsonArray &parts, const QString &delta);
+void appendMessageReasoningPart(QJsonArray &parts, const QString &delta);
+void appendMessageToolPart(QJsonArray &parts, const QString &toolId);
+void appendMessageRetryPart(QJsonArray &parts, int attempt, const QString &message, qint64 delayMs = 0);
+
+struct Change {
+  QString id;
+  QString path;
+  QString before;
+  QString after;
+  qint64 at = 0;
+  bool reverted = false;
+  QJsonObject extra;
+
+  QJsonObject toJson() const;
+  static Change fromJson(const QJsonObject &obj);
+};
+
+struct Goal {
+  QString id;
+  QString objective;
+  QString phase = QStringLiteral("active"); // active | paused | blocked | complete
+  QString blockedReason;
+  QString completionSummary;
+  int maxRounds = 8;
+  int roundsStarted = 0;
+  qint64 createdAt = 0;
+  qint64 updatedAt = 0;
+
+  QJsonObject toJson() const;
+  static Goal fromJson(const QJsonObject &obj);
+  bool isActive() const { return phase == QStringLiteral("active"); }
+};
+
+struct Session {
+  QString id;
+  QString title = QStringLiteral("New task");
+  QString workspace;
+  QString mode = QStringLiteral("agent"); // agent | ask
+  QString model;
+  QString draft;
+  bool pinned = false;
+  bool archived = false;
+  qint64 createdAt = 0;
+  qint64 updatedAt = 0;
+  QVector<Message> messages;
+  QVector<Change> changes;
+  QJsonArray attachments;
+  Goal goal;
+  bool hasGoal = false;
+  QJsonObject extra;
+
+  QJsonObject toJson() const;
+  static Session fromJson(const QJsonObject &obj);
+  QString displayWorkspace() const;
+};
+
+class ConversationStore {
+public:
+  explicit ConversationStore(QString directory);
+
+  void load();
+  void save();
+
+  const QVector<Session> &sessions() const { return sessions_; }
+  QVector<Session> &sessions() { return sessions_; }
+  Session *find(const QString &id);
+  const Session *find(const QString &id) const;
+  int indexOf(const QString &id) const;
+
+  Session &create(const QString &title, const QString &workspace, const QString &mode,
+                  const QString &model = QString());
+  void remove(const QString &id);
+
+  Message *append(const QString &sessionId, const Message &message);
+  Message *findMessage(const QString &sessionId, const QString &messageId);
+  void updateMessage(const QString &sessionId, const QString &messageId, const Message &message);
+
+  Change addChange(const QString &sessionId, const QString &path, const QString &before,
+                   const QString &after, const QJsonObject &extra = {});
+  void revertChange(const QString &sessionId, const QString &changeId);
+
+  Goal setGoal(const QString &sessionId, const QString &objective, int maxRounds);
+  void updateGoal(const QString &sessionId, const Goal &goal);
+  void clearGoal(const QString &sessionId);
+  Session *resumeCandidate();
+
+  // Sorted for the sidebar: pinned first, then most recently updated.
+  QVector<Session *> ordered();
+  QVector<Session *> orderedForWorkspace(const QString &workspace);
+
+  QString directory() const { return directory_; }
+
+  static QVector<Message> trimmed(const QVector<Message> &messages, int maxMessages = 1000);
+
+private:
+  QString directory_;
+  QVector<Session> sessions_;
+};
+
+} // namespace lazycoder

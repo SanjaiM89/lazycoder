@@ -1,0 +1,417 @@
+#include "ui/terminalpanel.h"
+
+#include "ui/icons.h"
+#include "ui/widgets.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QProcess>
+#include <QScrollBar>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QVBoxLayout>
+
+namespace lazycoder {
+
+namespace {
+
+// terminal-panel.js clean(): strip ANSI escapes (keeping any partial escape
+// at the chunk tail for the next read), then normalize line endings.
+QString stripAnsi(QString text, QString &pending)
+{
+  text = pending + text;
+  pending.clear();
+  QString out;
+  out.reserve(text.size());
+
+  int i = 0;
+  const int n = int(text.size());
+  while (i < n) {
+    const QChar ch = text[i];
+    if (ch == QChar(0x1b) || ch == QChar(0x9b)) {
+      if (i + 1 >= n) {
+        pending = text.mid(i);
+        break;
+      }
+      const QChar next = text[i + 1];
+      if (next == QLatin1Char('[') || ch == QChar(0x9b)) {
+        // CSI: parameters/intermediates until a final byte.
+        int j = i + (next == QLatin1Char('[') ? 2 : 1);
+        bool closed = false;
+        while (j < n) {
+          const ushort u = text[j].unicode();
+          ++j;
+          if (u >= 0x40 && u <= 0x7e) {
+            closed = true;
+            break;
+          }
+        }
+        if (!closed) {
+          pending = text.mid(i);
+          break;
+        }
+        i = j;
+        continue;
+      }
+      if (next == QLatin1Char(']')) {
+        // OSC: until BEL or ESC backslash.
+        int j = i + 2;
+        bool closed = false;
+        while (j < n) {
+          if (text[j] == QChar(0x07)) {
+            closed = true;
+            ++j;
+            break;
+          }
+          if (text[j] == QChar(0x1b) && j + 1 < n && text[j + 1] == QLatin1Char('\\')) {
+            closed = true;
+            j += 2;
+            break;
+          }
+          ++j;
+        }
+        if (!closed) {
+          pending = text.mid(i);
+          break;
+        }
+        i = j;
+        continue;
+      }
+      // Two/three-byte escapes (charset selection etc.): skip ESC + intermediates + final.
+      int j = i + 1;
+      while (j < n && text[j].unicode() >= 0x20 && text[j].unicode() <= 0x2f) ++j;
+      if (j >= n) {
+        pending = text.mid(i);
+        break;
+      }
+      i = j + 1;
+      continue;
+    }
+    out += ch;
+    ++i;
+  }
+
+  out.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  out.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  return out;
+}
+
+} // namespace
+
+TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
+{
+  setFixedHeight(276); // .terminal-panel height, positioned by the window
+  repaintOnThemeChange(this);
+
+  auto *layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *head = new QWidget(this);
+  head->setFixedHeight(32);
+  auto *headLayout = new QHBoxLayout(head);
+  headLayout->setContentsMargins(10, 0, 6, 0);
+  headLayout->setSpacing(6);
+  auto *glyph = new QLabel(head);
+  glyph->setPixmap(iconPixmap(QStringLiteral("terminal"), 13, theme().textSecondary));
+  headLayout->addWidget(glyph);
+  auto *title = new QLabel(QStringLiteral("Terminal"), head);
+  title->setFont(uiFont(10.5, QFont::DemiBold));
+  QPalette titlePalette;
+  titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
+  title->setPalette(titlePalette);
+  headLayout->addWidget(title);
+  cwd_ = new QLabel(head);
+  cwd_->setFont(codeFont(9.5));
+  QPalette cwdPalette;
+  cwdPalette.setColor(QPalette::WindowText, theme().textMuted);
+  cwd_->setPalette(cwdPalette);
+  headLayout->addWidget(cwd_, 1);
+  auto *restart = new IconButton(QStringLiteral("refresh"), 12, head);
+  restart->setFixedSize(24, 24);
+  restart->setRadius(6);
+  restart->setToolTip(QStringLiteral("Restart"));
+  connect(restart, &QAbstractButton::clicked, this, [this] {
+    stopProcess();
+    buffer_.clear();
+    if (output_) output_->clear();
+    startSession();
+  });
+  headLayout->addWidget(restart);
+  auto *close = new IconButton(QStringLiteral("close"), 12, head);
+  close->setFixedSize(24, 24);
+  close->setRadius(6);
+  close->setToolTip(QStringLiteral("Close"));
+  connect(close, &QAbstractButton::clicked, this, [this] { emit closeRequested(); });
+  headLayout->addWidget(close);
+  layout->addWidget(head);
+
+  output_ = new QPlainTextEdit(this);
+  output_->setReadOnly(true);
+  output_->setFrameShape(QFrame::NoFrame);
+  output_->setFont(codeFont(11));
+  output_->setLineWrapMode(QPlainTextEdit::NoWrap);
+  output_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+  output_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  QPalette outputPalette = output_->palette();
+  outputPalette.setColor(QPalette::Base, theme().bgContainer);
+  outputPalette.setColor(QPalette::Text, theme().textSecondary);
+  outputPalette.setColor(QPalette::Highlight, theme().selection);
+  output_->setPalette(outputPalette);
+  output_->installEventFilter(this);
+  layout->addWidget(output_, 1);
+
+  auto *inputRow = new QWidget(this);
+  auto *inputLayout = new QHBoxLayout(inputRow);
+  inputLayout->setContentsMargins(12, 4, 12, 8);
+  inputLayout->setSpacing(8);
+  auto *prompt = new QLabel(QStringLiteral("$"), inputRow);
+  prompt->setFont(codeFont(11));
+  QPalette promptPalette;
+  promptPalette.setColor(QPalette::WindowText, theme().primary);
+  prompt->setPalette(promptPalette);
+  inputLayout->addWidget(prompt);
+  input_ = new QLineEdit(inputRow);
+  input_->setFrame(false);
+  input_->setFont(codeFont(11));
+  input_->setMaxLength(4000);
+  input_->setEnabled(false);
+  QPalette inputPalette = input_->palette();
+  inputPalette.setColor(QPalette::Base, Qt::transparent);
+  inputPalette.setColor(QPalette::Text, theme().textPrimary);
+  inputPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
+  inputPalette.setColor(QPalette::Highlight, theme().selection);
+  input_->setPalette(inputPalette);
+  input_->installEventFilter(this);
+  inputLayout->addWidget(input_, 1);
+  layout->addWidget(inputRow);
+
+}
+
+TerminalPanel::~TerminalPanel()
+{
+  if (process_) {
+    QProcess *process = process_;
+    process_ = nullptr;
+    process->disconnect(this);
+    process->kill();
+    process->waitForFinished(1000);
+    delete process;
+  }
+}
+
+void TerminalPanel::setWorkingDirectory(const QString &path)
+{
+  workingDirectory_ = path;
+  if (cwd_) cwd_->setText(path.isEmpty() ? QString() : QDir::toNativeSeparators(path));
+}
+
+void TerminalPanel::focusInput()
+{
+  if (input_ && input_->isEnabled()) input_->setFocus();
+}
+
+void TerminalPanel::ensureStarted()
+{
+  if (!process_) startSession();
+  if (input_ && process_) input_->setFocus();
+}
+
+void TerminalPanel::closeSession()
+{
+  stopProcess();
+  buffer_.clear();
+  pendingEscape_.clear();
+  if (output_) output_->clear();
+  if (cwd_) cwd_->setText(QString());
+  if (input_) input_->setDisabled(true);
+}
+
+void TerminalPanel::stopProcess()
+{
+  if (!process_) return;
+  stopping_ = true;
+  QPointer<QProcess> process = process_;
+  process_->closeWriteChannel();
+  process_->terminate();
+  QTimer::singleShot(800, this, [process] {
+    if (process && process->state() != QProcess::NotRunning) process->kill();
+  });
+}
+
+void TerminalPanel::startSession()
+{
+  if (process_) return;
+  if (workingDirectory_.isEmpty() || !QFileInfo(workingDirectory_).isDir()) {
+    const QString message = QStringLiteral("Open a workspace before starting a terminal");
+    if (output_) output_->setPlainText(QStringLiteral("Terminal unavailable: ") + message + QLatin1Char('\n'));
+    emit toastRequested(message, true);
+    return;
+  }
+
+  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  env.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
+  env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
+  env.insert(QStringLiteral("QODER_TERMINAL"), QStringLiteral("1"));
+  env.remove(QStringLiteral("ELECTRON_RUN_AS_NODE"));
+
+  process_ = new QProcess(this);
+  process_->setWorkingDirectory(workingDirectory_);
+  process_->setProcessEnvironment(env);
+  process_->setProcessChannelMode(QProcess::SeparateChannels);
+
+  const QString script = QStandardPaths::findExecutable(QStringLiteral("script"));
+  if (!script.isEmpty()) {
+    process_->setProgram(script);
+    process_->setArguments({QStringLiteral("-qfec"),
+                            QStringLiteral("exec /bin/bash --noprofile --norc -i"),
+                            QStringLiteral("/dev/null")});
+  } else {
+    process_->setProgram(QStringLiteral("/bin/bash"));
+    process_->setArguments({QStringLiteral("--noprofile"), QStringLiteral("--norc"), QStringLiteral("-i")});
+  }
+
+  const auto forward = [this](const QByteArray &bytes) {
+    pendingBytes_ += bytes;
+    QString text;
+    while (!pendingBytes_.isEmpty()) {
+      const uchar lead = uchar(pendingBytes_.at(0));
+      int len = 1;
+      if (lead >= 0xf0) len = 4;
+      else if (lead >= 0xe0) len = 3;
+      else if (lead >= 0xc0) len = 2;
+      if (pendingBytes_.size() < len) break;
+      text += QString::fromUtf8(pendingBytes_.left(len));
+      pendingBytes_.remove(0, len);
+    }
+    appendData(stripAnsi(text, pendingEscape_));
+  };
+  connect(process_, &QProcess::readyReadStandardOutput, this, [this, forward] {
+    forward(process_->readAllStandardOutput());
+  });
+  connect(process_, &QProcess::readyReadStandardError, this, [this, forward] {
+    forward(process_->readAllStandardError());
+  });
+  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+    if (process_) appendData(QStringLiteral("\n[terminal error] ") + process_->errorString() + QLatin1Char('\n'));
+  });
+  connect(process_, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
+    if (process_) {
+      process_->deleteLater();
+      process_ = nullptr;
+    }
+    if (input_) input_->setDisabled(true);
+    if (!stopping_) {
+      appendData(status == QProcess::NormalExit
+                     ? QStringLiteral("\n[terminal exited with code %1]\n").arg(exitCode)
+                     : QStringLiteral("\n[terminal exited]\n"));
+    }
+    stopping_ = false;
+  });
+
+  process_->start();
+  if (cwd_) cwd_->setText(QDir::toNativeSeparators(workingDirectory_));
+  if (input_) input_->setEnabled(true);
+  QTimer::singleShot(120, this, [this] {
+    if (process_) appendData(QStringLiteral("Qoder terminal — ") + workingDirectory_ + QLatin1Char('\n'));
+  });
+}
+
+void TerminalPanel::writeInput(const QString &data)
+{
+  if (!process_ || process_->state() != QProcess::Running) return;
+  process_->write(data.toUtf8());
+}
+
+void TerminalPanel::appendData(const QString &text)
+{
+  if (text.isEmpty()) return;
+  buffer_ += text;
+  if (buffer_.size() > 400000) buffer_ = buffer_.mid(buffer_.size() - 300000);
+  if (!output_) return;
+  output_->setPlainText(buffer_);
+  QScrollBar *bar = output_->verticalScrollBar();
+  bar->setValue(bar->maximum());
+}
+
+void TerminalPanel::submitLine()
+{
+  const QString value = input_ ? input_->text() : QString();
+  history_.append(value);
+  if (history_.size() > 80) history_ = history_.mid(history_.size() - 80);
+  historyIndex_ = history_.size();
+  if (input_) input_->clear();
+  writeInput(value + QLatin1Char('\n'));
+}
+
+void TerminalPanel::runCommand(const QString &command)
+{
+  ensureStarted();
+  if (!process_) return;
+  history_.append(command);
+  if (history_.size() > 80) history_ = history_.mid(history_.size() - 80);
+  historyIndex_ = history_.size();
+  writeInput(command + QLatin1Char('\n'));
+}
+
+bool TerminalPanel::eventFilter(QObject *watched, QEvent *event)
+{
+  if (watched == output_ && event->type() == QEvent::MouseButtonPress) {
+    focusInput();
+    return false;
+  }
+  if (watched != input_ || event->type() != QEvent::KeyPress) {
+    return QWidget::eventFilter(watched, event);
+  }
+  auto *key = static_cast<QKeyEvent *>(event);
+  if (!process_) return QWidget::eventFilter(watched, event);
+
+  if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+    submitLine();
+    return true;
+  }
+  if (key->key() == Qt::Key_Up) {
+    if (history_.isEmpty()) return true;
+    historyIndex_ = qMax(0, historyIndex_ - 1);
+    input_->setText(history_.value(historyIndex_));
+    input_->setCursorPosition(input_->text().size());
+    return true;
+  }
+  if (key->key() == Qt::Key_Down) {
+    historyIndex_ = qMin(history_.size(), historyIndex_ + 1);
+    input_->setText(history_.value(historyIndex_));
+    input_->setCursorPosition(input_->text().size());
+    return true;
+  }
+  if (key->key() == Qt::Key_L && (key->modifiers() & Qt::ControlModifier)) {
+    buffer_.clear();
+    if (output_) output_->clear();
+    return true;
+  }
+  if (key->key() == Qt::Key_C && (key->modifiers() & Qt::ControlModifier)) {
+    input_->clear();
+    writeInput(QStringLiteral("\x03"));
+    return true;
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void TerminalPanel::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  const Theme &t = theme();
+  painter.setPen(QPen(t.border, 1));
+  painter.setBrush(t.bgContainer);
+  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  painter.setPen(QPen(t.borderTertiary, 1));
+  painter.drawLine(0, 33, width(), 33);
+}
+
+} // namespace lazycoder

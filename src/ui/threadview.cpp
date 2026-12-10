@@ -1,0 +1,2123 @@
+#include "ui/threadview.h"
+
+
+#include "ui/icons.h"
+#include "core/diff.h"
+#include "core/tokens.h"
+#include "ui/markdown.h"
+#include "ui/widgets.h"
+
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QMouseEvent>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QScrollBar>
+#include <QAbstractTextDocumentLayout>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextEdit>
+#include <QTimer>
+#include <QJsonDocument>
+#include <QSyntaxHighlighter>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QToolTip>
+#include <QVBoxLayout>
+
+namespace lazycoder {
+
+namespace {
+
+qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+
+QString formatDuration(qint64 milliseconds)
+{
+  const qint64 total = (qMax<qint64>(0, milliseconds) + 500) / 1000;
+  const qint64 hours = total / 3600;
+  const qint64 minutes = (total % 3600) / 60;
+  const qint64 seconds = total % 60;
+  if (hours) return QStringLiteral("%1h %2m").arg(hours).arg(minutes);
+  if (minutes) return QStringLiteral("%1m %2s").arg(minutes).arg(seconds);
+  return QStringLiteral("%1s").arg(seconds);
+}
+
+// thread.js workedLine: a check glyph then "Worked for 4s" above the content.
+class WorkedLine : public QWidget {
+public:
+  explicit WorkedLine(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(20);
+    label_ = new QLabel(this);
+    label_->setFont(uiFont(13));
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    label_->setPalette(palette);
+    label_->move(32, 0);
+    label_->setFixedHeight(20);
+    hide();
+  }
+
+  void setElapsed(qint64 milliseconds)
+  {
+    label_->setText(QStringLiteral("Worked for ") + formatDuration(milliseconds));
+    label_->adjustSize();
+    setVisible(milliseconds >= 1000);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    label_->setFixedWidth(width() - 32);
+  }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    paintIcon(painter, QStringLiteral("check"), QRectF(6, 2, 16, 16),
+              theme().alpha(theme().textTertiary, 0.7), 1.9);
+  }
+
+private:
+  QLabel *label_ = nullptr;
+};
+
+// Read-only markdown body that sizes itself to its document.
+class MarkdownView : public QTextEdit {
+public:
+  explicit MarkdownView(QWidget *parent = nullptr) : QTextEdit(parent)
+  {
+    setReadOnly(true);
+    setFrameShape(QFrame::NoFrame);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    document()->setDocumentMargin(0);
+    viewport()->setAutoFillBackground(false);
+    QPalette palette = this->palette();
+    palette.setColor(QPalette::Base, Qt::transparent);
+    palette.setColor(QPalette::Text, theme().textPrimary);
+    setPalette(palette);
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+      if (!text_.isEmpty()) setMarkdown(text_);
+    });
+    connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF &) { syncHeight(); });
+  }
+
+  QString text() const { return text_; }
+
+  void setMarkdown(const QString &text)
+  {
+    text_ = text;
+    renderedWidth_ = viewport()->width();
+    document()->setTextWidth(qMax(80, viewport()->width()));
+    MarkdownRenderer renderer(theme());
+    renderer.render(document(), text);
+    syncHeight();
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QTextEdit::resizeEvent(event);
+    // Fenced code headers place Copy with a right tab, so re-render when the
+    // content width changes.
+    if (!text_.isEmpty() && qAbs(renderedWidth_ - viewport()->width()) > 16) {
+      renderedWidth_ = viewport()->width();
+      MarkdownRenderer renderer(theme());
+      renderer.render(document(), text_);
+    }
+    syncHeight();
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    const QTextBlock block = cursorForPosition(event->pos()).block();
+    const QTextBlockFormat format = block.blockFormat();
+    if (format.hasProperty(CodeBlockProperty)) {
+      QGuiApplication::clipboard()->setText(format.stringProperty(CodeBlockProperty));
+      QToolTip::showText(event->globalPosition().toPoint(), QStringLiteral("Copied"), this);
+      return;
+    }
+    const QString href = anchorAt(event->pos());
+    if (!href.isEmpty()) {
+      QDesktopServices::openUrl(QUrl(href));
+      return;
+    }
+    QTextEdit::mousePressEvent(event);
+  }
+
+private:
+  void syncHeight()
+  {
+    const int height = int(document()->size().height()) + 2;
+    if (height != minimumHeight()) setFixedHeight(height);
+  }
+  QString text_;
+  int renderedWidth_ = 0;
+};
+
+// styles.css .compaction-card: border-tertiary, radius 8, bg-subtle,
+// padding 8px 10px; head row with refresh icon, title and right meta.
+class CompactionIcon : public QWidget {
+public:
+  explicit CompactionIcon(QWidget *parent) : QWidget(parent) { setFixedSize(12, 12); }
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    paintIcon(painter, QStringLiteral("refresh"), QRectF(0, 0, 12, 12), theme().accent, 1.6);
+  }
+};
+
+class CompactionCard : public QWidget {
+public:
+  CompactionCard(const Message &message, QWidget *parent) : QWidget(parent)
+  {
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(10, 8, 10, 8);
+    layout->setSpacing(0);
+
+    const QJsonObject meta = message.extra.value(QStringLiteral("compaction")).toObject();
+    const bool automatic = meta.value(QStringLiteral("automatic")).toBool(false);
+    const int removed = int(meta.value(QStringLiteral("removed")).toDouble(0));
+    const bool summarized = meta.value(QStringLiteral("summarized")).toBool(false);
+
+    auto *head = new QWidget(this);
+    auto *headLayout = new QHBoxLayout(head);
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headLayout->setSpacing(7);
+    headLayout->addWidget(new CompactionIcon(head));
+    auto *title = new QLabel(automatic ? QStringLiteral("Context compacted automatically")
+                                       : QStringLiteral("Context compacted"), head);
+    title->setFont(uiFont(11, QFont::DemiBold));
+    QPalette titlePalette;
+    titlePalette.setColor(QPalette::WindowText, theme().textPrimary);
+    title->setPalette(titlePalette);
+    headLayout->addWidget(title);
+    auto *metaLabel = new QLabel(
+        (removed > 0 ? QStringLiteral("%1 earlier messages").arg(removed)
+                     : QStringLiteral("Earlier messages"))
+        + (summarized ? QStringLiteral(" summarized") : QStringLiteral(" removed")), head);
+    metaLabel->setFont(uiFont(10));
+    QPalette metaPalette;
+    metaPalette.setColor(QPalette::WindowText, theme().textMuted);
+    metaLabel->setPalette(metaPalette);
+    headLayout->addWidget(metaLabel, 0, Qt::AlignRight);
+    headLayout->addStretch(1);
+    layout->addWidget(head);
+
+    static const QRegularExpression headerLine(QStringLiteral("^\\[Conversation compacted[^\\]]*\\]\\s*"));
+    QString bodyHolder = message.content;
+    const QString bodyText = bodyHolder.replace(headerLine, QString()).trimmed();
+    if (!bodyText.isEmpty()) {
+      auto *toggle = new QLabel(QStringLiteral("Summary"), this);
+      toggle->setFont(uiFont(10, QFont::DemiBold));
+      toggle->setCursor(Qt::PointingHandCursor);
+      QPalette togglePalette;
+      togglePalette.setColor(QPalette::WindowText, theme().textTertiary);
+      toggle->setPalette(togglePalette);
+      auto *body = new MarkdownView(this);
+      body->setMarkdown(bodyText);
+      connect(toggle, &QLabel::destroyed, this, [this, body] { Q_UNUSED(body); });
+      // Toggle on click via a small event filter target (the label itself).
+      toggle->installEventFilter(this);
+      toggle->setProperty("compactionBody", QVariant::fromValue<QWidget *>(body));
+      layout->addWidget(toggle);
+      layout->addWidget(body);
+    } else {
+      auto *empty = new QLabel(QStringLiteral("Earlier messages were removed to free context."), this);
+      empty->setFont(uiFont(10.5));
+      QPalette emptyPalette;
+      emptyPalette.setColor(QPalette::WindowText, theme().textTertiary);
+      empty->setPalette(emptyPalette);
+      layout->addWidget(empty);
+    }
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  }
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (event->type() == QEvent::MouseButtonPress && watched->property("compactionBody").isValid()) {
+      if (auto *body = watched->property("compactionBody").value<QWidget *>()) body->setVisible(!body->isVisible());
+      return true;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(theme().borderTertiary, 1));
+    painter.setBrush(theme().bgSubtle);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+  }
+};
+
+// ------------------------------------------------------------ parts model
+// thread.js messageBlocks / thinkingSteps derivations over Message.parts.
+
+struct MsgPart {
+  QString type; // text | reasoning | retry | tool
+  QString text;
+  QString id;
+  int attempt = 1;
+  QString message;
+  qint64 delayMs = 0;
+};
+
+QVector<MsgPart> parseMsgParts(const QJsonArray &parts)
+{
+  QVector<MsgPart> out;
+  for (const QJsonValue &value : parts) {
+    const QJsonObject obj = value.toObject();
+    MsgPart part;
+    part.type = obj.value(QStringLiteral("type")).toString();
+    part.text = obj.value(QStringLiteral("text")).toString();
+    part.id = obj.value(QStringLiteral("id")).toString();
+    part.attempt = qMax(1, int(obj.value(QStringLiteral("attempt")).toDouble(1)));
+    part.message = obj.value(QStringLiteral("message")).toString();
+    part.delayMs = qint64(obj.value(QStringLiteral("delayMs")).toDouble(0));
+    out.append(part);
+  }
+  return out;
+}
+
+int trailingTextStart(const QVector<MsgPart> &parts)
+{
+  int lastActivity = -1;
+  for (int i = 0; i < parts.size(); ++i) {
+    if (parts[i].type != QStringLiteral("text")) lastActivity = i;
+  }
+  return lastActivity + 1;
+}
+
+QString trailingTextOf(const QVector<MsgPart> &parts)
+{
+  QString out;
+  for (int i = trailingTextStart(parts); i < parts.size(); ++i) {
+    if (parts[i].type == QStringLiteral("text")) out += parts[i].text;
+  }
+  return out;
+}
+
+struct MsgStep {
+  QString kind; // reasoning | note | tool | retry
+  QString key;
+  QString text;
+  ToolCall tool;
+  bool hasTool = false;
+  int attempt = 1;
+  QString message;
+  qint64 delayMs = 0;
+};
+
+QVector<MsgStep> thinkingStepsOf(const QVector<MsgPart> &parts,
+                                 const QHash<QString, ToolCall> &toolsById)
+{
+  const int tailStart = trailingTextStart(parts);
+  QVector<MsgStep> steps;
+  QString reasoning;
+  QString note;
+  int reasoningIndex = 0;
+  int noteIndex = 0;
+  int retryIndex = 0;
+  const auto flushReasoning = [&](bool streaming) {
+    if (reasoning.trimmed().isEmpty()) { reasoning.clear(); return; }
+    MsgStep step;
+    step.kind = QStringLiteral("reasoning");
+    step.key = QStringLiteral("reason:") + QString::number(reasoningIndex++);
+    step.text = reasoning;
+    Q_UNUSED(streaming);
+    steps.append(step);
+    reasoning.clear();
+  };
+  const auto flushNote = [&]() {
+    if (note.trimmed().isEmpty()) { note.clear(); return; }
+    MsgStep step;
+    step.kind = QStringLiteral("note");
+    step.key = QStringLiteral("note:") + QString::number(noteIndex++);
+    step.text = note;
+    steps.append(step);
+    note.clear();
+  };
+  for (int i = 0; i < parts.size(); ++i) {
+    const MsgPart &part = parts[i];
+    if (part.type == QStringLiteral("reasoning")) {
+      flushNote();
+      reasoning += part.text;
+      continue;
+    }
+    if (part.type == QStringLiteral("text") && i < tailStart) {
+      flushReasoning(false);
+      note += part.text;
+      continue;
+    }
+    flushReasoning(false);
+    flushNote();
+    if (part.type == QStringLiteral("tool")) {
+      const auto it = toolsById.constFind(part.id);
+      if (it == toolsById.constEnd()) continue;
+      MsgStep step;
+      step.kind = QStringLiteral("tool");
+      step.key = QStringLiteral("tool:") + QString::number(steps.size());
+      step.tool = it.value();
+      step.hasTool = true;
+      steps.append(step);
+    } else if (part.type == QStringLiteral("retry")) {
+      MsgStep step;
+      step.kind = QStringLiteral("retry");
+      step.key = QStringLiteral("retry:") + QString::number(retryIndex++);
+      step.attempt = part.attempt;
+      step.message = part.message;
+      step.delayMs = part.delayMs;
+      steps.append(step);
+    }
+  }
+  flushReasoning(true);
+  return steps;
+}
+
+QVector<ThinkingPart> toThinkingParts(const QVector<MsgStep> &steps)
+{
+  QVector<ThinkingPart> out;
+  for (const MsgStep &step : steps) {
+    ThinkingPart part;
+    if (step.kind == QStringLiteral("reasoning")) {
+      part.kind = ThinkingPart::Reasoning;
+      part.text = step.text;
+    } else if (step.kind == QStringLiteral("note")) {
+      part.kind = ThinkingPart::Note;
+      part.text = step.text;
+    } else if (step.kind == QStringLiteral("retry")) {
+      part.kind = ThinkingPart::Retry;
+      part.attempt = step.attempt;
+      part.message = step.message;
+      part.delayMs = step.delayMs;
+    } else {
+      part.kind = ThinkingPart::Tool;
+      part.toolId = step.tool.id;
+    }
+    out.append(part);
+  }
+  return out;
+}
+
+struct MsgBlock {
+  QString type; // text | reasoning | retry | tools
+  QString text;
+  QVector<ToolCall> tools;
+  int attempt = 1;
+  QString message;
+  qint64 delayMs = 0;
+};
+
+// thread.js messageBlocks: ordered blocks, with the legacy fallback.
+QVector<MsgBlock> messageBlocksOf(const Message &message)
+{
+  QHash<QString, ToolCall> toolsById;
+  for (const ToolCall &tool : message.toolCalls) toolsById.insert(tool.id, tool);
+
+  QVector<MsgBlock> blocks;
+  const auto pushTool = [&blocks](const ToolCall &tool) {
+    if (!blocks.isEmpty() && blocks.last().type == QStringLiteral("tools")) {
+      blocks.last().tools.append(tool);
+    } else {
+      MsgBlock block;
+      block.type = QStringLiteral("tools");
+      block.tools.append(tool);
+      blocks.append(block);
+    }
+  };
+
+  if (!message.parts.isEmpty()) {
+    for (const MsgPart &part : parseMsgParts(message.parts)) {
+      if (part.type == QStringLiteral("text")) {
+        if (!blocks.isEmpty() && blocks.last().type == QStringLiteral("text")) blocks.last().text += part.text;
+        else {
+          MsgBlock block;
+          block.type = QStringLiteral("text");
+          block.text = part.text;
+          blocks.append(block);
+        }
+      } else if (part.type == QStringLiteral("reasoning")) {
+        if (!blocks.isEmpty() && blocks.last().type == QStringLiteral("reasoning")) blocks.last().text += part.text;
+        else {
+          MsgBlock block;
+          block.type = QStringLiteral("reasoning");
+          block.text = part.text;
+          blocks.append(block);
+        }
+      } else if (part.type == QStringLiteral("retry")) {
+        MsgBlock block;
+        block.type = QStringLiteral("retry");
+        block.attempt = part.attempt;
+        block.message = part.message;
+        block.delayMs = part.delayMs;
+        blocks.append(block);
+      } else if (part.type == QStringLiteral("tool")) {
+        const auto it = toolsById.constFind(part.id);
+        ToolCall tool = it != toolsById.constEnd() ? it.value() : ToolCall();
+        if (it == toolsById.constEnd()) {
+          tool.id = part.id;
+          tool.name = QStringLiteral("tool");
+          tool.status = QStringLiteral("done");
+        }
+        pushTool(tool);
+      }
+    }
+  } else {
+    if (!message.reasoning.isEmpty()) {
+      MsgBlock block;
+      block.type = QStringLiteral("reasoning");
+      block.text = message.reasoning;
+      blocks.append(block);
+    }
+    if (!message.content.isEmpty()) {
+      MsgBlock block;
+      block.type = QStringLiteral("text");
+      block.text = message.content;
+      blocks.append(block);
+    }
+    for (const ToolCall &tool : message.toolCalls) pushTool(tool);
+  }
+
+  QVector<MsgBlock> filtered;
+  for (const MsgBlock &block : blocks) {
+    if (block.type != QStringLiteral("text") || !block.text.trimmed().isEmpty()) filtered.append(block);
+  }
+  return filtered;
+}
+
+QString formatDurationMs(qint64 ms)
+{
+  const qint64 value = qMax<qint64>(0, ms);
+  if (value < 1000) return QStringLiteral("%1 ms").arg(value);
+  const double seconds = value / 1000.0;
+  if (seconds < 60) return QStringLiteral("%1 s").arg(seconds, 0, 'f', 1);
+  const qint64 whole = qint64(std::round(seconds));
+  return QStringLiteral("%1m %2s").arg(whole / 60).arg(whole % 60);
+}
+
+QLabel *makeTextLabel(const QString &text, double size, const QColor &color, QWidget *parent,
+                      QFont::Weight weight = QFont::Normal)
+{
+  auto *label = new QLabel(text, parent);
+  label->setFont(uiFont(size, weight));
+  QPalette palette;
+  palette.setColor(QPalette::WindowText, color);
+  label->setPalette(palette);
+  return label;
+}
+
+// .msg-action: icon + label text button (Copy / Retry).
+class TextActionButton : public QAbstractButton {
+public:
+  TextActionButton(const QString &iconName, const QString &text, QWidget *parent = nullptr)
+      : QAbstractButton(parent), iconName_(iconName), text_(text)
+  {
+    setCursor(Qt::PointingHandCursor);
+    setFixedHeight(24);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  void setLabel(const QString &text)
+  {
+    text_ = text;
+    update();
+    updateGeometry();
+  }
+
+  QSize sizeHint() const override
+  {
+    return QSize(QFontMetrics(uiFont(10)).horizontalAdvance(text_) + 30, 24);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 5, 5);
+    }
+    paintIcon(painter, iconName_, QRectF(6, 6.5, 11, 11),
+              underMouse() ? t.textPrimary : t.textTertiary, 1.6);
+    painter.setFont(uiFont(10));
+    painter.setPen(underMouse() ? t.textPrimary : t.textTertiary);
+    painter.drawText(QRectF(21, 0, width() - 24, height()), Qt::AlignLeft | Qt::AlignVCenter, text_);
+  }
+
+private:
+  QString iconName_;
+  QString text_;
+};
+
+// .continue-btn (primary-soft/accent) and .pill-btn (bordered quiet) buttons.
+class MiniPillButton : public QAbstractButton {
+public:
+  enum Style { Continue, Pill };
+  MiniPillButton(Style style, const QString &text, QWidget *parent = nullptr)
+      : QAbstractButton(parent), style_(style), text_(text)
+  {
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  QSize sizeHint() const override
+  {
+    const int h = style_ == Continue ? 26 : 22;
+    const int pad = style_ == Continue ? 24 : 16;
+    const double size = style_ == Continue ? 12 : 11;
+    const int weight = style_ == Continue ? QFont::Medium : QFont::Normal;
+    return QSize(QFontMetrics(uiFont(size, weight)).horizontalAdvance(text_) + pad, h);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (style_ == Continue) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(underMouse() ? t.alpha(t.primary, 0.26) : t.primarySoft);
+      painter.drawRoundedRect(rect(), 8, 8);
+      painter.setPen(underMouse() ? t.textPrimary : t.accent);
+    } else {
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(underMouse() ? t.fillSecondary : Qt::transparent);
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+      painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
+    }
+    painter.setFont(uiFont(style_ == Continue ? 12 : 11,
+                           style_ == Continue ? QFont::Medium : QFont::Normal));
+    painter.drawText(rect(), Qt::AlignCenter, text_);
+  }
+
+private:
+  Style style_;
+  QString text_;
+};
+
+// Rounded chip background (.tool-kind, .changes-glyph, .change-badge).
+class ChipBox : public QWidget {
+public:
+  ChipBox(const QColor &bg, int radius, QWidget *parent = nullptr) : QWidget(parent), radius_(radius)
+  {
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    bg_ = bg;
+    repaintOnThemeChange(this);
+  }
+  void setBackground(const QColor &bg)
+  {
+    bg_ = bg;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(bg_);
+    painter.drawRoundedRect(rect(), radius_, radius_);
+  }
+
+private:
+  QColor bg_;
+  int radius_ = 5;
+};
+
+class ToolDiffHighlighter : public QSyntaxHighlighter {
+public:
+  explicit ToolDiffHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {}
+
+protected:
+  void highlightBlock(const QString &text) override
+  {
+    const Theme &t = theme();
+    QTextCharFormat format;
+    if (text.startsWith(QStringLiteral("+++")) || text.startsWith(QStringLiteral("---"))
+        || text.startsWith(QLatin1Char('@'))) {
+      format.setForeground(t.textTertiary);
+    } else if (text.startsWith(QLatin1Char('+'))) {
+      format.setForeground(t.textPrimary);
+      format.setBackground(t.alpha(t.success, 0.12));
+    } else if (text.startsWith(QLatin1Char('-'))) {
+      format.setForeground(t.textPrimary);
+      format.setBackground(t.alpha(t.danger, 0.12));
+    } else {
+      format.setForeground(t.textSecondary);
+    }
+    setFormat(0, int(text.size()), format);
+  }
+};
+
+// Read-only mono view for diff/details bodies, capped height.
+class ToolBodyView : public QPlainTextEdit {
+public:
+  explicit ToolBodyView(bool highlight, QWidget *parent = nullptr) : QPlainTextEdit(parent)
+  {
+    setReadOnly(true);
+    setFrameShape(QFrame::NoFrame);
+    setFont(codeFont(11));
+    setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+    viewport()->setAutoFillBackground(false);
+    QPalette palette = this->palette();
+    palette.setColor(QPalette::Base, Qt::transparent);
+    palette.setColor(QPalette::Text, theme().textSecondary);
+    palette.setColor(QPalette::Highlight, theme().selection);
+    setPalette(palette);
+    if (highlight) new ToolDiffHighlighter(document());
+  }
+
+  void setLines(const QStringList &lines)
+  {
+    setPlainText(lines.join(QLatin1Char('\n')));
+    const int docH = int(document()->size().height()) + 10;
+    setFixedHeight(qBound(24, docH, 256)); // T3 expanded body max-h-64
+  }
+};
+
+
+
+// ---------------------------------------------------------------- final rows
+// T3 finished work rows (TimelineWorkEntryRow): one flat 24px row per tool -
+// a single muted icon slot (no status check/spinner slot), one sentence
+// label, trailing failed X and chevron - with the diff / details bodies
+// flattened underneath at the 28px details indent. No card fills.
+class ToolCardFinal : public QWidget {
+public:
+  ToolCardFinal(const ToolCall &call, QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setProperty("toolCallId", call.id); // background bar openBackground target
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    const bool failed = toolCallFailed(call);
+
+    head_ = new QWidget(this);
+    head_->installEventFilter(this);
+    auto *headLayout = new QHBoxLayout(head_);
+    headLayout->setContentsMargins(2, 0, 2, 0);
+    headLayout->setSpacing(6);
+
+    auto *kindIcon = new QLabel(head_);
+    kindIcon->setPixmap(iconPixmap(toolKindIcon(call.name), 16,
+                                   failed ? theme().alpha(theme().danger, 0.4)
+                                          : theme().alpha(theme().textTertiary, 0.7),
+                                   devicePixelRatioF(), 1.9));
+    kindIcon->setFixedSize(24, 24);
+    kindIcon->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
+
+    labelFull_ = toolWorkLabel(call);
+    label_ = makeTextLabel(labelFull_, 13, theme().textSecondary, head_);
+    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    label_->setToolTip(labelFull_);
+    label_->installEventFilter(this);
+    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
+
+    if (failed) {
+      auto *x = new QLabel(head_);
+      x->setPixmap(iconPixmap(QStringLiteral("close"), 12, theme().alpha(theme().danger, 0.4),
+                              devicePixelRatioF(), 1.9));
+      x->setFixedSize(16, 16);
+      x->setAlignment(Qt::AlignCenter);
+      headLayout->addWidget(x, 0, Qt::AlignVCenter);
+    }
+    chevron_ = new QLabel(head_);
+    chevron_->setPixmap(iconPixmap(QStringLiteral("chevron-right"), 12,
+                                   theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+    chevron_->setFixedSize(16, 16);
+    chevron_->setAlignment(Qt::AlignCenter);
+    chevron_->hide();
+    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
+    layout->addWidget(head_);
+
+    // Diff panel (flat: summary row + mono body, no card box).
+    const QJsonObject diff = call.extra.value(QStringLiteral("diff")).toObject();
+    const QString before = diff.value(QStringLiteral("before")).toString();
+    const QString after = diff.value(QStringLiteral("after")).toString();
+    if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) {
+      auto *section = new QWidget(this);
+      auto *sectionLayout = new QVBoxLayout(section);
+      sectionLayout->setContentsMargins(28, 2, 0, 0);
+      sectionLayout->setSpacing(0);
+      const QPair<int, int> stats = diffStats(before, after);
+      auto *summary = new QPushButton(section);
+      summary->setFlat(true);
+      summary->setCursor(Qt::PointingHandCursor);
+      summary->setLayoutDirection(Qt::LeftToRight);
+      auto *summaryLayout = new QHBoxLayout(summary);
+      summaryLayout->setContentsMargins(0, 4, 4, 4);
+      summaryLayout->setSpacing(6);
+      auto *diffIcon = new QLabel(summary);
+      diffIcon->setPixmap(iconPixmap(QStringLiteral("diff"), 11, theme().textTertiary, devicePixelRatioF()));
+      summaryLayout->addWidget(diffIcon);
+      auto *pathLabel = makeTextLabel(diff.value(QStringLiteral("path")).toString(QStringLiteral("file")),
+                                      10.5, theme().textSecondary, summary);
+      pathLabel->setFont(codeFont(10.5));
+      pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      summaryLayout->addWidget(pathLabel, 1);
+      summaryLayout->addWidget(makeTextLabel(
+          QStringLiteral("+%1").arg(stats.first), 10.5, theme().success, summary));
+      summaryLayout->addWidget(makeTextLabel(
+          QStringLiteral("-%1").arg(stats.second), 10.5, theme().danger, summary));
+      sectionLayout->addWidget(summary);
+      auto *body = new ToolBodyView(true, section);
+      QStringList lines = unifiedDiff(before, after, 2);
+      if (lines.size() > 60) lines = lines.mid(0, 60);
+      body->setLines(lines);
+      body->hide();
+      sectionLayout->addWidget(body);
+      layout->addWidget(section);
+      diffSection_ = section;
+      diffBody_ = body;
+      connect(summary, &QPushButton::clicked, this, [this] { togglePanels(); });
+    }
+
+    // Details body (Arguments + Output) at the same indent, toggled by the
+    // head row itself - no separate "Details" sub-toggle row (T3 expands
+    // the row straight into its body).
+    const QString argsText = call.input.isEmpty()
+        ? QString()
+        : QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Indented)).left(4000);
+    const QString outputText = call.output.left(5000);
+    if (!argsText.isEmpty() || !outputText.isEmpty()) {
+      auto *section = new QWidget(this);
+      auto *sectionLayout = new QVBoxLayout(section);
+      sectionLayout->setContentsMargins(28, 0, 0, 0);
+      sectionLayout->setSpacing(0);
+      auto *bodyHost = new QWidget(section);
+      auto *bodyLayout = new QVBoxLayout(bodyHost);
+      bodyLayout->setContentsMargins(0, 0, 0, 0);
+      bodyLayout->setSpacing(2);
+      const auto addDetail = [&bodyLayout, bodyHost](const QString &label, const QString &text) {
+        bodyLayout->addWidget(makeTextLabel(label, 9.5, theme().textTertiary, bodyHost, QFont::DemiBold));
+        auto *view = new ToolBodyView(false, bodyHost);
+        view->setLines(text.split(QLatin1Char('\n')));
+        bodyLayout->addWidget(view);
+      };
+      if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText);
+      if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText);
+      bodyHost->hide();
+      sectionLayout->addWidget(bodyHost);
+      layout->addWidget(section);
+      detailsBody_ = bodyHost;
+    }
+
+    const bool expandable = diffSection_ || detailsBody_;
+    chevron_->setVisible(expandable);
+    head_->setCursor(expandable ? Qt::PointingHandCursor : Qt::ArrowCursor);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    if (label_ && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
+      togglePanels();
+      return true;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+private:
+  void togglePanels()
+  {
+    if (!diffSection_ && !detailsBody_) return;
+    const bool anyClosed = (diffBody_ && diffBody_->isHidden()) || (detailsBody_ && detailsBody_->isHidden());
+    const bool next = anyClosed;
+    if (diffBody_) diffBody_->setVisible(next);
+    if (detailsBody_) detailsBody_->setVisible(next);
+    chevron_->setPixmap(iconPixmap(next ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                                   12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+    updateGeometry();
+  }
+
+  QWidget *head_ = nullptr;
+  QLabel *label_ = nullptr;
+  QLabel *chevron_ = nullptr;
+  QString labelFull_;
+  QWidget *diffSection_ = nullptr;
+  ToolBodyView *diffBody_ = nullptr;
+  QWidget *detailsBody_ = nullptr;
+};
+
+// T3 WorkGroupToggle row: summary icon + summarizeToolGroup sentence
+// ("Read 2 files and ran 1 command"). Folded by default - a failure keeps
+// the group open so the failed row stays visible. Single calls render as
+// plain rows with no head (see AssistantMessage::setMessage).
+class ToolGroupFinal : public QWidget {
+public:
+  ToolGroupFinal(const QVector<ToolCall> &tools, QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    bool hasFailure = false;
+    const QString summary = toolGroupSummary(tools, &hasFailure);
+    open_ = hasFailure;
+
+    head_ = new QWidget(this);
+    head_->setCursor(Qt::PointingHandCursor);
+    head_->installEventFilter(this);
+    auto *headLayout = new QHBoxLayout(head_);
+    headLayout->setContentsMargins(2, 0, 2, 0);
+    headLayout->setSpacing(6);
+    auto *kindIcon = new QLabel(head_);
+    kindIcon->setPixmap(iconPixmap(toolGroupSummaryIcon(tools), 16,
+                                   hasFailure ? theme().alpha(theme().danger, 0.4)
+                                              : theme().alpha(theme().textTertiary, 0.7),
+                                   devicePixelRatioF(), 1.9));
+    kindIcon->setFixedSize(24, 24);
+    kindIcon->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
+    labelFull_ = summary;
+    label_ = makeTextLabel(summary, 13, theme().textSecondary, head_);
+    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    label_->setToolTip(summary);
+    label_->installEventFilter(this);
+    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
+    if (hasFailure) {
+      auto *x = new QLabel(head_);
+      x->setPixmap(iconPixmap(QStringLiteral("close"), 12, theme().alpha(theme().danger, 0.4),
+                              devicePixelRatioF(), 1.9));
+      x->setFixedSize(16, 16);
+      x->setAlignment(Qt::AlignCenter);
+      headLayout->addWidget(x, 0, Qt::AlignVCenter);
+    }
+    chevron_ = new QLabel(head_);
+    chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                                   12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+    chevron_->setFixedSize(16, 16);
+    chevron_->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
+    layout->addWidget(head_);
+
+    body_ = new QWidget(this);
+    auto *bodyLayout = new QVBoxLayout(body_);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+    for (const ToolCall &tool : tools) bodyLayout->addWidget(new ToolCardFinal(tool, body_));
+    body_->setVisible(open_);
+    layout->addWidget(body_);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    if (label_ && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
+      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
+    }
+    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
+      open_ = !open_;
+      body_->setVisible(open_);
+      chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                                     12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+      updateGeometry();
+      return true;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+private:
+  QWidget *head_ = nullptr;
+  QWidget *body_ = nullptr;
+  QLabel *label_ = nullptr;
+  QLabel *chevron_ = nullptr;
+  QString labelFull_;
+  bool open_ = false;
+};
+
+// T3 reasoning entry row: brain icon + flattened preview line when
+// collapsed; expanding swaps the label to "Thought" and shows the full
+// markdown trace indented 28px (no border rail, no italic restyle).
+class ReasoningBlockFinal : public QWidget {
+public:
+  ReasoningBlockFinal(const QString &text, QWidget *parent = nullptr) : QWidget(parent), text_(text)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    head_ = new QWidget(this);
+    head_->installEventFilter(this);
+    auto *headLayout = new QHBoxLayout(head_);
+    headLayout->setContentsMargins(2, 0, 2, 0);
+    headLayout->setSpacing(6);
+    auto *kindIcon = new QLabel(head_);
+    kindIcon->setPixmap(iconPixmap(QStringLiteral("brain"), 16,
+                                   theme().alpha(theme().textTertiary, 0.7), devicePixelRatioF(), 1.9));
+    kindIcon->setFixedSize(24, 24);
+    kindIcon->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
+    label_ = makeTextLabel(previewText(), 13, theme().textSecondary, head_);
+    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    label_->installEventFilter(this);
+    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
+    chevron_ = new QLabel(head_);
+    chevron_->setPixmap(iconPixmap(QStringLiteral("chevron-right"), 12,
+                                   theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+    chevron_->setFixedSize(16, 16);
+    chevron_->setAlignment(Qt::AlignCenter);
+    chevron_->setVisible(!text_.trimmed().isEmpty());
+    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
+    head_->setCursor(text_.trimmed().isEmpty() ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    layout->addWidget(head_);
+
+    body_ = new QWidget(this);
+    auto *bodyLayout = new QHBoxLayout(body_);
+    bodyLayout->setContentsMargins(28, 2, 2, 4);
+    bodyLayout->setSpacing(0);
+    view_ = new MarkdownView(body_);
+    view_->setPalette(paletteWithText(theme().textSecondary));
+    view_->setMarkdown(text_);
+    bodyLayout->addWidget(view_, 1);
+    body_->hide();
+    layout->addWidget(body_);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    refreshLabel();
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == label_ && event->type() == QEvent::Resize) {
+      refreshLabel();
+    }
+    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
+      if (text_.trimmed().isEmpty()) return true;
+      open_ = !open_;
+      body_->setVisible(open_);
+      chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                                     12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
+      refreshLabel();
+      updateGeometry();
+      return true;
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+private:
+  QString previewText() const
+  {
+    const QString preview = thoughtPreviewLine(text_);
+    return preview.isEmpty() ? QStringLiteral("Thought") : preview;
+  }
+
+  void refreshLabel()
+  {
+    if (!label_) return;
+    const QString full = open_ ? QStringLiteral("Thought") : previewText();
+    const int w = label_->width();
+    label_->setText(w > 0 ? QFontMetrics(label_->font()).elidedText(full, Qt::ElideRight, w) : full);
+  }
+
+  static QPalette paletteWithText(const QColor &color)
+  {
+    QPalette palette;
+    palette.setColor(QPalette::Text, color);
+    palette.setColor(QPalette::WindowText, color);
+    return palette;
+  }
+
+  QWidget *head_ = nullptr;
+  QWidget *body_ = nullptr;
+  MarkdownView *view_ = nullptr;
+  QLabel *label_ = nullptr;
+  QLabel *chevron_ = nullptr;
+  QString text_;
+  bool open_ = false;
+};
+
+class RetryNoteFinal : public QWidget {
+public:
+  RetryNoteFinal(int attempt, const QString &message, qint64 delayMs, QWidget *parent = nullptr)
+      : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(2, 0, 2, 0);
+    layout->setSpacing(6);
+    auto *icon = new QLabel(this);
+    icon->setPixmap(iconPixmap(QStringLiteral("circle-alert"), 16, theme().warning, devicePixelRatioF(), 1.9));
+    icon->setFixedSize(24, 24);
+    icon->setAlignment(Qt::AlignCenter);
+    layout->addWidget(icon, 0, Qt::AlignTop);
+    const QString delay = delayMs > 0
+        ? (delayMs >= 1000 ? QStringLiteral(" (%1s)").arg(delayMs / 1000.0, 0, 'f', 1)
+                           : QStringLiteral(" (%1ms)").arg(delayMs))
+        : QString();
+    const QString text = QStringLiteral("Retrying (attempt %1)%2%3")
+                             .arg(attempt)
+                             .arg(delay)
+                             .arg(message.isEmpty() ? QString() : QStringLiteral(": ") + message);
+    auto *label = makeTextLabel(text, 13, theme().textSecondary, this);
+    label->setWordWrap(true);
+    layout->addWidget(label, 1);
+  }
+};
+
+class ErrorCardFinal : public QWidget {
+public:
+  ErrorCardFinal(const QString &error, QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(11, 9, 11, 9);
+    layout->setSpacing(7);
+    auto *icon = new QLabel(this);
+    icon->setPixmap(iconPixmap(QStringLiteral("alert"), 13, theme().danger, devicePixelRatioF()));
+    icon->setFixedSize(13, 13);
+    layout->addWidget(icon, 0, Qt::AlignTop);
+    auto *label = makeTextLabel(error, 11.5, theme().danger, this);
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(label, 1);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(theme().alpha(theme().danger, 0.35), 1));
+    painter.setBrush(theme().dangerSoft);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+  }
+};
+
+// styles.css .usage-pill: 21px pill, brackets glyph, tabular numbers.
+class UsagePillButton : public QAbstractButton {
+public:
+  UsagePillButton(qint64 totalTokens, double tokensPerSecond, QWidget *parent = nullptr)
+      : QAbstractButton(parent), total_(totalTokens), speed_(tokensPerSecond)
+  {
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(QStringLiteral("Token usage for this turn"));
+    repaintOnThemeChange(this);
+  }
+
+  QSize sizeHint() const override
+  {
+    const QFontMetrics metrics(uiFont(10));
+    int w = metrics.horizontalAdvance(QStringLiteral("%1 tokens").arg(formatTokens(total_))) + 30;
+    if (speed_ > 0) w += metrics.horizontalAdvance(QStringLiteral(" %1 tok/s").arg(speed_, 0, 'f', 1)) + 2;
+    return QSize(w, 21);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
+    painter.setBrush(underMouse() ? t.fillSecondary : Qt::transparent);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    paintIcon(painter, QStringLiteral("brackets"), QRectF(7, 5.5, 10, 10), t.textTertiary, 1.5);
+    painter.setFont(uiFont(10));
+    painter.setPen(underMouse() ? t.textSecondary : t.textTertiary);
+    const QString text = QStringLiteral("%1 tokens").arg(formatTokens(total_))
+        + (speed_ > 0 ? QStringLiteral("  %1 tok/s").arg(speed_, 0, 'f', 1) : QString());
+    painter.drawText(QRectF(21, 0, width() - 24, height()), Qt::AlignLeft | Qt::AlignVCenter, text);
+  }
+
+private:
+  qint64 total_ = 0;
+  double speed_ = 0;
+};
+
+// thread.js renderUsagePill popover: "Turn usage" detail rows.
+void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObject &timing)
+{
+  auto *pop = new QWidget(nullptr, Qt::Popup | Qt::FramelessWindowHint);
+  pop->setAttribute(Qt::WA_DeleteOnClose);
+  pop->setAttribute(Qt::WA_TranslucentBackground);
+  auto *layout = new QVBoxLayout(pop);
+  layout->setContentsMargins(4, 5, 4, 5);
+  layout->setSpacing(0);
+  auto *title = makeTextLabel(QStringLiteral("TURN USAGE"), 9.5, theme().textTertiary, pop, QFont::DemiBold);
+  auto *titleHost = new QWidget(pop);
+  auto *titleLayout = new QHBoxLayout(titleHost);
+  titleLayout->setContentsMargins(9, 0, 9, 0);
+  titleLayout->addWidget(title);
+  layout->addWidget(titleHost);
+
+  const qint64 total = qint64(usage.value(QStringLiteral("totalTokens")).toDouble())
+      || qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
+             + qint64(usage.value(QStringLiteral("outputTokens")).toDouble());
+  struct Row { QString label; QString value; };
+  QVector<Row> rows;
+  const auto addCount = [&rows](const QString &label, const QJsonValue &value) {
+    const qint64 n = qint64(value.toDouble());
+    if (n > 0) rows.append({label, formatExactTokens(n)});
+  };
+  addCount(QStringLiteral("Input"), usage.value(QStringLiteral("inputTokens")));
+  addCount(QStringLiteral("Cache read"), usage.value(QStringLiteral("cacheReadTokens")));
+  addCount(QStringLiteral("Cache write"), usage.value(QStringLiteral("cacheWriteTokens")));
+  addCount(QStringLiteral("Output"), usage.value(QStringLiteral("outputTokens")));
+  addCount(QStringLiteral("Reasoning"), usage.value(QStringLiteral("reasoningTokens")));
+  rows.append({QStringLiteral("Total"), formatExactTokens(total)});
+  if (!timing.isEmpty()) {
+    if (timing.contains(QStringLiteral("durationMs"))) {
+      rows.append({QStringLiteral("Duration"), formatDurationMs(qint64(timing.value(QStringLiteral("durationMs")).toDouble()))});
+    }
+    if (timing.contains(QStringLiteral("ttftMs"))) {
+      rows.append({QStringLiteral("First token"), formatDurationMs(qint64(timing.value(QStringLiteral("ttftMs")).toDouble()))});
+    }
+    const double speed = timing.value(QStringLiteral("tokensPerSecond")).toDouble();
+    if (speed > 0) rows.append({QStringLiteral("Speed"), QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1)});
+  }
+  for (const Row &row : rows) {
+    auto *host = new QWidget(pop);
+    auto *rowLayout = new QHBoxLayout(host);
+    rowLayout->setContentsMargins(9, 4, 9, 4);
+    rowLayout->setSpacing(20);
+    rowLayout->addWidget(makeTextLabel(row.label, 11, theme().textSecondary, host));
+    rowLayout->addStretch(1);
+    rowLayout->addWidget(makeTextLabel(row.value, 11, theme().textPrimary, host, QFont::Medium));
+    layout->addWidget(host);
+  }
+
+  const QSize hint = pop->sizeHint();
+  pop->setFixedSize(qMax(214, hint.width()), hint.height());
+  const QRect anchorRect = anchor->rect();
+  const QPoint global = anchor->mapToGlobal(anchorRect.topLeft());
+  const QScreen *screen = QGuiApplication::screenAt(global);
+  const QRect available = screen ? screen->availableGeometry() : QRect(global, pop->size());
+  int x = global.x();
+  int y = global.y() + anchorRect.height() + 6;
+  x = qBound(available.left(), x, available.right() - pop->width());
+  if (y + pop->height() > available.bottom()) y = global.y() - pop->height() - 6;
+  pop->move(x, y);
+  pop->show();
+}
+
+// thread.js renderChanges: Edited-N-files card with Undo/Review.
+class ChangesCardFinal : public QWidget {
+public:
+  ChangesCardFinal(const QVector<Change> &changes, QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    qint64 additions = 0;
+    qint64 deletions = 0;
+    int count = 0;
+    for (const Change &change : changes) {
+      if (change.reverted) continue;
+      ++count;
+      const QPair<int, int> stats = diffStats(change.before, change.after);
+      additions += stats.first;
+      deletions += stats.second;
+    }
+
+    auto *head = new QWidget(this);
+    auto *headLayout = new QHBoxLayout(head);
+    headLayout->setContentsMargins(10, 8, 8, 8);
+    headLayout->setSpacing(8);
+    auto *glyph = new ChipBox(theme().fillSecondary, 6, head);
+    glyph->setFixedSize(26, 26);
+    auto *glyphLayout = new QHBoxLayout(glyph);
+    glyphLayout->setContentsMargins(0, 0, 0, 0);
+    auto *glyphIcon = new QLabel(glyph);
+    glyphIcon->setPixmap(iconPixmap(QStringLiteral("file"), 14, theme().textSecondary, devicePixelRatioF()));
+    glyphLayout->addWidget(glyphIcon, 0, Qt::AlignCenter);
+    headLayout->addWidget(glyph);
+    auto *titleHost = new QWidget(head);
+    auto *titleLayout = new QVBoxLayout(titleHost);
+    titleLayout->setContentsMargins(0, 0, 0, 0);
+    titleLayout->setSpacing(1);
+    titleLayout->addWidget(makeTextLabel(
+        QStringLiteral("Edited %1 file%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")),
+        12, theme().textPrimary, titleHost, QFont::Medium));
+    auto *statsHost = new QWidget(titleHost);
+    auto *statsLayout = new QHBoxLayout(statsHost);
+    statsLayout->setContentsMargins(0, 0, 0, 0);
+    statsLayout->setSpacing(6);
+    auto *addLabel = makeTextLabel(QStringLiteral("+%1").arg(additions), 10.5, theme().accent, statsHost);
+    addLabel->setFont(codeFont(10.5));
+    auto *delLabel = makeTextLabel(
+        QStringLiteral("\u2212%1").arg(deletions), 10.5, theme().danger, statsHost);
+    delLabel->setFont(codeFont(10.5));
+    statsLayout->addWidget(addLabel);
+    statsLayout->addWidget(delLabel);
+    statsLayout->addStretch(1);
+    titleLayout->addWidget(statsHost);
+    headLayout->addWidget(titleHost);
+    headLayout->addStretch(1);
+    if (count > 0) {
+      auto *undo = new MiniPillButton(MiniPillButton::Pill, QStringLiteral("Undo"), head);
+      connect(undo, &QAbstractButton::clicked, this, [this] { if (onUndo) onUndo(); });
+      headLayout->addWidget(undo);
+    }
+    auto *review = new MiniPillButton(MiniPillButton::Pill, QStringLiteral("Review"), head);
+    connect(review, &QAbstractButton::clicked, this, [this] {
+      if (onReview) onReview(firstPath_);
+    });
+    headLayout->addWidget(review);
+    layout->addWidget(head);
+
+    auto *rowsHost = new QWidget(this);
+    auto *rowsLayout = new QVBoxLayout(rowsHost);
+    rowsLayout->setContentsMargins(0, 0, 0, 0);
+    rowsLayout->setSpacing(0);
+    bool first = true;
+    for (const Change &change : changes) {
+      if (firstPath_.isEmpty()) firstPath_ = change.path;
+      auto *row = new ChangeRow(change, first, rowsHost);
+      row->onClicked = [this](const QString &path) {
+        if (onOpenChange) onOpenChange(path);
+      };
+      rowsLayout->addWidget(row);
+      first = false;
+    }
+    layout->addWidget(rowsHost);
+  }
+
+  std::function<void()> onUndo;
+  std::function<void(const QString &)> onReview;
+  std::function<void(const QString &)> onOpenChange;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(theme().border, 1));
+    painter.setBrush(theme().bgContainer);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  }
+
+private:
+  class ChangeRow : public QWidget {
+  public:
+    ChangeRow(const Change &change, bool first, QWidget *parent) : QWidget(parent), path_(change.path)
+    {
+      setCursor(Qt::PointingHandCursor);
+      setAttribute(Qt::WA_Hover);
+      setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      repaintOnThemeChange(this);
+      auto *layout = new QHBoxLayout(this);
+      layout->setContentsMargins(10, 6, 10, 6);
+      layout->setSpacing(7);
+      auto *icon = new QLabel(this);
+      icon->setPixmap(iconPixmap(QStringLiteral("file"), 12, theme().textTertiary, devicePixelRatioF()));
+      icon->setFixedSize(12, 12);
+      layout->addWidget(icon);
+      auto *pathLabel = makeTextLabel(change.path, 10.5, theme().textSecondary, this);
+      pathLabel->setFont(codeFont(10.5));
+      pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      pathLabel->setToolTip(change.path);
+      layout->addWidget(pathLabel, 1);
+      if (change.reverted) {
+        auto *badge = new ChipBox(theme().bgMuted, 4, this);
+        auto *badgeLayout = new QHBoxLayout(badge);
+        badgeLayout->setContentsMargins(5, 1, 5, 1);
+        badgeLayout->addWidget(makeTextLabel(QStringLiteral("reverted"), 9, theme().textTertiary, badge));
+        layout->addWidget(badge);
+      }
+      const QPair<int, int> stats = diffStats(change.before, change.after);
+      auto *addLabel = makeTextLabel(QStringLiteral("+%1").arg(stats.first), 10, theme().accent, this);
+      addLabel->setFont(codeFont(10));
+      auto *delLabel = makeTextLabel(QStringLiteral("-%1").arg(stats.second), 10, theme().danger, this);
+      delLabel->setFont(codeFont(10));
+      layout->addWidget(addLabel);
+      layout->addWidget(delLabel);
+      Q_UNUSED(first);
+    }
+
+    std::function<void(const QString &)> onClicked;
+
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+      QPainter painter(this);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      if (underMouse()) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(theme().bgHover);
+        painter.drawRect(rect());
+      }
+      painter.setPen(QPen(theme().borderTertiary, 1));
+      painter.drawLine(0, 0, width(), 0);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+      if (event->button() == Qt::LeftButton && onClicked) onClicked(path_);
+      QWidget::mousePressEvent(event);
+    }
+
+  private:
+    QString path_;
+  };
+
+  QString firstPath_;
+};
+
+
+
+class UserBubble : public QWidget {
+public:
+  explicit UserBubble(const Message &message, QWidget *parent = nullptr) : QWidget(parent), content_(message.content)
+  {
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    auto *box = new BubbleBox(this);
+    auto *layout = new QVBoxLayout(box);
+    // .message.user .msg-content: padding 8px 11px, 10px radius, 3px top-left.
+    layout->setContentsMargins(11, 8, 11, 8);
+    layout->setSpacing(0);
+    auto *label = new QLabel(message.content, box);
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    label->setFont(uiFont(13));
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textPrimary);
+    label->setPalette(palette);
+    layout->addWidget(label);
+
+    // renderAttachments: images from dataUrls, file chips otherwise.
+    if (!message.attachments.isEmpty()) {
+      auto *row = new QWidget(box);
+      auto *rowLayout = new QHBoxLayout(row);
+      rowLayout->setContentsMargins(0, 6, 0, 0);
+      rowLayout->setSpacing(6);
+      bool any = false;
+      for (const QJsonValue &value : message.attachments) {
+        const QJsonObject attachment = value.toObject();
+        const QString dataUrl = attachment.value(QStringLiteral("dataUrl")).toString();
+        const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
+        if (dataUrl.startsWith(QStringLiteral("data:")) && comma >= 0
+            && dataUrl.mid(5, comma - 5).contains(QStringLiteral("image/"))) {
+          QPixmap pixmap;
+          if (!pixmap.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) continue;
+          auto *thumb = new QLabel(row);
+          thumb->setPixmap(pixmap.scaled(200, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+          rowLayout->addWidget(thumb);
+          any = true;
+          continue;
+        }
+        auto *chip = new ChipBox(theme().bgSubtle, 6, row);
+        auto *chipLayout = new QHBoxLayout(chip);
+        chipLayout->setContentsMargins(7, 4, 7, 4);
+        chipLayout->setSpacing(5);
+        auto *icon = new QLabel(chip);
+        icon->setPixmap(iconPixmap(QStringLiteral("file"), 12, theme().textSecondary, devicePixelRatioF()));
+        chipLayout->addWidget(icon);
+        chipLayout->addWidget(makeTextLabel(
+            attachment.value(QStringLiteral("name")).toString(QStringLiteral("file")), 11,
+            theme().textSecondary, chip));
+        rowLayout->addWidget(chip);
+        any = true;
+      }
+      rowLayout->addStretch(1);
+      row->setVisible(any);
+      layout->addWidget(row);
+    }
+    outer->addWidget(box);
+    box->setMaximumWidth(790);
+    box->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+
+    // thread.js user actions: hover Copy text button under the bubble.
+    auto *actions = new QWidget(this);
+    auto *actionsLayout = new QHBoxLayout(actions);
+    actionsLayout->setContentsMargins(0, 7, 0, 0);
+    copyButton_ = new TextActionButton(QStringLiteral("copy"), QStringLiteral("Copy"), actions);
+    copyButton_->hide();
+    connect(copyButton_, &QAbstractButton::clicked, this, [this] {
+      if (onCopy) onCopy(content_);
+      copyButton_->setLabel(QStringLiteral("Copied"));
+      QTimer::singleShot(1200, this, [this] { copyButton_->setLabel(QStringLiteral("Copy")); });
+    });
+    actionsLayout->addWidget(copyButton_);
+    actionsLayout->addStretch(1);
+    outer->addWidget(actions);
+
+    setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    setAttribute(Qt::WA_Hover);
+  }
+
+  std::function<void(const QString &)> onCopy;
+
+protected:
+  void enterEvent(QEnterEvent *) override { if (copyButton_) copyButton_->show(); }
+  void leaveEvent(QEvent *) override { if (copyButton_) copyButton_->hide(); }
+
+private:
+  class BubbleBox : public QWidget {
+  public:
+    explicit BubbleBox(QWidget *parent) : QWidget(parent) { repaintOnThemeChange(this); }
+
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+      QPainter painter(this);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      const Theme &t = theme();
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.setBrush(t.bgSubtle);
+      QPainterPath path;
+      const QRectF box = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+      const qreal r = 10;
+      const qreal tl = 3;
+      path.moveTo(box.left() + tl, box.top());
+      path.lineTo(box.right() - r, box.top());
+      path.quadTo(box.right(), box.top(), box.right(), box.top() + r);
+      path.lineTo(box.right(), box.bottom() - r);
+      path.quadTo(box.right(), box.bottom(), box.right() - r, box.bottom());
+      path.lineTo(box.left() + r, box.bottom());
+      path.quadTo(box.left(), box.bottom(), box.left() + r, box.bottom());
+      path.lineTo(box.left(), box.bottom() - r);
+      path.quadTo(box.left(), box.bottom(), box.left(), box.bottom() - r);
+      path.lineTo(box.left(), box.top() + tl);
+      path.quadTo(box.left(), box.top(), box.left() + tl, box.top());
+      path.closeSubpath();
+      painter.drawPath(path);
+    }
+  };
+
+  QString content_;
+  TextActionButton *copyButton_ = nullptr;
+};
+
+// Actions under an assistant message (.msg-actions): labelled Copy/Retry
+// buttons shown on message hover.
+class MessageFooter : public QWidget {
+public:
+  explicit MessageFooter(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(24);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
+    label_ = new QLabel(this);
+    label_->setFont(uiFont(10.5));
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    label_->setPalette(palette);
+    layout->addWidget(label_);
+    layout->addStretch(1);
+    copy_ = new TextActionButton(QStringLiteral("copy"), QStringLiteral("Copy"), this);
+    copy_->hide();
+    connect(copy_, &QAbstractButton::clicked, this, [this] { if (onCopy) onCopy(); });
+    retry_ = new TextActionButton(QStringLiteral("refresh"), QStringLiteral("Retry"), this);
+    retry_->hide();
+    connect(retry_, &QAbstractButton::clicked, this, [this] { if (onRetry) onRetry(); });
+    layout->addWidget(copy_);
+    layout->addWidget(retry_);
+  }
+
+  void setError(const QString &error)
+  {
+    label_->setText(error);
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().danger);
+    label_->setPalette(palette);
+  }
+  void setActions(bool copy, bool retry)
+  {
+    hasCopy_ = copy;
+    hasRetry_ = retry;
+    updateActions();
+  }
+  void setHovered(bool hovered)
+  {
+    hovered_ = hovered;
+    updateActions();
+  }
+
+  std::function<void()> onCopy;
+  std::function<void()> onRetry;
+
+private:
+  void updateActions()
+  {
+    copy_->setVisible(hovered_ && hasCopy_);
+    retry_->setVisible(hovered_ && hasRetry_);
+    setVisible(label_->text().isEmpty() ? (hasCopy_ || hasRetry_) : true);
+  }
+
+  QLabel *label_ = nullptr;
+  TextActionButton *copy_ = nullptr;
+  TextActionButton *retry_ = nullptr;
+  bool hovered_ = false;
+  bool hasCopy_ = false;
+  bool hasRetry_ = false;
+};
+
+} // namespace
+
+
+// ------------------------------------------------------------ AssistantMessage
+// Live: working panel (chronological steps) above the trailing text.
+// Finished: interleaved blocks (text / reasoning / retry / tool groups) with
+// error card, continue button, changes card and usage pill — thread.js
+// renderMessage + renderAssistantExtras.
+class ThreadView::AssistantMessage : public QWidget {
+public:
+  explicit AssistantMessage(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setAttribute(Qt::WA_Hover);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(8);
+
+    worked_ = new WorkedLine(this);
+    blocksHost_ = new QWidget(this);
+    blocksLayout_ = new QVBoxLayout(blocksHost_);
+    blocksLayout_->setContentsMargins(0, 0, 0, 0);
+    blocksLayout_->setSpacing(8);
+    blocksLayout_->addStretch(1);
+    footer_ = new MessageFooter(this);
+    layout->addWidget(worked_);
+    layout->addWidget(blocksHost_);
+    layout->addWidget(footer_);
+    footer_->onCopy = [this] { if (onCopy) onCopy(content_); };
+    footer_->onRetry = [this] { if (onRetry) onRetry(); };
+
+    thinking_ = new ThinkingPanel(this);
+    thinking_->hide();
+    body_ = new MarkdownView(this);
+    body_->hide();
+
+    renderTimer_ = new QTimer(this);
+    renderTimer_->setSingleShot(true);
+    renderTimer_->setInterval(50);
+    connect(renderTimer_, &QTimer::timeout, this, [this] { applyTrailing(); });
+
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+      if (!message_.content.isEmpty() || !message_.parts.isEmpty()) setMessage(message_);
+      else if (!bodyText_.isEmpty()) body_->setMarkdown(bodyText_);
+    });
+  }
+
+  std::function<void(const QString &)> onCopy;
+  std::function<void()> onRetry;
+  std::function<void(const Message &)> onContinue;
+  std::function<void(const QString &)> onOpenChange;
+  std::function<void()> onUndo;
+  std::function<void(const QString &)> onReview;
+
+  void setMessage(const Message &message)
+  {
+    message_ = message;
+    content_ = message.content;
+    parts_ = message.parts;
+    tools_ = message.toolCalls;
+    running_ = false;
+
+    clearBlocks();
+    qint64 worked = qint64(message.extra.value(QStringLiteral("timing")).toObject()
+                               .value(QStringLiteral("durationMs")).toDouble());
+    if (worked <= 0) worked = qint64(message.extra.value(QStringLiteral("workedMs")).toDouble());
+    worked_->setElapsed(worked);
+
+    for (const MsgBlock &block : messageBlocksOf(message)) {
+      QWidget *node = nullptr;
+      if (block.type == QStringLiteral("text")) {
+        auto *view = new MarkdownView(blocksHost_);
+        view->setMarkdown(block.text);
+        node = view;
+      } else if (block.type == QStringLiteral("reasoning")) {
+        node = new ReasoningBlockFinal(block.text, blocksHost_);
+      } else if (block.type == QStringLiteral("retry")) {
+        node = new RetryNoteFinal(block.attempt, block.message, block.delayMs, blocksHost_);
+      } else if (block.type == QStringLiteral("tools")) {
+        // T3: a lone call is a plain row; only runs of calls fold behind
+        // the summary toggle row.
+        node = block.tools.size() == 1
+            ? static_cast<QWidget *>(new ToolCardFinal(block.tools.first(), blocksHost_))
+            : static_cast<QWidget *>(new ToolGroupFinal(block.tools, blocksHost_));
+      }
+      if (node) blocksLayout_->insertWidget(blocksLayout_->count() - 1, node);
+    }
+
+    // renderAssistantExtras: error card, continue, changes card; then pill.
+    if (!message.error.isEmpty()) {
+      blocksLayout_->insertWidget(blocksLayout_->count() - 1, new ErrorCardFinal(message.error, blocksHost_));
+    }
+    if (message.canContinue) {
+      auto *host = new QWidget(blocksHost_);
+      auto *hostLayout = new QHBoxLayout(host);
+      hostLayout->setContentsMargins(0, 8, 0, 2);
+      auto *button = new MiniPillButton(MiniPillButton::Continue, QStringLiteral("continue"), host);
+      connect(button, &QAbstractButton::clicked, this, [this] {
+        if (onContinue) onContinue(message_);
+      });
+      hostLayout->addWidget(button);
+      hostLayout->addStretch(1);
+      blocksLayout_->insertWidget(blocksLayout_->count() - 1, host);
+    }
+    const QJsonArray changeValues = message.extra.value(QStringLiteral("changes")).toArray();
+    if (!changeValues.isEmpty()) {
+      QVector<Change> changes;
+      for (const QJsonValue &value : changeValues) {
+        if (value.isObject()) changes.append(Change::fromJson(value.toObject()));
+      }
+      if (!changes.isEmpty()) {
+        auto *card = new ChangesCardFinal(changes, blocksHost_);
+        card->onOpenChange = [this](const QString &path) { if (onOpenChange) onOpenChange(path); };
+        card->onReview = [this](const QString &path) { if (onReview) onReview(path); };
+        card->onUndo = [this] { if (onUndo) onUndo(); };
+        auto *host = new QWidget(blocksHost_);
+        auto *hostLayout = new QVBoxLayout(host);
+        hostLayout->setContentsMargins(0, 10, 0, 4);
+        hostLayout->addWidget(card);
+        blocksLayout_->insertWidget(blocksLayout_->count() - 1, host);
+      }
+    }
+    if (!message.usage.isEmpty()) {
+      const qint64 total = qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble())
+          ? qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble())
+          : qint64(message.usage.value(QStringLiteral("inputTokens")).toDouble())
+                + qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+      const double speed = message.extra.value(QStringLiteral("timing")).toObject()
+                               .value(QStringLiteral("tokensPerSecond")).toDouble();
+      auto *pill = new UsagePillButton(total, speed, blocksHost_);
+      const QJsonObject usage = message.usage;
+      const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
+      connect(pill, &QAbstractButton::clicked, this, [pill, usage, timing] {
+        showUsagePopover(pill, usage, timing);
+      });
+      auto *host = new QWidget(blocksHost_);
+      auto *hostLayout = new QHBoxLayout(host);
+      hostLayout->setContentsMargins(0, 8, 0, 0);
+      hostLayout->addWidget(pill);
+      hostLayout->addStretch(1);
+      blocksLayout_->insertWidget(blocksLayout_->count() - 1, host);
+    }
+
+    footer_->setActions(!message.content.isEmpty(), true);
+  }
+
+  void setStreaming(const LiveStream &live)
+  {
+    clearBlocks();
+    worked_->hide();
+    content_ = live.content;
+    message_.content = live.content;
+    parts_ = live.parts;
+    tools_ = live.toolCalls;
+    startedAt_ = live.startedAt > 0 ? live.startedAt : nowMs();
+    running_ = true;
+    blocksLayout_->insertWidget(blocksLayout_->count() - 1, thinking_);
+    blocksLayout_->insertWidget(blocksLayout_->count() - 1, body_);
+    thinking_->setRunning(true);
+    refreshSteps();
+    applyTrailing();
+    footer_->setActions(false, false);
+  }
+
+  void begin()
+  {
+    clearBlocks();
+    worked_->hide();
+    startedAt_ = nowMs();
+    running_ = true;
+    content_.clear();
+    parts_ = QJsonArray();
+    tools_.clear();
+    bodyText_.clear();
+    blocksLayout_->insertWidget(blocksLayout_->count() - 1, thinking_);
+    blocksLayout_->insertWidget(blocksLayout_->count() - 1, body_);
+    thinking_->setRunning(true);
+    thinking_->setVisible(true); // live header (orb + elapsed) from turn start
+    body_->hide();
+    footer_->setActions(false, false);
+  }
+
+  void appendText(const QString &delta)
+  {
+    content_ += delta;
+    appendMessageTextPart(parts_, delta);
+    if (!renderTimer_->isActive()) renderTimer_->start();
+  }
+
+  void appendReasoning(const QString &delta)
+  {
+    appendMessageReasoningPart(parts_, delta);
+    refreshSteps();
+  }
+
+  void toolStarted(const ToolCall &call)
+  {
+    tools_.append(call);
+    appendMessageToolPart(parts_, call.id);
+    refreshSteps();
+  }
+
+  void toolUpdated(const ToolCall &call)
+  {
+    for (ToolCall &tool : tools_) {
+      if (tool.id == call.id) { tool = call; break; }
+    }
+    thinking_->updateTool(call);
+  }
+
+  void retryStatus(int attempt, const QString &messageText, qint64 delayMs)
+  {
+    appendMessageRetryPart(parts_, attempt, messageText, delayMs);
+    refreshSteps();
+  }
+
+  void finish()
+  {
+    running_ = false;
+    if (renderTimer_->isActive()) renderTimer_->stop();
+    applyTrailing();
+    thinking_->setRunning(false);
+    worked_->setElapsed(nowMs() - startedAt_);
+    footer_->setActions(!content_.isEmpty(), false);
+  }
+
+  void fail(const QString &error)
+  {
+    running_ = false;
+    if (renderTimer_->isActive()) renderTimer_->stop();
+    applyTrailing();
+    thinking_->setRunning(false);
+    footer_->setError(error.isEmpty() ? QStringLiteral("Stopped") : error);
+    footer_->setActions(!content_.isEmpty(), true);
+  }
+
+protected:
+  void enterEvent(QEnterEvent *) override { footer_->setHovered(true); }
+  void leaveEvent(QEvent *) override { footer_->setHovered(false); }
+
+private:
+  void clearBlocks()
+  {
+    if (thinking_) thinking_->hide();
+    if (body_) body_->hide();
+    while (blocksLayout_->count() > 1) {
+      QLayoutItem *item = blocksLayout_->takeAt(0);
+      if (QWidget *widget = item->widget()) {
+        if (widget != thinking_ && widget != body_) widget->deleteLater();
+        else widget->hide();
+      }
+      delete item;
+    }
+  }
+
+  void refreshSteps()
+  {
+    QHash<QString, ToolCall> toolsById;
+    for (const ToolCall &tool : tools_) toolsById.insert(tool.id, tool);
+    const QVector<MsgStep> steps = thinkingStepsOf(parseMsgParts(parts_), toolsById);
+    thinking_->setSteps(toThinkingParts(steps), tools_);
+    thinking_->setVisible(!steps.isEmpty());
+    // Text that stopped being trailing becomes a note step; the body only
+    // ever shows the current trailing text.
+    applyTrailing();
+  }
+
+  void applyTrailing()
+  {
+    const QString trailing = trailingTextOf(parseMsgParts(parts_));
+    if (trailing == bodyText_) return;
+    bodyText_ = trailing;
+    body_->setVisible(!trailing.isEmpty());
+    if (!trailing.isEmpty()) body_->setMarkdown(trailing);
+  }
+
+  WorkedLine *worked_ = nullptr;
+  QWidget *blocksHost_ = nullptr;
+  QVBoxLayout *blocksLayout_ = nullptr;
+  ThinkingPanel *thinking_ = nullptr;
+  MarkdownView *body_ = nullptr;
+  MessageFooter *footer_ = nullptr;
+  QTimer *renderTimer_ = nullptr;
+  Message message_;
+  QString content_;
+  QString bodyText_;
+  QJsonArray parts_;
+  QVector<ToolCall> tools_;
+  qint64 startedAt_ = 0;
+  bool running_ = false;
+};
+
+// ------------------------------------------------------------------ ThreadView
+ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
+{
+  auto *outer = new QVBoxLayout(this);
+  outer->setContentsMargins(0, 0, 0, 0);
+  outer->setSpacing(0);
+
+  scroll_ = new ScrollArea(this);
+  scroll_->setBackgroundRole(false);
+  content_ = new QWidget;
+  layout_ = new QVBoxLayout(content_);
+  layout_->setContentsMargins(26, 22, 26, 32);
+  layout_->setSpacing(20);
+  layout_->addStretch(1);
+  scroll_->setWidget(content_);
+  outer->addWidget(scroll_);
+
+  empty_ = new QWidget(content_);
+  auto *emptyLayout = new QVBoxLayout(empty_);
+  emptyLayout->setContentsMargins(0, 70, 0, 0);
+  emptyLayout->setSpacing(10);
+  auto *art = new QLabel(empty_);
+  art->setAlignment(Qt::AlignCenter);
+  const QPixmap illustration(QStringLiteral(":/resources/empty-discussion.webp"));
+  if (!illustration.isNull()) {
+    art->setPixmap(illustration.scaled(112, 112, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+  }
+  auto *title = new QLabel(QStringLiteral("Start a task"), empty_);
+  title->setAlignment(Qt::AlignCenter);
+  title->setFont(uiFont(14, QFont::Medium));
+  QPalette titlePalette;
+  titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
+  title->setPalette(titlePalette);
+  auto *subtitle = new QLabel(QStringLiteral("Describe what you want to change. Qoder will explore the project and propose a diff."), empty_);
+  subtitle->setAlignment(Qt::AlignCenter);
+  subtitle->setWordWrap(true);
+  subtitle->setFont(uiFont(11.5));
+  QPalette subtitlePalette;
+  subtitlePalette.setColor(QPalette::WindowText, theme().textMuted);
+  subtitle->setPalette(subtitlePalette);
+  emptyLayout->addWidget(art);
+  emptyLayout->addWidget(title);
+  emptyLayout->addWidget(subtitle);
+  layout_->insertWidget(0, empty_);
+
+  connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+    stickToBottom_ = value >= scroll_->verticalScrollBar()->maximum() - 60;
+    if (jump_) jump_->setVisible(!stickToBottom_);
+  });
+  connect(scroll_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int maximum) {
+    if (stickToBottom_) scroll_->verticalScrollBar()->setValue(maximum);
+  });
+
+  auto *jump = new IconButton(QStringLiteral("chevron-down"), 14, this);
+  jump->setFixedSize(28, 28);
+  jump->setRadius(14);
+  jump->setToolTip(QStringLiteral("Scroll to latest"));
+  jump->hide();
+  connect(jump, &QAbstractButton::clicked, this, &ThreadView::scrollToBottom);
+  jump_ = jump;
+}
+
+void ThreadView::resizeEvent(QResizeEvent *event)
+{
+  QWidget::resizeEvent(event);
+  // .thread-inner is at most 820px and centred.
+  if (layout_) {
+    const int side = qMax(26, (width() - 820) / 2);
+    layout_->setContentsMargins(side, 22, side, 32);
+  }
+  if (jump_) jump_->move((width() - jump_->width()) / 2, height() - jump_->height() - 18);
+}
+
+void ThreadView::clearMessages()
+{
+  live_.clear();
+  while (layout_->count() > 2) { // keep the empty widget and the stretch
+    QLayoutItem *item = layout_->takeAt(1);
+    if (QWidget *widget = item->widget()) widget->deleteLater();
+    delete item;
+  }
+}
+
+void ThreadView::addUserMessage(const Message &message)
+{
+  if (message.extra.contains(QStringLiteral("compaction"))) {
+    auto *card = new CompactionCard(message, content_);
+    auto *row = new QWidget(content_);
+    auto *layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 10, 0, 10);
+    layout->addWidget(card, 1);
+    layout_->insertWidget(layout_->count() - 1, row);
+    return;
+  }
+  auto *bubble = new UserBubble(message, content_);
+  bubble->onCopy = [this](const QString &text) { emit copyRequested(text); };
+  auto *row = new QWidget(content_);
+  auto *layout = new QHBoxLayout(row);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->addWidget(bubble, 0, Qt::AlignLeft);
+  layout->addStretch(1);
+  layout_->insertWidget(layout_->count() - 1, row);
+}
+
+void ThreadView::addAssistantMessage(const Message &message)
+{
+  auto *view = new AssistantMessage(content_);
+  view->onCopy = [this](const QString &text) { emit copyRequested(text); };
+  view->onRetry = [this] { emit retryRequested(); };
+  view->onContinue = [this](const Message &message) { emit continueRequested(message); };
+  view->onOpenChange = [this](const QString &path) { emit openChangeRequested(path); };
+  view->onReview = [this](const QString &path) { emit reviewRequested(path); };
+  view->onUndo = [this] { emit undoRequested(); };
+  view->setMessage(message);
+  layout_->insertWidget(layout_->count() - 1, view);
+}
+
+void ThreadView::setSession(const Session &session, const LiveStream *live)
+{
+  clearMessages();
+  for (const Message &message : session.messages) {
+    if (message.isUser()) addUserMessage(message);
+    else if (message.isAssistant()) addAssistantMessage(message);
+  }
+  empty_->setVisible(session.messages.isEmpty());
+  if (live) {
+    auto *view = new AssistantMessage(content_);
+    view->onCopy = [this](const QString &text) { emit copyRequested(text); };
+    view->onRetry = [this] { emit retryRequested(); };
+  view->onContinue = [this](const Message &message) { emit continueRequested(message); };
+  view->onOpenChange = [this](const QString &path) { emit openChangeRequested(path); };
+  view->onReview = [this](const QString &path) { emit reviewRequested(path); };
+  view->onUndo = [this] { emit undoRequested(); };
+    view->setStreaming(*live);
+    layout_->insertWidget(layout_->count() - 1, view);
+    live_.insert(live->requestId, view);
+  }
+  scrollToBottom();
+}
+
+void ThreadView::beginAssistant(const QString &requestId, const QString &)
+{
+  auto *view = new AssistantMessage(content_);
+  view->onCopy = [this](const QString &text) { emit copyRequested(text); };
+  view->onRetry = [this] { emit retryRequested(); };
+  view->onContinue = [this](const Message &message) { emit continueRequested(message); };
+  view->onOpenChange = [this](const QString &path) { emit openChangeRequested(path); };
+  view->onReview = [this](const QString &path) { emit reviewRequested(path); };
+  view->onUndo = [this] { emit undoRequested(); };
+  view->begin();
+  layout_->insertWidget(layout_->count() - 1, view);
+  live_.insert(requestId, view);
+  empty_->hide();
+  scrollToBottom();
+}
+
+ThreadView::AssistantMessage *ThreadView::liveMessage(const QString &requestId)
+{
+  return live_.value(requestId, nullptr);
+}
+
+void ThreadView::appendText(const QString &requestId, const QString &delta)
+{
+  if (auto *view = liveMessage(requestId)) view->appendText(delta);
+}
+
+void ThreadView::appendReasoning(const QString &requestId, const QString &delta)
+{
+  if (auto *view = liveMessage(requestId)) view->appendReasoning(delta);
+}
+
+void ThreadView::toolStarted(const QString &requestId, const ToolCall &call)
+{
+  if (auto *view = liveMessage(requestId)) view->toolStarted(call);
+}
+
+void ThreadView::toolFinished(const QString &requestId, const ToolCall &call)
+{
+  if (auto *view = liveMessage(requestId)) view->toolUpdated(call);
+}
+
+void ThreadView::retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)
+{
+  if (auto *view = liveMessage(requestId)) view->retryStatus(attempt, message, delayMs);
+}
+
+void ThreadView::finishAssistant(const QString &requestId)
+{
+  if (auto *view = liveMessage(requestId)) view->finish();
+  live_.remove(requestId);
+}
+
+void ThreadView::failAssistant(const QString &requestId, const QString &message)
+{
+  if (auto *view = liveMessage(requestId)) view->fail(message);
+  live_.remove(requestId);
+}
+
+void ThreadView::appendUserMessage(const Message &message)
+{
+  empty_->hide();
+  addUserMessage(message);
+  scrollToBottom();
+}
+
+bool ThreadView::scrollToToolCall(const QString &toolCallId)
+{
+  if (toolCallId.isEmpty()) return false;
+  for (QWidget *widget : findChildren<QWidget *>()) {
+    if (widget->property("toolCallId").toString() == toolCallId) {
+      if (scroll_) scroll_->ensureWidgetVisible(widget, 0, widget->height() / 2);
+      return true;
+    }
+  }
+  return false;
+}
+
+void ThreadView::scrollToBottom()
+{
+  stickToBottom_ = true;
+  QTimer::singleShot(0, this, [this] {
+    scroll_->verticalScrollBar()->setValue(scroll_->verticalScrollBar()->maximum());
+  });
+}
+
+} // namespace lazycoder
+

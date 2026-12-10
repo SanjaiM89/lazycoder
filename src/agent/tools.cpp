@@ -1,0 +1,886 @@
+#include "agent/tools.h"
+
+#include "platform/docker.h"
+#include "platform/sandbox.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+
+#include <algorithm>
+
+namespace lazycoder {
+
+namespace {
+
+// workspace.js constants.
+constexpr qint64 kMaxFileBytes = 2 * 1024 * 1024;
+constexpr int kMaxToolResultChars = 24000; // chat.js MAX_TOOL_RESULT (loop-enforced)
+
+const QSet<QString> &skipDirectories()
+{
+  // workspace.js SKIP_DIRS.
+  static const QSet<QString> dirs{QStringLiteral(".git"), QStringLiteral("node_modules"),
+                                  QStringLiteral(".cache"), QStringLiteral("dist"), QStringLiteral("build"),
+                                  QStringLiteral("out"), QStringLiteral("target"), QStringLiteral(".venv"),
+                                  QStringLiteral("venv"), QStringLiteral("__pycache__"), QStringLiteral(".next"),
+                                  QStringLiteral(".nuxt"), QStringLiteral("coverage")};
+  return dirs;
+}
+
+const QSet<QString> &languageExtensions()
+{
+  // workspace.js LANGUAGES keys (+ .env handled by the caller).
+  static const QSet<QString> exts{
+      QStringLiteral(".js"), QStringLiteral(".mjs"), QStringLiteral(".cjs"), QStringLiteral(".jsx"),
+      QStringLiteral(".ts"), QStringLiteral(".tsx"), QStringLiteral(".json"), QStringLiteral(".css"),
+      QStringLiteral(".scss"), QStringLiteral(".html"), QStringLiteral(".htm"), QStringLiteral(".md"),
+      QStringLiteral(".py"), QStringLiteral(".go"), QStringLiteral(".rs"), QStringLiteral(".java"),
+      QStringLiteral(".kt"), QStringLiteral(".c"), QStringLiteral(".h"), QStringLiteral(".cpp"),
+      QStringLiteral(".cc"), QStringLiteral(".hpp"), QStringLiteral(".cs"), QStringLiteral(".rb"),
+      QStringLiteral(".php"), QStringLiteral(".sh"), QStringLiteral(".bash"), QStringLiteral(".yml"),
+      QStringLiteral(".yaml"), QStringLiteral(".toml"), QStringLiteral(".sql"), QStringLiteral(".xml"),
+      QStringLiteral(".svg"), QStringLiteral(".txt"), QStringLiteral(".log"), QStringLiteral(".dockerfile"),
+      QStringLiteral(".vue"), QStringLiteral(".svelte"), QStringLiteral(".dart"), QStringLiteral(".swift"),
+      QStringLiteral(".ex"), QStringLiteral(".exs"), QStringLiteral(".lua"), QStringLiteral(".ini"),
+      QStringLiteral(".conf")};
+  return exts;
+}
+
+bool probablyBinary(const QByteArray &data)
+{
+  // workspace.js isProbablyBinary: NUL in the first 8000 bytes.
+  return data.left(qMin(data.size(), 8000)).contains('\0');
+}
+
+// Canonicalizes the longest existing prefix of path and reattaches the rest,
+// the way Electron's realpath-based #safeExisting/#safeParent checks do.
+QString canonicalPrefix(const QString &path)
+{
+  QString current = QDir::cleanPath(path);
+  QStringList tail;
+  while (!current.isEmpty() && !QFileInfo::exists(current)) {
+    const QFileInfo info(current);
+    tail.prepend(info.fileName());
+    current = info.absolutePath();
+    if (current == info.absolutePath() && tail.size() > 64) break;
+  }
+  QString base = QFileInfo(current).canonicalFilePath();
+  if (base.isEmpty()) base = QDir::cleanPath(current);
+  for (const QString &part : tail) base += QLatin1Char('/') + part;
+  return QDir::cleanPath(base);
+}
+
+bool withinRoot(const QString &canonicalRoot, const QString &candidate)
+{
+  return candidate == canonicalRoot || candidate.startsWith(canonicalRoot + QLatin1Char('/'));
+}
+
+QString truncate(const QString &text, int limit = 240000)
+{
+  if (text.size() <= limit) return text;
+  return text.left(limit) + QStringLiteral("\n…[truncated %1 characters]").arg(text.size() - limit);
+}
+
+QJsonObject stringProp(const QString &description)
+{
+  return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                     {QStringLiteral("description"), description}};
+}
+
+QJsonObject objectSchema(const QJsonObject &properties, const QJsonArray &required)
+{
+  return QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                      {QStringLiteral("properties"), properties},
+                      {QStringLiteral("required"), required}};
+}
+
+QRegularExpression globExpression(const QString &glob)
+{
+  QString pattern;
+  for (qsizetype i = 0; i < glob.size(); ++i) {
+    const QChar c = glob[i];
+    if (c == QLatin1Char('*')) {
+      if (i + 1 < glob.size() && glob[i + 1] == QLatin1Char('*')) {
+        if (i + 2 < glob.size() && glob[i + 2] == QLatin1Char('/')) {
+          pattern += QStringLiteral("(?:.*/)?");
+          i += 2;
+        } else {
+          pattern += QStringLiteral(".*");
+          ++i;
+        }
+      } else {
+        pattern += QStringLiteral("[^/]*");
+      }
+    } else if (c == QLatin1Char('?')) {
+      pattern += QStringLiteral("[^/]");
+    } else if (c == QLatin1Char('.')) {
+      pattern += QStringLiteral("\\.");
+    } else {
+      pattern += QRegularExpression::escape(QString(c));
+    }
+  }
+  return QRegularExpression(QStringLiteral("^") + pattern + QStringLiteral("$"));
+}
+
+QStringList projectFiles(const QString &root, int limit)
+{
+  QStringList files;
+  QDirIterator iterator(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+  while (iterator.hasNext() && files.size() < limit) {
+    const QString path = iterator.next();
+    const QString relative = QDir(root).relativeFilePath(path);
+    bool skip = false;
+    for (const QString &part : relative.split(QLatin1Char('/'))) {
+      if (skipDirectories().contains(part)) { skip = true; break; }
+    }
+    if (!skip) files << path;
+  }
+  return files;
+}
+
+bool looksBinary(const QString &path)
+{
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) return true;
+  return probablyBinary(file.read(8000));
+}
+
+} // namespace
+
+ToolRegistry::ToolRegistry(ToolContext context) : context_(std::move(context)) {}
+
+QString ToolRegistry::root() const
+{
+  return context_.workspaceRoot.isEmpty() ? QDir::currentPath() : context_.workspaceRoot;
+}
+
+bool ToolRegistry::isCancelled() const
+{
+  return context_.cancelled && context_.cancelled->load();
+}
+
+ToolResult ToolRegistry::cancelled() const
+{
+  return ToolResult{false, QStringLiteral("Cancelled"), {}};
+}
+
+QString ToolRegistry::resolveInside(const QString &root, const QString &path)
+{
+  if (path.isEmpty()) return {};
+  const QString base = QDir::cleanPath(root.isEmpty() ? QDir::currentPath() : QFileInfo(root).absoluteFilePath());
+  const QString combined = QDir::isAbsolutePath(path) ? path : base + QLatin1Char('/') + path;
+  const QString resolved = QDir::cleanPath(combined);
+  if (!withinRoot(base, resolved)) return {};
+  // Canonical check: symlinks inside the workspace must not escape it.
+  const QString canonicalRoot = canonicalPrefix(base);
+  const QString candidate = canonicalPrefix(resolved);
+  if (!withinRoot(canonicalRoot, candidate)) return {};
+  return resolved;
+}
+
+bool ToolRegistry::known(const QString &name)
+{
+  static const QSet<QString> names{
+      QStringLiteral("list_files"), QStringLiteral("list_directory"), QStringLiteral("read_file"),
+      QStringLiteral("search_files"), QStringLiteral("write_file"), QStringLiteral("edit_file"),
+      QStringLiteral("glob_files"), QStringLiteral("run_command"),
+      QStringLiteral("preview_open"), QStringLiteral("preview_list"), QStringLiteral("preview_navigate"),
+      QStringLiteral("preview_snapshot"), QStringLiteral("preview_act"), QStringLiteral("preview_evaluate"),
+      QStringLiteral("preview_close"),
+      QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
+      QStringLiteral("goal_complete"), QStringLiteral("set_goal"),
+      QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
+  };
+  return names.contains(name);
+}
+
+ToolSchema ToolRegistry::goalCompleteSchema()
+{
+  return ToolSchema{
+      QStringLiteral("goal_complete"),
+      QStringLiteral("Mark the active goal as fully complete. Only call this after verifying every part of the goal is done."),
+      objectSchema({{QStringLiteral("summary"),
+                     stringProp(QStringLiteral("Short summary of what was accomplished"))}},
+                   QJsonArray{QStringLiteral("summary")})};
+}
+
+// chat.js AGENT_TOOLS + PREVIEW_TOOLS + GOAL_MANAGE_TOOLS verbatim, then this
+// build's native extras (edit_file, glob_files, docker_*).
+QVector<ToolSchema> ToolRegistry::schemas()
+{
+  QVector<ToolSchema> tools;
+  tools.append(ToolSchema{
+      QStringLiteral("list_files"),
+      QStringLiteral("List files and directories in the open workspace. Use an empty path for the workspace root."),
+      objectSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Workspace-relative directory path"))}},
+                   QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("read_file"),
+      QStringLiteral("Read a UTF-8 text file from the open workspace."),
+      objectSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Workspace-relative file path"))}},
+                   QJsonArray{QStringLiteral("path")})});
+  tools.append(ToolSchema{
+      QStringLiteral("search_files"),
+      QStringLiteral("Search workspace file names and text content."),
+      objectSchema({{QStringLiteral("query"), stringProp(QStringLiteral("Literal search text"))}},
+                   QJsonArray{QStringLiteral("query")})});
+  tools.append(ToolSchema{
+      QStringLiteral("write_file"),
+      QStringLiteral("Write a complete UTF-8 text file in the workspace. Only available when the user granted write permission. Always read the file first and preserve unrelated content."),
+      objectSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Workspace-relative file path"))},
+                    {QStringLiteral("content"), stringProp(QStringLiteral("Complete new file content"))}},
+                   QJsonArray{QStringLiteral("path"), QStringLiteral("content")})});
+  tools.append(ToolSchema{
+      QStringLiteral("run_command"),
+      QStringLiteral("Run a shell command in the workspace. Only available when the user granted command permission."),
+      objectSchema({{QStringLiteral("command"), stringProp(QStringLiteral("Command to run"))}},
+                   QJsonArray{QStringLiteral("command")})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_open"),
+      QStringLiteral("Open a multi-tab Chromium browser tab in the app preview panel at a given http/https URL (optionally reusing an existing tabId). Agents can open as many tabs as needed and close them with preview_close when done."),
+      objectSchema({{QStringLiteral("url"), stringProp(QStringLiteral("http:// or https:// URL (or bare host/localhost:port)"))},
+                    {QStringLiteral("tabId"), stringProp(QStringLiteral("Optional existing tabId to reuse instead of creating a new tab"))},
+                    {QStringLiteral("reuseExistingTab"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Default false: open a new tab unless tabId is given")}}},
+                    {QStringLiteral("open"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Show the preview panel to the user (default true)")}}}},
+                   QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_list"),
+      QStringLiteral("List all currently open browser tabs (tabId, url, title, active, loading, owner)."),
+      objectSchema({}, QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_navigate"),
+      QStringLiteral("Navigate a browser tab (by tabId, or the active tab) to a new URL and wait for load."),
+      objectSchema({{QStringLiteral("tabId"), stringProp(QStringLiteral("Optional tabId; defaults to the active tab"))},
+                    {QStringLiteral("url"), stringProp(QStringLiteral("Target http:// or https:// URL"))}},
+                   QJsonArray{QStringLiteral("url")})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_snapshot"),
+      QStringLiteral("Inspect the current DOM of a browser tab: returns URL, title, visible text excerpt, and clickable/input element refs (`e1`, `e2`, ...) for preview_act."),
+      objectSchema({{QStringLiteral("tabId"), stringProp(QStringLiteral("Optional tabId; defaults to active tab"))}},
+                   QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_act"),
+      QStringLiteral("Interact with a page in a browser tab using an element `ref` from preview_snapshot or a CSS `selector`."),
+      objectSchema({{QStringLiteral("tabId"), stringProp(QStringLiteral("Optional tabId; defaults to active tab"))},
+                    {QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{QStringLiteral("click"), QStringLiteral("type"), QStringLiteral("select"), QStringLiteral("press"), QStringLiteral("scroll"), QStringLiteral("hover")}}}},
+                    {QStringLiteral("ref"), stringProp(QStringLiteral("Element ref from preview_snapshot (e.g. e1)"))},
+                    {QStringLiteral("selector"), stringProp(QStringLiteral("CSS selector fallback when ref is not used"))},
+                    {QStringLiteral("text"), stringProp(QStringLiteral("Text to enter when action is type"))},
+                    {QStringLiteral("clear"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Clear existing value before typing")}}},
+                    {QStringLiteral("value"), stringProp(QStringLiteral("Option value or label when action is select"))},
+                    {QStringLiteral("key"), stringProp(QStringLiteral("Key name when action is press (e.g. Enter)"))},
+                    {QStringLiteral("deltaX"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}}},
+                    {QStringLiteral("deltaY"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}}}},
+                   QJsonArray{QStringLiteral("action")})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_evaluate"),
+      QStringLiteral("Evaluate JavaScript in a browser tab and return the JSON-serializable result."),
+      objectSchema({{QStringLiteral("tabId"), stringProp(QStringLiteral("Optional tabId; defaults to active tab"))},
+                    {QStringLiteral("expression"), stringProp(QStringLiteral("JavaScript expression or function body to run in the page"))}},
+                   QJsonArray{QStringLiteral("expression")})});
+  tools.append(ToolSchema{
+      QStringLiteral("preview_close"),
+      QStringLiteral("Close a browser tab by `tabId`, or pass `tabId: \"agent\"` to close all tabs opened by the agent (or `\"all\"` to close all tabs)."),
+      objectSchema({{QStringLiteral("tabId"), stringProp(QStringLiteral("Tab ID to close, \"agent\" for all agent tabs, or \"all\""))}},
+                   QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("create_goal"),
+      QStringLiteral("Create the task goal when the user asks for a multi-step outcome that should be tracked and continued automatically. The objective must be a concrete, verifiable completion condition inferred from the user request. Call it once, at the start of the work."),
+      objectSchema({{QStringLiteral("objective"), stringProp(QStringLiteral("Concrete completion objective inferred from the user request"))},
+                    {QStringLiteral("max_rounds"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}, {QStringLiteral("description"), QStringLiteral("Optional positive limit on automatic continuation rounds")}}}},
+                   QJsonArray{QStringLiteral("objective")})});
+  tools.append(ToolSchema{
+      QStringLiteral("get_goal"),
+      QStringLiteral("Read the current task goal, its phase and progress."),
+      objectSchema({}, QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("update_goal"),
+      QStringLiteral("Update the current goal. Use resume to enable automatic continuation, pause to stop it, complete when the objective is fully achieved and verified, blocked when progress is persistently impossible, or edit to change the objective or round cap."),
+      objectSchema({{QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                            {QStringLiteral("enum"), QJsonArray{QStringLiteral("edit"), QStringLiteral("resume"), QStringLiteral("pause"), QStringLiteral("complete"), QStringLiteral("blocked")}},
+                                                            {QStringLiteral("description"), QStringLiteral("What to do with the goal")}}},
+                    {QStringLiteral("objective"), stringProp(QStringLiteral("Replacement objective; only with action edit"))},
+                    {QStringLiteral("max_rounds"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}, {QStringLiteral("description"), QStringLiteral("Replacement continuation cap; only with action edit")}}},
+                    {QStringLiteral("reason"), stringProp(QStringLiteral("Required for blocked: the concrete condition blocking progress. Optional summary for complete."))}},
+                   QJsonArray{QStringLiteral("action")})});
+  tools.append(ToolSchema{
+      QStringLiteral("edit_file"),
+      QStringLiteral("Replace exact text in a file. old_string must match uniquely unless replace_all is true."),
+      objectSchema({{QStringLiteral("path"), stringProp(QStringLiteral("File path, relative to the project root"))},
+                    {QStringLiteral("old_string"), stringProp(QStringLiteral("Exact text to replace"))},
+                    {QStringLiteral("new_string"), stringProp(QStringLiteral("Replacement text"))},
+                    {QStringLiteral("replace_all"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
+                   QJsonArray{QStringLiteral("path"), QStringLiteral("old_string"), QStringLiteral("new_string")})});
+  tools.append(ToolSchema{
+      QStringLiteral("glob_files"),
+      QStringLiteral("Find project files by glob pattern, for example src/**/*.cpp."),
+      objectSchema({{QStringLiteral("pattern"), stringProp(QStringLiteral("Glob pattern"))}},
+                   QJsonArray{QStringLiteral("pattern")})});
+  tools.append(ToolSchema{
+      QStringLiteral("docker_list"),
+      QStringLiteral("List the Docker containers and volumes that belong to this project only."),
+      objectSchema({}, QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("docker_action"),
+      QStringLiteral("Start, stop, restart or remove a container of this project."),
+      objectSchema({{QStringLiteral("id"), stringProp(QStringLiteral("Container id or name prefix shown by docker_list"))},
+                    {QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                            {QStringLiteral("enum"), QJsonArray{QStringLiteral("start"), QStringLiteral("stop"), QStringLiteral("restart"), QStringLiteral("remove")}}}}},
+                   QJsonArray{QStringLiteral("id"), QStringLiteral("action")})});
+  tools.append(ToolSchema{
+      QStringLiteral("docker_logs"),
+      QStringLiteral("Read recent logs of a container of this project."),
+      objectSchema({{QStringLiteral("id"), stringProp(QStringLiteral("Container id"))},
+                    {QStringLiteral("tail"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}},
+                   QJsonArray{QStringLiteral("id")})});
+  return tools;
+}
+
+ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &arguments) const
+{
+  if (isCancelled()) return cancelled();
+  if (name.startsWith(QStringLiteral("preview_"))) {
+    if (!context_.previewHandler) {
+      return ToolResult{false, QStringLiteral("The browser preview is not available."), {}};
+    }
+    return context_.previewHandler(name, arguments);
+  }
+  if (name == QStringLiteral("create_goal") || name == QStringLiteral("get_goal")
+      || name == QStringLiteral("update_goal") || name == QStringLiteral("goal_complete")
+      || name == QStringLiteral("set_goal")) {
+    return goalTool(name, arguments);
+  }
+  if (name == QStringLiteral("read_file")) return readFile(arguments);
+  if (name == QStringLiteral("write_file")) return writeFile(arguments);
+  if (name == QStringLiteral("edit_file")) return editFile(arguments);
+  if (name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")) return listFiles(arguments);
+  if (name == QStringLiteral("glob_files")) return globFiles(arguments);
+  if (name == QStringLiteral("search_files")) return searchFiles(arguments);
+  if (name == QStringLiteral("run_command")) return runCommand(arguments);
+  if (name == QStringLiteral("docker_list")) return dockerList(arguments);
+  if (name == QStringLiteral("docker_action")) return dockerAction(arguments);
+  if (name == QStringLiteral("docker_logs")) return dockerLogs(arguments);
+  return ToolResult{false, QStringLiteral("Unknown tool: ") + name, {}};
+}
+
+// main.js executeTool goal branches, computing the same result texts. The
+// mutation itself is applied by the AgentLoop from the returned data patch.
+ToolResult ToolRegistry::goalTool(const QString &name, const QJsonObject &arguments) const
+{
+  const GoalSnapshot &goal = context_.goal;
+
+  if (name == QStringLiteral("get_goal")) {
+    if (!goal.hasGoal) return ToolResult{true, QStringLiteral("No goal is set on this task."), {}};
+    const QJsonObject out{{QStringLiteral("id"), goal.id},
+                          {QStringLiteral("objective"), goal.objective},
+                          {QStringLiteral("phase"), goal.phase},
+                          {QStringLiteral("roundsStarted"), goal.roundsStarted},
+                          {QStringLiteral("maxRounds"), goal.maxRounds},
+                          {QStringLiteral("blockedReason"), goal.blockedReason.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(goal.blockedReason)},
+                          {QStringLiteral("completionSummary"), goal.completionSummary}};
+    return ToolResult{true, QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact)), {}};
+  }
+
+  if (name == QStringLiteral("goal_complete")) {
+    if (!goal.hasGoal || goal.phase != QStringLiteral("active")) {
+      return ToolResult{true, QStringLiteral("No active goal is set on this task."), {}};
+    }
+    const QString summary = arguments.value(QStringLiteral("summary")).toString().left(2000);
+    return ToolResult{true,
+                      QStringLiteral("Goal marked complete.")
+                          + (summary.isEmpty() ? QString() : QStringLiteral(" Summary: ") + summary)
+                          + QStringLiteral("\nWrite a concise closing summary for the user based only on verified results; do not call further tools."),
+                      QJsonObject{{QStringLiteral("goalComplete"),
+                                   QJsonObject{{QStringLiteral("summary"), summary}}}}};
+  }
+
+  if (name == QStringLiteral("create_goal") || name == QStringLiteral("set_goal")) {
+    if (goal.hasGoal && goal.phase != QStringLiteral("complete")) {
+      return ToolResult{true,
+                        QStringLiteral("A goal already exists (%1): %2. Use update_goal to change or complete it.")
+                            .arg(goal.phase, goal.objective),
+                        {}};
+    }
+    const QString objective = arguments.value(QStringLiteral("objective")).toString().trimmed();
+    if (objective.isEmpty()) {
+      return ToolResult{true,
+                        name == QStringLiteral("set_goal")
+                            ? QStringLiteral("An objective is required")
+                            : QStringLiteral("An objective is required to create a goal."),
+                        {}};
+    }
+    const int maxRounds = qBound(1, int(arguments.value(QStringLiteral("max_rounds")).toDouble()), 50);
+    const int effectiveMax = arguments.contains(QStringLiteral("max_rounds")) && maxRounds > 0 ? maxRounds : 8;
+    return ToolResult{true,
+                      QStringLiteral("Goal created and active: %1 (max %2 rounds).").arg(objective).arg(effectiveMax),
+                      QJsonObject{{QStringLiteral("goalCreate"),
+                                   QJsonObject{{QStringLiteral("objective"), objective},
+                                               {QStringLiteral("maxRounds"), effectiveMax}}}}};
+  }
+
+  // update_goal (action contract; `phase` accepted as a native alias).
+  QString action = arguments.value(QStringLiteral("action")).toString();
+  if (action.isEmpty()) {
+    const QString phase = arguments.value(QStringLiteral("phase")).toString();
+    if (phase == QStringLiteral("active")) action = QStringLiteral("resume");
+    else if (phase == QStringLiteral("paused")) action = QStringLiteral("pause");
+    else action = phase; // complete | blocked
+  }
+  if (!goal.hasGoal) {
+    return ToolResult{true, QStringLiteral("No goal is set on this task. Use create_goal first."), {}};
+  }
+  QJsonObject patch{{QStringLiteral("action"), action}};
+  QString resultPhase = goal.phase;
+  int resultRounds = goal.roundsStarted;
+  int resultMax = goal.maxRounds;
+  if (action == QStringLiteral("edit")) {
+    if (arguments.contains(QStringLiteral("objective"))) patch[QStringLiteral("objective")] = arguments.value(QStringLiteral("objective"));
+    if (arguments.contains(QStringLiteral("max_rounds"))) {
+      patch[QStringLiteral("maxRounds")] = arguments.value(QStringLiteral("max_rounds"));
+      resultMax = int(arguments.value(QStringLiteral("max_rounds")).toDouble());
+    }
+  } else if (action == QStringLiteral("resume")) {
+    resultPhase = QStringLiteral("active");
+  } else if (action == QStringLiteral("pause")) {
+    resultPhase = QStringLiteral("paused");
+  } else if (action == QStringLiteral("complete")) {
+    const QString summary = arguments.value(QStringLiteral("reason")).toString(
+        arguments.value(QStringLiteral("summary")).toString(QStringLiteral("Completed by the agent."))).left(4000);
+    patch[QStringLiteral("reason")] = summary;
+    resultPhase = QStringLiteral("complete");
+  } else if (action == QStringLiteral("blocked")) {
+    const QString reason = arguments.value(QStringLiteral("reason")).toString(
+        arguments.value(QStringLiteral("summary")).toString(QStringLiteral("Blocked."))).left(4000);
+    patch[QStringLiteral("reason")] = reason;
+    resultPhase = QStringLiteral("blocked");
+  } else {
+    return ToolResult{true, QStringLiteral("Unknown goal action: ") + action, {}};
+  }
+  const QString wrapup = (resultPhase == QStringLiteral("complete") || resultPhase == QStringLiteral("blocked"))
+      ? QStringLiteral("\nWrite a concise closing message to the user reporting only verified results or the exact blocker; do not call further tools.")
+      : QString();
+  return ToolResult{true,
+                    QStringLiteral("Goal %1: phase %2, rounds %3/%4.%5")
+                        .arg(action, resultPhase)
+                        .arg(resultRounds)
+                        .arg(resultMax)
+                        .arg(wrapup),
+                    QJsonObject{{QStringLiteral("goalUpdate"), patch}}};
+}
+
+ToolResult ToolRegistry::readFile(const QJsonObject &arguments) const
+{
+  if (!context_.allowRead) return ToolResult{false, QStringLiteral("Reading files is disabled in Settings → Permissions"), {}};
+  const QString path = resolveInside(root(), arguments.value(QStringLiteral("path")).toString());
+  if (path.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
+  QFile file(path);
+  if (!file.exists()) return ToolResult{false, QStringLiteral("File not found: ") + path, {}};
+  const QFileInfo info(path);
+  if (!info.isFile()) return ToolResult{false, QStringLiteral("Not a file"), {}};
+  if (info.size() > kMaxFileBytes) {
+    return ToolResult{false, QStringLiteral("File is too large to preview (limit 2 MB)"), {}};
+  }
+  if (!file.open(QIODevice::ReadOnly)) return ToolResult{false, QStringLiteral("Cannot read: ") + file.errorString(), {}};
+  const QByteArray bytes = file.readAll();
+  if (probablyBinary(bytes)) {
+    return ToolResult{false, QStringLiteral("Binary files cannot be previewed"), {}};
+  }
+  const QString text = QString::fromUtf8(bytes);
+
+  // Native back-compat: explicit offset/limit returns numbered lines.
+  if (arguments.contains(QStringLiteral("offset")) || arguments.contains(QStringLiteral("limit"))) {
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    const int offset = qMax(1, arguments.value(QStringLiteral("offset")).toInt(1));
+    const int limit = qBound(1, arguments.value(QStringLiteral("limit")).toInt(400), 4000);
+    QStringList out;
+    const int end = qMin(lines.size(), offset - 1 + limit);
+    for (int i = offset - 1; i < end; ++i) {
+      out << QStringLiteral("%1\t%2").arg(i + 1).arg(lines[i]);
+    }
+    if (end < lines.size()) out << QStringLiteral("…[%1 more lines]").arg(lines.size() - end);
+    return ToolResult{true, truncate(out.join(QLatin1Char('\n'))), {}};
+  }
+
+  // Electron read_file: raw content, first 30000 chars.
+  QString output = text.left(30000);
+  if (text.size() > 30000) output += QStringLiteral("\n... (truncated)");
+  return ToolResult{true, output, {}};
+}
+
+ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
+{
+  if (!context_.allowWrite) return ToolResult{false, QStringLiteral("Writing files is disabled in Settings → Permissions"), {}};
+  const QString path = resolveInside(root(), arguments.value(QStringLiteral("path")).toString());
+  if (path.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
+  if (QFileInfo(path).isSymLink()) {
+    return ToolResult{false, QStringLiteral("Refusing to write through a symlink"), {}};
+  }
+  const QString content = arguments.value(QStringLiteral("content")).toString();
+  if (content.toUtf8().size() > kMaxFileBytes) {
+    return ToolResult{false, QStringLiteral("File exceeds the 2 MB write limit"), {}};
+  }
+  QString before;
+  bool created = false;
+  QFile existing(path);
+  if (existing.open(QIODevice::ReadOnly)) {
+    before = QString::fromUtf8(existing.readAll());
+  } else {
+    created = true;
+  }
+  existing.close();
+  QDir().mkpath(QFileInfo(path).absolutePath());
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
+  file.write(content.toUtf8());
+  if (!file.commit()) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
+  const QString relative = QDir(root()).relativeFilePath(path);
+  return ToolResult{true,
+                    QStringLiteral("Wrote %1 (%2 characters). Change recorded.").arg(relative).arg(content.size()),
+                    QJsonObject{{QStringLiteral("change"),
+                                 QJsonObject{{QStringLiteral("path"), relative},
+                                             {QStringLiteral("before"), before},
+                                             {QStringLiteral("after"), content},
+                                             {QStringLiteral("created"), created}}}}};
+}
+
+ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
+{
+  if (!context_.allowWrite) return ToolResult{false, QStringLiteral("Writing files is disabled in Settings → Permissions"), {}};
+  const QString path = resolveInside(root(), arguments.value(QStringLiteral("path")).toString());
+  if (path.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
+  if (QFileInfo(path).isSymLink()) {
+    return ToolResult{false, QStringLiteral("Refusing to write through a symlink"), {}};
+  }
+  const QString oldString = arguments.value(QStringLiteral("old_string")).toString();
+  const QString newString = arguments.value(QStringLiteral("new_string")).toString();
+  if (oldString.isEmpty()) return ToolResult{false, QStringLiteral("old_string must not be empty"), {}};
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) return ToolResult{false, QStringLiteral("Cannot read: ") + file.errorString(), {}};
+  const QString before = QString::fromUtf8(file.readAll());
+  file.close();
+  const bool replaceAll = arguments.value(QStringLiteral("replace_all")).toBool();
+  const int count = int(before.count(oldString));
+  if (count == 0) return ToolResult{false, QStringLiteral("old_string was not found in the file"), {}};
+  if (count > 1 && !replaceAll) {
+    return ToolResult{false, QStringLiteral("old_string matches %1 times; add more context or set replace_all").arg(count), {}};
+  }
+  QString after;
+  if (replaceAll) {
+    after = before;
+    after.replace(oldString, newString);
+  } else {
+    const qsizetype index = before.indexOf(oldString);
+    after = before.left(index) + newString + before.mid(index + oldString.size());
+  }
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + out.errorString(), {}};
+  out.write(after.toUtf8());
+  if (!out.commit()) return ToolResult{false, QStringLiteral("Cannot write: ") + out.errorString(), {}};
+  const QString relative = QDir(root()).relativeFilePath(path);
+  return ToolResult{true, QStringLiteral("Edited %1 (%2 replacement%3)").arg(relative).arg(replaceAll ? count : 1).arg((replaceAll ? count : 1) == 1 ? QString() : QStringLiteral("s")),
+                    QJsonObject{{QStringLiteral("change"),
+                                 QJsonObject{{QStringLiteral("path"), relative},
+                                             {QStringLiteral("before"), before},
+                                             {QStringLiteral("after"), after}}}}};
+}
+
+// workspace.js list(): one level, dirs first, SKIP_DIRS hidden, 800 cap.
+ToolResult ToolRegistry::listFiles(const QJsonObject &arguments) const
+{
+  if (!context_.allowRead) return ToolResult{false, QStringLiteral("Reading files is disabled in Settings → Permissions"), {}};
+  const QString requested = arguments.value(QStringLiteral("path")).toString();
+  const QString path = requested.isEmpty() ? root() : resolveInside(root(), requested);
+  if (path.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
+  const QFileInfo rootInfo(path);
+  if (!rootInfo.exists()) return ToolResult{false, QStringLiteral("Directory not found: ") + path, {}};
+  if (!rootInfo.isDir()) return ToolResult{false, QStringLiteral("Not a directory"), {}};
+
+  struct Entry { QString name; QString rel; bool isDir; qint64 size; };
+  QVector<Entry> entries;
+  const QFileInfoList infos = QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+  for (const QFileInfo &info : infos) {
+    if (entries.size() >= 800) break;
+    const QString name = info.fileName();
+    if (name == QStringLiteral(".git")) continue;
+    const bool entryIsDir = info.isDir();
+    if (entryIsDir && skipDirectories().contains(name)) continue;
+    if (info.isSymLink()) {
+      const QString canonical = info.canonicalFilePath();
+      if (canonical.isEmpty() || !withinRoot(canonicalPrefix(root()), canonical)) continue;
+    }
+    const bool isDir = entryIsDir || QFileInfo(info.absoluteFilePath()).isDir();
+    if (isDir && skipDirectories().contains(name)) continue;
+    entries.append({name, QDir(root()).relativeFilePath(info.absoluteFilePath()), isDir, info.size()});
+  }
+  std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+    if (a.isDir != b.isDir) return a.isDir;
+    return a.name.toLower() < b.name.toLower();
+  });
+
+  QStringList lines;
+  for (const Entry &entry : entries) {
+    lines << (entry.isDir ? QStringLiteral("[dir] ") : QString()) + entry.rel
+        + (entry.isDir ? QString() : QStringLiteral(" (%1 bytes)").arg(entry.size));
+  }
+  if (lines.isEmpty()) lines << QStringLiteral("(empty directory)");
+  return ToolResult{true, truncate(lines.join(QLatin1Char('\n'))), {}};
+}
+
+ToolResult ToolRegistry::globFiles(const QJsonObject &arguments) const
+{
+  if (!context_.allowRead) return ToolResult{false, QStringLiteral("Reading files is disabled in Settings → Permissions"), {}};
+  const QString pattern = arguments.value(QStringLiteral("pattern")).toString();
+  if (pattern.isEmpty()) return ToolResult{false, QStringLiteral("A glob pattern is required"), {}};
+  const QRegularExpression expression = globExpression(pattern);
+  QStringList matches;
+  for (const QString &file : projectFiles(root(), 20000)) {
+    if (isCancelled()) return cancelled();
+    if (!expression.match(QDir(root()).relativeFilePath(file)).hasMatch()) continue;
+    matches << QDir(root()).relativeFilePath(file);
+    if (matches.size() >= 300) { matches << QStringLiteral("…[more matches]"); break; }
+  }
+  if (matches.isEmpty()) return ToolResult{true, QStringLiteral("No files match ") + pattern, {}};
+  return ToolResult{true, truncate(matches.join(QLatin1Char('\n'))), {}};
+}
+
+ToolResult ToolRegistry::searchFiles(const QJsonObject &arguments) const
+{
+  if (!context_.allowRead) return ToolResult{false, QStringLiteral("Reading files is disabled in Settings → Permissions"), {}};
+
+  // Electron contract: literal `query` over names + content (workspace.search).
+  if (arguments.contains(QStringLiteral("query"))) {
+    const QString needle = arguments.value(QStringLiteral("query")).toString().trimmed();
+    if (needle.isEmpty()) return ToolResult{true, QStringLiteral("No matches."), {}};
+    const QString lower = needle.toLower();
+    QStringList results;
+    struct QueueItem { QString abs; int depth; };
+    QVector<QueueItem> queue{{root(), 0}};
+    int visited = 0;
+    constexpr int kMaxSearchResults = 300;
+    constexpr int kMaxSearchFiles = 2500;
+    size_t queueIndex = 0;
+    while (queueIndex < queue.size() && results.size() < kMaxSearchResults && visited < kMaxSearchFiles) {
+      const QueueItem current = queue[queueIndex++];
+      if (current.depth > 12) continue;
+      QFileInfoList dirents = QDir(current.abs).entryInfoList(
+          QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden, QDir::DirsFirst | QDir::Name);
+      for (const QFileInfo &info : dirents) {
+        if (isCancelled()) return cancelled();
+        if (results.size() >= kMaxSearchResults || visited >= kMaxSearchFiles) break;
+        const QString name = info.fileName();
+        if (name == QStringLiteral(".git")) continue;
+        const bool isDir = info.isDir() && !info.isSymLink();
+        if (isDir && skipDirectories().contains(name)) continue;
+        const QString childAbs = info.absoluteFilePath();
+        const QString childRel = QDir(root()).relativeFilePath(childAbs);
+        if (isDir) {
+          queue.append({childAbs, current.depth + 1});
+          continue;
+        }
+        visited += 1;
+        if (name.toLower().contains(lower)) {
+          results << childRel;
+          continue;
+        }
+        const QString ext = QFileInfo(name).suffix().prepend(QLatin1Char('.')).toLower();
+        const QString baseName = name.toLower();
+        if (!languageExtensions().contains(ext) && baseName != QStringLiteral(".env")
+            && ext != QStringLiteral(".env")) {
+          continue;
+        }
+        const QFileInfo fileInfo(childAbs);
+        if (fileInfo.size() > 400000) continue;
+        QFile handle(childAbs);
+        if (!handle.open(QIODevice::ReadOnly)) continue;
+        const QByteArray bytes = handle.readAll();
+        if (probablyBinary(bytes)) continue;
+        const QString content = QString::fromUtf8(bytes);
+        const int idx = int(content.toLower().indexOf(lower));
+        if (idx < 0) continue;
+        const int lineNo = int(content.left(idx).count(QLatin1Char('\n'))) + 1;
+        const int lineStart = content.lastIndexOf(QLatin1Char('\n'), idx) + 1;
+        int lineEnd = content.indexOf(QLatin1Char('\n'), idx);
+        if (lineEnd < 0) lineEnd = content.size();
+        const QString preview = content.mid(lineStart, lineEnd - lineStart).trimmed().left(220);
+        results << QStringLiteral("%1:%2 — %3").arg(childRel).arg(lineNo).arg(preview);
+      }
+    }
+    if (results.isEmpty()) return ToolResult{true, QStringLiteral("No matches."), {}};
+    return ToolResult{true, truncate(results.join(QLatin1Char('\n'))), {}};
+  }
+
+  // Native regex mode (kept for existing callers/transcripts).
+  const QString pattern = arguments.value(QStringLiteral("pattern")).toString();
+  if (pattern.isEmpty()) return ToolResult{false, QStringLiteral("A search pattern is required"), {}};
+  const QRegularExpression expression(pattern);
+  if (!expression.isValid()) return ToolResult{false, QStringLiteral("Invalid regular expression: ") + expression.errorString(), {}};
+  const QString base = arguments.value(QStringLiteral("path")).toString().isEmpty()
+      ? root() : resolveInside(root(), arguments.value(QStringLiteral("path")).toString());
+  if (base.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
+  const QString include = arguments.value(QStringLiteral("include")).toString();
+  const QRegularExpression includeExpression = include.isEmpty() ? QRegularExpression() : globExpression(include);
+  const int maxResults = qBound(1, arguments.value(QStringLiteral("max_results")).toInt(100), 500);
+
+  QStringList results;
+  int scanned = 0;
+  for (const QString &file : projectFiles(base, 20000)) {
+    if (isCancelled()) return cancelled();
+    const QString relative = QDir(base).relativeFilePath(file);
+    if (!include.isEmpty() && !includeExpression.match(relative).hasMatch()) continue;
+    if (++scanned > 4000) break;
+    if (looksBinary(file)) continue;
+    QFile handle(file);
+    if (!handle.open(QIODevice::ReadOnly)) continue;
+    const QStringList lines = QString::fromUtf8(handle.read(1024 * 1024)).split(QLatin1Char('\n'));
+    for (int i = 0; i < lines.size(); ++i) {
+      if (!expression.match(lines[i]).hasMatch()) continue;
+      if (arguments.contains(QStringLiteral("query"))) {
+        results << QStringLiteral("%1:%2").arg(relative).arg(i + 1);
+      } else {
+        results << QStringLiteral("%1:%2: %3").arg(relative).arg(i + 1).arg(lines[i].trimmed().left(400));
+      }
+      if (results.size() >= maxResults) return ToolResult{true, truncate(results.join(QLatin1Char('\n'))), {}};
+    }
+  }
+  if (results.isEmpty()) return ToolResult{true, QStringLiteral("No matches for ") + pattern, {}};
+  return ToolResult{true, truncate(results.join(QLatin1Char('\n'))), {}};
+}
+
+// main.js commandOutput: 20s hard kill, 180k chars, "[exit N]" trailer.
+ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
+{
+  if (!context_.allowCommands) return ToolResult{false, QStringLiteral("Running commands is disabled in Settings → Permissions"), {}};
+  const QString command = arguments.value(QStringLiteral("command")).toString();
+  if (command.trimmed().isEmpty()) return ToolResult{false, QStringLiteral("A command is required"), {}};
+  const bool hasTimeout = arguments.contains(QStringLiteral("timeout_ms"));
+  const int timeout = hasTimeout
+      ? qBound(1000, arguments.value(QStringLiteral("timeout_ms")).toInt(20000), 600000)
+      : 20000;
+
+  QString program = QStringLiteral("/bin/bash");
+  QStringList shellArguments{QStringLiteral("-lc"), command};
+  if (context_.sandbox && Sandbox::available()) {
+    SandboxOptions options;
+    options.workspaceRoot = root();
+    options.maskPaths = context_.sandboxMasks;
+    options.privateTmp = true;
+    program = QStringLiteral("bwrap");
+    shellArguments = Sandbox::wrapArguments(command, options);
+  }
+  // sandbox.js: when bubblewrap is unavailable the command still runs
+  // unsandboxed rather than failing the turn.
+
+  QProcess process;
+  process.setProgram(program);
+  process.setArguments(shellArguments);
+  process.setWorkingDirectory(root());
+  process.setProcessChannelMode(QProcess::SeparateChannels);
+  QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+  for (const QString &key : context_.extraEnvironment.keys()) {
+    environment.insert(key, context_.extraEnvironment.value(key));
+  }
+  environment.insert(QStringLiteral("TERM"), QStringLiteral("dumb"));
+  environment.insert(QStringLiteral("CI"), QStringLiteral("1"));
+  process.setProcessEnvironment(environment);
+  process.start();
+  if (!process.waitForStarted(5000)) {
+    return ToolResult{false, QStringLiteral("Command could not start: ") + process.errorString(), {}};
+  }
+
+  QString out;
+  QString err;
+  bool killed = false;
+  QElapsedTimer timer;
+  timer.start();
+  while (process.state() != QProcess::NotRunning) {
+    if (isCancelled()) {
+      process.kill();
+      process.waitForFinished(2000);
+      return cancelled();
+    }
+    if (timer.elapsed() > timeout) {
+      killed = true;
+      process.kill();
+      process.waitForFinished(2000);
+      break;
+    }
+    if (process.waitForReadyRead(100)) {
+      const QString chunkOut = QString::fromUtf8(process.readAllStandardOutput());
+      const QString chunkErr = QString::fromUtf8(process.readAllStandardError());
+      if (out.size() < 180000) out += chunkOut;
+      if (err.size() < 180000) err += chunkErr;
+    }
+  }
+  if (process.state() == QProcess::NotRunning) {
+    const QString tailOut = QString::fromUtf8(process.readAllStandardOutput());
+    const QString tailErr = QString::fromUtf8(process.readAllStandardError());
+    if (out.size() < 180000) out += tailOut;
+    if (err.size() < 180000) err += tailErr;
+  }
+
+  const QStringList parts = {out, err};
+  QStringList nonEmpty;
+  for (const QString &part : parts) {
+    if (!part.isEmpty()) nonEmpty.append(part);
+  }
+  const QString body = nonEmpty.join(QLatin1Char('\n')).left(180000);
+  const bool normalExit = process.exitStatus() == QProcess::NormalExit;
+  const int code = normalExit ? process.exitCode() : -1;
+  const QString exitText = normalExit ? QString::number(code) : QStringLiteral("signal");
+  const QString output = (killed ? QStringLiteral("Command timed out after %1s.\n").arg(timeout / 1000) : QString())
+      + (body.isEmpty() ? QStringLiteral("(no output)") : body)
+      + QStringLiteral("\n[exit %1]").arg(exitText);
+  QJsonObject data;
+  if (normalExit) data[QStringLiteral("exitCode")] = code;
+  return ToolResult{normalExit && code == 0, output, data};
+}
+
+ToolResult ToolRegistry::dockerList(const QJsonObject &) const
+{
+  const DockerSnapshot snapshot = DockerService(root()).list();
+  if (!snapshot.available) return ToolResult{false, QStringLiteral("Docker: ") + snapshot.error, {}};
+  QStringList lines;
+  for (const DockerContainer &container : snapshot.containers) {
+    lines << QStringLiteral("%1  %2  %3  %4  %5")
+                 .arg(container.id, container.name, container.state, container.image,
+                      container.ports.join(QLatin1Char(' ')));
+  }
+  if (lines.isEmpty()) lines << QStringLiteral("No containers for this project");
+  if (!snapshot.volumes.isEmpty()) {
+    lines << QStringLiteral("Volumes:");
+    for (const DockerVolume &volume : snapshot.volumes) lines << QStringLiteral("- ") + volume.name;
+  }
+  return ToolResult{true, lines.join(QLatin1Char('\n')),
+                    QJsonObject{{QStringLiteral("containerCount"), snapshot.containers.size()},
+                                {QStringLiteral("volumeCount"), snapshot.volumes.size()}}};
+}
+
+ToolResult ToolRegistry::dockerAction(const QJsonObject &arguments) const
+{
+  if (!context_.allowCommands) return ToolResult{false, QStringLiteral("Running commands is disabled in Settings → Permissions"), {}};
+  const QString id = arguments.value(QStringLiteral("id")).toString();
+  const QString action = arguments.value(QStringLiteral("action")).toString();
+  QString error;
+  if (!DockerService(root()).action(id, action, &error)) return ToolResult{false, error, {}};
+  return ToolResult{true, QStringLiteral("Docker: %1 %2").arg(action, id), {}};
+}
+
+ToolResult ToolRegistry::dockerLogs(const QJsonObject &arguments) const
+{
+  const QString id = arguments.value(QStringLiteral("id")).toString();
+  QString error;
+  const QString output = DockerService(root()).logs(id, arguments.value(QStringLiteral("tail")).toInt(200), &error);
+  if (!error.isEmpty()) return ToolResult{false, error, {}};
+  return ToolResult{true, output.isEmpty() ? QStringLiteral("(no logs)") : output, {}};
+}
+
+} // namespace lazycoder

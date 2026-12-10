@@ -1,0 +1,92 @@
+// Tool registry for the native agent loop. The model-facing contract mirrors
+// the Electron build (chat.js AGENT_TOOLS / PREVIEW_TOOLS / GOAL_*_TOOLS and
+// main.js executeTool): list_files/read_file/search_files/write_file/
+// run_command plus preview and goal tools. Native extras (edit_file,
+// glob_files, docker_*) stay available. Every filesystem tool is confined to
+// the workspace via canonical paths; writes and commands require permission.
+#pragma once
+
+#include "agent/chatclient.h"
+
+#include <QJsonObject>
+#include <QProcessEnvironment>
+#include <QString>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+
+namespace lazycoder {
+
+struct ToolResult {
+  bool ok = true;
+  QString output;
+  QJsonObject data;
+};
+
+// Snapshot of the session goal handed to the registry so goal tools can
+// answer (get_goal) and format their results like main.js executeTool.
+struct GoalSnapshot {
+  bool hasGoal = false;
+  QString id;
+  QString objective;
+  QString phase;
+  int roundsStarted = 0;
+  int maxRounds = 0;
+  QString blockedReason;
+  QString completionSummary;
+};
+
+struct ToolContext {
+  QString workspaceRoot;
+  bool allowRead = true;
+  bool allowWrite = false;
+  bool allowCommands = false;
+  bool sandbox = false;
+  QStringList sandboxMasks;
+  std::shared_ptr<std::atomic_bool> cancelled;
+  QProcessEnvironment extraEnvironment;
+  GoalSnapshot goal;
+  // Browser preview RPC (AgentLoop installs a handler bound to the panel).
+  std::function<ToolResult(const QString &name, const QJsonObject &arguments)> previewHandler;
+};
+
+class ToolRegistry {
+public:
+  explicit ToolRegistry(ToolContext context = {});
+
+  void setContext(const ToolContext &context) { context_ = context; }
+  const ToolContext &context() const { return context_; }
+
+  static QVector<ToolSchema> schemas();
+  // The goal_complete schema is only offered while a goal is active
+  // (chat.js runAgent appends GOAL_TOOL conditionally).
+  static ToolSchema goalCompleteSchema();
+  static bool known(const QString &name);
+
+  ToolResult execute(const QString &name, const QJsonObject &arguments) const;
+
+  // Resolves a model-supplied path inside the workspace, canonicalizing
+  // symlinks. Returns an empty string when the path escapes the root.
+  static QString resolveInside(const QString &root, const QString &path);
+
+private:
+  ToolResult readFile(const QJsonObject &arguments) const;
+  ToolResult writeFile(const QJsonObject &arguments) const;
+  ToolResult editFile(const QJsonObject &arguments) const;
+  ToolResult listFiles(const QJsonObject &arguments) const;
+  ToolResult globFiles(const QJsonObject &arguments) const;
+  ToolResult searchFiles(const QJsonObject &arguments) const;
+  ToolResult runCommand(const QJsonObject &arguments) const;
+  ToolResult dockerList(const QJsonObject &arguments) const;
+  ToolResult dockerAction(const QJsonObject &arguments) const;
+  ToolResult dockerLogs(const QJsonObject &arguments) const;
+  ToolResult goalTool(const QString &name, const QJsonObject &arguments) const;
+
+  bool isCancelled() const;
+  ToolResult cancelled() const;
+  QString root() const;
+  ToolContext context_;
+};
+
+} // namespace lazycoder

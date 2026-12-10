@@ -1,0 +1,117 @@
+#include "ui/contextpanel.h"
+#include "ui/codeeditor.h"
+
+#include <QFile>
+#include <QLabel>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace lazycoder;
+
+class TestContextPanel : public QObject {
+  Q_OBJECT
+private slots:
+  void tabsPreserveDirtyEditorsAndSplitShowsWorkingDiff()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("main.py"));
+    {
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write("def hello():\n    return 42  # answer\n");
+    }
+
+    ContextPanel panel;
+    panel.resize(720, 520);
+    panel.showFile(path);
+    QVERIFY(panel.isVisible());
+    QCOMPARE(panel.activeFilePath(), path);
+
+    auto editors = panel.findChildren<CodeEditor *>();
+    QCOMPARE(editors.size(), 1);
+    CodeEditor *editor = editors.first();
+    QCOMPARE(editor->languageLabel(), QStringLiteral("python"));
+    QVERIFY(editor->content().contains(QStringLiteral("return 42")));
+    QVERIFY(!panel.hasDirtyActive());
+
+    // Dirty tracking mirrors the tab dot / footer state.
+    QSignalSpy dirtySpy(editor, &CodeEditor::dirtyChanged);
+    editor->setPlainText(QStringLiteral("def hello():\n    return 43  # changed\n"));
+    QVERIFY(panel.hasDirtyActive());
+    QCOMPARE(dirtySpy.count(), 1);
+
+    // Switching to the environment tab keeps the dirty editor alive.
+    EnvironmentData data;
+    data.workspace = dir.path();
+    panel.showEnvironment(data);
+    QCOMPARE(panel.activeFilePath(), QString());
+    QVERIFY(!editor->isVisible());
+    panel.showFile(path);
+    QCOMPARE(panel.activeFilePath(), path);
+    QVERIFY(editor->content().contains(QStringLiteral("return 43")));
+    QVERIFY(panel.hasDirtyActive());
+
+    // Split opens the working diff as a table tab (editor.js split()).
+    panel.toggleSplit();
+    QCOMPARE(panel.activeFilePath(), QString());
+    auto *table = panel.findChild<QTableWidget *>();
+    QVERIFY(table);
+    QVERIFY(table->rowCount() >= 2);
+    // Split again returns to the file tab.
+    panel.toggleSplit();
+    QCOMPARE(panel.activeFilePath(), path);
+
+    // Clean the editor, then an external write reloads it in place.
+    editor->setPlainText(QStringLiteral("def hello():\n    return 42  # answer\n"));
+    QVERIFY(!panel.hasDirtyActive());
+    {
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      file.write("def hello():\n    return 44  # external\n");
+    }
+    panel.refreshFileTabs({path});
+    QVERIFY(editor->content().contains(QStringLiteral("return 44")));
+    QVERIFY(!panel.hasDirtyActive());
+
+    // Footer reports language + Saved + char count for the active file.
+    bool footerOk = false;
+    for (QLabel *label : panel.findChildren<QLabel *>()) {
+      if (label->text().startsWith(QStringLiteral("python · Saved"))) footerOk = true;
+    }
+    QVERIFY(footerOk);
+
+    // closeForPath drops the clean file tab.
+    panel.closeForPath(path);
+    QCOMPARE(panel.activeFilePath(), QString());
+    QCoreApplication::processEvents();
+    QVERIFY(panel.findChildren<CodeEditor *>().isEmpty());
+  }
+
+  void showDiffBuildsTableWithStats()
+  {
+    ContextPanel panel;
+    panel.resize(720, 520);
+    Change change;
+    change.id = QStringLiteral("c1");
+    change.path = QStringLiteral("src/app.cpp");
+    change.before = QStringLiteral("one\ntwo\nthree\n");
+    change.after = QStringLiteral("one\nTWO\nthree\nfour\n");
+    panel.showDiff(change);
+    QVERIFY(panel.isVisible());
+    auto *table = panel.findChild<QTableWidget *>();
+    QVERIFY(table);
+    // two -> TWO (1 del + 1 add) plus the added fourth line.
+    QCOMPARE(table->rowCount(), 3);
+
+    bool footerOk = false;
+    for (QLabel *label : panel.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("+2 −1")) footerOk = true;
+    }
+    QVERIFY(footerOk);
+  }
+};
+
+QTEST_MAIN(TestContextPanel)
+#include "test_contextpanel.moc"

@@ -1,0 +1,90 @@
+#include "agent/cliengine.h"
+
+#include "core/logger.h"
+
+#include <QDir>
+
+namespace lazycoder {
+
+CliEngine::CliEngine(QObject *parent) : QObject(parent) {}
+
+CliEngine::~CliEngine()
+{
+  if (process_) {
+    process_->disconnect(this);
+    process_->kill();
+    process_->waitForFinished(1000);
+  }
+}
+
+QString CliEngine::shellQuote(const QString &value)
+{
+  QString quoted = value;
+  quoted.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+  return QLatin1Char('\'') + quoted + QLatin1Char('\'');
+}
+
+QString CliEngine::buildCommand(const QString &commandTemplate, const QString &prompt,
+                                const QString &workspace, const QString &model)
+{
+  QString command = commandTemplate;
+  command.replace(QStringLiteral("{prompt}"), shellQuote(prompt));
+  command.replace(QStringLiteral("{workspace}"), shellQuote(workspace));
+  command.replace(QStringLiteral("{model}"), shellQuote(model));
+  return command;
+}
+
+void CliEngine::start(const QString &commandTemplate, const QString &prompt,
+                      const QString &workspace, const QString &model)
+{
+  if (process_) abort();
+  output_.clear();
+  aborted_ = false;
+
+  process_ = new QProcess(this);
+  process_->setWorkingDirectory(workspace.isEmpty() ? QDir::currentPath() : workspace);
+  process_->setProcessChannelMode(QProcess::MergedChannels);
+
+  connect(process_, &QProcess::readyRead, this, [this] {
+    const QString chunk = QString::fromUtf8(process_->readAll());
+    if (chunk.isEmpty()) return;
+    output_ += chunk;
+    emit textDelta(chunk);
+  });
+  connect(process_, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
+    const QString rest = QString::fromUtf8(process_->readAll());
+    if (!rest.isEmpty()) {
+      output_ += rest;
+      emit textDelta(rest);
+    }
+    process_->deleteLater();
+    process_ = nullptr;
+    if (aborted_) {
+      emit failed(QStringLiteral("Generation stopped"), true);
+      return;
+    }
+    if (status == QProcess::CrashExit) {
+      emit failed(QStringLiteral("The agent process crashed"), false);
+      return;
+    }
+    emit finished(output_, exitCode);
+  });
+  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+    const QString error = process_ ? process_->errorString() : QStringLiteral("The agent process failed");
+    emit failed(error, false);
+  });
+
+  const QString command = buildCommand(commandTemplate, prompt, workspace, model);
+  logInfo(QStringLiteral("cli engine: ") + command.left(300));
+  process_->start(QStringLiteral("/bin/bash"), {QStringLiteral("-lc"), command});
+}
+
+void CliEngine::abort()
+{
+  if (!process_) return;
+  aborted_ = true;
+  process_->terminate();
+  if (!process_->waitForFinished(1200)) process_->kill();
+}
+
+} // namespace lazycoder
