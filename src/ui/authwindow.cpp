@@ -251,6 +251,12 @@ bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QS
 
 bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
 {
+  // Already signed in (e.g. returning user, or the browser session is
+  // still valid): never reopen the browser flow.
+  if (settings.signedIn
+      && !SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile()).isEmpty()) {
+    return true;
+  }
   QDialog dialog(parent);
   dialog.setWindowTitle(QStringLiteral("Sign in to LazyCoder"));
   dialog.setModal(true);
