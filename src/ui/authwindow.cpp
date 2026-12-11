@@ -287,10 +287,12 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
     const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
                                  .arg(server.serverPort())
                                  .arg(nonce);
+    // Only `callback` (state rides inside it): a top-level redirect_uri
+    // pointing at 127.0.0.1 makes Firebase's auth handler reject the flow
+    // ("The requested action is invalid") since localhost is not an
+    // authorized redirect domain for the project.
     QUrlQuery siteQuery;
     siteQuery.addQueryItem(QStringLiteral("callback"), callback);
-    siteQuery.addQueryItem(QStringLiteral("redirect_uri"), callback);
-    siteQuery.addQueryItem(QStringLiteral("state"), nonce);
     siteUrl.setQuery(siteQuery);
   }
 
