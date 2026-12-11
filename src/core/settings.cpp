@@ -77,6 +77,11 @@ AppSettings AppSettings::load(const QString &file)
   settings.systemPrompt = str(raw, "systemPrompt", settings.systemPrompt);
   settings.workspaceInstructions = boolean(raw, "workspaceInstructions", settings.workspaceInstructions);
   settings.readBeforeEdit = boolean(raw, "readBeforeEdit", settings.readBeforeEdit);
+  settings.formatCommands = raw.value(QStringLiteral("formatCommands")).toObject();
+  settings.diagnoseCommands.clear();
+  for (const QJsonValue &value : raw.value(QStringLiteral("diagnoseCommands")).toArray()) {
+    settings.diagnoseCommands.append(value.toString());
+  }
   settings.reasoningEffort = str(raw, "reasoningEffort", settings.reasoningEffort);
   for (const QJsonValue &value : stringArray(raw, "recentModels")) {
     if (value.isString()) settings.recentModels << value.toString();
@@ -95,6 +100,7 @@ AppSettings AppSettings::load(const QString &file)
   }
   settings.subagents = boolean(raw, "subagents", settings.subagents);
   settings.subagentDepth = integer(raw, "subagentDepth", settings.subagentDepth);
+  settings.maxLiveSubagents = integer(raw, "maxLiveSubagents", settings.maxLiveSubagents);
   settings.acpHost = boolean(raw, "acpHost", settings.acpHost);
   settings.maxToolRounds = integer(raw, "maxToolRounds", settings.maxToolRounds);
   settings.maxGoalRounds = integer(raw, "maxGoalRounds", settings.maxGoalRounds);
@@ -168,6 +174,7 @@ void AppSettings::sanitize()
   maxGoalRounds = qBound(1, maxGoalRounds, 50);
   maxToolRounds = qBound(1, maxToolRounds, 200);
   subagentDepth = qBound(0, subagentDepth, 5);
+  maxLiveSubagents = qBound(1, maxLiveSubagents, 64);
   goalBlockedAfterRounds = qBound(1, goalBlockedAfterRounds, 50);
   profileName = profileName.trimmed().left(60);
   if (profileName == QStringLiteral("Local user")) profileName.clear(); // legacy placeholder, not an identity
@@ -253,6 +260,8 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("systemPrompt")] = systemPrompt;
   raw[QStringLiteral("workspaceInstructions")] = workspaceInstructions;
   raw[QStringLiteral("readBeforeEdit")] = readBeforeEdit;
+  raw[QStringLiteral("formatCommands")] = formatCommands;
+  raw[QStringLiteral("diagnoseCommands")] = QJsonArray::fromStringList(diagnoseCommands);
   raw[QStringLiteral("reasoningEffort")] = reasoningEffort;
   raw[QStringLiteral("recentModels")] = QJsonArray::fromStringList(recentModels);
   raw[QStringLiteral("enableTools")] = enableTools;
@@ -266,6 +275,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("projectScripts")] = projectScripts;
   raw[QStringLiteral("subagents")] = subagents;
   raw[QStringLiteral("subagentDepth")] = subagentDepth;
+  raw[QStringLiteral("maxLiveSubagents")] = maxLiveSubagents;
   raw[QStringLiteral("acpHost")] = acpHost;
   raw[QStringLiteral("maxToolRounds")] = maxToolRounds;
   raw[QStringLiteral("maxGoalRounds")] = maxGoalRounds;

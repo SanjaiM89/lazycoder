@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
@@ -371,12 +372,15 @@ void ChatClient::attachReply(QNetworkReply *reply)
           overflowSignalled_ = true;
           emit contextOverflow(requestId_, failure);
           settleSilently();
-        } else if (retryable && retryAttempt_ < 2) {
-          int delay = int(qMin(400 * (1 << retryAttempt_), 4000));
+        } else if (retryable && retryAttempt_ < 4) {
+          // DSH-classified retry budget: 4 retries, exponential backoff
+          // 500ms -> 10s with jitter, Retry-After clamped to the same cap.
+          int delay = int(qMin(500 * (1 << retryAttempt_), 10000))
+                      + QRandomGenerator::global()->bounded(250);
           const QByteArray retryAfter = reply->rawHeader(QByteArrayLiteral("Retry-After"));
           bool afterOk = false;
           const int seconds = retryAfter.toInt(&afterOk);
-          if (afterOk && seconds > 0) delay = qMin(seconds * 1000, 5000);
+          if (afterOk && seconds > 0) delay = qMin(seconds * 1000, 10000);
           const QString what = status > 0 ? QStringLiteral("HTTP ") + QString::number(status)
                                           : reply->errorString();
           scheduleRetry(delay, what);
