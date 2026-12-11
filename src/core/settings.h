@@ -31,6 +31,8 @@ public:
   double temperature = 0.7;
   int maxTokens = 4096;
   QString systemPrompt;
+  bool workspaceInstructions = true; // AGENTS.md/rules chain injection
+  bool readBeforeEdit = true; // fs observation guard for write/edit tools
   QString reasoningEffort = QStringLiteral("auto");
   QStringList recentModels;
 

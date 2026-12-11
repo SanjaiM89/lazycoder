@@ -12,6 +12,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <limits>
 
 namespace lazycoder {
 
@@ -416,6 +417,57 @@ void ConversationStore::remove(const QString &id)
   if (index < 0) return;
   sessions_.remove(index);
   save();
+}
+
+Session *ConversationStore::forkSession(const QString &sessionId)
+{
+  Session *source = find(sessionId);
+  if (!source) return nullptr;
+  // Copy everything needed by value first: create() prepends to the
+  // sessions vector, which may invalidate `source`.
+  const QString title = source->title;
+  const QString workspace = source->workspace;
+  const QString mode = source->mode;
+  const QString model = source->model;
+  const Goal goal = source->goal;
+  const bool hasGoal = source->hasGoal;
+  QJsonObject extra = source->extra;
+  int cut = -1;
+  for (int i = 0; i < source->messages.size(); ++i) {
+    const Message &message = source->messages[i];
+    if (message.isAssistant() && !message.streaming && !message.canContinue) cut = i;
+  }
+  QVector<Message> messages = source->messages.mid(0, cut + 1);
+  for (Message &message : messages) {
+    message.streaming = false;
+    message.canContinue = false;
+  }
+  const qint64 changeBoundary =
+      (cut + 1 < source->messages.size()) ? source->messages.at(cut + 1).createdAt
+                                          : std::numeric_limits<qint64>::max();
+  QVector<Change> changes;
+  for (const Change &change : source->changes) {
+    if (change.at < changeBoundary) changes.append(change);
+  }
+
+  Session &fork = create(title + QStringLiteral(" (fork)"), workspace, mode, model);
+  fork.mode = mode; // create() only distinguishes ask/agent
+  fork.messages = messages;
+  fork.changes = changes;
+  fork.goal = goal;
+  fork.hasGoal = hasGoal;
+  // Fresh engine session and no compaction archive (see header note).
+  static const QStringList droppedExtra{
+      QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
+      QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
+      QStringLiteral("antigravityAcpSessionId"), QStringLiteral("compactedArchive"),
+      QStringLiteral("compactionArchiveStack")};
+  for (const QString &field : droppedExtra) extra.remove(field);
+  extra[QStringLiteral("forkedFrom")] = sessionId;
+  extra[QStringLiteral("forkBoundaryMessages")] = cut + 1;
+  fork.extra = extra;
+  save();
+  return &fork;
 }
 
 Message *ConversationStore::append(const QString &sessionId, const Message &message)
