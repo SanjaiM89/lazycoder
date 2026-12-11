@@ -88,6 +88,49 @@ private slots:
     QCOMPARE(loop.restoreLastCompaction(id), 0);
   }
 
+  void compactionStackRestoresGenerationsStepwise()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    const auto appendRange = [&store, id](int from, int to) {
+      for (int i = from; i < to; ++i) {
+        Message message;
+        message.role = i % 2 ? QStringLiteral("assistant") : QStringLiteral("user");
+        message.content = QStringLiteral("message %1").arg(i);
+        store.append(id, message);
+      }
+    };
+    appendRange(0, 10);
+    loop.compactSession(id, ModelConfig{}, true);
+    QCOMPARE(store.find(id)->messages.size(), 3);
+
+    appendRange(10, 18);
+    QCOMPARE(store.find(id)->messages.size(), 11);
+    loop.compactSession(id, ModelConfig{}, true);
+    QCOMPARE(store.find(id)->messages.size(), 3);
+    QVERIFY(store.find(id)->extra.contains(QStringLiteral("compactionArchiveStack")));
+
+    // First undo: back to the post-first-compaction transcript (11 messages,
+    // headed by the first compaction note), archive stack still available.
+    QCOMPARE(loop.restoreLastCompaction(id), 9);
+    QCOMPARE(store.find(id)->messages.size(), 11);
+    QVERIFY(store.find(id)->extra.contains(QStringLiteral("compactedArchive")));
+    QVERIFY(!store.find(id)->extra.contains(QStringLiteral("compactionArchiveStack")));
+
+    // Second undo: the original 18 messages, in order, archives exhausted.
+    QCOMPARE(loop.restoreLastCompaction(id), 8);
+    QCOMPARE(store.find(id)->messages.size(), 18);
+    QCOMPARE(store.find(id)->messages.first().content, QStringLiteral("message 0"));
+    QCOMPARE(store.find(id)->messages.last().content, QStringLiteral("message 17"));
+    QVERIFY(!store.find(id)->extra.contains(QStringLiteral("compactedArchive")));
+    QCOMPARE(loop.restoreLastCompaction(id), 0);
+  }
+
   void waitingGoalWakeupFiresAndRestores()
   {
     QTemporaryDir dir;

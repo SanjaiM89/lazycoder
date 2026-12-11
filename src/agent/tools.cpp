@@ -320,6 +320,24 @@ QString formatUserQuestions(const QJsonObject &input, const QString &output)
   return lines.join(QLatin1Char('\n'));
 }
 
+QString permissionKindForTool(const QString &name)
+{
+  if (name == QStringLiteral("write_file") || name == QStringLiteral("edit_file")) {
+    return QStringLiteral("write");
+  }
+  if (name == QStringLiteral("run_command") || name == QStringLiteral("docker_action")
+      || name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
+    return QStringLiteral("command");
+  }
+  if (name == QStringLiteral("read_file") || name == QStringLiteral("list_files")
+      || name == QStringLiteral("list_directory") || name == QStringLiteral("search_files")
+      || name == QStringLiteral("glob_files") || name == QStringLiteral("docker_list")
+      || name == QStringLiteral("docker_logs") || name.startsWith(QStringLiteral("preview_"))) {
+    return QStringLiteral("read");
+  }
+  return {};
+}
+
 bool ToolRegistry::known(const QString &name)
 {
   static const QSet<QString> names{
@@ -332,7 +350,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
       QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("task"),
       QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"), QStringLiteral("question"),
-      QStringLiteral("todo_write"),
+      QStringLiteral("todo_write"), QStringLiteral("exit_plan"), QStringLiteral("skill"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
   };
   return names.contains(name);
@@ -423,6 +441,30 @@ ToolSchema ToolRegistry::todoWriteSchema()
                      "While work remains, keep exactly one todo in_progress. Mark each todo completed "
                      "as soon as it is done. Each call replaces the whole list."),
       objectSchema({{QStringLiteral("todos"), todosSchema}}, QJsonArray{QStringLiteral("todos")})};
+}
+
+ToolSchema ToolRegistry::exitPlanSchema()
+{
+  return ToolSchema{
+      QStringLiteral("exit_plan"),
+      QStringLiteral("Present the finished plan for approval and pause until the user approves or "
+                     "rejects it. Only available in Plan mode: you are read-only, so explore first, "
+                     "record the steps with todo_write, then call this once the plan is complete. "
+                     "Approval switches the task to Agent mode and you continue implementing."),
+      objectSchema({{QStringLiteral("plan"),
+                     stringProp(QStringLiteral("The full plan in markdown: goal, steps, files touched, risks"))}},
+                   QJsonArray{QStringLiteral("plan")})};
+}
+
+ToolSchema ToolRegistry::skillSchema()
+{
+  return ToolSchema{
+      QStringLiteral("skill"),
+      QStringLiteral("Load a discovered skill's instructions into context. Available skills are listed "
+                     "in the system prompt; call this with the skill name before following its workflow."),
+      objectSchema({{QStringLiteral("name"),
+                     stringProp(QStringLiteral("Skill name, exactly as listed in the system prompt"))}},
+                   QJsonArray{QStringLiteral("name")})};
 }
 
 ToolSchema ToolRegistry::taskSchema()
@@ -599,6 +641,7 @@ QVector<ToolSchema> ToolRegistry::schemas()
                    QJsonArray{QStringLiteral("delay_seconds")})});
   tools.append(questionSchema());
   tools.append(todoWriteSchema());
+  tools.append(skillSchema());
   tools.append(ToolSchema{
       QStringLiteral("cancel_wakeup"),
       QStringLiteral("Cancel the goal's pending wakeup and resume working now. Use when the waited-for "
@@ -631,6 +674,14 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
   if (name == QStringLiteral("question")) {
     // Safety net: AgentLoop/bridge intercept question before the registry.
     return ToolResult{false, QStringLiteral("Interactive questions are unavailable in this runtime."), {}};
+  }
+  if (name == QStringLiteral("exit_plan")) {
+    // Safety net: AgentLoop intercepts exit_plan before the registry.
+    return ToolResult{false, QStringLiteral("Plan proposals are unavailable in this runtime."), {}};
+  }
+  if (name == QStringLiteral("skill")) {
+    // Safety net: AgentLoop intercepts skill before the registry.
+    return ToolResult{false, QStringLiteral("Skills are unavailable in this runtime."), {}};
   }
   if (name == QStringLiteral("todo_write")) return todoTool(arguments);
   if (name == QStringLiteral("schedule_wakeup") || name == QStringLiteral("cancel_wakeup")) {
