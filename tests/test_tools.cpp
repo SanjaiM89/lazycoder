@@ -2,6 +2,7 @@
 
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QDir>
 
 using namespace lazycoder;
 
@@ -255,6 +256,53 @@ private slots:
     QVERIFY(call(QStringLiteral("update_goal"),
                  {{QStringLiteral("action"), QStringLiteral("blocked")},
                   {QStringLiteral("reason"), QStringLiteral("network-down: api unreachable")}}).ok);
+  }
+
+  void wakeupToolsReportPatches()
+  {
+    const ToolResult scheduled = call(QStringLiteral("schedule_wakeup"),
+                                      {{QStringLiteral("delay_seconds"), 60.0},
+                                       {QStringLiteral("reason"), QStringLiteral("deploy")}});
+    QVERIFY(scheduled.ok);
+    const QJsonObject wakeup = scheduled.data.value(QStringLiteral("wakeup")).toObject();
+    QVERIFY(!wakeup.value(QStringLiteral("id")).toString().isEmpty());
+    QVERIFY(wakeup.value(QStringLiteral("dueAt")).toDouble() > 0);
+    QCOMPARE(wakeup.value(QStringLiteral("reason")).toString(), QStringLiteral("deploy"));
+
+    QVERIFY(!call(QStringLiteral("schedule_wakeup"), {{QStringLiteral("delay_seconds"), 0.0}}).ok);
+
+    const ToolResult cancelled = call(QStringLiteral("cancel_wakeup"),
+                                      {{QStringLiteral("id"), wakeup.value(QStringLiteral("id")).toString()}});
+    QVERIFY(cancelled.ok);
+    QCOMPARE(cancelled.data.value(QStringLiteral("wakeupCancel")).toObject().value(QStringLiteral("id")).toString(),
+             wakeup.value(QStringLiteral("id")).toString());
+    QVERIFY(ToolRegistry::known(QStringLiteral("schedule_wakeup")));
+    QVERIFY(ToolRegistry::known(QStringLiteral("cancel_wakeup")));
+  }
+
+  void largeCommandOutputSpillsToFile()
+  {
+    const QString spillDir = dir.path() + QStringLiteral("/.lazycoder/tool-outputs");
+    const int before = QDir(spillDir).entryList(QStringList{QStringLiteral("tool_*.txt")}).size();
+
+    const ToolResult big = call(QStringLiteral("run_command"),
+                                {{QStringLiteral("command"), QStringLiteral("seq 1 3000")}});
+    QVERIFY(big.ok);
+    QVERIFY(big.output.contains(QStringLiteral(".lazycoder/tool-outputs/tool_")));
+    QVERIFY(!big.output.contains(QStringLiteral("\n3000\n"))); // preview is line-capped
+
+    const QStringList files = QDir(spillDir).entryList(QStringList{QStringLiteral("tool_*.txt")});
+    QCOMPARE(files.size(), before + 1);
+    QFile spilled(QDir(spillDir).filePath(files.last()));
+    QVERIFY(spilled.open(QIODevice::ReadOnly));
+    const QString full = QString::fromUtf8(spilled.readAll());
+    QVERIFY(full.contains(QStringLiteral("3000")));
+
+    const ToolResult small = call(QStringLiteral("run_command"),
+                                  {{QStringLiteral("command"), QStringLiteral("echo hi")}});
+    QVERIFY(small.ok);
+    QVERIFY(small.output.contains(QStringLiteral("hi")));
+    QVERIFY(!small.output.contains(QStringLiteral("tool-outputs")));
   }
 
   void taskDelegationStubAndSchema()

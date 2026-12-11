@@ -2078,6 +2078,29 @@ void ThreadView::addUserMessage(const Message &message)
     layout_->insertWidget(layout_->count() - 1, row);
     return;
   }
+  if (message.extra.value(QStringLiteral("taskResult")).toBool()) {
+    // Background subagent completion notice, rendered like a goal-round row.
+    auto *row = new QWidget(content_);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 10, 0, 10);
+    rowLayout->setSpacing(8);
+    rowLayout->addStretch(1);
+    auto *icon = new QLabel(row);
+    icon->setPixmap(iconPixmap(QStringLiteral("bot"), 13, theme().alpha(theme().textMuted, 0.8),
+                               devicePixelRatioF()));
+    icon->setFixedSize(16, 16);
+    icon->setAlignment(Qt::AlignCenter);
+    rowLayout->addWidget(icon);
+    const QString headline = message.extra.value(QStringLiteral("description")).toString().section(
+        QLatin1Char('\n'), 0, 0);
+    auto *label = makeTextLabel(headline.isEmpty() ? QStringLiteral("Background task finished") : headline,
+                                11.5, theme().textMuted, row);
+    label->setToolTip(message.content);
+    rowLayout->addWidget(label);
+    rowLayout->addStretch(1);
+    layout_->insertWidget(layout_->count() - 1, row);
+    return;
+  }
   auto *bubble = new UserBubble(message, content_);
   bubble->onCopy = [this](const QString &text) { emit copyRequested(text); };
   auto *row = new QWidget(content_);
