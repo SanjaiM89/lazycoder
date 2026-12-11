@@ -15,6 +15,7 @@
 
 #include <QDialog>
 #include <QString>
+#include <QUrl>
 
 class QVariantAnimation;
 
@@ -46,6 +47,11 @@ bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey);
 // browser, takes the access token the user pastes back, stores it in the
 // secrets store and marks the settings signed in. Returns true on success.
 bool promptForWebsiteToken(QWidget *parent, AppSettings &settings);
+
+// Parses a loopback OAuth-style callback URL from the website sign-in:
+// accepts token/access_token/auth_token/code query params and, when the
+// URL carries a state that differs from expectedState, rejects it.
+bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QString *token);
 
 // Proxy dialog kept from the vendor profile schema (Settings -> Network).
 

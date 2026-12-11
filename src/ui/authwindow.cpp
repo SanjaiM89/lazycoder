@@ -10,6 +10,11 @@
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QUrl>
+#include <QUrlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
+#include <QUuid>
 #include <QIcon>
 #include <QFontMetrics>
 #include <QFormLayout>
@@ -229,6 +234,21 @@ bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey)
   return true;
 }
 
+bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QString *token)
+{
+  const QUrlQuery query(url);
+  const QString state = query.queryItemValue(QStringLiteral("state"));
+  if (!expectedState.isEmpty() && !state.isEmpty() && state != expectedState) return false;
+  for (const char *key : {"token", "access_token", "auth_token", "code"}) {
+    const QString value = query.queryItemValue(QLatin1String(key)).trimmed();
+    if (!value.isEmpty()) {
+      if (token) *token = value;
+      return true;
+    }
+  }
+  return false;
+}
+
 bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
 {
   QDialog dialog(parent);
@@ -245,17 +265,86 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   title->setFont(uiFont(17, QFont::DemiBold));
   layout->addWidget(title);
   layout->addWidget(mutedCopy(
-      QStringLiteral("1. Open lazychat.lazyconverter.space and sign in (or create an account).\n"
-                     "2. Copy your access token from the site and paste it here.\n"
+      QStringLiteral("Your browser opens the LazyChat sign-in page. Sign in there and you will be "
+                     "returned here automatically — no token to copy.\n"
                      "Hosted models unlock with sign-in; your own engines (OpenCode, Claude, "
                      "Antigravity, custom endpoints) keep working either way."),
       &dialog));
 
+  // Loopback callback: the website redirects to 127.0.0.1:<port> with the
+  // token after sign-in, so no manual copy/paste is needed.
+  const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  QTcpServer server(&dialog);
+  const bool listening = server.listen(QHostAddress::LocalHost, 0);
+  QUrl siteUrl(QStringLiteral("https://lazychat.lazyconverter.space"));
+  if (listening) {
+    const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
+                                 .arg(server.serverPort())
+                                 .arg(nonce);
+    QUrlQuery siteQuery;
+    siteQuery.addQueryItem(QStringLiteral("callback"), callback);
+    siteQuery.addQueryItem(QStringLiteral("redirect_uri"), callback);
+    siteQuery.addQueryItem(QStringLiteral("state"), nonce);
+    siteUrl.setQuery(siteQuery);
+  }
+
+  auto *statusLabel = mutedCopy(
+      listening ? QStringLiteral("Waiting for sign-in in your browser…")
+                : QStringLiteral("Automatic sign-in unavailable (could not open a local port) — paste a token below."),
+      &dialog);
+  layout->addWidget(statusLabel);
+
   auto *openSite = new QPushButton(QStringLiteral("Open sign-in page"), &dialog);
-  QObject::connect(openSite, &QPushButton::clicked, &dialog, [] {
-    QDesktopServices::openUrl(QUrl(QStringLiteral("https://lazychat.lazyconverter.space")));
+  QObject::connect(openSite, &QPushButton::clicked, &dialog, [siteUrl] {
+    QDesktopServices::openUrl(siteUrl);
   });
   layout->addWidget(openSite, 0, Qt::AlignLeft);
+
+  QString capturedToken;
+  if (listening) {
+    QObject::connect(&server, &QTcpServer::newConnection, &dialog,
+                     [&server, &dialog, &capturedToken, nonce, statusLabel] {
+                       QTcpSocket *socket = server.nextPendingConnection();
+                       if (!socket) return;
+                       QObject::connect(socket, &QTcpSocket::readyRead, &dialog,
+                                        [socket, &dialog, &capturedToken, nonce, statusLabel] {
+                                          const QByteArray request = socket->read(8192);
+                                          const QString firstLine =
+                                              QString::fromLatin1(request).section(QLatin1Char('\n'), 0, 0);
+                                          const QString target = firstLine.split(QLatin1Char(' ')).value(1);
+                                          const QUrl url(QStringLiteral("http://127.0.0.1") + target);
+                                          QString token;
+                                          if (parseLoopbackAuthCallback(url, nonce, &token)) {
+                                            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; "
+                                                          "charset=utf-8\r\nConnection: close\r\n\r\n"
+                                                          "<html><body style=\"font-family:sans-serif;"
+                                                          "text-align:center;margin-top:80px\">"
+                                                          "<h2>Signed in to LazyCoder</h2>"
+                                                                  "<p>You can close this tab and return to the app.</p>"
+                                                          "</body></html>");
+                                            socket->disconnectFromHost();
+                                            capturedToken = token;
+                                            QTimer::singleShot(50, &dialog, &QDialog::accept);
+                                          } else {
+                                            socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"
+                                                          "Waiting for sign-in…");
+                                            socket->disconnectFromHost();
+                                          }
+                                        });
+                     });
+    auto *timeout = new QTimer(&dialog);
+    timeout->setSingleShot(true);
+    timeout->setInterval(5 * 60 * 1000);
+    QObject::connect(timeout, &QTimer::timeout, &dialog, [&server, statusLabel] {
+      server.close();
+      statusLabel->setText(
+          QStringLiteral("Sign-in timed out. Reopen the sign-in page or paste a token manually below."));
+    });
+    timeout->start();
+    QTimer::singleShot(0, &dialog, [siteUrl] { QDesktopServices::openUrl(siteUrl); });
+  }
+
+  layout->addWidget(mutedCopy(QStringLiteral("Or paste a token manually:"), &dialog));
 
   auto *token = new QLineEdit(&dialog);
   token->setEchoMode(QLineEdit::Password);
@@ -282,7 +371,9 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   });
 
   if (dialog.exec() != QDialog::Accepted) return false;
-  SecretStore::put(QStringLiteral("websiteToken"), token->text().trimmed(), paths::secretsFile());
+  const QString effectiveToken = capturedToken.isEmpty() ? token->text().trimmed() : capturedToken;
+  if (effectiveToken.isEmpty()) return false;
+  SecretStore::put(QStringLiteral("websiteToken"), effectiveToken, paths::secretsFile());
   // The caller owns persisting settings (AuthWindow saves on accept;
   // SettingsDialog applies its draft on Save).
   settings.signedIn = true;
