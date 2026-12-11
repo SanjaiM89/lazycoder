@@ -3,6 +3,7 @@
 #include "platform/docker.h"
 #include "platform/sandbox.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -14,6 +15,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QUuid>
 
 #include <algorithm>
 
@@ -88,6 +90,55 @@ QString truncate(const QString &text, int limit = 240000)
 {
   if (text.size() <= limit) return text;
   return text.left(limit) + QStringLiteral("\n…[truncated %1 characters]").arg(text.size() - limit);
+}
+
+// Kilo Truncate.output semantics: beyond the line/byte caps the full text is
+// spilled to a workspace file (readable back via read_file) and the model
+// gets a bounded preview plus the path. Stale spills expire after 7 days.
+struct SpillOutcome {
+  QString text;
+  bool spilled = false;
+};
+
+SpillOutcome spillToolOutput(const QString &text, const QString &workspaceRoot,
+                             int maxLines = 2000, int maxBytes = 50 * 1024)
+{
+  const QStringList lines = text.split(QLatin1Char('\n'));
+  if (lines.size() <= maxLines && text.toUtf8().size() <= maxBytes) return {text, false};
+
+  QStringList preview;
+  int bytes = 0;
+  for (const QString &line : lines) {
+    if (int(preview.size()) >= maxLines) break;
+    const int lineBytes = line.toUtf8().size() + 1;
+    if (bytes + lineBytes > maxBytes && !preview.isEmpty()) break;
+    preview.append(line);
+    bytes += lineBytes;
+  }
+  QString result = preview.join(QLatin1Char('\n'));
+
+  const QDir dir(workspaceRoot);
+  const QString spillDir = dir.filePath(QStringLiteral(".lazycoder/tool-outputs"));
+  if (QDir().mkpath(spillDir)) {
+    // Opportunistic retention sweep (bounded: one directory scan per spill).
+    const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - 7LL * 24 * 60 * 60 * 1000;
+    for (const QFileInfo &info : QDir(spillDir).entryInfoList(QStringList{QStringLiteral("tool_*.txt")},
+                                                              QDir::Files)) {
+      if (info.lastModified().toMSecsSinceEpoch() < cutoff) QFile::remove(info.absoluteFilePath());
+    }
+    const QString name = QStringLiteral("tool_%1.txt")
+                             .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12));
+    QFile file(QDir(spillDir).filePath(name));
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(text.toUtf8()) >= 0) {
+      file.close();
+      result += QStringLiteral("\n…[truncated: %1 total chars. Full output saved to .lazycoder/tool-outputs/%2 "
+                               "- use read_file with offset/limit to inspect beyond this preview]")
+                    .arg(QString::number(text.size()), name);
+      return {result, true};
+    }
+  }
+  result += QStringLiteral("\n…[truncated %1 characters]").arg(text.size() - result.size());
+  return {result, false};
 }
 
 QJsonObject stringProp(const QString &description)
@@ -198,6 +249,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("preview_close"),
       QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
       QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("task"),
+      QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
   };
   return names.contains(name);
@@ -237,7 +289,10 @@ ToolSchema ToolRegistry::taskSchema()
                                  {QStringLiteral("description"), QStringLiteral("general = full agent; explore = read-only explorer")}}},
                     {QStringLiteral("task_id"),
                      stringProp(QStringLiteral("Optional child session id returned by an earlier task call; "
-                                               "resumes that subagent with this prompt instead of starting fresh"))}},
+                                               "resumes that subagent with this prompt instead of starting fresh"))},
+                    {QStringLiteral("background"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                 {QStringLiteral("description"), QStringLiteral("True: launch asynchronously, return immediately, and deliver the result as a follow-up message when it finishes. False (default): block until the subagent result is ready")}}}},
                    QJsonArray{QStringLiteral("description"), QStringLiteral("prompt")})};
 }
 
@@ -372,6 +427,26 @@ QVector<ToolSchema> ToolRegistry::schemas()
       objectSchema({{QStringLiteral("id"), stringProp(QStringLiteral("Container id"))},
                     {QStringLiteral("tail"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}},
                    QJsonArray{QStringLiteral("id")})});
+  tools.append(ToolSchema{
+      QStringLiteral("schedule_wakeup"),
+      QStringLiteral("Suspend the active goal until a timer fires (deploy finishes, external process "
+                     "completes, rate limit resets). The goal resumes automatically with a fresh round "
+                     "when the wakeup fires. A scheduled wait is not a blocker: prefer this over reporting "
+                     "blocked when time passing can unblock the goal. Only one wakeup per goal; scheduling "
+                     "again replaces it."),
+      objectSchema({{QStringLiteral("delay_seconds"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                 {QStringLiteral("minimum"), 1.0}, {QStringLiteral("maximum"), 86400.0},
+                                 {QStringLiteral("description"), QStringLiteral("Seconds to wait before resuming (1..86400)")}}},
+                    {QStringLiteral("reason"), stringProp(QStringLiteral("What is being waited for"))}},
+                   QJsonArray{QStringLiteral("delay_seconds")})});
+  tools.append(ToolSchema{
+      QStringLiteral("cancel_wakeup"),
+      QStringLiteral("Cancel the goal's pending wakeup and resume working now. Use when the waited-for "
+                     "condition resolved early or is no longer relevant."),
+      objectSchema({{QStringLiteral("id"),
+                     stringProp(QStringLiteral("Optional wakeup id from schedule_wakeup; omit to cancel the current one"))}},
+                   QJsonArray{})});
   return tools;
 }
 
@@ -393,6 +468,9 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
     // Safety net: AgentLoop intercepts task before the registry; reaching
     // here means no loop is driving this call (direct registry use).
     return ToolResult{false, QStringLiteral("Subagent delegation is unavailable in this runtime."), {}};
+  }
+  if (name == QStringLiteral("schedule_wakeup") || name == QStringLiteral("cancel_wakeup")) {
+    return wakeupTool(name, arguments);
   }
   if (name == QStringLiteral("read_file")) return readFile(arguments);
   if (name == QStringLiteral("write_file")) return writeFile(arguments);
@@ -547,6 +625,36 @@ ToolResult ToolRegistry::goalTool(const QString &name, const QJsonObject &argume
                         .arg(resultMax)
                         .arg(wrapup),
                     QJsonObject{{QStringLiteral("goalUpdate"), patch}}};
+}
+
+// Kilo schedule_wakeup/cancel_wakeup: suspension is applied by AgentLoop
+// from the returned patch (timers are loop-owned, not registry-owned).
+ToolResult ToolRegistry::wakeupTool(const QString &name, const QJsonObject &arguments) const
+{
+  if (name == QStringLiteral("schedule_wakeup")) {
+    const double delaySeconds = arguments.value(QStringLiteral("delay_seconds")).toDouble();
+    if (delaySeconds < 1) {
+      return ToolResult{false, QStringLiteral("schedule_wakeup requires delay_seconds between 1 and 86400."), {}};
+    }
+    const qint64 clamped = qMin<qint64>(86400, qMax<qint64>(1, qint64(delaySeconds)));
+    const qint64 dueAt = QDateTime::currentMSecsSinceEpoch() + clamped * 1000;
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
+    const QString reason = arguments.value(QStringLiteral("reason")).toString().trimmed().left(500);
+    return ToolResult{true,
+                      QStringLiteral("Wakeup scheduled (id %1) in %2s%3. The goal suspends until it fires; "
+                                     "end your turn now with a short status instead of polling.")
+                          .arg(id)
+                          .arg(clamped)
+                          .arg(reason.isEmpty() ? QString() : QStringLiteral(": ") + reason),
+                      QJsonObject{{QStringLiteral("wakeup"),
+                                   QJsonObject{{QStringLiteral("id"), id},
+                                               {QStringLiteral("dueAt"), QJsonValue(double(dueAt))},
+                                               {QStringLiteral("reason"), reason},
+                                               {QStringLiteral("delaySeconds"), QJsonValue(double(clamped))}}}}};
+  }
+  const QString id = arguments.value(QStringLiteral("id")).toString().trimmed();
+  return ToolResult{true, QStringLiteral("Wakeup cancelled; goal resumes now."),
+                    QJsonObject{{QStringLiteral("wakeupCancel"), QJsonObject{{QStringLiteral("id"), id}}}}};
 }
 
 ToolResult ToolRegistry::readFile(const QJsonObject &arguments) const
@@ -904,7 +1012,10 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   for (const QString &part : parts) {
     if (!part.isEmpty()) nonEmpty.append(part);
   }
-  const QString body = nonEmpty.join(QLatin1Char('\n')).left(180000);
+  // Oversized output spills to a workspace file; the preview stays bounded
+  // (Kilo truncate defaults: 2000 lines / 50 KiB).
+  const SpillOutcome spilled = spillToolOutput(nonEmpty.join(QLatin1Char('\n')), root());
+  const QString body = spilled.text;
   const bool normalExit = process.exitStatus() == QProcess::NormalExit;
   const int code = normalExit ? process.exitCode() : -1;
   const QString exitText = normalExit ? QString::number(code) : QStringLiteral("signal");
