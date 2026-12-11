@@ -2,6 +2,7 @@
 #include "ui/threadview.h"
 
 #include <QtTest>
+#include <QLabel>
 #include <QPlainTextEdit>
 
 using namespace lazycoder;
@@ -271,6 +272,12 @@ private slots:
     QVERIFY(liveBody);
     QVERIFY(liveBody->maximumHeight() > 400);
     QVERIFY(liveBody->height() > 400);
+    // Terminal panel: the command itself shows as a prompt line.
+    bool livePrompt = false;
+    for (const QLabel *label : panel.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("$ ls src")) livePrompt = true;
+    }
+    QVERIFY(livePrompt);
 
     ThreadView view;
     view.resize(900, 900);
@@ -288,6 +295,11 @@ private slots:
     QPlainTextEdit *finalBody = bodyOf(&view);
     QVERIFY(finalBody);
     QVERIFY(finalBody->height() > 400);
+    bool finalPrompt = false;
+    for (const QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("$ ls src")) finalPrompt = true;
+    }
+    QVERIFY(finalPrompt);
   }
 };
 
