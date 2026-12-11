@@ -3,6 +3,7 @@
 #include "platform/docker.h"
 #include "platform/sandbox.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -90,6 +91,67 @@ QString truncate(const QString &text, int limit = 240000)
 {
   if (text.size() <= limit) return text;
   return text.left(limit) + QStringLiteral("\n…[truncated %1 characters]").arg(text.size() - limit);
+}
+
+// ---- Read-before-edit observation guard (DSH fs-observation-policy) ----
+
+QString fsVersionToken(const QByteArray &bytes, const QFileInfo &info)
+{
+  const QString digest = QString::fromLatin1(
+      QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
+  return QStringLiteral("%1:%2:%3")
+      .arg(info.size())
+      .arg(info.lastModified().toMSecsSinceEpoch())
+      .arg(digest);
+}
+
+bool fsGuardActive(const ToolContext &context)
+{
+  return context.readBeforeEdit && context.observations != nullptr;
+}
+
+void fsRecord(const ToolContext &context, const QString &path, const QByteArray &bytes)
+{
+  if (!fsGuardActive(context)) return;
+  (*context.observations)[path] = FsObservation{true, fsVersionToken(bytes, QFileInfo(path))};
+}
+
+void fsRecordAbsent(const ToolContext &context, const QString &path)
+{
+  if (!fsGuardActive(context)) return;
+  (*context.observations)[path] = FsObservation{false, QStringLiteral("absent")};
+}
+
+// Empty ToolResult (ok) = mutation may proceed.
+ToolResult fsGuardCheck(const ToolContext &context, const QString &path)
+{
+  if (!fsGuardActive(context)) return {};
+  const QString relative = path;
+  const QFileInfo info(path);
+  const bool exists = info.exists() && info.isFile();
+  const auto it = context.observations->constFind(path);
+  if (it == context.observations->constEnd()) {
+    if (!exists) return {}; // guarded create is allowed unobserved
+    return ToolResult{false,
+                       QStringLiteral("cannot modify \"%1\": file has not been read — read the file, then retry")
+                           .arg(relative),
+                       {}};
+  }
+  const FsObservation observed = it.value();
+  bool stale = observed.present != exists;
+  if (!stale && exists) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const QByteArray bytes = file.readAll();
+    stale = fsVersionToken(bytes, info) != observed.version;
+  }
+  if (stale) {
+    return ToolResult{false,
+                       QStringLiteral("cannot modify \"%1\": file changed since it was read — re-read the file, then retry")
+                           .arg(relative),
+                       {}};
+  }
+  return {};
 }
 
 // Kilo Truncate.output semantics: beyond the line/byte caps the full text is
@@ -924,7 +986,10 @@ ToolResult ToolRegistry::readFile(const QJsonObject &arguments) const
   const QString path = resolveInside(root(), arguments.value(QStringLiteral("path")).toString());
   if (path.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
   QFile file(path);
-  if (!file.exists()) return ToolResult{false, QStringLiteral("File not found: ") + path, {}};
+  if (!file.exists()) {
+    fsRecordAbsent(context_, path); // confirmed absence authorizes a guarded create
+    return ToolResult{false, QStringLiteral("File not found: ") + path, {}};
+  }
   const QFileInfo info(path);
   if (!info.isFile()) return ToolResult{false, QStringLiteral("Not a file"), {}};
   if (info.size() > kMaxFileBytes) {
@@ -936,6 +1001,7 @@ ToolResult ToolRegistry::readFile(const QJsonObject &arguments) const
     return ToolResult{false, QStringLiteral("Binary files cannot be previewed"), {}};
   }
   const QString text = QString::fromUtf8(bytes);
+  fsRecord(context_, path, bytes);
 
   // Native back-compat: explicit offset/limit returns numbered lines.
   if (arguments.contains(QStringLiteral("offset")) || arguments.contains(QStringLiteral("limit"))) {
@@ -965,6 +1031,7 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   if (QFileInfo(path).isSymLink()) {
     return ToolResult{false, QStringLiteral("Refusing to write through a symlink"), {}};
   }
+  if (const ToolResult guard = fsGuardCheck(context_, path); !guard.ok) return guard;
   const QString content = arguments.value(QStringLiteral("content")).toString();
   if (content.toUtf8().size() > kMaxFileBytes) {
     return ToolResult{false, QStringLiteral("File exceeds the 2 MB write limit"), {}};
@@ -983,6 +1050,7 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   if (!file.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
   file.write(content.toUtf8());
   if (!file.commit()) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
+  fsRecord(context_, path, content.toUtf8());
   const QString relative = QDir(root()).relativeFilePath(path);
   return ToolResult{true,
                     QStringLiteral("Wrote %1 (%2 characters). Change recorded.").arg(relative).arg(content.size()),
@@ -993,6 +1061,133 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
                                              {QStringLiteral("created"), created}}}}};
 }
 
+namespace {
+
+enum class EditMatchMode { Exact, Trimmed, Whitespace, IndentFlexible };
+
+struct EditLineMatch {
+  int startChar = 0;
+  int endChar = 0; // exclusive, before the last matched line's newline
+};
+
+QString leadingWhitespace(const QString &line)
+{
+  int i = 0;
+  while (i < line.size() && (line.at(i) == QLatin1Char(' ') || line.at(i) == QLatin1Char('\t'))) ++i;
+  return line.left(i);
+}
+
+QString collapseLineWhitespace(const QString &line)
+{
+  QString out;
+  bool inSpace = false;
+  for (const QChar ch : line) {
+    if (ch.isSpace()) {
+      inSpace = true;
+      continue;
+    }
+    if (inSpace && !out.isEmpty()) out += QLatin1Char(' ');
+    inSpace = false;
+    out += ch;
+  }
+  return out;
+}
+
+bool editLineEquals(const QString &docLine, const QString &needleLine, EditMatchMode mode,
+                    const QString &commonIndent)
+{
+  switch (mode) {
+    case EditMatchMode::Exact:
+      return docLine == needleLine;
+    case EditMatchMode::Trimmed:
+      return docLine.trimmed() == needleLine.trimmed();
+    case EditMatchMode::Whitespace:
+      return collapseLineWhitespace(docLine) == collapseLineWhitespace(needleLine);
+    case EditMatchMode::IndentFlexible: {
+      const QString docStripped = docLine.mid(leadingWhitespace(docLine).size());
+      QString needleStripped = needleLine;
+      if (!commonIndent.isEmpty() && needleLine.startsWith(commonIndent)) {
+        needleStripped = needleLine.mid(commonIndent.size());
+      }
+      return docStripped == needleStripped;
+    }
+  }
+  return false;
+}
+
+// Kilo-style replacer chain (edit.ts): exact, then progressively more
+// forgiving line-sequence matches. Returns char-span matches of the
+// needle's lines inside `before`.
+QVector<EditLineMatch> findEditMatches(const QString &before, const QString &needle,
+                                       EditMatchMode mode)
+{
+  struct DocLine {
+    QString text;
+    int start = 0;
+  };
+  QVector<DocLine> docLines;
+  int pos = 0;
+  for (const QString &line : before.split(QLatin1Char('\n'))) {
+    docLines.append(DocLine{line, pos});
+    pos += line.size() + 1;
+  }
+  const QStringList needleLines = needle.split(QLatin1Char('\n'));
+  if (needleLines.isEmpty() || docLines.size() < needleLines.size()) return {};
+  QString commonIndent = needleLines.first();
+  for (const QString &line : needleLines) {
+    const QString indent = leadingWhitespace(line);
+    int common = 0;
+    while (common < commonIndent.size() && common < indent.size()
+           && commonIndent.at(common) == indent.at(common)) {
+      ++common;
+    }
+    commonIndent = commonIndent.left(common);
+    if (commonIndent.isEmpty()) break;
+  }
+  QVector<EditLineMatch> matches;
+  for (int i = 0; i + needleLines.size() <= docLines.size(); ++i) {
+    bool all = true;
+    for (int j = 0; j < needleLines.size(); ++j) {
+      if (!editLineEquals(docLines[i + j].text, needleLines[j], mode, commonIndent)) {
+        all = false;
+        break;
+      }
+    }
+    if (!all) continue;
+    const DocLine &first = docLines[i];
+    const DocLine &last = docLines[i + needleLines.size() - 1];
+    matches.append(EditLineMatch{first.start, last.start + last.text.size()});
+  }
+  return matches;
+}
+
+// Line-mode matches span whole lines (indentation included), so the
+// replacement - written against the needle's indentation - gets the
+// document's extra indentation on every line.
+QString reindentedReplacement(const QString &before, const EditLineMatch &match,
+                              const QString &needle, const QString &replacement,
+                              bool wholeLineSpan)
+{
+  const int lineStart = before.lastIndexOf(QLatin1Char('\n'), match.startChar - 1) + 1;
+  const QString docFirstLine =
+      before.mid(lineStart).section(QLatin1Char('\n'), 0, 0);
+  const QString docIndent = leadingWhitespace(docFirstLine);
+  const QString needleIndent = leadingWhitespace(needle.section(QLatin1Char('\n'), 0, 0));
+  if (!docIndent.startsWith(needleIndent) || docIndent.size() <= needleIndent.size()) {
+    return replacement;
+  }
+  const QString extra = docIndent.mid(needleIndent.size());
+  QStringList lines = replacement.split(QLatin1Char('\n'));
+  // Whole-line spans consumed the indentation (adjust every line);
+  // substring spans start after it (first line already placed).
+  for (int i = wholeLineSpan ? 0 : 1; i < lines.size(); ++i) {
+    if (!lines[i].isEmpty()) lines[i] = extra + lines[i];
+  }
+  return lines.join(QLatin1Char('\n'));
+}
+
+} // namespace
+
 ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
 {
   if (!context_.allowWrite) return ToolResult{false, QStringLiteral("Writing files is disabled in Settings → Permissions"), {}};
@@ -1001,6 +1196,7 @@ ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
   if (QFileInfo(path).isSymLink()) {
     return ToolResult{false, QStringLiteral("Refusing to write through a symlink"), {}};
   }
+  if (const ToolResult guard = fsGuardCheck(context_, path); !guard.ok) return guard;
   const QString oldString = arguments.value(QStringLiteral("old_string")).toString();
   const QString newString = arguments.value(QStringLiteral("new_string")).toString();
   if (oldString.isEmpty()) return ToolResult{false, QStringLiteral("old_string must not be empty"), {}};
@@ -1009,23 +1205,43 @@ ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
   const QString before = QString::fromUtf8(file.readAll());
   file.close();
   const bool replaceAll = arguments.value(QStringLiteral("replace_all")).toBool();
-  const int count = int(before.count(oldString));
-  if (count == 0) return ToolResult{false, QStringLiteral("old_string was not found in the file"), {}};
+  // Replacer chain: exact first (preserves historical semantics), then
+  // progressively forgiving line matches for whitespace/indent drift.
+  QVector<EditLineMatch> matches;
+  EditMatchMode mode = EditMatchMode::Exact;
+  for (int at = before.indexOf(oldString); at >= 0; at = before.indexOf(oldString, at + 1)) {
+    matches.append(EditLineMatch{at, at + int(oldString.size())});
+  }
+  if (matches.isEmpty()) {
+    for (const EditMatchMode candidate : {EditMatchMode::Trimmed, EditMatchMode::Whitespace,
+                                          EditMatchMode::IndentFlexible}) {
+      matches = findEditMatches(before, oldString, candidate);
+      if (!matches.isEmpty()) {
+        mode = candidate;
+        break;
+      }
+    }
+  }
+  if (matches.isEmpty()) {
+    return ToolResult{false, QStringLiteral("old_string was not found in the file"), {}};
+  }
+  const int count = matches.size();
   if (count > 1 && !replaceAll) {
     return ToolResult{false, QStringLiteral("old_string matches %1 times; add more context or set replace_all").arg(count), {}};
   }
-  QString after;
-  if (replaceAll) {
-    after = before;
-    after.replace(oldString, newString);
-  } else {
-    const qsizetype index = before.indexOf(oldString);
-    after = before.left(index) + newString + before.mid(index + oldString.size());
+  QString after = before;
+  const int replacements = replaceAll ? count : 1;
+  for (int i = replacements - 1; i >= 0; --i) {
+    const EditLineMatch &match = matches[i];
+    QString replacement =
+        reindentedReplacement(before, match, oldString, newString, mode != EditMatchMode::Exact);
+    after = after.left(match.startChar) + replacement + after.mid(match.endChar);
   }
   QSaveFile out(path);
   if (!out.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + out.errorString(), {}};
   out.write(after.toUtf8());
   if (!out.commit()) return ToolResult{false, QStringLiteral("Cannot write: ") + out.errorString(), {}};
+  fsRecord(context_, path, after.toUtf8());
   const QString relative = QDir(root()).relativeFilePath(path);
   return ToolResult{true, QStringLiteral("Edited %1 (%2 replacement%3)").arg(relative).arg(replaceAll ? count : 1).arg((replaceAll ? count : 1) == 1 ? QString() : QStringLiteral("s")),
                     QJsonObject{{QStringLiteral("change"),

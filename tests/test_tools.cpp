@@ -98,6 +98,94 @@ private slots:
     QCOMPARE(QString::fromUtf8(file.readAll()), QStringLiteral("1 two 1"));
   }
 
+  void readBeforeEditGuard()
+  {
+    context.observations = std::make_shared<FsObservations>();
+    context.readBeforeEdit = true;
+    write(QStringLiteral("guard.txt"), QStringLiteral("alpha beta"));
+
+    // Edit of an existing, never-read file is refused with the remedy.
+    ToolResult edited = call(QStringLiteral("edit_file"),
+                             {{QStringLiteral("path"), QStringLiteral("guard.txt")},
+                              {QStringLiteral("old_string"), QStringLiteral("alpha")},
+                              {QStringLiteral("new_string"), QStringLiteral("ALPHA")}});
+    QVERIFY(!edited.ok);
+    QVERIFY(edited.output.contains(QStringLiteral("has not been read")));
+
+    // After a successful read the same edit passes.
+    QVERIFY(call(QStringLiteral("read_file"),
+                 {{QStringLiteral("path"), QStringLiteral("guard.txt")}}).ok);
+    edited = call(QStringLiteral("edit_file"),
+                  {{QStringLiteral("path"), QStringLiteral("guard.txt")},
+                   {QStringLiteral("old_string"), QStringLiteral("alpha")},
+                   {QStringLiteral("new_string"), QStringLiteral("ALPHA")}});
+    QVERIFY(edited.ok);
+
+    // External change since the read => stale refusal before any bytes move.
+    write(QStringLiteral("guard.txt"), QStringLiteral("externally changed beta"));
+    edited = call(QStringLiteral("edit_file"),
+                  {{QStringLiteral("path"), QStringLiteral("guard.txt")},
+                   {QStringLiteral("old_string"), QStringLiteral("externally")},
+                   {QStringLiteral("new_string"), QStringLiteral("X")}});
+    QVERIFY(!edited.ok);
+    QVERIFY(edited.output.contains(QStringLiteral("changed since it was read")));
+    QFile untouched(dir.path() + QStringLiteral("/guard.txt"));
+    QVERIFY(untouched.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(untouched.readAll()), QStringLiteral("externally changed beta"));
+    untouched.close();
+
+    // Create of an absent file is allowed unobserved...
+    ToolResult created = call(QStringLiteral("write_file"),
+                              {{QStringLiteral("path"), QStringLiteral("fresh.txt")},
+                               {QStringLiteral("content"), QStringLiteral("new")}});
+    QVERIFY(created.ok);
+
+    // ...but a read-miss records absence: if the file appears afterwards,
+    // the guarded write is stale.
+    QVERIFY(!call(QStringLiteral("read_file"),
+                  {{QStringLiteral("path"), QStringLiteral("later.txt")}}).ok);
+    write(QStringLiteral("later.txt"), QStringLiteral("surprise"));
+    created = call(QStringLiteral("write_file"),
+                   {{QStringLiteral("path"), QStringLiteral("later.txt")},
+                    {QStringLiteral("content"), QStringLiteral("overwrite")}});
+    QVERIFY(!created.ok);
+    QVERIFY(created.output.contains(QStringLiteral("changed since it was read")));
+
+    // Guard off: edit without read passes again.
+    context.readBeforeEdit = false;
+    edited = call(QStringLiteral("edit_file"),
+                  {{QStringLiteral("path"), QStringLiteral("guard.txt")},
+                   {QStringLiteral("old_string"), QStringLiteral("externally")},
+                   {QStringLiteral("new_string"), QStringLiteral("Y")}});
+    QVERIFY(edited.ok);
+  }
+
+  void fuzzyEditReplacers()
+  {
+    // Guard off in this test (no observation store): pure matching behavior.
+    write(QStringLiteral("fuzzy.txt"),
+          QStringLiteral("if (x) {\n    doThing(  );\n        indented();\n}\n"));
+    // Whitespace drift inside a line: exact fails, whitespace-normalized hits.
+    ToolResult edited = call(QStringLiteral("edit_file"),
+                             {{QStringLiteral("path"), QStringLiteral("fuzzy.txt")},
+                              {QStringLiteral("old_string"), QStringLiteral("doThing( );")},
+                              {QStringLiteral("new_string"), QStringLiteral("doOther();")}});
+    QVERIFY2(edited.ok, qPrintable(edited.output));
+    // Indentation drift: needle dedented relative to the file block.
+    edited = call(QStringLiteral("edit_file"),
+                  {{QStringLiteral("path"), QStringLiteral("fuzzy.txt")},
+                   {QStringLiteral("old_string"), QStringLiteral("indented();")},
+                   {QStringLiteral("new_string"), QStringLiteral("indented2();\nmore();")}});
+    QVERIFY2(edited.ok, qPrintable(edited.output));
+    QFile file(dir.path() + QStringLiteral("/fuzzy.txt"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString content = QString::fromUtf8(file.readAll());
+    file.close();
+    QVERIFY(content.contains(QStringLiteral("doOther();")));
+    // Replacement lines after the first inherit the deeper indentation.
+    QVERIFY(content.contains(QStringLiteral("        indented2();\n        more();")));
+  }
+
   void permissionsGateTools()
   {
     context.allowWrite = false;

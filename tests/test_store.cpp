@@ -112,6 +112,48 @@ private slots:
     QCOMPARE(trimmed[1].role, QStringLiteral("user"));
   }
 
+  void forksAtLastCompletedTurn()
+  {
+    QTemporaryDir dir;
+    ConversationStore store(dir.path());
+    Session &session = store.create(QStringLiteral("Base"), QStringLiteral("/tmp/ws"),
+                                    QStringLiteral("agent"));
+    const QString id = session.id;
+    session.extra[QStringLiteral("opencodeSessionId")] = QStringLiteral("engine-1");
+    session.extra[QStringLiteral("compactedArchive")] = QJsonObject{{QStringLiteral("blob"), 1}};
+
+    auto append = [&store, id](const QString &role, const QString &content, qint64 at,
+                               bool streaming) {
+      Message message;
+      message.role = role;
+      message.content = content;
+      message.createdAt = at;
+      message.streaming = streaming;
+      return store.append(id, message);
+    };
+    QVERIFY(append(QStringLiteral("user"), QStringLiteral("first"), 100, false));
+    QVERIFY(append(QStringLiteral("assistant"), QStringLiteral("done one"), 200, false));
+    QVERIFY(append(QStringLiteral("user"), QStringLiteral("second"), 300, false));
+    QVERIFY(append(QStringLiteral("assistant"), QStringLiteral("partial"), 400, true));
+    store.addChange(id, QStringLiteral("a.txt"), QString(), QStringLiteral("v1"));
+    QVERIFY(!store.find(id)->changes.isEmpty());
+    store.find(id)->changes.first().at = 250; // inside the completed prefix
+
+    Session *fork = store.forkSession(id);
+    QVERIFY(fork);
+    QCOMPARE(fork->title, QStringLiteral("Base (fork)"));
+    QCOMPARE(fork->messages.size(), 2); // streaming tail excluded
+    QCOMPARE(fork->messages.at(1).content, QStringLiteral("done one"));
+    QCOMPARE(fork->extra.value(QStringLiteral("forkedFrom")).toString(), id);
+    QCOMPARE(fork->extra.value(QStringLiteral("forkBoundaryMessages")).toInt(), 2);
+    QVERIFY(!fork->extra.contains(QStringLiteral("opencodeSessionId")));
+    QVERIFY(!fork->extra.contains(QStringLiteral("compactedArchive")));
+    QCOMPARE(fork->changes.size(), 1);
+    // Source untouched.
+    QCOMPARE(store.find(id)->messages.size(), 4);
+    QVERIFY(store.forkSession(QStringLiteral("nope")) == nullptr);
+  }
+
   void tracksGoals()
   {
     QTemporaryDir dir;
