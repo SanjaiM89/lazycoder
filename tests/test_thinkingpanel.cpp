@@ -2,6 +2,7 @@
 #include "ui/threadview.h"
 
 #include <QtTest>
+#include <QPlainTextEdit>
 
 using namespace lazycoder;
 
@@ -209,6 +210,84 @@ private slots:
 
     QTest::qWait(400);
     QCOMPARE(countOverlappingWidgets(view), 0);
+  }
+
+  // Regression: QPlainTextEdit::document()->size().height() is a line
+  // count, not pixels - bodies were sized to ~line-count pixels and a
+  // 54-line `ls` showed only ~6 lines in a nested scroll box. Command
+  // bodies must expand to their full content height in both the live
+  // panel and the finished thread rows.
+  void commandBodyExpandsToFullHeight()
+  {
+    QStringList lines;
+    for (int i = 0; i < 54; ++i) lines.append(QStringLiteral("entry%1").arg(i));
+    ToolCall call = makeTool(QStringLiteral("bash"),
+                             {{QStringLiteral("command"), QStringLiteral("ls src")}},
+                             QStringLiteral("done"), lines.join(QLatin1Char('\n')));
+    call.id = QStringLiteral("call_ls");
+
+    auto bodyOf = [](const QWidget *root) {
+      for (QPlainTextEdit *edit : root->findChildren<QPlainTextEdit *>()) {
+        if (edit->toPlainText().contains(QStringLiteral("entry53"))) return edit;
+      }
+      return static_cast<QPlainTextEdit *>(nullptr);
+    };
+    auto expandRow = [](QWidget *root, const QString &id) {
+      for (QWidget *widget : root->findChildren<QWidget *>()) {
+        if (widget->property("toolCallId").toString() == id) {
+          // Click the head row child (28px tall) directly - clicking the
+          // step at a guessed offset can land on a non-head child.
+          QWidget *target = widget;
+          for (QObject *child : widget->children()) {
+            if (auto *childWidget = qobject_cast<QWidget *>(child)) {
+              if (childWidget->height() >= 20 && childWidget->height() <= 32
+                  && childWidget->width() > 0) {
+                target = childWidget;
+                break;
+              }
+            }
+          }
+          QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier,
+                            QPoint(target->width() / 2, target->height() / 2));
+          return true;
+        }
+      }
+      return false;
+    };
+
+    ThinkingPanel panel;
+    panel.resize(900, 700);
+    panel.setRunning(true);
+    ThinkingPart tool;
+    tool.kind = ThinkingPart::Tool;
+    tool.toolId = call.id;
+    panel.setSteps({tool}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QTest::qWait(100);
+    QVERIFY(expandRow(&panel, call.id));
+    QTest::qWait(500); // expand animation
+    QPlainTextEdit *liveBody = bodyOf(&panel);
+    QVERIFY(liveBody);
+    QVERIFY(liveBody->maximumHeight() > 400);
+    QVERIFY(liveBody->height() > 400);
+
+    ThreadView view;
+    view.resize(900, 900);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    ToolCall running = call;
+    running.status = QStringLiteral("running");
+    view.beginAssistant(QStringLiteral("r1"), QStringLiteral("m1"));
+    view.toolStarted(QStringLiteral("r1"), running);
+    view.toolFinished(QStringLiteral("r1"), call);
+    view.finishAssistant(QStringLiteral("r1"));
+    QTest::qWait(200);
+    QVERIFY(expandRow(&view, call.id));
+    QTest::qWait(200);
+    QPlainTextEdit *finalBody = bodyOf(&view);
+    QVERIFY(finalBody);
+    QVERIFY(finalBody->height() > 400);
   }
 };
 
