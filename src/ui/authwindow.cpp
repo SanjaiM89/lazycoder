@@ -276,7 +276,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
   QTcpServer server(&dialog);
   const bool listening = server.listen(QHostAddress::LocalHost, 0);
-  QUrl siteUrl(QStringLiteral("https://lazychat.lazyconverter.space"));
+  QUrl siteUrl(QStringLiteral("https://lazychat.lazyconverter.space/login"));
   if (listening) {
     const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
                                  .arg(server.serverPort())
