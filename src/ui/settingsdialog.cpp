@@ -1219,6 +1219,19 @@ QWidget *SettingsDialog::buildModelsPage()
   generation->addRow(twoFieldRow(
       QStringLiteral("Safety cap on tool calls inside one turn."), new QWidget(page),
       QStringLiteral("Automatic continuation rounds for a goal."), new QWidget(page)));
+  subagentDepth_ = new QSpinBox(page);
+  subagentDepth_->setRange(0, 5);
+  subagentDepth_->setValue(draft_.subagentDepth);
+  styleField(subagentDepth_);
+  goalBlockedAfter_ = new QSpinBox(page);
+  goalBlockedAfter_->setRange(1, 50);
+  goalBlockedAfter_->setValue(draft_.goalBlockedAfterRounds);
+  styleField(goalBlockedAfter_);
+  generation->addRow(twoFieldRow(QStringLiteral("Subagent depth"), subagentDepth_,
+                                 QStringLiteral("Goal blocked after rounds"), goalBlockedAfter_));
+  generation->addRow(twoFieldRow(
+      QStringLiteral("Max delegation depth (0 = subagents cannot delegate further)."), new QWidget(page),
+      QStringLiteral("Rounds a blocker must persist before 'blocked' is accepted."), new QWidget(page)));
 
   enableTools_ = new SwitchButton(page);
   enableTools_->initChecked(draft_.enableTools);
@@ -1766,6 +1779,8 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (permissionWrite_) settings->permissionWrite = permissionWrite_->isChecked();
   if (permissionCommands_) settings->permissionCommands = permissionCommands_->isChecked();
   if (sandbox_) settings->sandbox = sandbox_->isChecked();
+  if (subagentDepth_) settings->subagentDepth = subagentDepth_->value();
+  if (goalBlockedAfter_) settings->goalBlockedAfterRounds = goalBlockedAfter_->value();
   if (maxToolRounds_) settings->maxToolRounds = maxToolRounds_->value();
   if (maxGoalRounds_) settings->maxGoalRounds = maxGoalRounds_->value();
   if (notifications_) settings->notifications = notifications_->isChecked();

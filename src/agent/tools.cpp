@@ -332,6 +332,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
       QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("task"),
       QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"), QStringLiteral("question"),
+      QStringLiteral("todo_write"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
   };
   return names.contains(name);
@@ -391,6 +392,37 @@ ToolSchema ToolRegistry::questionSchema()
                                  {QStringLiteral("description"),
                                   QStringLiteral("1-4 questions; each asks about one decision")}}}},
                    QJsonArray{QStringLiteral("questions")})};
+}
+
+ToolSchema ToolRegistry::todoWriteSchema()
+{
+  QJsonObject itemProperties;
+  itemProperties[QStringLiteral("content")] =
+      stringProp(QStringLiteral("What the task is - a short imperative line"));
+  QJsonObject statusSchema;
+  statusSchema[QStringLiteral("type")] = QStringLiteral("string");
+  statusSchema[QStringLiteral("enum")] =
+      QJsonArray{QStringLiteral("pending"), QStringLiteral("in_progress"), QStringLiteral("completed")};
+  statusSchema[QStringLiteral("description")] =
+      QStringLiteral("pending (not started) | in_progress (now) | completed (done)");
+  itemProperties[QStringLiteral("status")] = statusSchema;
+  QJsonObject itemSchema;
+  itemSchema[QStringLiteral("type")] = QStringLiteral("object");
+  itemSchema[QStringLiteral("additionalProperties")] = false;
+  itemSchema[QStringLiteral("properties")] = itemProperties;
+  itemSchema[QStringLiteral("required")] = QJsonArray{QStringLiteral("content"), QStringLiteral("status")};
+  QJsonObject todosSchema;
+  todosSchema[QStringLiteral("type")] = QStringLiteral("array");
+  todosSchema[QStringLiteral("items")] = itemSchema;
+  todosSchema[QStringLiteral("description")] =
+      QStringLiteral("The COMPLETE task list, replacing any previous list.");
+  return ToolSchema{
+      QStringLiteral("todo_write"),
+      QStringLiteral("Record and update a task list to plan multi-step work and show progress; skip it "
+                     "for trivial single-step tasks. Add one todo per concrete step before you start. "
+                     "While work remains, keep exactly one todo in_progress. Mark each todo completed "
+                     "as soon as it is done. Each call replaces the whole list."),
+      objectSchema({{QStringLiteral("todos"), todosSchema}}, QJsonArray{QStringLiteral("todos")})};
 }
 
 ToolSchema ToolRegistry::taskSchema()
@@ -566,6 +598,7 @@ QVector<ToolSchema> ToolRegistry::schemas()
                     {QStringLiteral("reason"), stringProp(QStringLiteral("What is being waited for"))}},
                    QJsonArray{QStringLiteral("delay_seconds")})});
   tools.append(questionSchema());
+  tools.append(todoWriteSchema());
   tools.append(ToolSchema{
       QStringLiteral("cancel_wakeup"),
       QStringLiteral("Cancel the goal's pending wakeup and resume working now. Use when the waited-for "
@@ -599,6 +632,7 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
     // Safety net: AgentLoop/bridge intercept question before the registry.
     return ToolResult{false, QStringLiteral("Interactive questions are unavailable in this runtime."), {}};
   }
+  if (name == QStringLiteral("todo_write")) return todoTool(arguments);
   if (name == QStringLiteral("schedule_wakeup") || name == QStringLiteral("cancel_wakeup")) {
     return wakeupTool(name, arguments);
   }
@@ -785,6 +819,52 @@ ToolResult ToolRegistry::wakeupTool(const QString &name, const QJsonObject &argu
   const QString id = arguments.value(QStringLiteral("id")).toString().trimmed();
   return ToolResult{true, QStringLiteral("Wakeup cancelled; goal resumes now."),
                     QJsonObject{{QStringLiteral("wakeupCancel"), QJsonObject{{QStringLiteral("id"), id}}}}};
+}
+
+// DSH tool-todo validation: trimmed non-empty unique content, status enum,
+// at most one in_progress (single-active discipline).
+ToolResult ToolRegistry::todoTool(const QJsonObject &arguments) const
+{
+  const QJsonArray raw = arguments.value(QStringLiteral("todos")).toArray();
+  if (raw.size() > 200) {
+    return ToolResult{false, QStringLiteral("todo_write accepts at most 200 todos."), {}};
+  }
+  QJsonArray todos;
+  QSet<QString> seen;
+  int pending = 0, inProgress = 0, completed = 0;
+  int index = 0;
+  for (const QJsonValue &value : raw) {
+    const QJsonObject item = value.toObject();
+    const QString content = item.value(QStringLiteral("content")).toString().trimmed();
+    const QString status = item.value(QStringLiteral("status")).toString().trimmed();
+    if (content.isEmpty()) {
+      return ToolResult{false, QStringLiteral("todos[%1].content must be a non-empty string").arg(index), {}};
+    }
+    if (seen.contains(content)) {
+      return ToolResult{false, QStringLiteral("todos[%1].content duplicates \"%2\"").arg(index).arg(content), {}};
+    }
+    seen.insert(content);
+    if (status != QStringLiteral("pending") && status != QStringLiteral("in_progress")
+        && status != QStringLiteral("completed")) {
+      return ToolResult{false,
+                        QStringLiteral("todos[%1].status must be pending, in_progress, or completed").arg(index),
+                        {}};
+    }
+    if (status == QStringLiteral("pending")) ++pending;
+    else if (status == QStringLiteral("in_progress")) ++inProgress;
+    else ++completed;
+    todos.append(QJsonObject{{QStringLiteral("content"), content}, {QStringLiteral("status"), status}});
+    ++index;
+  }
+  if (inProgress > 1) {
+    return ToolResult{false, QStringLiteral("At most one task may be in_progress (got %1)").arg(inProgress), {}};
+  }
+  return ToolResult{true,
+                    QStringLiteral("Updated todo list: %1 pending, %2 in progress, %3 completed.")
+                        .arg(pending)
+                        .arg(inProgress)
+                        .arg(completed),
+                    QJsonObject{{QStringLiteral("todos"), todos}}};
 }
 
 ToolResult ToolRegistry::readFile(const QJsonObject &arguments) const
@@ -1025,7 +1105,7 @@ ToolResult ToolRegistry::searchFiles(const QJsonObject &arguments) const
       }
     }
     if (results.isEmpty()) return ToolResult{true, QStringLiteral("No matches."), {}};
-    return ToolResult{true, truncate(results.join(QLatin1Char('\n'))), {}};
+    return ToolResult{true, spillToolOutput(results.join(QLatin1Char('\n')), root()).text, {}};
   }
 
   // Native regex mode (kept for existing callers/transcripts).
@@ -1058,11 +1138,11 @@ ToolResult ToolRegistry::searchFiles(const QJsonObject &arguments) const
       } else {
         results << QStringLiteral("%1:%2: %3").arg(relative).arg(i + 1).arg(lines[i].trimmed().left(400));
       }
-      if (results.size() >= maxResults) return ToolResult{true, truncate(results.join(QLatin1Char('\n'))), {}};
+      if (results.size() >= maxResults) return ToolResult{true, spillToolOutput(results.join(QLatin1Char('\n')), root()).text, {}};
     }
   }
   if (results.isEmpty()) return ToolResult{true, QStringLiteral("No matches for ") + pattern, {}};
-  return ToolResult{true, truncate(results.join(QLatin1Char('\n'))), {}};
+  return ToolResult{true, spillToolOutput(results.join(QLatin1Char('\n')), root()).text, {}};
 }
 
 // main.js commandOutput: 20s hard kill, 180k chars, "[exit N]" trailer.

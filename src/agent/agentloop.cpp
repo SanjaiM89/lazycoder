@@ -43,6 +43,25 @@ bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &open
   return hostCliEngine(engine, acpHost, opencodeApiKey);
 }
 
+QString repeatReminderText(int consecutiveCalls, const QString &toolName, const QString &argumentsPreview)
+{
+  if (consecutiveCalls == 3) {
+    return QStringLiteral(
+        "You are repeating the exact same tool call with identical arguments. Carefully analyze the "
+        "previous result before calling again: if the task is not complete, try a different approach "
+        "or different arguments instead of repeating the call.");
+  }
+  if (consecutiveCalls >= 5) {
+    return QStringLiteral("Repeated tool call detected:\n- tool: %1\n- consecutive_calls: %2\n- arguments: %3\n"
+                          "The repeated calls are not making progress. Do not call this tool with the "
+                          "same arguments again; change approach or summarize what is blocking you.")
+        .arg(toolName)
+        .arg(consecutiveCalls)
+        .arg(argumentsPreview.left(500));
+  }
+  return {};
+}
+
 namespace {
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
@@ -97,6 +116,9 @@ struct AgentLoop::Turn {
   int round = 0;
   int depth = 0; // subagent delegation depth
   int successfulTools = 0;
+  QString lastToolKey;
+  int lastToolCount = 0;
+  QString pendingReminder; // repeat-tool reminder for the next model round
   QString childRequestId; // running `task` delegation, if any
   QString childSessionId;
   std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
@@ -259,6 +281,7 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     }
     applyGoalData(sessionId, result.data, directHuman);
     applyWakeupData(sessionId, result.data, modelProvider_ ? modelProvider_() : ModelConfig{});
+    applyTodoData(sessionId, result.data);
     done(result.output, result.ok);
   });
   watcher->setFuture(QtConcurrent::run([context, name, args] {
@@ -283,6 +306,52 @@ bool AgentLoop::sessionTurnIsGoalRound(const QString &sessionId) const
 {
   for (const auto &turn : turns_) {
     if (turn->sessionId == sessionId && !turn->finalized) return turn->goalRound;
+  }
+  return false;
+}
+
+void AgentLoop::applyTodoData(const QString &sessionId, const QJsonObject &data)
+{
+  if (!data.contains(QStringLiteral("todos"))) return;
+  Session *session = store_->find(sessionId);
+  if (!session) return;
+  session->extra[QStringLiteral("todos")] = data.value(QStringLiteral("todos")).toArray();
+  store_->save();
+  emit todosChanged(sessionId);
+}
+
+void AgentLoop::noteToolCallRepeat(const std::shared_ptr<Turn> &turn, const ToolCall &call)
+{
+  const QString key = call.name + QLatin1Char('\n')
+      + QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact));
+  if (key == turn->lastToolKey)
+    turn->lastToolCount += 1;
+  else {
+    turn->lastToolKey = key;
+    turn->lastToolCount = 1;
+  }
+  const QString reminder = repeatReminderText(
+      turn->lastToolCount, call.name,
+      QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact)));
+  if (!reminder.isEmpty()) turn->pendingReminder = reminder;
+}
+
+bool AgentLoop::steer(const QString &sessionId, const QString &content, const QJsonArray &attachments)
+{
+  if (settings_->agentEngine != QStringLiteral("local")) return false;
+  if (!isRunning(sessionId)) return false;
+  Session *session = store_->find(sessionId);
+  if (!session) return false;
+  Message user;
+  user.id = uuid();
+  user.role = QStringLiteral("user");
+  user.content = content;
+  user.createdAt = nowMs();
+  user.attachments = attachments;
+  user.extra[QStringLiteral("steered")] = true;
+  if (Message *stored = store_->append(sessionId, user)) {
+    emit userMessageAdded(sessionId, *stored);
+    return true;
   }
   return false;
 }
@@ -826,12 +895,14 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   });
 
   const QVector<ChatTurnMessage> messages = buildMessages(*session, *turn);
+  turn->pendingReminder.clear(); // consumed into this round's request
   QVector<ToolSchema> tools;
   if (settings_->enableTools) {
     QStringList allow;
     if (turn->mode == QStringLiteral("ask")) {
       // main.js ask mode: read-only tools only, no goal tools.
-      allow = {QStringLiteral("list_files"), QStringLiteral("read_file"), QStringLiteral("search_files")};
+      allow = {QStringLiteral("list_files"), QStringLiteral("read_file"), QStringLiteral("search_files"),
+               QStringLiteral("todo_write")};
     } else if (!settings_->tools.isEmpty()) {
       static const QHash<QString, QString> aliases{
           {QStringLiteral("list_files"), QStringLiteral("list_files")},
@@ -1614,6 +1685,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         call.output = output;
         call.finishedAt = nowMs();
         if (ok) turn->successfulTools += 1;
+        noteToolCallRepeat(turn, call);
         emit toolFinished(turn->requestId, call);
       }
       persistAssistant(turn);
@@ -1637,6 +1709,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       call.output = result.output;
       call.finishedAt = nowMs();
       if (result.ok) turn->successfulTools += 1;
+      noteToolCallRepeat(turn, call);
       if (result.data.contains(QStringLiteral("change"))) {
         const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
         QJsonObject diff{{QStringLiteral("path"), change.value(QStringLiteral("path"))},
@@ -1671,6 +1744,7 @@ void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResul
   }
   applyGoalData(turn->sessionId, result.data, !turn->goalRound && turn->depth == 0);
   applyWakeupData(turn->sessionId, result.data, turn->model);
+  applyTodoData(turn->sessionId, result.data);
 }
 
 void AgentLoop::handleQuestionTool(const std::shared_ptr<Turn> &turn, int index)
@@ -1727,6 +1801,7 @@ void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, boo
     call.output = text;
     call.finishedAt = nowMs();
     if (ok) turn->successfulTools += 1;
+    noteToolCallRepeat(turn, call);
     emit toolFinished(turn->requestId, call);
   }
   persistAssistant(turn);
@@ -2344,6 +2419,7 @@ QString AgentLoop::systemPrompt(const Session &session) const
       QStringLiteral("Before writing a file, read it. Preserve unrelated code and make focused changes."),
       QStringLiteral("After changes, summarize what changed and how it can be validated."),
       QStringLiteral("When a request needs several steps, call create_goal once with a concrete completion objective so the work can be tracked; mark it complete only after verifying the result."),
+      QStringLiteral("For multi-step work, keep a todo_write list: one item per concrete step, exactly one in_progress while working, completed as soon as each step is done."),
       QStringLiteral("When a goal is active and the goal tools are unavailable in this engine, finish the final message of a completed round with the single line GOAL_COMPLETE only after verifying the objective is fully achieved; never claim completion without evidence."),
       QStringLiteral("Use preview_open, preview_list, preview_navigate, preview_snapshot, preview_act, preview_evaluate, and preview_close when you need to inspect or interact with web pages; you can open multiple tabs and close tabs you opened with preview_close when finished."),
       settings_->systemPrompt.trimmed().isEmpty()
@@ -2445,6 +2521,9 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
       const QString output = (tool.output.isEmpty() ? QStringLiteral("(no output)") : tool.output).left(24000);
       out.append(ChatTurnMessage{QStringLiteral("tool"), output, {}, {}, tool.id, {}});
     }
+  }
+  if (!turn.pendingReminder.isEmpty()) {
+    out.append(ChatTurnMessage{QStringLiteral("system"), turn.pendingReminder, {}, {}, {}, {}});
   }
   if (turn.goalRound && !turn.goalPrompt.isEmpty()) {
     out.append(ChatTurnMessage{QStringLiteral("user"), turn.goalPrompt, {}, {}, {}, {}});
