@@ -218,6 +218,82 @@ private slots:
   // 54-line `ls` showed only ~6 lines in a nested scroll box. Command
   // bodies must expand to their full content height in both the live
   // panel and the finished thread rows.
+  // T3 subagent opening: clicking a task row (live or finished) opens the
+  // child session instead of expanding the result text.
+  void subagentRowOpensChild()
+  {
+    ToolCall task = makeTool(QStringLiteral("task"),
+                             {{QStringLiteral("prompt"), QStringLiteral("look into it")},
+                              {QStringLiteral("description"), QStringLiteral("Investigate")}},
+                             QStringLiteral("done"), QStringLiteral("findings"));
+    task.id = QStringLiteral("call_task");
+    task.extra[QStringLiteral("subagentSessionId")] = QStringLiteral("child-1");
+
+    // Finished thread row.
+    ThreadView view;
+    QSignalSpy spy(&view, &ThreadView::openSubagentRequested);
+    view.resize(900, 600);
+    Session session;
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    assistant.content = QStringLiteral("done");
+    assistant.toolCalls = {task};
+    session.messages = {assistant};
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QWidget *card = nullptr;
+    for (QWidget *widget : view.findChildren<QWidget *>()) {
+      if (widget->property("toolCallId").toString() == task.id) card = widget;
+    }
+    QVERIFY(card);
+    // Click the head row child directly (real clicks propagate label->head).
+    QWidget *head = card;
+    for (QObject *child : card->children()) {
+      if (auto *childWidget = qobject_cast<QWidget *>(child)) {
+        if (childWidget->height() >= 20 && childWidget->height() <= 32 && childWidget->width() > 0) {
+          head = childWidget;
+          break;
+        }
+      }
+    }
+    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier,
+                      QPoint(head->width() / 2, head->height() / 2));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("child-1"));
+
+    // Live panel row.
+    ThinkingPanel panel;
+    QString opened;
+    panel.onOpenSubagent = [&opened](const QString &id) { opened = id; };
+    panel.resize(900, 400);
+    panel.setRunning(true);
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = task.id;
+    panel.setSteps({part}, {task});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QTest::qWait(100);
+    QWidget *step = nullptr;
+    for (QWidget *widget : panel.findChildren<QWidget *>()) {
+      if (widget->property("toolCallId").toString() == task.id) step = widget;
+    }
+    QVERIFY(step);
+    QWidget *liveHead = step;
+    for (QObject *child : step->children()) {
+      if (auto *childWidget = qobject_cast<QWidget *>(child)) {
+        if (childWidget->height() >= 20 && childWidget->height() <= 32 && childWidget->width() > 0) {
+          liveHead = childWidget;
+          break;
+        }
+      }
+    }
+    QTest::mouseClick(liveHead, Qt::LeftButton, Qt::NoModifier,
+                      QPoint(liveHead->width() / 2, liveHead->height() / 2));
+    QCOMPARE(opened, QStringLiteral("child-1"));
+  }
+
   void commandBodyExpandsToFullHeight()
   {
     QStringList lines;

@@ -8,6 +8,8 @@
 
 #include <QHash>
 #include <QStringList>
+
+#include <functional>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -79,6 +81,10 @@ public:
   void setElapsed(qint64 milliseconds);
   void tick();
   QSize sizeHint() const override;
+
+  // Invoked when a subagent (task) step row is clicked: open that
+  // child session as its own thread (T3 subagent opening).
+  std::function<void(const QString &)> onOpenSubagent;
 
 private:
   class Orb;

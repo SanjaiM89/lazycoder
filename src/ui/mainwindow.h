@@ -96,6 +96,7 @@ private:
   void refreshTask();
   void refreshStatus();
   void updateGoalBar();
+  void updateSubagentBanner();
   // Signed-in identity for sidebar/dock/profile surfaces (never a
   // synthetic local user): display name, else email, else account label.
   QString accountDisplayName() const;
@@ -225,6 +226,9 @@ private:
   ThreadView *thread_ = nullptr;
   Composer *taskComposer_ = nullptr;
   QWidget *goalBar_ = nullptr;
+  QWidget *subagentBanner_ = nullptr;
+  QLabel *subagentBannerText_ = nullptr;
+  QString subagentParentId_;
   QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
   QWidget *todoPanel_ = nullptr;     // TodoPanel (same anonymous namespace)
   void updateTodoPanel();
