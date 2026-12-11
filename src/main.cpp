@@ -68,11 +68,15 @@ int main(int argc, char *argv[])
     });
     return app.exec();
   }
-  if (!settings.onboarded && !settings.signedIn && screenshot.isEmpty()) {
-    // First-run onboarding: website sign-in (or explicit offline continue).
-    // Afterwards the shell opens directly; hosted models gate on sign-in.
+  const bool hasWebsiteToken =
+      !lazycoder::SecretStore::get(QStringLiteral("websiteToken"), lazycoder::paths::secretsFile()).isEmpty();
+  if ((!settings.signedIn || !hasWebsiteToken) && screenshot.isEmpty()) {
+    // Every user signs in with the LazyChat website account before the
+    // shell opens. There is no offline/local-user bypass; a legacy
+    // signedIn flag without a website token does not count.
     lazycoder::AuthWindow auth(&settings);
     if (auth.exec() != QDialog::Accepted) return 0;
+    settings.signedIn = true;
     settings.onboarded = true;
     settings.save(lazycoder::paths::settingsFile());
   }
