@@ -1,6 +1,7 @@
 #include "agent/agentloop.h"
 
 #include "agent/acpagent.h"
+#include "agent/backgroundprocess.h"
 #include "agent/cliengine.h"
 #include "agent/context.h"
 #include "agent/externalagent.h"
@@ -129,6 +130,7 @@ struct AgentLoop::Turn {
   // retain this Turn (and its lambdas) for the app's lifetime.
   QMetaObject::Connection childFinishedConn;
   QMetaObject::Connection childFailedConn;
+  QTimer *engineStallTimer = nullptr; // external-engine watchdog, owned by AgentLoop
   void disconnectChildWatchers()
   {
     if (childFinishedConn) QObject::disconnect(childFinishedConn);
@@ -156,6 +158,7 @@ struct AgentLoop::Turn {
   bool appendTruncatedNote = false;
   bool appendDoomNote = false;
   bool toolRoundsExhausted = false;
+  bool summaryRound = false; // final text-only round armed at the tool-round cap
   WorkspaceSnapshot snapshot;
   bool hasSnapshot = false;
   qint64 firstTokenAt = 0;
@@ -187,6 +190,57 @@ AgentLoop::AgentLoop(ConversationStore *store, AppSettings *settings, QObject *p
         executeBridgeTool(sessionId, name, args, done);
       },
       this);
+  bgProcesses_ = new BackgroundProcessManager(this);
+  // Engine stall watchdog feed: every outbound activity signal restarts
+  // the per-turn timer (see armEngineStallWatchdog).
+  connect(this, &AgentLoop::textDelta, this, [this](const QString &requestId, const QString &) { noteEngineActivity(requestId); });
+  connect(this, &AgentLoop::reasoningDelta, this, [this](const QString &requestId, const QString &) { noteEngineActivity(requestId); });
+  connect(this, &AgentLoop::toolStarted, this, [this](const QString &requestId, const ToolCall &) { noteEngineActivity(requestId); });
+  connect(this, &AgentLoop::toolUpdated, this, [this](const QString &requestId, const ToolCall &) { noteEngineActivity(requestId); });
+  connect(this, &AgentLoop::toolFinished, this, [this](const QString &requestId, const ToolCall &) { noteEngineActivity(requestId); });
+  connect(this, &AgentLoop::retryStatus, this, [this](const QString &requestId, int, const QString &, qint64) { noteEngineActivity(requestId); });
+}
+
+void AgentLoop::armEngineStallWatchdog(const std::shared_ptr<Turn> &turn)
+{
+  if (turn->engineStallTimer) return;
+  auto *timer = new QTimer(this);
+  timer->setSingleShot(true);
+  timer->setInterval(15 * 60 * 1000);
+  const QString requestId = turn->requestId;
+  connect(timer, &QTimer::timeout, this, [this, requestId] {
+    const std::shared_ptr<Turn> turn = turns_.value(requestId);
+    if (!turn || turn->finalized) return;
+    logWarn(QStringLiteral("turn %1: engine stall watchdog fired").arg(requestId.left(8)));
+    if (turn->cli) turn->cli->abort();
+    if (turn->external) turn->external->abort();
+    if (turn->acp) turn->acp->abort();
+    failTurn(turn, QStringLiteral("The engine stopped responding (no activity for 15 minutes). "
+                                  "The turn was stopped; send a message to continue from here."),
+             false);
+  });
+  turn->engineStallTimer = timer;
+  timer->start();
+}
+
+bool AgentLoop::beginSummaryRound(const std::shared_ptr<Turn> &turn)
+{
+  if (turn->summaryRound || turn->finalized) return false;
+  // Local loop only: external engines run their own tool loop and turn.
+  const QString engine = settings_->agentEngine;
+  if (engine == QStringLiteral("cli") || engine == QStringLiteral("claude")
+      || engine == QStringLiteral("opencode") || engine == QStringLiteral("antigravity")) {
+    return false;
+  }
+  turn->summaryRound = true;
+  turn->toolRoundsExhausted = true;
+  return true;
+}
+
+void AgentLoop::noteEngineActivity(const QString &requestId)
+{
+  const std::shared_ptr<Turn> turn = turns_.value(requestId);
+  if (turn && turn->engineStallTimer && !turn->finalized) turn->engineStallTimer->start();
 }
 
 QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
@@ -197,6 +251,7 @@ QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
 
 void AgentLoop::revokeBridgeSession(const QString &sessionId)
 {
+  if (bgProcesses_) bgProcesses_->stopSession(sessionId);
   if (bridge_) bridge_->revokeSession(sessionId);
   dismissPendingApprovals(sessionId);
   sessionApprovals_.remove(sessionId);
@@ -281,6 +336,8 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
 
   ToolContext context;
   context.workspaceRoot = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+  context.sessionId = sessionId;
+  context.bgProcesses = bgProcesses_;
   context.observations = observationsFor(sessionId);
   context.readBeforeEdit = settings_->readBeforeEdit;
   for (auto it = settings_->formatCommands.constBegin(); it != settings_->formatCommands.constEnd(); ++it) {
@@ -911,6 +968,11 @@ void AgentLoop::cancelSession(const QString &sessionId)
   QStringList orphaned;
   for (auto it = backgroundTasks_.begin(); it != backgroundTasks_.end();) {
     if (it.value().parentSessionId == sessionId) {
+      // Disconnect before erasing: the stored connections would otherwise
+      // stay attached to this loop (retaining the child id) for its
+      // lifetime, dispatching dead lambdas on every later turn event.
+      disconnect(it.value().finishedConn);
+      disconnect(it.value().failedConn);
       orphaned.append(it.key());
       it = backgroundTasks_.erase(it);
     } else {
@@ -936,10 +998,14 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     failTurn(turn, QStringLiteral("Task was removed"), true);
     return;
   }
-  if (turn->round >= qMax(1, settings_->maxToolRounds)) {
-    if (!turn->message.toolCalls.isEmpty()) turn->toolRoundsExhausted = true;
-    finalizeTurn(turn);
-    return;
+  if (turn->round >= qMax(1, settings_->maxToolRounds) && !turn->summaryRound) {
+    if (beginSummaryRound(turn)) {
+      // Fall through: one final text-only round (tools cleared below).
+    } else {
+      if (!turn->message.toolCalls.isEmpty()) turn->toolRoundsExhausted = true;
+      finalizeTurn(turn);
+      return;
+    }
   }
 
   // An external agent CLI handles the whole turn itself (its own tools).
@@ -1036,7 +1102,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     }
   });
 
-  const QVector<ChatTurnMessage> messages = buildMessages(*session, *turn);
+  QVector<ChatTurnMessage> messages = buildMessages(*session, *turn);
   turn->pendingReminder.clear(); // consumed into this round's request
   QVector<ToolSchema> tools;
   if (settings_->enableTools) {
@@ -1091,6 +1157,17 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
               : tool.inputSchema});
     }
   }
+  if (turn->summaryRound) {
+    // Kilo max-steps: the cap round is text-only; force a useful summary
+    // instead of stopping silently after the last tool result.
+    tools.clear();
+    ChatTurnMessage note;
+    note.role = QStringLiteral("user");
+    note.content = QStringLiteral("[System] You have reached the maximum number of tool rounds for this turn, "
+                                  "so tools are now disabled. Write your final summary for the user: what is "
+                                  "done, what remains, and the recommended next steps. Do not call any tools.");
+    messages.append(note);
+  }
   logInfo(QStringLiteral("turn %1 round %2: %3 messages, %4 tools")
               .arg(turn->requestId.left(8)).arg(turn->round).arg(messages.size()).arg(tools.size()));
   client->start(turn->requestId + QLatin1Char(':') + QString::number(turn->round), messages, tools);
@@ -1114,6 +1191,7 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
   if (!turn->goalRound) prompt += QStringLiteral("\n\n") + goalMarkerInstruction();
   auto *engine = new CliEngine(this);
   turn->cli = engine;
+  armEngineStallWatchdog(turn);
   connect(engine, &CliEngine::textDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
     const QString gated = turn->gate ? turn->gate->push(delta) : delta;
@@ -1204,6 +1282,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
 
   auto *agent = new AcpAgent(this);
   turn->acp = agent;
+  armEngineStallWatchdog(turn);
 
   agent->readTextFileHandler = [this, root](const QJsonObject &params) -> QJsonObject {
     if (!settings_->permissionRead) {
@@ -1516,6 +1595,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
 
   auto *agent = new ExternalAgent(this);
   turn->external = agent;
+  armEngineStallWatchdog(turn);
 
   connect(agent, &ExternalAgent::textDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
@@ -1741,8 +1821,16 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   }
   if (index < 0) {
     if (turn->round >= qMax(1, settings_->maxToolRounds)) {
-      finalizeTurn(turn);
-      return;
+      if (!turn->summaryRound && beginSummaryRound(turn)) {
+        runModel(turn);
+        return;
+      }
+      if (turn->summaryRound && turn->round > qMax(1, settings_->maxToolRounds)) {
+        finalizeTurn(turn); // summary round already streamed
+        return;
+      }
+      // Summary round armed by runModel but not yet incremented past the
+      // cap: fall through to runModel below (it streams text-only).
     }
     runModel(turn);
     return;
@@ -1766,6 +1854,8 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
 
   ToolContext context;
   context.workspaceRoot = session->workspace;
+  context.sessionId = turn->sessionId;
+  context.bgProcesses = bgProcesses_;
   context.observations = observationsFor(turn->sessionId);
   context.readBeforeEdit = settings_->readBeforeEdit;
   for (auto it = settings_->formatCommands.constBegin(); it != settings_->formatCommands.constEnd(); ++it) {
@@ -1854,12 +1944,32 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   // whose toggle is off pauses for the user instead of failing outright.
   // The permission toggles then mean "always allow"; off means "ask".
   {
-    const QString kind = permissionKindForTool(name);
+    const QString kind = permissionKindForToolCall(name, input);
     const bool toggleOn = kind == QStringLiteral("read") ? settings_->permissionRead
                         : kind == QStringLiteral("write") ? settings_->permissionWrite
                         : kind == QStringLiteral("command") ? settings_->permissionCommands
                                                             : true;
-    if (!kind.isEmpty() && !toggleOn && !approvedOnce && !grantedKinds.contains(kind)) {
+    // Shell-command rules (Kilo subset): user patterns + built-in read-only
+    // allowlist. Deny fails the call outright; allow skips the prompt for
+    // this call only. Plan/ask modes never reach here with shell tools
+    // (their allowlists exclude run_command), so rules cannot widen them.
+    QString ruleDecision;
+    if (name == QStringLiteral("run_command")) {
+      ruleDecision = evaluateCommandRules(input.value(QStringLiteral("command")).toString(),
+                                          settings_->commandRules);
+      if (ruleDecision == QStringLiteral("deny")) {
+        ToolCall &blocked = turn->message.toolCalls[index];
+        blocked.status = QStringLiteral("failed");
+        blocked.output = QStringLiteral("Command blocked by a command rule (Settings → commandRules).");
+        blocked.finishedAt = nowMs();
+        emit toolFinished(turn->requestId, blocked);
+        persistAssistant(turn);
+        executeNextTool(turn);
+        return;
+      }
+    }
+    if (!kind.isEmpty() && !toggleOn && ruleDecision != QStringLiteral("allow") && !approvedOnce
+        && !grantedKinds.contains(kind)) {
       const ToolCall &call = turn->message.toolCalls[index];
       QString detail = input.value(QStringLiteral("command")).toString();
       if (detail.isEmpty()) detail = input.value(QStringLiteral("path")).toString();
@@ -1899,7 +2009,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         executeNextTool(turn);
         return;
       }
-      QString kind = permissionKindForTool(name);
+      QString kind = permissionKindForToolCall(name, input);
       if (kind.isEmpty()) {
         kind = (name == QStringLiteral("write_file") || name == QStringLiteral("edit_file"))
                    ? QStringLiteral("write")
@@ -2713,7 +2823,9 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   turn->message.streaming = false;
   turn->message.canContinue = false;
   if (turn->toolRoundsExhausted) {
-    turn->message.content += QStringLiteral("\n\n_Stopped after the maximum number of tool rounds._");
+    if (!turn->summaryRound) {
+      turn->message.content += QStringLiteral("\n\n_Stopped after the maximum number of tool rounds._");
+    }
     turn->message.canContinue = true;
   }
   if (turn->appendDoomNote) {
@@ -2734,22 +2846,31 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   finishTiming(turn);
   persistAssistant(turn);
   if (turn->client) {
+    turn->client->disconnect(this);
     turn->client->deleteLater();
     turn->client = nullptr;
   }
   if (turn->cli) {
+    turn->cli->disconnect(this);
     turn->cli->deleteLater();
     turn->cli = nullptr;
   }
   if (turn->external) {
+    turn->external->disconnect(this);
     turn->external->deleteLater();
     turn->external = nullptr;
   }
   if (turn->acp) {
+    turn->acp->disconnect(this);
     turn->acp->deleteLater();
     turn->acp = nullptr;
   }
   turn->disconnectChildWatchers();
+  if (turn->engineStallTimer) {
+    turn->engineStallTimer->stop();
+    turn->engineStallTimer->deleteLater();
+    turn->engineStallTimer = nullptr;
+  }
   turns_.remove(turn->requestId);
   emit turnFinished(turn->sessionId, turn->requestId);
   emit sessionChanged(turn->sessionId);
@@ -2820,6 +2941,11 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
     turn->acp->disconnect(this);
     turn->acp->deleteLater();
     turn->acp = nullptr;
+  }
+  if (turn->engineStallTimer) {
+    turn->engineStallTimer->stop();
+    turn->engineStallTimer->deleteLater();
+    turn->engineStallTimer = nullptr;
   }
   turns_.remove(turn->requestId);
   emit turnFailed(turn->sessionId, turn->requestId, message, aborted);

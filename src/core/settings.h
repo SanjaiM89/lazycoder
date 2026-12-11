@@ -3,6 +3,7 @@
 // directory during migration. Secrets live in a separate owner-only file.
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -33,6 +34,10 @@ public:
   QString systemPrompt;
   bool workspaceInstructions = true; // AGENTS.md/rules chain injection
   bool readBeforeEdit = true; // fs observation guard for write/edit tools
+  // Ordered shell-command rules (Kilo permissions subset): each entry
+  // {pattern (wildcard), action: allow|ask|deny}; last match wins. Built-in
+  // read-only prefixes auto-allow when no user rule matches. Empty = builtin only.
+  QJsonArray commandRules;
   // Post-edit hooks (Kilo format/diagnostics subset): extension ->
   // formatter command template ($FILE substituted), run after writes;
   // project check commands whose output lines mentioning the edited

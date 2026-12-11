@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QFile>
+#include <QMutex>
 #include <QString>
 
 namespace lazycoder {
@@ -18,6 +20,11 @@ private:
   Logger();
   void write(const QString &level, const QString &message);
   QString file_;
+  // Persistent handle (callers include worker threads, hence the mutex):
+  // previously every line paid open+stat+close syscalls.
+  QFile handle_;
+  QMutex mutex_;
+  qint64 bytesWritten_ = 0;
 };
 
 inline void logInfo(const QString &message) { Logger::instance().info(message); }
