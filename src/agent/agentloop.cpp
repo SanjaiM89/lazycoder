@@ -228,6 +228,7 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
       emit sessionChanged(sessionId);
     }
     applyGoalData(sessionId, result.data, directHuman);
+    applyWakeupData(sessionId, result.data, modelProvider_ ? modelProvider_() : ModelConfig{});
     done(result.output, result.ok);
   });
   watcher->setFuture(QtConcurrent::run([context, name, args] {
@@ -410,6 +411,11 @@ bool AgentLoop::beginTurn(const Request &request)
       user.content = request.content;
       user.createdAt = nowMs();
       user.attachments = request.attachments;
+      if (request.taskResult) {
+        user.extra[QStringLiteral("taskResult")] = true;
+        user.extra[QStringLiteral("taskId")] = request.taskId;
+        user.extra[QStringLiteral("description")] = request.content.section(QLatin1Char('\n'), 0, 0);
+      }
       if (Message *stored = store_->append(session->id, user)) {
         emit userMessageAdded(session->id, *stored);
       }
@@ -571,6 +577,27 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
         {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
         {QStringLiteral("summarized"), QJsonValue(summarized)},
         {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))}};
+    // Shadow the older span into the session archive (bounded) so the last
+    // compaction can be undone with restoreLastCompaction (/uncompact);
+    // the visible transcript is note + kept turns, exactly as before.
+    qint64 archiveChars = 0;
+    QJsonArray archived;
+    for (const Message &message : pending->older) {
+      const QJsonObject json = message.toJson();
+      archiveChars += QJsonDocument(json).toJson(QJsonDocument::Compact).size();
+      if (archiveChars > 4000000) {
+        archived = QJsonArray();
+        break;
+      }
+      archived.append(json);
+    }
+    if (!archived.isEmpty()) {
+      current->extra[QStringLiteral("compactedArchive")] =
+          QJsonObject{{QStringLiteral("at"), QJsonValue(double(nowMs()))},
+                      {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
+                      {QStringLiteral("messages"), archived}};
+      note.extra[QStringLiteral("archived")] = true;
+    }
     current->messages = QVector<Message>{note};
     current->messages += pending->keep;
     // Prune bulk still riding in the kept span (DSH tool-result-pruner):
@@ -639,6 +666,19 @@ void AgentLoop::cancel(const QString &requestId)
 
 void AgentLoop::cancelSession(const QString &sessionId)
 {
+  // User stop drops queued follow-ups and forgets background delegations
+  // first, so their cancelled completions cannot start a fresh turn.
+  queuedStarts_.remove(sessionId);
+  QStringList orphaned;
+  for (auto it = backgroundTasks_.begin(); it != backgroundTasks_.end();) {
+    if (it.value().parentSessionId == sessionId) {
+      orphaned.append(it.key());
+      it = backgroundTasks_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (const QString &childRequestId : orphaned) cancel(childRequestId);
   const QString requestId = requestIdFor(sessionId);
   if (!requestId.isEmpty()) cancel(requestId);
 }
@@ -1592,6 +1632,7 @@ void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResul
     emit sessionChanged(turn->sessionId);
   }
   applyGoalData(turn->sessionId, result.data, !turn->goalRound && turn->depth == 0);
+  applyWakeupData(turn->sessionId, result.data, turn->model);
 }
 
 void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text)
@@ -1622,9 +1663,7 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
     return fail(QStringLiteral("Subagent depth limit reached (%1). This subagent cannot delegate further.")
                     .arg(settings_->subagentDepth));
   }
-  if (input.value(QStringLiteral("background")).toBool(false)) {
-    return fail(QStringLiteral("Background subagents are not supported; omit background to run in the foreground."));
-  }
+  const bool background = input.value(QStringLiteral("background")).toBool(false);
   if (prompt.isEmpty()) return fail(QStringLiteral("task requires a non-empty prompt."));
 
   Session *parent = store_->find(turn->sessionId);
@@ -1659,6 +1698,36 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
   turn->childSessionId = childSessionId;
 
   const QString childRequestId = child.requestId;
+  const auto startChild = [this, &child, childSessionId]() {
+    // Resuming a still-running subagent queues the new prompt behind its
+    // current turn instead of failing (Kilo send-to-running-task).
+    return isRunning(childSessionId) ? queueStart(child) : start(child);
+  };
+
+  if (background) {
+    // Async delegation: the parent continues now; completion is delivered
+    // as a follow-up turn in the parent session (Kilo background tasks).
+    backgroundTasks_.insert(childRequestId,
+                            BackgroundTask{turn->sessionId, childSessionId, description, turn->model, turn->depth});
+    connect(this, &AgentLoop::turnFinished, this,
+            [this, childRequestId](const QString &, const QString &requestId) {
+              if (requestId == childRequestId) deliverBackgroundResult(childRequestId, true, QString());
+            });
+    connect(this, &AgentLoop::turnFailed, this,
+            [this, childRequestId](const QString &, const QString &requestId, const QString &message, bool) {
+              if (requestId == childRequestId) deliverBackgroundResult(childRequestId, false, message);
+            });
+    if (!startChild()) {
+      backgroundTasks_.remove(childRequestId);
+      turn->childRequestId.clear();
+      return fail(QStringLiteral("Could not start the subagent turn."));
+    }
+    finishTaskTool(turn, index, true,
+                   QStringLiteral("Subagent started in the background [task_id: %1]. Do not poll or duplicate "
+                                  "its work; its result is delivered automatically when it finishes.")
+                       .arg(childSessionId));
+    return;
+  }
   connect(this, &AgentLoop::turnFinished, this, [this, turn, index, childRequestId](const QString &, const QString &requestId) {
     if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
     turn->childRequestId.clear();
@@ -1688,10 +1757,256 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
                                .arg(message, turn->childSessionId));
           });
 
-  if (!start(child)) {
+  if (!startChild()) {
     turn->childRequestId.clear();
     fail(QStringLiteral("Could not start the subagent turn."));
   }
+}
+
+void AgentLoop::deliverBackgroundResult(const QString &childRequestId, bool ok, const QString &text)
+{
+  const auto it = backgroundTasks_.find(childRequestId);
+  if (it == backgroundTasks_.end()) return; // cancelled by the user meanwhile
+  const BackgroundTask task = it.value();
+  backgroundTasks_.erase(it);
+
+  Session *parent = store_->find(task.parentSessionId);
+  if (!parent) return;
+
+  QString result = text;
+  if (ok) {
+    result = QStringLiteral("(subagent finished without a final text answer)");
+    if (Session *child = store_->find(task.childSessionId)) {
+      for (int i = child->messages.size() - 1; i >= 0; --i) {
+        if (child->messages[i].isAssistant() && !child->messages[i].content.isEmpty()) {
+          result = child->messages[i].content;
+          break;
+        }
+      }
+    }
+  }
+  Request delivery;
+  delivery.sessionId = task.parentSessionId;
+  delivery.requestId = uuid();
+  delivery.mode = parent->mode;
+  delivery.model = task.model;
+  delivery.depth = task.depth;
+  delivery.taskResult = true;
+  delivery.taskId = task.childSessionId;
+  delivery.content = QStringLiteral("[Background task %1]%2\n%3\n\nIncorporate this result into your work. "
+                                    "Do not claim the overall task is done until every required background "
+                                    "result has arrived; if all are in, give your final answer now.")
+                         .arg(ok ? QStringLiteral("completed") : QStringLiteral("failed"))
+                         .arg(task.description.isEmpty() ? QString() : QStringLiteral(" - ") + task.description)
+                         .arg(result.left(12000));
+  queueStart(delivery);
+}
+
+bool AgentLoop::queueStart(const Request &request)
+{
+  if (isRunning(request.sessionId) || compactions_.contains(request.sessionId)) {
+    queuedStarts_[request.sessionId].append(request);
+    return true;
+  }
+  if (start(request)) return true;
+  if (compactions_.contains(request.sessionId)) {
+    queuedStarts_[request.sessionId].append(request);
+    return true;
+  }
+  return false;
+}
+
+void AgentLoop::drainQueuedStarts(const QString &sessionId)
+{
+  while (!isRunning(sessionId) && !compactions_.contains(sessionId)) {
+    QVector<Request> &queue = queuedStarts_[sessionId];
+    if (queue.isEmpty()) break;
+    const Request next = queue.takeFirst();
+    if (queue.isEmpty()) queuedStarts_.remove(sessionId);
+    if (start(next)) break; // started, or chained behind a fresh compaction
+    // start() refused (session gone / raced): drop it and try the next one.
+  }
+}
+
+bool AgentLoop::beginGoalRoundNow(Session *session, const ModelConfig &model)
+{
+  if (!session || !session->hasGoal) return false;
+  Goal goal = session->goal;
+  if (goal.phase != QStringLiteral("active") || goal.roundsStarted >= goal.maxRounds) return false;
+  goal.roundsStarted += 1;
+  store_->updateGoal(session->id, goal);
+  emit goalChanged(session->id);
+
+  Request next;
+  next.sessionId = session->id;
+  next.requestId = uuid();
+  next.mode = session->mode;
+  next.model = model;
+  next.isGoalRound = true;
+  next.depth = 0;
+  next.goalPrompt = goalRoundPrompt(goal.objective, goal.roundsStarted, goal.maxRounds);
+  // Visible in the transcript without it the continuation looks like the app
+  // thinking on its own. Rendered as a goal-round row.
+  Message goalMsg;
+  goalMsg.id = uuid();
+  goalMsg.role = QStringLiteral("user");
+  goalMsg.content = next.goalPrompt;
+  goalMsg.createdAt = nowMs();
+  goalMsg.extra[QStringLiteral("goalRound")] = true;
+  goalMsg.extra[QStringLiteral("objective")] = goal.objective;
+  goalMsg.extra[QStringLiteral("roundsStarted")] = double(goal.roundsStarted);
+  goalMsg.extra[QStringLiteral("maxRounds")] = double(goal.maxRounds);
+  if (Message *stored = store_->append(session->id, goalMsg)) {
+    emit userMessageAdded(session->id, *stored);
+  }
+  return queueStart(next);
+}
+
+void AgentLoop::armWakeupTimer(const QString &sessionId, qint64 dueAtMs, const QString &id)
+{
+  if (auto *old = wakeupTimers_.take(sessionId)) {
+    old->stop();
+    old->deleteLater();
+  }
+  auto *timer = new QTimer(this);
+  timer->setSingleShot(true);
+  const qint64 delay = qMax<qint64>(0, dueAtMs - nowMs());
+  timer->setInterval(int(qMin<qint64>(delay, INT_MAX)));
+  connect(timer, &QTimer::timeout, this, [this, sessionId, id, timer] {
+    wakeupTimers_.remove(sessionId);
+    timer->deleteLater();
+    onWakeupFire(sessionId, id);
+  });
+  wakeupTimers_.insert(sessionId, timer);
+  timer->start();
+}
+
+void AgentLoop::onWakeupFire(const QString &sessionId, const QString &id)
+{
+  Session *session = store_->find(sessionId);
+  if (!session || !session->hasGoal || session->goal.phase != QStringLiteral("waiting")) return;
+  const QJsonObject wakeup = session->extra.value(QStringLiteral("goalWakeup")).toObject();
+  if (wakeup.value(QStringLiteral("id")).toString() != id) return; // superseded/cancelled
+  session->extra.remove(QStringLiteral("goalWakeup"));
+
+  Goal goal = session->goal;
+  if (goal.roundsStarted >= goal.maxRounds) {
+    goal.phase = QStringLiteral("blocked");
+    goal.blockedCode = QStringLiteral("round-limit");
+    goal.blockedReason = QStringLiteral("round-limit: the goal reached its configured limit of %1 rounds.")
+                             .arg(goal.maxRounds);
+    store_->updateGoal(session->id, goal);
+    store_->save();
+    armedGoals_.remove(sessionId);
+    emit goalChanged(sessionId);
+    emit sessionChanged(sessionId);
+    return;
+  }
+  goal.phase = QStringLiteral("active");
+  goal.blockedCode.clear();
+  goal.blockedReason.clear();
+  store_->updateGoal(session->id, goal);
+  store_->save();
+  armedGoals_.insert(sessionId);
+  emit goalChanged(sessionId);
+  const ModelConfig model = modelProvider_ ? modelProvider_() : ModelConfig{};
+  beginGoalRoundNow(session, model);
+}
+
+void AgentLoop::applyWakeupData(const QString &sessionId, const QJsonObject &data, const ModelConfig &model)
+{
+  Session *session = store_->find(sessionId);
+  if (!session || !session->hasGoal) return;
+  if (data.contains(QStringLiteral("wakeup"))) {
+    const QJsonObject wakeup = data.value(QStringLiteral("wakeup")).toObject();
+    const QString id = wakeup.value(QStringLiteral("id")).toString();
+    const qint64 dueAt = qint64(wakeup.value(QStringLiteral("dueAt")).toDouble());
+    if (id.isEmpty() || dueAt <= 0) return;
+    session->extra[QStringLiteral("goalWakeup")] = wakeup;
+    Goal goal = session->goal;
+    // Suspension is durable phase waiting + disarmed; the timer firing (or a
+    // cancel) rearms. The current turn finishes normally first.
+    if (goal.phase == QStringLiteral("active")) {
+      goal.phase = QStringLiteral("waiting");
+      store_->updateGoal(session->id, goal);
+    }
+    armedGoals_.remove(sessionId);
+    armWakeupTimer(sessionId, dueAt, id);
+    store_->save();
+    emit goalChanged(sessionId);
+    return;
+  }
+  if (data.contains(QStringLiteral("wakeupCancel"))) {
+    const QString id = data.value(QStringLiteral("wakeupCancel")).toObject().value(QStringLiteral("id")).toString();
+    const QString current = session->extra.value(QStringLiteral("goalWakeup")).toObject().value(QStringLiteral("id")).toString();
+    if (!id.isEmpty() && !current.isEmpty() && id != current) return;
+    if (session->goal.phase != QStringLiteral("waiting")) return;
+    if (auto *timer = wakeupTimers_.take(sessionId)) {
+      timer->stop();
+      timer->deleteLater();
+    }
+    session->extra.remove(QStringLiteral("goalWakeup"));
+    Goal goal = session->goal;
+    goal.phase = QStringLiteral("active");
+    store_->updateGoal(session->id, goal);
+    store_->save();
+    armedGoals_.insert(sessionId);
+    emit goalChanged(sessionId);
+    beginGoalRoundNow(session, modelProvider_ && model.model.isEmpty() ? modelProvider_() : model);
+  }
+}
+
+void AgentLoop::cancelGoalWakeup(const QString &sessionId)
+{
+  if (auto *timer = wakeupTimers_.take(sessionId)) {
+    timer->stop();
+    timer->deleteLater();
+  }
+  Session *session = store_->find(sessionId);
+  if (!session || !session->hasGoal) return;
+  session->extra.remove(QStringLiteral("goalWakeup"));
+  if (session->goal.phase == QStringLiteral("waiting")) {
+    Goal goal = session->goal;
+    goal.phase = QStringLiteral("active");
+    store_->updateGoal(session->id, goal);
+    armedGoals_.insert(sessionId);
+    emit goalChanged(sessionId);
+    const ModelConfig model = modelProvider_ ? modelProvider_() : ModelConfig{};
+    beginGoalRoundNow(session, model);
+  }
+  store_->save();
+}
+
+void AgentLoop::restoreGoalWakeups()
+{
+  for (Session &session : store_->sessions()) {
+    if (!session.hasGoal || session.goal.phase != QStringLiteral("waiting")) continue;
+    const QJsonObject wakeup = session.extra.value(QStringLiteral("goalWakeup")).toObject();
+    const QString id = wakeup.value(QStringLiteral("id")).toString();
+    const qint64 dueAt = qint64(wakeup.value(QStringLiteral("dueAt")).toDouble());
+    if (!id.isEmpty() && dueAt > 0) armWakeupTimer(session.id, dueAt, id);
+  }
+}
+
+int AgentLoop::restoreLastCompaction(const QString &sessionId)
+{
+  Session *session = store_->find(sessionId);
+  if (!session || isRunning(sessionId) || compactions_.contains(sessionId)) return 0;
+  const QJsonObject archive = session->extra.value(QStringLiteral("compactedArchive")).toObject();
+  const QJsonArray archived = archive.value(QStringLiteral("messages")).toArray();
+  if (archived.isEmpty()) return 0;
+  QVector<Message> restored;
+  restored.reserve(archived.size());
+  for (const QJsonValue &value : archived) restored.append(Message::fromJson(value.toObject()));
+  QVector<Message> kept = session->messages;
+  if (!kept.isEmpty() && kept.first().extra.contains(QStringLiteral("compaction"))) kept.removeFirst();
+  session->messages = restored + kept;
+  session->extra.remove(QStringLiteral("compactedArchive"));
+  // The engine resumes a fresh session seeded with the restored prefix.
+  resetEngineSessions(session);
+  store_->save();
+  emit sessionChanged(sessionId);
+  return restored.size();
 }
 
 void AgentLoop::embedTurnChanges(const std::shared_ptr<Turn> &turn)
@@ -1802,6 +2117,18 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   emit turnFinished(turn->sessionId, turn->requestId);
   emit sessionChanged(turn->sessionId);
   maybeStartGoalRound(turn);
+  drainQueuedStarts(turn->sessionId);
+  // External CLI/ACP engines run each turn as one opaque invocation: no
+  // pre-step hook exists mid-turn (they compact internally too), so compact
+  // proactively while idle to keep the persisted transcript bounded. The
+  // local loop keeps its outbound cap instead of rewriting history here.
+  if (settings_->agentEngine != QStringLiteral("local") && !isRunning(turn->sessionId)
+      && !compactions_.contains(turn->sessionId)) {
+    if (Session *session = store_->find(turn->sessionId);
+        session && shouldAutoCompact(session->messages, turn->model.contextLimit)) {
+      compactSession(turn->sessionId, turn->model, true);
+    }
+  }
 }
 
 void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted)
@@ -1853,6 +2180,7 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   turns_.remove(turn->requestId);
   emit turnFailed(turn->sessionId, turn->requestId, message, aborted);
   emit sessionChanged(turn->sessionId);
+  drainQueuedStarts(turn->sessionId);
 }
 
 void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
@@ -1908,35 +2236,9 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
     return;
   }
 
-  goal.roundsStarted += 1;
-  store_->updateGoal(session->id, goal);
-  emit goalChanged(session->id);
-
-  Request next;
-  next.sessionId = session->id;
-  next.requestId = uuid();
-  next.mode = session->mode;
-  next.model = turn->model;
-  next.isGoalRound = true;
-  next.goalPrompt = goalRoundPrompt(goal.objective, goal.roundsStarted, goal.maxRounds);
-  // Visible in the transcript (main.js appends the same goalMsg): without
-  // it the continuation turn starts with no user prompt in sight and looks
-  // like the app thinking on its own. Rendered as a goal-round row.
-  Message goalMsg;
-  goalMsg.id = uuid();
-  goalMsg.role = QStringLiteral("user");
-  goalMsg.content = next.goalPrompt;
-  goalMsg.createdAt = nowMs();
-  goalMsg.extra[QStringLiteral("goalRound")] = true;
-  goalMsg.extra[QStringLiteral("objective")] = goal.objective;
-  goalMsg.extra[QStringLiteral("roundsStarted")] = double(goal.roundsStarted);
-  goalMsg.extra[QStringLiteral("maxRounds")] = double(goal.maxRounds);
-  if (Message *stored = store_->append(session->id, goalMsg)) {
-    emit userMessageAdded(session->id, *stored);
-  }
   // DSH queue-failed: a continuation that cannot even start blocks the goal
   // loudly instead of vanishing with the phase left active.
-  if (!start(next)) {
+  if (!beginGoalRoundNow(session, turn->model)) {
     block(QStringLiteral("queue-failed: could not start the continuation round."));
   }
 }
