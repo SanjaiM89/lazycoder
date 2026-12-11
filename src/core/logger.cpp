@@ -34,17 +34,29 @@ void Logger::write(const QString &level, const QString &message)
 {
   const QString line = QDateTime::currentDateTime().toString(Qt::ISODate) + QLatin1Char(' ')
       + level + QLatin1Char(' ') + message + QLatin1Char('\n');
+  const QByteArray bytes = line.toUtf8();
 
-  QFile log(file_);
-  if (log.size() > 2 * 1024 * 1024) {
-    QFile::remove(file_ + QStringLiteral(".1"));
-    QFile::rename(file_, file_ + QStringLiteral(".1"));
+  {
+    const QMutexLocker locker(&mutex_);
+    if (!handle_.isOpen()) {
+      handle_.setFileName(file_);
+      if (handle_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        bytesWritten_ = handle_.size();
+      }
+    }
+    if (handle_.isOpen() && bytesWritten_ > 2 * 1024 * 1024) {
+      handle_.close();
+      QFile::remove(file_ + QStringLiteral(".1"));
+      QFile::rename(file_, file_ + QStringLiteral(".1"));
+      handle_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+      bytesWritten_ = handle_.isOpen() ? handle_.size() : 0;
+    }
+    if (handle_.isOpen()) {
+      handle_.write(bytes);
+      bytesWritten_ += bytes.size();
+    }
   }
-  if (log.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-    QTextStream stream(&log);
-    stream << line;
-  }
-  std::fputs(line.toUtf8().constData(), stderr);
+  std::fputs(bytes.constData(), stderr);
 }
 
 } // namespace lazycoder

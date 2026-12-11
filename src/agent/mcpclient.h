@@ -58,6 +58,9 @@ private:
                std::function<void(const QJsonObject &)> callback);
   void handleLine(const QByteArray &line);
   void handleMessage(const QJsonObject &message);
+  // Server died/stopped: settle every outstanding request as an error and
+  // clear the maps, so callers never hang and callbacks are not retained.
+  void failAllPending(const QString &reason);
 
   McpServerConfig config_;
   QProcess process_;

@@ -77,6 +77,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.systemPrompt = str(raw, "systemPrompt", settings.systemPrompt);
   settings.workspaceInstructions = boolean(raw, "workspaceInstructions", settings.workspaceInstructions);
   settings.readBeforeEdit = boolean(raw, "readBeforeEdit", settings.readBeforeEdit);
+  settings.commandRules = raw.value(QStringLiteral("commandRules")).toArray();
   settings.formatCommands = raw.value(QStringLiteral("formatCommands")).toObject();
   settings.diagnoseCommands.clear();
   for (const QJsonValue &value : raw.value(QStringLiteral("diagnoseCommands")).toArray()) {
@@ -260,6 +261,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("systemPrompt")] = systemPrompt;
   raw[QStringLiteral("workspaceInstructions")] = workspaceInstructions;
   raw[QStringLiteral("readBeforeEdit")] = readBeforeEdit;
+  raw[QStringLiteral("commandRules")] = commandRules;
   raw[QStringLiteral("formatCommands")] = formatCommands;
   raw[QStringLiteral("diagnoseCommands")] = QJsonArray::fromStringList(diagnoseCommands);
   raw[QStringLiteral("reasoningEffort")] = reasoningEffort;
