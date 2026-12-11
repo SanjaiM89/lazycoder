@@ -1,5 +1,7 @@
 #include "ui/settingsdialog.h"
 
+#include "ui/authwindow.h"
+
 #include <QShowEvent>
 
 #include "core/paths.h"
@@ -947,6 +949,35 @@ QWidget *SettingsDialog::buildModelsPage()
   keyRowLayout->addWidget(clearKeyButton_);
   formLayout->addRow(keyRow);
 
+  // LazyChat website account: hosted models (coming soon) unlock with a
+  // website sign-in token; own engines/endpoints work without one.
+  auto *accountRow = new QWidget(page);
+  auto *accountLayout = new QHBoxLayout(accountRow);
+  accountLayout->setContentsMargins(0, 0, 0, 0);
+  accountLayout->setSpacing(10);
+  auto *accountLabel = new QLabel(accountRow);
+  accountLabel->setFont(uiFont(10));
+  QPalette accountPalette;
+  accountPalette.setColor(QPalette::WindowText, theme().textTertiary);
+  accountLabel->setPalette(accountPalette);
+  const auto accountText = [this] {
+    return draft_.signedIn ? QStringLiteral("Signed in via website (lazychat.lazyconverter.space)")
+                           : QStringLiteral("Not signed in - hosted models need a website account");
+  };
+  accountLabel->setText(accountText());
+  accountLayout->addWidget(accountLabel, 1);
+  auto *accountButton = new QPushButton(
+      draft_.signedIn ? QStringLiteral("Change website token") : QStringLiteral("Sign in with website"), accountRow);
+  accountButton->setFlat(true);
+  connect(accountButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton] {
+    if (promptForWebsiteToken(this, draft_)) {
+      accountLabel->setText(accountText());
+      accountButton->setText(QStringLiteral("Change website token"));
+    }
+  });
+  accountLayout->addWidget(accountButton);
+  formLayout->addRow(accountRow);
+
   // Test connection.
   auto *actionsRow = new QWidget(page);
   auto *actionsLayout = new QHBoxLayout(actionsRow);
@@ -1702,6 +1733,7 @@ QWidget *SettingsDialog::buildAboutPage()
 void SettingsDialog::applyTo(AppSettings *settings) const
 {
   if (!settings) return;
+  settings->signedIn = draft_.signedIn;
   if (themePicker_) settings->theme = themePicker_->current();
   else if (theme_) settings->theme = theme_->currentText();
   if (profileName_) settings->profileName = profileName_->text().trimmed();
