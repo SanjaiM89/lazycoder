@@ -568,6 +568,11 @@ void Dock::setProfileName(const QString &name)
   if (avatar_) avatar_->setInitial(trimmed.isEmpty() ? QStringLiteral("L") : trimmed.left(1).toUpper());
 }
 
+void Dock::setProfilePhoto(const QPixmap &pixmap)
+{
+  if (avatar_) avatar_->setPixmap(pixmap);
+}
+
 bool Dock::eventFilter(QObject *watched, QEvent *event)
 {
   // .dock-tip: floating label right of the hovered dock item.

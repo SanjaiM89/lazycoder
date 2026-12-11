@@ -81,6 +81,17 @@ int main(int argc, char *argv[])
     settings.save(lazycoder::paths::settingsFile());
   }
 
+  if (settings.signedIn && hasWebsiteToken) {
+    // Backfill Google name/email/photo for accounts signed in before
+    // identity capture existed (fills empty profile fields only).
+    const QString before = settings.profileName + QLatin1Char('|') + settings.profileEmail
+                           + QLatin1Char('|') + settings.profilePhotoUrl;
+    lazycoder::applyWebsiteTokenIdentity(settings, false);
+    const QString after = settings.profileName + QLatin1Char('|') + settings.profileEmail
+                          + QLatin1Char('|') + settings.profilePhotoUrl;
+    if (before != after) settings.save(lazycoder::paths::settingsFile());
+  }
+
   lazycoder::MainWindow window(parser.value(workspaceOption));
   window.show();
   // Debug aid: LAZYCODER_SCREENSHOT=<file> renders the window once and exits.
