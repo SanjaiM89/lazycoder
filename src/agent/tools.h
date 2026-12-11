@@ -93,6 +93,7 @@ private:
   ToolResult dockerAction(const QJsonObject &arguments) const;
   ToolResult dockerLogs(const QJsonObject &arguments) const;
   ToolResult goalTool(const QString &name, const QJsonObject &arguments) const;
+  ToolResult wakeupTool(const QString &name, const QJsonObject &arguments) const;
 
   bool isCancelled() const;
   ToolResult cancelled() const;

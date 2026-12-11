@@ -1797,6 +1797,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   qApp->setFont(uiFont(13));
   store_ = new ConversationStore(paths::userDataDir());
   agent_ = new AgentLoop(store_, &settings_, this);
+  agent_->setModelProvider([this] { return modelConfig(); });
   updater_ = new Updater(this);
   mcp_ = new McpManager(settings_.mcpServers, this);
   agent_->setMcpManager(mcp_);
@@ -1888,6 +1889,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   refreshSidebar();
   refreshHome();
   refreshStatus();
+  agent_->restoreGoalWakeups();
   // DSH activation: goals are disarmed at startup. An interrupted active
   // goal does NOT continue on its own after relaunch; it rearms when the
   // user sends a message in that task, runs /goal resume, or uses the goal
@@ -2362,6 +2364,12 @@ void MainWindow::buildTaskView()
   connect(goal->toggle, &QAbstractButton::clicked, this, [this] {
     Session *session = store_->find(activeSessionId_);
     if (!session || !session->hasGoal) return;
+    if (session->goal.phase == QStringLiteral("waiting")) {
+      // Play from waiting = cancel the wakeup and resume now (Kilo).
+      agent_->cancelGoalWakeup(session->id);
+      updateGoalBar();
+      return;
+    }
     Goal value = session->goal;
     value.phase = value.phase == QStringLiteral("active") ? QStringLiteral("paused") : QStringLiteral("active");
     if (value.phase == QStringLiteral("paused")) value.blockedCode.clear();
@@ -4364,7 +4372,7 @@ void MainWindow::clearSession(const QString &sessionId)
 void MainWindow::handleCommand(const QString &command, const QString &argument)
 {
   if (command == QStringLiteral("/help")) {
-    toast(QStringLiteral("Commands: /model · /agent · /ask · /compact · /clear · /new · /goal · "
+    toast(QStringLiteral("Commands: /model · /agent · /ask · /compact · /uncompact · /clear · /new · /goal · "
                          "/pin · /rename · /files · /terminal · /settings · /theme · /usage · /help"));
     return;
   }
@@ -4447,6 +4455,21 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
       return;
     }
     agent_->compactSession(session->id, modelConfig(), false);
+    return;
+  }
+  if (command == QStringLiteral("/uncompact")) {
+    if (!argument.trimmed().isEmpty()) {
+      toast(QStringLiteral("Usage: /uncompact (no arguments)"), true);
+      return;
+    }
+    if (agent_->isRunning(session->id)) {
+      toast(QStringLiteral("Stop the running response before restoring this task."), true);
+      return;
+    }
+    const int restored = agent_->restoreLastCompaction(session->id);
+    toast(restored > 0 ? QStringLiteral("Compaction undone - %1 earlier messages restored").arg(restored)
+                       : QStringLiteral("Nothing to restore: no compaction archive for this task"),
+          restored == 0);
     return;
   }
   if (command == QStringLiteral("/clear")) {

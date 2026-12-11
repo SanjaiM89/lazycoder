@@ -65,6 +65,8 @@ public:
     bool isGoalRound = false;
     QString goalPrompt;
     int depth = 0; // subagent delegation depth (0 = top-level human turn)
+    bool taskResult = false; // background-subagent completion delivery
+    QString taskId;
   };
 
   void setMcpManager(McpManager *manager) { mcp_ = manager; }
@@ -83,6 +85,16 @@ public:
   // /goal, the goal bar, or a model resume in a human turn arms it.
   void setGoalArmed(const QString &sessionId, bool armed);
   bool goalArmed(const QString &sessionId) const;
+  // Goal wakeup suspension (Kilo schedule_wakeup): cancel any pending timer,
+  // and re-arm timers for waiting goals restored from disk at startup.
+  void cancelGoalWakeup(const QString &sessionId);
+  void restoreGoalWakeups();
+  // Undo the last compaction from its shadow archive. Returns messages
+  // restored, or 0 when there is nothing to restore.
+  int restoreLastCompaction(const QString &sessionId);
+  // Supplies the current ModelConfig for loop-initiated turns (wakeup goal
+  // rounds) that have no originating user turn to inherit from.
+  void setModelProvider(std::function<ModelConfig()> provider) { modelProvider_ = std::move(provider); }
   // main.js compactSession: replace older turns with a model summary (when a
   // key is configured) plus the verbatim important facts. `done` reports
   // (compacted, removed, summarized); compactionFinished carries the same.
@@ -116,6 +128,15 @@ private:
   bool sessionTurnIsGoalRound(const QString &sessionId) const;
   void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
   void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);
+  // Internal follow-up turns (goal rounds, background results): queued
+  // behind a running turn or pending compaction, drained at turn end.
+  bool queueStart(const Request &request);
+  void drainQueuedStarts(const QString &sessionId);
+  bool beginGoalRoundNow(Session *session, const ModelConfig &model);
+  void applyWakeupData(const QString &sessionId, const QJsonObject &data, const ModelConfig &model);
+  void armWakeupTimer(const QString &sessionId, qint64 dueAtMs, const QString &id);
+  void onWakeupFire(const QString &sessionId, const QString &id);
+  void deliverBackgroundResult(const QString &childRequestId, bool ok, const QString &text);
   void embedTurnChanges(const std::shared_ptr<Turn> &turn);
   void finishTiming(const std::shared_ptr<Turn> &turn);
   static void resetEngineSessions(Session *session);
@@ -140,6 +161,17 @@ private:
   QHash<QString, std::shared_ptr<Turn>> turns_; // by request id
   QHash<QString, std::shared_ptr<PendingCompaction>> compactions_;
   QSet<QString> armedGoals_; // session ids whose goal may auto-continue now
+  QHash<QString, QVector<Request>> queuedStarts_; // session id -> internal follow-ups
+  QHash<QString, class QTimer *> wakeupTimers_;   // session id -> pending goal wakeup
+  struct BackgroundTask {
+    QString parentSessionId;
+    QString childSessionId;
+    QString description;
+    ModelConfig model;
+    int depth = 0;
+  };
+  QHash<QString, BackgroundTask> backgroundTasks_; // child request id -> task
+  std::function<ModelConfig()> modelProvider_;
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;
   std::function<ToolResult(const QString &, const QJsonObject &)> previewHandler_;
