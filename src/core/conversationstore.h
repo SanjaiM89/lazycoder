@@ -133,6 +133,12 @@ public:
   Session &create(const QString &title, const QString &workspace, const QString &mode,
                   const QString &model = QString());
   void remove(const QString &id);
+  // Fork at the last completed assistant turn (DSH session fork): the new
+  // session inherits the message prefix through that boundary, the goal/
+  // todo snapshot, and changes up to the cut. Engine session ids and the
+  // compaction archive are not carried over (fresh engine session;
+  // /uncompact coherence only holds for the source log).
+  Session *forkSession(const QString &sessionId);
 
   Message *append(const QString &sessionId, const Message &message);
   Message *findMessage(const QString &sessionId, const QString &messageId);

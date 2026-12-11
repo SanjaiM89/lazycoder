@@ -75,6 +75,8 @@ AppSettings AppSettings::load(const QString &file)
   settings.temperature = number(raw, "temperature", settings.temperature);
   settings.maxTokens = integer(raw, "maxTokens", settings.maxTokens);
   settings.systemPrompt = str(raw, "systemPrompt", settings.systemPrompt);
+  settings.workspaceInstructions = boolean(raw, "workspaceInstructions", settings.workspaceInstructions);
+  settings.readBeforeEdit = boolean(raw, "readBeforeEdit", settings.readBeforeEdit);
   settings.reasoningEffort = str(raw, "reasoningEffort", settings.reasoningEffort);
   for (const QJsonValue &value : stringArray(raw, "recentModels")) {
     if (value.isString()) settings.recentModels << value.toString();
@@ -249,6 +251,8 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("temperature")] = temperature;
   raw[QStringLiteral("maxTokens")] = maxTokens;
   raw[QStringLiteral("systemPrompt")] = systemPrompt;
+  raw[QStringLiteral("workspaceInstructions")] = workspaceInstructions;
+  raw[QStringLiteral("readBeforeEdit")] = readBeforeEdit;
   raw[QStringLiteral("reasoningEffort")] = reasoningEffort;
   raw[QStringLiteral("recentModels")] = QJsonArray::fromStringList(recentModels);
   raw[QStringLiteral("enableTools")] = enableTools;

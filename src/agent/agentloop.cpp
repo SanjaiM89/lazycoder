@@ -7,6 +7,7 @@
 #include "agent/goal.h"
 #include "agent/mcpbridge.h"
 #include "agent/mcpmanager.h"
+#include "agent/instructions.h"
 #include "agent/skills.h"
 #include "core/logger.h"
 #include "core/tokens.h"
@@ -187,6 +188,11 @@ void AgentLoop::revokeBridgeSession(const QString &sessionId)
   if (bridge_) bridge_->revokeSession(sessionId);
   dismissPendingApprovals(sessionId);
   sessionApprovals_.remove(sessionId);
+  instructionDigests_.remove(sessionId);
+  pendingInstructionNotices_.remove(sessionId);
+  fsObservations_.remove(sessionId);
+  hooksBySession_.remove(sessionId);
+  hookStartedSessions_.remove(sessionId);
 }
 
 // mcp-tools.js bridge executor: app-side tools for ACP engines, executed
@@ -241,8 +247,30 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     return;
   }
 
+  {
+    // PreToolUse hooks for bridge tools. There is no approval panel on
+    // this path, so an "ask" verdict is log-only here (block is honored).
+    const QString ws =
+        session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    QJsonObject payload = hookBasePayload(sessionId, ws);
+    payload[QStringLiteral("tool_name")] = name;
+    payload[QStringLiteral("tool_input")] = args;
+    const HookDecision pre =
+        runSessionHooks(sessionId, ws, QStringLiteral("PreToolUse"), name, payload);
+    if (pre.block) {
+      done(pre.reason.isEmpty() ? QStringLiteral("Blocked by a PreToolUse hook") : pre.reason,
+           false);
+      return;
+    }
+    if (!pre.additionalContext.isEmpty()) {
+      pendingInstructionNotices_[sessionId].append(pre.additionalContext);
+    }
+  }
+
   ToolContext context;
   context.workspaceRoot = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+  context.observations = observationsFor(sessionId);
+  context.readBeforeEdit = settings_->readBeforeEdit;
   context.allowRead = settings_->permissionRead;
   context.allowWrite = settings_->permissionWrite;
   context.allowCommands = settings_->permissionCommands;
@@ -273,9 +301,26 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
 
   const bool directHuman = context.isDirectHuman;
   auto *watcher = new QFutureWatcher<ToolResult>(this);
-  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, sessionId, done, directHuman] {
-    const ToolResult result = watcher->result();
+  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, sessionId, done, directHuman, name, args] {
+    ToolResult result = watcher->result();
     watcher->deleteLater();
+    {
+      const Session *sess = store_->find(sessionId);
+      const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
+                                                            : paths::defaultWorkspace();
+      QJsonObject payload = hookBasePayload(sessionId, ws);
+      payload[QStringLiteral("tool_name")] = name;
+      payload[QStringLiteral("tool_input")] = args;
+      payload[QStringLiteral("tool_response")] = result.output;
+      const HookDecision post =
+          runSessionHooks(sessionId, ws, QStringLiteral("PostToolUse"), name, payload);
+      if (post.block) {
+        result.ok = false;
+        if (!post.reason.isEmpty()) result.output = post.reason;
+      } else if (!post.additionalContext.isEmpty()) {
+        result.output += QStringLiteral("\n[hook context] ") + post.additionalContext;
+      }
+    }
     if (result.data.contains(QStringLiteral("change"))) {
       const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
       QJsonObject extra{{QStringLiteral("source"), QStringLiteral("agent")}};
@@ -501,6 +546,40 @@ bool AgentLoop::beginTurn(const Request &request)
     }
   }
 
+  // Command hooks (Claude dialect): SessionStart once per session, then
+  // UserPromptSubmit for direct human prompts. Blocking stops the turn
+  // before the prompt is stored; added context rides the instruction
+  // notices into the first built request.
+  if (!request.isGoalRound && !request.isRetry && !request.taskResult && request.depth == 0) {
+    const QString ws =
+        session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    if (!hookStartedSessions_.contains(session->id)) {
+      hookStartedSessions_.insert(session->id);
+      QJsonObject payload = hookBasePayload(session->id, ws);
+      payload[QStringLiteral("source")] = QStringLiteral("startup");
+      const HookDecision started =
+          runSessionHooks(session->id, ws, QStringLiteral("SessionStart"), QString(), payload);
+      if (!started.additionalContext.isEmpty()) {
+        pendingInstructionNotices_[session->id].append(started.additionalContext);
+      }
+    }
+    QJsonObject payload = hookBasePayload(session->id, ws);
+    payload[QStringLiteral("prompt")] = request.content;
+    const HookDecision submitted = runSessionHooks(session->id, ws,
+                                                   QStringLiteral("UserPromptSubmit"),
+                                                   QString(), payload);
+    if (submitted.block) {
+      emit turnFailed(session->id, request.requestId,
+                      submitted.reason.isEmpty() ? QStringLiteral("Prompt blocked by a hook")
+                                                 : submitted.reason,
+                      false);
+      return false;
+    }
+    if (!submitted.additionalContext.isEmpty()) {
+      pendingInstructionNotices_[session->id].append(submitted.additionalContext);
+    }
+  }
+
   if (!request.isGoalRound) {
     if (request.isRetry) {
       int lastUser = -1;
@@ -581,13 +660,13 @@ bool AgentLoop::beginTurn(const Request &request)
   emit assistantStarted(turn->sessionId, turn->requestId, turn->messageId);
   emit sessionChanged(turn->sessionId);
 
-  // CLI engines run their own file tools, so the app never sees each write:
-  // snapshot the workspace first and diff afterwards (main.js
-  // trackEngineChanges / recordEngineChanges).
-  const QString engineId = settings_->agentEngine;
-  const bool trackChanges = engineId == QStringLiteral("claude") || engineId == QStringLiteral("opencode")
-      || engineId == QStringLiteral("antigravity") || engineId == QStringLiteral("cli");
-  if (trackChanges) {
+  // Snapshot the workspace first and diff afterwards (main.js
+  // trackEngineChanges / recordEngineChanges; DSH workspace-changes):
+  // CLI engines run their own file tools, and even the local loop's
+  // shell commands can edit files the file tools never see. The
+  // turn-end diff merges both into one turn-level changes card
+  // (addChange dedupes by path, keeping turn-start -> turn-end content).
+  {
     const QString root = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
     auto *watcher = new QFutureWatcher<WorkspaceSnapshot>(this);
     connect(watcher, &QFutureWatcher<WorkspaceSnapshot>::finished, this, [this, watcher, turn] {
@@ -600,9 +679,6 @@ bool AgentLoop::beginTurn(const Request &request)
     watcher->setFuture(QtConcurrent::run([root] { return WorkspaceService(root).snapshot(); }));
     return true;
   }
-
-  runModel(turn);
-  return true;
 }
 
 void AgentLoop::recordEngineChanges(const std::shared_ptr<Turn> &turn)
@@ -1656,6 +1732,8 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
 
   ToolContext context;
   context.workspaceRoot = session->workspace;
+  context.observations = observationsFor(turn->sessionId);
+  context.readBeforeEdit = settings_->readBeforeEdit;
   context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
   context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
   context.allowCommands = settings_->permissionCommands || approvedOnce
@@ -1761,14 +1839,79 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     }
   }
 
+  // PreToolUse hooks: block outright, or escalate to the approval panel.
+  // Skipped when this exact call was just user-approved (would re-ask).
+  if (!approvedOnce) {
+    const QString ws =
+        session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    QJsonObject payload = hookBasePayload(turn->sessionId, ws);
+    payload[QStringLiteral("tool_name")] = name;
+    payload[QStringLiteral("tool_input")] = input;
+    const HookDecision pre = runSessionHooks(turn->sessionId, ws, QStringLiteral("PreToolUse"),
+                                             name, payload);
+    if (pre.block || pre.ask) {
+      ToolCall &call = turn->message.toolCalls[index];
+      if (pre.block) {
+        call.status = QStringLiteral("failed");
+        call.output = pre.reason.isEmpty() ? QStringLiteral("Blocked by a PreToolUse hook")
+                                           : pre.reason;
+        call.finishedAt = nowMs();
+        emit toolFinished(turn->requestId, call);
+        persistAssistant(turn);
+        executeNextTool(turn);
+        return;
+      }
+      QString kind = permissionKindForTool(name);
+      if (kind.isEmpty()) {
+        kind = (name == QStringLiteral("write_file") || name == QStringLiteral("edit_file"))
+                   ? QStringLiteral("write")
+                   : QStringLiteral("read");
+      }
+      PendingApproval pending;
+      pending.sessionId = turn->sessionId;
+      pending.kind = kind;
+      pending.turn = turn;
+      pending.index = index;
+      pendingApprovals_.insert(call.id, pending);
+      emit approvalRequested(turn->sessionId, call.id, kind,
+                             pre.reason.isEmpty() ? name
+                                                  : name + QLatin1String(": ") + pre.reason.left(160));
+      return;
+    }
+    if (!pre.additionalContext.isEmpty()) {
+      pendingInstructionNotices_[turn->sessionId].append(pre.additionalContext);
+    }
+  }
+
   // Tools coming from an external MCP server are asynchronous: the result
   // arrives on the manager's signal instead of the thread pool.
   if (mcp_ && mcp_->knows(name)) {
-    mcp_->callTool(name, input, [this, turn, index](const QString &output, bool ok) {
+    mcp_->callTool(name, input, [this, turn, index](const QString &outputIn, bool okIn) {
+      QString output = outputIn;
+      bool ok = okIn;
       if (turn->finalized) return;
       if (turn->cancelled->load()) {
         failTurn(turn, QStringLiteral("Stopped"), true);
         return;
+      }
+      {
+        const ToolCall &callRef = turn->message.toolCalls[index];
+        const Session *sess = store_->find(turn->sessionId);
+        const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
+                                                              : paths::defaultWorkspace();
+        QJsonObject payload = hookBasePayload(turn->sessionId, ws);
+        payload[QStringLiteral("tool_name")] = callRef.name;
+        payload[QStringLiteral("tool_input")] = callRef.input;
+        payload[QStringLiteral("tool_response")] = output;
+        const HookDecision post = runSessionHooks(turn->sessionId, ws,
+                                                  QStringLiteral("PostToolUse"), callRef.name,
+                                                  payload);
+        if (post.block) {
+          ok = false;
+          if (!post.reason.isEmpty()) output = post.reason;
+        } else if (!post.additionalContext.isEmpty()) {
+          output += QStringLiteral("\n[hook context] ") + post.additionalContext;
+        }
       }
       if (index < turn->message.toolCalls.size()) {
         ToolCall &call = turn->message.toolCalls[index];
@@ -1786,13 +1929,30 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   }
 
   auto *watcher = new QFutureWatcher<ToolResult>(this);
-  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, turn, index] {
-    const ToolResult result = watcher->result();
+  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, turn, index, name, input] {
+    ToolResult result = watcher->result();
     watcher->deleteLater();
     if (turn->finalized) return;
     if (turn->cancelled->load()) {
       failTurn(turn, QStringLiteral("Stopped"), true);
       return;
+    }
+    {
+      const Session *sess = store_->find(turn->sessionId);
+      const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
+                                                            : paths::defaultWorkspace();
+      QJsonObject payload = hookBasePayload(turn->sessionId, ws);
+      payload[QStringLiteral("tool_name")] = name;
+      payload[QStringLiteral("tool_input")] = input;
+      payload[QStringLiteral("tool_response")] = result.output;
+      const HookDecision post = runSessionHooks(turn->sessionId, ws,
+                                                QStringLiteral("PostToolUse"), name, payload);
+      if (post.block) {
+        result.ok = false;
+        if (!post.reason.isEmpty()) result.output = post.reason;
+      } else if (!post.additionalContext.isEmpty()) {
+        result.output += QStringLiteral("\n[hook context] ") + post.additionalContext;
+      }
     }
     if (index < turn->message.toolCalls.size()) {
       ToolCall &call = turn->message.toolCalls[index];
@@ -1800,6 +1960,15 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       call.output = result.output;
       call.finishedAt = nowMs();
       if (result.ok) turn->successfulTools += 1;
+      if (result.ok && (name == QStringLiteral("read_file") || name == QStringLiteral("write_file")
+                        || name == QStringLiteral("edit_file"))) {
+        if (const Session *sess = store_->find(turn->sessionId)) {
+          noteInstructionTouch(turn->sessionId,
+                               sess->workspace.isEmpty() ? paths::defaultWorkspace()
+                                                         : sess->workspace,
+                               input.value(QStringLiteral("path")).toString());
+        }
+      }
       noteToolCallRepeat(turn, call);
       if (result.data.contains(QStringLiteral("change"))) {
         const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
@@ -2632,6 +2801,94 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
   }
 }
 
+const QVector<HookSpec> &AgentLoop::hooksFor(const QString &sessionId, const QString &workspaceRoot)
+{
+  auto it = hooksBySession_.find(sessionId);
+  if (it == hooksBySession_.end()) {
+    it = hooksBySession_.insert(sessionId, loadHooks(workspaceRoot));
+  }
+  return it.value();
+}
+
+QJsonObject AgentLoop::hookBasePayload(const QString &sessionId, const QString &workspaceRoot) const
+{
+  return QJsonObject{{QStringLiteral("session_id"), sessionId},
+                     {QStringLiteral("cwd"), workspaceRoot},
+                     {QStringLiteral("transcript_path"), QString()}};
+}
+
+HookDecision AgentLoop::runSessionHooks(const QString &sessionId, const QString &workspaceRoot,
+                                        const QString &event, const QString &matcherName,
+                                        const QJsonObject &payload)
+{
+  const QVector<HookSpec> &hooks = hooksFor(sessionId, workspaceRoot);
+  if (hooks.isEmpty()) return {};
+  const HookDecision decision = runHooks(hooks, event, matcherName, payload);
+  if (decision.block || decision.ask) {
+    logInfo(QStringLiteral("hook %1 session %2: %3")
+                .arg(event, sessionId.left(8),
+                     decision.block ? QStringLiteral("blocked") : QStringLiteral("ask"))
+                .arg(decision.reason.left(160)));
+  }
+  return decision;
+}
+
+std::shared_ptr<FsObservations> AgentLoop::observationsFor(const QString &sessionId)
+{
+  auto it = fsObservations_.find(sessionId);
+  if (it != fsObservations_.end()) return it.value();
+  auto store = std::make_shared<FsObservations>();
+  fsObservations_.insert(sessionId, store);
+  return store;
+}
+
+void AgentLoop::seedInstructionDigests(const QString &sessionId, const QString &workspaceRoot) const
+{
+  if (instructionDigests_.contains(sessionId)) return;
+  QHash<QString, QString> known;
+  for (const InstructionFile &file : discoverInstructions(workspaceRoot).files) {
+    known.insert(file.path, file.digest);
+  }
+  instructionDigests_.insert(sessionId, known);
+}
+
+QStringList AgentLoop::drainInstructionNotices(const QString &sessionId,
+                                               const QString &workspaceRoot) const
+{
+  if (!settings_->workspaceInstructions) return {};
+  seedInstructionDigests(sessionId, workspaceRoot);
+  return pendingInstructionNotices_.take(sessionId);
+}
+
+void AgentLoop::noteInstructionTouch(const QString &sessionId, const QString &workspaceRoot,
+                                     const QString &filePath) const
+{
+  if (!settings_->workspaceInstructions || filePath.isEmpty()) return;
+  seedInstructionDigests(sessionId, workspaceRoot);
+  const QString cleanWorkspace = QDir::cleanPath(workspaceRoot);
+  const QString absolute =
+      QDir::cleanPath(QDir::isAbsolutePath(filePath) ? filePath
+                                                           : QDir(cleanWorkspace).filePath(filePath));
+  if (!absolute.startsWith(cleanWorkspace + QLatin1Char('/'))) return;
+  QHash<QString, QString> &known = instructionDigests_[sessionId];
+  const QString dir = QFileInfo(absolute).absolutePath();
+  for (const InstructionFile &file : nestedInstructions(cleanWorkspace, dir)) {
+    if (known.value(file.path) == file.digest) continue;
+    known.insert(file.path, file.digest);
+    InstructionChain single;
+    single.files.append(file);
+    pendingInstructionNotices_[sessionId].append(renderInstructions(single));
+  }
+  // Removals: previously injected nested files that no longer exist.
+  const QStringList knownPaths = known.keys();
+  for (const QString &path : knownPaths) {
+    if (!path.startsWith(cleanWorkspace + QLatin1Char('/'))) continue;
+    if (QFileInfo::exists(path)) continue;
+    known.remove(path);
+    pendingInstructionNotices_[sessionId].append(renderInstructionRemoval(path));
+  }
+}
+
 QString AgentLoop::systemPrompt(const Session &session) const
 {
   // chat.js systemPrompt(settings), line for line.
@@ -2658,6 +2915,11 @@ QString AgentLoop::systemPrompt(const Session &session) const
   const QString skillsSection = skillsPromptSection(
       discoverSkills(session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace));
   if (!skillsSection.isEmpty()) lines.append(skillsSection);
+  if (settings_->workspaceInstructions) {
+    const QString instructions = renderInstructions(discoverInstructions(
+        session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace));
+    if (!instructions.isEmpty()) lines.append(instructions);
+  }
   QStringList kept;
   for (const QString &line : lines) {
     if (!line.isEmpty()) kept.append(line);
@@ -2679,6 +2941,15 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
 
   QVector<ChatTurnMessage> out;
   out.append(ChatTurnMessage{QStringLiteral("system"), systemPrompt(session), {}, {}, {}, {}});
+  {
+    // Nested instruction notices queued since the last request (agent
+    // descended into a directory with its own AGENTS.md, or one changed).
+    const QString ws =
+        session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+    for (const QString &notice : drainInstructionNotices(session.id, ws)) {
+      out.append(ChatTurnMessage{QStringLiteral("user"), notice, {}, {}, {}, {}});
+    }
+  }
   {
     // main.js buildContext + chat.js outboundMessages context cap.
     const QString root = session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
