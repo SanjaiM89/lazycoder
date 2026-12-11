@@ -124,6 +124,18 @@ struct AgentLoop::Turn {
   QString pendingReminder; // repeat-tool reminder for the next model round
   QString childRequestId; // running `task` delegation, if any
   QString childSessionId;
+  // Watchers for the running child turn. Stored so they can be
+  // disconnected on match/finalize - otherwise every task call would
+  // retain this Turn (and its lambdas) for the app's lifetime.
+  QMetaObject::Connection childFinishedConn;
+  QMetaObject::Connection childFailedConn;
+  void disconnectChildWatchers()
+  {
+    if (childFinishedConn) QObject::disconnect(childFinishedConn);
+    if (childFailedConn) QObject::disconnect(childFailedConn);
+    childFinishedConn = {};
+    childFailedConn = {};
+  }
   std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
   ChatClient *client = nullptr;
   std::unique_ptr<GoalMarkerGate> gate;
@@ -271,6 +283,10 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
   context.workspaceRoot = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
   context.observations = observationsFor(sessionId);
   context.readBeforeEdit = settings_->readBeforeEdit;
+  for (auto it = settings_->formatCommands.constBegin(); it != settings_->formatCommands.constEnd(); ++it) {
+    context.formatCommands.insert(it.key().toLower().remove(QLatin1Char('*')), it.value().toString());
+  }
+  context.diagnoseCommands = settings_->diagnoseCommands;
   context.allowRead = settings_->permissionRead;
   context.allowWrite = settings_->permissionWrite;
   context.allowCommands = settings_->permissionCommands;
@@ -666,8 +682,24 @@ bool AgentLoop::beginTurn(const Request &request)
   // shell commands can edit files the file tools never see. The
   // turn-end diff merges both into one turn-level changes card
   // (addChange dedupes by path, keeping turn-start -> turn-end content).
-  {
-    const QString root = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+  // Skipped when another turn is already running in the same workspace
+  // (parallel subagents): concurrent snapshots would misattribute each
+  // other's edits, and tool-recorded changes still land correctly.
+  const QString root = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+  bool concurrentSameWorkspace = false;
+  for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
+    const auto &other = it.value();
+    if (other->finalized || other->requestId == turn->requestId) continue;
+    const Session *otherSession = store_->find(other->sessionId);
+    const QString otherRoot = otherSession && !otherSession->workspace.isEmpty()
+                                  ? otherSession->workspace
+                                  : paths::defaultWorkspace();
+    if (otherRoot == root) {
+      concurrentSameWorkspace = true;
+      break;
+    }
+  }
+  if (!concurrentSameWorkspace) {
     auto *watcher = new QFutureWatcher<WorkspaceSnapshot>(this);
     connect(watcher, &QFutureWatcher<WorkspaceSnapshot>::finished, this, [this, watcher, turn] {
       turn->snapshot = watcher->result();
@@ -679,6 +711,8 @@ bool AgentLoop::beginTurn(const Request &request)
     watcher->setFuture(QtConcurrent::run([root] { return WorkspaceService(root).snapshot(); }));
     return true;
   }
+  runModel(turn);
+  return true;
 }
 
 void AgentLoop::recordEngineChanges(const std::shared_ptr<Turn> &turn)
@@ -1734,6 +1768,10 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   context.workspaceRoot = session->workspace;
   context.observations = observationsFor(turn->sessionId);
   context.readBeforeEdit = settings_->readBeforeEdit;
+  for (auto it = settings_->formatCommands.constBegin(); it != settings_->formatCommands.constEnd(); ++it) {
+    context.formatCommands.insert(it.key().toLower().remove(QLatin1Char('*')), it.value().toString());
+  }
+  context.diagnoseCommands = settings_->diagnoseCommands;
   context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
   context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
   context.allowCommands = settings_->permissionCommands || approvedOnce
@@ -2200,6 +2238,35 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
     return fail(QStringLiteral("Subagent depth limit reached (%1). This subagent cannot delegate further.")
                     .arg(settings_->subagentDepth));
   }
+  {
+    // Per-tree live-child cap (DSH ActivationPool): bound simultaneous
+    // delegations under one root task so a fan-out cannot run away.
+    // Resuming the already-running child itself consumes no new slot.
+    const auto rootOf = [this](QString sid) {
+      QSet<QString> seen;
+      while (true) {
+        const Session *s = store_->find(sid);
+        if (!s) return sid;
+        const QString parent = s->extra.value(QStringLiteral("subagentParent")).toString();
+        if (parent.isEmpty() || seen.contains(sid)) return sid;
+        seen.insert(sid);
+        sid = parent;
+      }
+    };
+    const QString root = rootOf(turn->sessionId);
+    int live = 0;
+    for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
+      const auto &other = it.value();
+      if (other->finalized || other->depth == 0) continue;
+      if (!resumeId.isEmpty() && other->sessionId == resumeId) continue;
+      if (rootOf(other->sessionId) == root) ++live;
+    }
+    if (live >= settings_->maxLiveSubagents) {
+      return fail(QStringLiteral("Live subagent limit reached (%1 running in this task tree). "
+                                 "Wait for one to finish before delegating more.")
+                      .arg(settings_->maxLiveSubagents));
+    }
+  }
   const bool background = input.value(QStringLiteral("background")).toBool(false);
   if (prompt.isEmpty()) return fail(QStringLiteral("task requires a non-empty prompt."));
 
@@ -2253,16 +2320,21 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
     // as a follow-up turn in the parent session (Kilo background tasks).
     backgroundTasks_.insert(childRequestId,
                             BackgroundTask{turn->sessionId, childSessionId, description, turn->model, turn->depth});
-    connect(this, &AgentLoop::turnFinished, this,
-            [this, childRequestId](const QString &, const QString &requestId) {
-              if (requestId == childRequestId) deliverBackgroundResult(childRequestId, true, QString());
-            });
-    connect(this, &AgentLoop::turnFailed, this,
-            [this, childRequestId](const QString &, const QString &requestId, const QString &message, bool) {
-              if (requestId == childRequestId) deliverBackgroundResult(childRequestId, false, message);
-            });
+    BackgroundTask &stored = backgroundTasks_[childRequestId];
+    stored.finishedConn = connect(this, &AgentLoop::turnFinished, this,
+                                  [this, childRequestId](const QString &, const QString &requestId) {
+                                    if (requestId == childRequestId)
+                                      deliverBackgroundResult(childRequestId, true, QString());
+                                  });
+    stored.failedConn = connect(this, &AgentLoop::turnFailed, this,
+                                [this, childRequestId](const QString &, const QString &requestId, const QString &message, bool) {
+                                  if (requestId == childRequestId)
+                                    deliverBackgroundResult(childRequestId, false, message);
+                                });
     if (!startChild()) {
-      backgroundTasks_.remove(childRequestId);
+      const BackgroundTask failed = backgroundTasks_.take(childRequestId);
+      disconnect(failed.finishedConn);
+      disconnect(failed.failedConn);
       turn->childRequestId.clear();
       return fail(QStringLiteral("Could not start the subagent turn."));
     }
@@ -2272,8 +2344,9 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
                        .arg(childSessionId));
     return;
   }
-  connect(this, &AgentLoop::turnFinished, this, [this, turn, index, childRequestId](const QString &, const QString &requestId) {
+  turn->childFinishedConn = connect(this, &AgentLoop::turnFinished, this, [this, turn, index, childRequestId](const QString &, const QString &requestId) {
     if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
+    turn->disconnectChildWatchers();
     turn->childRequestId.clear();
     if (turn->finalized) return;
     Session *childSession = store_->find(turn->childSessionId);
@@ -2291,9 +2364,10 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
                    text.left(12000) + QStringLiteral("\n[task_id: %1 - pass it as task_id to continue this subagent]")
                        .arg(turn->childSessionId));
   });
-  connect(this, &AgentLoop::turnFailed, this,
+  turn->childFailedConn = connect(this, &AgentLoop::turnFailed, this,
           [this, turn, index, childRequestId](const QString &, const QString &requestId, const QString &message, bool) {
             if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
+            turn->disconnectChildWatchers();
             turn->childRequestId.clear();
             if (turn->finalized) return;
             finishTaskTool(turn, index, false,
@@ -2302,6 +2376,7 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
           });
 
   if (!startChild()) {
+    turn->disconnectChildWatchers();
     turn->childRequestId.clear();
     fail(QStringLiteral("Could not start the subagent turn."));
   }
@@ -2313,6 +2388,8 @@ void AgentLoop::deliverBackgroundResult(const QString &childRequestId, bool ok, 
   if (it == backgroundTasks_.end()) return; // cancelled by the user meanwhile
   const BackgroundTask task = it.value();
   backgroundTasks_.erase(it);
+  disconnect(task.finishedConn);
+  disconnect(task.failedConn);
 
   Session *parent = store_->find(task.parentSessionId);
   if (!parent) return;
@@ -2672,6 +2749,7 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
     turn->acp->deleteLater();
     turn->acp = nullptr;
   }
+  turn->disconnectChildWatchers();
   turns_.remove(turn->requestId);
   emit turnFinished(turn->sessionId, turn->requestId);
   emit sessionChanged(turn->sessionId);
@@ -2700,6 +2778,7 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   // DSH: an agent error disarms automatic continuation (phase stays active;
   // the user rearms by speaking again or via /goal resume).
   armedGoals_.remove(turn->sessionId);
+  turn->disconnectChildWatchers();
   dismissPendingQuestions(turn->sessionId);
   dismissPendingApprovals(turn->sessionId);
   dismissPendingPlans(turn->sessionId);
@@ -2919,12 +2998,24 @@ QString AgentLoop::systemPrompt(const Session &session) const
         "You are in Plan mode: read-only exploration only. Use todo_write to record the plan steps, "
         "then exit_plan with the full markdown plan when ready. Do not edit files or run mutating commands."));
   }
-  const QString skillsSection = skillsPromptSection(
-      discoverSkills(session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace));
-  if (!skillsSection.isEmpty()) lines.append(skillsSection);
+  const QString wsRoot =
+      session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+  {
+    const QString fp = skillsFingerprint(wsRoot);
+    if (!skillsCache_.contains(wsRoot) || skillsFps_.value(wsRoot) != fp) {
+      skillsCache_[wsRoot] = discoverSkills(wsRoot);
+      skillsFps_[wsRoot] = fp;
+    }
+    const QString skillsSection = skillsPromptSection(skillsCache_.value(wsRoot));
+    if (!skillsSection.isEmpty()) lines.append(skillsSection);
+  }
   if (settings_->workspaceInstructions) {
-    const QString instructions = renderInstructions(discoverInstructions(
-        session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace));
+    const QString fp = instructionFingerprint(wsRoot);
+    if (!instructionCache_.contains(wsRoot) || instructionFps_.value(wsRoot) != fp) {
+      instructionCache_[wsRoot] = discoverInstructions(wsRoot);
+      instructionFps_[wsRoot] = fp;
+    }
+    const QString instructions = renderInstructions(instructionCache_.value(wsRoot));
     if (!instructions.isEmpty()) lines.append(instructions);
   }
   QStringList kept;

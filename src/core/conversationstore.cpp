@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 
@@ -297,7 +298,19 @@ Session Session::fromJson(const QJsonObject &obj)
     for (ToolCall &call : message.toolCalls) {
       if (call.status == QStringLiteral("running")) {
         call.status = QStringLiteral("failed");
-        if (call.output.isEmpty()) call.output = QStringLiteral("Tool call was interrupted when the application closed.");
+        if (call.output.isEmpty()) {
+          // DSH repair semantics: read-only calls may have run harmlessly;
+          // mutating calls have unknown outcome - verify before retrying.
+          static const QSet<QString> readOnlyTools{
+              QStringLiteral("read_file"), QStringLiteral("read"), QStringLiteral("list_files"),
+              QStringLiteral("list_directory"), QStringLiteral("glob_files"), QStringLiteral("glob"),
+              QStringLiteral("search_files"), QStringLiteral("grep")};
+          call.output = readOnlyTools.contains(call.name)
+              ? QStringLiteral("Tool call was interrupted when the application closed. "
+                               "It only read data, so it is safe to retry.")
+              : QStringLiteral("Tool outcome unknown: the application closed while this call may "
+                               "have run. Verify the current state before retrying side effects.");
+        }
         if (!call.finishedAt) call.finishedAt = nowMs();
       }
     }

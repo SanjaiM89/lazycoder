@@ -93,6 +93,7 @@ private slots:
     QVERIFY(session.messages.first().canContinue);
     QVERIFY(!session.messages.first().error.isEmpty());
     QCOMPARE(session.messages.first().toolCalls.first().status, QStringLiteral("failed"));
+    QVERIFY(session.messages.first().toolCalls.first().output.contains(QStringLiteral("safe to retry")));
   }
 
   void trimsHistoryInWholeTurns()
