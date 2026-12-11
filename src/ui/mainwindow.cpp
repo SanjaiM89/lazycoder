@@ -5466,6 +5466,7 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
   QMenu menu(this);
   QAction *pin = menu.addAction(session->pinned ? QStringLiteral("Unpin task") : QStringLiteral("Pin task"));
   QAction *rename = menu.addAction(QStringLiteral("Rename task…"));
+  QAction *fork = menu.addAction(QStringLiteral("Fork task"));
   QAction *copy = menu.addAction(QStringLiteral("Copy transcript"));
   menu.addSeparator();
   QAction *subagents = nullptr;
@@ -5494,6 +5495,13 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     store_->save();
     refreshTask();
     refreshSidebar();
+  } else if (chosen == fork) {
+    if (Session *created = store_->forkSession(sessionId)) {
+      refreshSidebar();
+      toast(QStringLiteral("Forked task created: %1").arg(created->title));
+    } else {
+      toast(QStringLiteral("Could not fork this task"), true);
+    }
   } else if (chosen == copy) {
     QApplication::clipboard()->setText(transcriptMarkdown(*session));
     toast(QStringLiteral("Transcript copied"));
