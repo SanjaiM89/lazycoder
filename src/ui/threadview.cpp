@@ -796,6 +796,9 @@ public:
     layout->setSpacing(0);
 
     const bool failed = toolCallFailed(call);
+    subagentSessionId_ = call.name == QStringLiteral("task")
+                             ? call.extra.value(QStringLiteral("subagentSessionId")).toString()
+                             : QString();
 
     head_ = new QWidget(this);
     head_->installEventFilter(this);
@@ -934,9 +937,12 @@ public:
       detailsBody_ = bodyHost;
     }
 
-    const bool expandable = diffSection_ || detailsBody_;
+    // Subagent rows open the child thread (T3) instead of expanding.
+    const bool expandable =
+        subagentSessionId_.isEmpty() && (diffSection_ || detailsBody_);
     chevron_->setVisible(expandable);
-    head_->setCursor(expandable ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    head_->setCursor(expandable || !subagentSessionId_.isEmpty() ? Qt::PointingHandCursor
+                                                                 : Qt::ArrowCursor);
   }
 
 protected:
@@ -954,6 +960,15 @@ protected:
       label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
     }
     if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
+      if (!subagentSessionId_.isEmpty()) {
+        for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+          if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
+            emit threadView->openSubagentRequested(subagentSessionId_);
+            break;
+          }
+        }
+        return true;
+      }
       togglePanels();
       return true;
     }
@@ -977,6 +992,7 @@ private:
   QLabel *label_ = nullptr;
   QLabel *chevron_ = nullptr;
   QString labelFull_;
+  QString subagentSessionId_;
   QWidget *diffSection_ = nullptr;
   ToolBodyView *diffBody_ = nullptr;
   QWidget *detailsBody_ = nullptr;
@@ -1797,6 +1813,9 @@ public:
     footer_->onRetry = [this] { if (onRetry) onRetry(); };
 
     thinking_ = new ThinkingPanel(this);
+    thinking_->onOpenSubagent = [this](const QString &childId) {
+      if (onOpenSubagent) onOpenSubagent(childId);
+    };
     thinking_->hide();
     body_ = new MarkdownView(this);
     body_->hide();
@@ -1818,6 +1837,7 @@ public:
   std::function<void(const QString &)> onOpenChange;
   std::function<void()> onUndo;
   std::function<void(const QString &)> onReview;
+  std::function<void(const QString &)> onOpenSubagent;
 
   void setMessage(const Message &message)
   {
@@ -2229,6 +2249,7 @@ void ThreadView::addAssistantMessage(const Message &message)
   view->onOpenChange = [this](const QString &path) { emit openChangeRequested(path); };
   view->onReview = [this](const QString &path) { emit reviewRequested(path); };
   view->onUndo = [this] { emit undoRequested(); };
+  view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
   view->setMessage(message);
   layout_->insertWidget(layout_->count() - 1, view);
 }
@@ -2249,6 +2270,7 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   view->onOpenChange = [this](const QString &path) { emit openChangeRequested(path); };
   view->onReview = [this](const QString &path) { emit reviewRequested(path); };
   view->onUndo = [this] { emit undoRequested(); };
+  view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
     view->setStreaming(*live);
     layout_->insertWidget(layout_->count() - 1, view);
     live_.insert(live->requestId, view);
@@ -2265,6 +2287,7 @@ void ThreadView::beginAssistant(const QString &requestId, const QString &)
   view->onOpenChange = [this](const QString &path) { emit openChangeRequested(path); };
   view->onReview = [this](const QString &path) { emit reviewRequested(path); };
   view->onUndo = [this] { emit undoRequested(); };
+  view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
   view->begin();
   layout_->insertWidget(layout_->count() - 1, view);
   live_.insert(requestId, view);
