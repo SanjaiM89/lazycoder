@@ -1127,6 +1127,8 @@ protected:
 // capped at max-h-64 (256px), with no card fill behind it.
 class ThinkingPanel::ToolStep : public QWidget {
 public:
+  std::function<void(const QString &)> onOpenSubagent;
+
   explicit ToolStep(QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -1135,7 +1137,15 @@ public:
     layout->setSpacing(0);
 
     head_ = new WorkLogHeadWidget(this);
-    head_->onClick = [this] { toggle(); };
+    head_->onClick = [this] {
+      // Subagent rows open the child thread (T3) instead of expanding.
+      const QString subId = call_.extra.value(QStringLiteral("subagentSessionId")).toString();
+      if (call_.name == QStringLiteral("task") && !subId.isEmpty() && onOpenSubagent) {
+        onOpenSubagent(subId);
+        return;
+      }
+      toggle();
+    };
     layout->addWidget(head_);
 
     body_ = new QPlainTextEdit(this);
@@ -1204,7 +1214,8 @@ public:
     head_->setIcon(toolKindIcon(call.name));
     refreshHead();
     const QString signature = call.status + QLatin1Char('|') + QString::number(call.output.size())
-        + QLatin1Char('|') + QString::number(QJsonDocument(call.input).toJson().size());
+        + QLatin1Char('|') + QString::number(QJsonDocument(call.input).toJson().size())
+        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentSessionId")).toString();
     if (signature == signature_) return;
     signature_ = signature;
     rebuildBody();
@@ -1495,6 +1506,9 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       auto node = toolNodes_.find(key);
       if (node == toolNodes_.end()) {
         auto *step = new ToolStep(stepsHost_);
+        step->onOpenSubagent = [this](const QString &childId) {
+          if (onOpenSubagent) onOpenSubagent(childId);
+        };
         fadeIn(step, 180);
         toolNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
