@@ -737,6 +737,47 @@ private:
   int lastWidth_ = -1;
 };
 
+// Terminal prompt lines for a command call: optional `cd` line plus the
+// `$ command` line. Empty when the call is not a shell tool.
+QString commandPromptText(const ToolCall &call)
+{
+  if (toolActionKind(call.name) != ToolAction::Command) return {};
+  const QString command = call.input.value(QStringLiteral("command")).toString().trimmed();
+  if (command.isEmpty()) return {};
+  QString cwd = call.input.value(QStringLiteral("workdir")).toString().trimmed();
+  if (cwd.isEmpty()) cwd = call.input.value(QStringLiteral("cwd")).toString().trimmed();
+  QString text;
+  if (!cwd.isEmpty()) text = QStringLiteral("$ cd ") + cwd + QLatin1Char('\n');
+  text += QStringLiteral("$ ") + command;
+  return text;
+}
+
+// Terminal-style inset panel for command output: prompt line over the
+// output body, so it reads as a terminal session, not loose text.
+class TerminalPanel : public QWidget {
+public:
+  explicit TerminalPanel(bool failed, QWidget *parent = nullptr)
+      : QWidget(parent), failed_(failed)
+  {
+    setAutoFillBackground(false);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setBrush(t.bgSubtle);
+    painter.setPen(QPen(failed_ ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+  }
+
+private:
+  bool failed_ = false;
+};
+
 
 
 // ---------------------------------------------------------------- final rows
@@ -864,8 +905,29 @@ public:
         view->setLines(text.split(QLatin1Char('\n')));
         bodyLayout->addWidget(view);
       };
-      if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText);
-      if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText);
+      const QString promptText = commandPromptText(call);
+      if (!promptText.isEmpty()) {
+        // Command calls render as a terminal panel (prompt + output)
+        // instead of Arguments/Output dumps.
+        auto *panel = new TerminalPanel(failed, bodyHost);
+        auto *panelLayout = new QVBoxLayout(panel);
+        panelLayout->setContentsMargins(10, 7, 10, 7);
+        panelLayout->setSpacing(4);
+        auto *prompt = makeTextLabel(promptText, 11, theme().textPrimary, panel);
+        prompt->setFont(codeFont(11));
+        prompt->setWordWrap(true);
+        prompt->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        prompt->setToolTip(promptText);
+        panelLayout->addWidget(prompt);
+        auto *view = new ToolBodyView(false, panel);
+        view->setMaxHeight(100000); // command output shows in full
+        view->setLines(outputText.split(QLatin1Char('\n')));
+        panelLayout->addWidget(view);
+        bodyLayout->addWidget(panel);
+      } else {
+        if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText);
+        if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText);
+      }
       bodyHost->hide();
       sectionLayout->addWidget(bodyHost);
       layout->addWidget(section);
