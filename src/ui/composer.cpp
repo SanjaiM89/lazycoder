@@ -70,7 +70,7 @@ protected:
   }
 };
 
-// Agent / Ask segmented switch.
+// Agent / Plan / Ask segmented switch.
 class ModeSwitch : public QWidget {
 public:
   explicit ModeSwitch(QWidget *parent = nullptr) : QWidget(parent)
@@ -94,8 +94,10 @@ public:
   QSize sizeHint() const override
   {
     const QFontMetrics metrics(uiFont(10.5, QFont::Medium));
-    const int width = 2 * (qMax(metrics.horizontalAdvance(QStringLiteral("Agent")),
-                               metrics.horizontalAdvance(QStringLiteral("Ask"))) + 14) + 6;
+    int width = 6;
+    for (const char *label : {"Agent", "Plan", "Ask"}) {
+      width += metrics.horizontalAdvance(QLatin1String(label)) + 14;
+    }
     return QSize(width, 24);
   }
 
@@ -110,28 +112,31 @@ protected:
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
 
     const QRectF inner = rect().adjusted(2, 2, -2, -2);
-    const qreal half = inner.width() / 2;
-    const bool agent = mode == QStringLiteral("agent");
-    const QRectF active = agent ? QRectF(inner.left(), inner.top(), half, inner.height())
-                               : QRectF(inner.left() + half, inner.top(), half, inner.height());
+    const qreal third = inner.width() / 3;
+    const int activeIndex = mode == QStringLiteral("plan") ? 1
+                            : mode == QStringLiteral("ask") ? 2
+                                                            : 0;
+    const QRectF active(inner.left() + activeIndex * third, inner.top(), third, inner.height());
     painter.setPen(QPen(t.borderTertiary, 1));
     painter.setBrush(t.bgContainer);
     painter.drawRoundedRect(active, 5, 5);
 
     painter.setFont(uiFont(10.5, QFont::Medium));
-    painter.setPen(agent ? t.textPrimary : (enabled ? t.textTertiary : t.textMuted));
-    painter.drawText(QRectF(inner.left(), inner.top(), half, inner.height()), Qt::AlignCenter,
-                     QStringLiteral("Agent"));
-    painter.setPen(!agent ? t.textPrimary : (enabled ? t.textTertiary : t.textMuted));
-    painter.drawText(QRectF(inner.left() + half, inner.top(), half, inner.height()), Qt::AlignCenter,
-                     QStringLiteral("Ask"));
+    const QStringList labels{QStringLiteral("Agent"), QStringLiteral("Plan"), QStringLiteral("Ask")};
+    for (int i = 0; i < labels.size(); ++i) {
+      painter.setPen(i == activeIndex ? t.textPrimary : (enabled ? t.textTertiary : t.textMuted));
+      painter.drawText(QRectF(inner.left() + i * third, inner.top(), third, inner.height()), Qt::AlignCenter,
+                       labels[i]);
+    }
   }
 
   void mousePressEvent(QMouseEvent *event) override
   {
     if (!enabled) return;
-    const QString next = event->position().x() > width() / 2.0 ? QStringLiteral("ask")
-                                                               : QStringLiteral("agent");
+    const qreal third = width() / 3.0;
+    const QString next = event->position().x() > 2 * third  ? QStringLiteral("ask")
+                         : event->position().x() > third ? QStringLiteral("plan")
+                                                         : QStringLiteral("agent");
     if (next == mode) return;
     setMode(next);
     if (onChanged) onChanged(next);
@@ -874,7 +879,7 @@ void Composer::setPlaceholder(const QString &text)
 
 void Composer::setMode(const QString &mode)
 {
-  mode_ = mode == QStringLiteral("ask") ? QStringLiteral("ask") : QStringLiteral("agent");
+  mode_ = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")) ? mode : QStringLiteral("agent");
   if (modeSwitchWidget_) static_cast<ModeSwitch *>(modeSwitchWidget_)->setMode(mode_);
 }
 
@@ -1920,7 +1925,9 @@ void Composer::updateSlashMenu()
   const QVector<SlashMenu::Entry> all{
       {QStringLiteral("/model"), QStringLiteral("Switch the model for this task")},
       {QStringLiteral("/agent"), QStringLiteral("Agent mode: explore, edit files and run commands")},
+      {QStringLiteral("/plan"), QStringLiteral("Plan mode: read-only planning, approve to execute")},
       {QStringLiteral("/ask"), QStringLiteral("Ask mode: read-only answers")},
+      {QStringLiteral("/plan"), QStringLiteral("Plan mode: explore read-only, then approve the plan")},
       {QStringLiteral("/compact"), QStringLiteral("Summarize and shrink this conversation")},
       {QStringLiteral("/uncompact"), QStringLiteral("Undo the last compaction (restore shadowed messages)")},
       {QStringLiteral("/clear"), QStringLiteral("Clear this conversation")},
@@ -1972,7 +1979,8 @@ void Composer::applyCommand(const QString &command)
     showModelPopover();
     return;
   }
-  if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")) {
+  if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
+      || command == QStringLiteral("/plan")) {
     setMode(command.mid(1));
     return;
   }

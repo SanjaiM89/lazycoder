@@ -227,6 +227,15 @@ private:
   QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
   QWidget *todoPanel_ = nullptr;     // TodoPanel (same anonymous namespace)
   void updateTodoPanel();
+  QWidget *approvalPanel_ = nullptr; // PermissionPanel (same anonymous namespace)
+  struct PendingApprovalUi {
+    QString toolCallId;
+    QString kind;
+    QString description;
+  };
+  QHash<QString, QVector<PendingApprovalUi>> approvalQueue_;
+  QString presentedApprovalId_;
+  void presentNextApproval();
   struct PendingQuestionUi {
     QString toolCallId;
     QJsonArray questions;
@@ -234,6 +243,14 @@ private:
   QHash<QString, QVector<PendingQuestionUi>> questionQueue_; // session id -> pending questions
   QString presentedQuestionId_;
   void presentNextQuestion();
+  QWidget *planPanel_ = nullptr; // PlanPanel (same anonymous namespace)
+  struct PendingPlanUi {
+    QString toolCallId;
+    QString plan;
+  };
+  QHash<QString, QVector<PendingPlanUi>> planQueue_; // session id -> pending plans
+  QString presentedPlanId_;
+  void presentNextPlan();
   QLabel *goalPhase_ = nullptr;
   QLabel *goalObjective_ = nullptr;
   IconButton *goalToggle_ = nullptr;
