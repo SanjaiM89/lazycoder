@@ -399,8 +399,11 @@ protected:
 class SlashMenu : public QWidget
 {
 public:
-  explicit SlashMenu(QWidget *parent = nullptr) : QWidget(parent)
+  explicit SlashMenu(QWidget *parent = nullptr)
+      : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint)
   {
+    // Top-level tool window like PopoverCard: a plain child widget gets
+    // clipped to the composer bounds and renders inside the input card.
     setFont(uiFont(11));
     repaintOnThemeChange(this);
   }
@@ -1932,12 +1935,19 @@ void Composer::updateSlashMenu()
     return;
   }
   slash->setEntries(filtered);
-  // Overlay directly above the input, same width, clamped inside the composer.
+  // Floating popup directly above the input (global coords, like the model
+  // popover), same width; falls back below the input when there is no room.
   slash->setFixedWidth(qMax(180, input_->width()));
-  const int y = qMax(0, input_->y() - slash->height() - 6);
-  slash->move(input_->x(), y);
+  const QPoint inputGlobal = input_->mapToGlobal(QPoint(0, 0));
+  const QRect avail = screenAvailable(inputGlobal);
+  int y = inputGlobal.y() - slash->height() - 6;
+  if (y < avail.top() + 4) y = inputGlobal.y() + input_->height() + 6;
+  const int x = qBound(avail.left() + 4, inputGlobal.x(),
+                       qMax(avail.left() + 4, avail.right() - slash->width() - 4));
+  slash->move(x, y);
   slash->show();
   slash->raise();
+  slash->activateWindow();
 }
 
 void Composer::applyCommand(const QString &command)
