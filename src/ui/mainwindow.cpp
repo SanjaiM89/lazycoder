@@ -1160,6 +1160,14 @@ public:
         later_->setEnabled(true);
       }
     });
+    connect(updater_, &Updater::installOpened, this, [this](const QString &) {
+      state_ = State::Ready;
+      status_->setText(QStringLiteral("The installer was opened with your desktop's installer. "
+                                      "Finish there, then relaunch LazyCoder."));
+      update_->setText(QStringLiteral("Installer opened"));
+      update_->setEnabled(false);
+      later_->setEnabled(true);
+    });
     connect(updater_, &Updater::installFailed, this, [this](const QString &message) {
       state_ = State::Ready;
       status_->setText(QStringLiteral("The installer is downloaded and verified."));
@@ -3691,7 +3699,8 @@ void MainWindow::checkForUpdates(bool userInitiated)
                 : product == QStringLiteral("macos") ? QStringLiteral("darwin")
                                                      : QStringLiteral("linux");
             const UpdateFile file = selectUpdateFile(manifest, platform, QSysInfo::currentCpuArchitecture());
-            auto *dialog = new UpdateDialog(updater_, manifest, decision, settings_.updateUrl, file, this);
+            const QString manifestUrl = qEnvironmentVariable("LAZYCODER_UPDATE_URL", settings_.updateUrl);
+            auto *dialog = new UpdateDialog(updater_, manifest, decision, manifestUrl, file, this);
             dialog->setAttribute(Qt::WA_DeleteOnClose);
             dialog->show();
             // Critical/forced and non-postponed updates download on their own.
@@ -3702,7 +3711,7 @@ void MainWindow::checkForUpdates(bool userInitiated)
           [this, userInitiated](const QString &message) {
             if (userInitiated) toast(message, true);
           });
-  updater_->check(settings_.updateUrl);
+  updater_->check(qEnvironmentVariable("LAZYCODER_UPDATE_URL", settings_.updateUrl));
 }
 
 const Session *MainWindow::activeSession() const
@@ -3944,6 +3953,14 @@ void MainWindow::updateComposerStats()
 void MainWindow::selectProviderModel(const QString &provider, const QString &model)
 {
   if (model.trimmed().isEmpty()) return;
+  if (provider == QStringLiteral("website")) {
+    toast(settings_.signedIn
+              ? QStringLiteral("%1 is coming soon - hosted models launch shortly.").arg(model)
+              : QStringLiteral("%1 is coming soon. Sign in at lazychat.lazyconverter.space to use hosted models when they launch.")
+                    .arg(model),
+          true);
+    return;
+  }
   if (provider == QStringLiteral("claude")) {
     settings_.agentEngine = QStringLiteral("claude");
     settings_.claudeModel = model;

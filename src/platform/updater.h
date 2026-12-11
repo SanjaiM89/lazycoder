@@ -41,6 +41,9 @@ signals:
   void downloaded(const QString &path);
   void downloadFailed(const QString &message);
   void installed();
+  // Non-.deb / unpackaged installs are handed to the desktop to open
+  // (legacy shell.openPath); no relaunch follows.
+  void installOpened(const QString &path);
   void installFailed(const QString &message);
 
 private:
