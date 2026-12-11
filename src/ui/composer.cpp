@@ -1908,6 +1908,7 @@ void Composer::updateSlashMenu()
       {QStringLiteral("/agent"), QStringLiteral("Agent mode: explore, edit files and run commands")},
       {QStringLiteral("/ask"), QStringLiteral("Ask mode: read-only answers")},
       {QStringLiteral("/compact"), QStringLiteral("Summarize and shrink this conversation")},
+      {QStringLiteral("/uncompact"), QStringLiteral("Undo the last compaction (restore shadowed messages)")},
       {QStringLiteral("/clear"), QStringLiteral("Clear this conversation")},
       {QStringLiteral("/new"), QStringLiteral("Start a new task")},
       {QStringLiteral("/goal"), QStringLiteral("Set or edit the task goal")},

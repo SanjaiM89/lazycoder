@@ -211,7 +211,9 @@ Goal Goal::fromJson(const QJsonObject &obj)
   goal.objective = obj.value(QStringLiteral("objective")).toString().left(4000);
   const QString phase = obj.value(QStringLiteral("phase")).toString();
   goal.phase = (phase == QStringLiteral("paused") || phase == QStringLiteral("blocked")
-                || phase == QStringLiteral("complete")) ? phase : QStringLiteral("active");
+                || phase == QStringLiteral("complete") || phase == QStringLiteral("waiting"))
+                   ? phase
+                   : QStringLiteral("active");
   goal.blockedReason = obj.value(QStringLiteral("blockedReason")).toString();
   goal.completionSummary = obj.value(QStringLiteral("completionSummary")).toString();
   goal.maxRounds = qBound(1, obj.value(QStringLiteral("maxRounds")).toInt(8), 50);
