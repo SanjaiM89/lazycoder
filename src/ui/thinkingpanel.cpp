@@ -121,6 +121,21 @@ QString toolArgument(const ToolCall &call)
   return toolArgumentText(call.input);
 }
 
+// Terminal prompt lines for a command call: optional `cd` line plus the
+// `$ command` line. Empty when the call is not a shell tool.
+QString commandPromptText(const ToolCall &call)
+{
+  if (!shellToolNames().contains(call.name)) return {};
+  const QString command = call.input.value(QStringLiteral("command")).toString().trimmed();
+  if (command.isEmpty()) return {};
+  QString cwd = call.input.value(QStringLiteral("workdir")).toString().trimmed();
+  if (cwd.isEmpty()) cwd = call.input.value(QStringLiteral("cwd")).toString().trimmed();
+  QString text;
+  if (!cwd.isEmpty()) text = QStringLiteral("$ cd ") + cwd + QLatin1Char('\n');
+  text += QStringLiteral("$ ") + command;
+  return text;
+}
+
 QString toolBodyText(const ToolCall &call)
 {
   const QString path = call.input.value(QStringLiteral("path")).toString();
@@ -144,9 +159,10 @@ QString toolBodyText(const ToolCall &call)
     if (lines.size() > 400) lines = lines.mid(0, 400) + QStringList{QStringLiteral("…")};
     return lines.join(QLatin1Char('\n'));
   }
-  if (call.name == QStringLiteral("run_command")) {
-    return QStringLiteral("$ ") + call.input.value(QStringLiteral("command")).toString()
-        + QLatin1Char('\n') + call.output;
+  if (shellToolNames().contains(call.name)) {
+    // The command itself is rendered as the terminal panel's prompt line;
+    // the body carries output only.
+    return call.output;
   }
   if (call.name == QStringLiteral("AskUserQuestion") || call.name == QStringLiteral("question")) {
     return formatUserQuestions(call.input, call.output);
@@ -1084,6 +1100,27 @@ int plainTextContentHeight(const QPlainTextEdit *edit)
   return int(std::ceil(visualLines * lineH));
 }
 
+// Terminal-style panel hosting a command's prompt + output. Unframed
+// (transparent) for every other tool kind, keeping the flat T3 body.
+class TerminalBodyHost : public QWidget {
+public:
+  explicit TerminalBodyHost(QWidget *parent = nullptr) : QWidget(parent) {}
+  bool framed = false;
+  bool failed = false;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    if (!framed) return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setBrush(t.bgSubtle);
+    painter.setPen(QPen(failed ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+  }
+};
+
 // ----------------------------------------------------------------- ToolStep
 // One flat WorkLog row per call (icon + sentence label + trailing marks);
 // expanding reveals the plain mono body (diff/output) indented 28px,
@@ -1123,8 +1160,31 @@ public:
     auto *bodyHostLayout = new QHBoxLayout(bodyHost);
     bodyHostLayout->setContentsMargins(26, 0, 0, 0);
     bodyHostLayout->setSpacing(0);
-    bodyHostLayout->addWidget(body_);
     layout->addWidget(bodyHost);
+    bodyHost_ = bodyHost;
+    // Terminal panel for command calls: prompt line over the output body
+    // inside a framed inset, so output reads as a terminal session
+    // instead of loose text on the row background. For other tools the
+    // panel is unframed and the prompt hidden - the flat body unchanged.
+    terminalPanel_ = new TerminalBodyHost(bodyHost);
+    terminalPanel_->setAutoFillBackground(false);
+    auto *panelLayout = new QVBoxLayout(terminalPanel_);
+    panelLayout->setContentsMargins(0, 0, 0, 0);
+    panelLayout->setSpacing(4);
+    prompt_ = new QLabel(terminalPanel_);
+    prompt_->setFont(codeFont(11));
+    {
+      QPalette promptPalette = prompt_->palette();
+      promptPalette.setColor(QPalette::WindowText, theme().textPrimary);
+      prompt_->setPalette(promptPalette);
+    }
+    prompt_->setWordWrap(true);
+    prompt_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    prompt_->hide();
+    panelLayout->addWidget(prompt_);
+    panelLayout->addWidget(body_);
+    bodyHostLayout->addWidget(terminalPanel_, 1);
+    terminalLayout_ = panelLayout;
   }
 
   // T3 work-live row: the latest step of a running turn reads present-tense
@@ -1187,7 +1247,25 @@ private:
       body_->setPlainText(text);
     }
     lastBodyText_ = text;
-    hasBody_ = !text.trimmed().isEmpty();
+    // Terminal framing for shell tools: prompt line + inset panel.
+    const QString promptText = commandPromptText(call_);
+    const bool framed = !promptText.isEmpty();
+    if (framed != terminalFramed_) {
+      terminalFramed_ = framed;
+      terminalPanel_->framed = framed;
+      terminalLayout_->setContentsMargins(framed ? 10 : 0, framed ? 7 : 0,
+                                          framed ? 10 : 0, framed ? 7 : 0);
+      terminalPanel_->update();
+    }
+    terminalPanel_->failed = toolCallFailed(call_);
+    if (framed) {
+      if (prompt_->text() != promptText) prompt_->setText(promptText);
+      prompt_->setToolTip(promptText);
+      prompt_->show();
+    } else {
+      prompt_->hide();
+    }
+    hasBody_ = !text.trimmed().isEmpty() || framed;
     head_->setChevronVisible(hasBody_);
     // The cap is a plain maximum; the *minimum* drives the laid-out
     // height (a QPlainTextEdit's sizeHint height is its line count, so
@@ -1200,7 +1278,12 @@ private:
 
   int expandedHeight() const
   {
-    return qMin(plainTextContentHeight(body_) + 12, bodyCap());
+    int height = plainTextContentHeight(body_) + 12;
+    if (terminalFramed_) {
+      const int promptW = qMax(1, body_->viewport()->width() - 20);
+      height += prompt_->heightForWidth(promptW) + 4 /* spacing */ + 14 /* panel padding */;
+    }
+    return qMin(height, bodyCap());
   }
 
 protected:
@@ -1247,6 +1330,11 @@ protected:
   QString lastBodyText_;
   WorkLogHeadWidget *head_ = nullptr;
   QPlainTextEdit *body_ = nullptr;
+  QWidget *bodyHost_ = nullptr;
+  TerminalBodyHost *terminalPanel_ = nullptr;
+  QVBoxLayout *terminalLayout_ = nullptr;
+  QLabel *prompt_ = nullptr;
+  bool terminalFramed_ = false;
   DiffHighlighter *highlighter_ = nullptr;
   QString signature_;
   bool expanded_ = false;
