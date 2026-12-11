@@ -101,6 +101,9 @@ public:
   // the ACP bridge intercept it and block until the panel above the
   // composer is answered; the registry only holds the safety-net stub.
   static ToolSchema questionSchema();
+  // Whole-list task plan (DSH todo_write): the complete list replaces the
+  // previous one on every call; at most one item may be in_progress.
+  static ToolSchema todoWriteSchema();
   static bool known(const QString &name);
 
   ToolResult execute(const QString &name, const QJsonObject &arguments) const;
@@ -121,6 +124,7 @@ private:
   ToolResult dockerAction(const QJsonObject &arguments) const;
   ToolResult dockerLogs(const QJsonObject &arguments) const;
   ToolResult goalTool(const QString &name, const QJsonObject &arguments) const;
+  ToolResult todoTool(const QJsonObject &arguments) const;
   ToolResult wakeupTool(const QString &name, const QJsonObject &arguments) const;
 
   bool isCancelled() const;

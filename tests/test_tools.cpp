@@ -343,6 +343,46 @@ private slots:
     QCOMPARE(ToolRegistry::questionSchema().name, QStringLiteral("question"));
   }
 
+  void todoWriteValidatesWholeList()
+  {
+    const ToolResult ok = call(QStringLiteral("todo_write"),
+                               {{QStringLiteral("todos"),
+                                 QJsonArray{QJsonObject{{QStringLiteral("content"), QStringLiteral("Write code")},
+                                                        {QStringLiteral("status"), QStringLiteral("in_progress")}},
+                                            QJsonObject{{QStringLiteral("content"), QStringLiteral("Write tests")},
+                                                        {QStringLiteral("status"), QStringLiteral("pending")}}}}});
+    QVERIFY(ok.ok);
+    QCOMPARE(ok.output, QStringLiteral("Updated todo list: 1 pending, 1 in progress, 0 completed."));
+    QCOMPARE(ok.data.value(QStringLiteral("todos")).toArray().size(), 2);
+
+    // DSH single-active discipline + validation errors surface as tool errors.
+    QVERIFY(!call(QStringLiteral("todo_write"),
+                  {{QStringLiteral("todos"),
+                    QJsonArray{QJsonObject{{QStringLiteral("content"), QStringLiteral("A")},
+                                           {QStringLiteral("status"), QStringLiteral("in_progress")}},
+                               QJsonObject{{QStringLiteral("content"), QStringLiteral("B")},
+                                           {QStringLiteral("status"), QStringLiteral("in_progress")}}}}})
+                 .ok);
+    QVERIFY(!call(QStringLiteral("todo_write"),
+                  {{QStringLiteral("todos"),
+                    QJsonArray{QJsonObject{{QStringLiteral("content"), QStringLiteral("  ")},
+                                           {QStringLiteral("status"), QStringLiteral("pending")}}}}})
+                 .ok);
+    QVERIFY(!call(QStringLiteral("todo_write"),
+                  {{QStringLiteral("todos"),
+                    QJsonArray{QJsonObject{{QStringLiteral("content"), QStringLiteral("A")},
+                                           {QStringLiteral("status"), QStringLiteral("pending")}},
+                               QJsonObject{{QStringLiteral("content"), QStringLiteral("A")},
+                                           {QStringLiteral("status"), QStringLiteral("completed")}}}}})
+                 .ok);
+    QVERIFY(!call(QStringLiteral("todo_write"),
+                  {{QStringLiteral("todos"),
+                    QJsonArray{QJsonObject{{QStringLiteral("content"), QStringLiteral("A")},
+                                           {QStringLiteral("status"), QStringLiteral("doing")}}}}})
+                 .ok);
+    QVERIFY(ToolRegistry::known(QStringLiteral("todo_write")));
+  }
+
   void taskDelegationStubAndSchema()
   {
     const ToolResult stub = call(QStringLiteral("task"),

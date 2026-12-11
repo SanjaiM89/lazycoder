@@ -38,6 +38,10 @@ bool hostCliEngine(const QString &engine, bool acpHost, const QString &opencodeA
 // in their first reply line instead.
 bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &opencodeApiKey);
 
+// DSH repeat-tool-reminder thresholds: gentle at 3 identical consecutive
+// calls, detailed (tool + count + capped arguments) from 5 on.
+QString repeatReminderText(int consecutiveCalls, const QString &toolName, const QString &argumentsPreview);
+
 struct ModelConfig {
   QString baseUrl;
   QString apiKey;
@@ -83,6 +87,10 @@ public:
   // Structured user question (T3 pending user input): the turn pauses until
   // answerQuestion resolves it; dismissed=true completes it as declined.
   void answerQuestion(const QString &toolCallId, const QJsonObject &answers, bool dismissed);
+  // Mid-turn steering (Kilo/T3): appends a user message to a running local
+  // turn; the next tool round picks it up. Returns false when the session
+  // is idle or a non-local engine owns the loop (caller queues instead).
+  bool steer(const QString &sessionId, const QString &content, const QJsonArray &attachments);
   // Process-local goal activation (DSH armed/disarmed): automatic rounds
   // only continue while armed. Nothing is armed at startup; a human turn,
   // /goal, the goal bar, or a model resume in a human turn arms it.
@@ -119,6 +127,7 @@ signals:
   void turnFailed(const QString &sessionId, const QString &requestId, const QString &message, bool aborted);
   void sessionChanged(const QString &sessionId);
   void goalChanged(const QString &sessionId);
+  void todosChanged(const QString &sessionId);
   void compactionFinished(const QString &sessionId, bool automatic, int removed, bool summarized);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
   void toolUpdated(const QString &requestId, const ToolCall &call);
@@ -130,6 +139,8 @@ private:
   struct PendingCompaction;
   void recordEngineChanges(const std::shared_ptr<Turn> &turn);
   void applyGoalData(const QString &sessionId, const QJsonObject &data, bool directHuman = true);
+  void applyTodoData(const QString &sessionId, const QJsonObject &data);
+  void noteToolCallRepeat(const std::shared_ptr<Turn> &turn, const ToolCall &call);
   bool sessionTurnIsGoalRound(const QString &sessionId) const;
   void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
   void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);

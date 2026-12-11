@@ -93,6 +93,8 @@ private:
   SwitchButton *enableTools_ = nullptr;
   QSpinBox *maxToolRounds_ = nullptr;
   QSpinBox *maxGoalRounds_ = nullptr;
+  QSpinBox *subagentDepth_ = nullptr;
+  QSpinBox *goalBlockedAfter_ = nullptr;
   SwitchButton *notifications_ = nullptr;
   // Secrets tab state (settings.js secretDraft semantics).
   QHash<QString, QString> secretDraft_;

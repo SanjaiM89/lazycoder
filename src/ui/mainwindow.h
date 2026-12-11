@@ -225,6 +225,8 @@ private:
   Composer *taskComposer_ = nullptr;
   QWidget *goalBar_ = nullptr;
   QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
+  QWidget *todoPanel_ = nullptr;     // TodoPanel (same anonymous namespace)
+  void updateTodoPanel();
   struct PendingQuestionUi {
     QString toolCallId;
     QJsonArray questions;
