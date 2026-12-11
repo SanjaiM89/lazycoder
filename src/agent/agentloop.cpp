@@ -7,6 +7,7 @@
 #include "agent/goal.h"
 #include "agent/mcpbridge.h"
 #include "agent/mcpmanager.h"
+#include "agent/skills.h"
 #include "core/logger.h"
 #include "core/tokens.h"
 #include "platform/sandbox.h"
@@ -116,6 +117,7 @@ struct AgentLoop::Turn {
   int round = 0;
   int depth = 0; // subagent delegation depth
   int successfulTools = 0;
+  QString approvedToolCallId; // one-shot approval consumed by this call
   QString lastToolKey;
   int lastToolCount = 0;
   QString pendingReminder; // repeat-tool reminder for the next model round
@@ -183,6 +185,8 @@ QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
 void AgentLoop::revokeBridgeSession(const QString &sessionId)
 {
   if (bridge_) bridge_->revokeSession(sessionId);
+  dismissPendingApprovals(sessionId);
+  sessionApprovals_.remove(sessionId);
 }
 
 // mcp-tools.js bridge executor: app-side tools for ACP engines, executed
@@ -195,12 +199,14 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     done(QStringLiteral("Task not found"), false);
     return;
   }
-  if (session->mode == QStringLiteral("ask")
+  if ((session->mode == QStringLiteral("ask") || session->mode == QStringLiteral("plan"))
       && (name == QStringLiteral("write_file") || name == QStringLiteral("run_command")
           || name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate"))) {
+    const bool plan = session->mode == QStringLiteral("plan");
     done(name.startsWith(QStringLiteral("preview_"))
              ? QStringLiteral("Ask mode is read-only. Switch to Agent mode to interact with or run scripts in browser tabs.")
-             : QStringLiteral("Ask mode is read-only. Switch to Agent mode to edit files or run commands."),
+             : plan ? QStringLiteral("Plan mode is read-only until the plan is approved. Switch to Agent mode to edit files or run commands.")
+                    : QStringLiteral("Ask mode is read-only. Switch to Agent mode to edit files or run commands."),
          false);
     return;
   }
@@ -691,11 +697,35 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
       archived.append(json);
     }
     if (!archived.isEmpty()) {
+      // Multi-generation shadow stack: the previous archive becomes the
+      // newest stack entry (front), capped at 5 generations / ~8MB total,
+      // so /uncompact can step back generation by generation.
+      QJsonArray stack = current->extra.value(QStringLiteral("compactionArchiveStack")).toArray();
+      const QJsonObject previous = current->extra.value(QStringLiteral("compactedArchive")).toObject();
+      if (!previous.value(QStringLiteral("messages")).toArray().isEmpty()) {
+        QJsonArray next;
+        next.append(previous);
+        for (const QJsonValue &entry : stack) next.append(entry);
+        stack = next;
+        qint64 stackChars = 0;
+        while (stack.size() > 5) stack.removeLast();
+        for (int i = int(stack.size()) - 1; i >= 0; --i) {
+          stackChars += QJsonDocument(stack[i].toObject()).toJson(QJsonDocument::Compact).size();
+          if (stackChars > 8000000) stack.removeAt(i);
+        }
+        current->extra[QStringLiteral("compactionArchiveStack")] = stack;
+      }
       current->extra[QStringLiteral("compactedArchive")] =
           QJsonObject{{QStringLiteral("at"), QJsonValue(double(nowMs()))},
                       {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
                       {QStringLiteral("messages"), archived}};
       note.extra[QStringLiteral("archived")] = true;
+    } else {
+      // Oversized older span left no archive: earlier generations no longer
+      // pair with the visible transcript, so drop them rather than restore
+      // the wrong span.
+      current->extra.remove(QStringLiteral("compactedArchive"));
+      current->extra.remove(QStringLiteral("compactionArchiveStack"));
     }
     current->messages = QVector<Message>{note};
     current->messages += pending->keep;
@@ -781,6 +811,8 @@ void AgentLoop::cancelSession(const QString &sessionId)
   const QString requestId = requestIdFor(sessionId);
   if (!requestId.isEmpty()) cancel(requestId);
   dismissPendingQuestions(sessionId);
+  dismissPendingApprovals(sessionId);
+  dismissPendingPlans(sessionId);
 }
 
 void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
@@ -899,10 +931,16 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   QVector<ToolSchema> tools;
   if (settings_->enableTools) {
     QStringList allow;
-    if (turn->mode == QStringLiteral("ask")) {
+    if (turn->mode == QStringLiteral("plan")) {
+      // Plan mode: read-only exploration plus planning tools; exit_plan is
+      // appended below (not in the shared schema list).
+      allow = {QStringLiteral("list_files"), QStringLiteral("read_file"), QStringLiteral("search_files"),
+               QStringLiteral("glob_files"), QStringLiteral("todo_write"), QStringLiteral("question"),
+               QStringLiteral("skill")};
+    } else if (turn->mode == QStringLiteral("ask")) {
       // main.js ask mode: read-only tools only, no goal tools.
       allow = {QStringLiteral("list_files"), QStringLiteral("read_file"), QStringLiteral("search_files"),
-               QStringLiteral("todo_write")};
+               QStringLiteral("todo_write"), QStringLiteral("skill")};
     } else if (!settings_->tools.isEmpty()) {
       static const QHash<QString, QString> aliases{
           {QStringLiteral("list_files"), QStringLiteral("list_files")},
@@ -919,16 +957,19 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
       if (allow.isEmpty() || allow.contains(schema.name)) tools.append(schema);
     }
   }
-  if (settings_->enableTools && turn->mode != QStringLiteral("ask") && session && session->hasGoal
+  if (settings_->enableTools && turn->mode == QStringLiteral("agent") && session && session->hasGoal
       && session->goal.phase == QStringLiteral("active")) {
     tools.append(ToolRegistry::goalCompleteSchema());
+  }
+  if (settings_->enableTools && turn->mode == QStringLiteral("plan")) {
+    tools.append(ToolRegistry::exitPlanSchema());
   }
   // Subagent delegation (DSH/Kilo task tool): offered only while enabled and
   // below the depth cap; the loop executes it as a child turn.
   if (settings_->enableTools && settings_->subagents && turn->depth < settings_->subagentDepth) {
     tools.append(ToolRegistry::taskSchema());
   }
-  if (mcp_ && settings_->enableTools && turn->mode != QStringLiteral("ask")) {
+  if (mcp_ && settings_->enableTools && turn->mode == QStringLiteral("agent")) {
     for (const McpTool &tool : mcp_->tools()) {
       tools.append(ToolSchema{
           tool.qualifiedName(),
@@ -1603,11 +1644,22 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     return;
   }
 
+  // Session approvals (incl. the parent session's, for subagent turns)
+  // plus a one-shot approval for this exact call.
+  const QSet<QString> grantedKinds = [&] {
+    QSet<QString> kinds = sessionApprovals_.value(turn->sessionId);
+    const QString parentId = session->extra.value(QStringLiteral("subagentParent")).toString();
+    if (!parentId.isEmpty()) kinds.unite(sessionApprovals_.value(parentId));
+    return kinds;
+  }();
+  const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
+
   ToolContext context;
   context.workspaceRoot = session->workspace;
-  context.allowRead = settings_->permissionRead;
-  context.allowWrite = settings_->permissionWrite;
-  context.allowCommands = settings_->permissionCommands;
+  context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
+  context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
+  context.allowCommands = settings_->permissionCommands || approvedOnce
+      || grantedKinds.contains(QStringLiteral("command"));
   context.sandbox = settings_->sandbox;
   context.sandboxMasks = settings_->sandboxMasks;
   context.cancelled = turn->cancelled;
@@ -1668,6 +1720,45 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   if (name == QStringLiteral("question")) {
     handleQuestionTool(turn, index);
     return;
+  }
+
+  // Plan proposals pause the turn until the user approves/rejects (Plan mode).
+  if (name == QStringLiteral("exit_plan")) {
+    handleExitPlanTool(turn, index);
+    return;
+  }
+
+  // Skill loading returns the SKILL.md body as the tool result.
+  if (name == QStringLiteral("skill")) {
+    handleSkillTool(turn, index);
+    return;
+  }
+
+  // Interactive permission approval (T3 pending approvals): a gated kind
+  // whose toggle is off pauses for the user instead of failing outright.
+  // The permission toggles then mean "always allow"; off means "ask".
+  {
+    const QString kind = permissionKindForTool(name);
+    const bool toggleOn = kind == QStringLiteral("read") ? settings_->permissionRead
+                        : kind == QStringLiteral("write") ? settings_->permissionWrite
+                        : kind == QStringLiteral("command") ? settings_->permissionCommands
+                                                            : true;
+    if (!kind.isEmpty() && !toggleOn && !approvedOnce && !grantedKinds.contains(kind)) {
+      const ToolCall &call = turn->message.toolCalls[index];
+      QString detail = input.value(QStringLiteral("command")).toString();
+      if (detail.isEmpty()) detail = input.value(QStringLiteral("path")).toString();
+      if (detail.isEmpty()) detail = input.value(QStringLiteral("filePath")).toString();
+      if (detail.isEmpty()) detail = input.value(QStringLiteral("query")).toString();
+      PendingApproval pending;
+      pending.sessionId = turn->sessionId;
+      pending.kind = kind;
+      pending.turn = turn;
+      pending.index = index;
+      pendingApprovals_.insert(call.id, pending);
+      emit approvalRequested(turn->sessionId, call.id, kind,
+                             detail.isEmpty() ? name : name + QLatin1String(": ") + detail.left(160));
+      return;
+    }
   }
 
   // Tools coming from an external MCP server are asynchronous: the result
@@ -1793,6 +1884,121 @@ void AgentLoop::dismissPendingQuestions(const QString &sessionId)
   for (const QString &id : ids) answerQuestion(id, QJsonObject{}, true);
 }
 
+void AgentLoop::answerApproval(const QString &toolCallId, ApprovalDecision decision)
+{
+  auto it = pendingApprovals_.find(toolCallId);
+  if (it == pendingApprovals_.end()) return;
+  const PendingApproval pending = it.value();
+  pendingApprovals_.erase(it);
+  if (pending.turn->finalized) return;
+  if (decision == ApprovalDecision::Deny) {
+    finishTaskTool(pending.turn, pending.index, false,
+                   QStringLiteral("User denied permission for this %1 action. Do not retry it without "
+                                  "changing approach or asking the user first.")
+                       .arg(pending.kind));
+    return;
+  }
+  if (decision == ApprovalDecision::AllowSession) {
+    sessionApprovals_[pending.sessionId].insert(pending.kind);
+  }
+  pending.turn->approvedToolCallId = toolCallId;
+  executeNextTool(pending.turn);
+}
+
+void AgentLoop::dismissPendingApprovals(const QString &sessionId)
+{
+  QStringList ids;
+  for (auto it = pendingApprovals_.begin(); it != pendingApprovals_.end(); ++it) {
+    if (it.value().sessionId == sessionId) ids.append(it.key());
+  }
+  for (const QString &id : ids) pendingApprovals_.remove(id);
+}
+
+void AgentLoop::handleExitPlanTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const ToolCall &call = turn->message.toolCalls[index];
+  if (turn->mode != QStringLiteral("plan")) {
+    finishTaskTool(turn, index, false,
+                   QStringLiteral("exit_plan is only available in Plan mode."));
+    return;
+  }
+  QString plan = call.input.value(QStringLiteral("plan")).toString().trimmed();
+  if (plan.isEmpty()) plan = call.input.value(QStringLiteral("markdown")).toString().trimmed();
+  if (plan.isEmpty()) plan = call.input.value(QStringLiteral("content")).toString().trimmed();
+  if (plan.isEmpty()) {
+    finishTaskTool(turn, index, false, QStringLiteral("exit_plan requires a non-empty plan."));
+    return;
+  }
+  PendingPlan pending;
+  pending.sessionId = turn->sessionId;
+  pending.turn = turn;
+  pending.index = index;
+  pendingPlans_.insert(call.id, pending);
+  emit planProposed(turn->sessionId, call.id, plan);
+}
+
+void AgentLoop::answerPlan(const QString &toolCallId, bool approved, const QString &feedback)
+{
+  auto it = pendingPlans_.find(toolCallId);
+  if (it == pendingPlans_.end()) return;
+  const PendingPlan pending = it.value();
+  pendingPlans_.erase(it);
+  if (pending.turn->finalized) return;
+  if (approved) {
+    if (Session *session = store_->find(pending.sessionId)) {
+      session->mode = QStringLiteral("agent");
+      store_->save();
+    }
+    pending.turn->mode = QStringLiteral("agent");
+    emit sessionChanged(pending.sessionId);
+    finishTaskTool(pending.turn, pending.index, true,
+                   QStringLiteral("Plan approved by the user. Proceed with implementation now, "
+                                  "following the plan."));
+    return;
+  }
+  finishTaskTool(pending.turn, pending.index, false,
+                 QStringLiteral("Plan rejected by the user.")
+                     + (feedback.trimmed().isEmpty() ? QString() : QLatin1Char(' ') + feedback.trimmed())
+                     + QStringLiteral(" Revise the plan (stay read-only) or ask the user what to change."));
+}
+
+void AgentLoop::dismissPendingPlans(const QString &sessionId)
+{
+  QStringList ids;
+  for (auto it = pendingPlans_.begin(); it != pendingPlans_.end(); ++it) {
+    if (it.value().sessionId == sessionId) ids.append(it.key());
+  }
+  for (const QString &id : ids) pendingPlans_.remove(id);
+}
+
+void AgentLoop::handleSkillTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const ToolCall &call = turn->message.toolCalls[index];
+  const QString requested = call.input.value(QStringLiteral("name")).toString().trimmed();
+  Session *session = store_->find(turn->sessionId);
+  const QString root = session && !session->workspace.isEmpty() ? session->workspace : paths::defaultWorkspace();
+  const QVector<Skill> skills = discoverSkills(root);
+  const Skill *match = nullptr;
+  for (const Skill &skill : skills) {
+    if (skill.name.compare(requested, Qt::CaseInsensitive) == 0) {
+      match = &skill;
+      break;
+    }
+  }
+  if (!match) {
+    QStringList available;
+    for (const Skill &skill : skills) available.append(skill.name);
+    finishTaskTool(turn, index, false,
+                   QStringLiteral("Unknown skill \"%1\". Available skills: %2")
+                       .arg(requested, available.isEmpty() ? QStringLiteral("(none discovered)")
+                                                           : available.join(QStringLiteral(", "))));
+    return;
+  }
+  finishTaskTool(turn, index, true,
+                 QStringLiteral("Skill '%1' loaded. Follow these instructions:\n\n%2")
+                     .arg(match->name, loadSkillBody(*match)));
+}
+
 void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text)
 {
   if (index >= 0 && index < turn->message.toolCalls.size()) {
@@ -1837,9 +2043,10 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
     childSessionId = resumeId;
   } else {
     Session &child = store_->create(description.isEmpty() ? QStringLiteral("Subagent") : description.left(60),
-                                    parent->workspace, type == QStringLiteral("explore")
-                                                           ? QStringLiteral("ask")
-                                                           : QStringLiteral("agent"));
+                                    parent->workspace,
+                                    (type == QStringLiteral("explore") || turn->mode == QStringLiteral("plan"))
+                                        ? QStringLiteral("ask")
+                                        : QStringLiteral("agent"));
     child.extra[QStringLiteral("subagentParent")] = turn->sessionId;
     child.archived = true; // hidden from the sidebar; result returns via the tool call
     store_->save();
@@ -1850,7 +2057,9 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
   child.sessionId = childSessionId;
   child.requestId = uuid();
   child.content = prompt;
-  child.mode = type == QStringLiteral("explore") ? QStringLiteral("ask") : QStringLiteral("agent");
+  child.mode = (type == QStringLiteral("explore") || turn->mode == QStringLiteral("plan"))
+      ? QStringLiteral("ask")
+      : QStringLiteral("agent");
   child.model = turn->model;
   child.depth = turn->depth + 1;
   turn->childRequestId = child.requestId;
@@ -2160,7 +2369,19 @@ int AgentLoop::restoreLastCompaction(const QString &sessionId)
   QVector<Message> kept = session->messages;
   if (!kept.isEmpty() && kept.first().extra.contains(QStringLiteral("compaction"))) kept.removeFirst();
   session->messages = restored + kept;
-  session->extra.remove(QStringLiteral("compactedArchive"));
+  // Step one generation back: the newest stacked archive (if any) becomes
+  // the current one, so a second /uncompact restores the earlier state.
+  QJsonArray stack = session->extra.value(QStringLiteral("compactionArchiveStack")).toArray();
+  if (!stack.isEmpty()) {
+    session->extra[QStringLiteral("compactedArchive")] = stack.first().toObject();
+    stack.removeFirst();
+  } else {
+    session->extra.remove(QStringLiteral("compactedArchive"));
+  }
+  if (stack.isEmpty())
+    session->extra.remove(QStringLiteral("compactionArchiveStack"));
+  else
+    session->extra[QStringLiteral("compactionArchiveStack")] = stack;
   // The engine resumes a fresh session seeded with the restored prefix.
   resetEngineSessions(session);
   store_->save();
@@ -2279,6 +2500,8 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   emit turnFinished(turn->sessionId, turn->requestId);
   emit sessionChanged(turn->sessionId);
   dismissPendingQuestions(turn->sessionId);
+  dismissPendingApprovals(turn->sessionId);
+  dismissPendingPlans(turn->sessionId);
   maybeStartGoalRound(turn);
   drainQueuedStarts(turn->sessionId);
   // External CLI/ACP engines run each turn as one opaque invocation: no
@@ -2302,6 +2525,8 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   // the user rearms by speaking again or via /goal resume).
   armedGoals_.remove(turn->sessionId);
   dismissPendingQuestions(turn->sessionId);
+  dismissPendingApprovals(turn->sessionId);
+  dismissPendingPlans(turn->sessionId);
   turn->message.streaming = false;
   turn->message.canContinue = true;
   turn->message.error = aborted ? QStringLiteral("Stopped") : message;
@@ -2409,9 +2634,8 @@ void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
 
 QString AgentLoop::systemPrompt(const Session &session) const
 {
-  Q_UNUSED(session);
   // chat.js systemPrompt(settings), line for line.
-  const QStringList lines{
+  QStringList lines{
       QStringLiteral("You are Qoder, an agentic coding assistant inside a local desktop workspace."),
       QStringLiteral("Help the user understand, modify and validate their project. Be direct and concise."),
       QStringLiteral("Use Markdown. Put code in fenced blocks with a language tag."),
@@ -2426,6 +2650,14 @@ QString AgentLoop::systemPrompt(const Session &session) const
           ? QString()
           : QStringLiteral("User instructions: ") + settings_->systemPrompt.trimmed(),
   };
+  if (session.mode == QStringLiteral("plan")) {
+    lines.append(QStringLiteral(
+        "You are in Plan mode: read-only exploration only. Use todo_write to record the plan steps, "
+        "then exit_plan with the full markdown plan when ready. Do not edit files or run mutating commands."));
+  }
+  const QString skillsSection = skillsPromptSection(
+      discoverSkills(session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace));
+  if (!skillsSection.isEmpty()) lines.append(skillsSection);
   QStringList kept;
   for (const QString &line : lines) {
     if (!line.isEmpty()) kept.append(line);

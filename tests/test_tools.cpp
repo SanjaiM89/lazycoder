@@ -383,6 +383,60 @@ private slots:
     QVERIFY(ToolRegistry::known(QStringLiteral("todo_write")));
   }
 
+  void permissionKindsMapTools()
+  {
+    QCOMPARE(permissionKindForTool(QStringLiteral("write_file")), QStringLiteral("write"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("edit_file")), QStringLiteral("write"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("run_command")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("docker_action")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_act")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_evaluate")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("read_file")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("list_files")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("search_files")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("glob_files")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("docker_list")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("docker_logs")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_open")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_snapshot")), QStringLiteral("read"));
+    // Control-plane / meta tools need no gate.
+    QVERIFY(permissionKindForTool(QStringLiteral("create_goal")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("goal_complete")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("todo_write")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("task")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("question")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("schedule_wakeup")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("nonsense_tool")).isEmpty());
+  }
+
+  void planAndSkillStubs()
+  {
+    QVERIFY(ToolRegistry::known(QStringLiteral("exit_plan")));
+    QVERIFY(ToolRegistry::known(QStringLiteral("skill")));
+    QVERIFY(permissionKindForTool(QStringLiteral("exit_plan")).isEmpty());
+    QVERIFY(permissionKindForTool(QStringLiteral("skill")).isEmpty());
+
+    // Registry safety nets: the loop intercepts both before the registry.
+    const ToolResult plan = call(QStringLiteral("exit_plan"),
+                                 {{QStringLiteral("plan"), QStringLiteral("# Plan\n1. step")}});
+    QVERIFY(!plan.ok);
+    QVERIFY(plan.output.contains(QStringLiteral("unavailable")));
+    const ToolResult skill = call(QStringLiteral("skill"), {{QStringLiteral("name"), QStringLiteral("x")}});
+    QVERIFY(!skill.ok);
+    QVERIFY(skill.output.contains(QStringLiteral("unavailable")));
+
+    // skill is offered generally; exit_plan only appended in Plan mode.
+    bool hasSkill = false;
+    bool hasExitPlan = false;
+    for (const ToolSchema &schema : ToolRegistry::schemas()) {
+      hasSkill = hasSkill || schema.name == QStringLiteral("skill");
+      hasExitPlan = hasExitPlan || schema.name == QStringLiteral("exit_plan");
+    }
+    QVERIFY(hasSkill);
+    QVERIFY(!hasExitPlan);
+    QCOMPARE(ToolRegistry::exitPlanSchema().name, QStringLiteral("exit_plan"));
+  }
+
   void taskDelegationStubAndSchema()
   {
     const ToolResult stub = call(QStringLiteral("task"),
