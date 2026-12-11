@@ -5,6 +5,7 @@
 
 #include "platform/usageservice.h"
 
+#include <QLabel>
 #include <QRectF>
 #include <QString>
 #include <QStringList>
@@ -89,6 +90,8 @@ class UsageOverlay : public QWidget {
 public:
   explicit UsageOverlay(QWidget *parent = nullptr);
   void setSummary(const UsageSummary &summary);
+  // Background aggregation in flight: show a busy label instead of freezing.
+  void setLoading(bool loading);
 
 signals:
   void closed();
@@ -110,6 +113,7 @@ private:
   QWidget *body_ = nullptr;
   QVBoxLayout *bodyLayout_ = nullptr;
   class ScrollArea *scroll_ = nullptr;
+  QLabel *loadingLabel_ = nullptr;
   SegmentedControl *range_ = nullptr;
   SegmentedControl *metricControl_ = nullptr;
   SegmentedControl *breakdownControl_ = nullptr;

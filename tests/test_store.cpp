@@ -158,6 +158,27 @@ private slots:
     QCOMPARE(restored.blockedReason, QStringLiteral("round-limit: hit the cap."));
   }
 
+  void saveSoonFlushesWithinIdleGap()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QString id;
+    {
+      ConversationStore store(dir.path());
+      id = store.create(QStringLiteral("Task"), QString(), QStringLiteral("agent")).id;
+      Message user;
+      user.role = QStringLiteral("user");
+      user.content = QStringLiteral("persist me");
+      store.append(id, user);
+      // Simulate the hot path: mutate then coalesce instead of saving now.
+      store.find(id)->title = QStringLiteral("Coalesced title");
+      store.saveSoon();
+    } // destructor flushes pending writes
+    ConversationStore reopened(dir.path());
+    QVERIFY(reopened.find(id) != nullptr);
+    QCOMPARE(reopened.find(id)->title, QStringLiteral("Coalesced title"));
+  }
+
   void secretStoreMigratesLegacyJsonToPerSecretFiles()
   {
     QTemporaryDir dir;

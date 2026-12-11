@@ -426,7 +426,21 @@ UsageOverlay::UsageOverlay(QWidget *parent) : QWidget(parent)
   scroll_->setWidget(body_);
   outer->addWidget(scroll_, 1);
 
+  loadingLabel_ = makeLabel(QStringLiteral("Loading usage…"), 13, theme().textSecondary, this);
+  loadingLabel_->setAlignment(Qt::AlignCenter);
+  loadingLabel_->hide();
+
   rebuild();
+}
+
+void UsageOverlay::setLoading(bool loading)
+{
+  if (loadingLabel_) {
+    loadingLabel_->setGeometry(cardRect().toRect());
+    loadingLabel_->setVisible(loading);
+    if (loading) loadingLabel_->raise();
+  }
+  if (range_) range_->setEnabled(true); // generation-guarded upstream; staying responsive matters more
 }
 
 void UsageOverlay::setSummary(const UsageSummary &summary)
@@ -446,6 +460,7 @@ void UsageOverlay::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
   card_->setGeometry(cardRect().toRect());
+  if (loadingLabel_) loadingLabel_->setGeometry(cardRect().toRect());
   update();
 }
 
