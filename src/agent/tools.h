@@ -8,6 +8,7 @@
 
 #include "agent/chatclient.h"
 
+#include <QHash>
 #include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QString>
@@ -71,6 +72,10 @@ struct ToolContext {
   // (direct registry/embedder use).
   std::shared_ptr<FsObservations> observations;
   bool readBeforeEdit = true;
+  // Post-edit format/diagnostics (Kilo subset): extension -> command
+  // template with $FILE; check commands run in the workspace root.
+  QHash<QString, QString> formatCommands;
+  QStringList diagnoseCommands;
 };
 
 // Structured user question (T3 OrchestrationV2UserInputQuestion shape,

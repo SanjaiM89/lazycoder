@@ -191,6 +191,35 @@ QString renderInstructions(const InstructionChain &chain)
   return out;
 }
 
+QString instructionFingerprint(const QString &workspaceRoot)
+{
+  const QString workspace = QDir::cleanPath(workspaceRoot);
+  QStringList parts;
+  auto statPart = [&parts](const QString &path) {
+    const QFileInfo info(path);
+    parts.append(QStringLiteral("%1|%2|%3")
+                     .arg(QDir::cleanPath(path))
+                     .arg(info.exists() ? info.lastModified().toMSecsSinceEpoch() : -1)
+                     .arg(info.exists() ? info.size() : -1));
+  };
+  statPart(QDir(paths::userDataDir()).filePath(QStringLiteral("AGENTS.md")));
+  statPart(QDir(QDir::homePath()).filePath(QStringLiteral(".agents/AGENTS.md")));
+  statPart(QDir(QDir::homePath()).filePath(QStringLiteral(".lazycoder/AGENTS.md")));
+  const QString root = findProjectRoot(workspace);
+  for (const QString &dir : dirChain(root, workspace)) {
+    for (const QString &name : instructionCandidates()) statPart(QDir(dir).filePath(name));
+  }
+  for (const QString &name : ruleDirectoryNames()) {
+    const QDir rulesDir(QDir(workspace).filePath(name));
+    const QStringList entries =
+        rulesDir.entryList({QStringLiteral("*.md")}, QDir::Files | QDir::NoSymLinks, QDir::Name);
+    for (const QString &entry : entries) statPart(rulesDir.filePath(entry));
+    if (entries.isEmpty()) parts.append(name + QStringLiteral("|-"));
+  }
+  return QString::fromLatin1(
+      QCryptographicHash::hash(parts.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha1).toHex());
+}
+
 QString renderInstructionRemoval(const QString &path)
 {
   return QStringLiteral(

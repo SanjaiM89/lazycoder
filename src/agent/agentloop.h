@@ -5,6 +5,8 @@
 
 #include "agent/chatclient.h"
 #include "agent/hooks.h"
+#include "agent/instructions.h"
+#include "agent/skills.h"
 #include "agent/tools.h"
 #include "core/conversationstore.h"
 #include "core/settings.h"
@@ -217,6 +219,8 @@ private:
     QString description;
     ModelConfig model;
     int depth = 0;
+    QMetaObject::Connection finishedConn;
+    QMetaObject::Connection failedConn;
   };
   QHash<QString, BackgroundTask> backgroundTasks_; // child request id -> task
   struct PendingQuestion {
@@ -238,6 +242,13 @@ private:
   QSet<QString> hookStartedSessions_; // sessions that already fired SessionStart
   std::shared_ptr<FsObservations> observationsFor(const QString &sessionId);
   mutable QHash<QString, QHash<QString, QString>> instructionDigests_; // session -> path -> digest
+  // Discovery caches (fingerprint-validated): systemPrompt() runs every
+  // model round, and re-reading every instruction/skill file each time
+  // is pure waste when nothing changed.
+  mutable QHash<QString, QString> instructionFps_;
+  mutable QHash<QString, InstructionChain> instructionCache_;
+  mutable QHash<QString, QString> skillsFps_;
+  mutable QHash<QString, QVector<Skill>> skillsCache_;
   mutable QHash<QString, QStringList> pendingInstructionNotices_; // session -> queued notices
   struct PendingPlan {
     QString sessionId;

@@ -186,6 +186,33 @@ private slots:
     QVERIFY(content.contains(QStringLiteral("        indented2();\n        more();")));
   }
 
+  void postEditFormatAndDiagnostics()
+  {
+    context.formatCommands = {{QStringLiteral("txt"), QStringLiteral("sed -i s/foo/bar/ $FILE")}};
+    ToolResult created = call(QStringLiteral("write_file"),
+                              {{QStringLiteral("path"), QStringLiteral("fmt.txt")},
+                               {QStringLiteral("content"), QStringLiteral("foo")}});
+    QVERIFY2(created.ok, qPrintable(created.output));
+    // Formatter ran post-write; the recorded change reflects disk content.
+    QCOMPARE(created.data.value(QStringLiteral("change")).toObject().value(QStringLiteral("after")).toString(),
+             QStringLiteral("bar"));
+    QFile file(dir.path() + QStringLiteral("/fmt.txt"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(file.readAll()), QStringLiteral("bar"));
+    file.close();
+
+    context.diagnoseCommands = {QStringLiteral("echo 'fmt.txt:1: bad thing'; echo 'other.txt:2: irrelevant'")};
+    const ToolResult edited = call(QStringLiteral("edit_file"),
+                                   {{QStringLiteral("path"), QStringLiteral("fmt.txt")},
+                                    {QStringLiteral("old_string"), QStringLiteral("bar")},
+                                    {QStringLiteral("new_string"), QStringLiteral("baz")}} );
+    // Guard is inactive here (no observation store), edit passes.
+    QVERIFY2(edited.ok, qPrintable(edited.output));
+    QVERIFY(edited.output.contains(QStringLiteral("[diagnostics for fmt.txt]")));
+    QVERIFY(edited.output.contains(QStringLiteral("bad thing")));
+    QVERIFY(!edited.output.contains(QStringLiteral("irrelevant")));
+  }
+
   void permissionsGateTools()
   {
     context.allowWrite = false;
@@ -377,7 +404,11 @@ private slots:
                                 {{QStringLiteral("command"), QStringLiteral("seq 1 3000")}});
     QVERIFY(big.ok);
     QVERIFY(big.output.contains(QStringLiteral(".lazycoder/tool-outputs/tool_")));
-    QVERIFY(!big.output.contains(QStringLiteral("\n3000\n"))); // preview is line-capped
+    // Head+tail preview: first and last lines present, middle omitted.
+    QVERIFY(big.output.startsWith(QStringLiteral("1\n2\n")));
+    QVERIFY(big.output.contains(QStringLiteral("\n3000\n")));
+    QVERIFY(!big.output.contains(QStringLiteral("\n1500\n")));
+    QVERIFY(big.output.contains(QStringLiteral("lines omitted")));
 
     const QStringList files = QDir(spillDir).entryList(QStringList{QStringLiteral("tool_*.txt")});
     QCOMPARE(files.size(), before + 1);

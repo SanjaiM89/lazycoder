@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QFileInfo>
 
+#include <QCryptographicHash>
+
 #include <algorithm>
 
 namespace lazycoder {
@@ -77,6 +79,30 @@ QVector<Skill> discoverSkills(const QString &workspaceRoot)
   std::sort(result.begin(), result.end(),
             [](const Skill &a, const Skill &b) { return a.name.compare(b.name, Qt::CaseInsensitive) < 0; });
   return result;
+}
+
+QString skillsFingerprint(const QString &workspaceRoot)
+{
+  QStringList parts;
+  const QStringList roots{
+      workspaceRoot.isEmpty() ? QString() : QDir(workspaceRoot).filePath(QStringLiteral(".lazycoder/skills")),
+      QDir(paths::userDataDir()).filePath(QStringLiteral("skills")),
+  };
+  for (const QString &root : roots) {
+    if (root.isEmpty()) continue;
+    const QFileInfoList dirs = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &dir : dirs) {
+      const QString body = QDir(dir.absoluteFilePath()).filePath(QStringLiteral("SKILL.md"));
+      const QFileInfo info(body);
+      parts.append(QStringLiteral("%1|%2|%3")
+                       .arg(body)
+                       .arg(info.exists() ? info.lastModified().toMSecsSinceEpoch() : -1)
+                       .arg(info.exists() ? info.size() : -1));
+    }
+    if (dirs.isEmpty()) parts.append(root + QStringLiteral("|-"));
+  }
+  return QString::fromLatin1(
+      QCryptographicHash::hash(parts.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha1).toHex());
 }
 
 QString loadSkillBody(const Skill &skill, int maxChars)
