@@ -1,8 +1,11 @@
 #include "ui/settingsdialog.h"
 
+#include "core/paths.h"
+
 #include "ui/authwindow.h"
 
 #include <QtTest>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QAbstractButton>
 #include <QLineEdit>
@@ -91,6 +94,25 @@ private slots:
     const QPixmap shot3 = dialog.grab();
     QVERIFY(!shot3.isNull());
     shot3.save(QStringLiteral("/tmp/opencode/settings-permissions.png"));
+  }
+
+  void alreadySignedInSkipsDialog()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
+    SecretStore::put(QStringLiteral("websiteToken"), QStringLiteral("tok123"), paths::secretsFile());
+
+    AppSettings settings;
+    settings.signedIn = true;
+    // Already signed in with a stored token: returns immediately, no dialog.
+    QVERIFY(promptForWebsiteToken(nullptr, settings));
+
+    if (previous.isEmpty())
+      qunsetenv("LAZYCODER_USER_DATA");
+    else
+      qputenv("LAZYCODER_USER_DATA", previous);
   }
 
   void apiKeySemantics()
