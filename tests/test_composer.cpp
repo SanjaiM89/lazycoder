@@ -116,6 +116,43 @@ private slots:
     QTRY_VERIFY(!search->isVisible());
   }
 
+  void websiteModelsAreComingSoonAndDisabled()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setEngineState(QStringLiteral("local"), QStringLiteral("gpt-4o-mini"),
+                            {QStringLiteral("gpt-4o")}, QString(), QString(), QString(), false,
+                            QStringLiteral("auto"));
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input != nullptr);
+    input->setFocus();
+    composer.setText(QStringLiteral("/model"));
+    QTest::keyClick(input, Qt::Key_Return);
+
+    const auto rowFor = [&composer](const QString &model) -> QAbstractButton * {
+      for (const QLabel *label : composer.findChildren<QLabel *>()) {
+        if (label->text() != model) continue;
+        for (QWidget *ancestor = label->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+          if (auto *button = qobject_cast<QAbstractButton *>(ancestor)) return button;
+        }
+      }
+      return nullptr;
+    };
+    QTRY_VERIFY(rowFor(QStringLiteral("DeepSeek V4.1 Flash")) != nullptr);
+    QVERIFY(!rowFor(QStringLiteral("DeepSeek V4.1 Flash"))->isEnabled());
+    QVERIFY(rowFor(QStringLiteral("SubQ-Savant-1.4")) != nullptr);
+    QVERIFY(!rowFor(QStringLiteral("SubQ-Savant-1.4"))->isEnabled());
+
+    bool comingSoonVisible = false;
+    for (const QLabel *label : composer.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("Coming soon") && label->isVisible()) comingSoonVisible = true;
+    }
+    QVERIFY(comingSoonVisible);
+  }
+
   void providerCatalogParsesEffortValues()
   {
     const QJsonObject catalog = QJsonDocument::fromJson(

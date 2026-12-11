@@ -3,6 +3,7 @@
 #include "platform/updater.h"
 
 #include <QDateTime>
+#include <QJsonArray>
 #include <QtTest>
 
 using namespace lazycoder;
@@ -120,6 +121,22 @@ private slots:
     Updater third;
     QCOMPARE(third.postponedUntil(), second.postponedUntil());
     QCOMPARE(third.firstSeenFor(QStringLiteral("9.9.9")), seen);
+  }
+
+  void manifestParsesTokenUrlAndProtectedFlag()
+  {
+    const UpdateManifest manifest = UpdateManifest::fromJson(
+        QJsonObject{{QStringLiteral("version"), QStringLiteral("0.8.0")},
+                    {QStringLiteral("tokenUrl"), QStringLiteral("https://host.example/api/token")},
+                    {QStringLiteral("platforms"),
+                     QJsonObject{{QStringLiteral("linux"),
+                                  QJsonArray{QJsonObject{{QStringLiteral("format"), QStringLiteral("deb")},
+                                                         {QStringLiteral("url"), QStringLiteral("https://host.example/app.deb")},
+                                                         {QStringLiteral("protected"), true}}}}}}});
+    QCOMPARE(manifest.tokenUrl, QStringLiteral("https://host.example/api/token"));
+    const UpdateFile file = selectUpdateFile(manifest, QStringLiteral("linux"), QStringLiteral("x86_64"));
+    QVERIFY(file.usable());
+    QVERIFY(file.protectedDownload);
   }
 
   void policyHasNothingForCurrentOrOlderManifests()

@@ -68,10 +68,12 @@ int main(int argc, char *argv[])
     });
     return app.exec();
   }
-  if (!settings.signedIn && screenshot.isEmpty()) {
+  if (!settings.onboarded && !settings.signedIn && screenshot.isEmpty()) {
+    // First-run onboarding: website sign-in (or explicit offline continue).
+    // Afterwards the shell opens directly; hosted models gate on sign-in.
     lazycoder::AuthWindow auth(&settings);
     if (auth.exec() != QDialog::Accepted) return 0;
-    settings.signedIn = true;
+    settings.onboarded = true;
     settings.save(lazycoder::paths::settingsFile());
   }
 
