@@ -80,8 +80,9 @@ public:
   QString lastWorkspace;
   QString updateUrl = QStringLiteral("https://lazychatapp.lazyconverter.space/updates/manifest.json");
 
-  // Profile
-  QString profileName = QStringLiteral("Local user");
+  // Profile (empty = no display name set; identity comes from the
+  // LazyChat website sign-in, never a synthetic local user)
+  QString profileName;
   QString profileEmail;
   QString profileColor = QStringLiteral("#4d9c61");
 

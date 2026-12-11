@@ -19,6 +19,7 @@
 #include "agent/mcpmanager.h"
 #include "agent/externalagent.h"
 #include "agent/goal.h"
+#include "ui/authwindow.h"
 #include "ui/markdown.h"
 
 #include "agent/context.h"
@@ -2961,9 +2962,17 @@ void MainWindow::openSession(const QString &id)
   taskComposer_->focusInput();
 }
 
+QString MainWindow::accountDisplayName() const
+{
+  if (!settings_.signedIn) return QStringLiteral("Not signed in");
+  if (!settings_.profileName.trimmed().isEmpty()) return settings_.profileName.trimmed();
+  if (!settings_.profileEmail.trimmed().isEmpty()) return settings_.profileEmail.trimmed();
+  return QStringLiteral("LazyChat account");
+}
+
 void MainWindow::refreshSidebar()
 {
-  if (dock_) dock_->setProfileName(settings_.profileName);
+  if (dock_) dock_->setProfileName(accountDisplayName());
   if (!sidebar_) return;
   QVector<TaskSummary> tasks;
   for (Session *session : store_->ordered()) {
@@ -2985,15 +2994,19 @@ void MainWindow::refreshSidebar()
     } else if (engine == QStringLiteral("antigravity")) {
       modelDisplay = settings_.antigravityModel.isEmpty() ? QStringLiteral("Antigravity") : settings_.antigravityModel;
     }
-    sidebar_->setUsage(QStringLiteral("Local session"),
+    const QString sessionTitle =
+        engine == QStringLiteral("claude") ? QStringLiteral("Claude session")
+        : engine == QStringLiteral("opencode") ? QStringLiteral("OpenCode session")
+        : engine == QStringLiteral("antigravity") ? QStringLiteral("Antigravity session")
+        : engine == QStringLiteral("cli") ? QStringLiteral("CLI session")
+                                          : QStringLiteral("Endpoint session");
+    sidebar_->setUsage(sessionTitle,
                        connected ? modelDisplay + QStringLiteral(" configured")
                                  : QStringLiteral("Bring your own key"));
   }
-  sidebar_->setProfile(settings_.profileName,
-                       QStringLiteral("Local workspace")
-                           + ((settings_.agentEngine != QStringLiteral("local") || !apiKey_.isEmpty())
-                                  ? QStringLiteral(" · model connected")
-                                  : QString()),
+  sidebar_->setProfile(accountDisplayName(),
+                       settings_.signedIn ? QStringLiteral("lazychat account")
+                                          : QStringLiteral("Website sign-in required"),
                        settings_.profileColor);
 }
 
@@ -3408,17 +3421,18 @@ void MainWindow::showProfileMenu(QWidget *anchor)
     headLayout->setContentsMargins(8, 7, 8, 8);
     headLayout->setSpacing(9);
     auto *avatar = new QLabel(head);
-    avatar->setPixmap(avatarPixmap(settings_.profileName, 28));
+    avatar->setPixmap(avatarPixmap(accountDisplayName(), 28));
     avatar->setFixedSize(28, 28);
     headLayout->addWidget(avatar);
     auto *copy = new QWidget(head);
     auto *copyLayout = new QVBoxLayout(copy);
     copyLayout->setContentsMargins(0, 0, 0, 0);
     copyLayout->setSpacing(1);
-    copyLayout->addWidget(makeLabel(settings_.profileName, theme().textPrimary,
+    copyLayout->addWidget(makeLabel(accountDisplayName(), theme().textPrimary,
                                     uiFont(12.5, QFont::DemiBold), copy));
     copyLayout->addWidget(makeLabel(settings_.profileEmail.isEmpty()
-                                         ? QStringLiteral("Local workspace")
+                                         ? (settings_.signedIn ? QStringLiteral("lazychat account")
+                                                               : QStringLiteral("Website sign-in required"))
                                          : settings_.profileEmail,
                                     theme().textTertiary, uiFont(10.5), copy));
     headLayout->addWidget(copy, 1);
@@ -3442,6 +3456,24 @@ void MainWindow::showProfileMenu(QWidget *anchor)
                   [this] { showSettingsTab(QStringLiteral("models")); });
     popupMenuItem(layout, QStringLiteral("shield"), QStringLiteral("Access permissions"),
                   [this] { showSettingsTab(QStringLiteral("permissions")); });
+    if (settings_.signedIn) {
+      popupMenuItem(layout, QStringLiteral("log-out"), QStringLiteral("Sign out"), [this] {
+        SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
+        settings_.signedIn = false;
+        saveSettings();
+        toast(QStringLiteral("Signed out - restarting to the sign-in screen"));
+        const QStringList args = QCoreApplication::arguments().mid(1);
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+        QCoreApplication::quit();
+      });
+    } else {
+      popupMenuItem(layout, QStringLiteral("user"), QStringLiteral("Sign in with website…"), [this] {
+        if (promptForWebsiteToken(this, settings_)) {
+          saveSettings();
+          refreshSidebar();
+        }
+      });
+    }
     auto *sep2 = new QFrame;
     sep2->setFrameShape(QFrame::HLine);
     sep2->setFixedHeight(1);

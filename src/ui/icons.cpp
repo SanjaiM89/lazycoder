@@ -363,6 +363,11 @@ void drawGlyph(QPainter &p, const QString &name)
       line(12 + std::cos(angle) * 6.4, 12 + std::sin(angle) * 6.4,
            12 + std::cos(angle) * 9, 12 + std::sin(angle) * 9);
     }
+  } else if (name == QStringLiteral("log-out")) {
+    p.drawPolyline(QPolygonF{QPointF(9, 6), QPointF(3, 12), QPointF(9, 18)});
+    line(3, 12, 15, 12);
+    line(15, 12, 15, 5);
+    line(15, 12, 15, 19);
   } else if (name == QStringLiteral("user")) {
     circle(12, 8, 4);
     p.drawArc(QRectF(4, 13, 16, 14), 0, 180 * 16);
