@@ -1,4 +1,5 @@
 #include "core/conversationstore.h"
+#include "core/settings.h"
 
 #include <QtTest>
 #include <QTemporaryDir>
@@ -155,6 +156,37 @@ private slots:
     QCOMPARE(restored.revision, 3);
     QCOMPARE(restored.blockedCode, QStringLiteral("round-limit"));
     QCOMPARE(restored.blockedReason, QStringLiteral("round-limit: hit the cap."));
+  }
+
+  void secretStoreMigratesLegacyJsonToPerSecretFiles()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString legacy = dir.filePath(QStringLiteral("secrets.json"));
+    {
+      // A pre-migration single-file store, as written by older builds.
+      QFile handle(legacy);
+      QVERIFY(handle.open(QIODevice::WriteOnly));
+      handle.write(R"({"apiKey":"sk-legacy","proxyPassword":"pw","secrets":{"MY_TOKEN":"tok123"}})");
+    }
+
+    const QJsonObject loaded = SecretStore::load(legacy);
+    QCOMPARE(loaded.value(QStringLiteral("apiKey")).toString(), QStringLiteral("sk-legacy"));
+    QCOMPARE(loaded.value(QStringLiteral("proxyPassword")).toString(), QStringLiteral("pw"));
+    QCOMPARE(loaded.value(QStringLiteral("secrets")).toObject().value(QStringLiteral("MY_TOKEN")).toString(),
+             QStringLiteral("tok123"));
+    // Migrated + legacy removed; per-secret files are owner-only.
+    QVERIFY(!QFile::exists(legacy));
+    const QString bin = dir.filePath(QStringLiteral("secrets/apiKey.bin"));
+    QVERIFY(QFile::exists(bin));
+    QVERIFY(QFileInfo(bin).permissions() & QFileDevice::WriteOwner);
+    QVERIFY(!(QFileInfo(bin).permissions() & QFileDevice::ReadGroup));
+    QVERIFY(!(QFileInfo(bin).permissions() & QFileDevice::ReadOther));
+
+    SecretStore::put(QStringLiteral("apiKey"), QStringLiteral("sk-new"), legacy);
+    QCOMPARE(SecretStore::get(QStringLiteral("apiKey"), legacy), QStringLiteral("sk-new"));
+    SecretStore::put(QStringLiteral("apiKey"), QString(), legacy);
+    QCOMPARE(SecretStore::get(QStringLiteral("apiKey"), legacy), QString());
   }
 
   void changesDedupeByPath()
