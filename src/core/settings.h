@@ -33,6 +33,12 @@ public:
   QString systemPrompt;
   bool workspaceInstructions = true; // AGENTS.md/rules chain injection
   bool readBeforeEdit = true; // fs observation guard for write/edit tools
+  // Post-edit hooks (Kilo format/diagnostics subset): extension ->
+  // formatter command template ($FILE substituted), run after writes;
+  // project check commands whose output lines mentioning the edited
+  // file are appended to the tool result. Empty = off.
+  QJsonObject formatCommands;
+  QStringList diagnoseCommands;
   QString reasoningEffort = QStringLiteral("auto");
   QStringList recentModels;
 
@@ -44,6 +50,7 @@ public:
   QJsonObject projectScripts; // Electron projectScripts: root -> [{name, command}]
   bool subagents = true;
   int subagentDepth = 1; // max delegation depth (0 = subagents cannot delegate; DSH/Kilo default)
+  int maxLiveSubagents = 8; // per-tree cap on simultaneously running children (DSH pool)
   bool acpHost = true;
   int maxToolRounds = 25;
   int maxGoalRounds = 8;

@@ -27,4 +27,8 @@ QString loadSkillBody(const Skill &skill, int maxChars = 30000);
 // One-line-per-skill system-prompt section, empty when no skills exist.
 QString skillsPromptSection(const QVector<Skill> &skills);
 
+// Cheap change fingerprint (SKILL.md paths + mtimes + sizes in both
+// roots) so callers can cache discovery across rounds.
+QString skillsFingerprint(const QString &workspaceRoot);
+
 } // namespace lazycoder

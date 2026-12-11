@@ -122,6 +122,80 @@ void fsRecordAbsent(const ToolContext &context, const QString &path)
   (*context.observations)[path] = FsObservation{false, QStringLiteral("absent")};
 }
 
+// ---- Post-edit format + diagnostics (Kilo subset) ----
+
+QString shellQuoted(const QString &path)
+{
+  return QLatin1Char('\'') + QString(path).replace(QLatin1Char('\''), QStringLiteral("'\\''"))
+      + QLatin1Char('\'');
+}
+
+QString runPostEditCommand(const QString &commandTemplate, const QString &path,
+                           const QString &workingDir, int timeoutMs)
+{
+  QString command = commandTemplate;
+  command.replace(QStringLiteral("$FILE"), shellQuoted(path));
+  QProcess process;
+  process.setProgram(QStringLiteral("/bin/sh"));
+  process.setArguments({QStringLiteral("-c"), command});
+  process.setWorkingDirectory(workingDir);
+  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  for (const QString &key : env.keys()) {
+    const QString upper = key.toUpper();
+    if (upper.contains(QStringLiteral("KEY")) || upper.contains(QStringLiteral("TOKEN"))
+        || upper.contains(QStringLiteral("SECRET")) || upper.contains(QStringLiteral("PASSWORD"))) {
+      env.remove(key);
+    }
+  }
+  process.setProcessEnvironment(env);
+  process.start();
+  if (!process.waitForStarted(5000)) return {};
+  process.closeWriteChannel();
+  if (!process.waitForFinished(timeoutMs)) {
+    process.kill();
+    process.waitForFinished(1000);
+    return {};
+  }
+  return QString::fromUtf8(process.readAllStandardOutput())
+      + QString::fromUtf8(process.readAllStandardError());
+}
+
+void runFormatter(const ToolContext &context, const QString &path, const QString &root)
+{
+  if (context.formatCommands.isEmpty()) return;
+  const QString ext = QFileInfo(path).suffix().toLower();
+  QString command = context.formatCommands.value(ext);
+  if (command.isEmpty()) command = context.formatCommands.value(QLatin1Char('.') + ext);
+  if (command.isEmpty()) command = context.formatCommands.value(QStringLiteral("*.") + ext);
+  if (command.isEmpty()) return;
+  runPostEditCommand(command, path, root, 15000);
+}
+
+QString collectDiagnostics(const ToolContext &context, const QString &path, const QString &root)
+{
+  if (context.diagnoseCommands.isEmpty()) return {};
+  const QString relative = QDir(root).relativeFilePath(path);
+  QStringList lines;
+  for (const QString &command : context.diagnoseCommands) {
+    const QString output = runPostEditCommand(command, path, root, 30000);
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
+      const QString trimmed = line.trimmed();
+      if (trimmed.isEmpty()) continue;
+      if (!trimmed.contains(relative) && !trimmed.contains(path)) continue;
+      lines.append(trimmed);
+      if (lines.size() >= 20) break;
+    }
+    if (lines.size() >= 20) break;
+  }
+  return lines.join(QLatin1Char('\n')).left(4000);
+}
+
+QString diagnosticsSuffix(const QString &diagnostics, const QString &relativePath)
+{
+  if (diagnostics.isEmpty()) return {};
+  return QStringLiteral("\n[diagnostics for %1]\n%2").arg(relativePath, diagnostics);
+}
+
 // Empty ToolResult (ok) = mutation may proceed.
 ToolResult fsGuardCheck(const ToolContext &context, const QString &path)
 {
@@ -168,16 +242,35 @@ SpillOutcome spillToolOutput(const QString &text, const QString &workspaceRoot,
   const QStringList lines = text.split(QLatin1Char('\n'));
   if (lines.size() <= maxLines && text.toUtf8().size() <= maxBytes) return {text, false};
 
-  QStringList preview;
+  // Head+tail preview (Kilo/DSH retention): the first lines usually
+  // carry the command's start and the last lines its outcome; the
+  // marker in the middle states exactly what was omitted.
+  const int headLineBudget = qMax(1, maxLines / 2);
+  QStringList head;
   int bytes = 0;
   for (const QString &line : lines) {
-    if (int(preview.size()) >= maxLines) break;
+    if (int(head.size()) >= headLineBudget) break;
     const int lineBytes = line.toUtf8().size() + 1;
-    if (bytes + lineBytes > maxBytes && !preview.isEmpty()) break;
-    preview.append(line);
+    if (!head.isEmpty() && bytes + lineBytes > maxBytes / 2) break;
+    head.append(line);
     bytes += lineBytes;
   }
-  QString result = preview.join(QLatin1Char('\n'));
+  QStringList tail;
+  int tailBytes = 0;
+  const int tailLineBudget = qMax(0, maxLines - head.size());
+  for (int i = lines.size() - 1; i >= int(head.size()) && int(tail.size()) < tailLineBudget; --i) {
+    const int lineBytes = lines[i].toUtf8().size() + 1;
+    if (!tail.isEmpty() && bytes + tailBytes + lineBytes > maxBytes - 128) break;
+    tail.prepend(lines[i]);
+    tailBytes += lineBytes;
+  }
+  const int omittedLines = qMax(0, lines.size() - int(head.size()) - int(tail.size()));
+  QString result = head.join(QLatin1Char('\n'));
+  if (omittedLines > 0) {
+    result += QStringLiteral("\n…[%1 lines omitted; full output spilled below]…")
+                  .arg(omittedLines);
+    if (!tail.isEmpty()) result += QLatin1Char('\n') + tail.join(QLatin1Char('\n'));
+  }
 
   const QDir dir(workspaceRoot);
   const QString spillDir = dir.filePath(QStringLiteral(".lazycoder/tool-outputs"));
@@ -1050,14 +1143,22 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   if (!file.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
   file.write(content.toUtf8());
   if (!file.commit()) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
-  fsRecord(context_, path, content.toUtf8());
+  runFormatter(context_, path, root());
+  QString after = content;
+  {
+    QFile reread(path);
+    if (reread.open(QIODevice::ReadOnly)) after = QString::fromUtf8(reread.readAll());
+  }
+  fsRecord(context_, path, after.toUtf8());
   const QString relative = QDir(root()).relativeFilePath(path);
+  const QString diagnostics = diagnosticsSuffix(collectDiagnostics(context_, path, root()), relative);
   return ToolResult{true,
-                    QStringLiteral("Wrote %1 (%2 characters). Change recorded.").arg(relative).arg(content.size()),
+                    QStringLiteral("Wrote %1 (%2 characters). Change recorded.").arg(relative).arg(after.size())
+                        + diagnostics,
                     QJsonObject{{QStringLiteral("change"),
                                  QJsonObject{{QStringLiteral("path"), relative},
                                              {QStringLiteral("before"), before},
-                                             {QStringLiteral("after"), content},
+                                             {QStringLiteral("after"), after},
                                              {QStringLiteral("created"), created}}}}};
 }
 
@@ -1241,9 +1342,15 @@ ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
   if (!out.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + out.errorString(), {}};
   out.write(after.toUtf8());
   if (!out.commit()) return ToolResult{false, QStringLiteral("Cannot write: ") + out.errorString(), {}};
+  runFormatter(context_, path, root());
+  {
+    QFile reread(path);
+    if (reread.open(QIODevice::ReadOnly)) after = QString::fromUtf8(reread.readAll());
+  }
   fsRecord(context_, path, after.toUtf8());
   const QString relative = QDir(root()).relativeFilePath(path);
-  return ToolResult{true, QStringLiteral("Edited %1 (%2 replacement%3)").arg(relative).arg(replaceAll ? count : 1).arg((replaceAll ? count : 1) == 1 ? QString() : QStringLiteral("s")),
+  const QString diagnostics = diagnosticsSuffix(collectDiagnostics(context_, path, root()), relative);
+  return ToolResult{true, QStringLiteral("Edited %1 (%2 replacement%3)").arg(relative).arg(replaceAll ? count : 1).arg((replaceAll ? count : 1) == 1 ? QString() : QStringLiteral("s")) + diagnostics,
                     QJsonObject{{QStringLiteral("change"),
                                  QJsonObject{{QStringLiteral("path"), relative},
                                              {QStringLiteral("before"), before},

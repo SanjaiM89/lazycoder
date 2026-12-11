@@ -66,4 +66,10 @@ QString renderInstructions(const InstructionChain &chain);
 // One-line removal notice for a previously injected instruction file.
 QString renderInstructionRemoval(const QString &path);
 
+// Cheap change fingerprint (paths + mtimes + sizes of every candidate
+// file) so callers can cache discovery across rounds without re-reading
+// file contents. Changes whenever the discovered set or any file's
+// mtime/size changes.
+QString instructionFingerprint(const QString &workspaceRoot);
+
 } // namespace lazycoder
