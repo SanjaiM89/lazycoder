@@ -7,10 +7,10 @@
 // mark, a 20/32 title, a 13/20 lede, a 28px primary pill with a 28px language
 // pill, a 12px footer row (space-between) and a 352px art column.
 //
-// Behaviour is the rebuild's, not the vendor's: "Sign in" and "Can't sign in?
-// Send feedback" both open the sign-in notice, "Network settings" opens the
-// model settings, "Connect a model" opens the model form and "Continue
-// offline" enters the shell without an account.
+// Behaviour: every user signs in with the LazyChat website account (token
+// pasted back into the app) before the shell opens - there is no offline
+// bypass. "Can't sign in? Send feedback" opens the notice fallback and
+// "Network settings" opens the model form.
 #pragma once
 
 #include <QDialog>
@@ -34,7 +34,7 @@ struct LoginLabels {
   QString noticeBodyOne;
   QString noticeBodyTwo;
   QString connectModel;
-  QString continueOffline;
+  QString signInWebsite;
 
   static LoginLabels forLanguage(const QString &code);
 };
@@ -82,7 +82,6 @@ private:
   void signIn();
   void websiteSignIn();
   void openModelSettings();
-  void continueOffline();
   void showLanguageMenu();
   void animateHover(qreal target);
 

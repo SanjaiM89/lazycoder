@@ -167,7 +167,7 @@ void AppSettings::sanitize()
   subagentDepth = qBound(0, subagentDepth, 5);
   goalBlockedAfterRounds = qBound(1, goalBlockedAfterRounds, 50);
   profileName = profileName.trimmed().left(60);
-  if (profileName.isEmpty()) profileName = QStringLiteral("Local user");
+  if (profileName == QStringLiteral("Local user")) profileName.clear(); // legacy placeholder, not an identity
   profileEmail = profileEmail.trimmed().left(120);
   static const QRegularExpression colorPattern(QStringLiteral("^#[0-9a-f]{6}$"),
                                                QRegularExpression::CaseInsensitiveOption);
