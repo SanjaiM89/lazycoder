@@ -1,5 +1,6 @@
 #include "ui/authwindow.h"
 
+#include "core/logger.h"
 #include "core/paths.h"
 #include "core/settings.h"
 #include "core/theme.h"
@@ -34,6 +35,8 @@
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 #include <QWindow>
+
+#include <memory>
 
 namespace lazycoder {
 
@@ -310,43 +313,73 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
 
   QString capturedToken;
   if (listening) {
+    logInfo(QStringLiteral("sign-in loopback listening on 127.0.0.1:%1")
+                .arg(server.serverPort()));
     QObject::connect(&server, &QTcpServer::newConnection, &dialog,
-                     [&server, &dialog, &capturedToken, nonce, statusLabel] {
-                       QTcpSocket *socket = server.nextPendingConnection();
-                       if (!socket) return;
-                       QObject::connect(socket, &QTcpSocket::readyRead, &dialog,
-                                        [socket, &dialog, &capturedToken, nonce, statusLabel] {
-                                          const QByteArray request = socket->read(8192);
-                                          const QString firstLine =
-                                              QString::fromLatin1(request).section(QLatin1Char('\n'), 0, 0);
-                                          const QString target = firstLine.split(QLatin1Char(' ')).value(1);
-                                          const QUrl url(QStringLiteral("http://127.0.0.1") + target);
-                                          QString token;
-                                          if (parseLoopbackAuthCallback(url, nonce, &token)) {
-                                            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; "
-                                                          "charset=utf-8\r\nConnection: close\r\n\r\n"
-                                                          "<html><body style=\"font-family:sans-serif;"
-                                                          "text-align:center;margin-top:80px\">"
-                                                          "<h2>Signed in to LazyCoder</h2>"
-                                                                  "<p>You can close this tab and return to the app.</p>"
-                                                          "</body></html>");
-                                            socket->disconnectFromHost();
-                                            capturedToken = token;
-                                            QTimer::singleShot(50, &dialog, &QDialog::accept);
-                                          } else {
-                                            socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"
-                                                          "Waiting for sign-in…");
-                                            socket->disconnectFromHost();
-                                          }
-                                        });
+                     [&server, &dialog, &capturedToken, nonce] {
+                       while (server.hasPendingConnections()) {
+                         QTcpSocket *socket = server.nextPendingConnection();
+                         if (!socket) break;
+                         // Buffer until the header block is complete: a
+                         // request line split across packets must not be
+                         // parsed (and 404'd) half-way, which would lose
+                         // the callback and leave the dialog waiting.
+                         auto request = std::make_shared<QByteArray>();
+                         auto handled = std::make_shared<bool>(false);
+                         QObject::connect(
+                             socket, &QTcpSocket::readyRead, &dialog,
+                             [socket, request, handled, &dialog, &capturedToken, nonce] {
+                               *request += socket->readAll();
+                               if (*handled) return;
+                               if (!request->contains("\r\n\r\n") && request->size() < 16384) return;
+                               *handled = true;
+                               const QString firstLine =
+                                   QString::fromLatin1(*request).section(QLatin1Char('\n'), 0, 0);
+                               const QString target = firstLine.split(QLatin1Char(' ')).value(1);
+                               const QUrl url(QStringLiteral("http://127.0.0.1") + target);
+                               const QString replyPath = url.path().isEmpty()
+                                                             ? QStringLiteral("(unknown path)")
+                                                             : url.path();
+                               auto respond = [socket](const QByteArray &response) {
+                                 socket->write(response);
+                                 socket->flush();
+                                 socket->disconnectFromHost();
+                                 QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                                                  &QObject::deleteLater);
+                               };
+                               QString token;
+                               if (parseLoopbackAuthCallback(url, nonce, &token)) {
+                                 logInfo(QStringLiteral("sign-in loopback: %1 token received")
+                                             .arg(replyPath));
+                                 respond("HTTP/1.1 200 OK\r\nContent-Type: text/html; "
+                                         "charset=utf-8\r\nConnection: close\r\n\r\n"
+                                         "<html><body style=\"font-family:sans-serif;"
+                                         "text-align:center;margin-top:80px\">"
+                                         "<h2>Signed in to LazyCoder</h2>"
+                                                 "<p>You can close this tab and return to the app.</p>"
+                                         "</body></html>");
+                                 capturedToken = token;
+                                 QTimer::singleShot(50, &dialog, &QDialog::accept);
+                               } else {
+                                 logInfo(QStringLiteral("sign-in loopback: %1 (no token yet)")
+                                             .arg(replyPath));
+                                 respond("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"
+                                         "Waiting for sign-in…");
+                               }
+                             });
+                       }
                      });
     auto *timeout = new QTimer(&dialog);
     timeout->setSingleShot(true);
     timeout->setInterval(5 * 60 * 1000);
-    QObject::connect(timeout, &QTimer::timeout, &dialog, [&server, statusLabel] {
+    QObject::connect(timeout, &QTimer::timeout, &dialog, [&server, &dialog, statusLabel] {
       server.close();
+      logWarn(QStringLiteral("sign-in loopback: timed out waiting for the website callback"));
       statusLabel->setText(
-          QStringLiteral("Sign-in timed out. Reopen the sign-in page or paste a token manually below."));
+          QStringLiteral("Still waiting — the browser tab may be behind this window. "
+                         "Finish Google sign-in there, or reopen the sign-in page / paste a token below."));
+      dialog.raise();
+      dialog.activateWindow();
     });
     timeout->start();
     QTimer::singleShot(0, &dialog, [siteUrl] { QDesktopServices::openUrl(siteUrl); });
