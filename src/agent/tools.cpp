@@ -1,5 +1,6 @@
 #include "agent/tools.h"
 
+#include "agent/backgroundprocess.h"
 #include "platform/docker.h"
 #include "platform/sandbox.h"
 
@@ -480,7 +481,8 @@ QString permissionKindForTool(const QString &name)
   if (name == QStringLiteral("write_file") || name == QStringLiteral("edit_file")) {
     return QStringLiteral("write");
   }
-  if (name == QStringLiteral("run_command") || name == QStringLiteral("docker_action")
+  if (name == QStringLiteral("run_command")
+      || name == QStringLiteral("docker_action")
       || name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
     return QStringLiteral("command");
   }
@@ -490,6 +492,67 @@ QString permissionKindForTool(const QString &name)
       || name == QStringLiteral("docker_logs") || name.startsWith(QStringLiteral("preview_"))) {
     return QStringLiteral("read");
   }
+  return {};
+}
+
+QString permissionKindForToolCall(const QString &name, const QJsonObject &arguments)
+{
+  if (name == QStringLiteral("background_process")) {
+    return arguments.value(QStringLiteral("action")).toString() == QStringLiteral("start")
+        ? QStringLiteral("command")
+        : QString();
+  }
+  return permissionKindForTool(name);
+}
+
+bool isReadOnlyCommand(const QString &command)
+{
+  const QString cmd = command.trimmed();
+  if (cmd.isEmpty()) return false;
+  // A prefix is not a safety proof when shell operators chain more work:
+  // any operator disqualifies the built-in allowlist (Kilo readOnlyBash).
+  for (const QChar c : {QLatin1Char(';'), QLatin1Char('|'), QLatin1Char('&'), QLatin1Char('>'),
+                        QLatin1Char('<'), QLatin1Char('\n'), QLatin1Char('\r'), QLatin1Char('$'),
+                        QLatin1Char('`')}) {
+    if (cmd.contains(c)) return false;
+  }
+  static const QStringList prefixes{
+      QStringLiteral("git status"), QStringLiteral("git log"), QStringLiteral("git diff"),
+      QStringLiteral("git show"), QStringLiteral("git rev-parse"), QStringLiteral("ls"),
+      QStringLiteral("pwd")};
+  for (const QString &prefix : prefixes) {
+    if (cmd == prefix || cmd.startsWith(prefix + QLatin1Char(' ')) || cmd.startsWith(prefix + QLatin1Char('\t'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+QString evaluateCommandRules(const QString &command, const QJsonArray &rules)
+{
+  const QString cmd = command.trimmed();
+  QString decision;
+  for (const QJsonValue &value : rules) {
+    const QJsonObject rule = value.toObject();
+    const QString pattern = rule.value(QStringLiteral("pattern")).toString();
+    const QString action = rule.value(QStringLiteral("action")).toString();
+    if (pattern.isEmpty() || (action != QStringLiteral("allow") && action != QStringLiteral("ask")
+                              && action != QStringLiteral("deny"))) {
+      continue;
+    }
+    // Wildcard -> anchored regex (`*` any run, `?` one char, rest literal).
+    QString regexSource = QStringLiteral("^");
+    for (const QChar c : pattern) {
+      if (c == QLatin1Char('*')) regexSource += QStringLiteral(".*");
+      else if (c == QLatin1Char('?')) regexSource += QLatin1Char('.');
+      else regexSource += QRegularExpression::escape(QString(c));
+    }
+    regexSource += QLatin1Char('$');
+    const QRegularExpression re(regexSource);
+    if (re.match(cmd).hasMatch()) decision = action; // last match wins
+  }
+  if (!decision.isEmpty()) return decision;
+  if (isReadOnlyCommand(cmd)) return QStringLiteral("allow");
   return {};
 }
 
@@ -507,6 +570,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"), QStringLiteral("question"),
       QStringLiteral("todo_write"), QStringLiteral("exit_plan"), QStringLiteral("skill"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
+      QStringLiteral("background_process"),
   };
   return names.contains(name);
 }
@@ -682,6 +746,24 @@ QVector<ToolSchema> ToolRegistry::schemas()
       objectSchema({{QStringLiteral("command"), stringProp(QStringLiteral("Command to run"))}},
                    QJsonArray{QStringLiteral("command")})});
   tools.append(ToolSchema{
+      QStringLiteral("background_process"),
+      QStringLiteral("Manage long-running background shell processes (dev servers, watchers, builds) "
+                     "that outlive a single command call. Actions: start (command; returns an id "
+                     "immediately - prefer this over run_command for anything that may run longer "
+                     "than a couple of minutes), status/monitor (id; non-blocking snapshot with the "
+                     "output tail), logs (id; last lines), stop (id; kills the process tree), list "
+                     "(all processes for this task). Output retention is a bounded 256 KiB tail. "
+                     "To wait for readiness without burning turns, check status/logs once after a "
+                     "schedule_wakeup instead of polling in a loop."),
+      objectSchema({{QStringLiteral("action"),
+                     stringProp(QStringLiteral("start | status | monitor | logs | stop | list"))},
+                    {QStringLiteral("command"), stringProp(QStringLiteral("Shell command (action=start)"))},
+                    {QStringLiteral("id"), stringProp(QStringLiteral("Process id from start (other actions)"))},
+                    {QStringLiteral("tail_lines"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                 {QStringLiteral("description"), QStringLiteral("logs/monitor: output lines to return (default 100, max 500)")}}}},
+                   QJsonArray{QStringLiteral("action")})});
+  tools.append(ToolSchema{
       QStringLiteral("preview_open"),
       QStringLiteral("Open a multi-tab Chromium browser tab in the app preview panel at a given http/https URL (optionally reusing an existing tabId). Agents can open as many tabs as needed and close them with preview_close when done."),
       objectSchema({{QStringLiteral("url"), stringProp(QStringLiteral("http:// or https:// URL (or bare host/localhost:port)"))},
@@ -849,6 +931,7 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
   if (name == QStringLiteral("glob_files")) return globFiles(arguments);
   if (name == QStringLiteral("search_files")) return searchFiles(arguments);
   if (name == QStringLiteral("run_command")) return runCommand(arguments);
+  if (name == QStringLiteral("background_process")) return backgroundProcessTool(arguments);
   if (name == QStringLiteral("docker_list")) return dockerList(arguments);
   if (name == QStringLiteral("docker_action")) return dockerAction(arguments);
   if (name == QStringLiteral("docker_logs")) return dockerLogs(arguments);
@@ -1609,6 +1692,76 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   QJsonObject data;
   if (normalExit) data[QStringLiteral("exitCode")] = code;
   return ToolResult{normalExit && code == 0, output, data};
+}
+
+ToolResult ToolRegistry::backgroundProcessTool(const QJsonObject &arguments) const
+{
+  if (!context_.bgProcesses) {
+    return ToolResult{false, QStringLiteral("Background processes are unavailable in this runtime."), {}};
+  }
+  const QString action = arguments.value(QStringLiteral("action")).toString();
+  const QString sessionId = context_.sessionId;
+  BackgroundProcessManager &mgr = *context_.bgProcesses;
+
+  const auto tailLines = [&arguments](const QString &text) {
+    int wanted = int(arguments.value(QStringLiteral("tail_lines")).toDouble(100));
+    wanted = qBound(1, wanted, 500);
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    return lines.mid(qMax(0, lines.size() - wanted)).join(QLatin1Char('\n')).left(60000);
+  };
+  const auto describe = [&tailLines](const BackgroundProcessInfo &info) {
+    QString text = QStringLiteral("id=%1 running=%2 command=%3")
+                       .arg(info.id, info.running ? QStringLiteral("yes") : QStringLiteral("no"), info.command);
+    if (info.hasExitCode) text += QStringLiteral(" exit=%1").arg(info.exitCode);
+    const QString tail = tailLines(info.tail);
+    if (!tail.trimmed().isEmpty()) text += QStringLiteral("\n") + tail;
+    return text;
+  };
+
+  if (action == QStringLiteral("start")) {
+    if (!context_.allowCommands) {
+      return ToolResult{false, QStringLiteral("Starting background processes requires command permission (Settings → Permissions), "
+                                              "or approve the command prompt."), {}};
+    }
+    const QString command = arguments.value(QStringLiteral("command")).toString().trimmed();
+    if (command.isEmpty()) return ToolResult{false, QStringLiteral("background_process start requires a command."), {}};
+    QString error;
+    const QString id = mgr.start(sessionId, command, root(), &error);
+    if (id.isEmpty()) return ToolResult{false, error.isEmpty() ? QStringLiteral("Could not start the background process.") : error, {}};
+    return ToolResult{true, QStringLiteral("Started background process %1: %2\nUse action=status with this id to check output/readiness.")
+                               .arg(id, command),
+                      QJsonObject{{QStringLiteral("backgroundProcessId"), id}}};
+  }
+  if (action == QStringLiteral("list")) {
+    const QVector<BackgroundProcessInfo> all = mgr.list(sessionId);
+    if (all.isEmpty()) return ToolResult{true, QStringLiteral("(no background processes for this task)"), {}};
+    QStringList lines;
+    for (const BackgroundProcessInfo &info : all) {
+      lines.append(QStringLiteral("%1 running=%2 %3").arg(info.id, info.running ? QStringLiteral("yes") : QStringLiteral("no"), info.command));
+    }
+    return ToolResult{true, lines.join(QLatin1Char('\n')), {}};
+  }
+  const QString id = arguments.value(QStringLiteral("id")).toString();
+  if (id.isEmpty()) return ToolResult{false, QStringLiteral("background_process %1 requires an id.").arg(action), {}};
+
+  if (action == QStringLiteral("status") || action == QStringLiteral("monitor") || action == QStringLiteral("logs")) {
+    BackgroundProcessInfo info;
+    if (!mgr.info(sessionId, id, &info)) {
+      return ToolResult{false, QStringLiteral("Unknown background process id: ") + id, {}};
+    }
+    QString text = describe(info);
+    if (info.running && action == QStringLiteral("monitor")) {
+      text += QStringLiteral("\n[still running; check back with status/logs (e.g. after schedule_wakeup) instead of polling]");
+    }
+    return ToolResult{true, text, {}};
+  }
+  if (action == QStringLiteral("stop")) {
+    if (!mgr.stop(id)) return ToolResult{false, QStringLiteral("Unknown background process id: ") + id, {}};
+    // Entry is removed once exited (or immediately if already exited); a
+    // still-running tree receives TERM now and SIGKILL after a grace period.
+    return ToolResult{true, QStringLiteral("Stopped background process %1 (process tree terminated).").arg(id), {}};
+  }
+  return ToolResult{false, QStringLiteral("Unknown background_process action: ") + action, {}};
 }
 
 ToolResult ToolRegistry::dockerList(const QJsonObject &) const

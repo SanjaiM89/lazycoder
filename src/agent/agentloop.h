@@ -24,6 +24,7 @@
 namespace lazycoder {
 
 class AcpAgent;
+class BackgroundProcessManager;
 class McpBridge;
 class McpManager;
 
@@ -183,6 +184,17 @@ private:
   void runCliEngine(const std::shared_ptr<Turn> &turn, const Session &session);
   void runExternalEngine(const std::shared_ptr<Turn> &turn, const Session &session);
   void runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session);
+  // External-engine stall watchdog: external processes (CLI/ACP) have no
+  // token stream to bound like ChatClient's 180s stall timer, so a hung
+  // engine would hold the turn (and its process) forever. Armed at engine
+  // start, restarted on every outbound activity signal, fires after
+  // 15 minutes without any engine output.
+  void armEngineStallWatchdog(const std::shared_ptr<Turn> &turn);
+  // Kilo max-steps: at the tool-round cap, arm one final text-only round
+  // (tools disabled) so the model summarizes instead of a canned stop note.
+  // Local-loop only; returns false when not eligible/already armed.
+  bool beginSummaryRound(const std::shared_ptr<Turn> &turn);
+  void noteEngineActivity(const QString &requestId);
   void settleRunningTools(const std::shared_ptr<Turn> &turn);
   void onStreamFinished(const std::shared_ptr<Turn> &turn, const QString &reason);
   void executeNextTool(const std::shared_ptr<Turn> &turn);
@@ -259,6 +271,7 @@ private:
   std::function<ModelConfig()> modelProvider_;
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;
+  BackgroundProcessManager *bgProcesses_ = nullptr;
   std::function<ToolResult(const QString &, const QJsonObject &)> previewHandler_;
 };
 
