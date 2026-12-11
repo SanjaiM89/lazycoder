@@ -713,6 +713,7 @@ QWidget *SettingsDialog::buildGeneralPage()
                                 QStringLiteral("Shown on tasks and comments.")));
   QFormLayout *profile = form(layout);
   profileName_ = new QLineEdit(draft_.profileName, page);
+  profileName_->setPlaceholderText(QStringLiteral("Display name (optional)"));
   styleField(profileName_);
   profile->addRow(fieldLabel(QStringLiteral("Display name")), profileName_);
   profileEmail_ = new QLineEdit(draft_.profileEmail, page);
@@ -969,13 +970,25 @@ QWidget *SettingsDialog::buildModelsPage()
   auto *accountButton = new QPushButton(
       draft_.signedIn ? QStringLiteral("Change website token") : QStringLiteral("Sign in with website"), accountRow);
   accountButton->setFlat(true);
-  connect(accountButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton] {
+  accountLayout->addWidget(accountButton);
+  auto *signOutButton = new QPushButton(QStringLiteral("Sign out"), accountRow);
+  signOutButton->setFlat(true);
+  signOutButton->setVisible(draft_.signedIn);
+  connect(signOutButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton, signOutButton] {
+    SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
+    draft_.signedIn = false;
+    accountLabel->setText(accountText());
+    accountButton->setText(QStringLiteral("Sign in with website"));
+    signOutButton->setVisible(false);
+  });
+  connect(accountButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton, signOutButton] {
     if (promptForWebsiteToken(this, draft_)) {
       accountLabel->setText(accountText());
       accountButton->setText(QStringLiteral("Change website token"));
+      signOutButton->setVisible(true);
     }
   });
-  accountLayout->addWidget(accountButton);
+  accountLayout->addWidget(signOutButton);
   formLayout->addRow(accountRow);
 
   // Test connection.

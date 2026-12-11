@@ -10,6 +10,21 @@ using namespace lazycoder;
 class TestSettingsDialog : public QObject {
   Q_OBJECT
 private slots:
+  void legacyLocalUserNameIsCleared()
+  {
+    // The synthetic "Local user" placeholder is not an identity: sanitize
+    // clears it (and never invents a replacement).
+    AppSettings settings;
+    settings.profileName = QStringLiteral("Local user");
+    settings.sanitize();
+    QVERIFY(settings.profileName.isEmpty());
+
+    AppSettings named;
+    named.profileName = QStringLiteral("Ada");
+    named.sanitize();
+    QCOMPARE(named.profileName, QStringLiteral("Ada"));
+  }
+
   void modelsTabHasEngineCardsAndTest()
   {
     AppSettings settings;

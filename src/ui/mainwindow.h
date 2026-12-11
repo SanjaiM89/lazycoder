@@ -92,6 +92,9 @@ private:
   void refreshTask();
   void refreshStatus();
   void updateGoalBar();
+  // Signed-in identity for sidebar/dock/profile surfaces (never a
+  // synthetic local user): display name, else email, else account label.
+  QString accountDisplayName() const;
   void updateComposerState();
 
   void submitFromHome(const QString &content, const QString &mode, const QJsonArray &attachments);
