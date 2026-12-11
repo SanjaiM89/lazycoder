@@ -5280,6 +5280,7 @@ void MainWindow::clearSession(const QString &sessionId)
   if (!session) return;
   agent_->cancelGoalWakeup(sessionId);
   agent_->clearApprovals(sessionId);
+  agent_->revokeBridgeSession(sessionId); // stops background processes, drops per-session loop state
   queues_.remove(sessionId);
   session->messages.clear();
   session->changes.clear();
@@ -5610,6 +5611,13 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     const QString id = session->id;
     store_->remove(id);
     agent_->revokeBridgeSession(id);
+    // Evict per-session UI state so deleted tasks cannot accumulate
+    // entries for the app's lifetime.
+    queues_.remove(id);
+    approvalQueue_.remove(id);
+    questionQueue_.remove(id);
+    planQueue_.remove(id);
+    notifiedChangeCounts_.remove(id);
     if (id == activeSessionId_) newTask();
     refreshSidebar();
   } else if (chosen == exportAction) {

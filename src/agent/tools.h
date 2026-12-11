@@ -50,8 +50,12 @@ struct FsObservation {
 };
 using FsObservations = QHash<QString, FsObservation>; // canonical path -> observation
 
+class BackgroundProcessManager;
+
 struct ToolContext {
   QString workspaceRoot;
+  QString sessionId; // owning session (background-process registry scope)
+  BackgroundProcessManager *bgProcesses = nullptr;
   bool allowRead = true;
   bool allowWrite = false;
   bool allowCommands = false;
@@ -105,6 +109,16 @@ QString formatUserQuestions(const QJsonObject &input, const QString &output);
 // Permission kind a tool needs ("read" | "write" | "command"), or empty
 // when the tool needs no gate (goal/todo/task/question/wakeup tools).
 QString permissionKindForTool(const QString &name);
+// Action-aware variant: multi-action tools (background_process) only gate
+// their mutating action; read-only actions (status/logs) stay ungated.
+QString permissionKindForToolCall(const QString &name, const QJsonObject &arguments);
+
+// Shell-command rule evaluation (Kilo permissions subset): user rules are
+// ordered {pattern, action} wildcards, last match wins; with no user match,
+// built-in read-only prefixes (operator-free introspection commands) allow.
+// Returns "allow" | "ask" | "deny" | "" (no decision - default behavior).
+QString evaluateCommandRules(const QString &command, const QJsonArray &rules);
+bool isReadOnlyCommand(const QString &command);
 
 class ToolRegistry {
 public:
@@ -156,6 +170,7 @@ private:
   ToolResult goalTool(const QString &name, const QJsonObject &arguments) const;
   ToolResult todoTool(const QJsonObject &arguments) const;
   ToolResult wakeupTool(const QString &name, const QJsonObject &arguments) const;
+  ToolResult backgroundProcessTool(const QJsonObject &arguments) const;
 
   bool isCancelled() const;
   ToolResult cancelled() const;
