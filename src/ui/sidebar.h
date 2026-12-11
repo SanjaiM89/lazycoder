@@ -78,8 +78,8 @@ public:
   void setTasks(const QVector<TaskSummary> &tasks);
   void setActiveTask(const QString &id);
   void setAutomations(const QVector<AutomationSummary> &automations);
-  void setUsage(const QString &title, const QString &detail);
   void setProfile(const QString &name, const QString &plan, const QString &color);
+  void setProfilePhoto(const QPixmap &pixmap);
   void setView(const QString &view);
   QString view() const { return view_; }
   void setCollapsed(bool collapsed);
@@ -105,7 +105,6 @@ signals:
   void fileOpenRequested(const QString &relativePath);
   void fileOpenFolderRequested(const QString &relativePath);
   void fileActionRequested(const QString &action, const QString &relativePath, bool isDirectory);
-  void usageRequested();
   void profileRequested();
   void collapseRequested();
   void viewChanged(const QString &view);
@@ -136,7 +135,6 @@ private:
   QSet<QString> collapsedProjects_;
   QWidget *tasksEmpty_ = nullptr;
   QWidget *workspaceRow_ = nullptr;
-  QWidget *usageCard_ = nullptr;
   QWidget *profileRow_ = nullptr;
   QWidget *automationList_ = nullptr;
   QWidget *automationsEmpty_ = nullptr;
