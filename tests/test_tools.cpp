@@ -1,5 +1,7 @@
 #include "agent/tools.h"
 
+#include "agent/backgroundprocess.h"
+
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QDir>
@@ -213,6 +215,34 @@ private slots:
     QVERIFY(!edited.output.contains(QStringLiteral("irrelevant")));
   }
 
+  void commandRulesEvaluate()
+  {
+    QVERIFY(isReadOnlyCommand(QStringLiteral("git status")));
+    QVERIFY(isReadOnlyCommand(QStringLiteral("git log --oneline -5")));
+    QVERIFY(isReadOnlyCommand(QStringLiteral("ls -la src")));
+    QVERIFY(!isReadOnlyCommand(QStringLiteral("git status; rm -rf .")));
+    QVERIFY(!isReadOnlyCommand(QStringLiteral("git diff $(whoami)")));
+    QVERIFY(!isReadOnlyCommand(QStringLiteral("git branch -d feature")));
+    QVERIFY(!isReadOnlyCommand(QStringLiteral("npm test")));
+
+    // Built-in allow when no user rules.
+    QCOMPARE(evaluateCommandRules(QStringLiteral("git status -sb"), {}), QStringLiteral("allow"));
+    QVERIFY(evaluateCommandRules(QStringLiteral("npm test"), {}).isEmpty());
+
+    // Last match wins; user deny overrides the built-in allow.
+    const QJsonArray rules{
+        QJsonObject{{QStringLiteral("pattern"), QStringLiteral("npm *")},
+                    {QStringLiteral("action"), QStringLiteral("allow")}},
+        QJsonObject{{QStringLiteral("pattern"), QStringLiteral("git *")},
+                    {QStringLiteral("action"), QStringLiteral("deny")}},
+        QJsonObject{{QStringLiteral("pattern"), QStringLiteral("git status*")},
+                    {QStringLiteral("action"), QStringLiteral("allow")}}};
+    QCOMPARE(evaluateCommandRules(QStringLiteral("npm run build"), rules), QStringLiteral("allow"));
+    QCOMPARE(evaluateCommandRules(QStringLiteral("git push"), rules), QStringLiteral("deny"));
+    QCOMPARE(evaluateCommandRules(QStringLiteral("git status"), rules), QStringLiteral("allow"));
+    QCOMPARE(evaluateCommandRules(QStringLiteral("git diff"), rules), QStringLiteral("deny"));
+  }
+
   void permissionsGateTools()
   {
     context.allowWrite = false;
@@ -393,6 +423,90 @@ private slots:
              wakeup.value(QStringLiteral("id")).toString());
     QVERIFY(ToolRegistry::known(QStringLiteral("schedule_wakeup")));
     QVERIFY(ToolRegistry::known(QStringLiteral("cancel_wakeup")));
+  }
+
+  void backgroundProcessLifecycle()
+  {
+    BackgroundProcessManager manager;
+    context.bgProcesses = &manager;
+    context.sessionId = QStringLiteral("s-bg");
+
+    QVERIFY(ToolRegistry::known(QStringLiteral("background_process")));
+    // Only the start action is command-gated; read-only actions are not.
+    QCOMPARE(permissionKindForToolCall(QStringLiteral("background_process"),
+                                       {{QStringLiteral("action"), QStringLiteral("start")}}),
+             QStringLiteral("command"));
+    QVERIFY(permissionKindForToolCall(QStringLiteral("background_process"),
+                                      {{QStringLiteral("action"), QStringLiteral("logs")}})
+                .isEmpty());
+
+    // Start denied without command permission.
+    context.allowCommands = false;
+    QVERIFY(!call(QStringLiteral("background_process"),
+                  {{QStringLiteral("action"), QStringLiteral("start")},
+                   {QStringLiteral("command"), QStringLiteral("echo hi")}})
+                 .ok);
+    context.allowCommands = true;
+
+    const ToolResult started = call(QStringLiteral("background_process"),
+                                    {{QStringLiteral("action"), QStringLiteral("start")},
+                                     {QStringLiteral("command"), QStringLiteral("printf 'hello-bg\\n'; sleep 0.2")}});
+    QVERIFY2(started.ok, qPrintable(started.output));
+    const QString id = started.data.value(QStringLiteral("backgroundProcessId")).toString();
+    QVERIFY(!id.isEmpty());
+
+    // Status of another session must not see it.
+    BackgroundProcessInfo foreign;
+    QVERIFY(!manager.info(QStringLiteral("other"), id, &foreign));
+
+    // Poll (event loop) until the process exits and output is retained.
+    BackgroundProcessInfo info;
+    for (int i = 0; i < 100 && (!manager.info(QStringLiteral("s-bg"), id, &info) || info.running); ++i) {
+      QTest::qWait(50);
+    }
+    QVERIFY(manager.info(QStringLiteral("s-bg"), id, &info));
+    QVERIFY(!info.running);
+    QVERIFY(info.hasExitCode);
+    QCOMPARE(info.exitCode, 0);
+    QVERIFY(info.tail.contains(QStringLiteral("hello-bg")));
+
+    const ToolResult logs = call(QStringLiteral("background_process"),
+                                 {{QStringLiteral("action"), QStringLiteral("logs")},
+                                  {QStringLiteral("id"), id}});
+    QVERIFY(logs.ok);
+    QVERIFY(logs.output.contains(QStringLiteral("hello-bg")));
+
+    // Listing shows it; stop removes the finished entry.
+    QVERIFY(call(QStringLiteral("background_process"), {{QStringLiteral("action"), QStringLiteral("list")}}).ok);
+    QVERIFY(call(QStringLiteral("background_process"),
+                 {{QStringLiteral("action"), QStringLiteral("stop")}, {QStringLiteral("id"), id}})
+                .ok);
+    QVERIFY(!call(QStringLiteral("background_process"),
+                  {{QStringLiteral("action"), QStringLiteral("status")}, {QStringLiteral("id"), id}})
+                 .ok);
+
+    // A long-running process: monitor reports running, stop terminates it.
+    const ToolResult sleeper = call(QStringLiteral("background_process"),
+                                    {{QStringLiteral("action"), QStringLiteral("start")},
+                                     {QStringLiteral("command"), QStringLiteral("sleep 30")}});
+    QVERIFY2(sleeper.ok, qPrintable(sleeper.output));
+    const QString sleepId = sleeper.data.value(QStringLiteral("backgroundProcessId")).toString();
+    const ToolResult mon = call(QStringLiteral("background_process"),
+                                {{QStringLiteral("action"), QStringLiteral("monitor")},
+                                 {QStringLiteral("id"), sleepId}});
+    QVERIFY(mon.ok);
+    QVERIFY(mon.output.contains(QStringLiteral("running=yes")));
+    QVERIFY(call(QStringLiteral("background_process"),
+                 {{QStringLiteral("action"), QStringLiteral("stop")}, {QStringLiteral("id"), sleepId}})
+                .ok);
+    for (int i = 0; i < 100; ++i) {
+      BackgroundProcessInfo s;
+      if (!manager.info(QStringLiteral("s-bg"), sleepId, &s) || !s.running) break;
+      QTest::qWait(50);
+    }
+    BackgroundProcessInfo after;
+    QVERIFY(manager.info(QStringLiteral("s-bg"), sleepId, &after));
+    QVERIFY(!after.running);
   }
 
   void largeCommandOutputSpillsToFile()

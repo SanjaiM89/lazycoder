@@ -30,6 +30,12 @@ McpClient::McpClient(McpServerConfig config, QObject *parent) : QObject(parent),
   process_.setProcessChannelMode(QProcess::SeparateChannels);
   connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
     buffer_.append(process_.readAllStandardOutput());
+    if (buffer_.size() > 8 * 1024 * 1024) {
+      // A server spewing without newlines must not grow memory unboundedly.
+      logWarn(QStringLiteral("mcp[%1]: oversized line dropped").arg(config_.name));
+      buffer_.clear();
+      return;
+    }
     int newline = buffer_.indexOf('\n');
     while (newline >= 0) {
       const QByteArray line = buffer_.left(newline).trimmed();
@@ -46,9 +52,13 @@ McpClient::McpClient(McpServerConfig config, QObject *parent) : QObject(parent),
     ready_ = false;
     initialized_ = false;
     emit readyChanged(config_.name, false);
+    failAllPending(QStringLiteral("MCP server exited (code %1)").arg(code));
     if (code != 0) emit failed(config_.name, QStringLiteral("MCP server exited with code %1").arg(code));
   });
-  connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+  connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart || error == QProcess::Crashed) {
+      failAllPending(process_.errorString());
+    }
     emit failed(config_.name, process_.errorString());
   });
 }
@@ -143,9 +153,31 @@ void McpClient::send(const QJsonObject &message)
   process_.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
 }
 
+void McpClient::failAllPending(const QString &reason)
+{
+  const QHash<int, QString> tools = pendingTools_;
+  pendingTools_.clear();
+  pending_.clear();
+  buffer_.clear();
+  for (auto it = tools.constBegin(); it != tools.constEnd(); ++it) {
+    emit toolResult(config_.name, it.value(), reason, false);
+  }
+}
+
 void McpClient::request(const QString &method, const QJsonObject &params,
                         std::function<void(const QJsonObject &)> callback)
 {
+  if (process_.state() != QProcess::Running) {
+    // Settle immediately instead of stranding the callback in pending_.
+    QJsonObject block;
+    block[QStringLiteral("type")] = QStringLiteral("text");
+    block[QStringLiteral("text")] = QStringLiteral("MCP server is not running");
+    QJsonObject errorResult;
+    errorResult[QStringLiteral("isError")] = true;
+    errorResult[QStringLiteral("content")] = QJsonArray{block};
+    callback(errorResult);
+    return;
+  }
   const int id = nextId_++;
   pending_.insert(id, std::move(callback));
   send(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
