@@ -6,14 +6,17 @@
 #include "agent/agentloop.h"
 #include "core/conversationstore.h"
 #include "core/settings.h"
+#include "platform/usageservice.h"
 #include "platform/workspace.h"
 #include "ui/threadview.h"
 
+#include <QFutureWatcher>
 #include <QHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QPointer>
 
 class QLabel;
 class QStackedWidget;
@@ -256,6 +259,16 @@ private:
   double uiZoom_ = 1.0;
   QString resumedSessionId_;
   UsageService *usageService_ = nullptr;
+  // Usage aggregation runs on a worker thread (transcript scans + the
+  // OpenCode stats subprocess can take seconds on constrained machines);
+  // generation + 60s cache keep range switching instant and race-free.
+  QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
+  QPointer<class UsageOverlay> usageOverlay_;
+  QHash<int, QPair<qint64, UsageSummary>> usageCache_;
+  int usageGeneration_ = 0;
+  int usagePendingGeneration_ = 0;
+  int usagePendingDays_ = 1;
+  void requestUsageSummary(int days);
   class QTimer *liveStatsTimer_ = nullptr;
   class QNetworkAccessManager *modelsNam_ = nullptr;
   QHash<QString, QStringList> modelEfforts_;    // models.dev catalog: "provider/model" + bare id -> levels

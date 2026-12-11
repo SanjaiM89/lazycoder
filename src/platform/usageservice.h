@@ -85,8 +85,21 @@ class UsageService {
 public:
   explicit UsageService(ConversationStore *store);
 
-  // usage.js summary(): windowDays snapped to 1/7/30/90, cached 60s.
-  UsageSummary summary(int days);
+  // This app's own usage, extracted from the live store. In-memory only and
+  // fast, so it is safe on the UI thread; everything else (transcript scans,
+  // the OpenCode stats subprocess) happens in computeSummary() off-thread.
+  struct OwnSnapshot {
+    QVector<UsageRecord> records;
+    int sessions = 0;
+  };
+  OwnSnapshot snapshotOwn(int days) const;
+
+  // Full aggregation for a snapped window (1/7/30/90 days): Claude
+  // transcripts + OpenCode stats + the own snapshot. BLOCKING (file I/O and
+  // a subprocess) - call from a worker thread only.
+  UsageSummary computeSummary(int days, const OwnSnapshot &own) const;
+
+  static int snapDays(int days) { return (days == 1 || days == 7 || days == 30 || days == 90) ? days : 1; }
 
 private:
   struct SourceInfo {
@@ -97,16 +110,14 @@ private:
     QString message;
   };
 
-  SourceInfo collectOwn(qint64 sinceMs, QVector<UsageRecord> &records);
-  SourceInfo collectClaude(qint64 sinceMs, QVector<UsageRecord> &records);
-  SourceInfo collectOpenCode(int days, qint64 from, qint64 to, QVector<UsageRecord> &records);
-  SourceInfo collectAntigravity(QVector<UsageRecord> &records);
+  SourceInfo collectClaude(qint64 sinceMs, QVector<UsageRecord> &records) const;
+  SourceInfo collectOpenCode(int days, qint64 from, qint64 to, QVector<UsageRecord> &records) const;
+  SourceInfo collectAntigravity(QVector<UsageRecord> &records) const;
   UsageSummary aggregate(int days, qint64 from, qint64 to, const QVector<UsageRecord> &records,
                          const QVector<SourceInfo> &sources,
-                         const QHash<QString, int> &providerSessions);
+                         const QHash<QString, int> &providerSessions) const;
 
   ConversationStore *store_;
-  QHash<int, QPair<qint64, UsageSummary>> cache_; // windowDays -> (at, value)
 };
 
 } // namespace lazycoder
