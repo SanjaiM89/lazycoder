@@ -4,6 +4,7 @@
 #pragma once
 
 #include "agent/chatclient.h"
+#include "agent/hooks.h"
 #include "agent/tools.h"
 #include "core/conversationstore.h"
 #include "core/settings.h"
@@ -189,6 +190,18 @@ private:
   void maybeStartGoalRound(const std::shared_ptr<Turn> &turn);
   QVector<ChatTurnMessage> buildMessages(const Session &session, const Turn &turn) const;
   QString systemPrompt(const Session &session) const;
+  // Nested workspace-instruction tracking: digest map per session plus
+  // notices queued for the next built request (mutable: buildMessages
+  // is const and drains them).
+  void noteInstructionTouch(const QString &sessionId, const QString &workspaceRoot,
+                            const QString &filePath) const;
+  QStringList drainInstructionNotices(const QString &sessionId, const QString &workspaceRoot) const;
+  void seedInstructionDigests(const QString &sessionId, const QString &workspaceRoot) const;
+  const QVector<HookSpec> &hooksFor(const QString &sessionId, const QString &workspaceRoot);
+  HookDecision runSessionHooks(const QString &sessionId, const QString &workspaceRoot,
+                               const QString &event, const QString &matcherName,
+                               const QJsonObject &payload);
+  QJsonObject hookBasePayload(const QString &sessionId, const QString &workspaceRoot) const;
   void persistAssistant(const std::shared_ptr<Turn> &turn);
 
   ConversationStore *store_;
@@ -220,6 +233,12 @@ private:
   };
   QHash<QString, PendingApproval> pendingApprovals_; // tool call id -> paused gated tool
   QHash<QString, QSet<QString>> sessionApprovals_; // session id -> kinds allowed for the session
+  QHash<QString, std::shared_ptr<FsObservations>> fsObservations_; // session -> fs guard store
+  QHash<QString, QVector<HookSpec>> hooksBySession_; // session -> loaded hooks.json specs
+  QSet<QString> hookStartedSessions_; // sessions that already fired SessionStart
+  std::shared_ptr<FsObservations> observationsFor(const QString &sessionId);
+  mutable QHash<QString, QHash<QString, QString>> instructionDigests_; // session -> path -> digest
+  mutable QHash<QString, QStringList> pendingInstructionNotices_; // session -> queued notices
   struct PendingPlan {
     QString sessionId;
     std::shared_ptr<Turn> turn;

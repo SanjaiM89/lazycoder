@@ -39,6 +39,16 @@ struct GoalSnapshot {
   QString completionSummary;
 };
 
+// One observed filesystem state (DSH fs-observation-policy): whether the
+// file existed when last read/written and a version token (size+mtime+
+// content hash) to detect changes since. Absence is recorded too, which
+// authorizes a guarded create.
+struct FsObservation {
+  bool present = false;
+  QString version;
+};
+using FsObservations = QHash<QString, FsObservation>; // canonical path -> observation
+
 struct ToolContext {
   QString workspaceRoot;
   bool allowRead = true;
@@ -56,6 +66,11 @@ struct ToolContext {
   int subagentDepth = 0; // delegation depth of the calling turn
   // Browser preview RPC (AgentLoop installs a handler bound to the panel).
   std::function<ToolResult(const QString &name, const QJsonObject &arguments)> previewHandler;
+  // Read-before-edit guard (DSH fs-observation-policy): per-session
+  // observation store owned by AgentLoop; null disables the guard
+  // (direct registry/embedder use).
+  std::shared_ptr<FsObservations> observations;
+  bool readBeforeEdit = true;
 };
 
 // Structured user question (T3 OrchestrationV2UserInputQuestion shape,
