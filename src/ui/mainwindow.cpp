@@ -2648,7 +2648,6 @@ void MainWindow::buildUi()
     if (action == QStringLiteral("delete") && id == activeSessionId_) newTask();
     refreshSidebar();
   });
-  connect(sidebar_, &Sidebar::usageRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   connect(sidebar_, &Sidebar::profileRequested, this, [this] { showProfileMenu(sidebar_->profileRowWidget()); });
   connect(sidebar_, &Sidebar::collapseRequested, this, [this] { sidebar_->setCollapsed(true); });
   body->addWidget(sidebar_);
@@ -3019,7 +3018,19 @@ void MainWindow::buildTaskView()
     updateGoalBar();
   });
   goalBar_->hide();
-  shellLayout->addWidget(goalBar_);
+  goalBar_->setMaximumWidth(941); // same width as the composer below
+  {
+    // Same centered stretch host as the composer: dominant stretch on the
+    // bar so it fills up to the 941 cap instead of shrinking to its hint.
+    auto *goalHost = new QWidget(shell);
+    auto *goalHostLayout = new QHBoxLayout(goalHost);
+    goalHostLayout->setContentsMargins(0, 0, 0, 0);
+    goalHostLayout->setSpacing(0);
+    goalHostLayout->addStretch(1);
+    goalHostLayout->addWidget(goalBar_, 100);
+    goalHostLayout->addStretch(1);
+    shellLayout->addWidget(goalHost);
+  }
 
   auto *todoPanel = new TodoPanel(shell);
   todoPanel_ = todoPanel;
@@ -3334,6 +3345,7 @@ void MainWindow::refreshProfilePhoto()
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(bytes);
     profilePhoto_ = photo;
     if (dock_) dock_->setProfilePhoto(profilePhoto_);
+    if (sidebar_) sidebar_->setProfilePhoto(profilePhoto_);
   });
 }
 
@@ -3350,28 +3362,7 @@ void MainWindow::refreshSidebar()
   sidebar_->setTasks(tasks);
   sidebar_->setWorkspace(workspace_.root());
   sidebar_->setActiveTask(activeSessionId_);
-  {
-    // app.js usage card: always "Local session" + engine connection detail.
-    const QString engine = settings_.agentEngine;
-    const bool connected = engine == QStringLiteral("local") ? !apiKey_.isEmpty() : true;
-    QString modelDisplay = settings_.model;
-    if (engine == QStringLiteral("claude")) {
-      modelDisplay = settings_.claudeModel.isEmpty() ? QStringLiteral("Claude default") : settings_.claudeModel;
-    } else if (engine == QStringLiteral("opencode")) {
-      modelDisplay = settings_.opencodeModel.isEmpty() ? QStringLiteral("OpenCode") : settings_.opencodeModel;
-    } else if (engine == QStringLiteral("antigravity")) {
-      modelDisplay = settings_.antigravityModel.isEmpty() ? QStringLiteral("Antigravity") : settings_.antigravityModel;
-    }
-    const QString sessionTitle =
-        engine == QStringLiteral("claude") ? QStringLiteral("Claude session")
-        : engine == QStringLiteral("opencode") ? QStringLiteral("OpenCode session")
-        : engine == QStringLiteral("antigravity") ? QStringLiteral("Antigravity session")
-        : engine == QStringLiteral("cli") ? QStringLiteral("CLI session")
-                                          : QStringLiteral("Endpoint session");
-    sidebar_->setUsage(sessionTitle,
-                       connected ? modelDisplay + QStringLiteral(" configured")
-                                 : QStringLiteral("Bring your own key"));
-  }
+  sidebar_->setProfilePhoto(profilePhoto_);
   sidebar_->setProfile(accountDisplayName(),
                        settings_.signedIn ? QStringLiteral("lazychat account")
                                           : QStringLiteral("Website sign-in required"),
@@ -3518,11 +3509,15 @@ void MainWindow::updateGoalBar()
   // the bar stays visible for the whole goal lifetime, not just after /goal.
   goalBar_->setVisible(true);
   QString phaseText = session->goal.phase.left(1).toUpper() + session->goal.phase.mid(1);
-  phaseText += QStringLiteral(" · %1/%2").arg(session->goal.roundsStarted).arg(session->goal.maxRounds);
   if (session->goal.phase == QStringLiteral("active") && !agent_->goalArmed(session->id)) {
     phaseText += QStringLiteral(" · idle");
   }
   goalPhase_->setText(phaseText);
+  // DEEPSEEK Harness keeps roundsStarted/maxGoalRounds model-facing (tool
+  // results), not as a bare fraction in the UI; keep it as a tooltip.
+  goalPhase_->setToolTip(QStringLiteral("Goal rounds used: %1 of %2")
+                             .arg(session->goal.roundsStarted)
+                             .arg(session->goal.maxRounds));
   goalObjective_->setText(session->goal.objective);
   goalObjective_->setToolTip(session->goal.blockedReason.isEmpty() ? session->goal.objective
                                                                     : session->goal.objective

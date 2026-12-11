@@ -19,6 +19,7 @@
 #include <QPropertyAnimation>
 #include <QMenu>
 #include <QPainter>
+#include <QPainterPath>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -357,50 +358,6 @@ private:
   AutomationSummary automation_;
 };
 
-class UsageCard : public QAbstractButton {
-public:
-  explicit UsageCard(QWidget *parent = nullptr) : QAbstractButton(parent)
-  {
-    setFixedHeight(38);
-    setCursor(Qt::PointingHandCursor);
-    setAttribute(Qt::WA_Hover);
-  }
-  void setCopy(const QString &title, const QString &detail)
-  {
-    title_ = title;
-    detail_ = detail;
-    update();
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
-    }
-    const QRectF ring(8, 7, 24, 24);
-    painter.setPen(QPen(t.alpha(t.border, 0.9), 3.5));
-    painter.drawArc(ring.adjusted(1.75, 1.75, -1.75, -1.75), 0, 360 * 16);
-    painter.setPen(QPen(t.primary, 3.5, Qt::SolidLine, Qt::RoundCap));
-    painter.drawArc(ring.adjusted(1.75, 1.75, -1.75, -1.75), 90 * 16, -122 * 16);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.bgSubtle);
-    painter.drawEllipse(ring.center(), 6.5, 6.5);
-    paintText(painter, QRectF(40, 4, width() - 60, 16), title_, uiFont(11.5, QFont::DemiBold), t.textPrimary);
-    paintText(painter, QRectF(40, 21, width() - 60, 14), detail_, uiFont(10), t.textMuted);
-    paintIcon(painter, QStringLiteral("chevron-right"), QRectF(width() - 20, 16, 10, 10), t.textMuted);
-  }
-
-private:
-  QString title_ = QStringLiteral("Endpoint session");
-  QString detail_ = QStringLiteral("Bring your own key");
-};
-
 class ProfileRow : public QAbstractButton {
 public:
   explicit ProfileRow(QWidget *parent = nullptr) : QAbstractButton(parent)
@@ -416,6 +373,11 @@ public:
     color_ = QColor(color);
     update();
   }
+  void setPhoto(const QPixmap &pixmap)
+  {
+    photo_ = pixmap;
+    update();
+  }
 
 protected:
   void paintEvent(QPaintEvent *) override
@@ -428,12 +390,24 @@ protected:
       painter.setBrush(t.bgHover);
       painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
     }
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color_.isValid() ? color_ : t.primary);
-    painter.drawEllipse(QRectF(8, 9, 22, 22));
-    painter.setPen(t.primaryFg);
-    painter.setFont(uiFont(10, QFont::DemiBold));
-    painter.drawText(QRectF(8, 9, 22, 22), Qt::AlignCenter, name_.left(1).toUpper());
+    if (!photo_.isNull()) {
+      QPainterPath clip;
+      clip.addEllipse(QRectF(8, 9, 22, 22));
+      painter.save();
+      painter.setClipPath(clip);
+      const QPixmap scaled = photo_.scaled(44, 44, Qt::KeepAspectRatioByExpanding,
+                                           Qt::SmoothTransformation);
+      painter.drawPixmap(QRectF(8, 9, 22, 22), scaled,
+                         QRectF((scaled.width() - 44) / 2, (scaled.height() - 44) / 2, 44, 44));
+      painter.restore();
+    } else {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(color_.isValid() ? color_ : t.primary);
+      painter.drawEllipse(QRectF(8, 9, 22, 22));
+      painter.setPen(t.primaryFg);
+      painter.setFont(uiFont(10, QFont::DemiBold));
+      painter.drawText(QRectF(8, 9, 22, 22), Qt::AlignCenter, name_.left(1).toUpper());
+    }
 
     paintText(painter, QRectF(38, 5, width() - 60, 16), name_, uiFont(11, QFont::Medium), t.textPrimary);
     paintText(painter, QRectF(38, 20, width() - 60, 14), plan_, uiFont(9), t.textMuted);
@@ -444,6 +418,7 @@ private:
   QString name_ = QStringLiteral("Not signed in");
   QString plan_ = QStringLiteral("Website sign-in required");
   QColor color_;
+  QPixmap photo_;
 };
 
 QLabel *sectionLabel(const QString &text, QWidget *parent)
@@ -902,10 +877,6 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *footLayout = new QVBoxLayout(foot);
   footLayout->setContentsMargins(8, 8, 8, 8);
   footLayout->setSpacing(3);
-  auto *usage = new UsageCard(foot);
-  connect(usage, &QAbstractButton::clicked, this, &Sidebar::usageRequested);
-  usageCard_ = usage;
-  footLayout->addWidget(usage);
   auto *profile = new ProfileRow(foot);
   connect(profile, &QAbstractButton::clicked, this, &Sidebar::profileRequested);
   profileRow_ = profile;
@@ -1170,9 +1141,9 @@ void Sidebar::setChangedFiles(const QStringList &relativePaths)
   for (int i = 0; i < fileTree_->topLevelItemCount(); ++i) walk(fileTree_->topLevelItem(i));
 }
 
-void Sidebar::setUsage(const QString &title, const QString &detail)
+void Sidebar::setProfilePhoto(const QPixmap &pixmap)
 {
-  static_cast<UsageCard *>(usageCard_)->setCopy(title, detail);
+  static_cast<ProfileRow *>(profileRow_)->setPhoto(pixmap);
 }
 
 void Sidebar::setProfile(const QString &name, const QString &plan, const QString &color)
