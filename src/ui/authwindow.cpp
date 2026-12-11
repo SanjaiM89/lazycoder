@@ -165,7 +165,7 @@ LoginLabels LoginLabels::forLanguage(const QString &)
       "Your own engines keep working either way: OpenCode, Claude, Antigravity, or any "
       "OpenAI-compatible endpoint you connect yourself.");
   labels.connectModel = QStringLiteral("Connect a model");
-  labels.continueOffline = QStringLiteral("Continue offline");
+  labels.signInWebsite = QStringLiteral("Sign in with website");
   return labels;
 }
 
@@ -434,7 +434,7 @@ QRectF AuthWindow::connectRect() const
 QRectF AuthWindow::offlineRect() const
 {
   const QRectF connect = connectRect();
-  const QString text = LoginLabels::forLanguage({}).continueOffline;
+  const QString text = LoginLabels::forLanguage({}).signInWebsite;
   const qreal width = QFontMetrics(uiFont(12.5, QFont::Medium)).horizontalAdvance(text) + 26;
   return QRectF(connect.left() - 8 - width, connect.top(), width, 30);
 }
@@ -571,7 +571,7 @@ void AuthWindow::paintEvent(QPaintEvent *)
   }
   painter.setFont(uiFont(12.5, QFont::Medium));
   painter.setPen(overOffline_ ? t.textPrimary : t.textSecondary);
-  painter.drawText(offline, Qt::AlignCenter, labels.continueOffline);
+  painter.drawText(offline, Qt::AlignCenter, labels.signInWebsite);
 }
 
 // ---- input
@@ -620,7 +620,7 @@ void AuthWindow::mousePressEvent(QMouseEvent *event)
       return;
     }
     if (offlineRect().contains(position)) {
-      continueOffline();
+      websiteSignIn();
       return;
     }
     // #signin-notice click on the scrim closes the dialog.
@@ -703,20 +703,11 @@ void AuthWindow::openModelSettings()
   if (!promptForModel(this, *settings_, &key)) return;
   if (!key.isEmpty()) SecretStore::put(QStringLiteral("apiKey"), key, paths::secretsFile());
   settings_->save(paths::settingsFile());
-  accept();
+  // Connecting a model endpoint is not a sign-in: every user signs in with
+  // the LazyChat website account before entering the shell.
 }
 
-void AuthWindow::continueOffline()
-{
-  showNotice(false);
-  if (settings_) {
-    // Offline onboarding: own engines/endpoints stay fully usable; only the
-    // hosted website models wait for a website sign-in.
-    settings_->onboarded = true;
-    settings_->save(paths::settingsFile());
-  }
-  accept();
-}
+
 
 void AuthWindow::showLanguageMenu()
 {

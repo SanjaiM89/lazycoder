@@ -397,7 +397,7 @@ protected:
   }
 
 private:
-  QString title_ = QStringLiteral("Local session");
+  QString title_ = QStringLiteral("Endpoint session");
   QString detail_ = QStringLiteral("Bring your own key");
 };
 
@@ -441,8 +441,8 @@ protected:
   }
 
 private:
-  QString name_ = QStringLiteral("Local user");
-  QString plan_ = QStringLiteral("Local workspace");
+  QString name_ = QStringLiteral("Not signed in");
+  QString plan_ = QStringLiteral("Website sign-in required");
   QColor color_;
 };
 
