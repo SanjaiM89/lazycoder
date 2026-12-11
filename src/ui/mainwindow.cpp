@@ -2123,6 +2123,9 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   qApp->setFont(uiFont(13));
   store_ = new ConversationStore(paths::userDataDir());
   agent_ = new AgentLoop(store_, &settings_, this);
+  connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+    if (store_) store_->save(); // flush any coalesced saveSoon() writes
+  });
   agent_->setModelProvider([this] { return modelConfig(); });
   updater_ = new Updater(this);
   mcp_ = new McpManager(settings_.mcpServers, this);
@@ -3690,19 +3693,53 @@ void MainWindow::positionContextRail()
   contextRail_->raise();
 }
 
+void MainWindow::requestUsageSummary(int days)
+{
+  UsageOverlay *overlay = usageOverlay_.data();
+  if (!overlay || !usageService_) return;
+  const int windowDays = UsageService::snapDays(days);
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const auto cached = usageCache_.constFind(windowDays);
+  if (cached != usageCache_.constEnd() && now - cached->first < 60000) {
+    overlay->setLoading(false);
+    overlay->setSummary(cached->second);
+    return;
+  }
+  overlay->setLoading(true);
+  usagePendingGeneration_ = ++usageGeneration_;
+  usagePendingDays_ = windowDays;
+  // Own usage is an in-memory snapshot (cheap, UI thread); the file scans
+  // and subprocess run on a worker so the window never freezes.
+  const UsageService::OwnSnapshot snapshot = usageService_->snapshotOwn(windowDays);
+  if (!usageWatcher_) {
+    usageWatcher_ = new QFutureWatcher<UsageSummary>(this);
+    connect(usageWatcher_, &QFutureWatcher<UsageSummary>::finished, this, [this] {
+      if (usagePendingGeneration_ != usageGeneration_) return; // superseded range switch
+      const UsageSummary result = usageWatcher_->result();
+      usageCache_.insert(usagePendingDays_, {QDateTime::currentMSecsSinceEpoch(), result});
+      if (UsageOverlay *overlay = usageOverlay_.data()) {
+        overlay->setLoading(false);
+        overlay->setSummary(result);
+      }
+    });
+  }
+  UsageService *service = usageService_;
+  usageWatcher_->setFuture(QtConcurrent::run(
+      [service, windowDays, snapshot] { return service->computeSummary(windowDays, snapshot); }));
+}
+
 void MainWindow::showUsage()
 {
   if (!usageService_) usageService_ = new UsageService(store_);
   auto *overlay = new UsageOverlay(centralWidget());
+  usageOverlay_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
-  connect(overlay, &UsageOverlay::rangeChanged, this, [this, overlay](int days) {
-    overlay->setSummary(usageService_->summary(days));
-  });
+  connect(overlay, &UsageOverlay::rangeChanged, this, [this](int days) { requestUsageSummary(days); });
   connect(overlay, &UsageOverlay::closed, overlay, &QObject::deleteLater);
-  overlay->setSummary(usageService_->summary(1));
   overlay->show();
   overlay->raise();
   overlay->setFocus();
+  requestUsageSummary(1);
 }
 
 void MainWindow::checkForUpdates(bool userInitiated)

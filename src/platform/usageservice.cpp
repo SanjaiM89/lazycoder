@@ -20,7 +20,6 @@ namespace {
 
 constexpr qint64 kHourMs = 60LL * 60 * 1000;
 constexpr qint64 kDayMs = 24 * kHourMs;
-constexpr qint64 kCacheTtlMs = 60 * 1000;
 
 qint64 tokenCount(const QJsonValue &value)
 {
@@ -55,32 +54,11 @@ QString homePath()
 
 UsageService::UsageService(ConversationStore *store) : store_(store) {}
 
-UsageSummary UsageService::summary(int days)
+UsageService::OwnSnapshot UsageService::snapshotOwn(int days) const
 {
-  const int windowDays = (days == 1 || days == 7 || days == 30 || days == 90) ? days : 1;
-  const qint64 now = QDateTime::currentMSecsSinceEpoch();
-  const auto cached = cache_.constFind(windowDays);
-  if (cached != cache_.constEnd() && now - cached->first < kCacheTtlMs) return cached->second;
-
-  const qint64 to = now;
-  const qint64 from = to - qint64(windowDays) * kDayMs;
-  QVector<UsageRecord> records;
-  QVector<SourceInfo> sources;
-  sources.append(collectOwn(from, records));
-  sources.append(collectClaude(from, records));
-  sources.append(collectOpenCode(windowDays, from, to, records));
-  sources.append(collectAntigravity(records));
-
-  QHash<QString, int> providerSessions;
-  for (const SourceInfo &source : sources) providerSessions.insert(source.id, source.sessions);
-
-  UsageSummary value = aggregate(windowDays, from, to, records, sources, providerSessions);
-  cache_.insert(windowDays, {now, value});
-  return value;
-}
-
-UsageService::SourceInfo UsageService::collectOwn(qint64 sinceMs, QVector<UsageRecord> &records)
-{
+  const int windowDays = snapDays(days);
+  const qint64 sinceMs = QDateTime::currentMSecsSinceEpoch() - qint64(windowDays) * kDayMs;
+  OwnSnapshot snapshot;
   QSet<QString> sessions;
   if (store_) {
     for (const Session &session : store_->sessions()) {
@@ -100,17 +78,37 @@ UsageService::SourceInfo UsageService::collectOwn(qint64 sinceMs, QVector<UsageR
                        tokenCount(usage.value(QStringLiteral("outputTokens"))),
                        tokenCount(usage.value(QStringLiteral("reasoningTokens"))),
                        usage.value(QStringLiteral("costUsd")).toDouble())) {
-          records.append(record);
+          snapshot.records.append(record);
           sessions.insert(session.id);
         }
       }
     }
   }
-  return {QStringLiteral("lazycoder"), QStringLiteral("LazyCoder"), QStringLiteral("ok"),
-          int(sessions.size()), QString()};
+  snapshot.sessions = int(sessions.size());
+  return snapshot;
 }
 
-UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<UsageRecord> &records)
+UsageSummary UsageService::computeSummary(int days, const OwnSnapshot &own) const
+{
+  const int windowDays = snapDays(days);
+  const qint64 to = QDateTime::currentMSecsSinceEpoch();
+  const qint64 from = to - qint64(windowDays) * kDayMs;
+
+  QVector<UsageRecord> records = own.records;
+  QVector<SourceInfo> sources;
+  sources.append({QStringLiteral("lazycoder"), QStringLiteral("LazyCoder"), QStringLiteral("ok"),
+                  own.sessions, QString()});
+  sources.append(collectClaude(from, records));
+  sources.append(collectOpenCode(windowDays, from, to, records));
+  sources.append(collectAntigravity(records));
+
+  QHash<QString, int> providerSessions;
+  for (const SourceInfo &source : sources) providerSessions.insert(source.id, source.sessions);
+
+  return aggregate(windowDays, from, to, records, sources, providerSessions);
+}
+
+UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<UsageRecord> &records) const
 {
   const QString configDir = qEnvironmentVariable("CLAUDE_CONFIG_DIR").trimmed();
   const QString root = configDir.isEmpty() ? homePath() + QStringLiteral("/.claude") : configDir;
@@ -140,10 +138,13 @@ UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<Usa
       QString sessionId;
     };
     QHash<QString, Accum> dedupe;
-    const QString text = QString::fromUtf8(file.readAll());
-    for (const QString &line : text.split(QLatin1Char('\n'))) {
-      if (line.trimmed().isEmpty()) continue;
-      const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8());
+    // Stream line-by-line (never slurp whole transcripts) and skip lines
+    // without a usage object before paying for a JSON parse - most lines
+    // are tool results. Keeps wide-window (90d) scans affordable.
+    while (!file.atEnd()) {
+      const QByteArray rawLine = file.readLine();
+      if (!rawLine.contains("\"usage\"")) continue;
+      const QJsonDocument doc = QJsonDocument::fromJson(rawLine);
       if (!doc.isObject()) continue;
       const QJsonObject parsed = doc.object();
       if (parsed.value(QStringLiteral("type")).toString() != QStringLiteral("assistant")) continue;
@@ -185,7 +186,7 @@ UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<Usa
 }
 
 UsageService::SourceInfo UsageService::collectOpenCode(int days, qint64 from, qint64 to,
-                                                       QVector<UsageRecord> &records)
+                                                       QVector<UsageRecord> &records) const
 {
   Q_UNUSED(from);
   const QString dataHome = qEnvironmentVariable("XDG_DATA_HOME").trimmed();
@@ -261,7 +262,7 @@ UsageService::SourceInfo UsageService::collectOpenCode(int days, qint64 from, qi
   return {QStringLiteral("opencode"), QStringLiteral("OpenCode"), QStringLiteral("ok"), sessions, QString()};
 }
 
-UsageService::SourceInfo UsageService::collectAntigravity(QVector<UsageRecord> &records)
+UsageService::SourceInfo UsageService::collectAntigravity(QVector<UsageRecord> &records) const
 {
   Q_UNUSED(records);
   // antigravity-usage.js decodes the Gemini app's SQLite/protobuf store; this
@@ -285,7 +286,7 @@ UsageService::SourceInfo UsageService::collectAntigravity(QVector<UsageRecord> &
 UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
                                      const QVector<UsageRecord> &records,
                                      const QVector<SourceInfo> &sources,
-                                     const QHash<QString, int> &providerSessions)
+                                     const QHash<QString, int> &providerSessions) const
 {
   UsageSummary summary;
   summary.days = days;

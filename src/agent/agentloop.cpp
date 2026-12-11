@@ -2139,7 +2139,10 @@ void AgentLoop::persistAssistant(const std::shared_ptr<Turn> &turn)
 {
   if (Message *stored = store_->findMessage(turn->sessionId, turn->messageId)) {
     *stored = turn->message;
-    store_->save();
+    // Hot path (every tool step): coalesce instead of serializing the
+    // whole store on the UI thread each time. Turn finalize/failure still
+    // flush synchronously via their own save() calls where it matters.
+    store_->saveSoon();
   }
 }
 
