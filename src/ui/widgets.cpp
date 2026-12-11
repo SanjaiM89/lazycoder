@@ -195,6 +195,12 @@ void Avatar::setInitial(const QString &initial)
   update();
 }
 
+void Avatar::setPixmap(const QPixmap &pixmap)
+{
+  pixmap_ = pixmap;
+  update();
+}
+
 void Avatar::setDiameter(int diameter)
 {
   diameter_ = diameter;
@@ -207,6 +213,21 @@ void Avatar::paintEvent(QPaintEvent *)
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
+  if (!pixmap_.isNull()) {
+    QPainterPath clip;
+    clip.addEllipse(rect());
+    painter.setClipPath(clip);
+    const QSize target = size() * qMax(1, int(devicePixelRatioF()));
+    const QPixmap scaled = pixmap_.scaled(target, Qt::KeepAspectRatioByExpanding,
+                                          Qt::SmoothTransformation);
+    const int x = (scaled.width() - target.width()) / 2;
+    const int y = (scaled.height() - target.height()) / 2;
+    painter.drawPixmap(QRectF(x / devicePixelRatioF(), y / devicePixelRatioF(),
+                              target.width() / devicePixelRatioF(),
+                              target.height() / devicePixelRatioF()),
+                       scaled, QRectF(x, y, target.width(), target.height()));
+    return;
+  }
   painter.setPen(Qt::NoPen);
   painter.setBrush(t.primary);
   painter.drawEllipse(rect());

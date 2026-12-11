@@ -96,6 +96,53 @@ private slots:
     shot3.save(QStringLiteral("/tmp/opencode/settings-permissions.png"));
   }
 
+  void websiteTokenIdentityDecodes()
+  {
+    auto b64url = [](const QByteArray &json) {
+      QString encoded = QString::fromLatin1(json.toBase64(QByteArray::Base64UrlEncoding));
+      while (encoded.endsWith(QLatin1Char('='))) encoded.chop(1); // JWTs are unpadded
+      return encoded;
+    };
+    const QString header = b64url(QByteArrayLiteral("{\"alg\":\"none\",\"typ\":\"JWT\"}"));
+    const QString payload = b64url(QByteArrayLiteral(
+        "{\"name\":\"Sanjai M\",\"email\":\"sanjai@example.com\","
+        "\"picture\":\"https://lh3.googleusercontent.com/a/photo=s96-c\","
+        "\"given_name\":\"Sanjai\"}"));
+    const QString token = header + QLatin1Char('.') + payload + QStringLiteral(".sig");
+
+    QString name, email, photoUrl;
+    QVERIFY(decodeWebsiteTokenIdentity(token, &name, &email, &photoUrl));
+    QCOMPARE(name, QStringLiteral("Sanjai M"));
+    QCOMPARE(email, QStringLiteral("sanjai@example.com"));
+    QCOMPARE(photoUrl, QStringLiteral("https://lh3.googleusercontent.com/a/photo=s96-c"));
+    QVERIFY(!decodeWebsiteTokenIdentity(QStringLiteral("not-a-jwt"), &name, &email, &photoUrl));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
+    SecretStore::put(QStringLiteral("websiteToken"), token, paths::secretsFile());
+
+    AppSettings settings;
+    applyWebsiteTokenIdentity(settings, false);
+    QCOMPARE(settings.profileName, QStringLiteral("Sanjai M"));
+    QCOMPARE(settings.profileEmail, QStringLiteral("sanjai@example.com"));
+    QCOMPARE(settings.profilePhotoUrl,
+             QStringLiteral("https://lh3.googleusercontent.com/a/photo=s96-c"));
+
+    // Non-overwrite keeps a manually edited name; overwrite replaces it.
+    settings.profileName = QStringLiteral("Custom Name");
+    applyWebsiteTokenIdentity(settings, false);
+    QCOMPARE(settings.profileName, QStringLiteral("Custom Name"));
+    applyWebsiteTokenIdentity(settings, true);
+    QCOMPARE(settings.profileName, QStringLiteral("Sanjai M"));
+
+    if (previous.isEmpty())
+      qunsetenv("LAZYCODER_USER_DATA");
+    else
+      qputenv("LAZYCODER_USER_DATA", previous);
+  }
+
   void alreadySignedInSkipsDialog()
   {
     QTemporaryDir dir;

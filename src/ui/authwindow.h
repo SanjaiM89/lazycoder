@@ -53,6 +53,18 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings);
 // URL carries a state that differs from expectedState, rejects it.
 bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QString *token);
 
+// Decodes the display identity (Google name/email/profile picture) from a
+// website ID token's claims. Display only - the token itself is already
+// trusted as the user's own credential from the loopback/paste sign-in.
+// Returns false when the token is not a JWT with a JSON payload.
+bool decodeWebsiteTokenIdentity(const QString &token, QString *name, QString *email,
+                                QString *photoUrl);
+
+// Fills settings profile fields from the stored websiteToken claims.
+// With overwrite=false only empty fields are filled (startup backfill for
+// users signed in before identity capture); a fresh sign-in overwrites.
+void applyWebsiteTokenIdentity(AppSettings &settings, bool overwrite);
+
 // Proxy dialog kept from the vendor profile schema (Settings -> Network).
 
 class AuthWindow : public QDialog {

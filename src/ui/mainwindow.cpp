@@ -23,6 +23,7 @@
 #include "ui/markdown.h"
 
 #include "agent/context.h"
+#include "core/logger.h"
 #include "core/paths.h"
 #include "ui/bootoverlay.h"
 #include "ui/composer.h"
@@ -54,6 +55,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QCryptographicHash>
 #include <QProcess>
 #include <QComboBox>
 #include <QDesktopServices>
@@ -3290,8 +3292,54 @@ QString MainWindow::accountDisplayName() const
   return QStringLiteral("LazyChat account");
 }
 
+void MainWindow::refreshProfilePhoto()
+{
+  const QString url = settings_.signedIn ? settings_.profilePhotoUrl.trimmed() : QString();
+  if (url == profilePhotoUrlLoaded_) return;
+  profilePhotoUrlLoaded_ = url;
+  profilePhoto_ = QPixmap();
+  if (dock_) dock_->setProfilePhoto(profilePhoto_);
+  if (url.isEmpty()) return;
+
+  const QString cacheFile =
+      paths::userDataDir() + QStringLiteral("/profile-photo-")
+      + QString::fromLatin1(
+            QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex())
+      + QStringLiteral(".img");
+  if (QFileInfo::exists(cacheFile) && profilePhoto_.load(cacheFile)) {
+    if (dock_) dock_->setProfilePhoto(profilePhoto_);
+    return;
+  }
+
+  if (!modelsNam_) modelsNam_ = new QNetworkAccessManager(this);
+  QNetworkRequest request{QUrl(url)};
+  request.setHeader(QNetworkRequest::UserAgentHeader,
+                    QStringLiteral("LazyCoder profile photo"));
+  QNetworkReply *reply = modelsNam_->get(request);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, cacheFile, url] {
+    reply->deleteLater();
+    if (url != settings_.profilePhotoUrl.trimmed()) return; // changed/sign-out meanwhile
+    if (reply->error() != QNetworkReply::NoError) {
+      logWarn(QStringLiteral("profile photo download failed: %1")
+                  .arg(reply->errorString()));
+      return;
+    }
+    const QByteArray bytes = reply->readAll();
+    QPixmap photo;
+    if (!photo.loadFromData(bytes)) {
+      logWarn(QStringLiteral("profile photo download returned undecodable data"));
+      return;
+    }
+    QFile file(cacheFile);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(bytes);
+    profilePhoto_ = photo;
+    if (dock_) dock_->setProfilePhoto(profilePhoto_);
+  });
+}
+
 void MainWindow::refreshSidebar()
 {
+  refreshProfilePhoto();
   if (dock_) dock_->setProfileName(accountDisplayName());
   if (!sidebar_) return;
   QVector<TaskSummary> tasks;
@@ -3573,7 +3621,7 @@ QVector<DetectedEditor> detectEditors()
   return found;
 }
 
-QPixmap avatarPixmap(const QString &name, int size)
+QPixmap avatarPixmap(const QString &name, int size, const QPixmap &photo = QPixmap())
 {
   const qreal dpr = [] {
     if (const QScreen *screen = QGuiApplication::primaryScreen()) return screen->devicePixelRatio();
@@ -3584,6 +3632,18 @@ QPixmap avatarPixmap(const QString &name, int size)
   pixmap.fill(Qt::transparent);
   QPainter painter(&pixmap);
   painter.setRenderHint(QPainter::Antialiasing, true);
+  if (!photo.isNull()) {
+    QPainterPath clip;
+    clip.addEllipse(pixmap.rect());
+    painter.setClipPath(clip);
+    const QSize target(size * int(dpr), size * int(dpr));
+    const QPixmap scaled =
+        photo.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    const int x = (scaled.width() - target.width()) / 2;
+    const int y = (scaled.height() - target.height()) / 2;
+    painter.drawPixmap(0, 0, scaled.copy(x, y, target.width(), target.height()));
+    return pixmap;
+  }
   painter.setPen(Qt::NoPen);
   painter.setBrush(theme().bgMuted);
   painter.drawEllipse(pixmap.rect());
@@ -3784,7 +3844,7 @@ void MainWindow::showProfileMenu(QWidget *anchor)
     headLayout->setContentsMargins(8, 7, 8, 8);
     headLayout->setSpacing(9);
     auto *avatar = new QLabel(head);
-    avatar->setPixmap(avatarPixmap(accountDisplayName(), 28));
+    avatar->setPixmap(avatarPixmap(accountDisplayName(), 28, profilePhoto_));
     avatar->setFixedSize(28, 28);
     headLayout->addWidget(avatar);
     auto *copy = new QWidget(head);
@@ -3823,6 +3883,9 @@ void MainWindow::showProfileMenu(QWidget *anchor)
       popupMenuItem(layout, QStringLiteral("log-out"), QStringLiteral("Sign out"), [this] {
         SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
         settings_.signedIn = false;
+        settings_.profileName.clear();
+        settings_.profileEmail.clear();
+        settings_.profilePhotoUrl.clear();
         saveSettings();
         toast(QStringLiteral("Signed out - restarting to the sign-in screen"));
         const QStringList args = QCoreApplication::arguments().mid(1);
