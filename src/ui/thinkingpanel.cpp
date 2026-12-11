@@ -1,5 +1,6 @@
 #include "ui/thinkingpanel.h"
 
+#include "agent/tools.h"
 #include "ui/icons.h"
 #include "core/diff.h"
 #include "ui/markdown.h"
@@ -143,6 +144,9 @@ QString toolBodyText(const ToolCall &call)
   if (call.name == QStringLiteral("run_command")) {
     return QStringLiteral("$ ") + call.input.value(QStringLiteral("command")).toString()
         + QLatin1Char('\n') + call.output;
+  }
+  if (call.name == QStringLiteral("AskUserQuestion") || call.name == QStringLiteral("question")) {
+    return formatUserQuestions(call.input, call.output);
   }
   if (!call.output.isEmpty()) return call.output;
   return QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Indented));

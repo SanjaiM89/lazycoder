@@ -80,6 +80,9 @@ public:
   void revokeBridgeSession(const QString &sessionId);
 
   bool start(const Request &request);
+  // Structured user question (T3 pending user input): the turn pauses until
+  // answerQuestion resolves it; dismissed=true completes it as declined.
+  void answerQuestion(const QString &toolCallId, const QJsonObject &answers, bool dismissed);
   // Process-local goal activation (DSH armed/disarmed): automatic rounds
   // only continue while armed. Nothing is armed at startup; a human turn,
   // /goal, the goal bar, or a model resume in a human turn arms it.
@@ -119,6 +122,8 @@ signals:
   void compactionFinished(const QString &sessionId, bool automatic, int removed, bool summarized);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
   void toolUpdated(const QString &requestId, const ToolCall &call);
+  // questions: normalized UserQuestion JSON array for the panel above the composer.
+  void questionAsked(const QString &sessionId, const QString &toolCallId, const QJsonArray &questions);
 
 private:
   struct Turn;
@@ -128,6 +133,8 @@ private:
   bool sessionTurnIsGoalRound(const QString &sessionId) const;
   void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
   void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);
+  void handleQuestionTool(const std::shared_ptr<Turn> &turn, int index);
+  void dismissPendingQuestions(const QString &sessionId);
   // Internal follow-up turns (goal rounds, background results): queued
   // behind a running turn or pending compaction, drained at turn end.
   bool queueStart(const Request &request);
@@ -171,6 +178,12 @@ private:
     int depth = 0;
   };
   QHash<QString, BackgroundTask> backgroundTasks_; // child request id -> task
+  struct PendingQuestion {
+    QString sessionId;
+    QJsonArray questions; // normalized UserQuestion JSON
+    std::function<void(bool, const QJsonObject &)> reply; // answered=false when dismissed/cancelled
+  };
+  QHash<QString, PendingQuestion> pendingQuestions_; // tool call id -> pending question
   std::function<ModelConfig()> modelProvider_;
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;

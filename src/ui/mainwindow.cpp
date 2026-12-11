@@ -47,6 +47,9 @@
 #include <QPointer>
 #include <QCheckBox>
 #include <QDirIterator>
+#include <QRadioButton>
+#include <QButtonGroup>
+#include <QPlainTextEdit>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -702,6 +705,320 @@ protected:
     painter.setBrush(t.primarySofter);
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
   }
+};
+
+// T3 ComposerPendingUserInputPanel: structured question card above the
+// composer. One question at a time (n/N), radio or checkbox options with
+// descriptions + number shortcuts, custom free-text answer, single-select
+// auto-advance. The owning turn stays paused until Submit/Dismiss.
+class QuestionPanel : public QWidget {
+public:
+  explicit QuestionPanel(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 9, 12, 9);
+    root->setSpacing(6);
+
+    auto *headRow = new QHBoxLayout;
+    headRow->setSpacing(8);
+    header_ = makeLabel(QString(), theme().textPrimary, uiFont(11, QFont::DemiBold), this);
+    count_ = makeLabel(QString(), theme().textMuted, uiFont(10), this);
+    auto *dismiss = new IconButton(QStringLiteral("x"), 11, this);
+    dismiss->setFixedSize(22, 22);
+    dismiss->setToolTip(QStringLiteral("Dismiss question without answering"));
+    connect(dismiss, &QAbstractButton::clicked, this, [this] { finish(false, QJsonObject{}); });
+    headRow->addWidget(header_);
+    headRow->addWidget(count_);
+    headRow->addStretch(1);
+    headRow->addWidget(dismiss);
+    root->addLayout(headRow);
+
+    question_ = makeLabel(QString(), theme().textSecondary, uiFont(12), this);
+    question_->setWordWrap(true);
+    root->addWidget(question_);
+
+    optionsHost_ = new QWidget(this);
+    optionsLayout_ = new QVBoxLayout(optionsHost_);
+    optionsLayout_->setContentsMargins(0, 0, 0, 0);
+    optionsLayout_->setSpacing(2);
+    root->addWidget(optionsHost_);
+
+    preview_ = makeLabel(QString(), theme().textMuted, uiFont(10.5), this);
+    preview_->setWordWrap(true);
+    preview_->hide();
+    root->addWidget(preview_);
+
+    custom_ = new QLineEdit(this);
+    custom_->setPlaceholderText(QStringLiteral("Type your own answer…"));
+    custom_->setFont(uiFont(11.5));
+    connect(custom_, &QLineEdit::textChanged, this, [this](const QString &text) {
+      if (questions_.isEmpty()) return;
+      customs_[currentId()] = text;
+      if (!text.trimmed().isEmpty()) clearSelections();
+      updateFooter();
+    });
+    connect(custom_, &QLineEdit::returnPressed, this, [this] {
+      if (index_ + 1 < questions_.size())
+        advance();
+      else if (allAnswered())
+        finish(true, collectedAnswers());
+    });
+    root->addWidget(custom_);
+
+    auto *footRow = new QHBoxLayout;
+    back_ = new QPushButton(QStringLiteral("Back"), this);
+    next_ = new QPushButton(QStringLiteral("Next"), this);
+    submit_ = new QPushButton(QStringLiteral("Submit answers"), this);
+    connect(back_, &QAbstractButton::clicked, this, [this] {
+      if (index_ > 0) {
+        --index_;
+        render();
+      }
+    });
+    connect(next_, &QAbstractButton::clicked, this, [this] { advance(); });
+    connect(submit_, &QAbstractButton::clicked, this, [this] { finish(true, collectedAnswers()); });
+    footRow->addWidget(back_);
+    footRow->addStretch(1);
+    footRow->addWidget(next_);
+    footRow->addWidget(submit_);
+    root->addLayout(footRow);
+
+    repaintOnThemeChange(this);
+    qApp->installEventFilter(this);
+    hide();
+  }
+
+  std::function<void(const QString &, const QJsonObject &, bool)> onAnswer;
+
+  void present(const QString &toolCallId, const QJsonArray &questions)
+  {
+    toolCallId_ = toolCallId;
+    questions_ = questions;
+    index_ = 0;
+    selections_.clear();
+    customs_.clear();
+    render();
+    show();
+    raise();
+  }
+
+  void finish(bool answered, const QJsonObject &answers)
+  {
+    const QString id = toolCallId_;
+    hide();
+    toolCallId_.clear();
+    questions_ = QJsonArray();
+    if (onAnswer && !id.isEmpty()) onAnswer(id, answers, !answered);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.primarySoft, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (event->type() == QEvent::KeyPress && isVisible() && !questions_.isEmpty()) {
+      auto *key = static_cast<QKeyEvent *>(event);
+      // T3 guard: plain digits only outside text editing; inside any editor
+      // (custom box or the composer itself) require Alt+digit.
+      const bool editing = qobject_cast<QLineEdit *>(watched) || qobject_cast<QTextEdit *>(watched)
+          || qobject_cast<QPlainTextEdit *>(watched);
+      const bool shortcutOk = editing ? (key->modifiers() & Qt::AltModifier)
+                                      : !(key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier));
+      if (shortcutOk && key->key() >= Qt::Key_1 && key->key() <= Qt::Key_9) {
+        const int optionIndex = key->key() - Qt::Key_1;
+        const QJsonArray options = current().value(QStringLiteral("options")).toArray();
+        if (optionIndex < options.size()) {
+          setOptionChecked(options[optionIndex].toObject().value(QStringLiteral("label")).toString(), true);
+          return true;
+        }
+      }
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+private:
+  QString currentId() const { return current().value(QStringLiteral("id")).toString(); }
+  QJsonObject current() const
+  {
+    return (index_ >= 0 && index_ < questions_.size()) ? questions_[index_].toObject() : QJsonObject{};
+  }
+  bool currentAnswered() const
+  {
+    return !customs_.value(currentId()).trimmed().isEmpty() || !selections_.value(currentId()).isEmpty();
+  }
+  bool allAnswered() const
+  {
+    for (const QJsonValue &value : questions_) {
+      const QString id = value.toObject().value(QStringLiteral("id")).toString();
+      if (customs_.value(id).trimmed().isEmpty() && selections_.value(id).isEmpty()) return false;
+    }
+    return true;
+  }
+  QJsonObject collectedAnswers() const
+  {
+    QJsonObject answers;
+    for (const QJsonValue &value : questions_) {
+      const QString id = value.toObject().value(QStringLiteral("id")).toString();
+      const QString custom = customs_.value(id).trimmed();
+      answers[id] = custom.isEmpty() ? selections_.value(id).join(QStringLiteral(", ")) : custom;
+    }
+    return answers;
+  }
+  void clearSelections()
+  {
+    selections_.remove(currentId());
+    suppressToggle_ = true;
+    for (auto *button : findChildren<QAbstractButton *>()) {
+      if (auto *radio = qobject_cast<QRadioButton *>(button)) radio->setChecked(false);
+      if (auto *check = qobject_cast<QCheckBox *>(button)) check->setChecked(false);
+    }
+    suppressToggle_ = false;
+  }
+  void advance()
+  {
+    if (index_ + 1 < questions_.size()) {
+      ++index_;
+      render();
+    }
+  }
+  void setOptionChecked(const QString &label, bool checked)
+  {
+    if (suppressToggle_ || label.isEmpty() || questions_.isEmpty()) return;
+    const bool multi = current().value(QStringLiteral("multiSelect")).toBool(false);
+    customs_.remove(currentId());
+    custom_->clear();
+    QStringList &selected = selections_[currentId()];
+    if (multi) {
+      if (checked && !selected.contains(label)) selected.append(label);
+      if (!checked) selected.removeAll(label);
+    } else {
+      selected = checked ? QStringList{label} : QStringList{};
+      render(); // resync radio checks
+      if (checked) {
+        // T3: single-select auto-advances after a beat.
+        QTimer::singleShot(200, this, [this] {
+          if (index_ + 1 < questions_.size())
+            advance();
+          else
+            updateFooter();
+        });
+      }
+      return;
+    }
+    updatePreview();
+    updateFooter();
+  }
+  void updatePreview()
+  {
+    preview_->hide();
+    for (const QJsonValue &value : current().value(QStringLiteral("options")).toArray()) {
+      const QJsonObject option = value.toObject();
+      if (!selections_.value(currentId()).contains(option.value(QStringLiteral("label")).toString())) continue;
+      const QString previewText = option.value(QStringLiteral("preview")).toString();
+      if (!previewText.isEmpty()) {
+        preview_->setText(previewText);
+        preview_->show();
+      }
+      break;
+    }
+  }
+  void updateFooter()
+  {
+    back_->setVisible(index_ > 0);
+    next_->setVisible(index_ + 1 < questions_.size());
+    next_->setEnabled(currentAnswered());
+    submit_->setVisible(index_ + 1 >= questions_.size());
+    submit_->setEnabled(allAnswered());
+  }
+  void render()
+  {
+    while (optionsLayout_->count() > 0) {
+      QLayoutItem *item = optionsLayout_->takeAt(0);
+      if (item->widget()) item->widget()->deleteLater();
+      delete item;
+    }
+    delete group_;
+    group_ = new QButtonGroup(optionsHost_);
+    const QJsonObject question = current();
+    header_->setText(question.value(QStringLiteral("header")).toString());
+    count_->setText(questions_.size() > 1
+                        ? QStringLiteral("%1/%2").arg(index_ + 1).arg(questions_.size())
+                        : QString());
+    question_->setText(question.value(QStringLiteral("question")).toString());
+    const bool multi = question.value(QStringLiteral("multiSelect")).toBool(false);
+    const QStringList selected = selections_.value(currentId());
+    const QJsonArray options = question.value(QStringLiteral("options")).toArray();
+    for (int i = 0; i < options.size(); ++i) {
+      const QJsonObject option = options[i].toObject();
+      const QString label = option.value(QStringLiteral("label")).toString();
+      auto *cell = new QWidget(optionsHost_);
+      auto *cellLayout = new QVBoxLayout(cell);
+      cellLayout->setContentsMargins(2, 2, 2, 2);
+      cellLayout->setSpacing(1);
+      auto *row = new QHBoxLayout;
+      row->setSpacing(8);
+      QAbstractButton *button = nullptr;
+      const bool isChecked = selected.contains(label);
+      if (multi) {
+        auto *check = new QCheckBox(cell);
+        check->setChecked(isChecked);
+        button = check;
+        connect(check, &QCheckBox::toggled, this, [this, label](bool on) { setOptionChecked(label, on); });
+      } else {
+        auto *radio = new QRadioButton(cell);
+        radio->setChecked(isChecked);
+        group_->addButton(radio);
+        button = radio;
+        connect(radio, &QRadioButton::toggled, this, [this, label](bool on) {
+          if (on) setOptionChecked(label, true);
+        });
+      }
+      auto *texts = new QVBoxLayout;
+      texts->setSpacing(0);
+      texts->addWidget(button);
+      // The button carries no text; the label sits beside the indicator.
+      button->setText(label);
+      button->setFont(uiFont(12, QFont::DemiBold));
+      const QString description = option.value(QStringLiteral("description")).toString();
+      if (!description.isEmpty() && description != label) {
+        texts->addWidget(makeLabel(description, theme().textMuted, uiFont(10.5), cell));
+      }
+      row->addLayout(texts, 1);
+      if (i < 9) row->addWidget(makeLabel(QString::number(i + 1), theme().textMuted, uiFont(9), cell));
+      cellLayout->addLayout(row);
+      optionsLayout_->addWidget(cell);
+    }
+    const QSignalBlocker blocker(custom_);
+    custom_->setText(customs_.value(currentId()));
+    updatePreview();
+    updateFooter();
+  }
+
+  QLabel *header_ = nullptr;
+  QLabel *count_ = nullptr;
+  QLabel *question_ = nullptr;
+  QWidget *optionsHost_ = nullptr;
+  QVBoxLayout *optionsLayout_ = nullptr;
+  QLabel *preview_ = nullptr;
+  QLineEdit *custom_ = nullptr;
+  QPushButton *back_ = nullptr;
+  QPushButton *next_ = nullptr;
+  QPushButton *submit_ = nullptr;
+  QButtonGroup *group_ = nullptr;
+  QString toolCallId_;
+  QJsonArray questions_;
+  int index_ = 0;
+  QHash<QString, QStringList> selections_;
+  QHash<QString, QString> customs_;
+  bool suppressToggle_ = false;
 };
 // app.js onUpdateState overlay: available -> downloading -> ready ->
 // installing, with forced updates installing themselves on completion.
@@ -1847,6 +2164,11 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
     refreshSidebar();
     if (sessionId == activeSessionId_) updateGoalBar();
   });
+  connect(agent_, &AgentLoop::questionAsked, this,
+          [this](const QString &sessionId, const QString &toolCallId, const QJsonArray &questions) {
+            questionQueue_[sessionId].append(PendingQuestionUi{toolCallId, questions});
+            if (sessionId == activeSessionId_) presentNextQuestion();
+          });
 
   setWindowTitle(QStringLiteral("LazyCoder"));
   setWindowIcon(appIcon());
@@ -2400,6 +2722,20 @@ void MainWindow::buildTaskView()
   goalBar_->hide();
   shellLayout->addWidget(goalBar_);
 
+  auto *questionPanel = new QuestionPanel(shell);
+  questionPanel_ = questionPanel;
+  questionPanel->onAnswer = [this](const QString &toolCallId, const QJsonObject &answers, bool dismissed) {
+    agent_->answerQuestion(toolCallId, answers, dismissed);
+    for (auto it = questionQueue_.begin(); it != questionQueue_.end(); ++it) {
+      auto &queue = it.value();
+      for (int i = 0; i < queue.size(); ++i) {
+        if (queue[i].toolCallId == toolCallId) queue.removeAt(i--);
+      }
+    }
+    presentNextQuestion();
+  };
+  shellLayout->addWidget(questionPanel);
+
   // .background-bar: agent shells left running + the terminal session.
   backgroundBar_ = new QWidget(shell);
   backgroundBar_->setMaximumWidth(820);
@@ -2715,9 +3051,26 @@ void MainWindow::refreshTask()
                                    || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
                                    || settings_.baseUrl.contains(QStringLiteral("localhost")));
   updateGoalBar();
+  presentNextQuestion();
   updateComposerState();
   refreshStatus();
   refreshBackgroundBar();
+}
+
+void MainWindow::presentNextQuestion()
+{
+  auto *panel = static_cast<QuestionPanel *>(questionPanel_); // created by us below
+  if (!panel) return;
+  const QVector<PendingQuestionUi> queue = questionQueue_.value(activeSessionId_);
+  if (queue.isEmpty()) {
+    panel->hide();
+    presentedQuestionId_.clear();
+    return;
+  }
+  const PendingQuestionUi &next = queue.first();
+  if (next.toolCallId == presentedQuestionId_ && panel->isVisible()) return;
+  presentedQuestionId_ = next.toolCallId;
+  panel->present(next.toolCallId, next.questions);
 }
 
 void MainWindow::updateGoalBar()
@@ -2729,11 +3082,20 @@ void MainWindow::updateGoalBar()
     if (goalPill_) goalPill_->setCheckedLook(false);
     return;
   }
-  goalPhase_->setText(session->goal.phase.left(1).toUpper() + session->goal.phase.mid(1)
-                      + (session->goal.phase == QStringLiteral("active") && !agent_->goalArmed(session->id)
-                             ? QStringLiteral(" · idle")
-                             : QString()));
+  // Agent-set goals (create_goal / GOAL: marker) must surface here too:
+  // the bar stays visible for the whole goal lifetime, not just after /goal.
+  goalBar_->setVisible(true);
+  QString phaseText = session->goal.phase.left(1).toUpper() + session->goal.phase.mid(1);
+  phaseText += QStringLiteral(" · %1/%2").arg(session->goal.roundsStarted).arg(session->goal.maxRounds);
+  if (session->goal.phase == QStringLiteral("active") && !agent_->goalArmed(session->id)) {
+    phaseText += QStringLiteral(" · idle");
+  }
+  goalPhase_->setText(phaseText);
   goalObjective_->setText(session->goal.objective);
+  goalObjective_->setToolTip(session->goal.blockedReason.isEmpty() ? session->goal.objective
+                                                                    : session->goal.objective
+                                                                          + QStringLiteral("\nBlocked: ")
+                                                                          + session->goal.blockedReason);
   goalToggle_->setIconName(session->goal.phase == QStringLiteral("active")
                                ? QStringLiteral("pause") : QStringLiteral("play"));
   goalPill_->setCheckedLook(true);
