@@ -126,6 +126,7 @@ AppSettings AppSettings::load(const QString &file)
   const QJsonObject profile = raw.value(QStringLiteral("profile")).toObject();
   settings.profileName = str(profile, "name", settings.profileName);
   settings.profileEmail = str(profile, "email", settings.profileEmail);
+  settings.profilePhotoUrl = str(profile, "photoUrl", settings.profilePhotoUrl);
   settings.profileColor = str(profile, "color", settings.profileColor);
 
   // Old aliases used by earlier builds.
@@ -169,6 +170,11 @@ void AppSettings::sanitize()
   profileName = profileName.trimmed().left(60);
   if (profileName == QStringLiteral("Local user")) profileName.clear(); // legacy placeholder, not an identity
   profileEmail = profileEmail.trimmed().left(120);
+  profilePhotoUrl = profilePhotoUrl.trimmed().left(512);
+  if (!profilePhotoUrl.startsWith(QStringLiteral("http://"))
+      && !profilePhotoUrl.startsWith(QStringLiteral("https://"))) {
+    profilePhotoUrl.clear();
+  }
   static const QRegularExpression colorPattern(QStringLiteral("^#[0-9a-f]{6}$"),
                                                QRegularExpression::CaseInsensitiveOption);
   if (!colorPattern.match(profileColor).hasMatch()) profileColor = QStringLiteral("#4d9c61");
@@ -289,6 +295,7 @@ bool AppSettings::save(const QString &file) const
   QJsonObject profile = raw.value(QStringLiteral("profile")).toObject();
   profile[QStringLiteral("name")] = profileName;
   profile[QStringLiteral("email")] = profileEmail;
+  profile[QStringLiteral("photoUrl")] = profilePhotoUrl;
   profile[QStringLiteral("color")] = profileColor;
   raw[QStringLiteral("profile")] = profile;
   if (!mcpServers.isEmpty()) raw[QStringLiteral("mcpServers")] = mcpServers;

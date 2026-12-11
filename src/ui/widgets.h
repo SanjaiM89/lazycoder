@@ -5,6 +5,7 @@
 #include "core/theme.h"
 
 #include <QAbstractButton>
+#include <QPixmap>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
@@ -90,6 +91,7 @@ class Avatar : public QWidget {
 public:
   explicit Avatar(const QString &initial, int diameter = 24, QWidget *parent = nullptr);
   void setInitial(const QString &initial);
+  void setPixmap(const QPixmap &pixmap);
   void setDiameter(int diameter);
 
 protected:
@@ -97,6 +99,7 @@ protected:
 
 private:
   QString initial_;
+  QPixmap pixmap_;
   int diameter_ = 24;
 };
 

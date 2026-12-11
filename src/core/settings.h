@@ -84,6 +84,7 @@ public:
   // LazyChat website sign-in, never a synthetic local user)
   QString profileName;
   QString profileEmail;
+  QString profilePhotoUrl; // Google profile picture from the sign-in token
   QString profileColor = QStringLiteral("#4d9c61");
 
   // Named secrets (links, tokens, passwords) injected into agent env.

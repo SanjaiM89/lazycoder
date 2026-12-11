@@ -962,8 +962,13 @@ QWidget *SettingsDialog::buildModelsPage()
   accountPalette.setColor(QPalette::WindowText, theme().textTertiary);
   accountLabel->setPalette(accountPalette);
   const auto accountText = [this] {
-    return draft_.signedIn ? QStringLiteral("Signed in via website (lazychat.lazyconverter.space)")
-                           : QStringLiteral("Not signed in - hosted models need a website account");
+    if (!draft_.signedIn)
+      return QStringLiteral("Not signed in - hosted models need a website account");
+    if (!draft_.profileName.isEmpty() && !draft_.profileEmail.isEmpty())
+      return QStringLiteral("Signed in as %1 (%2)").arg(draft_.profileName, draft_.profileEmail);
+    if (!draft_.profileEmail.isEmpty())
+      return QStringLiteral("Signed in as %1").arg(draft_.profileEmail);
+    return QStringLiteral("Signed in via website (lazychat.lazyconverter.space)");
   };
   accountLabel->setText(accountText());
   accountLayout->addWidget(accountLabel, 1);
@@ -977,12 +982,21 @@ QWidget *SettingsDialog::buildModelsPage()
   connect(signOutButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton, signOutButton] {
     SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
     draft_.signedIn = false;
+    draft_.profileName.clear();
+    draft_.profileEmail.clear();
+    draft_.profilePhotoUrl.clear();
+    if (profileName_) profileName_->clear();
+    if (profileEmail_) profileEmail_->clear();
     accountLabel->setText(accountText());
     accountButton->setText(QStringLiteral("Sign in with website"));
     signOutButton->setVisible(false);
   });
   connect(accountButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton, signOutButton] {
     if (promptForWebsiteToken(this, draft_)) {
+      // Google identity decoded from the token: reflect it in the fields
+      // so Save does not overwrite it with the stale pre-sign-in text.
+      if (profileName_) profileName_->setText(draft_.profileName);
+      if (profileEmail_) profileEmail_->setText(draft_.profileEmail);
       accountLabel->setText(accountText());
       accountButton->setText(QStringLiteral("Change website token"));
       signOutButton->setVisible(true);
@@ -1764,6 +1778,7 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   else if (theme_) settings->theme = theme_->currentText();
   if (profileName_) settings->profileName = profileName_->text().trimmed();
   if (profileEmail_) settings->profileEmail = profileEmail_->text().trimmed();
+  settings->profilePhotoUrl = draft_.profilePhotoUrl;
   if (density_) settings->uiDensity = density_->currentData().toString();
   if (language_) settings->language = language_->currentData().toString();
   if (fontSize_) settings->fontSize = fontSize_->value();
