@@ -12,6 +12,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 class QLabel;
+class QPixmap;
 
 namespace lazycoder {
 
@@ -40,6 +41,7 @@ public:
   QWidget *avatarWidget() const;
   void setActiveView(const QString &view);
   void setProfileName(const QString &name);
+  void setProfilePhoto(const QPixmap &pixmap);
 
 signals:
   void homeRequested();

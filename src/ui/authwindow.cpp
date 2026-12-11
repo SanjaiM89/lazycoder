@@ -9,6 +9,8 @@
 
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDialogButtonBox>
 #include <QUrl>
 #include <QUrlQuery>
@@ -252,12 +254,52 @@ bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QS
   return false;
 }
 
+bool decodeWebsiteTokenIdentity(const QString &token, QString *name, QString *email,
+                                QString *photoUrl)
+{
+  const QStringList parts = token.split(QLatin1Char('.'));
+  if (parts.size() < 2) return false;
+  QString encoded = parts.at(1);
+  while (encoded.size() % 4 != 0) encoded += QLatin1Char('='); // JWT segments are unpadded
+  const QByteArray payload =
+      QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::Base64UrlEncoding).decoded;
+  if (payload.isEmpty()) return false;
+  const QJsonObject claims = QJsonDocument::fromJson(payload).object();
+  if (claims.isEmpty()) return false;
+  QString decodedName = claims.value(QStringLiteral("name")).toString().trimmed();
+  if (decodedName.isEmpty()) {
+    const QString given = claims.value(QStringLiteral("given_name")).toString().trimmed();
+    const QString family = claims.value(QStringLiteral("family_name")).toString().trimmed();
+    decodedName = (given + QLatin1Char(' ') + family).trimmed();
+  }
+  if (name) *name = decodedName;
+  if (email) *email = claims.value(QStringLiteral("email")).toString().trimmed();
+  if (photoUrl) *photoUrl = claims.value(QStringLiteral("picture")).toString().trimmed();
+  return true;
+}
+
+void applyWebsiteTokenIdentity(AppSettings &settings, bool overwrite)
+{
+  const QString token =
+      SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  if (token.isEmpty()) return;
+  QString name, email, photoUrl;
+  if (!decodeWebsiteTokenIdentity(token, &name, &email, &photoUrl)) return;
+  if (!name.isEmpty() && (overwrite || settings.profileName.isEmpty()))
+    settings.profileName = name;
+  if (!email.isEmpty() && (overwrite || settings.profileEmail.isEmpty()))
+    settings.profileEmail = email;
+  if (!photoUrl.isEmpty() && (overwrite || settings.profilePhotoUrl.isEmpty()))
+    settings.profilePhotoUrl = photoUrl;
+}
+
 bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
 {
   // Already signed in (e.g. returning user, or the browser session is
   // still valid): never reopen the browser flow.
   if (settings.signedIn
       && !SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile()).isEmpty()) {
+    applyWebsiteTokenIdentity(settings, false);
     return true;
   }
   QDialog dialog(parent);
@@ -418,6 +460,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   // The caller owns persisting settings (AuthWindow saves on accept;
   // SettingsDialog applies its draft on Save).
   settings.signedIn = true;
+  applyWebsiteTokenIdentity(settings, true);
   return true;
 }
 

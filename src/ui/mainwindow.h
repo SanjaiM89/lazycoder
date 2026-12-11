@@ -16,6 +16,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QPixmap>
 #include <QPointer>
 
 class QLabel;
@@ -290,6 +291,9 @@ private:
   void requestUsageSummary(int days);
   class QTimer *liveStatsTimer_ = nullptr;
   class QNetworkAccessManager *modelsNam_ = nullptr;
+  QPixmap profilePhoto_;
+  QString profilePhotoUrlLoaded_;
+  void refreshProfilePhoto();
   QHash<QString, QStringList> modelEfforts_;    // models.dev catalog: "provider/model" + bare id -> levels
   QHash<QString, int> modelLimits_;             // models.dev catalog: "provider/model" + bare id -> context window
   QHash<QString, QStringList> endpointEfforts_; // effort fields from endpoint /models, by model id
