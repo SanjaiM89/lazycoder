@@ -44,7 +44,9 @@ private slots:
     const QString summary = result.messages.first().content;
     QVERIFY(summary.contains(QStringLiteral("https://example.com/doc")));
     QVERIFY(summary.contains(QStringLiteral("/home/user/project/src/main.cpp")));
-    QVERIFY(summary.contains(QStringLiteral("API_KEY=sk-test-1234567890")));
+    // Credential values never survive into the compacted note.
+    QVERIFY(summary.contains(QStringLiteral("API_KEY=[REDACTED]")));
+    QVERIFY(!summary.contains(QStringLiteral("sk-test-1234567890")));
     // The newest turn is always kept.
     QCOMPARE(result.messages.last().content, messages.last().content);
     // The kept window starts at a user message, never in the middle of a turn.
@@ -107,8 +109,10 @@ private slots:
     const QStringList facts = importantFacts(messages);
     QVERIFY(facts.contains(QStringLiteral("https://example.com/a")));
     QCOMPARE(facts.count(QStringLiteral("https://example.com/a")), 1);
-    QVERIFY(facts.contains(QStringLiteral("TOKEN=abc123")));
-    QVERIFY(facts.contains(QStringLiteral("sk-1234567890abcdef")));
+    // Names survive, values are redacted; bare tokens vanish entirely.
+    QVERIFY(facts.contains(QStringLiteral("TOKEN=[REDACTED]")));
+    QVERIFY(!facts.contains(QStringLiteral("TOKEN=abc123")));
+    QVERIFY(!facts.contains(QStringLiteral("sk-1234567890abcdef")));
     QVERIFY(facts.contains(QStringLiteral("/home/user/proj/file.cpp")));
     QVERIFY(importantFacts(messages, 2).size() <= 2);
   }
@@ -177,6 +181,25 @@ private slots:
     QVERIFY(transcript.contains(QStringLiteral("run_command")));
     QVERIFY(transcript.contains(QStringLiteral("BUILD FAILED"))); // tool result survives summarization
     QVERIFY(transcript.contains(QStringLiteral("Tool error")));
+  }
+
+  void secretsRedactedFromTranscriptAndFacts()
+  {
+    QCOMPARE(redactSecrets(QStringLiteral("API_KEY=sk-live-12345678")),
+             QStringLiteral("API_KEY=[REDACTED]"));
+    QCOMPARE(redactSecrets(QStringLiteral("password: hunter2")), QStringLiteral("password=[REDACTED]"));
+    QCOMPARE(redactSecrets(QStringLiteral("Authorization: Bearer abc.def.ghi")),
+             QStringLiteral("Authorization: Bearer [REDACTED]"));
+    QCOMPARE(redactSecrets(QStringLiteral("key is ghp_1234567890abcdef here")),
+             QStringLiteral("key is [REDACTED] here"));
+    QCOMPARE(redactSecrets(QStringLiteral("PORT=8080 stays")), QStringLiteral("PORT=8080 stays"));
+
+    QVector<Message> messages(1);
+    messages[0].role = QStringLiteral("user");
+    messages[0].content = QStringLiteral("deploy with TOKEN=topsecretvalue and check https://x.dev");
+    const QString transcript = compactionTranscript(messages);
+    QVERIFY(!transcript.contains(QStringLiteral("topsecretvalue")));
+    QVERIFY(transcript.contains(QStringLiteral("TOKEN=[REDACTED]")));
   }
 
   void pruneClearsOldToolOutputsKeepsRecent()

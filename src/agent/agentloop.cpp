@@ -183,6 +183,36 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     return;
   }
 
+  // Hosted engines asking the user a structured question: same pending
+  // panel as the local loop; the reply completes the bridge tool call.
+  if (name == QStringLiteral("question")) {
+    const QVector<UserQuestion> questions = parseUserQuestions(args);
+    if (questions.isEmpty()) {
+      done(QStringLiteral("question requires at least one question with text and options."), false);
+      return;
+    }
+    QJsonArray normalized;
+    for (const UserQuestion &question : questions) normalized.append(question.toJson());
+    const QString toolCallId = uuid();
+    PendingQuestion pending;
+    pending.sessionId = sessionId;
+    pending.questions = normalized;
+    const QJsonArray original = args.value(QStringLiteral("questions")).toArray();
+    pending.reply = [done, original](bool answered, const QJsonObject &answers) {
+      if (!answered) {
+        done(QStringLiteral("User dismissed the question without answering."), false);
+        return;
+      }
+      done(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("questions"), original},
+                                                        {QStringLiteral("answers"), answers}})
+                                 .toJson(QJsonDocument::Compact)),
+           true);
+    };
+    pendingQuestions_.insert(toolCallId, pending);
+    emit questionAsked(sessionId, toolCallId, normalized);
+    return;
+  }
+
   ToolContext context;
   context.workspaceRoot = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
   context.allowRead = settings_->permissionRead;
@@ -681,6 +711,7 @@ void AgentLoop::cancelSession(const QString &sessionId)
   for (const QString &childRequestId : orphaned) cancel(childRequestId);
   const QString requestId = requestIdFor(sessionId);
   if (!requestId.isEmpty()) cancel(requestId);
+  dismissPendingQuestions(sessionId);
 }
 
 void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
@@ -1561,6 +1592,13 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     return;
   }
 
+  // Structured questions pause the turn until the user answers in the
+  // panel above the composer (T3 pending user input).
+  if (name == QStringLiteral("question")) {
+    handleQuestionTool(turn, index);
+    return;
+  }
+
   // Tools coming from an external MCP server are asynchronous: the result
   // arrives on the manager's signal instead of the thread pool.
   if (mcp_ && mcp_->knows(name)) {
@@ -1633,6 +1671,52 @@ void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResul
   }
   applyGoalData(turn->sessionId, result.data, !turn->goalRound && turn->depth == 0);
   applyWakeupData(turn->sessionId, result.data, turn->model);
+}
+
+void AgentLoop::handleQuestionTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const ToolCall &call = turn->message.toolCalls[index];
+  const QVector<UserQuestion> questions = parseUserQuestions(call.input);
+  if (questions.isEmpty()) {
+    finishTaskTool(turn, index, false,
+                   QStringLiteral("question requires at least one question with text and options."));
+    return;
+  }
+  QJsonArray normalized;
+  for (const UserQuestion &question : questions) normalized.append(question.toJson());
+  PendingQuestion pending;
+  pending.sessionId = turn->sessionId;
+  pending.questions = normalized;
+  pending.reply = [this, turn, index](bool answered, const QJsonObject &answers) {
+    if (turn->finalized) return;
+    if (!answered) {
+      finishTaskTool(turn, index, false, QStringLiteral("User dismissed the question without answering."));
+      return;
+    }
+    finishTaskTool(turn, index, true,
+                   QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("answers"), answers}})
+                                         .toJson(QJsonDocument::Compact)));
+  };
+  pendingQuestions_.insert(call.id, pending);
+  emit questionAsked(turn->sessionId, call.id, normalized);
+}
+
+void AgentLoop::answerQuestion(const QString &toolCallId, const QJsonObject &answers, bool dismissed)
+{
+  auto it = pendingQuestions_.find(toolCallId);
+  if (it == pendingQuestions_.end()) return;
+  PendingQuestion pending = it.value();
+  pendingQuestions_.erase(it);
+  if (pending.reply) pending.reply(!dismissed, answers);
+}
+
+void AgentLoop::dismissPendingQuestions(const QString &sessionId)
+{
+  QStringList ids;
+  for (auto it = pendingQuestions_.begin(); it != pendingQuestions_.end(); ++it) {
+    if (it.value().sessionId == sessionId) ids.append(it.key());
+  }
+  for (const QString &id : ids) answerQuestion(id, QJsonObject{}, true);
 }
 
 void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text)
@@ -2116,6 +2200,7 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   turns_.remove(turn->requestId);
   emit turnFinished(turn->sessionId, turn->requestId);
   emit sessionChanged(turn->sessionId);
+  dismissPendingQuestions(turn->sessionId);
   maybeStartGoalRound(turn);
   drainQueuedStarts(turn->sessionId);
   // External CLI/ACP engines run each turn as one opaque invocation: no
@@ -2138,6 +2223,7 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   // DSH: an agent error disarms automatic continuation (phase stays active;
   // the user rearms by speaking again or via /goal resume).
   armedGoals_.remove(turn->sessionId);
+  dismissPendingQuestions(turn->sessionId);
   turn->message.streaming = false;
   turn->message.canContinue = true;
   turn->message.error = aborted ? QStringLiteral("Stopped") : message;

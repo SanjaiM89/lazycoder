@@ -238,6 +238,88 @@ QString ToolRegistry::resolveInside(const QString &root, const QString &path)
   return resolved;
 }
 
+QJsonObject UserQuestion::toJson() const
+{
+  QJsonArray opts;
+  for (const UserQuestionOption &option : options) {
+    QJsonObject entry{{QStringLiteral("label"), option.label}};
+    if (!option.description.isEmpty()) entry[QStringLiteral("description")] = option.description;
+    if (!option.preview.isEmpty()) entry[QStringLiteral("preview")] = option.preview;
+    opts.append(entry);
+  }
+  QJsonObject out{{QStringLiteral("id"), id},
+                  {QStringLiteral("header"), header},
+                  {QStringLiteral("question"), question},
+                  {QStringLiteral("multiSelect"), multiSelect},
+                  {QStringLiteral("options"), opts}};
+  return out;
+}
+
+QVector<UserQuestion> parseUserQuestions(const QJsonObject &arguments)
+{
+  QVector<UserQuestion> result;
+  QJsonArray items = arguments.value(QStringLiteral("questions")).toArray();
+  if (items.isEmpty() && !arguments.value(QStringLiteral("question")).toString().trimmed().isEmpty()) {
+    items = QJsonArray{arguments};
+  }
+  int index = 0;
+  for (const QJsonValue &value : items) {
+    const QJsonObject record = value.toObject();
+    const QString question = record.value(QStringLiteral("question")).toString().trimmed();
+    if (question.isEmpty()) {
+      ++index;
+      continue;
+    }
+    UserQuestion parsed;
+    parsed.id = question;
+    parsed.question = question;
+    const QString header = record.value(QStringLiteral("header")).toString().trimmed();
+    parsed.header = header.isEmpty() ? QStringLiteral("Question %1").arg(index + 1) : header;
+    parsed.multiSelect = record.value(QStringLiteral("multiSelect")).toBool(false);
+    for (const QJsonValue &optionValue : record.value(QStringLiteral("options")).toArray()) {
+      if (optionValue.isString()) {
+        const QString label = optionValue.toString().trimmed();
+        if (!label.isEmpty()) parsed.options.append(UserQuestionOption{label, QString(), QString()});
+        continue;
+      }
+      const QJsonObject option = optionValue.toObject();
+      const QString label = option.value(QStringLiteral("label")).toString().trimmed();
+      if (label.isEmpty()) continue;
+      parsed.options.append(UserQuestionOption{label,
+                                               option.value(QStringLiteral("description")).toString().trimmed(),
+                                               option.value(QStringLiteral("preview")).toString()});
+    }
+    result.append(parsed);
+    ++index;
+  }
+  return result;
+}
+
+QString formatUserQuestions(const QJsonObject &input, const QString &output)
+{
+  const QVector<UserQuestion> questions = parseUserQuestions(input);
+  QStringList lines;
+  QJsonObject answers;
+  QJsonParseError parseError;
+  const QJsonDocument doc = QJsonDocument::fromJson(output.toUtf8(), &parseError);
+  if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+    answers = doc.object().value(QStringLiteral("answers")).toObject();
+  }
+  for (const UserQuestion &question : questions) {
+    lines.append(QStringLiteral("[%1] %2").arg(question.header, question.question));
+    for (const UserQuestionOption &option : question.options) {
+      lines.append(QStringLiteral("  - %1%2").arg(option.label,
+                                                    option.description.isEmpty() || option.description == option.label
+                                                        ? QString()
+                                                        : QStringLiteral(": ") + option.description));
+    }
+    const QString answer = answers.value(question.id).toString().trimmed();
+    if (!answer.isEmpty()) lines.append(QStringLiteral("  Answer: ") + answer);
+  }
+  if (lines.isEmpty()) return output;
+  return lines.join(QLatin1Char('\n'));
+}
+
 bool ToolRegistry::known(const QString &name)
 {
   static const QSet<QString> names{
@@ -249,7 +331,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("preview_close"),
       QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
       QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("task"),
-      QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"),
+      QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"), QStringLiteral("question"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
   };
   return names.contains(name);
@@ -266,6 +348,49 @@ ToolSchema ToolRegistry::goalCompleteSchema()
                      QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
                                  {QStringLiteral("description"), QStringLiteral("Exact revision from get_goal; stale revisions are rejected")}}}},
                    QJsonArray{QStringLiteral("summary")})};
+}
+
+ToolSchema ToolRegistry::questionSchema()
+{
+  const QJsonObject optionSchema{
+      {QStringLiteral("type"), QStringLiteral("object")},
+      {QStringLiteral("properties"),
+       QJsonObject{{QStringLiteral("label"), stringProp(QStringLiteral("Short option label"))},
+                   {QStringLiteral("description"),
+                    stringProp(QStringLiteral("What choosing this option means"))},
+                   {QStringLiteral("preview"), stringProp(QStringLiteral("Optional markdown preview shown under the option"))}}},
+      {QStringLiteral("required"), QJsonArray{QStringLiteral("label")}}};
+  QJsonObject optionsSchema;
+  optionsSchema[QStringLiteral("type")] = QStringLiteral("array");
+  optionsSchema[QStringLiteral("items")] = optionSchema;
+  optionsSchema[QStringLiteral("description")] = QStringLiteral("2-4 options with clear labels and consequences");
+  QJsonObject multiSelectSchema;
+  multiSelectSchema[QStringLiteral("type")] = QStringLiteral("boolean");
+  multiSelectSchema[QStringLiteral("description")] =
+      QStringLiteral("True: user may pick several options; false: exactly one");
+  QJsonObject questionProperties;
+  questionProperties[QStringLiteral("question")] = stringProp(QStringLiteral("The full question text"));
+  questionProperties[QStringLiteral("header")] =
+      stringProp(QStringLiteral("Very short label (max 30 chars) shown as the panel title"));
+  questionProperties[QStringLiteral("multiSelect")] = multiSelectSchema;
+  questionProperties[QStringLiteral("options")] = optionsSchema;
+  QJsonObject questionItem;
+  questionItem[QStringLiteral("type")] = QStringLiteral("object");
+  questionItem[QStringLiteral("properties")] = questionProperties;
+  questionItem[QStringLiteral("required")] =
+      QJsonArray{QStringLiteral("question"), QStringLiteral("options")};
+  return ToolSchema{
+      QStringLiteral("question"),
+      QStringLiteral("Ask the user a structured question and wait for their answer before continuing. "
+                     "Use only when a decision genuinely blocks progress and cannot be inferred from the "
+                     "codebase or instructions - never for routine defaults. The user can also type a "
+                     "custom answer. Your turn pauses until they respond (or dismiss it)."),
+      objectSchema({{QStringLiteral("questions"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                 {QStringLiteral("items"), questionItem},
+                                 {QStringLiteral("description"),
+                                  QStringLiteral("1-4 questions; each asks about one decision")}}}},
+                   QJsonArray{QStringLiteral("questions")})};
 }
 
 ToolSchema ToolRegistry::taskSchema()
@@ -440,6 +565,7 @@ QVector<ToolSchema> ToolRegistry::schemas()
                                  {QStringLiteral("description"), QStringLiteral("Seconds to wait before resuming (1..86400)")}}},
                     {QStringLiteral("reason"), stringProp(QStringLiteral("What is being waited for"))}},
                    QJsonArray{QStringLiteral("delay_seconds")})});
+  tools.append(questionSchema());
   tools.append(ToolSchema{
       QStringLiteral("cancel_wakeup"),
       QStringLiteral("Cancel the goal's pending wakeup and resume working now. Use when the waited-for "
@@ -468,6 +594,10 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
     // Safety net: AgentLoop intercepts task before the registry; reaching
     // here means no loop is driving this call (direct registry use).
     return ToolResult{false, QStringLiteral("Subagent delegation is unavailable in this runtime."), {}};
+  }
+  if (name == QStringLiteral("question")) {
+    // Safety net: AgentLoop/bridge intercept question before the registry.
+    return ToolResult{false, QStringLiteral("Interactive questions are unavailable in this runtime."), {}};
   }
   if (name == QStringLiteral("schedule_wakeup") || name == QStringLiteral("cancel_wakeup")) {
     return wakeupTool(name, arguments);

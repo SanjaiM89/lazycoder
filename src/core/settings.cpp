@@ -16,6 +16,8 @@
 #include <QNetworkProxyFactory>
 #include <QSaveFile>
 #include <QScopedPointer>
+#include <QSet>
+#include <QUuid>
 #include <QUrl>
 
 namespace lazycoder {
@@ -299,22 +301,123 @@ bool AppSettings::save(const QString &file) const
 }
 
 // ------------------------------------------------------------------ secrets
+// T3 ServerSecretStore shape: one file per secret (`<key>.bin`) in a
+// `secrets/` directory (0700), files 0600 set before content lands, atomic
+// temp+rename publish. The legacy single secrets.json migrates on first
+// load and is removed once every key has a per-secret file.
+namespace {
+
+bool validSecretName(const QString &name)
+{
+  if (name.isEmpty() || name.contains(QStringLiteral(".."))) return false;
+  for (const QChar ch : name) {
+    if (!ch.isLetterOrNumber() && ch != QLatin1Char('_') && ch != QLatin1Char('-') && ch != QLatin1Char('.')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+QString secretDirFor(const QString &file)
+{
+  return QFileInfo(file).absolutePath() + QStringLiteral("/secrets");
+}
+
+bool ensureSecretDir(const QString &dir)
+{
+  if (!QDir().mkpath(dir)) return false;
+  QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+  return true;
+}
+
+bool writeSecretFile(const QString &dir, const QString &key, const QJsonValue &value)
+{
+  const QString target = QDir(dir).filePath(key + QStringLiteral(".bin"));
+  const QString temp = target + QStringLiteral(".") + QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".tmp");
+  QFile handle(temp);
+  if (!handle.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+  handle.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner); // before content
+  const QByteArray bytes = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+  // Stored as a one-element JSON array so strings and the nested
+  // named-secrets object round-trip through the same file shape.
+  const bool ok = handle.write(bytes) == bytes.size();
+  handle.close();
+  // QFile::rename refuses to replace an existing target; remove first
+  // (brief window is acceptable for a same-user local secret store).
+  if (ok && QFile::exists(target)) QFile::remove(target);
+  if (!ok || !QFile::rename(temp, target)) {
+    QFile::remove(temp);
+    return false;
+  }
+  QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  return true;
+}
+
+QHash<QString, QJsonValue> readSecretFiles(const QString &dir)
+{
+  QHash<QString, QJsonValue> result;
+  for (const QFileInfo &info : QDir(dir).entryInfoList(QStringList{QStringLiteral("*.bin")}, QDir::Files)) {
+    QFile handle(info.absoluteFilePath());
+    if (!handle.open(QIODevice::ReadOnly)) continue;
+    const QJsonArray doc = QJsonDocument::fromJson(handle.readAll()).array();
+    if (!doc.isEmpty()) result.insert(info.baseName(), doc.first());
+  }
+  return result;
+}
+
+} // namespace
+
 QJsonObject SecretStore::load(const QString &file)
 {
-  QFile handle(file);
-  if (!handle.open(QIODevice::ReadOnly)) return {};
-  return QJsonDocument::fromJson(handle.readAll()).object();
+  const QString dir = secretDirFor(file);
+  QHash<QString, QJsonValue> stored = readSecretFiles(dir);
+
+  // One-time migration from the legacy single-file JSON store.
+  QFile legacy(file);
+  if (legacy.exists() && legacy.open(QIODevice::ReadOnly)) {
+    const QJsonObject legacySecrets = QJsonDocument::fromJson(legacy.readAll()).object();
+    legacy.close();
+    if (!legacySecrets.isEmpty() && ensureSecretDir(dir)) {
+      bool complete = true;
+      for (auto it = legacySecrets.constBegin(); it != legacySecrets.constEnd(); ++it) {
+        if (!validSecretName(it.key())) {
+          complete = false;
+          continue;
+        }
+        if (stored.contains(it.key())) continue;
+        if (writeSecretFile(dir, it.key(), it.value()))
+          stored.insert(it.key(), it.value());
+        else
+          complete = false;
+      }
+      if (complete) QFile::remove(file);
+    }
+    for (auto it = legacySecrets.constBegin(); it != legacySecrets.constEnd(); ++it) {
+      if (!stored.contains(it.key())) stored.insert(it.key(), it.value());
+    }
+  }
+
+  QJsonObject result;
+  for (auto it = stored.constBegin(); it != stored.constEnd(); ++it) result[it.key()] = it.value();
+  return result;
 }
 
 bool SecretStore::save(const QJsonObject &secrets, const QString &file)
 {
-  QDir().mkpath(QFileInfo(file).absolutePath());
-  QSaveFile out(file);
-  if (!out.open(QIODevice::WriteOnly)) return false;
-  out.write(QJsonDocument(secrets).toJson(QJsonDocument::Indented));
-  if (!out.commit()) return false;
-  QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-  return true;
+  const QString dir = secretDirFor(file);
+  if (!ensureSecretDir(dir)) return false;
+  bool ok = true;
+  QSet<QString> wanted;
+  for (auto it = secrets.constBegin(); it != secrets.constEnd(); ++it) {
+    if (!validSecretName(it.key())) continue;
+    wanted.insert(it.key());
+    if (!writeSecretFile(dir, it.key(), it.value())) ok = false;
+  }
+  for (const QString &existing : readSecretFiles(dir).keys()) {
+    if (!wanted.contains(existing)) QFile::remove(QDir(dir).filePath(existing + QStringLiteral(".bin")));
+  }
+  if (QFile::exists(file)) QFile::remove(file); // superseded by per-secret files
+  return ok;
 }
 
 QString SecretStore::get(const QString &key, const QString &file)

@@ -6,6 +6,24 @@
 
 namespace lazycoder {
 
+QString redactSecrets(const QString &text)
+{
+  QString result = text;
+  // NAME=value / NAME: value for secret-flavoured names (value redacted,
+  // name kept so the summary still tells the model a credential exists).
+  static const QRegularExpression assignment(
+      QStringLiteral("\\b([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD)[A-Za-z0-9_]*)\\s*[:=]\\s*(?:\"[^\"]*\"|'[^']*'|\\S+)"),
+      QRegularExpression::CaseInsensitiveOption);
+  result.replace(assignment, QStringLiteral("\\1=[REDACTED]"));
+  static const QRegularExpression bearer(QStringLiteral("\\bBearer\\s+\\S+"),
+                                         QRegularExpression::CaseInsensitiveOption);
+  result.replace(bearer, QStringLiteral("Bearer [REDACTED]"));
+  static const QRegularExpression token(
+      QStringLiteral("\\b(?:sk|pk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}"));
+  result.replace(token, QStringLiteral("[REDACTED]"));
+  return result;
+}
+
 int estimateTokens(const QString &text)
 {
   // Conservative heuristic used by the context rail: ~4 characters per token
@@ -38,8 +56,8 @@ QStringList preservedFacts(const QString &text)
   const auto collect = [&](const QRegularExpression &expression) {
     auto it = expression.globalMatch(text);
     while (it.hasNext()) {
-      const QString value = it.next().captured(0).trimmed();
-      if (value.size() < 3 || unique.contains(value)) continue;
+      const QString value = redactSecrets(it.next().captured(0).trimmed());
+      if (value.size() < 3 || value == QStringLiteral("[REDACTED]") || unique.contains(value)) continue;
       unique.insert(value);
       facts.append(value);
     }
@@ -166,8 +184,8 @@ QStringList importantFacts(const QVector<Message> &messages, int limit, int maxC
     for (const QRegularExpression &pattern : patterns) {
       auto it = pattern.globalMatch(message.content);
       while (it.hasNext()) {
-        const QString fact = it.next().captured(0).trimmed().left(500);
-        if (fact.isEmpty() || seen.contains(fact)) continue;
+        const QString fact = redactSecrets(it.next().captured(0).trimmed()).left(500);
+        if (fact.isEmpty() || fact == QStringLiteral("[REDACTED]") || seen.contains(fact)) continue;
         seen.insert(fact);
         chars += fact.size() + 1;
         if (chars > maxChars) return facts;
@@ -182,7 +200,8 @@ QStringList importantFacts(const QVector<Message> &messages, int limit, int maxC
 QString compactionTranscript(const QVector<Message> &older)
 {
   const auto collapse = [](const QString &text) {
-    return QString(text).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
+    // Redact before collapsing so assignments split across lines still match.
+    return redactSecrets(text).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
   };
   QStringList parts;
   qint64 total = 0;

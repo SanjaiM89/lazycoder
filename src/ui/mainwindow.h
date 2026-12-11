@@ -218,6 +218,14 @@ private:
   ThreadView *thread_ = nullptr;
   Composer *taskComposer_ = nullptr;
   QWidget *goalBar_ = nullptr;
+  QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
+  struct PendingQuestionUi {
+    QString toolCallId;
+    QJsonArray questions;
+  };
+  QHash<QString, QVector<PendingQuestionUi>> questionQueue_; // session id -> pending questions
+  QString presentedQuestionId_;
+  void presentNextQuestion();
   QLabel *goalPhase_ = nullptr;
   QLabel *goalObjective_ = nullptr;
   IconButton *goalToggle_ = nullptr;

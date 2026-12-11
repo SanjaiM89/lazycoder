@@ -58,6 +58,30 @@ struct ToolContext {
   std::function<ToolResult(const QString &name, const QJsonObject &arguments)> previewHandler;
 };
 
+// Structured user question (T3 OrchestrationV2UserInputQuestion shape,
+// mirroring Claude AskUserQuestion): one question with labelled options.
+struct UserQuestionOption {
+  QString label;
+  QString description;
+  QString preview;
+};
+
+struct UserQuestion {
+  QString id; // the question text (Claude answers are keyed by it)
+  QString header;
+  QString question;
+  QVector<UserQuestionOption> options;
+  bool multiSelect = false;
+
+  QJsonObject toJson() const;
+};
+
+// Normalizes a model-supplied question tool input ({questions:[...]} or a
+// single top-level question object) into UI-ready questions.
+QVector<UserQuestion> parseUserQuestions(const QJsonObject &arguments);
+// Human-readable Q/A rendering for tool bodies (live + finished cards).
+QString formatUserQuestions(const QJsonObject &input, const QString &output);
+
 class ToolRegistry {
 public:
   explicit ToolRegistry(ToolContext context = {});
@@ -73,6 +97,10 @@ public:
   // the registry only holds the safety-net stub). Offered by the loop only
   // when subagents are enabled and depth allows.
   static ToolSchema taskSchema();
+  // Structured question to the user (T3 pending user input): AgentLoop and
+  // the ACP bridge intercept it and block until the panel above the
+  // composer is answered; the registry only holds the safety-net stub.
+  static ToolSchema questionSchema();
   static bool known(const QString &name);
 
   ToolResult execute(const QString &name, const QJsonObject &arguments) const;
