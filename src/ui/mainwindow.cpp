@@ -71,6 +71,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QTextBrowser>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
@@ -103,7 +104,9 @@ QString titleFrom(const QString &content)
 
 QString modeLabel(const QString &mode)
 {
-  return mode == QStringLiteral("ask") ? QStringLiteral("Ask") : QStringLiteral("Agent");
+  return mode == QStringLiteral("ask") ? QStringLiteral("Ask")
+         : mode == QStringLiteral("plan") ? QStringLiteral("Plan")
+                                          : QStringLiteral("Agent");
 }
 
 // The model a task records: the external engine's own model when one is set.
@@ -1059,6 +1062,150 @@ private:
   QHash<QString, QString> customs_;
   bool suppressToggle_ = false;
 };
+// T3-style pending approval: gated tool paused awaiting Allow once /
+// Allow for session / Deny.
+class PermissionPanel : public QWidget {
+public:
+  explicit PermissionPanel(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 9, 12, 9);
+    root->setSpacing(6);
+    title_ = makeLabel(QString(), theme().textPrimary, uiFont(12, QFont::DemiBold), this);
+    root->addWidget(title_);
+    description_ = makeLabel(QString(), theme().textSecondary, uiFont(11.5), this);
+    description_->setWordWrap(true);
+    root->addWidget(description_);
+    auto *buttons = new QHBoxLayout;
+    auto *deny = new QPushButton(QStringLiteral("Deny"), this);
+    auto *once = new QPushButton(QStringLiteral("Allow once"), this);
+    auto *session = new QPushButton(QStringLiteral("Allow for this task"), this);
+    session->setDefault(true);
+    connect(deny, &QPushButton::clicked, this, [this] { decide(0); });
+    connect(once, &QPushButton::clicked, this, [this] { decide(1); });
+    connect(session, &QPushButton::clicked, this, [this] { decide(2); });
+    buttons->addWidget(deny);
+    buttons->addStretch(1);
+    buttons->addWidget(once);
+    buttons->addWidget(session);
+    root->addLayout(buttons);
+    repaintOnThemeChange(this);
+    hide();
+  }
+
+  std::function<void(const QString &, int)> onDecision;
+
+  void present(const QString &toolCallId, const QString &kind, const QString &description)
+  {
+    toolCallId_ = toolCallId;
+    title_->setText(QStringLiteral("Allow this %1 action?").arg(kind));
+    description_->setText(description);
+    show();
+    raise();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.primarySoft, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  }
+
+private:
+  void decide(int decision)
+  {
+    const QString id = toolCallId_;
+    hide();
+    toolCallId_.clear();
+    if (onDecision && !id.isEmpty()) onDecision(id, decision);
+  }
+  QLabel *title_ = nullptr;
+  QLabel *description_ = nullptr;
+  QString toolCallId_;
+};
+
+// Plan proposal (Plan mode): the exit_plan markdown rendered above the
+// composer with optional feedback; Approve switches the task to Agent mode.
+class PlanPanel : public QWidget {
+public:
+  explicit PlanPanel(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 9, 12, 9);
+    root->setSpacing(6);
+    title_ = makeLabel(QStringLiteral("Plan proposal"), theme().textPrimary, uiFont(12, QFont::DemiBold), this);
+    root->addWidget(title_);
+    planView_ = new QTextEdit(this);
+    planView_->setReadOnly(true);
+    planView_->setFrameShape(QFrame::NoFrame);
+    planView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    planView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    planView_->viewport()->setAutoFillBackground(false);
+    planView_->document()->setDocumentMargin(0);
+    root->addWidget(planView_);
+    feedback_ = new QLineEdit(this);
+    feedback_->setPlaceholderText(QStringLiteral("Optional feedback for the agent…"));
+    feedback_->setFont(uiFont(11.5));
+    root->addWidget(feedback_);
+    auto *buttons = new QHBoxLayout;
+    auto *reject = new QPushButton(QStringLiteral("Reject"), this);
+    auto *approve = new QPushButton(QStringLiteral("Approve plan"), this);
+    approve->setDefault(true);
+    connect(reject, &QPushButton::clicked, this, [this] { decide(false); });
+    connect(approve, &QPushButton::clicked, this, [this] { decide(true); });
+    buttons->addWidget(reject);
+    buttons->addStretch(1);
+    buttons->addWidget(approve);
+    root->addLayout(buttons);
+    repaintOnThemeChange(this);
+    hide();
+  }
+
+  std::function<void(const QString &, bool, const QString &)> onAnswer;
+
+  void present(const QString &toolCallId, const QString &planMarkdown)
+  {
+    toolCallId_ = toolCallId;
+    MarkdownRenderer renderer(theme());
+    renderer.render(planView_->document(), planMarkdown);
+    planView_->document()->adjustSize();
+    const int docH = int(planView_->document()->size().height()) + 6;
+    planView_->setFixedHeight(qBound(22, docH, 220));
+    feedback_->clear();
+    show();
+    raise();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.primarySoft, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  }
+
+private:
+  void decide(bool approved)
+  {
+    const QString id = toolCallId_;
+    const QString feedback = feedback_->text().trimmed();
+    hide();
+    toolCallId_.clear();
+    if (onAnswer && !id.isEmpty()) onAnswer(id, approved, feedback);
+  }
+  QLabel *title_ = nullptr;
+  QTextEdit *planView_ = nullptr;
+  QLineEdit *feedback_ = nullptr;
+  QString toolCallId_;
+};
+
 // Standing todo list (DSH todo/write projection): whole-list snapshots
 // rendered above the composer while work remains; hidden when empty/done.
 class TodoPanel : public QWidget {
@@ -2304,10 +2451,20 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::todosChanged, this, [this](const QString &sessionId) {
     if (sessionId == activeSessionId_) updateTodoPanel();
   });
+  connect(agent_, &AgentLoop::approvalRequested, this,
+          [this](const QString &sessionId, const QString &toolCallId, const QString &kind, const QString &description) {
+            approvalQueue_[sessionId].append(PendingApprovalUi{toolCallId, kind, description});
+            if (sessionId == activeSessionId_) presentNextApproval();
+          });
   connect(agent_, &AgentLoop::questionAsked, this,
           [this](const QString &sessionId, const QString &toolCallId, const QJsonArray &questions) {
             questionQueue_[sessionId].append(PendingQuestionUi{toolCallId, questions});
             if (sessionId == activeSessionId_) presentNextQuestion();
+          });
+  connect(agent_, &AgentLoop::planProposed, this,
+          [this](const QString &sessionId, const QString &toolCallId, const QString &planMarkdown) {
+            planQueue_[sessionId].append(PendingPlanUi{toolCallId, planMarkdown});
+            if (sessionId == activeSessionId_) presentNextPlan();
           });
 
   setWindowTitle(QStringLiteral("LazyCoder"));
@@ -2866,6 +3023,20 @@ void MainWindow::buildTaskView()
   todoPanel_ = todoPanel;
   shellLayout->addWidget(todoPanel);
 
+  auto *approvalPanel = new PermissionPanel(shell);
+  approvalPanel_ = approvalPanel;
+  approvalPanel->onDecision = [this](const QString &toolCallId, int decision) {
+    agent_->answerApproval(toolCallId, static_cast<AgentLoop::ApprovalDecision>(decision));
+    for (auto it = approvalQueue_.begin(); it != approvalQueue_.end(); ++it) {
+      auto &queue = it.value();
+      for (int i = 0; i < queue.size(); ++i) {
+        if (queue[i].toolCallId == toolCallId) queue.removeAt(i--);
+      }
+    }
+    presentNextApproval();
+  };
+  shellLayout->addWidget(approvalPanel);
+
   auto *questionPanel = new QuestionPanel(shell);
   questionPanel_ = questionPanel;
   questionPanel->onAnswer = [this](const QString &toolCallId, const QJsonObject &answers, bool dismissed) {
@@ -2879,6 +3050,20 @@ void MainWindow::buildTaskView()
     presentNextQuestion();
   };
   shellLayout->addWidget(questionPanel);
+
+  auto *planPanel = new PlanPanel(shell);
+  planPanel_ = planPanel;
+  planPanel->onAnswer = [this](const QString &toolCallId, bool approved, const QString &feedback) {
+    agent_->answerPlan(toolCallId, approved, feedback);
+    for (auto it = planQueue_.begin(); it != planQueue_.end(); ++it) {
+      auto &queue = it.value();
+      for (int i = 0; i < queue.size(); ++i) {
+        if (queue[i].toolCallId == toolCallId) queue.removeAt(i--);
+      }
+    }
+    presentNextPlan();
+  };
+  shellLayout->addWidget(planPanel);
 
   // .background-bar: agent shells left running + the terminal session.
   backgroundBar_ = new QWidget(shell);
@@ -2918,7 +3103,7 @@ void MainWindow::buildTaskView()
   connect(taskComposer_, &Composer::modeChanged, this, [this](const QString &mode) {
     Session *session = store_->find(activeSessionId_);
     if (!session) return;
-    session->mode = mode == QStringLiteral("ask") ? QStringLiteral("ask") : QStringLiteral("agent");
+    session->mode = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")) ? mode : QStringLiteral("agent");
     store_->save();
     refreshTask();
   });
@@ -3209,6 +3394,8 @@ void MainWindow::refreshTask()
   updateGoalBar();
   updateTodoPanel();
   presentNextQuestion();
+  presentNextApproval();
+  presentNextPlan();
   updateComposerState();
   refreshStatus();
   refreshBackgroundBar();
@@ -3220,6 +3407,22 @@ void MainWindow::updateTodoPanel()
   if (!panel) return;
   const Session *session = activeSession();
   panel->setTodos(session ? session->extra.value(QStringLiteral("todos")).toArray() : QJsonArray());
+}
+
+void MainWindow::presentNextApproval()
+{
+  auto *panel = static_cast<PermissionPanel *>(approvalPanel_);
+  if (!panel) return;
+  const QVector<PendingApprovalUi> queue = approvalQueue_.value(activeSessionId_);
+  if (queue.isEmpty()) {
+    panel->hide();
+    presentedApprovalId_.clear();
+    return;
+  }
+  const PendingApprovalUi &next = queue.first();
+  if (next.toolCallId == presentedApprovalId_ && panel->isVisible()) return;
+  presentedApprovalId_ = next.toolCallId;
+  panel->present(next.toolCallId, next.kind, next.description);
 }
 
 void MainWindow::presentNextQuestion()
@@ -3236,6 +3439,22 @@ void MainWindow::presentNextQuestion()
   if (next.toolCallId == presentedQuestionId_ && panel->isVisible()) return;
   presentedQuestionId_ = next.toolCallId;
   panel->present(next.toolCallId, next.questions);
+}
+
+void MainWindow::presentNextPlan()
+{
+  auto *panel = static_cast<PlanPanel *>(planPanel_);
+  if (!panel) return;
+  const QVector<PendingPlanUi> queue = planQueue_.value(activeSessionId_);
+  if (queue.isEmpty()) {
+    panel->hide();
+    presentedPlanId_.clear();
+    return;
+  }
+  const PendingPlanUi &next = queue.first();
+  if (next.toolCallId == presentedPlanId_ && panel->isVisible()) return;
+  presentedPlanId_ = next.toolCallId;
+  panel->present(next.toolCallId, next.plan);
 }
 
 void MainWindow::updateGoalBar()
@@ -4948,6 +5167,7 @@ void MainWindow::clearSession(const QString &sessionId)
   Session *session = store_->find(sessionId);
   if (!session) return;
   agent_->cancelGoalWakeup(sessionId);
+  agent_->clearApprovals(sessionId);
   queues_.remove(sessionId);
   session->messages.clear();
   session->changes.clear();
@@ -4956,7 +5176,7 @@ void MainWindow::clearSession(const QString &sessionId)
                                QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
                                QStringLiteral("antigravityAcpSessionId"), QStringLiteral("engineWorkspace"),
                                QStringLiteral("todos"), QStringLiteral("compactedArchive"),
-                               QStringLiteral("goalWakeup")}) {
+                               QStringLiteral("compactionArchiveStack"), QStringLiteral("goalWakeup")}) {
     session->extra.remove(field);
   }
   session->hasGoal = false;
@@ -5017,7 +5237,8 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   Session *session = store_->find(activeSessionId_);
   if (!session) return;
 
-  if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")) {
+  if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
+      || command == QStringLiteral("/plan")) {
     session->mode = command.mid(1);
     store_->save();
     refreshTask();
@@ -5173,12 +5394,26 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
 {
   Session *session = store_->find(sessionId);
   if (!session) return;
+  QVector<const Session *> children;
+  for (const Session &candidate : store_->sessions()) {
+    if (candidate.id != sessionId
+        && candidate.extra.value(QStringLiteral("subagentParent")).toString() == sessionId) {
+      children.append(&candidate);
+    }
+  }
+  std::sort(children.begin(), children.end(), [](const Session *a, const Session *b) {
+    return a->updatedAt > b->updatedAt;
+  });
   // app.js task menu: Pin/Unpin, Rename, Copy transcript, Clear, Delete.
   QMenu menu(this);
   QAction *pin = menu.addAction(session->pinned ? QStringLiteral("Unpin task") : QStringLiteral("Pin task"));
   QAction *rename = menu.addAction(QStringLiteral("Rename task…"));
   QAction *copy = menu.addAction(QStringLiteral("Copy transcript"));
   menu.addSeparator();
+  QAction *subagents = nullptr;
+  if (!children.isEmpty()) {
+    subagents = menu.addAction(QStringLiteral("Subagents (%1)…").arg(children.size()));
+  }
   QAction *clear = menu.addAction(QStringLiteral("Clear conversation"));
   QAction *remove = menu.addAction(QStringLiteral("Delete task"));
   menu.addSeparator();
@@ -5204,6 +5439,32 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
   } else if (chosen == copy) {
     QApplication::clipboard()->setText(transcriptMarkdown(*session));
     toast(QStringLiteral("Transcript copied"));
+  } else if (chosen == subagents) {
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Subagents"));
+    dialog.resize(820, 560);
+    auto *layout = new QHBoxLayout(&dialog);
+    auto *list = new QListWidget(&dialog);
+    list->setFixedWidth(260);
+    auto *detail = new QTextBrowser(&dialog);
+    layout->addWidget(list);
+    layout->addWidget(detail, 1);
+    for (const Session *child : children) {
+      const QString label = (child->title.isEmpty() ? child->id.left(8) : child->title)
+          + (agent_->isRunning(child->id) ? QStringLiteral(" · running") : QString())
+          + QStringLiteral(" · ") + modeLabel(child->mode);
+      auto *item = new QListWidgetItem(label, list);
+      item->setData(Qt::UserRole, child->id);
+    }
+    connect(list, &QListWidget::currentRowChanged, this, [this, list, detail](int row) {
+      QListWidgetItem *item = list->item(row);
+      if (!item) return;
+      if (Session *child = store_->find(item->data(Qt::UserRole).toString())) {
+        detail->setMarkdown(transcriptMarkdown(*child));
+      }
+    });
+    if (list->count() > 0) list->setCurrentRow(0);
+    dialog.exec();
   } else if (chosen == clear) {
     clearSession(session->id);
   } else if (chosen == remove) {

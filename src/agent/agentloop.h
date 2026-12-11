@@ -87,6 +87,14 @@ public:
   // Structured user question (T3 pending user input): the turn pauses until
   // answerQuestion resolves it; dismissed=true completes it as declined.
   void answerQuestion(const QString &toolCallId, const QJsonObject &answers, bool dismissed);
+  // Interactive permission approvals (T3 pending approvals): when a
+  // permission toggle is off, gated tools pause here instead of failing.
+  enum class ApprovalDecision { Deny = 0, AllowOnce = 1, AllowSession = 2 };
+  void answerApproval(const QString &toolCallId, ApprovalDecision decision);
+  void clearApprovals(const QString &sessionId) { sessionApprovals_.remove(sessionId); }
+  // Plan verdict: approved switches the session to Agent mode and resumes
+  // the turn; rejected completes exit_plan as failed with optional feedback.
+  void answerPlan(const QString &toolCallId, bool approved, const QString &feedback);
   // Mid-turn steering (Kilo/T3): appends a user message to a running local
   // turn; the next tool round picks it up. Returns false when the session
   // is idle or a non-local engine owns the loop (caller queues instead).
@@ -133,6 +141,11 @@ signals:
   void toolUpdated(const QString &requestId, const ToolCall &call);
   // questions: normalized UserQuestion JSON array for the panel above the composer.
   void questionAsked(const QString &sessionId, const QString &toolCallId, const QJsonArray &questions);
+  // A gated tool is paused awaiting the user's approval decision.
+  void approvalRequested(const QString &sessionId, const QString &toolCallId, const QString &kind,
+                         const QString &description);
+  // Plan mode: exit_plan paused the turn awaiting the user's verdict.
+  void planProposed(const QString &sessionId, const QString &toolCallId, const QString &planMarkdown);
 
 private:
   struct Turn;
@@ -145,7 +158,11 @@ private:
   void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
   void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);
   void handleQuestionTool(const std::shared_ptr<Turn> &turn, int index);
+  void handleExitPlanTool(const std::shared_ptr<Turn> &turn, int index);
+  void handleSkillTool(const std::shared_ptr<Turn> &turn, int index);
   void dismissPendingQuestions(const QString &sessionId);
+  void dismissPendingApprovals(const QString &sessionId);
+  void dismissPendingPlans(const QString &sessionId);
   // Internal follow-up turns (goal rounds, background results): queued
   // behind a running turn or pending compaction, drained at turn end.
   bool queueStart(const Request &request);
@@ -195,6 +212,20 @@ private:
     std::function<void(bool, const QJsonObject &)> reply; // answered=false when dismissed/cancelled
   };
   QHash<QString, PendingQuestion> pendingQuestions_; // tool call id -> pending question
+  struct PendingApproval {
+    QString sessionId;
+    QString kind;
+    std::shared_ptr<Turn> turn;
+    int index = -1;
+  };
+  QHash<QString, PendingApproval> pendingApprovals_; // tool call id -> paused gated tool
+  QHash<QString, QSet<QString>> sessionApprovals_; // session id -> kinds allowed for the session
+  struct PendingPlan {
+    QString sessionId;
+    std::shared_ptr<Turn> turn;
+    int index = -1;
+  };
+  QHash<QString, PendingPlan> pendingPlans_; // tool call id -> paused exit_plan
   std::function<ModelConfig()> modelProvider_;
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;

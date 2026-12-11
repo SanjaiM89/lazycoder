@@ -82,6 +82,10 @@ QVector<UserQuestion> parseUserQuestions(const QJsonObject &arguments);
 // Human-readable Q/A rendering for tool bodies (live + finished cards).
 QString formatUserQuestions(const QJsonObject &input, const QString &output);
 
+// Permission kind a tool needs ("read" | "write" | "command"), or empty
+// when the tool needs no gate (goal/todo/task/question/wakeup tools).
+QString permissionKindForTool(const QString &name);
+
 class ToolRegistry {
 public:
   explicit ToolRegistry(ToolContext context = {});
@@ -104,6 +108,12 @@ public:
   // Whole-list task plan (DSH todo_write): the complete list replaces the
   // previous one on every call; at most one item may be in_progress.
   static ToolSchema todoWriteSchema();
+  // Plan proposal (Plan mode only): AgentLoop intercepts it and pauses the
+  // turn until the user approves or rejects in the panel above the composer.
+  static ToolSchema exitPlanSchema();
+  // Load a discovered SKILL.md skill body: AgentLoop intercepts it and
+  // returns the instructions as the tool result.
+  static ToolSchema skillSchema();
   static bool known(const QString &name);
 
   ToolResult execute(const QString &name, const QJsonObject &arguments) const;
