@@ -42,6 +42,11 @@ struct LoginLabels {
 // Native model form used by the notice and by Settings -> Models.
 bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey);
 
+// Website sign-in (lazychat.lazyconverter.space): opens the site in the
+// browser, takes the access token the user pastes back, stores it in the
+// secrets store and marks the settings signed in. Returns true on success.
+bool promptForWebsiteToken(QWidget *parent, AppSettings &settings);
+
 // Proxy dialog kept from the vendor profile schema (Settings -> Network).
 
 class AuthWindow : public QDialog {
@@ -75,6 +80,7 @@ private:
   QRectF offlineRect() const;
 
   void signIn();
+  void websiteSignIn();
   void openModelSettings();
   void continueOffline();
   void showLanguageMenu();

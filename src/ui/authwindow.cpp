@@ -7,7 +7,9 @@
 #include "ui/widgets.h"
 
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QUrl>
 #include <QIcon>
 #include <QFontMetrics>
 #include <QFormLayout>
@@ -155,14 +157,13 @@ LoginLabels LoginLabels::forLanguage(const QString &)
   labels.language = QStringLiteral("English");
   labels.feedback = QStringLiteral("Can’t sign in? Send feedback");
   labels.networkSettings = QStringLiteral("Network settings");
-  labels.noticeTitle = QStringLiteral("Vendor sign-in is not part of this reconstruction");
+  labels.noticeTitle = QStringLiteral("Sign in to LazyCoder");
   labels.noticeBodyOne = QStringLiteral(
-      "The original Qoder app authenticates against Qoder’s cloud (qoder.com). That backend, its "
-      "licence checks and the account service are outside the scope of this independent rebuild, "
-      "so there is no account to sign in to here.");
+      "Hosted LazyChat models need a website account. Open lazychat.lazyconverter.space, sign in "
+      "(or create an account), then paste your access token into LazyCoder via the Sign in button.");
   labels.noticeBodyTwo = QStringLiteral(
-      "Everything else is local: connect any OpenAI-compatible endpoint, open a folder and start "
-      "a task.");
+      "Your own engines keep working either way: OpenCode, Claude, Antigravity, or any "
+      "OpenAI-compatible endpoint you connect yourself.");
   labels.connectModel = QStringLiteral("Connect a model");
   labels.continueOffline = QStringLiteral("Continue offline");
   return labels;
@@ -225,6 +226,66 @@ bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey)
   settings.baseUrl = endpoint->text().trimmed();
   settings.model = model->text().trimmed();
   if (apiKey) *apiKey = key->text();
+  return true;
+}
+
+bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
+{
+  QDialog dialog(parent);
+  dialog.setWindowTitle(QStringLiteral("Sign in to LazyCoder"));
+  dialog.setModal(true);
+  dialog.setMinimumWidth(480);
+  applyDialogPalette(dialog);
+
+  auto *layout = new QVBoxLayout(&dialog);
+  layout->setContentsMargins(24, 22, 24, 18);
+  layout->setSpacing(12);
+
+  auto *title = new QLabel(QStringLiteral("Sign in with your LazyChat account"), &dialog);
+  title->setFont(uiFont(17, QFont::DemiBold));
+  layout->addWidget(title);
+  layout->addWidget(mutedCopy(
+      QStringLiteral("1. Open lazychat.lazyconverter.space and sign in (or create an account).\n"
+                     "2. Copy your access token from the site and paste it here.\n"
+                     "Hosted models unlock with sign-in; your own engines (OpenCode, Claude, "
+                     "Antigravity, custom endpoints) keep working either way."),
+      &dialog));
+
+  auto *openSite = new QPushButton(QStringLiteral("Open sign-in page"), &dialog);
+  QObject::connect(openSite, &QPushButton::clicked, &dialog, [] {
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://lazychat.lazyconverter.space")));
+  });
+  layout->addWidget(openSite, 0, Qt::AlignLeft);
+
+  auto *token = new QLineEdit(&dialog);
+  token->setEchoMode(QLineEdit::Password);
+  token->setFont(uiFont(13));
+  token->setMinimumHeight(30);
+  token->setPlaceholderText(QStringLiteral("Paste your access token"));
+  layout->addWidget(token);
+
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+  auto *signIn = buttons->addButton(QStringLiteral("Sign in"), QDialogButtonBox::AcceptRole);
+  signIn->setDefault(true);
+  signIn->setEnabled(false);
+  QObject::connect(token, &QLineEdit::textChanged, &dialog, [signIn, token] {
+    signIn->setEnabled(!token->text().trimmed().isEmpty());
+  });
+  layout->addWidget(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  QObject::connect(signIn, &QPushButton::clicked, &dialog, [&] {
+    if (token->text().trimmed().isEmpty()) {
+      token->setFocus();
+      return;
+    }
+    dialog.accept();
+  });
+
+  if (dialog.exec() != QDialog::Accepted) return false;
+  SecretStore::put(QStringLiteral("websiteToken"), token->text().trimmed(), paths::secretsFile());
+  // The caller owns persisting settings (AuthWindow saves on accept;
+  // SettingsDialog applies its draft on Save).
+  settings.signedIn = true;
   return true;
 }
 
@@ -621,7 +682,17 @@ void AuthWindow::showNotice(bool visible)
 void AuthWindow::signIn()
 {
   if (!settings_) return;
-  showNotice(true);
+  websiteSignIn();
+}
+
+void AuthWindow::websiteSignIn()
+{
+  if (!settings_) return;
+  showNotice(false);
+  if (promptForWebsiteToken(this, *settings_)) {
+    settings_->save(paths::settingsFile());
+    accept();
+  }
 }
 
 void AuthWindow::openModelSettings()
@@ -639,7 +710,9 @@ void AuthWindow::continueOffline()
 {
   showNotice(false);
   if (settings_) {
-    settings_->signedIn = true;
+    // Offline onboarding: own engines/endpoints stay fully usable; only the
+    // hosted website models wait for a website sign-in.
+    settings_->onboarded = true;
     settings_->save(paths::settingsFile());
   }
   accept();
