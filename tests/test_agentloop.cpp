@@ -149,6 +149,46 @@ private slots:
     QVERIFY(store.find(id)->goal.phase != QStringLiteral("waiting"));
   }
 
+  void repeatReminderEscalatesAtThresholds()
+  {
+    QVERIFY(repeatReminderText(1, QStringLiteral("read_file"), QStringLiteral("{}")).isEmpty());
+    QVERIFY(repeatReminderText(2, QStringLiteral("read_file"), QStringLiteral("{}")).isEmpty());
+    const QString gentle = repeatReminderText(3, QStringLiteral("read_file"), QStringLiteral("{}"));
+    QVERIFY(gentle.contains(QStringLiteral("repeating the exact same tool call")));
+    const QString detailed = repeatReminderText(5, QStringLiteral("read_file"), QStringLiteral("{\"path\":\"a.cpp\"}"));
+    QVERIFY(detailed.contains(QStringLiteral("consecutive_calls: 5")));
+    QVERIFY(detailed.contains(QStringLiteral("read_file")));
+    QVERIFY(repeatReminderText(8, QStringLiteral("run_command"), QStringLiteral("ls"))
+                .contains(QStringLiteral("consecutive_calls: 8")));
+    QVERIFY(repeatReminderText(4, QStringLiteral("read_file"), QStringLiteral("{}")).isEmpty());
+  }
+
+  void steerRejectsWhenIdleOrExternal()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+
+    // Idle local session: nothing to steer (caller starts a normal turn).
+    QVERIFY(!loop.steer(id, QStringLiteral("while you are at it"), QJsonArray()));
+    QCOMPARE(store.find(id)->messages.size(), 0);
+
+    // External CLI engine owns its loop: steering is refused even mid-turn.
+    settings.agentEngine = QStringLiteral("cli");
+    settings.cliEngineCommand = QStringLiteral("sleep 2");
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-steer");
+    request.content = QStringLiteral("work");
+    QVERIFY(loop.start(request));
+    QVERIFY(loop.isRunning(id));
+    QVERIFY(!loop.steer(id, QStringLiteral("steer this"), QJsonArray()));
+    loop.cancelSession(id);
+  }
+
   void goalArmingDefaultsOff()
   {
     QTemporaryDir dir;

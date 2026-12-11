@@ -724,6 +724,16 @@ public:
     headRow->setSpacing(8);
     header_ = makeLabel(QString(), theme().textPrimary, uiFont(11, QFont::DemiBold), this);
     count_ = makeLabel(QString(), theme().textMuted, uiFont(10), this);
+    collapseBtn_ = new IconButton(QStringLiteral("chevron-down"), 11, this);
+    collapseBtn_->setFixedSize(22, 22);
+    collapseBtn_->setToolTip(QStringLiteral("Hide the question and its options"));
+    connect(collapseBtn_, &QAbstractButton::clicked, this, [this] {
+      collapsed_ = !collapsed_;
+      collapseBtn_->setIconName(collapsed_ ? QStringLiteral("chevron-right") : QStringLiteral("chevron-down"));
+      collapseBtn_->setToolTip(collapsed_ ? QStringLiteral("Show the question and its options")
+                                          : QStringLiteral("Hide the question and its options"));
+      applyCollapsed();
+    });
     auto *dismiss = new IconButton(QStringLiteral("x"), 11, this);
     dismiss->setFixedSize(22, 22);
     dismiss->setToolTip(QStringLiteral("Dismiss question without answering"));
@@ -731,11 +741,17 @@ public:
     headRow->addWidget(header_);
     headRow->addWidget(count_);
     headRow->addStretch(1);
+    headRow->addWidget(collapseBtn_);
     headRow->addWidget(dismiss);
     root->addLayout(headRow);
 
-    question_ = makeLabel(QString(), theme().textSecondary, uiFont(12), this);
-    question_->setWordWrap(true);
+    question_ = new QTextEdit(this);
+    question_->setReadOnly(true);
+    question_->setFrameShape(QFrame::NoFrame);
+    question_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    question_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    question_->viewport()->setAutoFillBackground(false);
+    question_->document()->setDocumentMargin(0);
     root->addWidget(question_);
 
     optionsHost_ = new QWidget(this);
@@ -796,6 +812,8 @@ public:
     toolCallId_ = toolCallId;
     questions_ = questions;
     index_ = 0;
+    collapsed_ = false;
+    if (collapseBtn_) collapseBtn_->setIconName(QStringLiteral("chevron-down"));
     selections_.clear();
     customs_.clear();
     render();
@@ -926,10 +944,21 @@ private:
       const QString previewText = option.value(QStringLiteral("preview")).toString();
       if (!previewText.isEmpty()) {
         preview_->setText(previewText);
-        preview_->show();
+        if (!collapsed_) preview_->show();
       }
       break;
     }
+  }
+
+  void applyCollapsed()
+  {
+    question_->setVisible(!collapsed_);
+    optionsHost_->setVisible(!collapsed_);
+    custom_->setVisible(!collapsed_);
+    back_->setVisible(!collapsed_ && index_ > 0);
+    next_->setVisible(!collapsed_ && index_ + 1 < questions_.size());
+    submit_->setVisible(!collapsed_ && index_ + 1 >= questions_.size());
+    preview_->setVisible(!collapsed_ && !preview_->text().isEmpty());
   }
   void updateFooter()
   {
@@ -953,7 +982,13 @@ private:
     count_->setText(questions_.size() > 1
                         ? QStringLiteral("%1/%2").arg(index_ + 1).arg(questions_.size())
                         : QString());
-    question_->setText(question.value(QStringLiteral("question")).toString());
+    {
+      MarkdownRenderer renderer(theme());
+      renderer.render(question_->document(), question.value(QStringLiteral("question")).toString());
+      question_->document()->adjustSize();
+      const int docH = int(question_->document()->size().height()) + 6;
+      question_->setFixedHeight(qBound(22, docH, 150));
+    }
     const bool multi = question.value(QStringLiteral("multiSelect")).toBool(false);
     const QStringList selected = selections_.value(currentId());
     const QJsonArray options = question.value(QStringLiteral("options")).toArray();
@@ -1001,11 +1036,14 @@ private:
     custom_->setText(customs_.value(currentId()));
     updatePreview();
     updateFooter();
+    applyCollapsed();
   }
 
   QLabel *header_ = nullptr;
   QLabel *count_ = nullptr;
-  QLabel *question_ = nullptr;
+  IconButton *collapseBtn_ = nullptr;
+  QTextEdit *question_ = nullptr;
+  bool collapsed_ = false;
   QWidget *optionsHost_ = nullptr;
   QVBoxLayout *optionsLayout_ = nullptr;
   QLabel *preview_ = nullptr;
@@ -1020,6 +1058,93 @@ private:
   QHash<QString, QStringList> selections_;
   QHash<QString, QString> customs_;
   bool suppressToggle_ = false;
+};
+// Standing todo list (DSH todo/write projection): whole-list snapshots
+// rendered above the composer while work remains; hidden when empty/done.
+class TodoPanel : public QWidget {
+public:
+  explicit TodoPanel(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(12, 8, 12, 8);
+    root->setSpacing(4);
+    header_ = makeLabel(QString(), theme().textPrimary, uiFont(11, QFont::DemiBold), this);
+    root->addWidget(header_);
+    rowsHost_ = new QWidget(this);
+    rowsLayout_ = new QVBoxLayout(rowsHost_);
+    rowsLayout_->setContentsMargins(0, 0, 0, 0);
+    rowsLayout_->setSpacing(1);
+    root->addWidget(rowsHost_);
+    repaintOnThemeChange(this);
+    hide();
+  }
+
+  void setTodos(const QJsonArray &todos)
+  {
+    while (rowsLayout_->count() > 0) {
+      QLayoutItem *item = rowsLayout_->takeAt(0);
+      if (item->widget()) item->widget()->deleteLater();
+      delete item;
+    }
+    int completed = 0;
+    for (const QJsonValue &value : todos) {
+      if (value.toObject().value(QStringLiteral("status")).toString() == QStringLiteral("completed")) ++completed;
+    }
+    if (todos.isEmpty() || completed == todos.size()) {
+      hide();
+      return;
+    }
+    header_->setText(QStringLiteral("Tasks · %1/%2 done").arg(completed).arg(todos.size()));
+    for (const QJsonValue &value : todos) {
+      const QJsonObject item = value.toObject();
+      const QString status = item.value(QStringLiteral("status")).toString();
+      auto *row = new QWidget(rowsHost_);
+      auto *rowLayout = new QHBoxLayout(row);
+      rowLayout->setContentsMargins(0, 0, 0, 0);
+      rowLayout->setSpacing(8);
+      auto *glyph = makeLabel(status == QStringLiteral("completed") ? QStringLiteral("✓")
+                                : status == QStringLiteral("in_progress") ? QStringLiteral("▸")
+                                                                           : QStringLiteral("○"),
+                              theme().textMuted, uiFont(11, QFont::DemiBold), row);
+      QPalette glyphPalette;
+      glyphPalette.setColor(QPalette::WindowText,
+                            status == QStringLiteral("completed") ? theme().success
+                            : status == QStringLiteral("in_progress") ? theme().primary
+                                                                      : theme().textMuted);
+      glyph->setPalette(glyphPalette);
+      auto *text = makeLabel(item.value(QStringLiteral("content")).toString(),
+                             status == QStringLiteral("completed") ? theme().textMuted
+                             : status == QStringLiteral("in_progress") ? theme().textPrimary
+                                                                       : theme().textSecondary,
+                             uiFont(11.5), row);
+      if (status == QStringLiteral("completed")) {
+        QFont font = text->font();
+        font.setStrikeOut(true);
+        text->setFont(font);
+      }
+      rowLayout->addWidget(glyph);
+      rowLayout->addWidget(text, 1);
+      rowsLayout_->addWidget(row);
+    }
+    show();
+    raise();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  }
+
+private:
+  QLabel *header_ = nullptr;
+  QWidget *rowsHost_ = nullptr;
+  QVBoxLayout *rowsLayout_ = nullptr;
 };
 // app.js onUpdateState overlay: available -> downloading -> ready ->
 // installing, with forced updates installing themselves on completion.
@@ -2176,6 +2301,9 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
     refreshSidebar();
     if (sessionId == activeSessionId_) updateGoalBar();
   });
+  connect(agent_, &AgentLoop::todosChanged, this, [this](const QString &sessionId) {
+    if (sessionId == activeSessionId_) updateTodoPanel();
+  });
   connect(agent_, &AgentLoop::questionAsked, this,
           [this](const QString &sessionId, const QString &toolCallId, const QJsonArray &questions) {
             questionQueue_[sessionId].append(PendingQuestionUi{toolCallId, questions});
@@ -2734,6 +2862,10 @@ void MainWindow::buildTaskView()
   goalBar_->hide();
   shellLayout->addWidget(goalBar_);
 
+  auto *todoPanel = new TodoPanel(shell);
+  todoPanel_ = todoPanel;
+  shellLayout->addWidget(todoPanel);
+
   auto *questionPanel = new QuestionPanel(shell);
   questionPanel_ = questionPanel;
   questionPanel->onAnswer = [this](const QString &toolCallId, const QJsonObject &answers, bool dismissed) {
@@ -3075,10 +3207,19 @@ void MainWindow::refreshTask()
                                    || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
                                    || settings_.baseUrl.contains(QStringLiteral("localhost")));
   updateGoalBar();
+  updateTodoPanel();
   presentNextQuestion();
   updateComposerState();
   refreshStatus();
   refreshBackgroundBar();
+}
+
+void MainWindow::updateTodoPanel()
+{
+  auto *panel = static_cast<TodoPanel *>(todoPanel_);
+  if (!panel) return;
+  const Session *session = activeSession();
+  panel->setTodos(session ? session->extra.value(QStringLiteral("todos")).toArray() : QJsonArray());
 }
 
 void MainWindow::presentNextQuestion()
@@ -3870,6 +4011,12 @@ void MainWindow::submitFromTask(const QString &content, const QString &mode, con
   if (activeSessionId_.isEmpty()) return;
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
   if (agent_->isRunning(activeSessionId_)) {
+    // Local loop: steer mid-turn (picked up at the next tool boundary);
+    // external one-shot engines keep the after-turn queue.
+    if (agent_->steer(activeSessionId_, content, attachments)) {
+      toast(QStringLiteral("Steering sent - the agent picks it up at the next step"), false);
+      return;
+    }
     queues_[activeSessionId_].append(Queued{content, mode, attachments});
     toast(QStringLiteral("Message queued - it is sent when this turn ends"), false);
     return;
@@ -4800,12 +4947,16 @@ void MainWindow::clearSession(const QString &sessionId)
 {
   Session *session = store_->find(sessionId);
   if (!session) return;
+  agent_->cancelGoalWakeup(sessionId);
+  queues_.remove(sessionId);
   session->messages.clear();
   session->changes.clear();
   session->attachments = QJsonArray();
   for (const QString &field : {QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
                                QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
-                               QStringLiteral("antigravityAcpSessionId"), QStringLiteral("engineWorkspace")}) {
+                               QStringLiteral("antigravityAcpSessionId"), QStringLiteral("engineWorkspace"),
+                               QStringLiteral("todos"), QStringLiteral("compactedArchive"),
+                               QStringLiteral("goalWakeup")}) {
     session->extra.remove(field);
   }
   session->hasGoal = false;
