@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 
 namespace lazycoder {
@@ -114,9 +115,14 @@ struct Session {
 class ConversationStore {
 public:
   explicit ConversationStore(QString directory);
+  ~ConversationStore();
 
   void load();
   void save();
+  // Coalesced save for hot paths (per-tool persistence): bursts of changes
+  // serialize once after a short idle gap instead of rewriting the whole
+  // store on the UI thread after every tool call. Flushed on destruction.
+  void saveSoon();
 
   const QVector<Session> &sessions() const { return sessions_; }
   QVector<Session> &sessions() { return sessions_; }
@@ -152,6 +158,8 @@ public:
 private:
   QString directory_;
   QVector<Session> sessions_;
+  QTimer *saveTimer_ = nullptr;
+  bool savePending_ = false;
 };
 
 } // namespace lazycoder

@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QTimer>
 #include <QUuid>
 
 #include <algorithm>
@@ -312,7 +313,27 @@ QString Session::displayWorkspace() const
 // -------------------------------------------------------------------- Store
 ConversationStore::ConversationStore(QString directory) : directory_(std::move(directory))
 {
+  saveTimer_ = new QTimer;
+  saveTimer_->setSingleShot(true);
+  saveTimer_->setInterval(400);
+  QObject::connect(saveTimer_, &QTimer::timeout, [this] {
+    savePending_ = false;
+    save();
+  });
   load();
+}
+
+ConversationStore::~ConversationStore()
+{
+  if (saveTimer_) saveTimer_->stop();
+  if (savePending_) save();
+  delete saveTimer_;
+}
+
+void ConversationStore::saveSoon()
+{
+  savePending_ = true;
+  if (saveTimer_) saveTimer_->start();
 }
 
 void ConversationStore::load()
@@ -329,6 +350,7 @@ void ConversationStore::load()
 
 void ConversationStore::save()
 {
+  savePending_ = false;
   QDir().mkpath(directory_);
   QJsonArray array;
   for (const Session &session : sessions_) array.append(session.toJson());
