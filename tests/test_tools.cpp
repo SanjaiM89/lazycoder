@@ -305,6 +305,44 @@ private slots:
     QVERIFY(!small.output.contains(QStringLiteral("tool-outputs")));
   }
 
+  void userQuestionsParseAndFormat()
+  {
+    const QJsonObject input{
+        {QStringLiteral("questions"),
+         QJsonArray{QJsonObject{{QStringLiteral("question"), QStringLiteral("Ship it?")},
+                                {QStringLiteral("header"), QStringLiteral("Release train")},
+                                {QStringLiteral("multiSelect"), true},
+                                {QStringLiteral("options"),
+                                 QJsonArray{QJsonObject{{QStringLiteral("label"), QStringLiteral("Today")},
+                                                        {QStringLiteral("description"), QStringLiteral("This afternoon")},
+                                                        {QStringLiteral("preview"), QStringLiteral("**bold** plan")}},
+                                            QStringLiteral("Friday")}}}}}};
+    const QVector<UserQuestion> questions = parseUserQuestions(input);
+    QCOMPARE(questions.size(), 1);
+    QCOMPARE(questions.first().header, QStringLiteral("Release train"));
+    QVERIFY(questions.first().multiSelect);
+    QCOMPARE(questions.first().options.size(), 2);
+    QCOMPARE(questions.first().options.at(1).label, QStringLiteral("Friday"));
+
+    // Single-question shorthand + default header.
+    const QVector<UserQuestion> single = parseUserQuestions(
+        QJsonObject{{QStringLiteral("question"), QStringLiteral("Which color?")},
+                    {QStringLiteral("options"), QJsonArray{QStringLiteral("Red"), QStringLiteral("Blue")}}});
+    QCOMPARE(single.size(), 1);
+    QCOMPARE(single.first().header, QStringLiteral("Question 1"));
+    QVERIFY(!single.first().multiSelect);
+
+    const QString formatted = formatUserQuestions(
+        input, QStringLiteral(R"({"answers":{"Ship it?":"Today, Friday"}})"));
+    QVERIFY(formatted.contains(QStringLiteral("[Release train] Ship it?")));
+    QVERIFY(formatted.contains(QStringLiteral("Answer: Today, Friday")));
+
+    // Registry safety net + schema.
+    QVERIFY(!call(QStringLiteral("question"), input).ok);
+    QVERIFY(ToolRegistry::known(QStringLiteral("question")));
+    QCOMPARE(ToolRegistry::questionSchema().name, QStringLiteral("question"));
+  }
+
   void taskDelegationStubAndSchema()
   {
     const ToolResult stub = call(QStringLiteral("task"),

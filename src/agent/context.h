@@ -37,6 +37,13 @@ ContextResult buildContext(const QVector<Message> &messages, const ContextOption
 // project-relative paths, and credential-like assignments.
 QStringList preservedFacts(const QString &text);
 
+// Replaces credential values (KEY/TOKEN/SECRET/PASSWORD assignments, Bearer
+// tokens, sk-/ghp_-style keys) with [REDACTED], keeping variable names.
+// Applied to everything compaction extracts or sends to a summarizer: real
+// secrets live in the secrets store and reach tools via env injection,
+// never via summarized context.
+QString redactSecrets(const QString &text);
+
 // compaction.js ports: provider-usage-aware estimate, auto-compact policy,
 // the safe cut index, and the verbatim facts kept beside a model summary.
 int estimateContextTokens(const QVector<Message> &messages);

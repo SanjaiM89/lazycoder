@@ -1,6 +1,6 @@
 #include "ui/threadview.h"
 
-
+#include "agent/tools.h"
 #include "ui/icons.h"
 #include "core/diff.h"
 #include "core/tokens.h"
@@ -809,7 +809,10 @@ public:
     const QString argsText = call.input.isEmpty()
         ? QString()
         : QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Indented)).left(4000);
-    const QString outputText = call.output.left(5000);
+    const QString outputText =
+        (call.name == QStringLiteral("AskUserQuestion") || call.name == QStringLiteral("question"))
+            ? formatUserQuestions(call.input, call.output).left(5000)
+            : call.output.left(5000);
     if (!argsText.isEmpty() || !outputText.isEmpty()) {
       auto *section = new QWidget(this);
       auto *sectionLayout = new QVBoxLayout(section);

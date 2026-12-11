@@ -1000,13 +1000,13 @@ void Sidebar::rebuildTasks()
     return maxAt(a) > maxAt(b);
   });
 
+  // Per-group cap, not a global one: a shared budget let the current
+  // project (sorted first) starve every other project to a single row
+  // even when expanded. Each expanded group shows up to `limit` chats.
   const int limit = showAllTasks_ ? 100 : 9;
-  int shown = 0;
   for (const QString &root : groupOrder) {
-    if (shown >= limit) break;
     const QVector<TaskSummary> &sessions = groups[root];
-    const int visibleCount = qMin(int(sessions.size()), qMax(1, limit - shown));
-    shown += visibleCount;
+    const int visibleCount = qMin(int(sessions.size()), limit);
     const bool collapsed = collapsedProjects_.contains(root);
     auto *head = new GroupHead(root, root.isEmpty() ? QStringLiteral("No project")
                                                      : QFileInfo(root).fileName(),
