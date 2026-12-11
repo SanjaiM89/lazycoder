@@ -2956,6 +2956,36 @@ void MainWindow::buildTaskView()
 
   layout->addWidget(header);
 
+  // Subagent parent banner (T3 parentThreadLink): shown while viewing a
+  // subagent's own thread, linking back to the parent task.
+  subagentBanner_ = new QWidget(taskView_);
+  subagentBanner_->setFixedHeight(32);
+  subagentBanner_->setAutoFillBackground(true);
+  {
+    QPalette bannerPalette = subagentBanner_->palette();
+    bannerPalette.setColor(QPalette::Window, theme().bgSubtle);
+    subagentBanner_->setPalette(bannerPalette);
+  }
+  auto *bannerLayout = new QHBoxLayout(subagentBanner_);
+  bannerLayout->setContentsMargins(14, 0, 14, 0);
+  bannerLayout->setSpacing(8);
+  auto *bannerIcon = new QLabel(subagentBanner_);
+  bannerIcon->setPixmap(iconPixmap(QStringLiteral("task"), 14, theme().textSecondary,
+                                   devicePixelRatioF()));
+  bannerLayout->addWidget(bannerIcon);
+  subagentBannerText_ =
+      makeLabel(QString(), theme().textSecondary, uiFont(11.5, QFont::DemiBold), subagentBanner_);
+  bannerLayout->addWidget(subagentBannerText_);
+  bannerLayout->addStretch(1);
+  auto *openParent = new QPushButton(QStringLiteral("Open parent thread"), subagentBanner_);
+  openParent->setFlat(true);
+  connect(openParent, &QAbstractButton::clicked, this, [this] {
+    if (!subagentParentId_.isEmpty()) openSession(subagentParentId_);
+  });
+  bannerLayout->addWidget(openParent);
+  subagentBanner_->hide();
+  layout->addWidget(subagentBanner_);
+
   thread_ = new ThreadView(taskView_);
   connect(thread_, &ThreadView::retryRequested, this, &MainWindow::retryActive);
   connect(thread_, &ThreadView::copyRequested, this, [this](const QString &text) {
@@ -2966,6 +2996,8 @@ void MainWindow::buildTaskView()
   connect(thread_, &ThreadView::openChangeRequested, this, &MainWindow::openChangePath);
   connect(thread_, &ThreadView::reviewRequested, this, &MainWindow::openChangePath);
   connect(thread_, &ThreadView::undoRequested, this, &MainWindow::undoActiveChanges);
+  connect(thread_, &ThreadView::openSubagentRequested, this,
+          [this](const QString &childId) { openSession(childId); });
   layout->addWidget(thread_, 1);
 
   auto *shell = new QWidget(taskView_);
@@ -3394,6 +3426,27 @@ void MainWindow::refreshHome()
   updateComposerStats();
 }
 
+void MainWindow::updateSubagentBanner()
+{
+  if (!subagentBanner_) return;
+  const Session *session = activeSession();
+  const QString parentId =
+      session ? session->extra.value(QStringLiteral("subagentParent")).toString() : QString();
+  if (parentId.isEmpty()) {
+    subagentParentId_.clear();
+    subagentBanner_->hide();
+    return;
+  }
+  subagentParentId_ = parentId;
+  const Session *parent = store_->find(parentId);
+  const QString parentTitle = parent ? parent->title : parentId.left(8);
+  subagentBannerText_->setText(
+      QStringLiteral("Subagent of %1 · %2")
+          .arg(parentTitle, agent_->isRunning(session->id) ? QStringLiteral("Running")
+                                                            : QStringLiteral("Finished")));
+  subagentBanner_->show();
+}
+
 void MainWindow::refreshTask()
 {
   if (!thread_ || activeSessionId_.isEmpty()) return;
@@ -3411,6 +3464,7 @@ void MainWindow::refreshTask()
                                                     : QFileInfo(workspace_.root()).fileName())
                         + QStringLiteral("  ▾"));
   pinButton_->setActive(session->pinned);
+  updateSubagentBanner();
 
   LiveStream live;
   bool hasLive = false;
@@ -5509,12 +5563,28 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("Subagents"));
     dialog.resize(820, 560);
-    auto *layout = new QHBoxLayout(&dialog);
+    auto *column = new QVBoxLayout(&dialog);
+    auto *layout = new QHBoxLayout();
+    column->addLayout(layout, 1);
     auto *list = new QListWidget(&dialog);
     list->setFixedWidth(260);
     auto *detail = new QTextBrowser(&dialog);
     layout->addWidget(list);
     layout->addWidget(detail, 1);
+    QString openChildId;
+    auto *openButton = new QPushButton(QStringLiteral("Open subagent thread"), &dialog);
+    connect(openButton, &QPushButton::clicked, &dialog, [&dialog, &openChildId, list] {
+      if (QListWidgetItem *item = list->currentItem()) {
+        openChildId = item->data(Qt::UserRole).toString();
+        dialog.accept();
+      }
+    });
+    connect(list, &QListWidget::itemDoubleClicked, &dialog,
+            [&dialog, &openChildId](QListWidgetItem *item) {
+              openChildId = item->data(Qt::UserRole).toString();
+              dialog.accept();
+            });
+    column->addWidget(openButton, 0, Qt::AlignRight);
     for (const Session *child : children) {
       const QString label = (child->title.isEmpty() ? child->id.left(8) : child->title)
           + (agent_->isRunning(child->id) ? QStringLiteral(" · running") : QString())
@@ -5531,6 +5601,7 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     });
     if (list->count() > 0) list->setCurrentRow(0);
     dialog.exec();
+    if (!openChildId.isEmpty()) openSession(openChildId);
   } else if (chosen == clear) {
     clearSession(session->id);
   } else if (chosen == remove) {

@@ -2175,6 +2175,9 @@ void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, boo
     call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
     call.output = text;
     call.finishedAt = nowMs();
+    if (!turn->childSessionId.isEmpty()) {
+      call.extra[QStringLiteral("subagentSessionId")] = turn->childSessionId;
+    }
     if (ok) turn->successfulTools += 1;
     noteToolCallRepeat(turn, call);
     emit toolFinished(turn->requestId, call);
@@ -2233,6 +2236,10 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
   child.depth = turn->depth + 1;
   turn->childRequestId = child.requestId;
   turn->childSessionId = childSessionId;
+  // Stamp the child session on the call now so the row can open the
+  // subagent thread even while it is still running.
+  turn->message.toolCalls[index].extra[QStringLiteral("subagentSessionId")] = childSessionId;
+  turn->message.toolCalls[index].extra[QStringLiteral("subagentDescription")] = description;
 
   const QString childRequestId = child.requestId;
   const auto startChild = [this, &child, childSessionId]() {

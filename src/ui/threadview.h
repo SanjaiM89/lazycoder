@@ -53,6 +53,7 @@ signals:
   void openChangeRequested(const QString &path);
   void reviewRequested(const QString &path);
   void undoRequested();
+  void openSubagentRequested(const QString &sessionId);
 
 private:
   class AssistantMessage;
