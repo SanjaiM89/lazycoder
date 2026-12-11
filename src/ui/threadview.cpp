@@ -24,8 +24,10 @@
 #include <QTimer>
 #include <QJsonDocument>
 #include <QSyntaxHighlighter>
+#include <QFontMetricsF>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QToolTip>
 #include <QVBoxLayout>
 
@@ -670,6 +672,22 @@ protected:
   }
 };
 
+// Pixel height of a QPlainTextEdit's content. document()->size().height()
+// cannot be used here: QPlainTextDocumentLayout reports the *line count*
+// as the height, which sized every body to a few dozen pixels.
+int plainTextContentHeight(const QPlainTextEdit *edit)
+{
+  const QFontMetricsF metrics(edit->font());
+  const qreal lineH = qMax<qreal>(1, metrics.lineSpacing());
+  const int width = qMax(1, edit->viewport()->width());
+  int visualLines = 0;
+  for (QTextBlock block = edit->document()->begin(); block.isValid(); block = block.next()) {
+    const qreal blockW = metrics.horizontalAdvance(block.text());
+    visualLines += qMax(1, int(qCeil(blockW / width)));
+  }
+  return int(qCeil(visualLines * lineH));
+}
+
 // Read-only mono view for diff/details bodies, capped height.
 class ToolBodyView : public QPlainTextEdit {
 public:
@@ -695,12 +713,28 @@ public:
   void setLines(const QStringList &lines)
   {
     setPlainText(lines.join(QLatin1Char('\n')));
-    const int docH = int(document()->size().height()) + 10;
-    setFixedHeight(qBound(24, docH, maxHeight_)); // T3 expanded body max-h-64 unless uncapped
+    applyContentHeight();
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QPlainTextEdit::resizeEvent(event);
+    // Wrapped-line count depends on width; recompute once width settles.
+    if (event->size().width() != lastWidth_) applyContentHeight();
   }
 
 private:
+  void applyContentHeight()
+  {
+    lastWidth_ = width();
+    const int docH = plainTextContentHeight(this) + 10;
+    const int target = qBound(24, docH, maxHeight_); // T3 expanded body max-h-64 unless uncapped
+    if (target != height()) setFixedHeight(target);
+  }
+
   int maxHeight_ = 256;
+  int lastWidth_ = -1;
 };
 
 

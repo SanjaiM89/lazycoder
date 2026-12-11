@@ -11,7 +11,10 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QFontMetricsF>
 #include <QPlainTextEdit>
+#include <QResizeEvent>
+#include <QTextBlock>
 #include <QTextEdit>
 #include <QPropertyAnimation>
 #include <QSet>
@@ -1065,6 +1068,22 @@ private:
   QLabel *label_ = nullptr;
 };
 
+// Pixel height of a QPlainTextEdit's content. document()->size().height()
+// cannot be used here: QPlainTextDocumentLayout reports the *line count*
+// as the height, which sized every body to a few dozen pixels.
+int plainTextContentHeight(const QPlainTextEdit *edit)
+{
+  const QFontMetricsF metrics(edit->font());
+  const qreal lineH = qMax<qreal>(1, metrics.lineSpacing());
+  const int width = qMax(1, edit->viewport()->width());
+  int visualLines = 0;
+  for (QTextBlock block = edit->document()->begin(); block.isValid(); block = block.next()) {
+    const qreal blockW = metrics.horizontalAdvance(block.text());
+    visualLines += qMax(1, int(std::ceil(blockW / width)));
+  }
+  return int(std::ceil(visualLines * lineH));
+}
+
 // ----------------------------------------------------------------- ToolStep
 // One flat WorkLog row per call (icon + sentence label + trailing marks);
 // expanding reveals the plain mono body (diff/output) indented 28px,
@@ -1170,9 +1189,31 @@ private:
     lastBodyText_ = text;
     hasBody_ = !text.trimmed().isEmpty();
     head_->setChevronVisible(hasBody_);
+    // The cap is a plain maximum; the *minimum* drives the laid-out
+    // height (a QPlainTextEdit's sizeHint height is its line count, so
+    // maximumHeight alone never grows the widget in layout).
+    body_->setMaximumHeight(bodyCap());
     if (expanded_) {
-      body_->setMaximumHeight(qMin(int(body_->document()->size().height()) + 12, bodyCap()));
+      body_->setMinimumHeight(expandedHeight());
     }
+  }
+
+  int expandedHeight() const
+  {
+    return qMin(plainTextContentHeight(body_) + 12, bodyCap());
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    // Wrapped-line count depends on width; keep the expanded body sized
+    // to its content after a window resize. Width guard keeps this from
+    // fighting the expand animation (which resizes us vertically only).
+    if (expanded_ && event->size().width() != lastWidth_) {
+      body_->setMinimumHeight(expandedHeight());
+    }
+    lastWidth_ = event->size().width();
   }
 
   // Command output shows in full (the thread scrolls, not a nested box);
@@ -1189,11 +1230,12 @@ private:
     expanded_ = !expanded_;
     head_->setExpanded(expanded_);
     if (expanded_) body_->setVisible(true);
-    auto *animation = new QPropertyAnimation(body_, "maximumHeight", this);
+    body_->setMaximumHeight(bodyCap());
+    auto *animation = new QPropertyAnimation(body_, "minimumHeight", this);
     animation->setDuration(uiAnimationsEnabled() ? 180 : 0);
     animation->setEasingCurve(QEasingCurve::OutCubic);
-    const int target = expanded_ ? qMin(int(body_->document()->size().height()) + 12, bodyCap()) : 0;
-    animation->setStartValue(body_->maximumHeight());
+    const int target = expanded_ ? expandedHeight() : 0;
+    animation->setStartValue(body_->minimumHeight());
     animation->setEndValue(target);
     connect(animation, &QPropertyAnimation::finished, this, [this] {
       if (!expanded_) body_->setVisible(false);
@@ -1210,6 +1252,7 @@ private:
   bool expanded_ = false;
   bool hasBody_ = false;
   bool active_ = false;
+  int lastWidth_ = -1;
 };
 
 // -------------------------------------------------------------- ThinkingPanel
