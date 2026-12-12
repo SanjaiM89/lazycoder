@@ -405,10 +405,13 @@ class SlashMenu : public QWidget
 {
 public:
   explicit SlashMenu(QWidget *parent = nullptr)
-      : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint)
+      : QWidget(parent, Qt::FramelessWindowHint)
   {
-    // Top-level tool window like PopoverCard: a plain child widget gets
-    // clipped to the composer bounds and renders inside the input card.
+    // Child of the top-level window (reparented in updateSlashMenu), NOT a
+    // Qt::Tool popup: Wayland compositors place client tool windows
+    // themselves and ignore move(), which left this menu on top of the
+    // composer. As a window child it positions exactly in window coords;
+    // as a composer child it would clip to the card bounds instead.
     setFont(uiFont(11));
     repaintOnThemeChange(this);
   }
@@ -1955,21 +1958,29 @@ void Composer::updateSlashMenu()
     return;
   }
   slash->setEntries(filtered);
-  // Floating popup directly above the composer card (global coords, like
-  // the model popover), flush with the card's edges; falls back below the
-  // card when there is no room. Anchoring to the card top (not the inner
-  // text edit) keeps the menu fully clear of the input bar.
+  // Floating popup directly above the composer card, flush with the card's
+  // edges; falls back below the card when there is no room above. Parented
+  // to the top-level window and positioned in window coordinates so the
+  // placement is exact on every platform (see SlashMenu).
+  QWidget *top = window();
+  if (!top) return;
+  if (slash->parentWidget() != top) slash->setParent(top);
   slash->setFixedWidth(qMax(180, width()));
-  const QPoint cardGlobal = mapToGlobal(QPoint(0, 0));
-  const QRect avail = screenAvailable(cardGlobal);
-  int y = cardGlobal.y() - slash->height() - 8;
-  if (y < avail.top() + 4) y = cardGlobal.y() + height() + 8;
-  const int x = qBound(avail.left() + 4, cardGlobal.x(),
-                       qMax(avail.left() + 4, avail.right() - slash->width() - 4));
+  const QPoint cardPos = mapTo(top, QPoint(0, 0));
+  int y = cardPos.y() - slash->height() - 8;
+  if (y < 4) y = cardPos.y() + height() + 8;
+  const int x = qBound(4, cardPos.x(), qMax(4, top->width() - slash->width() - 4));
   slash->move(x, y);
   slash->show();
   slash->raise();
-  slash->activateWindow();
+}
+
+void Composer::hideEvent(QHideEvent *event)
+{
+  QWidget::hideEvent(event);
+  // The slash menu is a child of the top-level window, so it would outlive
+  // a view switch (home <-> task) unless hidden with the composer.
+  if (slash_) slash_->hide();
 }
 
 void Composer::applyCommand(const QString &command)
