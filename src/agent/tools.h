@@ -80,6 +80,10 @@ struct ToolContext {
   // template with $FILE; check commands run in the workspace root.
   QHash<QString, QString> formatCommands;
   QStringList diagnoseCommands;
+  // Explicit project memory (Kilo memory-bank subset): JSON fact store at
+  // memoryPath (<workspace>/.lazycoder/memory.json); tools inert unless enabled.
+  bool memoryEnabled = false;
+  QString memoryPath;
 };
 
 // Structured user question (T3 OrchestrationV2UserInputQuestion shape,
@@ -120,6 +124,15 @@ QString permissionKindForToolCall(const QString &name, const QJsonObject &argume
 QString evaluateCommandRules(const QString &command, const QJsonArray &rules);
 bool isReadOnlyCommand(const QString &command);
 
+// Project memory fact store (<workspace>/.lazycoder/memory.json):
+// {facts:[{key,text,topic,updatedAt}]}. Missing/corrupt file reads empty.
+QJsonArray loadMemoryFacts(const QString &path);
+bool saveMemoryFacts(const QString &path, const QJsonArray &facts);
+// Capped one-line index for the system prompt (framed as context, not
+// instruction); empty when no facts.
+QString renderMemoryIndex(const QJsonArray &facts, int maxBytes = 8192);
+QString memoryFingerprint(const QString &path);
+
 class ToolRegistry {
 public:
   explicit ToolRegistry(ToolContext context = {});
@@ -142,6 +155,9 @@ public:
   // Whole-list task plan (DSH todo_write): the complete list replaces the
   // previous one on every call; at most one item may be in_progress.
   static ToolSchema todoWriteSchema();
+  // Explicit project memory (offered only when settings.memoryBank is on).
+  static ToolSchema memoryRecallSchema();
+  static ToolSchema memorySaveSchema();
   // Plan proposal (Plan mode only): AgentLoop intercepts it and pauses the
   // turn until the user approves or rejects in the panel above the composer.
   static ToolSchema exitPlanSchema();
@@ -171,6 +187,7 @@ private:
   ToolResult todoTool(const QJsonObject &arguments) const;
   ToolResult wakeupTool(const QString &name, const QJsonObject &arguments) const;
   ToolResult backgroundProcessTool(const QJsonObject &arguments) const;
+  ToolResult memoryTool(const QString &name, const QJsonObject &arguments) const;
 
   bool isCancelled() const;
   ToolResult cancelled() const;

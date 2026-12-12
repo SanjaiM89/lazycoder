@@ -117,6 +117,8 @@ private:
   void selectModel(const QString &model);
   void openFile(const QString &relativePath);
   void handleCommand(const QString &command, const QString &argument);
+  void refreshSlashSkills();
+  void handleSkillRequest(Composer *composer, const QString &name, const QString &argument);
   void showTaskMenu(const QPoint &position);
   void showTaskMenuFor(const QString &sessionId, const QPoint &position);
   QString transcriptMarkdown(const Session &session) const;

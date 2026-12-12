@@ -215,6 +215,67 @@ private slots:
     QVERIFY(!edited.output.contains(QStringLiteral("irrelevant")));
   }
 
+  void memoryToolsLifecycle()
+  {
+    context.memoryPath = dir.path() + QStringLiteral("/.lazycoder/memory.json");
+    // Disabled by default: inert.
+    QVERIFY(!call(QStringLiteral("memory_save"),
+                  {{QStringLiteral("action"), QStringLiteral("remember")},
+                   {QStringLiteral("key"), QStringLiteral("k")},
+                   {QStringLiteral("text"), QStringLiteral("v")}})
+                 .ok);
+    context.memoryEnabled = true;
+    QVERIFY(ToolRegistry::known(QStringLiteral("memory_recall")));
+    QCOMPARE(permissionKindForToolCall(QStringLiteral("memory_save"), {}), QStringLiteral("write"));
+    QVERIFY(permissionKindForToolCall(QStringLiteral("memory_recall"), {}).isEmpty());
+
+    QVERIFY2(call(QStringLiteral("memory_save"),
+                  {{QStringLiteral("action"), QStringLiteral("remember")},
+                   {QStringLiteral("key"), QStringLiteral("test-command")},
+                   {QStringLiteral("text"), QStringLiteral("Run tests with ctest --test-dir build")},
+                   {QStringLiteral("topic"), QStringLiteral("build")}})
+                 .ok,
+             "save failed");
+    QVERIFY(QFileInfo::exists(context.memoryPath));
+
+    // Secret-looking text is rejected and not persisted.
+    QVERIFY(!call(QStringLiteral("memory_save"),
+                  {{QStringLiteral("action"), QStringLiteral("remember")},
+                   {QStringLiteral("key"), QStringLiteral("creds")},
+                   {QStringLiteral("text"), QStringLiteral("api_key: abc123secret")}})
+                 .ok);
+
+    const ToolResult found = call(QStringLiteral("memory_recall"),
+                                  {{QStringLiteral("query"), QStringLiteral("ctest")}});
+    QVERIFY(found.ok);
+    QVERIFY(found.output.contains(QStringLiteral("test-command")));
+    QVERIFY(!found.output.contains(QStringLiteral("abc123secret")));
+    QVERIFY(call(QStringLiteral("memory_recall"), {}).ok);
+
+    // correct requires an existing key; remember upserts.
+    QVERIFY(!call(QStringLiteral("memory_save"),
+                  {{QStringLiteral("action"), QStringLiteral("correct")},
+                   {QStringLiteral("key"), QStringLiteral("missing")},
+                   {QStringLiteral("text"), QStringLiteral("v")}})
+                 .ok);
+    QVERIFY(call(QStringLiteral("memory_save"),
+                 {{QStringLiteral("action"), QStringLiteral("correct")},
+                  {QStringLiteral("key"), QStringLiteral("test-command")},
+                  {QStringLiteral("text"), QStringLiteral("Use ninja -C build")}})
+                .ok);
+    QVERIFY(call(QStringLiteral("memory_recall"), {{QStringLiteral("query"), QStringLiteral("ninja")}}).output
+                .contains(QStringLiteral("ninja")));
+
+    QVERIFY(call(QStringLiteral("memory_save"),
+                 {{QStringLiteral("action"), QStringLiteral("forget")},
+                  {QStringLiteral("key"), QStringLiteral("test-command")}})
+                .ok);
+    QVERIFY(!call(QStringLiteral("memory_save"),
+                  {{QStringLiteral("action"), QStringLiteral("forget")},
+                   {QStringLiteral("key"), QStringLiteral("test-command")}})
+                 .ok);
+  }
+
   void commandRulesEvaluate()
   {
     QVERIFY(isReadOnlyCommand(QStringLiteral("git status")));

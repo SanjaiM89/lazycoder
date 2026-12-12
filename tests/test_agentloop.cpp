@@ -10,6 +10,50 @@ using namespace lazycoder;
 class TestAgentLoop : public QObject {
   Q_OBJECT
 private slots:
+  void contextBreakdownEstimatesParts()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    AgentLoop::ContextBreakdown empty = loop.contextBreakdown(*store.find(id));
+    QVERIFY(empty.system > 0);
+    QVERIFY(empty.tools > 0);
+    QCOMPARE(empty.messages, qint64(0));
+
+    Message message;
+    message.role = QStringLiteral("user");
+    message.content = QString(4000, QLatin1Char('x'));
+    store.append(id, message);
+    AgentLoop::ContextBreakdown filled = loop.contextBreakdown(*store.find(id));
+    QVERIFY(qAbs(filled.messages - 1000) < 50); // 4000 bytes / 4, plus role overhead tolerance
+    QVERIFY(filled.system > 0);
+    QVERIFY(filled.tools > 0);
+  }
+
+  void memoryIndexInjectedIntoSystemPrompt()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.memoryBank = true;
+    AgentLoop loop(&store, &settings);
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    const qint64 before = loop.contextBreakdown(*store.find(id)).system;
+
+    const QString memoryPath = dir.path() + QStringLiteral("/.lazycoder/memory.json");
+    QVERIFY(saveMemoryFacts(memoryPath,
+                            QJsonArray{QJsonObject{{QStringLiteral("key"), QStringLiteral("deploy")},
+                                                   {QStringLiteral("text"), QStringLiteral("Deploy with ./deploy.sh --prod")}}}));
+    const qint64 after = loop.contextBreakdown(*store.find(id)).system;
+    QVERIFY2(after > before, "memory index should grow the system prompt estimate");
+  }
+
   void compactSessionResetsEngineSessions()
   {
     QTemporaryDir dir;
