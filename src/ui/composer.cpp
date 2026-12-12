@@ -15,6 +15,7 @@
 #include <QFileDialog>
 #include <QFrame>
 #include <QFileInfo>
+#include <QGraphicsDropShadowEffect>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QScreen>
@@ -413,6 +414,12 @@ public:
     // composer. As a window child it positions exactly in window coords;
     // as a composer child it would clip to the card bounds instead.
     setFont(uiFont(11));
+    setMouseTracking(true);
+    auto *shadow = new QGraphicsDropShadowEffect(this);
+    shadow->setBlurRadius(24);
+    shadow->setOffset(0, 6);
+    shadow->setColor(QColor(0, 0, 0, 110));
+    setGraphicsEffect(shadow);
     repaintOnThemeChange(this);
   }
 
@@ -462,6 +469,16 @@ protected:
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
     const int first = firstVisible();
     const int visible = qMin(entries.size() - first, kMaxVisible);
+    // Command column sized to the widest visible command (command names
+    // vary: /uncompact vs /ask), descriptions elided at the right edge.
+    int commandColumn = 84;
+    {
+      const QFontMetrics fm(codeFont(10.5));
+      for (int v = 0; v < visible; ++v) {
+        commandColumn = qMax(commandColumn, fm.horizontalAdvance(entries[first + v].command) + 24);
+      }
+    }
+    const QFontMetrics descFm(uiFont(10.5));
     for (int v = 0; v < visible; ++v) {
       const int i = first + v;
       const QRectF row(5, 5 + v * 28, width() - 10, 28);
@@ -475,8 +492,49 @@ protected:
       painter.drawText(row.adjusted(8, 0, -180, 0), Qt::AlignVCenter | Qt::AlignLeft, entries[i].command);
       painter.setFont(uiFont(10.5));
       painter.setPen(t.textMuted);
-      painter.drawText(row.adjusted(120, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, entries[i].description);
+      const QRectF descRect = row.adjusted(commandColumn, 0, -8, 0);
+      painter.drawText(descRect, Qt::AlignVCenter | Qt::AlignLeft,
+                       descFm.elidedText(entries[i].description, Qt::ElideRight, int(descRect.width())));
     }
+    // Scroll affordances: small triangles when the list extends past the
+    // visible window (keyboard/wheel scrolling otherwise looks inert).
+    const auto triangle = [&painter, &t](const QPointF &center, bool up) {
+      QPainterPath path;
+      const qreal w = 4.5;
+      const qreal h = 3.5;
+      if (up) {
+        path.moveTo(center.x(), center.y() - h);
+        path.lineTo(center.x() + w, center.y() + h);
+        path.lineTo(center.x() - w, center.y() + h);
+      } else {
+        path.moveTo(center.x(), center.y() + h);
+        path.lineTo(center.x() + w, center.y() - h);
+        path.lineTo(center.x() - w, center.y() - h);
+      }
+      path.closeSubpath();
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.textMuted);
+      painter.drawPath(path);
+    };
+    if (first > 0) triangle(QPointF(width() - 12, 10), true);
+    if (first + visible < entries.size()) triangle(QPointF(width() - 12, height() - 10), false);
+  }
+
+  void mouseMoveEvent(QMouseEvent *event) override
+  {
+    const int index = firstVisible() + int((event->position().y() - 5) / 28);
+    if (index >= 0 && index < entries.size() && index != selected) {
+      selected = index;
+      update();
+    }
+  }
+
+  void wheelEvent(QWheelEvent *event) override
+  {
+    // angleDelta.y()>0 is wheel-up, which moves the selection up (negative).
+    const int steps = event->angleDelta().y() / 120;
+    if (steps != 0) moveSelection(-steps);
+    event->accept();
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -1943,9 +2001,8 @@ void Composer::updateSlashMenu()
   const QVector<SlashMenu::Entry> all{
       {QStringLiteral("/model"), QStringLiteral("Switch the model for this task")},
       {QStringLiteral("/agent"), QStringLiteral("Agent mode: explore, edit files and run commands")},
-      {QStringLiteral("/plan"), QStringLiteral("Plan mode: read-only planning, approve to execute")},
-      {QStringLiteral("/ask"), QStringLiteral("Ask mode: read-only answers")},
       {QStringLiteral("/plan"), QStringLiteral("Plan mode: explore read-only, then approve the plan")},
+      {QStringLiteral("/ask"), QStringLiteral("Ask mode: read-only answers")},
       {QStringLiteral("/compact"), QStringLiteral("Summarize and shrink this conversation")},
       {QStringLiteral("/uncompact"), QStringLiteral("Undo the last compaction (restore shadowed messages)")},
       {QStringLiteral("/clear"), QStringLiteral("Clear this conversation")},
