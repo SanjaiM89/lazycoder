@@ -140,8 +140,16 @@ AppSettings AppSettings::load(const QString &file)
   settings.profileColor = str(profile, "color", settings.profileColor);
 
   // Old aliases used by earlier builds.
-  if (settings.theme == QStringLiteral("dark")) settings.theme = QStringLiteral("forest-dark");
-  if (settings.theme == QStringLiteral("light")) settings.theme = QStringLiteral("forest-light");
+  if (settings.theme == QStringLiteral("dark")) settings.theme = QStringLiteral("quantum-dark");
+  if (settings.theme == QStringLiteral("light")) settings.theme = QStringLiteral("quantum-light");
+  // Charcoal + void violet (quantum) is the default theme family now; saved
+  // choices from the earlier defaults migrate to quantum.
+  if (settings.theme == QStringLiteral("forest-dark") || settings.theme == QStringLiteral("blue-dark")
+      || settings.theme == QStringLiteral("anderson-dark") || settings.theme == QStringLiteral("acid-dark"))
+    settings.theme = QStringLiteral("quantum-dark");
+  if (settings.theme == QStringLiteral("forest-light") || settings.theme == QStringLiteral("blue-light")
+      || settings.theme == QStringLiteral("anderson-light") || settings.theme == QStringLiteral("acid-light"))
+    settings.theme = QStringLiteral("quantum-light");
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
   settings.extra_ = raw;
@@ -154,7 +162,7 @@ void AppSettings::sanitize()
 {
   // settings.js update() validation, applied defensively on load instead of
   // throwing: unknown enums fall back, numbers clamp, strings truncate.
-  if (!Theme::names().contains(theme)) theme = QStringLiteral("forest-dark");
+  if (!Theme::names().contains(theme)) theme = QStringLiteral("quantum-dark");
   while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
   model = model.trimmed().left(120);
   temperature = qBound(0.0, temperature, 2.0);
