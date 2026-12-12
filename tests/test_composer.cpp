@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
+#include <QVBoxLayout>
 
 using namespace lazycoder;
 
@@ -114,6 +115,41 @@ private slots:
     QTRY_VERIFY(effort.count() >= 1);
     QCOMPARE(effort.first().at(0).toString(), QStringLiteral("high"));
     QTRY_VERIFY(!search->isVisible());
+  }
+
+  void slashMenuSitsAboveComposer()
+  {
+    // Regression: the slash menu must float above the composer card, never
+    // overlapping the input bar (it previously covered the composer's top).
+    QWidget host;
+    auto *layout = new QVBoxLayout(&host);
+    layout->addStretch(1);
+    Composer composer(&host);
+    layout->addWidget(&composer);
+    host.resize(900, 600);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+    composer.setText(QStringLiteral("/"));
+    QWidget *menu = nullptr;
+    const auto findMenu = [&]() {
+      for (QWidget *w : host.findChildren<QWidget *>()) {
+        if (w != &composer && w->isVisible() && w->height() >= 100 && w->width() >= 180) {
+          menu = w;
+          return true;
+        }
+      }
+      return false;
+    };
+    QTRY_VERIFY(findMenu());
+    QVERIFY(menu != nullptr);
+    // Menu is a child of the top-level window, positioned in window coords.
+    QCOMPARE(menu->parentWidget(), &host);
+    const int composerTop = composer.mapTo(&host, QPoint(0, 0)).y();
+    QVERIFY2(menu->y() + menu->height() <= composerTop,
+             qPrintable(QStringLiteral("menu bottom %1 overlaps composer top %2")
+                            .arg(menu->y() + menu->height()).arg(composerTop)));
+    QCOMPARE(menu->x(), composer.mapTo(&host, QPoint(0, 0)).x());
   }
 
   void websiteModelsAreComingSoonAndDisabled()
