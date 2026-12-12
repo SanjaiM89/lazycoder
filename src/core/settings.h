@@ -19,8 +19,9 @@ public:
   void sanitize(); // settings.js update() rules, applied on load
 
   // Appearance
-  // index.html of the Electron build sets data-theme="forest-dark".
-  QString theme = QStringLiteral("forest-dark");
+  // Charcoal + void violet (quantum) is the default theme family; acid,
+  // anderson, blue and forest themes remain selectable by name.
+  QString theme = QStringLiteral("quantum-dark");
   int fontSize = 13;
   QString uiDensity = QStringLiteral("comfortable");
   bool animations = true;

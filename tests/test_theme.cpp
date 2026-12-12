@@ -22,13 +22,40 @@ private slots:
 
   void byNameResolvesTheShippedDefault()
   {
+    QCOMPARE(Theme::byName(QStringLiteral("quantum-light")).name, QStringLiteral("quantum-light"));
+    QCOMPARE(Theme::byName(QStringLiteral("acid-light")).name, QStringLiteral("acid-light"));
+    QCOMPARE(Theme::byName(QStringLiteral("anderson-light")).name, QStringLiteral("anderson-light"));
+    QCOMPARE(Theme::byName(QStringLiteral("blue-light")).name, QStringLiteral("blue-light"));
     QCOMPARE(Theme::byName(QStringLiteral("forest-light")).name, QStringLiteral("forest-light"));
-    QCOMPARE(Theme::byName(QStringLiteral("dark")).name, QStringLiteral("forest-dark"));
-    // An unknown name resolves to the theme index.html sets (forest-dark).
-    QCOMPARE(Theme::byName(QStringLiteral("unknown")).name, QStringLiteral("forest-dark"));
+    QCOMPARE(Theme::byName(QStringLiteral("dark")).name, QStringLiteral("quantum-dark"));
+    // An unknown name resolves to the shipped default (quantum-dark).
+    QCOMPARE(Theme::byName(QStringLiteral("unknown")).name, QStringLiteral("quantum-dark"));
     // An empty name means "follow the desktop colour scheme".
     const QString systemTheme = Theme::byName(QString()).name;
-    QVERIFY(systemTheme == QStringLiteral("forest-light") || systemTheme == QStringLiteral("forest-dark"));
+    QVERIFY(systemTheme == QStringLiteral("quantum-light") || systemTheme == QStringLiteral("quantum-dark"));
+  }
+
+  void quantumThemesAreWired()
+  {
+    // Charcoal surfaces with void violet as the secondary/button color:
+    // neutral charcoal everywhere, violet only where action lives.
+    const Theme dark = Theme::quantumDark();
+    QVERIFY(dark.dark);
+    QCOMPARE(dark.bgLayout.name(), QStringLiteral("#17181c"));
+    QCOMPARE(dark.codeBg.name(), QStringLiteral("#141519"));
+    QCOMPARE(dark.primary.name(), QStringLiteral("#8b5cf6"));
+    QCOMPARE(dark.accent.name(), QStringLiteral("#a78bfa"));
+    QCOMPARE(dark.textPrimary.name(), QStringLiteral("#f4f4f6"));
+    QVERIFY(dark.fillSecondary.isValid());
+    const Theme light = Theme::quantumLight();
+    QVERIFY(!light.dark);
+    QCOMPARE(light.primary.name(), QStringLiteral("#7c3aed"));
+    QCOMPARE(light.accent.name(), QStringLiteral("#7c3aed"));
+    QVERIFY(Theme::names().contains(QStringLiteral("quantum-dark")));
+    QVERIFY(Theme::names().contains(QStringLiteral("quantum-light")));
+    QVERIFY(Theme::names().contains(QStringLiteral("acid-dark")));
+    QVERIFY(Theme::names().contains(QStringLiteral("anderson-dark")));
+    QVERIFY(Theme::names().contains(QStringLiteral("blue-dark")));
   }
 
   void measuredLightTokens()

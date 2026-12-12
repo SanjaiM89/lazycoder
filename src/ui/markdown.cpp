@@ -13,6 +13,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextOption>
+#include <QTextTable>
 
 namespace lazycoder {
 
@@ -229,8 +230,9 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     }
   };
 
-  // markdown.js tables: a header row, a `---` separator and body rows. Cells
-  // are laid out on tab stops so columns line up without an HTML table.
+  // markdown.js tables: a header row, a `---` separator and body rows,
+  // rendered as a real card table (padded cells, header wash, row dividers,
+  // right-aligned numerics) instead of tab-stop text lines.
   const auto splitRow = [](const QString &row) {
     QStringList cells;
     QString current;
@@ -261,39 +263,103 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     const QStringList headerCells = splitRow(headerLine);
     const int columns = qMax(1, int(headerCells.size()));
     const QStringList aligns = splitRow(separator);
-    const qreal contentWidth = document->textWidth() > 40 ? document->textWidth() - 30 : 600;
-    QList<QTextOption::Tab> tabs;
-    for (int i = 1; i < columns; ++i) {
-      const QString align = aligns.value(i);
-      const QTextOption::TabType type = align.endsWith(QLatin1Char(':')) ? QTextOption::RightTab
-          : align.startsWith(QLatin1Char(':'))                         ? QTextOption::CenterTab
-                                                                       : QTextOption::LeftTab;
-      tabs.append(QTextOption::Tab(contentWidth * i / columns, type));
-    }
+    const int rowCount = 1 + int(rows.size());
 
-    const auto emitRow = [&](const QStringList &cells, bool headerRow) {
-      QTextBlockFormat format = blockFormat(headerRow ? 8 : 2, headerRow ? 5 : 2, 12);
-      format.setRightMargin(12);
-      format.setTabPositions(tabs);
-      if (headerRow) format.setBackground(theme_.fillTertiary);
-      startBlock(format);
-      for (int c = 0; c < columns; ++c) {
-        QTextCharFormat cellFormat;
-        cellFormat.setFont(codeFont(headerRow ? 11 : 11.5));
-        cellFormat.setForeground(headerRow ? theme_.textPrimary : theme_.textSecondary);
-        if (headerRow) cellFormat.setFontWeight(QFont::DemiBold);
-        if (c > 0) {
-          QTextCharFormat tabFormat = cellFormat;
-          cursor.setCharFormat(tabFormat);
-          cursor.insertText(QStringLiteral("\t"));
-        }
-        cursor.setCharFormat(cellFormat);
-        addInline(cursor, cells.value(c), cellFormat);
+    // Numeric-looking cells (amounts, percentages, counts) right-align and
+    // read in the primary colour, like a data grid's number columns.
+    const auto isNumericCell = [](const QString &text) {
+      QString t = text.trimmed();
+      if (t.isEmpty()) return false;
+      if (t.startsWith(QLatin1Char('+')) || t.startsWith(QLatin1Char('-')) || t.startsWith(QChar(0x2212)))
+        t = t.mid(1).trimmed();
+      if (t.startsWith(QLatin1Char('$')) || t.startsWith(QChar(0x20ac)) || t.startsWith(QChar(0x00a3)))
+        t = t.mid(1).trimmed();
+      if (t.isEmpty() || !t.at(0).isDigit()) return false;
+      int digits = 0;
+      int letters = 0;
+      for (const QChar ch : t) {
+        if (ch.isDigit()) { ++digits; continue; }
+        if (ch == QLatin1Char(',') || ch == QLatin1Char('.') || ch == QLatin1Char(' ')
+            || ch == QLatin1Char('%') || ch == QLatin1Char('/'))
+          continue;
+        if (ch.isLetter()) { ++letters; continue; }
+        return false;
       }
+      return digits > 0 && letters <= 4;
     };
 
-    emitRow(headerCells, true);
-    for (const QString &row : rows) emitRow(splitRow(row), false);
+    QTextTableFormat tableFormat;
+    tableFormat.setBorder(1);
+    tableFormat.setBorderBrush(theme_.border);
+    tableFormat.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+    tableFormat.setBorderCollapse(true);
+    tableFormat.setCellPadding(0);
+    tableFormat.setCellSpacing(0);
+    tableFormat.setHeaderRowCount(1);
+    tableFormat.setBackground(theme_.bgContainer);
+    tableFormat.setWidth(QTextLength(QTextLength::PercentageLength, 100));
+
+    QTextTable *table = cursor.insertTable(rowCount, columns, tableFormat);
+
+    const auto emitCell = [&](int row, int col, const QString &text) {
+      const bool headerRow = row == 0;
+      const QString align = aligns.value(col);
+      const bool numeric = !headerRow && isNumericCell(text);
+      const bool rightAligned = align.endsWith(QLatin1Char(':'))
+          || (align.isEmpty() && numeric);
+      const bool centerAligned = align.startsWith(QLatin1Char(':')) && !align.endsWith(QLatin1Char(':'));
+
+      QTextTableCell cell = table->cellAt(row, col);
+      QTextTableCellFormat cellFormat;
+      cellFormat.setTopPadding(8);
+      cellFormat.setBottomPadding(8);
+      cellFormat.setLeftPadding(12);
+      cellFormat.setRightPadding(12);
+      // Horizontal dividers only (modern data-grid look) - no vertical rules.
+      cellFormat.setLeftBorder(0);
+      cellFormat.setRightBorder(0);
+      cellFormat.setLeftBorderStyle(QTextFrameFormat::BorderStyle_None);
+      cellFormat.setRightBorderStyle(QTextFrameFormat::BorderStyle_None);
+      if (headerRow) {
+        cellFormat.setBackground(theme_.bgMuted);
+        cellFormat.setBottomBorder(1);
+      } else if (row < rowCount - 1) {
+        cellFormat.setBottomBorder(1);
+        if (row % 2 == 0) cellFormat.setBackground(theme_.bgSubtle);
+      }
+      if (cellFormat.bottomBorder() > 0) {
+        cellFormat.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+        cellFormat.setBottomBorderBrush(headerRow ? QBrush(theme_.border) : QBrush(theme_.borderTertiary));
+      }
+      QTextCharFormat charFormat(cellFormat);
+      if (headerRow) {
+        charFormat.setFont(uiFont(11, QFont::DemiBold));
+        charFormat.setForeground(theme_.textTertiary);
+      } else {
+        charFormat.setFont(uiFont(12.5, (col == 0 || numeric) ? QFont::Medium : QFont::Normal));
+        charFormat.setForeground((col == 0 || numeric) ? theme_.textPrimary : theme_.textSecondary);
+      }
+      cell.setFormat(charFormat);
+
+      QTextCursor cellCursor = cell.firstCursorPosition();
+      QTextBlockFormat block = cellCursor.blockFormat();
+      block.setAlignment(centerAligned ? Qt::AlignCenter
+                                       : (rightAligned ? Qt::AlignRight : Qt::AlignLeft));
+      block.setLineHeight(135, QTextBlockFormat::ProportionalHeight);
+      cellCursor.setBlockFormat(block);
+      cellCursor.setCharFormat(charFormat);
+      addInline(cellCursor, headerRow ? text.toUpper() : text, charFormat);
+    };
+
+    for (int c = 0; c < columns; ++c) emitCell(0, c, headerCells.value(c));
+    for (int r = 0; r < rows.size(); ++r) {
+      const QStringList cells = splitRow(rows.at(r));
+      for (int c = 0; c < columns; ++c) emitCell(r + 1, c, cells.value(c));
+    }
+
+    // Continue after the table in a fresh paragraph block.
+    cursor.movePosition(QTextCursor::End);
+    startBlock(blockFormat(6, 0));
   };
 
   for (int index = 0; index < lines.size(); ++index) {

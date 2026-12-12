@@ -410,10 +410,433 @@ static Theme makeParchmentDark()
   return t;
 }
 
+// Acid Lime Quantum: deep green-black surfaces, acid-lime primary and a
+// mint-cyan accent - the entangled-pair duotone in its high-voltage form.
+Theme Theme::acidDark()
+{
+  Theme t;
+  t.name = QStringLiteral("acid-dark");
+  t.dark = true;
+  t.bgLayout = QColor(QStringLiteral("#0a120c"));
+  t.bgContainer = QColor(QStringLiteral("#0f1a11"));
+  t.bgBase = QColor(QStringLiteral("#0c150e"));
+  t.bgElevated = QColor(QStringLiteral("#16241a"));
+  t.bgSubtle = QColor(QStringLiteral("#0e1a10"));
+  t.bgMuted = QColor(QStringLiteral("#1d2f21"));
+  t.bgInset = QColor(QStringLiteral("#060d08"));
+  t.bgHover = QColor(255, 255, 255, 10);
+  t.bgActive = QColor(QStringLiteral("#243d2b"));
+  t.textPrimary = QColor(QStringLiteral("#eef7e9"));
+  t.textSecondary = QColor(QStringLiteral("#a9c4a8"));
+  t.textTertiary = QColor(QStringLiteral("#82a184"));
+  t.textMuted = QColor(QStringLiteral("#5f7d63"));
+  t.textInverse = QColor(QStringLiteral("#0a120c"));
+  t.border = QColor(QStringLiteral("#263a2b"));
+  t.borderSecondary = QColor(QStringLiteral("#2f4734"));
+  t.borderTertiary = QColor(QStringLiteral("#1e2e22"));
+  t.borderStrong = QColor(QStringLiteral("#3d5a45"));
+  t.primary = QColor(QStringLiteral("#a3e635"));
+  t.primaryHover = QColor(QStringLiteral("#bef264"));
+  t.primaryActive = QColor(QStringLiteral("#84cc16"));
+  t.primarySoft = QColor(QStringLiteral("#1e3310"));
+  t.primarySofter = QColor(QStringLiteral("#16260c"));
+  t.primaryFg = QColor(QStringLiteral("#12200a"));
+  t.accent = QColor(QStringLiteral("#2dd4bf"));
+  t.danger = QColor(QStringLiteral("#fb7185"));
+  t.dangerSoft = QColor(QStringLiteral("#351820"));
+  t.warning = QColor(QStringLiteral("#facc15"));
+  t.warningSoft = QColor(QStringLiteral("#33290d"));
+  t.success = QColor(QStringLiteral("#34d399"));
+  t.successSoft = QColor(QStringLiteral("#0e2b1e"));
+  t.info = QColor(QStringLiteral("#5eead4"));
+  t.infoSoft = QColor(QStringLiteral("#0c2e2a"));
+  t.codeBg = QColor(QStringLiteral("#081009"));
+  t.selection = QColor(QStringLiteral("#36541d"));
+  t.scrollbar = QColor(QStringLiteral("#2f4734"));
+  t.heroTint = QColor(QStringLiteral("#0d1a10"));
+  t.statusBg = QColor(QStringLiteral("#0c150e"));
+  t.fillSecondary = QColor(QStringLiteral("#243d2b"));
+  t.fillTertiary = QColor(QStringLiteral("#1d2f21"));
+  t.shadowSm = QColor(0, 0, 0, 61);
+  t.shadowMd = QColor(0, 0, 0, 26);
+  t.shadowLg = QColor(0, 0, 0, 102);
+  return t;
+}
+
+Theme Theme::acidLight()
+{
+  Theme t;
+  t.name = QStringLiteral("acid-light");
+  t.dark = false;
+  t.bgLayout = QColor(QStringLiteral("#f4fbef"));
+  t.bgContainer = QColor(QStringLiteral("#f4fbef"));
+  t.bgBase = QColor(QStringLiteral("#f4fbef"));
+  t.bgElevated = QColor(QStringLiteral("#ffffff"));
+  t.bgSubtle = QColor(QStringLiteral("#ecf7e6"));
+  t.bgMuted = QColor(QStringLiteral("#dff0d2"));
+  t.bgInset = QColor(QStringLiteral("#f0f8e8"));
+  t.bgHover = QColor(60, 120, 40, 8);
+  t.bgActive = QColor(QStringLiteral("#cdeec0"));
+  t.textPrimary = QColor(QStringLiteral("#14210f"));
+  t.textSecondary = QColor(QStringLiteral("#4d6647"));
+  t.textTertiary = QColor(QStringLiteral("#6f8a68"));
+  t.textMuted = QColor(QStringLiteral("#9cb894"));
+  t.textInverse = QColor(QStringLiteral("#ffffff"));
+  t.border = QColor(QStringLiteral("#d3e6c3"));
+  t.borderSecondary = QColor(QStringLiteral("#deeed0"));
+  t.borderTertiary = QColor(QStringLiteral("#e8f3dc"));
+  t.borderStrong = QColor(QStringLiteral("#b3d69a"));
+  t.primary = QColor(QStringLiteral("#65a30d"));
+  t.primaryHover = QColor(QStringLiteral("#4d7c0f"));
+  t.primaryActive = QColor(QStringLiteral("#84cc16"));
+  t.primarySoft = QColor(QStringLiteral("#ecfccb"));
+  t.primarySofter = QColor(QStringLiteral("#f7fee7"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#0d9488"));
+  t.danger = QColor(QStringLiteral("#e11d48"));
+  t.dangerSoft = QColor(QStringLiteral("#ffe4e6"));
+  t.warning = QColor(QStringLiteral("#a16207"));
+  t.warningSoft = QColor(QStringLiteral("#fef9c3"));
+  t.success = QColor(QStringLiteral("#16a34a"));
+  t.successSoft = QColor(QStringLiteral("#dcfce7"));
+  t.info = QColor(QStringLiteral("#0d9488"));
+  t.infoSoft = QColor(QStringLiteral("#ccfbf1"));
+  t.codeBg = QColor(QStringLiteral("#eef7e4"));
+  t.selection = QColor(QStringLiteral("#d9f99d"));
+  t.scrollbar = QColor(QStringLiteral("#c4e2ae"));
+  t.heroTint = QColor(QStringLiteral("#eff9e6"));
+  t.statusBg = QColor(QStringLiteral("#ecf7e6"));
+  t.fillSecondary = QColor(QStringLiteral("#2c4630"));
+  t.fillTertiary = QColor(QStringLiteral("#20351f"));
+  t.shadowSm = QColor(QStringLiteral("#12260a0a"));
+  t.shadowMd = QColor(QStringLiteral("#12260a12"));
+  t.shadowLg = QColor(QStringLiteral("#12260a20"));
+  return t;
+}
+
+// Quantum Ultraviolet: the entangled-pair duotone from the brand mark -
+// void violet-black surfaces, ultraviolet primary, cyan accent. Deliberately
+// unlike the warm cream/clay of other AI products.
+Theme Theme::quantumDark()
+{
+  Theme t;
+  t.name = QStringLiteral("quantum-dark");
+  t.dark = true;
+  t.bgLayout = QColor(QStringLiteral("#17181c"));
+  t.bgContainer = QColor(QStringLiteral("#1e1f24"));
+  t.bgBase = QColor(QStringLiteral("#1a1b1f"));
+  t.bgElevated = QColor(QStringLiteral("#26272e"));
+  t.bgSubtle = QColor(QStringLiteral("#1d1e23"));
+  t.bgMuted = QColor(QStringLiteral("#2c2d34"));
+  t.bgInset = QColor(QStringLiteral("#121316"));
+  t.bgHover = QColor(255, 255, 255, 10);
+  t.bgActive = QColor(QStringLiteral("#35363f"));
+  t.textPrimary = QColor(QStringLiteral("#f4f4f6"));
+  t.textSecondary = QColor(QStringLiteral("#b9b9c2"));
+  t.textTertiary = QColor(QStringLiteral("#8e8e99"));
+  t.textMuted = QColor(QStringLiteral("#6d6d78"));
+  t.textInverse = QColor(QStringLiteral("#17181c"));
+  t.border = QColor(QStringLiteral("#33343c"));
+  t.borderSecondary = QColor(QStringLiteral("#3d3e47"));
+  t.borderTertiary = QColor(QStringLiteral("#282930"));
+  t.borderStrong = QColor(QStringLiteral("#4c4d59"));
+  t.primary = QColor(QStringLiteral("#8b5cf6"));
+  t.primaryHover = QColor(QStringLiteral("#a78bfa"));
+  t.primaryActive = QColor(QStringLiteral("#7c4dff"));
+  t.primarySoft = QColor(QStringLiteral("#2a2140"));
+  t.primarySofter = QColor(QStringLiteral("#211a33"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#a78bfa"));
+  t.danger = QColor(QStringLiteral("#fb7185"));
+  t.dangerSoft = QColor(QStringLiteral("#3a1420"));
+  t.warning = QColor(QStringLiteral("#fbbf24"));
+  t.warningSoft = QColor(QStringLiteral("#38290e"));
+  t.success = QColor(QStringLiteral("#34d399"));
+  t.successSoft = QColor(QStringLiteral("#0d2b22"));
+  t.info = QColor(QStringLiteral("#a78bfa"));
+  t.infoSoft = QColor(QStringLiteral("#241640"));
+  t.codeBg = QColor(QStringLiteral("#141519"));
+  t.selection = QColor(QStringLiteral("#3b2a6e"));
+  t.scrollbar = QColor(QStringLiteral("#3d3e47"));
+  t.heroTint = QColor(QStringLiteral("#1d1e23"));
+  t.statusBg = QColor(QStringLiteral("#1a1b1f"));
+  t.fillSecondary = QColor(QStringLiteral("#35363f"));
+  t.fillTertiary = QColor(QStringLiteral("#2c2d34"));
+  t.shadowSm = QColor(0, 0, 0, 61);
+  t.shadowMd = QColor(0, 0, 0, 26);
+  t.shadowLg = QColor(0, 0, 0, 102);
+  return t;
+}
+
+Theme Theme::quantumLight()
+{
+  Theme t;
+  t.name = QStringLiteral("quantum-light");
+  t.dark = false;
+  t.bgLayout = QColor(QStringLiteral("#f4f4f6"));
+  t.bgContainer = QColor(QStringLiteral("#f4f4f6"));
+  t.bgBase = QColor(QStringLiteral("#f4f4f6"));
+  t.bgElevated = QColor(QStringLiteral("#ffffff"));
+  t.bgSubtle = QColor(QStringLiteral("#ededf0"));
+  t.bgMuted = QColor(QStringLiteral("#e3e3e8"));
+  t.bgInset = QColor(QStringLiteral("#ececf0"));
+  t.bgHover = QColor(90, 60, 180, 8);
+  t.bgActive = QColor(QStringLiteral("#d8d8e2"));
+  t.textPrimary = QColor(QStringLiteral("#17181c"));
+  t.textSecondary = QColor(QStringLiteral("#55565f"));
+  t.textTertiary = QColor(QStringLiteral("#76777f"));
+  t.textMuted = QColor(QStringLiteral("#a3a3ad"));
+  t.textInverse = QColor(QStringLiteral("#ffffff"));
+  t.border = QColor(QStringLiteral("#d8d8de"));
+  t.borderSecondary = QColor(QStringLiteral("#e2e2e7"));
+  t.borderTertiary = QColor(QStringLiteral("#ececf0"));
+  t.borderStrong = QColor(QStringLiteral("#bdbdc7"));
+  t.primary = QColor(QStringLiteral("#7c3aed"));
+  t.primaryHover = QColor(QStringLiteral("#6d28d9"));
+  t.primaryActive = QColor(QStringLiteral("#8b5cf6"));
+  t.primarySoft = QColor(QStringLiteral("#ede9fe"));
+  t.primarySofter = QColor(QStringLiteral("#f5f2ff"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#7c3aed"));
+  t.danger = QColor(QStringLiteral("#e11d48"));
+  t.dangerSoft = QColor(QStringLiteral("#ffe4e6"));
+  t.warning = QColor(QStringLiteral("#b45309"));
+  t.warningSoft = QColor(QStringLiteral("#fef3c7"));
+  t.success = QColor(QStringLiteral("#059669"));
+  t.successSoft = QColor(QStringLiteral("#d1fae5"));
+  t.info = QColor(QStringLiteral("#7c3aed"));
+  t.infoSoft = QColor(QStringLiteral("#ede9fe"));
+  t.codeBg = QColor(QStringLiteral("#ececf0"));
+  t.selection = QColor(QStringLiteral("#d6c8fb"));
+  t.scrollbar = QColor(QStringLiteral("#cfcfd8"));
+  t.heroTint = QColor(QStringLiteral("#ededf0"));
+  t.statusBg = QColor(QStringLiteral("#ededf0"));
+  t.fillSecondary = QColor(QStringLiteral("#2e2f36"));
+  t.fillTertiary = QColor(QStringLiteral("#23242a"));
+  t.shadowSm = QColor(QStringLiteral("#1a0b2e0a"));
+  t.shadowMd = QColor(QStringLiteral("#1a0b2e12"));
+  t.shadowLg = QColor(QStringLiteral("#1a0b2e20"));
+  return t;
+}
+
+// Warm charcoal + ember, sampled from the Anderson editor colorscheme:
+// #363432 editor background, cream foreground, burnt-orange keywords.
+Theme Theme::andersonDark()
+{
+  Theme t;
+  t.name = QStringLiteral("anderson-dark");
+  t.dark = true;
+  t.bgLayout = QColor(QStringLiteral("#2b2826"));
+  t.bgContainer = QColor(QStringLiteral("#332f2c"));
+  t.bgBase = QColor(QStringLiteral("#2b2826"));
+  t.bgElevated = QColor(QStringLiteral("#3d3835"));
+  t.bgSubtle = QColor(QStringLiteral("#302c29"));
+  t.bgMuted = QColor(QStringLiteral("#453f3a"));
+  t.bgInset = QColor(QStringLiteral("#242120"));
+  t.bgHover = QColor(255, 255, 255, 12);
+  t.bgActive = QColor(QStringLiteral("#4a443f"));
+  t.textPrimary = QColor(QStringLiteral("#ece5d8"));
+  t.textSecondary = QColor(QStringLiteral("#b8ab9c"));
+  t.textTertiary = QColor(QStringLiteral("#97897c"));
+  t.textMuted = QColor(QStringLiteral("#776b60"));
+  t.textInverse = QColor(QStringLiteral("#1d1a17"));
+  t.border = QColor(QStringLiteral("#4a443f"));
+  t.borderSecondary = QColor(QStringLiteral("#544e48"));
+  t.borderTertiary = QColor(QStringLiteral("#3d3835"));
+  t.borderStrong = QColor(QStringLiteral("#635a52"));
+  t.primary = QColor(QStringLiteral("#e08a5a"));
+  t.primaryHover = QColor(QStringLiteral("#eaa06f"));
+  t.primaryActive = QColor(QStringLiteral("#d1713f"));
+  t.primarySoft = QColor(QStringLiteral("#3d2c22"));
+  t.primarySofter = QColor(QStringLiteral("#33261e"));
+  t.primaryFg = QColor(QStringLiteral("#231610"));
+  t.accent = QColor(QStringLiteral("#e08a5a"));
+  t.danger = QColor(QStringLiteral("#e06c60"));
+  t.dangerSoft = QColor(QStringLiteral("#3d2422"));
+  t.warning = QColor(QStringLiteral("#d9a84e"));
+  t.warningSoft = QColor(QStringLiteral("#38301f"));
+  t.success = QColor(QStringLiteral("#a8b56b"));
+  t.successSoft = QColor(QStringLiteral("#2c2f1e"));
+  t.info = QColor(QStringLiteral("#8ba3ad"));
+  t.infoSoft = QColor(QStringLiteral("#26333a"));
+  t.codeBg = QColor(QStringLiteral("#272422"));
+  t.selection = QColor(QStringLiteral("#5a4632"));
+  t.scrollbar = QColor(QStringLiteral("#544e48"));
+  t.heroTint = QColor(QStringLiteral("#332f2c"));
+  t.statusBg = QColor(QStringLiteral("#2b2826"));
+  t.fillSecondary = QColor(QStringLiteral("#453f3a"));
+  t.fillTertiary = QColor(QStringLiteral("#3d3835"));
+  t.shadowSm = QColor(0, 0, 0, 61);
+  t.shadowMd = QColor(0, 0, 0, 26);
+  t.shadowLg = QColor(0, 0, 0, 102);
+  return t;
+}
+
+Theme Theme::andersonLight()
+{
+  Theme t;
+  t.name = QStringLiteral("anderson-light");
+  t.dark = false;
+  t.bgLayout = QColor(QStringLiteral("#f5f0e8"));
+  t.bgContainer = QColor(QStringLiteral("#f5f0e8"));
+  t.bgBase = QColor(QStringLiteral("#f5f0e8"));
+  t.bgElevated = QColor(QStringLiteral("#fdfaf4"));
+  t.bgSubtle = QColor(QStringLiteral("#efe8db"));
+  t.bgMuted = QColor(QStringLiteral("#e9dfcd"));
+  t.bgInset = QColor(QStringLiteral("#f1eadd"));
+  t.bgHover = QColor(120, 80, 40, 8);
+  t.bgActive = QColor(QStringLiteral("#e2d3ba"));
+  t.textPrimary = QColor(QStringLiteral("#2e2620"));
+  t.textSecondary = QColor(QStringLiteral("#6d5f52"));
+  t.textTertiary = QColor(QStringLiteral("#8d7f71"));
+  t.textMuted = QColor(QStringLiteral("#b3a695"));
+  t.textInverse = QColor(QStringLiteral("#ffffff"));
+  t.border = QColor(QStringLiteral("#ddd0bc"));
+  t.borderSecondary = QColor(QStringLiteral("#e6dbc7"));
+  t.borderTertiary = QColor(QStringLiteral("#efe6d4"));
+  t.borderStrong = QColor(QStringLiteral("#c4b294"));
+  t.primary = QColor(QStringLiteral("#c2613a"));
+  t.primaryHover = QColor(QStringLiteral("#a9512f"));
+  t.primaryActive = QColor(QStringLiteral("#d1713f"));
+  t.primarySoft = QColor(QStringLiteral("#f7e3d3"));
+  t.primarySofter = QColor(QStringLiteral("#fbf0e4"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#c2613a"));
+  t.danger = QColor(QStringLiteral("#b23c34"));
+  t.dangerSoft = QColor(QStringLiteral("#f9e8e2"));
+  t.warning = QColor(QStringLiteral("#9a7419"));
+  t.warningSoft = QColor(QStringLiteral("#f8eed3"));
+  t.success = QColor(QStringLiteral("#6d7d3c"));
+  t.successSoft = QColor(QStringLiteral("#eef0dd"));
+  t.info = QColor(QStringLiteral("#5d7d8c"));
+  t.infoSoft = QColor(QStringLiteral("#e4edf0"));
+  t.codeBg = QColor(QStringLiteral("#f3ecdf"));
+  t.selection = QColor(QStringLiteral("#ecd9b8"));
+  t.scrollbar = QColor(QStringLiteral("#d8c8ab"));
+  t.heroTint = QColor(QStringLiteral("#f3ecdf"));
+  t.statusBg = QColor(QStringLiteral("#efe8db"));
+  t.fillSecondary = QColor(QStringLiteral("#4a3e33"));
+  t.fillTertiary = QColor(QStringLiteral("#3a3129"));
+  t.shadowSm = QColor(QStringLiteral("#2b1a0a0a"));
+  t.shadowMd = QColor(QStringLiteral("#2b1a0a12"));
+  t.shadowLg = QColor(QStringLiteral("#2b1a0a20"));
+  return t;
+}
+
+Theme Theme::blueDark()
+{
+  Theme t;
+  t.name = QStringLiteral("blue-dark");
+  t.dark = true;
+  t.bgLayout = QColor(QStringLiteral("#0c1c34"));
+  t.bgContainer = QColor(QStringLiteral("#122540"));
+  t.bgBase = QColor(QStringLiteral("#0d2038"));
+  t.bgElevated = QColor(QStringLiteral("#1a335a"));
+  t.bgSubtle = QColor(QStringLiteral("#10233f"));
+  t.bgMuted = QColor(QStringLiteral("#1e3a63"));
+  t.bgInset = QColor(QStringLiteral("#081426"));
+  t.bgHover = QColor(255, 255, 255, 10);
+  t.bgActive = QColor(QStringLiteral("#224a75"));
+  t.textPrimary = QColor(QStringLiteral("#eaf4ff"));
+  t.textSecondary = QColor(QStringLiteral("#a8cdec"));
+  t.textTertiary = QColor(QStringLiteral("#7fabd4"));
+  t.textMuted = QColor(QStringLiteral("#5d84ad"));
+  t.textInverse = QColor(QStringLiteral("#06121f"));
+  t.border = QColor(QStringLiteral("#2b4c78"));
+  t.borderSecondary = QColor(QStringLiteral("#33567f"));
+  t.borderTertiary = QColor(QStringLiteral("#213c61"));
+  t.borderStrong = QColor(QStringLiteral("#40679c"));
+  t.primary = QColor(QStringLiteral("#2f9bff"));
+  t.primaryHover = QColor(QStringLiteral("#54b0ff"));
+  t.primaryActive = QColor(QStringLiteral("#1f8ef5"));
+  t.primarySoft = QColor(QStringLiteral("#153a63"));
+  t.primarySofter = QColor(QStringLiteral("#102c4d"));
+  t.primaryFg = QColor(QStringLiteral("#f2f9ff"));
+  t.accent = QColor(QStringLiteral("#5cc8ff"));
+  t.danger = QColor(QStringLiteral("#ff6b6f"));
+  t.dangerSoft = QColor(QStringLiteral("#3d1820"));
+  t.warning = QColor(QStringLiteral("#f2b544"));
+  t.warningSoft = QColor(QStringLiteral("#3a2f12"));
+  t.success = QColor(QStringLiteral("#35d99a"));
+  t.successSoft = QColor(QStringLiteral("#0d2f24"));
+  t.info = QColor(QStringLiteral("#38bdf8"));
+  t.infoSoft = QColor(QStringLiteral("#103a5c"));
+  t.codeBg = QColor(QStringLiteral("#0a1a30"));
+  t.selection = QColor(QStringLiteral("#1c4d8f"));
+  t.scrollbar = QColor(QStringLiteral("#33567f"));
+  t.heroTint = QColor(QStringLiteral("#0e2140"));
+  t.statusBg = QColor(QStringLiteral("#0d2038"));
+  t.fillSecondary = QColor(QStringLiteral("#224a75"));
+  t.fillTertiary = QColor(QStringLiteral("#1a335a"));
+  t.shadowSm = QColor(0, 0, 0, 61);
+  t.shadowMd = QColor(0, 0, 0, 26);
+  t.shadowLg = QColor(0, 0, 0, 102);
+  return t;
+}
+
+Theme Theme::blueLight()
+{
+  Theme t;
+  t.name = QStringLiteral("blue-light");
+  t.dark = false;
+  t.bgLayout = QColor(QStringLiteral("#f2f8ff"));
+  t.bgContainer = QColor(QStringLiteral("#f2f8ff"));
+  t.bgBase = QColor(QStringLiteral("#f2f8ff"));
+  t.bgElevated = QColor(QStringLiteral("#ffffff"));
+  t.bgSubtle = QColor(QStringLiteral("#e8f3fe"));
+  t.bgMuted = QColor(QStringLiteral("#d9ebfd"));
+  t.bgInset = QColor(QStringLiteral("#eef6ff"));
+  t.bgHover = QColor(30, 80, 150, 8);
+  t.bgActive = QColor(QStringLiteral("#c4e2ff"));
+  t.textPrimary = QColor(QStringLiteral("#071a33"));
+  t.textSecondary = QColor(QStringLiteral("#3d648f"));
+  t.textTertiary = QColor(QStringLiteral("#5d84ad"));
+  t.textMuted = QColor(QStringLiteral("#8fb0d4"));
+  t.textInverse = QColor(QStringLiteral("#ffffff"));
+  t.border = QColor(QStringLiteral("#b9d6f7"));
+  t.borderSecondary = QColor(QStringLiteral("#c7def8"));
+  t.borderTertiary = QColor(QStringLiteral("#d9ebfd"));
+  t.borderStrong = QColor(QStringLiteral("#8db9ec"));
+  t.primary = QColor(QStringLiteral("#0a7cf5"));
+  t.primaryHover = QColor(QStringLiteral("#0666c2"));
+  t.primaryActive = QColor(QStringLiteral("#2b8cf7"));
+  t.primarySoft = QColor(QStringLiteral("#d9ecff"));
+  t.primarySofter = QColor(QStringLiteral("#ecf6ff"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#0090e8"));
+  t.danger = QColor(QStringLiteral("#cf2e3f"));
+  t.dangerSoft = QColor(QStringLiteral("#fbeae9"));
+  t.warning = QColor(QStringLiteral("#9a680e"));
+  t.warningSoft = QColor(QStringLiteral("#faf0d7"));
+  t.success = QColor(QStringLiteral("#0e9f6e"));
+  t.successSoft = QColor(QStringLiteral("#d8f3e8"));
+  t.info = QColor(QStringLiteral("#0284c7"));
+  t.infoSoft = QColor(QStringLiteral("#d9f0ff"));
+  t.codeBg = QColor(QStringLiteral("#e8f2fe"));
+  t.selection = QColor(QStringLiteral("#a5d3ff"));
+  t.scrollbar = QColor(QStringLiteral("#a9cdf3"));
+  t.heroTint = QColor(QStringLiteral("#e9f4ff"));
+  t.statusBg = QColor(QStringLiteral("#e9f4ff"));
+  t.fillSecondary = QColor(QStringLiteral("#1a3f74"));
+  t.fillTertiary = QColor(QStringLiteral("#14305c"));
+  t.shadowSm = QColor(QStringLiteral("#0a1e3a0a"));
+  t.shadowMd = QColor(QStringLiteral("#0a1e3a12"));
+  t.shadowLg = QColor(QStringLiteral("#0a1e3a20"));
+  return t;
+}
+
 Theme Theme::byName(const QString &name)
 {
-  if (name == QStringLiteral("forest-light") || name == QStringLiteral("light")) return forestLight();
-  if (name == QStringLiteral("forest-dark") || name == QStringLiteral("dark")) return forestDark();
+  if (name == QStringLiteral("quantum-light") || name == QStringLiteral("light")) return quantumLight();
+  if (name == QStringLiteral("quantum-dark") || name == QStringLiteral("dark")) return quantumDark();
+  if (name == QStringLiteral("acid-light")) return acidLight();
+  if (name == QStringLiteral("acid-dark")) return acidDark();
+  if (name == QStringLiteral("anderson-light")) return andersonLight();
+  if (name == QStringLiteral("anderson-dark")) return andersonDark();
+  if (name == QStringLiteral("blue-light")) return blueLight();
+  if (name == QStringLiteral("blue-dark")) return blueDark();
+  if (name == QStringLiteral("forest-light")) return forestLight();
+  if (name == QStringLiteral("forest-dark")) return forestDark();
   if (name == QStringLiteral("bee-light")) return makeBeeLight();
   if (name == QStringLiteral("mint-light")) return makeMintLight();
   if (name == QStringLiteral("light-parchment")) return makeLightParchment();
@@ -421,23 +844,26 @@ Theme Theme::byName(const QString &name)
   if (name == QStringLiteral("mint-dark")) return makeMintDark();
   if (name == QStringLiteral("parchment-dark")) return makeParchmentDark();
   if (name.isEmpty() || name == QStringLiteral("system")) {
-    // Follow the desktop colour scheme the way the shipped client does. When
-    // the platform does not report one, the light theme is the default because
-    // that is the shipped default (forest-light).
+    // Follow the desktop colour scheme. When the platform does not report
+    // one, the light theme is the default.
     bool dark = false;
     if (qApp) {
       const Qt::ColorScheme scheme = qApp->styleHints()->colorScheme();
       dark = scheme == Qt::ColorScheme::Dark;
     }
-    return dark ? forestDark() : forestLight();
+    return dark ? quantumDark() : quantumLight();
   }
-  // An unknown name falls back to the theme index.html sets.
-  return forestDark();
+  // An unknown name falls back to the quantum-dark default.
+  return quantumDark();
 }
 
 QStringList Theme::names()
 {
-  return {QStringLiteral("system"), QStringLiteral("forest-dark"), QStringLiteral("forest-light"),
+  return {QStringLiteral("system"), QStringLiteral("acid-dark"), QStringLiteral("acid-light"),
+          QStringLiteral("quantum-dark"), QStringLiteral("quantum-light"),
+          QStringLiteral("anderson-dark"), QStringLiteral("anderson-light"),
+          QStringLiteral("blue-dark"), QStringLiteral("blue-light"),
+          QStringLiteral("forest-dark"), QStringLiteral("forest-light"),
           QStringLiteral("bee-light"), QStringLiteral("mint-light"), QStringLiteral("light-parchment"),
           QStringLiteral("bee-dark"), QStringLiteral("mint-dark"), QStringLiteral("parchment-dark")};
 }

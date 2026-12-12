@@ -5,6 +5,8 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextFragment>
+#include <QTextTable>
+#include <QTextEdit>
 
 using namespace lazycoder;
 
@@ -132,6 +134,42 @@ private slots:
     }
     QVERIFY(sawImage);
     QVERIFY(document.toPlainText().contains(QStringLiteral("before")));
+  }
+
+  void rendersModernCardTable()
+  {
+    QTextDocument document;
+    document.setTextWidth(800);
+    MarkdownRenderer renderer(Theme::forestDark());
+    renderer.render(&document, QStringLiteral(
+        "| Entity | Amount |\n"
+        "| --- | ---: |\n"
+        "| Rent | - 58.00 EUR |\n"
+        "| Salary | + 4,800.00 EUR |\n"));
+    // A real table frame (not tab-stop text), header uppercased by the
+    // renderer, numeric column right-aligned by the separator.
+    QTextFrame *root = document.rootFrame();
+    QTextTable *table = nullptr;
+    for (auto it = root->begin(); !it.atEnd(); ++it) {
+      if (auto *candidate = qobject_cast<QTextTable *>(it.currentFrame())) table = candidate;
+    }
+    QVERIFY(table);
+    QCOMPARE(table->rows(), 3);
+    QCOMPARE(table->columns(), 2);
+    QCOMPARE(table->cellAt(0, 0).firstCursorPosition().block().text(), QStringLiteral("ENTITY"));
+    QCOMPARE(table->cellAt(1, 1).firstCursorPosition().block().text(), QStringLiteral("- 58.00 EUR"));
+    QVERIFY(table->cellAt(0, 0).firstCursorPosition().block().blockFormat().alignment() & Qt::AlignLeft);
+    QVERIFY(table->cellAt(1, 1).firstCursorPosition().block().blockFormat().alignment() & Qt::AlignRight);
+    // Header row carries the muted wash; body rows carry bottom dividers.
+    QVERIFY(table->cellAt(0, 0).format().background().color().alpha() > 0);
+    QVERIFY(table->cellAt(1, 0).format().toTableCellFormat().bottomBorder() > 0);
+
+    QTextEdit view;
+    view.setDocument(&document);
+    view.resize(820, 300);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.grab().save(QStringLiteral("/tmp/opencode/markdown-table.png"));
   }
 
   void partialStreamingInputDoesNotCrash()
