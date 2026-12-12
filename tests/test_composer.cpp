@@ -69,6 +69,11 @@ private slots:
     QVERIFY(input != nullptr);
     input->setFocus();
     composer.setText(QStringLiteral("/model"));
+    // First Return only fills the command into the input bar; the second
+    // submits it and opens the picker.
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/model"));
+    QCOMPARE(opened.count(), 0);
     QTest::keyClick(input, Qt::Key_Return);
     QTRY_VERIFY(opened.count() >= 1);
 
@@ -152,6 +157,40 @@ private slots:
     QCOMPARE(menu->x(), composer.mapTo(&host, QPoint(0, 0)).x());
   }
 
+  void slashSelectionFillsInput()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input != nullptr);
+    input->setFocus();
+    QCOMPARE(composer.mode(), QStringLiteral("agent"));
+
+    // Keyboard: narrowing to /plan and pressing Return fills the input
+    // (menu closes) without executing; a second Return submits -> mode.
+    composer.setText(QStringLiteral("/pla"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/plan"));
+    QCOMPARE(composer.mode(), QStringLiteral("agent"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(composer.mode(), QStringLiteral("plan"));
+    QVERIFY(input->toPlainText().trimmed().isEmpty());
+
+    // Mouse: clicking a row fills that command into the input bar.
+    composer.setText(QStringLiteral("/"));
+    QWidget *menu = nullptr;
+    for (QWidget *w : composer.findChildren<QWidget *>()) {
+      if (w != &composer && w->isVisible() && w->height() >= 100) menu = w;
+    }
+    QVERIFY(menu != nullptr);
+    // Row 7 is /clear in the unfiltered list.
+    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(10, 5 + 7 * 28 + 10));
+    QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/clear"));
+  }
+
   void websiteModelsAreComingSoonAndDisabled()
   {
     Composer composer;
@@ -166,7 +205,8 @@ private slots:
     QVERIFY(input != nullptr);
     input->setFocus();
     composer.setText(QStringLiteral("/model"));
-    QTest::keyClick(input, Qt::Key_Return);
+    QTest::keyClick(input, Qt::Key_Return); // fills "/model " into the input
+    QTest::keyClick(input, Qt::Key_Return); // submits -> picker opens
 
     const auto rowFor = [&composer](const QString &model) -> QAbstractButton * {
       for (const QLabel *label : composer.findChildren<QLabel *>()) {
