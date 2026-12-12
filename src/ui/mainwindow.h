@@ -225,6 +225,22 @@ private:
   IconButton *pinButton_ = nullptr;
   ThreadView *thread_ = nullptr;
   Composer *taskComposer_ = nullptr;
+  // /btw split side pane (T3 side chat): a separate archived session bound
+  // to the active parent task, with its own transcript + composer. The
+  // parent turn keeps running untouched in the main pane.
+  QWidget *sidePane_ = nullptr;
+  ThreadView *sideThread_ = nullptr;
+  Composer *sideComposer_ = nullptr;
+  QLabel *sideContextLabel_ = nullptr;
+  QString sideSessionId_; // session shown in the side pane (empty = closed)
+  QHash<QString, QString> btwSessions_; // parent session id -> side session id
+  void openBtwPane(const QString &parentSessionId, const QString &firstQuestion);
+  void closeBtwPane();
+  void submitBtw(const QString &content, const QJsonArray &attachments);
+  void refreshBtwPane();
+  void updateBtwComposerState();
+  ThreadView *viewForSession(const QString &sessionId);
+  QString btwContextFor(const Session &parent) const;
   QWidget *goalBar_ = nullptr;
   QWidget *subagentBanner_ = nullptr;
   QLabel *subagentBannerText_ = nullptr;

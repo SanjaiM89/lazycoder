@@ -43,6 +43,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QSplitter>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -2414,7 +2415,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   workspace_.setRoot(root);
 
   connect(agent_, &AgentLoop::userMessageAdded, this, [this](const QString &sessionId, const Message &message) {
-    if (sessionId == activeSessionId_) thread_->appendUserMessage(message);
+    if (ThreadView *view = viewForSession(sessionId)) view->appendUserMessage(message);
     refreshSidebar();
   });
   connect(agent_, &AgentLoop::assistantStarted, this, &MainWindow::onAssistantStarted);
@@ -2986,7 +2987,16 @@ void MainWindow::buildTaskView()
   subagentBanner_->hide();
   layout->addWidget(subagentBanner_);
 
-  thread_ = new ThreadView(taskView_);
+  // Main pane + /btw side pane in a horizontal splitter (T3 side chat):
+  // the side pane is hidden until /btw opens it; the main pane (thread +
+  // composer shell) keeps its exact layout inside the splitter's left page.
+  auto *splitter = new QSplitter(Qt::Horizontal, taskView_);
+  auto *mainPane = new QWidget(splitter);
+  auto *mainLayout = new QVBoxLayout(mainPane);
+  mainLayout->setContentsMargins(0, 0, 0, 0);
+  mainLayout->setSpacing(0);
+
+  thread_ = new ThreadView(mainPane);
   connect(thread_, &ThreadView::retryRequested, this, &MainWindow::retryActive);
   connect(thread_, &ThreadView::copyRequested, this, [this](const QString &text) {
     QApplication::clipboard()->setText(text);
@@ -2998,9 +3008,87 @@ void MainWindow::buildTaskView()
   connect(thread_, &ThreadView::undoRequested, this, &MainWindow::undoActiveChanges);
   connect(thread_, &ThreadView::openSubagentRequested, this,
           [this](const QString &childId) { openSession(childId); });
-  layout->addWidget(thread_, 1);
+  mainLayout->addWidget(thread_, 1);
 
-  auto *shell = new QWidget(taskView_);
+  // /btw side pane: "Context from · <parent task>" header, its own
+  // transcript and input bar. Answers land here only; the parent task's
+  // history and running turn are untouched.
+  sidePane_ = new QWidget(splitter);
+  sidePane_->setMinimumWidth(300);
+  auto *sideLayout = new QVBoxLayout(sidePane_);
+  sideLayout->setContentsMargins(10, 8, 10, 10);
+  sideLayout->setSpacing(8);
+  auto *sideHead = new QWidget(sidePane_);
+  auto *sideHeadLayout = new QHBoxLayout(sideHead);
+  sideHeadLayout->setContentsMargins(0, 0, 0, 0);
+  sideHeadLayout->setSpacing(6);
+  auto *sideIcon = new QLabel(sideHead);
+  sideIcon->setPixmap(iconPixmap(QStringLiteral("task"), 13, theme().textSecondary, devicePixelRatioF()));
+  sideContextLabel_ =
+      makeLabel(QStringLiteral("Side question"), theme().textSecondary, uiFont(11.5, QFont::DemiBold), sideHead);
+  sideHeadLayout->addWidget(sideIcon);
+  sideHeadLayout->addWidget(sideContextLabel_);
+  sideHeadLayout->addStretch(1);
+  auto *sideClose = new IconButton(QStringLiteral("x"), 12, sideHead);
+  sideClose->setFixedSize(26, 26);
+  sideClose->setToolTip(QStringLiteral("Close side question"));
+  connect(sideClose, &QAbstractButton::clicked, this, [this] { closeBtwPane(); });
+  sideHeadLayout->addWidget(sideClose);
+  sideLayout->addWidget(sideHead);
+
+  sideThread_ = new ThreadView(sidePane_);
+  connect(sideThread_, &ThreadView::copyRequested, this,
+          [this](const QString &text) { QApplication::clipboard()->setText(text); toast(QStringLiteral("Copied to clipboard")); });
+  connect(sideThread_, &ThreadView::retryRequested, this, [this] {
+    if (sideSessionId_.isEmpty() || agent_->isRunning(sideSessionId_)) return;
+    startTurn(sideSessionId_, QString(), QStringLiteral("ask"), QJsonArray(), true);
+  });
+  connect(sideThread_, &ThreadView::continueRequested, this, [this](const Message &) {
+    if (sideSessionId_.isEmpty() || agent_->isRunning(sideSessionId_)) return;
+    startTurn(sideSessionId_, QStringLiteral("Continue from where you left off."), QStringLiteral("ask"), QJsonArray());
+  });
+  sideLayout->addWidget(sideThread_, 1);
+
+  sideComposer_ = new Composer(sidePane_, true);
+  sideComposer_->setPlaceholder(QStringLiteral("Ask a follow-up about this task…"));
+  sideComposer_->setSendKey(settings_.sendKey);
+  sideComposer_->setPermissions(settings_.permissionRead, settings_.permissionWrite,
+                                settings_.permissionCommands);
+  sideComposer_->setModelOptions(QStringList{sessionModelFor(settings_)} + settings_.recentModels);
+  sideComposer_->setMode(QStringLiteral("ask")); // side questions are read-only
+  connect(sideComposer_, &Composer::submitted, this,
+          [this](const QString &content, const QString &, const QJsonArray &attachments) {
+            submitBtw(content, attachments);
+          });
+  connect(sideComposer_, &Composer::commandRequested, this,
+          [this](const QString &command, const QString &argument) {
+            if (command == QStringLiteral("/btw")) {
+              submitBtw(argument, QJsonArray());
+            } else {
+              handleCommand(command, argument);
+            }
+          });
+  connect(sideComposer_, &Composer::stopRequested, this, [this] {
+    if (!sideSessionId_.isEmpty()) agent_->cancelSession(sideSessionId_);
+  });
+  connect(sideComposer_, &Composer::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
+  connect(sideComposer_, &Composer::permissionsChanged, this, &MainWindow::updatePermissions);
+  connect(sideComposer_, &Composer::settingsRequested, this, [this] { showSettingsTab(QStringLiteral("permissions")); });
+  connect(sideComposer_, &Composer::modelSelected, this, &MainWindow::selectModel);
+  connect(sideComposer_, &Composer::providerModelSelected, this, &MainWindow::selectProviderModel);
+  connect(sideComposer_, &Composer::reasoningChanged, this, &MainWindow::onReasoningLevel);
+  connect(sideComposer_, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
+  connect(sideComposer_, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
+  sideLayout->addWidget(sideComposer_);
+  sidePane_->hide();
+
+  splitter->addWidget(mainPane);
+  splitter->addWidget(sidePane_);
+  splitter->setCollapsible(0, false);
+  splitter->setHandleWidth(6);
+  layout->addWidget(splitter, 1);
+
+  auto *shell = new QWidget(mainPane);
   auto *shellLayout = new QVBoxLayout(shell);
   shellLayout->setContentsMargins(26, 2, 26, 14);
   shellLayout->setSpacing(6);
@@ -3125,7 +3213,8 @@ void MainWindow::buildTaskView()
   shellLayout->addWidget(backgroundBar_, 0, Qt::AlignHCenter);
 
   taskComposer_ = new Composer(shell, true);
-  taskComposer_->setPlaceholder(QStringLiteral("Reply, refine the task, or ask a question…"));
+  taskComposer_->setPlaceholder(
+      QStringLiteral("Reply, refine the task, or ask a question…  (/btw: side question)"));
   taskComposer_->setSendKey(settings_.sendKey);
   taskComposer_->setPermissions(settings_.permissionRead, settings_.permissionWrite,
                                 settings_.permissionCommands);
@@ -3169,7 +3258,7 @@ void MainWindow::buildTaskView()
     shellLayout->addWidget(composerHost);
   }
 
-  layout->addWidget(shell);
+  mainLayout->addWidget(shell);
 }
 
 void MainWindow::rebuildUi()
@@ -3189,6 +3278,11 @@ void MainWindow::rebuildUi()
   pinButton_ = nullptr;
   thread_ = nullptr;
   taskComposer_ = nullptr;
+  sidePane_ = nullptr;
+  sideThread_ = nullptr;
+  sideComposer_ = nullptr;
+  sideContextLabel_ = nullptr;
+  sideSessionId_.clear();
   goalBar_ = nullptr;
   goalPhase_ = nullptr;
   goalObjective_ = nullptr;
@@ -3302,6 +3396,7 @@ void MainWindow::openProject()
 void MainWindow::newTask()
 {
   if (!navigatingHistory_) recordView(QString());
+  closeBtwPane();
   activeSessionId_.clear();
   pages_->setCurrentWidget(home_);
   if (sidebar_) sidebar_->setActiveTask(QString());
@@ -3316,6 +3411,7 @@ void MainWindow::openSession(const QString &id)
   const Session *session = store_->find(id);
   if (!session) return;
   if (!navigatingHistory_) recordView(id);
+  closeBtwPane(); // a side pane belongs to the previous task's context
   activeSessionId_ = id;
   if (!session->workspace.isEmpty() && session->workspace != workspace_.root()) {
     setWorkspace(session->workspace, false);
@@ -3492,6 +3588,7 @@ void MainWindow::refreshTask()
   updateComposerState();
   refreshStatus();
   refreshBackgroundBar();
+  refreshBtwPane();
 }
 
 void MainWindow::updateTodoPanel()
@@ -3506,7 +3603,9 @@ void MainWindow::presentNextApproval()
 {
   auto *panel = static_cast<PermissionPanel *>(approvalPanel_);
   if (!panel) return;
-  const QVector<PendingApprovalUi> queue = approvalQueue_.value(activeSessionId_);
+  QVector<PendingApprovalUi> queue = approvalQueue_.value(activeSessionId_);
+  if (queue.isEmpty() && !sideSessionId_.isEmpty() && sidePane_ && sidePane_->isVisible())
+    queue = approvalQueue_.value(sideSessionId_); // /btw side turn awaiting approval
   if (queue.isEmpty()) {
     panel->hide();
     presentedApprovalId_.clear();
@@ -3522,7 +3621,9 @@ void MainWindow::presentNextQuestion()
 {
   auto *panel = static_cast<QuestionPanel *>(questionPanel_); // created by us below
   if (!panel) return;
-  const QVector<PendingQuestionUi> queue = questionQueue_.value(activeSessionId_);
+  QVector<PendingQuestionUi> queue = questionQueue_.value(activeSessionId_);
+  if (queue.isEmpty() && !sideSessionId_.isEmpty() && sidePane_ && sidePane_->isVisible())
+    queue = questionQueue_.value(sideSessionId_);
   if (queue.isEmpty()) {
     panel->hide();
     presentedQuestionId_.clear();
@@ -3538,7 +3639,9 @@ void MainWindow::presentNextPlan()
 {
   auto *panel = static_cast<PlanPanel *>(planPanel_);
   if (!panel) return;
-  const QVector<PendingPlanUi> queue = planQueue_.value(activeSessionId_);
+  QVector<PendingPlanUi> queue = planQueue_.value(activeSessionId_);
+  if (queue.isEmpty() && !sideSessionId_.isEmpty() && sidePane_ && sidePane_->isVisible())
+    queue = planQueue_.value(sideSessionId_);
   if (queue.isEmpty()) {
     panel->hide();
     presentedPlanId_.clear();
@@ -3587,6 +3690,7 @@ void MainWindow::updateComposerState()
   const bool running = !activeSessionId_.isEmpty() && agent_->isRunning(activeSessionId_);
   if (taskComposer_) taskComposer_->setBusy(running);
   if (home_) home_->setBusy(false);
+  updateBtwComposerState();
 }
 
 void MainWindow::refreshStatus()
@@ -4407,6 +4511,138 @@ void MainWindow::retryActive()
             QJsonArray(), true);
 }
 
+// ------------------------------------------------------------- /btw side pane
+ThreadView *MainWindow::viewForSession(const QString &sessionId)
+{
+  if (!sessionId.isEmpty() && sessionId == activeSessionId_) return thread_;
+  if (!sessionId.isEmpty() && sessionId == sideSessionId_ && sidePane_ && sidePane_->isVisible())
+    return sideThread_;
+  return nullptr;
+}
+
+QString MainWindow::btwContextFor(const Session &parent) const
+{
+  QStringList parts;
+  const int start = qMax(0, int(parent.messages.size()) - 10);
+  for (int i = start; i < parent.messages.size(); ++i) {
+    const Message &message = parent.messages[i];
+    const QString text = message.content.trimmed();
+    if (text.isEmpty()) continue;
+    parts.append((message.isUser() ? QStringLiteral("User: ") : QStringLiteral("Assistant: "))
+                 + text.left(1500));
+  }
+  // The streaming tail is not persisted until tool/finalize boundaries, so
+  // include the live partial answer when the parent turn is running.
+  for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
+    if (it.value().sessionId == parent.id && !it.value().content.trimmed().isEmpty()) {
+      parts.append(QStringLiteral("Assistant (in progress): ") + it.value().content.trimmed().right(1500));
+    }
+  }
+  if (parts.isEmpty()) return QStringLiteral("(no conversation yet)");
+  return parts.join(QStringLiteral("\n\n")).left(12000);
+}
+
+void MainWindow::openBtwPane(const QString &parentSessionId, const QString &firstQuestion)
+{
+  Session *parent = store_->find(parentSessionId);
+  if (!parent || !sidePane_) return;
+
+  QString sideId = btwSessions_.value(parentSessionId);
+  Session *side = sideId.isEmpty() ? nullptr : store_->find(sideId);
+  if (!side) {
+    // Reuse a persisted side session for this parent (survives restarts).
+    for (Session &candidate : store_->sessions()) {
+      if (candidate.extra.value(QStringLiteral("btwParent")).toString() == parentSessionId) {
+        side = &candidate;
+        sideId = candidate.id;
+        break;
+      }
+    }
+  }
+  if (!side) {
+    Session &created =
+        store_->create(QStringLiteral("Side question"), parent->workspace, QStringLiteral("ask"),
+                       sessionModelFor(settings_));
+    created.archived = true; // hidden from the sidebar; lives in the split pane
+    created.extra[QStringLiteral("btwParent")] = parentSessionId;
+    side = &created;
+    sideId = created.id;
+    store_->save();
+  }
+  btwSessions_[parentSessionId] = sideId;
+  sideSessionId_ = sideId;
+  // Fresh parent snapshot on every open: side answers see current work.
+  side->extra[QStringLiteral("btwContext")] = btwContextFor(*parent);
+  store_->saveSoon();
+
+  if (sideContextLabel_) {
+    sideContextLabel_->setText(QStringLiteral("Context from · ")
+                               + (parent->title.isEmpty() ? QStringLiteral("Untitled task") : parent->title));
+  }
+  auto *splitter = qobject_cast<QSplitter *>(sidePane_->parentWidget());
+  const bool wasVisible = sidePane_->isVisible();
+  sidePane_->show();
+  if (splitter && !wasVisible && splitter->width() > 0) {
+    const int total = splitter->width();
+    const int sideW = qBound(320, total / 3, 520);
+    splitter->setSizes({qMax(280, total - sideW), sideW});
+  }
+  if (sideComposer_) {
+    sideComposer_->setMode(QStringLiteral("ask"));
+    const QString model = sessionModelFor(settings_);
+    sideComposer_->setModelLabel(model.isEmpty() ? QStringLiteral("No model") : model,
+                                 !apiKey_.isEmpty() || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
+                                     || settings_.baseUrl.contains(QStringLiteral("localhost")));
+  }
+  refreshBtwPane();
+  updateBtwComposerState();
+  if (!firstQuestion.trimmed().isEmpty()) {
+    submitBtw(firstQuestion, QJsonArray());
+  } else if (sideComposer_) {
+    sideComposer_->focusInput();
+  }
+}
+
+void MainWindow::closeBtwPane()
+{
+  sideSessionId_.clear();
+  if (sidePane_) sidePane_->hide();
+}
+
+void MainWindow::submitBtw(const QString &content, const QJsonArray &attachments)
+{
+  if (sideSessionId_.isEmpty() || (content.trimmed().isEmpty() && attachments.isEmpty())) return;
+  if (agent_->isRunning(sideSessionId_)) {
+    queues_[sideSessionId_].append(Queued{content, QStringLiteral("ask"), attachments});
+    toast(QStringLiteral("Side question queued - it is sent when the answer finishes"), false);
+    return;
+  }
+  startTurn(sideSessionId_, content, QStringLiteral("ask"), attachments);
+}
+
+void MainWindow::refreshBtwPane()
+{
+  if (!sideThread_ || sideSessionId_.isEmpty() || !sidePane_ || !sidePane_->isVisible()) return;
+  const Session *side = store_->find(sideSessionId_);
+  if (!side) return;
+  LiveStream live;
+  bool hasLive = false;
+  for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
+    if (it.value().sessionId == side->id) {
+      live = it.value();
+      hasLive = true;
+      break;
+    }
+  }
+  sideThread_->setSession(*side, hasLive ? &live : nullptr);
+}
+
+void MainWindow::updateBtwComposerState()
+{
+  if (sideComposer_)
+    sideComposer_->setBusy(!sideSessionId_.isEmpty() && agent_->isRunning(sideSessionId_));
+}
+
 void MainWindow::flushQueue(const QString &sessionId)
 {
   auto it = queues_.find(sessionId);
@@ -4429,6 +4665,7 @@ void MainWindow::pushModelData()
   };
   if (home_) push(home_->composer());
   push(taskComposer_);
+  push(sideComposer_);
 }
 
 // app.js composerStats + updateLiveStats aggregation.
@@ -4919,9 +5156,10 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
 {
   auto it = live_.find(requestId);
   if (it != live_.end()) it->messageId = messageId;
-  if (sessionId == activeSessionId_) {
-    thread_->beginAssistant(requestId, messageId);
-    taskComposer_->setBusy(true);
+  if (ThreadView *view = viewForSession(sessionId)) {
+    view->beginAssistant(requestId, messageId);
+    if (view == thread_) taskComposer_->setBusy(true);
+    else if (sideComposer_) sideComposer_->setBusy(true);
   }
   refreshSidebar();
 }
@@ -4934,8 +5172,8 @@ void MainWindow::onTextDelta(const QString &requestId, const QString &delta)
   it->outputChars += delta.size();
   if (!it->firstDeltaAt) it->firstDeltaAt = nowMs();
   appendMessageTextPart(it->parts, delta);
-  if (it->sessionId == activeSessionId_) {
-    thread_->appendText(requestId, delta);
+  if (ThreadView *view = viewForSession(it->sessionId)) {
+    view->appendText(requestId, delta);
     if (liveStatsTimer_ && !liveStatsTimer_->isActive()) liveStatsTimer_->start();
   }
 }
@@ -4946,7 +5184,7 @@ void MainWindow::onReasoningDelta(const QString &requestId, const QString &delta
   if (it == live_.end()) return;
   it->reasoning += delta;
   appendMessageReasoningPart(it->parts, delta);
-  if (it->sessionId == activeSessionId_) thread_->appendReasoning(requestId, delta);
+  if (ThreadView *view = viewForSession(it->sessionId)) view->appendReasoning(requestId, delta);
 }
 
 void MainWindow::onToolStarted(const QString &requestId, const ToolCall &call)
@@ -4955,7 +5193,7 @@ void MainWindow::onToolStarted(const QString &requestId, const ToolCall &call)
   if (it == live_.end()) return;
   it->toolCalls.append(call);
   appendMessageToolPart(it->parts, call.id);
-  if (it->sessionId == activeSessionId_) thread_->toolStarted(requestId, call);
+  if (ThreadView *view = viewForSession(it->sessionId)) view->toolStarted(requestId, call);
 }
 
 void MainWindow::onToolFinished(const QString &requestId, const ToolCall &call)
@@ -4965,7 +5203,7 @@ void MainWindow::onToolFinished(const QString &requestId, const ToolCall &call)
   for (ToolCall &tool : it->toolCalls) {
     if (tool.id == call.id) { tool = call; break; }
   }
-  if (it->sessionId == activeSessionId_) thread_->toolFinished(requestId, call);
+  if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
 }
 
 void MainWindow::onToolUpdated(const QString &requestId, const ToolCall &call)
@@ -4975,7 +5213,7 @@ void MainWindow::onToolUpdated(const QString &requestId, const ToolCall &call)
   for (ToolCall &tool : it->toolCalls) {
     if (tool.id == call.id) { tool = call; break; }
   }
-  if (it->sessionId == activeSessionId_) thread_->toolFinished(requestId, call);
+  if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
 }
 
 void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)
@@ -4983,7 +5221,7 @@ void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QStr
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
   appendMessageRetryPart(it->parts, attempt, message, delayMs);
-  if (it->sessionId == activeSessionId_) thread_->retryStatus(requestId, attempt, message, delayMs);
+  if (ThreadView *view = viewForSession(it->sessionId)) view->retryStatus(requestId, attempt, message, delayMs);
 }
 
 // app.js continueMessage: resume with the full context of why the turn stopped.
@@ -5078,9 +5316,10 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
   if (sessionId == activeSessionId_) updateComposerStats();
   refreshSidebar();
   if (sessionId == activeSessionId_) refreshTask();
+  if (sessionId == sideSessionId_) refreshBtwPane();
   updateComposerState();
   refreshBackgroundBar();
-  if (!isActiveWindow()) {
+  if (!isActiveWindow() && sessionId != sideSessionId_) {
     const Session *done = store_->find(sessionId);
     const QString title = done && !done->title.isEmpty() ? done->title : QStringLiteral("LazyCoder");
     notify::taskComplete(title, QStringLiteral("Task completed"));
@@ -5105,6 +5344,9 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   if (sessionId == activeSessionId_) {
     thread_->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
     refreshTask();
+  } else if (sessionId == sideSessionId_ && sideThread_) {
+    sideThread_->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
+    refreshBtwPane();
   }
   if (!aborted) {
     if (toasts_) toasts_->showToast(message, ToastKind::Error, 3600, QStringLiteral("Model error"));
@@ -5281,6 +5523,7 @@ void MainWindow::clearSession(const QString &sessionId)
   agent_->cancelGoalWakeup(sessionId);
   agent_->clearApprovals(sessionId);
   agent_->revokeBridgeSession(sessionId); // stops background processes, drops per-session loop state
+  if (store_->find(sideSessionId_)) closeBtwPane(); // context no longer matches this task
   queues_.remove(sessionId);
   session->messages.clear();
   session->changes.clear();
@@ -5304,7 +5547,7 @@ void MainWindow::clearSession(const QString &sessionId)
 void MainWindow::handleCommand(const QString &command, const QString &argument)
 {
   if (command == QStringLiteral("/help")) {
-    toast(QStringLiteral("Commands: /model · /agent · /ask · /compact · /uncompact · /clear · /new · /goal · "
+    toast(QStringLiteral("Commands: /model · /agent · /ask · /btw · /compact · /uncompact · /clear · /new · /goal · "
                          "/pin · /rename · /files · /terminal · /settings · /theme · /usage · /help"));
     return;
   }
@@ -5350,6 +5593,13 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   Session *session = store_->find(activeSessionId_);
   if (!session) return;
 
+  if (command == QStringLiteral("/btw")) {
+    // Side question (T3 split chat): opens the split pane beside this task
+    // (optionally answering the given question immediately) without
+    // interrupting or entering the parent task's conversation.
+    openBtwPane(session->id, argument);
+    return;
+  }
   if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
       || command == QStringLiteral("/plan")) {
     session->mode = command.mid(1);
@@ -5611,6 +5861,19 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     const QString id = session->id;
     store_->remove(id);
     agent_->revokeBridgeSession(id);
+    // Remove this task's /btw side session(s) with it.
+    {
+      QStringList orphanSides;
+      for (const Session &candidate : store_->sessions()) {
+        if (candidate.extra.value(QStringLiteral("btwParent")).toString() == id) orphanSides.append(candidate.id);
+      }
+      for (const QString &sideId : orphanSides) {
+        if (sideSessionId_ == sideId) closeBtwPane();
+        agent_->revokeBridgeSession(sideId);
+        store_->remove(sideId);
+      }
+      btwSessions_.remove(id);
+    }
     // Evict per-session UI state so deleted tasks cannot accumulate
     // entries for the app's lifetime.
     queues_.remove(id);

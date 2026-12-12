@@ -609,7 +609,8 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
 
   auto *input = new ComposerInput(this);
   input_ = input;
-  input->setPlaceholderText(QStringLiteral("Describe what you want to build, fix, or understand…"));
+  input->setPlaceholderText(
+      QStringLiteral("Describe what you want to build, fix, or understand…  (/btw: side question)"));
   input->setFont(uiFont(compact ? 13 : 14));
   QPalette inputPalette = input->palette();
   inputPalette.setColor(QPalette::Base, Qt::transparent);
@@ -1933,6 +1934,7 @@ void Composer::updateSlashMenu()
       {QStringLiteral("/clear"), QStringLiteral("Clear this conversation")},
       {QStringLiteral("/new"), QStringLiteral("Start a new task")},
       {QStringLiteral("/goal"), QStringLiteral("Set or edit the task goal")},
+      {QStringLiteral("/btw"), QStringLiteral("Ask a side question in a split pane without interrupting the task")},
       {QStringLiteral("/pin"), QStringLiteral("Pin or unpin this task")},
       {QStringLiteral("/rename"), QStringLiteral("Rename this task")},
       {QStringLiteral("/files"), QStringLiteral("Toggle the project files panel")},
