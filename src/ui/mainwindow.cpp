@@ -2845,9 +2845,9 @@ void MainWindow::buildUi()
 
 void MainWindow::toggleDarkTheme()
 {
-  // app.js toggleTheme: flip between the light and dark forest themes.
-  settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("forest-light")
-                                                      : QStringLiteral("forest-dark");
+  // app.js toggleTheme: flip between the light and dark quantum themes.
+  settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("quantum-light")
+                                                      : QStringLiteral("quantum-dark");
   saveSettings();
   applySettings();
 }
@@ -5662,8 +5662,8 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     return;
   }
   if (command == QStringLiteral("/theme")) {
-    settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("forest-light")
-                                                        : QStringLiteral("forest-dark");
+    settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("quantum-light")
+                                                        : QStringLiteral("quantum-dark");
     saveSettings();
     applySettings();
     return;

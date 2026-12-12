@@ -66,6 +66,14 @@ struct Theme {
 
   static Theme forestLight();
   static Theme forestDark();
+  static Theme blueLight();
+  static Theme blueDark();
+  static Theme andersonLight();
+  static Theme andersonDark();
+  static Theme quantumLight();
+  static Theme quantumDark();
+  static Theme acidLight();
+  static Theme acidDark();
   static Theme byName(const QString &name);
   static QStringList names();
 
@@ -106,7 +114,7 @@ signals:
 
 private:
   explicit ThemeManager(QObject *parent = nullptr);
-  Theme theme_ = Theme::forestDark();
+  Theme theme_ = Theme::quantumDark();
 };
 
 } // namespace lazycoder
