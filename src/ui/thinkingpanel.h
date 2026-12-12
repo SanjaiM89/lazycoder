@@ -86,6 +86,9 @@ public:
   // child session as its own thread (T3 subagent opening).
   std::function<void(const QString &)> onOpenSubagent;
 
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
 private:
   class Orb;
   class ReasoningStep;
