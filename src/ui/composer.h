@@ -70,6 +70,12 @@ public:
   void setProviderEfforts(const QHash<QString, QStringList> &efforts);
   void setEndpointEfforts(const QHash<QString, QStringList> &efforts);
   void focusInput();
+  // Slash-menu skill rows (/skill:<name>), fed by MainWindow from skill
+  // discovery for the current workspace.
+  void setSlashSkills(const QVector<QPair<QString, QString>> &skills);
+  // Skill body loaded via /skill:<name> with no argument: prepended to the
+  // next submitted message (MainWindow sets it after loading the skill).
+  void setPendingSkill(const QString &name, const QString &body);
   void clear();
   QString text() const;
   void setText(const QString &text);
@@ -88,6 +94,7 @@ signals:
   void reasoningChanged(const QString &level);
   void modelSettingsRequested();
   void modelPickerOpened();
+  void skillRequested(const QString &name, const QString &argument);
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -118,6 +125,10 @@ private:
   QWidget *modelChip_ = nullptr;
   QWidget *accessChip_ = nullptr;
   QWidget *accessPopover_ = nullptr;
+  QWidget *statPopover_ = nullptr;
+  QVector<QPair<QString, QString>> slashSkills_;
+  QString pendingSkillName_;
+  QString pendingSkillBody_;
   bool pasteAsText_ = false;
   void trackPopover(QWidget *card);
   void hidePopovers();

@@ -315,11 +315,12 @@ QString formatStatsDuration(qint64 ms)
 }
 
 // Anchored detail popover (.popover-title + .usage-detail-row rows).
-void showStatPopover(QWidget *anchor, const QString &title,
-                     const QVector<QPair<QString, QString>> &rows)
+QWidget *showStatPopover(QWidget *anchor, const QString &title,
+                         const QVector<QPair<QString, QString>> &rows)
 {
-  auto *pop = new QWidget(nullptr, Qt::Popup | Qt::FramelessWindowHint);
-  pop->setAttribute(Qt::WA_DeleteOnClose);
+  QWidget *host = static_cast<QWidget *>(anchor->window());
+  if (!host || host == anchor) host = anchor;
+  auto *pop = new QWidget(host, Qt::FramelessWindowHint);
   pop->setAttribute(Qt::WA_TranslucentBackground);
   auto *layout = new QVBoxLayout(pop);
   layout->setContentsMargins(4, 5, 4, 5);
@@ -356,14 +357,14 @@ void showStatPopover(QWidget *anchor, const QString &title,
   }
   pop->setFixedSize(qMax(214, pop->sizeHint().width()), pop->sizeHint().height());
   const QRect anchorRect = anchor->rect();
-  const QPoint global = anchor->mapToGlobal(anchorRect.topLeft());
-  const QScreen *screen = QGuiApplication::screenAt(global);
-  const QRect available = screen ? screen->availableGeometry() : QRect(global, pop->size());
-  int x = qBound(available.left(), global.x(), available.right() - pop->width());
-  int y = global.y() - pop->height() - 6;
-  if (y < available.top()) y = global.y() + anchorRect.height() + 6;
+  const QPoint anchorPos = anchor->mapTo(host, anchorRect.topLeft());
+  int x = qBound(0, anchorPos.x(), qMax(0, host->width() - pop->width()));
+  int y = anchorPos.y() - pop->height() - 6;
+  if (y < 0) y = anchorPos.y() + anchorRect.height() + 6;
   pop->move(x, y);
   pop->show();
+  pop->raise();
+  return pop;
 }
 
 inline QPalette paletteWithColor(const QColor &color)
@@ -375,18 +376,19 @@ inline QPalette paletteWithColor(const QColor &color)
 }
 
 
-QRect screenAvailable(const QPoint &globalPoint)
-{
-  const QScreen *screen = QGuiApplication::screenAt(globalPoint);
-  return screen ? screen->availableGeometry() : QRect(globalPoint, QSize(800, 600));
-}
-
 class PopoverCard : public QWidget {
 public:
   explicit PopoverCard(QWidget *parent = nullptr)
-      : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint)
+      : QWidget(parent, Qt::FramelessWindowHint)
   {
+    // Child of the top-level window (see SlashMenu): tool-window placement
+    // is compositor-controlled on Wayland and ignores move().
     setAttribute(Qt::WA_StyledBackground, false);
+    auto *shadow = new QGraphicsDropShadowEffect(this);
+    shadow->setBlurRadius(24);
+    shadow->setOffset(0, 6);
+    shadow->setColor(QColor(0, 0, 0, 110));
+    setGraphicsEffect(shadow);
     repaintOnThemeChange(this);
   }
 
@@ -853,6 +855,23 @@ void Composer::submit()
   if (raw.startsWith(QLatin1Char('/'))) {
     const QString command = raw.section(QLatin1Char(' '), 0, 0);
     const QString argument = raw.section(QLatin1Char(' '), 1).trimmed();
+    // /skill:<name> [text] (or /skill <name> [text]): MainWindow loads the
+    // skill body — immediately with the text, or as pending context for
+    // the next message when no text follows.
+    QString skillName;
+    QString skillArgument;
+    if (command.startsWith(QStringLiteral("/skill:"))) {
+      skillName = command.mid(7);
+      skillArgument = argument;
+    } else if (command == QStringLiteral("/skill") && !argument.isEmpty()) {
+      skillName = argument.section(QLatin1Char(' '), 0, 0);
+      skillArgument = argument.section(QLatin1Char(' '), 1).trimmed();
+    }
+    if (!skillName.isEmpty()) {
+      clear();
+      emit skillRequested(skillName, skillArgument);
+      return;
+    }
     // Local commands stay composer-local (previously handled at selection
     // time in applyCommand): /model opens this composer's picker, mode
     // commands flip this composer's mode switch like the segment buttons.
@@ -872,6 +891,12 @@ void Composer::submit()
     return;
   }
   QString content = raw;
+  if (!pendingSkillBody_.isEmpty()) {
+    content = QStringLiteral("[Skill loaded: %1]\n\n%2\n\n---\n\n%3")
+                  .arg(pendingSkillName_, pendingSkillBody_, content);
+    pendingSkillName_.clear();
+    pendingSkillBody_.clear();
+  }
   QJsonArray files;
   for (const QJsonValue &value : attachments_) {
     const QJsonObject attachment = value.toObject();
@@ -1288,7 +1313,9 @@ void Composer::updateStats(const ComposerStats &stats)
                                  ? qint64(stats.lastUsage.value(QStringLiteral("outputTokens")).toDouble())
                                  : stats.liveTokens)},
       };
-      showStatPopover(pill, QStringLiteral("Speed"), rows);
+      if (statPopover_) { statPopover_->deleteLater(); statPopover_ = nullptr; }
+      statPopover_ = showStatPopover(pill, QStringLiteral("Speed"), rows);
+      trackPopover(statPopover_);
     });
     layout->addWidget(pill);
   }
@@ -1308,7 +1335,9 @@ void Composer::updateStats(const ComposerStats &stats)
           {QStringLiteral("Total"), formatExactTokens(usageTotal)},
       };
       Q_UNUSED(stats);
-      showStatPopover(pill, QStringLiteral("Token usage"), rows);
+      if (statPopover_) { statPopover_->deleteLater(); statPopover_ = nullptr; }
+      statPopover_ = showStatPopover(pill, QStringLiteral("Token usage"), rows);
+      trackPopover(statPopover_);
     });
     layout->addWidget(pill);
   }
@@ -1342,6 +1371,10 @@ void Composer::hidePopovers()
     modelPopover_->deleteLater();
     modelPopover_ = nullptr;
   }
+  if (statPopover_) {
+    statPopover_->deleteLater();
+    statPopover_ = nullptr;
+  }
   if (QWidget *top = window()) top->removeEventFilter(this);
 }
 
@@ -1369,7 +1402,8 @@ bool Composer::eventFilter(QObject *watched, QEvent *event)
       }
     }
   }
-  QWidget *open = accessPopover_ ? accessPopover_ : modelPopover_;
+  QWidget *open = accessPopover_ ? accessPopover_
+                                 : (modelPopover_ ? modelPopover_ : statPopover_);
   if (open && watched == window()) {
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
       hidePopovers();
@@ -1396,7 +1430,7 @@ void Composer::showAccessPopover()
     hidePopovers();
     return;
   }
-  auto *card = new PopoverCard(this);
+  auto *card = new PopoverCard(window() ? window() : this);
   accessPopover_ = card;
   trackPopover(card);
   card->setFixedWidth(248);
@@ -1478,11 +1512,11 @@ void Composer::showAccessPopover()
   layout->addWidget(manage);
 
   card->adjustSize();
-  const QPoint anchor = accessChip_->mapToGlobal(QPoint(0, 0));
-  const QRect avail = screenAvailable(anchor);
-  const int x = qBound(avail.left() + 4, anchor.x(), qMax(avail.left() + 4, avail.right() - card->width() - 4));
+  QWidget *host = window() ? window() : this;
+  const QPoint anchor = accessChip_->mapTo(host, QPoint(0, 0));
+  const int x = qBound(4, anchor.x(), qMax(4, host->width() - card->width() - 4));
   int y = anchor.y() - card->height() - 6;
-  if (y < avail.top()) y = anchor.y() + accessChip_->height() + 6;
+  if (y < 4) y = anchor.y() + accessChip_->height() + 6;
   card->move(x, y);
   card->show();
   card->raise();
@@ -1548,7 +1582,7 @@ void Composer::showModelPopover()
   }
   emit modelPickerOpened();
 
-  auto *card = new PopoverCard(this);
+  auto *card = new PopoverCard(window() ? window() : this);
   modelPopover_ = card;
   trackPopover(card);
   card->setFixedWidth(qMin(560, qMax(320, width() - 16)));
@@ -1941,11 +1975,11 @@ void Composer::showModelPopover()
   (*renderReasoning)();
 
   card->adjustSize();
-  const QPoint chipGlobal = modelChip_->mapToGlobal(QPoint(0, 0));
-  const QRect avail = screenAvailable(chipGlobal);
-  const int x = qBound(avail.left() + 4, chipGlobal.x(), qMax(avail.left() + 4, avail.right() - card->width() - 4));
-  int y = chipGlobal.y() - card->height() - 6;
-  if (y < avail.top()) y = chipGlobal.y() + modelChip_->height() + 6;
+  QWidget *host = window() ? window() : this;
+  const QPoint anchorPos = modelChip_->mapTo(host, QPoint(0, 0));
+  const int x = qBound(4, anchorPos.x(), qMax(4, host->width() - card->width() - 4));
+  int y = anchorPos.y() - card->height() - 6;
+  if (y < 4) y = anchorPos.y() + modelChip_->height() + 6;
   card->move(x, y);
   card->show();
   card->raise();
@@ -1998,7 +2032,7 @@ void Composer::updateSlashMenu()
   }
   const QString query = text.mid(1).toLower();
   // composer.js SLASH_COMMANDS, in the same order.
-  const QVector<SlashMenu::Entry> all{
+  QVector<SlashMenu::Entry> all{
       {QStringLiteral("/model"), QStringLiteral("Switch the model for this task")},
       {QStringLiteral("/agent"), QStringLiteral("Agent mode: explore, edit files and run commands")},
       {QStringLiteral("/plan"), QStringLiteral("Plan mode: explore read-only, then approve the plan")},
@@ -2017,10 +2051,15 @@ void Composer::updateSlashMenu()
       {QStringLiteral("/theme"), QStringLiteral("Switch light or dark theme")},
       {QStringLiteral("/usage"), QStringLiteral("Open the usage dashboard")},
       {QStringLiteral("/help"), QStringLiteral("List the available commands")},
+      {QStringLiteral("/review"), QStringLiteral("Review changes, read-only: /review [uncommitted|staged|branch]")},
   };
+  for (const auto &skill : slashSkills_) {
+    all.append(SlashMenu::Entry{QStringLiteral("/skill:") + skill.first,
+                                skill.second.isEmpty() ? QStringLiteral("Load this skill") : skill.second});
+  }
   QVector<SlashMenu::Entry> filtered;
   for (const SlashMenu::Entry &entry : all) {
-    if (entry.command.mid(1).toLower().startsWith(query) || entry.description.toLower().contains(query)) {
+    if (entry.command.mid(1).toLower().contains(query) || entry.description.toLower().contains(query)) {
       filtered.append(entry);
     }
   }
@@ -2049,9 +2088,23 @@ void Composer::updateSlashMenu()
 void Composer::hideEvent(QHideEvent *event)
 {
   QWidget::hideEvent(event);
-  // The slash menu is a child of the top-level window, so it would outlive
-  // a view switch (home <-> task) unless hidden with the composer.
+  // The slash menu and popovers are children of the top-level window, so
+  // they would outlive a view switch (home <-> task) unless hidden with
+  // the composer.
   if (slash_) slash_->hide();
+  hidePopovers();
+}
+
+void Composer::setSlashSkills(const QVector<QPair<QString, QString>> &skills)
+{
+  slashSkills_ = skills;
+  if (slash_ && slash_->isVisible()) updateSlashMenu();
+}
+
+void Composer::setPendingSkill(const QString &name, const QString &body)
+{
+  pendingSkillName_ = name;
+  pendingSkillBody_ = body;
 }
 
 void Composer::fillCommand(const QString &command)
