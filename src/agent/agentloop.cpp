@@ -3124,6 +3124,16 @@ QString AgentLoop::systemPrompt(const Session &session) const
         "You are in Plan mode: read-only exploration only. Use todo_write to record the plan steps, "
         "then exit_plan with the full markdown plan when ready. Do not edit files or run mutating commands."));
   }
+  const QString btwContext = session.extra.value(QStringLiteral("btwContext")).toString();
+  if (!btwContext.isEmpty()) {
+    // /btw side question: answer about the parent task from the snapshot
+    // below; this conversation is separate from the parent task's history.
+    lines.append(QStringLiteral(
+                     "You are answering a /btw side question about a parent task that is running "
+                     "separately. Answer concisely from the parent context below (and read-only "
+                     "tools if needed); do not act on the parent task itself.\nParent context:\n")
+                 + btwContext);
+  }
   const QString wsRoot =
       session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
   {
