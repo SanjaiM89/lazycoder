@@ -10,6 +10,7 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QMutex>
 #include <QProcessEnvironment>
 #include <QString>
 
@@ -48,7 +49,12 @@ struct FsObservation {
   bool present = false;
   QString version;
 };
-using FsObservations = QHash<QString, FsObservation>; // canonical path -> observation
+// Mutex-guarded (parallel read-only tool dispatch records observations
+// from worker threads concurrently).
+struct FsObservations {
+  QMutex mutex;
+  QHash<QString, FsObservation> entries; // canonical path -> observation
+};
 
 class BackgroundProcessManager;
 

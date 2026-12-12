@@ -4,6 +4,7 @@
 
 #include <QtTest>
 #include <QTemporaryDir>
+#include <QtConcurrent>
 #include <QDir>
 
 using namespace lazycoder;
@@ -213,6 +214,30 @@ private slots:
     QVERIFY(edited.output.contains(QStringLiteral("[diagnostics for fmt.txt]")));
     QVERIFY(edited.output.contains(QStringLiteral("bad thing")));
     QVERIFY(!edited.output.contains(QStringLiteral("irrelevant")));
+  }
+
+  void parallelReadObservationsAreThreadSafe()
+  {
+    // Parallel read-only dispatch records fs observations from worker
+    // threads concurrently against one shared store: must not race/crash
+    // and must record every file.
+    auto observations = std::make_shared<FsObservations>();
+    context.observations = observations;
+    context.readBeforeEdit = true;
+    QVector<QFuture<ToolResult>> futures;
+    for (int i = 0; i < 8; ++i) {
+      const QString name = QStringLiteral("par%1.txt").arg(i);
+      write(name, QStringLiteral("content %1").arg(i));
+      const ToolContext ctx = context;
+      futures.append(QtConcurrent::run([ctx, name] {
+        return ToolRegistry(ctx).execute(QStringLiteral("read_file"),
+                                         {{QStringLiteral("path"), name}});
+      }));
+    }
+    for (QFuture<ToolResult> &future : futures) {
+      QVERIFY2(future.result().ok, qPrintable(future.result().output));
+    }
+    QCOMPARE(observations->entries.size(), 8);
   }
 
   void memoryToolsLifecycle()
