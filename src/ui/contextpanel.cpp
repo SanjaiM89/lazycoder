@@ -173,7 +173,7 @@ public:
   explicit DockerRow(const DockerContainer &container, QWidget *parent = nullptr)
       : QWidget(parent), container_(container)
   {
-    setFixedHeight(46);
+    setFixedHeight(56);
     setAttribute(Qt::WA_Hover);
     setToolTip(container.name);
 
@@ -223,32 +223,45 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
-    }
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(container_.running ? t.success : t.textMuted);
-    painter.drawEllipse(QPointF(9, 15), 3, 3);
+    // Card surface: subtle at rest, hover wash + accent border on hover.
+    painter.setPen(QPen(underMouse() ? t.alpha(t.accent, 0.45) : t.borderTertiary, 1));
+    painter.setBrush(underMouse() ? t.bgHover : t.bgSubtle);
+    painter.drawRoundedRect(rect().adjusted(0.5, 1.5, -0.5, -1.5), 8, 8);
 
-    const QFont nameFont = uiFont(11.5, QFont::Medium);
+    if (container_.running) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.success);
+      painter.drawEllipse(QPointF(11, 17), 3.5, 3.5);
+    } else {
+      painter.setPen(QPen(t.textMuted, 1.4));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawEllipse(QPointF(11, 17), 3.5, 3.5);
+    }
+
+    const QFont nameFont = uiFont(12, QFont::Medium);
     painter.setFont(nameFont);
     painter.setPen(t.textPrimary);
     const int actionsWidth = 5 * 24;
-    const QRectF nameRect(18, 6, width() - 18 - actionsWidth - 8, 16);
+    const QRectF nameRect(20, 8, width() - 20 - actionsWidth - 8, 18);
     painter.drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft,
                      QFontMetrics(nameFont).elidedText(container_.name, Qt::ElideRight, int(nameRect.width())));
 
+    // State pill tinted by status: green running, amber created/paused,
+    // neutral stopped.
     const QFont pillFont = uiFont(8.5, QFont::DemiBold);
     const QString state = container_.state.toUpper();
     const int pillWidth = QFontMetrics(pillFont).horizontalAdvance(state) + 12;
-    const QRectF pill(width() - actionsWidth - pillWidth - 8, 8, pillWidth, 13);
-    painter.setBrush(t.fillSecondary);
+    const QRectF pill(width() - actionsWidth - pillWidth - 8, 10, pillWidth, 15);
+    const bool warningState = container_.state == QStringLiteral("created")
+        || container_.state == QStringLiteral("paused");
+    const QColor pillColor = container_.running ? t.success
+                             : warningState     ? t.warning
+                                                : t.textTertiary;
     painter.setPen(Qt::NoPen);
-    painter.drawRoundedRect(pill, 6, 6);
+    painter.setBrush(t.alpha(pillColor, 0.16));
+    painter.drawRoundedRect(pill, 7, 7);
     painter.setFont(pillFont);
-    painter.setPen(t.textTertiary);
+    painter.setPen(pillColor);
     painter.drawText(pill, Qt::AlignCenter, state);
 
     painter.setFont(codeFont(9.5));
@@ -256,8 +269,8 @@ protected:
     const QString sub = container_.image + (container_.ports.isEmpty()
         ? QString()
         : QStringLiteral(" · ") + container_.ports.join(QLatin1Char(' ')));
-    painter.drawText(QRectF(18, 24, width() - 26, 14), Qt::AlignVCenter | Qt::AlignLeft,
-                     QFontMetrics(codeFont(9.5)).elidedText(sub, Qt::ElideRight, width() - 26));
+    painter.drawText(QRectF(20, 30, width() - 28, 15), Qt::AlignVCenter | Qt::AlignLeft,
+                     QFontMetrics(codeFont(9.5)).elidedText(sub, Qt::ElideRight, width() - 28));
   }
 
   void enterEvent(QEnterEvent *) override
@@ -275,7 +288,7 @@ private:
   {
     int x = width() - 8 - 5 * 24;
     for (auto *button : buttons_) {
-      button->move(x, 12);
+      button->move(x, 17);
       x += 24;
     }
   }
@@ -673,7 +686,7 @@ void ContextPanel::buildDockerBody(Tab &tab)
   auto *containersHost = new QWidget;
   containersLayout_ = new QVBoxLayout(containersHost);
   containersLayout_->setContentsMargins(0, 0, 0, 0);
-  containersLayout_->setSpacing(1);
+  containersLayout_->setSpacing(6);
   body_->insertWidget(body_->count() - 1, containersHost);
 
   volumesLabel_ = addSectionTitle(QStringLiteral("Volumes"));

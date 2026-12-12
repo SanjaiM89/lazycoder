@@ -2,6 +2,10 @@
 
 #include <QtTest>
 #include <QAbstractButton>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QImage>
+#include <QPainter>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -305,6 +309,57 @@ private slots:
     QCOMPARE(effortValuesFromModelObject(QJsonObject{{QStringLiteral("reasoning_efforts"),
                                                       QJsonArray{QStringLiteral("low"), QStringLiteral("high")}}}),
              (QStringList{QStringLiteral("low"), QStringLiteral("high")}));
+  }
+  // T3-style pasted images: a thumbnail card (not a filename pill) whose
+  // overlapping badge removes the attachment.
+  void pastedImageShowsThumbnail()
+  {
+    QImage image(200, 120, QImage::Format_RGB32);
+    image.fill(QColor(QStringLiteral("#8b5cf6")));
+    QPainter painter(&image);
+    painter.fillRect(QRect(20, 20, 80, 60), QColor(QStringLiteral("#22d3ee")));
+    painter.end();
+    QGuiApplication::clipboard()->setImage(image);
+
+    Composer composer;
+    composer.resize(700, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    QPlainTextEdit *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input);
+    composer.setText(QStringLiteral("explain this"));
+    input->setFocus();
+    input->moveCursor(QTextCursor::End);
+    QTest::keyClick(input, Qt::Key_V, Qt::ControlModifier);
+    QTest::qWait(150);
+    // T3-style linking: an inline context token lands in the prompt text at
+    // the cursor so the agent knows which image the words refer to.
+    QVERIFY(input->toPlainText().contains(QStringLiteral("explain this")));
+    QVERIFY(input->toPlainText().contains(QStringLiteral("[pasted-image")));
+    QVERIFY(input->toPlainText().contains(QStringLiteral("](lazycoder-context://v1/image/")));
+
+    const auto thumbs = [&composer] {
+      QWidgetList found;
+      for (QWidget *widget : composer.findChildren<QWidget *>()) {
+        if (widget->toolTip().contains(QStringLiteral("pasted-image")) && widget->height() >= 60)
+          found.append(widget);
+      }
+      return found;
+    };
+    QCOMPARE(thumbs().size(), 1);
+    composer.grab().save(QStringLiteral("/tmp/opencode/composer-pasted-image.png"));
+
+    QAbstractButton *badge = nullptr;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Remove attachment")) badge = button;
+    }
+    QVERIFY(badge);
+    QTest::mouseClick(badge, Qt::LeftButton);
+    QTest::qWait(120);
+    QCOMPARE(thumbs().size(), 0);
+    // Removing the attachment removes its inline token too.
+    QVERIFY(!input->toPlainText().contains(QStringLiteral("lazycoder-context://")));
+    QVERIFY(input->toPlainText().contains(QStringLiteral("explain this")));
   }
 };
 

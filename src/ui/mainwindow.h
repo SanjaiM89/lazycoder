@@ -26,6 +26,7 @@ namespace lazycoder {
 
 class Composer;
 class ContextPanel;
+class DockerPanel;
 class Dock;
 class HomeView;
 class IconButton;
@@ -278,6 +279,9 @@ private:
   QLabel *goalObjective_ = nullptr;
   IconButton *goalToggle_ = nullptr;
   ContextPanel *context_ = nullptr;
+  DockerPanel *dockerPanel_ = nullptr;
+  QWidget *contextHandle_ = nullptr;
+  QWidget *previewHandle_ = nullptr;
   ToastHost *toasts_ = nullptr;
   QWidget *boot_ = nullptr;
   QWidget *statusBar_ = nullptr;
@@ -323,6 +327,7 @@ private:
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
   QHash<QString, int> agentPreviewTabs_;
+  QHash<QString, QHash<QString, QString>> agentPreviewRefs_;
   int agentPreviewCounter_ = 0;
   Updater *updater_ = nullptr;
   McpManager *mcp_ = nullptr;

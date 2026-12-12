@@ -1,3 +1,4 @@
+#include "core/theme.h"
 #include "ui/threadview.h"
 
 #include <QtTest>
@@ -143,6 +144,22 @@ private slots:
     const QPixmap shot = view.grab();
     QVERIFY(!shot.isNull());
     shot.save(QStringLiteral("/tmp/opencode/thread-fixture.png"));
+
+    // Light quantum theme: no dark fill spots (chips/pills/buttons that
+    // used the dark fillSecondary in light mode). Fresh view constructed
+    // under the light theme, like a launch with quantum-light saved.
+    ThemeManager::instance().setTheme(QStringLiteral("quantum-light"));
+    {
+      ThreadView lightView;
+      lightView.resize(900, 1000);
+      lightView.setSession(richSession());
+      lightView.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&lightView));
+      const QPixmap lightShot = lightView.grab();
+      QVERIFY(!lightShot.isNull());
+      lightShot.save(QStringLiteral("/tmp/opencode/thread-light-fixture.png"));
+    }
+    ThemeManager::instance().setTheme(QStringLiteral("quantum-dark"));
   }
 
   // The stylesheet hover wash on finished-row heads must actually paint
@@ -226,6 +243,57 @@ private slots:
     QVERIFY(sawTransparent);
     QVERIFY(!QPixmap(QStringLiteral(":/resources/app.png")).isNull());
     QVERIFY(!QPixmap(QStringLiteral(":/resources/qoder-mark.png")).isNull());
+  }
+
+  // Finished command calls render the terminal panel: chrome header with
+  // status chip + copy action, split prompt lines, inset output.
+  void finishedTerminalPanel()
+  {
+    ToolCall call;
+    call.id = QStringLiteral("call_ls");
+    call.name = QStringLiteral("bash");
+    call.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("ls src")}};
+    call.output = QStringLiteral("main.cpp\nthreadview.cpp\n");
+    call.status = QStringLiteral("done");
+
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message assistant;
+    assistant.id = QStringLiteral("m1");
+    assistant.role = QStringLiteral("assistant");
+    assistant.content = QStringLiteral("Done.");
+    assistant.toolCalls = {call};
+    session.messages = {assistant};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QWidget *card = nullptr;
+    for (QWidget *widget : view.findChildren<QWidget *>()) {
+      if (widget->property("toolCallId").toString() == call.id) card = widget;
+    }
+    QVERIFY(card);
+    QWidget *head = card;
+    for (QObject *child : card->children()) {
+      if (auto *childWidget = qobject_cast<QWidget *>(child)) {
+        if (childWidget->height() >= 20 && childWidget->height() <= 32 && childWidget->width() > 0) {
+          head = childWidget;
+          break;
+        }
+      }
+    }
+    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(head->width() / 2, head->height() / 2));
+    QTest::qWait(150);
+
+    bool sawCopyButton = false;
+    for (const QAbstractButton *button : view.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Copy command and output") && button->isVisible()) sawCopyButton = true;
+    }
+    QVERIFY(sawCopyButton);
+    view.grab().save(QStringLiteral("/tmp/opencode/terminal-finished.png"));
   }
 
   void partsRoundTripThroughJson()
