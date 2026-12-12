@@ -200,7 +200,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     QTextCharFormat copyFormat;
     copyFormat.setFont(codeFont(9.5));
     copyFormat.setForeground(theme_.textSecondary);
-    copyFormat.setBackground(theme_.fillTertiary);
+    copyFormat.setBackground(theme_.dark ? theme_.fillTertiary : theme_.bgMuted);
     cursor.insertText(QStringLiteral("\t"));
     cursor.insertText(QStringLiteral(" Copy "), copyFormat);
 

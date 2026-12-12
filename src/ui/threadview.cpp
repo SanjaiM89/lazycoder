@@ -506,6 +506,10 @@ QLabel *makeTextLabel(const QString &text, double size, const QColor &color, QWi
   label->setFont(uiFont(size, weight));
   QPalette palette;
   palette.setColor(QPalette::WindowText, color);
+  // Labels nested in buttons (diff summary row) draw with the Text role
+  // inherited from the button palette - set both so they match everywhere.
+  palette.setColor(QPalette::Text, color);
+  palette.setColor(QPalette::ButtonText, color);
   label->setPalette(palette);
   return label;
 }
@@ -609,7 +613,8 @@ protected:
       painter.setPen(underMouse() ? t.textPrimary : t.accent);
     } else {
       painter.setPen(QPen(t.border, 1));
-      painter.setBrush(underMouse() ? t.fillSecondary : t.alpha(t.fillSecondary, 0.35));
+      painter.setBrush(underMouse() ? (t.dark ? t.fillSecondary : t.bgActive)
+                                    : (t.dark ? t.alpha(t.fillSecondary, 0.35) : t.alpha(t.bgMuted, 0.75)));
       painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
       painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
     }
@@ -652,6 +657,24 @@ private:
   QColor bg_;
   int radius_ = 5;
 };
+
+// Rounded-corner pixmap with a hairline border (sent-message image thumbs).
+QPixmap roundedPixmap(const QPixmap &source, int radius)
+{
+  QPixmap out(source.size());
+  out.fill(Qt::transparent);
+  QPainter painter(&out);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  QPainterPath clip;
+  clip.addRoundedRect(QRectF(0.5, 0.5, source.width() - 1, source.height() - 1), radius, radius);
+  painter.setClipPath(clip);
+  painter.drawPixmap(0, 0, source);
+  painter.setClipPath(clip);
+  painter.setPen(QPen(theme().border, 1));
+  painter.setBrush(Qt::NoBrush);
+  painter.drawRoundedRect(QRectF(0.5, 0.5, source.width() - 1, source.height() - 1), radius, radius);
+  return out;
+}
 
 // Small tinted pill for +N / -N diff stats ("stat chips" in the changes
 // card head, file rows and diff summary rows).
@@ -712,10 +735,45 @@ int plainTextContentHeight(const QPlainTextEdit *edit)
   return int(qCeil(visualLines * lineH));
 }
 
+// JSON syntax tint for the Arguments body: keys violet, strings green,
+// numbers amber, punctuation muted.
+class JsonHighlighter : public QSyntaxHighlighter {
+public:
+  explicit JsonHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {}
+
+protected:
+  void highlightBlock(const QString &text) override
+  {
+    const Theme &t = theme();
+    static const QRegularExpression token(
+        QStringLiteral("\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\\s*:|\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|\\b(?:true|false|null)\\b|[{}\\[\\]:,]"));
+    for (auto it = token.globalMatch(text); it.hasNext();) {
+      const QRegularExpressionMatch match = it.next();
+      const QString tokenText = match.captured();
+      QTextCharFormat format;
+      if (tokenText.endsWith(QLatin1Char(':'))) {
+        format.setForeground(t.accent);
+        format.setFontWeight(QFont::DemiBold);
+      } else if (tokenText.startsWith(QLatin1Char('"'))) {
+        format.setForeground(t.success);
+      } else if (tokenText.startsWith(QLatin1Char('t')) || tokenText.startsWith(QLatin1Char('f'))
+                 || tokenText.startsWith(QLatin1Char('n'))) {
+        format.setForeground(t.warning);
+      } else if ((!tokenText.isEmpty() && tokenText.at(0).isDigit()) || tokenText.startsWith(QLatin1Char('-'))) {
+        format.setForeground(t.warning);
+      } else {
+        format.setForeground(t.textTertiary);
+      }
+      setFormat(int(match.capturedStart()), int(match.capturedLength()), format);
+    }
+  }
+};
+
 // Read-only mono view for diff/details bodies, capped height.
 class ToolBodyView : public QPlainTextEdit {
 public:
-  explicit ToolBodyView(bool highlight, QWidget *parent = nullptr) : QPlainTextEdit(parent)
+  // mode: 0 plain, 1 diff tinting, 2 JSON tinting.
+  explicit ToolBodyView(int mode, QWidget *parent = nullptr) : QPlainTextEdit(parent)
   {
     setReadOnly(true);
     setFrameShape(QFrame::NoFrame);
@@ -729,7 +787,8 @@ public:
     palette.setColor(QPalette::Text, theme().textSecondary);
     palette.setColor(QPalette::Highlight, theme().selection);
     setPalette(palette);
-    if (highlight) new ToolDiffHighlighter(document());
+    if (mode == 1) new ToolDiffHighlighter(document());
+    else if (mode == 2) new JsonHighlighter(document());
   }
 
   void setMaxHeight(int maxHeight) { maxHeight_ = maxHeight; }
@@ -776,12 +835,80 @@ QString commandPromptText(const ToolCall &call)
   return text;
 }
 
-// Terminal-style inset panel for command output: prompt line over the
-// output body, so it reads as a terminal session, not loose text.
+// Terminal window dots (red/yellow/green) for the command panel header.
+class TrafficDots : public QWidget {
+public:
+  explicit TrafficDots(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedSize(36, 10);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QColor colors[3] = {t.alpha(t.danger, 0.85), t.alpha(t.warning, 0.85),
+                              t.alpha(t.success, 0.85)};
+    for (int i = 0; i < 3; ++i) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(colors[i]);
+      painter.drawEllipse(QRectF(2 + i * 12, 2, 6, 6));
+    }
+  }
+};
+
+// Terminal-style inset panel for command output: chrome header (dots,
+// status, copy), prompt line over the output body on a dark inset, with a
+// status accent bar on the left edge (violet running, green done, red failed).
 class TerminalPanel : public QWidget {
 public:
   explicit TerminalPanel(bool failed, QWidget *parent = nullptr)
       : QWidget(parent), failed_(failed)
+  {
+    setAutoFillBackground(false);
+    repaintOnThemeChange(this);
+  }
+
+  void setAccent(const QColor &color)
+  {
+    accent_ = color;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setBrush(t.codeBg);
+    painter.setPen(QPen(failed_ ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    if (accent_.isValid()) {
+      painter.save();
+      QPainterPath clip;
+      clip.addRoundedRect(QRectF(rect()), 9, 9);
+      painter.setClipPath(clip);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(accent_);
+      painter.drawRoundedRect(QRectF(0, 6, 3, height() - 12), 1.5, 1.5);
+      painter.restore();
+    }
+  }
+
+private:
+  bool failed_ = false;
+  QColor accent_;
+};
+
+// Plain inset card behind Arguments/Output detail bodies.
+class DetailPanel : public QWidget {
+public:
+  explicit DetailPanel(QWidget *parent = nullptr) : QWidget(parent)
   {
     setAutoFillBackground(false);
     repaintOnThemeChange(this);
@@ -793,14 +920,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setBrush(t.bgSubtle);
-    painter.setPen(QPen(failed_ ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
+    painter.setBrush(t.codeBg);
+    painter.setPen(QPen(t.borderTertiary, 1));
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
   }
-
-private:
-  bool failed_ = false;
 };
+
 
 
 
@@ -888,7 +1013,7 @@ public:
       summaryLayout->addWidget(makeStatChip(QStringLiteral("-%1").arg(stats.second),
                                             theme().danger, theme().alpha(theme().danger, 0.14), summary));
       sectionLayout->addWidget(summary);
-      auto *body = new ToolBodyView(true, section);
+      auto *body = new ToolBodyView(1, section);
       QStringList lines = unifiedDiff(before, after, 2);
       if (lines.size() > 60) lines = lines.mid(0, 60);
       body->setLines(lines);
@@ -919,36 +1044,96 @@ public:
       auto *bodyLayout = new QVBoxLayout(bodyHost);
       bodyLayout->setContentsMargins(0, 0, 0, 0);
       bodyLayout->setSpacing(2);
-      const auto addDetail = [&bodyLayout, bodyHost, &call](const QString &label, const QString &text) {
-        bodyLayout->addWidget(makeTextLabel(label, 9.5, theme().textTertiary, bodyHost, QFont::DemiBold));
-        auto *view = new ToolBodyView(false, bodyHost);
+      const auto addDetail = [&bodyLayout, bodyHost, &call](const QString &label, const QString &text, int mode) {
+        bodyLayout->addWidget(makeTextLabel(label.toUpper(), 10, theme().textTertiary, bodyHost, QFont::DemiBold));
+        auto *panel = new DetailPanel(bodyHost);
+        auto *panelLayout = new QVBoxLayout(panel);
+        panelLayout->setContentsMargins(8, 6, 8, 6);
+        panelLayout->setSpacing(0);
+        auto *view = new ToolBodyView(mode, panel);
         // Command output shows in full; other bodies keep the 256px cap.
         if (toolActionKind(call.name) == ToolAction::Command) view->setMaxHeight(100000);
         view->setLines(text.split(QLatin1Char('\n')));
-        bodyLayout->addWidget(view);
+        panelLayout->addWidget(view);
+        bodyLayout->addWidget(panel);
       };
       const QString promptText = commandPromptText(call);
       if (!promptText.isEmpty()) {
         // Command calls render as a terminal panel (prompt + output)
         // instead of Arguments/Output dumps.
         auto *panel = new TerminalPanel(failed, bodyHost);
+        const bool running = call.status == QStringLiteral("running");
+        panel->setAccent(running ? theme().primary : (failed ? theme().danger : theme().success));
         auto *panelLayout = new QVBoxLayout(panel);
-        panelLayout->setContentsMargins(10, 7, 10, 7);
-        panelLayout->setSpacing(4);
-        auto *prompt = makeTextLabel(promptText, 11, theme().textPrimary, panel);
-        prompt->setFont(codeFont(11));
+        panelLayout->setContentsMargins(14, 10, 12, 10);
+        panelLayout->setSpacing(6);
+
+        // Chrome header: window dots, title, status chip, copy action.
+        auto *headRow = new QWidget(panel);
+        auto *headLayout = new QHBoxLayout(headRow);
+        headLayout->setContentsMargins(0, 0, 0, 0);
+        headLayout->setSpacing(8);
+        headLayout->addWidget(new TrafficDots(headRow), 0, Qt::AlignVCenter);
+        headLayout->addWidget(makeTextLabel(QStringLiteral("Terminal"), 10, theme().textTertiary,
+                                            headRow, QFont::DemiBold), 0, Qt::AlignVCenter);
+        headLayout->addStretch(1);
+        QString statusText = running ? QStringLiteral("Running") : QStringLiteral("Done");
+        QColor statusColor = running ? theme().primary : theme().success;
+        if (failed) {
+          statusText = QStringLiteral("Failed");
+          statusColor = theme().danger;
+        }
+        static const QRegularExpression exitRe(QStringLiteral("exit=(\\d+)"));
+        auto exitMatch = exitRe.globalMatch(outputText);
+        QRegularExpressionMatch lastExit;
+        while (exitMatch.hasNext()) lastExit = exitMatch.next();
+        if (!running && lastExit.hasMatch()) {
+          const int code = lastExit.captured(1).toInt();
+          statusText = QStringLiteral("Exit %1").arg(code);
+          statusColor = code == 0 ? theme().success : theme().danger;
+        }
+        headLayout->addWidget(makeStatChip(statusText, statusColor,
+                                           theme().alpha(statusColor, 0.15), headRow), 0, Qt::AlignVCenter);
+        auto *copyButton = new IconButton(QStringLiteral("copy"), 12, headRow);
+        copyButton->setFixedSize(22, 22);
+        copyButton->setRadius(6);
+        copyButton->setToolTip(QStringLiteral("Copy command and output"));
+        connect(copyButton, &QAbstractButton::clicked, panel, [copyButton, promptText, outputText] {
+          const QString text = outputText.isEmpty() ? promptText : promptText + QLatin1Char('\n') + outputText;
+          QGuiApplication::clipboard()->setText(text);
+          copyButton->setIconName(QStringLiteral("check"));
+          QTimer::singleShot(1200, copyButton, [copyButton] {
+            copyButton->setIconName(QStringLiteral("copy"));
+          });
+        });
+        headLayout->addWidget(copyButton, 0, Qt::AlignVCenter);
+        panelLayout->addWidget(headRow);
+
+        // Prompt lines: optional muted `cd` line, then the command itself.
+        const QStringList promptLines = promptText.split(QLatin1Char('\n'));
+        QString commandText = promptText;
+        if (promptLines.size() > 1 && promptLines.first().startsWith(QStringLiteral("$ cd"))) {
+          auto *cdLine = makeTextLabel(promptLines.first(), 11, theme().textTertiary, panel);
+          cdLine->setFont(codeFont(11));
+          cdLine->setTextInteractionFlags(Qt::TextSelectableByMouse);
+          panelLayout->addWidget(cdLine);
+          commandText = promptLines.mid(1).join(QLatin1Char('\n'));
+        }
+        auto *prompt = makeTextLabel(commandText, 11.5, theme().textPrimary, panel, QFont::DemiBold);
+        prompt->setFont(codeFont(11.5));
         prompt->setWordWrap(true);
         prompt->setTextInteractionFlags(Qt::TextSelectableByMouse);
         prompt->setToolTip(promptText);
         panelLayout->addWidget(prompt);
-        auto *view = new ToolBodyView(false, panel);
+
+        auto *view = new ToolBodyView(0, panel);
         view->setMaxHeight(100000); // command output shows in full
         view->setLines(outputText.split(QLatin1Char('\n')));
         panelLayout->addWidget(view);
         bodyLayout->addWidget(panel);
       } else {
-        if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText);
-        if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText);
+        if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText, 2);
+        if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText, 0);
       }
       bodyHost->hide();
       sectionLayout->addWidget(bodyHost);
@@ -1347,7 +1532,7 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
-    painter.setBrush(underMouse() ? t.bgHover : t.alpha(t.fillSecondary, 0.55));
+    painter.setBrush(underMouse() ? t.bgHover : (t.dark ? t.alpha(t.fillSecondary, 0.55) : t.alpha(t.bgMuted, 0.85)));
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
     paintIcon(painter, QStringLiteral("brackets"), QRectF(9, 6.5, 11, 11), t.textTertiary, 1.5);
     painter.setFont(uiFont(11, QFont::Medium));
@@ -1668,7 +1853,14 @@ public:
     auto *layout = new QVBoxLayout(box);
     layout->setContentsMargins(14, 11, 14, 11);
     layout->setSpacing(0);
-    auto *label = new QLabel(message.content, box);
+    // Inline attachment tokens render as accent name spans, not raw links.
+    QString display = message.content.toHtmlEscaped();
+    static const QRegularExpression tokenRe(
+        QStringLiteral("\\[([^\\]\\n]{1,80})\\]\\(lazycoder-context://v1/(?:image|file)/[a-z0-9_-]+\\)"));
+    display.replace(tokenRe, QStringLiteral("<span style=\"color:%1;font-weight:600\">\\1</span>")
+                                 .arg(theme().accent.name()));
+    auto *label = new QLabel(display, box);
+    label->setTextFormat(Qt::RichText);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     label->setFont(uiFont(13.5));
@@ -1693,7 +1885,8 @@ public:
           QPixmap pixmap;
           if (!pixmap.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) continue;
           auto *thumb = new QLabel(row);
-          thumb->setPixmap(pixmap.scaled(200, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+          thumb->setPixmap(roundedPixmap(
+              pixmap.scaled(240, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation), 10));
           rowLayout->addWidget(thumb);
           any = true;
           continue;

@@ -58,7 +58,7 @@ protected:
     const bool hot = underMouse() || isDown();
     if (hot) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.fillSecondary);
+      painter.setBrush(t.dark ? t.fillSecondary : t.bgActive);
       painter.drawRoundedRect(rect(), 6, 6);
     }
     paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),

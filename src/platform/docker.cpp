@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 
@@ -62,9 +63,15 @@ bool DockerService::volumeInProject(const QJsonObject &volume, const QString &wo
 
 QString DockerService::run(const QStringList &args, int timeoutMs, QString *error) const
 {
+  return runIn(root_, args, timeoutMs, error);
+}
+
+QString DockerService::runIn(const QString &dir, const QStringList &args, int timeoutMs, QString *error) const
+{
   QProcess process;
   process.setProgram(QStringLiteral("docker"));
   process.setArguments(args);
+  if (!dir.isEmpty() && QFileInfo(dir).isDir()) process.setWorkingDirectory(dir);
   process.setProcessChannelMode(QProcess::SeparateChannels);
   process.start();
   if (!process.waitForStarted(5000)) {
@@ -130,6 +137,10 @@ DockerSnapshot DockerService::list() const
         entry.status = entry.running ? QStringLiteral("Up") : entry.state;
         entry.project = labels.value(QStringLiteral("com.docker.compose.project")).toString();
         entry.service = labels.value(QStringLiteral("com.docker.compose.service")).toString();
+        const QString workingDir =
+            labels.value(QStringLiteral("com.docker.compose.project.working_dir")).toString();
+        if (!entry.project.isEmpty() && !workingDir.isEmpty())
+          snapshot.projectDirs.insert(entry.project, workingDir);
         entry.created = qint64(container.value(QStringLiteral("Created")).toVariant().toLongLong());
         if (!entry.project.isEmpty() && !projects.contains(entry.project)) projects << entry.project;
 
@@ -179,7 +190,110 @@ DockerSnapshot DockerService::list() const
       }
     }
   }
+  // Images used by this project's containers (or labelled with a project).
+  {
+    QString imageError;
+    const QString lines = run({QStringLiteral("image"), QStringLiteral("ls"), QStringLiteral("--format"),
+                               QStringLiteral("{{json .}}")},
+                              20000, &imageError);
+    if (imageError.isEmpty()) {
+      QSet<QString> used;
+      for (const DockerContainer &c : snapshot.containers) used.insert(c.image);
+      for (const QString &line : lines.split(QLatin1Char('\n'))) {
+        if (line.trimmed().isEmpty()) continue;
+        const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+        const QString repo = obj.value(QStringLiteral("Repository")).toString();
+        const QString tag = obj.value(QStringLiteral("Tag")).toString();
+        const QString full = tag == QStringLiteral("<none>") ? repo : repo + QLatin1Char(':') + tag;
+        QString project;
+        const QString labels = obj.value(QStringLiteral("Labels")).toString();
+        for (const QString &entry : labels.split(QLatin1Char(','))) {
+          const QStringList kv = entry.split(QLatin1Char('='));
+          if (kv.size() == 2 && kv.at(0) == QStringLiteral("com.docker.compose.project"))
+            project = kv.at(1);
+        }
+        const bool labelled = !project.isEmpty() && snapshot.projects.contains(project);
+        const bool inUse = used.contains(full) || used.contains(repo)
+            || (tag == QStringLiteral("latest") && used.contains(repo + QStringLiteral(":latest")));
+        if (!labelled && !inUse) continue;
+        if (project.isEmpty()) {
+          for (const DockerContainer &c : snapshot.containers) {
+            if (c.image == full || c.image == repo) project = c.project;
+          }
+        }
+        DockerImage image;
+        image.id = obj.value(QStringLiteral("ID")).toString().left(12);
+        image.repository = repo;
+        image.tag = tag;
+        image.size = obj.value(QStringLiteral("Size")).toString();
+        image.project = project;
+        snapshot.images.append(image);
+      }
+    }
+  }
+
+  // Networks belonging to this project's compose projects.
+  {
+    QString networkError;
+    const QString lines = run({QStringLiteral("network"), QStringLiteral("ls"), QStringLiteral("--format"),
+                               QStringLiteral("{{json .}}")},
+                              20000, &networkError);
+    if (networkError.isEmpty()) {
+      for (const QString &line : lines.split(QLatin1Char('\n'))) {
+        if (line.trimmed().isEmpty()) continue;
+        const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+        const QString name = obj.value(QStringLiteral("Name")).toString();
+        QString project;
+        const QString labels = obj.value(QStringLiteral("Labels")).toString();
+        for (const QString &entry : labels.split(QLatin1Char(','))) {
+          const QStringList kv = entry.split(QLatin1Char('='));
+          if (kv.size() == 2 && kv.at(0) == QStringLiteral("com.docker.compose.project"))
+            project = kv.at(1);
+        }
+        if (project.isEmpty()) {
+          for (const QString &candidate : snapshot.projects) {
+            if (name.startsWith(candidate + QLatin1Char('_'))) project = candidate;
+          }
+        }
+        if (project.isEmpty() || !snapshot.projects.contains(project)) continue;
+        DockerNetwork network;
+        network.id = obj.value(QStringLiteral("ID")).toString().left(12);
+        network.name = name;
+        network.driver = obj.value(QStringLiteral("Driver")).toString();
+        network.project = project;
+        snapshot.networks.append(network);
+      }
+    }
+  }
   return snapshot;
+}
+
+bool DockerService::composeAction(const QString &project, const QString &action, QString *error) const
+{
+  static const QStringList actions{QStringLiteral("up"), QStringLiteral("down"),
+                                   QStringLiteral("restart"), QStringLiteral("stop")};
+  if (!actions.contains(action)) {
+    if (error) *error = QStringLiteral("Unknown compose action");
+    return false;
+  }
+  if (!QRegularExpression(QStringLiteral("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")).match(project).hasMatch()) {
+    if (error) *error = QStringLiteral("Invalid compose project");
+    return false;
+  }
+  const DockerSnapshot snapshot = list();
+  if (!snapshot.available) {
+    if (error) *error = snapshot.error;
+    return false;
+  }
+  if (!snapshot.projects.contains(project)) {
+    if (error) *error = QStringLiteral("That compose project does not belong to this workspace");
+    return false;
+  }
+  QStringList args{QStringLiteral("compose"), QStringLiteral("-p"), project, action};
+  if (action == QStringLiteral("up")) args << QStringLiteral("-d");
+  const QString dir = snapshot.projectDirs.value(project, root_);
+  runIn(dir, args, 120000, error);
+  return error->isEmpty();
 }
 
 bool DockerService::ownsContainer(const QString &id, const DockerSnapshot &snapshot) const

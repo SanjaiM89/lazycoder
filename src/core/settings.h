@@ -91,6 +91,9 @@ public:
 
   // Shell (the Electron stylesheet uses --sidebar-width: 244px)
   int sidebarWidth = 244;
+  int contextPanelWidth = 0; // 0 = automatic percentage width
+  int previewPanelWidth = 0;
+  int dockerPanelHeight = 280;
   bool onboarded = false;
   bool signedIn = false;
   QString lastWorkspace;

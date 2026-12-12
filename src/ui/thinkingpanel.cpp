@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QFontMetricsF>
 #include <QPlainTextEdit>
 #include <QResizeEvent>
@@ -331,7 +332,7 @@ protected:
 
     // Icon chip tile instead of the bare glyph: tone follows the tool
     // family (edit/brain primary, terminal/web info, failure danger).
-    QColor chipBg = t.alpha(t.fillSecondary, 0.55);
+    QColor chipBg = t.dark ? t.alpha(t.fillSecondary, 0.55) : t.bgMuted;
     QColor chipBorder = t.borderTertiary;
     QColor iconColor = t.textSecondary;
     if (failed_) {
@@ -965,7 +966,7 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     QColor fg = t.textTertiary;
-    QColor bg = t.alpha(t.fillSecondary, 0.55);
+    QColor bg = t.dark ? t.alpha(t.fillSecondary, 0.55) : t.bgMuted;
     QColor border = t.borderTertiary;
     if (tone_ == 1) {
       fg = t.warning; bg = t.alpha(t.warning, 0.15); border = t.alpha(t.warning, 0.35);
@@ -1158,13 +1159,42 @@ int plainTextContentHeight(const QPlainTextEdit *edit)
   return int(std::ceil(visualLines * lineH));
 }
 
+// Terminal window dots (red/yellow/green) for the live panel header.
+class TrafficDots : public QWidget {
+public:
+  explicit TrafficDots(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedSize(36, 10);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QColor colors[3] = {t.alpha(t.danger, 0.85), t.alpha(t.warning, 0.85),
+                              t.alpha(t.success, 0.85)};
+    for (int i = 0; i < 3; ++i) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(colors[i]);
+      painter.drawEllipse(QRectF(2 + i * 12, 2, 6, 6));
+    }
+  }
+};
+
 // Terminal-style panel hosting a command's prompt + output. Unframed
 // (transparent) for every other tool kind, keeping the flat T3 body.
+// Framed: dark inset with chrome header and a status accent bar (violet
+// while running, green done, red failed).
 class TerminalBodyHost : public QWidget {
 public:
   explicit TerminalBodyHost(QWidget *parent = nullptr) : QWidget(parent) {}
   bool framed = false;
   bool failed = false;
+  QColor accent;
 
 protected:
   void paintEvent(QPaintEvent *) override
@@ -1173,9 +1203,19 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setBrush(t.bgSubtle);
+    painter.setBrush(t.codeBg);
     painter.setPen(QPen(failed ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    if (accent.isValid()) {
+      painter.save();
+      QPainterPath clip;
+      clip.addRoundedRect(QRectF(rect()), 9, 9);
+      painter.setClipPath(clip);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(accent);
+      painter.drawRoundedRect(QRectF(0, 6, 3, height() - 12), 1.5, 1.5);
+      painter.restore();
+    }
   }
 };
 
@@ -1239,6 +1279,26 @@ public:
     auto *panelLayout = new QVBoxLayout(terminalPanel_);
     panelLayout->setContentsMargins(0, 0, 0, 0);
     panelLayout->setSpacing(4);
+    // Chrome header (visible only when framed): dots, title, status.
+    headerRow_ = new QWidget(terminalPanel_);
+    auto *headLayout = new QHBoxLayout(headerRow_);
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headLayout->setSpacing(8);
+    headLayout->addWidget(new TrafficDots(headerRow_), 0, Qt::AlignVCenter);
+    auto *termTitle = new QLabel(QStringLiteral("Terminal"), headerRow_);
+    termTitle->setFont(uiFont(10, QFont::DemiBold));
+    {
+      QPalette titlePalette = termTitle->palette();
+      titlePalette.setColor(QPalette::WindowText, theme().textTertiary);
+      termTitle->setPalette(titlePalette);
+    }
+    headLayout->addWidget(termTitle, 0, Qt::AlignVCenter);
+    headLayout->addStretch(1);
+    termStatus_ = new QLabel(headerRow_);
+    termStatus_->setFont(codeFont(10));
+    headLayout->addWidget(termStatus_, 0, Qt::AlignVCenter);
+    headerRow_->hide();
+    panelLayout->addWidget(headerRow_);
     prompt_ = new QLabel(terminalPanel_);
     prompt_->setFont(codeFont(11));
     {
@@ -1322,16 +1382,47 @@ private:
     if (framed != terminalFramed_) {
       terminalFramed_ = framed;
       terminalPanel_->framed = framed;
-      terminalLayout_->setContentsMargins(framed ? 10 : 0, framed ? 7 : 0,
-                                          framed ? 10 : 0, framed ? 7 : 0);
+      terminalLayout_->setContentsMargins(framed ? 14 : 0, framed ? 10 : 0,
+                                          framed ? 12 : 0, framed ? 10 : 0);
       terminalPanel_->update();
     }
     terminalPanel_->failed = toolCallFailed(call_);
     if (framed) {
+      const Theme &t = theme();
+      const bool termRunning = call_.status == QStringLiteral("running");
+      const bool termFailed = toolCallFailed(call_);
+      terminalPanel_->accent = termRunning ? t.primary : (termFailed ? t.danger : t.success);
+      if (termStatus_) {
+        QString statusText = termRunning ? QStringLiteral("Running") : QStringLiteral("Done");
+        QColor statusColor = termRunning ? t.primary : t.success;
+        if (termFailed) {
+          statusText = QStringLiteral("Failed");
+          statusColor = t.danger;
+        }
+        static const QRegularExpression exitRe(QStringLiteral("exit=(\\d+)"));
+        auto exitMatch = exitRe.globalMatch(call_.output);
+        QRegularExpressionMatch lastExit;
+        while (exitMatch.hasNext()) lastExit = exitMatch.next();
+        if (!termRunning && lastExit.hasMatch()) {
+          const int code = lastExit.captured(1).toInt();
+          statusText = QStringLiteral("Exit %1").arg(code);
+          statusColor = code == 0 ? t.success : t.danger;
+          terminalPanel_->accent = statusColor;
+        }
+        if (termStatus_->text() != statusText) {
+          termStatus_->setText(statusText);
+          QPalette statusPalette = termStatus_->palette();
+          statusPalette.setColor(QPalette::WindowText, statusColor);
+          termStatus_->setPalette(statusPalette);
+        }
+      }
+      if (headerRow_) headerRow_->show();
       if (prompt_->text() != promptText) prompt_->setText(promptText);
       prompt_->setToolTip(promptText);
       prompt_->show();
+      terminalPanel_->update();
     } else {
+      if (headerRow_) headerRow_->hide();
       prompt_->hide();
     }
     hasBody_ = !text.trimmed().isEmpty() || framed;
@@ -1349,8 +1440,8 @@ private:
   {
     int height = plainTextContentHeight(body_) + 12;
     if (terminalFramed_) {
-      const int promptW = qMax(1, body_->viewport()->width() - 20);
-      height += prompt_->heightForWidth(promptW) + 4 /* spacing */ + 14 /* panel padding */;
+      const int promptW = qMax(1, body_->viewport()->width() - 26);
+      height += prompt_->heightForWidth(promptW) + 22 /* header row */ + 8 /* spacing */ + 20 /* panel padding */;
     }
     return qMin(height, bodyCap());
   }
@@ -1403,6 +1494,8 @@ protected:
   TerminalBodyHost *terminalPanel_ = nullptr;
   QVBoxLayout *terminalLayout_ = nullptr;
   QLabel *prompt_ = nullptr;
+  QWidget *headerRow_ = nullptr;
+  QLabel *termStatus_ = nullptr;
   bool terminalFramed_ = false;
   DiffHighlighter *highlighter_ = nullptr;
   QString signature_;

@@ -644,6 +644,171 @@ private:
   QPixmap thumbnail_;
 };
 
+// T3-style pasted-image card: a real thumbnail (not a filename pill) with
+// the remove badge overlapping its top-right corner. Non-image files keep
+// the AttachmentChip pill above.
+class ImageAttachmentThumb : public QWidget {
+public:
+  ImageAttachmentThumb(const QPixmap &pixmap, const QString &name, QWidget *parent = nullptr)
+      : QWidget(parent), name_(name), pixmap_(pixmap)
+  {
+    const qreal aspect = pixmap.height() > 0 ? qreal(pixmap.width()) / pixmap.height() : 1.0;
+    thumbW_ = qBound(48, int(64 * aspect), 104);
+    thumbH_ = 64;
+    setFixedSize(thumbW_ + 16, thumbH_ + 16);
+    setToolTip(name);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+    close_ = new IconButton(QStringLiteral("close"), 10, this);
+    close_->setFixedSize(18, 18);
+    close_->setRadius(9);
+    close_->setActive(true);
+    close_->setToolTip(QStringLiteral("Remove attachment"));
+    close_->move(6 + thumbW_ - 9, 1);
+    connect(close_, &QAbstractButton::clicked, this, [this] { if (onRemove) onRemove(); });
+  }
+
+  std::function<void()> onRemove;
+
+protected:
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const Theme &t = theme();
+    const QRectF dest(6, 10, thumbW_, thumbH_);
+    // Center-crop the source to the thumb aspect, then clip rounded.
+    const qreal srcAspect = pixmap_.height() > 0 ? qreal(pixmap_.width()) / pixmap_.height() : 1.0;
+    const qreal dstAspect = qreal(thumbW_) / thumbH_;
+    QRectF src = pixmap_.rect();
+    if (srcAspect > dstAspect) {
+      const qreal w = pixmap_.height() * dstAspect;
+      src = QRectF((pixmap_.width() - w) / 2.0, 0, w, pixmap_.height());
+    } else {
+      const qreal h = pixmap_.width() / dstAspect;
+      src = QRectF(0, (pixmap_.height() - h) / 2.0, pixmap_.width(), h);
+    }
+    QPainterPath clip;
+    clip.addRoundedRect(dest, 8, 8);
+    painter.save();
+    painter.setClipPath(clip);
+    painter.drawPixmap(dest, pixmap_, src);
+    painter.restore();
+    painter.setPen(QPen(underMouse() ? t.alpha(t.accent, 0.65) : t.borderTertiary, 1));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(dest.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+  }
+
+private:
+  QString name_;
+  QPixmap pixmap_;
+  IconButton *close_ = nullptr;
+  int thumbW_ = 64;
+  int thumbH_ = 64;
+};
+
+// Inline attachment tokens, after T3's composer context references: an
+// attachment inserts `[label](lazycoder-context://v1/<kind>/<id>)` at the
+// cursor, so the prompt text itself points at the attached file/image.
+struct InlineToken {
+  int start = 0;
+  int end = 0;
+  QString label;
+  QString kind;
+  QString contextId;
+};
+
+QString fnv1a64Hex(const QString &value)
+{
+  const auto hashRun = [&value](bool reverse) {
+    quint32 hash = 2166136261u;
+    const int count = value.size();
+    for (int i = 0; i < count; ++i) {
+      const char16_t unit = value.at(reverse ? count - 1 - i : i).unicode();
+      hash ^= unit;
+      hash *= 16777619u;
+    }
+    return hash;
+  };
+  const auto hex8 = [](quint32 v) { return QStringLiteral("%1").arg(v, 8, 16, QLatin1Char('0')); };
+  return hex8(hashRun(false)) + hex8(hashRun(true));
+}
+
+QString contextIdFor(const QString &kind, const QString &producerId)
+{
+  Q_UNUSED(kind);
+  QString slug;
+  for (const QChar ch : producerId.toLower()) {
+    slug += (ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')) ? ch : QLatin1Char('-');
+  }
+  while (slug.startsWith(QLatin1Char('-'))) slug.remove(0, 1);
+  while (slug.endsWith(QLatin1Char('-'))) slug.chop(1);
+  slug = slug.left(24);
+  return (slug.isEmpty() ? QStringLiteral("ctx") : slug) + QLatin1Char('-') + fnv1a64Hex(producerId).left(8);
+}
+
+QString sanitizeTokenLabel(const QString &label, const QString &kind)
+{
+  QString out;
+  for (const QChar ch : label) {
+    const QChar replacement = (ch == QLatin1Char('[') || ch == QLatin1Char(']') || ch == QLatin1Char('\\')
+                               || ch == QLatin1Char('\r') || ch == QLatin1Char('\n'))
+        ? QLatin1Char(' ')
+        : ch;
+    if (replacement == QLatin1Char(' ') && (out.isEmpty() || out.endsWith(QLatin1Char(' ')))) continue;
+    out += replacement;
+  }
+  while (out.endsWith(QLatin1Char(' '))) out.chop(1);
+  out = out.left(48);
+  return out.isEmpty() ? kind : out;
+}
+
+QString formatInlineToken(const QString &label, const QString &kind, const QString &contextId)
+{
+  return QStringLiteral("[%1](lazycoder-context://v1/%2/%3)").arg(label, kind, contextId);
+}
+
+QVector<InlineToken> findInlineTokens(const QString &text)
+{
+  static const QRegularExpression tokenRe(
+      QStringLiteral("\\[([^\\]\\n]{1,80})\\]\\(lazycoder-context://v1/(image|file)/([a-z0-9_-]+)\\)"));
+  QVector<InlineToken> tokens;
+  for (auto it = tokenRe.globalMatch(text); it.hasNext();) {
+    const QRegularExpressionMatch match = it.next();
+    tokens.append({int(match.capturedStart()), int(match.capturedEnd()),
+                   match.captured(1), match.captured(2), match.captured(3)});
+  }
+  return tokens;
+}
+
+QString kindForRecord(const QJsonObject &record)
+{
+  const QString mime = record.value(QStringLiteral("mime")).toString();
+  const QString dataUrl = record.value(QStringLiteral("dataUrl")).toString();
+  return (mime.startsWith(QStringLiteral("image/")) || dataUrl.startsWith(QStringLiteral("data:image/")))
+      ? QStringLiteral("image")
+      : QStringLiteral("file");
+}
+
+// Image records become thumbnail cards; everything else keeps the pill.
+QWidget *makeAttachmentWidget(const QJsonObject &record, QWidget *parent)
+{
+  const QString name = record.value(QStringLiteral("name")).toString();
+  const QString dataUrl = record.value(QStringLiteral("dataUrl")).toString();
+  const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
+  if (dataUrl.startsWith(QStringLiteral("data:image/")) && comma > 0) {
+    QImage image;
+    if (image.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) {
+      return new ImageAttachmentThumb(QPixmap::fromImage(image), name, parent);
+    }
+  }
+  return new AttachmentChip(name, dataUrl, parent);
+}
+
 } // namespace
 
 Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(compact)
@@ -656,10 +821,10 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   layout->setSpacing(4);
 
   attachmentHost_ = new QWidget(this);
-  auto *attachmentLayout = new QHBoxLayout(attachmentHost_);
+  auto *attachmentLayout = new QGridLayout(attachmentHost_);
   attachmentLayout->setContentsMargins(0, 0, 0, 2);
   attachmentLayout->setSpacing(6);
-  attachmentLayout->addStretch(1);
+  attachmentLayout->setColumnStretch(3, 1);
   attachmentHost_->hide();
   layout->addWidget(attachmentHost_);
 
@@ -722,6 +887,8 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   };
 
   input->onPasteData = [this](const QMimeData *data) { return addPasted(data); };
+  connect(input_, &QPlainTextEdit::textChanged, this, [this] { refreshTokenSelections(); });
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { refreshTokenSelections(); });
 
   connect(input->document(), &QTextDocument::contentsChanged, this, [this] {
     grow();
@@ -890,7 +1057,8 @@ void Composer::submit()
     emit commandRequested(command, argument);
     return;
   }
-  QString content = raw;
+  ensureInlineTokens();
+  QString content = input_->toPlainText().trimmed();
   if (!pendingSkillBody_.isEmpty()) {
     content = QStringLiteral("[Skill loaded: %1]\n\n%2\n\n---\n\n%3")
                   .arg(pendingSkillName_, pendingSkillBody_, content);
@@ -937,15 +1105,7 @@ void Composer::clear()
 {
   input_->clear();
   attachments_ = QJsonArray();
-  auto *layout = qobject_cast<QHBoxLayout *>(attachmentHost_->layout());
-  if (layout) {
-    while (QLayoutItem *item = layout->takeAt(0)) {
-      if (QWidget *widget = item->widget()) widget->deleteLater();
-      delete item;
-    }
-    layout->addStretch(1);
-  }
-  attachmentHost_->hide();
+  refreshAttachments();
   if (accessPopover_) { accessPopover_->deleteLater(); accessPopover_ = nullptr; }
   if (modelPopover_) { modelPopover_->deleteLater(); modelPopover_ = nullptr; }
   grow();
@@ -998,23 +1158,144 @@ void Composer::addRecord(const QJsonObject &record)
   for (const QJsonValue &value : attachments_) {
     if (value.toObject().value(QStringLiteral("key")).toString() == key) return;
   }
-  attachments_.append(record);
-  auto *chip = new AttachmentChip(record.value(QStringLiteral("name")).toString(),
-                                 record.value(QStringLiteral("dataUrl")).toString(),
-                                 attachmentHost_);
-  chip->onRemove = [this, key, chip] {
-    QJsonArray next;
-    for (const QJsonValue &value : attachments_) {
-      if (value.toObject().value(QStringLiteral("key")).toString() != key) next.append(value);
+  QJsonObject enriched = record;
+  const QString kind = kindForRecord(enriched);
+  const QString label = sanitizeTokenLabel(
+      enriched.value(QStringLiteral("name")).toString(QStringLiteral("file")), kind);
+  const QString contextId = contextIdFor(kind, key);
+  enriched[QStringLiteral("contextId")] = contextId;
+  enriched[QStringLiteral("kind")] = kind;
+  enriched[QStringLiteral("label")] = label;
+  attachments_.append(enriched);
+  refreshAttachments();
+  insertAttachmentToken(enriched);
+}
+
+void Composer::insertAttachmentToken(const QJsonObject &record)
+{
+  if (!input_) return;
+  const QString token = formatInlineToken(record.value(QStringLiteral("label")).toString(),
+                                          record.value(QStringLiteral("kind")).toString(),
+                                          record.value(QStringLiteral("contextId")).toString());
+  QTextCursor cursor = input_->textCursor();
+  QString insert;
+  if (cursor.position() > 0) {
+    const QChar before = input_->toPlainText().at(cursor.position() - 1);
+    if (before != QLatin1Char(' ') && before != QLatin1Char('\n')) insert += QLatin1Char(' ');
+  }
+  insert += token + QLatin1Char(' ');
+  cursor.insertText(insert);
+  input_->setTextCursor(cursor);
+}
+
+void Composer::removeAttachmentToken(const QString &contextId)
+{
+  if (!input_ || contextId.isEmpty()) return;
+  QString text = input_->toPlainText();
+  const QVector<InlineToken> tokens = findInlineTokens(text);
+  bool changed = false;
+  for (int i = tokens.size() - 1; i >= 0; --i) {
+    if (tokens.at(i).contextId != contextId) continue;
+    int start = tokens.at(i).start;
+    int end = tokens.at(i).end;
+    if (end < text.size() && text.at(end) == QLatin1Char(' ')) ++end;
+    else if (start > 0 && text.at(start - 1) == QLatin1Char(' ')) --start;
+    text.remove(start, end - start);
+    changed = true;
+  }
+  if (!changed) return;
+  const int caret = qMin(input_->textCursor().position(), text.size());
+  input_->setPlainText(text);
+  QTextCursor cursor = input_->textCursor();
+  cursor.setPosition(caret);
+  input_->setTextCursor(cursor);
+}
+
+void Composer::ensureInlineTokens()
+{
+  if (!input_) return;
+  QString text = input_->toPlainText();
+  QSet<QString> referenced;
+  for (const InlineToken &token : findInlineTokens(text)) referenced.insert(token.contextId);
+  bool appended = false;
+  for (const QJsonValue &value : attachments_) {
+    const QJsonObject record = value.toObject();
+    const QString contextId = record.value(QStringLiteral("contextId")).toString();
+    if (contextId.isEmpty() || referenced.contains(contextId)) continue;
+    if (!text.isEmpty() && !text.endsWith(QLatin1Char(' ')) && !text.endsWith(QLatin1Char('\n')))
+      text += QLatin1Char(' ');
+    text += formatInlineToken(record.value(QStringLiteral("label")).toString(),
+                              record.value(QStringLiteral("kind")).toString(), contextId)
+        + QLatin1Char(' ');
+    referenced.insert(contextId);
+    appended = true;
+  }
+  if (appended) {
+    const int caret = qMin(input_->textCursor().position(), text.size());
+    input_->setPlainText(text);
+    QTextCursor cursor = input_->textCursor();
+    cursor.setPosition(caret);
+    input_->setTextCursor(cursor);
+  }
+}
+
+void Composer::refreshTokenSelections()
+{
+  if (!input_) return;
+  const Theme &t = theme();
+  QTextCharFormat format;
+  format.setBackground(t.alpha(t.primary, 0.20));
+  format.setForeground(t.accent);
+  format.setFontWeight(QFont::DemiBold);
+  QList<QTextEdit::ExtraSelection> selections;
+  for (const InlineToken &token : findInlineTokens(input_->toPlainText())) {
+    QTextEdit::ExtraSelection selection;
+    selection.cursor = QTextCursor(input_->document());
+    selection.cursor.setPosition(token.start);
+    selection.cursor.setPosition(token.end, QTextCursor::KeepAnchor);
+    selection.format = format;
+    selections.append(selection);
+  }
+  input_->setExtraSelections(selections);
+}
+
+// Rebuilds the attachment row (image thumbnails + file pills, wrapping
+// three per row) from attachments_. Called on every add/remove/clear.
+void Composer::refreshAttachments()
+{
+  auto *layout = qobject_cast<QGridLayout *>(attachmentHost_->layout());
+  if (!layout) return;
+  while (QLayoutItem *item = layout->takeAt(0)) {
+    if (QWidget *widget = item->widget()) widget->deleteLater();
+    delete item;
+  }
+  int row = 0;
+  int col = 0;
+  for (const QJsonValue &value : attachments_) {
+    const QJsonObject record = value.toObject();
+    const QString key = record.value(QStringLiteral("key")).toString();
+    QWidget *widget = makeAttachmentWidget(record, attachmentHost_);
+    const QString contextId = record.value(QStringLiteral("contextId")).toString();
+    const auto wireRemove = [this, key, contextId](auto *target) {
+      target->onRemove = [this, key, contextId] {
+        removeAttachmentToken(contextId);
+        QJsonArray next;
+        for (const QJsonValue &item : attachments_) {
+          if (item.toObject().value(QStringLiteral("key")).toString() != key) next.append(item);
+        }
+        attachments_ = next;
+        refreshAttachments();
+      };
+    };
+    if (auto *chip = dynamic_cast<AttachmentChip *>(widget)) wireRemove(chip);
+    else if (auto *thumb = dynamic_cast<ImageAttachmentThumb *>(widget)) wireRemove(thumb);
+    if (col >= 3) {
+      ++row;
+      col = 0;
     }
-    attachments_ = next;
-    chip->deleteLater();
-    if (attachments_.isEmpty()) attachmentHost_->hide();
-    updateSend();
-  };
-  auto *layout = qobject_cast<QHBoxLayout *>(attachmentHost_->layout());
-  if (layout) layout->insertWidget(layout->count() - 1, chip);
-  attachmentHost_->show();
+    layout->addWidget(widget, row, col++, Qt::AlignLeft | Qt::AlignTop);
+  }
+  attachmentHost_->setVisible(!attachments_.isEmpty());
   updateSend();
 }
 
@@ -1546,7 +1827,7 @@ protected:
       QPainter painter(this);
       painter.setRenderHint(QPainter::Antialiasing, true);
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.fillSecondary);
+      painter.setBrush(t.dark ? t.fillSecondary : t.bgActive);
       painter.drawRoundedRect(rect(), 6, 6);
     } else if (underMouse() && isEnabled()) {
       QPainter painter(this);

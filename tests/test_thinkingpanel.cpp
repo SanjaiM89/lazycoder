@@ -380,6 +380,9 @@ private slots:
       if (label->text() == QStringLiteral("$ ls src")) finalPrompt = true;
     }
     QVERIFY(finalPrompt);
+
+    panel.grab().save(QStringLiteral("/tmp/opencode/terminal-live.png"));
+    view.grab().save(QStringLiteral("/tmp/opencode/terminal-final.png"));
   }
 };
 

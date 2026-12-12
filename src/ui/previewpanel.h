@@ -1,9 +1,14 @@
 // Live preview panel: tabs, address bar with history, and a native viewer for
-// local files (markdown, text/code, images). External pages open in the system
-// browser - the native build has no embedded web engine by design.
+// local files (markdown, text/code, images). Web pages render in an embedded
+// QWebEngineView when the build found Qt WebEngine (LAZYCODER_WEBENGINE);
+// otherwise they open in the system browser.
 #pragma once
 
 #include <QWidget>
+
+#ifdef LAZYCODER_WEBENGINE
+class QWebEngineView;
+#endif
 
 class QLabel;
 class QLineEdit;
@@ -25,6 +30,10 @@ public:
   void openFile(const QString &path);
   void openUrl(const QString &url);
   void openDefaultFile();
+#ifdef LAZYCODER_WEBENGINE
+  QWebEngineView *webViewAt(int index) const;
+#endif
+  QStringList consoleLogAt(int index) const;
   void openNewTab(const QString &target);
   int tabCount() const { return tabs_.size(); }
   QString tabTargetAt(int index) const;
@@ -49,6 +58,10 @@ private:
     QString target;
     QStringList history;
     int historyIndex = -1;
+    QStringList consoleLog;
+#ifdef LAZYCODER_WEBENGINE
+    QWebEngineView *web = nullptr;
+#endif
   };
 
   void addTab(const QString &target = QString());
@@ -64,6 +77,9 @@ private:
   void showMarkdown(const QString &text);
   void showImage(const QString &path);
   void showExternal(const QString &url);
+#ifdef LAZYCODER_WEBENGINE
+  bool showWeb(const QString &url);
+#endif
   void showEmpty();
   QString resolve(const QString &target) const;
 
