@@ -211,6 +211,10 @@ private slots:
 
     QTest::qWait(400);
     QCOMPARE(countOverlappingWidgets(view), 0);
+
+    const QPixmap shot = view.grab();
+    QVERIFY(!shot.isNull());
+    shot.save(QStringLiteral("/tmp/opencode/thread-live-fixture.png"));
   }
 
   // Regression: QPlainTextEdit::document()->size().height() is a line

@@ -2002,15 +2002,17 @@ void Composer::paintEvent(QPaintEvent *)
   const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
   const bool focused = input_ && input_->hasFocus();
 
-  // Soft focus ring, then the card itself.
+  // Soft focus ring, then the card itself. The composer sits on the
+  // layout background, so it uses the elevated fill + stronger border to
+  // read as a raised surface rather than a flat textbox.
   if (focused) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.alpha(t.primary, 0.09));
-    painter.drawRoundedRect(bounds.adjusted(-3, -3, 3, 3), 17, 17);
+    painter.drawRoundedRect(bounds.adjusted(-3, -3, 3, 3), 19, 19);
   }
-  painter.setPen(QPen(focused ? t.alpha(t.primary, 0.55) : t.border, 1));
-  painter.setBrush(t.bgContainer);
-  painter.drawRoundedRect(bounds, 14, 14);
+  painter.setPen(QPen(focused ? t.alpha(t.primary, 0.55) : t.borderStrong, 1));
+  painter.setBrush(t.bgElevated);
+  painter.drawRoundedRect(bounds, 16, 16);
 }
 
 void Composer::openAttachDialog()
