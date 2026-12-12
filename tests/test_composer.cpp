@@ -186,8 +186,8 @@ private slots:
       if (w != &composer && w->isVisible() && w->height() >= 100) menu = w;
     }
     QVERIFY(menu != nullptr);
-    // Row 7 is /clear in the unfiltered list.
-    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(10, 5 + 7 * 28 + 10));
+    // Row 6 is /clear in the unfiltered list (single /plan entry).
+    QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(10, 5 + 6 * 28 + 10));
     QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/clear"));
   }
 
