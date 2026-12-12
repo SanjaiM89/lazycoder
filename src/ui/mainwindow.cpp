@@ -29,6 +29,7 @@
 #include "ui/bootoverlay.h"
 #include "ui/composer.h"
 #include "ui/contextpanel.h"
+#include "ui/dockerpanel.h"
 #include "ui/homeview.h"
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
@@ -84,6 +85,10 @@
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QTimer>
+#include <QEventLoop>
+#ifdef LAZYCODER_WEBENGINE
+#include <QWebEngineView>
+#endif
 #include <QScreen>
 #include <QStandardPaths>
 #include <QToolTip>
@@ -207,7 +212,7 @@ protected:
 
     const QRectF kindRect(21 + labelWidth_ + 6, (height() - 15) / 2.0, kindWidth_, 15);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(t.fillSecondary);
+    painter.setBrush(t.dark ? t.fillSecondary : t.bgMuted);
     painter.drawRoundedRect(kindRect, 7, 7);
     painter.setFont(kindFont_);
     painter.setPen(t.textTertiary);
@@ -2388,6 +2393,69 @@ private:
   QListWidget *list_ = nullptr;
 };
 
+// Drag handle between the main column and a side panel (context/Docker,
+// preview): 6px hit strip, faint center line at rest, accent while
+// hovered/dragging. Deltas stream via onDrag; onRelease persists width.
+class PanelResizeHandle : public QWidget {
+public:
+  explicit PanelResizeHandle(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedWidth(6);
+    setCursor(Qt::SizeHorCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  std::function<void(int)> onDrag;
+  std::function<void()> onRelease;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool hot = underMouse() || dragging_;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(hot ? t.alpha(t.accent, 0.85) : t.alpha(t.borderStrong, 0.35));
+    painter.drawRoundedRect(QRectF(width() / 2.0 - (hot ? 1.5 : 0.75), 8, hot ? 3 : 1.5, height() - 16), 2, 2);
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() != Qt::LeftButton) return QWidget::mousePressEvent(event);
+    dragging_ = true;
+    lastX_ = int(event->globalPosition().x());
+    grabMouse();
+    update();
+  }
+
+  void mouseMoveEvent(QMouseEvent *event) override
+  {
+    if (!dragging_) return QWidget::mouseMoveEvent(event);
+    const int gx = int(event->globalPosition().x());
+    const int dx = gx - lastX_;
+    lastX_ = gx;
+    if (dx != 0 && onDrag) onDrag(dx);
+  }
+
+  void mouseReleaseEvent(QMouseEvent *event) override
+  {
+    if (!dragging_) return QWidget::mouseReleaseEvent(event);
+    dragging_ = false;
+    releaseMouse();
+    update();
+    if (onRelease) onRelease();
+  }
+
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+
+private:
+  bool dragging_ = false;
+  int lastX_ = 0;
+};
+
 } // namespace
 
 MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMainWindow(parent)
@@ -2722,7 +2790,30 @@ void MainWindow::buildUi()
     }
     toast(QStringLiteral("Saved ") + QFileInfo(path).fileName());
   });
+  contextHandle_ = new PanelResizeHandle(central);
+  contextHandle_->hide();
+  static_cast<PanelResizeHandle *>(contextHandle_)->onDrag = [this](int dx) {
+    if (context_) context_->setFixedWidth(qBound(300, context_->width() - dx, 1400));
+  };
+  static_cast<PanelResizeHandle *>(contextHandle_)->onRelease = [this] {
+    if (!context_) return;
+    settings_.contextPanelWidth = context_->width();
+    saveSettings();
+  };
+  body->addWidget(contextHandle_);
   body->addWidget(context_);
+
+  previewHandle_ = new PanelResizeHandle(central);
+  previewHandle_->hide();
+  static_cast<PanelResizeHandle *>(previewHandle_)->onDrag = [this](int dx) {
+    if (preview_) preview_->setFixedWidth(qBound(260, preview_->width() - dx, 1400));
+  };
+  static_cast<PanelResizeHandle *>(previewHandle_)->onRelease = [this] {
+    if (!preview_) return;
+    settings_.previewPanelWidth = preview_->width();
+    saveSettings();
+  };
+  body->addWidget(previewHandle_);
 
   preview_ = new PreviewPanel(central);
   preview_->hide();
@@ -2747,7 +2838,22 @@ void MainWindow::buildUi()
   });
   body->addWidget(preview_);
 
+  // Bottom Docker tool window (JetBrains-style): opened from the Docker
+  // button, height drag-resized from its top edge and persisted.
+  dockerPanel_ = new DockerPanel(central);
+  dockerPanel_->setFixedHeight(settings_.dockerPanelHeight);
+  dockerPanel_->hide();
+  connect(dockerPanel_, &DockerPanel::closeRequested, this, [this] { dockerPanel_->hide(); });
+  connect(dockerPanel_, &DockerPanel::heightChanged, this, [this](int height) {
+    settings_.dockerPanelHeight = height;
+    saveSettings();
+  });
+  connect(dockerPanel_, &DockerPanel::toastRequested, this, [this](const QString &message, bool error) {
+    toast(message, error);
+  });
+
   outer->addLayout(body, 1);
+  outer->addWidget(dockerPanel_);
 
   // The Electron shell ends with a 24px status bar (.statusbar).
   auto *status = new StatusStrip(central);
@@ -4997,6 +5103,7 @@ void MainWindow::fetchPickerModels()
 // back to the UI thread (main.js sendPreviewRpc round-trip).
 ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &arguments)
 {
+#ifndef LAZYCODER_WEBENGINE
   if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
     return ToolResult{false,
                       QStringLiteral("Browser interaction (%1) is not available in the native build: "
@@ -5005,6 +5112,7 @@ ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &argum
                           .arg(name),
                       {}};
   }
+#endif
   ToolResult result{false, QStringLiteral("The browser preview is not available."), {}};
   if (!preview_) return result;
   QMetaObject::invokeMethod(preview_, [this, &result, name, arguments] {
@@ -5064,6 +5172,36 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
       if (*it > closed) *it -= 1;
     }
   };
+
+#ifdef LAZYCODER_WEBENGINE
+  // Embedded-browser helpers: run JS in a tab's web view and wait for the
+  // callback (we are already on the UI thread via BlockingQueuedConnection).
+  const auto runJs = [](QWebEngineView *web, const QString &script, QVariant &result) {
+    QEventLoop loop;
+    bool done = false;
+    web->page()->runJavaScript(script, [&loop, &done, &result](const QVariant &value) {
+      result = value;
+      done = true;
+      loop.quit();
+    });
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    loop.exec();
+    return done;
+  };
+  const auto jsLiteral = [](const QString &value) {
+    const QString encoded = QString::fromUtf8(QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact));
+    return encoded.mid(1, encoded.size() - 2);
+  };
+  const auto settle = [](int ms) {
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+  };
+  const auto tabKeyFor = [&agentIdForIndex](int index) {
+    const QString agentId = agentIdForIndex(index);
+    return agentId.isEmpty() ? QStringLiteral("tab-%1").arg(index) : agentId;
+  };
+#endif
 
   if (name == QStringLiteral("preview_open")) {
     const QString rawUrl = arguments.value(QStringLiteral("url")).toString().trimmed();
@@ -5128,6 +5266,68 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     QJsonObject out{{QStringLiteral("url"), target},
                     {QStringLiteral("title"), preview_->tabTitleAt(index)},
                     {QStringLiteral("refs"), QJsonArray{}}};
+#ifdef LAZYCODER_WEBENGINE
+    if (auto *web = preview_->webViewAt(index)) {
+      static const QString snapshotScript = QStringLiteral(R"JS((() => {
+        const sel = (el) => {
+          if (el.id) return '#' + CSS.escape(el.id);
+          const parts = [];
+          let n = el;
+          while (n && n.nodeType === 1) {
+            let s = n.tagName.toLowerCase();
+            if (n.id) { parts.unshift('#' + CSS.escape(n.id)); break; }
+            const p = n.parentElement;
+            if (p) {
+              const sib = [...p.children].filter((c) => c.tagName === n.tagName);
+              if (sib.length > 1) s += ':nth-of-type(' + (sib.indexOf(n) + 1) + ')';
+            }
+            parts.unshift(s);
+            n = n.parentElement;
+          }
+          return parts.join(' > ');
+        };
+        const els = [...document.querySelectorAll('a,button,input,select,textarea,[role="button"],[onclick]')]
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            const st = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+          }).slice(0, 80);
+        return JSON.stringify({
+          url: location.href,
+          title: document.title,
+          text: document.body ? document.body.innerText.slice(0, 4000) : '',
+          refs: els.map((el, i) => ({
+            ref: 'e' + (i + 1),
+            selector: sel(el),
+            tag: el.tagName.toLowerCase(),
+            text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 80),
+            href: el.href || ''
+          }))
+        });
+      })())JS");
+      QVariant raw;
+      if (runJs(web, snapshotScript, raw)) {
+        const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+        QHash<QString, QString> refs;
+        const QJsonArray refArray = parsed.value(QStringLiteral("refs")).toArray();
+        for (const QJsonValue &value : refArray) {
+          const QJsonObject ref = value.toObject();
+          refs.insert(ref.value(QStringLiteral("ref")).toString(),
+                      ref.value(QStringLiteral("selector")).toString());
+        }
+        agentPreviewRefs_.insert(tabKeyFor(index), refs);
+        QJsonArray consoleLines;
+        const QStringList log = preview_->consoleLogAt(index);
+        for (int i = qMax(0, log.size() - 30); i < log.size(); ++i) consoleLines.append(log.at(i));
+        return jsonResult(QJsonObject{{QStringLiteral("url"), parsed.value(QStringLiteral("url"))},
+                                      {QStringLiteral("title"), parsed.value(QStringLiteral("title"))},
+                                      {QStringLiteral("text"), parsed.value(QStringLiteral("text"))},
+                                      {QStringLiteral("refs"), refArray},
+                                      {QStringLiteral("console"), consoleLines},
+                                      {QStringLiteral("loading"), false}});
+      }
+    }
+#endif
     const QFileInfo info(target);
     if (info.isFile()) {
       QFile file(target);
@@ -5167,6 +5367,97 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     return ToolResult{true, QStringLiteral("Closed tab."), {}};
   }
 
+#ifdef LAZYCODER_WEBENGINE
+  if (name == QStringLiteral("preview_evaluate")) {
+    const QString expression = arguments.value(QStringLiteral("expression")).toString();
+    if (expression.trimmed().isEmpty())
+      return ToolResult{false, QStringLiteral("preview_evaluate requires an expression"), {}};
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0) return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    const bool simpleExpr = !expression.contains(QLatin1Char(';')) && !expression.contains(QLatin1Char('\n'));
+    const QString script = simpleExpr
+        ? QStringLiteral("(() => { try { const __r = (%1); return JSON.stringify({ok:true,value:__r===undefined?null:__r}); } catch (e) { return JSON.stringify({ok:false,error:String(e && e.message || e)}); } })()")
+              .arg(expression)
+        : QStringLiteral("(async () => { try { const __r = await (async () => { %1 })(); return JSON.stringify({ok:true,value:__r===undefined?null:__r}); } catch (e) { return JSON.stringify({ok:false,error:String(e && e.message || e)}); } })()")
+              .arg(expression);
+    QVariant raw;
+    if (!runJs(web, script, raw))
+      return ToolResult{false, QStringLiteral("JavaScript evaluation timed out."), {}};
+    const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+    if (!parsed.value(QStringLiteral("ok")).toBool()) {
+      QStringList consoleTail;
+      const QStringList log = preview_->consoleLogAt(index);
+      for (int i = qMax(0, log.size() - 10); i < log.size(); ++i) consoleTail.append(log.at(i));
+      return ToolResult{false,
+                        QStringLiteral("JS error: %1\n%2")
+                            .arg(parsed.value(QStringLiteral("error")).toString(),
+                                 consoleTail.join(QLatin1Char('\n'))),
+                        {}};
+    }
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("result"), parsed.value(QStringLiteral("value"))}});
+  }
+
+  if (name == QStringLiteral("preview_act")) {
+    const QString action = arguments.value(QStringLiteral("action")).toString();
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0) return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+
+    QString selector = arguments.value(QStringLiteral("selector")).toString().trimmed();
+    const QString ref = arguments.value(QStringLiteral("ref")).toString().trimmed();
+    if (selector.isEmpty() && !ref.isEmpty())
+      selector = agentPreviewRefs_.value(tabKeyFor(index)).value(ref);
+    if (selector.isEmpty() && action != QStringLiteral("scroll"))
+      return ToolResult{false, QStringLiteral("preview_act needs a ref from preview_snapshot or a selector."), {}};
+
+    const QString sel = jsLiteral(selector);
+    QString script;
+    if (action == QStringLiteral("click")) {
+      script = QStringLiteral("(() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); el.scrollIntoView({block:'center'}); el.click(); return JSON.stringify({ok:true}); })()").arg(sel);
+    } else if (action == QStringLiteral("hover")) {
+      script = QStringLiteral("(() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); for (const t of ['mouseover','mouseenter','mousemove']) el.dispatchEvent(new MouseEvent(t,{bubbles:true})); return JSON.stringify({ok:true}); })()").arg(sel);
+    } else if (action == QStringLiteral("type")) {
+      const bool clear = arguments.value(QStringLiteral("clear")).toBool(false);
+      const QString text = arguments.value(QStringLiteral("text")).toString();
+      script = QStringLiteral(R"JS((() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); el.focus(); %2 const v = %3; try { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el).constructor.prototype,'value')?.set?.call(el, v); } catch(e) {} if (el.value !== v) el.value = v; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return JSON.stringify({ok:true}); })())JS")
+                   .arg(sel, clear ? QStringLiteral("el.value = '';") : QString(), jsLiteral(text));
+    } else if (action == QStringLiteral("select")) {
+      const QString value = arguments.value(QStringLiteral("value")).toString();
+      script = QStringLiteral(R"JS((() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); const want = %2; let found = -1; for (let i = 0; i < el.options.length; i++) { if (el.options[i].value === want || el.options[i].text.trim() === want) { found = i; break; } } if (found < 0) return JSON.stringify({ok:false,error:'option not found'}); el.selectedIndex = found; el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return JSON.stringify({ok:true}); })())JS")
+                   .arg(sel, jsLiteral(value));
+    } else if (action == QStringLiteral("press")) {
+      const QString key = arguments.value(QStringLiteral("key")).toString(QStringLiteral("Enter"));
+      script = QStringLiteral(R"JS((() => { const el = document.querySelector(%1) || document.activeElement; if (!el) return JSON.stringify({ok:false,error:'no target'}); const opts = {key:%2,bubbles:true,cancelable:true}; el.dispatchEvent(new KeyboardEvent('keydown',opts)); el.dispatchEvent(new KeyboardEvent('keypress',opts)); el.dispatchEvent(new KeyboardEvent('keyup',opts)); return JSON.stringify({ok:true}); })())JS")
+                   .arg(sel, jsLiteral(key));
+    } else if (action == QStringLiteral("scroll")) {
+      const double dx = arguments.value(QStringLiteral("deltaX")).toDouble();
+      const double dy = arguments.value(QStringLiteral("deltaY")).toDouble();
+      script = selector.isEmpty()
+          ? QStringLiteral("(() => { window.scrollBy(%1, %2); return JSON.stringify({ok:true}); })()")
+                .arg(QString::number(dx), QString::number(dy))
+          : QStringLiteral("(() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); el.scrollIntoView({block:'center'}); return JSON.stringify({ok:true}); })()")
+                .arg(sel);
+    } else {
+      return ToolResult{false, QStringLiteral("Unknown preview_act action: ") + action, {}};
+    }
+
+    QVariant raw;
+    if (!runJs(web, script, raw))
+      return ToolResult{false, QStringLiteral("Browser action timed out."), {}};
+    settle(350);
+    const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+    if (!parsed.value(QStringLiteral("ok")).toBool())
+      return ToolResult{false, QStringLiteral("preview_act failed: ") + parsed.value(QStringLiteral("error")).toString(), {}};
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("action"), action},
+                                  {QStringLiteral("url"), web->url().toString()},
+                                  {QStringLiteral("title"), web->title()}});
+  }
+#else
   if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
     return ToolResult{false,
                       QStringLiteral("Browser interaction (%1) is not available in the native build: "
@@ -5175,6 +5466,7 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
                           .arg(name),
                       {}};
   }
+#endif
   return ToolResult{false, QStringLiteral("Unknown preview tool: ") + name, {}};
 }
 
@@ -5315,6 +5607,17 @@ void MainWindow::undoActiveChanges()
 
 void MainWindow::onTurnFinished(const QString &sessionId, const QString &requestId)
 {
+  // Agent browser tabs are transient: close them (freeing their renderer
+  // memory) as soon as the turn that opened them finishes.
+  if (!agentPreviewTabs_.isEmpty() && preview_) {
+    QVector<int> indices = agentPreviewTabs_.values();
+    std::sort(indices.begin(), indices.end(), std::greater<int>());
+    for (int index : indices) {
+      if (index >= 0 && index < preview_->tabCount()) preview_->closeTabAt(index);
+    }
+    agentPreviewTabs_.clear();
+    agentPreviewRefs_.clear();
+  }
   live_.remove(requestId);
   requestSession_.remove(requestId);
   if (context_) {
@@ -5451,15 +5754,20 @@ void MainWindow::applyPanelWidths()
   const int width = centralWidget()->width();
   if (width <= 0) return;
   const bool previewOpen = preview_ && preview_->isVisible();
+  const int maxSide = qMax(320, width - 420);
   if (context_ && context_->isOpen()) {
     const int pct = previewOpen ? 46 : 48;
-    context_->setFixedWidth(qBound(400, width * pct / 100, 860));
+    const int wanted = settings_.contextPanelWidth > 0 ? settings_.contextPanelWidth : width * pct / 100;
+    context_->setFixedWidth(qBound(300, qMin(wanted, maxSide), 1400));
   }
+  if (contextHandle_) contextHandle_->setVisible(context_ && context_->isOpen());
   if (previewOpen) {
-    const int previewWidth = width <= 1180 ? qBound(300, width * 48 / 100, 780)
-                                            : qBound(340, width * 44 / 100, 780);
-    preview_->setFixedWidth(previewWidth);
+    const int autoWidth = width <= 1180 ? qBound(300, width * 48 / 100, 780)
+                                        : qBound(340, width * 44 / 100, 780);
+    const int wanted = settings_.previewPanelWidth > 0 ? settings_.previewPanelWidth : autoWidth;
+    preview_->setFixedWidth(qBound(260, qMin(wanted, maxSide), 1400));
   }
+  if (previewHandle_) previewHandle_->setVisible(previewOpen);
 }
 
 void MainWindow::toggleTerminal()
@@ -5505,11 +5813,16 @@ void MainWindow::showEnvironmentPanel()
 
 void MainWindow::showDockerPanel()
 {
-  if (!context_) return;
+  if (!dockerPanel_) return;
+  if (dockerPanel_->isVisible()) {
+    dockerPanel_->hide();
+    return;
+  }
   const QString root = activeSession() && !activeSession()->workspace.isEmpty()
       ? activeSession()->workspace : workspace_.root();
-  context_->showDocker(root);
-  if (home_) home_->setCompact(true);
+  dockerPanel_->setWorkspace(root);
+  dockerPanel_->show();
+  dockerPanel_->raise();
 }
 
 // app.js editGoal: prompt for the objective, set or update.

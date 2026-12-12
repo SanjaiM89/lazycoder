@@ -78,7 +78,7 @@ void IconChip::paintEvent(QPaintEvent *)
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
   QColor fg = t.textTertiary;
-  QColor bg = t.alpha(t.fillSecondary, 0.55);
+  QColor bg = t.dark ? t.alpha(t.fillSecondary, 0.55) : t.bgMuted;
   QColor border = t.borderTertiary;
   switch (tone_) {
     case ChipTone::Primary: fg = t.accent; bg = t.alpha(t.primary, 0.16); border = t.alpha(t.primary, 0.30); break;
@@ -177,7 +177,7 @@ void IconButton::paintEvent(QPaintEvent *)
   if (active_ || hovered_ || isDown()) {
     QColor wash = t.bgHover;
     // .dock-item.active { color: text-primary; background: fill-secondary; }
-    if (active_) wash = t.fillSecondary;
+    if (active_) wash = t.dark ? t.fillSecondary : t.bgActive;
     else if (isDown()) wash = t.bgActive;
     painter.setPen(Qt::NoPen);
     painter.setBrush(wash);
