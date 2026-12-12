@@ -114,13 +114,16 @@ bool fsGuardActive(const ToolContext &context)
 void fsRecord(const ToolContext &context, const QString &path, const QByteArray &bytes)
 {
   if (!fsGuardActive(context)) return;
-  (*context.observations)[path] = FsObservation{true, fsVersionToken(bytes, QFileInfo(path))};
+  const FsObservation observation{true, fsVersionToken(bytes, QFileInfo(path))};
+  const QMutexLocker locker(&context.observations->mutex);
+  context.observations->entries[path] = observation;
 }
 
 void fsRecordAbsent(const ToolContext &context, const QString &path)
 {
   if (!fsGuardActive(context)) return;
-  (*context.observations)[path] = FsObservation{false, QStringLiteral("absent")};
+  const QMutexLocker locker(&context.observations->mutex);
+  context.observations->entries[path] = FsObservation{false, QStringLiteral("absent")};
 }
 
 // ---- Post-edit format + diagnostics (Kilo subset) ----
@@ -204,15 +207,23 @@ ToolResult fsGuardCheck(const ToolContext &context, const QString &path)
   const QString relative = path;
   const QFileInfo info(path);
   const bool exists = info.exists() && info.isFile();
-  const auto it = context.observations->constFind(path);
-  if (it == context.observations->constEnd()) {
+  FsObservation observed;
+  bool found = false;
+  {
+    const QMutexLocker locker(&context.observations->mutex);
+    const auto it = context.observations->entries.constFind(path);
+    if (it != context.observations->entries.constEnd()) {
+      observed = it.value();
+      found = true;
+    }
+  }
+  if (!found) {
     if (!exists) return {}; // guarded create is allowed unobserved
     return ToolResult{false,
                        QStringLiteral("cannot modify \"%1\": file has not been read — read the file, then retry")
                            .arg(relative),
                        {}};
   }
-  const FsObservation observed = it.value();
   bool stale = observed.present != exists;
   if (!stale && exists) {
     QFile file(path);

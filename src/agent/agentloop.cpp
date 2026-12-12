@@ -124,6 +124,7 @@ struct AgentLoop::Turn {
   int lastToolCount = 0;
   QString pendingReminder; // repeat-tool reminder for the next model round
   QString childRequestId; // running `task` delegation, if any
+  int parallelInFlight = 0; // read-only tools executing in a parallel batch
   QString childSessionId;
   // Watchers for the running child turn. Stored so they can be
   // disconnected on match/finalize - otherwise every task call would
@@ -1814,6 +1815,156 @@ void AgentLoop::onStreamFinished(const std::shared_ptr<Turn> &turn, const QStrin
   executeNextTool(turn);
 }
 
+namespace {
+// Read-only tools eligible for parallel dispatch. Everything else (writes,
+// shell, task/question/skill intercepts, external MCP tools) stays on the
+// sequential path behind a drain barrier.
+bool isParallelReadTool(const QString &name)
+{
+  return name == QStringLiteral("read_file") || name == QStringLiteral("list_files")
+      || name == QStringLiteral("list_directory") || name == QStringLiteral("glob_files")
+      || name == QStringLiteral("search_files");
+}
+} // namespace
+
+ToolContext AgentLoop::buildToolContext(const Session &session, const Turn &turn, bool approvedOnce,
+                                        const QSet<QString> &grantedKinds)
+{
+  ToolContext context;
+  context.workspaceRoot = session.workspace;
+  context.sessionId = turn.sessionId;
+  context.bgProcesses = bgProcesses_;
+  context.observations = observationsFor(turn.sessionId);
+  context.readBeforeEdit = settings_->readBeforeEdit;
+  for (auto it = settings_->formatCommands.constBegin(); it != settings_->formatCommands.constEnd(); ++it) {
+    context.formatCommands.insert(it.key().toLower().remove(QLatin1Char('*')), it.value().toString());
+  }
+  context.diagnoseCommands = settings_->diagnoseCommands;
+  context.memoryEnabled = settings_->memoryBank;
+  context.memoryPath = QDir(context.workspaceRoot).filePath(QStringLiteral(".lazycoder/memory.json"));
+  context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
+  context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
+  context.allowCommands = settings_->permissionCommands || approvedOnce
+      || grantedKinds.contains(QStringLiteral("command"));
+  context.sandbox = settings_->sandbox;
+  context.sandboxMasks = settings_->sandboxMasks;
+  context.cancelled = turn.cancelled;
+  context.previewHandler = previewHandler_;
+  if (session.hasGoal) {
+    context.goal.hasGoal = true;
+    context.goal.id = session.goal.id;
+    context.goal.revision = session.goal.revision;
+    context.goal.armed = armedGoals_.contains(session.id);
+    context.goal.objective = session.goal.objective;
+    context.goal.phase = session.goal.phase;
+    context.goal.roundsStarted = session.goal.roundsStarted;
+    context.goal.maxRounds = session.goal.maxRounds;
+    context.goal.blockedReason = session.goal.blockedReason;
+    context.goal.completionSummary = session.goal.completionSummary;
+  }
+  context.isDirectHuman = !turn.goalRound && turn.depth == 0;
+  context.goalBlockedAfterRounds = settings_->goalBlockedAfterRounds;
+  context.subagentDepth = turn.depth;
+  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+    if (it.value().isString()) context.extraEnvironment.insert(it.key(), it.value().toString());
+  }
+  return context;
+}
+
+void AgentLoop::launchRegistryTool(const std::shared_ptr<Turn> &turn, int index,
+                                   const ToolRegistry &registry)
+{
+  const QString name = turn->message.toolCalls[index].name;
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  auto *watcher = new QFutureWatcher<ToolResult>(this);
+  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, turn, index, name, input] {
+    ToolResult result = watcher->result();
+    watcher->deleteLater();
+    if (turn->finalized) return;
+    if (turn->cancelled->load()) {
+      failTurn(turn, QStringLiteral("Stopped"), true);
+      return;
+    }
+    {
+      const Session *sess = store_->find(turn->sessionId);
+      const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
+                                                            : paths::defaultWorkspace();
+      QJsonObject payload = hookBasePayload(turn->sessionId, ws);
+      payload[QStringLiteral("tool_name")] = name;
+      payload[QStringLiteral("tool_input")] = input;
+      payload[QStringLiteral("tool_response")] = result.output;
+      const HookDecision post = runSessionHooks(turn->sessionId, ws,
+                                                QStringLiteral("PostToolUse"), name, payload);
+      if (post.block) {
+        result.ok = false;
+        if (!post.reason.isEmpty()) result.output = post.reason;
+      } else if (!post.additionalContext.isEmpty()) {
+        result.output += QStringLiteral("\n[hook context] ") + post.additionalContext;
+      }
+    }
+    if (index < turn->message.toolCalls.size()) {
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = result.ok ? QStringLiteral("done") : QStringLiteral("failed");
+      call.output = result.output;
+      call.finishedAt = nowMs();
+      if (result.ok) turn->successfulTools += 1;
+      if (result.ok && (name == QStringLiteral("read_file") || name == QStringLiteral("write_file")
+                        || name == QStringLiteral("edit_file"))) {
+        if (const Session *sess = store_->find(turn->sessionId)) {
+          noteInstructionTouch(turn->sessionId,
+                               sess->workspace.isEmpty() ? paths::defaultWorkspace()
+                                                         : sess->workspace,
+                               input.value(QStringLiteral("path")).toString());
+        }
+      }
+      noteToolCallRepeat(turn, call);
+      if (result.data.contains(QStringLiteral("change"))) {
+        const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
+        QJsonObject diff{{QStringLiteral("path"), change.value(QStringLiteral("path"))},
+                         {QStringLiteral("before"), change.value(QStringLiteral("before"))},
+                         {QStringLiteral("after"), change.value(QStringLiteral("after"))}};
+        if (change.contains(QStringLiteral("created"))) diff[QStringLiteral("created")] = change.value(QStringLiteral("created"));
+        call.extra[QStringLiteral("diff")] = diff;
+      }
+      if (result.data.contains(QStringLiteral("exitCode"))) {
+        call.extra[QStringLiteral("exitCode")] = result.data.value(QStringLiteral("exitCode"));
+      }
+      emit toolFinished(turn->requestId, call);
+    }
+    applyToolData(turn, result);
+    persistAssistant(turn);
+    turn->parallelInFlight = qMax(0, turn->parallelInFlight - 1);
+    executeNextTool(turn);
+  });
+  watcher->setFuture(QtConcurrent::run([registry, name, input] {
+    return registry.execute(name, input);
+  }));
+}
+
+void AgentLoop::launchParallelReadTools(const std::shared_ptr<Turn> &turn, const Session &session)
+{
+  constexpr int kParallelCap = 4;
+  const QSet<QString> noGrants;
+  while (turn->parallelInFlight < kParallelCap) {
+    int index = -1;
+    for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
+      if (turn->message.toolCalls[i].status == QStringLiteral("running")) {
+        index = i;
+        break;
+      }
+    }
+    if (index < 0) break;
+    const ToolCall &head = turn->message.toolCalls[index];
+    if (!isParallelReadTool(head.name) || turn->doomLoop
+        || !head.extra.value(QStringLiteral("invalidArgs")).toString().isEmpty()) {
+      break;
+    }
+    const ToolContext context = buildToolContext(session, *turn, false, noGrants);
+    launchRegistryTool(turn, index, ToolRegistry(context));
+    ++turn->parallelInFlight;
+  }
+}
+
 void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
 {
   if (turn->finalized) return;
@@ -1848,6 +1999,27 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     return;
   }
 
+  {
+    // Parallel read-only dispatch (limited): consecutive read-only tools
+    // run concurrently when no per-tool gate can pause/deny them — the
+    // read toggle is on (no approval prompts), the session has no hooks
+    // (no PreToolUse evaluation to serialize), and the call is neither
+    // invalid-args nor part of a doom-loop batch. Results still commit
+    // into their model-order slots; completions may emit out of order.
+    const QString headName = turn->message.toolCalls[index].name;
+    const QString ws =
+        session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    if (isParallelReadTool(headName) && settings_->permissionRead && !turn->doomLoop
+        && turn->message.toolCalls[index].extra.value(QStringLiteral("invalidArgs")).toString().isEmpty()
+        && hooksFor(turn->sessionId, ws).isEmpty()) {
+      launchParallelReadTools(turn, *session);
+      return;
+    }
+    // Barrier: a sequential tool (write/shell/task/question/...) never
+    // starts while a parallel read batch is still draining.
+    if (turn->parallelInFlight > 0) return;
+  }
+
   // Session approvals (incl. the parent session's, for subagent turns)
   // plus a one-shot approval for this exact call.
   const QSet<QString> grantedKinds = [&] {
@@ -1858,44 +2030,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
   }();
   const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
 
-  ToolContext context;
-  context.workspaceRoot = session->workspace;
-  context.sessionId = turn->sessionId;
-  context.bgProcesses = bgProcesses_;
-  context.observations = observationsFor(turn->sessionId);
-  context.readBeforeEdit = settings_->readBeforeEdit;
-  for (auto it = settings_->formatCommands.constBegin(); it != settings_->formatCommands.constEnd(); ++it) {
-    context.formatCommands.insert(it.key().toLower().remove(QLatin1Char('*')), it.value().toString());
-  }
-  context.diagnoseCommands = settings_->diagnoseCommands;
-  context.memoryEnabled = settings_->memoryBank;
-  context.memoryPath = QDir(context.workspaceRoot).filePath(QStringLiteral(".lazycoder/memory.json"));
-  context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
-  context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
-  context.allowCommands = settings_->permissionCommands || approvedOnce
-      || grantedKinds.contains(QStringLiteral("command"));
-  context.sandbox = settings_->sandbox;
-  context.sandboxMasks = settings_->sandboxMasks;
-  context.cancelled = turn->cancelled;
-  context.previewHandler = previewHandler_;
-  if (session->hasGoal) {
-    context.goal.hasGoal = true;
-    context.goal.id = session->goal.id;
-    context.goal.revision = session->goal.revision;
-    context.goal.armed = armedGoals_.contains(session->id);
-    context.goal.objective = session->goal.objective;
-    context.goal.phase = session->goal.phase;
-    context.goal.roundsStarted = session->goal.roundsStarted;
-    context.goal.maxRounds = session->goal.maxRounds;
-    context.goal.blockedReason = session->goal.blockedReason;
-    context.goal.completionSummary = session->goal.completionSummary;
-  }
-  context.isDirectHuman = !turn->goalRound && turn->depth == 0;
-  context.goalBlockedAfterRounds = settings_->goalBlockedAfterRounds;
-  context.subagentDepth = turn->depth;
-  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
-    if (it.value().isString()) context.extraEnvironment.insert(it.key(), it.value().toString());
-  }
+  const ToolContext context = buildToolContext(*session, *turn, approvedOnce, grantedKinds);
   const ToolRegistry registry(context);
   const QString name = turn->message.toolCalls[index].name;
   const QJsonObject input = turn->message.toolCalls[index].input;
@@ -2084,68 +2219,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     return;
   }
 
-  auto *watcher = new QFutureWatcher<ToolResult>(this);
-  connect(watcher, &QFutureWatcher<ToolResult>::finished, this, [this, watcher, turn, index, name, input] {
-    ToolResult result = watcher->result();
-    watcher->deleteLater();
-    if (turn->finalized) return;
-    if (turn->cancelled->load()) {
-      failTurn(turn, QStringLiteral("Stopped"), true);
-      return;
-    }
-    {
-      const Session *sess = store_->find(turn->sessionId);
-      const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
-                                                            : paths::defaultWorkspace();
-      QJsonObject payload = hookBasePayload(turn->sessionId, ws);
-      payload[QStringLiteral("tool_name")] = name;
-      payload[QStringLiteral("tool_input")] = input;
-      payload[QStringLiteral("tool_response")] = result.output;
-      const HookDecision post = runSessionHooks(turn->sessionId, ws,
-                                                QStringLiteral("PostToolUse"), name, payload);
-      if (post.block) {
-        result.ok = false;
-        if (!post.reason.isEmpty()) result.output = post.reason;
-      } else if (!post.additionalContext.isEmpty()) {
-        result.output += QStringLiteral("\n[hook context] ") + post.additionalContext;
-      }
-    }
-    if (index < turn->message.toolCalls.size()) {
-      ToolCall &call = turn->message.toolCalls[index];
-      call.status = result.ok ? QStringLiteral("done") : QStringLiteral("failed");
-      call.output = result.output;
-      call.finishedAt = nowMs();
-      if (result.ok) turn->successfulTools += 1;
-      if (result.ok && (name == QStringLiteral("read_file") || name == QStringLiteral("write_file")
-                        || name == QStringLiteral("edit_file"))) {
-        if (const Session *sess = store_->find(turn->sessionId)) {
-          noteInstructionTouch(turn->sessionId,
-                               sess->workspace.isEmpty() ? paths::defaultWorkspace()
-                                                         : sess->workspace,
-                               input.value(QStringLiteral("path")).toString());
-        }
-      }
-      noteToolCallRepeat(turn, call);
-      if (result.data.contains(QStringLiteral("change"))) {
-        const QJsonObject change = result.data.value(QStringLiteral("change")).toObject();
-        QJsonObject diff{{QStringLiteral("path"), change.value(QStringLiteral("path"))},
-                         {QStringLiteral("before"), change.value(QStringLiteral("before"))},
-                         {QStringLiteral("after"), change.value(QStringLiteral("after"))}};
-        if (change.contains(QStringLiteral("created"))) diff[QStringLiteral("created")] = change.value(QStringLiteral("created"));
-        call.extra[QStringLiteral("diff")] = diff;
-      }
-      if (result.data.contains(QStringLiteral("exitCode"))) {
-        call.extra[QStringLiteral("exitCode")] = result.data.value(QStringLiteral("exitCode"));
-      }
-      emit toolFinished(turn->requestId, call);
-    }
-    applyToolData(turn, result);
-    persistAssistant(turn);
-    executeNextTool(turn);
-  });
-  watcher->setFuture(QtConcurrent::run([registry, name, input] {
-    return registry.execute(name, input);
-  }));
+  launchRegistryTool(turn, index, registry);
 }
 
 void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResult &result)
