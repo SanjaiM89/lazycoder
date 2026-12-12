@@ -1,6 +1,8 @@
 #include "ui/threadview.h"
 
 #include <QtTest>
+#include <QAbstractButton>
+#include <QApplication>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QTextDocument>
@@ -141,6 +143,89 @@ private slots:
     const QPixmap shot = view.grab();
     QVERIFY(!shot.isNull());
     shot.save(QStringLiteral("/tmp/opencode/thread-fixture.png"));
+  }
+
+  // The stylesheet hover wash on finished-row heads must actually paint
+  // (property selector + WA_Hover), not just exist as a string.
+  void hoverWashOnRowHead()
+  {
+    ThreadView view;
+    view.resize(900, 1000);
+    view.setSession(richSession());
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QWidget *head = nullptr;
+    for (QWidget *widget : view.findChildren<QWidget *>()) {
+      if (widget->property("hoverWash").toBool() && widget->isVisible()
+          && widget->height() >= 28 && widget->height() <= 32) {
+        head = widget;
+        break;
+      }
+    }
+    QVERIFY(head);
+
+    const QPoint probe(32, 4); // head background gap right of the icon chip
+    const QColor before = head->grab().toImage().pixelColor(probe);
+    QTest::mouseMove(head, QPoint(head->width() / 2, head->height() / 2));
+    QTest::qWait(80);
+    const QColor after = head->grab().toImage().pixelColor(probe);
+    const int gain = (after.red() - before.red()) + (after.green() - before.green())
+        + (after.blue() - before.blue());
+    QVERIFY2(gain > 10, qPrintable(QStringLiteral("hover wash gain %1 (%2 -> %3)")
+                                       .arg(gain).arg(before.name()).arg(after.name())));
+  }
+
+  // Regression: the usage popover is a translucent popup whose card fill
+  // must be painted - labels used to float transparently over the thread.
+  void usagePopoverIsOpaque()
+  {
+    ThreadView view;
+    view.resize(900, 1000);
+    view.setSession(richSession());
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QAbstractButton *pill = nullptr;
+    for (QAbstractButton *button : view.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Token usage for this turn")) pill = button;
+    }
+    QVERIFY(pill);
+    QTest::mouseClick(pill, Qt::LeftButton);
+    QTest::qWait(150);
+
+    QWidget *pop = nullptr;
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+      if (top == &view || !top->isVisible()) continue;
+      if (hasLabelText(*top, QStringLiteral("TURN USAGE"))) pop = top;
+    }
+    QVERIFY(pop);
+    const QImage image = pop->grab().toImage();
+    QVERIFY(!image.isNull());
+    // Card interior (away from text/shadow) must be fully opaque.
+    QCOMPARE(image.pixelColor(12, 10).alpha(), 255);
+    image.save(QStringLiteral("/tmp/opencode/usage-popover.png"));
+  }
+
+  // The entanglement brand mark: embedded SVG rasterizes (boot overlay
+  // loads it via QImage) and the PNG slots are present and non-empty.
+  void brandMarkLoads()
+  {
+    const QImage boot(QStringLiteral(":/resources/loading-mark.svg"));
+    QVERIFY(!boot.isNull());
+    bool sawOpaque = false;
+    bool sawTransparent = false;
+    for (int y = 0; y < boot.height() && !(sawOpaque && sawTransparent); y += 4) {
+      for (int x = 0; x < boot.width() && !(sawOpaque && sawTransparent); x += 4) {
+        const int alpha = boot.pixelColor(x, y).alpha();
+        sawOpaque = sawOpaque || alpha > 200;
+        sawTransparent = sawTransparent || alpha < 10;
+      }
+    }
+    QVERIFY(sawOpaque);
+    QVERIFY(sawTransparent);
+    QVERIFY(!QPixmap(QStringLiteral(":/resources/app.png")).isNull());
+    QVERIFY(!QPixmap(QStringLiteral(":/resources/qoder-mark.png")).isNull());
   }
 
   void partsRoundTripThroughJson()

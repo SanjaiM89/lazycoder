@@ -39,6 +39,31 @@ void fadeIn(QWidget *widget, int durationMs = 240, int delayMs = 0);
 enum class Tone { Normal, Muted, Primary, Danger };
 enum class ToastKind { Info, Success, Error, Warning };
 
+// Tonal family for IconChip tiles (tool rows, step icons, turn avatar).
+enum class ChipTone { Muted, Primary, Success, Warning, Danger, Info };
+
+void applyHoverWash(QWidget *widget, int radius);
+
+// Small rounded tile with a centred icon - the modern replacement for the
+// bare 16px glyphs that made tool/reasoning rows read as a flat log.
+class IconChip : public QWidget {
+  Q_OBJECT
+public:
+  explicit IconChip(const QString &iconName, ChipTone tone = ChipTone::Muted, int size = 24,
+                    QWidget *parent = nullptr);
+  void setIconName(const QString &name);
+  void setTone(ChipTone tone);
+  void setChipSize(int pixels);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
+private:
+  QString icon_;
+  ChipTone tone_ = ChipTone::Muted;
+  int chipSize_ = 24;
+};
+
 class IconButton : public QAbstractButton {
   Q_OBJECT
 public:
