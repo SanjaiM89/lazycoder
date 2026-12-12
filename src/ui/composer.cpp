@@ -606,7 +606,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   auto *slash = new SlashMenu(this);
   slash_ = slash;
   slash->hide();
-  slash->onChosen = [this](const QString &command) { applyCommand(command); };
+  slash->onChosen = [this](const QString &command) { fillCommand(command); };
   // Floating overlay above the input (not in the layout): positioning in
   // updateSlashMenu keeps the composer card size stable while typing "/".
 
@@ -640,7 +640,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
       if (event->key() == Qt::Key_Up) { slash->moveSelection(-1); return true; }
       if (event->key() == Qt::Key_Escape) { slash->hide(); return true; }
       if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-        applyCommand(slash->currentCommand());
+        fillCommand(slash->currentCommand());
         return true;
       }
     }
@@ -795,6 +795,20 @@ void Composer::submit()
   if (raw.startsWith(QLatin1Char('/'))) {
     const QString command = raw.section(QLatin1Char(' '), 0, 0);
     const QString argument = raw.section(QLatin1Char(' '), 1).trimmed();
+    // Local commands stay composer-local (previously handled at selection
+    // time in applyCommand): /model opens this composer's picker, mode
+    // commands flip this composer's mode switch like the segment buttons.
+    if (command == QStringLiteral("/model")) {
+      clear();
+      showModelPopover();
+      return;
+    }
+    if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
+        || command == QStringLiteral("/plan")) {
+      clear();
+      setMode(command.mid(1));
+      return;
+    }
     clear();
     emit commandRequested(command, argument);
     return;
@@ -1983,23 +1997,21 @@ void Composer::hideEvent(QHideEvent *event)
   if (slash_) slash_->hide();
 }
 
-void Composer::applyCommand(const QString &command)
+void Composer::fillCommand(const QString &command)
 {
   if (!input_ || command.isEmpty()) return;
-  input_->clear();
+  // Show the chosen command in the input bar (T3 behavior) instead of
+  // executing it sight-unseen: the user can review it, add arguments
+  // (/goal <objective>, /btw <question>), then press Enter to run it via
+  // submit()'s slash parsing. The trailing space closes the menu (its
+  // whitespace rule) and leaves the cursor ready for arguments; submit()
+  // trims it.
+  input_->setPlainText(command + QLatin1Char(' '));
   if (slash_) slash_->hide();
+  input_->moveCursor(QTextCursor::End);
+  input_->setFocus();
   grow();
   updateSend();
-  if (command == QStringLiteral("/model")) {
-    showModelPopover();
-    return;
-  }
-  if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
-      || command == QStringLiteral("/plan")) {
-    setMode(command.mid(1));
-    return;
-  }
-  emit commandRequested(command, QString());
 }
 
 } // namespace lazycoder
