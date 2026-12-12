@@ -5586,20 +5586,36 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     showSettingsTab(QStringLiteral("models"));
     return;
   }
+  if (command == QStringLiteral("/btw")) {
+    // Side question (T3 split chat): opens the split pane beside this task
+    // (optionally answering the given question immediately) without
+    // interrupting or entering the parent task's conversation. From the
+    // home screen there is no task yet, so create one first (empty main
+    // pane) and open the side pane beside it.
+    if (activeSessionId_.isEmpty() || !store_->find(activeSessionId_)) {
+      if (!ensureModelReady()) return;
+      if (workspace_.root().isEmpty() || !QFileInfo(workspace_.root()).isDir()) {
+        openProject();
+        if (workspace_.root().isEmpty() || !QFileInfo(workspace_.root()).isDir()) {
+          toast(QStringLiteral("Open a project folder first"), false);
+          return;
+        }
+      }
+      const QString id =
+          store_->create(QStringLiteral("New task"), workspace_.root(), QStringLiteral("agent"),
+                         sessionModelFor(settings_))
+              .id;
+      openSession(id);
+    }
+    openBtwPane(activeSessionId_, argument);
+    return;
+  }
   if (activeSessionId_.isEmpty()) {
     toast(QStringLiteral("Open a task first"), true);
     return;
   }
   Session *session = store_->find(activeSessionId_);
   if (!session) return;
-
-  if (command == QStringLiteral("/btw")) {
-    // Side question (T3 split chat): opens the split pane beside this task
-    // (optionally answering the given question immediately) without
-    // interrupting or entering the parent task's conversation.
-    openBtwPane(session->id, argument);
-    return;
-  }
   if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
       || command == QStringLiteral("/plan")) {
     session->mode = command.mid(1);
