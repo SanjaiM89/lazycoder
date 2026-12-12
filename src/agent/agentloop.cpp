@@ -124,7 +124,11 @@ struct AgentLoop::Turn {
   int lastToolCount = 0;
   QString pendingReminder; // repeat-tool reminder for the next model round
   QString childRequestId; // running `task` delegation, if any
-  int parallelInFlight = 0; // read-only tools executing in a parallel batch
+  int parallelInFlight = 0; // prepared tools currently executing (cap 8)
+  QSet<int> launchedTools; // tool indices launched but not yet settled
+  QHash<int, QString> inFlightWritePaths; // tool index -> canonical write target
+  int inFlightCommands = 0; // run_command tools currently executing
+  QHash<int, HookDecision> hookAskCache; // deferred PreToolUse "ask" decisions by tool index
   QString childSessionId;
   // Watchers for the running child turn. Stored so they can be
   // disconnected on match/finalize - otherwise every task call would
@@ -1815,17 +1819,6 @@ void AgentLoop::onStreamFinished(const std::shared_ptr<Turn> &turn, const QStrin
   executeNextTool(turn);
 }
 
-namespace {
-// Read-only tools eligible for parallel dispatch. Everything else (writes,
-// shell, task/question/skill intercepts, external MCP tools) stays on the
-// sequential path behind a drain barrier.
-bool isParallelReadTool(const QString &name)
-{
-  return name == QStringLiteral("read_file") || name == QStringLiteral("list_files")
-      || name == QStringLiteral("list_directory") || name == QStringLiteral("glob_files")
-      || name == QStringLiteral("search_files");
-}
-} // namespace
 
 ToolContext AgentLoop::buildToolContext(const Session &session, const Turn &turn, bool approvedOnce,
                                         const QSet<QString> &grantedKinds)
@@ -1933,6 +1926,11 @@ void AgentLoop::launchRegistryTool(const std::shared_ptr<Turn> &turn, int index,
     }
     applyToolData(turn, result);
     persistAssistant(turn);
+    turn->launchedTools.remove(index);
+    turn->inFlightWritePaths.remove(index);
+    if (name == QStringLiteral("run_command")) {
+      turn->inFlightCommands = qMax(0, turn->inFlightCommands - 1);
+    }
     turn->parallelInFlight = qMax(0, turn->parallelInFlight - 1);
     executeNextTool(turn);
   });
@@ -1941,29 +1939,31 @@ void AgentLoop::launchRegistryTool(const std::shared_ptr<Turn> &turn, int index,
   }));
 }
 
-void AgentLoop::launchParallelReadTools(const std::shared_ptr<Turn> &turn, const Session &session)
+namespace {
+// Pause-type tools: they block the turn on the user/child and must run
+// alone, after every in-flight tool drains (barriers).
+bool isPauseBarrierTool(const QString &name)
 {
-  constexpr int kParallelCap = 4;
-  const QSet<QString> noGrants;
-  while (turn->parallelInFlight < kParallelCap) {
-    int index = -1;
-    for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
-      if (turn->message.toolCalls[i].status == QStringLiteral("running")) {
-        index = i;
-        break;
-      }
-    }
-    if (index < 0) break;
-    const ToolCall &head = turn->message.toolCalls[index];
-    if (!isParallelReadTool(head.name) || turn->doomLoop
-        || !head.extra.value(QStringLiteral("invalidArgs")).toString().isEmpty()) {
-      break;
-    }
-    const ToolContext context = buildToolContext(session, *turn, false, noGrants);
-    launchRegistryTool(turn, index, ToolRegistry(context));
-    ++turn->parallelInFlight;
-  }
+  return name == QStringLiteral("task") || name == QStringLiteral("question")
+      || name == QStringLiteral("exit_plan") || name == QStringLiteral("skill");
 }
+
+// Tools that may execute concurrently with other prepared tools (Kilo
+// fiber model): read-only tools, writes to distinct paths, shell commands
+// (serialized against writes, see scheduler), docker reads, memory recall.
+// Everything else (todo/goal/wakeup state mutations, docker_action,
+// memory_save, background_process control, preview panel ops) is prepared
+// through the same gates but executes alone, in order.
+bool isParallelSafeTool(const QString &name)
+{
+  static const QSet<QString> safe{
+      QStringLiteral("read_file"), QStringLiteral("list_files"), QStringLiteral("list_directory"),
+      QStringLiteral("glob_files"), QStringLiteral("search_files"), QStringLiteral("write_file"),
+      QStringLiteral("edit_file"), QStringLiteral("run_command"), QStringLiteral("docker_list"),
+      QStringLiteral("docker_logs"), QStringLiteral("memory_recall")};
+  return safe.contains(name);
+}
+} // namespace
 
 void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
 {
@@ -1972,11 +1972,30 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     failTurn(turn, QStringLiteral("Stopped"), true);
     return;
   }
-  int index = -1;
-  for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
-    if (turn->message.toolCalls[i].status == QStringLiteral("running")) { index = i; break; }
-  }
-  if (index < 0) {
+
+  // Tool scheduler (Kilo fiber model, adapted): preparation — invalid-args
+  // short-circuit, permission/hook gates, command rules — always runs
+  // sequentially in model order on this thread. Execution of prepared
+  // tools overlaps up to kMaxParallelInFlight; pause-type tools and
+  // sequential-class tools act as barriers (drain, then run alone).
+  // Results commit into their model-order slots on completion, so the
+  // next request's pairing is never disturbed. Stop (cancelled) is checked
+  // before every launch, so no new tool starts after cancel; in-flight
+  // tools settle through their handlers (finalized guard drops them).
+  constexpr int kMaxParallelInFlight = 8;
+
+  const auto firstUnlaunched = [turn]() {
+    for (int i = 0; i < turn->message.toolCalls.size(); ++i) {
+      if (turn->message.toolCalls[i].status == QStringLiteral("running")
+          && !turn->launchedTools.contains(i)) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  if (firstUnlaunched() < 0) {
+    if (turn->parallelInFlight > 0) return; // completions re-enter to continue
     if (turn->round >= qMax(1, settings_->maxToolRounds)) {
       if (!turn->summaryRound && beginSummaryRound(turn)) {
         runModel(turn);
@@ -1999,227 +2018,245 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     return;
   }
 
-  {
-    // Parallel read-only dispatch (limited): consecutive read-only tools
-    // run concurrently when no per-tool gate can pause/deny them — the
-    // read toggle is on (no approval prompts), the session has no hooks
-    // (no PreToolUse evaluation to serialize), and the call is neither
-    // invalid-args nor part of a doom-loop batch. Results still commit
-    // into their model-order slots; completions may emit out of order.
-    const QString headName = turn->message.toolCalls[index].name;
-    const QString ws =
-        session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
-    if (isParallelReadTool(headName) && settings_->permissionRead && !turn->doomLoop
-        && turn->message.toolCalls[index].extra.value(QStringLiteral("invalidArgs")).toString().isEmpty()
-        && hooksFor(turn->sessionId, ws).isEmpty()) {
-      launchParallelReadTools(turn, *session);
-      return;
-    }
-    // Barrier: a sequential tool (write/shell/task/question/...) never
-    // starts while a parallel read batch is still draining.
-    if (turn->parallelInFlight > 0) return;
-  }
-
-  // Session approvals (incl. the parent session's, for subagent turns)
-  // plus a one-shot approval for this exact call.
+  // Session approvals (incl. the parent session's, for subagent turns).
   const QSet<QString> grantedKinds = [&] {
     QSet<QString> kinds = sessionApprovals_.value(turn->sessionId);
     const QString parentId = session->extra.value(QStringLiteral("subagentParent")).toString();
     if (!parentId.isEmpty()) kinds.unite(sessionApprovals_.value(parentId));
     return kinds;
   }();
-  const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
 
-  const ToolContext context = buildToolContext(*session, *turn, approvedOnce, grantedKinds);
-  const ToolRegistry registry(context);
-  const QString name = turn->message.toolCalls[index].name;
-  const QJsonObject input = turn->message.toolCalls[index].input;
+  while (true) {
+    const int index = firstUnlaunched();
+    if (index < 0) return; // in-flight completions re-enter the scheduler
+    const QString name = turn->message.toolCalls[index].name;
+    const QJsonObject input = turn->message.toolCalls[index].input;
+    const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
 
-  {
-    const QString invalidArgs =
-        turn->message.toolCalls[index].extra.value(QStringLiteral("invalidArgs")).toString();
-    const QString shortCircuit = !invalidArgs.isEmpty()
-        ? QStringLiteral("Invalid tool arguments (not valid JSON): %1. Re-issue the call with valid JSON arguments.")
-              .arg(invalidArgs)
-        : turn->doomLoop
-            ? QStringLiteral("Repeated identical tool call detected (%1). Change your approach, inspect a different input, or summarize your findings for the user.")
-                  .arg(name)
-            : QString();
-    if (!shortCircuit.isEmpty()) {
-      ToolCall &call = turn->message.toolCalls[index];
-      call.status = QStringLiteral("failed");
-      call.output = shortCircuit;
-      call.finishedAt = nowMs();
-      emit toolFinished(turn->requestId, call);
-      persistAssistant(turn);
-      executeNextTool(turn);
-      return;
-    }
-  }
-
-  // Subagent delegation runs as a nested child turn (depth-capped), never
-  // through the synchronous registry.
-  if (name == QStringLiteral("task")) {
-    handleTaskTool(turn, index);
-    return;
-  }
-
-  // Structured questions pause the turn until the user answers in the
-  // panel above the composer (T3 pending user input).
-  if (name == QStringLiteral("question")) {
-    handleQuestionTool(turn, index);
-    return;
-  }
-
-  // Plan proposals pause the turn until the user approves/rejects (Plan mode).
-  if (name == QStringLiteral("exit_plan")) {
-    handleExitPlanTool(turn, index);
-    return;
-  }
-
-  // Skill loading returns the SKILL.md body as the tool result.
-  if (name == QStringLiteral("skill")) {
-    handleSkillTool(turn, index);
-    return;
-  }
-
-  // Interactive permission approval (T3 pending approvals): a gated kind
-  // whose toggle is off pauses for the user instead of failing outright.
-  // The permission toggles then mean "always allow"; off means "ask".
-  {
-    const QString kind = permissionKindForToolCall(name, input);
-    const bool toggleOn = kind == QStringLiteral("read") ? settings_->permissionRead
-                        : kind == QStringLiteral("write") ? settings_->permissionWrite
-                        : kind == QStringLiteral("command") ? settings_->permissionCommands
-                                                            : true;
-    // Shell-command rules (Kilo subset): user patterns + built-in read-only
-    // allowlist. Deny fails the call outright; allow skips the prompt for
-    // this call only. Plan/ask modes never reach here with shell tools
-    // (their allowlists exclude run_command), so rules cannot widen them.
-    QString ruleDecision;
-    if (name == QStringLiteral("run_command")) {
-      ruleDecision = evaluateCommandRules(input.value(QStringLiteral("command")).toString(),
-                                          settings_->commandRules);
-      if (ruleDecision == QStringLiteral("deny")) {
-        ToolCall &blocked = turn->message.toolCalls[index];
-        blocked.status = QStringLiteral("failed");
-        blocked.output = QStringLiteral("Command blocked by a command rule (Settings → commandRules).");
-        blocked.finishedAt = nowMs();
-        emit toolFinished(turn->requestId, blocked);
-        persistAssistant(turn);
-        executeNextTool(turn);
-        return;
+    // Pause-type barriers run alone after the in-flight batch drains.
+    if (isPauseBarrierTool(name)) {
+      if (turn->parallelInFlight > 0) return;
+      if (name == QStringLiteral("task")) {
+        handleTaskTool(turn, index);
+      } else if (name == QStringLiteral("question")) {
+        handleQuestionTool(turn, index);
+      } else if (name == QStringLiteral("exit_plan")) {
+        handleExitPlanTool(turn, index);
+      } else {
+        handleSkillTool(turn, index);
       }
-    }
-    if (!kind.isEmpty() && !toggleOn && ruleDecision != QStringLiteral("allow") && !approvedOnce
-        && !grantedKinds.contains(kind)) {
-      const ToolCall &call = turn->message.toolCalls[index];
-      QString detail = input.value(QStringLiteral("command")).toString();
-      if (detail.isEmpty()) detail = input.value(QStringLiteral("path")).toString();
-      if (detail.isEmpty()) detail = input.value(QStringLiteral("filePath")).toString();
-      if (detail.isEmpty()) detail = input.value(QStringLiteral("query")).toString();
-      PendingApproval pending;
-      pending.sessionId = turn->sessionId;
-      pending.kind = kind;
-      pending.turn = turn;
-      pending.index = index;
-      pendingApprovals_.insert(call.id, pending);
-      emit approvalRequested(turn->sessionId, call.id, kind,
-                             detail.isEmpty() ? name : name + QLatin1String(": ") + detail.left(160));
       return;
     }
-  }
 
-  // PreToolUse hooks: block outright, or escalate to the approval panel.
-  // Skipped when this exact call was just user-approved (would re-ask).
-  if (!approvedOnce) {
-    const QString ws =
-        session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
-    QJsonObject payload = hookBasePayload(turn->sessionId, ws);
-    payload[QStringLiteral("tool_name")] = name;
-    payload[QStringLiteral("tool_input")] = input;
-    const HookDecision pre = runSessionHooks(turn->sessionId, ws, QStringLiteral("PreToolUse"),
-                                             name, payload);
-    if (pre.block || pre.ask) {
-      ToolCall &call = turn->message.toolCalls[index];
-      if (pre.block) {
+    const ToolContext context = buildToolContext(*session, *turn, approvedOnce, grantedKinds);
+    const ToolRegistry registry(context);
+
+    {
+      const QString invalidArgs =
+          turn->message.toolCalls[index].extra.value(QStringLiteral("invalidArgs")).toString();
+      const QString shortCircuit = !invalidArgs.isEmpty()
+          ? QStringLiteral("Invalid tool arguments (not valid JSON): %1. Re-issue the call with valid JSON arguments.")
+                .arg(invalidArgs)
+          : turn->doomLoop
+              ? QStringLiteral("Repeated identical tool call detected (%1). Change your approach, inspect a different input, or summarize your findings for the user.")
+                    .arg(name)
+              : QString();
+      if (!shortCircuit.isEmpty()) {
+        ToolCall &call = turn->message.toolCalls[index];
         call.status = QStringLiteral("failed");
-        call.output = pre.reason.isEmpty() ? QStringLiteral("Blocked by a PreToolUse hook")
-                                           : pre.reason;
+        call.output = shortCircuit;
         call.finishedAt = nowMs();
         emit toolFinished(turn->requestId, call);
         persistAssistant(turn);
-        executeNextTool(turn);
-        return;
+        continue;
       }
-      QString kind = permissionKindForToolCall(name, input);
-      if (kind.isEmpty()) {
-        kind = (name == QStringLiteral("write_file") || name == QStringLiteral("edit_file"))
-                   ? QStringLiteral("write")
-                   : QStringLiteral("read");
-      }
-      PendingApproval pending;
-      pending.sessionId = turn->sessionId;
-      pending.kind = kind;
-      pending.turn = turn;
-      pending.index = index;
-      pendingApprovals_.insert(call.id, pending);
-      emit approvalRequested(turn->sessionId, call.id, kind,
-                             pre.reason.isEmpty() ? name
-                                                  : name + QLatin1String(": ") + pre.reason.left(160));
-      return;
     }
-    if (!pre.additionalContext.isEmpty()) {
-      pendingInstructionNotices_[turn->sessionId].append(pre.additionalContext);
-    }
-  }
 
-  // Tools coming from an external MCP server are asynchronous: the result
-  // arrives on the manager's signal instead of the thread pool.
-  if (mcp_ && mcp_->knows(name)) {
-    mcp_->callTool(name, input, [this, turn, index](const QString &outputIn, bool okIn) {
-      QString output = outputIn;
-      bool ok = okIn;
-      if (turn->finalized) return;
-      if (turn->cancelled->load()) {
-        failTurn(turn, QStringLiteral("Stopped"), true);
-        return;
-      }
-      {
-        const ToolCall &callRef = turn->message.toolCalls[index];
-        const Session *sess = store_->find(turn->sessionId);
-        const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
-                                                              : paths::defaultWorkspace();
-        QJsonObject payload = hookBasePayload(turn->sessionId, ws);
-        payload[QStringLiteral("tool_name")] = callRef.name;
-        payload[QStringLiteral("tool_input")] = callRef.input;
-        payload[QStringLiteral("tool_response")] = output;
-        const HookDecision post = runSessionHooks(turn->sessionId, ws,
-                                                  QStringLiteral("PostToolUse"), callRef.name,
-                                                  payload);
-        if (post.block) {
-          ok = false;
-          if (!post.reason.isEmpty()) output = post.reason;
-        } else if (!post.additionalContext.isEmpty()) {
-          output += QStringLiteral("\n[hook context] ") + post.additionalContext;
+    // Interactive permission approval (T3 pending approvals): a gated kind
+    // whose toggle is off pauses for the user instead of failing outright.
+    // The permission toggles then mean "always allow"; off means "ask".
+    // When tools are in flight the pause is deferred until they drain —
+    // preparation resumes at this index afterwards (nothing was emitted).
+    {
+      const QString kind = permissionKindForToolCall(name, input);
+      const bool toggleOn = kind == QStringLiteral("read") ? settings_->permissionRead
+                          : kind == QStringLiteral("write") ? settings_->permissionWrite
+                          : kind == QStringLiteral("command") ? settings_->permissionCommands
+                                                              : true;
+      // Shell-command rules (Kilo subset): user patterns + built-in read-only
+      // allowlist. Deny fails the call outright; allow skips the prompt for
+      // this call only. Plan/ask modes never reach here with shell tools
+      // (their allowlists exclude run_command), so rules cannot widen them.
+      QString ruleDecision;
+      if (name == QStringLiteral("run_command")) {
+        ruleDecision = evaluateCommandRules(input.value(QStringLiteral("command")).toString(),
+                                            settings_->commandRules);
+        if (ruleDecision == QStringLiteral("deny")) {
+          ToolCall &blocked = turn->message.toolCalls[index];
+          blocked.status = QStringLiteral("failed");
+          blocked.output = QStringLiteral("Command blocked by a command rule (Settings → commandRules).");
+          blocked.finishedAt = nowMs();
+          emit toolFinished(turn->requestId, blocked);
+          persistAssistant(turn);
+          continue;
         }
       }
-      if (index < turn->message.toolCalls.size()) {
-        ToolCall &call = turn->message.toolCalls[index];
-        call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
-        call.output = output;
-        call.finishedAt = nowMs();
-        if (ok) turn->successfulTools += 1;
-        noteToolCallRepeat(turn, call);
-        emit toolFinished(turn->requestId, call);
+      const bool needsApproval = !kind.isEmpty() && !toggleOn
+          && ruleDecision != QStringLiteral("allow") && !approvedOnce
+          && !grantedKinds.contains(kind);
+      if (needsApproval) {
+        if (turn->parallelInFlight > 0) return; // drain first; re-prepare after
+        const ToolCall &call = turn->message.toolCalls[index];
+        QString detail = input.value(QStringLiteral("command")).toString();
+        if (detail.isEmpty()) detail = input.value(QStringLiteral("path")).toString();
+        if (detail.isEmpty()) detail = input.value(QStringLiteral("filePath")).toString();
+        if (detail.isEmpty()) detail = input.value(QStringLiteral("query")).toString();
+        PendingApproval pending;
+        pending.sessionId = turn->sessionId;
+        pending.kind = kind;
+        pending.turn = turn;
+        pending.index = index;
+        pendingApprovals_.insert(call.id, pending);
+        emit approvalRequested(turn->sessionId, call.id, kind,
+                               detail.isEmpty() ? name : name + QLatin1String(": ") + detail.left(160));
+        return;
       }
-      persistAssistant(turn);
-      executeNextTool(turn);
-    });
+    }
+
+    // PreToolUse hooks: block outright, or escalate to the approval panel.
+    // Skipped when this exact call was just user-approved (would re-ask).
+    if (!approvedOnce) {
+      const QString ws =
+          session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+      QJsonObject payload = hookBasePayload(turn->sessionId, ws);
+      payload[QStringLiteral("tool_name")] = name;
+      payload[QStringLiteral("tool_input")] = input;
+      // A deferred "ask" (waiting for in-flight tools to drain) must not
+      // re-run the hook script on re-preparation: cache the decision.
+      HookDecision pre;
+      const auto cachedAsk = turn->hookAskCache.constFind(index);
+      if (cachedAsk != turn->hookAskCache.constEnd()) {
+        pre = cachedAsk.value();
+      } else {
+        pre = runSessionHooks(turn->sessionId, ws, QStringLiteral("PreToolUse"), name, payload);
+        if (pre.ask && !pre.block) turn->hookAskCache.insert(index, pre);
+      }
+      if (pre.block || pre.ask) {
+        ToolCall &call = turn->message.toolCalls[index];
+        if (pre.block) {
+          call.status = QStringLiteral("failed");
+          call.output = pre.reason.isEmpty() ? QStringLiteral("Blocked by a PreToolUse hook")
+                                             : pre.reason;
+          call.finishedAt = nowMs();
+          emit toolFinished(turn->requestId, call);
+          persistAssistant(turn);
+          continue;
+        }
+        if (turn->parallelInFlight > 0) return; // drain first, then pause
+        QString kind = permissionKindForToolCall(name, input);
+        if (kind.isEmpty()) {
+          kind = (name == QStringLiteral("write_file") || name == QStringLiteral("edit_file"))
+                     ? QStringLiteral("write")
+                     : QStringLiteral("read");
+        }
+        PendingApproval pending;
+        pending.sessionId = turn->sessionId;
+        pending.kind = kind;
+        pending.turn = turn;
+        pending.index = index;
+        pendingApprovals_.insert(call.id, pending);
+        emit approvalRequested(turn->sessionId, call.id, kind,
+                               pre.reason.isEmpty() ? name
+                                                    : name + QLatin1String(": ") + pre.reason.left(160));
+        return;
+      }
+      if (!pre.additionalContext.isEmpty()) {
+        pendingInstructionNotices_[turn->sessionId].append(pre.additionalContext);
+      }
+    }
+
+    // Tools coming from an external MCP server are asynchronous: the result
+    // arrives on the manager's signal instead of the thread pool. They join
+    // the parallel pool like any other prepared tool.
+    if (mcp_ && mcp_->knows(name)) {
+      if (turn->parallelInFlight >= kMaxParallelInFlight) return;
+      turn->launchedTools.insert(index);
+      ++turn->parallelInFlight;
+      mcp_->callTool(name, input, [this, turn, index](const QString &outputIn, bool okIn) {
+        QString output = outputIn;
+        bool ok = okIn;
+        turn->launchedTools.remove(index);
+        turn->parallelInFlight = qMax(0, turn->parallelInFlight - 1);
+        if (turn->finalized) return;
+        if (turn->cancelled->load()) {
+          failTurn(turn, QStringLiteral("Stopped"), true);
+          return;
+        }
+        {
+          const ToolCall &callRef = turn->message.toolCalls[index];
+          const Session *sess = store_->find(turn->sessionId);
+          const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
+                                                                : paths::defaultWorkspace();
+          QJsonObject payload = hookBasePayload(turn->sessionId, ws);
+          payload[QStringLiteral("tool_name")] = callRef.name;
+          payload[QStringLiteral("tool_input")] = callRef.input;
+          payload[QStringLiteral("tool_response")] = output;
+          const HookDecision post = runSessionHooks(turn->sessionId, ws,
+                                                    QStringLiteral("PostToolUse"), callRef.name,
+                                                    payload);
+          if (post.block) {
+            ok = false;
+            if (!post.reason.isEmpty()) output = post.reason;
+          } else if (!post.additionalContext.isEmpty()) {
+            output += QStringLiteral("\n[hook context] ") + post.additionalContext;
+          }
+        }
+        if (index < turn->message.toolCalls.size()) {
+          ToolCall &call = turn->message.toolCalls[index];
+          call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
+          call.output = output;
+          call.finishedAt = nowMs();
+          if (ok) turn->successfulTools += 1;
+          noteToolCallRepeat(turn, call);
+          emit toolFinished(turn->requestId, call);
+        }
+        persistAssistant(turn);
+        executeNextTool(turn);
+      });
+      continue;
+    }
+
+    if (isParallelSafeTool(name)) {
+      if (turn->parallelInFlight >= kMaxParallelInFlight) return;
+      // Shell commands never overlap writes (a command may read a file a
+      // concurrent write is mid-way through), and vice versa.
+      if (name == QStringLiteral("run_command") && !turn->inFlightWritePaths.isEmpty()) return;
+      QString writePath;
+      const bool isWrite = name == QStringLiteral("write_file") || name == QStringLiteral("edit_file");
+      if (isWrite) {
+        if (turn->inFlightCommands > 0) return;
+        const QString root = context.workspaceRoot.isEmpty() ? paths::defaultWorkspace()
+                                                             : context.workspaceRoot;
+        writePath = ToolRegistry::resolveInside(root, input.value(QStringLiteral("path")).toString());
+        if (writePath.isEmpty()) writePath = input.value(QStringLiteral("path")).toString();
+        if (turn->inFlightWritePaths.values().contains(writePath)) return;
+      }
+      turn->launchedTools.insert(index);
+      ++turn->parallelInFlight;
+      if (isWrite) turn->inFlightWritePaths.insert(index, writePath);
+      if (name == QStringLiteral("run_command")) ++turn->inFlightCommands;
+      launchRegistryTool(turn, index, registry);
+      continue;
+    }
+
+    // Sequential-class tool (state mutations, preview panel, background
+    // control): drain the pool, then run alone.
+    if (turn->parallelInFlight > 0) return;
+    turn->launchedTools.insert(index);
+    ++turn->parallelInFlight;
+    launchRegistryTool(turn, index, registry);
     return;
   }
-
-  launchRegistryTool(turn, index, registry);
 }
 
 void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResult &result)
