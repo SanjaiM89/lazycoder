@@ -23,6 +23,82 @@ void repaintOnThemeChange(QWidget *widget)
                    qOverload<>(&QWidget::update));
 }
 
+// Hover wash via stylesheet (property-scoped so children are unaffected).
+// The stylesheet is rebuilt on theme change so the wash colour tracks the
+// active palette without every row class painting its own hover state.
+void applyHoverWash(QWidget *widget, int radius)
+{
+  if (!widget) return;
+  widget->setAttribute(Qt::WA_Hover);
+  widget->setProperty("hoverWash", true);
+  const auto apply = [widget, radius] {
+    const QColor wash = theme().bgHover;
+    widget->setStyleSheet(QStringLiteral(
+        "QWidget[hoverWash=\"true\"] { border-radius: %1px; }"
+        "QWidget[hoverWash=\"true\"]:hover { background-color: rgba(%2,%3,%4,%5); }")
+        .arg(radius)
+        .arg(wash.red()).arg(wash.green()).arg(wash.blue())
+        .arg(qRound(wash.alphaF() * 255.0)));
+  };
+  apply();
+  QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, widget, apply);
+}
+
+// --------------------------------------------------------------- IconChip
+IconChip::IconChip(const QString &iconName, ChipTone tone, int size, QWidget *parent)
+    : QWidget(parent), icon_(iconName), tone_(tone), chipSize_(size)
+{
+  setFixedSize(chipSize_, chipSize_);
+  setAttribute(Qt::WA_TransparentForMouseEvents);
+  repaintOnThemeChange(this);
+}
+
+void IconChip::setIconName(const QString &name)
+{
+  icon_ = name;
+  update();
+}
+
+void IconChip::setTone(ChipTone tone)
+{
+  tone_ = tone;
+  update();
+}
+
+void IconChip::setChipSize(int pixels)
+{
+  chipSize_ = pixels;
+  setFixedSize(chipSize_, chipSize_);
+  update();
+}
+
+void IconChip::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  QColor fg = t.textTertiary;
+  QColor bg = t.alpha(t.fillSecondary, 0.55);
+  QColor border = t.borderTertiary;
+  switch (tone_) {
+    case ChipTone::Primary: fg = t.accent; bg = t.alpha(t.primary, 0.16); border = t.alpha(t.primary, 0.30); break;
+    case ChipTone::Success: fg = t.success; bg = t.alpha(t.success, 0.15); border = t.alpha(t.success, 0.30); break;
+    case ChipTone::Warning: fg = t.warning; bg = t.alpha(t.warning, 0.15); border = t.alpha(t.warning, 0.35); break;
+    case ChipTone::Danger: fg = t.danger; bg = t.alpha(t.danger, 0.14); border = t.alpha(t.danger, 0.35); break;
+    case ChipTone::Info: fg = t.info; bg = t.alpha(t.info, 0.14); border = t.alpha(t.info, 0.30); break;
+    case ChipTone::Muted: break;
+  }
+  const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+  const int radius = qMax(4, chipSize_ * 7 / 24);
+  painter.setPen(QPen(border, 1));
+  painter.setBrush(bg);
+  painter.drawRoundedRect(bounds, radius, radius);
+  const qreal iconSize = qMax(10.0, chipSize_ * 0.58);
+  paintIcon(painter, icon_, QRectF((width() - iconSize) / 2.0, (height() - iconSize) / 2.0,
+                                    iconSize, iconSize),
+            fg, 1.9);
+}
+
 void fadeIn(QWidget *widget, int durationMs, int delayMs)
 {
   if (!widget || !uiAnimationsEnabled()) return;

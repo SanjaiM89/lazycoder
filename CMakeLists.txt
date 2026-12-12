@@ -45,6 +45,8 @@ qt_add_resources(lazycoder_core "assets"
     resources/wallpaper.webp
     resources/empty-discussion.webp
     resources/loading-mark.svg
+    resources/logo.svg
+    resources/app-icon.svg
 )
 
 qt_add_executable(lazycoder src/main.cpp)
@@ -65,6 +67,7 @@ endforeach()
 
 install(TARGETS lazycoder RUNTIME DESTINATION bin)
 install(FILES resources/app.png DESTINATION share/icons/hicolor/512x512/apps RENAME lazycoder.png)
+install(FILES resources/app-icon.svg DESTINATION share/icons/hicolor/scalable/apps RENAME lazycoder.svg)
 install(FILES packaging/lazycoder.desktop DESTINATION share/applications)
 # Relocatable Qt lookup: without this, Debian Qt resolves plugins from the
 # compiled-in absolute system path, which does not exist on a clean machine.
