@@ -226,6 +226,7 @@ public:
   {
     setFixedHeight(28);
     setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_Hover);
     repaintOnThemeChange(this);
   }
 
@@ -320,15 +321,47 @@ protected:
       painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
     }
 
-    const QColor iconColor = failed_ ? t.alpha(t.danger, 0.4) : t.alpha(t.textTertiary, 0.7);
-    paintIcon(painter, icon_, QRectF(6, (height() - 16) / 2.0, 16, 16), iconColor, 1.9);
+    // Hover wash behind expandable rows (modern row affordance; the flat
+    // T3 row had no hover fill at all).
+    if (underMouse() && chevronVisible_) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+    }
+
+    // Icon chip tile instead of the bare glyph: tone follows the tool
+    // family (edit/brain primary, terminal/web info, failure danger).
+    QColor chipBg = t.alpha(t.fillSecondary, 0.55);
+    QColor chipBorder = t.borderTertiary;
+    QColor iconColor = t.textSecondary;
+    if (failed_) {
+      chipBg = t.alpha(t.danger, 0.14);
+      chipBorder = t.alpha(t.danger, 0.35);
+      iconColor = t.danger;
+    } else if (icon_ == QStringLiteral("edit") || icon_ == QStringLiteral("brain")
+               || icon_ == QStringLiteral("bot")) {
+      chipBg = t.alpha(t.primary, 0.16);
+      chipBorder = t.alpha(t.primary, 0.30);
+      iconColor = t.accent;
+    } else if (icon_ == QStringLiteral("terminal") || icon_ == QStringLiteral("globe")
+               || icon_ == QStringLiteral("monitor")) {
+      chipBg = t.alpha(t.info, 0.14);
+      chipBorder = t.alpha(t.info, 0.30);
+      iconColor = t.info;
+    }
+    const QRectF chip(2, (height() - 24) / 2.0, 24, 24);
+    painter.setPen(QPen(chipBorder, 1));
+    painter.setBrush(chipBg);
+    painter.drawRoundedRect(chip, 7, 7);
+    paintIcon(painter, icon_, QRectF(chip.center().x() - 7.5, chip.center().y() - 7.5, 15, 15),
+              iconColor, 1.9);
 
     int trailingW = 0;
     if (chevronVisible_) trailingW += 16;
     if (failed_) trailingW += 16;
-    const int textX = 32;
+    const int textX = 34;
     const int textAvail = qMax(0, width() - textX - trailingW - 4);
-    const QFont font = uiFont(14);
+    const QFont font = uiFont(13, QFont::Medium);
     const QString shown = QFontMetrics(font).elidedText(label_, Qt::ElideRight, textAvail);
     const QRectF textRect(textX, 0, textAvail, height());
     painter.setFont(font);
@@ -914,8 +947,8 @@ private:
   int renderedWidth_ = 0;
 };
 
-// Flat 24px icon slot for note/retry steps: a centred 16px icon, tinted the
-// T3 way (muted for notes, warning for retries).
+// 24px icon tile for note/retry steps: chip-toned background (success for
+// notes, warning for retries) instead of a bare tinted glyph.
 class StepIcon : public QWidget {
 public:
   StepIcon(const QString &icon, int tone, QWidget *parent = nullptr)
@@ -931,13 +964,23 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    const QColor color = tone_ == 1 ? t.warning : t.alpha(t.textTertiary, 0.7);
-    paintIcon(painter, icon_, QRectF(4, 4, 16, 16), color, 1.9);
+    QColor fg = t.textTertiary;
+    QColor bg = t.alpha(t.fillSecondary, 0.55);
+    QColor border = t.borderTertiary;
+    if (tone_ == 1) {
+      fg = t.warning; bg = t.alpha(t.warning, 0.15); border = t.alpha(t.warning, 0.35);
+    } else if (tone_ == 2) {
+      fg = t.success; bg = t.alpha(t.success, 0.15); border = t.alpha(t.success, 0.30);
+    }
+    painter.setPen(QPen(border, 1));
+    painter.setBrush(bg);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+    paintIcon(painter, icon_, QRectF(4.5, 4.5, 15, 15), fg, 1.9);
   }
 
 private:
   QString icon_;
-  int tone_ = 0; // 0 muted, 1 warning
+  int tone_ = 0; // 0 muted, 1 warning, 2 success
 };
 
 // ------------------------------------------------------------ ReasoningStep
@@ -967,7 +1010,7 @@ public:
 
     body_ = new QWidget(this);
     auto *bodyLayout = new QHBoxLayout(body_);
-    bodyLayout->setContentsMargins(28, 1, 2, 4);
+    bodyLayout->setContentsMargins(34, 2, 2, 6);
     label_ = new MarkdownStepView(body_);
     bodyLayout->addWidget(label_, 1);
     body_->hide();
@@ -1038,7 +1081,7 @@ public:
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
     layout->setSpacing(6);
-    layout->addWidget(new StepIcon(QStringLiteral("check"), 0, this), 0, Qt::AlignTop);
+    layout->addWidget(new StepIcon(QStringLiteral("check"), 2, this), 0, Qt::AlignTop);
     body_ = new MarkdownStepView(this);
     layout->addWidget(body_, 1);
   }
@@ -1050,25 +1093,40 @@ private:
 };
 
 // thread.js retryStepNode: "Retrying (attempt N) (delay): message".
+// Rendered as a tinted warning container (was a plain text row) so a
+// transient provider failure reads as a notice, not an error log line.
 class ThinkingPanel::RetryStep : public QWidget {
 public:
   explicit RetryStep(QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(2, 2, 2, 2);
-    layout->setSpacing(6);
+    layout->setContentsMargins(9, 7, 9, 7);
+    layout->setSpacing(8);
     layout->addWidget(new StepIcon(QStringLiteral("circle-alert"), 1, this), 0, Qt::AlignTop);
     label_ = new QLabel(this);
     label_->setTextFormat(Qt::RichText);
     label_->setWordWrap(true);
     label_->setFont(uiFont(13));
     QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().textSecondary);
+    palette.setColor(QPalette::WindowText, theme().textPrimary);
     label_->setPalette(palette);
     layout->addWidget(label_, 1);
   }
 
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
+    painter.setBrush(t.alpha(t.warning, 0.10));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+  }
+
+public:
   void setRetry(int attempt, const QString &message, qint64 delayMs)
   {
     const QString delay = delayMs > 0
@@ -1164,11 +1222,11 @@ public:
     body_->setMaximumHeight(0);
     body_->setVisible(false);
     highlighter_ = new DiffHighlighter(body_->document());
-    // T3 WorkLogDetails "text" indent: ms-7 under the row edge
-    // (2px row padding + 26px here = 28px from the step edge).
+    // Details indent aligns under the head label text (2px row padding +
+    // 32px here = 34px, matching WorkLogHeadWidget's textX).
     auto *bodyHost = new QWidget(this);
     auto *bodyHostLayout = new QHBoxLayout(bodyHost);
-    bodyHostLayout->setContentsMargins(26, 0, 0, 0);
+    bodyHostLayout->setContentsMargins(32, 0, 0, 0);
     bodyHostLayout->setSpacing(0);
     layout->addWidget(bodyHost);
     bodyHost_ = bodyHost;
@@ -1361,22 +1419,23 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   repaintOnThemeChange(this);
 
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(2);
+  layout->setContentsMargins(12, 10, 12, 10);
+  layout->setSpacing(4);
 
-  // T3 WorkingTimelineRow: muted-foreground text, no icon, tabular timer.
+  // Live header hierarchy: orb + demi-bold title, muted tabular timer -
+  // the panel itself is a bordered container card (see paintEvent), so a
+  // streaming turn reads as one working surface, not loose log lines.
   auto *header = new QHBoxLayout;
-  header->setContentsMargins(2, 0, 2, 6);
-  header->setSpacing(6);
+  header->setContentsMargins(0, 0, 0, 4);
+  header->setSpacing(8);
   orb_ = new Orb(this);
-  orb_->hide(); // text-only live header (Electron .thinking-row has no orb)
   title_ = new QLabel(QStringLiteral("Thinking"), this);
-  title_->setFont(uiFont(13, QFont::Medium));
+  title_->setFont(uiFont(13, QFont::DemiBold));
   QPalette titlePalette;
-  titlePalette.setColor(QPalette::WindowText, theme().textMuted);
+  titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
   title_->setPalette(titlePalette);
   time_ = new QLabel(QStringLiteral("0s"), this);
-  time_->setFont(uiFont(13));
+  time_->setFont(uiFont(12));
   QPalette timePalette;
   timePalette.setColor(QPalette::WindowText, theme().textMuted);
   time_->setPalette(timePalette);
@@ -1398,7 +1457,7 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
-  stepsLayout_->setSpacing(2);
+  stepsLayout_->setSpacing(3);
   stepsLayout_->addStretch(1);
   layout->addWidget(stepsHost_);
 
@@ -1407,6 +1466,16 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   connect(timer_, &QTimer::timeout, this, &ThinkingPanel::tick);
 
   setRunning(true);
+}
+
+void ThinkingPanel::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  painter.setPen(QPen(t.borderTertiary, 1));
+  painter.setBrush(t.bgContainer);
+  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
 }
 
 QSize ThinkingPanel::sizeHint() const

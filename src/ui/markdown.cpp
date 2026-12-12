@@ -100,7 +100,7 @@ MarkdownRenderer::MarkdownRenderer(const Theme &theme) : theme_(theme) {}
 QTextCharFormat MarkdownRenderer::baseFormat() const
 {
   QTextCharFormat format;
-  format.setFont(uiFont(13.5));
+  format.setFont(uiFont(14));
   format.setForeground(theme_.textPrimary);
   return format;
 }
@@ -109,7 +109,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
 {
   document->clear();
   document->setDocumentMargin(0);
-  document->setDefaultFont(uiFont(13.5));
+  document->setDefaultFont(uiFont(14));
 
   QTextCursor cursor(document);
   cursor.movePosition(QTextCursor::Start);
@@ -210,7 +210,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     headerCursor.setBlockFormat(headerFormat);
 
     QTextCharFormat code;
-    code.setFont(codeFont(11.5));
+    code.setFont(codeFont(12));
     code.setForeground(theme_.textSecondary);
     for (int line = 0; line < body.size(); ++line) {
       QTextBlockFormat format = blockFormat(line == 0 ? 4 : 0, line == body.size() - 1 ? 8 : 0, 14);
@@ -395,7 +395,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
       --index;
 
       QTextCharFormat body;
-      body.setFont(uiFont(13.5));
+      body.setFont(uiFont(14));
       body.setForeground(theme_.textSecondary);
 
       // GitHub alert: > [!NOTE] … with the styles.css .md-alert colours.

@@ -55,11 +55,11 @@ public:
   {
     setFixedHeight(20);
     label_ = new QLabel(this);
-    label_->setFont(uiFont(13));
+    label_->setFont(uiFont(12, QFont::Medium));
     QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().textMuted);
+    palette.setColor(QPalette::WindowText, theme().textTertiary);
     label_->setPalette(palette);
-    label_->move(32, 0);
+    label_->move(24, 0);
     label_->setFixedHeight(20);
     hide();
   }
@@ -75,15 +75,15 @@ protected:
   void resizeEvent(QResizeEvent *event) override
   {
     QWidget::resizeEvent(event);
-    label_->setFixedWidth(width() - 32);
+    label_->setFixedWidth(width() - 24);
   }
 
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    paintIcon(painter, QStringLiteral("check"), QRectF(6, 2, 16, 16),
-              theme().alpha(theme().textTertiary, 0.7), 1.9);
+    paintIcon(painter, QStringLiteral("check"), QRectF(3, 3, 14, 14),
+              theme().accent, 2.0);
   }
 
 private:
@@ -167,19 +167,7 @@ private:
 };
 
 // styles.css .compaction-card: border-tertiary, radius 8, bg-subtle,
-// padding 8px 10px; head row with refresh icon, title and right meta.
-class CompactionIcon : public QWidget {
-public:
-  explicit CompactionIcon(QWidget *parent) : QWidget(parent) { setFixedSize(12, 12); }
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    paintIcon(painter, QStringLiteral("refresh"), QRectF(0, 0, 12, 12), theme().accent, 1.6);
-  }
-};
-
+// padding 8px 10px; head row with refresh icon chip, title and right meta.
 class CompactionCard : public QWidget {
 public:
   CompactionCard(const Message &message, QWidget *parent) : QWidget(parent)
@@ -197,7 +185,7 @@ public:
     auto *headLayout = new QHBoxLayout(head);
     headLayout->setContentsMargins(0, 0, 0, 0);
     headLayout->setSpacing(7);
-    headLayout->addWidget(new CompactionIcon(head));
+    headLayout->addWidget(new IconChip(QStringLiteral("refresh"), ChipTone::Warning, 22, head));
     auto *title = new QLabel(automatic ? QStringLiteral("Context compacted automatically")
                                        : QStringLiteral("Context compacted"), head);
     title->setFont(uiFont(11, QFont::DemiBold));
@@ -522,6 +510,24 @@ QLabel *makeTextLabel(const QString &text, double size, const QColor &color, QWi
   return label;
 }
 
+// Chip tone per tool family for finished-row icon tiles: edits and
+// subagents read primary, commands/web read info, failures danger.
+ChipTone chipToneForTool(const ToolCall &call, bool failed)
+{
+  if (failed) return ChipTone::Danger;
+  switch (toolActionKind(call.name)) {
+    case ToolAction::Edit:
+    case ToolAction::Subagent:
+      return ChipTone::Primary;
+    case ToolAction::Command:
+    case ToolAction::WebSearch:
+    case ToolAction::Browser:
+      return ChipTone::Info;
+    default:
+      return ChipTone::Muted;
+  }
+}
+
 // .msg-action: icon + label text button (Copy / Retry).
 class TextActionButton : public QAbstractButton {
 public:
@@ -583,10 +589,10 @@ public:
 
   QSize sizeHint() const override
   {
-    const int h = style_ == Continue ? 26 : 22;
-    const int pad = style_ == Continue ? 24 : 16;
-    const double size = style_ == Continue ? 12 : 11;
-    const int weight = style_ == Continue ? QFont::Medium : QFont::Normal;
+    const int h = style_ == Continue ? 30 : 26;
+    const int pad = style_ == Continue ? 30 : 20;
+    const double size = style_ == Continue ? 12.5 : 11.5;
+    const int weight = style_ == Continue ? QFont::DemiBold : QFont::Medium;
     return QSize(QFontMetrics(uiFont(size, weight)).horizontalAdvance(text_) + pad, h);
   }
 
@@ -597,18 +603,18 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (style_ == Continue) {
-      painter.setPen(Qt::NoPen);
+      painter.setPen(QPen(t.alpha(t.primary, 0.35), 1));
       painter.setBrush(underMouse() ? t.alpha(t.primary, 0.26) : t.primarySoft);
-      painter.drawRoundedRect(rect(), 8, 8);
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
       painter.setPen(underMouse() ? t.textPrimary : t.accent);
     } else {
       painter.setPen(QPen(t.border, 1));
-      painter.setBrush(underMouse() ? t.fillSecondary : Qt::transparent);
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+      painter.setBrush(underMouse() ? t.fillSecondary : t.alpha(t.fillSecondary, 0.35));
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
       painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
     }
-    painter.setFont(uiFont(style_ == Continue ? 12 : 11,
-                           style_ == Continue ? QFont::Medium : QFont::Normal));
+    painter.setFont(uiFont(style_ == Continue ? 12.5 : 11.5,
+                           style_ == Continue ? QFont::DemiBold : QFont::Medium));
     painter.drawText(rect(), Qt::AlignCenter, text_);
   }
 
@@ -646,6 +652,24 @@ private:
   QColor bg_;
   int radius_ = 5;
 };
+
+// Small tinted pill for +N / -N diff stats ("stat chips" in the changes
+// card head, file rows and diff summary rows).
+QWidget *makeStatChip(const QString &text, const QColor &fg, const QColor &bg, QWidget *parent)
+{
+  const Theme &t = theme();
+  auto *chip = new ChipBox(bg, 5, parent);
+  auto *layout = new QHBoxLayout(chip);
+  layout->setContentsMargins(6, 2, 6, 2);
+  layout->setSpacing(0);
+  auto *label = makeTextLabel(text, 10.5, fg, chip, QFont::DemiBold);
+  QFont font = codeFont(10.5);
+  font.setWeight(QFont::DemiBold);
+  label->setFont(font);
+  layout->addWidget(label);
+  Q_UNUSED(t);
+  return chip;
+}
 
 class ToolDiffHighlighter : public QSyntaxHighlighter {
 public:
@@ -803,20 +827,15 @@ public:
     head_ = new QWidget(this);
     head_->installEventFilter(this);
     auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(2, 2, 2, 2);
-    headLayout->setSpacing(6);
+    headLayout->setContentsMargins(4, 3, 4, 3);
+    headLayout->setSpacing(8);
 
-    auto *kindIcon = new QLabel(head_);
-    kindIcon->setPixmap(iconPixmap(toolKindIcon(call.name), 16,
-                                   failed ? theme().alpha(theme().danger, 0.4)
-                                          : theme().alpha(theme().textTertiary, 0.7),
-                                   devicePixelRatioF(), 1.9));
-    kindIcon->setFixedSize(24, 24);
-    kindIcon->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
+    auto *kindChip = new IconChip(toolKindIcon(call.name), chipToneForTool(call, failed), 24, head_);
+    headLayout->addWidget(kindChip, 0, Qt::AlignVCenter);
 
     labelFull_ = toolWorkLabel(call);
-    label_ = makeTextLabel(labelFull_, 13, theme().textSecondary, head_);
+    label_ = makeTextLabel(labelFull_, 13, theme().textPrimary, head_, QFont::Medium);
+    label_->setAttribute(Qt::WA_TransparentForMouseEvents);
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     label_->setToolTip(labelFull_);
     label_->installEventFilter(this);
@@ -846,7 +865,7 @@ public:
     if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) {
       auto *section = new QWidget(this);
       auto *sectionLayout = new QVBoxLayout(section);
-      sectionLayout->setContentsMargins(28, 2, 0, 0);
+      sectionLayout->setContentsMargins(36, 2, 0, 0);
       sectionLayout->setSpacing(0);
       const QPair<int, int> stats = diffStats(before, after);
       auto *summary = new QPushButton(section);
@@ -864,10 +883,10 @@ public:
       pathLabel->setFont(codeFont(10.5));
       pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
       summaryLayout->addWidget(pathLabel, 1);
-      summaryLayout->addWidget(makeTextLabel(
-          QStringLiteral("+%1").arg(stats.first), 10.5, theme().success, summary));
-      summaryLayout->addWidget(makeTextLabel(
-          QStringLiteral("-%1").arg(stats.second), 10.5, theme().danger, summary));
+      summaryLayout->addWidget(makeStatChip(QStringLiteral("+%1").arg(stats.first),
+                                            theme().success, theme().alpha(theme().success, 0.14), summary));
+      summaryLayout->addWidget(makeStatChip(QStringLiteral("-%1").arg(stats.second),
+                                            theme().danger, theme().alpha(theme().danger, 0.14), summary));
       sectionLayout->addWidget(summary);
       auto *body = new ToolBodyView(true, section);
       QStringList lines = unifiedDiff(before, after, 2);
@@ -894,7 +913,7 @@ public:
     if (!argsText.isEmpty() || !outputText.isEmpty()) {
       auto *section = new QWidget(this);
       auto *sectionLayout = new QVBoxLayout(section);
-      sectionLayout->setContentsMargins(28, 0, 0, 0);
+      sectionLayout->setContentsMargins(36, 0, 0, 0);
       sectionLayout->setSpacing(0);
       auto *bodyHost = new QWidget(section);
       auto *bodyLayout = new QVBoxLayout(bodyHost);
@@ -940,6 +959,7 @@ public:
     // Subagent rows open the child thread (T3) instead of expanding.
     const bool expandable =
         subagentSessionId_.isEmpty() && (diffSection_ || detailsBody_);
+    if (expandable || !subagentSessionId_.isEmpty()) applyHoverWash(head_, 8);
     chevron_->setVisible(expandable);
     head_->setCursor(expandable || !subagentSessionId_.isEmpty() ? Qt::PointingHandCursor
                                                                  : Qt::ArrowCursor);
@@ -1012,16 +1032,14 @@ public:
 
     head_ = new QWidget(this);
     head_->installEventFilter(this);
+    applyHoverWash(head_, 8);
     auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(2, 2, 2, 2);
-    headLayout->setSpacing(6);
-    auto *kindIcon = new QLabel(head_);
-    kindIcon->setPixmap(iconPixmap(QStringLiteral("brain"), 16,
-                                   theme().alpha(theme().textTertiary, 0.7), devicePixelRatioF(), 1.9));
-    kindIcon->setFixedSize(24, 24);
-    kindIcon->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
-    label_ = makeTextLabel(previewText(), 13, theme().textSecondary, head_);
+    headLayout->setContentsMargins(4, 3, 4, 3);
+    headLayout->setSpacing(8);
+    auto *kindChip = new IconChip(QStringLiteral("brain"), ChipTone::Primary, 24, head_);
+    headLayout->addWidget(kindChip, 0, Qt::AlignVCenter);
+    label_ = makeTextLabel(previewText(), 13, theme().textSecondary, head_, QFont::Medium);
+    label_->setAttribute(Qt::WA_TransparentForMouseEvents);
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     label_->installEventFilter(this);
     headLayout->addWidget(label_, 1, Qt::AlignVCenter);
@@ -1037,7 +1055,7 @@ public:
 
     body_ = new QWidget(this);
     auto *bodyLayout = new QHBoxLayout(body_);
-    bodyLayout->setContentsMargins(28, 2, 2, 4);
+    bodyLayout->setContentsMargins(36, 2, 2, 6);
     bodyLayout->setSpacing(0);
     view_ = new MarkdownView(body_);
     view_->setPalette(paletteWithText(theme().textSecondary));
@@ -1155,19 +1173,18 @@ public:
     head_ = new QWidget(this);
     head_->setCursor(Qt::PointingHandCursor);
     head_->installEventFilter(this);
+    applyHoverWash(head_, 8);
     auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(2, 2, 2, 2);
-    headLayout->setSpacing(6);
-    auto *kindIcon = new QLabel(head_);
-    kindIcon->setPixmap(iconPixmap(icon, 16,
-                                   hasFailure ? theme().alpha(theme().danger, 0.4)
-                                              : theme().alpha(theme().textTertiary, 0.7),
-                                   devicePixelRatioF(), 1.9));
-    kindIcon->setFixedSize(24, 24);
-    kindIcon->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(kindIcon, 0, Qt::AlignVCenter);
+    headLayout->setContentsMargins(4, 3, 4, 3);
+    headLayout->setSpacing(8);
+    const ChipTone tone = hasFailure ? ChipTone::Danger
+                                     : (!tools.isEmpty() ? chipToneForTool(tools.first(), false)
+                                                         : ChipTone::Primary);
+    auto *kindChip = new IconChip(icon, tone, 24, head_);
+    headLayout->addWidget(kindChip, 0, Qt::AlignVCenter);
     labelFull_ = summary;
-    label_ = makeTextLabel(summary, 13, theme().textSecondary, head_);
+    label_ = makeTextLabel(summary, 13, theme().textPrimary, head_, QFont::Medium);
+    label_->setAttribute(Qt::WA_TransparentForMouseEvents);
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     label_->setToolTip(summary);
     label_->installEventFilter(this);
@@ -1241,14 +1258,12 @@ public:
       : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(2, 0, 2, 0);
-    layout->setSpacing(6);
-    auto *icon = new QLabel(this);
-    icon->setPixmap(iconPixmap(QStringLiteral("circle-alert"), 16, theme().warning, devicePixelRatioF(), 1.9));
-    icon->setFixedSize(24, 24);
-    icon->setAlignment(Qt::AlignCenter);
-    layout->addWidget(icon, 0, Qt::AlignTop);
+    layout->setContentsMargins(10, 8, 10, 8);
+    layout->setSpacing(9);
+    layout->addWidget(new IconChip(QStringLiteral("circle-alert"), ChipTone::Warning, 24, this),
+                      0, Qt::AlignTop);
     const QString delay = delayMs > 0
         ? (delayMs >= 1000 ? QStringLiteral(" (%1s)").arg(delayMs / 1000.0, 0, 'f', 1)
                            : QStringLiteral(" (%1ms)").arg(delayMs))
@@ -1257,9 +1272,20 @@ public:
                              .arg(attempt)
                              .arg(delay)
                              .arg(message.isEmpty() ? QString() : QStringLiteral(": ") + message);
-    auto *label = makeTextLabel(text, 13, theme().textSecondary, this);
+    auto *label = makeTextLabel(text, 13, theme().textPrimary, this, QFont::Medium);
     label->setWordWrap(true);
     layout->addWidget(label, 1);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
+    painter.setBrush(t.alpha(t.warning, 0.10));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
   }
 };
 
@@ -1270,18 +1296,27 @@ public:
   ErrorCardFinal(const QString &error, QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(2, 6, 2, 6);
-    layout->setSpacing(6);
-    auto *icon = new QLabel(this);
-    icon->setPixmap(iconPixmap(QStringLiteral("circle-alert"), 16, theme().danger, devicePixelRatioF(), 1.9));
-    icon->setFixedSize(24, 24);
-    icon->setAlignment(Qt::AlignCenter);
-    layout->addWidget(icon, 0, Qt::AlignTop);
-    auto *label = makeTextLabel(error, 13, theme().danger, this, QFont::Medium);
+    layout->setContentsMargins(10, 8, 10, 8);
+    layout->setSpacing(9);
+    layout->addWidget(new IconChip(QStringLiteral("circle-alert"), ChipTone::Danger, 24, this),
+                      0, Qt::AlignTop);
+    auto *label = makeTextLabel(error, 13, theme().textPrimary, this, QFont::Medium);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(label, 1);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.alpha(t.danger, 0.40), 1));
+    painter.setBrush(t.alpha(t.danger, 0.10));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
   }
 };
 
@@ -1299,10 +1334,10 @@ public:
 
   QSize sizeHint() const override
   {
-    const QFontMetrics metrics(uiFont(10));
-    int w = metrics.horizontalAdvance(QStringLiteral("%1 tokens").arg(formatTokens(total_))) + 30;
-    if (speed_ > 0) w += metrics.horizontalAdvance(QStringLiteral(" %1 tok/s").arg(speed_, 0, 'f', 1)) + 2;
-    return QSize(w, 21);
+    const QFontMetrics metrics(uiFont(11, QFont::Medium));
+    int w = metrics.horizontalAdvance(QStringLiteral("%1 tokens").arg(formatTokens(total_))) + 36;
+    if (speed_ > 0) w += metrics.horizontalAdvance(QStringLiteral(" %1 tok/s").arg(speed_, 0, 'f', 1)) + 4;
+    return QSize(w, 24);
   }
 
 protected:
@@ -1312,14 +1347,14 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
-    painter.setBrush(underMouse() ? t.fillSecondary : Qt::transparent);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-    paintIcon(painter, QStringLiteral("brackets"), QRectF(7, 5.5, 10, 10), t.textTertiary, 1.5);
-    painter.setFont(uiFont(10));
-    painter.setPen(underMouse() ? t.textSecondary : t.textTertiary);
+    painter.setBrush(underMouse() ? t.bgHover : t.alpha(t.fillSecondary, 0.55));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    paintIcon(painter, QStringLiteral("brackets"), QRectF(9, 6.5, 11, 11), t.textTertiary, 1.5);
+    painter.setFont(uiFont(11, QFont::Medium));
+    painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
     const QString text = QStringLiteral("%1 tokens").arg(formatTokens(total_))
         + (speed_ > 0 ? QStringLiteral("  %1 tok/s").arg(speed_, 0, 'f', 1) : QString());
-    painter.drawText(QRectF(21, 0, width() - 24, height()), Qt::AlignLeft | Qt::AlignVCenter, text);
+    painter.drawText(QRectF(25, 0, width() - 28, height()), Qt::AlignLeft | Qt::AlignVCenter, text);
   }
 
 private:
@@ -1327,14 +1362,42 @@ private:
   double speed_ = 0;
 };
 
+// Painted card for the usage popover. The popup window is translucent
+// (rounded corners), so the card fill/border/shadow must be painted here -
+// without it the labels float transparently over the thread.
+class UsageCard : public QWidget {
+public:
+  explicit UsageCard(QWidget *parent = nullptr)
+      : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint)
+  {
+    setAutoFillBackground(false);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 55));
+    painter.drawRoundedRect(QRectF(3, 5, width() - 6, height() - 8), 12, 12);
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -6.5), 12, 12);
+  }
+};
+
 // thread.js renderUsagePill popover: "Turn usage" detail rows.
 void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObject &timing)
 {
-  auto *pop = new QWidget(nullptr, Qt::Popup | Qt::FramelessWindowHint);
+  auto *pop = new UsageCard(nullptr);
   pop->setAttribute(Qt::WA_DeleteOnClose);
   pop->setAttribute(Qt::WA_TranslucentBackground);
   auto *layout = new QVBoxLayout(pop);
-  layout->setContentsMargins(4, 5, 4, 5);
+  // Padding accounts for the painted shadow offset (card inset above).
+  layout->setContentsMargins(10, 9, 10, 15);
   layout->setSpacing(0);
   auto *title = makeTextLabel(QStringLiteral("TURN USAGE"), 9.5, theme().textTertiary, pop, QFont::DemiBold);
   auto *titleHost = new QWidget(pop);
@@ -1343,9 +1406,11 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
   titleLayout->addWidget(title);
   layout->addWidget(titleHost);
 
-  const qint64 total = qint64(usage.value(QStringLiteral("totalTokens")).toDouble())
-      || qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
-             + qint64(usage.value(QStringLiteral("outputTokens")).toDouble());
+  const qint64 totalField = qint64(usage.value(QStringLiteral("totalTokens")).toDouble());
+  const qint64 total = totalField > 0
+      ? totalField
+      : qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
+            + qint64(usage.value(QStringLiteral("outputTokens")).toDouble());
   struct Row { QString label; QString value; };
   QVector<Row> rows;
   const auto addCount = [&rows](const QString &label, const QJsonValue &value) {
@@ -1419,32 +1484,22 @@ public:
     auto *headLayout = new QHBoxLayout(head);
     headLayout->setContentsMargins(10, 8, 8, 8);
     headLayout->setSpacing(8);
-    auto *glyph = new ChipBox(theme().fillSecondary, 6, head);
-    glyph->setFixedSize(26, 26);
-    auto *glyphLayout = new QHBoxLayout(glyph);
-    glyphLayout->setContentsMargins(0, 0, 0, 0);
-    auto *glyphIcon = new QLabel(glyph);
-    glyphIcon->setPixmap(iconPixmap(QStringLiteral("file"), 14, theme().textSecondary, devicePixelRatioF()));
-    glyphLayout->addWidget(glyphIcon, 0, Qt::AlignCenter);
-    headLayout->addWidget(glyph);
+    headLayout->addWidget(new IconChip(QStringLiteral("file"), ChipTone::Primary, 28, head));
     auto *titleHost = new QWidget(head);
     auto *titleLayout = new QVBoxLayout(titleHost);
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(1);
     titleLayout->addWidget(makeTextLabel(
         QStringLiteral("Edited %1 file%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")),
-        12, theme().textPrimary, titleHost, QFont::Medium));
+        13, theme().textPrimary, titleHost, QFont::DemiBold));
     auto *statsHost = new QWidget(titleHost);
     auto *statsLayout = new QHBoxLayout(statsHost);
-    statsLayout->setContentsMargins(0, 0, 0, 0);
+    statsLayout->setContentsMargins(0, 1, 0, 0);
     statsLayout->setSpacing(6);
-    auto *addLabel = makeTextLabel(QStringLiteral("+%1").arg(additions), 10.5, theme().accent, statsHost);
-    addLabel->setFont(codeFont(10.5));
-    auto *delLabel = makeTextLabel(
-        QStringLiteral("\u2212%1").arg(deletions), 10.5, theme().danger, statsHost);
-    delLabel->setFont(codeFont(10.5));
-    statsLayout->addWidget(addLabel);
-    statsLayout->addWidget(delLabel);
+    statsLayout->addWidget(makeStatChip(QStringLiteral("+%1").arg(additions), theme().success,
+                                        theme().alpha(theme().success, 0.14), statsHost));
+    statsLayout->addWidget(makeStatChip(QStringLiteral("\u2212%1").arg(deletions), theme().danger,
+                                        theme().alpha(theme().danger, 0.14), statsHost));
     statsLayout->addStretch(1);
     titleLayout->addWidget(statsHost);
     headLayout->addWidget(titleHost);
@@ -1489,7 +1544,7 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(QPen(theme().border, 1));
     painter.setBrush(theme().bgContainer);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
   }
 
 private:
@@ -1502,14 +1557,11 @@ private:
       setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
       repaintOnThemeChange(this);
       auto *layout = new QHBoxLayout(this);
-      layout->setContentsMargins(10, 6, 10, 6);
-      layout->setSpacing(7);
-      auto *icon = new QLabel(this);
-      icon->setPixmap(iconPixmap(QStringLiteral("file"), 12, theme().textTertiary, devicePixelRatioF()));
-      icon->setFixedSize(12, 12);
-      layout->addWidget(icon);
-      auto *pathLabel = makeTextLabel(change.path, 10.5, theme().textSecondary, this);
-      pathLabel->setFont(codeFont(10.5));
+      layout->setContentsMargins(12, 7, 12, 7);
+      layout->setSpacing(8);
+      layout->addWidget(new IconChip(QStringLiteral("file"), ChipTone::Muted, 20, this));
+      auto *pathLabel = makeTextLabel(change.path, 11, theme().textSecondary, this);
+      pathLabel->setFont(codeFont(11));
       pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
       pathLabel->setToolTip(change.path);
       layout->addWidget(pathLabel, 1);
@@ -1521,12 +1573,10 @@ private:
         layout->addWidget(badge);
       }
       const QPair<int, int> stats = diffStats(change.before, change.after);
-      auto *addLabel = makeTextLabel(QStringLiteral("+%1").arg(stats.first), 10, theme().accent, this);
-      addLabel->setFont(codeFont(10));
-      auto *delLabel = makeTextLabel(QStringLiteral("-%1").arg(stats.second), 10, theme().danger, this);
-      delLabel->setFont(codeFont(10));
-      layout->addWidget(addLabel);
-      layout->addWidget(delLabel);
+      layout->addWidget(makeStatChip(QStringLiteral("+%1").arg(stats.first), theme().success,
+                                     theme().alpha(theme().success, 0.14), this));
+      layout->addWidget(makeStatChip(QStringLiteral("-%1").arg(stats.second), theme().danger,
+                                     theme().alpha(theme().danger, 0.14), this));
       Q_UNUSED(first);
     }
 
@@ -1616,13 +1666,12 @@ public:
 
     auto *box = new BubbleBox(this);
     auto *layout = new QVBoxLayout(box);
-    // T3 user bubble: px-3-ish padding inside a rounded-2xl bubble.
-    layout->setContentsMargins(12, 10, 12, 10);
+    layout->setContentsMargins(14, 11, 14, 11);
     layout->setSpacing(0);
     auto *label = new QLabel(message.content, box);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    label->setFont(uiFont(13));
+    label->setFont(uiFont(13.5));
     QPalette palette;
     palette.setColor(QPalette::WindowText, theme().textPrimary);
     label->setPalette(palette);
@@ -1706,10 +1755,11 @@ private:
       QPainter painter(this);
       painter.setRenderHint(QPainter::Antialiasing, true);
       const Theme &t = theme();
-      painter.setPen(QPen(t.borderTertiary, 1));
-      painter.setBrush(t.bgSubtle);
-      // T3 bubble: uniform rounded-2xl corners.
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
+      // Primary-tinted bubble so the user's own turn reads as part of the
+      // conversation surface, not a plain grey box.
+      painter.setPen(QPen(t.alpha(t.primary, 0.28), 1));
+      painter.setBrush(t.alpha(t.primary, 0.12));
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 18, 18);
     }
   };
 
@@ -1803,7 +1853,7 @@ public:
     blocksHost_ = new QWidget(this);
     blocksLayout_ = new QVBoxLayout(blocksHost_);
     blocksLayout_->setContentsMargins(0, 0, 0, 0);
-    blocksLayout_->setSpacing(8);
+    blocksLayout_->setSpacing(10);
     blocksLayout_->addStretch(1);
     footer_ = new MessageFooter(this);
     layout->addWidget(worked_);
@@ -1899,7 +1949,7 @@ public:
       auto *host = new QWidget(blocksHost_);
       auto *hostLayout = new QHBoxLayout(host);
       hostLayout->setContentsMargins(0, 8, 0, 2);
-      auto *button = new MiniPillButton(MiniPillButton::Continue, QStringLiteral("continue"), host);
+      auto *button = new MiniPillButton(MiniPillButton::Continue, QStringLiteral("Continue"), host);
       connect(button, &QAbstractButton::clicked, this, [this] {
         if (onContinue) onContinue(message_);
       });
@@ -2110,7 +2160,7 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   content_ = new QWidget;
   layout_ = new QVBoxLayout(content_);
   layout_->setContentsMargins(26, 22, 26, 32);
-  layout_->setSpacing(20);
+  layout_->setSpacing(24);
   layout_->addStretch(1);
   scroll_->setWidget(content_);
   outer->addWidget(scroll_);
