@@ -4,6 +4,7 @@
 // from Docker's own metadata (compose working dir, bind mounts, labels).
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -31,13 +32,31 @@ struct DockerVolume {
   QString project;
 };
 
+struct DockerImage {
+  QString id;
+  QString repository;
+  QString tag;
+  QString size;
+  QString project;
+};
+
+struct DockerNetwork {
+  QString id;
+  QString name;
+  QString driver;
+  QString project;
+};
+
 struct DockerSnapshot {
   bool available = true;
   QString error;
   QString root;
   QVector<DockerContainer> containers;
   QVector<DockerVolume> volumes;
+  QVector<DockerImage> images;
+  QVector<DockerNetwork> networks;
   QStringList projects;
+  QHash<QString, QString> projectDirs; // compose project -> working dir
 };
 
 class DockerService {
@@ -51,6 +70,7 @@ public:
 
   DockerSnapshot list() const;
   bool action(const QString &id, const QString &action, QString *error) const;
+  bool composeAction(const QString &project, const QString &action, QString *error) const;
   QString logs(const QString &id, int tail, QString *error) const;
 
   QString workspaceRoot() const { return root_; }
@@ -58,6 +78,7 @@ public:
 
 private:
   QString run(const QStringList &args, int timeoutMs, QString *error) const;
+  QString runIn(const QString &dir, const QStringList &args, int timeoutMs, QString *error) const;
   bool ownsContainer(const QString &id, const DockerSnapshot &snapshot) const;
 
   QString root_;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LazyCoder VERSION 0.8.0 LANGUAGES CXX)
+project(LazyCoder VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,15 @@ endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent Test DBus)
 qt_standard_project_setup(REQUIRES 6.5)
 
+# Optional embedded browser for the live preview panel (Qt WebEngine is a
+# separate, large module). Present -> QWebEngineView preview + bundled
+# runtime in the .deb; absent -> preview opens pages in the system browser.
+find_package(Qt6 COMPONENTS WebEngineWidgets QUIET)
+set(LAZYCODER_WEBENGINE_FOUND OFF)
+if(Qt6WebEngineWidgets_FOUND)
+  set(LAZYCODER_WEBENGINE_FOUND ON)
+endif()
+
 # Sources are globbed while the rewrite grows; the final tree is reviewed and
 # pinned to an explicit list in BUILD.md.
 file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
@@ -30,6 +39,10 @@ target_include_directories(lazycoder_core PUBLIC src)
 target_link_libraries(lazycoder_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::DBus
 )
+if(LAZYCODER_WEBENGINE_FOUND)
+  target_link_libraries(lazycoder_core PUBLIC Qt6::WebEngineWidgets)
+  target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_WEBENGINE=1)
+endif()
 target_compile_options(lazycoder_core PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(lazycoder_core PUBLIC
   LAZYCODER_VERSION="${PROJECT_VERSION}"
@@ -79,10 +92,25 @@ install(FILES packaging/qt.conf DESTINATION bin)
 # install), plugins at the location Debian Qt expects, so no qt.conf or
 # plugin-path juggling is required.
 set(LAZYCODER_BUNDLE_LIBDIR lib/x86_64-linux-gnu)
-foreach(qtlib Qt6Core Qt6Gui Qt6Widgets Qt6Network Qt6DBus Qt6Concurrent
-              Qt6XcbQpa Qt6WaylandClient Qt6WlShellIntegration
-              Qt6EglFSDeviceIntegration)
+set(_bundle_qtlibs Qt6Core Qt6Gui Qt6Widgets Qt6Network Qt6DBus Qt6Concurrent
+                   Qt6XcbQpa Qt6WaylandClient Qt6WlShellIntegration
+                   Qt6EglFSDeviceIntegration)
+if(LAZYCODER_WEBENGINE_FOUND)
+  list(APPEND _bundle_qtlibs Qt6WebEngineCore Qt6WebEngineWidgets)
+endif()
+foreach(qtlib ${_bundle_qtlibs})
   set(_qtlib_file "/usr/lib/x86_64-linux-gnu/lib${qtlib}.so.6")
+  # Prefer the imported location (WebEngine may come from a local SDK prefix
+  # rather than the system library dir).
+  if(TARGET Qt6::${qtlib})
+    foreach(_cfg RELEASE NONE "" )
+      get_target_property(_loc Qt6::${qtlib} IMPORTED_LOCATION_${_cfg})
+      if(_loc AND EXISTS "${_loc}")
+        set(_qtlib_file "${_loc}")
+        break()
+      endif()
+    endforeach()
+  endif()
   if(EXISTS "${_qtlib_file}")
     # Resolve symlinks: install(FILES) would otherwise ship a dangling
     # libQt6Core.so.6 -> libQt6Core.so.6.8.2 symlink without the target.
@@ -104,6 +132,36 @@ if(_qt_plugin_dir AND IS_DIRECTORY "${_qt_plugin_dir}")
 endif()
 set_target_properties(lazycoder PROPERTIES
   INSTALL_RPATH "$ORIGIN/../${LAZYCODER_BUNDLE_LIBDIR}")
+
+# WebEngine runtime pieces (process binary + resources/locales) sit next to
+# the bundled libraries so the embedded browser works from the .deb alone.
+if(LAZYCODER_WEBENGINE_FOUND)
+  get_target_property(_we_core_lib Qt6::WebEngineCore IMPORTED_LOCATION_RELEASE)
+  if(NOT _we_core_lib OR NOT EXISTS "${_we_core_lib}")
+    get_target_property(_we_core_lib Qt6::WebEngineCore IMPORTED_LOCATION_NONE)
+  endif()
+  if(_we_core_lib AND EXISTS "${_we_core_lib}")
+    get_filename_component(_we_libdir "${_we_core_lib}" DIRECTORY)
+    get_filename_component(_we_prefix "${_we_libdir}/../.." ABSOLUTE)
+  elseif(Qt6WebEngineCore_DIR)
+    get_filename_component(_we_prefix "${Qt6WebEngineCore_DIR}/../../../.." ABSOLUTE)
+    set(_we_libdir "${_we_prefix}/lib/x86_64-linux-gnu")
+  endif()
+  if(_we_prefix)
+    if(EXISTS "${_we_prefix}/lib/qt6/libexec/QtWebEngineProcess")
+      install(PROGRAMS "${_we_prefix}/lib/qt6/libexec/QtWebEngineProcess"
+              DESTINATION lib/qt6/libexec)
+    endif()
+    if(EXISTS "${_we_prefix}/share/qt6/resources")
+      install(DIRECTORY "${_we_prefix}/share/qt6/resources/"
+              DESTINATION share/qt6/resources)
+    endif()
+    if(EXISTS "${_we_prefix}/share/qt6/translations/qtwebengine_locales")
+      install(DIRECTORY "${_we_prefix}/share/qt6/translations/qtwebengine_locales"
+              DESTINATION share/qt6/translations)
+    endif()
+  endif()
+endif()
 
 # ---------------------------------------------------------------- packaging
 set(CPACK_PACKAGE_NAME "lazycoder")

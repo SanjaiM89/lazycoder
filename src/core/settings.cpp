@@ -122,6 +122,9 @@ AppSettings AppSettings::load(const QString &file)
   settings.antigravityModel = str(raw, "antigravityModel", settings.antigravityModel);
   settings.sendKey = str(raw, "sendKey", settings.sendKey);
   settings.sidebarWidth = integer(raw, "sidebarWidth", settings.sidebarWidth);
+  settings.contextPanelWidth = integer(raw, "contextPanelWidth", settings.contextPanelWidth);
+  settings.previewPanelWidth = integer(raw, "previewPanelWidth", settings.previewPanelWidth);
+  settings.dockerPanelHeight = integer(raw, "dockerPanelHeight", settings.dockerPanelHeight);
   settings.onboarded = boolean(raw, "onboarded", settings.onboarded);
   settings.signedIn = boolean(raw, "signedIn", settings.signedIn);
   settings.lastWorkspace = str(raw, "lastWorkspace", settings.lastWorkspace);
@@ -145,10 +148,14 @@ AppSettings AppSettings::load(const QString &file)
   // Charcoal + void violet (quantum) is the default theme family now; saved
   // choices from the earlier defaults migrate to quantum.
   if (settings.theme == QStringLiteral("forest-dark") || settings.theme == QStringLiteral("blue-dark")
-      || settings.theme == QStringLiteral("anderson-dark") || settings.theme == QStringLiteral("acid-dark"))
+      || settings.theme == QStringLiteral("anderson-dark") || settings.theme == QStringLiteral("acid-dark")
+      || settings.theme == QStringLiteral("bee-dark") || settings.theme == QStringLiteral("mint-dark")
+      || settings.theme == QStringLiteral("parchment-dark") || settings.theme == QStringLiteral("system"))
     settings.theme = QStringLiteral("quantum-dark");
   if (settings.theme == QStringLiteral("forest-light") || settings.theme == QStringLiteral("blue-light")
-      || settings.theme == QStringLiteral("anderson-light") || settings.theme == QStringLiteral("acid-light"))
+      || settings.theme == QStringLiteral("anderson-light") || settings.theme == QStringLiteral("acid-light")
+      || settings.theme == QStringLiteral("bee-light") || settings.theme == QStringLiteral("mint-light")
+      || settings.theme == QStringLiteral("light-parchment"))
     settings.theme = QStringLiteral("quantum-light");
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
@@ -169,6 +176,9 @@ void AppSettings::sanitize()
   maxTokens = qBound(128, maxTokens, 128000);
   fontSize = qBound(11, fontSize, 20);
   sidebarWidth = qBound(208, sidebarWidth, 420);
+  if (contextPanelWidth > 0) contextPanelWidth = qBound(300, contextPanelWidth, 1400);
+  if (previewPanelWidth > 0) previewPanelWidth = qBound(260, previewPanelWidth, 1400);
+  dockerPanelHeight = qBound(160, dockerPanelHeight, 800);
   if (uiDensity != QStringLiteral("comfortable") && uiDensity != QStringLiteral("compact")) {
     uiDensity = QStringLiteral("comfortable");
   }
@@ -306,6 +316,9 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("proxyBypass")] = proxyBypass;
   raw[QStringLiteral("proxyUser")] = proxyUser;
   raw[QStringLiteral("sidebarWidth")] = sidebarWidth;
+  raw[QStringLiteral("contextPanelWidth")] = contextPanelWidth;
+  raw[QStringLiteral("previewPanelWidth")] = previewPanelWidth;
+  raw[QStringLiteral("dockerPanelHeight")] = dockerPanelHeight;
   raw[QStringLiteral("onboarded")] = onboarded;
   raw[QStringLiteral("signedIn")] = signedIn;
   raw[QStringLiteral("lastWorkspace")] = lastWorkspace;

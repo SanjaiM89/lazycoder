@@ -478,23 +478,12 @@ public:
   explicit ThemePicker(const QString &current, QWidget *parent = nullptr) : QWidget(parent)
   {
     struct Entry { QString id; QString name; QString hint; QString bg; QString accent; QString surface; };
-    // settings.js THEMES, plus System.
+    // Only the two house themes: charcoal + void violet (dark) and its
+    // light-violet counterpart. Legacy theme ids still resolve in
+    // Theme::byName and migrate on settings load.
     const QVector<Entry> entries{
-        {QStringLiteral("acid-light"), QStringLiteral("Acid"), QStringLiteral("Lime and mint"), QStringLiteral("#f4fbef"), QStringLiteral("#65a30d"), QStringLiteral("#d9f99d")},
-        {QStringLiteral("quantum-light"), QStringLiteral("Quantum"), QStringLiteral("Charcoal and violet"), QStringLiteral("#f4f4f6"), QStringLiteral("#7c3aed"), QStringLiteral("#d6c8fb")},
-        {QStringLiteral("anderson-light"), QStringLiteral("Anderson"), QStringLiteral("Warm cream and ember"), QStringLiteral("#f5f0e8"), QStringLiteral("#c2613a"), QStringLiteral("#e2d3ba")},
-        {QStringLiteral("blue-light"), QStringLiteral("Blue"), QStringLiteral("Sky and azure"), QStringLiteral("#f2f8ff"), QStringLiteral("#0a7cf5"), QStringLiteral("#a5d3ff")},
-        {QStringLiteral("bee-light"), QStringLiteral("Bee"), QStringLiteral("Paper with amber"), QStringLiteral("#f8f4e8"), QStringLiteral("#8a6d2f"), QStringLiteral("#eadbb8")},
-        {QStringLiteral("mint-light"), QStringLiteral("Mint"), QStringLiteral("Cool and crisp"), QStringLiteral("#f2f8f4"), QStringLiteral("#2f6d58"), QStringLiteral("#c8e4d6")},
-        {QStringLiteral("light-parchment"), QStringLiteral("Parchment"), QStringLiteral("Editorial warmth"), QStringLiteral("#f4efe6"), QStringLiteral("#6c5742"), QStringLiteral("#dfd1bd")},
-        {QStringLiteral("acid-dark"), QStringLiteral("Acid dark"), QStringLiteral("Acid lime quantum"), QStringLiteral("#0a120c"), QStringLiteral("#2dd4bf"), QStringLiteral("#243d2b")},
+        {QStringLiteral("quantum-light"), QStringLiteral("Quantum light"), QStringLiteral("Charcoal and violet"), QStringLiteral("#f4f4f6"), QStringLiteral("#7c3aed"), QStringLiteral("#d6c8fb")},
         {QStringLiteral("quantum-dark"), QStringLiteral("Quantum dark"), QStringLiteral("Charcoal + void violet"), QStringLiteral("#17181c"), QStringLiteral("#a78bfa"), QStringLiteral("#35363f")},
-        {QStringLiteral("anderson-dark"), QStringLiteral("Anderson dark"), QStringLiteral("Charcoal code editor"), QStringLiteral("#2b2826"), QStringLiteral("#e08a5a"), QStringLiteral("#453f3a")},
-        {QStringLiteral("blue-dark"), QStringLiteral("Blue dark"), QStringLiteral("Vibrant azure"), QStringLiteral("#0c1c34"), QStringLiteral("#5cc8ff"), QStringLiteral("#224a75")},
-        {QStringLiteral("bee-dark"), QStringLiteral("Bee dark"), QStringLiteral("Night with honey"), QStringLiteral("#171410"), QStringLiteral("#efc85f"), QStringLiteral("#4d3a1f")},
-        {QStringLiteral("mint-dark"), QStringLiteral("Mint dark"), QStringLiteral("Deep teal"), QStringLiteral("#0d1512"), QStringLiteral("#7fe0bb"), QStringLiteral("#245044")},
-        {QStringLiteral("parchment-dark"), QStringLiteral("Parchment dark"), QStringLiteral("Ink and ember"), QStringLiteral("#171311"), QStringLiteral("#e6b18d"), QStringLiteral("#4a3328")},
-        {QStringLiteral("system"), QStringLiteral("System"), QStringLiteral("Follow the desktop"), QStringLiteral("#ffffff"), QStringLiteral("#1b1b1b"), QStringLiteral("#8a8a8a")},
     };
     chosen_ = current.isEmpty() ? QStringLiteral("quantum-dark") : current;
     auto *grid = new QGridLayout(this);
@@ -1573,7 +1562,7 @@ void SettingsDialog::refreshSecretsRows()
     nameLabel->setPalette(namePalette);
     rowLayout->addWidget(nameLabel, 1);
     const bool unsaved = secretDraft_.contains(name);
-    auto *tag = new ChipBox(theme().fillSecondary, 8, row);
+    auto *tag = new ChipBox(theme().dark ? theme().fillSecondary : theme().bgMuted, 8, row);
     auto *tagLayout = new QHBoxLayout(tag);
     tagLayout->setContentsMargins(6, 2, 6, 2);
     auto *tagLabel = new QLabel(unsaved ? QStringLiteral("UNSAVED") : QStringLiteral("STORED"), tag);

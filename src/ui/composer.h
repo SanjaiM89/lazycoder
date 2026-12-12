@@ -109,6 +109,13 @@ private:
   void updateSend();
   void submit();
   void addAttachment(const QString &path);
+  void refreshAttachments();
+  // Inline attachment tokens (T3 composer context references): inserting a
+  // token at the cursor links the words to the attachment for the agent.
+  void insertAttachmentToken(const QJsonObject &record);
+  void removeAttachmentToken(const QString &contextId);
+  void ensureInlineTokens();
+  void refreshTokenSelections();
   void grow();
   void updateSlashMenu();
   // Menu selection fills the command into the input (does not execute);
