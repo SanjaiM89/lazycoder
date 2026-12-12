@@ -75,6 +75,56 @@ private slots:
     QCOMPARE(message.value(QStringLiteral("vendor-message-field")).toInt(), 7);
   }
 
+  void revertLastExchangeRestoresFilesAndTruncates()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+
+    // File state after the turn: edited.txt modified, created.txt new.
+    QFile edited(dir.path() + QStringLiteral("/edited.txt"));
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    edited.write("v2");
+    edited.close();
+    QFile created(dir.path() + QStringLiteral("/created.txt"));
+    QVERIFY(created.open(QIODevice::WriteOnly));
+    created.write("new");
+    created.close();
+
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("make the change");
+    user.createdAt = 1000;
+    store.append(id, user);
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    assistant.content = QStringLiteral("done");
+    assistant.createdAt = 3000;
+    store.append(id, assistant);
+
+    store.addChange(id, QStringLiteral("edited.txt"), QStringLiteral("v1"), QStringLiteral("v2"));
+    store.addChange(id, QStringLiteral("created.txt"), QString(), QStringLiteral("new"),
+                    QJsonObject{{QStringLiteral("created"), true}});
+    Session *session = store.find(id);
+    QCOMPARE(session->changes.size(), 2);
+    for (Change &change : session->changes) change.at = 2000; // during the exchange
+
+    QCOMPARE(store.revertLastExchange(id), 1); // assistant message removed, user kept
+    QCOMPARE(store.find(id)->messages.size(), 1);
+    QVERIFY(store.find(id)->messages.first().isUser());
+
+    QFile editedAfter(dir.path() + QStringLiteral("/edited.txt"));
+    QVERIFY(editedAfter.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(editedAfter.readAll()), QStringLiteral("v1"));
+    editedAfter.close();
+    QVERIFY(!QFileInfo::exists(dir.path() + QStringLiteral("/created.txt")));
+    QVERIFY(store.find(id)->changes[0].reverted);
+
+    // Nothing left to revert (last message is the user message now).
+    QCOMPARE(store.revertLastExchange(id), 0);
+  }
+
   void repairsInterruptedTurnsOnLoad()
   {
     QTemporaryDir dir;

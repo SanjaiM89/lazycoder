@@ -17,6 +17,7 @@
 #include "core/update.h"
 #include "platform/updater.h"
 #include "agent/mcpmanager.h"
+#include "agent/skills.h"
 #include "agent/externalagent.h"
 #include "agent/goal.h"
 #include "ui/authwindow.h"
@@ -2677,6 +2678,10 @@ void MainWindow::buildUi()
     connect(composer, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
     connect(composer, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
     connect(composer, &Composer::commandRequested, this, &MainWindow::handleCommand);
+    connect(composer, &Composer::skillRequested, this,
+            [this, composer](const QString &name, const QString &argument) {
+              handleSkillRequest(composer, name, argument);
+            });
   }
   pages_->addWidget(home_);
   buildTaskView();
@@ -3068,6 +3073,10 @@ void MainWindow::buildTaskView()
               handleCommand(command, argument);
             }
           });
+  connect(sideComposer_, &Composer::skillRequested, this,
+          [this](const QString &name, const QString &argument) {
+            handleSkillRequest(sideComposer_, name, argument);
+          });
   connect(sideComposer_, &Composer::stopRequested, this, [this] {
     if (!sideSessionId_.isEmpty()) agent_->cancelSession(sideSessionId_);
   });
@@ -3225,6 +3234,10 @@ void MainWindow::buildTaskView()
     if (Session *session = store_->find(activeSessionId_)) taskComposer_->setMode(session->mode);
   });
   connect(taskComposer_, &Composer::commandRequested, this, &MainWindow::handleCommand);
+  connect(taskComposer_, &Composer::skillRequested, this,
+          [this](const QString &name, const QString &argument) {
+            handleSkillRequest(taskComposer_, name, argument);
+          });
   connect(taskComposer_, &Composer::stopRequested, this, &MainWindow::stopActive);
   connect(taskComposer_, &Composer::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   connect(taskComposer_, &Composer::permissionsChanged, this, &MainWindow::updatePermissions);
@@ -3545,6 +3558,7 @@ void MainWindow::updateSubagentBanner()
 
 void MainWindow::refreshTask()
 {
+  refreshSlashSkills();
   if (!thread_ || activeSessionId_.isEmpty()) return;
   const Session *session = store_->find(activeSessionId_);
   if (!session) {
@@ -4189,22 +4203,35 @@ void MainWindow::openContextPopover()
   const Session *session = activeSession();
   qint64 used = 0;
   int messageCount = 0;
+  AgentLoop::ContextBreakdown breakdown;
+  const int resolvedLimit = contextLimitForModel(sessionModelFor(settings_));
+  const qint64 limit = resolvedLimit > 0 ? resolvedLimit : 200000;
   if (session) {
     messageCount = session->messages.size();
     for (const Message &message : session->messages) {
       used += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
     }
+    breakdown = agent_->contextBreakdown(*session);
   }
-  const int percent = int(qBound<qint64>(qint64(0), used * 100 / 200000, qint64(100)));
-  showAnchoredPopup(anchor, false, true, [this, used, percent, messageCount](QVBoxLayout *layout) {
+  const int percent = int(qBound<qint64>(qint64(0), used * 100 / limit, qint64(100)));
+  showAnchoredPopup(anchor, false, true,
+                    [this, used, percent, messageCount, breakdown, limit](QVBoxLayout *layout) {
     auto *titleHost = new QWidget;
     auto *titleLayout = new QHBoxLayout(titleHost);
     titleLayout->setContentsMargins(9, 5, 9, 4);
     titleLayout->addWidget(popupTitle(QStringLiteral("Context window"), titleHost));
     layout->addWidget(titleHost);
     popupDetailRow(layout, QStringLiteral("Used"), QStringLiteral("%1 tokens").arg(formatExactTokens(used)), titleHost);
-    popupDetailRow(layout, QStringLiteral("Limit"), QStringLiteral("200,000 tokens"), titleHost);
+    popupDetailRow(layout, QStringLiteral("Limit"), QStringLiteral("%1 tokens").arg(formatExactTokens(limit)), titleHost);
     popupDetailRow(layout, QStringLiteral("Messages"), QString::number(messageCount), titleHost);
+    // DSH token-meter breakdown (estimated, chars÷4): where the non-message
+    // context goes — system prompt and tool definitions are always-on costs.
+    popupDetailRow(layout, QStringLiteral("System prompt (est.)"),
+                   QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.system)), titleHost);
+    popupDetailRow(layout, QStringLiteral("Tool definitions (est.)"),
+                   QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.tools)), titleHost);
+    popupDetailRow(layout, QStringLiteral("Message content (est.)"),
+                   QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.messages)), titleHost);
     auto *meter = new QFrame;
     meter->setFixedHeight(4);
     meter->setAutoFillBackground(true);
@@ -5544,6 +5571,65 @@ void MainWindow::clearSession(const QString &sessionId)
   toast(QStringLiteral("Task cleared"));
 }
 
+void MainWindow::refreshSlashSkills()
+{
+  const QString root = activeSession() && !activeSession()->workspace.isEmpty()
+                           ? activeSession()->workspace
+                           : workspace_.root();
+  QVector<QPair<QString, QString>> pairs;
+  for (const Skill &skill : discoverSkills(root)) {
+    pairs.append({skill.name, skill.description});
+  }
+  const auto apply = [&pairs](Composer *composer) {
+    if (composer) composer->setSlashSkills(pairs);
+  };
+  apply(home_ ? home_->composer() : nullptr);
+  apply(taskComposer_);
+  apply(sideComposer_);
+}
+
+void MainWindow::handleSkillRequest(Composer *composer, const QString &name, const QString &argument)
+{
+  const QString root = activeSession() && !activeSession()->workspace.isEmpty()
+                           ? activeSession()->workspace
+                           : workspace_.root();
+  const QVector<Skill> skills = discoverSkills(root);
+  const Skill *found = nullptr;
+  for (const Skill &skill : skills) {
+    if (skill.name.compare(name, Qt::CaseInsensitive) == 0) {
+      found = &skill;
+      break;
+    }
+  }
+  if (!found) {
+    toast(QStringLiteral("Unknown skill: %1").arg(name), true);
+    refreshSlashSkills();
+    return;
+  }
+  const QString body = loadSkillBody(*found);
+  if (body.trimmed().isEmpty()) {
+    toast(QStringLiteral("Skill %1 has no readable body").arg(found->name), true);
+    return;
+  }
+  if (!argument.trimmed().isEmpty()) {
+    const QString content = QStringLiteral("[Skill loaded: %1]\n\n%2\n\n---\n\n%3")
+                                .arg(found->name, body, argument.trimmed());
+    if (composer && composer == sideComposer_) {
+      submitBtw(content, QJsonArray());
+      return;
+    }
+    Session *session = activeSessionId_.isEmpty() ? nullptr : store_->find(activeSessionId_);
+    if (!session) {
+      toast(QStringLiteral("Open a task first"), true);
+      return;
+    }
+    startTurn(session->id, content, session->mode, QJsonArray());
+    return;
+  }
+  if (composer) composer->setPendingSkill(found->name, body);
+  toast(QStringLiteral("Skill loaded: %1 — type your message").arg(found->name));
+}
+
 void MainWindow::handleCommand(const QString &command, const QString &argument)
 {
   if (command == QStringLiteral("/help")) {
@@ -5671,6 +5757,75 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
           restored == 0);
     return;
   }
+  if (command == QStringLiteral("/review")) {
+    // Kilo /review (scoped v1): read-only review turn over a git diff scope,
+    // run in ask mode with a fixed high-confidence-findings template.
+    if (agent_->isRunning(session->id)) {
+      toast(QStringLiteral("Stop the running response before starting a review."), true);
+      return;
+    }
+    const QString root = session->workspace.isEmpty() ? workspace_.root() : session->workspace;
+    const QString scopeWord = argument.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts)
+                                  .value(0)
+                                  .toLower();
+    QString statCommand;
+    QString diffCommand;
+    QString scopeLabel;
+    if (scopeWord == QStringLiteral("staged")) {
+      scopeLabel = QStringLiteral("staged changes");
+      statCommand = QStringLiteral("git diff --cached --stat");
+      diffCommand = QStringLiteral("git diff --cached");
+    } else if (scopeWord == QStringLiteral("branch")) {
+      scopeLabel = QStringLiteral("branch changes");
+      const QString base = QStringLiteral(
+          "$(git merge-base HEAD @{upstream} 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null "
+          "|| git merge-base HEAD origin/master 2>/dev/null || echo HEAD)");
+      statCommand = QStringLiteral("git diff ") + base + QStringLiteral(" --stat");
+      diffCommand = QStringLiteral("git diff ") + base;
+    } else if (scopeWord.isEmpty() || scopeWord == QStringLiteral("uncommitted")) {
+      scopeLabel = QStringLiteral("uncommitted changes");
+      statCommand = QStringLiteral("git diff HEAD --stat");
+      diffCommand = QStringLiteral("git diff HEAD");
+    } else {
+      toast(QStringLiteral("Usage: /review [uncommitted|staged|branch]"), true);
+      return;
+    }
+    const auto gitOut = [&root](const QString &script) {
+      QProcess process;
+      process.setProgram(QStringLiteral("/bin/sh"));
+      process.setArguments({QStringLiteral("-c"), script});
+      process.setWorkingDirectory(root);
+      process.start();
+      if (!process.waitForStarted(5000) || !process.waitForFinished(20000)) return QString();
+      return QString::fromUtf8(process.readAllStandardOutput());
+    };
+    const QString stat = gitOut(statCommand).trimmed();
+    QString diff = gitOut(diffCommand);
+    const QString untracked = scopeLabel == QStringLiteral("uncommitted changes")
+                                  ? gitOut(QStringLiteral("git ls-files --others --exclude-standard")).trimmed()
+                                  : QString();
+    if (stat.isEmpty() && diff.trimmed().isEmpty() && untracked.isEmpty()) {
+      toast(QStringLiteral("Nothing to review: no %1 in this project (or not a git repository).").arg(scopeLabel), true);
+      return;
+    }
+    QString diffBody = diff.left(12000);
+    if (diff.size() > 12000) {
+      diffBody += QStringLiteral("\n…[diff truncated at 12000 chars; read the changed files directly for the rest]…");
+    }
+    const QString prompt =
+        QStringLiteral("Review the %1 below. This is a READ-ONLY review: do not edit files.\n"
+                       "Report only high-confidence findings, each as: path:line — why it matters — "
+                       "the finding — a concrete suggested fix. Check correctness bugs, security issues, "
+                       "error handling, performance risks, missing tests, and unclear code. Prefer no "
+                       "findings over speculative ones; if the change looks good, say so briefly.\n\n"
+                       "Changed files:\n%2\n\nDiff:\n%3")
+            .arg(scopeLabel, stat.isEmpty() ? QStringLiteral("(see diff)") : stat, diffBody)
+            + (untracked.isEmpty()
+                   ? QString()
+                   : QStringLiteral("\n\nUntracked files (new, not in diff):\n") + untracked);
+    startTurn(session->id, prompt, QStringLiteral("ask"), QJsonArray());
+    return;
+  }
   if (command == QStringLiteral("/clear")) {
     clearActiveSession();
     return;
@@ -5794,6 +5949,7 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
   if (!children.isEmpty()) {
     subagents = menu.addAction(QStringLiteral("Subagents (%1)…").arg(children.size()));
   }
+  QAction *rewind = menu.addAction(QStringLiteral("Revert last exchange"));
   QAction *clear = menu.addAction(QStringLiteral("Clear conversation"));
   QAction *remove = menu.addAction(QStringLiteral("Delete task"));
   menu.addSeparator();
@@ -5869,6 +6025,20 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     if (list->count() > 0) list->setCurrentRow(0);
     dialog.exec();
     if (!openChildId.isEmpty()) openSession(openChildId);
+  } else if (chosen == rewind) {
+    if (agent_->isRunning(session->id)) {
+      toast(QStringLiteral("Stop the running response before reverting."), true);
+      return;
+    }
+    const int removed = store_->revertLastExchange(session->id);
+    toast(removed > 0
+              ? QStringLiteral("Reverted last exchange: %1 message(s) removed, files restored. "
+                               "Your last message is ready to resend.")
+                    .arg(removed)
+              : QStringLiteral("Nothing to revert: no completed exchange in this task."),
+          removed == 0);
+    refreshTask();
+    refreshSidebar();
   } else if (chosen == clear) {
     clearSession(session->id);
   } else if (chosen == remove) {

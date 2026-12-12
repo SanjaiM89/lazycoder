@@ -34,6 +34,7 @@ public:
   QString systemPrompt;
   bool workspaceInstructions = true; // AGENTS.md/rules chain injection
   bool readBeforeEdit = true; // fs observation guard for write/edit tools
+  bool memoryBank = false; // explicit project memory (memory_save/recall tools + prompt index)
   // Ordered shell-command rules (Kilo permissions subset): each entry
   // {pattern (wildcard), action: allow|ask|deny}; last match wins. Built-in
   // read-only prefixes auto-allow when no user rule matches. Empty = builtin only.
