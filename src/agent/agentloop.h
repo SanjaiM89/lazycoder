@@ -207,6 +207,13 @@ private:
   void settleRunningTools(const std::shared_ptr<Turn> &turn);
   void onStreamFinished(const std::shared_ptr<Turn> &turn, const QString &reason);
   void executeNextTool(const std::shared_ptr<Turn> &turn);
+  // Parallel read-only dispatch (limited): consecutive read-only tools run
+  // concurrently (cap 4) when no per-tool gate can pause them; everything
+  // else stays sequential behind a drain barrier.
+  ToolContext buildToolContext(const Session &session, const Turn &turn, bool approvedOnce,
+                               const QSet<QString> &grantedKinds);
+  void launchRegistryTool(const std::shared_ptr<Turn> &turn, int index, const ToolRegistry &registry);
+  void launchParallelReadTools(const std::shared_ptr<Turn> &turn, const Session &session);
   void applyToolData(const std::shared_ptr<Turn> &turn, const ToolResult &result);
   void finalizeTurn(const std::shared_ptr<Turn> &turn);
   void failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted);
