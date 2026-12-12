@@ -247,7 +247,8 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   column->addSpacing(12);
 
   composer_ = new Composer(inner_, false);
-  composer_->setPlaceholder(QStringLiteral("Describe what you want to build, fix, or understand…"));
+  composer_->setPlaceholder(
+      QStringLiteral("Describe what you want to build, fix, or understand…  (/btw: side question)"));
   connect(composer_, &Composer::submitted, this, &HomeView::submitted);
   connect(composer_, &Composer::modelRequested, this, &HomeView::modelRequested);
   column->addWidget(composer_);
