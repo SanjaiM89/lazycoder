@@ -104,7 +104,9 @@ private:
   void addAttachment(const QString &path);
   void grow();
   void updateSlashMenu();
-  void applyCommand(const QString &command);
+  // Menu selection fills the command into the input (does not execute);
+  // pressing Enter submits it through the normal slash parsing in submit().
+  void fillCommand(const QString &command);
   bool addPasted(const QMimeData *data);
   void addFiles(const QList<QUrl> &urls);
   void addRecord(const QJsonObject &record);
