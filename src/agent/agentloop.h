@@ -82,6 +82,15 @@ public:
   {
     previewHandler_ = std::move(handler);
   }
+  // Estimated context composition (DSH token-meter breakdown): system
+  // prompt / tool definitions / visible messages, chars÷4 estimates.
+  struct ContextBreakdown {
+    qint64 system = 0;
+    qint64 tools = 0;
+    qint64 messages = 0;
+  };
+  ContextBreakdown contextBreakdown(const Session &session) const;
+
   QJsonArray bridgeMcpServers(const QString &sessionId);
   void executeBridgeTool(const QString &sessionId, const QString &name, const QJsonObject &args,
                          const std::function<void(const QString &text, bool ok)> &done);
@@ -258,6 +267,8 @@ private:
   // model round, and re-reading every instruction/skill file each time
   // is pure waste when nothing changed.
   mutable QHash<QString, QString> instructionFps_;
+  mutable QHash<QString, QString> memoryFps_;
+  mutable QHash<QString, QString> memoryCache_; // workspace -> rendered index section
   mutable QHash<QString, InstructionChain> instructionCache_;
   mutable QHash<QString, QString> skillsFps_;
   mutable QHash<QString, QVector<Skill>> skillsCache_;

@@ -119,7 +119,9 @@ private slots:
     QVERIFY(clickedEffort);
     QTRY_VERIFY(effort.count() >= 1);
     QCOMPARE(effort.first().at(0).toString(), QStringLiteral("high"));
-    QTRY_VERIFY(!search->isVisible());
+    // Popover is deleteLater'd: assert via the live tree, never the freed
+    // `search` pointer.
+    QTRY_VERIFY(composer.findChild<QLineEdit *>() == nullptr);
   }
 
   void slashMenuSitsAboveComposer()
@@ -189,6 +191,51 @@ private slots:
     // Row 6 is /clear in the unfiltered list (single /plan entry).
     QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, QPoint(10, 5 + 6 * 28 + 10));
     QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/clear"));
+  }
+
+  void slashSkillRowsFillAndRequest()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    composer.setSlashSkills({{QStringLiteral("Browser"), QStringLiteral("Open and read pages with the in-app browser")},
+                             {QStringLiteral("Report"), QStringLiteral("Report a bug")}});
+
+    auto *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input != nullptr);
+    input->setFocus();
+    QSignalSpy skillSpy(&composer, &Composer::skillRequested);
+
+    // Selecting the /skill:Browser row fills it into the input bar.
+    composer.setText(QStringLiteral("/skill:Br"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/skill:Browser"));
+    QCOMPARE(skillSpy.count(), 0);
+
+    // Submitting "/skill:Name <text>" requests the skill with its argument.
+    composer.setText(QStringLiteral("/skill:Browser summarize this"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(skillSpy.count(), 1);
+    QCOMPARE(skillSpy.first().at(0).toString(), QStringLiteral("Browser"));
+    QCOMPARE(skillSpy.first().at(1).toString(), QStringLiteral("summarize this"));
+    QVERIFY(input->toPlainText().isEmpty());
+
+    // A pending skill is prepended to the next real message and consumed.
+    QSignalSpy submitted(&composer, &Composer::submitted);
+    composer.setPendingSkill(QStringLiteral("Browser"), QStringLiteral("SKILLBODY"));
+    composer.setText(QStringLiteral("hello"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(submitted.count(), 1);
+    const QString content = submitted.first().at(0).toString();
+    QVERIFY(content.startsWith(QStringLiteral("[Skill loaded: Browser]")));
+    QVERIFY(content.contains(QStringLiteral("SKILLBODY")));
+    QVERIFY(content.endsWith(QStringLiteral("hello")));
+
+    composer.setText(QStringLiteral("again"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(submitted.count(), 2);
+    QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("again"));
   }
 
   void websiteModelsAreComingSoonAndDisabled()

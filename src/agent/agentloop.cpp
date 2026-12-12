@@ -344,6 +344,8 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     context.formatCommands.insert(it.key().toLower().remove(QLatin1Char('*')), it.value().toString());
   }
   context.diagnoseCommands = settings_->diagnoseCommands;
+  context.memoryEnabled = settings_->memoryBank;
+  context.memoryPath = QDir(context.workspaceRoot).filePath(QStringLiteral(".lazycoder/memory.json"));
   context.allowRead = settings_->permissionRead;
   context.allowWrite = settings_->permissionWrite;
   context.allowCommands = settings_->permissionCommands;
@@ -1145,6 +1147,10 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   if (settings_->enableTools && settings_->subagents && turn->depth < settings_->subagentDepth) {
     tools.append(ToolRegistry::taskSchema());
   }
+  if (settings_->enableTools && settings_->memoryBank && turn->mode == QStringLiteral("agent")) {
+    tools.append(ToolRegistry::memoryRecallSchema());
+    tools.append(ToolRegistry::memorySaveSchema());
+  }
   if (mcp_ && settings_->enableTools && turn->mode == QStringLiteral("agent")) {
     for (const McpTool &tool : mcp_->tools()) {
       tools.append(ToolSchema{
@@ -1862,6 +1868,8 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     context.formatCommands.insert(it.key().toLower().remove(QLatin1Char('*')), it.value().toString());
   }
   context.diagnoseCommands = settings_->diagnoseCommands;
+  context.memoryEnabled = settings_->memoryBank;
+  context.memoryPath = QDir(context.workspaceRoot).filePath(QStringLiteral(".lazycoder/memory.json"));
   context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
   context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
   context.allowCommands = settings_->permissionCommands || approvedOnce
@@ -3101,6 +3109,41 @@ void AgentLoop::noteInstructionTouch(const QString &sessionId, const QString &wo
   }
 }
 
+AgentLoop::ContextBreakdown AgentLoop::contextBreakdown(const Session &session) const
+{
+  ContextBreakdown breakdown;
+  const auto estimate = [](qint64 bytes) { return bytes / 4; };
+  breakdown.system = estimate(systemPrompt(session).toUtf8().size());
+
+  qint64 toolBytes = 0;
+  for (const ToolSchema &schema : ToolRegistry::schemas()) {
+    QJsonObject def;
+    def[QStringLiteral("name")] = schema.name;
+    def[QStringLiteral("description")] = schema.description;
+    def[QStringLiteral("parameters")] = schema.parameters;
+    toolBytes += QJsonDocument(def).toJson(QJsonDocument::Compact).size();
+  }
+  toolBytes += QJsonDocument(ToolRegistry::taskSchema().parameters).toJson(QJsonDocument::Compact).size() + 256;
+  if (mcp_) {
+    for (const McpTool &tool : mcp_->tools()) {
+      toolBytes += tool.qualifiedName().size() + tool.description.size()
+          + QJsonDocument(tool.inputSchema).toJson(QJsonDocument::Compact).size() + 64;
+    }
+  }
+  breakdown.tools = estimate(toolBytes);
+
+  qint64 messageBytes = 0;
+  for (const Message &message : session.messages) {
+    messageBytes += message.content.toUtf8().size() + message.reasoning.toUtf8().size();
+    for (const ToolCall &call : message.toolCalls) {
+      messageBytes += call.name.toUtf8().size() + call.output.toUtf8().size()
+          + QJsonDocument(call.input).toJson(QJsonDocument::Compact).size();
+    }
+  }
+  breakdown.messages = estimate(messageBytes);
+  return breakdown;
+}
+
 QString AgentLoop::systemPrompt(const Session &session) const
 {
   // chat.js systemPrompt(settings), line for line.
@@ -3153,6 +3196,17 @@ QString AgentLoop::systemPrompt(const Session &session) const
     }
     const QString instructions = renderInstructions(instructionCache_.value(wsRoot));
     if (!instructions.isEmpty()) lines.append(instructions);
+  }
+  if (settings_->memoryBank) {
+    const QString memoryPath =
+        QDir(wsRoot).filePath(QStringLiteral(".lazycoder/memory.json"));
+    const QString fp = memoryFingerprint(memoryPath);
+    if (!memoryCache_.contains(wsRoot) || memoryFps_.value(wsRoot) != fp) {
+      memoryCache_[wsRoot] = renderMemoryIndex(loadMemoryFacts(memoryPath));
+      memoryFps_[wsRoot] = fp;
+    }
+    const QString memorySection = memoryCache_.value(wsRoot);
+    if (!memorySection.isEmpty()) lines.append(memorySection);
   }
   QStringList kept;
   for (const QString &line : lines) {

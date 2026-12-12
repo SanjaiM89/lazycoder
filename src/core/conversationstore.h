@@ -147,6 +147,11 @@ public:
   Change addChange(const QString &sessionId, const QString &path, const QString &before,
                    const QString &after, const QJsonObject &extra = {});
   void revertChange(const QString &sessionId, const QString &changeId);
+  // Conversation rewind (Kilo SessionRevert, scoped): revert every change
+  // recorded at/after the last user message and drop all messages after
+  // it (the user message itself is kept, ready to resend). Returns the
+  // number of messages removed (0 = nothing to revert).
+  int revertLastExchange(const QString &sessionId);
 
   Goal setGoal(const QString &sessionId, const QString &objective, int maxRounds);
   void updateGoal(const QString &sessionId, const Goal &goal);

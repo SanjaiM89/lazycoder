@@ -548,26 +548,66 @@ Change ConversationStore::addChange(const QString &sessionId, const QString &pat
   return change;
 }
 
+namespace {
+// Restores one change's before-state on disk. Files the change created
+// (extra.created) are removed — writing the empty before-content would
+// strand an empty file. Returns false only on a real I/O failure.
+bool restoreChangeFile(const Session &session, const Change &change)
+{
+  QString target = change.path;
+  if (QFileInfo(target).isRelative() && !session.workspace.isEmpty()) {
+    target = session.workspace + QLatin1Char('/') + target;
+  }
+  if (change.extra.value(QStringLiteral("created")).toBool(false)) {
+    return !QFileInfo::exists(target) || QFile::remove(target);
+  }
+  QFile file(target);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+  file.write(change.before.toUtf8());
+  file.close();
+  return true;
+}
+} // namespace
+
 void ConversationStore::revertChange(const QString &sessionId, const QString &changeId)
 {
   Session *session = find(sessionId);
   if (!session) return;
   for (Change &change : session->changes) {
     if (change.id != changeId || change.reverted) continue;
-    QString target = change.path;
-    if (QFileInfo(target).isRelative() && !session->workspace.isEmpty()) {
-      target = session->workspace + QLatin1Char('/') + target;
-    }
-    QFile file(target);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-      file.write(change.before.toUtf8());
-      file.close();
+    if (restoreChangeFile(*session, change)) {
       change.reverted = true;
       session->updatedAt = nowMs();
       save();
     }
     return;
   }
+}
+
+int ConversationStore::revertLastExchange(const QString &sessionId)
+{
+  Session *session = find(sessionId);
+  if (!session) return 0;
+  int lastUser = -1;
+  for (int i = session->messages.size() - 1; i >= 0; --i) {
+    if (session->messages[i].isUser()) {
+      lastUser = i;
+      break;
+    }
+  }
+  if (lastUser < 0 || lastUser == session->messages.size() - 1) return 0;
+  const qint64 since = session->messages[lastUser].createdAt;
+  // Newest first, so per-path before-contents chain back correctly.
+  for (int i = session->changes.size() - 1; i >= 0; --i) {
+    Change &change = session->changes[i];
+    if (change.reverted || change.at < since) continue;
+    if (restoreChangeFile(*session, change)) change.reverted = true;
+  }
+  const int removed = session->messages.size() - (lastUser + 1);
+  session->messages.resize(lastUser + 1);
+  session->updatedAt = nowMs();
+  save();
+  return removed;
 }
 
 Goal ConversationStore::setGoal(const QString &sessionId, const QString &objective, int maxRounds)
