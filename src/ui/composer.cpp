@@ -1955,14 +1955,16 @@ void Composer::updateSlashMenu()
     return;
   }
   slash->setEntries(filtered);
-  // Floating popup directly above the input (global coords, like the model
-  // popover), same width; falls back below the input when there is no room.
-  slash->setFixedWidth(qMax(180, input_->width()));
-  const QPoint inputGlobal = input_->mapToGlobal(QPoint(0, 0));
-  const QRect avail = screenAvailable(inputGlobal);
-  int y = inputGlobal.y() - slash->height() - 6;
-  if (y < avail.top() + 4) y = inputGlobal.y() + input_->height() + 6;
-  const int x = qBound(avail.left() + 4, inputGlobal.x(),
+  // Floating popup directly above the composer card (global coords, like
+  // the model popover), flush with the card's edges; falls back below the
+  // card when there is no room. Anchoring to the card top (not the inner
+  // text edit) keeps the menu fully clear of the input bar.
+  slash->setFixedWidth(qMax(180, width()));
+  const QPoint cardGlobal = mapToGlobal(QPoint(0, 0));
+  const QRect avail = screenAvailable(cardGlobal);
+  int y = cardGlobal.y() - slash->height() - 8;
+  if (y < avail.top() + 4) y = cardGlobal.y() + height() + 8;
+  const int x = qBound(avail.left() + 4, cardGlobal.x(),
                        qMax(avail.left() + 4, avail.right() - slash->width() - 4));
   slash->move(x, y);
   slash->show();
