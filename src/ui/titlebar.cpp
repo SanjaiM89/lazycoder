@@ -35,7 +35,7 @@ protected:
     const bool hot = underMouse() || isDown();
     if (hot) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.fillSecondary);
+      painter.setBrush(t.dark ? t.fillSecondary : t.bgActive);
       painter.drawRoundedRect(rect(), 8, 8);
     }
     painter.setPen(hot ? t.textSecondary : t.textTertiary);
@@ -75,7 +75,7 @@ protected:
     const Theme &t = theme();
     if (underMouse() || isDown()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.fillTertiary);
+      painter.setBrush(t.dark ? t.fillTertiary : t.bgActive);
       painter.drawRoundedRect(rect(), 16, 16);
     }
     // The Electron build paints these with 12px icons.

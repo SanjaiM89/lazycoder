@@ -2,11 +2,17 @@
 
 #include <QShowEvent>
 
+#ifdef LAZYCODER_WEBENGINE
+#include <QWebEngineHistory>
+#include <QWebEngineView>
+#endif
+
 #include "ui/icons.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
 
 #include <QDesktopServices>
+#include <QLibraryInfo>
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -419,9 +425,15 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
     if (isUrl(target)) QDesktopServices::openUrl(QUrl(target));
   });
   externalLayout->addWidget(openExternal, 0, Qt::AlignHCenter);
-  auto *hint = new QLabel(QStringLiteral(
-      "The native build does not embed a web engine, so web pages open in your browser. "
-      "Local files are previewed here."), externalView_);
+#ifdef LAZYCODER_WEBENGINE
+  const QString hintText =
+      QStringLiteral("Web pages render here in the embedded browser. Local files are previewed here too.");
+#else
+  const QString hintText =
+      QStringLiteral("The native build does not embed a web engine, so web pages open in your browser. "
+                     "Local files are previewed here.");
+#endif
+  auto *hint = new QLabel(hintText, externalView_);
   hint->setWordWrap(true);
   hint->setAlignment(Qt::AlignCenter);
   hint->setFont(uiFont(10));
@@ -484,6 +496,9 @@ void PreviewPanel::addTab(const QString &target)
 void PreviewPanel::closeTab(int index)
 {
   if (tabs_.size() <= 1) return; // keep one tab
+#ifdef LAZYCODER_WEBENGINE
+  if (tabs_.at(index).web) delete tabs_.at(index).web;
+#endif
   tabs_.remove(index);
   switching_ = true;
   tabBar_->removeTab(index);
@@ -525,6 +540,12 @@ void PreviewPanel::navigate(const QString &target, bool push)
 void PreviewPanel::goBack()
 {
   Tab &tab = tabs_[activeTab_];
+#ifdef LAZYCODER_WEBENGINE
+  if (tab.web && tab.web->history()->canGoBack()) {
+    tab.web->back();
+    return;
+  }
+#endif
   if (tab.historyIndex <= 0) return;
   --tab.historyIndex;
   const QString target = tab.history[tab.historyIndex];
@@ -536,6 +557,12 @@ void PreviewPanel::goBack()
 void PreviewPanel::goForward()
 {
   Tab &tab = tabs_[activeTab_];
+#ifdef LAZYCODER_WEBENGINE
+  if (tab.web && tab.web->history()->canGoForward()) {
+    tab.web->forward();
+    return;
+  }
+#endif
   if (tab.historyIndex + 1 >= tab.history.size()) return;
   ++tab.historyIndex;
   const QString target = tab.history[tab.historyIndex];
@@ -552,6 +579,14 @@ void PreviewPanel::updateNavigation()
     return;
   }
   const Tab &tab = tabs_[activeTab_];
+#ifdef LAZYCODER_WEBENGINE
+  if (tab.web) {
+    back_->setEnabled(tab.web->history()->canGoBack() || tab.historyIndex > 0);
+    forward_->setEnabled(tab.web->history()->canGoForward()
+                          || tab.historyIndex + 1 < tab.history.size());
+    return;
+  }
+#endif
   back_->setEnabled(tab.historyIndex > 0);
   forward_->setEnabled(tab.historyIndex + 1 < tab.history.size());
 }
@@ -635,8 +670,111 @@ void PreviewPanel::showImage(const QString &path)
 
 void PreviewPanel::showExternal(const QString &url)
 {
+#ifdef LAZYCODER_WEBENGINE
+  if (showWeb(url)) return;
+#endif
   externalLabel_->setText(url);
   body_->setCurrentWidget(externalView_);
+}
+
+#ifdef LAZYCODER_WEBENGINE
+namespace {
+// javaScriptConsoleMessage is protected on QWebEnginePage; re-export it so
+// the panel can connect and capture page console/errors per tab.
+class LoggingPage : public QWebEnginePage {
+  Q_OBJECT
+public:
+  using QWebEnginePage::QWebEnginePage;
+  using QWebEnginePage::javaScriptConsoleMessage;
+};
+
+// Locate QtWebEngineProcess for the embedded viewer (system install, the
+// .deb bundle layout, or a local SDK via LAZYCODER_WEBENGINE_PROCESS).
+void ensureWebEngineProcessPath()
+{
+  if (qEnvironmentVariableIsSet("QTWEBENGINEPROCESS_PATH")) return;
+  const QString appDir = QCoreApplication::applicationDirPath();
+  const QStringList candidates{
+      qEnvironmentVariable("LAZYCODER_WEBENGINE_PROCESS"),
+      appDir + QStringLiteral("/../lib/qt6/libexec/QtWebEngineProcess"),
+      appDir + QStringLiteral("/libexec/QtWebEngineProcess"),
+      QLibraryInfo::location(QLibraryInfo::BinariesPath) + QStringLiteral("/QtWebEngineProcess"),
+      QStringLiteral("/usr/lib/qt6/libexec/QtWebEngineProcess"),
+  };
+  for (const QString &candidate : candidates) {
+    if (!candidate.isEmpty() && QFileInfo::exists(candidate)) {
+      qputenv("QTWEBENGINEPROCESS_PATH", QFileInfo(candidate).absoluteFilePath().toUtf8());
+      return;
+    }
+  }
+}
+} // namespace
+
+bool PreviewPanel::showWeb(const QString &url)
+{
+  if (tabs_.isEmpty()) return false;
+  ensureWebEngineProcessPath();
+  Tab &tab = tabs_[activeTab_];
+  if (!tab.web) {
+    tab.web = new QWebEngineView(body_);
+    auto *page = new LoggingPage(tab.web);
+    tab.web->setPage(page);
+    body_->addWidget(tab.web);
+    QWebEngineView *web = tab.web;
+    connect(web, &QWebEngineView::urlChanged, this, [this, web](const QUrl &newUrl) {
+      if (switching_ || tabs_.isEmpty()) return;
+      Tab &current = tabs_[activeTab_];
+      if (current.web != web) return;
+      const QString text = newUrl.toString();
+      current.target = text;
+      url_->setText(text);
+      if (current.history.isEmpty() || current.history.last() != text) {
+        current.history.remove(current.historyIndex + 1, current.history.size() - current.historyIndex - 1);
+        current.history.append(text);
+        current.historyIndex = current.history.size() - 1;
+      }
+      updateNavigation();
+    });
+    connect(web, &QWebEngineView::titleChanged, this, [this, web](const QString &title) {
+      if (!tabs_.isEmpty() && tabs_[activeTab_].web == web && !title.isEmpty())
+        setTabTitle(activeTab_, title);
+    });
+    connect(web, &QWebEngineView::loadFinished, this, [this] { updateNavigation(); });
+    connect(page, &LoggingPage::javaScriptConsoleMessage, this,
+            [this, web](QWebEnginePage::JavaScriptConsoleMessageLevel level, const QString &message,
+                        int lineNumber, const QString &sourceId) {
+      for (Tab &entry : tabs_) {
+        if (entry.web != web) continue;
+        const QString tag = level == QWebEnginePage::ErrorMessageLevel ? QStringLiteral("error")
+            : level == QWebEnginePage::WarningMessageLevel             ? QStringLiteral("warn")
+                                                                       : QStringLiteral("log");
+        entry.consoleLog.append(QStringLiteral("[%1] %2 (%3:%4)")
+                                     .arg(tag, message,
+                                          sourceId.isEmpty() ? QStringLiteral("page") : sourceId)
+                                     .arg(lineNumber));
+        while (entry.consoleLog.size() > 120) entry.consoleLog.removeFirst();
+        break;
+      }
+    });
+  }
+  body_->setCurrentWidget(tab.web);
+  const QUrl target(url);
+  if (tab.web->url() != target) tab.web->load(target);
+  updateNavigation();
+  return true;
+}
+
+QWebEngineView *PreviewPanel::webViewAt(int index) const
+{
+  if (index < 0 || index >= tabs_.size()) return nullptr;
+  return tabs_.at(index).web;
+}
+#endif
+
+QStringList PreviewPanel::consoleLogAt(int index) const
+{
+  if (index < 0 || index >= tabs_.size()) return {};
+  return tabs_.at(index).consoleLog;
 }
 
 void PreviewPanel::openDefaultFile()
@@ -712,3 +850,7 @@ void PreviewPanel::paintEvent(QPaintEvent *)
 }
 
 } // namespace lazycoder
+
+#ifdef LAZYCODER_WEBENGINE
+#include "previewpanel.moc"
+#endif

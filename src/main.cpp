@@ -7,6 +7,10 @@
 #include "ui/mainwindow.h"
 #include <cstdio>
 #include "ui/composer.h"
+#include "ui/dockerpanel.h"
+#include "ui/previewpanel.h"
+
+#include <QDir>
 
 #include <QAbstractButton>
 
@@ -112,6 +116,23 @@ int main(int argc, char *argv[])
   if (qEnvironmentVariableIsSet("LAZYCODER_OPEN_PICKER")) {
     QTimer::singleShot(800, &window, [&window] {
       if (auto *composer = window.findChild<lazycoder::Composer *>()) composer->showModelPopover();
+    });
+  }
+  if (const QString previewUrl = qEnvironmentVariable("LAZYCODER_OPEN_PREVIEW_URL"); !previewUrl.isEmpty()) {
+    QTimer::singleShot(900, &window, [&window, previewUrl] {
+      if (auto *preview = window.findChild<lazycoder::PreviewPanel *>()) {
+        preview->show();
+        preview->openUrl(previewUrl);
+      }
+    });
+  }
+  if (qEnvironmentVariableIsSet("LAZYCODER_OPEN_DOCKER")) {
+    QTimer::singleShot(800, &window, [&window] {
+      if (auto *docker = window.findChild<lazycoder::DockerPanel *>()) {
+        docker->setWorkspace(QDir::currentPath());
+        docker->show();
+        docker->raise();
+      }
     });
   }
   if (qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT_USAGE")) {
