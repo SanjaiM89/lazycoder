@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LazyCoder VERSION 0.7.0 LANGUAGES CXX)
+project(LazyCoder VERSION 0.7.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,6 +66,41 @@ endforeach()
 install(TARGETS lazycoder RUNTIME DESTINATION bin)
 install(FILES resources/app.png DESTINATION share/icons/hicolor/512x512/apps RENAME lazycoder.png)
 install(FILES packaging/lazycoder.desktop DESTINATION share/applications)
+# Relocatable Qt lookup: without this, Debian Qt resolves plugins from the
+# compiled-in absolute system path, which does not exist on a clean machine.
+install(FILES packaging/qt.conf DESTINATION bin)
+
+# Bundle the Qt runtime into the package so the .deb installs with plain
+# `dpkg -i` — no apt Qt packages needed. Libraries land in the standard
+# multiarch dir (loader cache finds them; ldconfig trigger runs on
+# install), plugins at the location Debian Qt expects, so no qt.conf or
+# plugin-path juggling is required.
+set(LAZYCODER_BUNDLE_LIBDIR lib/x86_64-linux-gnu)
+foreach(qtlib Qt6Core Qt6Gui Qt6Widgets Qt6Network Qt6DBus Qt6Concurrent
+              Qt6XcbQpa Qt6WaylandClient Qt6WlShellIntegration
+              Qt6EglFSDeviceIntegration)
+  set(_qtlib_file "/usr/lib/x86_64-linux-gnu/lib${qtlib}.so.6")
+  if(EXISTS "${_qtlib_file}")
+    # Resolve symlinks: install(FILES) would otherwise ship a dangling
+    # libQt6Core.so.6 -> libQt6Core.so.6.8.2 symlink without the target.
+    file(REAL_PATH "${_qtlib_file}" _qtlib_real)
+    install(FILES "${_qtlib_real}" DESTINATION ${LAZYCODER_BUNDLE_LIBDIR}
+            RENAME "lib${qtlib}.so.6")
+  endif()
+endforeach()
+execute_process(COMMAND qtpaths6 --plugin-dir
+                OUTPUT_VARIABLE _qt_plugin_dir
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(_qt_plugin_dir AND IS_DIRECTORY "${_qt_plugin_dir}")
+  install(DIRECTORY "${_qt_plugin_dir}/"
+          DESTINATION ${LAZYCODER_BUNDLE_LIBDIR}/qt6/plugins
+          PATTERN "qmllint" EXCLUDE
+          PATTERN "qmlls" EXCLUDE
+          PATTERN "qmltooling" EXCLUDE
+          PATTERN "kf6" EXCLUDE)
+endif()
+set_target_properties(lazycoder PROPERTIES
+  INSTALL_RPATH "$ORIGIN/../${LAZYCODER_BUNDLE_LIBDIR}")
 
 # ---------------------------------------------------------------- packaging
 set(CPACK_PACKAGE_NAME "lazycoder")
@@ -77,7 +112,8 @@ set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "LazyCoder <lazycoder@localhost>")
 set(CPACK_DEBIAN_PACKAGE_SECTION "devel")
-set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libqt6network6, libqt6concurrent6")
+# Qt runtime is bundled above; only the C/C++ base runtime is assumed.
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.38), libstdc++6 (>= 14), libgcc-s1 (>= 3.0)")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 include(CPack)
