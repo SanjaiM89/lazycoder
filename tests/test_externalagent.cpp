@@ -49,6 +49,18 @@ private slots:
     QVERIFY(args.contains(QStringLiteral("--auto")));
     QCOMPARE(args.last(), QStringLiteral("hi"));
 
+    // Materialized image attachments travel as OpenCode --file args,
+    // before the prompt positional.
+    config.attachFiles << QStringLiteral("/ws/.lazycoder/attachments/a.png")
+                       << QStringLiteral("/ws/.lazycoder/attachments/b.png");
+    args = ExternalAgent::argumentsFor(config);
+    const int fileIndex = args.indexOf(QStringLiteral("--file"));
+    QVERIFY(fileIndex >= 0);
+    QCOMPARE(args.value(fileIndex + 1), QStringLiteral("/ws/.lazycoder/attachments/a.png"));
+    QCOMPARE(args.value(fileIndex + 3), QStringLiteral("/ws/.lazycoder/attachments/b.png"));
+    QCOMPARE(args.last(), QStringLiteral("hi"));
+    config.attachFiles.clear();
+
     config.kind = ExternalAgent::Antigravity;
     config.autoApprove = false;
     args = ExternalAgent::argumentsFor(config);

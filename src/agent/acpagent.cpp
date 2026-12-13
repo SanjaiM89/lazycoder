@@ -266,8 +266,7 @@ void AcpAgent::start(const Config &config)
                                   sendRequest(QStringLiteral("session/prompt"),
                                               QJsonObject{{QStringLiteral("sessionId"), acpSessionId_},
                                                           {QStringLiteral("prompt"),
-                                                           QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
-                                                                                  {QStringLiteral("text"), config_.prompt}}}}},
+                                                           promptContent()}},
                                               0,
                                               [this](const QJsonObject &, const QString &error) {
                                                 settled_ = true;
@@ -320,9 +319,7 @@ void AcpAgent::start(const Config &config)
                                 phase_ = Phase::Prompting;
                                 sendRequest(QStringLiteral("session/prompt"),
                                             QJsonObject{{QStringLiteral("sessionId"), acpSessionId_},
-                                                        {QStringLiteral("prompt"),
-                                                         QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
-                                                                                {QStringLiteral("text"), config_.prompt}}}}},
+                                                        {QStringLiteral("prompt"), promptContent()}},
                                             0,
                                             [this](const QJsonObject &, const QString &error2) {
                                               settled_ = true;
@@ -339,6 +336,15 @@ void AcpAgent::start(const Config &config)
                   openSession(false);
                 }
               });
+}
+
+QJsonArray AcpAgent::promptContent() const
+{
+  QJsonArray content{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                  {QStringLiteral("text"), config_.prompt}}};
+  for (const QJsonValue &image : config_.promptImages)
+    content.append(image);
+  return content;
 }
 
 void AcpAgent::spawnProcess()

@@ -440,6 +440,8 @@ QStringList ExternalAgent::argumentsFor(const Config &config)
     args << QStringLiteral("--archived");
     if (!config.sessionId.isEmpty()) args << QStringLiteral("--session") << config.sessionId;
     if (config.autoApprove) args << QStringLiteral("--auto");
+    for (const QString &file : config.attachFiles)
+      args << QStringLiteral("--file") << file;
     args << config.prompt;
     return args;
   }
