@@ -799,10 +799,7 @@ QWidget *SettingsDialog::buildGeneralPage()
   styleField(language_);
   workspace->addRow(fieldLabel(QStringLiteral("Language")), language_);
 
-  updateUrl_ = new QLineEdit(draft_.updateUrl, page);
-  updateUrl_->setPlaceholderText(QStringLiteral("https://…/updates/manifest.json"));
-  styleField(updateUrl_);
-  workspace->addRow(fieldLabel(QStringLiteral("Update manifest")), updateUrl_);
+  // (No update-manifest field: the update endpoint is fixed internally.)
 
   layout->addStretch(1);
   return page;
@@ -1648,17 +1645,15 @@ QWidget *SettingsDialog::buildAboutPage()
   QPalette heroPalette;
   heroPalette.setColor(QPalette::WindowText, theme().textPrimary);
   heroTitle->setPalette(heroPalette);
-  auto *version = new QLabel(
-      QStringLiteral("Version %1 · independent reconstruction").arg(QStringLiteral(LAZYCODER_VERSION)),
-      heroCopy);
+  auto *version = new QLabel(QStringLiteral("Version %1").arg(QStringLiteral(LAZYCODER_VERSION)),
+                             heroCopy);
   version->setFont(codeFont(10));
   QPalette versionPalette;
   versionPalette.setColor(QPalette::WindowText, theme().textTertiary);
   version->setPalette(versionPalette);
   auto *copy = new QLabel(
-      QStringLiteral("A local-first agentic coding workspace rebuilt from the shipped Electron interface. "
-                     "The renderer, main process and preload are original code. No vendor binary is "
-                     "executed or redistributed."),
+      QStringLiteral("A local-first agentic coding workspace for building with AI — tasks, "
+                     "agents, terminals and Docker in one native desktop app."),
       heroCopy);
   copy->setFont(uiFont(10.5));
   copy->setWordWrap(true);
@@ -1674,12 +1669,6 @@ QWidget *SettingsDialog::buildAboutPage()
   layout->addWidget(sectionHead(QStringLiteral("Environment"), QString()));
   QFormLayout *environment = form(layout);
   const auto envRow = [&environment, page](const QString &label, const QString &value, bool copyable) -> QWidget * {
-    auto *valueLabel = new QLabel(value, page);
-    valueLabel->setFont(codeFont(11.5));
-    valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().textPrimary);
-    valueLabel->setPalette(palette);
     if (copyable) {
       auto *button = new QPushButton(value, page);
       button->setFlat(true);
@@ -1691,6 +1680,14 @@ QWidget *SettingsDialog::buildAboutPage()
       environment->addRow(fieldLabel(label), button);
       return button;
     }
+    // Only create the label for non-copyable rows: an unused label parented
+    // to the page paints at (0,0) with default geometry (stray path text).
+    auto *valueLabel = new QLabel(value, page);
+    valueLabel->setFont(codeFont(11.5));
+    valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textPrimary);
+    valueLabel->setPalette(palette);
     environment->addRow(fieldLabel(label), valueLabel);
     return static_cast<QWidget *>(valueLabel);
   };
@@ -1714,19 +1711,36 @@ QWidget *SettingsDialog::buildAboutPage()
   auto *linksLayout = new QHBoxLayout(linksRow);
   linksLayout->setContentsMargins(0, 10, 0, 0);
   linksLayout->setSpacing(8);
-  const auto linkButton = [linksRow, this](const QString &iconName, const QString &label, const QString &url) {
+  const auto linkButton = [linksRow, this](const QIcon &icon, const QString &label, const QString &url) {
     auto *button = new QPushButton(linksRow);
     button->setCursor(Qt::PointingHandCursor);
-    button->setIcon(QIcon(iconPixmap(iconName, 12, theme().textSecondary, devicePixelRatioF())));
+    button->setIcon(icon);
     button->setText(label);
     button->setFont(uiFont(11.5));
     connect(button, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(QUrl(url)); });
     return button;
   };
-  linksLayout->addWidget(linkButton(QStringLiteral("globe"), QStringLiteral("REA"),
-                                    QStringLiteral("https://github.com/morluto/rea")));
-  linksLayout->addWidget(linkButton(QStringLiteral("external"), QStringLiteral("Electron"),
-                                    QStringLiteral("https://www.electronjs.org/")));
+  const auto githubIcon = [this] {
+    const int px = qMax(12, int(12 * devicePixelRatioF()));
+    const QImage mark(QStringLiteral(":/resources/github.svg"));
+    const QImage scaled = mark.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                              .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage tinted(scaled.size(), QImage::Format_ARGB32_Premultiplied);
+    tinted.fill(theme().textSecondary);
+    QPainter painter(&tinted);
+    painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+    painter.drawImage(0, 0, scaled);
+    painter.end();
+    QPixmap pixmap = QPixmap::fromImage(tinted);
+    pixmap.setDevicePixelRatio(devicePixelRatioF());
+    return QIcon(pixmap);
+  };
+  linksLayout->addWidget(linkButton(
+      QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary, devicePixelRatioF())),
+      QStringLiteral("lazychat.lazyconverter.space"),
+      QStringLiteral("https://lazychat.lazyconverter.space")));
+  linksLayout->addWidget(linkButton(githubIcon(), QStringLiteral("github.com/SanjaiM89"),
+                                    QStringLiteral("https://github.com/SanjaiM89")));
   linksLayout->addStretch(1);
   layout->addWidget(linksRow);
 
@@ -1795,7 +1809,8 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (maxGoalRounds_) settings->maxGoalRounds = maxGoalRounds_->value();
   if (notifications_) settings->notifications = notifications_->isChecked();
   if (sidebarWidth_) settings->sidebarWidth = sidebarWidth_->value();
-  if (updateUrl_) settings->updateUrl = updateUrl_->text().trimmed();
+  // updateUrl intentionally not editable in Settings (fixed endpoint);
+  // any previously saved value is preserved untouched.
   if (!activeEngine_.isEmpty()) settings->agentEngine = activeEngine_;
   if (cliCommand_) settings->cliEngineCommand = cliCommand_->text().trimmed();
   if (claudeModel_) settings->claudeModel = claudeModel_->text().trimmed();

@@ -254,7 +254,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   column->addWidget(composer_);
   // composer.js line 75: the same hint under the home composer.
   hintLabel_ = new QLabel(
-      QStringLiteral("Qoder can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"),
+      QStringLiteral("LazyCoder can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"),
       inner_);
   hintLabel_->setAlignment(Qt::AlignCenter);
   hintLabel_->setFont(uiFont(10.5));
@@ -353,8 +353,8 @@ void HomeView::setCompact(bool compact)
   if (hintLabel_) {
     // composer.js: the kbd send hint hides in the compact (task) composer.
     hintLabel_->setText(compact
-                            ? QStringLiteral("Qoder can make mistakes. Review diffs before shipping.")
-                            : QStringLiteral("Qoder can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"));
+                            ? QStringLiteral("LazyCoder can make mistakes. Review diffs before shipping.")
+                            : QStringLiteral("LazyCoder can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"));
   }
 }
 

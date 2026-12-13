@@ -1,5 +1,5 @@
-// Design tokens measured from the shipped Qoder 0.6.2 client and carried over
-// from the Electron reconstruction's stylesheet. Every colour used by the Qt
+// Design tokens measured from the original client and carried over
+// from the first reconstruction's stylesheet. Every colour used by the Qt
 // UI comes from here - no widget hard-codes a palette value.
 #pragma once
 

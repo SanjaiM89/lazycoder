@@ -6,6 +6,7 @@
 #include "agent/agentloop.h"
 #include "core/conversationstore.h"
 #include "core/settings.h"
+#include "core/theme.h"
 #include "platform/usageservice.h"
 #include "platform/workspace.h"
 #include "ui/threadview.h"
@@ -26,6 +27,7 @@ namespace lazycoder {
 
 class Composer;
 class ContextPanel;
+class ContextMenu;
 class DockerPanel;
 class Dock;
 class HomeView;
@@ -58,6 +60,10 @@ public:
   void openSettingsTab(const QString &tab) { showSettingsTab(tab); }
   void openTask(const QString &id) { openSession(id); }
   void openUsage() { showUsage(); }
+  void debugShowTaskMenu()
+  {
+    if (!activeSessionId_.isEmpty()) showTaskMenuFor(activeSessionId_, mapToGlobal(QPoint(190, 230)));
+  }
 
 protected:
   void closeEvent(QCloseEvent *event) override;
@@ -123,6 +129,11 @@ private:
   void handleSkillRequest(Composer *composer, const QString &name, const QString &argument);
   void showTaskMenu(const QPoint &position);
   void showTaskMenuFor(const QString &sessionId, const QPoint &position);
+  enum class TaskMenuAction { Pin, Rename, Fork, Copy, Subagents, Rewind, Clear, Delete, Export };
+  void runTaskMenuAction(const QString &sessionId, TaskMenuAction action);
+  bool confirmDeleteTask(const QString &taskTitle);
+  bool confirmGlassAction(const QString &title, const QString &desc, const QString &confirmLabel,
+                          bool destructive);
   QString transcriptMarkdown(const Session &session) const;
   void loadAutomations();
   void saveAutomations();
@@ -311,6 +322,11 @@ private:
   // generation + 60s cache keep range switching instant and race-free.
   QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
   QPointer<class UsageOverlay> usageOverlay_;
+  QPointer<ContextMenu> glassTaskMenu_;
+  QPointer<ContextMenu> glassBarMenu_;
+  QPointer<ContextMenu> glassAccountMenu_;
+  QPointer<ContextMenu> glassProjectMenu_;
+  Theme lastTheme_;
   QHash<int, QPair<qint64, UsageSummary>> usageCache_;
   int usageGeneration_ = 0;
   int usagePendingGeneration_ = 0;

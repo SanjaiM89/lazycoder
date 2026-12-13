@@ -476,7 +476,7 @@ AuthWindow::AuthWindow(AppSettings *settings, QWidget *parent)
   setMouseTracking(true);
   repaintOnThemeChange(this);
 
-  mark_ = QPixmap(QStringLiteral(":/resources/qoder-mark.png"));
+  mark_ = QPixmap(QStringLiteral(":/resources/mark.png"));
   artwork_ = QPixmap(QStringLiteral(":/resources/login-art.png"));
 
   hover_ = new QVariantAnimation(this);
