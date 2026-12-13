@@ -74,6 +74,7 @@ private:
     bool dockerMode = false;
     QString dockerWorkspace;
     CodeEditor *editor = nullptr;  // file tabs (owned, hidden when inactive)
+    QWidget *viewer = nullptr;     // non-text file previews (image/pdf/media/office)
     int diffAdditions = 0;
     int diffDeletions = 0;
     bool diffTruncated = false;
@@ -107,7 +108,7 @@ private:
   QHBoxLayout *tabsLayout_ = nullptr;
   QVector<Tab> tabs_;
   QString activeKey_;
-  CodeEditor *activePane_ = nullptr;
+  QWidget *activePane_ = nullptr; // active editor or preview widget
   QString currentFile_;
   QLabel *footerLeft_ = nullptr;
   QLabel *footerRight_ = nullptr;

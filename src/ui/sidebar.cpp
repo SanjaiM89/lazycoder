@@ -1,10 +1,12 @@
 #include "ui/sidebar.h"
 
 #include "platform/workspace.h"
+#include "ui/filepreview.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
 
 #include <QContextMenuEvent>
+#include <QStyledItemDelegate>
 #include <QTimer>
 
 #include <cmath>
@@ -246,6 +248,19 @@ private:
   qreal angle_ = 0;
 };
 
+
+// Middle-eliding item delegate for the file tree (full name via tooltip).
+class ElideMiddleDelegate : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+  void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+  {
+    QStyledItemDelegate::initStyleOption(option, index);
+    option->textElideMode = Qt::ElideMiddle;
+  }
+};
 
 // .project-head: caret + folder + name + count, hover "+" for a new chat.
 class GroupHead : public QWidget {
@@ -775,9 +790,12 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   fileTree_ = new QTreeWidget(filesPanel_);
   fileTree_->setHeaderHidden(true);
   fileTree_->setColumnCount(2); // column 1: changed-file dot (explorer.js tree-dot)
-  fileTree_->setColumnWidth(1, 14);
+  fileTree_->setColumnWidth(1, 10);
   fileTree_->setFrameShape(QFrame::NoFrame);
-  fileTree_->setIndentation(13);
+  fileTree_->setIndentation(11);
+  // Middle-elide long names so both ends (and the extension) stay visible
+  // in the narrow sidebar; full path is in the item tooltip.
+  fileTree_->setItemDelegate(new ElideMiddleDelegate(fileTree_));
   fileTree_->setIconSize(QSize(14, 14));
   fileTree_->setFont(uiFont(11));
   fileTree_->setUniformRowHeights(true);
@@ -789,9 +807,34 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   treePalette.setColor(QPalette::Highlight, theme().fillTertiary);
   treePalette.setColor(QPalette::HighlightedText, theme().textPrimary);
   fileTree_->setPalette(treePalette);
+  const auto applyTreeStyle = [this] {
+    // rgba() not QColor::name(): theme hover/active colors carry alpha
+    // (e.g. white @10) and name() would make the selection opaque white.
+    const QColor sel = theme().bgActive;
+    fileTree_->setStyleSheet(
+        QStringLiteral("QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
+                       "QTreeWidget::item:selected { background: rgba(%1,%2,%3,%4); }"
+                       "QTreeWidget::branch { background: transparent; }")
+            .arg(sel.red())
+            .arg(sel.green())
+            .arg(sel.blue())
+            .arg(sel.alpha()));
+  };
+  applyTreeStyle();
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, applyTreeStyle);
   connect(fileTree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
+    if (item->data(0, Qt::UserRole + 2).toBool()) {
+      item->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder-open"), 13, theme().accent,
+                                        devicePixelRatioF())));
+    }
     if (item->data(0, Qt::UserRole + 1).toBool()) return;
     populateFiles(item, item->data(0, Qt::UserRole).toString());
+  });
+  connect(fileTree_, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) {
+    if (item->data(0, Qt::UserRole + 2).toBool()) {
+      item->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder"), 13, theme().accent,
+                                        devicePixelRatioF())));
+    }
   });
   connect(fileTree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
     if (item->data(0, Qt::UserRole + 2).toBool()) return;
@@ -1125,7 +1168,9 @@ void Sidebar::refreshFiles()
   if (workspace_.isEmpty() || !QFileInfo(workspace_).isDir()) return;
   auto *root = new QTreeWidgetItem(fileTree_);
   root->setText(0, QFileInfo(workspace_).fileName());
-  root->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder"), 13, theme().textTertiary)));
+  root->setToolTip(0, workspace_);
+  root->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder-open"), 13, theme().accent,
+                                    devicePixelRatioF())));
   root->setData(0, Qt::UserRole, QString());
   root->setData(0, Qt::UserRole + 1, false);
   root->setData(0, Qt::UserRole + 2, true);
@@ -1161,8 +1206,10 @@ void Sidebar::populateFiles(QTreeWidgetItem *item, const QString &relative)
     const QString path = isDir ? entry.left(entry.size() - 1) : entry;
     auto *child = new QTreeWidgetItem(item);
     child->setText(0, QFileInfo(path).fileName());
-    child->setIcon(0, QIcon(iconPixmap(isDir ? QStringLiteral("folder") : QStringLiteral("file"), 13,
-                                       theme().textTertiary)));
+    child->setToolTip(0, path);
+    child->setIcon(0, QIcon(iconPixmap(fileTypeIcon(path, isDir), 13,
+                                       isDir ? theme().accent : theme().textTertiary,
+                                       devicePixelRatioF())));
     child->setData(0, Qt::UserRole, path);
     child->setData(0, Qt::UserRole + 1, false);
     child->setData(0, Qt::UserRole + 2, isDir);

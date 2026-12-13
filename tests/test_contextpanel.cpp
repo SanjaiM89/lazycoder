@@ -2,6 +2,7 @@
 #include "ui/codeeditor.h"
 
 #include <QFile>
+#include <QImage>
 #include <QLabel>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -110,6 +111,49 @@ private slots:
       if (label->text() == QStringLiteral("+2 −1")) footerOk = true;
     }
     QVERIFY(footerOk);
+  }
+
+  // Images (PNG/SVG) and spreadsheets open as previews, not code editors.
+  void nonTextFilesOpenAsPreviews()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString pngPath = dir.filePath(QStringLiteral("shot.png"));
+    QImage image(24, 24, QImage::Format_ARGB32);
+    image.fill(Qt::darkCyan);
+    QVERIFY(image.save(pngPath, "PNG"));
+    const QString svgPath = dir.filePath(QStringLiteral("icon.svg"));
+    {
+      QFile file(svgPath);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+                 "<rect width='24' height='24' fill='#8b5cf6'/></svg>");
+    }
+    const QString csvPath = dir.filePath(QStringLiteral("data.csv"));
+    {
+      QFile file(csvPath);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write("name,val\nalpha,1\nbeta,2\n");
+    }
+
+    ContextPanel panel;
+    panel.resize(720, 520);
+    panel.showFile(pngPath);
+    QCOMPARE(panel.activeFilePath(), pngPath);
+    QVERIFY(panel.findChildren<CodeEditor *>().isEmpty());
+
+    panel.showFile(svgPath);
+    QCOMPARE(panel.activeFilePath(), svgPath);
+    QVERIFY(panel.findChildren<CodeEditor *>().isEmpty());
+
+    panel.showFile(csvPath);
+    QCOMPARE(panel.activeFilePath(), csvPath);
+    auto *table = panel.findChild<QTableWidget *>();
+    QVERIFY(table != nullptr);
+    QCOMPARE(table->columnCount(), 2);
+    QCOMPARE(table->rowCount(), 2);
+    QVERIFY(table->horizontalHeaderItem(0) != nullptr);
+    QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("name"));
   }
 };
 

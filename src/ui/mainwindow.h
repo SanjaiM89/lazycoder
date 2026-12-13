@@ -134,6 +134,7 @@ private:
   bool confirmDeleteTask(const QString &taskTitle);
   bool confirmGlassAction(const QString &title, const QString &desc, const QString &confirmLabel,
                           bool destructive);
+  void signOutAndRestart();
   QString transcriptMarkdown(const Session &session) const;
   void loadAutomations();
   void saveAutomations();

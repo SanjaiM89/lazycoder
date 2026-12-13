@@ -38,6 +38,10 @@ public:
   // Two actions sit side by side; more than two stack.
   void setActions(const QList<GlassButton *> &actions);
 
+  // Optional middle content (e.g. password fields), between the
+  // description and the actions. The dialog takes ownership.
+  void setContentWidget(QWidget *content);
+
   // dismissible: whether Escape or a press outside closes it.
   // When it isn't, it's an alert dialog (an outside press just nudges the card).
   void setDismissible(bool dismissible) { dismissible_ = dismissible; }

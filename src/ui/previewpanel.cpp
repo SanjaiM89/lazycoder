@@ -10,6 +10,7 @@
 
 #include <functional>
 
+#include "ui/filepreview.h"
 #include "ui/icons.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
@@ -30,6 +31,7 @@
 #include <QTabBar>
 #include <QTextEdit>
 #include <QUrl>
+#include <QImageReader>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -446,6 +448,11 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   externalLayout->addWidget(hint);
   externalLayout->addStretch(1);
   body_->addWidget(externalView_);
+  previewHost_ = new QWidget(body_);
+  previewLayout_ = new QVBoxLayout(previewHost_);
+  previewLayout_->setContentsMargins(0, 0, 0, 0);
+  previewLayout_->setSpacing(0);
+  body_->addWidget(previewHost_);
   outer->addWidget(body_, 1);
 
   addTab();
@@ -662,6 +669,21 @@ void PreviewPanel::renderTarget(const QString &target)
     showImage(path);
     return;
   }
+  {
+    const FileKind kind = classifyFile(path);
+    if (kind == FileKind::Pdf || kind == FileKind::Media) {
+#ifdef LAZYCODER_WEBENGINE
+      showExternal(QUrl::fromLocalFile(path).toString());
+#else
+      showPreviewWidget(makeFilePreview(path, previewHost_));
+#endif
+      return;
+    }
+    if (kind != FileKind::Text) {
+      showPreviewWidget(makeFilePreview(path, previewHost_));
+      return;
+    }
+  }
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) {
     showText(QFile::tr("Cannot read: %1").arg(file.errorString()), false);
@@ -701,9 +723,27 @@ void PreviewPanel::showMarkdown(const QString &text)
   body_->setCurrentWidget(markdownView_);
 }
 
+void PreviewPanel::showPreviewWidget(QWidget *widget)
+{
+  while (QLayoutItem *item = previewLayout_->takeAt(0)) {
+    if (QWidget *w = item->widget())
+      w->deleteLater();
+    delete item;
+  }
+  if (widget)
+    previewLayout_->addWidget(widget, 1);
+  body_->setCurrentWidget(previewHost_);
+}
+
 void PreviewPanel::showImage(const QString &path)
 {
-  const QPixmap pixmap(path);
+  // Decode downscaled (was: full-resolution QPixmap for any image size).
+  QImageReader reader(path);
+  const QSize size = reader.size();
+  if (size.isValid() && size.width() > 1600) {
+    reader.setScaledSize(size.scaled(1600, 1600, Qt::KeepAspectRatio));
+  }
+  const QPixmap pixmap = QPixmap::fromImage(reader.read());
   if (pixmap.isNull()) {
     showText(QStringLiteral("Cannot display this image"), false);
     return;
