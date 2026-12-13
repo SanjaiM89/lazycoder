@@ -7358,8 +7358,12 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
   if (glassBarMenu_) glassBarMenu_->deleteLater();
   auto *menu = new ContextMenu(this);
   glassBarMenu_ = menu;
-  connect(menu, &ContextMenu::openChanged, this, [menu](bool open) {
-    if (!open) menu->deleteLater();
+  connect(menu, &ContextMenu::openChanged, this, [this, menu](bool open) {
+    if (!open) {
+      menu->deleteLater();
+      if (glassBarMenu_ == menu)
+        titleBar_->setOpenMenu(QString());
+    }
   });
 
   QVector<GlassMenuItem> items;
@@ -7421,6 +7425,7 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
   }
   menu->setItems(items);
   menu->setMenuLabel(name);
+  titleBar_->setOpenMenu(name);
   menu->openAt(position);
 }
 

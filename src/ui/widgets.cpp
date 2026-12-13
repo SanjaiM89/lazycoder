@@ -1,5 +1,7 @@
 #include "ui/widgets.h"
 
+#include "ui/glasspaint.h"
+
 #include "ui/icons.h"
 
 #include <QDateTime>
@@ -412,6 +414,262 @@ void Spinner::paintEvent(QPaintEvent *)
     painter.drawLine(QPointF(0, -inner), QPointF(0, -outer));
     painter.restore();
   }
+}
+
+// --------------------------------------------------- GlassSegmentedControl
+GlassSegmentedControl::GlassSegmentedControl(const QStringList &labels, int heightPx, QWidget *parent)
+    : QWidget(parent), labels_(labels), heightPx_(heightPx)
+{
+  setCursor(Qt::PointingHandCursor);
+  setMouseTracking(true);
+  setFocusPolicy(Qt::StrongFocus);
+  setFixedHeight(heightPx_);
+  repaintOnThemeChange(this);
+  thumbAnim_ = new QVariantAnimation(this);
+  thumbAnim_->setDuration(240);
+  QEasingCurve spring(QEasingCurve::OutBack);
+  spring.setOvershoot(1.25);
+  thumbAnim_->setEasingCurve(spring);
+  thumbAnim_->setStartValue(0.0);
+  thumbAnim_->setEndValue(1.0);
+  connect(thumbAnim_, &QVariantAnimation::valueChanged, this,
+          [this](const QVariant &value) {
+            thumbT_ = value.toReal();
+            update();
+          });
+  liftAnim_ = new QVariantAnimation(this);
+  liftAnim_->setDuration(150);
+  liftAnim_->setEasingCurve(QEasingCurve::OutCubic);
+  connect(liftAnim_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+    lift_ = value.toReal();
+    update();
+  });
+}
+
+QVector<int> GlassSegmentedControl::preferredWidths() const
+{
+  QVector<int> widths;
+  const QFontMetrics metrics(uiFont(11));
+  for (const QString &label : labels_)
+    widths.append(metrics.horizontalAdvance(label) + 22);
+  return widths;
+}
+
+QSize GlassSegmentedControl::sizeHint() const
+{
+  int total = 4;
+  for (int w : preferredWidths())
+    total += w;
+  return QSize(total, heightPx_);
+}
+
+QRectF GlassSegmentedControl::itemRect(int index) const
+{
+  const QVector<int> widths = preferredWidths();
+  int total = 0;
+  for (int w : widths)
+    total += w;
+  const qreal innerW = qMax(0, width() - 4);
+  const qreal scale = total > 0 ? innerW / total : 0;
+  qreal x = 2;
+  for (int i = 0; i < index && i < widths.size(); ++i)
+    x += widths[i] * scale;
+  const qreal w = index < widths.size() ? widths[index] * scale : 0;
+  return QRectF(x, 2, w, qMax(0, height() - 4));
+}
+
+QRectF GlassSegmentedControl::thumbRect() const
+{
+  if (thumbTo_.isEmpty())
+    return itemRect(current_);
+  const qreal t = thumbT_;
+  return QRectF(thumbFrom_.x() + (thumbTo_.x() - thumbFrom_.x()) * t,
+                thumbFrom_.y() + (thumbTo_.y() - thumbFrom_.y()) * t,
+                thumbFrom_.width() + (thumbTo_.width() - thumbFrom_.width()) * t,
+                thumbFrom_.height() + (thumbTo_.height() - thumbFrom_.height()) * t);
+}
+
+int GlassSegmentedControl::nearestIndex(qreal x) const
+{
+  int best = 0;
+  qreal bestDist = 1e18;
+  for (int i = 0; i < labels_.size(); ++i) {
+    const qreal center = itemRect(i).center().x();
+    const qreal dist = qAbs(center - x);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = i;
+    }
+  }
+  return best;
+}
+
+void GlassSegmentedControl::animateThumbTo(const QRectF &target)
+{
+  thumbFrom_ = thumbRect();
+  thumbTo_ = target;
+  thumbAnim_->stop();
+  thumbAnim_->setStartValue(0.0);
+  thumbAnim_->setEndValue(1.0);
+  thumbT_ = 0;
+  thumbAnim_->start();
+}
+
+void GlassSegmentedControl::animateLiftTo(qreal target)
+{
+  liftAnim_->stop();
+  liftAnim_->setStartValue(lift_);
+  liftAnim_->setEndValue(target);
+  liftAnim_->start();
+}
+
+void GlassSegmentedControl::selectIndex(int index, bool animate, bool user)
+{
+  if (labels_.isEmpty())
+    return;
+  index = qBound(0, index, int(labels_.size()) - 1);
+  const bool changed = index != current_;
+  current_ = index;
+  if (animate) {
+    animateThumbTo(itemRect(index));
+  } else {
+    thumbAnim_->stop();
+    thumbFrom_ = thumbTo_ = itemRect(index);
+    thumbT_ = 1;
+  }
+  update();
+  if (user && changed)
+    emit currentIndexChanged(index);
+}
+
+void GlassSegmentedControl::setCurrentIndex(int index, bool animate)
+{
+  selectIndex(index, animate, false);
+}
+
+void GlassSegmentedControl::followPointer(qreal x)
+{
+  const int idx = preview_ >= 0 ? preview_ : current_;
+  const qreal w = itemRect(idx).width();
+  const qreal nx = qBound<qreal>(2, x - w / 2, qMax<qreal>(2, width() - 2 - w));
+  thumbFrom_ = thumbTo_ = QRectF(nx, 2, w, qMax(0, height() - 4));
+  thumbT_ = 1;
+  preview_ = nearestIndex(x);
+}
+
+void GlassSegmentedControl::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  if (labels_.isEmpty())
+    return;
+  const qreal radius = height() / 2.0;
+  painter.setPen(QPen(t.alpha(t.borderTertiary, 0.8), 1));
+  painter.setBrush(t.bgSubtle);
+  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+
+  const QRectF base = thumbRect();
+  const QRectF grown = base.adjusted(-6 * lift_, -3.5 * lift_, 6 * lift_, 3.5 * lift_);
+  if (isEnabled()) {
+    glass::paintGlass(painter, grown, grown.height() / 2, QPixmap(), QPointF(), t.dark,
+                      6 + int(6 * lift_));
+  } else {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.alpha(t.fillSecondary, 0.6));
+    painter.drawRoundedRect(grown, grown.height() / 2, grown.height() / 2);
+  }
+
+  const int active = preview_ >= 0 ? preview_ : current_;
+  for (int i = 0; i < labels_.size(); ++i) {
+    const bool selected = i == active;
+    painter.setFont(uiFont(11, selected ? QFont::Medium : QFont::Normal));
+    painter.setPen(!isEnabled() ? t.textMuted
+                                : selected ? t.textPrimary
+                                           : t.textSecondary);
+    painter.drawText(itemRect(i), Qt::AlignCenter, labels_[i]);
+  }
+  if (hasFocus() && isEnabled()) {
+    painter.setPen(QPen(t.alpha(t.accent, 0.55), 1));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(rect().adjusted(1.5, 1.5, -1.5, -1.5), radius, radius);
+  }
+}
+
+void GlassSegmentedControl::mousePressEvent(QMouseEvent *event)
+{
+  if (!isEnabled() || event->button() != Qt::LeftButton || labels_.isEmpty()) {
+    QWidget::mousePressEvent(event);
+    return;
+  }
+  pressed_ = true;
+  preview_ = nearestIndex(event->position().x());
+  followPointer(event->position().x());
+  animateLiftTo(1.0);
+  setFocus(Qt::MouseFocusReason);
+  event->accept();
+}
+
+void GlassSegmentedControl::mouseMoveEvent(QMouseEvent *event)
+{
+  QWidget::mouseMoveEvent(event);
+  if (pressed_) {
+    followPointer(event->position().x());
+    update();
+    return;
+  }
+  const bool hovering = rect().contains(event->position().toPoint());
+  if (hovering != hovering_) {
+    hovering_ = hovering;
+    animateLiftTo(hovering ? 0.18 : 0.0);
+  }
+}
+
+void GlassSegmentedControl::mouseReleaseEvent(QMouseEvent *event)
+{
+  if (pressed_ && event->button() == Qt::LeftButton) {
+    pressed_ = false;
+    const int idx = preview_ >= 0 ? preview_ : current_;
+    preview_ = -1;
+    animateLiftTo(hovering_ ? 0.18 : 0.0);
+    selectIndex(idx, true, true);
+    event->accept();
+    return;
+  }
+  QWidget::mouseReleaseEvent(event);
+}
+
+void GlassSegmentedControl::leaveEvent(QEvent *event)
+{
+  hovering_ = false;
+  if (!pressed_)
+    animateLiftTo(0.0);
+  QWidget::leaveEvent(event);
+}
+
+void GlassSegmentedControl::keyPressEvent(QKeyEvent *event)
+{
+  if (!isEnabled()) {
+    QWidget::keyPressEvent(event);
+    return;
+  }
+  if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Up)
+    selectIndex(current_ - 1, true, true);
+  else if (event->key() == Qt::Key_Right || event->key() == Qt::Key_Down)
+    selectIndex(current_ + 1, true, true);
+  else {
+    QWidget::keyPressEvent(event);
+    return;
+  }
+  event->accept();
+}
+
+void GlassSegmentedControl::resizeEvent(QResizeEvent *event)
+{
+  QWidget::resizeEvent(event);
+  thumbAnim_->stop();
+  thumbFrom_ = thumbTo_ = itemRect(current_);
+  thumbT_ = 1;
 }
 
 // -------------------------------------------------------------- ToastHost
