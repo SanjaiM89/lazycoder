@@ -358,6 +358,37 @@ private:
   QVBoxLayout *layout_ = nullptr;
 };
 
+// Context-usage bar for the popover: painted from the real percentage
+// at paint time (the old QFrame child sized itself once at build time
+// with a stale width and always rendered full).
+class ContextMeterBar : public QWidget {
+public:
+  explicit ContextMeterBar(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(4);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
+  }
+  int percent = 0;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF track(0, 0, width(), height());
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme().fillSecondary);
+    painter.drawRoundedRect(track, 2, 2);
+    const int p = qBound(0, percent, 100);
+    if (p > 0) {
+      const qreal fillW = qMax<qreal>(4, width() * p / 100.0);
+      painter.setBrush(p >= 70 ? theme().warning : theme().primary);
+      painter.drawRoundedRect(QRectF(0, 0, qMin<qreal>(fillW, width()), height()), 2, 2);
+    }
+  }
+};
+
 QWidget *showAnchoredPopupRect(const QRect &anchorRect, bool above, bool alignRight,
                                const std::function<void(QVBoxLayout *)> &build)
 {
@@ -4643,22 +4674,10 @@ void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
                    QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.tools)), titleHost);
     popupDetailRow(layout, QStringLiteral("Message content (est.)"),
                    QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.messages)), titleHost);
-    auto *meter = new QFrame;
-    meter->setFixedHeight(4);
-    meter->setAutoFillBackground(true);
-    QPalette meterPalette;
-    meterPalette.setColor(QPalette::Window, theme().fillSecondary);
-    meterPalette.setColor(QPalette::Base, theme().fillSecondary);
-    meter->setPalette(meterPalette);
+    auto *meter = new ContextMeterBar(titleHost);
+    meter->percent = percent;
     meter->setContentsMargins(8, 8, 8, 4);
     layout->addWidget(meter);
-    auto *meterFill = new QFrame(meter);
-    meterFill->setAutoFillBackground(true);
-    QPalette fillPalette;
-    fillPalette.setColor(QPalette::Window, theme().primary);
-    fillPalette.setColor(QPalette::Base, theme().primary);
-    meterFill->setPalette(fillPalette);
-    meterFill->setGeometry(0, 0, qMax(0, int(meter->width() * percent / 100.0)), 4);
     auto *note = makeLabel(
         QStringLiteral("Shows how much context this task uses. Compression summarizes earlier "
                        "messages, takes a moment and uses a small number of tokens."),
