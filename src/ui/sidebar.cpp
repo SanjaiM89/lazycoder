@@ -133,7 +133,7 @@ public:
   explicit TaskRow(const TaskSummary &task, QWidget *parent = nullptr)
       : QAbstractButton(parent), task_(task)
   {
-    setFixedHeight(38);
+    setFixedHeight(32);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(task.title);
@@ -142,11 +142,12 @@ public:
   // Tree nesting (reference-style): depth indents the row and draws
   // elbow connectors; ancestors_[level] = that ancestor has a next
   // sibling (its guide line continues below this row).
-  void setTree(int depth, const QVector<bool> &ancestors, bool hasNextSibling)
+  void setTree(int depth, const QVector<bool> &ancestors, bool hasNextSibling, bool hasChildren)
   {
     depth_ = depth;
     ancestors_ = ancestors;
     hasNextSibling_ = hasNextSibling;
+    hasChildren_ = hasChildren;
     update();
   }
   const TaskSummary &task() const { return task_; }
@@ -187,29 +188,30 @@ protected:
       painter.setBrush(t.bgHover);
       painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
     }
-    const int indent = depth_ * 18;
+    const int indent = depth_ * 22;
     if (depth_ > 0) {
-      painter.setPen(QPen(t.alpha(t.textMuted, 0.55), 1));
+      painter.setPen(QPen(t.alpha(t.textMuted, 0.65), 1));
       for (int lvl = 1; lvl < depth_; ++lvl) {
         if (lvl - 1 < ancestors_.size() && ancestors_[lvl - 1]) {
-          const qreal gx = 10 + (lvl - 1) * 18;
+          const qreal gx = 12 + (lvl - 1) * 22;
           painter.drawLine(QPointF(gx, 0), QPointF(gx, height()));
         }
       }
-      const qreal gx = 10 + (depth_ - 1) * 18;
+      const qreal gx = 12 + (depth_ - 1) * 22;
       const qreal midY = height() / 2.0;
       painter.drawLine(QPointF(gx, 0), QPointF(gx, hasNextSibling_ ? height() : midY));
-      painter.drawLine(QPointF(gx, midY), QPointF(gx + 8, midY));
+      painter.drawLine(QPointF(gx, midY), QPointF(gx + 10, midY));
     }
     paintIcon(painter, task_.pinned ? QStringLiteral("pin") : QStringLiteral("chat"),
-              QRectF(7 + indent, 11, 16, 16), active_ ? t.primary : t.textTertiary);
-    paintText(painter, QRectF(31 + indent, 3, width() - 66 - indent, 17), task_.title,
-              uiFont(11.5), t.textPrimary);
-
-    const QString meta = relativeTime(task_.updatedAt) + QStringLiteral(" · ")
-        + (task_.mode == QStringLiteral("ask") ? QStringLiteral("Ask") : QStringLiteral("Agent"));
-    paintText(painter, QRectF(31 + indent, 19, width() - 66 - indent, 14), meta, uiFont(9),
-              t.textMuted);
+              QRectF(7 + indent, (height() - 16) / 2.0, 16, 16),
+              active_ ? t.primary : t.textTertiary);
+    // Single-line row (reference style): title left, time right.
+    paintText(painter, QRectF(31 + indent, 0, width() - 72 - indent, height()), task_.title,
+              uiFont(11.5, hasChildren_ ? QFont::DemiBold : QFont::Normal), t.textPrimary);
+    if (!task_.running && !underMouse() && !active_) {
+      paintText(painter, QRectF(width() - 44, 0, 36, height()), relativeTime(task_.updatedAt),
+                uiFont(9), t.textMuted, Qt::AlignRight | Qt::AlignVCenter);
+    }
 
     if (task_.running) {
       // .task-live: 6px primary dot with soft halo, pulsing.
@@ -222,7 +224,8 @@ protected:
       painter.drawEllipse(QPointF(width() - 24, height() / 2.0), r, r);
     } else if (underMouse() || active_) {
       // .task-more: 22px hover menu button.
-      paintIcon(painter, QStringLiteral("more"), QRectF(width() - 29, 11, 14, 14), t.textMuted);
+      paintIcon(painter, QStringLiteral("more"),
+                QRectF(width() - 29, (height() - 14) / 2.0, 14, 14), t.textMuted);
     }
   }
 
@@ -272,6 +275,7 @@ private:
   int depth_ = 0;
   QVector<bool> ancestors_;
   bool hasNextSibling_ = false;
+  bool hasChildren_ = false;
   bool wantAnimate_ = false;
   QTimer *timer_ = nullptr;
   qreal angle_ = 0;
@@ -1132,8 +1136,8 @@ void Sidebar::rebuildTasks()
     if (collapsed) continue;
     auto *chatsHost = new QWidget(taskHost);
     auto *chatsLayout = new QVBoxLayout(chatsHost);
-    chatsLayout->setContentsMargins(7, 2, 0, 2);
-    chatsLayout->setSpacing(4);
+    chatsLayout->setContentsMargins(7, 4, 0, 4);
+    chatsLayout->setSpacing(7);
     // Nest child tasks (subagents) under their parents with elbow
     // connectors, reference-style; roots keep store order, children
     // follow their parent. Unreachable rows (cycles) fall back to roots.
@@ -1156,7 +1160,7 @@ void Sidebar::rebuildTasks()
             return;
           emittedIds.insert(task.id);
           auto *row = makeRow(task, chatsHost);
-          row->setTree(depth, ancestors, hasNext);
+          row->setTree(depth, ancestors, hasNext, !childMap.value(task.id).isEmpty());
           chatsLayout->addWidget(row);
           ++emitted;
           const QVector<TaskSummary> kids = childMap.value(task.id);
