@@ -6,6 +6,7 @@
 
 #include <QAbstractButton>
 #include <QPixmap>
+#include <QVariantAnimation>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
@@ -170,6 +171,54 @@ private:
   bool spinning_ = false;
   qreal thickness_ = 0; // 0 = auto from size
   QColor color_;
+};
+
+// Glisse-style segmented control (iOS 26): glass capsule track, a thumb
+// inset 2px that springs between segments, follows drags, and lifts
+// (grows + gains shadow) while held. Selected label is medium weight.
+class GlassSegmentedControl : public QWidget {
+  Q_OBJECT
+public:
+  explicit GlassSegmentedControl(const QStringList &labels, int heightPx = 28,
+                                 QWidget *parent = nullptr);
+  void setCurrentIndex(int index, bool animate = true);
+  int currentIndex() const { return current_; }
+  QSize sizeHint() const override;
+
+signals:
+  void currentIndexChanged(int index);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void mousePressEvent(QMouseEvent *event) override;
+  void mouseMoveEvent(QMouseEvent *event) override;
+  void mouseReleaseEvent(QMouseEvent *event) override;
+  void leaveEvent(QEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
+
+private:
+  QVector<int> preferredWidths() const;
+  QRectF itemRect(int index) const;
+  QRectF thumbRect() const;
+  int nearestIndex(qreal x) const;
+  void selectIndex(int index, bool animate, bool user);
+  void animateThumbTo(const QRectF &target);
+  void animateLiftTo(qreal target);
+  void followPointer(qreal x);
+
+  QStringList labels_;
+  int heightPx_ = 28;
+  int current_ = 0;
+  int preview_ = -1;
+  bool pressed_ = false;
+  bool hovering_ = false;
+  QRectF thumbFrom_;
+  QRectF thumbTo_;
+  qreal thumbT_ = 1;
+  qreal lift_ = 0;
+  QVariantAnimation *thumbAnim_ = nullptr;
+  QVariantAnimation *liftAnim_ = nullptr;
 };
 
 class ToastHost : public QWidget {
