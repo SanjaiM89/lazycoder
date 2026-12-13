@@ -21,6 +21,23 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QTimer>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QEventLoop>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QVBoxLayout>
+#include <QPainter>
+#include <QVariantAnimation>
+#include <QEasingCurve>
+
+#include "ui/glassbutton.h"
+#include "ui/vaultprompt.h"
+
+namespace {
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
@@ -40,6 +57,31 @@ int main(int argc, char *argv[])
   QApplication::setDesktopFileName(QStringLiteral("lazycoder"));
   QApplication::setWindowIcon(lazycoder::appIcon());
   QApplication::setFont(lazycoder::uiFont(13));
+  // App-owned encrypted keychain: prompt for the master password when the
+  // vault needs creating (first secret save) or unlocking (at startup).
+  bool mandatoryVaultGate = false;
+  lazycoder::SecretStore::setVaultPrompt(
+      [&mandatoryVaultGate](bool create, const QString &title, QString *out) {
+        return lazycoder::runVaultPrompt(create, mandatoryVaultGate, title, out);
+      });
+  // Mandatory keychain gate: the app stays locked until a master password
+  // exists (first run) or the vault is unlocked. Skipped for screenshot/
+  // test overrides so automation never blocks on a password dialog.
+  if (!qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT")
+      && qEnvironmentVariable("LAZYCODER_USER_DATA").isEmpty()) {
+    mandatoryVaultGate = true;
+    const QString secretsFile = lazycoder::paths::secretsFile();
+    bool ok = false;
+    if (lazycoder::SecretStore::vaultExists(secretsFile)) {
+      (void)lazycoder::SecretStore::load(secretsFile); // prompts to unlock
+      ok = lazycoder::SecretStore::vaultUnlocked(secretsFile);
+    } else {
+      ok = lazycoder::SecretStore::createVaultWithPrompt(secretsFile);
+    }
+    mandatoryVaultGate = false;
+    if (!ok)
+      return 0;
+  }
 
   QCommandLineParser parser;
   parser.setApplicationDescription(QStringLiteral("LazyCoder - agent workbench for human and AI software teams"));
@@ -148,3 +190,4 @@ int main(int argc, char *argv[])
   }
   return app.exec();
 }
+

@@ -4,6 +4,7 @@
 #include "ui/widgets.h"
 
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QWindow>
@@ -101,22 +102,12 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   layout->setContentsMargins(4, 0, 4, 0);
   layout->setSpacing(1);
 
-  back_ = new IconButton(QStringLiteral("arrow-left"), 16, this);
-  back_->setFixedSize(28, 28);
-  back_->setRadius(16);
-  back_->setToolTip(QStringLiteral("Back"));
-  back_->setEnabled(false);
-  forward_ = new IconButton(QStringLiteral("arrow-right"), 16, this);
-  forward_->setFixedSize(28, 28);
-  forward_->setRadius(16);
-  forward_->setToolTip(QStringLiteral("Forward"));
-  forward_->setEnabled(false);
-  connect(back_, &QAbstractButton::clicked, this, &TitleBar::backRequested);
-  connect(forward_, &QAbstractButton::clicked, this, &TitleBar::forwardRequested);
-  layout->addWidget(back_);
-  layout->addWidget(forward_);
-
-  layout->addSpacing(6);
+  auto *logo = new QLabel(this);
+  logo->setPixmap(appIcon().pixmap(18, 18));
+  logo->setFixedSize(18, 18);
+  logo->setAttribute(Qt::WA_TransparentForMouseEvents); // drag still works over it
+  layout->addWidget(logo, 0, Qt::AlignVCenter);
+  layout->addSpacing(8);
   for (const QString &name : {QStringLiteral("File"), QStringLiteral("Edit"),
                               QStringLiteral("View"), QStringLiteral("Help")}) {
     auto *button = new MenuButton(name, this);
@@ -133,8 +124,8 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   layout->addWidget(new WindowButton(WindowButton::Close, this));
 }
 
-void TitleBar::setCanGoBack(bool value) { back_->setEnabled(value); }
-void TitleBar::setCanGoForward(bool value) { forward_->setEnabled(value); }
+void TitleBar::setCanGoBack(bool) {}
+void TitleBar::setCanGoForward(bool) {}
 
 void TitleBar::paintEvent(QPaintEvent *)
 {

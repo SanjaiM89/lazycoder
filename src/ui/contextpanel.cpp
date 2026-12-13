@@ -3,6 +3,7 @@
 #include "platform/workspace.h"
 #include "core/diff.h"
 #include "ui/codeeditor.h"
+#include "ui/filepreview.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
 
@@ -487,7 +488,7 @@ void ContextPanel::detachBodyContent()
     if (QWidget *widget = item->widget()) {
       bool isEditor = false;
       for (const Tab &tab : tabs_) {
-        if (tab.editor == widget) isEditor = true;
+        if (tab.editor == widget || tab.viewer == widget) isEditor = true;
       }
       if (isEditor) {
         widget->setParent(this);
@@ -550,6 +551,33 @@ void ContextPanel::buildFileBody(Tab &tab)
   view_ = QStringLiteral("file");
   currentFile_ = tab.path;
   body_->setContentsMargins(0, 0, 0, 0);
+
+  // Non-text kinds (image/pdf/media/office/binary) get a preview widget
+  // instead of the code editor; text kinds that turn out to be binary on
+  // sniffing fall back to the generic preview card too.
+  FileKind kind = classifyFile(tab.path);
+  if (kind == FileKind::Text) {
+    QFile probe(tab.path);
+    if (probe.open(QIODevice::ReadOnly) && probe.read(8192).contains('\0'))
+      kind = FileKind::Binary;
+  }
+  if (kind != FileKind::Text) {
+    if (!tab.viewer)
+      tab.viewer = makeFilePreview(tab.path, this);
+    if (tab.viewer) {
+      body_->insertWidget(body_->count() - 1, tab.viewer, 20);
+      tab.viewer->show();
+      activePane_ = tab.viewer;
+      if (footerLeft_)
+        footerLeft_->setText(QFileInfo(tab.path).fileName());
+      if (footerRight_) {
+        footerRight_->setText(fileKindLabel(kind) + QStringLiteral(" · ")
+                              + humanFileSize(QFileInfo(tab.path).size()));
+      }
+      return;
+    }
+  }
+
   CodeEditor *editor = ensureEditor(tab);
   if (!editor) return;
   body_->insertWidget(body_->count() - 1, editor, 20);
@@ -844,8 +872,21 @@ void ContextPanel::refreshFileTabs(const QStringList &paths)
   const QSet<QString> changed(paths.begin(), paths.end());
   if (changed.isEmpty()) return;
   for (Tab &tab : tabs_) {
-    if (tab.kind != QStringLiteral("file") || !tab.editor || tab.editor->isDirty()) continue;
-    if (!changed.contains(tab.path)) continue;
+    if (tab.kind != QStringLiteral("file") || !changed.contains(tab.path)) continue;
+    if (tab.viewer) {
+      // Preview tabs carry no dirty state: rebuild the viewer from disk.
+      if (activePane_ == tab.viewer) {
+        detachBodyContent();
+        delete tab.viewer;
+        tab.viewer = nullptr;
+        activateTab(tab.key, false);
+      } else {
+        delete tab.viewer;
+        tab.viewer = nullptr;
+      }
+      continue;
+    }
+    if (!tab.editor || tab.editor->isDirty()) continue;
     if (tab.editor->reloadPreservingState() && activePane_ == tab.editor) {
       updateFileFooter(tab.editor);
     }
@@ -1002,7 +1043,17 @@ void ContextPanel::showFile(const QString &path)
   tab.path = path;
   tabs_.append(tab);
   Tab *created = &tabs_.last();
-  if (!ensureEditor(*created)) {
+  // Non-text kinds (image/pdf/media/office) open as previews via
+  // buildFileBody; only text files go through the editor load check.
+  // (Previously every file hit ensureEditor first, so PNG/SVG/PDF all
+  // failed with "Could not open" before the preview routing could run.)
+  FileKind kind = classifyFile(path);
+  if (kind == FileKind::Text) {
+    QFile probe(path);
+    if (probe.open(QIODevice::ReadOnly) && probe.read(8192).contains('\0'))
+      kind = FileKind::Binary;
+  }
+  if (kind == FileKind::Text && !ensureEditor(*created)) {
     tabs_.removeLast();
     renderTabs();
     return;

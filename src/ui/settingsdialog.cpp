@@ -13,6 +13,7 @@
 #include <QSlider>
 #include <QTimer>
 #include <QClipboard>
+#include <QInputDialog>
 #include <QApplication>
 #include <QDesktopServices>
 #include <QGridLayout>
@@ -566,6 +567,8 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   navColumnLayout->setContentsMargins(8, 10, 8, 8);
   navColumnLayout->setSpacing(2);
   nav_ = new QListWidget(navColumn);
+  nav_->setCursor(Qt::PointingHandCursor);
+  nav_->viewport()->setCursor(Qt::PointingHandCursor);
   nav_->setFrameShape(QFrame::NoFrame);
   nav_->setFont(uiFont(11.5));
   nav_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -583,6 +586,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("shield"), QStringLiteral("Permissions")},
       {QStringLiteral("lock"), QStringLiteral("Secrets")},
       {QStringLiteral("plug"), QStringLiteral("MCP servers")},
+      {QStringLiteral("user"), QStringLiteral("Account")},
       {QStringLiteral("info"), QStringLiteral("About")},
   };
   for (const auto &tab : tabs) {
@@ -591,13 +595,6 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
     item->setSizeHint(QSize(0, 30));
   }
   navColumnLayout->addWidget(nav_, 1);
-  navKeyState_ = new QLabel(apiKey_.isEmpty() ? QStringLiteral("○  No key stored")
-                                              : QStringLiteral("●  Model connected"), navColumn);
-  navKeyState_->setFont(uiFont(9.5));
-  QPalette keyPalette;
-  keyPalette.setColor(QPalette::WindowText, apiKey_.isEmpty() ? theme().textMuted : theme().success);
-  navKeyState_->setPalette(keyPalette);
-  navColumnLayout->addWidget(navKeyState_);
   bodyLayout->addWidget(navColumn);
 
   stack_ = new QStackedWidget(body);
@@ -619,6 +616,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   addPage(buildPermissionsPage());
   addPage(buildSecretsPage());
   addPage(buildMcpPage());
+  addPage(buildAccountPage());
   addPage(buildAboutPage());
   bodyLayout->addWidget(stack_, 1);
   connect(nav_, &QListWidget::currentRowChanged, stack_, &QStackedWidget::setCurrentIndex);
@@ -707,14 +705,29 @@ QWidget *SettingsDialog::buildGeneralPage()
   layout->addWidget(sectionHead(QStringLiteral("Profile"),
                                 QStringLiteral("Shown on tasks and comments.")));
   QFormLayout *profile = form(layout);
-  profileName_ = new QLineEdit(draft_.profileName, page);
-  profileName_->setPlaceholderText(QStringLiteral("Display name (optional)"));
-  styleField(profileName_);
+  // Identity comes from the website (Google) sign-in: shown read-only.
+  profileName_ = new QLabel(draft_.profileName.isEmpty() ? QStringLiteral("Not signed in")
+                                                        : draft_.profileName,
+                            page);
+  profileName_->setFont(uiFont(12));
+  profileName_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  {
+    QPalette palette = profileName_->palette();
+    palette.setColor(QPalette::WindowText, theme().textPrimary);
+    profileName_->setPalette(palette);
+  }
   profile->addRow(fieldLabel(QStringLiteral("Display name")), profileName_);
-  profileEmail_ = new QLineEdit(draft_.profileEmail, page);
-  profileEmail_->setPlaceholderText(QStringLiteral("name@example.com"));
-  styleField(profileEmail_);
-  profile->addRow(fieldLabel(QStringLiteral("Email (optional)")), profileEmail_);
+  profileEmail_ = new QLabel(draft_.profileEmail.isEmpty() ? QStringLiteral("Not signed in")
+                                                          : draft_.profileEmail,
+                             page);
+  profileEmail_->setFont(uiFont(12));
+  profileEmail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  {
+    QPalette palette = profileEmail_->palette();
+    palette.setColor(QPalette::WindowText, theme().textPrimary);
+    profileEmail_->setPalette(palette);
+  }
+  profile->addRow(fieldLabel(QStringLiteral("Email")), profileEmail_);
 
   layout->addWidget(sectionHead(QStringLiteral("Appearance"),
                                 QStringLiteral("Theme, density and typography.")));
@@ -942,60 +955,8 @@ QWidget *SettingsDialog::buildModelsPage()
   keyRowLayout->addWidget(clearKeyButton_);
   formLayout->addRow(keyRow);
 
-  // LazyChat website account: hosted models (coming soon) unlock with a
-  // website sign-in token; own engines/endpoints work without one.
-  auto *accountRow = new QWidget(page);
-  auto *accountLayout = new QHBoxLayout(accountRow);
-  accountLayout->setContentsMargins(0, 0, 0, 0);
-  accountLayout->setSpacing(10);
-  auto *accountLabel = new QLabel(accountRow);
-  accountLabel->setFont(uiFont(10));
-  QPalette accountPalette;
-  accountPalette.setColor(QPalette::WindowText, theme().textTertiary);
-  accountLabel->setPalette(accountPalette);
-  const auto accountText = [this] {
-    if (!draft_.signedIn)
-      return QStringLiteral("Not signed in - hosted models need a website account");
-    if (!draft_.profileName.isEmpty() && !draft_.profileEmail.isEmpty())
-      return QStringLiteral("Signed in as %1 (%2)").arg(draft_.profileName, draft_.profileEmail);
-    if (!draft_.profileEmail.isEmpty())
-      return QStringLiteral("Signed in as %1").arg(draft_.profileEmail);
-    return QStringLiteral("Signed in via website (lazychat.lazyconverter.space)");
-  };
-  accountLabel->setText(accountText());
-  accountLayout->addWidget(accountLabel, 1);
-  auto *accountButton = new QPushButton(
-      draft_.signedIn ? QStringLiteral("Change website token") : QStringLiteral("Sign in with website"), accountRow);
-  accountButton->setFlat(true);
-  accountLayout->addWidget(accountButton);
-  auto *signOutButton = new QPushButton(QStringLiteral("Sign out"), accountRow);
-  signOutButton->setFlat(true);
-  signOutButton->setVisible(draft_.signedIn);
-  connect(signOutButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton, signOutButton] {
-    SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
-    draft_.signedIn = false;
-    draft_.profileName.clear();
-    draft_.profileEmail.clear();
-    draft_.profilePhotoUrl.clear();
-    if (profileName_) profileName_->clear();
-    if (profileEmail_) profileEmail_->clear();
-    accountLabel->setText(accountText());
-    accountButton->setText(QStringLiteral("Sign in with website"));
-    signOutButton->setVisible(false);
-  });
-  connect(accountButton, &QPushButton::clicked, this, [this, accountLabel, accountText, accountButton, signOutButton] {
-    if (promptForWebsiteToken(this, draft_)) {
-      // Google identity decoded from the token: reflect it in the fields
-      // so Save does not overwrite it with the stale pre-sign-in text.
-      if (profileName_) profileName_->setText(draft_.profileName);
-      if (profileEmail_) profileEmail_->setText(draft_.profileEmail);
-      accountLabel->setText(accountText());
-      accountButton->setText(QStringLiteral("Change website token"));
-      signOutButton->setVisible(true);
-    }
-  });
-  accountLayout->addWidget(signOutButton);
-  formLayout->addRow(accountRow);
+  // (Website sign-in lives in the Account section; hosted models are
+  // coming soon, so no token management is shown here.)
 
   // Test connection.
   auto *actionsRow = new QWidget(page);
@@ -1261,15 +1222,6 @@ QWidget *SettingsDialog::buildModelsPage()
 void SettingsDialog::updateKeyState()
 {
   const bool hasStoredKey = !apiKey_.isEmpty();
-  if (navKeyState_) {
-    navKeyState_->setText(keyCleared_ ? QStringLiteral("○  No key stored")
-                                      : (hasStoredKey ? QStringLiteral("●  Model connected")
-                                                      : QStringLiteral("○  No key stored")));
-    QPalette palette;
-    palette.setColor(QPalette::WindowText,
-                     !keyCleared_ && hasStoredKey ? theme().success : theme().textMuted);
-    navKeyState_->setPalette(palette);
-  }
   if (!keyStateLabel_) return;
   if (keyCleared_) {
     keyStateLabel_->setText(QStringLiteral("The stored key will be removed when you save."));
@@ -1277,7 +1229,9 @@ void SettingsDialog::updateKeyState()
     keyStateLabel_->setText(hasStoredKey ? QStringLiteral("A new key will replace the stored key.")
                                           : QStringLiteral("A key will be stored when you save."));
   } else if (hasStoredKey) {
-    keyStateLabel_->setText(QStringLiteral("A key is stored in plain text (no OS keychain available)."));
+    keyStateLabel_->setText(SecretStore::vaultUnlocked(paths::secretsFile())
+                                ? QStringLiteral("A key is stored in the encrypted app keychain.")
+                                : QStringLiteral("A key is stored in plain text (no app keychain yet)."));
   } else {
     keyStateLabel_->setText(QStringLiteral("No API key stored yet."));
   }
@@ -1426,7 +1380,7 @@ QWidget *SettingsDialog::buildSecretsPage()
   layout->addWidget(sectionHead(
       QStringLiteral("Secrets & links"),
       QStringLiteral("Passwords, tokens and URLs the agent may need. Values are encrypted at rest "
-                     "(OS keychain when available) and injected as environment variables into agent "
+                     "in the app keychain and injected as environment variables into agent "
                      "processes - never written into the conversation.")));
 
   secretsListHost_ = new QWidget(page);
@@ -1502,6 +1456,54 @@ QWidget *SettingsDialog::buildSecretsPage()
   actionsLayout->addWidget(addButton);
   actionsLayout->addWidget(hint(QStringLiteral("Reference one in a command as $NAME.")));
   actionsLayout->addStretch(1);
+  vaultButton_ = new QPushButton(page);
+  vaultButton_->setCursor(Qt::PointingHandCursor);
+  vaultButton_->setFont(uiFont(11.5));
+  vaultButton_->setToolTip(QStringLiteral("Encrypt all stored secrets with a master password"));
+  connect(vaultButton_, &QPushButton::clicked, this, [this] {
+    const QString file = paths::secretsFile();
+    if (!SecretStore::vaultExists(file)) {
+      if (SecretStore::createVaultWithPrompt(file))
+        emit toastRequested(QStringLiteral("App keychain created — secrets are now encrypted at rest"),
+                            false);
+    } else if (!SecretStore::vaultUnlocked(file)) {
+      (void)SecretStore::load(file); // prompts to unlock via the registered callback
+    } else {
+      SecretStore::lockVault(file);
+      emit toastRequested(QStringLiteral("App keychain locked"), false);
+    }
+    refreshSecretsRows();
+  });
+  actionsLayout->addWidget(vaultButton_);
+  changePasswordButton_ = new QPushButton(QStringLiteral("Change master password"), page);
+  changePasswordButton_->setCursor(Qt::PointingHandCursor);
+  changePasswordButton_->setFont(uiFont(11.5));
+  changePasswordButton_->setFlat(true);
+  connect(changePasswordButton_, &QPushButton::clicked, this, [this] {
+    bool ok = false;
+    const QString nw = QInputDialog::getText(this, QStringLiteral("Change master password"),
+                                             QStringLiteral("New master password:"),
+                                             QLineEdit::Password, QString(), &ok);
+    if (!ok)
+      return;
+    if (nw.size() < 8) {
+      emit toastRequested(QStringLiteral("Password must be at least 8 characters."), true);
+      return;
+    }
+    bool ok2 = false;
+    const QString confirm = QInputDialog::getText(this, QStringLiteral("Change master password"),
+                                                  QStringLiteral("Confirm new master password:"),
+                                                  QLineEdit::Password, QString(), &ok2);
+    if (!ok2 || confirm != nw) {
+      emit toastRequested(QStringLiteral("Passwords do not match."), true);
+      return;
+    }
+    if (SecretStore::changeVaultPassword(paths::secretsFile(), nw))
+      emit toastRequested(QStringLiteral("Master password changed"), false);
+    else
+      emit toastRequested(QStringLiteral("Could not change the master password."), true);
+  });
+  actionsLayout->addWidget(changePasswordButton_);
   layout->addWidget(actionsRow);
 
   auto *notice = new QWidget(page);
@@ -1511,15 +1513,15 @@ QWidget *SettingsDialog::buildSecretsPage()
   auto *noticeIcon = new QLabel(notice);
   noticeIcon->setPixmap(iconPixmap(QStringLiteral("alert"), 14, theme().primary, devicePixelRatioF()));
   noticeLayout->addWidget(noticeIcon, 0, Qt::AlignTop);
-  auto *noticeText = new QLabel(
-      QStringLiteral("No OS keychain is available, so secrets are stored in plain text in the settings file."),
+  secretsNotice_ = new QLabel(
+      QStringLiteral("No app keychain yet — secrets are stored as individual owner-only files."),
       notice);
-  noticeText->setFont(uiFont(10.5));
-  noticeText->setWordWrap(true);
+  secretsNotice_->setFont(uiFont(10.5));
+  secretsNotice_->setWordWrap(true);
   QPalette noticePalette;
   noticePalette.setColor(QPalette::WindowText, theme().textTertiary);
-  noticeText->setPalette(noticePalette);
-  noticeLayout->addWidget(noticeText, 1);
+  secretsNotice_->setPalette(noticePalette);
+  noticeLayout->addWidget(secretsNotice_, 1);
   layout->addWidget(notice);
 
   refreshSecretsRows();
@@ -1602,6 +1604,29 @@ void SettingsDialog::refreshSecretsRows()
     layout->insertWidget(layout->count() - 1,
                          hint(QStringLiteral("No secrets stored yet.")));
   }
+
+  const QString file = paths::secretsFile();
+  if (secretsNotice_) {
+    if (SecretStore::vaultExists(file)) {
+      secretsNotice_->setText(
+          SecretStore::vaultUnlocked(file)
+              ? QStringLiteral("Secrets are encrypted at rest in the app keychain vault.")
+              : QStringLiteral("The app keychain is locked — unlock it to use stored secrets."));
+    } else {
+      secretsNotice_->setText(QStringLiteral(
+          "No app keychain yet — secrets are stored as individual owner-only files. "
+          "Create a keychain to encrypt them with a master password."));
+    }
+  }
+  if (vaultButton_) {
+    vaultButton_->setText(!SecretStore::vaultExists(file)
+                              ? QStringLiteral("Create app keychain")
+                              : (SecretStore::vaultUnlocked(file)
+                                     ? QStringLiteral("Lock keychain")
+                                     : QStringLiteral("Unlock keychain")));
+  }
+  if (changePasswordButton_)
+    changePasswordButton_->setVisible(SecretStore::vaultUnlocked(file));
 }
 
 QWidget *SettingsDialog::buildMcpPage()
@@ -1618,6 +1643,150 @@ QWidget *SettingsDialog::buildMcpPage()
   styleField(mcp_);
   mcp_->setPlainText(QString::fromUtf8(QJsonDocument(draft_.mcpServers).toJson(QJsonDocument::Indented)));
   layout->addWidget(mcp_);
+  layout->addStretch(1);
+  return page;
+}
+
+QWidget *SettingsDialog::buildAccountPage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+
+  layout->addWidget(sectionHead(QStringLiteral("Account"),
+                                QStringLiteral("Your LazyChat account and hosted usage.")));
+
+  // Identity (from the website/Google sign-in; read-only here).
+  auto *hero = new QWidget(page);
+  auto *heroLayout = new QHBoxLayout(hero);
+  heroLayout->setContentsMargins(0, 0, 0, 0);
+  heroLayout->setSpacing(12);
+  const QString displayName = draft_.signedIn
+      ? (draft_.profileName.isEmpty() ? QStringLiteral("Signed in") : draft_.profileName)
+      : QStringLiteral("Not signed in");
+  accountAvatar_ = new Avatar(draft_.profileName.isEmpty() ? QStringLiteral("?")
+                                                           : draft_.profileName.left(1),
+                              44, hero);
+  heroLayout->addWidget(accountAvatar_, 0, Qt::AlignTop);
+  auto *heroCopy = new QWidget(hero);
+  auto *heroCopyLayout = new QVBoxLayout(heroCopy);
+  heroCopyLayout->setContentsMargins(0, 0, 0, 0);
+  heroCopyLayout->setSpacing(2);
+  accountNameLabel_ = new QLabel(displayName, heroCopy);
+  accountNameLabel_->setFont(uiFont(14, QFont::DemiBold));
+  {
+    QPalette palette = accountNameLabel_->palette();
+    palette.setColor(QPalette::WindowText, theme().textPrimary);
+    accountNameLabel_->setPalette(palette);
+  }
+  accountEmailLabel_ = new QLabel(draft_.signedIn
+                                      ? (draft_.profileEmail.isEmpty()
+                                             ? QStringLiteral("lazychat account")
+                                             : draft_.profileEmail)
+                                      : QStringLiteral("Sign in on the website to use hosted "
+                                                       "LazyChat models."),
+                                  heroCopy);
+  accountEmailLabel_->setFont(uiFont(11));
+  accountEmailLabel_->setWordWrap(true);
+  {
+    QPalette palette = accountEmailLabel_->palette();
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    accountEmailLabel_->setPalette(palette);
+  }
+  heroCopyLayout->addWidget(accountNameLabel_);
+  heroCopyLayout->addWidget(accountEmailLabel_);
+  heroLayout->addWidget(heroCopy, 1);
+  layout->addWidget(hero);
+
+  // Hosted usage: placeholder until hosted LazyChat models launch.
+  layout->addWidget(sectionHead(QStringLiteral("LazyChat usage"),
+                                QStringLiteral("Hosted model usage for this account.")));
+  auto *card = new QWidget(page);
+  card->setAutoFillBackground(true);
+  {
+    QPalette cardPalette = card->palette();
+    cardPalette.setColor(QPalette::Window, theme().bgSubtle);
+    cardPalette.setColor(QPalette::Base, theme().bgSubtle);
+    card->setPalette(cardPalette);
+  }
+  auto *cardLayout = new QVBoxLayout(card);
+  cardLayout->setContentsMargins(12, 12, 12, 12);
+  cardLayout->setSpacing(8);
+  const auto usageRow = [&cardLayout, card](const QString &label, const QString &value) {
+    auto *row = new QWidget(card);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->addWidget(fieldLabel(label));
+    rowLayout->addStretch(1);
+    auto *valueLabel = new QLabel(value, row);
+    valueLabel->setFont(uiFont(11.5, QFont::DemiBold));
+    QPalette palette = valueLabel->palette();
+    palette.setColor(QPalette::WindowText, theme().textSecondary);
+    valueLabel->setPalette(palette);
+    rowLayout->addWidget(valueLabel);
+    auto *chip = new QLabel(QStringLiteral("Coming soon"), row);
+    chip->setFont(uiFont(9.5, QFont::DemiBold));
+    QPalette chipPalette = chip->palette();
+    chipPalette.setColor(QPalette::WindowText, theme().accent);
+    chip->setPalette(chipPalette);
+    rowLayout->addWidget(chip);
+    cardLayout->addWidget(row);
+  };
+  usageRow(QStringLiteral("Tokens used"), QStringLiteral("—"));
+  usageRow(QStringLiteral("Hosted models"), QStringLiteral("—"));
+  auto *note = new QLabel(
+      QStringLiteral("Hosted LazyChat models haven't launched yet, so there is no hosted "
+                     "usage to show. Usage on your own endpoint is counted in the Usage "
+                     "dashboard (account menu)."),
+      card);
+  note->setFont(uiFont(10.5));
+  note->setWordWrap(true);
+  {
+    QPalette palette = note->palette();
+    palette.setColor(QPalette::WindowText, theme().textTertiary);
+    note->setPalette(palette);
+  }
+  cardLayout->addWidget(note);
+  layout->addWidget(card);
+
+  accountAuthButton_ = new QPushButton(
+      draft_.signedIn ? QStringLiteral("Sign out") : QStringLiteral("Sign in with website…"), page);
+  accountAuthButton_->setFlat(true);
+  accountAuthButton_->setCursor(Qt::PointingHandCursor);
+  accountAuthButton_->setFont(uiFont(11.5));
+  {
+    QPalette palette = accountAuthButton_->palette();
+    palette.setColor(QPalette::ButtonText, draft_.signedIn ? theme().danger : theme().textSecondary);
+    accountAuthButton_->setPalette(palette);
+  }
+  connect(accountAuthButton_, &QPushButton::clicked, this, [this] {
+    if (draft_.signedIn) {
+      emit signOutRequested();
+      return;
+    }
+    if (promptForWebsiteToken(this, draft_)) {
+      accountNameLabel_->setText(draft_.profileName.isEmpty() ? QStringLiteral("Signed in")
+                                                              : draft_.profileName);
+      accountEmailLabel_->setText(draft_.profileEmail.isEmpty()
+                                      ? QStringLiteral("lazychat account")
+                                      : draft_.profileEmail);
+      if (accountAvatar_)
+        accountAvatar_->setInitial(draft_.profileName.isEmpty() ? QStringLiteral("?")
+                                                                 : draft_.profileName.left(1));
+      accountAuthButton_->setText(QStringLiteral("Sign out"));
+      QPalette palette = accountAuthButton_->palette();
+      palette.setColor(QPalette::ButtonText, theme().danger);
+      accountAuthButton_->setPalette(palette);
+      // Reflect the new identity in the General profile labels too.
+      if (profileName_)
+        profileName_->setText(draft_.profileName.isEmpty() ? QStringLiteral("Signed in")
+                                                            : draft_.profileName);
+      if (profileEmail_)
+        profileEmail_->setText(draft_.profileEmail.isEmpty() ? QStringLiteral("lazychat account")
+                                                              : draft_.profileEmail);
+      emit toastRequested(QStringLiteral("Signed in"), false);
+    }
+  });
+  layout->addWidget(accountAuthButton_, 0, Qt::AlignLeft);
   layout->addStretch(1);
   return page;
 }
@@ -1692,9 +1861,6 @@ QWidget *SettingsDialog::buildAboutPage()
     return static_cast<QWidget *>(valueLabel);
   };
   envRow(QStringLiteral("Version"), QStringLiteral(LAZYCODER_VERSION), false);
-  envRow(QStringLiteral("Qt"), QString::fromLatin1(qVersion()), false);
-  /* Electron/Chromium/Node rows have no native meaning; the Qt runtime row
-     above takes their place. */
   envRow(QStringLiteral("Platform"),
          QSysInfo::prettyProductName() + QStringLiteral(" / ") + QSysInfo::currentCpuArchitecture(), false);
   if (QWidget *dataButton = envRow(QStringLiteral("Data"), paths::userDataDir(), true)) {
@@ -1785,8 +1951,8 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   settings->signedIn = draft_.signedIn;
   if (themePicker_) settings->theme = themePicker_->current();
   else if (theme_) settings->theme = theme_->currentText();
-  if (profileName_) settings->profileName = profileName_->text().trimmed();
-  if (profileEmail_) settings->profileEmail = profileEmail_->text().trimmed();
+  settings->profileName = draft_.profileName;
+  settings->profileEmail = draft_.profileEmail;
   settings->profilePhotoUrl = draft_.profilePhotoUrl;
   if (density_) settings->uiDensity = density_->currentData().toString();
   if (language_) settings->language = language_->currentData().toString();
@@ -1865,11 +2031,12 @@ void SettingsDialog::setTab(const QString &tab)
       {QStringLiteral("general"), 0},   {QStringLiteral("models"), 1},
       {QStringLiteral("permissions"), 2}, {QStringLiteral("secrets"), 3},
       {QStringLiteral("mcp"), 4},      {QStringLiteral("engines"), 1},
-      {QStringLiteral("about"), 5}};
+      {QStringLiteral("account"), 5},  {QStringLiteral("about"), 6}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
     if (stack_) stack_->setCurrentIndex(row);
+    if (row == 3) refreshSecretsRows(); // Secrets page: refresh keychain state
   }
 }
 

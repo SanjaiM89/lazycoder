@@ -112,6 +112,20 @@ public:
     update();
   }
 
+  void setContentWidget(QWidget *content)
+  {
+    if (contentWidget_) {
+      layout_->removeWidget(contentWidget_);
+      contentWidget_->deleteLater();
+      contentWidget_ = nullptr;
+    }
+    contentWidget_ = content;
+    if (contentWidget_) {
+      contentWidget_->setParent(this);
+      layout_->insertWidget(0, contentWidget_);
+    }
+  }
+
   void setActionButtons(const QList<GlassButton *> &buttons)
   {
     while (QLayoutItem *it = actionsLayout_->takeAt(0))
@@ -166,6 +180,7 @@ protected:
 private:
   QString titleText_;
   QString descText_;
+  QWidget *contentWidget_ = nullptr;
   QVBoxLayout *layout_ = nullptr;
   QBoxLayout *actionsLayout_ = nullptr;
   QPixmap backdrop_;
@@ -230,6 +245,11 @@ void GlassDialog::setTitle(const QString &title)
 void GlassDialog::setDescription(const QString &description)
 {
   card_->setTexts(title_, description);
+}
+
+void GlassDialog::setContentWidget(QWidget *content)
+{
+  card_->setContentWidget(content);
 }
 
 void GlassDialog::setActions(const QList<GlassButton *> &actions)
