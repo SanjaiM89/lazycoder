@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LazyCoder VERSION 0.9.0 LANGUAGES CXX)
+project(LazyCoder VERSION 0.10.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,7 +13,24 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent Test DBus)
+# Release hardening for SHIPPED builds (opt-in): strip the symbol table,
+# hide C++ symbols by default, stack protector + fortify, full RELRO,
+# and scrub build-machine source paths out of __FILE__/assert strings.
+# Raises the cost of casual RE/cloning (no symbol names to navigate by,
+# no debug paths) without changing behaviour. Dev builds stay OFF so
+# backtraces remain usable. Usage: -DLAZYCODER_HARDEN=ON (needs Release).
+option(LAZYCODER_HARDEN "Strip symbols and harden shipped builds" OFF)
+if(LAZYCODER_HARDEN)
+  # Scoped to the app targets below (not directory-wide): tests keep
+  # working __FILE__ paths for their fixtures in hardened builds.
+  set(LAZYCODER_HARDEN_COMPILE_FLAGS
+      -fvisibility=hidden -fvisibility-inlines-hidden
+      -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fno-ident
+      -ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.)
+  set(LAZYCODER_HARDEN_LINK_FLAGS -s -Wl,-z,relro,-z,now)
+endif()
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent Test DBus Sql)
 qt_standard_project_setup(REQUIRES 6.5)
 
 # Optional embedded browser for the live preview panel (Qt WebEngine is a
@@ -37,7 +54,7 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})
 target_include_directories(lazycoder_core PUBLIC src)
 target_link_libraries(lazycoder_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::DBus
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::DBus Qt6::Sql
 )
 if(LAZYCODER_WEBENGINE_FOUND)
   target_link_libraries(lazycoder_core PUBLIC Qt6::WebEngineWidgets)
@@ -54,6 +71,9 @@ if(ZLIB_FOUND)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_ZIP_SUPPORT=1)
 endif()
 target_compile_options(lazycoder_core PRIVATE -Wall -Wextra -Wpedantic)
+if(LAZYCODER_HARDEN)
+  target_compile_options(lazycoder_core PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
+endif()
 target_compile_definitions(lazycoder_core PUBLIC
   LAZYCODER_VERSION="${PROJECT_VERSION}"
   QT_NO_CAST_FROM_ASCII
@@ -75,6 +95,10 @@ qt_add_resources(lazycoder_core "assets"
 
 qt_add_executable(lazycoder src/main.cpp)
 target_link_libraries(lazycoder PRIVATE lazycoder_core)
+if(LAZYCODER_HARDEN)
+  target_compile_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
+  target_link_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
+endif()
 set_target_properties(lazycoder PROPERTIES OUTPUT_NAME lazycoder)
 
 enable_testing()
@@ -103,7 +127,7 @@ install(FILES packaging/qt.conf DESTINATION bin)
 # install), plugins at the location Debian Qt expects, so no qt.conf or
 # plugin-path juggling is required.
 set(LAZYCODER_BUNDLE_LIBDIR lib/x86_64-linux-gnu)
-set(_bundle_qtlibs Qt6Core Qt6Gui Qt6Widgets Qt6Network Qt6DBus Qt6Concurrent
+set(_bundle_qtlibs Qt6Core Qt6Gui Qt6Widgets Qt6Network Qt6DBus Qt6Concurrent Qt6Sql
                    Qt6XcbQpa Qt6WaylandClient Qt6WlShellIntegration
                    Qt6EglFSDeviceIntegration)
 if(LAZYCODER_WEBENGINE_FOUND)

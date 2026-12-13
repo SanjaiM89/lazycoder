@@ -272,8 +272,14 @@ private slots:
     request.content = QStringLiteral("work");
     QVERIFY(loop.start(request));
     QVERIFY(loop.isRunning(id));
+    QTest::qWait(300); // let the snapshot land and the CLI engine actually start
     QVERIFY(!loop.steer(id, QStringLiteral("steer this"), QJsonArray()));
     loop.cancelSession(id);
+    // Let the abort/snapshot teardown drain before scope exit destroys
+    // the loop with work still in flight.
+    for (int i = 0; i < 50 && loop.isRunning(id); ++i)
+      QTest::qWait(100);
+    QVERIFY(!loop.isRunning(id));
   }
 
   void goalArmingDefaultsOff()

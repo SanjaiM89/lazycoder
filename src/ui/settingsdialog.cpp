@@ -6,10 +6,14 @@
 
 #include "core/paths.h"
 #include "core/theme.h"
+#include "ui/glassbutton.h"
+#include "ui/glassdialog.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
 
 #include <QAbstractButton>
+#include <QDateTime>
+#include <QEventLoop>
 #include <QSlider>
 #include <QTimer>
 #include <QClipboard>
@@ -95,6 +99,62 @@ private:
 
 
 namespace {
+
+// Glass dialog with masked password-style fields (master-password reset
+// flow). Returns false on cancel; fields' texts land in *values.
+bool promptGlassFields(QWidget *parent, const QString &title, const QString &description,
+                       const QStringList &placeholders, const QString &acceptLabel,
+                       QStringList *values)
+{
+  auto *dialog = new GlassDialog(parent);
+  dialog->setTitle(title);
+  dialog->setDescription(description);
+  auto *content = new QWidget(dialog);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 6, 0, 0);
+  layout->setSpacing(8);
+  QVector<QLineEdit *> edits;
+  for (const QString &placeholder : placeholders) {
+    auto *edit = new QLineEdit(content);
+    edit->setEchoMode(QLineEdit::Password);
+    edit->setPlaceholderText(placeholder);
+    edit->setFont(uiFont(12.5));
+    layout->addWidget(edit);
+    edits.append(edit);
+  }
+  dialog->setContentWidget(content);
+  auto *cancel = new GlassButton(QStringLiteral("Cancel"), dialog);
+  auto *accept = new GlassButton(acceptLabel, dialog);
+  dialog->setActions({cancel, accept});
+  dialog->setControlled(true);
+  QObject::connect(dialog, &GlassDialog::openChangeRequested, dialog, &GlassDialog::setOpen);
+  bool accepted = false;
+  QObject::connect(cancel, &QAbstractButton::clicked, dialog, [dialog] { dialog->setOpen(false); });
+  QObject::connect(accept, &QAbstractButton::clicked, dialog, [dialog, &accepted] {
+    accepted = true;
+    dialog->setOpen(false);
+  });
+  for (QLineEdit *edit : edits)
+    QObject::connect(edit, &QLineEdit::returnPressed, accept, &QAbstractButton::click);
+  QEventLoop loop;
+  QObject::connect(dialog, &GlassDialog::openChanged, &loop, [&loop](bool open) {
+    if (!open) QTimer::singleShot(170, &loop, &QEventLoop::quit);
+  });
+  QObject::connect(dialog, &QObject::destroyed, &loop, &QEventLoop::quit);
+  dialog->setOpen(true);
+  if (!edits.isEmpty()) edits.first()->setFocus();
+  loop.exec();
+  if (accepted) {
+    values->clear();
+    for (const QLineEdit *edit : edits) values->append(edit->text());
+  }
+  dialog->deleteLater();
+  return accepted;
+}
+
+// Website-token claim checks live in authwindow.cpp
+// (decodeWebsiteTokenClaims): exp + email for identity matching; the
+// vault reset itself is cryptographic (token must unwrap the DEK).
 
 QLabel *fieldLabel(const QString &text)
 {
@@ -1174,7 +1234,7 @@ QWidget *SettingsDialog::buildModelsPage()
                                  QStringLiteral("Max output tokens"), maxTokens_));
 
   maxToolRounds_ = new QSpinBox(page);
-  maxToolRounds_->setRange(1, 200);
+  maxToolRounds_->setRange(1, 5000);
   maxToolRounds_->setValue(draft_.maxToolRounds);
   styleField(maxToolRounds_);
   maxGoalRounds_ = new QSpinBox(page);
@@ -1504,6 +1564,69 @@ QWidget *SettingsDialog::buildSecretsPage()
       emit toastRequested(QStringLiteral("Could not change the master password."), true);
   });
   actionsLayout->addWidget(changePasswordButton_);
+  forgetPasswordButton_ = new QPushButton(QStringLiteral("Forgot master password?"), page);
+  forgetPasswordButton_->setCursor(Qt::PointingHandCursor);
+  forgetPasswordButton_->setFont(uiFont(11.5));
+  forgetPasswordButton_->setFlat(true);
+  connect(forgetPasswordButton_, &QPushButton::clicked, this, [this] {
+    const QString file = paths::secretsFile();
+    if (!SecretStore::vaultExists(file))
+      return;
+    if (!SecretStore::vaultHasWebsiteTokenReset(file)) {
+      emit toastRequested(
+          QStringLiteral("No website sign-in token is linked to this keychain, so it cannot be "
+                         "reset that way. Unlock with your current master password and sign in "
+                         "(Account tab) first — token reset will then be available here."),
+          true);
+      return;
+    }
+    QStringList tokenValues;
+    if (!promptGlassFields(
+            this, QStringLiteral("Reset master password"),
+            QStringLiteral("Forgot your master password? Paste your LazyChat login token to "
+                           "prove it's your account. Your stored secrets stay encrypted and "
+                           "untouched — you'll set a new password next."),
+            {QStringLiteral("Paste your LazyChat login token")},
+            QStringLiteral("Verify token"), &tokenValues))
+      return;
+    const QString token = tokenValues.value(0).trimmed();
+    QString email;
+    qint64 expiresAtSec = 0;
+    if (!decodeWebsiteTokenClaims(token, &email, &expiresAtSec)
+        || expiresAtSec <= QDateTime::currentSecsSinceEpoch()) {
+      emit toastRequested(
+          QStringLiteral("That token is invalid or expired. Sign in again to get a fresh one."),
+          true);
+      return;
+    }
+    if (!email.isEmpty() && !draft_.profileEmail.trimmed().isEmpty()
+        && email.compare(draft_.profileEmail.trimmed(), Qt::CaseInsensitive) != 0) {
+      emit toastRequested(QStringLiteral("That token belongs to a different account."), true);
+      return;
+    }
+    QStringList passwordValues;
+    if (!promptGlassFields(
+            this, QStringLiteral("Set a new master password"),
+            QStringLiteral("Token verified. Choose a new master password — your stored "
+                           "secrets are kept exactly as they are."),
+            {QStringLiteral("New master password"), QStringLiteral("Confirm new master password")},
+            QStringLiteral("Set new password"), &passwordValues))
+      return;
+    if (passwordValues.value(0).size() < 8) {
+      emit toastRequested(QStringLiteral("Password must be at least 8 characters."), true);
+      return;
+    }
+    if (passwordValues.value(0) != passwordValues.value(1)) {
+      emit toastRequested(QStringLiteral("Passwords do not match."), true);
+      return;
+    }
+    if (SecretStore::resetVaultPasswordWithWebsiteToken(file, token, passwordValues.value(0)))
+      emit toastRequested(QStringLiteral("Master password reset — keychain unlocked"), false);
+    else
+      emit toastRequested(QStringLiteral("That token does not match this keychain."), true);
+    refreshSecretsRows();
+  });
+  actionsLayout->addWidget(forgetPasswordButton_);
   layout->addWidget(actionsRow);
 
   auto *notice = new QWidget(page);
@@ -1608,10 +1731,16 @@ void SettingsDialog::refreshSecretsRows()
   const QString file = paths::secretsFile();
   if (secretsNotice_) {
     if (SecretStore::vaultExists(file)) {
-      secretsNotice_->setText(
-          SecretStore::vaultUnlocked(file)
-              ? QStringLiteral("Secrets are encrypted at rest in the app keychain vault.")
-              : QStringLiteral("The app keychain is locked — unlock it to use stored secrets."));
+      QString text = SecretStore::vaultUnlocked(file)
+          ? QStringLiteral("Secrets are encrypted at rest in the app keychain vault.")
+          : QStringLiteral("The app keychain is locked — unlock it to use stored secrets.");
+      const qint64 rememberExpiry = SecretStore::rememberedUnlockExpiryMs(file);
+      if (rememberExpiry > 0)
+        text += QStringLiteral(" Unlocked until %1 — you'll be asked again after that "
+                               "(14-day remember).")
+                    .arg(QDateTime::fromMSecsSinceEpoch(rememberExpiry)
+                             .toString(QStringLiteral("d MMM yyyy")));
+      secretsNotice_->setText(text);
     } else {
       secretsNotice_->setText(QStringLiteral(
           "No app keychain yet — secrets are stored as individual owner-only files. "
@@ -1627,6 +1756,8 @@ void SettingsDialog::refreshSecretsRows()
   }
   if (changePasswordButton_)
     changePasswordButton_->setVisible(SecretStore::vaultUnlocked(file));
+  if (forgetPasswordButton_)
+    forgetPasswordButton_->setVisible(SecretStore::vaultExists(file));
 }
 
 QWidget *SettingsDialog::buildMcpPage()

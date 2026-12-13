@@ -42,6 +42,7 @@ void Logger::write(const QString &level, const QString &message)
       handle_.setFileName(file_);
       if (handle_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
         bytesWritten_ = handle_.size();
+        handle_.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
       }
     }
     if (handle_.isOpen() && bytesWritten_ > 2 * 1024 * 1024) {
@@ -49,6 +50,8 @@ void Logger::write(const QString &level, const QString &message)
       QFile::remove(file_ + QStringLiteral(".1"));
       QFile::rename(file_, file_ + QStringLiteral(".1"));
       handle_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+      if (handle_.isOpen())
+        handle_.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
       bytesWritten_ = handle_.isOpen() ? handle_.size() : 0;
     }
     if (handle_.isOpen()) {

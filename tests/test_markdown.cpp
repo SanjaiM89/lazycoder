@@ -122,18 +122,22 @@ private slots:
     QTextDocument document;
     MarkdownRenderer renderer(Theme::forestDark());
     renderer.render(&document,
-                    QStringLiteral("before ![cat](https://example.invalid/cat.png) after"));
+                    QStringLiteral("before ![cat](http://127.0.0.1:9/cat.png) after"));
     bool sawImage = false;
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
       for (auto it = block.begin(); !it.atEnd(); ++it) {
         const QTextImageFormat image = it.fragment().charFormat().toImageFormat();
-        if (image.isValid() && image.name() == QStringLiteral("https://example.invalid/cat.png")) {
+        if (image.isValid() && image.name() == QStringLiteral("http://127.0.0.1:9/cat.png")) {
           sawImage = true;
         }
       }
     }
     QVERIFY(sawImage);
     QVERIFY(document.toPlainText().contains(QStringLiteral("before")));
+    // Let the (refused) remote fetch finish and delete its reply before
+    // the process exits, so sanitizers don't report in-flight QtNetwork
+    // internals as leaks.
+    QTest::qWait(1500);
   }
 
   void rendersModernCardTable()

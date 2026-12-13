@@ -31,7 +31,7 @@ private:
   void addInline(QTextCursor &cursor, const QString &text, const QTextCharFormat &base);
   QTextCharFormat baseFormat() const;
 
-  const Theme &theme_;
+  Theme theme_; // by value: binding a reference to a caller's temporary Theme dangles
   QHash<QString, QString> refs_;
 };
 

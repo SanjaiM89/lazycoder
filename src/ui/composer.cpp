@@ -2139,7 +2139,15 @@ void Composer::showModelPopover()
   // exist before either is defined.
   auto renderList = std::make_shared<std::function<void()>>();
   auto renderReasoning = std::make_shared<std::function<void()>>();
-  *renderList = [this, listLayout, listHost, search, currentKey, buildGroups, renderList, renderReasoning]() mutable {
+  // Weak self/mutual captures: shared copies here formed a reference
+  // cycle (function -> itself) that leaked every popover's closures.
+  *renderList = [this, listLayout, listHost, search, currentKey, buildGroups,
+                 renderListW = std::weak_ptr<std::function<void()>>(renderList),
+                 renderReasoningW = std::weak_ptr<std::function<void()>>(renderReasoning)]() mutable {
+    auto renderList = renderListW.lock();
+    auto renderReasoning = renderReasoningW.lock();
+    if (!renderList || !renderReasoning)
+      return;
     while (listLayout->count() > 1) {
       QLayoutItem *item = listLayout->takeAt(0);
       if (QWidget *widget = item->widget()) widget->deleteLater();
@@ -2263,7 +2271,11 @@ void Composer::showModelPopover()
     }
   };
 
-  *renderReasoning = [this, levelsLayout, levelsHost, sideModel, renderReasoning]() mutable {
+  *renderReasoning = [this, levelsLayout, levelsHost, sideModel,
+                      renderReasoningW = std::weak_ptr<std::function<void()>>(renderReasoning)]() mutable {
+    auto renderReasoning = renderReasoningW.lock();
+    if (!renderReasoning)
+      return;
     const QString &selected = pickerSelected_;
     sideModel->setText(selected.mid(selected.indexOf(QLatin1Char(':')) + 1));
     while (levelsLayout->count() > 0) {

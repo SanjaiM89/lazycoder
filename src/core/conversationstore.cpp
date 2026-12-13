@@ -219,7 +219,7 @@ Goal Goal::fromJson(const QJsonObject &obj)
                    : QStringLiteral("active");
   goal.blockedReason = obj.value(QStringLiteral("blockedReason")).toString();
   goal.completionSummary = obj.value(QStringLiteral("completionSummary")).toString();
-  goal.maxRounds = qBound(1, obj.value(QStringLiteral("maxRounds")).toInt(8), 50);
+  goal.maxRounds = qBound(1, obj.value(QStringLiteral("maxRounds")).toInt(8), 100000);
   goal.roundsStarted = qMax(0, obj.value(QStringLiteral("roundsStarted")).toInt());
   goal.createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
   goal.updatedAt = qint64(obj.value(QStringLiteral("updatedAt")).toDouble());
@@ -373,7 +373,10 @@ void ConversationStore::save()
   const QString file = directory_ + QStringLiteral("/conversations.json");
   QSaveFile out(file);
   if (!out.open(QIODevice::WriteOnly)) return;
-  out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner); // transcripts stay private
+  // Compact (not Indented): this file is rewritten on every coalesced
+  // flush; indentation only bloats long-running stores.
+  out.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
   out.commit();
 }
 
@@ -618,7 +621,7 @@ Goal ConversationStore::setGoal(const QString &sessionId, const QString &objecti
   Goal goal;
   goal.id = uuid();
   goal.objective = objective.trimmed().left(4000);
-  goal.maxRounds = qBound(1, maxRounds, 50);
+  goal.maxRounds = qBound(1, maxRounds, 100000);
   goal.phase = QStringLiteral("active");
   goal.createdAt = now;
   goal.updatedAt = now;

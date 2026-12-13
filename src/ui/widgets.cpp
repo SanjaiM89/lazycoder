@@ -321,16 +321,31 @@ void Avatar::paintEvent(QPaintEvent *)
 }
 
 // ---------------------------------------------------------------- Spinner
-Spinner::Spinner(QWidget *parent) : QWidget(parent)
+Spinner::Spinner(Size size, QWidget *parent)
+    : QWidget(parent)
+    , size_(size)
 {
-  setFixedSize(14, 14);
-  color_ = theme().primary;
-  timer_.setInterval(16);
+  setAttribute(Qt::WA_TranslucentBackground);
+  setFocusPolicy(Qt::NoFocus);
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  setFixedSize(sizeHint());
+  timer_.setInterval(kIntervalMs);
+  timer_.setTimerType(Qt::CoarseTimer);
   connect(&timer_, &QTimer::timeout, this, [this] {
-    angle_ = std::fmod(angle_ + 7.0, 360.0);
+    step_ = (step_ + 1) % kSpokes;
     update();
   });
   repaintOnThemeChange(this);
+}
+
+void Spinner::setSpinnerSize(Size size)
+{
+  if (size_ == size)
+    return;
+  size_ = size;
+  setFixedSize(sizeHint());
+  updateGeometry();
+  update();
 }
 
 void Spinner::setColor(const QColor &color)
@@ -342,7 +357,8 @@ void Spinner::setColor(const QColor &color)
 void Spinner::start()
 {
   spinning_ = true;
-  if (isVisible() && !timer_.isActive()) timer_.start();
+  if (isVisible() && !timer_.isActive())
+    timer_.start();
   show();
 }
 
@@ -353,15 +369,22 @@ void Spinner::stop()
   update();
 }
 
+QSize Spinner::sizeHint() const
+{
+  const int s = static_cast<int>(size_);
+  return {s, s};
+}
+
 void Spinner::showEvent(QShowEvent *event)
 {
   QWidget::showEvent(event);
-  if (spinning_ && !timer_.isActive()) timer_.start();
+  if (spinning_ && !timer_.isActive())
+    timer_.start();
 }
 
 void Spinner::hideEvent(QHideEvent *event)
 {
-  // Don't burn 60 wakeups/sec spinning while hidden (e.g. in a closed
+  // Don't burn wakeups spinning while hidden (e.g. in a closed
   // popover/settings page); showEvent resumes the same animation phase.
   timer_.stop();
   QWidget::hideEvent(event);
@@ -371,19 +394,24 @@ void Spinner::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
-  const qreal inset = thickness_;
-  const QRectF bounds = rect().adjusted(inset, inset, -inset, -inset);
-  QPen track(color_);
-  track.setWidthF(thickness_);
-  track.setCapStyle(Qt::RoundCap);
-  QColor faint = color_;
-  faint.setAlphaF(0.2);
-  QPen faintPen = track;
-  faintPen.setColor(faint);
-  painter.setPen(faintPen);
-  painter.drawArc(bounds, 0, 360 * 16);
-  painter.setPen(track);
-  painter.drawArc(bounds, int(-angle_ * 16), 110 * 16);
+  const qreal s = static_cast<qreal>(static_cast<int>(size_));
+  const qreal spokeWidth = thickness_ > 0 ? thickness_ : qMax<qreal>(1.5, s * 0.1);
+  const qreal outer = s / 2.0 - spokeWidth / 2.0; // keep round caps inside the widget
+  const qreal inner = s * 0.24;
+  const QColor base = color_.isValid() ? color_ : palette().color(QPalette::WindowText);
+  painter.translate(width() / 2.0, height() / 2.0);
+  for (int i = 0; i < kSpokes; ++i) {
+    const int age = (step_ - i + kSpokes) % kSpokes;
+    const qreal t = 1.0 - static_cast<qreal>(age) / kSpokes;
+    const qreal opacity = kTrailFloor + (1.0 - kTrailFloor) * t * t;
+    QColor c = base;
+    c.setAlphaF(base.alphaF() * opacity);
+    painter.setPen(QPen(c, spokeWidth, Qt::SolidLine, Qt::RoundCap));
+    painter.save();
+    painter.rotate(i * (360.0 / kSpokes)); // clockwise from 12 o'clock
+    painter.drawLine(QPointF(0, -inner), QPointF(0, -outer));
+    painter.restore();
+  }
 }
 
 // -------------------------------------------------------------- ToastHost
