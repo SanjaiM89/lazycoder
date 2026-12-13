@@ -1670,19 +1670,36 @@ void Composer::hidePopovers()
   pickerRenderList_.reset();
   pickerRenderReasoning_.reset();
   pickerSearch_ = nullptr;
-  if (accessPopover_) {
-    accessPopover_->deleteLater();
-    accessPopover_ = nullptr;
-  }
-  if (modelPopover_) {
-    modelPopover_->deleteLater();
-    modelPopover_ = nullptr;
-  }
-  if (statPopover_) {
-    statPopover_->deleteLater();
-    statPopover_ = nullptr;
-  }
+  // Hide synchronously (with the shadow effect detached) and explicitly
+  // damage the window area the card covered: deleteLater() alone left a
+  // faded ghost rectangle on Wayland — the deferred deletion never
+  // repainted the exposed home/composer surface underneath.
+  const auto dismiss = [this](QWidget *&slot) {
+    if (!slot)
+      return;
+    QWidget *card = slot;
+    slot = nullptr;
+    const QRect geo = card->geometry();
+    card->setGraphicsEffect(nullptr);
+    card->hide();
+    card->deleteLater();
+    if (QWidget *top = window())
+      top->update(geo.adjusted(-32, -32, 32, 32));
+  };
+  dismiss(accessPopover_);
+  dismiss(modelPopover_);
+  dismiss(statPopover_);
   if (QWidget *top = window()) top->removeEventFilter(this);
+}
+
+void Composer::hideSlashMenu()
+{
+  if (!slash_)
+    return;
+  const QRect geo = slash_->geometry();
+  slash_->hide();
+  if (QWidget *top = window())
+    top->update(geo.adjusted(-32, -32, 32, 32));
 }
 
 bool Composer::eventFilter(QObject *watched, QEvent *event)
@@ -2094,12 +2111,9 @@ void Composer::showModelPopover()
     addUnique(endpointModel_);
     for (const QString &model : recentModels_) addUnique(model);
     for (const QString &model : endpointFetchedModels_) addUnique(model);
-    for (const QString &model : {QStringLiteral("gpt-4o-mini"), QStringLiteral("gpt-4o"),
-                                  QStringLiteral("gpt-4.1-mini"), QStringLiteral("claude-sonnet-4"),
-                                  QStringLiteral("claude-3-5-haiku"), QStringLiteral("qwen2.5-coder-32b-instruct"),
-                                  QStringLiteral("deepseek-chat")}) {
-      addUnique(model);
-    }
+    // No hardcoded endpoint presets: this section shows only the user's
+    // configured model, recently used models, and models fetched from
+    // (or added for) their own endpoint.
     // Hosted LazyChat models (website sign-in): listed ahead of the fold,
     // marked coming soon until the hosted service launches.
     groups.append({QStringLiteral("website"), QStringLiteral("LazyChat"), QStringLiteral("Hosted models - sign in on the website"),
@@ -2400,7 +2414,7 @@ void Composer::hideEvent(QHideEvent *event)
   // The slash menu and popovers are children of the top-level window, so
   // they would outlive a view switch (home <-> task) unless hidden with
   // the composer.
-  if (slash_) slash_->hide();
+  if (slash_) hideSlashMenu();
   hidePopovers();
 }
 
@@ -2426,7 +2440,7 @@ void Composer::fillCommand(const QString &command)
   // whitespace rule) and leaves the cursor ready for arguments; submit()
   // trims it.
   input_->setPlainText(command + QLatin1Char(' '));
-  if (slash_) slash_->hide();
+  if (slash_) hideSlashMenu();
   input_->moveCursor(QTextCursor::End);
   input_->setFocus();
   grow();

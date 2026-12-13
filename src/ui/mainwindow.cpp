@@ -30,6 +30,9 @@
 #include "ui/composer.h"
 #include "ui/contextpanel.h"
 #include "ui/dockerpanel.h"
+#include "ui/glasscontextmenu.h"
+#include "ui/glassdialog.h"
+#include "ui/glassbutton.h"
 #include "ui/homeview.h"
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
@@ -2487,6 +2490,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
   ThemeManager::instance().setTheme(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
+  lastTheme_ = ThemeManager::instance().theme();
   qApp->setFont(uiFont(13));
   store_ = new ConversationStore(paths::userDataDir());
   agent_ = new AgentLoop(store_, &settings_, this);
@@ -2520,6 +2524,92 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::turnFinished, this, &MainWindow::onTurnFinished);
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
   connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &) { refreshSidebar(); });
+  // Live theme preview (Settings → Appearance card clicks) only flips
+  // ThemeManager; widgets keep constructor-baked palettes from the old
+  // theme (paint-based widgets repaint correctly, palette-based ones —
+  // sidebar, settings fields, editors — stayed dark in light theme).
+  // Remap every descendant widget's palette colors old-theme -> new-theme
+  // field-by-field so the whole window switches coherently. Saving a
+  // theme still goes through applySettings()/rebuildUi() as before.
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+    const Theme oldTheme = lastTheme_;
+    const Theme newTheme = theme();
+    lastTheme_ = newTheme;
+    if (oldTheme.name == newTheme.name)
+      return;
+    applyApplicationPalette(newTheme);
+    QHash<QRgb, QColor> remap; // keyed by rgba() (QColor has no qHash)
+    const auto addPair = [&remap](const QColor &from, const QColor &to) {
+      if (from.isValid() && to.isValid() && !remap.contains(from.rgba()))
+        remap.insert(from.rgba(), to);
+    };
+    addPair(oldTheme.bgLayout, newTheme.bgLayout);
+    addPair(oldTheme.bgContainer, newTheme.bgContainer);
+    addPair(oldTheme.bgBase, newTheme.bgBase);
+    addPair(oldTheme.bgElevated, newTheme.bgElevated);
+    addPair(oldTheme.bgSubtle, newTheme.bgSubtle);
+    addPair(oldTheme.bgMuted, newTheme.bgMuted);
+    addPair(oldTheme.bgInset, newTheme.bgInset);
+    addPair(oldTheme.bgHover, newTheme.bgHover);
+    addPair(oldTheme.bgActive, newTheme.bgActive);
+    addPair(oldTheme.fillSecondary, newTheme.fillSecondary);
+    addPair(oldTheme.fillTertiary, newTheme.fillTertiary);
+    addPair(oldTheme.codeBg, newTheme.codeBg);
+    addPair(oldTheme.statusBg, newTheme.statusBg);
+    addPair(oldTheme.heroTint, newTheme.heroTint);
+    addPair(oldTheme.textPrimary, newTheme.textPrimary);
+    addPair(oldTheme.textSecondary, newTheme.textSecondary);
+    addPair(oldTheme.textTertiary, newTheme.textTertiary);
+    addPair(oldTheme.textMuted, newTheme.textMuted);
+    addPair(oldTheme.textInverse, newTheme.textInverse);
+    addPair(oldTheme.border, newTheme.border);
+    addPair(oldTheme.borderSecondary, newTheme.borderSecondary);
+    addPair(oldTheme.borderTertiary, newTheme.borderTertiary);
+    addPair(oldTheme.borderStrong, newTheme.borderStrong);
+    addPair(oldTheme.primary, newTheme.primary);
+    addPair(oldTheme.primaryHover, newTheme.primaryHover);
+    addPair(oldTheme.primaryActive, newTheme.primaryActive);
+    addPair(oldTheme.primarySoft, newTheme.primarySoft);
+    addPair(oldTheme.primarySofter, newTheme.primarySofter);
+    addPair(oldTheme.primaryFg, newTheme.primaryFg);
+    addPair(oldTheme.accent, newTheme.accent);
+    addPair(oldTheme.danger, newTheme.danger);
+    addPair(oldTheme.dangerSoft, newTheme.dangerSoft);
+    addPair(oldTheme.warning, newTheme.warning);
+    addPair(oldTheme.warningSoft, newTheme.warningSoft);
+    addPair(oldTheme.success, newTheme.success);
+    addPair(oldTheme.successSoft, newTheme.successSoft);
+    addPair(oldTheme.info, newTheme.info);
+    addPair(oldTheme.infoSoft, newTheme.infoSoft);
+    addPair(oldTheme.selection, newTheme.selection);
+    addPair(oldTheme.scrollbar, newTheme.scrollbar);
+    addPair(oldTheme.shadowSm, newTheme.shadowSm);
+    addPair(oldTheme.shadowMd, newTheme.shadowMd);
+    addPair(oldTheme.shadowLg, newTheme.shadowLg);
+
+    static const QPalette::ColorRole kRoles[] = {
+        QPalette::Window,    QPalette::Base,        QPalette::Text,     QPalette::WindowText,
+        QPalette::Button,    QPalette::ButtonText,  QPalette::Highlight, QPalette::HighlightedText,
+        QPalette::PlaceholderText, QPalette::AlternateBase};
+    static const QPalette::ColorGroup kGroups[] = {QPalette::Active, QPalette::Inactive,
+                                                   QPalette::Disabled};
+    for (QWidget *widget : findChildren<QWidget *>()) {
+      QPalette pal = widget->palette();
+      bool dirty = false;
+      for (const QPalette::ColorRole role : kRoles) {
+        for (const QPalette::ColorGroup group : kGroups) {
+          const QColor c = pal.color(group, role);
+          const auto it = remap.constFind(c.rgba());
+          if (it != remap.constEnd() && it.value() != c) {
+            pal.setColor(group, role, it.value());
+            dirty = true;
+          }
+        }
+      }
+      if (dirty)
+        widget->setPalette(pal);
+    }
+  });
   connect(agent_, &AgentLoop::compactionFinished, this,
           [this](const QString &sessionId, bool automatic, int removed, bool summarized) {
     if (sessionId == activeSessionId_) refreshTask();
@@ -3975,14 +4065,42 @@ void MainWindow::showProjectMenuAt(const QPoint &topLeft)
 }
 
 // app.js openProjectMenu: host head, editor, scripts, branch/git-init, close.
+// Glass version: same entries/animation as the task glass menu.
 void MainWindow::showProjectMenuRect(const QRect &anchorRect)
 {
   const QString root = workspace_.root();
+
+  const std::function<void(QVector<GlassMenuItem>, QPoint, QString)> openGlass =
+      [this](QVector<GlassMenuItem> items, const QPoint &pos, const QString &label) {
+        if (glassProjectMenu_) glassProjectMenu_->deleteLater();
+        auto *menu = new ContextMenu(this);
+        glassProjectMenu_ = menu;
+        connect(menu, &ContextMenu::openChanged, this, [this, menu](bool open) {
+          if (!open) {
+            if (glassProjectMenu_ == menu) glassProjectMenu_ = nullptr;
+            menu->deleteLater();
+          }
+        });
+        menu->setItems(items);
+        menu->setMenuLabel(label);
+        menu->openAt(pos);
+      };
+  const auto makeItem = [this](const QString &label, const QString &iconName,
+                               const std::function<void()> &run) {
+    GlassMenuItem item;
+    item.label = label;
+    if (!iconName.isEmpty()) {
+      item.icon =
+          QIcon(iconPixmap(iconName, 16, theme().textSecondary, devicePixelRatioF()));
+    }
+    item.onSelect = run;
+    return item;
+  };
+
   if (root.isEmpty()) {
-    showAnchoredPopupRect(anchorRect, false, false, [this](QVBoxLayout *layout) {
-      popupMenuItem(layout, QStringLiteral("folder-open"), QStringLiteral("Open project folder…"),
-                    [this] { openProject(); });
-    });
+    openGlass({makeItem(QStringLiteral("Open project folder…"), QStringLiteral("folder-open"),
+                        [this] { openProject(); })},
+              anchorRect.topLeft(), QStringLiteral("Project"));
     return;
   }
 
@@ -3991,232 +4109,209 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
   const bool isRepo = info.gitAvailable;
   const QJsonArray scripts = settings_.projectScripts.value(root).toArray();
 
-  showAnchoredPopupRect(anchorRect, false, false,
-                        [this, root, editors, isRepo, info, scripts](QVBoxLayout *layout) {
-    auto *head = new QWidget;
-    auto *headLayout = new QHBoxLayout(head);
-    headLayout->setContentsMargins(8, 7, 8, 8);
-    headLayout->setSpacing(7);
-    auto *monitor = new QLabel(head);
-    monitor->setPixmap(iconPixmap(QStringLiteral("monitor"), 13, theme().textSecondary,
-                                  devicePixelRatioF()));
-    headLayout->addWidget(monitor);
-    const QString host = QSysInfo::machineHostName().isEmpty() ? QStringLiteral("This machine")
-                                                                : QSysInfo::machineHostName();
-    headLayout->addWidget(makeLabel(host, theme().textPrimary, uiFont(12.5, QFont::DemiBold), head));
-    headLayout->addStretch(1);
-    auto *reveal = new QPushButton(head);
-    reveal->setFlat(true);
-    reveal->setFixedSize(24, 24);
-    reveal->setCursor(Qt::PointingHandCursor);
-    reveal->setToolTip(QStringLiteral("Show in file manager"));
-    reveal->setIcon(QIcon(iconPixmap(QStringLiteral("folder"), 14, theme().textSecondary,
-                                     devicePixelRatioF())));
-    connect(reveal, &QPushButton::clicked, this, [this, root, reveal] {
-      closePopupForSender(reveal);
-      QDesktopServices::openUrl(QUrl::fromLocalFile(root));
-    });
-    headLayout->addWidget(reveal);
-    layout->addWidget(head);
+  QVector<GlassMenuItem> items;
 
-    if (!editors.isEmpty()) {
-      const DetectedEditor &primary = editors.first();
-      auto *editorBtn = popupMenuItem(layout, QStringLiteral("code"),
-                                      QStringLiteral("Open in ") + primary.label, nullptr);
-      if (editors.size() > 1) {
-        auto *chevron = new QLabel(editorBtn);
-        chevron->setPixmap(iconPixmap(QStringLiteral("chevron-right"), 11, theme().textMuted,
-                                      devicePixelRatioF()));
-        auto *btnLayout = new QHBoxLayout(editorBtn);
-        btnLayout->setContentsMargins(0, 0, 8, 0);
-        btnLayout->addStretch(1);
-        btnLayout->addWidget(chevron);
-      }
-      connect(editorBtn, &QAbstractButton::clicked, this, [this, editorBtn, editors, root] {
-        if (editors.size() > 1) {
-          const QRect rowRect(editorBtn->mapToGlobal(editorBtn->rect().topLeft()), editorBtn->size());
-          closePopupForSender(editorBtn);
-          showAnchoredPopupRect(rowRect, false, false, [this, editors, root](QVBoxLayout *subLayout) {
-            for (const DetectedEditor &editor : editors) {
-              popupMenuItem(subLayout, QStringLiteral("code"), editor.label, [this, exe = editor.executable, root] {
-                QProcess::startDetached(exe, {root});
-              });
-            }
-          });
-        } else {
-          closePopupForSender(editorBtn);
-          QProcess::startDetached(editors.first().executable, {root});
+  GlassMenuItem head;
+  head.isHeader = true;
+  head.label = QSysInfo::machineHostName().isEmpty() ? QStringLiteral("This machine")
+                                                     : QSysInfo::machineHostName();
+  head.icon = QIcon(iconPixmap(QStringLiteral("monitor"), 16, theme().textSecondary,
+                               devicePixelRatioF()));
+  head.trailingIcon = QIcon(iconPixmap(QStringLiteral("folder"), 16, theme().textSecondary,
+                                       devicePixelRatioF()));
+  head.onTrailingSelect = [this, root] { QDesktopServices::openUrl(QUrl::fromLocalFile(root)); };
+  items.append(head);
+
+  if (!editors.isEmpty()) {
+    GlassMenuItem editorItem;
+    editorItem.label = QStringLiteral("Open in ") + editors.first().label;
+    editorItem.icon =
+        QIcon(iconPixmap(QStringLiteral("code"), 16, theme().textSecondary, devicePixelRatioF()));
+    if (editors.size() > 1) {
+      editorItem.chevron = true;
+      editorItem.onSelectWithRect = [this, openGlass, editors, root](const QRect &rowRect) {
+        QVector<GlassMenuItem> sub;
+        for (const DetectedEditor &editor : editors) {
+          GlassMenuItem subItem;
+          subItem.label = editor.label;
+          subItem.icon = QIcon(iconPixmap(QStringLiteral("code"), 16, theme().textSecondary,
+                                          devicePixelRatioF()));
+          subItem.onSelect = [exe = editor.executable, root] {
+            QProcess::startDetached(exe, {root});
+          };
+          sub.append(subItem);
         }
-      });
-    }
-
-    popupMenuItem(layout, QStringLiteral("plus"), QStringLiteral("Add project script"), [this, root] {
-      bool okName = false;
-      const QString name = QInputDialog::getText(this, QStringLiteral("Add project script"),
-                                                 QStringLiteral("Name"), QLineEdit::Normal, QString(), &okName);
-      if (!okName) return;
-      bool okCommand = false;
-      const QString command = QInputDialog::getText(this, QStringLiteral("Add project script"),
-                                                    QStringLiteral("Command"), QLineEdit::Normal, QString(), &okCommand);
-      if (!okCommand) return;
-      if (name.trimmed().isEmpty() || command.trimmed().isEmpty()) {
-        toast(QStringLiteral("Name and command are required"), true);
-        return;
-      }
-      QJsonArray all = settings_.projectScripts.value(root).toArray();
-      all.append(QJsonObject{{QStringLiteral("name"), name.trimmed().left(60)},
-                             {QStringLiteral("command"), command.trimmed().left(500)}});
-      settings_.projectScripts[root] = all;
-      saveSettings();
-      toast(QStringLiteral("Project script added"));
-    });
-
-    for (const QJsonValue &value : scripts) {
-      const QJsonObject script = value.toObject();
-      auto *scriptBtn = popupMenuItem(layout, QStringLiteral("terminal"),
-                                      script.value(QStringLiteral("name")).toString(), nullptr);
-      auto *btnLayout = new QHBoxLayout(scriptBtn);
-      btnLayout->setContentsMargins(0, 0, 8, 0);
-      btnLayout->addStretch(1);
-      btnLayout->addWidget(makeLabel(script.value(QStringLiteral("command")).toString(),
-                                     theme().textMuted, uiFont(10), scriptBtn));
-      const QString command = script.value(QStringLiteral("command")).toString();
-      connect(scriptBtn, &QAbstractButton::clicked, this, [this, command, scriptBtn] {
-        closePopupForSender(scriptBtn);
-        if (terminal_ && !terminal_->isVisible()) toggleTerminal();
-        if (terminal_) static_cast<TerminalPanel *>(terminal_)->runCommand(command);
-      });
-    }
-
-    auto *sep = new QFrame;
-    sep->setFrameShape(QFrame::HLine);
-    sep->setFixedHeight(1);
-    sep->setAutoFillBackground(true);
-    QPalette sepPalette;
-    sepPalette.setColor(QPalette::Window, theme().borderTertiary);
-    sepPalette.setColor(QPalette::Base, theme().borderTertiary);
-    sep->setPalette(sepPalette);
-    sep->setContentsMargins(8, 4, 8, 4);
-    layout->addWidget(sep);
-
-    if (isRepo) {
-      auto *branchBtn = popupMenuItem(layout, QStringLiteral("git-branch"),
-                                      info.branch.isEmpty() ? QStringLiteral("repository") : info.branch, nullptr);
-      connect(branchBtn, &QAbstractButton::clicked, this, [this, branchBtn] {
-        const QRect rowRect(branchBtn->mapToGlobal(branchBtn->rect().topLeft()), branchBtn->size());
-        closePopupForSender(branchBtn);
-        showBranchInfo(nullptr);
-        Q_UNUSED(rowRect);
-      });
+        openGlass(sub, QPoint(rowRect.left(), rowRect.bottom() + 6), QStringLiteral("Open in"));
+      };
     } else {
-      popupMenuItem(layout, QStringLiteral("git-branch"), QStringLiteral("Initialize Git"), [this, root] {
-        QProcess process;
-        process.setProgram(QStringLiteral("git"));
-        process.setArguments({QStringLiteral("init")});
-        process.setWorkingDirectory(root);
-        process.start();
-        if (!process.waitForFinished(5000) || process.exitStatus() != QProcess::NormalExit
-            || process.exitCode() != 0) {
-          toast(QStringLiteral("Git init failed: ") + process.errorString(), true);
-          return;
-        }
-        toast(QStringLiteral("Initialized Git repository"));
-        refreshStatus();
-      });
+      const QString exe = editors.first().executable;
+      editorItem.onSelect = [exe, root] { QProcess::startDetached(exe, {root}); };
     }
+    items.append(editorItem);
+  }
 
-    auto *closeBtn = popupMenuItem(layout, QStringLiteral("x"), QStringLiteral("Close project"), nullptr, true);
-    connect(closeBtn, &QAbstractButton::clicked, this, [this, closeBtn] {
-      closePopupForSender(closeBtn);
-      auto *box = new QMessageBox(QMessageBox::Question, QStringLiteral("Close project?"),
-                                  QStringLiteral("Open files and conversations stay available, but "
-                                                 "LazyCoder will no longer read this folder."),
-                                  QMessageBox::Yes | QMessageBox::No, this);
-      box->button(QMessageBox::Yes)->setText(QStringLiteral("Close project"));
-      if (box->exec() != QMessageBox::Yes) return;
-      setWorkspace(QString(), false);
-      if (preview_) preview_->hide();
-      if (terminal_ && terminal_->isVisible()) toggleTerminal();
-    });
-  });
+  items.append(makeItem(QStringLiteral("Add project script"), QStringLiteral("plus"),
+                        [this, root] {
+                          bool okName = false;
+                          const QString name = QInputDialog::getText(
+                              this, QStringLiteral("Add project script"), QStringLiteral("Name"),
+                              QLineEdit::Normal, QString(), &okName);
+                          if (!okName)
+                            return;
+                          bool okCommand = false;
+                          const QString command = QInputDialog::getText(
+                              this, QStringLiteral("Add project script"),
+                              QStringLiteral("Command"), QLineEdit::Normal, QString(), &okCommand);
+                          if (!okCommand)
+                            return;
+                          if (name.trimmed().isEmpty() || command.trimmed().isEmpty()) {
+                            toast(QStringLiteral("Name and command are required"), true);
+                            return;
+                          }
+                          QJsonArray all = settings_.projectScripts.value(root).toArray();
+                          all.append(QJsonObject{{QStringLiteral("name"), name.trimmed().left(60)},
+                                                  {QStringLiteral("command"),
+                                                   command.trimmed().left(500)}});
+                          settings_.projectScripts[root] = all;
+                          saveSettings();
+                          toast(QStringLiteral("Project script added"));
+                        }));
+
+  for (const QJsonValue &value : scripts) {
+    const QJsonObject script = value.toObject();
+    const QString command = script.value(QStringLiteral("command")).toString();
+    GlassMenuItem scriptItem;
+    scriptItem.label = script.value(QStringLiteral("name")).toString();
+    scriptItem.icon =
+        QIcon(iconPixmap(QStringLiteral("terminal"), 16, theme().textSecondary, devicePixelRatioF()));
+    scriptItem.shortcut =
+        QFontMetrics(uiFont(12)).elidedText(command, Qt::ElideRight, 170);
+    scriptItem.onSelect = [this, command] {
+      if (terminal_ && !terminal_->isVisible())
+        toggleTerminal();
+      if (terminal_)
+        static_cast<TerminalPanel *>(terminal_)->runCommand(command);
+    };
+    items.append(scriptItem);
+  }
+
+  items.append(GlassMenuItem::separator());
+
+  if (isRepo) {
+    items.append(makeItem(info.branch.isEmpty() ? QStringLiteral("repository") : info.branch,
+                          QStringLiteral("git-branch"), [this] { showBranchInfo(nullptr); }));
+  } else {
+    items.append(makeItem(QStringLiteral("Initialize Git"), QStringLiteral("git-branch"),
+                          [this, root] {
+                            QProcess process;
+                            process.setProgram(QStringLiteral("git"));
+                            process.setArguments({QStringLiteral("init")});
+                            process.setWorkingDirectory(root);
+                            process.start();
+                            if (!process.waitForFinished(5000)
+                                || process.exitStatus() != QProcess::NormalExit
+                                || process.exitCode() != 0) {
+                              toast(QStringLiteral("Git init failed: ") + process.errorString(),
+                                    true);
+                              return;
+                            }
+                            toast(QStringLiteral("Initialized Git repository"));
+                            refreshStatus();
+                          }));
+  }
+
+  items.append(makeItem(QStringLiteral("Close project"), QStringLiteral("x"), [this] {
+    if (!confirmGlassAction(QStringLiteral("Close project?"),
+                            QStringLiteral("Open files and conversations stay available, but "
+                                           "LazyCoder will no longer read this folder."),
+                            QStringLiteral("Close project"), false))
+      return;
+    setWorkspace(QString(), false);
+    if (preview_)
+      preview_->hide();
+    if (terminal_ && terminal_->isVisible())
+      toggleTerminal();
+  }));
+
+  openGlass(items, anchorRect.topLeft(), QStringLiteral("Project"));
 }
 
-// app.js openProfileMenu: profile header + account items.
+// app.js openProfileMenu: profile header + account items. Glass version.
 void MainWindow::showProfileMenu(QWidget *anchor)
 {
   if (!anchor) return;
-  showAnchoredPopup(anchor, true, false, [this](QVBoxLayout *layout) {
-    auto *head = new QWidget;
-    auto *headLayout = new QHBoxLayout(head);
-    headLayout->setContentsMargins(8, 7, 8, 8);
-    headLayout->setSpacing(9);
-    auto *avatar = new QLabel(head);
-    avatar->setPixmap(avatarPixmap(accountDisplayName(), 28, profilePhoto_));
-    avatar->setFixedSize(28, 28);
-    headLayout->addWidget(avatar);
-    auto *copy = new QWidget(head);
-    auto *copyLayout = new QVBoxLayout(copy);
-    copyLayout->setContentsMargins(0, 0, 0, 0);
-    copyLayout->setSpacing(1);
-    copyLayout->addWidget(makeLabel(accountDisplayName(), theme().textPrimary,
-                                    uiFont(12.5, QFont::DemiBold), copy));
-    copyLayout->addWidget(makeLabel(settings_.profileEmail.isEmpty()
-                                         ? (settings_.signedIn ? QStringLiteral("lazychat account")
-                                                               : QStringLiteral("Website sign-in required"))
-                                         : settings_.profileEmail,
-                                    theme().textTertiary, uiFont(10.5), copy));
-    headLayout->addWidget(copy, 1);
-    layout->addWidget(head);
-
-    auto *sep = new QFrame;
-    sep->setFrameShape(QFrame::HLine);
-    sep->setFixedHeight(1);
-    sep->setAutoFillBackground(true);
-    QPalette sepPalette;
-    sepPalette.setColor(QPalette::Window, theme().borderTertiary);
-    sepPalette.setColor(QPalette::Base, theme().borderTertiary);
-    sep->setPalette(sepPalette);
-    sep->setContentsMargins(8, 4, 8, 4);
-    layout->addWidget(sep);
-
-    popupMenuItem(layout, QStringLiteral("settings"), QStringLiteral("Settings…"),
-                  [this] { showSettingsTab(QStringLiteral("general")); });
-    popupMenuItem(layout, QStringLiteral("grid"), QStringLiteral("Usage…"), [this] { showUsage(); });
-    popupMenuItem(layout, QStringLiteral("cpu"), QStringLiteral("Model & provider"),
-                  [this] { showSettingsTab(QStringLiteral("models")); });
-    popupMenuItem(layout, QStringLiteral("shield"), QStringLiteral("Access permissions"),
-                  [this] { showSettingsTab(QStringLiteral("permissions")); });
-    if (settings_.signedIn) {
-      popupMenuItem(layout, QStringLiteral("log-out"), QStringLiteral("Sign out"), [this] {
-        SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
-        settings_.signedIn = false;
-        settings_.profileName.clear();
-        settings_.profileEmail.clear();
-        settings_.profilePhotoUrl.clear();
-        saveSettings();
-        toast(QStringLiteral("Signed out - restarting to the sign-in screen"));
-        const QStringList args = QCoreApplication::arguments().mid(1);
-        QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
-        QCoreApplication::quit();
-      });
-    } else {
-      popupMenuItem(layout, QStringLiteral("user"), QStringLiteral("Sign in with website…"), [this] {
-        if (promptForWebsiteToken(this, settings_)) {
-          saveSettings();
-          refreshSidebar();
-        }
-      });
+  if (glassAccountMenu_) glassAccountMenu_->deleteLater();
+  auto *menu = new ContextMenu(this);
+  glassAccountMenu_ = menu;
+  connect(menu, &ContextMenu::openChanged, this, [this, menu](bool open) {
+    if (!open) {
+      if (glassAccountMenu_ == menu) glassAccountMenu_ = nullptr;
+      menu->deleteLater();
     }
-    auto *sep2 = new QFrame;
-    sep2->setFrameShape(QFrame::HLine);
-    sep2->setFixedHeight(1);
-    sep2->setAutoFillBackground(true);
-    sep2->setPalette(sepPalette);
-    sep2->setContentsMargins(8, 4, 8, 4);
-    layout->addWidget(sep2);
-    popupMenuItem(layout, QStringLiteral("info"), QStringLiteral("About this build"),
-                  [this] { showSettingsTab(QStringLiteral("about")); });
   });
+
+  const auto makeItem = [this](const QString &label, const QString &iconName,
+                               const std::function<void()> &run) {
+    GlassMenuItem item;
+    item.label = label;
+    if (!iconName.isEmpty()) {
+      item.icon =
+          QIcon(iconPixmap(iconName, 16, theme().textSecondary, devicePixelRatioF()));
+    }
+    item.onSelect = run;
+    return item;
+  };
+
+  QVector<GlassMenuItem> items;
+  GlassMenuItem head;
+  head.isHeader = true;
+  head.label = accountDisplayName();
+  head.sublabel = settings_.profileEmail.isEmpty()
+      ? (settings_.signedIn ? QStringLiteral("lazychat account")
+                            : QStringLiteral("Website sign-in required"))
+      : settings_.profileEmail;
+  head.icon = QIcon(avatarPixmap(accountDisplayName(), 28, profilePhoto_));
+  items.append(head);
+  items.append(GlassMenuItem::separator());
+
+  items.append(makeItem(QStringLiteral("Settings…"), QStringLiteral("settings"),
+                        [this] { showSettingsTab(QStringLiteral("general")); }));
+  items.append(makeItem(QStringLiteral("Usage…"), QStringLiteral("grid"),
+                        [this] { showUsage(); }));
+  items.append(makeItem(QStringLiteral("Model & provider"), QStringLiteral("cpu"),
+                        [this] { showSettingsTab(QStringLiteral("models")); }));
+  items.append(makeItem(QStringLiteral("Access permissions"), QStringLiteral("shield"),
+                        [this] { showSettingsTab(QStringLiteral("permissions")); }));
+  if (settings_.signedIn) {
+    items.append(makeItem(QStringLiteral("Sign out"), QStringLiteral("log-out"), [this] {
+      SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
+      settings_.signedIn = false;
+      settings_.profileName.clear();
+      settings_.profileEmail.clear();
+      settings_.profilePhotoUrl.clear();
+      saveSettings();
+      toast(QStringLiteral("Signed out - restarting to the sign-in screen"));
+      const QStringList args = QCoreApplication::arguments().mid(1);
+      QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+      QCoreApplication::quit();
+    }));
+  } else {
+    items.append(makeItem(QStringLiteral("Sign in with website…"), QStringLiteral("user"),
+                          [this] {
+                            if (promptForWebsiteToken(this, settings_)) {
+                              saveSettings();
+                              refreshSidebar();
+                            }
+                          }));
+  }
+  items.append(GlassMenuItem::separator());
+  items.append(makeItem(QStringLiteral("About this build"), QStringLiteral("info"),
+                        [this] { showSettingsTab(QStringLiteral("about")); }));
+
+  menu->setItems(items);
+  menu->setMenuLabel(QStringLiteral("Account"));
+  // Glass flips upward at the bottom edge, matching the old above-anchor popup.
+  menu->openAt(anchor->mapToGlobal(anchor->rect().topLeft()));
 }
 
 void MainWindow::showBranchInfo(QWidget *anchorWidget)
@@ -4496,7 +4591,7 @@ void MainWindow::checkForUpdates(bool userInitiated)
                 manifest, QStringLiteral(LAZYCODER_VERSION), firstSeen,
                 updater_->postponedUntil(), nowMs());
             if (!decision.available) {
-              if (userInitiated) toast(QStringLiteral("Qoder is up to date"));
+              if (userInitiated) toast(QStringLiteral("LazyCoder is up to date"));
               return;
             }
             // Electron hides the overlay while a normal update is postponed.
@@ -6290,6 +6385,121 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
 {
   Session *session = store_->find(sessionId);
   if (!session) return;
+  int childCount = 0;
+  for (const Session &candidate : store_->sessions()) {
+    if (candidate.id != sessionId
+        && candidate.extra.value(QStringLiteral("subagentParent")).toString() == sessionId) {
+      ++childCount;
+    }
+  }
+
+  // Glass context menu (Glisse-style): same task actions as the old QMenu —
+  // Pin/Unpin, Rename, Fork, Copy transcript, Subagents, Revert, Clear,
+  // Delete, Export — with icons, a spring open animation and a sliding
+  // violet hover pill. Handlers runTaskMenuAction() below.
+  if (glassTaskMenu_) glassTaskMenu_->deleteLater();
+  auto *menu = new ContextMenu(this);
+  glassTaskMenu_ = menu;
+  connect(menu, &ContextMenu::openChanged, this, [this, menu](bool open) {
+    if (!open) {
+      if (glassTaskMenu_ == menu) glassTaskMenu_ = nullptr;
+      menu->deleteLater();
+    }
+  });
+  const auto makeItem = [this, menu, sessionId](const QString &label, const QString &icon,
+                                                TaskMenuAction action, bool destructive = false) {
+    GlassMenuItem item;
+    item.label = label;
+    item.destructive = destructive;
+    if (!icon.isEmpty()) {
+      item.icon = QIcon(iconPixmap(icon, 16,
+                                   destructive ? theme().danger : theme().textSecondary,
+                                   menu->devicePixelRatioF()));
+    }
+    item.onSelect = [this, sessionId, action] { runTaskMenuAction(sessionId, action); };
+    return item;
+  };
+
+  QVector<GlassMenuItem> items;
+  items.append(makeItem(session->pinned ? QStringLiteral("Unpin task")
+                                        : QStringLiteral("Pin task"),
+                        QStringLiteral("pin"), TaskMenuAction::Pin));
+  items.append(makeItem(QStringLiteral("Rename task…"), QStringLiteral("edit"),
+                        TaskMenuAction::Rename));
+  items.append(makeItem(QStringLiteral("Fork task"), QStringLiteral("split"),
+                        TaskMenuAction::Fork));
+  items.append(makeItem(QStringLiteral("Copy transcript"), QStringLiteral("copy"),
+                        TaskMenuAction::Copy));
+  items.append(GlassMenuItem::separator());
+  if (childCount > 0) {
+    items.append(makeItem(QStringLiteral("Subagents (%1)…").arg(childCount),
+                          QStringLiteral("bot"), TaskMenuAction::Subagents));
+  }
+  items.append(makeItem(QStringLiteral("Revert last exchange"), QStringLiteral("undo"),
+                        TaskMenuAction::Rewind));
+  items.append(makeItem(QStringLiteral("Clear conversation"), QStringLiteral("close"),
+                        TaskMenuAction::Clear));
+  items.append(makeItem(QStringLiteral("Delete task"), QStringLiteral("trash"),
+                        TaskMenuAction::Delete, true));
+  items.append(GlassMenuItem::separator());
+  items.append(makeItem(QStringLiteral("Export markdown…"), QStringLiteral("download"),
+                        TaskMenuAction::Export));
+  menu->setItems(items);
+  menu->setMenuLabel(QStringLiteral("Task"));
+  menu->openAt(position);
+}
+
+// Glass confirmation for destructive deletes (replaces the native
+// QMessageBox): scrim + blurred glass card over the window, Cancel gets
+// initial focus, Escape/outside-click cancel. Blocks in a nested event
+// loop until answered, mirroring QMessageBox::question semantics.
+bool MainWindow::confirmDeleteTask(const QString &taskTitle)
+{
+  return confirmGlassAction(
+      QStringLiteral("Delete task"),
+      taskTitle.trimmed().isEmpty()
+          ? QStringLiteral("Delete this task and its history? This can't be undone.")
+          : QStringLiteral("Delete \"%1\" and its history? This can't be undone.").arg(taskTitle),
+      QStringLiteral("Delete"), true);
+}
+
+bool MainWindow::confirmGlassAction(const QString &title, const QString &desc,
+                                    const QString &confirmLabel, bool destructive)
+{
+  auto *dialog = new GlassDialog(centralWidget());
+  dialog->setTitle(title);
+  dialog->setDescription(desc);
+  auto *cancel = new GlassButton(QStringLiteral("Cancel"), dialog);
+  auto *del = new GlassButton(confirmLabel, dialog);
+  del->setDestructive(destructive);
+  dialog->setActions({cancel, del});
+  dialog->setControlled(true);
+  connect(dialog, &GlassDialog::openChangeRequested, dialog, &GlassDialog::setOpen);
+
+  bool confirmed = false;
+  connect(cancel, &QAbstractButton::clicked, dialog, [dialog] { dialog->setOpen(false); });
+  connect(del, &QAbstractButton::clicked, dialog, [dialog, &confirmed] {
+    confirmed = true;
+    dialog->setOpen(false);
+  });
+
+  QEventLoop loop;
+  connect(dialog, &GlassDialog::openChanged, &loop, [&loop](bool open) {
+    // openChanged fires at close-animation start; let the 130ms close
+    // animation finish before unwinding so it stays visible.
+    if (!open) QTimer::singleShot(170, &loop, &QEventLoop::quit);
+  });
+  connect(dialog, &QObject::destroyed, &loop, &QEventLoop::quit);
+  dialog->setOpen(true);
+  loop.exec();
+  dialog->deleteLater();
+  return confirmed;
+}
+
+void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction action)
+{
+  Session *session = store_->find(sessionId);
+  if (!session) return;
   QVector<const Session *> children;
   for (const Session &candidate : store_->sessions()) {
     if (candidate.id != sessionId
@@ -6300,31 +6510,14 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
   std::sort(children.begin(), children.end(), [](const Session *a, const Session *b) {
     return a->updatedAt > b->updatedAt;
   });
-  // app.js task menu: Pin/Unpin, Rename, Copy transcript, Clear, Delete.
-  QMenu menu(this);
-  QAction *pin = menu.addAction(session->pinned ? QStringLiteral("Unpin task") : QStringLiteral("Pin task"));
-  QAction *rename = menu.addAction(QStringLiteral("Rename task…"));
-  QAction *fork = menu.addAction(QStringLiteral("Fork task"));
-  QAction *copy = menu.addAction(QStringLiteral("Copy transcript"));
-  menu.addSeparator();
-  QAction *subagents = nullptr;
-  if (!children.isEmpty()) {
-    subagents = menu.addAction(QStringLiteral("Subagents (%1)…").arg(children.size()));
-  }
-  QAction *rewind = menu.addAction(QStringLiteral("Revert last exchange"));
-  QAction *clear = menu.addAction(QStringLiteral("Clear conversation"));
-  QAction *remove = menu.addAction(QStringLiteral("Delete task"));
-  menu.addSeparator();
-  QAction *exportAction = menu.addAction(QStringLiteral("Export markdown…"));
-  const QAction *chosen = menu.exec(position);
-  if (!chosen) return;
-
-  if (chosen == pin) {
+  switch (action) {
+  case TaskMenuAction::Pin: {
     session->pinned = !session->pinned;
     store_->save();
     refreshTask();
     refreshSidebar();
-  } else if (chosen == rename) {
+  } break;
+  case TaskMenuAction::Rename: {
     bool ok = false;
     const QString title = QInputDialog::getText(this, QStringLiteral("Rename task"),
                                                 QStringLiteral("Title"), QLineEdit::Normal,
@@ -6334,17 +6527,20 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     store_->save();
     refreshTask();
     refreshSidebar();
-  } else if (chosen == fork) {
+  } break;
+  case TaskMenuAction::Fork: {
     if (Session *created = store_->forkSession(sessionId)) {
       refreshSidebar();
       toast(QStringLiteral("Forked task created: %1").arg(created->title));
     } else {
       toast(QStringLiteral("Could not fork this task"), true);
     }
-  } else if (chosen == copy) {
+  } break;
+  case TaskMenuAction::Copy: {
     QApplication::clipboard()->setText(transcriptMarkdown(*session));
     toast(QStringLiteral("Transcript copied"));
-  } else if (chosen == subagents) {
+  } break;
+  case TaskMenuAction::Subagents: {
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("Subagents"));
     dialog.resize(820, 560);
@@ -6387,7 +6583,8 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     if (list->count() > 0) list->setCurrentRow(0);
     dialog.exec();
     if (!openChildId.isEmpty()) openSession(openChildId);
-  } else if (chosen == rewind) {
+  } break;
+  case TaskMenuAction::Rewind: {
     if (agent_->isRunning(session->id)) {
       toast(QStringLiteral("Stop the running response before reverting."), true);
       return;
@@ -6401,11 +6598,12 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
           removed == 0);
     refreshTask();
     refreshSidebar();
-  } else if (chosen == clear) {
+  } break;
+  case TaskMenuAction::Clear: {
     clearSession(session->id);
-  } else if (chosen == remove) {
-    if (QMessageBox::question(this, QStringLiteral("Delete task"),
-                              QStringLiteral("Delete this task and its history?")) != QMessageBox::Yes) return;
+  } break;
+  case TaskMenuAction::Delete: {
+    if (!confirmDeleteTask(session->title)) return;
     const QString id = session->id;
     store_->remove(id);
     agent_->revokeBridgeSession(id);
@@ -6431,7 +6629,8 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     notifiedChangeCounts_.remove(id);
     if (id == activeSessionId_) newTask();
     refreshSidebar();
-  } else if (chosen == exportAction) {
+  } break;
+  case TaskMenuAction::Export: {
     const QString suggested = QDir(workspace_.root()).filePath(
         (session->title.isEmpty() ? QStringLiteral("task") : session->title) + QStringLiteral(".md"));
     const QString file = QFileDialog::getSaveFileName(this, QStringLiteral("Export transcript"), suggested,
@@ -6444,6 +6643,7 @@ void MainWindow::showTaskMenuFor(const QString &sessionId, const QPoint &positio
     }
     handle.write(transcriptMarkdown(*session).toUtf8());
     toast(QStringLiteral("Transcript exported"));
+  } break;
   }
 }
 
@@ -6897,27 +7097,40 @@ void MainWindow::showQuickOpen()
 
 void MainWindow::showMenu(const QString &name, const QPoint &position)
 {
-  // app.js menuItems: File / Edit / View / Help with the same entries.
-  QMenu menu(this);
-  const auto add = [&](const QString &text, const QString &iconName, const QString &shortcut,
-                       std::function<void()> action) {
-    QAction *entry = menu.addAction(text);
+  // app.js menuItems: File / Edit / View / Help with the same entries,
+  // rendered as the glass context menu (same theme/animation as the task
+  // menu). Accelerators shown are display text only — every one of them
+  // already has an independent QShortcut on this window.
+  if (glassBarMenu_) glassBarMenu_->deleteLater();
+  auto *menu = new ContextMenu(this);
+  glassBarMenu_ = menu;
+  connect(menu, &ContextMenu::openChanged, this, [menu](bool open) {
+    if (!open) menu->deleteLater();
+  });
+
+  QVector<GlassMenuItem> items;
+  const auto add = [&items, menu](const QString &text, const QString &iconName,
+                                  const QString &shortcut, std::function<void()> action) {
+    GlassMenuItem item;
+    item.label = text;
     if (!iconName.isEmpty()) {
-      entry->setIcon(QIcon(iconPixmap(iconName, 16, theme().textSecondary, devicePixelRatioF())));
+      item.icon = QIcon(iconPixmap(iconName, 16, theme().textSecondary, menu->devicePixelRatioF()));
     }
-    if (!shortcut.isEmpty()) entry->setShortcut(QKeySequence(shortcut));
-    connect(entry, &QAction::triggered, this, [action] { if (action) action(); });
-    return entry;
+    if (!shortcut.isEmpty())
+      item.shortcut = QKeySequence(shortcut).toString();
+    item.onSelect = [action] { if (action) action(); };
+    items.append(item);
   };
+  const auto separator = [&items] { items.append(GlassMenuItem::separator()); };
 
   if (name == QStringLiteral("File")) {
     add(QStringLiteral("New task"), QStringLiteral("plus"), QStringLiteral("Ctrl+N"), [this] { newTask(); });
     add(QStringLiteral("Open project folder…"), QStringLiteral("folder"), QStringLiteral("Ctrl+O"),
         [this] { openProject(); });
-    menu.addSeparator();
+    separator();
     add(QStringLiteral("Settings…"), QStringLiteral("settings"), QStringLiteral("Ctrl+,"),
         [this] { showSettings(); });
-    menu.addSeparator();
+    separator();
     add(QStringLiteral("Close window"), QString(), QString(), [this] { close(); });
   } else if (name == QStringLiteral("Edit")) {
     const auto edit = [](const char *slot) {
@@ -6925,7 +7138,7 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
     };
     add(QStringLiteral("Undo"), QString(), QStringLiteral("Ctrl+Z"), [edit] { edit("undo"); });
     add(QStringLiteral("Redo"), QString(), QStringLiteral("Ctrl+Shift+Z"), [edit] { edit("redo"); });
-    menu.addSeparator();
+    separator();
     add(QStringLiteral("Cut"), QString(), QStringLiteral("Ctrl+X"), [edit] { edit("cut"); });
     add(QStringLiteral("Copy"), QString(), QStringLiteral("Ctrl+C"), [edit] { edit("copy"); });
     add(QStringLiteral("Paste"), QString(), QStringLiteral("Ctrl+V"), [edit] { edit("paste"); });
@@ -6937,7 +7150,7 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
         [this] { toggleTerminal(); });
     add(QStringLiteral("Open changed files"), QStringLiteral("diff"), QStringLiteral("Ctrl+Shift+G"),
         [this] { showEnvironmentPanel(); });
-    menu.addSeparator();
+    separator();
     add(QStringLiteral("Toggle dark theme"), QStringLiteral("moon"), QStringLiteral("Ctrl+Shift+T"),
         [this] { toggleDarkTheme(); });
     add(QStringLiteral("Notifications"), QStringLiteral("bell"), QString(),
@@ -6952,7 +7165,9 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
     add(QStringLiteral("Keyboard shortcuts"), QStringLiteral("command"), QString(),
         [this] { showShortcuts(); });
   }
-  menu.exec(position);
+  menu->setItems(items);
+  menu->setMenuLabel(name);
+  menu->openAt(position);
 }
 
 void MainWindow::showShortcuts()

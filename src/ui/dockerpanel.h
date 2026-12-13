@@ -43,6 +43,7 @@ protected:
 
 private:
   enum class SelKind { None, Project, Container, Section };
+  void applyStyles(); // theme-colored stylesheets (re-run on theme change)
   void rebuildTree();
   void rebuildDashboard();
   void rebuildConsole(); // launches the async log fetch (off-thread)

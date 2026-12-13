@@ -109,7 +109,7 @@ the notice and opens the model form; "Continue offline" closes it and finishes
 onboarding. A click on the scrim or Escape closes the notice.
 
 The rebuild replaced the vendor's browser OAuth with that notice, because the
-qoder.com account service is outside this reconstruction, so there is no
+vendor account service is outside this reconstruction, so there is no
 browser wait, spinner or copy-link step to port.
 
 `applyProxy()` in `core/settings.cpp` installs the saved proxy as the

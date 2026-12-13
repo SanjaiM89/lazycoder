@@ -87,7 +87,7 @@ void McpClient::start()
           QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2024-11-05")},
                       {QStringLiteral("capabilities"), QJsonObject{}},
                       {QStringLiteral("clientInfo"),
-                       QJsonObject{{QStringLiteral("name"), QStringLiteral("Qoder")},
+                       QJsonObject{{QStringLiteral("name"), QStringLiteral("LazyCoder")},
                                    {QStringLiteral("version"), QStringLiteral(LAZYCODER_VERSION)}}}},
           [this](const QJsonObject &) {
             initialized_ = true;
