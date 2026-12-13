@@ -80,6 +80,9 @@ private:
   QString run(const QStringList &args, int timeoutMs, QString *error) const;
   QString runIn(const QString &dir, const QStringList &args, int timeoutMs, QString *error) const;
   bool ownsContainer(const QString &id, const DockerSnapshot &snapshot) const;
+  // Single-container inspect + project ownership (one daemon call instead of
+  // a full list()). On success *out holds the parsed container.
+  bool inspectContainer(const QString &id, DockerContainer *out, QString *error) const;
 
   QString root_;
 };

@@ -88,6 +88,7 @@ void BootOverlay::finish(int delayMs)
       breathe_->stop();
       sweep_->stop();
       hide();
+      deleteLater(); // MainWindow nulls its pointer via destroyed()
       return;
     }
     auto *fade = new QPropertyAnimation(opacity_, "opacity", this);
@@ -99,6 +100,7 @@ void BootOverlay::finish(int delayMs)
       breathe_->stop();
       sweep_->stop();
       hide();
+      deleteLater(); // MainWindow nulls its pointer via destroyed()
     });
     fade->start(QAbstractAnimation::DeleteWhenStopped);
   });

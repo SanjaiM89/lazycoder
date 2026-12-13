@@ -179,13 +179,27 @@ public:
       phase_ = (phase_ + 9) % 360; // 2s cycle
       update();
     });
-    if (uiAnimationsEnabled()) pulseTimer_->start();
+    // Only tick while visible; showEvent() starts it for chips created
+    // while their popover/bar is hidden.
+    if (uiAnimationsEnabled() && isVisible()) pulseTimer_->start();
   }
 
   std::function<void()> onOpen;
   std::function<void()> onAction;
 
 protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    if (uiAnimationsEnabled() && pulseTimer_ && !pulseTimer_->isActive()) pulseTimer_->start();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    if (pulseTimer_) pulseTimer_->stop();
+    QWidget::hideEvent(event);
+  }
+
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
@@ -2458,6 +2472,15 @@ private:
 
 } // namespace
 
+MainWindow::~MainWindow()
+{
+  // store_ is a plain (non-QObject) ConversationStore created without a
+  // parent in the ctor; without this it (and its save timer) leaked for
+  // the process lifetime — flagged by LeakSanitizer at exit.
+  delete store_;
+  store_ = nullptr;
+}
+
 MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMainWindow(parent)
 {
   settings_ = AppSettings::load(paths::settingsFile());
@@ -2836,6 +2859,16 @@ void MainWindow::buildUi()
   connect(preview_, &PreviewPanel::toastRequested, this, [this](const QString &message, bool error) {
     toast(message, error);
   });
+  // Keep agent tab indices valid when the user closes a tab row manually
+  // (previously only tool-driven closes fixed indices up, so a manual
+  // close before an agent tab left agentPreviewTabs_ pointing at the
+  // wrong tab). Snapshot refs are keyed by tab position, so drop them.
+  connect(preview_, &PreviewPanel::tabClosed, this, [this](int closed) {
+    for (auto it = agentPreviewTabs_.begin(); it != agentPreviewTabs_.end(); ++it) {
+      if (*it > closed) *it -= 1;
+    }
+    agentPreviewRefs_.clear();
+  });
   body->addWidget(preview_);
 
   // Bottom Docker tool window (JetBrains-style): opened from the Docker
@@ -2878,6 +2911,7 @@ void MainWindow::buildUi()
   boot->raise();
   boot_ = boot;
   boot->finish(550);
+  connect(boot, &QObject::destroyed, this, [this] { boot_ = nullptr; });
   toasts_->setAnchorMargin(18);
   toasts_->show();
   toasts_->raise();
@@ -5167,26 +5201,34 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     }
     return display;
   };
-  const auto fixIndicesAfterClose = [this](int closed) {
-    for (auto it = agentPreviewTabs_.begin(); it != agentPreviewTabs_.end(); ++it) {
-      if (*it > closed) *it -= 1;
-    }
-  };
+  // (Index fixing on tab close lives in the PreviewPanel::tabClosed
+  // handler connected in the ctor — single place, covers manual closes.)
 
 #ifdef LAZYCODER_WEBENGINE
   // Embedded-browser helpers: run JS in a tab's web view and wait for the
   // callback (we are already on the UI thread via BlockingQueuedConnection).
   const auto runJs = [](QWebEngineView *web, const QString &script, QVariant &result) {
-    QEventLoop loop;
-    bool done = false;
-    web->page()->runJavaScript(script, [&loop, &done, &result](const QVariant &value) {
-      result = value;
-      done = true;
-      loop.quit();
+    // Shared heap state: the Chromium callback may fire after this frame's
+    // stack objects are gone (timeout path, or the view/tab is destroyed
+    // while the nested loop spins). The callback owns a share of the state
+    // (and the loop), so a late invocation writes into still-alive memory
+    // instead of a dead stack frame.
+    struct JsState {
+      std::shared_ptr<QEventLoop> loop = std::make_shared<QEventLoop>();
+      QVariant result;
+      bool done = false;
+    };
+    if (!web || !web->page()) return false;
+    auto state = std::make_shared<JsState>();
+    web->page()->runJavaScript(script, [state](const QVariant &value) {
+      state->result = value;
+      state->done = true;
+      state->loop->quit();
     });
-    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
-    loop.exec();
-    return done;
+    QTimer::singleShot(10000, state->loop.get(), [state] { state->loop->quit(); });
+    state->loop->exec();
+    result = state->result;
+    return state->done;
   };
   const auto jsLiteral = [](const QString &value) {
     const QString encoded = QString::fromUtf8(QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact));
@@ -5351,19 +5393,24 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
       std::sort(indices.begin(), indices.end(), std::greater<int>());
       for (int index : indices) preview_->closeTabAt(index);
       agentPreviewTabs_.clear();
+      agentPreviewRefs_.clear();
       return ToolResult{true, QStringLiteral("Closed all agent tabs."), {}};
     }
     if (tabId == QStringLiteral("all")) {
       while (preview_->tabCount() > 1) preview_->closeTabAt(0);
+      preview_->closeTabAt(0); // reset the sole remaining tab (frees its web view)
       agentPreviewTabs_.clear();
+      agentPreviewRefs_.clear();
       return ToolResult{true, QStringLiteral("Closed all tabs."), {}};
     }
     const int index = resolveIndex(tabId);
     if (index < 0) return ToolResult{false, QStringLiteral("No preview tab with id ") + tabId, {}};
     const QString closedId = agentIdForIndex(index);
     if (!closedId.isEmpty()) agentPreviewTabs_.remove(closedId);
+    // closeTabAt emits tabClosed, whose handler decrements indices above
+    // the closed one and clears snapshot refs — calling fixIndices here
+    // as well would decrement twice.
     preview_->closeTabAt(index);
-    fixIndicesAfterClose(index);
     return ToolResult{true, QStringLiteral("Closed tab."), {}};
   }
 
@@ -5740,9 +5787,11 @@ void MainWindow::togglePreview()
     return;
   }
   preview_->setWorkspace(workspace_.root());
+  // Create-or-reuse the web view and start loading before the panel paints,
+  // so the first open doesn't show an empty panel while Chromium spawns.
+  preview_->openDefaultFile();
   preview_->show();
   preview_->raise();
-  preview_->openDefaultFile();
   applyPanelWidths();
 }
 

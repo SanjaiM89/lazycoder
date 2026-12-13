@@ -29,6 +29,9 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QToolTip>
+#include <QBuffer>
+#include <QImage>
+#include <QImageReader>
 #include <QVBoxLayout>
 
 namespace lazycoder {
@@ -657,6 +660,22 @@ private:
   QColor bg_;
   int radius_ = 5;
 };
+
+// Decode at (near) display size instead of full resolution when building
+// bubble thumbnails (see composer.cpp for rationale).
+QImage loadImageScaledFromData(const QByteArray &data, int maxDim)
+{
+  QBuffer buffer;
+  buffer.setData(data);
+  if (!buffer.open(QIODevice::ReadOnly)) return {};
+  QImageReader reader(&buffer);
+  const QSize size = reader.size();
+  if (size.isValid() && (size.width() > maxDim || size.height() > maxDim)) {
+    const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+    if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+  }
+  return reader.read();
+}
 
 // Rounded-corner pixmap with a hairline border (sent-message image thumbs).
 QPixmap roundedPixmap(const QPixmap &source, int radius)
@@ -1882,11 +1901,12 @@ public:
         const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
         if (dataUrl.startsWith(QStringLiteral("data:")) && comma >= 0
             && dataUrl.mid(5, comma - 5).contains(QStringLiteral("image/"))) {
-          QPixmap pixmap;
-          if (!pixmap.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) continue;
+          const QImage image =
+              loadImageScaledFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 240);
+          if (image.isNull()) continue;
           auto *thumb = new QLabel(row);
           thumb->setPixmap(roundedPixmap(
-              pixmap.scaled(240, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation), 10));
+              QPixmap::fromImage(image).scaled(240, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation), 10));
           rowLayout->addWidget(thumb);
           any = true;
           continue;
@@ -2499,6 +2519,39 @@ void ThreadView::addAssistantMessage(const Message &message)
 
 void ThreadView::setSession(const Session &session, const LiveStream *live)
 {
+  // Signature guard: refreshTask() reaches setSession on many turn events,
+  // but often nothing visible changed — rebuilding every message widget
+  // (markdown layout + image decodes for the whole history) is pure waste.
+  // Hashes lean on QString's cached hash, so this is O(messages) pointer
+  // work instead of O(history) widget construction.
+  quint64 h = 1469598103934665603ULL;
+  const auto mix = [&h](quint64 v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+  mix(qHash(session.id));
+  mix(quint64(session.messages.size()));
+  mix(quint64(session.updatedAt));
+  for (const Message &m : session.messages) {
+    mix(qHash(m.id));
+    mix(qHash(m.role));
+    mix(qHash(m.content));
+    mix(qHash(m.reasoning));
+    mix(qHash(m.error));
+    mix(quint64(m.createdAt));
+    mix(quint64(m.toolCalls.size()));
+    mix(quint64(m.attachments.size()));
+    mix(quint64(m.parts.size()));
+  }
+  if (live) {
+    mix(qHash(live->requestId));
+    mix(qHash(live->content));
+    mix(qHash(live->reasoning));
+    mix(quint64(live->outputChars));
+    mix(quint64(live->parts.size()));
+    mix(quint64(live->toolCalls.size()));
+  }
+  const QString signature = session.id + QLatin1Char('|') + QString::number(h, 16);
+  if (signature == lastSessionSignature_) return;
+  lastSessionSignature_ = signature;
+
   clearMessages();
   for (const Message &message : session.messages) {
     if (message.isUser()) addUserMessage(message);

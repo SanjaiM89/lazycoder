@@ -1,6 +1,11 @@
 // Bottom Docker tool window (JetBrains-style): project tree on the left,
 // Dashboard/Console tabs on the right. The top edge drags to resize; the
 // chosen height persists via the heightChanged signal (settings).
+//
+// All daemon work runs off the UI thread (QtConcurrent): list() forks
+// several docker CLI processes and logs() fetches per container, which used
+// to block painting for seconds. Polls are coalesced while a fetch is in
+// flight, and unchanged snapshots skip the widget rebuild entirely.
 #pragma once
 
 #include "platform/docker.h"
@@ -13,6 +18,7 @@ class QTextEdit;
 class QTimer;
 class QTreeWidget;
 class QVBoxLayout;
+template <typename T> class QFutureWatcher;
 
 namespace lazycoder {
 
@@ -32,9 +38,6 @@ signals:
 
 protected:
   void paintEvent(QPaintEvent *event) override;
-  void mousePressEvent(QMouseEvent *event) override;
-  void mouseMoveEvent(QMouseEvent *event) override;
-  void mouseReleaseEvent(QMouseEvent *event) override;
   void showEvent(QShowEvent *event) override;
   void hideEvent(QHideEvent *event) override;
 
@@ -42,7 +45,10 @@ private:
   enum class SelKind { None, Project, Container, Section };
   void rebuildTree();
   void rebuildDashboard();
-  void rebuildConsole();
+  void rebuildConsole(); // launches the async log fetch (off-thread)
+  void applySnapshot(const DockerSnapshot &snapshot);
+  void applyConsole(const QString &html);
+  QString snapshotSignature(const DockerSnapshot &snapshot) const;
   QWidget *makeContainerCard(const DockerContainer &container);
   QWidget *makeComposeHeader(const QString &project, int running, int total);
   void doContainerAction(const QString &id, const QString &action);
@@ -56,6 +62,9 @@ private:
   QString selContainerId_;
   QString selSection_;
 
+  QWidget *head_ = nullptr;
+  QLabel *statusDot_ = nullptr;
+  QLabel *statusLabel_ = nullptr;
   QTreeWidget *tree_ = nullptr;
   QTabWidget *tabs_ = nullptr;
   QWidget *dashHost_ = nullptr;
@@ -64,11 +73,18 @@ private:
   QTextEdit *console_ = nullptr;
   QLabel *consoleTarget_ = nullptr;
   QTimer *timer_ = nullptr;
-  bool dragging_ = false;
-  bool nearTop_ = false;
-  int dragStartY_ = 0;
-  int dragStartH_ = 0;
   QString lastConsoleHtml_;
+  QString lastSignature_;
+  bool appliedOnce_ = false;
+
+  QFutureWatcher<DockerSnapshot> *watcher_ = nullptr;
+  QFutureWatcher<QString> *consoleWatcher_ = nullptr;
+  QFutureWatcher<QString> *actionWatcher_ = nullptr;
+  bool listBusy_ = false;
+  bool listPending_ = false;
+  bool consoleBusy_ = false;
+  bool consolePending_ = false;
+  bool actionBusy_ = false;
 };
 
 } // namespace lazycoder

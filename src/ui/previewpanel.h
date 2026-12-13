@@ -46,6 +46,9 @@ public:
 signals:
   void closeRequested();
   void toastRequested(const QString &message, bool error);
+  // A tab row was erased (indices above it shift). Not emitted for the
+  // sole-tab reset, which keeps the row and only destroys its web view.
+  void tabClosed(int index);
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -80,6 +83,8 @@ private:
 #ifdef LAZYCODER_WEBENGINE
   bool showWeb(const QString &url);
 #endif
+  void destroyTabWeb(Tab &tab);
+  void resetTab(int index);
   void showEmpty();
   QString resolve(const QString &target) const;
 

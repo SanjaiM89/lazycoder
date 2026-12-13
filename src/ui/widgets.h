@@ -126,6 +126,11 @@ private:
   QString initial_;
   QPixmap pixmap_;
   int diameter_ = 24;
+  // Cache of the last scaled pixmap (paintEvent used to SmoothTransformation-
+  // scale the source on every repaint).
+  QPixmap scaledCache_;
+  QSize scaledTarget_;
+  qint64 scaledKey_ = 0;
 };
 
 class Spinner : public QWidget {
@@ -136,13 +141,16 @@ public:
   void setThickness(qreal thickness) { thickness_ = thickness; update(); }
   void start();
   void stop();
-  bool isSpinning() const { return timer_.isActive(); }
+  bool isSpinning() const { return spinning_; }
 
 protected:
   void paintEvent(QPaintEvent *event) override;
+  void showEvent(QShowEvent *event) override;
+  void hideEvent(QHideEvent *event) override;
 
 private:
   QTimer timer_;
+  bool spinning_ = false;
   qreal angle_ = 0;
   qreal thickness_ = 1.8;
   QColor color_;

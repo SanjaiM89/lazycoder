@@ -10,6 +10,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QProcess;
+class QTimer;
 
 
 namespace lazycoder {
@@ -41,6 +42,7 @@ private:
   void startSession();
   void writeInput(const QString &data);
   void appendData(const QString &text);
+  void flushOutput();
   void submitLine();
 
   QPlainTextEdit *output_ = nullptr;
@@ -50,6 +52,11 @@ private:
   QByteArray pendingBytes_;
   QString workingDirectory_;
   QString buffer_;
+  // Batched-output state: output_ shows buffer_.mid(flushedChars_) appended
+  // incrementally; pendingTrim_ counts front-trimmed chars not yet synced.
+  QTimer *flushTimer_ = nullptr;
+  qsizetype flushedChars_ = 0;
+  qsizetype pendingTrim_ = 0;
   QString pendingEscape_;
   QStringList history_;
   int historyIndex_ = -1;
