@@ -302,6 +302,7 @@ private:
   QWidget *contextRail_ = nullptr;
   void positionContextRail();
   void openContextPopover();
+  void openContextPopoverAt(const QRect &anchorGlobal, bool above);
   void showBranchInfo(QWidget *anchorWidget = nullptr);
   void showProjectMenu(QWidget *anchor);
   void showProjectMenuAt(const QPoint &topLeft);
