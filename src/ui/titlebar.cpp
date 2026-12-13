@@ -1,12 +1,15 @@
 #include "ui/titlebar.h"
 
+#include "ui/glasspaint.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
 
+#include <QCursor>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QVariantAnimation>
 #include <QWindow>
 
 namespace lazycoder {
@@ -33,13 +36,9 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    // Background/thumb are painted by MenuBarTrack behind the buttons.
     const bool hot = underMouse() || isDown();
-    if (hot) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.dark ? t.fillSecondary : t.bgActive);
-      painter.drawRoundedRect(rect(), 8, 8);
-    }
-    painter.setPen(hot ? t.textSecondary : t.textTertiary);
+    painter.setPen(hot ? t.textPrimary : t.textTertiary);
     painter.setFont(uiFont(13));
     painter.drawText(rect(), Qt::AlignCenter, text_);
   }
@@ -92,6 +91,200 @@ private:
 
 } // namespace
 
+// Segmented track for the four menus: glass capsule + a thumb that
+// springs to the hovered/open item and lifts while pressed (the same
+// lens treatment as GlassSegmentedControl).
+class MenuBarTrack : public QWidget {
+public:
+  explicit MenuBarTrack(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setCursor(Qt::PointingHandCursor);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(2, 2, 2, 2);
+    layout->setSpacing(0);
+    for (const QString &name : {QStringLiteral("File"), QStringLiteral("Edit"),
+                                 QStringLiteral("View"), QStringLiteral("Help")}) {
+      auto *button = new MenuButton(name, this);
+      button->installEventFilter(this);
+      buttons_.append(button);
+      labels_.append(name);
+      layout->addWidget(button);
+      connect(button, &QAbstractButton::clicked, this, [this, name, button] {
+        if (onActivated)
+          onActivated(name, button->mapToGlobal(QPoint(0, button->height() + 2)));
+      });
+    }
+    thumbAnim_ = new QVariantAnimation(this);
+    thumbAnim_->setDuration(220);
+    QEasingCurve spring(QEasingCurve::OutBack);
+    spring.setOvershoot(1.25);
+    thumbAnim_->setEasingCurve(spring);
+    thumbAnim_->setStartValue(0.0);
+    thumbAnim_->setEndValue(1.0);
+    connect(thumbAnim_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant &value) {
+              thumbT_ = value.toReal();
+              update();
+            });
+    liftAnim_ = new QVariantAnimation(this);
+    liftAnim_->setDuration(140);
+    liftAnim_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(liftAnim_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant &value) {
+              lift_ = value.toReal();
+              update();
+            });
+    opacityAnim_ = new QVariantAnimation(this);
+    opacityAnim_->setDuration(140);
+    opacityAnim_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(opacityAnim_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant &value) {
+              thumbOpacity_ = value.toReal();
+              update();
+            });
+    repaintOnThemeChange(this);
+  }
+
+  std::function<void(const QString &, const QPoint &)> onActivated;
+
+  int indexOf(const QString &name) const { return labels_.indexOf(name); }
+
+  void setOpenIndex(int index)
+  {
+    if (openIndex_ == index)
+      return;
+    openIndex_ = index;
+    retargetThumb();
+  }
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    const int index = buttons_.indexOf(static_cast<MenuButton *>(watched));
+    if (index >= 0) {
+      if (event->type() == QEvent::HoverEnter) {
+        setHover(index);
+      } else if (event->type() == QEvent::HoverLeave) {
+        bool overOther = false;
+        const QPoint cursorPos = mapFromGlobal(QCursor::pos());
+        for (const MenuButton *button : buttons_)
+          overOther = overOther || button->geometry().contains(cursorPos);
+        if (!overOther)
+          setHover(-1);
+      } else if (event->type() == QEvent::MouseButtonPress) {
+        pressed_ = true;
+        setHover(index);
+        animateLiftTo(1.0);
+      } else if (event->type() == QEvent::MouseButtonRelease) {
+        pressed_ = false;
+        animateLiftTo(hoverIndex_ >= 0 ? 0.18 : 0.0);
+      }
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const qreal radius = height() / 2.0;
+    painter.setPen(QPen(t.alpha(t.borderTertiary, 0.8), 1));
+    painter.setBrush(t.alpha(t.fillSecondary, 0.45));
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+
+    if (thumbOpacity_ > 0.01 && !thumbTo_.isEmpty()) {
+      const QRectF base = thumbRect();
+      const QRectF grown = base.adjusted(-5 * lift_, -3 * lift_, 5 * lift_, 3 * lift_);
+      painter.setOpacity(thumbOpacity_);
+      glass::paintGlass(painter, grown, grown.height() / 2, QPixmap(), QPointF(), t.dark,
+                        6 + int(6 * lift_));
+      painter.setOpacity(1);
+    }
+  }
+
+private:
+  QRectF itemRect(int index) const
+  {
+    return QRectF(buttons_[index]->geometry());
+  }
+
+  QRectF thumbRect() const
+  {
+    if (thumbTo_.isEmpty())
+      return {};
+    const qreal t = thumbT_;
+    return QRectF(thumbFrom_.x() + (thumbTo_.x() - thumbFrom_.x()) * t,
+                  thumbFrom_.y() + (thumbTo_.y() - thumbFrom_.y()) * t,
+                  thumbFrom_.width() + (thumbTo_.width() - thumbFrom_.width()) * t,
+                  thumbFrom_.height() + (thumbTo_.height() - thumbFrom_.height()) * t);
+  }
+
+  int thumbTarget() const { return openIndex_ >= 0 ? openIndex_ : hoverIndex_; }
+
+  void retargetThumb()
+  {
+    const int target = thumbTarget();
+    if (target >= 0) {
+      const QRectF rect = itemRect(target);
+      thumbFrom_ = thumbRect();
+      if (thumbFrom_.isEmpty())
+        thumbFrom_ = rect;
+      thumbTo_ = rect;
+      thumbAnim_->stop();
+      thumbAnim_->setStartValue(0.0);
+      thumbAnim_->setEndValue(1.0);
+      thumbT_ = 0;
+      thumbAnim_->start();
+      animateOpacityTo(1.0);
+    } else {
+      animateOpacityTo(0.0);
+    }
+    update();
+  }
+
+  void setHover(int index)
+  {
+    if (hoverIndex_ == index)
+      return;
+    hoverIndex_ = index;
+    retargetThumb();
+    if (!pressed_)
+      animateLiftTo(index >= 0 ? 0.18 : 0.0);
+  }
+
+  void animateLiftTo(qreal target)
+  {
+    liftAnim_->stop();
+    liftAnim_->setStartValue(lift_);
+    liftAnim_->setEndValue(target);
+    liftAnim_->start();
+  }
+
+  void animateOpacityTo(qreal target)
+  {
+    opacityAnim_->stop();
+    opacityAnim_->setStartValue(thumbOpacity_);
+    opacityAnim_->setEndValue(target);
+    opacityAnim_->start();
+  }
+
+  QVector<MenuButton *> buttons_;
+  QStringList labels_;
+  int hoverIndex_ = -1;
+  int openIndex_ = -1;
+  bool pressed_ = false;
+  QRectF thumbFrom_;
+  QRectF thumbTo_;
+  qreal thumbT_ = 1;
+  qreal lift_ = 0;
+  qreal thumbOpacity_ = 0;
+  QVariantAnimation *thumbAnim_ = nullptr;
+  QVariantAnimation *liftAnim_ = nullptr;
+  QVariantAnimation *opacityAnim_ = nullptr;
+};
+
+
 TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
 {
   setFixedHeight(metrics::titlebarHeight);
@@ -108,20 +301,23 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   logo->setAttribute(Qt::WA_TransparentForMouseEvents); // drag still works over it
   layout->addWidget(logo, 0, Qt::AlignVCenter);
   layout->addSpacing(8);
-  for (const QString &name : {QStringLiteral("File"), QStringLiteral("Edit"),
-                              QStringLiteral("View"), QStringLiteral("Help")}) {
-    auto *button = new MenuButton(name, this);
-    connect(button, &QAbstractButton::clicked, this, [this, name, button] {
-      emit menuRequested(name, button->mapToGlobal(QPoint(0, button->height() + 2)));
-    });
-    layout->addWidget(button);
-  }
+  menuBar_ = new MenuBarTrack(this);
+  menuBar_->onActivated = [this](const QString &name, const QPoint &pos) {
+    emit menuRequested(name, pos);
+  };
+  layout->addWidget(menuBar_, 0, Qt::AlignVCenter);
 
   layout->addStretch(1);
   layout->addSpacing(6);
   layout->addWidget(new WindowButton(WindowButton::Minimize, this));
   layout->addWidget(new WindowButton(WindowButton::Maximize, this));
   layout->addWidget(new WindowButton(WindowButton::Close, this));
+}
+
+void TitleBar::setOpenMenu(const QString &name)
+{
+  if (menuBar_)
+    menuBar_->setOpenIndex(menuBar_->indexOf(name));
 }
 
 void TitleBar::setCanGoBack(bool) {}

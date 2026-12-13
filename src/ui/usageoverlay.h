@@ -4,6 +4,7 @@
 #pragma once
 
 #include "platform/usageservice.h"
+#include "ui/widgets.h"
 
 #include <QLabel>
 #include <QRectF>
@@ -18,27 +19,22 @@ class QVBoxLayout;
 
 namespace lazycoder {
 
-// Small equal-width segmented control with one active pill.
-class SegmentedControl : public QWidget {
+// Usage-dashboard segmented control: the shared glass segmented widget
+// (spring thumb that lifts on press) with the legacy callback API.
+class SegmentedControl : public GlassSegmentedControl {
 public:
-  explicit SegmentedControl(const QStringList &labels, QWidget *parent = nullptr);
-  void setCurrent(int index);
-  int current() const { return current_; }
-  QSize sizeHint() const override;
+  explicit SegmentedControl(const QStringList &labels, QWidget *parent = nullptr)
+      : GlassSegmentedControl(labels, 26, parent)
+  {
+    connect(this, &GlassSegmentedControl::currentIndexChanged, this,
+            [this](int index) {
+              if (onChanged)
+                onChanged(index);
+            });
+  }
+  void setCurrent(int index) { setCurrentIndex(index, false); }
+  int current() const { return currentIndex(); }
   std::function<void(int)> onChanged;
-
-protected:
-  void paintEvent(QPaintEvent *event) override;
-  void mousePressEvent(QMouseEvent *event) override;
-  void mouseMoveEvent(QMouseEvent *event) override;
-  void leaveEvent(QEvent *event) override;
-
-private:
-  QRectF itemRect(int index) const;
-
-  QStringList labels_;
-  int current_ = 0;
-  int hover_ = -1;
 };
 
 // Area chart of processed tokens per bucket, one line and gradient per provider.
