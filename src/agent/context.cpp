@@ -1,5 +1,7 @@
 #include "agent/context.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
@@ -147,13 +149,13 @@ int autoCompactThresholdTokens(int contextLimit)
 
 bool shouldAutoCompact(const QVector<Message> &messages, int contextLimit)
 {
-  if (messages.size() <= 6) return false;
+  if (messages.size() <= 1) return false;
   return estimateContextTokens(messages) >= autoCompactThresholdTokens(contextLimit);
 }
 
 int compactionCutIndex(const QVector<Message> &messages)
 {
-  if (messages.size() <= 4) return 0;
+  if (messages.size() <= 1) return 0;
   const auto isGoalRound = [](const Message &message) {
     return message.extra.value(QStringLiteral("goalRound")).toBool(false);
   };
@@ -163,7 +165,14 @@ int compactionCutIndex(const QVector<Message> &messages)
     cut = qMax(1, messages.size() - 2);
     while (cut > 0 && !messages[cut].isUser()) --cut;
   }
-  return qMax(0, cut);
+  if (cut <= 0) {
+    // Single-turn session (one user message total): there is no earlier
+    // turn boundary to cut at, but manual /compact must still work —
+    // keep only the last message and let the kept-span shrink
+    // (shrinkKeptMessagesForCompaction) cut its bulk instead.
+    return messages.size() - 1;
+  }
+  return cut;
 }
 
 QStringList importantFacts(const QVector<Message> &messages, int limit, int maxChars)
@@ -262,6 +271,50 @@ int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns, int max
   return cleared;
 }
 
+int shrinkKeptMessagesForCompaction(QVector<Message> &messages, int maxContentChars,
+                                    int maxOutputChars)
+{
+  static const QString contentMarker =
+      QStringLiteral("\n\n[... compacted: middle of this long message removed; "
+                     "use /uncompact to restore ...]\n\n");
+  static const QString outputMarker =
+      QStringLiteral("\n[... compacted: middle of this tool result removed ...]\n");
+  int shrunk = 0;
+  for (Message &message : messages) {
+    if (message.content.size() > maxContentChars) {
+      const int head = maxContentChars / 5;
+      const int tail = qMax(0, maxContentChars - head - contentMarker.size());
+      message.content = message.content.left(head) + contentMarker + message.content.right(tail);
+      ++shrunk;
+      // Mirror the cut in the rendered text parts (budget walk, same as
+      // the streaming-loop sanitizer): parts are what the transcript
+      // shows and what gets persisted.
+      int budget = message.content.size();
+      for (int i = 0; i < message.parts.size(); ++i) {
+        QJsonObject part = message.parts[i].toObject();
+        if (part.value(QStringLiteral("type")).toString() != QStringLiteral("text")) continue;
+        QString partText = part.value(QStringLiteral("text")).toString();
+        if (partText.size() <= budget) {
+          budget -= partText.size();
+          continue;
+        }
+        partText.truncate(qMax(0, budget));
+        part[QStringLiteral("text")] = partText;
+        message.parts[i] = part;
+        budget = 0;
+      }
+    }
+    for (ToolCall &call : message.toolCalls) {
+      if (call.output.size() <= maxOutputChars) continue;
+      const int head = maxOutputChars * 3 / 8;
+      const int tail = qMax(0, maxOutputChars - head - outputMarker.size());
+      call.output = call.output.left(head) + outputMarker + call.output.right(tail);
+      ++shrunk;
+    }
+  }
+  return shrunk;
+}
+
 QHash<QString, int> parseModelContextLimits(const QJsonObject &catalog)
 {
   QHash<QString, int> result;
@@ -282,6 +335,109 @@ QHash<QString, int> parseModelContextLimits(const QJsonObject &catalog)
     }
   }
   return result;
+}
+
+bool findRepeatedTextLoop(const QString &text, int *loopStart, int *period)
+{
+  if (loopStart) *loopStart = -1;
+  if (period) *period = 0;
+  const int size = text.size();
+  if (size < 64) return false;
+  // Only the tail matters: a loop that started earlier has long since been
+  // truncated by the streaming check, and scanning the whole history of a
+  // months-long session on every check would be quadratic waste.
+  const int windowStart = qMax(0, size - 16384);
+  for (int p = 1; p <= 1024; ++p) {
+    // Length of the p-periodic suffix ending at `size`.
+    int matched = p;
+    for (int i = size - 1; i >= windowStart + p; --i) {
+      if (text[i] != text[i - p]) break;
+      ++matched;
+    }
+    const int reps = matched / p;
+    const int needReps = (p == 1) ? 40 : (p <= 8 ? 8 : 5);
+    if (reps >= needReps && matched >= 48) {
+      if (loopStart) *loopStart = size - matched;
+      if (period) *period = p;
+      return true;
+    }
+  }
+  return false;
+}
+
+QStringList claimedMissingPaths(const QString &text, const QString &workspaceRoot)
+{
+  static const QRegularExpression verb(
+      QStringLiteral("\\b(created|edited|wrote|updated|modified|added)\\b"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression pathRe(
+      QStringLiteral("((?:[A-Za-z]:)?(?:~|\\.)?/[\\w.\\-]+(?:/[\\w.\\-]+)+|[\\w.\\-]+(?:/[\\w.\\-]+)+|[\\w\\-]+\\.[A-Za-z0-9]{1,10})"));
+  QSet<QString> seen;
+  QStringList missing;
+  auto it = verb.globalMatch(text);
+  while (it.hasNext()) {
+    const auto match = it.next();
+    const int lineEnd = text.indexOf(QLatin1Char('\n'), int(match.capturedEnd()));
+    const int segEnd = lineEnd < 0 ? text.size() : lineEnd;
+    const QString seg = text.mid(int(match.capturedEnd()),
+                                 qMin(200, segEnd - int(match.capturedEnd())));
+    auto pit = pathRe.globalMatch(seg);
+    while (pit.hasNext()) {
+      QString cand = pit.next().captured(1);
+      while (!cand.isEmpty() && QStringLiteral(".,:;)\"'`").contains(cand.right(1)))
+        cand.chop(1);
+      if (cand.size() < 3 || cand.contains(QLatin1Char('*')) || cand.contains(QLatin1Char('?')))
+        continue;
+      // Bare "name.ext" candidates need an alphabetic extension and a
+      // non-numeric stem, or dates/versions ("2026.12") false-positive.
+      const int dot = cand.lastIndexOf(QLatin1Char('.'));
+      const int slash = cand.lastIndexOf(QLatin1Char('/'));
+      if (slash < 0 && dot > 0) {
+        const QString stem = cand.left(dot);
+        const QString ext = cand.mid(dot + 1);
+        bool stemNumeric = !stem.isEmpty() && stem.at(0).isDigit();
+        bool extHasLetter = false;
+        for (const QChar c : ext) extHasLetter = extHasLetter || c.isLetter();
+        if (stemNumeric || !extHasLetter) continue;
+      }
+      QString resolved;
+      if (cand.startsWith(QLatin1Char('~')))
+        resolved = QDir::homePath() + cand.mid(1);
+      else if (QFileInfo(cand).isAbsolute())
+        resolved = cand;
+      else
+        resolved = workspaceRoot + QLatin1Char('/') + cand;
+      if (!QFileInfo::exists(resolved) && !seen.contains(cand)) {
+        seen.insert(cand);
+        missing.append(cand);
+      }
+    }
+  }
+  return missing;
+}
+
+int contextLimitHintFromModelId(const QString &modelId)
+{
+  static const QHash<QString, int> hints{{QStringLiteral("1m"), 1000000},
+                                         {QStringLiteral("200k"), 200000},
+                                         {QStringLiteral("256k"), 256000},
+                                         {QStringLiteral("128k"), 128000},
+                                         {QStringLiteral("64k"), 64000},
+                                         {QStringLiteral("32k"), 32000}};
+  const QString tail = modelId.section(QLatin1Char('/'), -1).toLower();
+  QString token;
+  const auto check = [&token]() {
+    const int value = hints.value(token, 0);
+    token.clear();
+    return value;
+  };
+  for (const QChar c : tail) {
+    if (c.isLetterOrNumber())
+      token += c;
+    else if (const int value = check())
+      return value;
+  }
+  return check();
 }
 
 } // namespace lazycoder

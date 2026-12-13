@@ -22,6 +22,7 @@
 
 class QLabel;
 class QStackedWidget;
+class QSystemTrayIcon;
 
 namespace lazycoder {
 
@@ -342,6 +343,21 @@ private:
   QHash<QString, int> modelLimits_;             // models.dev catalog: "provider/model" + bare id -> context window
   QHash<QString, QStringList> endpointEfforts_; // effort fields from endpoint /models, by model id
   int contextLimitForModel(const QString &model) const;
+  // Resolved OpenCode/catalog window for the effective model, falling
+  // back to the auto-compact threshold (never a fixed "300k" guess) for
+  // display denominators when no source has described the model yet.
+  int displayContextLimit() const;
+  bool contextLimitResolved() const;
+  void loadModelLimitsCache();
+  void saveModelLimitsCache();
+  // Background mode: tray icon + close behaviour (keep running in the
+  // tray while a task runs, quit outright when idle).
+  QSystemTrayIcon *tray_ = nullptr;
+  bool closeConfirmed_ = false;
+  void setupSystemTray();
+  bool anySessionRunning() const;
+  // 0 = stay (cancel), 1 = run in background, 2 = quit app.
+  int confirmCloseWhileRunning();
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
   QHash<QString, int> agentPreviewTabs_;

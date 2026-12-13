@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QPointer>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSet>
@@ -160,6 +161,15 @@ struct AgentLoop::Turn {
   QString lastBatchSignature;
   int repeatCount = 0;
   bool doomLoop = false;
+  // Whole-turn identical-call accounting (across rounds/batches): the
+  // consecutive/batch guards miss repeats diluted among other calls.
+  QHash<QString, int> toolSignatureCounts;
+  bool repeatLimitHit = false;
+  // Streaming degenerate-text guard (same word/char/block forever).
+  bool textLoopDetected = false;
+  qint64 lastLoopCheckSize = 0;
+  // One-shot ungrounded-claim verification round per turn.
+  int groundingChecks = 0;
   bool appendTruncatedNote = false;
   bool appendDoomNote = false;
   bool toolRoundsExhausted = false;
@@ -465,6 +475,48 @@ void AgentLoop::noteToolCallRepeat(const std::shared_ptr<Turn> &turn, const Tool
       turn->lastToolCount, call.name,
       QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact)));
   if (!reminder.isEmpty()) turn->pendingReminder = reminder;
+  // Whole-turn count: identical calls diluted among other work evade the
+  // consecutive/batch guards, so stop the turn once a signature has run
+  // half a dozen times (checked in onStreamFinished before executing).
+  const int total = ++turn->toolSignatureCounts[key];
+  if (total >= 6) turn->repeatLimitHit = true;
+  if (total >= 4) {
+    turn->pendingReminder =
+        QStringLiteral("You have called %1 with identical arguments %2 times in this turn. "
+                       "Repeating it will not help: change approach, inspect something "
+                       "different, or summarize what is blocking you.")
+            .arg(call.name)
+            .arg(total);
+  }
+}
+
+void AgentLoop::sanitizeTurnText(const std::shared_ptr<Turn> &turn)
+{
+  const auto cut = [](QString &text, QJsonArray &parts, const QString &partType) {
+    int start = -1;
+    int period = 0;
+    if (!findRepeatedTextLoop(text, &start, &period)) return false;
+    const int keep = start + period;
+    text.truncate(keep);
+    int budget = keep;
+    for (int i = 0; i < parts.size(); ++i) {
+      QJsonObject part = parts[i].toObject();
+      if (part.value(QStringLiteral("type")).toString() != partType) continue;
+      QString partText = part.value(QStringLiteral("text")).toString();
+      if (partText.size() <= budget) {
+        budget -= partText.size();
+        continue;
+      }
+      partText.truncate(qMax(0, budget));
+      part[QStringLiteral("text")] = partText;
+      parts[i] = part;
+      budget = 0;
+    }
+    return true;
+  };
+  bool cutAny = cut(turn->message.content, turn->message.parts, QStringLiteral("text"));
+  cutAny = cut(turn->message.reasoning, turn->message.parts, QStringLiteral("reasoning")) || cutAny;
+  if (cutAny) turn->textLoopDetected = true;
 }
 
 bool AgentLoop::steer(const QString &sessionId, const QString &content, const QJsonArray &attachments)
@@ -517,7 +569,7 @@ void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data,
         goal.objective = patch.value(QStringLiteral("objective")).toString();
       }
       if (patch.contains(QStringLiteral("maxRounds"))) {
-        goal.maxRounds = qBound(1, int(patch.value(QStringLiteral("maxRounds")).toDouble()), 50);
+        goal.maxRounds = qBound(1, int(patch.value(QStringLiteral("maxRounds")).toDouble()), 100000);
       }
     } else if (action == QStringLiteral("resume")) {
       goal.phase = QStringLiteral("active");
@@ -555,7 +607,22 @@ void AgentLoop::applyGoalData(const QString &sessionId, const QJsonObject &data,
   }
 }
 
-AgentLoop::~AgentLoop() = default;
+AgentLoop::~AgentLoop()
+{
+  // Teardown must not leave Turns retained by in-flight watchers, engines
+  // or timers (also covers app quit with a turn still running).
+  QStringList ids;
+  for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it)
+    ids.append(it.key());
+  for (const QString &id : ids)
+    cancel(id);
+  for (auto &turn : turns_)
+    turn->disconnectChildWatchers();
+  turns_.clear();
+  compactions_.clear();
+  backgroundTasks_.clear();
+  queuedStarts_.clear();
+}
 
 bool AgentLoop::isRunning(const QString &sessionId) const
 {
@@ -714,7 +781,13 @@ bool AgentLoop::beginTurn(const Request &request)
   const bool hasGoalTools = engineHasGoalTools(settings_->agentEngine, settings_->acpHost,
                                                  settings_->opencodeApiKey);
   if (!hasGoalTools && !request.isGoalRound) {
-    turn->gate = std::make_unique<GoalMarkerGate>([this, turn](const QString &objective) {
+    // Weak capture: the gate is owned BY the turn, so a strong capture
+    // here would cycle (gate -> lambda -> turn) and leak every turn.
+    std::weak_ptr<Turn> weakTurn = turn;
+    turn->gate = std::make_unique<GoalMarkerGate>([this, weakTurn](const QString &objective) {
+      auto turn = weakTurn.lock();
+      if (!turn)
+        return;
       Session *current = store_->find(turn->sessionId);
       if (!current) return;
       if (!current->hasGoal || current->goal.phase == QStringLiteral("complete")) {
@@ -822,6 +895,21 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   pending->older = session->messages.mid(0, cut);
   pending->keep = session->messages.mid(cut);
   pending->facts = importantFacts(pending->older);
+  // Facts buried in kept tool outputs survive the kept-span shrink below.
+  {
+    int factChars = 0;
+    for (const QString &fact : pending->facts) factChars += fact.size() + 1;
+    for (const Message &message : pending->keep) {
+      for (const ToolCall &call : message.toolCalls) {
+        for (const QString &fact : preservedFacts(call.output)) {
+          if (pending->facts.contains(fact)) continue;
+          factChars += fact.size() + 1;
+          if (factChars > 4000) break;
+          pending->facts.append(fact);
+        }
+      }
+    }
+  }
   compactions_.insert(sessionId, pending);
 
   const auto complete = [this, pending, automatic](const QString &modelSummary) {
@@ -838,13 +926,34 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
     }
     const QString summary = modelSummary.trimmed();
     const bool summarized = !summary.isEmpty();
+    // The visible note is the summary only — the verbatim-facts list used
+    // to be appended here and rendered as an unreadable wall of paths.
+    // Facts still ride along in the note's extra (and the archive) for
+    // /uncompact coherence, and the summarizer is instructed to preserve
+    // them inside the summary itself.
     QString content = summarized
         ? QStringLiteral("[Conversation compacted - summary of earlier messages]\n") + summary
-        : QStringLiteral("[Conversation compacted - %1 earlier messages removed to save context]")
-              .arg(pending->older.size());
-    if (!pending->facts.isEmpty()) {
-      content += QStringLiteral("\n\n[Important details kept verbatim]\n")
-          + pending->facts.join(QLatin1Char('\n'));
+        : QStringLiteral("[Conversation compacted - %1 earlier messages removed to save "
+                         "context]\n\n%2")
+              .arg(pending->older.size())
+              .arg(compactionTranscript(pending->older).left(3000));
+    // Shrink oversized kept content/tool outputs (single-turn sessions
+    // carry their bulk here); originals join the archive below so
+    // /uncompact restores them verbatim.
+    const QVector<Message> keepOriginals = pending->keep;
+    const int shrunkKept = shrinkKeptMessagesForCompaction(pending->keep);
+    QJsonArray keepArchived;
+    if (shrunkKept > 0) {
+      qint64 keepChars = 0;
+      for (const Message &message : keepOriginals) {
+        const QJsonObject json = message.toJson();
+        keepChars += QJsonDocument(json).toJson(QJsonDocument::Compact).size();
+        if (keepChars > 4000000) {
+          keepArchived = QJsonArray();
+          break;
+        }
+        keepArchived.append(json);
+      }
     }
     Message note;
     note.id = uuid();
@@ -855,7 +964,9 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
         {QStringLiteral("automatic"), QJsonValue(automatic)},
         {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
         {QStringLiteral("summarized"), QJsonValue(summarized)},
-        {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))}};
+        {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))},
+        {QStringLiteral("factsList"), QJsonArray::fromStringList(pending->facts)},
+        {QStringLiteral("shrunk"), QJsonValue(double(shrunkKept))}};
     // Shadow the older span into the session archive (bounded) so the last
     // compaction can be undone with restoreLastCompaction (/uncompact);
     // the visible transcript is note + kept turns, exactly as before.
@@ -889,10 +1000,12 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
         }
         current->extra[QStringLiteral("compactionArchiveStack")] = stack;
       }
-      current->extra[QStringLiteral("compactedArchive")] =
-          QJsonObject{{QStringLiteral("at"), QJsonValue(double(nowMs()))},
-                      {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
-                      {QStringLiteral("messages"), archived}};
+      QJsonObject archiveObject{{QStringLiteral("at"), QJsonValue(double(nowMs()))},
+                                {QStringLiteral("removed"), QJsonValue(double(pending->older.size()))},
+                                {QStringLiteral("messages"), archived}};
+      if (!keepArchived.isEmpty())
+        archiveObject[QStringLiteral("keepMessages")] = keepArchived;
+      current->extra[QStringLiteral("compactedArchive")] = archiveObject;
       note.extra[QStringLiteral("archived")] = true;
     } else {
       // Oversized older span left no archive: earlier generations no longer
@@ -930,7 +1043,24 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   };
 
   // Only a configured key produces a model summary (main.js `if (active.apiKey)`).
-  if (model.apiKey.trimmed().isEmpty()) {
+  // Fall back to the engine keys when the endpoint key is empty (e.g. an
+  // OpenCode/Claude-engine session whose free models need no endpoint key):
+  // compaction should still get a real AI summary whenever ANY configured
+  // provider can summarize.
+  ModelConfig summaryModel = model;
+  if (summaryModel.apiKey.trimmed().isEmpty() && !settings_->opencodeApiKey.trimmed().isEmpty()) {
+    summaryModel.baseUrl = QStringLiteral("https://opencode.ai/zen/v1");
+    summaryModel.apiKey = settings_->opencodeApiKey;
+    summaryModel.model = settings_->opencodeModel.section(QLatin1Char('/'), -1);
+    summaryModel.providerHint = QStringLiteral("openai");
+  } else if (summaryModel.apiKey.trimmed().isEmpty()
+             && !settings_->claudeApiKey.trimmed().isEmpty()) {
+    summaryModel.baseUrl = QStringLiteral("https://api.anthropic.com/v1");
+    summaryModel.apiKey = settings_->claudeApiKey;
+    summaryModel.model = settings_->claudeModel.section(QLatin1Char('/'), -1);
+    summaryModel.providerHint = QStringLiteral("anthropic");
+  }
+  if (summaryModel.apiKey.trimmed().isEmpty() || summaryModel.model.trimmed().isEmpty()) {
     complete(QString());
     return;
   }
@@ -941,8 +1071,8 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
       "verbatim. Be concise.\n\n") + compactionTranscript(pending->older);
   auto *client = new ChatClient(this);
   pending->client = client;
-  client->configure(model.baseUrl, model.apiKey, model.model, 0.2, 1200);
-  client->setProviderHint(model.providerHint);
+  client->configure(summaryModel.baseUrl, summaryModel.apiKey, summaryModel.model, 0.2, 1200);
+  client->setProviderHint(summaryModel.providerHint);
   connect(client, &ChatClient::textDelta, this,
           [pending](const QString &, const QString &delta) { pending->summary += delta; });
   connect(client, &ChatClient::finished, this,
@@ -1046,6 +1176,33 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     turn->message.content += visible;
     appendTextPart(turn->message, visible);
     emit textDelta(turn->requestId, visible);
+    // Degenerate-text guard: a model stuck printing the same word/char/
+    // block forever burns output tokens until maxTokens. Check the tail
+    // periodically and abort the stream (deferred: we are inside the
+    // engine's own signal emission) once a loop is certain.
+    if (!turn->textLoopDetected
+        && turn->message.content.size() - turn->lastLoopCheckSize >= 512) {
+      turn->lastLoopCheckSize = turn->message.content.size();
+      int loopStart = -1;
+      int period = 0;
+      if (findRepeatedTextLoop(turn->message.content, &loopStart, &period)) {
+        turn->textLoopDetected = true;
+        QPointer<ChatClient> clientGuard(turn->client);
+        QPointer<CliEngine> cliGuard(turn->cli);
+        QPointer<AcpAgent> acpGuard(turn->acp);
+        QPointer<ExternalAgent> externalGuard(turn->external);
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
+          if (clientGuard)
+            clientGuard->abort();
+          else if (cliGuard)
+            cliGuard->abort();
+          else if (acpGuard)
+            acpGuard->abort();
+          else if (externalGuard)
+            externalGuard->abort();
+        });
+      }
+    }
   });
   connect(client, &ChatClient::reasoningDelta, this, [this, turn](const QString &, const QString &delta) {
     if (turn->finalized) return;
@@ -1213,6 +1370,33 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
     turn->message.content += visible;
     appendTextPart(turn->message, visible);
     emit textDelta(turn->requestId, visible);
+    // Degenerate-text guard: a model stuck printing the same word/char/
+    // block forever burns output tokens until maxTokens. Check the tail
+    // periodically and abort the stream (deferred: we are inside the
+    // engine's own signal emission) once a loop is certain.
+    if (!turn->textLoopDetected
+        && turn->message.content.size() - turn->lastLoopCheckSize >= 512) {
+      turn->lastLoopCheckSize = turn->message.content.size();
+      int loopStart = -1;
+      int period = 0;
+      if (findRepeatedTextLoop(turn->message.content, &loopStart, &period)) {
+        turn->textLoopDetected = true;
+        QPointer<ChatClient> clientGuard(turn->client);
+        QPointer<CliEngine> cliGuard(turn->cli);
+        QPointer<AcpAgent> acpGuard(turn->acp);
+        QPointer<ExternalAgent> externalGuard(turn->external);
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
+          if (clientGuard)
+            clientGuard->abort();
+          else if (cliGuard)
+            cliGuard->abort();
+          else if (acpGuard)
+            acpGuard->abort();
+          else if (externalGuard)
+            externalGuard->abort();
+        });
+      }
+    }
   });
   connect(engine, &CliEngine::finished, this, [this, turn](const QString &, int exitCode) {
     if (turn->finalized) return;
@@ -1368,6 +1552,33 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     turn->message.content += visible;
     appendTextPart(turn->message, visible);
     emit textDelta(turn->requestId, visible);
+    // Degenerate-text guard: a model stuck printing the same word/char/
+    // block forever burns output tokens until maxTokens. Check the tail
+    // periodically and abort the stream (deferred: we are inside the
+    // engine's own signal emission) once a loop is certain.
+    if (!turn->textLoopDetected
+        && turn->message.content.size() - turn->lastLoopCheckSize >= 512) {
+      turn->lastLoopCheckSize = turn->message.content.size();
+      int loopStart = -1;
+      int period = 0;
+      if (findRepeatedTextLoop(turn->message.content, &loopStart, &period)) {
+        turn->textLoopDetected = true;
+        QPointer<ChatClient> clientGuard(turn->client);
+        QPointer<CliEngine> cliGuard(turn->cli);
+        QPointer<AcpAgent> acpGuard(turn->acp);
+        QPointer<ExternalAgent> externalGuard(turn->external);
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
+          if (clientGuard)
+            clientGuard->abort();
+          else if (cliGuard)
+            cliGuard->abort();
+          else if (acpGuard)
+            acpGuard->abort();
+          else if (externalGuard)
+            externalGuard->abort();
+        });
+      }
+    }
   });
   connect(agent, &AcpAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
@@ -1618,6 +1829,33 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     turn->message.content += visible;
     appendTextPart(turn->message, visible);
     emit textDelta(turn->requestId, visible);
+    // Degenerate-text guard: a model stuck printing the same word/char/
+    // block forever burns output tokens until maxTokens. Check the tail
+    // periodically and abort the stream (deferred: we are inside the
+    // engine's own signal emission) once a loop is certain.
+    if (!turn->textLoopDetected
+        && turn->message.content.size() - turn->lastLoopCheckSize >= 512) {
+      turn->lastLoopCheckSize = turn->message.content.size();
+      int loopStart = -1;
+      int period = 0;
+      if (findRepeatedTextLoop(turn->message.content, &loopStart, &period)) {
+        turn->textLoopDetected = true;
+        QPointer<ChatClient> clientGuard(turn->client);
+        QPointer<CliEngine> cliGuard(turn->cli);
+        QPointer<AcpAgent> acpGuard(turn->acp);
+        QPointer<ExternalAgent> externalGuard(turn->external);
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
+          if (clientGuard)
+            clientGuard->abort();
+          else if (cliGuard)
+            cliGuard->abort();
+          else if (acpGuard)
+            acpGuard->abort();
+          else if (externalGuard)
+            externalGuard->abort();
+        });
+      }
+    }
   });
   connect(agent, &ExternalAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
@@ -1769,6 +2007,35 @@ void AgentLoop::onStreamFinished(const std::shared_ptr<Turn> &turn, const QStrin
     if (turn->message.toolCalls[i].status == QStringLiteral("running")) running.append(i);
   }
   if (running.isEmpty()) {
+    // Ungrounded-claim guard (once per turn): a final reply that says it
+    // created/edited files which do not exist on disk gets one bounded
+    // verification round instead of being taken at face value.
+    if (!turn->summaryRound && turn->groundingChecks < 1
+        && !turn->message.content.trimmed().isEmpty()) {
+      if (Session *session = store_->find(turn->sessionId)) {
+        const QStringList missing =
+            claimedMissingPaths(turn->message.content, session->workspace);
+        if (!missing.isEmpty()) {
+          turn->groundingChecks += 1;
+          persistAssistant(turn);
+          Message note;
+          note.id = uuid();
+          note.role = QStringLiteral("system");
+          note.createdAt = nowMs();
+          note.content =
+              QStringLiteral("Verification check: your last reply claims you created/edited "
+                             "these files, but they do not exist on disk: %1. Verify with "
+                             "your tools (list/read them) and either create them properly "
+                             "or correct your reply. Do not claim a file exists without "
+                             "checking.")
+                  .arg(missing.join(QStringLiteral(", ")));
+          if (store_->append(turn->sessionId, note)) {
+            runModel(turn);
+            return;
+          }
+        }
+      }
+    }
     finalizeTurn(turn);
     return;
   }
@@ -1812,6 +2079,16 @@ void AgentLoop::onStreamFinished(const std::shared_ptr<Turn> &turn, const QStrin
     turn->appendDoomNote = true;
     failRunning(QStringLiteral(
         "Repeated identical tool call detected. Change your approach, inspect a different input, or summarize your findings for the user."));
+    finalizeTurn(turn);
+    return;
+  }
+  // Whole-turn identical-call limit (diluted repeats): stop before the
+  // n-th identical call executes.
+  if (turn->repeatLimitHit) {
+    turn->appendDoomNote = true;
+    failRunning(QStringLiteral(
+        "Repeated identical tool call detected (same tool and arguments run many times this turn). "
+        "Change your approach, inspect a different input, or summarize your findings for the user."));
     finalizeTurn(turn);
     return;
   }
@@ -2851,6 +3128,21 @@ int AgentLoop::restoreLastCompaction(const QString &sessionId)
   for (const QJsonValue &value : archived) restored.append(Message::fromJson(value.toObject()));
   QVector<Message> kept = session->messages;
   if (!kept.isEmpty() && kept.first().extra.contains(QStringLiteral("compaction"))) kept.removeFirst();
+  // If the kept span was shrunk at compaction time, swap its head back to
+  // the archived originals (ids must line up; messages appended after the
+  // compaction stay untouched).
+  const QJsonArray archivedKeep = archive.value(QStringLiteral("keepMessages")).toArray();
+  if (!archivedKeep.isEmpty() && kept.size() >= archivedKeep.size()) {
+    QVector<Message> originals;
+    for (const QJsonValue &value : archivedKeep)
+      originals.append(Message::fromJson(value.toObject()));
+    bool aligned = true;
+    for (int i = 0; i < originals.size(); ++i)
+      aligned = aligned && kept[i].id == originals[i].id;
+    if (aligned) {
+      for (int i = 0; i < originals.size(); ++i) kept[i] = originals[i];
+    }
+  }
   session->messages = restored + kept;
   // Step one generation back: the newest stacked archive (if any) becomes
   // the current one, so a second /uncompact restores the earlier state.
@@ -2942,6 +3234,12 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   turn->finalized = true;
   turn->message.streaming = false;
   turn->message.canContinue = false;
+  sanitizeTurnText(turn);
+  if (turn->textLoopDetected) {
+    turn->message.content += QStringLiteral(
+        "\n\n_Stopped because the model repeated the same output endlessly._");
+    turn->message.canContinue = true;
+  }
   if (turn->toolRoundsExhausted) {
     if (!turn->summaryRound) {
       turn->message.content += QStringLiteral("\n\n_Stopped after the maximum number of tool rounds._");
@@ -3025,7 +3323,10 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   dismissPendingPlans(turn->sessionId);
   turn->message.streaming = false;
   turn->message.canContinue = true;
-  turn->message.error = aborted ? QStringLiteral("Stopped") : message;
+  sanitizeTurnText(turn);
+  turn->message.error = turn->textLoopDetected
+      ? QStringLiteral("Repeated output detected — stopped")
+      : (aborted ? QStringLiteral("Stopped") : message);
   // main.js settleRunningTools on the error path.
   for (ToolCall &call : turn->message.toolCalls) {
     if (call.status != QStringLiteral("running")) continue;

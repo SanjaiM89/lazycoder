@@ -1,5 +1,7 @@
 #include "agent/context.h"
 
+#include <QFile>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <QJsonDocument>
 
@@ -78,7 +80,13 @@ private slots:
   {
     QVector<Message> few(6);
     for (Message &message : few) message.content = QString(200000, QLatin1Char('x'));
-    QVERIFY(!shouldAutoCompact(few)); // never with six or fewer messages
+    // 1.2M chars ~300k tokens: message COUNT no longer gates compaction
+    // (a single huge turn must compact too); a lone message still never
+    // auto-compacts away.
+    QVERIFY(shouldAutoCompact(few));
+    QVector<Message> single(1);
+    single[0].content = QString(800000, QLatin1Char('x'));
+    QVERIFY(!shouldAutoCompact(single));
 
     QVector<Message> many(7);
     for (Message &message : many) message.content = QString(100000, QLatin1Char('x'));
@@ -96,7 +104,19 @@ private slots:
     QCOMPARE(compactionCutIndex(messages), 8);
     messages[8].extra[QStringLiteral("goalRound")] = true;
     QCOMPARE(compactionCutIndex(messages), 6);
-    QCOMPARE(compactionCutIndex(messages.mid(0, 4)), 0);
+    QCOMPARE(compactionCutIndex(messages.mid(0, 4)), 2);
+
+    // Single-turn session (one user message): keep only the last message
+    // so manual /compact still works; the kept-span shrink cuts its bulk.
+    QVector<Message> singleTurn;
+    Message user;
+    user.role = QStringLiteral("user");
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    singleTurn << user << assistant;
+    QCOMPARE(compactionCutIndex(singleTurn), 1);
+    QCOMPARE(compactionCutIndex(QVector<Message>{user}), 0);
+    QCOMPARE(compactionCutIndex(QVector<Message>{}), 0);
   }
 
   void importantFactsCappedAndDeduplicated()
@@ -221,6 +241,95 @@ private slots:
     QCOMPARE(cleared, 2); // turns 0-1 pruned, last two turns protected
     QCOMPARE(messages[1].toolCalls.first().output, QStringLiteral("[Old tool result content cleared]"));
     QCOMPARE(messages[7].toolCalls.first().output.size(), 5000);
+  }
+
+  void shrinkKeptMessagesCapsContentOutputsAndParts()
+  {
+    QVector<Message> messages(1);
+    messages[0].role = QStringLiteral("assistant");
+    messages[0].content = QString(50000, QLatin1Char('c'));
+    messages[0].parts = QJsonArray{
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                    {QStringLiteral("text"), QString(50000, QLatin1Char('p'))}}};
+    ToolCall call;
+    call.output = QString(50000, QLatin1Char('o'));
+    messages[0].toolCalls.append(call);
+
+    const int shrunk = shrinkKeptMessagesForCompaction(messages);
+    QVERIFY(shrunk >= 2);
+    QVERIFY(messages[0].content.size() <= 12000);
+    QVERIFY(messages[0].content.contains(QStringLiteral("[... compacted:")));
+    QCOMPARE(messages[0].toolCalls.first().output.size() <= 4000, true);
+    const QString partText = messages[0].parts.first().toObject().value(QStringLiteral("text")).toString();
+    QVERIFY(partText.size() <= 12000);
+
+    // Small messages are untouched.
+    QVector<Message> small(1);
+    small[0].content = QStringLiteral("short reply");
+    ToolCall smallCall;
+    smallCall.output = QStringLiteral("tiny output");
+    small[0].toolCalls.append(smallCall);
+    QCOMPARE(shrinkKeptMessagesForCompaction(small), 0);
+    QCOMPARE(small[0].content, QStringLiteral("short reply"));
+  }
+
+  void repeatedTextLoopDetectedAndTruncatable()
+  {
+    int start = -1;
+    int period = 0;
+    // Same character forever.
+    const QString stuck = QStringLiteral("Some real preamble text here. ") + QString(200, QLatin1Char('x'));
+    QVERIFY(findRepeatedTextLoop(stuck, &start, &period));
+    QCOMPARE(period, 1);
+    QVERIFY(start >= 29);
+    QVERIFY(stuck.left(start + period).endsWith(QLatin1Char('x')));
+
+    // Same short block repeated.
+    const QString blocked = QStringLiteral("Intro line of the reply.\n")
+        + QStringLiteral("same chunk again\n").repeated(12);
+    QVERIFY(findRepeatedTextLoop(blocked, &start, &period));
+    QVERIFY(period > 0);
+    QVERIFY(start < blocked.size());
+
+    // Normal prose ending is not a loop.
+    const QString normal = QStringLiteral(
+        "The fix is in the parser: it now handles nested quotes, and the "
+        "second paragraph explains the follow-up work in some detail.\n");
+    QVERIFY(!findRepeatedTextLoop(normal, &start, &period));
+
+    // Short text never trips the guard.
+    QVERIFY(!findRepeatedTextLoop(QStringLiteral("aaaa"), &start, &period));
+    QVERIFY(!findRepeatedTextLoop(QString(), &start, &period));
+  }
+
+  void claimedMissingPathsFlagsUngroundedFiles()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    {
+      QFile real(dir.filePath(QStringLiteral("real.cpp")));
+      QVERIFY(real.open(QIODevice::WriteOnly));
+      real.write("int main() {}");
+    }
+    const QString text = QStringLiteral(
+        "I created src/missing.cpp and edited %1. The parser in real.cpp is fine. "
+        "I also updated 2026.12 notes somewhere.")
+        .arg(dir.filePath(QStringLiteral("real.cpp")));
+    const QStringList missing = claimedMissingPaths(text, dir.path());
+    QVERIFY(missing.contains(QStringLiteral("src/missing.cpp")));
+    QVERIFY(!missing.contains(dir.filePath(QStringLiteral("real.cpp"))));
+    QVERIFY(!missing.contains(QStringLiteral("real.cpp")));
+    // No claim verbs -> nothing flagged.
+    QVERIFY(claimedMissingPaths(QStringLiteral("See src/missing.cpp for details."), dir.path()).isEmpty());
+  }
+
+  void contextLimitHintsFromModelIds()
+  {
+    QCOMPARE(contextLimitHintFromModelId(QStringLiteral("vendor/model-1m")), 1000000);
+    QCOMPARE(contextLimitHintFromModelId(QStringLiteral("llama-256k-instruct")), 256000);
+    QCOMPARE(contextLimitHintFromModelId(QStringLiteral("gpt-4o-mini")), 0);
+    QCOMPARE(contextLimitHintFromModelId(QStringLiteral("claude-sonnet-4-5")), 0);
+    QCOMPARE(contextLimitHintFromModelId(QString()), 0);
   }
 };
 
