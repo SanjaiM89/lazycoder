@@ -83,6 +83,7 @@
 #include <QTextBrowser>
 #include <QMenu>
 #include <QSystemTrayIcon>
+#include <QVariantAnimation>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
@@ -493,6 +494,14 @@ public:
     setFixedHeight(metrics::statusbarHeight);
     setMouseTracking(true);
     repaintOnThemeChange(this);
+    meterHoverAnim_ = new QVariantAnimation(this);
+    meterHoverAnim_->setDuration(160);
+    meterHoverAnim_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(meterHoverAnim_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant &value) {
+              meterHover_ = value.toReal();
+              update();
+            });
   }
 
   bool unread_ = false;
@@ -543,6 +552,14 @@ protected:
       hover_ = hover;
       update();
     }
+    const bool meterHovered = hover == QStringLiteral("meter");
+    if (meterHovered != meterHovered_) {
+      meterHovered_ = meterHovered;
+      meterHoverAnim_->stop();
+      meterHoverAnim_->setStartValue(meterHover_);
+      meterHoverAnim_->setEndValue(meterHovered ? 1.0 : 0.0);
+      meterHoverAnim_->start();
+    }
     if (!hover.isEmpty()) setCursor(Qt::PointingHandCursor);
     else setCursor(Qt::ArrowCursor);
     if (hover == QStringLiteral("meter")) {
@@ -561,6 +578,13 @@ protected:
   void leaveEvent(QEvent *event) override
   {
     hover_.clear();
+    if (meterHovered_) {
+      meterHovered_ = false;
+      meterHoverAnim_->stop();
+      meterHoverAnim_->setStartValue(meterHover_);
+      meterHoverAnim_->setEndValue(0.0);
+      meterHoverAnim_->start();
+    }
     QToolTip::hideText();
     update();
     QWidget::leaveEvent(event);
@@ -644,10 +668,10 @@ protected:
          QStringLiteral("%1 change%2").arg(changes_).arg(changes_ == 1 ? QString() : QStringLiteral("s")),
          QStringLiteral("changes"), &changesRect_);
 
-    // Right: bell, then the mono token label (click opens the context
-    // window popover; the old 74px bar is gone).
+    // Right: bell, then the context meter (bar + mono token label;
+    // click opens the context window popover).
     const qreal bellW = 26;
-    const qreal meterW = metrics.horizontalAdvance(formatTokens(used_));
+    const qreal meterW = 74 + 6 + metrics.horizontalAdvance(formatTokens(used_));
     const qreal rightX = width() - 8;
     meterRect_ = QRectF(rightX - meterW - 12, midY - 9.5, meterW + 12, 19);
     bellRect_ = QRectF(meterRect_.left() - bellW - 1, midY - 9.5, bellW, 19);
@@ -663,9 +687,32 @@ protected:
       painter.drawEllipse(dot, 2.5, 2.5);
     }
     itemHover(meterRect_, QStringLiteral("meter"));
+    const qreal anim = meterHover_;
+    if (anim > 0.01) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.bgHover, anim));
+      painter.drawRoundedRect(meterRect_.adjusted(0, -2 - 2 * anim, -1, 2 + 2 * anim), 6, 6);
+    }
+    const qreal barX = meterRect_.left() + 6;
+    const qreal barH = 3 + 2 * anim;
+    const int percent = int(qBound<qint64>(qint64(0),
+                                           contextLimit_ > 0 ? used_ * 100 / contextLimit_ : 0,
+                                           qint64(100)));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.alpha(t.fillSecondary, 0.55 + 0.45 * anim));
+    painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74, barH), barH / 2, barH / 2);
+    painter.setBrush(percent >= 70 ? t.warning : t.accent);
+    if (percent > 0) {
+      painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74.0 * percent / 100.0, barH),
+                              barH / 2, barH / 2);
+    }
     painter.setFont(codeFont(9.5));
-    painter.setPen(hover_ == QStringLiteral("meter") ? t.textPrimary : t.textTertiary);
-    painter.drawText(QPointF(meterRect_.left() + 6, midY + 3.5), formatTokens(used_));
+    const QColor textCol(
+        int(t.textTertiary.red() + (t.textPrimary.red() - t.textTertiary.red()) * anim),
+        int(t.textTertiary.green() + (t.textPrimary.green() - t.textTertiary.green()) * anim),
+        int(t.textTertiary.blue() + (t.textPrimary.blue() - t.textTertiary.blue()) * anim));
+    painter.setPen(textCol);
+    painter.drawText(QPointF(barX + 74 + 6, midY + 3.5), formatTokens(used_));
   }
 
 private:
@@ -677,6 +724,9 @@ private:
   qint64 used_ = 0;
   int contextLimit_ = 0;
   QString hover_;
+  QVariantAnimation *meterHoverAnim_ = nullptr;
+  qreal meterHover_ = 0;
+  bool meterHovered_ = false;
   QRectF connectionRect_, workspaceRect_, branchRect_, changesRect_, bellRect_, meterRect_;
 };
 
