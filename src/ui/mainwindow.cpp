@@ -3916,7 +3916,8 @@ void MainWindow::refreshSidebar()
   QVector<TaskSummary> tasks;
   for (Session *session : store_->ordered()) {
     tasks.append(TaskSummary{session->id, session->title, session->mode, session->workspace,
-                             session->updatedAt, session->pinned, agent_->isRunning(session->id)});
+                             session->updatedAt, session->pinned, agent_->isRunning(session->id),
+                             session->extra.value(QStringLiteral("subagentParent")).toString()});
   }
   sidebar_->setTasks(tasks);
   sidebar_->setWorkspace(workspace_.root());
