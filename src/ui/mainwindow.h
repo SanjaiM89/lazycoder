@@ -54,6 +54,7 @@ public:
   };
 
   explicit MainWindow(const QString &workspaceOverride = QString(), QWidget *parent = nullptr);
+  ~MainWindow() override;
   void openSettingsTab(const QString &tab) { showSettingsTab(tab); }
   void openTask(const QString &id) { openSession(id); }
   void openUsage() { showUsage(); }

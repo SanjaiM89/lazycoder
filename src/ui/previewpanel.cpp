@@ -4,8 +4,11 @@
 
 #ifdef LAZYCODER_WEBENGINE
 #include <QWebEngineHistory>
+#include <QWebEngineProfile>
 #include <QWebEngineView>
 #endif
+
+#include <functional>
 
 #include "ui/icons.h"
 #include "ui/markdown.h"
@@ -493,18 +496,62 @@ void PreviewPanel::addTab(const QString &target)
   }
 }
 
+void PreviewPanel::destroyTabWeb(Tab &tab)
+{
+#ifdef LAZYCODER_WEBENGINE
+  if (!tab.web) return;
+  auto *web = tab.web;
+  // Null the slot BEFORE deleting: signals fired during destruction
+  // (loadFinished etc.) compare against tab.web and must see "no view",
+  // not a dangling pointer they would dereference in updateNavigation().
+  tab.web = nullptr;
+  web->stop();
+  body_->removeWidget(web);
+  delete web;
+#else
+  Q_UNUSED(tab);
+#endif
+}
+
+void PreviewPanel::resetTab(int index)
+{
+  Tab &tab = tabs_[index];
+  destroyTabWeb(tab);
+  tab.target.clear();
+  tab.history.clear();
+  tab.historyIndex = -1;
+  tab.consoleLog.clear();
+  tab.title = QStringLiteral("New tab");
+  switching_ = true;
+  tabBar_->setTabText(index, tab.title);
+  switching_ = false;
+  if (index == activeTab_) {
+    url_->clear();
+    showEmpty();
+    updateNavigation();
+  }
+}
+
 void PreviewPanel::closeTab(int index)
 {
-  if (tabs_.size() <= 1) return; // keep one tab
-#ifdef LAZYCODER_WEBENGINE
-  if (tabs_.at(index).web) delete tabs_.at(index).web;
-#endif
+  if (index < 0 || index >= tabs_.size()) return;
+  if (tabs_.size() <= 1) {
+    // Keep one tab row, but destroy its web view: previously this early
+    // return left the Chromium view/renderer (~150MB) alive forever, so
+    // agent tabs supposedly auto-closed at turn end never freed anything
+    // when they happened to be the only tab.
+    resetTab(index);
+    return;
+  }
+  destroyTabWeb(tabs_[index]);
   tabs_.remove(index);
   switching_ = true;
   tabBar_->removeTab(index);
   switching_ = false;
   activeTab_ = qBound(0, tabBar_->currentIndex(), tabs_.size() - 1);
+  emit tabClosed(index);
   renderTarget(tabs_[activeTab_].target);
+  updateNavigation();
 }
 
 void PreviewPanel::selectTab(int index)
@@ -679,13 +726,25 @@ void PreviewPanel::showExternal(const QString &url)
 
 #ifdef LAZYCODER_WEBENGINE
 namespace {
-// javaScriptConsoleMessage is protected on QWebEnginePage; re-export it so
-// the panel can connect and capture page console/errors per tab.
+// In Qt6, QWebEnginePage::javaScriptConsoleMessage is a protected VIRTUAL
+// handler, not a signal. The previous code connected to it as if it were a
+// signal (via a re-exporting `using`), which failed at runtime with
+// "signal not found in LoggingPage" — console capture never worked and
+// preview_snapshot always returned an empty console. Override it properly
+// and forward to a plain callback the panel installs.
 class LoggingPage : public QWebEnginePage {
-  Q_OBJECT
 public:
   using QWebEnginePage::QWebEnginePage;
-  using QWebEnginePage::javaScriptConsoleMessage;
+  std::function<void(QWebEnginePage::JavaScriptConsoleMessageLevel, const QString &, int,
+                     const QString &)>
+      consoleHandler;
+
+protected:
+  void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level, const QString &message,
+                                int lineNumber, const QString &sourceID) override
+  {
+    if (consoleHandler) consoleHandler(level, message, lineNumber, sourceID);
+  }
 };
 
 // Locate QtWebEngineProcess for the embedded viewer (system install, the
@@ -719,6 +778,13 @@ bool PreviewPanel::showWeb(const QString &url)
     tab.web = new QWebEngineView(body_);
     auto *page = new LoggingPage(tab.web);
     tab.web->setPage(page);
+    // Bound the shared profile's HTTP cache instead of letting every tab's
+    // browsing grow it without limit for the life of the process.
+    static bool cacheCapped = false;
+    if (!cacheCapped) {
+      cacheCapped = true;
+      page->profile()->setHttpCacheMaximumSize(100 * 1024 * 1024);
+    }
     body_->addWidget(tab.web);
     QWebEngineView *web = tab.web;
     connect(web, &QWebEngineView::urlChanged, this, [this, web](const QUrl &newUrl) {
@@ -740,9 +806,9 @@ bool PreviewPanel::showWeb(const QString &url)
         setTabTitle(activeTab_, title);
     });
     connect(web, &QWebEngineView::loadFinished, this, [this] { updateNavigation(); });
-    connect(page, &LoggingPage::javaScriptConsoleMessage, this,
-            [this, web](QWebEnginePage::JavaScriptConsoleMessageLevel level, const QString &message,
-                        int lineNumber, const QString &sourceId) {
+    page->consoleHandler =
+        [this, web](QWebEnginePage::JavaScriptConsoleMessageLevel level, const QString &message,
+                    int lineNumber, const QString &sourceId) {
       for (Tab &entry : tabs_) {
         if (entry.web != web) continue;
         const QString tag = level == QWebEnginePage::ErrorMessageLevel ? QStringLiteral("error")
@@ -755,7 +821,7 @@ bool PreviewPanel::showWeb(const QString &url)
         while (entry.consoleLog.size() > 120) entry.consoleLog.removeFirst();
         break;
       }
-    });
+    };
   }
   body_->setCurrentWidget(tab.web);
   const QUrl target(url);
@@ -837,7 +903,9 @@ void PreviewPanel::openUrl(const QString &url)
 void PreviewPanel::showEvent(QShowEvent *event)
 {
   QWidget::showEvent(event);
-  fadeIn(this, 240); // panel-in
+  // No fadeIn() here: a QGraphicsOpacityEffect on this panel forces the
+  // whole subtree (including QWebEngineView) through offscreen software
+  // compositing, which made first paint slow/blank for seconds.
 }
 
 void PreviewPanel::paintEvent(QPaintEvent *)
@@ -850,7 +918,3 @@ void PreviewPanel::paintEvent(QPaintEvent *)
 }
 
 } // namespace lazycoder
-
-#ifdef LAZYCODER_WEBENGINE
-#include "previewpanel.moc"
-#endif
