@@ -148,6 +148,30 @@ QJsonArray anthropicMessages(const QVector<ChatTurnMessage> &messages, QString *
                            {QStringLiteral("content"), message.content}});
   }
   if (systemOut) *systemOut = system;
+
+  // Rolling prompt-cache breakpoint on the last content block: the whole
+  // history prefix up to here is cacheable for the next turn.
+  if (!out.isEmpty()) {
+    QJsonObject last = out.last().toObject();
+    const QJsonValue content = last.value(QStringLiteral("content"));
+    const QJsonObject cacheControl{{QStringLiteral("type"), QStringLiteral("ephemeral")}};
+    if (content.isArray()) {
+      QJsonArray blocks = content.toArray();
+      if (!blocks.isEmpty()) {
+        QJsonObject block = blocks.last().toObject();
+        block[QStringLiteral("cache_control")] = cacheControl;
+        blocks[blocks.size() - 1] = block;
+        last[QStringLiteral("content")] = blocks;
+        out[out.size() - 1] = last;
+      }
+    } else if (content.isString() && !content.toString().isEmpty()) {
+      last[QStringLiteral("content")] = QJsonArray{QJsonObject{
+          {QStringLiteral("type"), QStringLiteral("text")},
+          {QStringLiteral("text"), content.toString()},
+          {QStringLiteral("cache_control"), cacheControl}}};
+      out[out.size() - 1] = last;
+    }
+  }
   return out;
 }
 
@@ -275,6 +299,10 @@ void ChatClient::sendOpenAi(const QVector<ChatTurnMessage> &messages, const QVec
       {QStringLiteral("temperature"), temperature_},
       {QStringLiteral("max_tokens"), maxTokens_},
   };
+  // Stable per-session routing hint so OpenAI's automatic prompt cache
+  // keeps hitting the same machine for this conversation's prefix.
+  if (!promptCacheKey_.isEmpty())
+    body[QStringLiteral("prompt_cache_key")] = promptCacheKey_;
   if (!reasoningEffort_.isEmpty() && reasoningEffort_ != QStringLiteral("auto")) {
     body[QStringLiteral("reasoning_effort")] = reasoningEffort_;
   }
@@ -307,7 +335,17 @@ void ChatClient::sendAnthropic(const QVector<ChatTurnMessage> &messages, const Q
       {QStringLiteral("temperature"), temperature_},
       {QStringLiteral("stream"), true},
   };
-  if (!system.isEmpty()) body[QStringLiteral("system")] = system;
+  // Prompt caching (ephemeral): cache the stable prefix — system prompt,
+  // then tools (breakpoint on the last definition covers all of them),
+  // plus a rolling breakpoint on the last message (see anthropicMessages).
+  // Repeat turns then read the prefix at cache prices instead of full input.
+  const QJsonObject cacheControl{{QStringLiteral("type"), QStringLiteral("ephemeral")}};
+  if (!system.isEmpty()) {
+    body[QStringLiteral("system")] = QJsonArray{QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("text")},
+        {QStringLiteral("text"), system},
+        {QStringLiteral("cache_control"), cacheControl}}};
+  }
   if (!tools.isEmpty()) {
     QJsonArray definitions;
     for (const ToolSchema &tool : tools) {
@@ -315,6 +353,9 @@ void ChatClient::sendAnthropic(const QVector<ChatTurnMessage> &messages, const Q
                                      {QStringLiteral("description"), tool.description},
                                      {QStringLiteral("input_schema"), tool.parameters}});
     }
+    QJsonObject lastDef = definitions.last().toObject();
+    lastDef[QStringLiteral("cache_control")] = cacheControl;
+    definitions[definitions.size() - 1] = lastDef;
     body[QStringLiteral("tools")] = definitions;
   }
 

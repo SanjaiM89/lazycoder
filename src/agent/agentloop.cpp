@@ -1035,6 +1035,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   client->configure(turn->model.baseUrl, turn->model.apiKey, turn->model.model,
                     turn->model.temperature, turn->model.maxTokens);
   client->setProviderHint(turn->model.providerHint);
+  client->setPromptCacheKey(QStringLiteral("lazycoder-") + turn->sessionId);
 
   connect(client, &ChatClient::textDelta, this, [this, turn](const QString &, const QString &delta) {
     if (turn->finalized) return;
@@ -3340,39 +3341,6 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
 
   QVector<ChatTurnMessage> out;
   out.append(ChatTurnMessage{QStringLiteral("system"), systemPrompt(session), {}, {}, {}, {}});
-  {
-    // Nested instruction notices queued since the last request (agent
-    // descended into a directory with its own AGENTS.md, or one changed).
-    const QString ws =
-        session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
-    for (const QString &notice : drainInstructionNotices(session.id, ws)) {
-      out.append(ChatTurnMessage{QStringLiteral("user"), notice, {}, {}, {}, {}});
-    }
-  }
-  {
-    // main.js buildContext + chat.js outboundMessages context cap.
-    const QString root = session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
-    QStringList parts{QStringLiteral("Workspace: ") + root};
-    QStringList seenPaths;
-    for (const Change &change : session.changes) {
-      if (seenPaths.contains(change.path) || seenPaths.size() >= 20) continue;
-      seenPaths.append(change.path);
-      const QString after = change.after.left(6000);
-      if (!after.isEmpty()) {
-        parts.append(QStringLiteral("File changed in this task: ") + change.path + QLatin1Char('\n') + after);
-      }
-    }
-    const QString workspaceContext = parts.join(QStringLiteral("\n\n")).left(22000);
-    const int contextLimit = turn.contextScale < 1.0 ? 8000 : 24000;
-    out.append(ChatTurnMessage{QStringLiteral("system"),
-                               QStringLiteral("Workspace file context:\n\n") + workspaceContext.left(contextLimit),
-                               {}, {}, {}, {}});
-  }
-  if (session.hasGoal) {
-    QString goalLine = QStringLiteral("Active goal (%1): %2").arg(session.goal.phase, session.goal.objective);
-    if (!session.goal.completionSummary.isEmpty()) goalLine += QStringLiteral("\nGoal note: ") + session.goal.completionSummary;
-    out.append(ChatTurnMessage{QStringLiteral("system"), goalLine, {}, {}, {}, {}});
-  }
   for (const Message &message : context.messages) {
     // Stored goal-round prompts are represented by the goalPrompt user turn
     // appended below; including both would double them in the history.
@@ -3423,6 +3391,43 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
       const QString output = (tool.output.isEmpty() ? QStringLiteral("(no output)") : tool.output).left(24000);
       out.append(ChatTurnMessage{QStringLiteral("tool"), output, {}, {}, tool.id, {}});
     }
+  }
+  // Volatile per-turn context (instruction notices, workspace file
+  // context, active goal) goes AFTER the stable history prefix so
+  // provider prompt caches keep hitting: prefix = system prompt +
+  // tools + history is byte-identical across turns until history grows.
+  {
+    // Nested instruction notices queued since the last request (agent
+    // descended into a directory with its own AGENTS.md, or one changed).
+    const QString ws =
+        session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+    for (const QString &notice : drainInstructionNotices(session.id, ws)) {
+      out.append(ChatTurnMessage{QStringLiteral("system"), notice, {}, {}, {}, {}});
+    }
+  }
+  {
+    // main.js buildContext + chat.js outboundMessages context cap.
+    const QString root = session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+    QStringList parts{QStringLiteral("Workspace: ") + root};
+    QStringList seenPaths;
+    for (const Change &change : session.changes) {
+      if (seenPaths.contains(change.path) || seenPaths.size() >= 20) continue;
+      seenPaths.append(change.path);
+      const QString after = change.after.left(6000);
+      if (!after.isEmpty()) {
+        parts.append(QStringLiteral("File changed in this task: ") + change.path + QLatin1Char('\n') + after);
+      }
+    }
+    const QString workspaceContext = parts.join(QStringLiteral("\n\n")).left(22000);
+    const int contextLimit = turn.contextScale < 1.0 ? 8000 : 24000;
+    out.append(ChatTurnMessage{QStringLiteral("system"),
+                               QStringLiteral("Workspace file context:\n\n") + workspaceContext.left(contextLimit),
+                               {}, {}, {}, {}});
+  }
+  if (session.hasGoal) {
+    QString goalLine = QStringLiteral("Active goal (%1): %2").arg(session.goal.phase, session.goal.objective);
+    if (!session.goal.completionSummary.isEmpty()) goalLine += QStringLiteral("\nGoal note: ") + session.goal.completionSummary;
+    out.append(ChatTurnMessage{QStringLiteral("system"), goalLine, {}, {}, {}, {}});
   }
   if (!turn.pendingReminder.isEmpty()) {
     out.append(ChatTurnMessage{QStringLiteral("system"), turn.pendingReminder, {}, {}, {}, {}});

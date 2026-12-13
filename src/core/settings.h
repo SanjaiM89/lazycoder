@@ -116,13 +116,35 @@ private:
   QJsonObject extra_; // keys this build does not manage, preserved verbatim
 };
 
-// Owner-only secrets file (keys are never written to settings.json).
+// Secrets storage. Default: one owner-only file per secret under a
+// `secrets/` directory. When an app-owned encrypted vault exists
+// (`keychain.vault` next to the secrets file, master-password derived
+// PBKDF2 + ChaCha20 + HMAC), load/save transparently go through it after
+// unlocking via the registered password prompt.
 class SecretStore {
 public:
   static QJsonObject load(const QString &file);
   static bool save(const QJsonObject &secrets, const QString &file);
   static QString get(const QString &key, const QString &file);
   static void put(const QString &key, const QString &value, const QString &file);
+
+  // App keychain (encrypted vault).
+  static bool vaultExists(const QString &file);
+  static bool vaultUnlocked(const QString &file);
+  static bool unlockVault(const QString &file, const QString &password);
+  static bool createVault(const QString &file, const QString &password);
+  static bool createVaultWithPrompt(const QString &file);
+  static bool changeVaultPassword(const QString &file, const QString &newPassword);
+  static void lockVault(const QString &file);
+  // Prompt callback: (create?, title, outPassword) -> accepted. Registered
+  // by the UI layer (main.cpp); without it the vault stays locked and
+  // storage falls back to the legacy per-secret files.
+  static void setVaultPrompt(
+      std::function<bool(bool create, const QString &title, QString *out)> prompt);
+
+  // ChaCha20 stream primitive (exposed for tests): XOR with keystream.
+  static QByteArray chacha20Xor(const QByteArray &key, const QByteArray &nonce, quint32 counter,
+                                 const QByteArray &data);
 };
 
 // Applies the saved proxy mode to Qt Network. Every request (chat streaming,
