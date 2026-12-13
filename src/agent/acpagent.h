@@ -39,6 +39,7 @@ public:
     QString sessionId; // existing ACP session to load (empty = new)
     QString workspace;
     QString prompt;
+    QJsonArray promptImages; // ACP image content blocks appended after the text block
     QJsonArray mcpServers;
     QHash<QString, QString> environment;
     bool sandboxEnabled = false;
@@ -87,6 +88,7 @@ private:
   };
 
   void spawnProcess();
+  QJsonArray promptContent() const;
   void sendLine(const QJsonObject &message);
   void sendRequest(const QString &method, const QJsonObject &params, int timeoutMs,
                    const std::function<void(const QJsonObject &, const QString &)> &done);
