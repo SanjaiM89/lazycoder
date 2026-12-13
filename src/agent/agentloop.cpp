@@ -1342,6 +1342,118 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   client->start(turn->requestId + QLatin1Char(':') + QString::number(turn->round), messages, tools);
 }
 
+namespace {
+
+struct ExternalAttachmentResult {
+  QStringList lines;
+  QStringList imagePaths;
+  QJsonArray acpImages;
+  QHash<QString, QString> tokenPaths;
+};
+
+// External engines (OpenCode/Claude/Antigravity CLIs, ACP hosts) cannot
+// resolve composer attachments: image dataUrls are ignored and the
+// inline [name](lazycoder-context://...) tokens are dead URLs to them.
+// Materialize images to real files under the workspace so the model can
+// view them (via --file for OpenCode, ACP image blocks when hosted, or
+// its file-read tool otherwise), and map tokens to those paths.
+ExternalAttachmentResult materializeExternalAttachments(const QJsonArray &attachments,
+                                                         const QString &root)
+{
+  ExternalAttachmentResult out;
+  for (const QJsonValue &value : attachments) {
+    const QJsonObject attachment = value.toObject();
+    const QString name = attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
+    const QString id = attachment.value(QStringLiteral("id")).toString();
+    const QString text = attachment.value(QStringLiteral("text")).toString();
+    const QString dataUrl = attachment.value(QStringLiteral("dataUrl")).toString();
+    const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
+    const QString header = (dataUrl.startsWith(QStringLiteral("data:")) && comma > 0)
+        ? dataUrl.mid(5, comma - 5)
+        : QString();
+    const QString mime = header.section(QLatin1Char(';'), 0, 0);
+    const bool isImage = header.contains(QStringLiteral("base64"))
+        && mime.startsWith(QStringLiteral("image/"));
+    if (!text.isEmpty()) {
+      out.lines << QStringLiteral("Attached file %1:\n%2").arg(name, text.left(30000));
+      if (!id.isEmpty())
+        out.tokenPaths[id] = name;
+    } else if (isImage) {
+      const QByteArray bytes = QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1());
+      QString cleanName = QFileInfo(name).fileName();
+      if (cleanName.isEmpty() || cleanName == QStringLiteral("."))
+        cleanName = QStringLiteral("image.png");
+      const QString fileName = id.isEmpty() ? cleanName : id + QLatin1Char('-') + cleanName;
+      const QString dir = root + QStringLiteral("/.lazycoder/attachments");
+      QDir().mkpath(dir);
+      const QString path = dir + QLatin1Char('/') + fileName;
+      QFile existing(path);
+      if (!existing.exists() || existing.size() != bytes.size()) {
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly))
+          file.write(bytes);
+      }
+      out.lines << QStringLiteral("Attached image saved at: %1 — view it with your "
+                                  "file-read tool")
+                       .arg(path);
+      out.imagePaths << path;
+      out.acpImages.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                       {QStringLiteral("mimeType"), mime},
+                                       {QStringLiteral("data"),
+                                        QString::fromLatin1(dataUrl.mid(comma + 1).toLatin1())}});
+      if (!id.isEmpty())
+        out.tokenPaths[id] = path;
+    } else if (attachment.contains(QStringLiteral("path"))) {
+      QString path = attachment.value(QStringLiteral("path")).toString();
+      if (!path.isEmpty() && !QFileInfo(path).isAbsolute())
+        path = QDir(root).filePath(path);
+      path = QDir::cleanPath(path);
+      out.lines << QStringLiteral("Attached file path: %1").arg(path);
+      if (!id.isEmpty())
+        out.tokenPaths[id] = path;
+    } else {
+      out.lines << QStringLiteral("Attached file: %1").arg(name);
+      if (!id.isEmpty())
+        out.tokenPaths[id] = name;
+    }
+  }
+  return out;
+}
+
+QString resolveContextTokens(QString prompt, const QHash<QString, QString> &tokenPaths)
+{
+  static const QRegularExpression tokenRe(
+      QStringLiteral("\\[([^\\]\\n]{1,80})\\]\\(lazycoder-context://v1/(?:image|file)/([a-z0-9_-]+)\\)"));
+  struct Replacement {
+    int pos;
+    int len;
+    QString text;
+  };
+  QVector<Replacement> replacements;
+  QRegularExpressionMatchIterator it = tokenRe.globalMatch(prompt);
+  while (it.hasNext()) {
+    const QRegularExpressionMatch match = it.next();
+    const auto found = tokenPaths.constFind(match.captured(2));
+    replacements.append({int(match.capturedStart()), int(match.capturedLength()),
+                         found != tokenPaths.constEnd() ? found.value() : match.captured(1)});
+  }
+  for (int i = int(replacements.size()) - 1; i >= 0; --i)
+    prompt.replace(replacements[i].pos, replacements[i].len, replacements[i].text);
+  return prompt;
+}
+
+const Message *lastHumanMessage(const Session &session)
+{
+  for (int i = int(session.messages.size()) - 1; i >= 0; --i) {
+    const Message &message = session.messages[i];
+    if (message.isUser() && !message.extra.value(QStringLiteral("goalRound")).toBool())
+      return &message;
+  }
+  return nullptr;
+}
+
+} // namespace
+
 void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &session)
 {
   turn->round += 1;
@@ -1352,6 +1464,13 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
     for (int i = session.messages.size() - 1; i >= 0; --i) {
       if (session.messages[i].isUser()) { prompt = session.messages[i].content; break; }
     }
+  }
+  if (const Message *lastUser = lastHumanMessage(session)) {
+    const QString root = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
+    const auto mat = materializeExternalAttachments(lastUser->attachments, root);
+    if (!mat.lines.isEmpty())
+      prompt += QStringLiteral("\n\n") + mat.lines.join(QStringLiteral("\n\n"));
+    prompt = resolveContextTokens(prompt, mat.tokenPaths);
   }
   if (prompt.isEmpty()) {
     finalizeTurn(turn);
@@ -1443,20 +1562,11 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   QString prompt;
   if (turn->goalRound && !turn->goalPrompt.isEmpty()) prompt = turn->goalPrompt;
   else if (lastUser) prompt = lastUser->content;
+  ExternalAttachmentResult mat;
   if (lastUser && !turn->goalRound) {
-    QStringList attachments;
-    for (const QJsonValue &value : lastUser->attachments) {
-      const QJsonObject attachment = value.toObject();
-      const QString name = attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
-      const QString text = attachment.value(QStringLiteral("text")).toString();
-      if (!text.isEmpty()) attachments << QStringLiteral("Attached file %1:\n%2").arg(name, text.left(30000));
-      else if (attachment.contains(QStringLiteral("path"))) {
-        attachments << QStringLiteral("Attached file path: %1").arg(attachment.value(QStringLiteral("path")).toString());
-      } else {
-        attachments << QStringLiteral("Attached file: %1").arg(name);
-      }
-    }
-    if (!attachments.isEmpty()) prompt += QStringLiteral("\n\n") + attachments.join(QStringLiteral("\n\n"));
+    mat = materializeExternalAttachments(lastUser->attachments, root);
+    if (!mat.lines.isEmpty())
+      prompt += QStringLiteral("\n\n") + mat.lines.join(QStringLiteral("\n\n"));
   }
   if (acpSessionId.isEmpty()) {
     QStringList prior;
@@ -1688,7 +1798,8 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   }
   config.sessionId = acpSessionId;
   config.workspace = root;
-  config.prompt = prompt;
+  config.prompt = resolveContextTokens(prompt, mat.tokenPaths);
+  config.promptImages = mat.acpImages;
   config.mcpServers = bridgeMcpServers(turn->sessionId);
   config.sandboxEnabled = settings_->sandbox;
   config.sandbox.workspaceRoot = root;
@@ -1744,20 +1855,12 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   // buildEnginePrompt: engines without goal tools get the marker instruction
   // on ordinary turns only (continuation rounds already carry their goal).
   if (!turn->goalRound) prompt += QStringLiteral("\n\n") + goalMarkerInstruction();
+  ExternalAttachmentResult mat;
   if (lastUser && !turn->goalRound) {
-    QStringList attachments;
-    for (const QJsonValue &value : lastUser->attachments) {
-      const QJsonObject attachment = value.toObject();
-      const QString name = attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
-      const QString text = attachment.value(QStringLiteral("text")).toString();
-      if (!text.isEmpty()) attachments << QStringLiteral("Attached file %1:\n%2").arg(name, text.left(30000));
-      else if (attachment.contains(QStringLiteral("path"))) {
-        attachments << QStringLiteral("Attached file path: %1").arg(attachment.value(QStringLiteral("path")).toString());
-      } else {
-        attachments << QStringLiteral("Attached file: %1").arg(name);
-      }
-    }
-    if (!attachments.isEmpty()) prompt += QStringLiteral("\n\n") + attachments.join(QStringLiteral("\n\n"));
+    const QString root = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
+    mat = materializeExternalAttachments(lastUser->attachments, root);
+    if (!mat.lines.isEmpty())
+      prompt += QStringLiteral("\n\n") + mat.lines.join(QStringLiteral("\n\n"));
   }
   if (engineSession.isEmpty()) {
     QStringList prior;
@@ -1781,7 +1884,8 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   config.kind = kind;
   config.executable = executable;
   config.workspace = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
-  config.prompt = prompt;
+  config.prompt = resolveContextTokens(prompt, mat.tokenPaths);
+  config.attachFiles = mat.imagePaths;
   config.sessionId = engineSession;
   config.model = engine == QStringLiteral("claude") ? settings_->claudeModel
       : engine == QStringLiteral("opencode") ? settings_->opencodeModel
