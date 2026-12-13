@@ -63,8 +63,34 @@ QString compactionTranscript(const QVector<Message> &older);
 // its oldest bulk stops costing context on every future turn. Returns the
 // number of outputs cleared.
 int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns = 2, int maxChars = 2000);
+// Manual-compaction shrink for the KEPT span: a single turn can carry
+// most of the context bulk (one huge assistant reply, oversized tool
+// outputs). Caps each message's content and each tool output to
+// head+marker+tail, mirroring the cut in the rendered text parts.
+// Returns how many content/output fields were shrunk. Callers archive
+// the originals first so /uncompact can restore them verbatim.
+int shrinkKeptMessagesForCompaction(QVector<Message> &messages, int maxContentChars = 12000,
+                                    int maxOutputChars = 4000);
 // models.dev catalog -> per-model context windows, keyed by "provider/model"
 // and bare id (same provider priority as parseProviderEffortCatalog).
 QHash<QString, int> parseModelContextLimits(const QJsonObject &catalog);
+
+// Degenerate-repetition scan over the tail of `text`: true when the end of
+// the text is one short pattern repeated many times (the classic stuck
+// model printing the same word/character/block forever). On a hit,
+// *loopStart/*period describe the loop so callers can truncate to
+// loopStart + period (keeping one instance of the pattern).
+bool findRepeatedTextLoop(const QString &text, int *loopStart, int *period);
+
+// Hallucination guard: file paths the text claims were created/edited/
+// written/updated that do not exist on disk (relative paths resolve
+// against workspaceRoot). Conservative on purpose: the verb and the path
+// must share a line, and only existing-check failures are reported.
+QStringList claimedMissingPaths(const QString &text, const QString &workspaceRoot);
+
+// Explicit size tokens in a model id ("...-1m", "...-256k") -> window in
+// tokens, 0 when the id carries none. Last-resort hint for models the
+// catalog/OpenCode endpoint did not describe.
+int contextLimitHintFromModelId(const QString &modelId);
 
 } // namespace lazycoder

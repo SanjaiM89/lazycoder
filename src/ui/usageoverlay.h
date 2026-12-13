@@ -42,9 +42,13 @@ private:
 };
 
 // Area chart of processed tokens per bucket, one line and gradient per provider.
+// Hover snaps to the nearest bucket (T3 UsageProviderChart): a vertical
+// guide line, a dot on each series, and a tooltip with that bucket's
+// per-provider tokens and total.
 class UsageChart : public QWidget {
 public:
   struct Series {
+    QString name;
     QColor color;
     QVector<double> values;
   };
@@ -52,13 +56,19 @@ public:
   explicit UsageChart(QWidget *parent = nullptr);
   void setData(const QStringList &labels, const QVector<Series> &series);
   QSize sizeHint() const override { return QSize(760, 220); }
+  int hoveredIndex() const { return hoverIndex_; }
 
 protected:
   void paintEvent(QPaintEvent *event) override;
+  void mouseMoveEvent(QMouseEvent *event) override;
+  void leaveEvent(QEvent *event) override;
 
 private:
+  QString hoverTipText(int index) const;
+
   QStringList labels_;
   QVector<Series> series_;
+  int hoverIndex_ = -1;
 };
 
 // Horizontal stacked share bar (tokens by type).
