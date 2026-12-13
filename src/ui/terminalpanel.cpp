@@ -16,6 +16,7 @@
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QTextCursor>
 #include <QVBoxLayout>
 
 namespace lazycoder {
@@ -227,7 +228,10 @@ void TerminalPanel::ensureStarted()
 void TerminalPanel::closeSession()
 {
   stopProcess();
+  if (flushTimer_) flushTimer_->stop();
   buffer_.clear();
+  flushedChars_ = 0;
+  pendingTrim_ = 0;
   pendingEscape_.clear();
   if (output_) output_->clear();
   if (cwd_) cwd_->setText(QString());
@@ -334,11 +338,42 @@ void TerminalPanel::appendData(const QString &text)
 {
   if (text.isEmpty()) return;
   buffer_ += text;
-  if (buffer_.size() > 400000) buffer_ = buffer_.mid(buffer_.size() - 300000);
+  if (buffer_.size() > 400000) {
+    const qsizetype cut = buffer_.size() - 300000;
+    buffer_ = buffer_.mid(cut);
+    pendingTrim_ += cut;
+  }
+  // Batch: process output can arrive in hundreds of chunks/sec (builds);
+  // the old code reset the whole document via setPlainText(buffer_) on
+  // every chunk — O(buffer) layout work per chunk. Accumulate and flush
+  // the new suffix on a 16ms timer instead.
+  if (!flushTimer_) {
+    flushTimer_ = new QTimer(this);
+    flushTimer_->setSingleShot(true);
+    flushTimer_->setInterval(16);
+    connect(flushTimer_, &QTimer::timeout, this, [this] { flushOutput(); });
+  }
+  if (!flushTimer_->isActive()) flushTimer_->start();
+}
+
+void TerminalPanel::flushOutput()
+{
   if (!output_) return;
-  output_->setPlainText(buffer_);
-  QScrollBar *bar = output_->verticalScrollBar();
-  bar->setValue(bar->maximum());
+  if (pendingTrim_ > 0) {
+    // Rare (only at the 400KB cap): one full resync keeps offsets exact
+    // instead of splicing the document front by counted characters.
+    pendingTrim_ = 0;
+    output_->setPlainText(buffer_);
+    flushedChars_ = buffer_.size();
+  } else if (buffer_.size() > flushedChars_) {
+    QTextCursor cursor(output_->document());
+    cursor.movePosition(QTextCursor::End);
+    cursor.insertText(buffer_.mid(flushedChars_));
+    flushedChars_ = buffer_.size();
+  } else {
+    return;
+  }
+  if (QScrollBar *bar = output_->verticalScrollBar()) bar->setValue(bar->maximum());
 }
 
 void TerminalPanel::submitLine()

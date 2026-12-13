@@ -274,6 +274,8 @@ void Avatar::setInitial(const QString &initial)
 void Avatar::setPixmap(const QPixmap &pixmap)
 {
   pixmap_ = pixmap;
+  scaledCache_ = QPixmap();
+  scaledKey_ = 0;
   update();
 }
 
@@ -294,8 +296,14 @@ void Avatar::paintEvent(QPaintEvent *)
     clip.addEllipse(rect());
     painter.setClipPath(clip);
     const QSize target = size() * qMax(1, int(devicePixelRatioF()));
-    const QPixmap scaled = pixmap_.scaled(target, Qt::KeepAspectRatioByExpanding,
-                                          Qt::SmoothTransformation);
+    const qint64 key = pixmap_.cacheKey();
+    if (scaledCache_.isNull() || scaledKey_ != key || scaledTarget_ != target) {
+      scaledCache_ = pixmap_.scaled(target, Qt::KeepAspectRatioByExpanding,
+                                     Qt::SmoothTransformation);
+      scaledKey_ = key;
+      scaledTarget_ = target;
+    }
+    const QPixmap &scaled = scaledCache_;
     const int x = (scaled.width() - target.width()) / 2;
     const int y = (scaled.height() - target.height()) / 2;
     painter.drawPixmap(QRectF(x / devicePixelRatioF(), y / devicePixelRatioF(),
@@ -333,14 +341,30 @@ void Spinner::setColor(const QColor &color)
 
 void Spinner::start()
 {
-  if (!timer_.isActive()) timer_.start();
+  spinning_ = true;
+  if (isVisible() && !timer_.isActive()) timer_.start();
   show();
 }
 
 void Spinner::stop()
 {
+  spinning_ = false;
   timer_.stop();
   update();
+}
+
+void Spinner::showEvent(QShowEvent *event)
+{
+  QWidget::showEvent(event);
+  if (spinning_ && !timer_.isActive()) timer_.start();
+}
+
+void Spinner::hideEvent(QHideEvent *event)
+{
+  // Don't burn 60 wakeups/sec spinning while hidden (e.g. in a closed
+  // popover/settings page); showEvent resumes the same animation phase.
+  timer_.stop();
+  QWidget::hideEvent(event);
 }
 
 void Spinner::paintEvent(QPaintEvent *)

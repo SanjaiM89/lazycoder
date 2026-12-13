@@ -67,6 +67,7 @@ private:
   class QVBoxLayout *layout_ = nullptr;
   QWidget *empty_ = nullptr;
   QHash<QString, AssistantMessage *> live_;
+  QString lastSessionSignature_;
   bool stickToBottom_ = true;
   class IconButton *jump_ = nullptr;
 };
