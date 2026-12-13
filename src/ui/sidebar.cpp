@@ -124,6 +124,9 @@ private:
 };
 
 class TaskRow : public QAbstractButton {
+  // Q_OBJECT so findChildren<TaskRow*>() works for in-place row updates
+  // (setTasks metadata path / setActiveTask) instead of full rebuilds.
+  Q_OBJECT
 public:
   explicit TaskRow(const TaskSummary &task, QWidget *parent = nullptr)
       : QAbstractButton(parent), task_(task)
@@ -135,8 +138,29 @@ public:
   }
   void setActive(bool active) { active_ = active; update(); }
   const TaskSummary &task() const { return task_; }
+  // In-place refresh when only metadata (updatedAt/title/running) changed;
+  // avoids tearing down and recreating every row widget on each update.
+  void setTask(const TaskSummary &task)
+  {
+    task_ = task;
+    setToolTip(task.title);
+    animate(task.running);
+    update();
+  }
 
 protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QAbstractButton::showEvent(event);
+    if (wantAnimate_ && timer_ && !timer_->isActive()) timer_->start();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    if (timer_) timer_->stop();
+    QAbstractButton::hideEvent(event);
+  }
+
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
@@ -188,16 +212,19 @@ protected:
 public:
   void animate(bool running)
   {
+    wantAnimate_ = running;
     if (running) {
       if (!timer_) {
         timer_ = new QTimer(this);
-        timer_->setInterval(16);
+        // 33ms at 14deg/frame keeps the same pulse rate as 16ms at 7deg
+        // with half the wakeups; only tick while the row is visible.
+        timer_->setInterval(33);
         connect(timer_, &QTimer::timeout, this, [this] {
-          angle_ = std::fmod(angle_ + 7.0, 360.0);
+          angle_ = std::fmod(angle_ + 14.0, 360.0);
           update();
         });
       }
-      if (!timer_->isActive()) timer_->start();
+      if (isVisible() && !timer_->isActive()) timer_->start();
     } else if (timer_) {
       timer_->stop();
     }
@@ -214,6 +241,7 @@ public:
 private:
   TaskSummary task_;
   bool active_ = false;
+  bool wantAnimate_ = false;
   QTimer *timer_ = nullptr;
   qreal angle_ = 0;
 };
@@ -895,6 +923,7 @@ Sidebar::~Sidebar() = default;
 
 void Sidebar::setWorkspace(const QString &path)
 {
+  const bool changed = path != workspace_;
   workspace_ = path;
   static_cast<WorkspaceRow *>(workspaceRow_)->setWorkspace(path);
   if (filesTitle_) {
@@ -903,12 +932,45 @@ void Sidebar::setWorkspace(const QString &path)
   }
   if (filesEmpty_) filesEmpty_->setVisible(path.isEmpty());
   if (fileTree_) fileTree_->setVisible(!path.isEmpty());
-  refreshFiles();
+  // refreshFiles() clears the whole tree; running it on every
+  // refreshSidebar() collapsed the user's expanded folders and churned
+  // widgets. Only (re)build when the workspace actually changed (or the
+  // tree is still empty). Expanded folders populate fresh from disk on
+  // expand, so contents stay correct.
+  if (changed || !fileTree_ || fileTree_->topLevelItemCount() == 0) refreshFiles();
 }
 
 void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
 {
+  // Structural identity ignores updatedAt: a metadata-only change (task
+  // just became active/updated) updates the existing rows in place instead
+  // of deleteLater+recreating every row, group head and sub-layout.
+  const auto sameStructure = [this, &tasks](bool withTimes) {
+    if (tasks.size() != tasks_.size()) return false;
+    for (qsizetype i = 0; i < tasks.size(); ++i) {
+      const TaskSummary &a = tasks.at(i);
+      const TaskSummary &b = tasks_.at(i);
+      if (a.id != b.id || a.title != b.title || a.mode != b.mode || a.workspace != b.workspace
+          || a.pinned != b.pinned || a.running != b.running)
+        return false;
+      if (withTimes && a.updatedAt != b.updatedAt) return false;
+    }
+    return true;
+  };
+  if (sameStructure(true)) {
+    tasks_ = tasks;
+    return;
+  }
+  const bool metadataOnly = sameStructure(false);
   tasks_ = tasks;
+  if (metadataOnly) {
+    QHash<QString, TaskRow *> byId;
+    for (TaskRow *row : findChildren<TaskRow *>()) byId.insert(row->task().id, row);
+    for (const TaskSummary &task : tasks_) {
+      if (TaskRow *row = byId.value(task.id)) row->setTask(task);
+    }
+    return;
+  }
   rebuildTasks();
 }
 
@@ -1010,8 +1072,11 @@ void Sidebar::rebuildTasks()
 
 void Sidebar::setActiveTask(const QString &id)
 {
+  if (id == activeTask_) return;
   activeTask_ = id;
-  rebuildTasks();
+  // Highlight-only change: flip the flag on existing rows in place.
+  // (Previously this rebuilt the entire task list.)
+  for (TaskRow *row : findChildren<TaskRow *>()) row->setActive(row->task().id == id);
 }
 
 void Sidebar::setAutomations(const QVector<AutomationSummary> &automations)
@@ -1086,7 +1151,10 @@ QIcon treeDotIcon()
 void Sidebar::populateFiles(QTreeWidgetItem *item, const QString &relative)
 {
   if (!item) return;
-  item->takeChildren();
+  // takeChildren() transfers ownership to the caller — deleting the taken
+  // items is required, otherwise the placeholder (and, on re-populate, the
+  // previous subtree) leaks on every expansion. Found by LeakSanitizer.
+  for (QTreeWidgetItem *child : item->takeChildren()) delete child;
   const WorkspaceService workspace(workspace_);
   for (const QString &entry : workspace.tree(relative, 800)) {
     const bool isDir = entry.endsWith(QLatin1Char('/'));
@@ -1258,3 +1326,5 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
 }
 
 } // namespace lazycoder
+
+#include "sidebar.moc"

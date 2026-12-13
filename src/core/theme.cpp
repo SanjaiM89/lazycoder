@@ -6,6 +6,9 @@
 #include <QFontDatabase>
 #include <QPalette>
 #include <QStyleHints>
+#include <QHash>
+#include <QMutex>
+#include <bit>
 
 namespace lazycoder {
 
@@ -931,23 +934,81 @@ bool uiAnimationsEnabled()
   return g_uiAnimationsEnabled;
 }
 
-static void setFractionalPixelSize(QFont &font, qreal pixelSize)
+static qreal screenDpi()
+{
+  if (const QScreen *screen = QGuiApplication::primaryScreen()) return screen->logicalDotsPerInchX();
+  return 96.0;
+}
+
+static void setFractionalPixelSize(QFont &font, qreal pixelSize, qreal dpi)
 {
   // QFont has no fractional pixel setter; go through points at the logical DPI
   // so CSS-style sizes like 12.5px land closer than integer rounding.
-  qreal dpi = 96.0;
-  if (const QScreen *screen = QGuiApplication::primaryScreen()) dpi = screen->logicalDotsPerInchX();
   font.setPointSizeF(pixelSize * g_uiFontScale * 72.0 / dpi);
+}
+
+// uiFont()/codeFont() run inside paint events and size hints all over the UI;
+// constructing a QFont (font-engine matching + screen DPI query) every call
+// was measurable churn. Fonts are immutable value objects keyed by every
+// input that affects them, so caching cannot change rendering.
+struct FontCacheKey {
+  qint64 sizeBits = 0;
+  qint64 scaleBits = 0;
+  qint64 dpiBits = 0;
+  int weight = 0;
+  bool italic = false;
+  bool mono = false;
+
+  bool operator==(const FontCacheKey &other) const
+  {
+    return sizeBits == other.sizeBits && scaleBits == other.scaleBits && dpiBits == other.dpiBits
+        && weight == other.weight && italic == other.italic && mono == other.mono;
+  }
+};
+
+static size_t qHash(const FontCacheKey &key, size_t seed = 0)
+{
+  size_t h = ::qHash(key.sizeBits, seed);
+  h ^= ::qHash(key.scaleBits, seed + 1);
+  h ^= ::qHash(key.dpiBits, seed + 2);
+  h ^= ::qHash(key.weight, seed + 3);
+  h ^= ::qHash(key.italic ? 1 : 0, seed + 4);
+  h ^= ::qHash(key.mono ? 1 : 0, seed + 5);
+  return h;
+}
+
+static QFont makeFont(bool mono, qreal pixelSize, int weight, bool italic, qreal dpi)
+{
+  FontCacheKey key;
+  key.sizeBits = qint64(std::bit_cast<quint64>(pixelSize));
+  key.scaleBits = qint64(std::bit_cast<quint64>(g_uiFontScale));
+  key.dpiBits = qint64(std::bit_cast<quint64>(dpi));
+  key.weight = weight;
+  key.italic = italic;
+  key.mono = mono;
+
+  static QHash<FontCacheKey, QFont> cache;
+  static QMutex mutex;
+  QMutexLocker lock(&mutex);
+  if (const auto it = cache.constFind(key); it != cache.constEnd()) return it.value();
+
+  QFont font(mono ? monoFamily() : sansFamily());
+  setFractionalPixelSize(font, pixelSize, dpi);
+  if (!mono) {
+    font.setWeight(QFont::Weight(weight));
+    font.setItalic(italic);
+    font.setHintingPreference(QFont::PreferFullHinting);
+  } else {
+    font.setStyleHint(QFont::Monospace);
+  }
+  if (cache.size() > 256) cache.clear();
+  cache.insert(key, font);
+  return font;
 }
 
 QFont uiFont(qreal pixelSize, int weight, bool italic)
 {
-  QFont font(sansFamily());
-  setFractionalPixelSize(font, pixelSize);
-  font.setWeight(QFont::Weight(weight));
-  font.setItalic(italic);
-  font.setHintingPreference(QFont::PreferFullHinting);
-  return font;
+  return makeFont(false, pixelSize, weight, italic, screenDpi());
 }
 
 QFont displayFont(qreal pixelSize, int weight)
@@ -960,10 +1021,7 @@ QFont displayFont(qreal pixelSize, int weight)
 
 QFont codeFont(qreal pixelSize)
 {
-  QFont font(monoFamily());
-  setFractionalPixelSize(font, pixelSize);
-  font.setStyleHint(QFont::Monospace);
-  return font;
+  return makeFont(true, pixelSize, QFont::Normal, false, screenDpi());
 }
 
 void applyApplicationPalette(const Theme &theme)

@@ -20,6 +20,7 @@
 #include <QHBoxLayout>
 #include <QScreen>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
@@ -585,6 +586,24 @@ private:
   bool canSend_ = false;
 };
 
+// Decode at (near) display size instead of full resolution: building a
+// 104px thumbnail from a pasted 4K screenshot used to decode ~33MB first.
+// QImageReader honours setScaledSize for JPEG/PNG/WebP; formats that can't
+// scale during decode simply return the full image and callers downscale.
+QImage loadImageScaled(const QByteArray &data, int maxDim)
+{
+  QBuffer buffer;
+  buffer.setData(data);
+  if (!buffer.open(QIODevice::ReadOnly)) return {};
+  QImageReader reader(&buffer);
+  const QSize size = reader.size();
+  if (size.isValid() && (size.width() > maxDim || size.height() > maxDim)) {
+    const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+    if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+  }
+  return reader.read();
+}
+
 class AttachmentChip : public QWidget {
 public:
   AttachmentChip(const QString &name, const QString &dataUrl, QWidget *parent = nullptr)
@@ -594,8 +613,9 @@ public:
     setToolTip(name);
     const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
     if (dataUrl.startsWith(QStringLiteral("data:")) && comma > 0) {
-      QImage image;
-      if (image.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) {
+      const QImage image =
+          loadImageScaled(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 48);
+      if (!image.isNull()) {
         thumbnail_ = QPixmap::fromImage(image).scaled(16, 16, Qt::KeepAspectRatioByExpanding,
                                                      Qt::SmoothTransformation);
       }
@@ -655,6 +675,11 @@ public:
     const qreal aspect = pixmap.height() > 0 ? qreal(pixmap.width()) / pixmap.height() : 1.0;
     thumbW_ = qBound(48, int(64 * aspect), 104);
     thumbH_ = 64;
+    // Retain only a display-sized copy. Storing the full-resolution pixmap
+    // kept 8-33MB per pasted screenshot alive for as long as it was attached.
+    const qreal dpr = devicePixelRatioF();
+    pixmap_ = pixmap.scaled(qMax(1, int(thumbW_ * dpr)), qMax(1, int(thumbH_ * dpr)),
+                            Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     setFixedSize(thumbW_ + 16, thumbH_ + 16);
     setToolTip(name);
     setAttribute(Qt::WA_Hover);
@@ -801,8 +826,9 @@ QWidget *makeAttachmentWidget(const QJsonObject &record, QWidget *parent)
   const QString dataUrl = record.value(QStringLiteral("dataUrl")).toString();
   const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
   if (dataUrl.startsWith(QStringLiteral("data:image/")) && comma > 0) {
-    QImage image;
-    if (image.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()))) {
+    const QImage image =
+        loadImageScaled(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 256);
+    if (!image.isNull()) {
       return new ImageAttachmentThumb(QPixmap::fromImage(image), name, parent);
     }
   }
