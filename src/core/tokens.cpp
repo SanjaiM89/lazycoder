@@ -2,6 +2,8 @@
 
 #include <QLocale>
 
+#include <cmath>
+
 namespace lazycoder {
 
 namespace {
@@ -9,7 +11,7 @@ namespace {
 qint64 countTokens(const QJsonValue &value)
 {
   const double n = value.toDouble(0.0);
-  return n > 0 ? qint64(qRound(n)) : 0;
+  return n > 0 ? qint64(std::llround(n)) : 0; // qRound() is 32-bit: counts can exceed 2^31
 }
 
 } // namespace

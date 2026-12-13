@@ -133,15 +133,26 @@ private:
   qint64 scaledKey_ = 0;
 };
 
+// macOS-style spinning indicator: twelve spokes light in turn, leaving
+// a fading trail (user-contributed design). Animates only while visible
+// and spinning (start()/stop()); follows the palette text color unless
+// setColor() overrides it.
 class Spinner : public QWidget {
   Q_OBJECT
 public:
-  explicit Spinner(QWidget *parent = nullptr);
+  enum class Size { Sm = 16, Md = 20, Lg = 32 };
+  Q_ENUM(Size)
+
+  explicit Spinner(Size size = Size::Md, QWidget *parent = nullptr);
+  Size spinnerSize() const { return size_; }
+  void setSpinnerSize(Size size);
   void setColor(const QColor &color);
   void setThickness(qreal thickness) { thickness_ = thickness; update(); }
   void start();
   void stop();
   bool isSpinning() const { return spinning_; }
+  QSize sizeHint() const override;
+  QSize minimumSizeHint() const override { return sizeHint(); }
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -149,10 +160,15 @@ protected:
   void hideEvent(QHideEvent *event) override;
 
 private:
+  static constexpr int kSpokes = 12;
+  static constexpr int kIntervalMs = 83; // 12 steps ≈ 1 revolution/second
+  static constexpr qreal kTrailFloor = 0.15;
+
+  Size size_ = Size::Md;
+  int step_ = 0;
   QTimer timer_;
   bool spinning_ = false;
-  qreal angle_ = 0;
-  qreal thickness_ = 1.8;
+  qreal thickness_ = 0; // 0 = auto from size
   QColor color_;
 };
 

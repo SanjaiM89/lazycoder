@@ -134,7 +134,13 @@ private slots:
     QVERIFY(sawText);
     QVERIFY(sawReasoning);
 
-    // Tool details carry arguments/output.
+    // Tool details carry arguments/output (built lazily on first expand).
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("Read src/lexer.cpp")) {
+        QTest::mouseClick(label, Qt::LeftButton, Qt::NoModifier, label->rect().center());
+        break;
+      }
+    }
     bool sawArgs = false;
     for (const QPlainTextEdit *edit : view.findChildren<QPlainTextEdit *>()) {
       if (edit->toPlainText().contains(QStringLiteral("src/lexer.cpp"))) sawArgs = true;

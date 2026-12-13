@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollArea>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -213,11 +214,19 @@ void SegmentedControl::leaveEvent(QEvent *event)
 }
 
 // ----------------------------------------------------------------- UsageChart
+namespace {
+constexpr qreal kChartLeft = 44;
+constexpr qreal kChartRight = 6;
+constexpr qreal kChartTop = 8;
+constexpr qreal kChartBottom = 20;
+} // namespace
+
 UsageChart::UsageChart(QWidget *parent) : QWidget(parent)
 {
   setMinimumHeight(180);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   setFixedHeight(220);
+  setMouseTracking(true);
   repaintOnThemeChange(this);
 }
 
@@ -225,6 +234,8 @@ void UsageChart::setData(const QStringList &labels, const QVector<Series> &serie
 {
   labels_ = labels;
   series_ = series;
+  if (hoverIndex_ >= labels_.size()) hoverIndex_ = -1;
+  QToolTip::hideText();
   update();
 }
 
@@ -235,10 +246,10 @@ void UsageChart::paintEvent(QPaintEvent *)
   const Theme &t = theme();
   const qreal width = this->width();
   const qreal height = this->height();
-  static const qreal left = 44;
-  static const qreal right = 6;
-  static const qreal top = 8;
-  static const qreal bottom = 20;
+  const qreal left = kChartLeft;
+  const qreal right = kChartRight;
+  const qreal top = kChartTop;
+  const qreal bottom = kChartBottom;
   const qreal innerW = width - left - right;
   const qreal innerH = height - top - bottom;
 
@@ -303,6 +314,80 @@ void UsageChart::paintEvent(QPaintEvent *)
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(line);
   }
+
+  // Hover guide (T3 UsageProviderChart): vertical line at the snapped
+  // bucket plus a dot on each series at that bucket's value.
+  if (hoverIndex_ >= 0 && hoverIndex_ < count) {
+    const qreal hx = xAt(hoverIndex_);
+    painter.setPen(QPen(t.alpha(t.textMuted, 0.6), 1));
+    painter.drawLine(QPointF(hx, top), QPointF(hx, top + innerH));
+    for (const Series &series : series_) {
+      if (hoverIndex_ >= series.values.size()) continue;
+      const QPointF point(hx, yAt(series.values[hoverIndex_]));
+      painter.setPen(QPen(t.bgElevated, 1.4));
+      painter.setBrush(series.color);
+      painter.drawEllipse(point, 3.2, 3.2);
+    }
+  }
+}
+
+QString UsageChart::hoverTipText(int index) const
+{
+  if (index < 0 || index >= labels_.size()) return {};
+  const Theme &t = theme();
+  QString rows;
+  double total = 0;
+  for (const Series &series : series_) {
+    const double value = index < series.values.size() ? series.values[index] : 0;
+    total += value;
+    rows += QStringLiteral("<tr><td><span style=\"color:%1\">&#9679;</span></td>"
+                           "<td style=\"color:%2\">%3</td>"
+                           "<td align=\"right\" style=\"color:%4\">%5</td></tr>")
+                .arg(series.color.name(), t.textMuted.name(),
+                     series.name.toHtmlEscaped(), t.textPrimary.name(),
+                     formatTokens(qint64(value)));
+  }
+  return QStringLiteral(
+             "<div style=\"color:%1\">%2</div>"
+             "<table cellspacing=\"3\" cellpadding=\"0\">%3"
+             "<tr><td></td><td style=\"color:%1\">Total</td>"
+             "<td align=\"right\"><b>%4</b></td></tr></table>")
+      .arg(t.textMuted.name(), labels_.at(index).toHtmlEscaped(), rows,
+           formatTokens(qint64(total)));
+}
+
+void UsageChart::mouseMoveEvent(QMouseEvent *event)
+{
+  QWidget::mouseMoveEvent(event);
+  const int count = int(labels_.size());
+  if (count <= 0) return;
+  const qreal innerW = width() - kChartLeft - kChartRight;
+  const qreal fraction =
+      innerW > 0 ? qBound(0.0, (event->position().x() - kChartLeft) / innerW, 1.0) : 0;
+  const int index = qBound(0, int(std::round(fraction * (count - 1))), count - 1);
+  if (index != hoverIndex_) {
+    hoverIndex_ = index;
+    update();
+  }
+  // T3 placement: beside the cursor, flipping at the plot edges.
+  const int tipW = 215;
+  const int tipH = 36 + int(series_.size()) * 21;
+  const QPoint pos = event->position().toPoint();
+  int tx = pos.x() + 14;
+  if (tx + tipW > width()) tx = pos.x() - tipW - 4;
+  int ty = pos.y() + 14;
+  if (ty + tipH > height()) ty = pos.y() - tipH - 4;
+  tx = qBound(0, tx, qMax(0, width() - tipW));
+  ty = qBound(0, ty, qMax(0, height() - tipH));
+  QToolTip::showText(mapToGlobal(QPoint(tx, ty)), hoverTipText(index), this);
+}
+
+void UsageChart::leaveEvent(QEvent *event)
+{
+  QWidget::leaveEvent(event);
+  hoverIndex_ = -1;
+  QToolTip::hideText();
+  update();
 }
 
 // ------------------------------------------------------------------- ShareBar
@@ -632,6 +717,7 @@ void UsageOverlay::rebuild()
   QVector<UsageChart::Series> series;
   for (const ProviderInfo &info : shown) {
     UsageChart::Series entry;
+    entry.name = info.label;
     entry.color = info.color;
     const QVector<qint64> values = seriesValues.value(info.kind);
     for (qint64 value : values) entry.values.append(double(value));

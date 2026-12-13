@@ -59,7 +59,7 @@ public:
   int subagentDepth = 1; // max delegation depth (0 = subagents cannot delegate; DSH/Kilo default)
   int maxLiveSubagents = 8; // per-tree cap on simultaneously running children (DSH pool)
   bool acpHost = true;
-  int maxToolRounds = 25;
+  int maxToolRounds = 100;
   int maxGoalRounds = 8;
   int goalBlockedAfterRounds = 3; // DSH blockedAfterConsecutiveRounds default
   QString agentEngine = QStringLiteral("local");
@@ -135,7 +135,29 @@ public:
   static bool createVault(const QString &file, const QString &password);
   static bool createVaultWithPrompt(const QString &file);
   static bool changeVaultPassword(const QString &file, const QString &newPassword);
-  static void lockVault(const QString &file);
+  // forgetRemembered=true (default) drops the 14-day remembered unlock,
+  // so the next load asks for the master password again.
+  static void lockVault(const QString &file, bool forgetRemembered = true);
+  // Remembered unlock: after a successful password unlock the DEK stays
+  // wrapped by a device-local key for 14 days, so launches in that
+  // window skip the prompt. Expiry (ms epoch) of the current window, or
+  // 0 when no remembered unlock is active.
+  static qint64 rememberedUnlockExpiryMs(const QString &file);
+  static void clearRememberedUnlock(const QString &file);
+  // Forgot-password reset: the DEK is also wrapped by the website login
+  // token, so proving the token (verified by the caller) lets the user
+  // set a new master password without losing stored secrets.
+  static bool vaultHasWebsiteTokenReset(const QString &file);
+  // True when `websiteToken` unwraps the vault DEK (the linked token
+  // itself, not an expired/rotated successor) — lets the forgot flow
+  // promise a lossless reset only when one is actually possible.
+  static bool vaultTokenUnwrapWorks(const QString &file, const QString &websiteToken);
+  static bool resetVaultPasswordWithWebsiteToken(const QString &file, const QString &websiteToken,
+                                                 const QString &newPassword);
+  // Permanently delete the vault + remembered-unlock files (locked-out
+  // escape hatch; stored secrets are lost, a fresh keychain can then be
+  // created).
+  static void eraseVault(const QString &file);
   // Prompt callback: (create?, title, outPassword) -> accepted. Registered
   // by the UI layer (main.cpp); without it the vault stays locked and
   // storage falls back to the legacy per-secret files.

@@ -167,6 +167,10 @@ private:
   void applyGoalData(const QString &sessionId, const QJsonObject &data, bool directHuman = true);
   void applyTodoData(const QString &sessionId, const QJsonObject &data);
   void noteToolCallRepeat(const std::shared_ptr<Turn> &turn, const ToolCall &call);
+  // Truncates a degenerate repeated-output tail from the turn's content
+  // and rendered parts (streaming text loops the tool-batch doom guard
+  // cannot see). Sets turn->textLoopDetected when it cuts anything.
+  void sanitizeTurnText(const std::shared_ptr<Turn> &turn);
   bool sessionTurnIsGoalRound(const QString &sessionId) const;
   void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
   void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);

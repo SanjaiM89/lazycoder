@@ -1,7 +1,7 @@
 // Usage collector for the dashboard. Port of qoder-rebuild/src/main/services/
 // usage.js: this app's own session usage plus locally installed agent tools
-// (Claude Code transcripts, OpenCode stats), aggregated into hourly/daily
-// series. Antigravity's SQLite usage store is not read by this build yet.
+// (Claude Code transcripts, OpenCode stats, Antigravity's per-conversation
+// SQLite/protobuf store), aggregated into hourly/daily series.
 #pragma once
 
 #include <QHash>
@@ -112,7 +112,7 @@ private:
 
   SourceInfo collectClaude(qint64 sinceMs, QVector<UsageRecord> &records) const;
   SourceInfo collectOpenCode(int days, qint64 from, qint64 to, QVector<UsageRecord> &records) const;
-  SourceInfo collectAntigravity(QVector<UsageRecord> &records) const;
+  SourceInfo collectAntigravity(qint64 from, qint64 to, QVector<UsageRecord> &records) const;
   UsageSummary aggregate(int days, qint64 from, qint64 to, const QVector<UsageRecord> &records,
                          const QVector<SourceInfo> &sources,
                          const QHash<QString, int> &providerSessions) const;

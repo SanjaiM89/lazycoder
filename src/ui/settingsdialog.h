@@ -109,6 +109,7 @@ private:
   QLabel *secretsNotice_ = nullptr;
   QPushButton *vaultButton_ = nullptr;
   QPushButton *changePasswordButton_ = nullptr;
+  QPushButton *forgetPasswordButton_ = nullptr;
   QLineEdit *secretNameEdit_ = nullptr;
   QLineEdit *secretValueEdit_ = nullptr;
   QTextEdit *mcp_ = nullptr;

@@ -81,6 +81,7 @@
 #include <QListWidget>
 #include <QTextBrowser>
 #include <QMenu>
+#include <QSystemTrayIcon>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
@@ -445,7 +446,7 @@ public:
   }
 
   void setData(const QString &connection, bool connected, const QString &workspace,
-               const QString &branch, int changes, qint64 usedTokens)
+               const QString &branch, int changes, qint64 usedTokens, int contextLimit)
   {
     connection_ = connection;
     connected_ = connected;
@@ -453,6 +454,7 @@ public:
     branch_ = branch;
     changes_ = changes;
     used_ = usedTokens;
+    contextLimit_ = contextLimit;
     update();
   }
 
@@ -475,9 +477,10 @@ protected:
     else setCursor(Qt::ArrowCursor);
     if (hover == QStringLiteral("meter")) {
       QToolTip::showText(event->globalPosition().toPoint(),
-                         QStringLiteral("Session tokens: %1 · context %2% of 200,000")
+                         QStringLiteral("Session tokens: %1 · context %2% of %3")
                              .arg(formatExactTokens(used_))
-                             .arg(int(used_ * 100 / 200000)),
+                             .arg(contextLimit_ > 0 ? int(used_ * 100 / contextLimit_) : 0)
+                             .arg(formatExactTokens(qMax(0, contextLimit_))),
                          this);
     } else {
       QToolTip::hideText();
@@ -590,7 +593,7 @@ protected:
     }
     itemHover(meterRect_, QStringLiteral("meter"));
     const qreal barX = meterRect_.left() + 6;
-    const int percent = int(qBound<qint64>(qint64(0), used_ * 100 / 200000, qint64(100)));
+    const int percent = int(qBound<qint64>(qint64(0), contextLimit_ > 0 ? used_ * 100 / contextLimit_ : 0, qint64(100)));
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.fillSecondary);
     painter.drawRoundedRect(QRectF(barX, midY - 1.5, 74, 3), 1.5, 1.5);
@@ -610,6 +613,7 @@ private:
   QString branch_;
   int changes_ = 0;
   qint64 used_ = 0;
+  int contextLimit_ = 0;
   QString hover_;
   QRectF connectionRect_, workspaceRect_, branchRect_, changesRect_, bellRect_, meterRect_;
 };
@@ -2540,6 +2544,8 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
     if (store_) store_->save(); // flush any coalesced saveSoon() writes
   });
   agent_->setModelProvider([this] { return modelConfig(); });
+  loadModelLimitsCache();
+  setupSystemTray();
   updater_ = new Updater(this);
   mcp_ = new McpManager(settings_.mcpServers, this);
   agent_->setMcpManager(mcp_);
@@ -4017,10 +4023,11 @@ void MainWindow::refreshStatus()
       used += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
     }
   }
-  strip->setData(connectionLabel, connected, workspaceName, branchText, changes, used);
+  const int displayLimit = displayContextLimit();
+  strip->setData(connectionLabel, connected, workspaceName, branchText, changes, used, displayLimit);
 
   if (contextRail_) {
-    const int percent = int(qBound<qint64>(qint64(0), used * 100 / 200000, qint64(100)));
+    const int percent = int(qBound<qint64>(qint64(0), used * 100 / qMax(1, displayLimit), qint64(100)));
     static_cast<ContextRail *>(contextRail_)->setUsage(used, percent);
   }
 }
@@ -4488,8 +4495,8 @@ void MainWindow::openContextPopover()
   qint64 used = 0;
   int messageCount = 0;
   AgentLoop::ContextBreakdown breakdown;
-  const int resolvedLimit = contextLimitForModel(sessionModelFor(settings_));
-  const qint64 limit = resolvedLimit > 0 ? resolvedLimit : 200000;
+  const bool limitResolved = contextLimitResolved();
+  const qint64 limit = displayContextLimit();
   if (session) {
     messageCount = session->messages.size();
     for (const Message &message : session->messages) {
@@ -4499,14 +4506,18 @@ void MainWindow::openContextPopover()
   }
   const int percent = int(qBound<qint64>(qint64(0), used * 100 / limit, qint64(100)));
   showAnchoredPopup(anchor, false, true,
-                    [this, used, percent, messageCount, breakdown, limit](QVBoxLayout *layout) {
+                    [this, used, percent, messageCount, breakdown, limit, limitResolved](QVBoxLayout *layout) {
     auto *titleHost = new QWidget;
     auto *titleLayout = new QHBoxLayout(titleHost);
     titleLayout->setContentsMargins(9, 5, 9, 4);
     titleLayout->addWidget(popupTitle(QStringLiteral("Context window"), titleHost));
     layout->addWidget(titleHost);
     popupDetailRow(layout, QStringLiteral("Used"), QStringLiteral("%1 tokens").arg(formatExactTokens(used)), titleHost);
-    popupDetailRow(layout, QStringLiteral("Limit"), QStringLiteral("%1 tokens").arg(formatExactTokens(limit)), titleHost);
+    popupDetailRow(layout, QStringLiteral("Limit"),
+                   QStringLiteral("%1 tokens%2")
+                       .arg(formatExactTokens(limit))
+                       .arg(limitResolved ? QString() : QStringLiteral(" (auto-compact threshold)")),
+                   titleHost);
     popupDetailRow(layout, QStringLiteral("Messages"), QString::number(messageCount), titleHost);
     // DSH token-meter breakdown (estimated, chars÷4): where the non-message
     // context goes — system prompt and tool definitions are always-on costs.
@@ -4682,7 +4693,44 @@ int MainWindow::contextLimitForModel(const QString &model) const
   if (modelLimits_.contains(bare)) return modelLimits_.value(bare);
   const QString tail = bare.section(QLatin1Char('/'), -1);
   if (modelLimits_.contains(tail)) return modelLimits_.value(tail);
+  const int hinted = contextLimitHintFromModelId(bare);
+  if (hinted > 0) return hinted;
   return 0;
+}
+
+int MainWindow::displayContextLimit() const
+{
+  const int resolved = contextLimitForModel(sessionModelFor(settings_));
+  return resolved > 0 ? resolved : autoCompactThresholdTokens(0);
+}
+
+bool MainWindow::contextLimitResolved() const
+{
+  return contextLimitForModel(sessionModelFor(settings_)) > 0;
+}
+
+void MainWindow::loadModelLimitsCache()
+{
+  QFile file(paths::userDataDir() + QStringLiteral("/model-limits.json"));
+  if (!file.open(QIODevice::ReadOnly)) return;
+  const QJsonObject limits =
+      QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("limits")).toObject();
+  for (auto it = limits.constBegin(); it != limits.constEnd(); ++it) {
+    const int value = int(it.value().toDouble());
+    if (value > 0) modelLimits_.insert(it.key(), value);
+  }
+}
+
+void MainWindow::saveModelLimitsCache()
+{
+  if (modelLimits_.isEmpty()) return;
+  QJsonObject limits;
+  for (auto it = modelLimits_.constBegin(); it != modelLimits_.constEnd(); ++it)
+    limits[it.key()] = double(it.value());
+  QFile file(paths::userDataDir() + QStringLiteral("/model-limits.json"));
+  if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    file.write(QJsonDocument(QJsonObject{{QStringLiteral("limits"), limits}})
+                   .toJson(QJsonDocument::Compact));
 }
 
 ModelConfig MainWindow::modelConfig() const
@@ -5155,9 +5203,25 @@ void MainWindow::fetchEndpointModelsFor(
           if (const QStringList levels = effortValuesFromModelObject(value.toObject()); !levels.isEmpty()) {
             endpointEfforts_.insert(id, levels);
           }
+          // OpenCode-style /models payloads carry the model's real context
+          // window; keep it for compaction thresholds and the meter
+          // instead of assuming a fixed size for every model.
+          const QJsonObject modelObj = value.toObject();
+          int limit = int(modelObj.value(QStringLiteral("limit"))
+                              .toObject()
+                              .value(QStringLiteral("context"))
+                              .toDouble());
+          if (!limit)
+            limit = int(modelObj.value(QStringLiteral("context_length")).toDouble());
+          if (!limit)
+            limit = int(modelObj.value(QStringLiteral("max_model_len")).toDouble());
+          if (!limit)
+            limit = int(modelObj.value(QStringLiteral("maxModelLen")).toDouble());
+          if (limit > 0) modelLimits_.insert(id, limit);
         }
         if (models.size() >= 80) break;
       }
+      saveModelLimitsCache();
     }
     reply->deleteLater();
     if (done) done(ok, models, message);
@@ -5183,7 +5247,12 @@ void MainWindow::fetchProviderEfforts()
     const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll(), &error);
     if (error.error != QJsonParseError::NoError || !doc.isObject()) return;
     modelEfforts_ = parseProviderEffortCatalog(doc.object());
-    modelLimits_ = parseModelContextLimits(doc.object());
+    // Merge (not replace) so endpoint-reported limits survive alongside
+    // the models.dev catalog, then persist for offline/first-turn use.
+    const QHash<QString, int> parsedLimits = parseModelContextLimits(doc.object());
+    for (auto it = parsedLimits.constBegin(); it != parsedLimits.constEnd(); ++it)
+      modelLimits_.insert(it.key(), it.value());
+    saveModelLimitsCache();
     if (home_ && home_->composer()) home_->composer()->setProviderEfforts(modelEfforts_);
     if (taskComposer_) taskComposer_->setProviderEfforts(modelEfforts_);
   });
@@ -7638,10 +7707,115 @@ void MainWindow::resizeEvent(QResizeEvent *event)
   }
 }
 
+void MainWindow::setupSystemTray()
+{
+  if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
+  tray_ = new QSystemTrayIcon(appIcon(), this);
+  tray_->setToolTip(QStringLiteral("LazyCoder"));
+  auto *menu = new QMenu(this);
+  menu->addAction(QStringLiteral("Show LazyCoder"), this, [this] {
+    showNormal();
+    raise();
+    activateWindow();
+  });
+  menu->addSeparator();
+  menu->addAction(QStringLiteral("Quit LazyCoder"), this, [this] {
+    showNormal();
+    raise();
+    activateWindow();
+    close();
+  });
+  tray_->setContextMenu(menu);
+  connect(tray_, &QSystemTrayIcon::activated, this,
+          [this](QSystemTrayIcon::ActivationReason reason) {
+            if (reason == QSystemTrayIcon::DoubleClick
+                || reason == QSystemTrayIcon::Trigger) {
+              showNormal();
+              raise();
+              activateWindow();
+            }
+          });
+  tray_->show();
+  // The window may now hide to the tray instead of quitting the app;
+  // closeEvent decides between background, stay, and quit.
+  qApp->setQuitOnLastWindowClosed(false);
+}
+
+bool MainWindow::anySessionRunning() const
+{
+  if (!agent_ || !store_) return false;
+  for (const Session &session : store_->sessions()) {
+    if (agent_->isRunning(session.id)) return true;
+  }
+  return false;
+}
+
+// Same glass treatment as the delete confirmation (confirmGlassAction),
+// with a third choice: keep working in the background tray.
+int MainWindow::confirmCloseWhileRunning()
+{
+  auto *dialog = new GlassDialog(centralWidget());
+  dialog->setTitle(QStringLiteral("Task still running"));
+  dialog->setDescription(QStringLiteral(
+      "A task is still running. Keep LazyCoder running in the background "
+      "(system tray) so it can finish, or quit the app now?"));
+  auto *cancel = new GlassButton(QStringLiteral("Cancel"), dialog);
+  auto *quit = new GlassButton(QStringLiteral("Quit app"), dialog);
+  quit->setDestructive(true);
+  auto *background = new GlassButton(QStringLiteral("Run in background"), dialog);
+  dialog->setActions({cancel, quit, background});
+  dialog->setControlled(true);
+  connect(dialog, &GlassDialog::openChangeRequested, dialog, &GlassDialog::setOpen);
+
+  int choice = 0; // Cancel / Escape / outside click: stay
+  connect(cancel, &QAbstractButton::clicked, dialog, [dialog] { dialog->setOpen(false); });
+  connect(quit, &QAbstractButton::clicked, dialog, [dialog, &choice] {
+    choice = 2;
+    dialog->setOpen(false);
+  });
+  connect(background, &QAbstractButton::clicked, dialog, [dialog, &choice] {
+    choice = 1;
+    dialog->setOpen(false);
+  });
+
+  QEventLoop loop;
+  connect(dialog, &GlassDialog::openChanged, &loop, [&loop](bool open) {
+    if (!open) QTimer::singleShot(170, &loop, &QEventLoop::quit);
+  });
+  connect(dialog, &QObject::destroyed, &loop, &QEventLoop::quit);
+  dialog->setOpen(true);
+  loop.exec();
+  dialog->deleteLater();
+  return choice;
+}
+
 void MainWindow::closeEvent(QCloseEvent *event)
 {
   saveWindowState();
   saveSettings();
+  if (!closeConfirmed_ && tray_) {
+    if (anySessionRunning()) {
+      const int choice = confirmCloseWhileRunning();
+      if (choice == 1) {
+        // Keep running in the tray; the agent loop is unaffected by the
+        // hidden window and desktop notifications report completion.
+        hide();
+        event->ignore();
+        return;
+      }
+      if (choice == 0) {
+        event->ignore();
+        return;
+      }
+      // choice == 2: quit outright below.
+    }
+    // No task running (or the user chose Quit): close the whole app.
+    closeConfirmed_ = true;
+    QMainWindow::closeEvent(event);
+    QApplication::quit();
+    event->accept();
+    return;
+  }
   QMainWindow::closeEvent(event);
 }
 
