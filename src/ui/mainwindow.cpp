@@ -33,6 +33,7 @@
 #include "ui/glasscontextmenu.h"
 #include "ui/glassdialog.h"
 #include "ui/glassbutton.h"
+#include "ui/glasspaint.h"
 #include "ui/homeview.h"
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
@@ -292,6 +293,70 @@ protected:
   }
 };
 
+// True glass popover (account-menu look): tinted glass card with the
+// shared layered shadow/rim, used by the context-window popover.
+class GlassCardPopup : public QWidget {
+public:
+  explicit GlassCardPopup(QWidget *parent = nullptr)
+      : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint)
+  {
+    setAttribute(Qt::WA_DeleteOnClose);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_NoSystemBackground);
+    layout_ = new QVBoxLayout(this);
+    layout_->setContentsMargins(kMargin + 10, kMargin + 8, kMargin + 10, kMargin + 8);
+    layout_->setSpacing(0);
+    repaintOnThemeChange(this);
+  }
+
+  QVBoxLayout *contentLayout() { return layout_; }
+
+  void showAt(const QRect &anchorGlobal, bool above)
+  {
+    layout_->invalidate();
+    layout_->activate();
+    const QSize content = layout_->sizeHint();
+    setFixedSize(content.width() + 2 * kMargin, content.height() + 2 * kMargin);
+    const QScreen *screen = QGuiApplication::screenAt(anchorGlobal.topLeft());
+    const QRect available =
+        screen ? screen->availableGeometry() : QRect(anchorGlobal.topLeft(), size());
+    int x = anchorGlobal.right() - width();
+    x = qBound(available.left(), x, available.right() - width());
+    int y = above ? anchorGlobal.top() - height() - 6 : anchorGlobal.bottom() + 6;
+    if (y < available.top())
+      y = anchorGlobal.bottom() + 6;
+    if (y + height() > available.bottom())
+      y = anchorGlobal.top() - height() - 6;
+    move(x, y);
+    show();
+    setFocus();
+    fadeIn(this, 150);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF body(kMargin, kMargin, width() - 2 * kMargin, height() - 2 * kMargin);
+    glass::paintGlass(painter, body, 16, QPixmap(), QPointF(), theme().dark, 14);
+  }
+
+  void keyPressEvent(QKeyEvent *event) override
+  {
+    if (event->key() == Qt::Key_Escape) {
+      close();
+      event->accept();
+      return;
+    }
+    QWidget::keyPressEvent(event);
+  }
+
+private:
+  static constexpr int kMargin = 18;
+  QVBoxLayout *layout_ = nullptr;
+};
+
 QWidget *showAnchoredPopupRect(const QRect &anchorRect, bool above, bool alignRight,
                                const std::function<void(QVBoxLayout *)> &build)
 {
@@ -458,6 +523,11 @@ public:
     update();
   }
 
+  QRect meterGlobalRect() const
+  {
+    return QRect(mapToGlobal(meterRect_.topLeft().toPoint()), meterRect_.size().toSize());
+  }
+
 protected:
   void mouseMoveEvent(QMouseEvent *event) override
   {
@@ -574,9 +644,10 @@ protected:
          QStringLiteral("%1 change%2").arg(changes_).arg(changes_ == 1 ? QString() : QStringLiteral("s")),
          QStringLiteral("changes"), &changesRect_);
 
-    // Right: bell, then meter (74px bar + mono token label).
+    // Right: bell, then the mono token label (click opens the context
+    // window popover; the old 74px bar is gone).
     const qreal bellW = 26;
-    const qreal meterW = 74 + 6 + metrics.horizontalAdvance(formatTokens(used_));
+    const qreal meterW = metrics.horizontalAdvance(formatTokens(used_));
     const qreal rightX = width() - 8;
     meterRect_ = QRectF(rightX - meterW - 12, midY - 9.5, meterW + 12, 19);
     bellRect_ = QRectF(meterRect_.left() - bellW - 1, midY - 9.5, bellW, 19);
@@ -592,18 +663,9 @@ protected:
       painter.drawEllipse(dot, 2.5, 2.5);
     }
     itemHover(meterRect_, QStringLiteral("meter"));
-    const qreal barX = meterRect_.left() + 6;
-    const int percent = int(qBound<qint64>(qint64(0), contextLimit_ > 0 ? used_ * 100 / contextLimit_ : 0, qint64(100)));
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.fillSecondary);
-    painter.drawRoundedRect(QRectF(barX, midY - 1.5, 74, 3), 1.5, 1.5);
-    painter.setBrush(percent >= 70 ? t.warning : t.accent);
-    if (percent > 0) {
-      painter.drawRoundedRect(QRectF(barX, midY - 1.5, 74.0 * percent / 100.0, 3), 1.5, 1.5);
-    }
     painter.setFont(codeFont(9.5));
-    painter.setPen(t.textTertiary);
-    painter.drawText(QPointF(barX + 74 + 6, midY + 3.5), formatTokens(used_));
+    painter.setPen(hover_ == QStringLiteral("meter") ? t.textPrimary : t.textTertiary);
+    painter.drawText(QPointF(meterRect_.left() + 6, midY + 3.5), formatTokens(used_));
   }
 
 private:
@@ -3036,7 +3098,10 @@ void MainWindow::buildUi()
   status->onWorkspace = [this, status] { showProjectMenu(status); };
   status->onBranch = [this, status] { showBranchInfo(); };
   status->onChanges = [this, status] { showChangesPopover(); };
-  status->onMeter = [this] { showUsage(); };
+  status->onMeter = [this] {
+    if (auto *strip = static_cast<StatusStrip *>(statusBar_))
+      openContextPopoverAt(strip->meterGlobalRect(), true);
+  };
   outer->addWidget(status);
 
   setCentralWidget(central);
@@ -4489,8 +4554,14 @@ void MainWindow::showChangesPopover()
 
 void MainWindow::openContextPopover()
 {
-  QWidget *anchor = contextRail_;
-  if (!anchor) return;
+  if (!contextRail_) return;
+  openContextPopoverAt(QRect(contextRail_->mapToGlobal(contextRail_->rect().topLeft()),
+                             contextRail_->size()),
+                       false);
+}
+
+void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
+{
   const Session *session = activeSession();
   qint64 used = 0;
   int messageCount = 0;
@@ -4505,8 +4576,9 @@ void MainWindow::openContextPopover()
     breakdown = agent_->contextBreakdown(*session);
   }
   const int percent = int(qBound<qint64>(qint64(0), used * 100 / limit, qint64(100)));
-  showAnchoredPopup(anchor, false, true,
-                    [this, used, percent, messageCount, breakdown, limit, limitResolved](QVBoxLayout *layout) {
+  auto *popup = new GlassCardPopup(this);
+  QVBoxLayout *layout = popup->contentLayout();
+  {
     auto *titleHost = new QWidget;
     auto *titleLayout = new QHBoxLayout(titleHost);
     titleLayout->setContentsMargins(9, 5, 9, 4);
@@ -4556,10 +4628,8 @@ void MainWindow::openContextPopover()
                                        compress->devicePixelRatioF())));
     compress->setText(QStringLiteral("Compress context"));
     compress->setFont(uiFont(11.5));
-    connect(compress, &QPushButton::clicked, this, [this] {
-      for (QObject *o = sender(); o; o = o->parent()) {
-        if (auto *card = dynamic_cast<PopupCard *>(o)) { card->close(); break; }
-      }
+    connect(compress, &QPushButton::clicked, this, [this, popup] {
+      popup->close();
       if (activeSessionId_.isEmpty()) return;
       if (agent_->isRunning(activeSessionId_)) {
         toast(QStringLiteral("Stop the running response before compacting this task."), true);
@@ -4573,7 +4643,8 @@ void MainWindow::openContextPopover()
     btnLayout->addWidget(compress);
     btnLayout->addStretch(1);
     layout->addWidget(btnHost);
-  });
+  }
+  popup->showAt(anchorGlobal, above);
 }
 
 void MainWindow::positionContextRail()
