@@ -44,10 +44,12 @@ private:
   void appendData(const QString &text);
   void flushOutput();
   void submitLine();
+  void setStatusRunning(bool running);
 
   QPlainTextEdit *output_ = nullptr;
   QLineEdit *input_ = nullptr;
   QLabel *cwd_ = nullptr;
+  QLabel *statusDot_ = nullptr;
   QProcess *process_ = nullptr;
   QByteArray pendingBytes_;
   QString workingDirectory_;
