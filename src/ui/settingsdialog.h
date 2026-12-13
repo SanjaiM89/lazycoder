@@ -103,7 +103,6 @@ private:
   QLineEdit *secretNameEdit_ = nullptr;
   QLineEdit *secretValueEdit_ = nullptr;
   QTextEdit *mcp_ = nullptr;
-  QLineEdit *updateUrl_ = nullptr;
   // Models tab state.
   QComboBox *preset_ = nullptr;
   QLabel *keyStateLabel_ = nullptr;

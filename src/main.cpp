@@ -32,18 +32,17 @@ int main(int argc, char *argv[])
     }
   }
     QApplication app(argc, argv);
-  QApplication::setApplicationName(QStringLiteral("Qoder"));
-  QApplication::setApplicationDisplayName(QStringLiteral("Qoder"));
+  QApplication::setApplicationName(QStringLiteral("LazyCoder"));
+  QApplication::setApplicationDisplayName(QStringLiteral("LazyCoder"));
   QApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
-  QApplication::setOrganizationName(QStringLiteral("Qoder"));
-  // Keep the lazycoder desktop entry so an installed Qoder package is not
-  // overwritten; only the visible product name changes.
+  QApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+  // Keep the lowercase lazycoder desktop entry name as the stable app id.
   QApplication::setDesktopFileName(QStringLiteral("lazycoder"));
   QApplication::setWindowIcon(lazycoder::appIcon());
   QApplication::setFont(lazycoder::uiFont(13));
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("Qoder - agent workbench for human and AI software teams"));
+  parser.setApplicationDescription(QStringLiteral("LazyCoder - agent workbench for human and AI software teams"));
   parser.addHelpOption();
   parser.addVersionOption();
   QCommandLineOption workspaceOption(
@@ -134,6 +133,9 @@ int main(int argc, char *argv[])
         docker->raise();
       }
     });
+  }
+  if (qEnvironmentVariableIsSet("LAZYCODER_OPEN_TASK_MENU")) {
+    QTimer::singleShot(1200, &window, [&window] { window.debugShowTaskMenu(); });
   }
   if (qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT_USAGE")) {
     QTimer::singleShot(400, &window, [&window] { window.openUsage(); });

@@ -324,12 +324,8 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
     tree_->setPalette(palette);
     tree_->setFont(uiFont(11.5));
   }
-  tree_->setStyleSheet(
-      QStringLiteral("QTreeWidget { border: none; outline: none; }"
-                     "QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
-                     "QTreeWidget::item:selected { background: %1; }"
-                     "QTreeWidget::branch { background: transparent; }")
-          .arg(theme().bgActive.name()));
+  // Tree/tab stylesheets are applied by applyStyles() at the end of the
+  // ctor and re-applied on theme change (they bake theme colors).
   connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *current) {
     if (!current) return;
     const QString kind = current->data(0, kKindRole).toString();
@@ -342,14 +338,7 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
 
   tabs_ = new QTabWidget(body);
   tabs_->setDocumentMode(true);
-  tabs_->setStyleSheet(
-      QStringLiteral("QTabWidget::pane { border: none; border-top: 1px solid %1; }"
-                     "QTabBar::tab { background: transparent; color: %2; padding: 5px 12px; }"
-                     "QTabBar::tab:selected { color: %3; background: %4; border-radius: 6px 6px 0 0;"
-                     " font-weight: 600; }"
-                     "QTabBar::tab:hover { color: %3; }")
-          .arg(theme().borderTertiary.name(), theme().textMuted.name(),
-               theme().textPrimary.name(), theme().bgActive.name()));
+  // Tab stylesheet applied by applyStyles() (see above).
   {
     QPalette palette = tabs_->palette();
     palette.setColor(QPalette::Window, theme().bgContainer);
@@ -448,6 +437,31 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
       emit toastRequested(error, true);
     }
   });
+
+  applyStyles();
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { applyStyles(); });
+}
+
+void DockerPanel::applyStyles()
+{
+  if (tree_) {
+    tree_->setStyleSheet(
+        QStringLiteral("QTreeWidget { border: none; outline: none; }"
+                       "QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
+                       "QTreeWidget::item:selected { background: %1; }"
+                       "QTreeWidget::branch { background: transparent; }")
+            .arg(theme().bgActive.name()));
+  }
+  if (tabs_) {
+    tabs_->setStyleSheet(
+        QStringLiteral("QTabWidget::pane { border: none; border-top: 1px solid %1; }"
+                       "QTabBar::tab { background: transparent; color: %2; padding: 5px 12px; }"
+                       "QTabBar::tab:selected { color: %3; background: %4; border-radius: 6px 6px 0 0;"
+                       " font-weight: 600; }"
+                       "QTabBar::tab:hover { color: %3; }")
+            .arg(theme().borderTertiary.name(), theme().textMuted.name(),
+                 theme().textPrimary.name(), theme().bgActive.name()));
+  }
 }
 
 void DockerPanel::setWorkspace(const QString &root)

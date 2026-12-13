@@ -25,7 +25,7 @@ private slots:
     auto *output = panel.findChild<QPlainTextEdit *>();
     QVERIFY(output != nullptr);
 
-    QTRY_VERIFY_WITH_TIMEOUT(output->toPlainText().contains(QStringLiteral("Qoder terminal —")), 8000);
+    QTRY_VERIFY_WITH_TIMEOUT(output->toPlainText().contains(QStringLiteral("LazyCoder terminal —")), 8000);
 
     panel.runCommand(QStringLiteral("echo hello-terminal-42"));
     QTRY_VERIFY_WITH_TIMEOUT(output->toPlainText().contains(QStringLiteral("hello-terminal-42")), 8000);

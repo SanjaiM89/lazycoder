@@ -242,7 +242,7 @@ private slots:
     QVERIFY(sawOpaque);
     QVERIFY(sawTransparent);
     QVERIFY(!QPixmap(QStringLiteral(":/resources/app.png")).isNull());
-    QVERIFY(!QPixmap(QStringLiteral(":/resources/qoder-mark.png")).isNull());
+    QVERIFY(!QPixmap(QStringLiteral(":/resources/mark.png")).isNull());
   }
 
   // Finished command calls render the terminal panel: chrome header with
