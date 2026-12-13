@@ -24,6 +24,7 @@ struct TaskSummary {
   qint64 updatedAt = 0;
   bool pinned = false;
   bool running = false;
+  QString parentId; // subagent parent task, empty for roots (sidebar tree nesting)
 };
 
 struct AutomationSummary {
