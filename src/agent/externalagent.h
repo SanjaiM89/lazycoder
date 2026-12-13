@@ -45,6 +45,7 @@ public:
     QString sessionId;
     QString workspace;
     QString prompt;
+    QStringList attachFiles; // OpenCode only: --file arguments (images)
     QString effort; // provider-reported reasoning effort ("auto"/empty = provider default)
     QStringList disallowedTools; // Claude only: tools the access switches deny
     bool autoApprove = false;
