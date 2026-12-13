@@ -56,6 +56,8 @@ public:
   void configure(const QString &baseUrl, const QString &apiKey, const QString &model,
                  double temperature, int maxTokens);
   void setProviderHint(const QString &hint) { providerHint_ = hint; }
+  // Stable per-session key for OpenAI prompt-cache routing (body param).
+  void setPromptCacheKey(const QString &key) { promptCacheKey_ = key; }
   void setReasoningEffort(const QString &effort) { reasoningEffort_ = effort; }
   void setStallTimeout(int milliseconds) { stallTimeout_ = milliseconds; }
 
@@ -112,6 +114,7 @@ private:
   QString apiKey_;
   QString model_;
   QString providerHint_;
+  QString promptCacheKey_;
   QString reasoningEffort_;
   double temperature_ = 0.7;
   int maxTokens_ = 4096;

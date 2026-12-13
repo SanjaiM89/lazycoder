@@ -1930,7 +1930,7 @@ void Composer::showModelPopover()
   struct RailEntry { QString id; QString icon; QString label; };
   const QVector<RailEntry> railEntries{
       {QStringLiteral("all"), QStringLiteral("grid"), QStringLiteral("All providers")},
-      {QStringLiteral("endpoint"), QStringLiteral("code"), QStringLiteral("Endpoint")},
+      {QStringLiteral("endpoint"), QStringLiteral("code"), QStringLiteral("Custom Endpoint")},
       {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent")},
       {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode")},
       {QStringLiteral("antigravity"), QStringLiteral("antigravity"), QStringLiteral("Antigravity")},
@@ -2108,7 +2108,6 @@ void Composer::showModelPopover()
     const auto addUnique = [&endpointModels](const QString &model) {
       if (!model.isEmpty() && !endpointModels.contains(model)) endpointModels.append(model);
     };
-    addUnique(endpointModel_);
     for (const QString &model : recentModels_) addUnique(model);
     for (const QString &model : endpointFetchedModels_) addUnique(model);
     // No hardcoded endpoint presets: this section shows only the user's
@@ -2118,7 +2117,7 @@ void Composer::showModelPopover()
     // marked coming soon until the hosted service launches.
     groups.append({QStringLiteral("website"), QStringLiteral("LazyChat"), QStringLiteral("Hosted models - sign in on the website"),
                    {QStringLiteral("DeepSeek V4.1 Flash"), QStringLiteral("SubQ-Savant-1.4")}});
-    groups.append({QStringLiteral("endpoint"), QStringLiteral("This endpoint"), QString(), endpointModels});
+    groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels});
     groups.append({QStringLiteral("claude"),
                    QStringLiteral("Claude Agent") + (hasClaudeKey_ ? QString() : QStringLiteral(" · key required")),
                    QString(),
@@ -2172,6 +2171,31 @@ void Composer::showModelPopover()
           note->setWordWrap(true);
           hostLayout->addWidget(note);
           listLayout->insertWidget(listLayout->count() - 1, host);
+          anyVisible = true;
+        }
+        if (group.id == QStringLiteral("endpoint") && term.isEmpty()) {
+          // Nothing user-added/recent/fetched yet: offer to add an endpoint
+          // instead of showing a bare header (or any default model).
+          auto *groupLabel =
+              pickerLabel(group.label.toUpper(), 9.5, theme().textMuted, listHost, QFont::DemiBold);
+          groupLabel->setContentsMargins(8, 4, 8, 3);
+          listLayout->insertWidget(listLayout->count() - 1, groupLabel);
+          auto *addBtn = new PickerRowButton(listHost);
+          addBtn->setFixedHeight(30);
+          auto *addLayout = new QHBoxLayout(addBtn);
+          addLayout->setContentsMargins(8, 0, 8, 0);
+          addLayout->setSpacing(8);
+          auto *plusIcon = new QLabel(addBtn);
+          plusIcon->setPixmap(
+              iconPixmap(QStringLiteral("plus"), 13, theme().accent, devicePixelRatioF()));
+          addLayout->addWidget(plusIcon);
+          addLayout->addWidget(pickerLabel(QStringLiteral("Add Endpoint"), 12, theme().accent, addBtn));
+          addLayout->addStretch(1);
+          connect(addBtn, &QAbstractButton::clicked, this, [this] {
+            hidePopovers();
+            emit modelSettingsRequested();
+          });
+          listLayout->insertWidget(listLayout->count() - 1, addBtn);
           anyVisible = true;
         }
         continue;

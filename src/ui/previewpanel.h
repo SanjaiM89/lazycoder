@@ -16,6 +16,7 @@ class QPlainTextEdit;
 class QStackedWidget;
 class QTabBar;
 class QTextEdit;
+class QVBoxLayout;
 
 namespace lazycoder {
 
@@ -79,6 +80,7 @@ private:
   void showText(const QString &text, bool mono);
   void showMarkdown(const QString &text);
   void showImage(const QString &path);
+  void showPreviewWidget(QWidget *widget);
   void showExternal(const QString &url);
 #ifdef LAZYCODER_WEBENGINE
   bool showWeb(const QString &url);
@@ -102,6 +104,8 @@ private:
   QLabel *imageView_ = nullptr;
   QWidget *externalView_ = nullptr;
   QLabel *externalLabel_ = nullptr;
+  QWidget *previewHost_ = nullptr;
+  QVBoxLayout *previewLayout_ = nullptr;
   IconButton *back_ = nullptr;
   IconButton *forward_ = nullptr;
 };

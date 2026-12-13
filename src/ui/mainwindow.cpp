@@ -2017,11 +2017,13 @@ protected:
       if (key->key() == Qt::Key_Escape) { close(); return true; }
       if (key->key() == Qt::Key_Down) {
         selected_ = qMin(selected_ + 1, int(items_.size()) - 1);
+        followSelection_ = true;
         update();
         return true;
       }
       if (key->key() == Qt::Key_Up) {
         selected_ = qMax(0, selected_ - 1);
+        followSelection_ = true;
         update();
         return true;
       }
@@ -2030,6 +2032,7 @@ protected:
       auto *wheel = static_cast<QWheelEvent *>(event);
       const int delta = wheel->angleDelta().y() != 0 ? wheel->angleDelta().y()
                                                      : wheel->pixelDelta().y();
+      followSelection_ = false; // free scroll: don't snap back to the selection
       scrollOffset_ -= delta / 2;
       update();
       return true;
@@ -2084,11 +2087,14 @@ protected:
     }
     const qreal innerH = qMax<qreal>(0, resultsH - 10);
     const qreal maxOffset = qMax<qreal>(0, contentH - innerH);
-    // Keep the selected row visible (palette.js scrollIntoView nearest).
-    for (const Entry &entry : entries) {
-      if (entry.header || entry.item != selected_) continue;
-      if (entry.y < scrollOffset_) scrollOffset_ = entry.y;
-      else if (entry.y + entry.h > scrollOffset_ + innerH) scrollOffset_ = entry.y + entry.h - innerH;
+    // Keep the selected row visible (palette.js scrollIntoView nearest),
+    // except while the user is free-scrolling with the wheel.
+    if (followSelection_) {
+      for (const Entry &entry : entries) {
+        if (entry.header || entry.item != selected_) continue;
+        if (entry.y < scrollOffset_) scrollOffset_ = entry.y;
+        else if (entry.y + entry.h > scrollOffset_ + innerH) scrollOffset_ = entry.y + entry.h - innerH;
+      }
     }
     scrollOffset_ = qBound<qreal>(0, scrollOffset_, maxOffset);
 
@@ -2173,6 +2179,16 @@ protected:
     }
     painter.restore();
 
+    // Slim scrollbar thumb when the list overflows the card.
+    if (maxOffset > 0 && contentH > 0) {
+      const qreal thumbH = qMax<qreal>(24, innerH * innerH / contentH);
+      const qreal thumbY = resultsTop + 5
+          + (scrollOffset_ / maxOffset) * qMax<qreal>(0, innerH - thumbH);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.scrollbar);
+      painter.drawRoundedRect(QRectF(card.right() - 9, thumbY, 4, thumbH), 2, 2);
+    }
+
     if (items_.isEmpty()) {
       painter.setFont(uiFont(11));
       painter.setPen(t.textTertiary);
@@ -2215,14 +2231,37 @@ protected:
 
   void mouseMoveEvent(QMouseEvent *event) override
   {
+    bool hit = false;
     for (int i = 0; i < rowRects_.size(); ++i) {
-      if (rowRects_[i].contains(event->position()) && selected_ != rowIndices_[i]) {
-        selected_ = rowIndices_[i];
-        update();
+      if (rowRects_[i].contains(event->position())) {
+        hit = true;
+        if (selected_ != rowIndices_[i]) {
+          selected_ = rowIndices_[i];
+          followSelection_ = true;
+          update();
+        }
         break;
       }
     }
+    if (hit != pointerCursor_) {
+      pointerCursor_ = hit;
+      setCursor(hit ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    }
     QWidget::mouseMoveEvent(event);
+  }
+
+  void wheelEvent(QWheelEvent *event) override
+  {
+    const int delta = event->angleDelta().y() != 0 ? event->angleDelta().y()
+                                                   : event->pixelDelta().y();
+    if (delta != 0) {
+      followSelection_ = false;
+      scrollOffset_ -= delta / 2;
+      update();
+      event->accept();
+    } else {
+      QWidget::wheelEvent(event);
+    }
   }
 
 private:
@@ -2293,6 +2332,7 @@ private:
     }
     selected_ = qBound(0, selected_, qMax(0, int(items_.size()) - 1));
     scrollOffset_ = 0;
+    followSelection_ = true;
   }
 
   void activate()
@@ -2311,6 +2351,8 @@ private:
   QVector<int> rowIndices_;
   int selected_ = 0;
   qreal scrollOffset_ = 0;
+  bool followSelection_ = true; // wheel-scrolling clears this (free scroll)
+  bool pointerCursor_ = false;
 };
 
 // app.js openQuickOpen: "Go to file" modal with a workspace file search.
@@ -4100,7 +4142,7 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
   if (root.isEmpty()) {
     openGlass({makeItem(QStringLiteral("Open project folder…"), QStringLiteral("folder-open"),
                         [this] { openProject(); })},
-              anchorRect.topLeft(), QStringLiteral("Project"));
+              QPoint(anchorRect.left() - 8, anchorRect.bottom() + 8), QStringLiteral("Project"));
     return;
   }
 
@@ -4233,7 +4275,24 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
       toggleTerminal();
   }));
 
-  openGlass(items, anchorRect.topLeft(), QStringLiteral("Project"));
+  // Open just below-left of the anchor so the menu never covers the
+  // Project row itself (glass flips upward at the bottom edge).
+  openGlass(items, QPoint(anchorRect.left() - 8, anchorRect.bottom() + 8),
+            QStringLiteral("Project"));
+}
+
+void MainWindow::signOutAndRestart()
+{
+  SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
+  settings_.signedIn = false;
+  settings_.profileName.clear();
+  settings_.profileEmail.clear();
+  settings_.profilePhotoUrl.clear();
+  saveSettings();
+  toast(QStringLiteral("Signed out - restarting to the sign-in screen"));
+  const QStringList args = QCoreApplication::arguments().mid(1);
+  QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+  QCoreApplication::quit();
 }
 
 // app.js openProfileMenu: profile header + account items. Glass version.
@@ -4283,18 +4342,8 @@ void MainWindow::showProfileMenu(QWidget *anchor)
   items.append(makeItem(QStringLiteral("Access permissions"), QStringLiteral("shield"),
                         [this] { showSettingsTab(QStringLiteral("permissions")); }));
   if (settings_.signedIn) {
-    items.append(makeItem(QStringLiteral("Sign out"), QStringLiteral("log-out"), [this] {
-      SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
-      settings_.signedIn = false;
-      settings_.profileName.clear();
-      settings_.profileEmail.clear();
-      settings_.profilePhotoUrl.clear();
-      saveSettings();
-      toast(QStringLiteral("Signed out - restarting to the sign-in screen"));
-      const QStringList args = QCoreApplication::arguments().mid(1);
-      QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
-      QCoreApplication::quit();
-    }));
+    items.append(makeItem(QStringLiteral("Sign out"), QStringLiteral("log-out"),
+                          [this] { signOutAndRestart(); }));
   } else {
     items.append(makeItem(QStringLiteral("Sign in with website…"), QStringLiteral("user"),
                           [this] {
@@ -6887,6 +6936,7 @@ void MainWindow::showSettingsTab(const QString &tab)
   connect(overlay, &SettingsDialog::resetRequested, this, [this, overlay] {
     resetAllSettings(overlay);
   });
+  connect(overlay, &SettingsDialog::signOutRequested, this, [this] { signOutAndRestart(); });
   connect(overlay, &SettingsDialog::testConnectionRequested, this,
           [this, overlay](const QString &baseUrl, const QString &key) {
             QPointer<SettingsDialog> guard(overlay);
@@ -6943,6 +6993,7 @@ void MainWindow::showSettings()
   connect(overlay, &SettingsDialog::resetRequested, this, [this, overlay] {
     resetAllSettings(overlay);
   });
+  connect(overlay, &SettingsDialog::signOutRequested, this, [this] { signOutAndRestart(); });
   connect(overlay, &SettingsDialog::testConnectionRequested, this,
           [this, overlay](const QString &baseUrl, const QString &key) {
             QPointer<SettingsDialog> guard(overlay);
