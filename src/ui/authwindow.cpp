@@ -254,6 +254,22 @@ bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QS
   return false;
 }
 
+bool decodeWebsiteTokenClaims(const QString &token, QString *email, qint64 *expiresAtSec)
+{
+  const QStringList parts = token.split(QLatin1Char('.'));
+  if (parts.size() < 2) return false;
+  QString encoded = parts.at(1);
+  while (encoded.size() % 4 != 0) encoded += QLatin1Char('=');
+  const QByteArray payload =
+      QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::Base64UrlEncoding).decoded;
+  if (payload.isEmpty()) return false;
+  const QJsonObject claims = QJsonDocument::fromJson(payload).object();
+  if (claims.isEmpty()) return false;
+  if (email) *email = claims.value(QStringLiteral("email")).toString().trimmed();
+  if (expiresAtSec) *expiresAtSec = qint64(claims.value(QStringLiteral("exp")).toDouble());
+  return true;
+}
+
 bool decodeWebsiteTokenIdentity(const QString &token, QString *name, QString *email,
                                 QString *photoUrl)
 {

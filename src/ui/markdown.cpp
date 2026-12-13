@@ -36,6 +36,7 @@ QString fenceLanguage(const QString &line)
 // resource is added and the view repaints with the real image.
 struct RemoteImageCache {
   QHash<QString, QImage> images;
+  QStringList order; // FIFO eviction order for `images`
   QSet<QString> pending;
   QNetworkAccessManager *manager = nullptr;
 };
@@ -85,6 +86,11 @@ void fetchRemoteImage(const QString &url, QTextDocument *document)
                        QImage image;
                        if (image.loadFromData(done->readAll())) {
                          store.images.insert(url, image);
+                         store.order.append(url);
+                         // Bound the cache: documents hold their own
+                         // resource copies, evicted URLs just refetch.
+                         while (store.order.size() > 64)
+                           store.images.remove(store.order.takeFirst());
                          if (guard) {
                            guard->addResource(QTextDocument::ImageResource, QUrl(url), image);
                          }

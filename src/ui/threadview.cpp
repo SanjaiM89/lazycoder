@@ -8,6 +8,7 @@
 #include "ui/widgets.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -94,6 +95,46 @@ private:
 };
 
 // Read-only markdown body that sizes itself to its document.
+// Rendered-document cache for MarkdownView: re-rendering a long chat's
+// markdown on every session switch cost hundreds of ms; documents are
+// keyed by (text, width, theme) and refcounted by their live views.
+// Eviction only drops zero-use entries (soft cap, so a visible document
+// is never deleted from under its view).
+struct MarkdownDocumentCache {
+  struct Entry {
+    QTextDocument *doc = nullptr;
+    int uses = 0;
+  };
+  QHash<quint64, Entry> entries;
+  QList<quint64> order;
+};
+
+MarkdownDocumentCache &markdownDocumentCache()
+{
+  static MarkdownDocumentCache cache;
+  return cache;
+}
+
+void evictMarkdownDocumentCache()
+{
+  auto &cache = markdownDocumentCache();
+  while (cache.entries.size() > 24) {
+    bool evicted = false;
+    for (int i = 0; i < cache.order.size(); ++i) {
+      auto it = cache.entries.find(cache.order[i]);
+      if (it != cache.entries.end() && it->uses == 0) {
+        delete it->doc;
+        cache.entries.remove(cache.order[i]);
+        cache.order.removeAt(i);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted)
+      break;
+  }
+}
+
 class MarkdownView : public QTextEdit {
 public:
   explicit MarkdownView(QWidget *parent = nullptr) : QTextEdit(parent)
@@ -116,16 +157,15 @@ public:
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF &) { syncHeight(); });
   }
 
+  ~MarkdownView() override { releaseCachedDocument(); }
+
   QString text() const { return text_; }
 
   void setMarkdown(const QString &text)
   {
     text_ = text;
     renderedWidth_ = viewport()->width();
-    document()->setTextWidth(qMax(80, viewport()->width()));
-    MarkdownRenderer renderer(theme());
-    renderer.render(document(), text);
-    syncHeight();
+    renderMarkdown();
   }
 
 protected:
@@ -136,8 +176,7 @@ protected:
     // content width changes.
     if (!text_.isEmpty() && qAbs(renderedWidth_ - viewport()->width()) > 16) {
       renderedWidth_ = viewport()->width();
-      MarkdownRenderer renderer(theme());
-      renderer.render(document(), text_);
+      renderMarkdown();
     }
     syncHeight();
   }
@@ -160,6 +199,64 @@ protected:
   }
 
 private:
+  void releaseCachedDocument()
+  {
+    if (!cachedDoc_)
+      return;
+    // Detach first: a dying view must not own (and delete) the shared doc.
+    if (document() == cachedDoc_)
+      setDocument(new QTextDocument(this));
+    auto &cache = markdownDocumentCache();
+    if (auto it = cache.entries.find(cachedKey_); it != cache.entries.end())
+      --it->uses;
+    cachedDoc_ = nullptr;
+    cachedKey_ = 0;
+  }
+
+  void renderMarkdown()
+  {
+    const int w = qMax(80, viewport()->width());
+    const bool cacheable = text_.size() > 512;
+    quint64 key = 0;
+    if (cacheable) {
+      key = qHash(text_) ^ (quint64(uint(w)) << 1) ^ qHash(theme().name);
+      auto &cache = markdownDocumentCache();
+      if (auto it = cache.entries.find(key); it != cache.entries.end()) {
+        if (cachedDoc_ != it->doc) {
+          releaseCachedDocument();
+          cachedDoc_ = it->doc;
+          cachedKey_ = key;
+          ++it->uses;
+          setDocument(it->doc);
+        }
+        syncHeight();
+        return;
+      }
+    }
+    const bool hadShared = cachedDoc_ != nullptr;
+    releaseCachedDocument();
+    QTextDocument *doc = document();
+    if (cacheable) {
+      static QObject cacheOwner;
+      doc = new QTextDocument(&cacheOwner);
+    } else if (hadShared) {
+      doc = new QTextDocument(this);
+    }
+    doc->setTextWidth(w);
+    MarkdownRenderer renderer(theme());
+    renderer.render(doc, text_);
+    if (cacheable) {
+      setDocument(doc);
+      auto &cache = markdownDocumentCache();
+      cache.entries.insert(key, {doc, 1});
+      cache.order.append(key);
+      cachedDoc_ = doc;
+      cachedKey_ = key;
+      evictMarkdownDocumentCache();
+    }
+    syncHeight();
+  }
+
   void syncHeight()
   {
     const int height = int(document()->size().height()) + 2;
@@ -167,6 +264,8 @@ private:
   }
   QString text_;
   int renderedWidth_ = 0;
+  QTextDocument *cachedDoc_ = nullptr;
+  quint64 cachedKey_ = 0;
 };
 
 // styles.css .compaction-card: border-tertiary, radius 8, bg-subtle,
@@ -1032,15 +1131,13 @@ public:
       summaryLayout->addWidget(makeStatChip(QStringLiteral("-%1").arg(stats.second),
                                             theme().danger, theme().alpha(theme().danger, 0.14), summary));
       sectionLayout->addWidget(summary);
-      auto *body = new ToolBodyView(1, section);
-      QStringList lines = unifiedDiff(before, after, 2);
-      if (lines.size() > 60) lines = lines.mid(0, 60);
-      body->setLines(lines);
-      body->hide();
-      sectionLayout->addWidget(body);
+      // Lazy: the unified diff + body view are built on first expand
+      // (togglePanels) — most cards are never expanded, and computing
+      // diffs for every edit card dominated session-switch time.
       layout->addWidget(section);
       diffSection_ = section;
-      diffBody_ = body;
+      diffBefore_ = before;
+      diffAfter_ = after;
       connect(summary, &QPushButton::clicked, this, [this] { togglePanels(); });
     }
 
@@ -1063,6 +1160,9 @@ public:
       auto *bodyLayout = new QVBoxLayout(bodyHost);
       bodyLayout->setContentsMargins(0, 0, 0, 0);
       bodyLayout->setSpacing(2);
+      // Lazy details: panels/bodies are built on first expand (see
+      // togglePanels); only the empty containers exist until then.
+      buildDetails_ = [this, bodyLayout, bodyHost, argsText, outputText, call, failed] {
       const auto addDetail = [&bodyLayout, bodyHost, &call](const QString &label, const QString &text, int mode) {
         bodyLayout->addWidget(makeTextLabel(label.toUpper(), 10, theme().textTertiary, bodyHost, QFont::DemiBold));
         auto *panel = new DetailPanel(bodyHost);
@@ -1154,6 +1254,7 @@ public:
         if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText, 2);
         if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText, 0);
       }
+      };
       bodyHost->hide();
       sectionLayout->addWidget(bodyHost);
       layout->addWidget(section);
@@ -1200,11 +1301,40 @@ protected:
   }
 
 private:
+  void ensureDiffBuilt()
+  {
+    if (diffBody_ || !diffSection_)
+      return;
+    auto *body = new ToolBodyView(1, diffSection_);
+    QStringList lines = unifiedDiff(diffBefore_, diffAfter_, 2);
+    if (lines.size() > 60)
+      lines = lines.mid(0, 60);
+    body->setLines(lines);
+    body->hide();
+    if (auto *sectionLayout = qobject_cast<QVBoxLayout *>(diffSection_->layout()))
+      sectionLayout->addWidget(body);
+    diffBody_ = body;
+  }
+
+  void ensureDetailsBuilt()
+  {
+    if (!buildDetails_)
+      return;
+    auto build = std::move(buildDetails_);
+    buildDetails_ = nullptr;
+    build();
+  }
+
   void togglePanels()
   {
     if (!diffSection_ && !detailsBody_) return;
-    const bool anyClosed = (diffBody_ && diffBody_->isHidden()) || (detailsBody_ && detailsBody_->isHidden());
+    const bool anyClosed = (diffSection_ && (!diffBody_ || diffBody_->isHidden()))
+        || (detailsBody_ && detailsBody_->isHidden());
     const bool next = anyClosed;
+    if (next) {
+      ensureDiffBuilt();
+      ensureDetailsBuilt();
+    }
     if (diffBody_) diffBody_->setVisible(next);
     if (detailsBody_) detailsBody_->setVisible(next);
     chevron_->setPixmap(iconPixmap(next ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
@@ -1219,7 +1349,10 @@ private:
   QString subagentSessionId_;
   QWidget *diffSection_ = nullptr;
   ToolBodyView *diffBody_ = nullptr;
+  QString diffBefore_;
+  QString diffAfter_;
   QWidget *detailsBody_ = nullptr;
+  std::function<void()> buildDetails_;
 };
 
 // T3 reasoning entry row: brain icon + flattened preview line when
@@ -2117,7 +2250,11 @@ public:
     worked_->setElapsed(worked);
 
     const QVector<MsgBlock> blocks = messageBlocksOf(message);
+    const bool timing = qEnvironmentVariableIsSet("LAZYCODER_DEBUG_TIMING");
+    QElapsedTimer blockTimer;
+    qint64 msTools = 0, msText = 0, msOther = 0;
     for (int bi = 0; bi < blocks.size();) {
+      if (timing) blockTimer.restart();
       const MsgBlock &block = blocks[bi];
       QWidget *node = nullptr;
       if (block.type == QStringLiteral("reasoning") || block.type == QStringLiteral("tools")) {
@@ -2152,7 +2289,18 @@ public:
         ++bi;
       }
       if (node) blocksLayout_->insertWidget(blocksLayout_->count() - 1, node);
+      if (timing) {
+        if (block.type == QStringLiteral("text"))
+          msText += blockTimer.elapsed();
+        else if (block.type == QStringLiteral("tools") || block.type == QStringLiteral("reasoning"))
+          msTools += blockTimer.elapsed();
+        else
+          msOther += blockTimer.elapsed();
+      }
     }
+    if (timing)
+      qWarning() << "setMessage blocks=" << blocks.size() << "toolsRuns=" << msTools
+                 << "ms text=" << msText << "ms other=" << msOther << "ms";
 
     // renderAssistantExtras: error card, continue, changes card; then pill.
     if (!message.error.isEmpty()) {
@@ -2552,10 +2700,25 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   if (signature == lastSessionSignature_) return;
   lastSessionSignature_ = signature;
 
+  const bool timing = qEnvironmentVariableIsSet("LAZYCODER_DEBUG_TIMING");
+  QElapsedTimer phaseTimer;
+  if (timing) phaseTimer.start();
+  // Build with layout/paint suspended: inserting N message widgets into
+  // a live layout re-polishes/re-lays-out per widget (O(N^2)-ish churn
+  // on long histories); one activation at the end is enough.
+  layout_->setEnabled(false);
+  content_->setUpdatesEnabled(false);
   clearMessages();
+  if (timing) qWarning() << "setSession clear:" << phaseTimer.elapsed() << "ms";
   for (const Message &message : session.messages) {
-    if (message.isUser()) addUserMessage(message);
-    else if (message.isAssistant()) addAssistantMessage(message);
+    if (timing) phaseTimer.restart();
+    if (message.isUser())
+      addUserMessage(message);
+    else if (message.isAssistant())
+      addAssistantMessage(message);
+    if (timing)
+      qWarning() << "setSession add" << message.role << "parts=" << message.parts.size()
+                 << "tools=" << message.toolCalls.size() << ":" << phaseTimer.elapsed() << "ms";
   }
   empty_->setVisible(session.messages.isEmpty());
   if (live) {
@@ -2571,6 +2734,8 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
     layout_->insertWidget(layout_->count() - 1, view);
     live_.insert(live->requestId, view);
   }
+  layout_->setEnabled(true);
+  content_->setUpdatesEnabled(true);
   scrollToBottom();
 }
 

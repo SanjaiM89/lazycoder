@@ -5,6 +5,7 @@
 #include "core/logger.h"
 #include "core/paths.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
@@ -193,8 +194,8 @@ void AppSettings::sanitize()
       && reasoningEffort != QStringLiteral("medium") && reasoningEffort != QStringLiteral("high")) {
     reasoningEffort = QStringLiteral("auto");
   }
-  maxGoalRounds = qBound(1, maxGoalRounds, 50);
-  maxToolRounds = qBound(1, maxToolRounds, 200);
+  maxGoalRounds = qBound(1, maxGoalRounds, 100000);
+  maxToolRounds = qBound(1, maxToolRounds, 5000);
   subagentDepth = qBound(0, subagentDepth, 5);
   maxLiveSubagents = qBound(1, maxLiveSubagents, 64);
   goalBlockedAfterRounds = qBound(1, goalBlockedAfterRounds, 50);
@@ -344,6 +345,7 @@ bool AppSettings::save(const QString &file) const
   QDir().mkpath(QFileInfo(file).absolutePath());
   QSaveFile out(file);
   if (!out.open(QIODevice::WriteOnly)) return false;
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
   out.write(QJsonDocument(raw).toJson(QJsonDocument::Indented));
   return out.commit();
 }
@@ -569,10 +571,21 @@ struct VaultState {
   QString file;
   QByteArray salt;
   int iterations = 100000;
+  QByteArray dek; // data-encryption key the content keys derive from (v2)
   QByteArray encKey;
   QByteArray macKey;
   QJsonObject cache;
 };
+
+// Constant-time byte equality for MAC checks.
+bool ctBytesEqual(const QByteArray &a, const QByteArray &b)
+{
+  if (a.size() != b.size()) return false;
+  quint8 diff = 0;
+  for (qsizetype i = 0; i < a.size(); ++i)
+    diff |= quint8(a.at(i) ^ b.at(i));
+  return diff == 0;
+}
 
 VaultState &vaultState()
 {
@@ -599,37 +612,51 @@ bool readVaultJson(const QString &file, QJsonObject *out)
   return true;
 }
 
-QByteArray vaultMac(const QByteArray &macKey, const QByteArray &salt, const QByteArray &nonce,
-                    int iterations, const QByteArray &ciphertext)
+QByteArray macWithDomain(const QByteArray &macKey, const QString &domain, const QByteArray &salt,
+                         const QByteArray &nonce, qint64 iterations, const QByteArray &data)
 {
-  QByteArray msg(QStringLiteral("LAZYVAULT1").toUtf8());
+  QByteArray msg(domain.toUtf8());
   msg += salt;
   msg += nonce;
   msg += QByteArray::number(iterations);
-  msg += ciphertext;
+  msg += data;
   return hmacSha256(macKey, msg);
 }
 
-bool writeVaultFile(const QString &file, const QJsonObject &secrets, const QByteArray &salt,
-                    int iterations, const QByteArray &encKey, const QByteArray &macKey)
+QByteArray vaultMac(const QByteArray &macKey, const QByteArray &salt, const QByteArray &nonce,
+                    int iterations, const QByteArray &ciphertext)
 {
-  const QByteArray nonce = vaultRandomBytes(12);
-  const QByteArray plain = QJsonDocument(secrets).toJson(QJsonDocument::Compact);
-  const QByteArray cipher = chacha20Crypt(encKey, nonce, 1, plain);
-  const QByteArray mac = vaultMac(macKey, salt, nonce, iterations, cipher);
-  const QJsonObject envelope{
-      {QStringLiteral("magic"), QStringLiteral("LAZYVAULT1")},
-      {QStringLiteral("iterations"), iterations},
-      {QStringLiteral("salt"), QString::fromLatin1(salt.toBase64())},
-      {QStringLiteral("nonce"), QString::fromLatin1(nonce.toBase64())},
-      {QStringLiteral("ciphertext"), QString::fromLatin1(cipher.toBase64())},
-      {QStringLiteral("mac"), QString::fromLatin1(mac.toBase64())}};
+  return macWithDomain(macKey, QStringLiteral("LAZYVAULT1"), salt, nonce, iterations, ciphertext);
+}
+
+bool writeVaultEnvelopeObject(const QString &file, const QJsonObject &envelope)
+{
   QSaveFile out(vaultPathFor(file));
   if (!out.open(QIODevice::WriteOnly))
     return false;
   out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
   const QByteArray bytes = QJsonDocument(envelope).toJson(QJsonDocument::Compact);
   return out.write(bytes) == bytes.size() && out.commit();
+}
+
+bool writeVaultFile(const QString &file, const QJsonObject &secrets, const QByteArray &salt,
+                    int iterations, const QByteArray &encKey, const QByteArray &macKey,
+                    const QJsonObject &dekObject = {})
+{
+  const QByteArray nonce = vaultRandomBytes(12);
+  const QByteArray plain = QJsonDocument(secrets).toJson(QJsonDocument::Compact);
+  const QByteArray cipher = chacha20Crypt(encKey, nonce, 1, plain);
+  const QByteArray mac = vaultMac(macKey, salt, nonce, iterations, cipher);
+  QJsonObject envelope{
+      {QStringLiteral("magic"), QStringLiteral("LAZYVAULT1")},
+      {QStringLiteral("iterations"), iterations},
+      {QStringLiteral("salt"), QString::fromLatin1(salt.toBase64())},
+      {QStringLiteral("nonce"), QString::fromLatin1(nonce.toBase64())},
+      {QStringLiteral("ciphertext"), QString::fromLatin1(cipher.toBase64())},
+      {QStringLiteral("mac"), QString::fromLatin1(mac.toBase64())}};
+  if (!dekObject.isEmpty())
+    envelope[QStringLiteral("dek")] = dekObject;
+  return writeVaultEnvelopeObject(file, envelope);
 }
 
 void deriveVaultKeys(const QString &password, const QByteArray &salt, int iterations,
@@ -640,12 +667,63 @@ void deriveVaultKeys(const QString &password, const QByteArray &salt, int iterat
   *macKey = hmacSha256(master, QByteArrayLiteral("lazy-vault-mac"));
 }
 
-bool unlockVaultWithPassword(const QString &file, const QString &password)
+// --- DEK wrapping (v2): the content keys derive from a random data key
+// that is separately wrapped by the master password and by the website
+// login token, enabling token-based password reset and remembered unlock.
+void deriveFromDek(const QByteArray &dek, QByteArray *encKey, QByteArray *macKey)
 {
-  QJsonObject envelope;
-  if (!readVaultJson(file, &envelope))
-    return false;
-  const QByteArray salt = QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
+  *encKey = hmacSha256(dek, QByteArrayLiteral("lazy-vault-enc"));
+  *macKey = hmacSha256(dek, QByteArrayLiteral("lazy-vault-mac"));
+}
+
+QJsonObject makeDekWrap(const QString &secret, const QByteArray &dek)
+{
+  const QByteArray salt = vaultRandomBytes(16);
+  const int iterations = 100000;
+  const QByteArray nonce = vaultRandomBytes(12);
+  const QByteArray kek = pbkdf2Sha256(secret.toUtf8(), salt, iterations, 32);
+  const QByteArray enc = hmacSha256(kek, QByteArrayLiteral("lazy-vault-dek-enc"));
+  const QByteArray macKey = hmacSha256(kek, QByteArrayLiteral("lazy-vault-dek-mac"));
+  const QByteArray wrapped = chacha20Crypt(enc, nonce, 1, dek);
+  const QByteArray mac = macWithDomain(macKey, QStringLiteral("LAZYVAULT-DEK"), salt, nonce,
+                                       iterations, wrapped);
+  return QJsonObject{{QStringLiteral("salt"), QString::fromLatin1(salt.toBase64())},
+                     {QStringLiteral("iterations"), iterations},
+                     {QStringLiteral("nonce"), QString::fromLatin1(nonce.toBase64())},
+                     {QStringLiteral("wrapped"), QString::fromLatin1(wrapped.toBase64())},
+                     {QStringLiteral("mac"), QString::fromLatin1(mac.toBase64())}};
+}
+
+bool unwrapDekWrap(const QJsonObject &wrap, const QString &secret, QByteArray *dek)
+{
+  if (wrap.isEmpty()) return false;
+  const QByteArray salt =
+      QByteArray::fromBase64(wrap.value(QStringLiteral("salt")).toString().toLatin1());
+  const QByteArray nonce =
+      QByteArray::fromBase64(wrap.value(QStringLiteral("nonce")).toString().toLatin1());
+  const QByteArray wrapped =
+      QByteArray::fromBase64(wrap.value(QStringLiteral("wrapped")).toString().toLatin1());
+  const QByteArray macStored =
+      QByteArray::fromBase64(wrap.value(QStringLiteral("mac")).toString().toLatin1());
+  const int iterations = wrap.value(QStringLiteral("iterations")).toInt(100000);
+  if (salt.isEmpty() || nonce.size() != 12 || wrapped.isEmpty()) return false;
+  const QByteArray kek = pbkdf2Sha256(secret.toUtf8(), salt, iterations, 32);
+  const QByteArray macKey = hmacSha256(kek, QByteArrayLiteral("lazy-vault-dek-mac"));
+  const QByteArray expected =
+      macWithDomain(macKey, QStringLiteral("LAZYVAULT-DEK"), salt, nonce, iterations, wrapped);
+  if (!ctBytesEqual(expected, macStored)) return false;
+  const QByteArray enc = hmacSha256(kek, QByteArrayLiteral("lazy-vault-dek-enc"));
+  const QByteArray plain = chacha20Crypt(enc, nonce, 1, wrapped);
+  if (plain.size() != 32) return false;
+  *dek = plain;
+  return true;
+}
+
+bool decryptVaultContents(const QJsonObject &envelope, const QByteArray &encKey,
+                          const QByteArray &macKey, QJsonObject *secrets)
+{
+  const QByteArray salt =
+      QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
   const QByteArray nonce =
       QByteArray::fromBase64(envelope.value(QStringLiteral("nonce")).toString().toLatin1());
   const QByteArray cipher =
@@ -653,27 +731,204 @@ bool unlockVaultWithPassword(const QString &file, const QString &password)
   const QByteArray macStored =
       QByteArray::fromBase64(envelope.value(QStringLiteral("mac")).toString().toLatin1());
   const int iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
-  QByteArray encKey;
-  QByteArray macKey;
-  deriveVaultKeys(password, salt, iterations, &encKey, &macKey);
   const QByteArray expected = vaultMac(macKey, salt, nonce, iterations, cipher);
-  if (expected.size() != macStored.size())
-    return false;
-  quint8 diff = 0;
-  for (qsizetype i = 0; i < expected.size(); ++i)
-    diff |= quint8(expected.at(i) ^ macStored.at(i));
-  if (diff != 0)
-    return false;
+  if (!ctBytesEqual(expected, macStored)) return false;
   const QByteArray plain = chacha20Crypt(encKey, nonce, 1, cipher);
-  const QJsonObject secrets = QJsonDocument::fromJson(plain).object();
+  *secrets = QJsonDocument::fromJson(plain).object();
+  return true;
+}
+
+void applyUnlockedVaultState(const QString &file, const QByteArray &dek,
+                             const QJsonObject &envelope, const QJsonObject &secrets)
+{
   VaultState &st = vaultState();
   st.unlocked = true;
   st.file = file;
-  st.salt = salt;
-  st.iterations = iterations;
-  st.encKey = encKey;
-  st.macKey = macKey;
+  st.dek = dek;
+  st.salt = QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
+  st.iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
+  deriveFromDek(dek, &st.encKey, &st.macKey);
   st.cache = secrets;
+}
+
+// Keep the envelope's token wrap in sync with the stored website token:
+// present (and rewrapped) while a token exists, removed on sign-out.
+void syncTokenWrap(const QString &file, const QString &websiteToken)
+{
+  VaultState &st = vaultState();
+  if (!st.unlocked || st.file != file || st.dek.isEmpty()) return;
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope)) return;
+  QJsonObject dekObject = envelope.value(QStringLiteral("dek")).toObject();
+  if (dekObject.isEmpty()) return;
+  if (websiteToken.isEmpty()) {
+    if (!dekObject.contains(QStringLiteral("token"))) return;
+    dekObject.remove(QStringLiteral("token"));
+  } else {
+    dekObject[QStringLiteral("token")] = makeDekWrap(websiteToken, st.dek);
+  }
+  envelope[QStringLiteral("dek")] = dekObject;
+  writeVaultEnvelopeObject(file, envelope);
+}
+
+// --- Remembered unlock (14 days): the DEK wrapped by a device-local key
+// file. Convenience tradeoff: anyone with access to this user profile can
+// unlock within the window; the master password is asked again after it
+// expires or on explicit Lock.
+constexpr qint64 kRememberWindowMs = 14LL * 24 * 3600 * 1000;
+
+QString rememberKeyPathFor(const QString &file)
+{
+  return QFileInfo(file).absolutePath() + QStringLiteral("/keychain-remember.key");
+}
+
+QString rememberPathFor(const QString &file)
+{
+  return QFileInfo(file).absolutePath() + QStringLiteral("/keychain-remember.json");
+}
+
+QByteArray loadDeviceKey(const QString &file, bool createIfMissing)
+{
+  const QString path = rememberKeyPathFor(file);
+  QFile handle(path);
+  if (handle.open(QIODevice::ReadOnly)) {
+    const QByteArray key = handle.readAll();
+    if (key.size() == 32) return key;
+    if (!createIfMissing) return {};
+  } else if (!createIfMissing) {
+    return {};
+  }
+  const QByteArray key = vaultRandomBytes(32);
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly)) return {};
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  if (out.write(key) != key.size() || !out.commit()) return {};
+  return key;
+}
+
+void rememberUnlock(const QString &file, const QByteArray &dek)
+{
+  if (!g_vaultPrompt || dek.size() != 32) return;
+  const QByteArray devKey = loadDeviceKey(file, true);
+  if (devKey.size() != 32) return;
+  const QByteArray nonce = vaultRandomBytes(12);
+  const QByteArray enc = hmacSha256(devKey, QByteArrayLiteral("lazy-remember-enc"));
+  const QByteArray macKey = hmacSha256(devKey, QByteArrayLiteral("lazy-remember-mac"));
+  const QByteArray wrapped = chacha20Crypt(enc, nonce, 1, dek);
+  const qint64 createdAt = QDateTime::currentMSecsSinceEpoch();
+  const QByteArray mac = macWithDomain(macKey, QStringLiteral("LAZYREMEMBER1"), {}, nonce,
+                                       createdAt, wrapped);
+  const QJsonObject obj{
+      {QStringLiteral("magic"), QStringLiteral("LAZYREMEMBER1")},
+      {QStringLiteral("createdAt"), double(createdAt)},
+      {QStringLiteral("nonce"), QString::fromLatin1(nonce.toBase64())},
+      {QStringLiteral("wrapped"), QString::fromLatin1(wrapped.toBase64())},
+      {QStringLiteral("mac"), QString::fromLatin1(mac.toBase64())}};
+  QSaveFile out(rememberPathFor(file));
+  if (!out.open(QIODevice::WriteOnly)) return;
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+  out.write(bytes);
+  out.commit();
+}
+
+QJsonObject readRememberJson(const QString &file)
+{
+  QFile handle(rememberPathFor(file));
+  if (!handle.open(QIODevice::ReadOnly)) return {};
+  const QJsonObject obj = QJsonDocument::fromJson(handle.readAll()).object();
+  if (obj.value(QStringLiteral("magic")).toString() != QLatin1String("LAZYREMEMBER1"))
+    return {};
+  return obj;
+}
+
+bool tryRememberedUnlock(const QString &file)
+{
+  const QJsonObject obj = readRememberJson(file);
+  if (obj.isEmpty()) return false;
+  const qint64 createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (createdAt <= 0 || createdAt > now || now - createdAt >= kRememberWindowMs) {
+    QFile::remove(rememberPathFor(file)); // expired (or clock-tampered): ask again
+    return false;
+  }
+  const QByteArray devKey = loadDeviceKey(file, false);
+  if (devKey.size() != 32) return false;
+  const QByteArray nonce =
+      QByteArray::fromBase64(obj.value(QStringLiteral("nonce")).toString().toLatin1());
+  const QByteArray wrapped =
+      QByteArray::fromBase64(obj.value(QStringLiteral("wrapped")).toString().toLatin1());
+  const QByteArray macStored =
+      QByteArray::fromBase64(obj.value(QStringLiteral("mac")).toString().toLatin1());
+  if (nonce.size() != 12 || wrapped.size() != 32) return false;
+  const QByteArray macKey = hmacSha256(devKey, QByteArrayLiteral("lazy-remember-mac"));
+  const QByteArray expected =
+      macWithDomain(macKey, QStringLiteral("LAZYREMEMBER1"), {}, nonce, createdAt, wrapped);
+  if (!ctBytesEqual(expected, macStored)) return false;
+  const QByteArray enc = hmacSha256(devKey, QByteArrayLiteral("lazy-remember-enc"));
+  const QByteArray dek = chacha20Crypt(enc, nonce, 1, wrapped);
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope)) return false;
+  QByteArray encKey;
+  QByteArray macKey2;
+  deriveFromDek(dek, &encKey, &macKey2);
+  QJsonObject secrets;
+  if (!decryptVaultContents(envelope, encKey, macKey2, &secrets)) return false;
+  applyUnlockedVaultState(file, dek, envelope, secrets);
+  const QString token = secrets.value(QStringLiteral("websiteToken")).toString();
+  if (!token.isEmpty()
+      && envelope.value(QStringLiteral("dek")).toObject().value(QStringLiteral("token")).toObject().isEmpty())
+    syncTokenWrap(file, token);
+  return true;
+}
+
+bool unlockVaultWithPassword(const QString &file, const QString &password)
+{
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope))
+    return false;
+  const QJsonObject dekObject = envelope.value(QStringLiteral("dek")).toObject();
+  QJsonObject secrets;
+  if (!dekObject.isEmpty()) {
+    QByteArray dek;
+    if (!unwrapDekWrap(dekObject.value(QStringLiteral("password")).toObject(), password, &dek))
+      return false;
+    QByteArray encKey;
+    QByteArray macKey;
+    deriveFromDek(dek, &encKey, &macKey);
+    if (!decryptVaultContents(envelope, encKey, macKey, &secrets))
+      return false;
+    applyUnlockedVaultState(file, dek, envelope, secrets);
+  } else {
+    // v1 envelope: keys derive straight from the password. The PBKDF2
+    // master becomes the DEK for a transparent in-place migration to v2
+    // (content keys are HMACs of it under the same labels, so the
+    // ciphertext/mac stay valid untouched).
+    const QByteArray salt =
+        QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
+    const int iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
+    QByteArray encKey;
+    QByteArray macKey;
+    deriveVaultKeys(password, salt, iterations, &encKey, &macKey);
+    if (!decryptVaultContents(envelope, encKey, macKey, &secrets))
+      return false;
+    const QByteArray dek = pbkdf2Sha256(password.toUtf8(), salt, iterations, 32);
+    QJsonObject migratedDek{{QStringLiteral("password"), makeDekWrap(password, dek)}};
+    const QString token = secrets.value(QStringLiteral("websiteToken")).toString();
+    if (!token.isEmpty())
+      migratedDek[QStringLiteral("token")] = makeDekWrap(token, dek);
+    QJsonObject migrated = envelope;
+    migrated[QStringLiteral("dek")] = migratedDek;
+    writeVaultEnvelopeObject(file, migrated);
+    envelope = migrated;
+    applyUnlockedVaultState(file, dek, envelope, secrets);
+  }
+  // Backfill the token wrap for v2 vaults created before a sign-in.
+  const QString token = secrets.value(QStringLiteral("websiteToken")).toString();
+  if (!token.isEmpty()
+      && envelope.value(QStringLiteral("dek")).toObject().value(QStringLiteral("token")).toObject().isEmpty())
+    syncTokenWrap(file, token);
+  rememberUnlock(file, vaultState().dek);
   return true;
 }
 
@@ -684,6 +939,8 @@ bool ensureVaultUnlocked(const QString &file)
     return true;
   if (!QFileInfo::exists(vaultPathFor(file)) || !g_vaultPrompt)
     return false;
+  if (tryRememberedUnlock(file))
+    return true;
   for (int attempt = 0; attempt < 3; ++attempt) {
     QString password;
     if (!g_vaultPrompt(false, QStringLiteral("Unlock app keychain"), &password))
@@ -709,21 +966,28 @@ bool createVaultWithSecrets(const QString &file, const QString &password,
 {
   if (password.isEmpty())
     return false;
+  const QByteArray dek = vaultRandomBytes(32);
   const QByteArray salt = vaultRandomBytes(16);
   const int iterations = 100000;
   QByteArray encKey;
   QByteArray macKey;
-  deriveVaultKeys(password, salt, iterations, &encKey, &macKey);
-  if (!writeVaultFile(file, secrets, salt, iterations, encKey, macKey))
+  deriveFromDek(dek, &encKey, &macKey);
+  const QJsonObject dekObject{{QStringLiteral("password"), makeDekWrap(password, dek)}};
+  if (!writeVaultFile(file, secrets, salt, iterations, encKey, macKey, dekObject))
     return false;
   VaultState &st = vaultState();
   st.unlocked = true;
   st.file = file;
   st.salt = salt;
   st.iterations = iterations;
+  st.dek = dek;
   st.encKey = encKey;
   st.macKey = macKey;
   st.cache = secrets;
+  const QString token = secrets.value(QStringLiteral("websiteToken")).toString();
+  if (!token.isEmpty())
+    syncTokenWrap(file, token);
+  rememberUnlock(file, dek);
   wipeLegacySecrets(file);
   return true;
 }
@@ -783,9 +1047,16 @@ bool SecretStore::save(const QJsonObject &secrets, const QString &file)
   if (QFileInfo::exists(vaultPathFor(file)) || (st.unlocked && st.file == file)) {
     if (!ensureVaultUnlocked(file))
       return false;
-    if (!writeVaultFile(file, secrets, st.salt, st.iterations, st.encKey, st.macKey))
+    QJsonObject dekObject;
+    {
+      QJsonObject envelope;
+      if (readVaultJson(file, &envelope))
+        dekObject = envelope.value(QStringLiteral("dek")).toObject();
+    }
+    if (!writeVaultFile(file, secrets, st.salt, st.iterations, st.encKey, st.macKey, dekObject))
       return false;
     st.cache = secrets;
+    syncTokenWrap(file, secrets.value(QStringLiteral("websiteToken")).toString());
     wipeLegacySecrets(file);
     return true;
   }
@@ -860,29 +1131,117 @@ bool SecretStore::createVaultWithPrompt(const QString &file)
 bool SecretStore::changeVaultPassword(const QString &file, const QString &newPassword)
 {
   VaultState &st = vaultState();
-  if (!st.unlocked || st.file != file || newPassword.isEmpty())
+  if (!st.unlocked || st.file != file || newPassword.isEmpty() || st.dek.isEmpty())
     return false;
-  const QByteArray salt = vaultRandomBytes(16);
-  QByteArray encKey;
-  QByteArray macKey;
-  deriveVaultKeys(newPassword, salt, st.iterations, &encKey, &macKey);
-  if (!writeVaultFile(file, st.cache, salt, st.iterations, encKey, macKey))
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope))
     return false;
-  st.salt = salt;
-  st.encKey = encKey;
-  st.macKey = macKey;
+  QJsonObject dekObject = envelope.value(QStringLiteral("dek")).toObject();
+  if (dekObject.isEmpty())
+    return false;
+  dekObject[QStringLiteral("password")] = makeDekWrap(newPassword, st.dek);
+  envelope[QStringLiteral("dek")] = dekObject;
+  if (!writeVaultEnvelopeObject(file, envelope))
+    return false;
+  rememberUnlock(file, st.dek);
   return true;
 }
 
-void SecretStore::lockVault(const QString &file)
+void SecretStore::lockVault(const QString &file, bool forgetRemembered)
 {
   VaultState &st = vaultState();
-  if (st.file != file)
-    return;
-  st.unlocked = false;
-  st.encKey.clear();
-  st.macKey.clear();
-  st.cache = QJsonObject();
+  if (st.file == file) {
+    st.unlocked = false;
+    st.dek.clear();
+    st.encKey.clear();
+    st.macKey.clear();
+    st.cache = QJsonObject();
+  }
+  if (forgetRemembered)
+    clearRememberedUnlock(file);
+}
+
+bool SecretStore::vaultHasWebsiteTokenReset(const QString &file)
+{
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope))
+    return false;
+  return !envelope.value(QStringLiteral("dek"))
+              .toObject()
+              .value(QStringLiteral("token"))
+              .toObject()
+              .isEmpty();
+}
+
+bool SecretStore::vaultTokenUnwrapWorks(const QString &file, const QString &websiteToken)
+{
+  if (websiteToken.isEmpty())
+    return false;
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope))
+    return false;
+  QByteArray dek;
+  return unwrapDekWrap(
+      envelope.value(QStringLiteral("dek")).toObject().value(QStringLiteral("token")).toObject(),
+      websiteToken, &dek);
+}
+
+bool SecretStore::resetVaultPasswordWithWebsiteToken(const QString &file,
+                                                     const QString &websiteToken,
+                                                     const QString &newPassword)
+{
+  if (websiteToken.isEmpty() || newPassword.isEmpty())
+    return false;
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope))
+    return false;
+  QJsonObject dekObject = envelope.value(QStringLiteral("dek")).toObject();
+  QByteArray dek;
+  if (!unwrapDekWrap(dekObject.value(QStringLiteral("token")).toObject(), websiteToken, &dek))
+    return false;
+  QByteArray encKey;
+  QByteArray macKey;
+  deriveFromDek(dek, &encKey, &macKey);
+  QJsonObject secrets;
+  if (!decryptVaultContents(envelope, encKey, macKey, &secrets))
+    return false;
+  dekObject[QStringLiteral("password")] = makeDekWrap(newPassword, dek);
+  envelope[QStringLiteral("dek")] = dekObject;
+  if (!writeVaultEnvelopeObject(file, envelope))
+    return false;
+  applyUnlockedVaultState(file, dek, envelope, secrets);
+  rememberUnlock(file, dek);
+  return true;
+}
+
+qint64 SecretStore::rememberedUnlockExpiryMs(const QString &file)
+{
+  const QJsonObject obj = readRememberJson(file);
+  if (obj.isEmpty())
+    return 0;
+  const qint64 createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
+  const qint64 expiry = createdAt + kRememberWindowMs;
+  return (createdAt > 0 && QDateTime::currentMSecsSinceEpoch() < expiry) ? expiry : 0;
+}
+
+void SecretStore::clearRememberedUnlock(const QString &file)
+{
+  QFile::remove(rememberPathFor(file));
+}
+
+void SecretStore::eraseVault(const QString &file)
+{
+  clearRememberedUnlock(file);
+  QFile::remove(rememberKeyPathFor(file));
+  QFile::remove(vaultPathFor(file));
+  VaultState &st = vaultState();
+  if (st.file == file) {
+    st.unlocked = false;
+    st.dek.clear();
+    st.encKey.clear();
+    st.macKey.clear();
+    st.cache = QJsonObject();
+  }
 }
 
 void SecretStore::setVaultPrompt(

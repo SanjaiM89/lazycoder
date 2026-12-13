@@ -53,6 +53,9 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings);
 // URL carries a state that differs from expectedState, rejects it.
 bool parseLoopbackAuthCallback(const QUrl &url, const QString &expectedState, QString *token);
 
+// Email + expiry claims of a website JWT (for token verification flows
+// such as the keychain password reset). False when not a decodable JWT.
+bool decodeWebsiteTokenClaims(const QString &token, QString *email, qint64 *expiresAtSec);
 // Decodes the display identity (Google name/email/profile picture) from a
 // website ID token's claims. Display only - the token itself is already
 // trusted as the user's own credential from the loopback/paste sign-in.

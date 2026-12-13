@@ -49,7 +49,7 @@ inline QPixmap blurPixmap(const QPixmap &src, qreal radius)
 // A card of glass: soft shadow, blurred backdrop (if any), tint, top sheen, bright rim.
 // `backdropPos` is where the (blurred) backdrop pixmap's top-left sits in painter coordinates.
 inline void paintGlass(QPainter &p, const QRectF &body, qreal radius, const QPixmap &backdrop,
-                       const QPointF &backdropPos, bool dark, int shadow = 14)
+                       const QPointF &backdropPos, bool dark, int shadow = 14, int fillAlpha = 0)
 {
   p.save();
   const bool hasBackdrop = !backdrop.isNull();
@@ -58,12 +58,14 @@ inline void paintGlass(QPainter &p, const QRectF &body, qreal radius, const QPix
   path.addRoundedRect(body, radius, radius);
 
   // soft layered shadow
-  const int dy = shadow * 4 / 7;
-  const int a = qMax(2, (dark ? 7 : 4) * 14 / shadow);
-  p.setPen(Qt::NoPen);
-  for (int i = shadow; i >= 1; --i) {
-    p.setBrush(QColor(0, 0, 0, a));
-    p.drawRoundedRect(body.adjusted(-i, -i + dy, i, i + dy), radius + i, radius + i);
+  if (shadow > 0) {
+    const int dy = shadow * 4 / 7;
+    const int a = qMax(2, (dark ? 7 : 4) * 14 / shadow);
+    p.setPen(Qt::NoPen);
+    for (int i = shadow; i >= 1; --i) {
+      p.setBrush(QColor(0, 0, 0, a));
+      p.drawRoundedRect(body.adjusted(-i, -i + dy, i, i + dy), radius + i, radius + i);
+    }
   }
 
   // glass body: blurred backdrop + theme tint + sheen
@@ -73,7 +75,7 @@ inline void paintGlass(QPainter &p, const QRectF &body, qreal radius, const QPix
     p.drawPixmap(backdropPos, backdrop);
   const Theme &t = theme();
   QColor tint = dark ? t.bgElevated : t.bgContainer;
-  tint.setAlpha(hasBackdrop ? 165 : (dark ? 235 : 240));
+  tint.setAlpha(fillAlpha > 0 ? fillAlpha : (hasBackdrop ? 165 : (dark ? 235 : 240)));
   p.fillPath(path, tint);
 
   QLinearGradient sheen(0, body.top(), 0, body.bottom());
