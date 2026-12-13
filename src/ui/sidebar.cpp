@@ -471,7 +471,7 @@ public:
     setFixedSize(28, 28);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
-    mark_ = QPixmap(QStringLiteral(":/resources/qoder-mark.png"));
+    mark_ = QPixmap(QStringLiteral(":/resources/mark.png"));
   }
 
 protected:

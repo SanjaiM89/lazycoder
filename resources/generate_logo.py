@@ -6,7 +6,7 @@ One parametric design, rendered to:
   loading-mark.svg    Qt-safe variant (no turbulence/mask) -> boot overlay mask
   app-icon.svg        tile variant (black rounded square) -> hicolor scalable icon
   app.png             512 tile                            -> window icon / hicolor
-  qoder-mark.png      512 transparent white mark          -> sidebar / auth brand
+  mark.png            512 transparent violet mark          -> sidebar / auth brand
   brand/*             website kit (svg, favicon, png sizes)
 
 Run: python3 resources/generate_logo.py   (requires Pillow)
@@ -68,7 +68,7 @@ def render_arcs(scale=4, with_grain=True):
     halo = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     hd = ImageDraw.Draw(halo)
     for start in (START_A, START_A - 180.0):
-        hd.polygon(poly(start, 1.12), fill=(205, 214, 224, 150))
+        hd.polygon(poly(start, 1.12), fill=(167, 139, 250, 165))
     halo = halo.filter(ImageFilter.GaussianBlur(34 * scale))
     img = Image.alpha_composite(img, halo)
 
@@ -76,7 +76,7 @@ def render_arcs(scale=4, with_grain=True):
     body = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     bd = ImageDraw.Draw(body)
     for start in (START_A, START_A - 180.0):
-        bd.polygon(poly(start), fill=(202, 212, 222, 240))
+        bd.polygon(poly(start), fill=(124, 58, 237, 245))
     body = body.filter(ImageFilter.GaussianBlur(7 * scale))
     img = Image.alpha_composite(img, body)
 
@@ -84,7 +84,7 @@ def render_arcs(scale=4, with_grain=True):
     core = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     cd = ImageDraw.Draw(core)
     for start in (START_A, START_A - 180.0):
-        cd.polygon(poly(start, 0.66), fill=(255, 255, 255, 205))
+        cd.polygon(poly(start, 0.66), fill=(237, 233, 254, 125))
     core = core.filter(ImageFilter.GaussianBlur(9 * scale))
     img = Image.alpha_composite(img, core)
 
@@ -95,7 +95,7 @@ def render_arcs(scale=4, with_grain=True):
         kx, ky = knot_point(start)
         r = 58 * scale
         kd.ellipse([kx * scale - r, ky * scale - r, kx * scale + r, ky * scale + r],
-                   fill=(255, 255, 255, 190))
+                   fill=(221, 214, 254, 115))
     knots = knots.filter(ImageFilter.GaussianBlur(18 * scale))
     img = Image.alpha_composite(img, knots)
 
@@ -116,7 +116,7 @@ def render_arcs(scale=4, with_grain=True):
 def save_tile(path, mark_rgba):
     tile = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     td = ImageDraw.Draw(tile)
-    td.rounded_rectangle([2, 2, SIZE - 3, SIZE - 3], radius=114, fill=(7, 8, 9, 255))
+    td.rounded_rectangle([2, 2, SIZE - 3, SIZE - 3], radius=114, fill=(23, 24, 28, 255))
     tile = Image.alpha_composite(tile, mark_rgba)
     tile.save(path)
     return tile
@@ -132,15 +132,15 @@ def svg_master():
   <defs>
     <radialGradient id="knotA" gradientUnits="userSpaceOnUse" cx="{ka[0]:.1f}" cy="{ka[1]:.1f}" r="210">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.38" stop-color="#edf1f5"/>
-      <stop offset="0.72" stop-color="#bcc6d0"/>
-      <stop offset="1" stop-color="#79858f"/>
+      <stop offset="0.38" stop-color="#ede9fe"/>
+      <stop offset="0.72" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#7c3aed"/>
     </radialGradient>
     <radialGradient id="knotB" gradientUnits="userSpaceOnUse" cx="{kb[0]:.1f}" cy="{kb[1]:.1f}" r="210">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.38" stop-color="#edf1f5"/>
-      <stop offset="0.72" stop-color="#bcc6d0"/>
-      <stop offset="1" stop-color="#79858f"/>
+      <stop offset="0.38" stop-color="#ede9fe"/>
+      <stop offset="0.72" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#7c3aed"/>
     </radialGradient>
     <filter id="blur26" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="34"/></filter>
     <filter id="blur14" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="18"/></filter>
@@ -152,7 +152,7 @@ def svg_master():
       <path d="{pb}" fill="#ffffff"/>
     </mask>
   </defs>
-  <g filter="url(#blur26)" opacity="0.55" fill="#cdd6e0">
+  <g filter="url(#blur26)" opacity="0.55" fill="#a78bfa">
     <path d="{pa}"/>
     <path d="{pb}"/>
   </g>
@@ -160,11 +160,11 @@ def svg_master():
     <path d="{pa}" fill="url(#knotA)"/>
     <path d="{pb}" fill="url(#knotB)"/>
   </g>
-  <g filter="url(#blur5)" opacity="0.8" fill="#ffffff">
+  <g filter="url(#blur5)" opacity="0.55" fill="#c4b5fd">
     <path d="{ca}"/>
     <path d="{cb}"/>
   </g>
-  <g filter="url(#blur14)" opacity="0.75" fill="#ffffff">
+  <g filter="url(#blur14)" opacity="0.5" fill="#ede9fe">
     <circle cx="{ka[0]:.1f}" cy="{ka[1]:.1f}" r="58"/>
     <circle cx="{kb[0]:.1f}" cy="{kb[1]:.1f}" r="58"/>
   </g>
@@ -197,12 +197,12 @@ def svg_tile():
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="LazyCoder">
   <defs>
     <radialGradient id="knotA" gradientUnits="userSpaceOnUse" cx="{ka[0]:.1f}" cy="{ka[1]:.1f}" r="210">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="0.38" stop-color="#edf1f5"/>
-      <stop offset="0.72" stop-color="#bcc6d0"/><stop offset="1" stop-color="#79858f"/>
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.38" stop-color="#ede9fe"/>
+      <stop offset="0.72" stop-color="#a78bfa"/><stop offset="1" stop-color="#7c3aed"/>
     </radialGradient>
     <radialGradient id="knotB" gradientUnits="userSpaceOnUse" cx="{kb[0]:.1f}" cy="{kb[1]:.1f}" r="210">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="0.38" stop-color="#edf1f5"/>
-      <stop offset="0.72" stop-color="#bcc6d0"/><stop offset="1" stop-color="#79858f"/>
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.38" stop-color="#ede9fe"/>
+      <stop offset="0.72" stop-color="#a78bfa"/><stop offset="1" stop-color="#7c3aed"/>
     </radialGradient>
     <filter id="blur26" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="34"/></filter>
     <filter id="blur14" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="18"/></filter>
@@ -210,12 +210,12 @@ def svg_tile():
     <filter id="blur2" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="7"/></filter>
     <clipPath id="tile"><rect x="2" y="2" width="508" height="508" rx="114"/></clipPath>
   </defs>
-  <rect x="2" y="2" width="508" height="508" rx="114" fill="#070809"/>
+  <rect x="2" y="2" width="508" height="508" rx="114" fill="#17181c"/>
   <g clip-path="url(#tile)">
-    <g filter="url(#blur26)" opacity="0.55" fill="#cdd6e0"><path d="{pa}"/><path d="{pb}"/></g>
+    <g filter="url(#blur26)" opacity="0.55" fill="#a78bfa"><path d="{pa}"/><path d="{pb}"/></g>
     <g filter="url(#blur2)"><path d="{pa}" fill="url(#knotA)"/><path d="{pb}" fill="url(#knotB)"/></g>
-    <g filter="url(#blur5)" opacity="0.8" fill="#ffffff"><path d="{ca}"/><path d="{cb}"/></g>
-    <g filter="url(#blur14)" opacity="0.75" fill="#ffffff">
+    <g filter="url(#blur5)" opacity="0.55" fill="#c4b5fd"><path d="{ca}"/><path d="{cb}"/></g>
+    <g filter="url(#blur14)" opacity="0.5" fill="#ede9fe">
       <circle cx="{ka[0]:.1f}" cy="{ka[1]:.1f}" r="58"/><circle cx="{kb[0]:.1f}" cy="{kb[1]:.1f}" r="58"/>
     </g>
   </g>
@@ -237,7 +237,7 @@ def main():
         fh.write(svg_tile())
 
     mark = render_arcs()
-    mark.save(os.path.join(HERE, "qoder-mark.png"))
+    mark.save(os.path.join(HERE, "mark.png"))
     mark.save(os.path.join(brand, "logo-512.png"))
     tile = save_tile(os.path.join(HERE, "app.png"), mark)
     tile.save(os.path.join(brand, "app-icon-512.png"))
