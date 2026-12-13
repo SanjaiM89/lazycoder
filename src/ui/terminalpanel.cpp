@@ -263,7 +263,7 @@ void TerminalPanel::startSession()
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   env.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
   env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
-  env.insert(QStringLiteral("QODER_TERMINAL"), QStringLiteral("1"));
+  env.insert(QStringLiteral("LAZYCHAT_TERMINAL"), QStringLiteral("1"));
   env.remove(QStringLiteral("ELECTRON_RUN_AS_NODE"));
 
   process_ = new QProcess(this);
@@ -324,7 +324,7 @@ void TerminalPanel::startSession()
   if (cwd_) cwd_->setText(QDir::toNativeSeparators(workingDirectory_));
   if (input_) input_->setEnabled(true);
   QTimer::singleShot(120, this, [this] {
-    if (process_) appendData(QStringLiteral("Qoder terminal — ") + workingDirectory_ + QLatin1Char('\n'));
+    if (process_) appendData(QStringLiteral("LazyCoder terminal — ") + workingDirectory_ + QLatin1Char('\n'));
   });
 }
 

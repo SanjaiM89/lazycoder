@@ -3259,7 +3259,7 @@ QString AgentLoop::systemPrompt(const Session &session) const
 {
   // chat.js systemPrompt(settings), line for line.
   QStringList lines{
-      QStringLiteral("You are Qoder, an agentic coding assistant inside a local desktop workspace."),
+      QStringLiteral("You are LazyCoder, an agentic coding assistant inside a local desktop workspace."),
       QStringLiteral("Help the user understand, modify and validate their project. Be direct and concise."),
       QStringLiteral("Use Markdown. Put code in fenced blocks with a language tag."),
       QStringLiteral("Never invent file contents. If you need project facts, call the provided tools instead of guessing."),

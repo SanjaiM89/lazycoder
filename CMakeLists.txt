@@ -53,12 +53,13 @@ qt_add_resources(lazycoder_core "assets"
   PREFIX "/"
   FILES
     resources/app.png
-    resources/qoder-mark.png
+    resources/mark.png
     resources/login-art.png
     resources/wallpaper.webp
     resources/empty-discussion.webp
     resources/loading-mark.svg
     resources/logo.svg
+    resources/github.svg
     resources/app-icon.svg
 )
 

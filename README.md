@@ -1,6 +1,6 @@
-# Qoder - native C++/Qt rewrite
+# LazyCoder - native C++/Qt rewrite
 
-This directory contains the native rewrite of the Qoder 0.6.2 desktop workspace
+This directory contains the native rewrite of the original Electron desktop workspace
 client in **C++20 and Qt 6 Widgets**. It does
 not load the Electron app, Node.js, Chromium, WebEngine or any web view: every
 window, widget, icon and animation is implemented in C++ with Qt.
@@ -63,7 +63,7 @@ implemented and tested. `FEATURE_PARITY.md` lists what is still missing (for
 example the vendor cloud agent, accounts and the extension host) - nothing is
 claimed as done unless it exists in the build.
 
-The post-login Qoder pages inside the card were never captured from the shipped
+The post-login pages inside the card were never captured from the shipped
 client because that needs a vendor account. Their content is reconstructed from
 the recovered renderer code, so only the shell around them is proven against
 the original.
