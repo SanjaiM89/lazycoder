@@ -72,79 +72,6 @@ protected:
   }
 };
 
-// Agent / Plan / Ask segmented switch.
-class ModeSwitch : public QWidget {
-public:
-  explicit ModeSwitch(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedHeight(24);
-    setCursor(Qt::PointingHandCursor);
-    setAttribute(Qt::WA_Hover);
-  }
-
-  std::function<void(const QString &)> onChanged;
-  QString mode = QStringLiteral("agent");
-  bool enabled = true;
-
-  void setMode(const QString &value)
-  {
-    mode = value;
-    updateGeometry();
-    update();
-  }
-
-  QSize sizeHint() const override
-  {
-    const QFontMetrics metrics(uiFont(10.5, QFont::Medium));
-    int width = 6;
-    for (const char *label : {"Agent", "Plan", "Ask"}) {
-      width += metrics.horizontalAdvance(QLatin1String(label)) + 14;
-    }
-    return QSize(width, 24);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.setBrush(t.bgSubtle);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
-
-    const QRectF inner = rect().adjusted(2, 2, -2, -2);
-    const qreal third = inner.width() / 3;
-    const int activeIndex = mode == QStringLiteral("plan") ? 1
-                            : mode == QStringLiteral("ask") ? 2
-                                                            : 0;
-    const QRectF active(inner.left() + activeIndex * third, inner.top(), third, inner.height());
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.setBrush(t.bgContainer);
-    painter.drawRoundedRect(active, 5, 5);
-
-    painter.setFont(uiFont(10.5, QFont::Medium));
-    const QStringList labels{QStringLiteral("Agent"), QStringLiteral("Plan"), QStringLiteral("Ask")};
-    for (int i = 0; i < labels.size(); ++i) {
-      painter.setPen(i == activeIndex ? t.textPrimary : (enabled ? t.textTertiary : t.textMuted));
-      painter.drawText(QRectF(inner.left() + i * third, inner.top(), third, inner.height()), Qt::AlignCenter,
-                       labels[i]);
-    }
-  }
-
-  void mousePressEvent(QMouseEvent *event) override
-  {
-    if (!enabled) return;
-    const qreal third = width() / 3.0;
-    const QString next = event->position().x() > 2 * third  ? QStringLiteral("ask")
-                         : event->position().x() > third ? QStringLiteral("plan")
-                                                         : QStringLiteral("agent");
-    if (next == mode) return;
-    setMode(next);
-    if (onChanged) onChanged(next);
-  }
-};
-
 class ModelChip : public QWidget {
 public:
   explicit ModelChip(QWidget *parent = nullptr) : QWidget(parent)
@@ -939,12 +866,15 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   access->onPressed = [this] { showAccessPopover(); };
   bar->addWidget(access);
 
-  auto *mode = new ModeSwitch(this);
+  auto *mode = new GlassSegmentedControl(
+      {QStringLiteral("Agent"), QStringLiteral("Plan"), QStringLiteral("Ask")}, 26, this);
   modeSwitchWidget_ = mode;
-  mode->onChanged = [this](const QString &value) {
-    mode_ = value;
-    emit modeChanged(value);
-  };
+  connect(mode, &GlassSegmentedControl::currentIndexChanged, this, [this](int index) {
+    mode_ = index == 1 ? QStringLiteral("plan")
+            : index == 2 ? QStringLiteral("ask")
+                         : QStringLiteral("agent");
+    emit modeChanged(mode_);
+  });
   bar->addWidget(mode);
 
   auto *model = new ModelChip(this);
@@ -1154,7 +1084,7 @@ void Composer::focusInput()
 void Composer::setBusy(bool busy)
 {
   busy_ = busy;
-  if (modeSwitchWidget_) static_cast<ModeSwitch *>(modeSwitchWidget_)->enabled = !busy;
+  if (modeSwitchWidget_) modeSwitchWidget_->setEnabled(!busy);
   updateSend();
   update();
 }
@@ -1167,7 +1097,12 @@ void Composer::setPlaceholder(const QString &text)
 void Composer::setMode(const QString &mode)
 {
   mode_ = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")) ? mode : QStringLiteral("agent");
-  if (modeSwitchWidget_) static_cast<ModeSwitch *>(modeSwitchWidget_)->setMode(mode_);
+  if (auto *seg = static_cast<GlassSegmentedControl *>(modeSwitchWidget_)) {
+    const int idx = mode_ == QStringLiteral("plan") ? 1
+                    : mode_ == QStringLiteral("ask") ? 2
+                                                     : 0;
+    seg->setCurrentIndex(idx, true);
+  }
 }
 
 void Composer::setModelLabel(const QString &label, bool connected)
