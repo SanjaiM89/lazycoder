@@ -120,6 +120,12 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   auto *headLayout = new QHBoxLayout(head);
   headLayout->setContentsMargins(10, 0, 6, 0);
   headLayout->setSpacing(6);
+  statusDot_ = new QLabel(QStringLiteral("●"), head);
+  statusDot_->setFont(uiFont(8));
+  statusDot_->setFixedSize(12, 12);
+  statusDot_->setAlignment(Qt::AlignCenter);
+  setStatusRunning(false);
+  headLayout->addWidget(statusDot_, 0, Qt::AlignVCenter);
   auto *glyph = new QLabel(head);
   glyph->setPixmap(iconPixmap(QStringLiteral("terminal"), 13, theme().textSecondary));
   headLayout->addWidget(glyph);
@@ -154,8 +160,22 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   headLayout->addWidget(close);
   layout->addWidget(head);
 
+  auto *headSep = new QFrame(this);
+  headSep->setFrameShape(QFrame::HLine);
+  headSep->setFixedHeight(1);
+  {
+    QPalette sepPalette = headSep->palette();
+    sepPalette.setColor(QPalette::Window, theme().borderTertiary);
+    headSep->setPalette(sepPalette);
+    headSep->setAutoFillBackground(true);
+  }
+  layout->addWidget(headSep);
+
   output_ = new QPlainTextEdit(this);
   output_->setReadOnly(true);
+  // Never take keyboard focus: clicks in the output must not steal the
+  // command input's focus (typing there would silently go nowhere).
+  output_->setFocusPolicy(Qt::NoFocus);
   output_->setFrameShape(QFrame::NoFrame);
   output_->setFont(codeFont(11));
   output_->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -167,7 +187,19 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   outputPalette.setColor(QPalette::Highlight, theme().selection);
   output_->setPalette(outputPalette);
   output_->installEventFilter(this);
+  output_->viewport()->installEventFilter(this);
   layout->addWidget(output_, 1);
+
+  auto *inputSep = new QFrame(this);
+  inputSep->setFrameShape(QFrame::HLine);
+  inputSep->setFixedHeight(1);
+  {
+    QPalette sepPalette = inputSep->palette();
+    sepPalette.setColor(QPalette::Window, theme().borderTertiary);
+    inputSep->setPalette(sepPalette);
+    inputSep->setAutoFillBackground(true);
+  }
+  layout->addWidget(inputSep);
 
   auto *inputRow = new QWidget(this);
   auto *inputLayout = new QHBoxLayout(inputRow);
@@ -184,6 +216,7 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   input_->setFont(codeFont(11));
   input_->setMaxLength(4000);
   input_->setEnabled(false);
+  input_->setPlaceholderText(QStringLiteral("Type a command and press Enter"));
   QPalette inputPalette = input_->palette();
   inputPalette.setColor(QPalette::Base, Qt::transparent);
   inputPalette.setColor(QPalette::Text, theme().textPrimary);
@@ -225,8 +258,18 @@ void TerminalPanel::ensureStarted()
   if (input_ && process_) input_->setFocus();
 }
 
+void TerminalPanel::setStatusRunning(bool running)
+{
+  if (!statusDot_)
+    return;
+  QPalette palette = statusDot_->palette();
+  palette.setColor(QPalette::WindowText, running ? theme().success : theme().textMuted);
+  statusDot_->setPalette(palette);
+}
+
 void TerminalPanel::closeSession()
 {
+  setStatusRunning(false);
   stopProcess();
   if (flushTimer_) flushTimer_->stop();
   buffer_.clear();
@@ -264,6 +307,8 @@ void TerminalPanel::startSession()
   env.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
   env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
   env.insert(QStringLiteral("LAZYCHAT_TERMINAL"), QStringLiteral("1"));
+  // PS1 is set in the shell command itself below: interactive bash
+  // ignores an exported PS1 from the environment.
   env.remove(QStringLiteral("ELECTRON_RUN_AS_NODE"));
 
   process_ = new QProcess(this);
@@ -275,11 +320,12 @@ void TerminalPanel::startSession()
   if (!script.isEmpty()) {
     process_->setProgram(script);
     process_->setArguments({QStringLiteral("-qfec"),
-                            QStringLiteral("exec /bin/bash --noprofile --norc -i"),
+                            QStringLiteral("PS1='$ ' exec /bin/bash --noprofile --norc -i"),
                             QStringLiteral("/dev/null")});
   } else {
     process_->setProgram(QStringLiteral("/bin/bash"));
-    process_->setArguments({QStringLiteral("--noprofile"), QStringLiteral("--norc"), QStringLiteral("-i")});
+    process_->setArguments({QStringLiteral("-c"),
+                            QStringLiteral("PS1='$ ' exec /bin/bash --noprofile --norc -i")});
   }
 
   const auto forward = [this](const QByteArray &bytes) {
@@ -307,6 +353,7 @@ void TerminalPanel::startSession()
     if (process_) appendData(QStringLiteral("\n[terminal error] ") + process_->errorString() + QLatin1Char('\n'));
   });
   connect(process_, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
+    setStatusRunning(false);
     if (process_) {
       process_->deleteLater();
       process_ = nullptr;
@@ -321,11 +368,10 @@ void TerminalPanel::startSession()
   });
 
   process_->start();
+  setStatusRunning(true);
   if (cwd_) cwd_->setText(QDir::toNativeSeparators(workingDirectory_));
   if (input_) input_->setEnabled(true);
-  QTimer::singleShot(120, this, [this] {
-    if (process_) appendData(QStringLiteral("LazyCoder terminal — ") + workingDirectory_ + QLatin1Char('\n'));
-  });
+  // No banner line: it used to land glued onto the shell's first prompt.
 }
 
 void TerminalPanel::writeInput(const QString &data)
@@ -398,9 +444,17 @@ void TerminalPanel::runCommand(const QString &command)
 
 bool TerminalPanel::eventFilter(QObject *watched, QEvent *event)
 {
-  if (watched == output_ && event->type() == QEvent::MouseButtonPress) {
+  if ((watched == output_ || watched == output_->viewport())
+      && event->type() == QEvent::MouseButtonPress) {
     focusInput();
     return false;
+  }
+  if (watched == output_ && event->type() == QEvent::KeyPress && input_) {
+    // Keys aimed at the read-only output (e.g. after a programmatic
+    // focus) belong to the command input.
+    focusInput();
+    QCoreApplication::sendEvent(input_, event);
+    return true;
   }
   if (watched != input_ || event->type() != QEvent::KeyPress) {
     return QWidget::eventFilter(watched, event);
