@@ -562,16 +562,9 @@ protected:
     }
     if (!hover.isEmpty()) setCursor(Qt::PointingHandCursor);
     else setCursor(Qt::ArrowCursor);
-    if (hover == QStringLiteral("meter")) {
-      QToolTip::showText(event->globalPosition().toPoint(),
-                         QStringLiteral("Session tokens: %1 · context %2% of %3")
-                             .arg(formatExactTokens(used_))
-                             .arg(contextLimit_ > 0 ? int(used_ * 100 / contextLimit_) : 0)
-                             .arg(formatExactTokens(qMax(0, contextLimit_))),
-                         this);
-    } else {
-      QToolTip::hideText();
-    }
+    // No tooltip on the meter: the click popover carries the details,
+    // and the hover text was just noise at the screen edge.
+    QToolTip::hideText();
     QWidget::mouseMoveEvent(event);
   }
 
@@ -690,16 +683,16 @@ protected:
     const qreal anim = meterHover_;
     if (anim > 0.01) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.bgHover, anim));
-      painter.drawRoundedRect(meterRect_.adjusted(0, -2 - 2 * anim, -1, 2 + 2 * anim), 6, 6);
+      painter.setBrush(t.alpha(t.bgHover, anim * 0.35));
+      painter.drawRoundedRect(meterRect_.adjusted(0, -2 - 1 * anim, -1, 2 + 1 * anim), 6, 6);
     }
     const qreal barX = meterRect_.left() + 6;
-    const qreal barH = 3 + 2 * anim;
+    const qreal barH = 3 + 1 * anim;
     const int percent = int(qBound<qint64>(qint64(0),
                                            contextLimit_ > 0 ? used_ * 100 / contextLimit_ : 0,
                                            qint64(100)));
     painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.fillSecondary, 0.55 + 0.45 * anim));
+    painter.setBrush(t.alpha(t.fillSecondary, 0.55 + 0.2 * anim));
     painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74, barH), barH / 2, barH / 2);
     painter.setBrush(percent >= 70 ? t.warning : t.accent);
     if (percent > 0) {
@@ -707,10 +700,11 @@ protected:
                               barH / 2, barH / 2);
     }
     painter.setFont(codeFont(9.5));
+    const qreal textBlend = anim * 0.45;
     const QColor textCol(
-        int(t.textTertiary.red() + (t.textPrimary.red() - t.textTertiary.red()) * anim),
-        int(t.textTertiary.green() + (t.textPrimary.green() - t.textTertiary.green()) * anim),
-        int(t.textTertiary.blue() + (t.textPrimary.blue() - t.textTertiary.blue()) * anim));
+        int(t.textTertiary.red() + (t.textPrimary.red() - t.textTertiary.red()) * textBlend),
+        int(t.textTertiary.green() + (t.textPrimary.green() - t.textTertiary.green()) * textBlend),
+        int(t.textTertiary.blue() + (t.textPrimary.blue() - t.textTertiary.blue()) * textBlend));
     painter.setPen(textCol);
     painter.drawText(QPointF(barX + 74 + 6, midY + 3.5), formatTokens(used_));
   }
