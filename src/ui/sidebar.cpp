@@ -139,6 +139,16 @@ public:
     setToolTip(task.title);
   }
   void setActive(bool active) { active_ = active; update(); }
+  // Tree nesting (reference-style): depth indents the row and draws
+  // elbow connectors; ancestors_[level] = that ancestor has a next
+  // sibling (its guide line continues below this row).
+  void setTree(int depth, const QVector<bool> &ancestors, bool hasNextSibling)
+  {
+    depth_ = depth;
+    ancestors_ = ancestors;
+    hasNextSibling_ = hasNextSibling;
+    update();
+  }
   const TaskSummary &task() const { return task_; }
   // In-place refresh when only metadata (updatedAt/title/running) changed;
   // avoids tearing down and recreating every row widget on each update.
@@ -177,13 +187,29 @@ protected:
       painter.setBrush(t.bgHover);
       painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
     }
+    const int indent = depth_ * 18;
+    if (depth_ > 0) {
+      painter.setPen(QPen(t.alpha(t.textMuted, 0.55), 1));
+      for (int lvl = 1; lvl < depth_; ++lvl) {
+        if (lvl - 1 < ancestors_.size() && ancestors_[lvl - 1]) {
+          const qreal gx = 10 + (lvl - 1) * 18;
+          painter.drawLine(QPointF(gx, 0), QPointF(gx, height()));
+        }
+      }
+      const qreal gx = 10 + (depth_ - 1) * 18;
+      const qreal midY = height() / 2.0;
+      painter.drawLine(QPointF(gx, 0), QPointF(gx, hasNextSibling_ ? height() : midY));
+      painter.drawLine(QPointF(gx, midY), QPointF(gx + 8, midY));
+    }
     paintIcon(painter, task_.pinned ? QStringLiteral("pin") : QStringLiteral("chat"),
-              QRectF(7, 11, 16, 16), active_ ? t.primary : t.textTertiary);
-    paintText(painter, QRectF(31, 3, width() - 66, 17), task_.title, uiFont(11.5), t.textPrimary);
+              QRectF(7 + indent, 11, 16, 16), active_ ? t.primary : t.textTertiary);
+    paintText(painter, QRectF(31 + indent, 3, width() - 66 - indent, 17), task_.title,
+              uiFont(11.5), t.textPrimary);
 
     const QString meta = relativeTime(task_.updatedAt) + QStringLiteral(" · ")
         + (task_.mode == QStringLiteral("ask") ? QStringLiteral("Ask") : QStringLiteral("Agent"));
-    paintText(painter, QRectF(31, 19, width() - 66, 14), meta, uiFont(9), t.textMuted);
+    paintText(painter, QRectF(31 + indent, 19, width() - 66 - indent, 14), meta, uiFont(9),
+              t.textMuted);
 
     if (task_.running) {
       // .task-live: 6px primary dot with soft halo, pulsing.
@@ -243,6 +269,9 @@ public:
 private:
   TaskSummary task_;
   bool active_ = false;
+  int depth_ = 0;
+  QVector<bool> ancestors_;
+  bool hasNextSibling_ = false;
   bool wantAnimate_ = false;
   QTimer *timer_ = nullptr;
   qreal angle_ = 0;
@@ -994,7 +1023,7 @@ void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
       const TaskSummary &a = tasks.at(i);
       const TaskSummary &b = tasks_.at(i);
       if (a.id != b.id || a.title != b.title || a.mode != b.mode || a.workspace != b.workspace
-          || a.pinned != b.pinned || a.running != b.running)
+          || a.pinned != b.pinned || a.running != b.running || a.parentId != b.parentId)
         return false;
       if (withTimes && a.updatedAt != b.updatedAt) return false;
     }
@@ -1103,11 +1132,43 @@ void Sidebar::rebuildTasks()
     if (collapsed) continue;
     auto *chatsHost = new QWidget(taskHost);
     auto *chatsLayout = new QVBoxLayout(chatsHost);
-    chatsLayout->setContentsMargins(7, 0, 0, 0);
-    chatsLayout->setSpacing(1);
-    for (int i = 0; i < visibleCount; ++i) {
-      chatsLayout->addWidget(makeRow(sessions[i], chatsHost));
+    chatsLayout->setContentsMargins(7, 2, 0, 2);
+    chatsLayout->setSpacing(4);
+    // Nest child tasks (subagents) under their parents with elbow
+    // connectors, reference-style; roots keep store order, children
+    // follow their parent. Unreachable rows (cycles) fall back to roots.
+    QSet<QString> inGroup;
+    for (const TaskSummary &task : sessions)
+      inGroup.insert(task.id);
+    QHash<QString, QVector<TaskSummary>> childMap;
+    QVector<TaskSummary> roots;
+    for (const TaskSummary &task : sessions) {
+      if (!task.parentId.isEmpty() && task.parentId != task.id && inGroup.contains(task.parentId))
+        childMap[task.parentId].append(task);
+      else
+        roots.append(task);
     }
+    QSet<QString> emittedIds;
+    int emitted = 0;
+    const std::function<void(const TaskSummary &, int, const QVector<bool> &, bool)> emitRow =
+        [&](const TaskSummary &task, int depth, const QVector<bool> &ancestors, bool hasNext) {
+          if (emitted >= visibleCount || emittedIds.contains(task.id))
+            return;
+          emittedIds.insert(task.id);
+          auto *row = makeRow(task, chatsHost);
+          row->setTree(depth, ancestors, hasNext);
+          chatsLayout->addWidget(row);
+          ++emitted;
+          const QVector<TaskSummary> kids = childMap.value(task.id);
+          QVector<bool> childAncestors = ancestors;
+          childAncestors.append(hasNext);
+          for (int i = 0; i < kids.size(); ++i)
+            emitRow(kids[i], depth + 1, childAncestors, i + 1 < kids.size());
+        };
+    for (int i = 0; i < roots.size(); ++i)
+      emitRow(roots[i], 0, {}, i + 1 < roots.size());
+    for (const TaskSummary &task : sessions)
+      emitRow(task, 0, {}, false); // cycle leftovers surface as roots
     taskLayout->addWidget(chatsHost);
   }
   tasksEmpty_->setVisible(tasks_.isEmpty());
