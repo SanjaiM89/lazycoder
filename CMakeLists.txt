@@ -43,6 +43,16 @@ if(LAZYCODER_WEBENGINE_FOUND)
   target_link_libraries(lazycoder_core PUBLIC Qt6::WebEngineWidgets)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_WEBENGINE=1)
 endif()
+
+# Optional zlib for Office (docx/xlsx/pptx) preview extraction. Absent ->
+# those kinds fall back to the generic preview card.
+find_package(ZLIB QUIET)
+set(LAZYCODER_ZIP_SUPPORT OFF)
+if(ZLIB_FOUND)
+  set(LAZYCODER_ZIP_SUPPORT ON)
+  target_link_libraries(lazycoder_core PUBLIC ZLIB::ZLIB)
+  target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_ZIP_SUPPORT=1)
+endif()
 target_compile_options(lazycoder_core PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(lazycoder_core PUBLIC
   LAZYCODER_VERSION="${PROJECT_VERSION}"
@@ -120,6 +130,12 @@ foreach(qtlib ${_bundle_qtlibs})
             RENAME "lib${qtlib}.so.6")
   endif()
 endforeach()
+if(LAZYCODER_ZIP_SUPPORT AND ZLIB_FOUND)
+  list(GET ZLIB_LIBRARIES 0 _zlib_lib)
+  file(REAL_PATH "${_zlib_lib}" _zlib_real)
+  install(FILES "${_zlib_real}" DESTINATION ${LAZYCODER_BUNDLE_LIBDIR}
+          RENAME "libz.so.1")
+endif()
 execute_process(COMMAND qtpaths6 --plugin-dir
                 OUTPUT_VARIABLE _qt_plugin_dir
                 OUTPUT_STRIP_TRAILING_WHITESPACE)

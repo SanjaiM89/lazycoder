@@ -22,6 +22,7 @@ class QStackedWidget;
 
 namespace lazycoder {
 
+class Avatar;
 class SwitchButton;
 class ThemePicker;
 
@@ -41,6 +42,7 @@ signals:
   void toastRequested(const QString &message, bool error);
   void resetRequested();
   void testConnectionRequested(const QString &baseUrl, const QString &apiKey);
+  void signOutRequested();
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -56,6 +58,7 @@ private:
   QWidget *buildPermissionsPage();
   QWidget *buildSecretsPage();
   QWidget *buildMcpPage();
+  QWidget *buildAccountPage();
   QWidget *buildAboutPage();
   void refreshSecretsRows();
   void updateKeyState();
@@ -63,15 +66,18 @@ private:
   AppSettings draft_;
   QString apiKey_;
   QWidget *card_ = nullptr;
-  QLabel *navKeyState_ = nullptr;
   QListWidget *nav_ = nullptr;
   QStackedWidget *stack_ = nullptr;
 
   QComboBox *theme_ = nullptr;
   ThemePicker *themePicker_ = nullptr;
   QString themeChoice_;
-  QLineEdit *profileName_ = nullptr;
-  QLineEdit *profileEmail_ = nullptr;
+  QLabel *profileName_ = nullptr;
+  QLabel *profileEmail_ = nullptr;
+  Avatar *accountAvatar_ = nullptr;
+  QLabel *accountNameLabel_ = nullptr;
+  QLabel *accountEmailLabel_ = nullptr;
+  QPushButton *accountAuthButton_ = nullptr;
   QComboBox *density_ = nullptr;
   QComboBox *language_ = nullptr;
   QSlider *fontSize_ = nullptr;
@@ -100,6 +106,9 @@ private:
   QHash<QString, QString> secretDraft_;
   QSet<QString> secretRemoved_;
   QWidget *secretsListHost_ = nullptr;
+  QLabel *secretsNotice_ = nullptr;
+  QPushButton *vaultButton_ = nullptr;
+  QPushButton *changePasswordButton_ = nullptr;
   QLineEdit *secretNameEdit_ = nullptr;
   QLineEdit *secretValueEdit_ = nullptr;
   QTextEdit *mcp_ = nullptr;

@@ -14,6 +14,8 @@
 #include <QJsonValue>
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
+#include <QCryptographicHash>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QScopedPointer>
 #include <QSet>
@@ -411,14 +413,328 @@ QHash<QString, QJsonValue> readSecretFiles(const QString &dir)
   return result;
 }
 
-} // namespace
+// ---- App-owned encrypted keychain (master password) -----------------------
+// Vault file: <secrets file dir>/keychain.vault (JSON envelope):
+//   {magic, iterations, salt, nonce, ciphertext, mac} (base64 fields)
+// Keys: PBKDF2-HMAC-SHA256(password, salt) -> enc/mac subkeys via HMAC.
+// Cipher: ChaCha20 (RFC 8433). Auth: encrypt-then-MAC over the header
+// fields. Without a registered prompt callback or without a vault, the
+// legacy per-secret .bin files below remain in use (tests/headless).
 
-QJsonObject SecretStore::load(const QString &file)
+QByteArray sha256Of(const QByteArray &data)
+{
+  return QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+}
+
+QByteArray hmacSha256(const QByteArray &key, const QByteArray &data)
+{
+  // NOTE: QByteArray::resize() does not zero-fill grown regions on all Qt
+  // builds (heap garbage leaked into the HMAC pads -> nondeterministic
+  // PBKDF2 output). Build the padded key explicitly zero-filled.
+  const QByteArray kh = key.size() > 64 ? sha256Of(key) : key;
+  QByteArray k(64, '\0');
+  for (qsizetype i = 0; i < kh.size() && i < 64; ++i)
+    k[i] = kh.at(i);
+  QByteArray ipad = k;
+  QByteArray opad = k;
+  for (char &c : ipad)
+    c = char(c ^ 0x36);
+  for (char &c : opad)
+    c = char(c ^ 0x5c);
+  QCryptographicHash inner(QCryptographicHash::Sha256);
+  inner.addData(ipad);
+  inner.addData(data);
+  QCryptographicHash outer(QCryptographicHash::Sha256);
+  outer.addData(opad);
+  outer.addData(inner.result());
+  return outer.result();
+}
+
+QByteArray pbkdf2Sha256(const QByteArray &password, const QByteArray &salt, int iterations,
+                        int dkLen)
+{
+  QByteArray out;
+  for (quint32 block = 1; int(out.size()) < dkLen; ++block) {
+    QByteArray msg = salt;
+    msg.append(char((block >> 24) & 0xff));
+    msg.append(char((block >> 16) & 0xff));
+    msg.append(char((block >> 8) & 0xff));
+    msg.append(char(block & 0xff));
+    QByteArray u = hmacSha256(password, msg);
+    QByteArray t = u;
+    for (int i = 1; i < iterations; ++i) {
+      u = hmacSha256(password, u);
+      for (int j = 0; j < t.size(); ++j)
+        t[j] = char(t[j] ^ u[j]);
+    }
+    out += t;
+  }
+  out.truncate(dkLen);
+  return out;
+}
+
+quint32 load32le(const char *p)
+{
+  return quint32(quint8(p[0])) | (quint32(quint8(p[1])) << 8) | (quint32(quint8(p[2])) << 16)
+      | (quint32(quint8(p[3])) << 24);
+}
+
+void store32le(char *p, quint32 v)
+{
+  p[0] = char(v & 0xff);
+  p[1] = char((v >> 8) & 0xff);
+  p[2] = char((v >> 16) & 0xff);
+  p[3] = char((v >> 24) & 0xff);
+}
+
+quint32 rotl32(quint32 v, int n)
+{
+  return (v << n) | (v >> (32 - n));
+}
+
+void chachaQuarterRound(quint32 &a, quint32 &b, quint32 &c, quint32 &d)
+{
+  a += b;
+  d ^= a;
+  d = rotl32(d, 16);
+  c += d;
+  b ^= c;
+  b = rotl32(b, 12);
+  a += b;
+  d ^= a;
+  d = rotl32(d, 8);
+  c += d;
+  b ^= c;
+  b = rotl32(b, 7);
+}
+
+QByteArray chacha20Crypt(const QByteArray &key, const QByteArray &nonce, quint32 counter,
+                         const QByteArray &data)
+{
+  if (key.size() != 32 || nonce.size() != 12)
+    return {};
+  quint32 state[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
+  for (int i = 0; i < 8; ++i)
+    state[4 + i] = load32le(key.constData() + i * 4);
+  state[12] = counter;
+  for (int i = 0; i < 3; ++i)
+    state[13 + i] = load32le(nonce.constData() + i * 4);
+  QByteArray out = data;
+  for (qsizetype off = 0; off < data.size(); off += 64) {
+    quint32 w[16];
+    for (int i = 0; i < 16; ++i)
+      w[i] = state[i];
+    for (int round = 0; round < 10; ++round) {
+      chachaQuarterRound(w[0], w[4], w[8], w[12]);
+      chachaQuarterRound(w[1], w[5], w[9], w[13]);
+      chachaQuarterRound(w[2], w[6], w[10], w[14]);
+      chachaQuarterRound(w[3], w[7], w[11], w[15]);
+      chachaQuarterRound(w[0], w[5], w[10], w[15]);
+      chachaQuarterRound(w[1], w[6], w[11], w[12]);
+      chachaQuarterRound(w[2], w[7], w[8], w[13]);
+      chachaQuarterRound(w[3], w[4], w[9], w[14]);
+    }
+    char block[64];
+    for (int i = 0; i < 16; ++i)
+      store32le(block + i * 4, w[i] + state[i]);
+    const qsizetype n = qMin<qsizetype>(64, data.size() - off);
+    for (qsizetype j = 0; j < n; ++j)
+      out[off + j] = char(data.at(off + j) ^ block[j]);
+    ++state[12];
+  }
+  return out;
+}
+
+QByteArray vaultRandomBytes(int n)
+{
+  QFile urandom(QStringLiteral("/dev/urandom"));
+  if (urandom.open(QIODevice::ReadOnly)) {
+    const QByteArray b = urandom.read(n);
+    if (b.size() == n)
+      return b;
+  }
+  QByteArray out;
+  out.resize(n);
+  auto *rng = QRandomGenerator::global();
+  for (int i = 0; i < n; i += 8) {
+    const quint64 v = rng->generate64();
+    for (int j = 0; j < 8 && i + j < n; ++j)
+      out[i + j] = char((v >> (8 * j)) & 0xff);
+  }
+  return out;
+}
+
+struct VaultState {
+  bool unlocked = false;
+  QString file;
+  QByteArray salt;
+  int iterations = 100000;
+  QByteArray encKey;
+  QByteArray macKey;
+  QJsonObject cache;
+};
+
+VaultState &vaultState()
+{
+  static VaultState state;
+  return state;
+}
+
+std::function<bool(bool, const QString &, QString *)> g_vaultPrompt;
+
+QString vaultPathFor(const QString &file)
+{
+  return QFileInfo(file).absolutePath() + QStringLiteral("/keychain.vault");
+}
+
+bool readVaultJson(const QString &file, QJsonObject *out)
+{
+  QFile handle(vaultPathFor(file));
+  if (!handle.open(QIODevice::ReadOnly))
+    return false;
+  const QJsonObject obj = QJsonDocument::fromJson(handle.readAll()).object();
+  if (obj.value(QStringLiteral("magic")).toString() != QLatin1String("LAZYVAULT1"))
+    return false;
+  *out = obj;
+  return true;
+}
+
+QByteArray vaultMac(const QByteArray &macKey, const QByteArray &salt, const QByteArray &nonce,
+                    int iterations, const QByteArray &ciphertext)
+{
+  QByteArray msg(QStringLiteral("LAZYVAULT1").toUtf8());
+  msg += salt;
+  msg += nonce;
+  msg += QByteArray::number(iterations);
+  msg += ciphertext;
+  return hmacSha256(macKey, msg);
+}
+
+bool writeVaultFile(const QString &file, const QJsonObject &secrets, const QByteArray &salt,
+                    int iterations, const QByteArray &encKey, const QByteArray &macKey)
+{
+  const QByteArray nonce = vaultRandomBytes(12);
+  const QByteArray plain = QJsonDocument(secrets).toJson(QJsonDocument::Compact);
+  const QByteArray cipher = chacha20Crypt(encKey, nonce, 1, plain);
+  const QByteArray mac = vaultMac(macKey, salt, nonce, iterations, cipher);
+  const QJsonObject envelope{
+      {QStringLiteral("magic"), QStringLiteral("LAZYVAULT1")},
+      {QStringLiteral("iterations"), iterations},
+      {QStringLiteral("salt"), QString::fromLatin1(salt.toBase64())},
+      {QStringLiteral("nonce"), QString::fromLatin1(nonce.toBase64())},
+      {QStringLiteral("ciphertext"), QString::fromLatin1(cipher.toBase64())},
+      {QStringLiteral("mac"), QString::fromLatin1(mac.toBase64())}};
+  QSaveFile out(vaultPathFor(file));
+  if (!out.open(QIODevice::WriteOnly))
+    return false;
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  const QByteArray bytes = QJsonDocument(envelope).toJson(QJsonDocument::Compact);
+  return out.write(bytes) == bytes.size() && out.commit();
+}
+
+void deriveVaultKeys(const QString &password, const QByteArray &salt, int iterations,
+                     QByteArray *encKey, QByteArray *macKey)
+{
+  const QByteArray master = pbkdf2Sha256(password.toUtf8(), salt, iterations, 32);
+  *encKey = hmacSha256(master, QByteArrayLiteral("lazy-vault-enc"));
+  *macKey = hmacSha256(master, QByteArrayLiteral("lazy-vault-mac"));
+}
+
+bool unlockVaultWithPassword(const QString &file, const QString &password)
+{
+  QJsonObject envelope;
+  if (!readVaultJson(file, &envelope))
+    return false;
+  const QByteArray salt = QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
+  const QByteArray nonce =
+      QByteArray::fromBase64(envelope.value(QStringLiteral("nonce")).toString().toLatin1());
+  const QByteArray cipher =
+      QByteArray::fromBase64(envelope.value(QStringLiteral("ciphertext")).toString().toLatin1());
+  const QByteArray macStored =
+      QByteArray::fromBase64(envelope.value(QStringLiteral("mac")).toString().toLatin1());
+  const int iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
+  QByteArray encKey;
+  QByteArray macKey;
+  deriveVaultKeys(password, salt, iterations, &encKey, &macKey);
+  const QByteArray expected = vaultMac(macKey, salt, nonce, iterations, cipher);
+  if (expected.size() != macStored.size())
+    return false;
+  quint8 diff = 0;
+  for (qsizetype i = 0; i < expected.size(); ++i)
+    diff |= quint8(expected.at(i) ^ macStored.at(i));
+  if (diff != 0)
+    return false;
+  const QByteArray plain = chacha20Crypt(encKey, nonce, 1, cipher);
+  const QJsonObject secrets = QJsonDocument::fromJson(plain).object();
+  VaultState &st = vaultState();
+  st.unlocked = true;
+  st.file = file;
+  st.salt = salt;
+  st.iterations = iterations;
+  st.encKey = encKey;
+  st.macKey = macKey;
+  st.cache = secrets;
+  return true;
+}
+
+bool ensureVaultUnlocked(const QString &file)
+{
+  VaultState &st = vaultState();
+  if (st.unlocked && st.file == file)
+    return true;
+  if (!QFileInfo::exists(vaultPathFor(file)) || !g_vaultPrompt)
+    return false;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    QString password;
+    if (!g_vaultPrompt(false, QStringLiteral("Unlock app keychain"), &password))
+      return false;
+    if (unlockVaultWithPassword(file, password))
+      return true;
+  }
+  return false;
+}
+
+void wipeLegacySecrets(const QString &file)
+{
+  const QString dir = secretDirFor(file);
+  for (const QFileInfo &info :
+       QDir(dir).entryInfoList(QStringList{QStringLiteral("*.bin")}, QDir::Files))
+    QFile::remove(info.absoluteFilePath());
+  if (QFile::exists(file))
+    QFile::remove(file);
+}
+
+bool createVaultWithSecrets(const QString &file, const QString &password,
+                            const QJsonObject &secrets)
+{
+  if (password.isEmpty())
+    return false;
+  const QByteArray salt = vaultRandomBytes(16);
+  const int iterations = 100000;
+  QByteArray encKey;
+  QByteArray macKey;
+  deriveVaultKeys(password, salt, iterations, &encKey, &macKey);
+  if (!writeVaultFile(file, secrets, salt, iterations, encKey, macKey))
+    return false;
+  VaultState &st = vaultState();
+  st.unlocked = true;
+  st.file = file;
+  st.salt = salt;
+  st.iterations = iterations;
+  st.encKey = encKey;
+  st.macKey = macKey;
+  st.cache = secrets;
+  wipeLegacySecrets(file);
+  return true;
+}
+
+// Legacy plaintext storage (per-secret .bin files + single-file migration),
+// used when no vault exists / no prompt callback is registered.
+QJsonObject loadLegacySecrets(const QString &file)
 {
   const QString dir = secretDirFor(file);
   QHash<QString, QJsonValue> stored = readSecretFiles(dir);
 
-  // One-time migration from the legacy single-file JSON store.
   QFile legacy(file);
   if (legacy.exists() && legacy.open(QIODevice::ReadOnly)) {
     const QJsonObject legacySecrets = QJsonDocument::fromJson(legacy.readAll()).object();
@@ -448,8 +764,48 @@ QJsonObject SecretStore::load(const QString &file)
   return result;
 }
 
+
+} // namespace
+
+QJsonObject SecretStore::load(const QString &file)
+{
+  if (QFileInfo::exists(vaultPathFor(file))) {
+    if (!ensureVaultUnlocked(file))
+      return {};
+    return vaultState().cache;
+  }
+  return loadLegacySecrets(file);
+}
+
 bool SecretStore::save(const QJsonObject &secrets, const QString &file)
 {
+  VaultState &st = vaultState();
+  if (QFileInfo::exists(vaultPathFor(file)) || (st.unlocked && st.file == file)) {
+    if (!ensureVaultUnlocked(file))
+      return false;
+    if (!writeVaultFile(file, secrets, st.salt, st.iterations, st.encKey, st.macKey))
+      return false;
+    st.cache = secrets;
+    wipeLegacySecrets(file);
+    return true;
+  }
+  // First non-empty save with a prompt available: offer to create the
+  // encrypted app keychain (declining falls through to legacy storage).
+  bool anyValue = false;
+  for (auto it = secrets.constBegin(); it != secrets.constEnd(); ++it) {
+    const QJsonValue v = it.value();
+    if ((!v.isString() || !v.toString().isEmpty()) && !v.isNull()
+        && !(v.isObject() && v.toObject().isEmpty())) {
+      anyValue = true;
+      break;
+    }
+  }
+  if (anyValue && g_vaultPrompt) {
+    QString password;
+    if (g_vaultPrompt(true, QStringLiteral("Create app keychain"), &password))
+      return createVaultWithSecrets(file, password, secrets);
+  }
+
   const QString dir = secretDirFor(file);
   if (!ensureSecretDir(dir)) return false;
   bool ok = true;
@@ -464,6 +820,81 @@ bool SecretStore::save(const QJsonObject &secrets, const QString &file)
   }
   if (QFile::exists(file)) QFile::remove(file); // superseded by per-secret files
   return ok;
+}
+
+bool SecretStore::vaultExists(const QString &file)
+{
+  return QFileInfo::exists(vaultPathFor(file));
+}
+
+bool SecretStore::vaultUnlocked(const QString &file)
+{
+  const VaultState &st = vaultState();
+  return st.unlocked && st.file == file;
+}
+
+bool SecretStore::unlockVault(const QString &file, const QString &password)
+{
+  return unlockVaultWithPassword(file, password);
+}
+
+bool SecretStore::createVault(const QString &file, const QString &password)
+{
+  if (vaultExists(file))
+    return unlockVaultWithPassword(file, password);
+  return createVaultWithSecrets(file, password, loadLegacySecrets(file));
+}
+
+bool SecretStore::createVaultWithPrompt(const QString &file)
+{
+  if (vaultExists(file))
+    return ensureVaultUnlocked(file);
+  if (!g_vaultPrompt)
+    return false;
+  QString password;
+  if (!g_vaultPrompt(true, QStringLiteral("Create app keychain"), &password))
+    return false;
+  return createVaultWithSecrets(file, password, loadLegacySecrets(file));
+}
+
+bool SecretStore::changeVaultPassword(const QString &file, const QString &newPassword)
+{
+  VaultState &st = vaultState();
+  if (!st.unlocked || st.file != file || newPassword.isEmpty())
+    return false;
+  const QByteArray salt = vaultRandomBytes(16);
+  QByteArray encKey;
+  QByteArray macKey;
+  deriveVaultKeys(newPassword, salt, st.iterations, &encKey, &macKey);
+  if (!writeVaultFile(file, st.cache, salt, st.iterations, encKey, macKey))
+    return false;
+  st.salt = salt;
+  st.encKey = encKey;
+  st.macKey = macKey;
+  return true;
+}
+
+void SecretStore::lockVault(const QString &file)
+{
+  VaultState &st = vaultState();
+  if (st.file != file)
+    return;
+  st.unlocked = false;
+  st.encKey.clear();
+  st.macKey.clear();
+  st.cache = QJsonObject();
+}
+
+void SecretStore::setVaultPrompt(
+    std::function<bool(bool create, const QString &title, QString *out)> prompt)
+{
+  g_vaultPrompt = std::move(prompt);
+}
+
+QByteArray SecretStore::chacha20Xor(const QByteArray &key, const QByteArray &nonce, quint32 counter,
+                                    const QByteArray &data)
+{
+  return chacha20Crypt(key, nonce, counter, data);
 }
 
 QString SecretStore::get(const QString &key, const QString &file)
