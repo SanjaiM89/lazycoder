@@ -2,10 +2,13 @@ name: Build & publish
 
 # Push to main builds everything (Linux deb/AppImage/tar.gz, Windows exe
 # installer) and uploads artifacts. Publishing to
-# lazychatchatapp.lazyconverter.space additionally requires one-time setup:
-#   1. Push the lazychatchat-app-host repo to GitHub (SanjaiM89/lazychatchat-app-host).
-#   2. Repo secret HOST_REPO_TOKEN: fine-grained PAT with Contents RW on that repo.
-#   3. Repo secrets CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (wrangler deploy).
+# lazychatchatapp.lazyconverter.space requires one-time setup (done):
+#   1. lazychatchat-app-host repo exists (private): SanjaiM89/lazychatchat-app-host.
+#   2. Repo secret HOST_REPO_TOKEN: token with Contents read on that repo
+#      (checkout only; the publish job never pushes back).
+#   3. Repo secrets CLOUDFLARE_REFRESH_TOKEN (wrangler OAuth refresh token
+#      from ~/.config/.wrangler/config/default.toml — exchanged per run for
+#      a short-lived API token) + CLOUDFLARE_ACCOUNT_ID.
 #   4. Repo variable ENABLE_HOST_PUBLISH=true.
 # Release notes live in release-notes/<version>.md (version from CMakeLists).
 # Tag pushes (vX.Y.Z) also create a GitHub Release with the artifacts attached.
@@ -174,10 +177,21 @@ jobs:
           node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_amd64.AppImage" --version "$V" --format appimage --arch amd64 --platform linux --notes "$NOTES"
           node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_linux-x86_64.tar.gz" --version "$V" --format tar.gz --arch amd64 --platform linux --notes "$NOTES"
           node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/LazyCoder-${V}-windows-x64-setup.exe" --version "$V" --format exe --arch amd64 --platform windows --notes "$NOTES"
+      - name: Exchange Cloudflare refresh token for a deploy token
+        env:
+          CLOUDFLARE_REFRESH_TOKEN: ${{ secrets.CLOUDFLARE_REFRESH_TOKEN }}
+        run: |
+          resp=$(curl -fsSL -X POST https://dash.cloudflare.com/oauth2/token \
+            -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36' \
+            -d 'grant_type=refresh_token' \
+            -d "refresh_token=$CLOUDFLARE_REFRESH_TOKEN" \
+            -d 'client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7')
+          token=$(printf %s "$resp" | python3 -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
+          echo "::add-mask::$token"
+          echo "CLOUDFLARE_API_TOKEN=$token" >> "$GITHUB_ENV"
       - name: Deploy update host
         working-directory: host
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy
 
