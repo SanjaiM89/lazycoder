@@ -2920,6 +2920,9 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   updateTimer_->setInterval(6 * 60 * 60 * 1000);
   connect(updateTimer_, &QTimer::timeout, this, [this] { checkForUpdates(false); });
   updateTimer_->start();
+  // First-run legal gate (skipped when this Terms version was accepted,
+  // and under screenshot/test overrides).
+  QTimer::singleShot(0, this, [this] { maybePromptTermsAcceptance(); });
 }
 
 void MainWindow::buildUi()
@@ -6117,6 +6120,79 @@ void MainWindow::undoActiveChanges()
   refreshTask();
   refreshSidebar();
   toast(QStringLiteral("Reverted %1 file%2").arg(pending.size()).arg(pending.size() == 1 ? QString() : QStringLiteral("s")));
+}
+
+void MainWindow::maybePromptTermsAcceptance()
+{
+  static constexpr int kTermsVersion = 1;
+  if (settings_.termsAcceptedVersion >= kTermsVersion) return;
+  // Screenshot/test harnesses bypass interactive gates (same rule as the
+  // vault startup gate).
+  if (qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT")
+      || !qEnvironmentVariable("LAZYCODER_USER_DATA").isEmpty())
+    return;
+
+  auto *dialog = new GlassDialog(centralWidget());
+  dialog->setTitle(QStringLiteral("Welcome to LazyCoder"));
+  dialog->setDescription(
+      QStringLiteral("Before you continue, please review and accept our Terms & Conditions and "
+                     "Privacy Policy. In short: don't abuse the Service — and we do not store "
+                     "your prompts or train models on your data."));
+  auto *box = new QWidget(dialog);
+  auto *boxLayout = new QVBoxLayout(box);
+  boxLayout->setContentsMargins(0, 0, 0, 0);
+  boxLayout->setSpacing(10);
+  auto *links = new QLabel(
+      QStringLiteral("Read the <a href=\"https://lazychat.lazyconverter.space/terms\">Terms &amp; "
+                     "Conditions</a> and <a href=\"https://lazychat.lazyconverter.space/privacy\">"
+                     "Privacy Policy</a> on our website."),
+      box);
+  links->setOpenExternalLinks(true);
+  links->setWordWrap(true);
+  links->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+  links->setFont(uiFont(12));
+  {
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textSecondary);
+    links->setPalette(palette);
+  }
+  boxLayout->addWidget(links);
+  auto *check = new QCheckBox(
+      QStringLiteral("I agree to the Terms & Conditions and Privacy Policy."), box);
+  check->setFont(uiFont(12));
+  boxLayout->addWidget(check);
+  dialog->setContentWidget(box);
+
+  auto *decline = new GlassButton(QStringLiteral("Decline"), dialog);
+  auto *accept = new GlassButton(QStringLiteral("Agree and continue"), dialog);
+  accept->setEnabled(false);
+  connect(check, &QCheckBox::toggled, accept, &QWidget::setEnabled);
+  dialog->setActions({decline, accept});
+  dialog->setDismissible(false);
+  dialog->setControlled(true);
+  connect(dialog, &GlassDialog::openChangeRequested, dialog, &GlassDialog::setOpen);
+
+  bool accepted = false;
+  connect(decline, &QAbstractButton::clicked, dialog, [dialog] { dialog->setOpen(false); });
+  connect(accept, &QAbstractButton::clicked, dialog, [dialog, &accepted] {
+    accepted = true;
+    dialog->setOpen(false);
+  });
+
+  QEventLoop loop;
+  connect(dialog, &GlassDialog::openChanged, &loop, [&loop](bool open) {
+    if (!open) QTimer::singleShot(170, &loop, &QEventLoop::quit);
+  });
+  connect(dialog, &QObject::destroyed, &loop, &QEventLoop::quit);
+  dialog->setOpen(true);
+  loop.exec();
+  dialog->deleteLater();
+  if (!accepted) {
+    qApp->quit();
+    return;
+  }
+  settings_.termsAcceptedVersion = kTermsVersion;
+  saveSettings();
 }
 
 void MainWindow::closeAgentPreviewTabs()

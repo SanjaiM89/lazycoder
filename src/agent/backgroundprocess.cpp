@@ -12,8 +12,10 @@
 #include <algorithm>
 
 #include <csignal>
+#ifdef Q_OS_UNIX
 #include <sys/types.h>
 #include <unistd.h>
+#endif
 
 namespace lazycoder {
 
@@ -30,7 +32,9 @@ BackgroundProcessManager::~BackgroundProcessManager()
 {
   for (Entry &entry : entries_) {
     if (entry.process && entry.process->state() != QProcess::NotRunning) {
+#ifdef Q_OS_UNIX
       ::kill(-entry.process->processId(), SIGKILL);
+#endif
       entry.process->kill();
       entry.process->waitForFinished(500);
     }
@@ -96,7 +100,9 @@ void BackgroundProcessManager::killGroup(Entry &entry, bool hard)
 {
   if (!entry.process) return;
   const qint64 pid = entry.process->processId();
+#ifdef Q_OS_UNIX
   if (pid > 1) ::kill(-static_cast<pid_t>(pid), hard ? SIGKILL : SIGTERM);
+#endif
   if (!hard) entry.process->terminate();
   else entry.process->kill();
 }
@@ -160,7 +166,9 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
   process->setProcessChannelMode(QProcess::SeparateChannels);
   // Own session/process group so stop() can kill the whole tree without
   // touching the app's own group.
+#ifdef Q_OS_UNIX
   process->setChildProcessModifier([] { ::setsid(); });
+#endif
 
   Entry entry;
   entry.id = id;
