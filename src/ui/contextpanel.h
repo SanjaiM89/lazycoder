@@ -88,6 +88,7 @@ private:
   void renderTabs();
   void activateTab(const QString &key, bool focusEditor = true);
   void closeTab(const QString &key);
+  void pruneTabs();
   void detachBodyContent();
   CodeEditor *ensureEditor(Tab &tab);
   void buildFileBody(Tab &tab);

@@ -654,7 +654,17 @@ bool AgentLoop::start(const Request &request)
   // Beginning now would store the user message, and the completion splice
   // (snapshot taken earlier) would silently overwrite it.
   if (auto pending = compactions_.value(request.sessionId)) {
-    pending->waiters.append([this, request] { beginTurn(request); });
+    // Route through queueStart at completion: beginTurn directly would
+    // silently lose every waiter after the first (turn already running),
+    // stranding its MainWindow live-stream entry. queueStart chains
+    // behind the running turn instead; a hard refusal (session deleted)
+    // settles via turnFailed so the UI cleans up.
+    pending->waiters.append([this, request] {
+      if (!queueStart(request)) {
+        emit turnFailed(request.sessionId, request.requestId,
+                        QStringLiteral("Task was removed"), false);
+      }
+    });
     return true;
   }
 
@@ -664,7 +674,12 @@ bool AgentLoop::start(const Request &request)
   // whatever engine runs the turn (local loop, OpenCode, Antigravity, ...).
   if (!request.isRetry && shouldAutoCompact(session->messages, request.model.contextLimit)) {
     compactSession(request.sessionId, request.model, true,
-                   [this, request](bool, int, bool) { beginTurn(request); });
+                   [this, request](bool, int, bool) {
+                     if (!queueStart(request)) {
+                       emit turnFailed(request.sessionId, request.requestId,
+                                       QStringLiteral("Task was removed"), false);
+                     }
+                   });
     return true;
   }
   return beginTurn(request);
@@ -927,6 +942,11 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
     Session *current = store_->find(pending->sessionId);
     if (!current) {
       if (pending->done) pending->done(false, 0, false);
+      // Settle queued starts too (each fails into turnFailed) instead of
+      // dropping them silently with their MainWindow live entries.
+      for (const auto &waiter : pending->waiters) {
+        if (waiter) waiter();
+      }
       return;
     }
     const QString summary = modelSummary.trimmed();
@@ -1019,8 +1039,19 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
       current->extra.remove(QStringLiteral("compactedArchive"));
       current->extra.remove(QStringLiteral("compactionArchiveStack"));
     }
+    // Preserve messages appended after the compaction snapshot (goal-round
+    // prompts, background deliveries): the wholesale splice below would
+    // otherwise erase them even though their turns still run.
+    QSet<QString> snapshotIds;
+    for (const Message &message : pending->older) snapshotIds.insert(message.id);
+    for (const Message &message : pending->keep) snapshotIds.insert(message.id);
+    QVector<Message> lateMessages;
+    for (const Message &message : current->messages) {
+      if (!snapshotIds.contains(message.id)) lateMessages.append(message);
+    }
     current->messages = QVector<Message>{note};
     current->messages += pending->keep;
+    current->messages += lateMessages;
     // Prune bulk still riding in the kept span (DSH tool-result-pruner):
     // oldest tool outputs collapse to a placeholder so they stop costing
     // context on every future turn.
@@ -1178,9 +1209,14 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     if (gated.isEmpty()) return;
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
-    turn->message.content += visible;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
-    emit textDelta(turn->requestId, visible);
+    // Bound streamed accumulation (all mirrors): past 1 MiB the text is
+    // dropped instead of growing content/parts/UI copies without limit
+    // (a spewing CLI resets the stall watchdog on every delta).
+    if (turn->message.content.size() < 1024 * 1024) {
+      turn->message.content += visible;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
+      emit textDelta(turn->requestId, visible);
+    }
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
     // periodically and abort the stream (deferred: we are inside the
@@ -1211,9 +1247,11 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   });
   connect(client, &ChatClient::reasoningDelta, this, [this, turn](const QString &, const QString &delta) {
     if (turn->finalized) return;
-    turn->message.reasoning += delta;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
-    emit reasoningDelta(turn->requestId, delta);
+    if (turn->message.reasoning.size() < 1024 * 1024) {
+      turn->message.reasoning += delta;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
+      emit reasoningDelta(turn->requestId, delta);
+    }
   });
   connect(client, &ChatClient::toolCallReady, this, [this, turn](const QString &, const ChatToolCall &call) {
     if (turn->finalized) return;
@@ -1497,9 +1535,14 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (gated.isEmpty()) return;
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
-    turn->message.content += visible;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
-    emit textDelta(turn->requestId, visible);
+    // Bound streamed accumulation (all mirrors): past 1 MiB the text is
+    // dropped instead of growing content/parts/UI copies without limit
+    // (a spewing CLI resets the stall watchdog on every delta).
+    if (turn->message.content.size() < 1024 * 1024) {
+      turn->message.content += visible;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
+      emit textDelta(turn->requestId, visible);
+    }
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
     // periodically and abort the stream (deferred: we are inside the
@@ -1641,6 +1684,8 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (QFileInfo::exists(path)) {
       // Exists-but-unreadable must not be recorded as "created" (undo
       // would delete the pre-existing file).
+      if (QFileInfo(path).size() > 16 * 1024 * 1024)
+        throw std::runtime_error("Existing file exceeds the 16 MB edit limit");
       QFile existing(path);
       if (!existing.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot read the existing file");
       before = QString::fromUtf8(existing.readAll());
@@ -1677,9 +1722,14 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (turn->finalized) return;
     const QString visible = withToolSeparator(turn->message, delta);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
-    turn->message.content += visible;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
-    emit textDelta(turn->requestId, visible);
+    // Bound streamed accumulation (all mirrors): past 1 MiB the text is
+    // dropped instead of growing content/parts/UI copies without limit
+    // (a spewing CLI resets the stall watchdog on every delta).
+    if (turn->message.content.size() < 1024 * 1024) {
+      turn->message.content += visible;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
+      emit textDelta(turn->requestId, visible);
+    }
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
     // periodically and abort the stream (deferred: we are inside the
@@ -1710,9 +1760,11 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   });
   connect(agent, &AcpAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
-    turn->message.reasoning += delta;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
-    emit reasoningDelta(turn->requestId, delta);
+    if (turn->message.reasoning.size() < 1024 * 1024) {
+      turn->message.reasoning += delta;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
+      emit reasoningDelta(turn->requestId, delta);
+    }
   });
   connect(agent, &AcpAgent::sessionId, this, [this, turn, field](const QString &id) {
     Session *current = store_->find(turn->sessionId);
@@ -1948,9 +2000,14 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     if (gated.isEmpty()) return;
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
-    turn->message.content += visible;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
-    emit textDelta(turn->requestId, visible);
+    // Bound streamed accumulation (all mirrors): past 1 MiB the text is
+    // dropped instead of growing content/parts/UI copies without limit
+    // (a spewing CLI resets the stall watchdog on every delta).
+    if (turn->message.content.size() < 1024 * 1024) {
+      turn->message.content += visible;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
+      emit textDelta(turn->requestId, visible);
+    }
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
     // periodically and abort the stream (deferred: we are inside the
@@ -1981,9 +2038,11 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   });
   connect(agent, &ExternalAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
-    turn->message.reasoning += delta;
-    turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
-    emit reasoningDelta(turn->requestId, delta);
+    if (turn->message.reasoning.size() < 1024 * 1024) {
+      turn->message.reasoning += delta;
+      turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
+      emit reasoningDelta(turn->requestId, delta);
+    }
   });
   connect(agent, &ExternalAgent::sessionId, this, [this, turn, field](const QString &id) {
     Session *session = store_->find(turn->sessionId);
@@ -3091,7 +3150,9 @@ void AgentLoop::drainQueuedStarts(const QString &sessionId)
     const Request next = queue.takeFirst();
     if (queue.isEmpty()) queuedStarts_.remove(sessionId);
     if (start(next)) break; // started, or chained behind a fresh compaction
-    // start() refused (session gone / raced): drop it and try the next one.
+    // start() refused (session gone): settle via turnFailed so the UI
+    // drops its live-stream entry instead of stranding the prompt.
+    emit turnFailed(next.sessionId, next.requestId, QStringLiteral("Task was removed"), false);
   }
 }
 

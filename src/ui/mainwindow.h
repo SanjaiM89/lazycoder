@@ -304,6 +304,7 @@ private:
   DockerPanel *ensureDockerPanel();
   PreviewPanel *ensurePreviewPanel();
   void attachAttachmentResolver(class Composer *composer);
+  void closeAgentPreviewTabs();
   QWidget *contextHandle_ = nullptr;
   QWidget *previewHandle_ = nullptr;
   ToastHost *toasts_ = nullptr;
@@ -335,6 +336,7 @@ private:
   // generation + 60s cache keep range switching instant and race-free.
   QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
   QPointer<class UsageOverlay> usageOverlay_;
+  QPointer<class SettingsDialog> settingsDialog_;
   QPointer<ContextMenu> glassTaskMenu_;
   QPointer<ContextMenu> glassBarMenu_;
   QPointer<ContextMenu> glassAccountMenu_;
