@@ -31,6 +31,39 @@ private slots:
     QCOMPARE(named.profileName, QStringLiteral("Ada"));
   }
 
+  void defaultHouseModelOnlyForNeverChosen()
+  {
+    // Never picked anything: default to LazyChat Muse Ember 1.1.
+    AppSettings fresh;
+    fresh.applyDefaultHouseModel();
+    QCOMPARE(fresh.agentEngine, QStringLiteral("opencode"));
+    QCOMPARE(fresh.opencodeModel, QStringLiteral("opencode/muse-ember-1.1-free"));
+    QVERIFY(fresh.modelChosen);
+
+    // Legacy settings with a previous selection are preserved as-is.
+    AppSettings legacy;
+    legacy.agentEngine = QStringLiteral("claude");
+    legacy.claudeModel = QStringLiteral("claude-sonnet-4-5");
+    legacy.applyDefaultHouseModel();
+    QCOMPARE(legacy.agentEngine, QStringLiteral("claude"));
+    QCOMPARE(legacy.claudeModel, QStringLiteral("claude-sonnet-4-5"));
+    QVERIFY(legacy.modelChosen);
+
+    AppSettings endpoint;
+    endpoint.model = QStringLiteral("my-endpoint-model");
+    endpoint.applyDefaultHouseModel();
+    QCOMPARE(endpoint.agentEngine, QStringLiteral("local"));
+    QCOMPARE(endpoint.model, QStringLiteral("my-endpoint-model"));
+
+    // An explicit house-model choice (SubQ) is never overridden.
+    AppSettings chosen;
+    chosen.modelChosen = true;
+    chosen.agentEngine = QStringLiteral("opencode");
+    chosen.opencodeModel = QStringLiteral("opencode/subq-savant-1.4-free");
+    chosen.applyDefaultHouseModel();
+    QCOMPARE(chosen.opencodeModel, QStringLiteral("opencode/subq-savant-1.4-free"));
+  }
+
   void loopbackCallbackParsesToken()
   {
     QString token;
