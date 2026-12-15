@@ -71,6 +71,12 @@ public:
   QString claudeModel;
   QString opencodeModel;
   QString antigravityModel;
+  // True once the user has explicitly picked a model/engine. Until then
+  // the default house model (LazyChat Muse Ember 1.1) applies — see
+  // applyDefaultHouseModel(). Legacy settings without the flag are
+  // detected via their non-default engine/model fields.
+  bool modelChosen = false;
+  void applyDefaultHouseModel();
   // Engine credentials live in secrets.json beside apiKey (never settings.json).
   QString claudeApiKey;
   QString opencodeApiKey;

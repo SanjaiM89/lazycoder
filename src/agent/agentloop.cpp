@@ -1862,6 +1862,12 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   config.label = ExternalAgent::label(kind);
   config.executable = executable;
   config.model = engine == QStringLiteral("opencode") ? settings_->opencodeModel : settings_->antigravityModel;
+  // Legacy bare house ids (stored before the provider prefix was added)
+  // heal here: the CLI requires the provider/model reference form.
+  if (config.model == QStringLiteral("muse-ember-1.1-free"))
+    config.model = QStringLiteral("opencode/muse-ember-1.1-free");
+  else if (config.model == QStringLiteral("subq-savant-1.4-free"))
+    config.model = QStringLiteral("opencode/subq-savant-1.4-free");
   if (engine == QStringLiteral("opencode") && !config.model.isEmpty()
       && !settings_->reasoningEffort.isEmpty() && settings_->reasoningEffort != QStringLiteral("auto")) {
     config.model += QLatin1Char('#') + settings_->reasoningEffort;
@@ -1960,6 +1966,10 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   config.model = engine == QStringLiteral("claude") ? settings_->claudeModel
       : engine == QStringLiteral("opencode") ? settings_->opencodeModel
                                              : settings_->antigravityModel;
+  if (config.model == QStringLiteral("muse-ember-1.1-free"))
+    config.model = QStringLiteral("opencode/muse-ember-1.1-free");
+  else if (config.model == QStringLiteral("subq-savant-1.4-free"))
+    config.model = QStringLiteral("opencode/subq-savant-1.4-free");
   config.effort = settings_->reasoningEffort;
   // OpenCode selects effort as a model variant: provider/model#variant.
   if (engine == QStringLiteral("opencode") && !config.model.isEmpty()
