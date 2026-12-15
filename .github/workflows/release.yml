@@ -133,6 +133,11 @@ jobs:
         run: |
           & "C:\Program Files (x86)\NSIS\makensis.exe" "/DDISTDIR=$env:GITHUB_WORKSPACE\build\Release" "/DVERSION=${{ needs.version.outputs.version }}" packaging\windows\LazyCoder.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # makensis writes OutFile next to the script; stage it at the root for upload.
+          $exe = Get-ChildItem -Recurse -Filter 'LazyCoder-*-windows-x64-setup.exe' | Select-Object -First 1
+          if (-not $exe) { Write-Host "installer exe not found"; exit 1 }
+          Copy-Item $exe.FullName "$env:GITHUB_WORKSPACE\$($exe.Name)" -Force
+          Write-Host "installer: $($exe.FullName)"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-artifacts
