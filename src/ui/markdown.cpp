@@ -1,8 +1,10 @@
 #include <QFontInfo>
 #include "ui/markdown.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QImage>
+#include <QImageReader>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
@@ -75,7 +77,13 @@ void fetchRemoteImage(const QString &url, QTextDocument *document)
   QPointer<QTextDocument> guard(document);
   QNetworkRequest request{QUrl(url)};
   request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCoder"));
+  request.setTransferTimeout(15000);
   QNetworkReply *reply = cache.manager->get(request);
+  // Bound buffered bytes: an endless/slow-drip body would otherwise grow
+  // in the unread reply until the turn ends.
+  QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+    if (reply->bytesAvailable() > 10 * 1024 * 1024) reply->abort();
+  });
   QObject::connect(reply, &QNetworkReply::finished, QCoreApplication::instance(),
                    [url, guard, reply] {
                      RemoteImageCache &store = remoteImages();
@@ -83,8 +91,17 @@ void fetchRemoteImage(const QString &url, QTextDocument *document)
                      QNetworkReply *done = reply;
                      if (!done) return;
                      if (done->error() == QNetworkReply::NoError) {
+                       const QByteArray data = done->read(10 * 1024 * 1024 + 1);
                        QImage image;
-                       if (image.loadFromData(done->readAll())) {
+                       bool decoded = false;
+                       if (data.size() <= 10 * 1024 * 1024) {
+                         QBuffer buffer(const_cast<QByteArray *>(&data));
+                         buffer.open(QIODevice::ReadOnly);
+                         QImageReader reader(&buffer);
+                         reader.setAllocationLimit(32 * 1024 * 1024); // pixel-bomb bound
+                         decoded = reader.read(&image);
+                       }
+                       if (decoded) {
                          store.images.insert(url, image);
                          store.order.append(url);
                          // Bound the cache: documents hold their own

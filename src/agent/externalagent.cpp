@@ -463,6 +463,12 @@ QStringList ExternalAgent::argumentsFor(const Config &config)
 void ExternalAgent::start(const Config &config, const QHash<QString, QString> &environment)
 {
   if (process_) abort();
+  if (process_) {
+    // Reuse must not orphan the previous QProcess child until owner death.
+    process_->disconnect(this);
+    process_->deleteLater();
+    process_ = nullptr;
+  }
   kind_ = config.kind;
   buffer_.clear();
   stderrText_.clear();
@@ -528,6 +534,11 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
       // Flush leftover stdout first so a start failure still surfaces output.
       if (!buffer_.trimmed().isEmpty()) handleLine(buffer_.trimmed());
       buffer_.clear();
+      // No finished() follows a failed start: free the dead process here.
+      if (process_) {
+        process_->deleteLater();
+        process_ = nullptr;
+      }
     }
     flushThinkSplitter();
     done_ = true;
@@ -541,6 +552,10 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
       if (!skipLine_ && !buffer_.trimmed().isEmpty()) handleLine(buffer_.trimmed());
       buffer_.clear();
       flushThinkSplitter();
+      if (process_) {
+        process_->deleteLater();
+        process_ = nullptr;
+      }
       done_ = true;
       if (aborted_) {
         emit failed(QStringLiteral("Generation stopped"), true);

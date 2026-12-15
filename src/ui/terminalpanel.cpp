@@ -99,6 +99,9 @@ QString stripAnsi(QString text, QString &pending)
     ++i;
   }
 
+  // A program emitting ESC[ + endless parameter bytes (never a final
+  // byte) must not grow the retained pending escape without bound.
+  if (pending.size() > 4096) pending.clear();
   out.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   out.replace(QLatin1Char('\r'), QLatin1Char('\n'));
   return out;

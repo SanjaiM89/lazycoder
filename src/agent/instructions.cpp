@@ -17,7 +17,7 @@ QString readTrimmed(const QString &path)
 {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) return {};
-  return QString::fromUtf8(file.readAll()).trimmed();
+  return QString::fromUtf8(file.read(1024 * 1024)).trimmed();
 }
 
 InstructionFile makeInstructionFile(const QString &path)

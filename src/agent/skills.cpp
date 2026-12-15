@@ -24,7 +24,7 @@ Skill parseSkillFile(const QString &dirName, const QString &path)
 
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) return skill;
-  const QStringList lines = QString::fromUtf8(file.readAll().left(65536)).split(QLatin1Char('\n'));
+  const QStringList lines = QString::fromUtf8(file.read(65536)).split(QLatin1Char('\n'));
 
   int index = 0;
   const auto trimmedLine = [&lines](int i) { return lines[i].trimmed(); };
@@ -120,7 +120,7 @@ QString loadSkillBody(const Skill &skill, int maxChars)
 {
   QFile file(skill.bodyPath);
   if (!file.open(QIODevice::ReadOnly)) return {};
-  return QString::fromUtf8(file.readAll().left(qMax(0, maxChars))).trimmed();
+  return QString::fromUtf8(file.read(qMax(0, maxChars))).trimmed();
 }
 
 QString skillsPromptSection(const QVector<Skill> &skills)

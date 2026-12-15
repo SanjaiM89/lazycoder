@@ -127,10 +127,20 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
                                             const QString &workingDir, QString *error)
 {
   int mine = 0;
+  int running = 0;
+  QString oldestExited;
+  qint64 oldestExitedAt = std::numeric_limits<qint64>::max();
   for (auto it = entries_.constBegin(); it != entries_.constEnd(); ++it) {
-    if (it.value().sessionId == sessionId) ++mine;
+    if (it.value().sessionId != sessionId) continue;
+    ++mine;
+    if (!it.value().exited) {
+      ++running;
+    } else if (it.value().startedAt < oldestExitedAt) {
+      oldestExitedAt = it.value().startedAt;
+      oldestExited = it.key();
+    }
   }
-  if (mine >= kMaxPerSession) {
+  if (running >= kMaxPerSession) {
     if (error) {
       *error = QStringLiteral("Background process limit reached (%1 for this task). "
                               "Stop one with background_process stop before starting another.")
@@ -138,6 +148,9 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
     }
     return {};
   }
+  // Dead entries must not wedge the cap forever: recycle the oldest one
+  // (its process object is already freed; this drops the retained tail).
+  if (mine >= kMaxPerSession && !oldestExited.isEmpty()) entries_.remove(oldestExited);
 
   const QString id = QStringLiteral("bg_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
   auto *process = new QProcess(this);
