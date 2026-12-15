@@ -1589,7 +1589,7 @@ QVector<EditLineMatch> findEditMatches(const QString &before, const QString &nee
     if (!all) continue;
     const DocLine &first = docLines[i];
     const DocLine &last = docLines[i + needleLines.size() - 1];
-    matches.append(EditLineMatch{first.start, last.start + last.text.size()});
+    matches.append(EditLineMatch{int(first.start), int(last.start + last.text.size())});
   }
   return matches;
 }
