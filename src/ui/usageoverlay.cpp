@@ -757,14 +757,30 @@ void UsageOverlay::rebuild()
     modelLayout->setContentsMargins(0, 0, 0, 0);
     modelLayout->setSpacing(6);
     if (!header && !provider.isEmpty()) modelLayout->addWidget(makeDot(provider, modelCell));
-    auto *modelLabel = makeLabel(cells.value(1), header ? 9 : 10,
+    // House LazyChat models (unlimited via the OpenCode engine): branded
+    // name + infinity marker instead of a raw upstream id.
+    const QString modelText = cells.value(1);
+    const QString modelLower = modelText.toLower();
+    const bool houseModel = !header && (modelLower.contains(QStringLiteral("muse-ember-1.1"))
+                                        || modelLower.contains(QStringLiteral("subq-savant-1.4")));
+    const QString shownModel = houseModel
+        ? (modelLower.contains(QStringLiteral("muse-ember-1.1"))
+               ? QStringLiteral("LazyChat · Muse Ember 1.1")
+               : QStringLiteral("LazyChat · SubQ Savant 1.4"))
+        : modelText;
+    auto *modelLabel = makeLabel(shownModel, header ? 9 : 10,
                                  header ? theme().textTertiary : theme().textSecondary, modelCell);
     modelLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     modelLabel->setMinimumWidth(80);
     const QFontMetrics metrics(modelLabel->font());
-    modelLabel->setText(metrics.elidedText(cells.value(1), Qt::ElideMiddle, 260));
-    modelLabel->setToolTip(cells.value(1));
+    modelLabel->setText(metrics.elidedText(shownModel, Qt::ElideMiddle, 260));
+    modelLabel->setToolTip(modelText);
     modelLayout->addWidget(modelLabel, 1);
+    if (houseModel) {
+      auto *infinity = makeLabel(QStringLiteral("∞"), 11, theme().accent, modelCell, QFont::Bold);
+      infinity->setToolTip(QStringLiteral("Unlimited — LazyChat model"));
+      modelLayout->addWidget(infinity);
+    }
     rowLayout->addWidget(modelCell, 1);
     for (int i = 2; i < cells.size(); ++i) {
       auto *cell = makeLabel(cells[i], header ? 9 : 10,

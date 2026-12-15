@@ -242,7 +242,7 @@ private slots:
     QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("again"));
   }
 
-  void websiteModelsAreComingSoonAndDisabled()
+  void websiteModelsAreLazyChatUnlimited()
   {
     Composer composer;
     composer.resize(900, 300);
@@ -268,16 +268,19 @@ private slots:
       }
       return nullptr;
     };
-    QTRY_VERIFY(rowFor(QStringLiteral("DeepSeek V4.1 Flash")) != nullptr);
-    QVERIFY(!rowFor(QStringLiteral("DeepSeek V4.1 Flash"))->isEnabled());
-    QVERIFY(rowFor(QStringLiteral("SubQ-Savant-1.4")) != nullptr);
-    QVERIFY(!rowFor(QStringLiteral("SubQ-Savant-1.4"))->isEnabled());
+    QTRY_VERIFY(rowFor(QStringLiteral("Muse Ember 1.1")) != nullptr);
+    QVERIFY(rowFor(QStringLiteral("Muse Ember 1.1"))->isEnabled());
+    QVERIFY(rowFor(QStringLiteral("SubQ Savant 1.4")) != nullptr);
+    QVERIFY(rowFor(QStringLiteral("SubQ Savant 1.4"))->isEnabled());
 
     bool comingSoonVisible = false;
+    bool infinityVisible = false;
     for (const QLabel *label : composer.findChildren<QLabel *>()) {
       if (label->text() == QStringLiteral("Coming soon") && label->isVisible()) comingSoonVisible = true;
+      if (label->text() == QStringLiteral("∞") && label->isVisible()) infinityVisible = true;
     }
-    QVERIFY(comingSoonVisible);
+    QVERIFY(!comingSoonVisible);
+    QVERIFY(infinityVisible);
   }
 
   void providerCatalogParsesEffortValues()
