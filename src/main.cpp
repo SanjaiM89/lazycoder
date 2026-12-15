@@ -41,7 +41,9 @@ namespace {
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_UNIX
   signal(SIGPIPE, SIG_IGN); // QProcess children must not kill the app on EPIPE
+#endif
   for (int i = 1; i < argc; ++i) {
     if (QString::fromUtf8(argv[i]) == QStringLiteral("--mcp-bridge")) {
       QCoreApplication bridgeApp(argc, argv);
