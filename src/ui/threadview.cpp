@@ -170,9 +170,27 @@ public:
 
   void setMarkdown(const QString &text)
   {
+    // Streaming fast path: when the new text strictly extends what is
+    // already rendered, append the suffix instead of a full re-render
+    // (which made long streams O(n^2)). Formatting inside the appended
+    // suffix is transiently plain; finalizeStreaming() forces the exact
+    // full render when the stream ends.
+    const bool incremental = cachedDoc_ == nullptr && !text_.isEmpty()
+        && text.size() > text_.size() && text.startsWith(text_);
+    const QString suffix = incremental ? text.mid(text_.size()) : QString();
     text_ = text;
     renderedWidth_ = viewport()->width();
+    if (incremental && appendSuffix(suffix)) {
+      syncHeight();
+      return;
+    }
     renderMarkdown();
+  }
+
+  // Force the exact full render (stream finished / text settled).
+  void finalizeStreaming()
+  {
+    if (!text_.isEmpty()) renderMarkdown();
   }
 
 protected:
@@ -212,6 +230,16 @@ protected:
   }
 
 private:
+  bool appendSuffix(const QString &suffix)
+  {
+    QTextDocument *doc = document();
+    if (!doc || doc->isEmpty()) return false;
+    QTextCursor cursor(doc);
+    cursor.movePosition(QTextCursor::End);
+    cursor.insertText(suffix);
+    return true;
+  }
+
   void releaseCachedDocument()
   {
     if (!cachedDoc_)
@@ -2418,13 +2446,13 @@ public:
   void appendText(const QString &delta)
   {
     content_ += delta;
-    appendMessageTextPart(parts_, delta);
+    partsBuffer_.append(parts_, QStringLiteral("text"), delta);
     if (!renderTimer_->isActive()) renderTimer_->start();
   }
 
   void appendReasoning(const QString &delta)
   {
-    appendMessageReasoningPart(parts_, delta);
+    partsBuffer_.append(parts_, QStringLiteral("reasoning"), delta);
     // Same 50ms coalescing as text: a synchronous re-parse + markdown
     // re-render per delta is O(n^2) on reasoning-heavy streams.
     if (!renderTimer_->isActive()) renderTimer_->start();
@@ -2432,6 +2460,7 @@ public:
 
   void toolStarted(const ToolCall &call)
   {
+    partsBuffer_.flush(parts_);
     tools_.append(call);
     appendMessageToolPart(parts_, call.id);
     refreshSteps();
@@ -2447,6 +2476,7 @@ public:
 
   void retryStatus(int attempt, const QString &messageText, qint64 delayMs)
   {
+    partsBuffer_.flush(parts_);
     appendMessageRetryPart(parts_, attempt, messageText, delayMs);
     refreshSteps();
   }
@@ -2456,6 +2486,7 @@ public:
     running_ = false;
     if (renderTimer_->isActive()) renderTimer_->stop();
     refreshSteps(); // flushes coalesced reasoning/text deltas (incl. applyTrailing)
+    body_->finalizeStreaming(); // exact full render after incremental streaming
     thinking_->setRunning(false);
     worked_->setElapsed(nowMs() - startedAt_);
     footer_->setActions(!content_.isEmpty(), false);
@@ -2469,6 +2500,7 @@ public:
     running_ = false;
     if (renderTimer_->isActive()) renderTimer_->stop();
     refreshSteps();
+    body_->finalizeStreaming();
     thinking_->setRunning(false);
     footer_->setError(error.isEmpty() ? QStringLiteral("Stopped") : error);
     footer_->setActions(!content_.isEmpty(), true);
@@ -2495,6 +2527,7 @@ private:
 
   void refreshSteps()
   {
+    partsBuffer_.flush(parts_);
     QHash<QString, ToolCall> toolsById;
     for (const ToolCall &tool : tools_) toolsById.insert(tool.id, tool);
     const QVector<MsgStep> steps = thinkingStepsOf(parseMsgParts(parts_), toolsById);
@@ -2525,6 +2558,7 @@ private:
   QString content_;
   QString bodyText_;
   QJsonArray parts_;
+  PartDeltaBuffer partsBuffer_;
   QVector<ToolCall> tools_;
   qint64 startedAt_ = 0;
   bool running_ = false;

@@ -296,6 +296,13 @@ private:
   IconButton *goalToggle_ = nullptr;
   ContextPanel *context_ = nullptr;
   DockerPanel *dockerPanel_ = nullptr;
+  // Lazy panels: placeholders hold their layout slots until first use.
+  class QVBoxLayout *outerLayout_ = nullptr;
+  class QHBoxLayout *bodyLayout_ = nullptr;
+  QWidget *dockerPlaceholder_ = nullptr;
+  QWidget *previewPlaceholder_ = nullptr;
+  DockerPanel *ensureDockerPanel();
+  PreviewPanel *ensurePreviewPanel();
   QWidget *contextHandle_ = nullptr;
   QWidget *previewHandle_ = nullptr;
   ToastHost *toasts_ = nullptr;

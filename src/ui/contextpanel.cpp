@@ -1095,16 +1095,25 @@ void ContextPanel::showDocker(const QString &workspace)
 
 void ContextPanel::refreshDocker()
 {
-  if (dockerBusy_ || workspace_.isEmpty()) return;
+  if (workspace_.isEmpty()) return;
+  if (dockerBusy_) {
+    dockerPending_ = true;
+    return;
+  }
+  if (!dockerWatcher_) {
+    dockerWatcher_ = new QFutureWatcher<DockerSnapshot>(this);
+    connect(dockerWatcher_, &QFutureWatcher<DockerSnapshot>::finished, this, [this] {
+      dockerBusy_ = false;
+      applyDocker(dockerWatcher_->result());
+      if (dockerPending_) {
+        dockerPending_ = false;
+        refreshDocker();
+      }
+    });
+  }
   dockerBusy_ = true;
   const DockerService service(workspace_);
-  auto *watcher = new QFutureWatcher<DockerSnapshot>(this);
-  connect(watcher, &QFutureWatcher<DockerSnapshot>::finished, this, [this, watcher] {
-    dockerBusy_ = false;
-    applyDocker(watcher->result());
-    watcher->deleteLater();
-  });
-  watcher->setFuture(QtConcurrent::run([service] { return service.list(); }));
+  dockerWatcher_->setFuture(QtConcurrent::run([service] { return service.list(); }));
 }
 
 void ContextPanel::applyDocker(const DockerSnapshot &snapshot)

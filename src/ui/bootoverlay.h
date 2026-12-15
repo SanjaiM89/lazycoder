@@ -15,7 +15,7 @@ class BootOverlay : public QWidget {
   Q_OBJECT
 public:
   explicit BootOverlay(QWidget *parent = nullptr);
-  void finish(int delayMs = 550);
+  void finish(int delayMs = 250);
   void setAnimationsEnabled(bool enabled);
 
 protected:
