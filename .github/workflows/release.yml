@@ -58,6 +58,9 @@ jobs:
           cmake --build build -j"$(nproc)"
       - name: Linuxdeployqt (bundle Qt libs/plugins)
         run: |
+          # DB2/Oracle SQL drivers need vendor client libs that don't exist
+          # here; the app uses SQLite only — drop them so ldd resolution passes.
+          rm -f "$QT_ROOT_DIR/plugins/sqldrivers/libqsqlmimer.so"* "$QT_ROOT_DIR/plugins/sqldrivers/libqsqloci.so"*
           curl -fsSL -o /tmp/linuxdeployqt.AppImage \
             https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage
           chmod +x /tmp/linuxdeployqt.AppImage
