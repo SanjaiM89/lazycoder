@@ -546,8 +546,20 @@ Change ConversationStore::addChange(const QString &sessionId, const QString &pat
   change.after = after;
   change.at = nowMs();
   session->changes.append(change);
+  // Bound stored change history: before/after hold full file contents,
+  // so long sessions editing many files would grow without limit.
+  while (session->changes.size() > 200)
+    session->changes.removeFirst();
+  qint64 contentChars = 0;
+  for (const Change &c : session->changes)
+    contentChars += c.before.size() + c.after.size();
+  while (session->changes.size() > 1 && contentChars > 8000000) {
+    const Change &oldest = session->changes.first();
+    contentChars -= oldest.before.size() + oldest.after.size();
+    session->changes.removeFirst();
+  }
   session->updatedAt = nowMs();
-  save();
+  saveSoon();
   return change;
 }
 
