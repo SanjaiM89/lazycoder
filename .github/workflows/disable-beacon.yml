@@ -1,0 +1,89 @@
+name: Disable Cloudflare Web Analytics beacon
+
+# One-off maintenance (workflow_dispatch): turns off automatic Web Analytics
+# instrumentation for lazyconverter.space so the edge stops injecting the
+# cloudflareinsights beacon script that ad-blockers (Brave Shields) block
+# with a noisy console error. Uses the same refresh-token exchange +
+# persist-back pattern as release.yml. Safe to re-run.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  disable-beacon:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Exchange Cloudflare refresh token
+        id: exchange
+        env:
+          CLOUDFLARE_REFRESH_TOKEN: ${{ secrets.CLOUDFLARE_REFRESH_TOKEN }}
+          CLOUDFLARE_STATIC_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_STATIC_TOKEN" ]; then
+            echo "CLOUDFLARE_API_TOKEN=$CLOUDFLARE_STATIC_TOKEN" >> "$GITHUB_ENV"
+            echo "new_refresh=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          resp=$(curl -fsSL -X POST https://dash.cloudflare.com/oauth2/token \
+            -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36' \
+            -d 'grant_type=refresh_token' \
+            -d "refresh_token=$CLOUDFLARE_REFRESH_TOKEN" \
+            -d 'client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7')
+          token=$(printf %s "$resp" | python3 -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
+          new_refresh=$(printf %s "$resp" | python3 -c "import json,sys; print(json.load(sys.stdin).get('refresh_token',''))")
+          echo "::add-mask::$token"
+          [ -n "$new_refresh" ] && echo "::add-mask::$new_refresh"
+          echo "CLOUDFLARE_API_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "new_refresh=$new_refresh" >> "$GITHUB_OUTPUT"
+      - name: Disable automatic Web Analytics instrumentation
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request, urllib.error
+
+          tok = os.environ["CLOUDFLARE_API_TOKEN"]
+          acct = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          H = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+
+          def call(method, path, body=None):
+              req = urllib.request.Request(
+                  f"https://api.cloudflare.com/client/v4{path}",
+                  method=method, headers=H,
+                  data=json.dumps(body).encode() if body else None)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return r.status, json.load(r)
+              except urllib.error.HTTPError as e:
+                  return e.code, json.load(e)
+
+          status, res = call("GET", f"/accounts/{acct}/rum/site_info")
+          print("site_info status:", status, "success:", res.get("success"))
+          sites = ((res.get("result") or {}).get("sites") or []) if isinstance(res.get("result"), dict) else (res.get("result") or [])
+          for s in sites:
+              print("site:", {k: s.get(k) for k in ("id", "site_id", "hostname", "auto_instrumented")})
+          targets = [s for s in sites if str(s.get("hostname", "")).endswith("lazyconverter.space")]
+          for s in targets:
+              sid = s.get("id") or s.get("site_id")
+              if not sid:
+                  continue
+              st, r = call("PATCH", f"/accounts/{acct}/rum/sites/{sid}", {"auto_instrumented": False})
+              print(f"PATCH site {sid}: HTTP {st} success={r.get('success')} errors={r.get('errors')}")
+          PYEOF
+      - name: Persist rotated Cloudflare refresh token
+        if: steps.exchange.outputs.new_refresh != ''
+        env:
+          GH_TOKEN: ${{ secrets.HOST_REPO_TOKEN }}
+          NEW_REFRESH: ${{ steps.exchange.outputs.new_refresh }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if printf %s "$NEW_REFRESH" | gh secret set CLOUDFLARE_REFRESH_TOKEN -R SanjaiM89/lazycoder; then
+              exit 0
+            fi
+            echo "persist attempt $attempt failed; retrying"
+            sleep 5
+          done
+          exit 1
