@@ -151,8 +151,8 @@ foreach(qtlib ${_bundle_qtlibs})
   # Prefer the imported location (WebEngine may come from a local SDK prefix
   # rather than the system library dir).
   if(TARGET Qt6::${qtlib})
-    foreach(_cfg RELEASE NONE "" )
-      get_target_property(_loc Qt6::${qtlib} IMPORTED_LOCATION_${_cfg})
+    foreach(_prop IMPORTED_LOCATION_RELEASE IMPORTED_LOCATION_RELWITHDEBINFO IMPORTED_LOCATION LOCATION)
+      get_target_property(_loc Qt6::${qtlib} ${_prop})
       if(_loc AND EXISTS "${_loc}")
         set(_qtlib_file "${_loc}")
         break()
