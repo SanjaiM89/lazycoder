@@ -52,12 +52,17 @@ void CliEngine::start(const QString &commandTemplate, const QString &prompt,
     const QString chunk = QString::fromUtf8(process_->readAll());
     if (chunk.isEmpty()) return;
     output_ += chunk;
+    // Retention is only for the finished() payload (already streamed via
+    // deltas): keep a bounded tail so a spewing CLI can't grow RAM for
+    // the whole turn. Amortized: trim to half when past the cap.
+    if (output_.size() > 512 * 1024) output_.remove(0, output_.size() - 256 * 1024);
     emit textDelta(chunk);
   });
   connect(process_, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
     const QString rest = QString::fromUtf8(process_->readAll());
     if (!rest.isEmpty()) {
       output_ += rest;
+      if (output_.size() > 512 * 1024) output_.remove(0, output_.size() - 256 * 1024);
       emit textDelta(rest);
     }
     process_->deleteLater();

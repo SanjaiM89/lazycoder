@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
+#include <QTimer>
 
 #include <functional>
 
@@ -44,18 +45,26 @@ public:
   void start();
   void stop();
   void requestTools();
-  void callTool(const QString &tool, const QJsonObject &arguments);
+  // Returns the JSON-RPC request id, or -1 (not initialized) / -2 (process
+  // not running) when the call is refused synchronously without emitting
+  // toolResult — callers settle their callback directly in that case.
+  int callTool(const QString &tool, const QJsonObject &arguments);
 
 signals:
   void toolsListed(const QString &server, const QVector<McpTool> &tools);
-  void toolResult(const QString &server, const QString &tool, const QString &output, bool ok);
+  // requestId correlates the result with one specific callTool invocation,
+  // so concurrent calls to the same tool never cross-deliver.
+  void toolResult(const QString &server, const QString &tool, const QString &output, bool ok,
+                  int requestId);
   void failed(const QString &server, const QString &message);
   void readyChanged(const QString &server, bool ready);
 
 private:
   void send(const QJsonObject &message);
-  void request(const QString &method, const QJsonObject &params,
-               std::function<void(const QJsonObject &)> callback);
+  int request(const QString &method, const QJsonObject &params,
+              std::function<void(const QJsonObject &)> callback, int timeoutMs = 120000);
+  void settleRequestTimer(int id);
+  void onRequestTimeout(int id);
   void handleLine(const QByteArray &line);
   void handleMessage(const QJsonObject &message);
   // Server died/stopped: settle every outstanding request as an error and
@@ -68,6 +77,7 @@ private:
   int nextId_ = 1;
   QHash<int, std::function<void(const QJsonObject &)>> pending_;
   QHash<int, QString> pendingTools_;
+  QHash<int, QTimer *> pendingTimers_;
   bool ready_ = false;
   bool initialized_ = false;
 };

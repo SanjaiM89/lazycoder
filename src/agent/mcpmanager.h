@@ -32,7 +32,8 @@ signals:
 
 private:
   void onToolsListed(const QString &server, const QVector<McpTool> &tools);
-  void onToolResult(const QString &server, const QString &tool, const QString &output, bool ok);
+  void onToolResult(const QString &server, const QString &tool, const QString &output, bool ok,
+                    int requestId);
 
   QHash<QString, McpClient *> clients_;
   QVector<McpTool> tools_;

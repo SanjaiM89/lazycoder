@@ -204,6 +204,22 @@ public:
     return QSize(w, 19);
   }
 
+  void setText(const QString &text)
+  {
+    if (text_ == text) return;
+    text_ = text;
+    updateGeometry();
+    update();
+  }
+
+  void setLiveDot(bool live)
+  {
+    if (liveDot_ == live) return;
+    liveDot_ = live;
+    updateGeometry();
+    update();
+  }
+
 protected:
   void paintEvent(QPaintEvent *) override
   {
@@ -1045,9 +1061,12 @@ void Composer::submit()
     files.append(QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("path"), path}});
     QFile file(path);
     if (file.open(QIODevice::ReadOnly)) {
-      const QByteArray data = file.read(200 * 1024);
+      QByteArray data = file.read(200 * 1024 + 1);
+      const bool truncated = data.size() > 200 * 1024;
+      if (truncated) data.resize(200 * 1024);
       if (!data.contains('\0')) {
         content += QStringLiteral("\n\n[Attached file: %1]\n```\n%2\n```").arg(name, QString::fromUtf8(data));
+        if (truncated) content += QStringLiteral("\n[truncated at 200 KiB — read the rest of %1 with your file tools]").arg(path);
       } else {
         content += QStringLiteral("\n\n[Attached binary file: %1 - not included]").arg(name);
       }
@@ -1203,6 +1222,11 @@ void Composer::ensureInlineTokens()
 void Composer::refreshTokenSelections()
 {
   if (!input_) return;
+  // Per-keystroke: skip the regex scan entirely when no token can exist.
+  if (!input_->toPlainText().contains(QStringLiteral("lazycoder-context://"))) {
+    input_->setExtraSelections({});
+    return;
+  }
   const Theme &t = theme();
   QTextCharFormat format;
   format.setBackground(t.alpha(t.primary, 0.20));
@@ -1274,7 +1298,14 @@ void Composer::addAttachment(const QString &path)
   if (imageSuffixes.contains(suffix)) {
     QFile file(path);
     if (file.open(QIODevice::ReadOnly)) {
-      const QByteArray data = file.read(5 * 1024 * 1024);
+      // Read cap+1: an oversized image must not become a silently
+      // truncated (corrupt) dataUrl. Over-cap files stay path-only
+      // attachments the agent can read with its tools.
+      const QByteArray data = file.read(5 * 1024 * 1024 + 1);
+      if (data.size() > 5 * 1024 * 1024) {
+        addRecord(record);
+        return;
+      }
       const QString mime = suffix == QStringLiteral("png") ? QStringLiteral("image/png")
           : suffix == QStringLiteral("gif") ? QStringLiteral("image/gif")
           : suffix == QStringLiteral("webp") ? QStringLiteral("image/webp")
@@ -1505,11 +1536,9 @@ void Composer::updateStats(const ComposerStats &stats)
   if (!statsHost_) return;
   auto *layout = qobject_cast<QHBoxLayout *>(statsHost_->layout());
   if (!layout) return;
-  while (layout->count() > 1) {
-    QLayoutItem *item = layout->takeAt(1);
-    if (QWidget *widget = item->widget()) widget->deleteLater();
-    delete item;
-  }
+  // Pills persist across ticks (created lazily below); handlers read the
+  // latest snapshot from lastStats_ instead of capturing per-tick copies.
+  lastStats_ = stats;
 
   const QJsonObject &totals = stats.sessionUsage;
   const qint64 total = qint64(totals.value(QStringLiteral("totalTokens")).toDouble());
@@ -1525,19 +1554,21 @@ void Composer::updateStats(const ComposerStats &stats)
   const qint64 usageTotal = (stats.live && stats.liveTokens > 0) ? stats.liveTokens : total;
 
   if (!usageTotal && !stats.sessionTokens && speed <= 0) {
+    if (sessionStatsLabel_) sessionStatsLabel_->setText(QString());
     statsHost_->hide();
     return;
   }
   statsHost_->show();
 
-  if (speed > 0) {
-    auto *pill = new StatPillButton(
-        QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1), stats.live, statsHost_);
-    pill->setToolTip(QStringLiteral("Output speed"));
-    connect(pill, &QAbstractButton::clicked, this, [this, pill, stats, speed] {
-      const QJsonObject &timing = stats.timing;
+  if (!speedPill_) {
+    speedPill_ = new StatPillButton(QString(), false, statsHost_);
+    speedPill_->setToolTip(QStringLiteral("Output speed"));
+    connect(speedPill_, &QAbstractButton::clicked, this, [this] {
+      const ComposerStats &s = lastStats_;
+      const QJsonObject &timing = s.timing;
+      const double sp = s.liveSpeed > 0 ? s.liveSpeed : s.tokensPerSecond;
       QVector<QPair<QString, QString>> rows{
-          {QStringLiteral("Output speed"), speed > 0 ? QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1) : QStringLiteral("n/a")},
+          {QStringLiteral("Output speed"), sp > 0 ? QStringLiteral("%1 tok/s").arg(sp, 0, 'f', 1) : QStringLiteral("n/a")},
           {QStringLiteral("Last turn"),
            timing.value(QStringLiteral("durationMs")).toDouble() > 0
                ? formatStatsDuration(qint64(timing.value(QStringLiteral("durationMs")).toDouble()))
@@ -1551,47 +1582,70 @@ void Composer::updateStats(const ComposerStats &stats)
                ? formatStatsDuration(qint64(timing.value(QStringLiteral("decodeMs")).toDouble()))
                : QStringLiteral("n/a")},
           {QStringLiteral("Output tokens"),
-           formatExactTokens(qint64(stats.lastUsage.value(QStringLiteral("outputTokens")).toDouble()) > 0
-                                 ? qint64(stats.lastUsage.value(QStringLiteral("outputTokens")).toDouble())
-                                 : stats.liveTokens)},
+           formatExactTokens(qint64(s.lastUsage.value(QStringLiteral("outputTokens")).toDouble()) > 0
+                                 ? qint64(s.lastUsage.value(QStringLiteral("outputTokens")).toDouble())
+                                 : s.liveTokens)},
       };
       if (statPopover_) { statPopover_->deleteLater(); statPopover_ = nullptr; }
-      statPopover_ = showStatPopover(pill, QStringLiteral("Speed"), rows);
+      statPopover_ = showStatPopover(speedPill_, QStringLiteral("Speed"), rows);
       trackPopover(statPopover_);
     });
-    layout->addWidget(pill);
+    layout->addWidget(speedPill_);
   }
-  if (usageTotal > 0) {
-    const QString text = QStringLiteral("%1 tokens%2")
-                             .arg(formatTokens(usageTotal))
-                             .arg(hasCacheHit ? QStringLiteral(" · %1% cache").arg(cacheHit) : QString());
-    auto *pill = new StatPillButton(text, false, statsHost_);
-    pill->setToolTip(QStringLiteral("Token usage"));
-    connect(pill, &QAbstractButton::clicked, this, [this, pill, stats, totals, hasCacheHit, cacheHit, usageTotal] {
+  speedPill_->setVisible(speed > 0);
+  if (speed > 0) {
+    auto *pill = static_cast<StatPillButton *>(speedPill_);
+    pill->setText(QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1));
+    pill->setLiveDot(stats.live);
+  }
+  if (!usagePill_) {
+    usagePill_ = new StatPillButton(QString(), false, statsHost_);
+    usagePill_->setToolTip(QStringLiteral("Token usage"));
+    connect(usagePill_, &QAbstractButton::clicked, this, [this] {
+      const QJsonObject &t = lastStats_.sessionUsage;
+      const qint64 billed = qint64(t.value(QStringLiteral("inputTokens")).toDouble())
+          + qint64(t.value(QStringLiteral("cacheReadTokens")).toDouble())
+          + qint64(t.value(QStringLiteral("cacheWriteTokens")).toDouble());
+      const bool hit = billed > 0;
+      const int pct = hit ? int(qMin<qint64>(100, qRound(double(t.value(QStringLiteral("cacheReadTokens")).toDouble())
+                                                              / double(billed) * 100.0)))
+                          : 0;
+      const qint64 totalNow = (lastStats_.live && lastStats_.liveTokens > 0)
+          ? lastStats_.liveTokens
+          : qint64(t.value(QStringLiteral("totalTokens")).toDouble());
       QVector<QPair<QString, QString>> rows{
-          {QStringLiteral("Cache hit"), hasCacheHit ? QStringLiteral("%1%").arg(cacheHit) : QStringLiteral("n/a")},
-          {QStringLiteral("Input"), formatExactTokens(qint64(totals.value(QStringLiteral("inputTokens")).toDouble()))},
-          {QStringLiteral("Cache read"), formatExactTokens(qint64(totals.value(QStringLiteral("cacheReadTokens")).toDouble()))},
-          {QStringLiteral("Cache write"), formatExactTokens(qint64(totals.value(QStringLiteral("cacheWriteTokens")).toDouble()))},
-          {QStringLiteral("Output"), formatExactTokens(qint64(totals.value(QStringLiteral("outputTokens")).toDouble()))},
-          {QStringLiteral("Total"), formatExactTokens(usageTotal)},
+          {QStringLiteral("Cache hit"), hit ? QStringLiteral("%1%").arg(pct) : QStringLiteral("n/a")},
+          {QStringLiteral("Input"), formatExactTokens(qint64(t.value(QStringLiteral("inputTokens")).toDouble()))},
+          {QStringLiteral("Cache read"), formatExactTokens(qint64(t.value(QStringLiteral("cacheReadTokens")).toDouble()))},
+          {QStringLiteral("Cache write"), formatExactTokens(qint64(t.value(QStringLiteral("cacheWriteTokens")).toDouble()))},
+          {QStringLiteral("Output"), formatExactTokens(qint64(t.value(QStringLiteral("outputTokens")).toDouble()))},
+          {QStringLiteral("Total"), formatExactTokens(totalNow)},
       };
-      Q_UNUSED(stats);
       if (statPopover_) { statPopover_->deleteLater(); statPopover_ = nullptr; }
-      statPopover_ = showStatPopover(pill, QStringLiteral("Token usage"), rows);
+      statPopover_ = showStatPopover(usagePill_, QStringLiteral("Token usage"), rows);
       trackPopover(statPopover_);
     });
-    layout->addWidget(pill);
+    layout->addWidget(usagePill_);
   }
-  if (stats.sessionTokens > 0 && stats.sessionTokens != usageTotal) {
-    auto *label = new QLabel(QStringLiteral("%1 this session").arg(formatTokens(stats.sessionTokens)),
-                             statsHost_);
-    label->setFont(uiFont(9.5));
+  usagePill_->setVisible(usageTotal > 0);
+  if (usageTotal > 0) {
+    static_cast<StatPillButton *>(usagePill_)->setText(QStringLiteral("%1 tokens%2")
+                            .arg(formatTokens(usageTotal))
+                            .arg(hasCacheHit ? QStringLiteral(" · %1% cache").arg(cacheHit) : QString()));
+  }
+  if (!sessionStatsLabel_) {
+    sessionStatsLabel_ = new QLabel(QString(), statsHost_);
+    sessionStatsLabel_->setFont(uiFont(9.5));
     QPalette palette;
     palette.setColor(QPalette::WindowText, theme().textMuted);
-    label->setPalette(palette);
-    layout->addWidget(label);
+    sessionStatsLabel_->setPalette(palette);
+    layout->addWidget(sessionStatsLabel_);
   }
+  const bool showSession = stats.sessionTokens > 0 && stats.sessionTokens != usageTotal;
+  sessionStatsLabel_->setVisible(showSession);
+  sessionStatsLabel_->setText(showSession
+                                  ? QStringLiteral("%1 this session").arg(formatTokens(stats.sessionTokens))
+                                  : QString());
 }
 
 void Composer::trackPopover(QWidget *card)
@@ -2320,13 +2374,15 @@ void Composer::updateSlashMenu()
   auto *slash = static_cast<SlashMenu *>(slash_);
   if (!slash || !input_) return;
   const QString text = input_->toPlainText();
-  if (!text.startsWith(QLatin1Char('/')) || QRegularExpression(QStringLiteral("\\s")).match(text).hasMatch()) {
+  static const QRegularExpression whitespaceRe(QStringLiteral("\\s"));
+  if (!text.startsWith(QLatin1Char('/')) || whitespaceRe.match(text).hasMatch()) {
     slash->hide();
     return;
   }
   const QString query = text.mid(1).toLower();
-  // composer.js SLASH_COMMANDS, in the same order.
-  QVector<SlashMenu::Entry> all{
+  // composer.js SLASH_COMMANDS, in the same order. Static: rebuilt per
+  // keystroke previously.
+  static const QVector<SlashMenu::Entry> kCommands{
       {QStringLiteral("/model"), QStringLiteral("Switch the model for this task")},
       {QStringLiteral("/agent"), QStringLiteral("Agent mode: explore, edit files and run commands")},
       {QStringLiteral("/plan"), QStringLiteral("Plan mode: explore read-only, then approve the plan")},
@@ -2347,6 +2403,7 @@ void Composer::updateSlashMenu()
       {QStringLiteral("/help"), QStringLiteral("List the available commands")},
       {QStringLiteral("/review"), QStringLiteral("Review changes, read-only: /review [uncommitted|staged|branch]")},
   };
+  QVector<SlashMenu::Entry> all = kCommands;
   for (const auto &skill : slashSkills_) {
     all.append(SlashMenu::Entry{QStringLiteral("/skill:") + skill.first,
                                 skill.second.isEmpty() ? QStringLiteral("Load this skill") : skill.second});

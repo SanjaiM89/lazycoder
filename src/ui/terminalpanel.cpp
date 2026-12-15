@@ -349,8 +349,15 @@ void TerminalPanel::startSession()
   connect(process_, &QProcess::readyReadStandardError, this, [this, forward] {
     forward(process_->readAllStandardError());
   });
-  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-    if (process_) appendData(QStringLiteral("\n[terminal error] ") + process_->errorString() + QLatin1Char('\n'));
+  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+    if (!process_) return;
+    appendData(QStringLiteral("\n[terminal error] ") + process_->errorString() + QLatin1Char('\n'));
+    // FailedToStart emits no finished(): free the dead process and clear
+    // the pointer or startSession() stays wedged for the panel's lifetime.
+    if (error == QProcess::FailedToStart) {
+      process_->deleteLater();
+      process_ = nullptr;
+    }
   });
   connect(process_, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
     setStatusRunning(false);

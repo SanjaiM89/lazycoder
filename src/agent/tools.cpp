@@ -20,6 +20,8 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <csignal>
+#include <unistd.h>
 
 namespace lazycoder {
 
@@ -155,13 +157,25 @@ QString runPostEditCommand(const QString &commandTemplate, const QString &path,
   process.start();
   if (!process.waitForStarted(5000)) return {};
   process.closeWriteChannel();
-  if (!process.waitForFinished(timeoutMs)) {
-    process.kill();
-    process.waitForFinished(1000);
-    return {};
+  // Drain with a cap instead of wait-then-readAll: a spewing hook command
+  // would otherwise accumulate unbounded output inside QProcess.
+  QByteArray captured;
+  QElapsedTimer elapsed;
+  elapsed.start();
+  while (process.state() == QProcess::Running) {
+    if (elapsed.elapsed() > timeoutMs) {
+      process.kill();
+      process.waitForFinished(1000);
+      return {};
+    }
+    if (process.waitForReadyRead(100)) {
+      captured += process.readAll();
+      if (captured.size() > 1024 * 1024) captured = captured.right(512 * 1024);
+    }
   }
-  return QString::fromUtf8(process.readAllStandardOutput())
-      + QString::fromUtf8(process.readAllStandardError());
+  captured += process.readAll();
+  if (captured.size() > 1024 * 1024) captured = captured.right(512 * 1024);
+  return QString::fromUtf8(captured);
 }
 
 void runFormatter(const ToolContext &context, const QString &path, const QString &root)
@@ -352,9 +366,18 @@ QRegularExpression globExpression(const QString &glob)
 QStringList projectFiles(const QString &root, int limit)
 {
   QStringList files;
+  const QString canonRoot = canonicalPrefix(root);
   QDirIterator iterator(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
   while (iterator.hasNext() && files.size() < limit) {
     const QString path = iterator.next();
+    // Symlink-to-file entries are yielded by the iterator; refuse ones
+    // whose canonical target escapes the workspace (search/glob must not
+    // read outside content through a planted link).
+    const QFileInfo info(path);
+    if (info.isSymLink()) {
+      const QString canonical = info.canonicalFilePath();
+      if (canonical.isEmpty() || !withinRoot(canonRoot, canonical)) continue;
+    }
     const QString relative = QDir(root).relativeFilePath(path);
     bool skip = false;
     for (const QString &part : relative.split(QLatin1Char('/'))) {
@@ -528,6 +551,16 @@ bool isReadOnlyCommand(const QString &command)
                         QLatin1Char('<'), QLatin1Char('\n'), QLatin1Char('\r'), QLatin1Char('$'),
                         QLatin1Char('`')}) {
     if (cmd.contains(c)) return false;
+  }
+  // Options that turn an allowlisted read command into a write:
+  // `git diff --output=<file>` writes a file, --ext-diff runs pagers/diff
+  // drivers, --open-files-in-pager spawns a pager/editor.
+  for (const QString &token : cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+    if (token == QStringLiteral("--output") || token.startsWith(QStringLiteral("--output="))
+        || token == QStringLiteral("--ext-diff") || token == QStringLiteral("--open-files-in-pager")
+        || token == QStringLiteral("-O")) {
+      return false;
+    }
   }
   static const QStringList prefixes{
       QStringLiteral("git status"), QStringLiteral("git log"), QStringLiteral("git diff"),
@@ -1186,10 +1219,11 @@ ToolResult ToolRegistry::wakeupTool(const QString &name, const QJsonObject &argu
 {
   if (name == QStringLiteral("schedule_wakeup")) {
     const double delaySeconds = arguments.value(QStringLiteral("delay_seconds")).toDouble();
-    if (delaySeconds < 1) {
+    if (!(delaySeconds >= 1)) {
       return ToolResult{false, QStringLiteral("schedule_wakeup requires delay_seconds between 1 and 86400."), {}};
     }
-    const qint64 clamped = qMin<qint64>(86400, qMax<qint64>(1, qint64(delaySeconds)));
+    // Clamp in the double domain first: casting 1e30 to qint64 is UB.
+    const qint64 clamped = qMin<qint64>(86400, qMax<qint64>(1, qint64(qBound(1.0, delaySeconds, 86400.0))));
     const qint64 dueAt = QDateTime::currentMSecsSinceEpoch() + clamped * 1000;
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
     const QString reason = arguments.value(QStringLiteral("reason")).toString().trimmed().left(500);
@@ -1419,13 +1453,18 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   }
   QString before;
   bool created = false;
-  QFile existing(path);
-  if (existing.open(QIODevice::ReadOnly)) {
+  if (QFileInfo::exists(path)) {
+    // An existing-but-unreadable file must NOT be recorded as "created":
+    // undo would delete the pre-existing file instead of restoring it.
+    QFile existing(path);
+    if (!existing.open(QIODevice::ReadOnly)) {
+      return ToolResult{false, QStringLiteral("Cannot read existing file: ") + existing.errorString(), {}};
+    }
     before = QString::fromUtf8(existing.readAll());
+    existing.close();
   } else {
     created = true;
   }
-  existing.close();
   QDir().mkpath(QFileInfo(path).absolutePath());
   QSaveFile file(path);
   if (!file.open(QIODevice::WriteOnly)) return ToolResult{false, QStringLiteral("Cannot write: ") + file.errorString(), {}};
@@ -1751,6 +1790,10 @@ ToolResult ToolRegistry::searchFiles(const QJsonObject &arguments) const
         }
         const QFileInfo fileInfo(childAbs);
         if (fileInfo.size() > 400000) continue;
+        if (fileInfo.isSymLink()) {
+          const QString canonical = fileInfo.canonicalFilePath();
+          if (canonical.isEmpty() || !withinRoot(canonicalPrefix(root()), canonical)) continue;
+        }
         QFile handle(childAbs);
         if (!handle.open(QIODevice::ReadOnly)) continue;
         const QByteArray bytes = handle.readAll();
@@ -1836,6 +1879,9 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   process.setArguments(shellArguments);
   process.setWorkingDirectory(root());
   process.setProcessChannelMode(QProcess::SeparateChannels);
+  // Own process group so cancel/timeout can kill the whole tree, not just
+  // the direct shell (backgrounded grandchildren otherwise survive).
+  process.setChildProcessModifier([] { ::setsid(); });
   QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
   for (const QString &key : context_.extraEnvironment.keys()) {
     environment.insert(key, context_.extraEnvironment.value(key));
@@ -1848,6 +1894,11 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
     return ToolResult{false, QStringLiteral("Command could not start: ") + process.errorString(), {}};
   }
 
+  const auto killTree = [&process] {
+    const qint64 pid = process.processId();
+    if (pid > 1) ::kill(-static_cast<pid_t>(pid), SIGKILL);
+    process.kill();
+  };
   QString out;
   QString err;
   bool killed = false;
@@ -1855,13 +1906,13 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   timer.start();
   while (process.state() != QProcess::NotRunning) {
     if (isCancelled()) {
-      process.kill();
+      killTree();
       process.waitForFinished(2000);
       return cancelled();
     }
     if (timer.elapsed() > timeout) {
       killed = true;
-      process.kill();
+      killTree();
       process.waitForFinished(2000);
       break;
     }

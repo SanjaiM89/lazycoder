@@ -3,6 +3,7 @@
 #include "core/logger.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -103,13 +104,35 @@ HookDecision runHooks(const QVector<HookSpec> &hooks, const QString &event,
     }
     process.write(stdinText);
     process.closeWriteChannel();
-    if (!process.waitForFinished(spec.timeoutSec * 1000)) {
-      process.kill();
+    // Drain with caps: waitForFinished+readAll lets a spewing hook grow
+    // QProcess's internal buffer without bound until the timeout kill.
+    QByteArray capturedOut;
+    QByteArray capturedErr;
+    bool timedOut = false;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (process.state() == QProcess::Running) {
+      if (elapsed.elapsed() > spec.timeoutSec * 1000) {
+        timedOut = true;
+        process.kill();
+        break;
+      }
+      if (process.waitForReadyRead(100)) {
+        capturedOut += process.readAllStandardOutput();
+        capturedErr += process.readAllStandardError();
+        if (capturedOut.size() > 1024 * 1024) capturedOut = capturedOut.right(512 * 1024);
+        if (capturedErr.size() > 1024 * 1024) capturedErr = capturedErr.right(512 * 1024);
+      }
+    }
+    if (timedOut) {
       process.waitForFinished(1000);
       logWarn(QStringLiteral("hook %1 timed out: %2").arg(event, spec.command.left(80)));
       continue;
     }
-    const QByteArray stderrText = process.readAllStandardError();
+    process.waitForFinished(1000);
+    capturedOut += process.readAllStandardOutput();
+    capturedErr += process.readAllStandardError();
+    const QByteArray stderrText = capturedErr;
     if (process.exitStatus() == QProcess::NormalExit && process.exitCode() == 2) {
       if (!folded.block) {
         folded.block = true;
@@ -124,7 +147,7 @@ HookDecision runHooks(const QVector<HookSpec> &hooks, const QString &event,
                   .arg(QString::fromUtf8(stderrText).trimmed().left(200)));
       continue;
     }
-    const HookDecision decision = decodeHookOutput(process.readAllStandardOutput());
+    const HookDecision decision = decodeHookOutput(capturedOut);
     if (decision.block && !folded.block) folded.block = true;
     if (decision.block && folded.reason.isEmpty()) folded.reason = decision.reason;
     if (decision.ask) folded.ask = true;
