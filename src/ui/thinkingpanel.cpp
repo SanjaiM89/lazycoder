@@ -934,16 +934,35 @@ public:
   {
     if (text_ == text) return;
     const bool follow = atBottom();
+    // Streaming fast path (see MarkdownView): append-only growth inserts
+    // the suffix; finalizeStreaming() forces the exact render at the end.
+    const bool incremental = !text_.isEmpty() && text.size() > text_.size() && text.startsWith(text_);
+    const QString suffix = incremental ? text.mid(text_.size()) : QString();
     text_ = text;
-    document()->setTextWidth(qMax(80, viewport()->width()));
-    MarkdownRenderer renderer(theme());
-    renderer.render(document(), text);
+    if (incremental) {
+      QTextCursor cursor(document());
+      cursor.movePosition(QTextCursor::End);
+      cursor.insertText(suffix);
+    } else {
+      document()->setTextWidth(qMax(80, viewport()->width()));
+      MarkdownRenderer renderer(theme());
+      renderer.render(document(), text);
+    }
     setFixedHeight(qMin(int(document()->size().height()) + 2, 384));
     if (follow) {
       QTimer::singleShot(0, this, [this] {
         if (auto *bar = verticalScrollBar()) bar->setValue(bar->maximum());
       });
     }
+  }
+
+  // Force the exact full render after incremental streaming updates.
+  void finalizeStreaming()
+  {
+    if (text_.isEmpty()) return;
+    const QString keep = text_;
+    text_.clear();
+    setMarkdown(keep);
   }
 
 protected:
@@ -1049,6 +1068,7 @@ public:
   {
     running_ = running;
     head_->setShimmer(streaming_ && running_);
+    if (!running) label_->finalizeStreaming();
     refreshHead();
   }
 

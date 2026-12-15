@@ -68,7 +68,10 @@ public:
   static bool volumeInProject(const QJsonObject &volume, const QString &workspaceRoot,
                               const QStringList &projects);
 
-  DockerSnapshot list() const;
+  // Snapshot of project containers/volumes/images/networks. Results are
+  // shared across callers (both Docker panels poll independently) via a
+  // short TTL cache; pass forceRefresh for agent-tool freshness.
+  DockerSnapshot list(bool forceRefresh = false) const;
   bool action(const QString &id, const QString &action, QString *error) const;
   bool composeAction(const QString &project, const QString &action, QString *error) const;
   QString logs(const QString &id, int tail, QString *error) const;
@@ -77,6 +80,7 @@ public:
   void setWorkspaceRoot(const QString &root) { root_ = root; }
 
 private:
+  DockerSnapshot listUncached() const;
   QString run(const QStringList &args, int timeoutMs, QString *error) const;
   QString runIn(const QString &dir, const QStringList &args, int timeoutMs, QString *error) const;
   bool ownsContainer(const QString &id, const DockerSnapshot &snapshot) const;
