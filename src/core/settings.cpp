@@ -123,6 +123,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.opencodeApiKey = SecretStore::get(QStringLiteral("opencodeApiKey"), paths::secretsFile());
   settings.opencodeModel = str(raw, "opencodeModel", settings.opencodeModel);
   settings.modelChosen = boolean(raw, "modelChosen", settings.modelChosen);
+  settings.termsAcceptedVersion = integer(raw, "termsAcceptedVersion", settings.termsAcceptedVersion);
   settings.antigravityModel = str(raw, "antigravityModel", settings.antigravityModel);
   settings.sendKey = str(raw, "sendKey", settings.sendKey);
   settings.sidebarWidth = integer(raw, "sidebarWidth", settings.sidebarWidth);
@@ -306,6 +307,7 @@ bool AppSettings::save(const QString &file) const
   QJsonObject raw = extra_;
   raw[QStringLiteral("schemaVersion")] = 2;
   raw[QStringLiteral("modelChosen")] = modelChosen;
+  raw[QStringLiteral("termsAcceptedVersion")] = termsAcceptedVersion;
   raw[QStringLiteral("theme")] = theme;
   raw[QStringLiteral("fontSize")] = fontSize;
   raw[QStringLiteral("uiDensity")] = uiDensity;

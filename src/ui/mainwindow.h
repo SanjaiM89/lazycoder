@@ -306,6 +306,7 @@ private:
   PreviewPanel *ensurePreviewPanel();
   void attachAttachmentResolver(class Composer *composer);
   void closeAgentPreviewTabs();
+  void maybePromptTermsAcceptance();
   QWidget *contextHandle_ = nullptr;
   QWidget *previewHandle_ = nullptr;
   ToastHost *toasts_ = nullptr;

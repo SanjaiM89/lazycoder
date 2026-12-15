@@ -1,5 +1,7 @@
 #include "platform/notify.h"
 
+#ifdef Q_OS_UNIX
+
 #include <QDBusConnection>
 #include <QDBusPendingCall>
 #include <QDBusMessage>
@@ -60,3 +62,8 @@ void taskComplete(const QString &title, const QString &body)
 }
 
 } // namespace lazycoder::notify
+#else
+namespace lazycoder::notify {
+void taskComplete(const QString &, const QString &) {}
+} // namespace lazycoder::notify
+#endif

@@ -30,7 +30,10 @@ if(LAZYCODER_HARDEN)
   set(LAZYCODER_HARDEN_LINK_FLAGS -s -Wl,-z,relro,-z,now)
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent Test DBus Sql)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent Test Sql)
+if(UNIX)
+  find_package(Qt6 REQUIRED COMPONENTS DBus)
+endif()
 qt_standard_project_setup(REQUIRES 6.5)
 
 # Optional embedded browser for the live preview panel (Qt WebEngine is a
@@ -54,8 +57,11 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})
 target_include_directories(lazycoder_core PUBLIC src)
 target_link_libraries(lazycoder_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::DBus Qt6::Sql
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql
 )
+if(UNIX)
+  target_link_libraries(lazycoder_core PUBLIC Qt6::DBus)
+endif()
 if(LAZYCODER_WEBENGINE_FOUND)
   target_link_libraries(lazycoder_core PUBLIC Qt6::WebEngineWidgets)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_WEBENGINE=1)
@@ -70,8 +76,12 @@ if(ZLIB_FOUND)
   target_link_libraries(lazycoder_core PUBLIC ZLIB::ZLIB)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_ZIP_SUPPORT=1)
 endif()
-target_compile_options(lazycoder_core PRIVATE -Wall -Wextra -Wpedantic)
-if(LAZYCODER_HARDEN)
+if(MSVC)
+  target_compile_options(lazycoder_core PRIVATE /W4)
+else()
+  target_compile_options(lazycoder_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(lazycoder_core PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
 endif()
 target_compile_definitions(lazycoder_core PUBLIC
@@ -98,7 +108,7 @@ qt_add_resources(lazycoder_core "assets"
 
 qt_add_executable(lazycoder src/main.cpp)
 target_link_libraries(lazycoder PRIVATE lazycoder_core)
-if(LAZYCODER_HARDEN)
+if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
   target_link_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
 endif()

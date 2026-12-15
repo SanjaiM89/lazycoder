@@ -2041,6 +2041,23 @@ QWidget *SettingsDialog::buildAboutPage()
   linksLayout->addStretch(1);
   layout->addWidget(linksRow);
 
+  layout->addWidget(sectionHead(QStringLiteral("Legal"),
+                                QStringLiteral("Terms & Privacy — read them on our website.")));
+  auto *legalRow = new QWidget(page);
+  auto *legalLayout = new QHBoxLayout(legalRow);
+  legalLayout->setContentsMargins(0, 0, 0, 0);
+  legalLayout->setSpacing(8);
+  legalLayout->addWidget(linkButton(
+      QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary, devicePixelRatioF())),
+      QStringLiteral("Terms & Conditions"),
+      QStringLiteral("https://lazychat.lazyconverter.space/terms")));
+  legalLayout->addWidget(linkButton(
+      QIcon(iconPixmap(QStringLiteral("shield"), 12, theme().textSecondary, devicePixelRatioF())),
+      QStringLiteral("Privacy Policy"),
+      QStringLiteral("https://lazychat.lazyconverter.space/privacy")));
+  legalLayout->addStretch(1);
+  layout->addWidget(legalRow);
+
   auto *danger = new QWidget(page);
   auto *dangerLayout = new QVBoxLayout(danger);
   dangerLayout->setContentsMargins(12, 12, 12, 12);

@@ -77,6 +77,9 @@ public:
   // detected via their non-default engine/model fields.
   bool modelChosen = false;
   void applyDefaultHouseModel();
+  // Version of the Terms & Privacy the user last accepted (installer /
+  // first-run gate). 0 = not yet accepted.
+  int termsAcceptedVersion = 0;
   // Engine credentials live in secrets.json beside apiKey (never settings.json).
   QString claudeApiKey;
   QString opencodeApiKey;
