@@ -49,7 +49,6 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          modules: qtsvg
           cache: true
       - name: Configure & build (hardened lean)
         run: |
@@ -101,7 +100,6 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: qtsvg
           cache: true
       - name: Install NSIS
         run: choco install nsis -y --no-progress
