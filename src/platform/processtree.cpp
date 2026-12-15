@@ -67,6 +67,15 @@ int innermostNsPid(int pid)
   return ids.isEmpty() ? -1 : ids.last().toInt();
 }
 
+int currentParentPid()
+{
+#ifdef Q_OS_UNIX
+  return ::getppid();
+#else
+  return -1; // no /proc parent tracking off Unix; callers compare against real pids only
+#endif
+}
+
 void scheduleSigkill(const QVector<int> &pids)
 {
 #ifdef Q_OS_UNIX
@@ -195,7 +204,7 @@ QVector<int> findBackgroundTargets(int pid, const QString &command, const QStrin
   QVector<int> targets;
   if (workspaceRoot.isEmpty()) return targets;
   const int selfPid = QCoreApplication::applicationPid();
-  const int parentPid = ::getppid();
+  const int parentPid = currentParentPid();
   const QStringList tokens = commandTokens(command, workspaceRoot);
   QStringList lowered;
   for (const QString &token : tokens) lowered.append(token.toLower());
@@ -224,7 +233,7 @@ QVector<int> findBackgroundTargets(int pid, const QString &command, const QStrin
 
 QVector<int> stopProcessTree(int pid)
 {
-  if (pid <= 1 || pid == QCoreApplication::applicationPid() || pid == ::getppid()) return {};
+  if (pid <= 1 || pid == QCoreApplication::applicationPid() || pid == currentParentPid()) return {};
   QSet<int> tree;
   for (int id : processTree(pid)) tree.insert(id);
   if (tree.isEmpty()) return {};
@@ -239,7 +248,7 @@ QVector<int> stopBackgroundCommand(int pid, const QString &command, const QStrin
     for (int id : tree) pids.insert(id);
   }
   pids.remove(QCoreApplication::applicationPid());
-  pids.remove(::getppid());
+  pids.remove(currentParentPid());
   pids.remove(1);
   if (pids.isEmpty()) return {};
   return signalTree(pids);

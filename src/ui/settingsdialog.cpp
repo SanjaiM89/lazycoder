@@ -905,8 +905,9 @@ QWidget *SettingsDialog::buildModelsPage()
   preset_->setCurrentIndex(preset_->findData(matchedPreset));
   styleField(preset_);
   formLayout->addRow(fieldLabel(QStringLiteral("Preset")), preset_);
-  connect(preset_, &QComboBox::currentIndexChanged, this, [this, presets](int index) {
-    const Preset &preset = presets[index];
+  const QVector<Preset> presetsCopy = presets; // MSVC: no simple capture of statics
+  connect(preset_, &QComboBox::currentIndexChanged, this, [this, presetsCopy](int index) {
+    const Preset &preset = presetsCopy[index];
     if (preset.id == QStringLiteral("custom")) return;
     if (baseUrl_ && !baseUrlTouched_) baseUrl_->setText(preset.url);
     if (model_ && !modelTouched_) model_->setText(preset.model);
