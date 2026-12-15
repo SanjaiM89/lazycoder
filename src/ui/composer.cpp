@@ -929,6 +929,7 @@ void Composer::grow()
   const int minimum = compact_ ? 26 : 32;
   const int viewportWidth = input_->viewport()->width();
   if (viewportWidth <= 0) {
+    growWidth_ = -1;
     if (input_->height() != minimum) input_->setFixedHeight(minimum);
     return;
   }
@@ -939,14 +940,12 @@ void Composer::grow()
   const QFontMetricsF metrics(input_->font());
   const qreal spaceWidth = metrics.horizontalAdvance(QLatin1Char(' '));
   qreal content = 0;
-  QString lastBlockText;
-  int blockCount = 0;
+  int countedLines = 0;
   for (QTextBlock block = input_->document()->begin(); block.isValid(); block = block.next()) {
     const QString text = block.text();
-    lastBlockText = text;
-    ++blockCount;
     if (text.isEmpty()) {
       content += metrics.lineSpacing();
+      ++countedLines;
       continue;
     }
     int lines = 1;
@@ -980,16 +979,26 @@ void Composer::grow()
       current = wordWidth;
     }
     content += lines * metrics.lineSpacing();
+    countedLines += lines;
   }
-  // A trailing newline (Shift+Enter at the end) does not materialize its
-  // empty final block during this contentsChanged pass, so block iteration
-  // undercounts by one line and the new line stays clipped/invisible.
-  // Count it from the plain text when the empty block is missing.
-  if (input_->toPlainText().endsWith(QLatin1Char('\n'))
-      && !(blockCount >= 2 && lastBlockText.isEmpty())) {
-    content += metrics.lineSpacing();
-  }
-  const int wanted = qBound(minimum, int(content) + int(2.0 * input_->document()->documentMargin()), 210);
+  // Explicit newlines always start a new visual line, but trailing empty
+  // blocks do not materialize during the contentsChanged pass that reports
+  // them (Shift+Enter at the end undercounts, leaving the new line clipped
+  // invisible). Use the plain-text newline count as a floor.
+  const int explicitLines = int(input_->toPlainText().count(QLatin1Char('\n'))) + 1;
+  if (explicitLines > countedLines)
+    content += (explicitLines - countedLines) * metrics.lineSpacing();
+  int wanted = qBound(minimum, int(content) + int(2.0 * input_->document()->documentMargin()), 210);
+  // Layout-driven height (T3-style): once the width is stable, the
+  // document's own layout height is authoritative — it accounts for
+  // trailing newlines and wraps the custom counter can miss. On the
+  // first pass at a new width layout heights may be stale (the old
+  // pin-at-max bug), so the custom count governs until the relayout
+  // pass at the same width (documentSizeChanged re-runs grow()).
+  const qreal docHeight = input_->document()->size().height();
+  if (viewportWidth == growWidth_ && docHeight > 0)
+    wanted = qMax(wanted, qBound(minimum, int(docHeight), 210));
+  growWidth_ = viewportWidth;
   if (wanted == input_->height()) return;
   input_->setFixedHeight(wanted);
   input_->setVerticalScrollBarPolicy(wanted >= 210 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
