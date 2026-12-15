@@ -160,11 +160,14 @@ foreach(qtlib ${_bundle_qtlibs})
     endforeach()
   endif()
   if(EXISTS "${_qtlib_file}")
+    message(STATUS "BUNDLE ${qtlib}: ${_qtlib_file}")
     # Resolve symlinks: install(FILES) would otherwise ship a dangling
     # libQt6Core.so.6 -> libQt6Core.so.6.8.2 symlink without the target.
     file(REAL_PATH "${_qtlib_file}" _qtlib_real)
     install(FILES "${_qtlib_real}" DESTINATION ${LAZYCODER_BUNDLE_LIBDIR}
             RENAME "lib${qtlib}.so.6")
+  else()
+    message(STATUS "BUNDLE-MISSING ${qtlib}: ${_qtlib_file}")
   endif()
 endforeach()
 if(LAZYCODER_ZIP_SUPPORT AND ZLIB_FOUND)
