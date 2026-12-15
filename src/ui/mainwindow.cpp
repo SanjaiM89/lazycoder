@@ -144,7 +144,11 @@ QString sessionModelFor(const AppSettings &settings)
       : settings.agentEngine == QStringLiteral("opencode")                      ? settings.opencodeModel
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
                                                                                 : QString();
-  return engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
+  const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
+  // House LazyChat models display under their product names.
+  if (raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
+  if (raw == QStringLiteral("subq-savant-1.4-free")) return QStringLiteral("SubQ Savant 1.4");
+  return raw;
 }
 
 QLabel *makeLabel(const QString &text, const QColor &color, const QFont &font, QWidget *parent = nullptr)
@@ -5288,11 +5292,24 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
 {
   if (model.trimmed().isEmpty()) return;
   if (provider == QStringLiteral("website")) {
-    toast(settings_.signedIn
-              ? QStringLiteral("%1 is coming soon - hosted models launch shortly.").arg(model)
-              : QStringLiteral("%1 is coming soon. Sign in at lazychat.lazyconverter.space to use hosted models when they launch.")
-                    .arg(model),
-          true);
+    // House LazyChat models: unlimited, executed through the OpenCode
+    // engine loop (official client free tier), not the proxy endpoint.
+    const QString upstream = model == QStringLiteral("Muse Ember 1.1")
+        ? QStringLiteral("muse-ember-1.1-free")
+        : model == QStringLiteral("SubQ Savant 1.4")
+            ? QStringLiteral("subq-savant-1.4-free")
+            : QString();
+    if (upstream.isEmpty()) {
+      toast(QStringLiteral("Unknown LazyChat model: %1").arg(model), true);
+      return;
+    }
+    settings_.agentEngine = QStringLiteral("opencode");
+    settings_.opencodeModel = upstream;
+    saveSettings();
+    applySettings();
+    refreshHome();
+    refreshTask();
+    toast(QStringLiteral("LazyChat model %1 (unlimited, via OpenCode engine)").arg(model));
     return;
   }
   if (provider == QStringLiteral("claude")) {
