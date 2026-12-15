@@ -151,6 +151,8 @@ jobs:
     needs: [version, linux, windows]
     if: vars.ENABLE_HOST_PUBLISH == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -172,16 +174,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Publish all artifacts to the update host manifest
-        working-directory: host
+      - name: Publish artifacts to GitHub Release + manifest
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V="${{ needs.version.outputs.version }}"
           NOTES="$GITHUB_WORKSPACE/app/release-notes/$V.md"
           [ -f "$NOTES" ] || { echo "Release $V" > "$NOTES"; }
-          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_amd64.deb" --version "$V" --format deb --arch amd64 --platform linux --notes "$NOTES"
-          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_amd64.AppImage" --version "$V" --format appimage --arch amd64 --platform linux --notes "$NOTES"
-          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_linux-x86_64.tar.gz" --version "$V" --format tar.gz --arch amd64 --platform linux --notes "$NOTES"
-          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/LazyCoder-${V}-windows-x64-setup.exe" --version "$V" --format exe --arch amd64 --platform windows --notes "$NOTES"
+          python3 scripts/publish-github-release.py --version "$V" --artifacts "$GITHUB_WORKSPACE/artifacts" --notes "$NOTES"
       - name: Exchange Cloudflare refresh token for a deploy token
         id: exchange
         env:
