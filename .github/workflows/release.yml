@@ -208,7 +208,7 @@ jobs:
           echo "CLOUDFLARE_API_TOKEN=$token" >> "$GITHUB_ENV"
           echo "new_refresh=$new_refresh" >> "$GITHUB_OUTPUT"
       - name: Persist rotated Cloudflare refresh token
-        if: steps.exchange.outputs.new_refresh != ''
+        if: always() && steps.exchange.outputs.new_refresh != ''
         env:
           GH_TOKEN: ${{ secrets.HOST_REPO_TOKEN }}
           NEW_REFRESH: ${{ steps.exchange.outputs.new_refresh }}
