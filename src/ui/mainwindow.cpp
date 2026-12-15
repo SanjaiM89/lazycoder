@@ -2673,6 +2673,11 @@ private:
 
 MainWindow::~MainWindow()
 {
+  // Let any in-flight usage summary finish before deleting the service
+  // it captured (raw pointer in the QtConcurrent lambda).
+  if (usageWatcher_) usageWatcher_->waitForFinished();
+  delete usageService_;
+  usageService_ = nullptr;
   // store_ is a plain (non-QObject) ConversationStore created without a
   // parent in the ctor; without this it (and its save timer) leaked for
   // the process lifetime — flagged by LeakSanitizer at exit.
@@ -4797,6 +4802,11 @@ void MainWindow::requestUsageSummary(int days)
 
 void MainWindow::showUsage()
 {
+  if (usageOverlay_) {
+    usageOverlay_->raise();
+    usageOverlay_->setFocus();
+    return;
+  }
   if (!usageService_) usageService_ = new UsageService(store_);
   auto *overlay = new UsageOverlay(centralWidget());
   usageOverlay_ = overlay;
@@ -5541,16 +5551,23 @@ ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &argum
                       {}};
   }
 #endif
-  ToolResult result{false, QStringLiteral("The browser preview is not available."), {}};
-  if (!preview_) return result;
-  QMetaObject::invokeMethod(preview_, [this, &result, name, arguments] {
-    result = previewToolOnUi(name, arguments);
+  auto result = std::make_shared<ToolResult>(
+      ToolResult{false, QStringLiteral("The browser preview is not available."), {}});
+  if (!preview_) return *result;
+  // Shared result + alive guard: the UI-side lambda (and any nested JS
+  // event loop inside it) must not deref a destroyed MainWindow or write
+  // through the worker-thread stack reference after teardown.
+  const QPointer<MainWindow> alive = this;
+  QMetaObject::invokeMethod(preview_, [alive, result, name, arguments] {
+    if (!alive) return;
+    *result = alive->previewToolOnUi(name, arguments);
   }, Qt::BlockingQueuedConnection);
-  return result;
+  return *result;
 }
 
 ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &arguments)
 {
+  const QPointer<MainWindow> alive = this;
   ensurePreviewPanel();
   const auto jsonResult = [](const QJsonObject &object) {
     return ToolResult{true, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)), {}};
@@ -5571,7 +5588,11 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
       *display = value;
       return value;
     }
-    const QString resolved = workspace_.resolve(value);
+    // Canonical confinement (same rule as read_file): a workspace symlink
+    // must not smuggle outside files into the preview for the model.
+    const QString resolved = workspace_.root().isEmpty()
+        ? QString()
+        : ToolRegistry::resolveInside(workspace_.root(), value);
     if (!resolved.isEmpty() && QFileInfo(resolved).isFile()) {
       *display = resolved;
       return resolved;
@@ -5744,6 +5765,8 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
       })())JS");
       QVariant raw;
       if (runJs(web, snapshotScript, raw)) {
+        if (alive.isNull())
+          return ToolResult{false, QStringLiteral("Preview was closed during the snapshot.")};
         const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
         QHash<QString, QString> refs;
         const QJsonArray refArray = parsed.value(QStringLiteral("refs")).toArray();
@@ -5765,9 +5788,14 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
       }
     }
 #endif
-    const QFileInfo info(target);
-    if (info.isFile()) {
-      QFile file(target);
+    // Re-resolve canonically before reading: never follow a symlink out
+    // of the workspace into model-visible text.
+    const QString safeTarget = workspace_.root().isEmpty()
+        ? QString()
+        : ToolRegistry::resolveInside(workspace_.root(), target);
+    const QFileInfo info(safeTarget);
+    if (!safeTarget.isEmpty() && info.isFile()) {
+      QFile file(safeTarget);
       if (file.open(QIODevice::ReadOnly)) {
         out[QStringLiteral("text")] = QString::fromUtf8(file.readAll()).left(4000);
       } else {
@@ -5827,6 +5855,8 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     QVariant raw;
     if (!runJs(web, script, raw))
       return ToolResult{false, QStringLiteral("JavaScript evaluation timed out."), {}};
+    if (alive.isNull())
+      return ToolResult{false, QStringLiteral("Preview was closed during evaluation.")};
     const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
     if (!parsed.value(QStringLiteral("ok")).toBool()) {
       QStringList consoleTail;
@@ -5848,6 +5878,9 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     if (index < 0) return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
     auto *web = preview_->webViewAt(index);
     if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    // runJs/settle spin nested event loops: the user can close the tab
+    // (destroying the view) while they run. Guard every later deref.
+    const QPointer<QWebEngineView> guardedWeb = web;
 
     QString selector = arguments.value(QStringLiteral("selector")).toString().trimmed();
     const QString ref = arguments.value(QStringLiteral("ref")).toString().trimmed();
@@ -5890,14 +5923,18 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     QVariant raw;
     if (!runJs(web, script, raw))
       return ToolResult{false, QStringLiteral("Browser action timed out."), {}};
+    if (guardedWeb.isNull())
+      return ToolResult{false, QStringLiteral("Preview tab was closed during the action."), {}};
     settle(350);
+    if (guardedWeb.isNull())
+      return ToolResult{false, QStringLiteral("Preview tab was closed during the action."), {}};
     const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
     if (!parsed.value(QStringLiteral("ok")).toBool())
       return ToolResult{false, QStringLiteral("preview_act failed: ") + parsed.value(QStringLiteral("error")).toString(), {}};
     return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
                                   {QStringLiteral("action"), action},
-                                  {QStringLiteral("url"), web->url().toString()},
-                                  {QStringLiteral("title"), web->title()}});
+                                  {QStringLiteral("url"), guardedWeb->url().toString()},
+                                  {QStringLiteral("title"), guardedWeb->title()}});
   }
 #else
   if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
@@ -6047,19 +6084,23 @@ void MainWindow::undoActiveChanges()
   toast(QStringLiteral("Reverted %1 file%2").arg(pending.size()).arg(pending.size() == 1 ? QString() : QStringLiteral("s")));
 }
 
-void MainWindow::onTurnFinished(const QString &sessionId, const QString &requestId)
+void MainWindow::closeAgentPreviewTabs()
 {
   // Agent browser tabs are transient: close them (freeing their renderer
-  // memory) as soon as the turn that opened them finishes.
-  if (!agentPreviewTabs_.isEmpty() && preview_) {
-    QVector<int> indices = agentPreviewTabs_.values();
-    std::sort(indices.begin(), indices.end(), std::greater<int>());
-    for (int index : indices) {
-      if (index >= 0 && index < preview_->tabCount()) preview_->closeTabAt(index);
-    }
-    agentPreviewTabs_.clear();
-    agentPreviewRefs_.clear();
+  // memory) as soon as the turn that opened them finishes or fails.
+  if (agentPreviewTabs_.isEmpty() || !preview_) return;
+  QVector<int> indices = agentPreviewTabs_.values();
+  std::sort(indices.begin(), indices.end(), std::greater<int>());
+  for (int index : indices) {
+    if (index >= 0 && index < preview_->tabCount()) preview_->closeTabAt(index);
   }
+  agentPreviewTabs_.clear();
+  agentPreviewRefs_.clear();
+}
+
+void MainWindow::onTurnFinished(const QString &sessionId, const QString &requestId)
+{
+  closeAgentPreviewTabs();
   live_.remove(requestId);
   requestSession_.remove(requestId);
   if (context_) {
@@ -6113,6 +6154,7 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   }
   live_.remove(requestId);
   requestSession_.remove(requestId);
+  closeAgentPreviewTabs();
   if (sessionId == activeSessionId_) {
     thread_->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
     refreshTask();
@@ -7247,7 +7289,14 @@ void MainWindow::selectModel(const QString &model)
 
 void MainWindow::showSettingsTab(const QString &tab)
 {
+  if (settingsDialog_) {
+    settingsDialog_->setTab(tab);
+    settingsDialog_->raise();
+    settingsDialog_->setFocus();
+    return;
+  }
   auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget());
+  settingsDialog_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
   overlay->setTab(tab);
   connect(overlay, &SettingsDialog::cancelled, this, [this, overlay] {
@@ -7306,7 +7355,13 @@ void MainWindow::resetAllSettings(SettingsDialog *dialog)
 
 void MainWindow::showSettings()
 {
+  if (settingsDialog_) {
+    settingsDialog_->raise();
+    settingsDialog_->setFocus();
+    return;
+  }
   auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget());
+  settingsDialog_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
   connect(overlay, &SettingsDialog::cancelled, this, [this, overlay] {
     ThemeManager::instance().setTheme(settings_.theme);

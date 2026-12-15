@@ -276,11 +276,16 @@ private:
     }
     const bool hadShared = cachedDoc_ != nullptr;
     releaseCachedDocument();
+    // Stop admitting new documents once the cache is over budget: live
+    // views hold uses>=1 entries the soft eviction cannot drop, so the
+    // entry cap is what actually bounds growth. Over-budget renders use
+    // a view-owned document instead.
+    const bool startCaching = cacheable && markdownDocumentCache().entries.size() < 64;
     QTextDocument *doc = document();
-    if (cacheable) {
+    if (startCaching) {
       static QObject cacheOwner;
       doc = new QTextDocument(&cacheOwner);
-    } else if (hadShared) {
+    } else if (cacheable || hadShared) {
       doc = new QTextDocument(this);
     }
     doc->setTextWidth(w);
@@ -288,12 +293,14 @@ private:
     renderer.render(doc, text_);
     if (cacheable) {
       setDocument(doc);
-      auto &cache = markdownDocumentCache();
-      cache.entries.insert(key, {doc, 1});
-      cache.order.append(key);
-      cachedDoc_ = doc;
-      cachedKey_ = key;
-      evictMarkdownDocumentCache();
+      if (startCaching) {
+        auto &cache = markdownDocumentCache();
+        cache.entries.insert(key, {doc, 1});
+        cache.order.append(key);
+        cachedDoc_ = doc;
+        cachedKey_ = key;
+        evictMarkdownDocumentCache();
+      }
     }
     syncHeight();
   }

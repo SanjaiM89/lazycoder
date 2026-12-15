@@ -277,7 +277,11 @@ bool AppSettings::save(const QString &file) const
   }
   // Settings saves fire on every UI adjustment (theme, resize, model
   // pick): when no secret actually changed, skip the vault rewrite.
-  if (allSecrets != secretsBefore)
+  // Same locked-vault guard as SecretStore::put: never save a partial
+  // secret set built on a failed unlock.
+  const bool vaultLockedOut = SecretStore::vaultExists(paths::secretsFile())
+      && !SecretStore::vaultUnlocked(paths::secretsFile());
+  if (!vaultLockedOut && allSecrets != secretsBefore)
     SecretStore::save(allSecrets, paths::secretsFile());
   QJsonObject raw = extra_;
   raw[QStringLiteral("schemaVersion")] = 2;
@@ -1288,6 +1292,11 @@ QString SecretStore::get(const QString &key, const QString &file)
 void SecretStore::put(const QString &key, const QString &value, const QString &file)
 {
   QJsonObject secrets = load(file);
+  // load() returns {} both for "no secrets" and "vault exists but unlock
+  // failed/cancelled". Saving from that state (after a second prompt in
+  // save() succeeds) would overwrite every other secret and drop the
+  // website-token wrap. Abort instead.
+  if (vaultExists(file) && !vaultUnlocked(file)) return;
   const QString current = secrets.value(key).toString();
   if (current == value) return; // unchanged: skip the whole vault rewrite
   if (value.isEmpty()) secrets.remove(key);

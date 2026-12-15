@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QMutex>
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QString>
 
@@ -61,7 +62,9 @@ class BackgroundProcessManager;
 struct ToolContext {
   QString workspaceRoot;
   QString sessionId; // owning session (background-process registry scope)
-  BackgroundProcessManager *bgProcesses = nullptr;
+  // QPointer: ToolContext is copied into worker threads; a raw pointer
+  // could outlive the manager during shutdown teardown.
+  QPointer<BackgroundProcessManager> bgProcesses;
   bool allowRead = true;
   bool allowWrite = false;
   bool allowCommands = false;

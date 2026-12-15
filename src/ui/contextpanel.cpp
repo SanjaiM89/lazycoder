@@ -822,6 +822,25 @@ void ContextPanel::activateTab(const QString &key, bool focusEditor)
   if (focusEditor && activePane_) activePane_->setFocus();
 }
 
+void ContextPanel::pruneTabs()
+{
+  // Cap retained tabs (each hidden editor/viewer holds a full document
+  // for the panel's lifetime): evict oldest clean file tabs first.
+  // Active, dirty, and non-file tabs are never pruned.
+  while (tabs_.size() >= 20) {
+    QString victim;
+    for (const Tab &tab : tabs_) {
+      if (tab.key == activeKey_) continue;
+      if (tab.kind != QStringLiteral("file")) continue;
+      if (tab.editor && tab.editor->isDirty()) continue;
+      victim = tab.key;
+      break;
+    }
+    if (victim.isEmpty()) break;
+    closeTab(victim);
+  }
+}
+
 void ContextPanel::closeTab(const QString &key)
 {
   const int index = tabIndexOf(key);
@@ -849,6 +868,17 @@ void ContextPanel::closeTab(const QString &key)
     body_->removeWidget(tab.editor);
     tab.editor->setParent(this);
     delete tab.editor;
+    tab.editor = nullptr;
+  }
+  if (tab.viewer) {
+    // Same lifecycle as the editor: detachBodyContent preserves viewers
+    // hidden, so without this the (possibly WebEngine) preview widget
+    // leaks for the panel's lifetime, one per closed tab.
+    if (activePane_ == tab.viewer) activePane_ = nullptr;
+    body_->removeWidget(tab.viewer);
+    tab.viewer->setParent(this);
+    delete tab.viewer;
+    tab.viewer = nullptr;
   }
   if (wasActive) {
     activeKey_.clear();
@@ -927,7 +957,7 @@ void ContextPanel::showEnvironment(const EnvironmentData &data)
 {
   Tab *tab = findTab(QStringLiteral("environment"));
   if (!tab) {
-    tabs_.append(Tab{QStringLiteral("environment"), QStringLiteral("environment"),
+    pruneTabs(), tabs_.append(Tab{QStringLiteral("environment"), QStringLiteral("environment"),
                      QStringLiteral("Environment"), QString()});
     tab = &tabs_.last();
   }
@@ -1002,7 +1032,7 @@ void ContextPanel::toggleSplit()
     working.before = tab->editor ? tab->editor->originalContent() : QString();
     working.after = tab->editor ? tab->editor->content() : QString();
     working.working = true;
-    tabs_.append(working);
+    pruneTabs(), tabs_.append(working);
     activateTab(key, false);
     return;
   }
@@ -1041,7 +1071,7 @@ void ContextPanel::showFile(const QString &path)
   tab.kind = QStringLiteral("file");
   tab.name = QFileInfo(path).fileName();
   tab.path = path;
-  tabs_.append(tab);
+  pruneTabs(), tabs_.append(tab);
   Tab *created = &tabs_.last();
   // Non-text kinds (image/pdf/media/office) open as previews via
   // buildFileBody; only text files go through the editor load check.
@@ -1074,7 +1104,7 @@ void ContextPanel::showDiff(const Change &change)
   tab.name = QFileInfo(change.path).fileName() + QStringLiteral(" (diff)");
   tab.path = change.path;
   tab.change = change;
-  tabs_.append(tab);
+  pruneTabs(), tabs_.append(tab);
   activateTab(key, false);
 }
 
@@ -1082,7 +1112,7 @@ void ContextPanel::showDocker(const QString &workspace)
 {
   Tab *tab = findTab(QStringLiteral("environment"));
   if (!tab) {
-    tabs_.append(Tab{QStringLiteral("environment"), QStringLiteral("environment"),
+    pruneTabs(), tabs_.append(Tab{QStringLiteral("environment"), QStringLiteral("environment"),
                      QStringLiteral("Docker"), QString()});
     tab = &tabs_.last();
   }

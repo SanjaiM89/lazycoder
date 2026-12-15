@@ -120,10 +120,19 @@ int estimateContextTokens(const QVector<Message> &messages)
   for (int i = messages.size() - 1; i >= 0; --i) {
     const QJsonObject usage = messages[i].usage;
     if (usage.isEmpty()) continue;
-    const qint64 prompt = qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
-        + qint64(usage.value(QStringLiteral("cacheReadTokens")).toDouble())
-        + qint64(usage.value(QStringLiteral("cacheWriteTokens")).toDouble());
-    if (prompt > 0) return int(prompt + usage.value(QStringLiteral("outputTokens")).toDouble());
+    // Clamp in the double domain before casting: provider usage is
+    // external JSON, and 1e30 → qint64/int is UB / wraps negative.
+    const auto clamped = [](const QJsonValue &value) {
+      return qint64(qBound(0.0, value.toDouble(), 9e15));
+    };
+    const qint64 prompt = clamped(usage.value(QStringLiteral("inputTokens")))
+        + clamped(usage.value(QStringLiteral("cacheReadTokens")))
+        + clamped(usage.value(QStringLiteral("cacheWriteTokens")));
+    if (prompt > 0) {
+      const double totalD = qBound(0.0, double(prompt) + usage.value(QStringLiteral("outputTokens")).toDouble(),
+                                   double(INT_MAX));
+      return int(totalD);
+    }
   }
   qint64 chars = 0;
   for (const Message &message : messages) {
