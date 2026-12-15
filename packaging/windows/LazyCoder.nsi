@@ -63,24 +63,27 @@ Function TermsPageCreate
   Pop $TermsCheckBox
   ${NSD_OnChange} $TermsCheckBox TermsToggleNext
 
-  ; Next stays disabled until the box is checked.
-  ${GetRootNamespace} $0
   ${NSD_CreateLabel} 0 72u 100% 20u "You must accept to continue with the installation."
   Pop $0
+  ; Next stays disabled until the box is checked.
+  GetDlgItem $0 $HWNDPARENT 1
+  ${If} $0 <> 0
+    EnableWindow $0 0
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
 Function TermsToggleNext
   Pop $0
   ${NSD_GetState} $TermsCheckBox $1
-  ; MUI Next button id is 1 on the parent dialog.
-  ${GetRootNamespace} $2
-  FindWindow $3 "#32770" "" $2
-  GetDlgItem $4 $3 1
-  ${If} $1 == ${BST_CHECKED}
-    EnableWindow $4 1
-  ${Else}
-    EnableWindow $4 0
+  ; MUI primary button (IDOK=1) lives on the outer MUI dialog.
+  GetDlgItem $2 $HWNDPARENT 1
+  ${If} $2 <> 0
+    ${If} $1 == ${BST_CHECKED}
+      EnableWindow $2 1
+    ${Else}
+      EnableWindow $2 0
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
