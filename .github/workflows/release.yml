@@ -206,21 +206,8 @@ jobs:
           [ -n "$new_refresh" ] && echo "::add-mask::$new_refresh"
           echo "CLOUDFLARE_API_TOKEN=$token" >> "$GITHUB_ENV"
           echo "new_refresh=$new_refresh" >> "$GITHUB_OUTPUT"
-      - name: Deploy update host
-        working-directory: host
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy
-      - name: Deploy website
-        working-directory: web
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          npm ci
-          npm run build
-          npx wrangler deploy
       - name: Persist rotated Cloudflare refresh token
-        if: success() && steps.exchange.outputs.new_refresh != ''
+        if: steps.exchange.outputs.new_refresh != ''
         env:
           GH_TOKEN: ${{ secrets.HOST_REPO_TOKEN }}
           NEW_REFRESH: ${{ steps.exchange.outputs.new_refresh }}
@@ -238,6 +225,19 @@ jobs:
           done
           exit 1
 
+      - name: Deploy update host
+        working-directory: host
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+      - name: Deploy website
+        working-directory: web
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npm ci
+          npm run build
+          npx wrangler deploy
   github-release:
     needs: [version, linux, windows]
     if: startsWith(github.ref, 'refs/tags/v')
