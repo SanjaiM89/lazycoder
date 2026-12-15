@@ -850,9 +850,22 @@ public:
   void setRunning(bool running)
   {
     running_ = running;
-    if (running) timer_.start();
+    if (running && isVisible()) timer_.start();
     else timer_.stop();
     update();
+  }
+
+protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    if (running_) timer_.start();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    timer_.stop();
+    QWidget::hideEvent(event);
   }
 
 protected:
@@ -907,6 +920,14 @@ public:
     connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
       if (!text_.isEmpty()) setMarkdown(text_);
     });
+    resizeTimer_.setSingleShot(true);
+    resizeTimer_.setInterval(100);
+    connect(&resizeTimer_, &QTimer::timeout, this, [this] {
+      if (text_.isEmpty()) return;
+      const QString keep = text_;
+      text_.clear();
+      setMarkdown(keep);
+    });
   }
 
   void setMarkdown(const QString &text)
@@ -931,9 +952,7 @@ protected:
     QTextEdit::resizeEvent(event);
     if (!text_.isEmpty() && qAbs(renderedWidth_ - viewport()->width()) > 16) {
       renderedWidth_ = viewport()->width();
-      const QString keep = text_;
-      text_.clear();
-      setMarkdown(keep);
+      resizeTimer_.start(); // debounced; see ctor
     }
   }
 
@@ -946,6 +965,7 @@ private:
 
   QString text_;
   int renderedWidth_ = 0;
+  QTimer resizeTimer_;
 };
 
 // 24px icon tile for note/retry steps: chip-toned background (success for

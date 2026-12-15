@@ -2,9 +2,11 @@
 
 #include "core/paths.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 
 #include <QCryptographicHash>
 
@@ -83,6 +85,13 @@ QVector<Skill> discoverSkills(const QString &workspaceRoot)
 
 QString skillsFingerprint(const QString &workspaceRoot)
 {
+  // Called per tool round; the scan+hash is worthless to repeat within a
+  // few seconds (skill edits apply on the next expiry/turn boundary).
+  static thread_local QHash<QString, QPair<qint64, QString>> cache;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (const auto it = cache.constFind(workspaceRoot);
+      it != cache.constEnd() && now - it.value().first < 15000)
+    return it.value().second;
   QStringList parts;
   const QStringList roots{
       workspaceRoot.isEmpty() ? QString() : QDir(workspaceRoot).filePath(QStringLiteral(".lazycoder/skills")),
@@ -101,8 +110,10 @@ QString skillsFingerprint(const QString &workspaceRoot)
     }
     if (dirs.isEmpty()) parts.append(root + QStringLiteral("|-"));
   }
-  return QString::fromLatin1(
+  const QString result = QString::fromLatin1(
       QCryptographicHash::hash(parts.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha1).toHex());
+  cache.insert(workspaceRoot, {now, result});
+  return result;
 }
 
 QString loadSkillBody(const Skill &skill, int maxChars)

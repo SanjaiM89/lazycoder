@@ -34,7 +34,11 @@ public:
   WorkspaceService() = default;
   explicit WorkspaceService(QString root) : root_(std::move(root)) {}
 
-  void setRoot(const QString &root) { root_ = root; }
+  void setRoot(const QString &root)
+  {
+    root_ = root;
+    cacheValid_ = false;
+  }
   QString root() const { return root_; }
 
   WorkspaceInfo info() const;
@@ -55,6 +59,11 @@ public:
 
 private:
   QString root_;
+  // Short-TTL cache for info(): refreshStatus() runs on many signals and
+  // each miss costs a git fork. Mutable because info() is const.
+  mutable WorkspaceInfo cachedInfo_;
+  mutable qint64 cacheStampMs_ = 0;
+  mutable bool cacheValid_ = false;
 };
 
 } // namespace lazycoder

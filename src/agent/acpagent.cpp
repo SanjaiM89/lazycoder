@@ -937,8 +937,9 @@ std::optional<QJsonObject> AcpAgent::waitForExit(qint64 requestId, const QJsonOb
   timer->setInterval(600000);
   const QString waiterKey = QStringLiteral("%1:%2").arg(terminalId).arg(requestId);
   waiterTimers_.insert(waiterKey, timer);
-  connect(timer, &QTimer::timeout, this, [this, terminalId, requestId, waiterKey] {
+  connect(timer, &QTimer::timeout, this, [this, timer, terminalId, requestId, waiterKey] {
     waiterTimers_.remove(waiterKey);
+    timer->deleteLater();
     auto recordIt = terminals_.find(terminalId);
     if (recordIt != terminals_.end()) {
       recordIt->waiters.clear();

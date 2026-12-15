@@ -268,7 +268,10 @@ void AgentLoop::revokeBridgeSession(const QString &sessionId)
 {
   if (bgProcesses_) bgProcesses_->stopSession(sessionId);
   if (bridge_) bridge_->revokeSession(sessionId);
-  dismissPendingApprovals(sessionId);
+  // Settle any paused turn (question/approval/plan waits hold the Turn):
+  // cancelling first means the settled continuations fail fast instead of
+  // prompting again for a session that no longer exists.
+  cancelSession(sessionId);
   sessionApprovals_.remove(sessionId);
   instructionDigests_.remove(sessionId);
   pendingInstructionNotices_.remove(sessionId);
@@ -457,7 +460,7 @@ void AgentLoop::applyTodoData(const QString &sessionId, const QJsonObject &data)
   Session *session = store_->find(sessionId);
   if (!session) return;
   session->extra[QStringLiteral("todos")] = data.value(QStringLiteral("todos")).toArray();
-  store_->save();
+  store_->saveSoon();
   emit todosChanged(sessionId);
 }
 
@@ -1383,7 +1386,13 @@ ExternalAttachmentResult materializeExternalAttachments(const QJsonArray &attach
       QString cleanName = QFileInfo(name).fileName();
       if (cleanName.isEmpty() || cleanName == QStringLiteral("."))
         cleanName = QStringLiteral("image.png");
-      const QString fileName = id.isEmpty() ? cleanName : id + QLatin1Char('-') + cleanName;
+      // id comes from persisted attachment JSON: allowlist-sanitize it so
+      // a crafted id ("../../evil") can't escape the attachments dir.
+      QString safeId;
+      for (const QChar c : id) {
+        if (c.isLetterOrNumber() || c == QLatin1Char('-') || c == QLatin1Char('_')) safeId += c;
+      }
+      const QString fileName = safeId.isEmpty() ? cleanName : safeId + QLatin1Char('-') + cleanName;
       const QString dir = root + QStringLiteral("/.lazycoder/attachments");
       QDir().mkpath(dir);
       const QString path = dir + QLatin1Char('/') + fileName;
@@ -1604,8 +1613,9 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
       throw std::runtime_error("Binary files cannot be previewed");
     }
     QString text = QString::fromUtf8(bytes);
-    const int line = int(params.value(QStringLiteral("line")).toDouble());
-    const int limit = int(params.value(QStringLiteral("limit")).toDouble());
+    // Clamp in the double domain before casting (1e30 → int is UB).
+    const int line = int(qBound(0.0, params.value(QStringLiteral("line")).toDouble(), 1e9));
+    const int limit = int(qBound(0.0, params.value(QStringLiteral("limit")).toDouble(), 1e9));
     if (line > 0 || limit > 0) {
       const QStringList lines = text.split(QLatin1Char('\n'));
       const int start = qMax(0, line - 1);
@@ -1626,10 +1636,16 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     }
     QString before;
     bool created = false;
-    QFile existing(path);
-    if (existing.open(QIODevice::ReadOnly)) before = QString::fromUtf8(existing.readAll());
-    else created = true;
-    existing.close();
+    if (QFileInfo::exists(path)) {
+      // Exists-but-unreadable must not be recorded as "created" (undo
+      // would delete the pre-existing file).
+      QFile existing(path);
+      if (!existing.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot read the existing file");
+      before = QString::fromUtf8(existing.readAll());
+      existing.close();
+    } else {
+      created = true;
+    }
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly) || !out.write(text.toUtf8()) || !out.commit()) {
@@ -1992,11 +2008,17 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
             input.value(QStringLiteral("file_path")).toString(
                 input.value(QStringLiteral("file")).toString())));
     if (path.isEmpty()) return;
-    if (!QFileInfo(path).isAbsolute()) path = config.workspace + QLatin1Char('/') + path;
-    QFile file(path);
-    QString before;
-    if (file.open(QIODevice::ReadOnly)) before = QString::fromUtf8(file.readAll());
-    turn->externalFiles.insert(id, {path, before});
+    // Containment + type/size gates: the engine-reported path is untrusted
+    // (/dev/zero or a multi-GB file must not be readAll()'d on the UI thread).
+    const QString resolved = ToolRegistry::resolveInside(config.workspace, path);
+    if (resolved.isEmpty()) return;
+    const QFileInfo info(resolved);
+    if (!info.isFile() || info.size() > 2 * 1024 * 1024) return;
+    QFile file(resolved);
+    if (!file.open(QIODevice::ReadOnly)) return;
+    const QByteArray beforeBytes = file.read(2 * 1024 * 1024 + 1);
+    if (beforeBytes.size() > 2 * 1024 * 1024) return;
+    turn->externalFiles.insert(id, {resolved, QString::fromUtf8(beforeBytes)});
   });
   connect(agent, &ExternalAgent::toolFinished, this,
           [this, turn](const QString &id, const QString &output, bool failed, const QJsonObject &extra) {
@@ -2028,7 +2050,10 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
         const QPair<QString, QString> entry = turn->externalFiles.take(id);
         QFile file(entry.first);
         if (file.open(QIODevice::ReadOnly)) {
-          const QString after = QString::fromUtf8(file.readAll());
+          const QByteArray afterBytes = file.read(2 * 1024 * 1024 + 1);
+          const QString after = afterBytes.size() > 2 * 1024 * 1024
+              ? entry.second // grew past the cap: skip change recording
+              : QString::fromUtf8(afterBytes);
           if (after != entry.second) {
             Session *session = store_->find(turn->sessionId);
             if (session && !session->workspace.isEmpty()) {
@@ -2430,8 +2455,8 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       return;
     }
 
-    const ToolContext context = buildToolContext(*session, *turn, approvedOnce, grantedKinds);
-    const ToolRegistry registry(context);
+    ToolContext context = buildToolContext(*session, *turn, approvedOnce, grantedKinds);
+    ToolRegistry registry(context);
 
     {
       const QString invalidArgs =
@@ -2482,6 +2507,12 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
           persistAssistant(turn);
           continue;
         }
+      }
+      if (ruleDecision == QStringLiteral("allow")) {
+        // The rule authorizes this call even with the Commands toggle off;
+        // the ToolContext was built toggle-based before rule evaluation.
+        context.allowCommands = true;
+        registry = ToolRegistry(context);
       }
       const bool needsApproval = !kind.isEmpty() && !toggleOn
           && ruleDecision != QStringLiteral("allow") && !approvedOnce
@@ -2729,7 +2760,9 @@ void AgentLoop::dismissPendingApprovals(const QString &sessionId)
   for (auto it = pendingApprovals_.begin(); it != pendingApprovals_.end(); ++it) {
     if (it.value().sessionId == sessionId) ids.append(it.key());
   }
-  for (const QString &id : ids) pendingApprovals_.remove(id);
+  // Answer-deny rather than just forgetting: removal strands the paused
+  // Turn in turns_ for the app's lifetime.
+  for (const QString &id : ids) answerApproval(id, ApprovalDecision::Deny);
 }
 
 void AgentLoop::handleExitPlanTool(const std::shared_ptr<Turn> &turn, int index)
@@ -2786,7 +2819,7 @@ void AgentLoop::dismissPendingPlans(const QString &sessionId)
   for (auto it = pendingPlans_.begin(); it != pendingPlans_.end(); ++it) {
     if (it.value().sessionId == sessionId) ids.append(it.key());
   }
-  for (const QString &id : ids) pendingPlans_.remove(id);
+  for (const QString &id : ids) answerPlan(id, false, QString());
 }
 
 void AgentLoop::handleSkillTool(const std::shared_ptr<Turn> &turn, int index)
@@ -3696,6 +3729,16 @@ QString AgentLoop::systemPrompt(const Session &session) const
   }
   const QString wsRoot =
       session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+  // Bound the per-workspace discovery caches: every workspace ever opened
+  // otherwise retains its rendered instructions/skills/memory forever.
+  if (instructionCache_.size() > 16 || skillsCache_.size() > 16 || memoryCache_.size() > 16) {
+    instructionCache_.clear();
+    instructionFps_.clear();
+    skillsCache_.clear();
+    skillsFps_.clear();
+    memoryCache_.clear();
+    memoryFps_.clear();
+  }
   {
     const QString fp = skillsFingerprint(wsRoot);
     if (!skillsCache_.contains(wsRoot) || skillsFps_.value(wsRoot) != fp) {
@@ -3769,7 +3812,7 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
           if (!mime.startsWith(QStringLiteral("image/"))) continue;
           ChatImage image;
           image.mimeType = mime;
-          image.data = QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1());
+          image.dataUrl = dataUrl; // pass through; no decode/re-encode per round
           entry.images.append(image);
         }
         if (!names.isEmpty() && entry.images.isEmpty()) {
@@ -3786,7 +3829,12 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
       call.id = tool.id;
       call.name = tool.name;
       call.arguments = tool.input;
-      call.argumentsText = QString::fromUtf8(QJsonDocument(tool.input).toJson(QJsonDocument::Compact));
+      // The exact serialized arguments were recorded at call time; reuse
+      // them instead of re-serializing every historical call each round.
+      const QString recorded = tool.extra.value(QStringLiteral("argumentsText")).toString();
+      call.argumentsText = recorded.isEmpty()
+          ? QString::fromUtf8(QJsonDocument(tool.input).toJson(QJsonDocument::Compact))
+          : recorded;
       calls.append(call);
     }
     if (message.content.isEmpty() && calls.isEmpty()) continue;

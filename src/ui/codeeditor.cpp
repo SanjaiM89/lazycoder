@@ -372,6 +372,9 @@ bool CodeEditor::loadFile(const QString &path)
 {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) return false;
+  // Unbounded readAll()+layout on huge files freezes the UI; refuse like
+  // binary files (editing a truncated view would clobber content on save).
+  if (file.size() > 5 * 1024 * 1024) return false;
   const QByteArray data = file.readAll();
   if (data.contains('\0')) return false;
   path_ = path;

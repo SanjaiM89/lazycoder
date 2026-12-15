@@ -80,6 +80,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QSaveFile>
 #include <QTextBrowser>
 #include <QMenu>
 #include <QSystemTrayIcon>
@@ -110,6 +111,18 @@ namespace {
 
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+
+// Atomic JSON write for the small state files (projects/automations/
+// window state/model limits): in-place truncation loses the file on
+// crash or disk-full mid-write.
+bool writeJsonFile(const QString &path, const QJsonObject &root, bool indented = true)
+{
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly)) return false;
+  const QByteArray bytes =
+      QJsonDocument(root).toJson(indented ? QJsonDocument::Indented : QJsonDocument::Compact);
+  return out.write(bytes) == bytes.size() && out.commit();
+}
 
 QString titleFrom(const QString &content)
 {
@@ -2885,7 +2898,9 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   // bar. (The Electron build auto-resumed once here — that silent
   // continuation across restarts is exactly the leak DSH fences against.)
   home_->focusInput();
-  mcp_->start();
+  // Defer MCP server starts (each blocks up to 5s on waitForStarted) until
+  // after the first paint instead of stalling window show.
+  QTimer::singleShot(0, this, [this] { mcp_->start(); });
   QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
   // Electron updater.start(): re-check every 6 hours for the session.
   updateTimer_ = new QTimer(this);
@@ -3796,10 +3811,8 @@ void MainWindow::loadProjects()
 void MainWindow::saveProjects()
 {
   QDir().mkpath(paths::userDataDir());
-  QFile file(paths::projectsFile());
-  if (!file.open(QIODevice::WriteOnly)) return;
   const QJsonObject root{{QStringLiteral("projects"), QJsonArray::fromStringList(recentProjects_)}};
-  file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+  writeJsonFile(paths::projectsFile(), root);
 }
 
 void MainWindow::showProjectSwitcher()
@@ -3908,8 +3921,45 @@ void MainWindow::refreshProfilePhoto()
   });
 }
 
+void MainWindow::drainEvictedSessions()
+{
+  if (drainingEvicted_ || !store_) return;
+  const QStringList evicted = store_->takeEvictedSessionIds();
+  if (evicted.isEmpty()) return;
+  drainingEvicted_ = true;
+  for (const QString &id : evicted) {
+    // Same per-session cleanup as the Delete task-menu path.
+    agent_->revokeBridgeSession(id);
+    if (sideSessionId_ == id) closeBtwPane();
+    btwSessions_.remove(id);
+    // /btw side sessions of an evicted parent are orphaned with it.
+    QStringList orphanSides;
+    for (const Session &candidate : store_->sessions()) {
+      if (candidate.extra.value(QStringLiteral("btwParent")).toString() == id) orphanSides.append(candidate.id);
+    }
+    for (const QString &sideId : orphanSides) {
+      if (sideSessionId_ == sideId) closeBtwPane();
+      agent_->revokeBridgeSession(sideId);
+      store_->remove(sideId);
+      queues_.remove(sideId);
+      questionQueue_.remove(sideId);
+      approvalQueue_.remove(sideId);
+      planQueue_.remove(sideId);
+      notifiedChangeCounts_.remove(sideId);
+    }
+    queues_.remove(id);
+    approvalQueue_.remove(id);
+    questionQueue_.remove(id);
+    planQueue_.remove(id);
+    notifiedChangeCounts_.remove(id);
+    if (id == activeSessionId_) newTask();
+  }
+  drainingEvicted_ = false;
+}
+
 void MainWindow::refreshSidebar()
 {
+  drainEvictedSessions();
   refreshProfilePhoto();
   if (dock_) dock_->setProfileName(accountDisplayName());
   if (!sidebar_) return;
@@ -4019,6 +4069,7 @@ void MainWindow::refreshTask()
   presentNextApproval();
   presentNextPlan();
   updateComposerState();
+  updateComposerStats(); // visible-only push: refresh the now-shown composer
   refreshStatus();
   refreshBackgroundBar();
   refreshBtwPane();
@@ -4862,10 +4913,8 @@ void MainWindow::saveModelLimitsCache()
   QJsonObject limits;
   for (auto it = modelLimits_.constBegin(); it != modelLimits_.constEnd(); ++it)
     limits[it.key()] = double(it.value());
-  QFile file(paths::userDataDir() + QStringLiteral("/model-limits.json"));
-  if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-    file.write(QJsonDocument(QJsonObject{{QStringLiteral("limits"), limits}})
-                   .toJson(QJsonDocument::Compact));
+  writeJsonFile(paths::userDataDir() + QStringLiteral("/model-limits.json"),
+                QJsonObject{{QStringLiteral("limits"), limits}}, false);
 }
 
 ModelConfig MainWindow::modelConfig() const
@@ -4948,6 +4997,14 @@ void MainWindow::submitFromTask(const QString &content, const QString &mode, con
     }
     queues_[activeSessionId_].append(Queued{content, mode, attachments});
     toast(QStringLiteral("Message queued - it is sent when this turn ends"), false);
+    return;
+  }
+  if (const auto queued = queues_.constFind(activeSessionId_);
+      queued != queues_.constEnd() && !queued.value().isEmpty()) {
+    // A follow-up is already waiting (e.g. stranded by a failed turn):
+    // enqueue behind it instead of overtaking straight into startTurn.
+    queues_[activeSessionId_].append(Queued{content, mode, attachments});
+    flushQueue(activeSessionId_);
     return;
   }
   startTurn(activeSessionId_, content, mode, attachments);
@@ -5223,8 +5280,13 @@ void MainWindow::updateComposerStats()
     break;
   }
 
-  if (home_ && home_->composer()) home_->composer()->updateStats(stats);
-  if (taskComposer_) taskComposer_->updateStats(stats);
+  // Push only to the visible composer (the other keeps its last values);
+  // when neither is visible (tray) push to both so restore is fresh.
+  const bool homeVisible = home_ && home_->composer() && home_->composer()->isVisible();
+  const bool taskVisible = taskComposer_ && taskComposer_->isVisible();
+  if (home_ && home_->composer() && (homeVisible || !taskVisible))
+    home_->composer()->updateStats(stats);
+  if (taskComposer_ && (taskVisible || !homeVisible)) taskComposer_->updateStats(stats);
 }
 
 // composer.js openModel row choice: switch engine + per-engine model.
@@ -5342,16 +5404,16 @@ void MainWindow::fetchEndpointModelsFor(
           // window; keep it for compaction thresholds and the meter
           // instead of assuming a fixed size for every model.
           const QJsonObject modelObj = value.toObject();
-          int limit = int(modelObj.value(QStringLiteral("limit"))
-                              .toObject()
-                              .value(QStringLiteral("context"))
-                              .toDouble());
-          if (!limit)
-            limit = int(modelObj.value(QStringLiteral("context_length")).toDouble());
-          if (!limit)
-            limit = int(modelObj.value(QStringLiteral("max_model_len")).toDouble());
-          if (!limit)
-            limit = int(modelObj.value(QStringLiteral("maxModelLen")).toDouble());
+          // Clamp in the double domain: int(1e30) from a hostile catalog is UB.
+          const auto limitOf = [](const QJsonValue &v) {
+            return int(qBound(0.0, v.toDouble(), 1e8));
+          };
+          int limit = limitOf(modelObj.value(QStringLiteral("limit"))
+                                  .toObject()
+                                  .value(QStringLiteral("context")));
+          if (!limit) limit = limitOf(modelObj.value(QStringLiteral("context_length")));
+          if (!limit) limit = limitOf(modelObj.value(QStringLiteral("max_model_len")));
+          if (!limit) limit = limitOf(modelObj.value(QStringLiteral("maxModelLen")));
           if (limit > 0) modelLimits_.insert(id, limit);
         }
         if (models.size() >= 80) break;
@@ -6081,7 +6143,9 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   refreshSidebar();
   updateComposerState();
   refreshBackgroundBar();
-  if (aborted) flushQueue(sessionId);
+  // Flush on failure too: a queued follow-up otherwise strands forever and
+  // the next user message overtakes it (sent before the older queued one).
+  flushQueue(sessionId);
 }
 
 // ------------------------------------------------------------------- panels
@@ -6894,7 +6958,11 @@ void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction acti
       toast(QStringLiteral("Could not write the file"), true);
       return;
     }
-    handle.write(transcriptMarkdown(*session).toUtf8());
+    const QByteArray bytes = transcriptMarkdown(*session).toUtf8();
+    if (handle.write(bytes) != bytes.size()) {
+      toast(QStringLiteral("Could not write the file"), true);
+      return;
+    }
     toast(QStringLiteral("Transcript exported"));
   } break;
   }
@@ -6925,10 +6993,8 @@ void MainWindow::loadAutomations()
 void MainWindow::saveAutomations()
 {
   QDir().mkpath(paths::userDataDir());
-  QFile file(paths::automationsFile());
-  if (!file.open(QIODevice::WriteOnly)) return;
   const QJsonObject root{{QStringLiteral("automations"), automations_}};
-  file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+  writeJsonFile(paths::automationsFile(), root);
 }
 
 void MainWindow::refreshAutomations()
@@ -7309,21 +7375,35 @@ void MainWindow::showPalette()
                         [this, rel] { openFile(rel); }});
         }
       } else {
-        static const QSet<QString> skip{QStringLiteral(".git"), QStringLiteral("node_modules"),
-                                        QStringLiteral("build"), QStringLiteral(".cache"),
-                                        QStringLiteral("dist"), QStringLiteral("target")};
-        int scanned = 0;
-        int found = 0;
-        QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-        while (it.hasNext() && scanned < 6000 && found < 8) {
-          const QString path = it.next();
-          ++scanned;
-          const QString rel = QDir(root).relativeFilePath(path);
-          bool skipped = false;
-          for (const QString &part : rel.split(QLatin1Char('/'))) {
-            if (skip.contains(part)) { skipped = true; break; }
+        // Cache the tree traversal (10s TTL): the provider runs per
+        // keystroke and re-walking up to 6000 entries each time stalled
+        // typing in the palette.
+        static thread_local QHash<QString, QPair<qint64, QStringList>> fileCache;
+        const qint64 now = nowMs();
+        const auto cached = fileCache.constFind(root);
+        if (cached == fileCache.constEnd() || now - cached.value().first >= 10000) {
+          static const QSet<QString> skip{QStringLiteral(".git"), QStringLiteral("node_modules"),
+                                          QStringLiteral("build"), QStringLiteral(".cache"),
+                                          QStringLiteral("dist"), QStringLiteral("target")};
+          QStringList rels;
+          int scanned = 0;
+          QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+          while (it.hasNext() && scanned < 6000) {
+            const QString path = it.next();
+            ++scanned;
+            const QString rel = QDir(root).relativeFilePath(path);
+            bool skipped = false;
+            for (const QString &part : rel.split(QLatin1Char('/'))) {
+              if (skip.contains(part)) { skipped = true; break; }
+            }
+            if (!skipped) rels.append(rel);
           }
-          if (skipped || !rel.toLower().contains(lower)) continue;
+          fileCache.insert(root, {now, rels});
+        }
+        int found = 0;
+        for (const QString &rel : fileCache.value(root).second) {
+          if (found >= 8) break;
+          if (!rel.toLower().contains(lower)) continue;
           items.append({QStringLiteral("file"), rel, QStringLiteral("Files"),
                         QStringLiteral("Open file"), QString(), QString(),
                         [this, rel] { openFile(rel); }});
@@ -7643,6 +7723,15 @@ void MainWindow::refreshBackgroundBar()
     }
   }
 
+  // Prune dismissals for processes that no longer exist.
+  {
+    QSet<QString> liveKeys;
+    for (const BackgroundEntry &entry : entries) liveKeys.insert(entry.key);
+    for (auto it = dismissedBackground_.begin(); it != dismissedBackground_.end();) {
+      if (!liveKeys.contains(*it)) it = dismissedBackground_.erase(it);
+      else ++it;
+    }
+  }
   QVector<BackgroundEntry> visible;
   for (const BackgroundEntry &entry : entries) {
     if (dismissedBackground_.contains(entry.key)) continue;
@@ -7807,11 +7896,24 @@ void MainWindow::restoreWindowState()
   QFile file(paths::windowStateFile());
   if (!file.open(QIODevice::ReadOnly)) return;
   const QJsonObject state = QJsonDocument::fromJson(file.readAll()).object();
-  const int width = state.value(QStringLiteral("width")).toInt(0);
-  const int height = state.value(QStringLiteral("height")).toInt(0);
+  const int width = qBound(0, state.value(QStringLiteral("width")).toInt(0), 4000);
+  const int height = qBound(0, state.value(QStringLiteral("height")).toInt(0), 3000);
   if (width > 600 && height > 400) resize(width, height);
   if (state.contains(QStringLiteral("x"))) {
-    move(state.value(QStringLiteral("x")).toInt(), state.value(QStringLiteral("y")).toInt());
+    const int x = state.value(QStringLiteral("x")).toInt();
+    const int y = state.value(QStringLiteral("y")).toInt();
+    // Only restore the position when it lands on a connected screen:
+    // a stale state from a disconnected monitor stranded the window
+    // off-screen with no recovery path.
+    const QRect wanted(x, y, qMax(width, 1), qMax(height, 1));
+    bool onScreen = false;
+    for (const QScreen *screen : QGuiApplication::screens()) {
+      if (screen->availableGeometry().intersects(wanted)) {
+        onScreen = true;
+        break;
+      }
+    }
+    if (onScreen) move(x, y);
   }
   if (state.value(QStringLiteral("maximized")).toBool()) showMaximized();
 }
@@ -7824,8 +7926,7 @@ void MainWindow::saveWindowState()
   state[QStringLiteral("width")] = width();
   state[QStringLiteral("height")] = height();
   state[QStringLiteral("maximized")] = isMaximized();
-  QFile file(paths::windowStateFile());
-  if (file.open(QIODevice::WriteOnly)) file.write(QJsonDocument(state).toJson(QJsonDocument::Indented));
+  writeJsonFile(paths::windowStateFile(), state);
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)

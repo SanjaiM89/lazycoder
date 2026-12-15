@@ -180,6 +180,11 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
     if (QProcess *p = it.value().process) {
       appendOutput(it.value(), QString::fromUtf8(p->readAllStandardOutput()));
       appendOutput(it.value(), QString::fromUtf8(p->readAllStandardError()));
+      // Free the finished QProcess now; the entry (output tail, exit code)
+      // stays readable until stop(), but the process object must not
+      // accumulate for the app lifetime.
+      it.value().process = nullptr;
+      p->deleteLater();
     }
   });
   connect(process, &QProcess::errorOccurred, this, [this, id](QProcess::ProcessError error) {
@@ -234,6 +239,7 @@ bool BackgroundProcessManager::stopImpl(const QString &id)
   if (it == entries_.end()) return false;
   Entry &entry = it.value();
   if (entry.exited || !entry.process || entry.process->state() == QProcess::NotRunning) {
+    if (entry.process) entry.process->deleteLater();
     entries_.erase(it);
     return true;
   }
