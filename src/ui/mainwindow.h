@@ -303,6 +303,7 @@ private:
   QWidget *previewPlaceholder_ = nullptr;
   DockerPanel *ensureDockerPanel();
   PreviewPanel *ensurePreviewPanel();
+  void attachAttachmentResolver(class Composer *composer);
   QWidget *contextHandle_ = nullptr;
   QWidget *previewHandle_ = nullptr;
   ToastHost *toasts_ = nullptr;
