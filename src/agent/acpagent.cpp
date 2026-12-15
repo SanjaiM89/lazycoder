@@ -196,8 +196,9 @@ void AcpAgent::start(const Config &config)
   settled_ = false;
   accepting_ = true;
   buffer_.clear();
-  pending_.clear();
-  order_.clear();
+  // Settle (and stop timers) instead of dropping pending callbacks:
+  // nextId_ resets to 1, so a stale timer could expire a new request.
+  failAllPending(QStringLiteral("The agent session restarted."));
   nextId_ = 1;
   tools_.clear();
   textState_.clear();
@@ -459,6 +460,10 @@ void AcpAgent::sendRequest(const QString &method, const QJsonObject &params, int
   if (closed_) {
     pending_.remove(id);
     order_.removeAll(id);
+    if (pending.timer) {
+      pending.timer->stop();
+      pending.timer->deleteLater();
+    }
     if (done) done(QJsonObject(), QStringLiteral("The agent is not accepting requests."));
   }
 }
@@ -1010,7 +1015,9 @@ void AcpAgent::abort()
     abortKillTimer_->setSingleShot(true);
     abortKillTimer_->setInterval(1500);
     connect(abortKillTimer_, &QTimer::timeout, this, [process] {
-      if (process && process->state() != QProcess::NotRunning) process->terminate();
+      // Escalate to SIGKILL: the agent already ignored session/cancel, so
+      // a second SIGTERM (terminate) may never settle the turn.
+      if (process && process->state() != QProcess::NotRunning) process->kill();
     });
     abortKillTimer_->start();
   }

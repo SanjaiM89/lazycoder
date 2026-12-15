@@ -188,7 +188,19 @@ DockerSnapshot DockerService::list(bool forceRefresh) const
   DockerSnapshot snapshot = listUncached();
   {
     QMutexLocker lock(&cache.mutex);
-    cache.entries.insert(root_, {QDateTime::currentMSecsSinceEpoch(), snapshot});
+    const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+    cache.entries.insert(root_, {stamp, snapshot});
+    // Bound the cache by distinct roots: prune expired entries, then
+    // clear-all as a backstop (pattern used for the workspace caches).
+    if (cache.entries.size() > 16) {
+      for (auto it = cache.entries.begin(); it != cache.entries.end();) {
+        if (stamp - it.value().first >= kDockerListTtlMs)
+          it = cache.entries.erase(it);
+        else
+          ++it;
+      }
+    }
+    if (cache.entries.size() > 16) cache.entries.clear();
   }
   return snapshot;
 }

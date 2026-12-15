@@ -87,17 +87,27 @@ void Updater::postpone()
 
 void Updater::check(const QString &manifestUrl)
 {
+  if (reply_ && !active_) {
+    reply_->abort();
+    reply_->deleteLater();
+    reply_ = nullptr;
+  }
   QUrl url(manifestUrl);
   {
     QUrlQuery query(url);
     query.addQueryItem(QStringLiteral("t"), QString::number(QDateTime::currentMSecsSinceEpoch()));
     url.setQuery(query);
   }
-  reply_ = nam_.get(makeRequest(url));
-  connect(reply_, &QNetworkReply::finished, this, [this] {
-    QNetworkReply *reply = reply_;
-    reply_ = nullptr;
+  auto *reply = nam_.get(makeRequest(url));
+  reply_ = reply;
+  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    // Capture-guarded: abort() nulls reply_ before finished arrives, and a
+    // superseding request overwrites it — a stale handler must neither
+    // deref the (null) member nor act on its result.
+    const bool current = reply_ == reply;
+    if (current) reply_ = nullptr;
     reply->deleteLater();
+    if (!current) return;
     if (reply->error() != QNetworkReply::NoError) {
       const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
       emit checkFailed(status > 0 ? QStringLiteral("Update server returned %1").arg(status)
@@ -183,11 +193,13 @@ void Updater::fetchToken(const QString &manifestUrl)
   }
   QNetworkRequest request = makeRequest(tokenUrl);
   request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-  reply_ = nam_.post(request, QByteArrayLiteral("{}"));
-  connect(reply_, &QNetworkReply::finished, this, [this] {
-    QNetworkReply *reply = reply_;
-    reply_ = nullptr;
+  auto *reply = nam_.post(request, QByteArrayLiteral("{}"));
+  reply_ = reply;
+  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    const bool current = reply_ == reply;
+    if (current) reply_ = nullptr;
     reply->deleteLater();
+    if (!current) return;
     if (reply->error() == QNetworkReply::NoError) {
       token_ = QJsonDocument::fromJson(reply->readAll()).object()
                    .value(QStringLiteral("token")).toString().toLatin1();
@@ -213,19 +225,21 @@ void Updater::fetchNextPart()
     query.addQueryItem(QStringLiteral("token"), QString::fromLatin1(token_));
     target.setQuery(query);
   }
-  reply_ = nam_.get(makeRequest(target));
-  connect(reply_, &QNetworkReply::readyRead, this, [this] {
-    if (!reply_ || !output_) return;
-    const QByteArray chunk = reply_->readAll();
+  auto *reply = nam_.get(makeRequest(target));
+  reply_ = reply;
+  connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
+    if (reply_ != reply || !output_) return;
+    const QByteArray chunk = reply->readAll();
     hasher_.addData(chunk);
     output_->write(chunk);
     received_ += chunk.size();
     emit progress(received_, total_);
   });
-  connect(reply_, &QNetworkReply::finished, this, [this] {
-    QNetworkReply *reply = reply_;
-    reply_ = nullptr;
+  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    const bool current = reply_ == reply;
+    if (current) reply_ = nullptr;
     reply->deleteLater();
+    if (!current) return;
     if (reply->error() != QNetworkReply::NoError) {
       const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
       const QString error = status > 0 ? QStringLiteral("Download failed (%1)").arg(status)

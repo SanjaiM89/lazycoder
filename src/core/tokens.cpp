@@ -11,7 +11,8 @@ namespace {
 qint64 countTokens(const QJsonValue &value)
 {
   const double n = value.toDouble(0.0);
-  return n > 0 ? qint64(std::llround(n)) : 0; // qRound() is 32-bit: counts can exceed 2^31
+  // Clamp in the double domain: llround(1e30) is UB (out of range).
+  return n > 0 ? qint64(std::llround(qMin(n, 9e15))) : 0; // qRound() is 32-bit: counts can exceed 2^31
 }
 
 } // namespace

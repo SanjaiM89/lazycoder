@@ -1456,6 +1456,9 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   if (QFileInfo::exists(path)) {
     // An existing-but-unreadable file must NOT be recorded as "created":
     // undo would delete the pre-existing file instead of restoring it.
+    if (QFileInfo(path).size() > 16 * 1024 * 1024) {
+      return ToolResult{false, QStringLiteral("Existing file exceeds the 16 MB edit limit"), {}};
+    }
     QFile existing(path);
     if (!existing.open(QIODevice::ReadOnly)) {
       return ToolResult{false, QStringLiteral("Cannot read existing file: ") + existing.errorString(), {}};
@@ -1474,7 +1477,7 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   QString after = content;
   {
     QFile reread(path);
-    if (reread.open(QIODevice::ReadOnly)) after = QString::fromUtf8(reread.readAll());
+    if (reread.open(QIODevice::ReadOnly)) after = QString::fromUtf8(reread.read(8 * 1024 * 1024));
   }
   fsRecord(context_, path, after.toUtf8());
   const QString relative = QDir(root()).relativeFilePath(path);
@@ -1628,6 +1631,9 @@ ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
   const QString oldString = arguments.value(QStringLiteral("old_string")).toString();
   const QString newString = arguments.value(QStringLiteral("new_string")).toString();
   if (oldString.isEmpty()) return ToolResult{false, QStringLiteral("old_string must not be empty"), {}};
+  if (QFileInfo(path).size() > 16 * 1024 * 1024) {
+    return ToolResult{false, QStringLiteral("File exceeds the 16 MB edit limit"), {}};
+  }
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) return ToolResult{false, QStringLiteral("Cannot read: ") + file.errorString(), {}};
   const QString before = QString::fromUtf8(file.readAll());
@@ -1672,7 +1678,7 @@ ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
   runFormatter(context_, path, root());
   {
     QFile reread(path);
-    if (reread.open(QIODevice::ReadOnly)) after = QString::fromUtf8(reread.readAll());
+    if (reread.open(QIODevice::ReadOnly)) after = QString::fromUtf8(reread.read(8 * 1024 * 1024));
   }
   fsRecord(context_, path, after.toUtf8());
   const QString relative = QDir(root()).relativeFilePath(path);
@@ -1957,7 +1963,11 @@ ToolResult ToolRegistry::backgroundProcessTool(const QJsonObject &arguments) con
   }
   const QString action = arguments.value(QStringLiteral("action")).toString();
   const QString sessionId = context_.sessionId;
-  BackgroundProcessManager &mgr = *context_.bgProcesses;
+  BackgroundProcessManager *bgMgr = context_.bgProcesses.data();
+  if (!bgMgr) {
+    return ToolResult{false, QStringLiteral("Background processes are unavailable in this runtime."), {}};
+  }
+  BackgroundProcessManager &mgr = *bgMgr;
 
   const auto tailLines = [&arguments](const QString &text) {
     int wanted = int(arguments.value(QStringLiteral("tail_lines")).toDouble(100));
