@@ -58,6 +58,12 @@ public:
   void setSendKey(const QString &key) { sendKey_ = key; }
   void setModelLabel(const QString &label, bool connected = true);
   void setPermissions(bool read, bool write, bool commands);
+  // Looks up a stored attachment record by (kind, contextId) so pasting
+  // copied chat text containing inline tokens restores thumbnails.
+  void setAttachmentResolver(std::function<QJsonObject(const QString &, const QString &)> resolver)
+  {
+    attachmentResolver_ = std::move(resolver);
+  }
   void setModelOptions(const QStringList &models);
   void showModelPopover();
   void showAccessPopover();
@@ -125,7 +131,8 @@ private:
   void fillCommand(const QString &command);
   bool addPasted(const QMimeData *data);
   void addFiles(const QList<QUrl> &urls);
-  void addRecord(const QJsonObject &record);
+  // Returns the assigned display label (empty when rejected).
+  QString addRecord(const QJsonObject &record, bool insertToken = true);
   void updateAccessLabel();
 
   QPlainTextEdit *input_ = nullptr;
@@ -183,6 +190,7 @@ private:
   bool permissionCommands_ = false;
   QStringList modelOptions_;
   QJsonArray attachments_;
+  std::function<QJsonObject(const QString &, const QString &)> attachmentResolver_;
   QWidget *slash_ = nullptr;
 };
 
