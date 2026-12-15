@@ -2132,7 +2132,15 @@ void Composer::showModelPopover()
 
   const auto currentKey = [this] {
     if (engineId_ == QStringLiteral("claude")) return QStringLiteral("claude:") + claudeModel_;
-    if (engineId_ == QStringLiteral("opencode")) return QStringLiteral("opencode:") + opencodeModel_;
+    if (engineId_ == QStringLiteral("opencode")) {
+      // House LazyChat models run on the OpenCode engine but are picked
+      // (and highlighted) in the LazyChat group.
+      if (opencodeModel_ == QStringLiteral("muse-ember-1.1-free"))
+        return QStringLiteral("website:Muse Ember 1.1");
+      if (opencodeModel_ == QStringLiteral("subq-savant-1.4-free"))
+        return QStringLiteral("website:SubQ Savant 1.4");
+      return QStringLiteral("opencode:") + opencodeModel_;
+    }
     if (engineId_ == QStringLiteral("antigravity")) return QStringLiteral("antigravity:") + antigravityModel_;
     return QStringLiteral("endpoint:") + endpointModel_;
   };
@@ -2156,10 +2164,10 @@ void Composer::showModelPopover()
     // No hardcoded endpoint presets: this section shows only the user's
     // configured model, recently used models, and models fetched from
     // (or added for) their own endpoint.
-    // Hosted LazyChat models (website sign-in): listed ahead of the fold,
-    // marked coming soon until the hosted service launches.
-    groups.append({QStringLiteral("website"), QStringLiteral("LazyChat"), QStringLiteral("Hosted models - sign in on the website"),
-                   {QStringLiteral("DeepSeek V4.1 Flash"), QStringLiteral("SubQ-Savant-1.4")}});
+    // House LazyChat models: unlimited, executed through the OpenCode
+    // engine loop (official client), listed ahead of the fold.
+    groups.append({QStringLiteral("website"), QStringLiteral("LazyChat Models"), QStringLiteral("Unlimited · via OpenCode engine"),
+                   {QStringLiteral("Muse Ember 1.1"), QStringLiteral("SubQ Savant 1.4")}});
     groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels});
     groups.append({QStringLiteral("claude"),
                    QStringLiteral("Claude Agent") + (hasClaudeKey_ ? QString() : QStringLiteral(" · key required")),
@@ -2272,20 +2280,18 @@ void Composer::showModelPopover()
         auto *icon = new QLabel(row);
         icon->setPixmap(iconPixmap(iconName, 13, theme().textTertiary, devicePixelRatioF()));
         rowLayout->addWidget(icon);
-        const bool comingSoon = group.id == QStringLiteral("website");
-        if (comingSoon) row->setEnabled(false);
+        const bool house = group.id == QStringLiteral("website");
         auto *name = pickerLabel(model, 12,
-                                 comingSoon ? theme().textMuted
-                                            : (key == chosen ? theme().textPrimary : theme().textSecondary),
-                                 row);
+                                 key == chosen ? theme().textPrimary : theme().textSecondary, row);
         name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         rowLayout->addWidget(name, 1);
         if (key == current) {
           rowLayout->addWidget(pickerLabel(QStringLiteral("current"), 9, theme().accent, row, QFont::Bold));
         }
-        if (comingSoon) {
-          rowLayout->addWidget(pickerLabel(QStringLiteral("Coming soon"), 9, theme().accent, row, QFont::Bold));
-        } else if (index < 9) {
+        if (house) {
+          rowLayout->addWidget(pickerLabel(QStringLiteral("∞"), 12, theme().accent, row, QFont::Bold));
+        }
+        if (index < 9) {
           rowLayout->addWidget(pickerLabel(QStringLiteral("Ctrl+%1").arg(index + 1), 9.5, theme().textMuted, row));
         }
         ++index;
