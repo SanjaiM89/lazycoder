@@ -21,7 +21,9 @@
 
 #include <algorithm>
 #include <csignal>
+#ifdef Q_OS_UNIX
 #include <unistd.h>
+#endif
 
 namespace lazycoder {
 
@@ -1887,7 +1889,9 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   process.setProcessChannelMode(QProcess::SeparateChannels);
   // Own process group so cancel/timeout can kill the whole tree, not just
   // the direct shell (backgrounded grandchildren otherwise survive).
+#ifdef Q_OS_UNIX
   process.setChildProcessModifier([] { ::setsid(); });
+#endif
   QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
   for (const QString &key : context_.extraEnvironment.keys()) {
     environment.insert(key, context_.extraEnvironment.value(key));
@@ -1901,8 +1905,10 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   }
 
   const auto killTree = [&process] {
+#ifdef Q_OS_UNIX
     const qint64 pid = process.processId();
     if (pid > 1) ::kill(-static_cast<pid_t>(pid), SIGKILL);
+#endif
     process.kill();
   };
   QString out;

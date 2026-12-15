@@ -8,7 +8,11 @@
 #include <QTimer>
 
 #include <csignal>
+#ifdef Q_OS_UNIX
 #include <unistd.h>
+#else
+#include <windows.h>
+#endif
 
 namespace lazycoder::processtree {
 namespace {
@@ -65,10 +69,14 @@ int innermostNsPid(int pid)
 
 void scheduleSigkill(const QVector<int> &pids)
 {
+#ifdef Q_OS_UNIX
   if (pids.isEmpty()) return;
   QTimer::singleShot(1200, qApp, [pids] {
     for (int pid : pids) ::kill(pid, SIGKILL);
   });
+#else
+  Q_UNUSED(pids); // TerminateProcess in signalTree is immediate; no escalation needed
+#endif
 }
 
 QVector<int> signalTree(const QSet<int> &tree)
@@ -77,7 +85,13 @@ QVector<int> signalTree(const QSet<int> &tree)
   std::sort(pids.begin(), pids.end(), std::greater<int>());
   QVector<int> signalled;
   for (int pid : pids) {
+#ifdef Q_OS_UNIX
     if (::kill(pid, SIGTERM) == 0) signalled.append(pid);
+#else
+    HANDLE handle = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (handle && TerminateProcess(handle, 1)) signalled.append(pid);
+    if (handle) CloseHandle(handle);
+#endif
   }
   scheduleSigkill(signalled);
   return signalled;

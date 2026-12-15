@@ -1,0 +1,183 @@
+name: Build & publish
+
+# Push to main builds everything (Linux deb/AppImage/tar.gz, Windows exe
+# installer) and uploads artifacts. Publishing to
+# lazychatchatapp.lazyconverter.space additionally requires one-time setup:
+#   1. Push the lazychatchat-app-host repo to GitHub (SanjaiM89/lazychatchat-app-host).
+#   2. Repo secret HOST_REPO_TOKEN: fine-grained PAT with Contents RW on that repo.
+#   3. Repo secrets CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (wrangler deploy).
+#   4. Repo variable ENABLE_HOST_PUBLISH=true.
+# Release notes live in release-notes/<version>.md (version from CMakeLists).
+# Tag pushes (vX.Y.Z) also create a GitHub Release with the artifacts attached.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: "6.8.*"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(grep -oP 'VERSION\s+\K[0-9]+\.[0-9]+\.[0-9]+' CMakeLists.txt | head -1)" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build patchelf file libgl1-mesa-dev libglu1-mesa-dev \
+            libvulkan-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libssl-dev zlib1g-dev
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtsvg
+          cache: true
+      - name: Configure & build (hardened lean)
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON
+          cmake --build build -j"$(nproc)"
+      - name: Linuxdeployqt (bundle Qt libs/plugins)
+        run: |
+          curl -fsSL -o /tmp/linuxdeployqt.AppImage \
+            https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage
+          chmod +x /tmp/linuxdeployqt.AppImage
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/512x512/apps
+          cp build/lazycoder AppDir/usr/bin/
+          cp packaging/lazycoder.desktop AppDir/usr/share/applications/
+          cp resources/app.png AppDir/usr/share/icons/hicolor/512x512/apps/lazycoder.png
+          /tmp/linuxdeployqt.AppImage --appimage-extract-and-run AppDir/usr/bin/lazycoder -extra-plugins=platforms,imageformats
+      - name: AppImage
+        run: |
+          /tmp/linuxdeployqt.AppImage --appimage-extract-and-run AppDir -appimage
+          mv ./*.AppImage "lazycoder_${{ needs.version.outputs.version }}_amd64.AppImage"
+      - name: Tarball bundle
+        run: |
+          rm -rf stage && mkdir -p stage
+          cp -r AppDir/usr stage/
+          printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lazycoder" "$@"\n' > stage/AppRun
+          chmod +x stage/AppRun
+          tar -czf "lazycoder_${{ needs.version.outputs.version }}_linux-x86_64.tar.gz" -C stage .
+      - name: Deb package
+        run: |
+          cd build && cpack -G DEB
+          cp ./*.deb "$GITHUB_WORKSPACE/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          if-no-files-found: error
+          path: |
+            *.deb
+            *.AppImage
+            *.tar.gz
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt (MSVC, lean — no WebEngine)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtsvg
+          cache: true
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+      - name: Configure & build (lean)
+        shell: pwsh
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=OFF
+          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+      - name: Deploy Qt runtime next to the exe
+        shell: pwsh
+        run: |
+          & "$env:Qt6_DIR\bin\windeployqt.exe" --release --no-translations build\Release\lazycoder.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build branded installer (custom NSIS UI + terms gate)
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DDISTDIR=$env:GITHUB_WORKSPACE\build\Release" "/DVERSION=${{ needs.version.outputs.version }}" packaging\windows\LazyCoder.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          if-no-files-found: error
+          path: LazyCoder-*-windows-x64-setup.exe
+
+  publish:
+    needs: [version, linux, windows]
+    if: vars.ENABLE_HOST_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          repository: SanjaiM89/lazychatchat-app-host
+          token: ${{ secrets.HOST_REPO_TOKEN }}
+          path: host
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: artifacts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Publish all artifacts to the update host manifest
+        working-directory: host
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          NOTES="$GITHUB_WORKSPACE/app/release-notes/$V.md"
+          [ -f "$NOTES" ] || { echo "Release $V" > "$NOTES"; }
+          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_amd64.deb" --version "$V" --format deb --arch amd64 --platform linux --notes "$NOTES"
+          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_amd64.AppImage" --version "$V" --format appimage --arch amd64 --platform linux --notes "$NOTES"
+          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/lazycoder_${V}_linux-x86_64.tar.gz" --version "$V" --format tar.gz --arch amd64 --platform linux --notes "$NOTES"
+          node scripts/publish-update.mjs --file "$GITHUB_WORKSPACE/artifacts/LazyCoder-${V}-windows-x64-setup.exe" --version "$V" --format exe --arch amd64 --platform windows --notes "$NOTES"
+      - name: Deploy update host
+        working-directory: host
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+
+  github-release:
+    needs: [version, linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: LazyCoder ${{ needs.version.outputs.version }}
+          body_path: release-notes/${{ needs.version.outputs.version }}.md
+          files: artifacts/*
