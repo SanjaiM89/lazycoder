@@ -160,6 +160,11 @@ jobs:
           repository: SanjaiM89/lazychatchat-app-host
           token: ${{ secrets.HOST_REPO_TOKEN }}
           path: host
+      - uses: actions/checkout@v4
+        with:
+          repository: SanjaiM89/lazychatchat-web
+          token: ${{ secrets.HOST_REPO_TOKEN }}
+          path: web
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
