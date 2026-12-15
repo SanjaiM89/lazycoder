@@ -56,19 +56,26 @@ jobs:
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON
           cmake --build build -j"$(nproc)"
-      - name: Linuxdeployqt (bundle Qt libs/plugins + AppImage)
+      - name: Linuxdeploy (bundle Qt libs/plugins + AppImage)
         run: |
           # DB2/Oracle SQL drivers need vendor client libs that don't exist
           # here; the app uses SQLite only — drop them so ldd resolution passes.
           rm -f "$QT_ROOT_DIR/plugins/sqldrivers/libqsqlmimer.so"* "$QT_ROOT_DIR/plugins/sqldrivers/libqsqloci.so"*
-          curl -fsSL -o /tmp/linuxdeployqt.AppImage \
-            https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage
-          chmod +x /tmp/linuxdeployqt.AppImage
+          mkdir -p /tmp/deploybin
+          curl -fsSL -o /tmp/deploybin/linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o /tmp/deploybin/linuxdeploy-plugin-qt-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x /tmp/deploybin/*.AppImage
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/512x512/apps
           cp build/lazycoder AppDir/usr/bin/
           cp packaging/lazycoder.desktop AppDir/usr/share/applications/
           cp resources/app.png AppDir/usr/share/icons/hicolor/512x512/apps/lazycoder.png
-          /tmp/linuxdeployqt.AppImage --appimage-extract-and-run AppDir/usr/bin/lazycoder -appimage -no-translations -extra-plugins=platforms,imageformats
+          PATH="/tmp/deploybin:$PATH" /tmp/deploybin/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
+            --appdir "$PWD/AppDir" \
+            --executable "$PWD/AppDir/usr/bin/lazycoder" \
+            --desktop-file "$PWD/packaging/lazycoder.desktop" \
+            --plugin qt --output appimage
           mv ./*.AppImage "lazycoder_${{ needs.version.outputs.version }}_amd64.AppImage"
       - name: Tarball bundle
         run: |
@@ -113,7 +120,13 @@ jobs:
       - name: Deploy Qt runtime next to the exe
         shell: pwsh
         run: |
-          & "$env:Qt6_DIR\bin\windeployqt.exe" --release --no-translations build\Release\lazycoder.exe
+          Write-Host "QT_ROOT_DIR=$env:QT_ROOT_DIR"
+          $cmd = Get-Command windeployqt -ErrorAction SilentlyContinue
+          if ($cmd) {
+            & $cmd.Source --release --no-translations build\Release\lazycoder.exe
+          } else {
+            & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations build\Release\lazycoder.exe
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build branded installer (custom NSIS UI + terms gate)
         shell: pwsh
