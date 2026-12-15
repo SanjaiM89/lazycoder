@@ -335,7 +335,7 @@ private slots:
     // T3-style linking: an inline context token lands in the prompt text at
     // the cursor so the agent knows which image the words refer to.
     QVERIFY(input->toPlainText().contains(QStringLiteral("explain this")));
-    QVERIFY(input->toPlainText().contains(QStringLiteral("[pasted-image")));
+    QVERIFY(input->toPlainText().contains(QStringLiteral("[image1]")));
     QVERIFY(input->toPlainText().contains(QStringLiteral("](lazycoder-context://v1/image/")));
 
     const auto thumbs = [&composer] {
@@ -360,6 +360,51 @@ private slots:
     // Removing the attachment removes its inline token too.
     QVERIFY(!input->toPlainText().contains(QStringLiteral("lazycoder-context://")));
     QVERIFY(input->toPlainText().contains(QStringLiteral("explain this")));
+  }
+
+  // Copying a sent chat (inline [imageN](lazycoder-context://...) tokens)
+  // and pasting it back restores the thumbnails and keeps short labels.
+  void copiedChatTokensRestoreThumbnails()
+  {
+    Composer composer;
+    composer.resize(700, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    QPlainTextEdit *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input);
+
+    QImage source(200, 120, QImage::Format_RGB32);
+    source.fill(QColor(QStringLiteral("#8b5cf6")));
+    QByteArray png;
+    {
+      QBuffer buffer(&png);
+      buffer.open(QIODevice::WriteOnly);
+      source.save(&buffer, "PNG");
+    }
+    const QString dataUrl = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+    // Stand-in for the store lookup: any token resolves to this record.
+    composer.setAttachmentResolver([dataUrl](const QString &, const QString &) {
+      return QJsonObject{{QStringLiteral("key"), QStringLiteral("paste-recovered")},
+                         {QStringLiteral("name"), QStringLiteral("pasted-image-x.png")},
+                         {QStringLiteral("mime"), QStringLiteral("image/png")},
+                         {QStringLiteral("dataUrl"), dataUrl}};
+    });
+
+    QGuiApplication::clipboard()->setText(
+        QStringLiteral("look [pasted-image-20261213-184506-20.png](lazycoder-context://v1/image/"
+                       "paste-20261213-184506-20-d7e55774) at this"));
+    input->setFocus();
+    QTest::keyClick(input, Qt::Key_V, Qt::ControlModifier);
+    QTest::qWait(150);
+
+    QVERIFY(input->toPlainText().contains(
+        QStringLiteral("[image1](lazycoder-context://v1/image/paste-20261213-184506-20-d7e55774)")));
+    QVERIFY(!input->toPlainText().contains(QStringLiteral("[pasted-image")));
+    int thumbs = 0;
+    for (QWidget *widget : composer.findChildren<QWidget *>()) {
+      if (widget->toolTip().contains(QStringLiteral("pasted-image")) && widget->height() >= 60) ++thumbs;
+    }
+    QCOMPARE(thumbs, 1);
   }
 };
 
