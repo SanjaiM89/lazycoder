@@ -2918,6 +2918,7 @@ void MainWindow::buildUi()
   central->setPalette(centralPalette);
 
   auto *outer = new QVBoxLayout(central);
+  outerLayout_ = outer;
   outer->setContentsMargins(0, 0, 0, 0);
   outer->setSpacing(0);
 
@@ -2928,6 +2929,7 @@ void MainWindow::buildUi()
   outer->addWidget(titleBar_);
 
   auto *body = new QHBoxLayout;
+  bodyLayout_ = body;
   body->setContentsMargins(0, 0, 0, 0);
   body->setSpacing(0);
 
@@ -3128,12 +3130,10 @@ void MainWindow::buildUi()
   };
   body->addWidget(previewHandle_);
 
-  preview_ = new PreviewPanel(central);
-  preview_->hide();
-  connect(preview_, &PreviewPanel::closeRequested, this, [this] {
-    preview_->hide();
-    applyPanelWidths();
-  });
+  // PreviewPanel is built lazily on first use (ensurePreviewPanel); a
+  // hidden placeholder holds its layout slot until then.
+  previewPlaceholder_ = new QWidget(central);
+  previewPlaceholder_->hide();
   agent_->setPreviewHandler([this](const QString &name, const QJsonObject &arguments) {
     return previewTool(name, arguments);
   });
@@ -3146,37 +3146,16 @@ void MainWindow::buildUi()
   });
   connect(static_cast<TerminalPanel *>(terminal_), &TerminalPanel::toastRequested,
           this, [this](const QString &message, bool error) { toast(message, error); });
-  connect(preview_, &PreviewPanel::toastRequested, this, [this](const QString &message, bool error) {
-    toast(message, error);
-  });
-  // Keep agent tab indices valid when the user closes a tab row manually
-  // (previously only tool-driven closes fixed indices up, so a manual
-  // close before an agent tab left agentPreviewTabs_ pointing at the
-  // wrong tab). Snapshot refs are keyed by tab position, so drop them.
-  connect(preview_, &PreviewPanel::tabClosed, this, [this](int closed) {
-    for (auto it = agentPreviewTabs_.begin(); it != agentPreviewTabs_.end(); ++it) {
-      if (*it > closed) *it -= 1;
-    }
-    agentPreviewRefs_.clear();
-  });
-  body->addWidget(preview_);
+  body->addWidget(previewPlaceholder_);
 
   // Bottom Docker tool window (JetBrains-style): opened from the Docker
   // button, height drag-resized from its top edge and persisted.
-  dockerPanel_ = new DockerPanel(central);
-  dockerPanel_->setFixedHeight(settings_.dockerPanelHeight);
-  dockerPanel_->hide();
-  connect(dockerPanel_, &DockerPanel::closeRequested, this, [this] { dockerPanel_->hide(); });
-  connect(dockerPanel_, &DockerPanel::heightChanged, this, [this](int height) {
-    settings_.dockerPanelHeight = height;
-    saveSettings();
-  });
-  connect(dockerPanel_, &DockerPanel::toastRequested, this, [this](const QString &message, bool error) {
-    toast(message, error);
-  });
+  // DockerPanel is built lazily on first open (ensureDockerPanel).
+  dockerPlaceholder_ = new QWidget(central);
+  dockerPlaceholder_->hide();
 
   outer->addLayout(body, 1);
-  outer->addWidget(dockerPanel_);
+  outer->addWidget(dockerPlaceholder_);
 
   // The Electron shell ends with a 24px status bar (.statusbar).
   auto *status = new StatusStrip(central);
@@ -3203,7 +3182,7 @@ void MainWindow::buildUi()
   boot->setGeometry(central->rect());
   boot->raise();
   boot_ = boot;
-  boot->finish(550);
+  boot->finish(250);
   connect(boot, &QObject::destroyed, this, [this] { boot_ = nullptr; });
   toasts_->setAnchorMargin(18);
   toasts_->show();
@@ -4054,6 +4033,7 @@ void MainWindow::refreshTask()
       break;
     }
   }
+  if (hasLive) live.partsBuffer.flush(live.parts);
   thread_->setSession(*session, hasLive ? &live : nullptr);
   taskComposer_->setMode(session->mode);
   taskComposer_->setPermissions(settings_.permissionRead, settings_.permissionWrite,
@@ -5185,6 +5165,7 @@ void MainWindow::refreshBtwPane()
       break;
     }
   }
+  if (hasLive) live.partsBuffer.flush(live.parts);
   sideThread_->setSession(*side, hasLive ? &live : nullptr);
 }
 
@@ -5567,6 +5548,7 @@ ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &argum
 
 ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &arguments)
 {
+  ensurePreviewPanel();
   const auto jsonResult = [](const QJsonObject &object) {
     return ToolResult{true, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)), {}};
   };
@@ -5947,7 +5929,7 @@ void MainWindow::onTextDelta(const QString &requestId, const QString &delta)
   it->content += delta;
   it->outputChars += delta.size();
   if (!it->firstDeltaAt) it->firstDeltaAt = nowMs();
-  appendMessageTextPart(it->parts, delta);
+  it->partsBuffer.append(it->parts, QStringLiteral("text"), delta);
   if (ThreadView *view = viewForSession(it->sessionId)) {
     view->appendText(requestId, delta);
     if (liveStatsTimer_ && !liveStatsTimer_->isActive()) liveStatsTimer_->start();
@@ -5959,7 +5941,7 @@ void MainWindow::onReasoningDelta(const QString &requestId, const QString &delta
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
   it->reasoning += delta;
-  appendMessageReasoningPart(it->parts, delta);
+  it->partsBuffer.append(it->parts, QStringLiteral("reasoning"), delta);
   if (ThreadView *view = viewForSession(it->sessionId)) view->appendReasoning(requestId, delta);
 }
 
@@ -5968,7 +5950,7 @@ void MainWindow::onToolStarted(const QString &requestId, const ToolCall &call)
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
   it->toolCalls.append(call);
-  appendMessageToolPart(it->parts, call.id);
+  it->partsBuffer.flush(it->parts); appendMessageToolPart(it->parts, call.id);
   if (ThreadView *view = viewForSession(it->sessionId)) view->toolStarted(requestId, call);
 }
 
@@ -5996,7 +5978,7 @@ void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QStr
 {
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
-  appendMessageRetryPart(it->parts, attempt, message, delayMs);
+  it->partsBuffer.flush(it->parts); appendMessageRetryPart(it->parts, attempt, message, delayMs);
   if (ThreadView *view = viewForSession(it->sessionId)) view->retryStatus(requestId, attempt, message, delayMs);
 }
 
@@ -6190,9 +6172,45 @@ void MainWindow::goForward()
   titleBar_->setCanGoForward(viewHistoryIndex_ + 1 < viewHistory_.size());
 }
 
+PreviewPanel *MainWindow::ensurePreviewPanel()
+{
+  if (preview_) return preview_;
+  preview_ = new PreviewPanel(centralWidget());
+  preview_->hide();
+  if (settings_.previewPanelWidth > 0) preview_->setFixedWidth(settings_.previewPanelWidth);
+  if (!workspace_.root().isEmpty()) preview_->setWorkspace(workspace_.root());
+  connect(preview_, &PreviewPanel::closeRequested, this, [this] {
+    preview_->hide();
+    applyPanelWidths();
+  });
+  connect(preview_, &PreviewPanel::toastRequested, this, [this](const QString &message, bool error) {
+    toast(message, error);
+  });
+  // Keep agent tab indices valid when the user closes a tab row manually
+  // (previously only tool-driven closes fixed indices up, so a manual
+  // close before an agent tab left agentPreviewTabs_ pointing at the
+  // wrong tab). Snapshot refs are keyed by tab position, so drop them.
+  connect(preview_, &PreviewPanel::tabClosed, this, [this](int closed) {
+    for (auto it = agentPreviewTabs_.begin(); it != agentPreviewTabs_.end(); ++it) {
+      if (*it > closed) *it -= 1;
+    }
+    agentPreviewRefs_.clear();
+  });
+  if (previewPlaceholder_ && bodyLayout_) {
+    const int index = bodyLayout_->indexOf(previewPlaceholder_);
+    bodyLayout_->removeWidget(previewPlaceholder_);
+    delete previewPlaceholder_;
+    previewPlaceholder_ = nullptr;
+    bodyLayout_->insertWidget(qMax(0, index), preview_);
+  } else if (bodyLayout_) {
+    bodyLayout_->addWidget(preview_);
+  }
+  return preview_;
+}
+
 void MainWindow::togglePreview()
 {
-  if (!preview_) return;
+  ensurePreviewPanel();
   if (preview_->isVisible()) {
     preview_->hide();
     applyPanelWidths();
@@ -6272,9 +6290,35 @@ void MainWindow::showEnvironmentPanel()
   context_->showEnvironment(data);
 }
 
+DockerPanel *MainWindow::ensureDockerPanel()
+{
+  if (dockerPanel_) return dockerPanel_;
+  dockerPanel_ = new DockerPanel(centralWidget());
+  dockerPanel_->setFixedHeight(settings_.dockerPanelHeight);
+  dockerPanel_->hide();
+  connect(dockerPanel_, &DockerPanel::closeRequested, this, [this] { dockerPanel_->hide(); });
+  connect(dockerPanel_, &DockerPanel::heightChanged, this, [this](int height) {
+    settings_.dockerPanelHeight = height;
+    saveSettings();
+  });
+  connect(dockerPanel_, &DockerPanel::toastRequested, this, [this](const QString &message, bool error) {
+    toast(message, error);
+  });
+  if (dockerPlaceholder_ && outerLayout_) {
+    const int index = outerLayout_->indexOf(dockerPlaceholder_);
+    outerLayout_->removeWidget(dockerPlaceholder_);
+    delete dockerPlaceholder_;
+    dockerPlaceholder_ = nullptr;
+    outerLayout_->insertWidget(qMax(0, index), dockerPanel_);
+  } else if (outerLayout_) {
+    outerLayout_->addWidget(dockerPanel_);
+  }
+  return dockerPanel_;
+}
+
 void MainWindow::showDockerPanel()
 {
-  if (!dockerPanel_) return;
+  ensureDockerPanel();
   if (dockerPanel_->isVisible()) {
     dockerPanel_->hide();
     return;

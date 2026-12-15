@@ -2022,7 +2022,7 @@ ToolResult ToolRegistry::backgroundProcessTool(const QJsonObject &arguments) con
 
 ToolResult ToolRegistry::dockerList(const QJsonObject &) const
 {
-  const DockerSnapshot snapshot = DockerService(root()).list();
+  const DockerSnapshot snapshot = DockerService(root()).list(true); // agent freshness: bypass UI poll cache
   if (!snapshot.available) return ToolResult{false, QStringLiteral("Docker: ") + snapshot.error, {}};
   QStringList lines;
   for (const DockerContainer &container : snapshot.containers) {

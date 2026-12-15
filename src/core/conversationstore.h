@@ -58,6 +58,43 @@ void appendMessageReasoningPart(QJsonArray &parts, const QString &delta);
 void appendMessageToolPart(QJsonArray &parts, const QString &toolId);
 void appendMessageRetryPart(QJsonArray &parts, int attempt, const QString &message, qint64 delayMs = 0);
 
+// Streaming delta coalescer: appendMergedPart copies the whole accumulated
+// segment per delta (O(n^2) bytes over a long stream, paid by every mirror
+// of the stream). Owners buffer same-type deltas here (QString append is
+// amortized) and flush() merges once — before any read of `parts`, any
+// tool/retry part append, and at persist/finish. Type switches flush too,
+// preserving part order.
+struct PartDeltaBuffer {
+  QString type; // pending run: "text" | "reasoning" (empty = nothing buffered)
+  QString text;
+
+  void append(QJsonArray &parts, const QString &partType, const QString &delta)
+  {
+    if (delta.isEmpty()) return;
+    if (type == partType) {
+      text += delta;
+      return;
+    }
+    flush(parts);
+    type = partType;
+    text = delta;
+  }
+
+  void flush(QJsonArray &parts)
+  {
+    if (text.isEmpty()) {
+      type.clear();
+      return;
+    }
+    if (type == QStringLiteral("reasoning"))
+      appendMessageReasoningPart(parts, text);
+    else
+      appendMessageTextPart(parts, text);
+    type.clear();
+    text.clear();
+  }
+};
+
 struct Change {
   QString id;
   QString path;

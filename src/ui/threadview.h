@@ -18,6 +18,7 @@ struct LiveStream {
   QString content;
   QString reasoning;
   QJsonArray parts; // mirror of Message.parts while streaming
+  PartDeltaBuffer partsBuffer; // buffered deltas not yet merged into parts
   QVector<ToolCall> toolCalls;
   bool running = false;
   qint64 startedAt = 0;

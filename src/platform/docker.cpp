@@ -1,8 +1,11 @@
 #include "platform/docker.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -153,7 +156,44 @@ QString DockerService::runIn(const QString &dir, const QStringList &args, int ti
   return QString::fromUtf8(capturedOut);
 }
 
-DockerSnapshot DockerService::list() const
+namespace {
+// Shared snapshot cache: the Docker bottom panel and the Context docker
+// tab poll independently (3s / 5s); without sharing, each cycle forks the
+// full daemon query set twice over. 4s TTL bounds staleness for UI polls;
+// the agent tool passes forceRefresh.
+struct DockerListCache {
+  QMutex mutex;
+  QHash<QString, QPair<qint64, DockerSnapshot>> entries;
+};
+DockerListCache &dockerListCache()
+{
+  static DockerListCache cache;
+  return cache;
+}
+constexpr qint64 kDockerListTtlMs = 4000;
+} // namespace
+
+DockerSnapshot DockerService::list(bool forceRefresh) const
+{
+  if (root_.isEmpty()) return listUncached();
+  DockerListCache &cache = dockerListCache();
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (!forceRefresh) {
+    QMutexLocker lock(&cache.mutex);
+    if (const auto it = cache.entries.constFind(root_);
+        it != cache.entries.constEnd() && now - it.value().first < kDockerListTtlMs) {
+      return it.value().second;
+    }
+  }
+  DockerSnapshot snapshot = listUncached();
+  {
+    QMutexLocker lock(&cache.mutex);
+    cache.entries.insert(root_, {QDateTime::currentMSecsSinceEpoch(), snapshot});
+  }
+  return snapshot;
+}
+
+DockerSnapshot DockerService::listUncached() const
 {
   DockerSnapshot snapshot;
   snapshot.root = root_;
