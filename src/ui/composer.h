@@ -185,6 +185,7 @@ private:
   QString mode_ = QStringLiteral("agent");
   QString sendKey_ = QStringLiteral("enter");
   QString modelLabel_ = QStringLiteral("Configure a model");
+  int growWidth_ = -1; // last viewport width grow() ran at (layout freshness)
   bool modelConnected_ = true;
   bool permissionRead_ = true;
   bool permissionWrite_ = false;
