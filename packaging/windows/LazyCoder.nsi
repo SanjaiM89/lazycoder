@@ -28,10 +28,10 @@ BrandingText "LazyChat — your AI, your workflow, without limits"
 
 ; --- Glass-dark MUI theme (matches the app: #17181C surfaces, violet accents) ---
 !define MUI_ABORTWARNING
-!define MUI_ICON "${__FILEDIR__}\lazycoder.ico"
-!define MUI_UNICON "${__FILEDIR__}\lazycoder.ico"
+!define MUI_ICON "lazycoder.ico"
+!define MUI_UNICON "lazycoder.ico"
 !define MUI_HEADERIMAGE
-!define MUI_HEADERIMAGE_BITMAP "${__FILEDIR__}\header.bmp"
+!define MUI_HEADERIMAGE_BITMAP "header.bmp"
 !define MUI_HEADERIMAGE_BITMAP_NOSTRETCH
 !define MUI_BGCOLOR "17181C"
 !define MUI_TEXTCOLOR "F4F4F6"
