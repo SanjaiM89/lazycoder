@@ -162,7 +162,7 @@ jobs:
           path: host
       - uses: actions/checkout@v4
         with:
-          repository: SanjaiM89/lazychatchat-web
+          repository: SanjaiM89/lazychat-web
           token: ${{ secrets.HOST_REPO_TOKEN }}
           path: web
       - uses: actions/download-artifact@v4
@@ -211,6 +211,14 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy
+      - name: Deploy website
+        working-directory: web
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npm ci
+          npm run build
+          npx wrangler deploy
       - name: Persist rotated Cloudflare refresh token
         if: success() && steps.exchange.outputs.new_refresh != ''
         env:
