@@ -387,6 +387,12 @@ private slots:
     QCOMPARE(submitted.count(), 0);
     QVERIFY(input->height() > heightBefore);
 
+    const int heightAfterFirst = input->height();
+    QTest::keyClick(input, Qt::Key_Return, Qt::ShiftModifier);
+    QTest::qWait(150);
+    QCOMPARE(input->toPlainText(), QStringLiteral("hello\n\n"));
+    QVERIFY(input->height() > heightAfterFirst);
+
     // Plain Enter still sends (sendKey defaults to "enter").
     QTest::keyClick(input, Qt::Key_Return);
     QTest::qWait(150);
