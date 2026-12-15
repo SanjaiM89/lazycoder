@@ -12,6 +12,7 @@
 
 class QLabel;
 class QPlainTextEdit;
+template <typename T> class QFutureWatcher;
 class QHBoxLayout;
 class QVBoxLayout;
 
@@ -127,6 +128,8 @@ private:
   QString workspace_;
   QString view_ = QStringLiteral("environment");
   bool dockerBusy_ = false;
+  bool dockerPending_ = false;
+  QFutureWatcher<DockerSnapshot> *dockerWatcher_ = nullptr;
 };
 
 } // namespace lazycoder

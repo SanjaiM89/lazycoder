@@ -111,6 +111,7 @@ struct AgentLoop::Turn {
   QString requestId;
   QString messageId;
   Message message;
+  PartDeltaBuffer partsBuffer; // coalesces streaming deltas before they merge into message.parts
   ModelConfig model;
   QString mode;
   QJsonArray attachments;
@@ -495,6 +496,7 @@ void AgentLoop::noteToolCallRepeat(const std::shared_ptr<Turn> &turn, const Tool
 
 void AgentLoop::sanitizeTurnText(const std::shared_ptr<Turn> &turn)
 {
+  turn->partsBuffer.flush(turn->message.parts);
   const auto cut = [](QString &text, QJsonArray &parts, const QString &partType) {
     int start = -1;
     int period = 0;
@@ -1177,7 +1179,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
     turn->message.content += visible;
-    appendTextPart(turn->message, visible);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
     emit textDelta(turn->requestId, visible);
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
@@ -1210,7 +1212,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   connect(client, &ChatClient::reasoningDelta, this, [this, turn](const QString &, const QString &delta) {
     if (turn->finalized) return;
     turn->message.reasoning += delta;
-    appendReasoningPart(turn->message, delta);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
     emit reasoningDelta(turn->requestId, delta);
   });
   connect(client, &ChatClient::toolCallReady, this, [this, turn](const QString &, const ChatToolCall &call) {
@@ -1230,7 +1232,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     record.status = QStringLiteral("running");
     record.startedAt = nowMs();
     turn->message.toolCalls.append(record);
-    appendToolPart(turn->message, record.id);
+    turn->partsBuffer.flush(turn->message.parts); appendToolPart(turn->message, record.id);
     emit toolStarted(turn->requestId, record);
   });
   connect(client, &ChatClient::finished, this, [this, turn](const QString &, const QString &reason) {
@@ -1251,7 +1253,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
           [this, turn](const QString &, int attempt, const QString &message, qint64 delayMs) {
     logInfo(QStringLiteral("turn %1 retry %2: %3").arg(turn->requestId.left(8)).arg(attempt).arg(message));
     if (turn->finalized) return;
-    appendRetryPart(turn->message, attempt, message, delayMs);
+    turn->partsBuffer.flush(turn->message.parts); appendRetryPart(turn->message, attempt, message, delayMs);
     emit retryStatus(turn->requestId, attempt, message, delayMs);
   });
   connect(client, &ChatClient::contextOverflow, this, [this, turn](const QString &, const QString &message) {
@@ -1496,7 +1498,7 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
     turn->message.content += visible;
-    appendTextPart(turn->message, visible);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
     emit textDelta(turn->requestId, visible);
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
@@ -1676,7 +1678,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     const QString visible = withToolSeparator(turn->message, delta);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
     turn->message.content += visible;
-    appendTextPart(turn->message, visible);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
     emit textDelta(turn->requestId, visible);
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
@@ -1709,7 +1711,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   connect(agent, &AcpAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
     turn->message.reasoning += delta;
-    appendReasoningPart(turn->message, delta);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
     emit reasoningDelta(turn->requestId, delta);
   });
   connect(agent, &AcpAgent::sessionId, this, [this, turn, field](const QString &id) {
@@ -1727,7 +1729,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     record.status = QStringLiteral("running");
     record.startedAt = nowMs();
     turn->message.toolCalls.append(record);
-    appendToolPart(turn->message, record.id);
+    turn->partsBuffer.flush(turn->message.parts); appendToolPart(turn->message, record.id);
     emit toolStarted(turn->requestId, record);
   });
   connect(agent, &AcpAgent::toolUpdated, this,
@@ -1775,7 +1777,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   });
   connect(agent, &AcpAgent::retrying, this, [this, turn](int attempt, const QString &message, qint64 delayMs) {
     if (turn->finalized) return;
-    appendRetryPart(turn->message, attempt, message, delayMs);
+    turn->partsBuffer.flush(turn->message.parts); appendRetryPart(turn->message, attempt, message, delayMs);
     emit retryStatus(turn->requestId, attempt, message, delayMs);
   });
   connect(agent, &AcpAgent::unavailable, this, [this, turn](const QString &message) {
@@ -1947,7 +1949,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
     turn->message.content += visible;
-    appendTextPart(turn->message, visible);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
     emit textDelta(turn->requestId, visible);
     // Degenerate-text guard: a model stuck printing the same word/char/
     // block forever burns output tokens until maxTokens. Check the tail
@@ -1980,7 +1982,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   connect(agent, &ExternalAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
     turn->message.reasoning += delta;
-    appendReasoningPart(turn->message, delta);
+    turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
     emit reasoningDelta(turn->requestId, delta);
   });
   connect(agent, &ExternalAgent::sessionId, this, [this, turn, field](const QString &id) {
@@ -1999,7 +2001,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     record.status = QStringLiteral("running");
     record.startedAt = nowMs();
     turn->message.toolCalls.append(record);
-    appendToolPart(turn->message, record.id);
+    turn->partsBuffer.flush(turn->message.parts); appendToolPart(turn->message, record.id);
     emit toolStarted(turn->requestId, record);
 
     // Remember the file so a finished write tool can record a change.
@@ -2076,7 +2078,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   connect(agent, &ExternalAgent::retrying, this,
           [this, turn](int attempt, const QString &message, qint64 delayMs) {
     if (turn->finalized) return;
-    appendRetryPart(turn->message, attempt, message, delayMs);
+    turn->partsBuffer.flush(turn->message.parts); appendRetryPart(turn->message, attempt, message, delayMs);
     emit retryStatus(turn->requestId, attempt, message, delayMs);
   });
   connect(agent, &ExternalAgent::toolUpdated, this,
@@ -3345,6 +3347,7 @@ void AgentLoop::finishTiming(const std::shared_ptr<Turn> &turn)
 
 void AgentLoop::persistAssistant(const std::shared_ptr<Turn> &turn)
 {
+  turn->partsBuffer.flush(turn->message.parts);
   if (Message *stored = store_->findMessage(turn->sessionId, turn->messageId)) {
     *stored = turn->message;
     // Hot path (every tool step): coalesce instead of serializing the
