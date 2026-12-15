@@ -146,8 +146,10 @@ QString sessionModelFor(const AppSettings &settings)
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
   // House LazyChat models display under their product names.
-  if (raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
-  if (raw == QStringLiteral("subq-savant-1.4-free")) return QStringLiteral("SubQ Savant 1.4");
+  if (raw == QStringLiteral("opencode/muse-ember-1.1-free")
+      || raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
+  if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
+      || raw == QStringLiteral("subq-savant-1.4-free")) return QStringLiteral("SubQ Savant 1.4");
   return raw;
 }
 
@@ -2692,6 +2694,8 @@ MainWindow::~MainWindow()
 MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMainWindow(parent)
 {
   settings_ = AppSettings::load(paths::settingsFile());
+  settings_.applyDefaultHouseModel();
+  saveSettings();
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
   ThemeManager::instance().setTheme(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
@@ -4914,11 +4918,24 @@ void MainWindow::saveModelLimitsCache()
                 QJsonObject{{QStringLiteral("limits"), limits}}, false);
 }
 
+QString MainWindow::endpointApiKey() const
+{
+  // The LazyChat proxy (chat.lazyconverter.space / local :8787) requires
+  // the signed-in Firebase ID token, which the endpoint key field does
+  // not hold — the loopback sign-in token lives in the vault instead.
+  if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
+      || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
+    const QString token = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+    if (!token.isEmpty()) return token;
+  }
+  return apiKey_;
+}
+
 ModelConfig MainWindow::modelConfig() const
 {
   ModelConfig config;
   config.baseUrl = settings_.baseUrl;
-  config.apiKey = apiKey_;
+  config.apiKey = endpointApiKey();
   config.model = settings_.model;
   config.providerHint = settings_.baseUrl.contains(QStringLiteral("anthropic"))
       ? QStringLiteral("anthropic") : QStringLiteral("openai");
@@ -5291,13 +5308,14 @@ void MainWindow::updateComposerStats()
 void MainWindow::selectProviderModel(const QString &provider, const QString &model)
 {
   if (model.trimmed().isEmpty()) return;
+  settings_.modelChosen = true;
   if (provider == QStringLiteral("website")) {
     // House LazyChat models: unlimited, executed through the OpenCode
     // engine loop (official client free tier), not the proxy endpoint.
     const QString upstream = model == QStringLiteral("Muse Ember 1.1")
-        ? QStringLiteral("muse-ember-1.1-free")
+        ? QStringLiteral("opencode/muse-ember-1.1-free")
         : model == QStringLiteral("SubQ Savant 1.4")
-            ? QStringLiteral("subq-savant-1.4-free")
+            ? QStringLiteral("opencode/subq-savant-1.4-free")
             : QString();
     if (upstream.isEmpty()) {
       toast(QStringLiteral("Unknown LazyChat model: %1").arg(model), true);
@@ -5309,7 +5327,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     applySettings();
     refreshHome();
     refreshTask();
-    toast(QStringLiteral("LazyChat model %1 (unlimited, via OpenCode engine)").arg(model));
+    toast(QStringLiteral("LazyChat model %1 (unlimited)").arg(model));
     return;
   }
   if (provider == QStringLiteral("claude")) {
@@ -5356,7 +5374,7 @@ void MainWindow::onReasoningLevel(const QString &level)
 void MainWindow::fetchEndpointModels(
     const std::function<void(bool, const QStringList &, const QString &)> &done)
 {
-  fetchEndpointModelsFor(settings_.baseUrl, apiKey_, done);
+  fetchEndpointModelsFor(settings_.baseUrl, endpointApiKey(), done);
 }
 
 void MainWindow::fetchEndpointModelsFor(

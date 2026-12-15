@@ -828,12 +828,20 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   layout->addWidget(statsHost_);
 
   input->onKey = [this](QKeyEvent *event) {
+    // OR with the live keyboard state: some Wayland text-input paths deliver
+    // Return events whose modifiers lag the physical Shift/Ctrl state.
+    const Qt::KeyboardModifiers mods = event->modifiers() | QGuiApplication::keyboardModifiers();
+    const bool modNow = mods & (Qt::ControlModifier | Qt::MetaModifier);
+    const bool shiftNow = mods & Qt::ShiftModifier;
     auto *slash = static_cast<SlashMenu *>(slash_);
     if (slash && slash->isVisible()) {
       if (event->key() == Qt::Key_Down) { slash->moveSelection(1); return true; }
       if (event->key() == Qt::Key_Up) { slash->moveSelection(-1); return true; }
       if (event->key() == Qt::Key_Escape) { slash->hide(); return true; }
-      if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+      // Plain Enter/Tab fills the command; Shift/Ctrl+Enter keeps its
+      // normal meaning (newline / send) instead of replacing the text.
+      if (!shiftNow && !modNow
+          && (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
         fillCommand(slash->currentCommand());
         return true;
       }
@@ -844,8 +852,8 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
       return false;
     }
     if (event->key() != Qt::Key_Return && event->key() != Qt::Key_Enter) return false;
-    const bool mod = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
-    const bool shift = event->modifiers() & Qt::ShiftModifier;
+    const bool mod = modNow;
+    const bool shift = shiftNow;
     const bool modToSend = sendKey_ == QStringLiteral("mod-enter");
     const bool shouldSend = modToSend ? mod : (!shift && !mod);
     if (shouldSend) {
@@ -931,8 +939,12 @@ void Composer::grow()
   const QFontMetricsF metrics(input_->font());
   const qreal spaceWidth = metrics.horizontalAdvance(QLatin1Char(' '));
   qreal content = 0;
+  QString lastBlockText;
+  int blockCount = 0;
   for (QTextBlock block = input_->document()->begin(); block.isValid(); block = block.next()) {
     const QString text = block.text();
+    lastBlockText = text;
+    ++blockCount;
     if (text.isEmpty()) {
       content += metrics.lineSpacing();
       continue;
@@ -968,6 +980,14 @@ void Composer::grow()
       current = wordWidth;
     }
     content += lines * metrics.lineSpacing();
+  }
+  // A trailing newline (Shift+Enter at the end) does not materialize its
+  // empty final block during this contentsChanged pass, so block iteration
+  // undercounts by one line and the new line stays clipped/invisible.
+  // Count it from the plain text when the empty block is missing.
+  if (input_->toPlainText().endsWith(QLatin1Char('\n'))
+      && !(blockCount >= 2 && lastBlockText.isEmpty())) {
+    content += metrics.lineSpacing();
   }
   const int wanted = qBound(minimum, int(content) + int(2.0 * input_->document()->documentMargin()), 210);
   if (wanted == input_->height()) return;
@@ -1128,7 +1148,21 @@ void Composer::setModelLabel(const QString &label, bool connected)
 {
   modelLabel_ = label;
   modelConnected_ = connected;
-  if (auto *chip = static_cast<ModelChip *>(modelChip_)) chip->setLabel(label, connected);
+  refreshModelChip();
+}
+
+void Composer::refreshModelChip()
+{
+  if (!modelChip_) return;
+  // Show the active reasoning level next to the model name ("· High"),
+  // hidden while the effort is Auto.
+  QString display = modelLabel_;
+  if (!reasoningEffort_.isEmpty() && reasoningEffort_ != QStringLiteral("auto")) {
+    QString effort = reasoningEffort_;
+    effort[0] = effort[0].toUpper();
+    display += QStringLiteral(" · ") + effort;
+  }
+  static_cast<ModelChip *>(modelChip_)->setLabel(display, modelConnected_);
 }
 
 QString Composer::addRecord(const QJsonObject &record, bool insertToken)
@@ -1482,6 +1516,7 @@ void Composer::setEngineState(const QString &engine, const QString &endpointMode
   antigravityModel_ = antigravityModel;
   hasClaudeKey_ = hasClaudeKey;
   reasoningEffort_ = reasoningEffort.isEmpty() ? QStringLiteral("auto") : reasoningEffort;
+  refreshModelChip();
 }
 
 QStringList effortValuesFromOptions(const QJsonArray &reasoningOptions)
@@ -1567,8 +1602,18 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
     return endpointEfforts_.value(model);
   }
+  // House LazyChat models are picked by display name but catalogued
+  // (models.dev / proxy) under their OpenCode upstream ids.
+  QString lookupModel = model;
+  if (engine == QStringLiteral("website")) {
+    if (model == QStringLiteral("Muse Ember 1.1"))
+      lookupModel = QStringLiteral("opencode/muse-ember-1.1-free");
+    else if (model == QStringLiteral("SubQ Savant 1.4"))
+      lookupModel = QStringLiteral("opencode/subq-savant-1.4-free");
+  }
+  if (providerEfforts_.contains(lookupModel)) return providerEfforts_.value(lookupModel);
   if (providerEfforts_.contains(model)) return providerEfforts_.value(model);
-  const QString qualified = engine + QLatin1Char('/') + model;
+  const QString qualified = engine + QLatin1Char('/') + lookupModel;
   if (providerEfforts_.contains(qualified)) return providerEfforts_.value(qualified);
   const QString tail = model.section(QLatin1Char('/'), -1);
   if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
@@ -1762,6 +1807,7 @@ bool Composer::eventFilter(QObject *watched, QEvent *event)
             && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
           reasoningEffort_ = QStringLiteral("auto");
           emit reasoningChanged(reasoningEffort_);
+            refreshModelChip();
         }
         if (pickerRenderList_) (*pickerRenderList_)();
         if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
@@ -1981,6 +2027,11 @@ void Composer::showModelPopover()
   QHash<QString, IconButton *> railButtons;
   for (const auto &entry : railEntries) {
     auto *button = new IconButton(entry.icon, 13, rail);
+    if (entry.icon == QStringLiteral("claude") || entry.icon == QStringLiteral("opencode")
+        || entry.icon == QStringLiteral("antigravity")) {
+      button->setCustomPixmap(
+          brandIconPixmap(entry.icon, 13, devicePixelRatioF(), theme().textSecondary));
+    }
     button->setFixedSize(26, 26);
     button->setRadius(13);
     button->setToolTip(entry.label);
@@ -2135,9 +2186,11 @@ void Composer::showModelPopover()
     if (engineId_ == QStringLiteral("opencode")) {
       // House LazyChat models run on the OpenCode engine but are picked
       // (and highlighted) in the LazyChat group.
-      if (opencodeModel_ == QStringLiteral("muse-ember-1.1-free"))
+      if (opencodeModel_ == QStringLiteral("opencode/muse-ember-1.1-free")
+          || opencodeModel_ == QStringLiteral("muse-ember-1.1-free"))
         return QStringLiteral("website:Muse Ember 1.1");
-      if (opencodeModel_ == QStringLiteral("subq-savant-1.4-free"))
+      if (opencodeModel_ == QStringLiteral("opencode/subq-savant-1.4-free")
+          || opencodeModel_ == QStringLiteral("subq-savant-1.4-free"))
         return QStringLiteral("website:SubQ Savant 1.4");
       return QStringLiteral("opencode:") + opencodeModel_;
     }
@@ -2166,7 +2219,7 @@ void Composer::showModelPopover()
     // (or added for) their own endpoint.
     // House LazyChat models: unlimited, executed through the OpenCode
     // engine loop (official client), listed ahead of the fold.
-    groups.append({QStringLiteral("website"), QStringLiteral("LazyChat Models"), QStringLiteral("Unlimited · via OpenCode engine"),
+    groups.append({QStringLiteral("website"), QStringLiteral("LazyChat Models"), QStringLiteral("Unlimited"),
                    {QStringLiteral("Muse Ember 1.1"), QStringLiteral("SubQ Savant 1.4")}});
     groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels});
     groups.append({QStringLiteral("claude"),
@@ -2278,7 +2331,15 @@ void Composer::showModelPopover()
         else if (QRegularExpression(QStringLiteral("claude"), QRegularExpression::CaseInsensitiveOption).match(model).hasMatch()) iconName = QStringLiteral("claude");
         else if (QRegularExpression(QStringLiteral("gpt|^o[1-9]|reason"), QRegularExpression::CaseInsensitiveOption).match(model).hasMatch()) iconName = QStringLiteral("openai");
         auto *icon = new QLabel(row);
-        icon->setPixmap(iconPixmap(iconName, 13, theme().textTertiary, devicePixelRatioF()));
+        if (group.id == QStringLiteral("website")) {
+          icon->setPixmap(brandIconPixmap(QStringLiteral("lazychat"), 13, devicePixelRatioF(),
+                                          theme().textSecondary));
+        } else if (iconName == QStringLiteral("claude") || iconName == QStringLiteral("opencode")
+                   || iconName == QStringLiteral("antigravity")) {
+          icon->setPixmap(brandIconPixmap(iconName, 13, devicePixelRatioF(), theme().textSecondary));
+        } else {
+          icon->setPixmap(iconPixmap(iconName, 13, theme().textTertiary, devicePixelRatioF()));
+        }
         rowLayout->addWidget(icon);
         const bool house = group.id == QStringLiteral("website");
         auto *name = pickerLabel(model, 12,
@@ -2306,6 +2367,7 @@ void Composer::showModelPopover()
               && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
             reasoningEffort_ = QStringLiteral("auto");
             emit reasoningChanged(reasoningEffort_);
+            refreshModelChip();
           }
           (*renderList)();
           (*renderReasoning)();
@@ -2355,6 +2417,7 @@ void Composer::showModelPopover()
       connect(button, &QAbstractButton::clicked, this, [this, level, renderReasoning]() mutable {
         reasoningEffort_ = level.first;
         emit reasoningChanged(level.first);
+        refreshModelChip();
         (*renderReasoning)();
         hidePopovers();
       });

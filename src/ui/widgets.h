@@ -70,6 +70,12 @@ class IconButton : public QAbstractButton {
 public:
   explicit IconButton(const QString &iconName, int iconSize = 16, QWidget *parent = nullptr);
   void setIconName(const QString &name);
+  // Brand-logo mode: paint this pixmap instead of the monochrome glyph.
+  void setCustomPixmap(const QPixmap &pixmap)
+  {
+    customPixmap_ = pixmap;
+    update();
+  }
   void setIconSize(int pixels);
   void setTone(Tone tone);
   void setActive(bool active);
@@ -83,6 +89,7 @@ protected:
 
 private:
   QString icon_;
+  QPixmap customPixmap_;
   int iconSize_ = 16;
   int radius_ = 7; // .icon-btn radius; dock/nav pass 14 explicitly
   Tone tone_ = Tone::Normal;

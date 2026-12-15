@@ -192,6 +192,15 @@ void IconButton::paintEvent(QPaintEvent *)
   if (hovered_ && tone_ == Tone::Normal) color = t.textPrimary;
   if (!isEnabled()) color.setAlphaF(0.35);
   const qreal size = qMin(iconSize_, qMin(width(), height()) - 4);
+  if (!customPixmap_.isNull()) {
+    const qreal logical = qMin(size, customPixmap_.width() / customPixmap_.devicePixelRatioF());
+    if (!isEnabled()) painter.setOpacity(0.35);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.drawPixmap(QRectF((width() - logical) / 2, (height() - logical) / 2, logical, logical),
+                       customPixmap_, QRectF(customPixmap_.rect()));
+    painter.setOpacity(1.0);
+    return;
+  }
   paintIcon(painter, icon_, QRectF((width() - size) / 2, (height() - size) / 2, size, size), color);
 }
 

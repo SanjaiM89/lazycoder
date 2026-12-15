@@ -91,6 +91,9 @@ qt_add_resources(lazycoder_core "assets"
     resources/logo.svg
     resources/github.svg
     resources/app-icon.svg
+    resources/brand-claude.svg
+    resources/brand-opencode.svg
+    resources/brand-antigravity.svg
 )
 
 qt_add_executable(lazycoder src/main.cpp)

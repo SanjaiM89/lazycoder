@@ -175,6 +175,7 @@ private:
   void checkForUpdates(bool userInitiated);
 
   ModelConfig modelConfig() const;
+  QString endpointApiKey() const;
   bool ensureModelReady();
   const Session *activeSession() const;
 
