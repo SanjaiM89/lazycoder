@@ -1,86 +1,102 @@
 #include "platform/workspace.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QSet>
+#include <QStack>
+
+#include <functional>
 
 namespace lazycoder {
 
 namespace {
 
-QString runGit(const QString &root, const QStringList &arguments)
-{
-  QProcess process;
-  process.setProgram(QStringLiteral("git"));
-  process.setArguments(QStringList{QStringLiteral("-C"), root} + arguments);
-  process.start();
-  if (!process.waitForFinished(4000)) {
-    process.kill();
-    return {};
-  }
-  if (process.exitCode() != 0) return {};
-  return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-}
+struct GitStatusOnce {
+  bool available = false;
+  QString branch;
+  QStringList files;
+};
 
-bool isRepository(const QString &root)
+// One `git status --porcelain=v1 -b` fork yields repo-availability, the
+// branch (from the `## …` header) and the changed-file list. This replaces
+// three separate forks (rev-parse + abbrev-ref + status) per info() call.
+GitStatusOnce gitStatusOnce(const QString &root)
 {
+  GitStatusOnce result;
   QProcess process;
   process.setProgram(QStringLiteral("git"));
-  process.setArguments({QStringLiteral("-C"), root, QStringLiteral("rev-parse"),
-                        QStringLiteral("--is-inside-work-tree")});
+  process.setArguments({QStringLiteral("-C"), root, QStringLiteral("status"),
+                        QStringLiteral("--porcelain=v1"), QStringLiteral("-b")});
   process.start();
   if (!process.waitForFinished(4000)) {
     process.kill();
-    return false;
+    return result;
   }
-  return process.exitCode() == 0;
+  if (process.exitCode() != 0) return result; // not a repo (or git failed)
+  result.available = true;
+  const QString status =
+      QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+  result.available = true;
+  for (const QString &line : status.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+    if (line.startsWith(QStringLiteral("##"))) {
+      QString header = line.mid(2).trimmed();
+      if (header.startsWith(QStringLiteral("No commits yet on ")))
+        header = header.mid(QStringLiteral("No commits yet on ").size());
+      QString branch = header.section(QLatin1Char(' '), 0, 0);
+      const int dots = branch.indexOf(QStringLiteral("..."));
+      if (dots >= 0) branch = branch.left(dots);
+      result.branch = branch;
+      continue;
+    }
+    QString path = line.size() > 3 ? line.mid(3).trimmed() : QString();
+    const int arrow = path.indexOf(QStringLiteral(" -> "));
+    if (arrow >= 0) path = path.mid(arrow + 4).trimmed();
+    if (!path.isEmpty()) result.files.append(path);
+  }
+  if (result.branch.isEmpty()) result.branch = QStringLiteral("main");
+  return result;
 }
 
 } // namespace
 
 WorkspaceInfo WorkspaceService::info() const
 {
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (cacheValid_ && cachedInfo_.root == root_ && now - cacheStampMs_ < 3000)
+    return cachedInfo_;
   WorkspaceInfo result;
   result.root = root_;
   result.exists = !root_.isEmpty() && QFileInfo(root_).isDir();
-  if (!result.exists) return result;
-  result.gitAvailable = isRepository(root_);
-  if (result.gitAvailable) {
-    result.branch = gitBranch(root_);
-    result.changedFiles = gitChangedFiles(root_);
+  if (result.exists) {
+    const GitStatusOnce status = gitStatusOnce(root_);
+    result.gitAvailable = status.available;
+    result.branch = status.branch;
+    result.changedFiles = status.available ? status.files.size() : 0;
   }
+  cachedInfo_ = result;
+  cacheStampMs_ = now;
+  cacheValid_ = true;
   return result;
 }
 
 QString WorkspaceService::gitBranch(const QString &root)
 {
-  const QString branch = runGit(root, {QStringLiteral("rev-parse"), QStringLiteral("--abbrev-ref"),
-                                       QStringLiteral("HEAD")});
-  return branch.isEmpty() ? QStringLiteral("main") : branch;
+  const GitStatusOnce status = gitStatusOnce(root);
+  return status.branch.isEmpty() ? QStringLiteral("main") : status.branch;
 }
 
 QStringList WorkspaceService::gitStatusFiles(const QString &root)
 {
-  const QString status = runGit(root, {QStringLiteral("status"), QStringLiteral("--porcelain=v1")});
-  QStringList files;
-  for (const QString &line : status.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
-    if (line.startsWith(QStringLiteral("##"))) continue;
-    QString path = line.size() > 3 ? line.mid(3).trimmed() : QString();
-    const int arrow = path.indexOf(QStringLiteral(" -> "));
-    if (arrow >= 0) path = path.mid(arrow + 4).trimmed();
-    if (!path.isEmpty()) files.append(path);
-  }
-  return files;
+  return gitStatusOnce(root).files;
 }
 
 int WorkspaceService::gitChangedFiles(const QString &root)
 {
-  const QString status = runGit(root, {QStringLiteral("status"), QStringLiteral("--porcelain")});
-  if (status.isEmpty()) return 0;
-  return status.split(QLatin1Char('\n'), Qt::SkipEmptyParts).size();
+  return gitStatusOnce(root).files.size();
 }
 
 QStringList WorkspaceService::tree(const QString &relative, int limit) const
@@ -132,6 +148,28 @@ const QSet<QString> &skipDirs()
   return dirs;
 }
 
+// Iterative walk that prunes skip-dirs instead of descending into them
+// (QDirIterator still traverses node_modules & co. and filters per file).
+// Visitor returns false to stop the walk early.
+void walkWorkspaceFiles(const QString &root, const std::function<bool(const QString &)> &visit)
+{
+  QStack<QString> pending;
+  pending.push(root);
+  while (!pending.isEmpty()) {
+    const QDir dir(pending.pop());
+    const QFileInfoList entries =
+        dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+    for (const QFileInfo &entry : entries) {
+      if (entry.isDir()) {
+        if (!entry.isSymLink() && !skipDirs().contains(entry.fileName()))
+          pending.push(entry.absoluteFilePath());
+      } else if (entry.isFile()) {
+        if (!visit(entry.absoluteFilePath())) return;
+      }
+    }
+  }
+}
+
 bool probablyBinary(const QByteArray &data)
 {
   const int sample = qMin(data.size(), 8000);
@@ -157,19 +195,12 @@ WorkspaceSnapshot WorkspaceService::snapshot() const
   constexpr qint64 maxBudget = 32 * 1024 * 1024;
   constexpr qint64 maxFileBytes = 2 * 1024 * 1024;
   qint64 budget = maxBudget;
-  QDirIterator it(root_, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
   // No file-count cap: truncating the walk made every unsnapshotted file
   // look "created" at diff time. Content stays budget-bounded below.
-  while (it.hasNext()) {
-    const QString path = it.next();
+  walkWorkspaceFiles(root_, [&](const QString &path) {
     const QFileInfo info(path);
-    if (info.isSymLink()) continue;
+    if (info.isSymLink()) return true;
     const QString rel = QDir(root_).relativeFilePath(path);
-    bool skipped = false;
-    for (const QString &part : rel.split(QLatin1Char('/'))) {
-      if (skipDirs().contains(part)) { skipped = true; break; }
-    }
-    if (skipped) continue;
     WorkspaceSnapshot::Entry entry;
     entry.mtimeMs = info.lastModified().toMSecsSinceEpoch();
     entry.size = info.size();
@@ -185,7 +216,8 @@ WorkspaceSnapshot WorkspaceService::snapshot() const
       }
     }
     snapshot.files.insert(rel, entry);
-  }
+    return true;
+  });
   return snapshot;
 }
 
@@ -196,34 +228,30 @@ QVector<QJsonObject> WorkspaceService::diffSince(const WorkspaceSnapshot &snapsh
   constexpr int maxChanges = 40;
   constexpr qint64 maxFileBytes = 2 * 1024 * 1024;
   QSet<QString> seen;
-  QDirIterator it(root_, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-  while (it.hasNext() && changes.size() < maxChanges) {
-    const QString path = it.next();
+  walkWorkspaceFiles(root_, [&](const QString &path) {
+    if (changes.size() >= maxChanges) return false;
     const QFileInfo info(path);
-    if (info.isSymLink()) continue;
+    if (info.isSymLink()) return true;
     const QString rel = QDir(root_).relativeFilePath(path);
-    bool skipped = false;
-    for (const QString &part : rel.split(QLatin1Char('/'))) {
-      if (skipDirs().contains(part)) { skipped = true; break; }
-    }
-    if (skipped) continue;
     seen.insert(rel);
     const auto found = snapshot.files.constFind(rel);
     const bool existed = found != snapshot.files.constEnd();
-    if (existed && found->mtimeMs == info.lastModified().toMSecsSinceEpoch() && found->size == info.size()) continue;
-    if (info.size() > maxFileBytes) continue;
+    if (existed && found->mtimeMs == info.lastModified().toMSecsSinceEpoch() && found->size == info.size())
+      return true;
+    if (info.size() > maxFileBytes) return true;
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) continue;
+    if (!file.open(QIODevice::ReadOnly)) return true;
     const QByteArray data = file.readAll();
-    if (probablyBinary(data)) continue;
+    if (probablyBinary(data)) return true;
     const QString after = QString::fromUtf8(data);
     const QString prior = existed && found->hasContent ? found->content : QString();
-    if (prior == after) continue;
+    if (prior == after) return true;
     changes.append(QJsonObject{{QStringLiteral("path"), rel},
                                {QStringLiteral("before"), prior},
                                {QStringLiteral("after"), after},
                                {QStringLiteral("created"), !existed}});
-  }
+    return changes.size() < maxChanges;
+  });
   if (changes.size() < maxChanges) {
     for (auto it2 = snapshot.files.constBegin(); it2 != snapshot.files.constEnd() && changes.size() < maxChanges; ++it2) {
       if (seen.contains(it2.key()) || !it2->hasContent) continue;

@@ -657,6 +657,27 @@ static void paintIconVector(QPainter &painter, const QString &name, const QRectF
   painter.restore();
 }
 
+// Shared raster cache for paintIcon() and iconPixmap(): one entry per
+// (name, pixel size, colour, stroke, dpr), cleared wholesale past 768.
+QPixmap cachedIconRaster(const QString &name, int px, qreal logical, qreal dpr,
+                         const QColor &color, qreal stroke)
+{
+  static QHash<QString, QPixmap> cache;
+  const QString key = name + QLatin1Char('#') + QString::number(px) + QLatin1Char('#')
+      + QString::number(color.rgba(), 16) + QLatin1Char('#') + QString::number(qRound(stroke * 1000))
+      + QLatin1Char('#') + QString::number(qRound(dpr * 100));
+  if (const auto it = cache.constFind(key); it != cache.constEnd()) return it.value();
+  QPixmap pixmap(px, px);
+  pixmap.setDevicePixelRatio(dpr);
+  pixmap.fill(Qt::transparent);
+  QPainter raster(&pixmap);
+  paintIconVector(raster, name, QRectF(0, 0, logical, logical), color, stroke);
+  raster.end();
+  if (cache.size() > 768) cache.clear();
+  cache.insert(key, pixmap);
+  return pixmap;
+}
+
 // paintIcon() runs in nearly every widget's paintEvent (buttons, chips,
 // rows). Redrawing the vector glyph paths every repaint repeats the same
 // path construction thousands of times while streaming; cache a rasterized
@@ -670,23 +691,7 @@ void paintIcon(QPainter &painter, const QString &name, const QRectF &rect,
   if (logical <= 0) return;
   const qreal dpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
   const int px = qMax(1, qRound(logical * dpr));
-  static QHash<QString, QPixmap> cache;
-  const QString key = name + QLatin1Char('#') + QString::number(px) + QLatin1Char('#')
-      + QString::number(color.rgba(), 16) + QLatin1Char('#') + QString::number(qRound(stroke * 1000))
-      + QLatin1Char('#') + QString::number(qRound(dpr * 100));
-  QPixmap pixmap;
-  if (const auto it = cache.constFind(key); it != cache.constEnd()) {
-    pixmap = it.value();
-  } else {
-    pixmap = QPixmap(px, px);
-    pixmap.setDevicePixelRatio(dpr);
-    pixmap.fill(Qt::transparent);
-    QPainter raster(&pixmap);
-    paintIconVector(raster, name, QRectF(0, 0, logical, logical), color, stroke);
-    raster.end();
-    if (cache.size() > 768) cache.clear();
-    cache.insert(key, pixmap);
-  }
+  const QPixmap pixmap = cachedIconRaster(name, px, logical, dpr, color, stroke);
   const qreal drawn = pixmap.width() / dpr;
   painter.save();
   painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -698,12 +703,8 @@ void paintIcon(QPainter &painter, const QString &name, const QRectF &rect,
 QPixmap iconPixmap(const QString &name, int size, const QColor &color,
                    qreal devicePixelRatio, qreal stroke)
 {
-  QPixmap pixmap(int(size * devicePixelRatio), int(size * devicePixelRatio));
-  pixmap.setDevicePixelRatio(devicePixelRatio);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  paintIconVector(painter, name, QRectF(0, 0, size, size), color, stroke);
-  return pixmap;
+  const int px = qMax(1, int(size * devicePixelRatio));
+  return cachedIconRaster(name, px, size, devicePixelRatio, color, stroke);
 }
 
 QIcon appIcon()

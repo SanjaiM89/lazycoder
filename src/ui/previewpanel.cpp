@@ -487,6 +487,9 @@ QString PreviewPanel::resolve(const QString &target) const
 
 void PreviewPanel::addTab(const QString &target)
 {
+  // Cap live tabs (each materializes a WebEngine view): evict the oldest
+  // non-active tab before minting another.
+  if (tabs_.size() >= 12) closeTab(activeTab_ == 0 ? 1 : 0);
   Tab tab;
   tab.target = target;
   tab.title = target.isEmpty() ? QStringLiteral("New tab")
@@ -585,6 +588,10 @@ void PreviewPanel::navigate(const QString &target, bool push)
     tab.history.remove(tab.historyIndex + 1, tab.history.size() - tab.historyIndex - 1);
     tab.history.append(target);
     tab.historyIndex = tab.history.size() - 1;
+    while (tab.history.size() > 50) {
+      tab.history.removeFirst();
+      tab.historyIndex = qMax(0, tab.historyIndex - 1);
+    }
   }
   tabs_[activeTab_].target = target;
   renderTarget(target);
@@ -838,6 +845,10 @@ bool PreviewPanel::showWeb(const QString &url)
         current.history.remove(current.historyIndex + 1, current.history.size() - current.historyIndex - 1);
         current.history.append(text);
         current.historyIndex = current.history.size() - 1;
+        while (current.history.size() > 50) {
+          current.history.removeFirst();
+          current.historyIndex = qMax(0, current.historyIndex - 1);
+        }
       }
       updateNavigation();
     });

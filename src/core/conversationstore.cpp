@@ -1,5 +1,6 @@
 #include "core/conversationstore.h"
 
+#include "core/logger.h"
 #include "core/paths.h"
 
 #include <QDateTime>
@@ -9,6 +10,7 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSet>
+#include <QtConcurrent>
 #include <QTimer>
 #include <QUuid>
 
@@ -330,9 +332,13 @@ ConversationStore::ConversationStore(QString directory) : directory_(std::move(d
   saveTimer_ = new QTimer;
   saveTimer_->setSingleShot(true);
   saveTimer_->setInterval(400);
-  QObject::connect(saveTimer_, &QTimer::timeout, [this] {
-    savePending_ = false;
-    save();
+  QObject::connect(saveTimer_, &QTimer::timeout, [this] { flushAsync(); });
+  QObject::connect(&saveWatcher_, &QFutureWatcher<void>::finished, &saveWatcher_, [this] {
+    saveInFlight_ = false;
+    if (saveAgain_) {
+      saveAgain_ = false;
+      flushAsync();
+    }
   });
   load();
 }
@@ -340,7 +346,9 @@ ConversationStore::ConversationStore(QString directory) : directory_(std::move(d
 ConversationStore::~ConversationStore()
 {
   if (saveTimer_) saveTimer_->stop();
-  if (savePending_) save();
+  QObject::disconnect(&saveWatcher_, &QFutureWatcher<void>::finished, &saveWatcher_, nullptr);
+  if (saveInFlight_) saveFuture_.waitForFinished();
+  if (savePending_ || saveAgain_) save();
   delete saveTimer_;
 }
 
@@ -348,6 +356,24 @@ void ConversationStore::saveSoon()
 {
   savePending_ = true;
   if (saveTimer_) saveTimer_->start();
+}
+
+void ConversationStore::flushAsync()
+{
+  savePending_ = false;
+  if (saveInFlight_) {
+    saveAgain_ = true;
+    return;
+  }
+  saveInFlight_ = true;
+  saveAgain_ = false;
+  // Refcounted snapshot: copying the session vector is pointer copies,
+  // while toJson+write (the expensive part) runs on a worker thread.
+  // Qt implicit sharing detaches on mutation, so the snapshot is stable.
+  const QVector<Session> snapshot = sessions_;
+  const QString directory = directory_;
+  saveFuture_ = QtConcurrent::run([directory, snapshot] { writeStoreFile(directory, snapshot); });
+  saveWatcher_.setFuture(saveFuture_);
 }
 
 void ConversationStore::load()
@@ -358,26 +384,50 @@ void ConversationStore::load()
   const QJsonDocument doc = QJsonDocument::fromJson(handle.readAll());
   if (!doc.isObject()) return;
   for (const QJsonValue &value : doc.object().value(QStringLiteral("sessions")).toArray()) {
-    if (value.isObject()) sessions_.append(Session::fromJson(value.toObject()));
+    if (!value.isObject()) continue;
+    // Bound startup work/memory against a bloated or crafted store file:
+    // the runtime caps are enforced in create()/append(), mirror them here.
+    if (sessions_.size() >= kMaxSessions) break;
+    Session session = Session::fromJson(value.toObject());
+    if (session.messages.size() > kMaxMessages)
+      session.messages = trimmed(session.messages, kMaxMessages);
+    if (session.changes.size() > 200) session.changes.resize(200);
+    sessions_.append(std::move(session));
+  }
+}
+
+void ConversationStore::writeStoreFile(const QString &directory, const QVector<Session> &snapshot)
+{
+  QDir().mkpath(directory);
+  QJsonArray array;
+  for (const Session &session : snapshot) array.append(session.toJson());
+  const QJsonObject root{{QStringLiteral("sessions"), array}};
+
+  const QString file = directory + QStringLiteral("/conversations.json");
+  QSaveFile out(file);
+  if (!out.open(QIODevice::WriteOnly)) {
+    logWarn(QStringLiteral("conversations.json: cannot open for save: ") + out.errorString());
+    return;
+  }
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner); // transcripts stay private
+  // Compact (not Indented): this file is rewritten on every coalesced
+  // flush; indentation only bloats long-running stores.
+  const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
+  if (out.write(bytes) != bytes.size() || !out.commit()) {
+    logWarn(QStringLiteral("conversations.json: save failed: ") + out.errorString());
   }
 }
 
 void ConversationStore::save()
 {
+  if (saveTimer_) saveTimer_->stop();
   savePending_ = false;
-  QDir().mkpath(directory_);
-  QJsonArray array;
-  for (const Session &session : sessions_) array.append(session.toJson());
-  const QJsonObject root{{QStringLiteral("sessions"), array}};
-
-  const QString file = directory_ + QStringLiteral("/conversations.json");
-  QSaveFile out(file);
-  if (!out.open(QIODevice::WriteOnly)) return;
-  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner); // transcripts stay private
-  // Compact (not Indented): this file is rewritten on every coalesced
-  // flush; indentation only bloats long-running stores.
-  out.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
-  out.commit();
+  saveAgain_ = false;
+  if (saveInFlight_) {
+    saveFuture_.waitForFinished();
+    saveInFlight_ = false;
+  }
+  writeStoreFile(directory_, sessions_);
 }
 
 int ConversationStore::indexOf(const QString &id) const
@@ -418,13 +468,25 @@ Session &ConversationStore::create(const QString &title, const QString &workspac
     int oldest = -1;
     for (int i = 0; i < sessions_.size(); ++i) {
       if (sessions_[i].pinned) continue;
+      if (sessions_[i].id == session.id) continue; // never evict the new session
       if (oldest < 0 || sessions_[i].updatedAt < sessions_[oldest].updatedAt) oldest = i;
     }
-    if (oldest >= 0) sessions_.remove(oldest);
-    if (sessions_.size() > kMaxSessions) sessions_.resize(kMaxSessions);
+    if (oldest >= 0) {
+      evictedIds_.append(sessions_[oldest].id);
+      sessions_.remove(oldest);
+    }
+    if (sessions_.size() > kMaxSessions) {
+      // All remaining sessions are pinned: drop from the tail (newest-first
+      // order keeps the new session at the front, out of reach).
+      while (sessions_.size() > kMaxSessions) {
+        evictedIds_.append(sessions_.last().id);
+        sessions_.removeLast();
+      }
+    }
   }
-  save();
-  return sessions_[indexOf(session.id)];
+  saveSoon();
+  const int createdIndex = indexOf(session.id);
+  return createdIndex >= 0 ? sessions_[createdIndex] : sessions_.first();
 }
 
 void ConversationStore::remove(const QString &id)
@@ -432,7 +494,7 @@ void ConversationStore::remove(const QString &id)
   const int index = indexOf(id);
   if (index < 0) return;
   sessions_.remove(index);
-  save();
+  saveSoon();
 }
 
 Session *ConversationStore::forkSession(const QString &sessionId)
@@ -482,7 +544,7 @@ Session *ConversationStore::forkSession(const QString &sessionId)
   extra[QStringLiteral("forkedFrom")] = sessionId;
   extra[QStringLiteral("forkBoundaryMessages")] = cut + 1;
   fork.extra = extra;
-  save();
+  saveSoon();
   return &fork;
 }
 
@@ -501,7 +563,7 @@ Message *ConversationStore::append(const QString &sessionId, const Message &mess
     const QString title = titleFrom(stored.content);
     if (!title.isEmpty()) session->title = title;
   }
-  save();
+  saveSoon();
   return findMessage(sessionId, stored.id);
 }
 
@@ -522,7 +584,7 @@ void ConversationStore::updateMessage(const QString &sessionId, const QString &m
   if (!target) return;
   *target = message;
   if (Session *session = find(sessionId)) session->updatedAt = nowMs();
-  save();
+  saveSoon();
 }
 
 Change ConversationStore::addChange(const QString &sessionId, const QString &path,
@@ -567,20 +629,40 @@ namespace {
 // Restores one change's before-state on disk. Files the change created
 // (extra.created) are removed — writing the empty before-content would
 // strand an empty file. Returns false only on a real I/O failure.
+// Resolves a recorded change path inside the session workspace (or the
+// current directory for workspace-less sessions). Refuses symlink final
+// components and anything escaping the canonical base, so a crafted or
+// imported change record cannot make Undo write/delete arbitrary files.
+bool containedRestoreTarget(const Session &session, const QString &rawPath, QString *out)
+{
+  const QString base = !session.workspace.isEmpty() ? session.workspace : QDir::currentPath();
+  QString target = rawPath;
+  if (QFileInfo(target).isRelative()) target = base + QLatin1Char('/') + target;
+  const QString clean = QDir::cleanPath(target);
+  if (QFileInfo(clean).isSymLink()) return false;
+  const QString canonBase = QFileInfo(base).canonicalFilePath();
+  const QString canonParent = QFileInfo(QFileInfo(clean).absolutePath()).canonicalFilePath();
+  if (canonBase.isEmpty() || canonParent.isEmpty()) return false;
+  const QString canonTarget = canonParent + QLatin1Char('/') + QFileInfo(clean).fileName();
+  const QString prefix = canonBase.endsWith(QLatin1Char('/')) ? canonBase : canonBase + QLatin1Char('/');
+  if (canonTarget != canonBase && !canonTarget.startsWith(prefix)) return false;
+  *out = canonTarget;
+  return true;
+}
+
 bool restoreChangeFile(const Session &session, const Change &change)
 {
-  QString target = change.path;
-  if (QFileInfo(target).isRelative() && !session.workspace.isEmpty()) {
-    target = session.workspace + QLatin1Char('/') + target;
-  }
+  QString target;
+  if (!containedRestoreTarget(session, change.path, &target)) return false;
   if (change.extra.value(QStringLiteral("created")).toBool(false)) {
     return !QFileInfo::exists(target) || QFile::remove(target);
   }
   QFile file(target);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
-  file.write(change.before.toUtf8());
+  const QByteArray bytes = change.before.toUtf8();
+  const bool ok = file.write(bytes) == bytes.size();
   file.close();
-  return true;
+  return ok;
 }
 } // namespace
 
@@ -593,7 +675,7 @@ void ConversationStore::revertChange(const QString &sessionId, const QString &ch
     if (restoreChangeFile(*session, change)) {
       change.reverted = true;
       session->updatedAt = nowMs();
-      save();
+      saveSoon();
     }
     return;
   }
@@ -621,7 +703,7 @@ int ConversationStore::revertLastExchange(const QString &sessionId)
   const int removed = session->messages.size() - (lastUser + 1);
   session->messages.resize(lastUser + 1);
   session->updatedAt = nowMs();
-  save();
+  saveSoon();
   return removed;
 }
 
@@ -640,7 +722,7 @@ Goal ConversationStore::setGoal(const QString &sessionId, const QString &objecti
   session->goal = goal;
   session->hasGoal = true;
   session->updatedAt = now;
-  save();
+  saveSoon();
   return goal;
 }
 
@@ -655,7 +737,7 @@ void ConversationStore::updateGoal(const QString &sessionId, const Goal &goal)
   session->goal.revision = nextRevision;
   session->goal.updatedAt = nowMs();
   session->updatedAt = session->goal.updatedAt;
-  save();
+  saveSoon();
 }
 
 void ConversationStore::clearGoal(const QString &sessionId)
@@ -665,7 +747,7 @@ void ConversationStore::clearGoal(const QString &sessionId)
   session->hasGoal = false;
   session->goal = Goal();
   session->updatedAt = nowMs();
-  save();
+  saveSoon();
 }
 
 Session *ConversationStore::resumeCandidate()

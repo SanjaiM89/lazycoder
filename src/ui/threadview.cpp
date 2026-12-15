@@ -155,6 +155,13 @@ public:
       if (!text_.isEmpty()) setMarkdown(text_);
     });
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF &) { syncHeight(); });
+    // Trailing debounce for resize-driven re-renders: a window drag fires
+    // dozens of resize events, each previously re-rendering every message.
+    resizeTimer_.setSingleShot(true);
+    resizeTimer_.setInterval(100);
+    connect(&resizeTimer_, &QTimer::timeout, this, [this] {
+      if (!text_.isEmpty()) renderMarkdown();
+    });
   }
 
   ~MarkdownView() override { releaseCachedDocument(); }
@@ -173,12 +180,18 @@ protected:
   {
     QTextEdit::resizeEvent(event);
     // Fenced code headers place Copy with a right tab, so re-render when the
-    // content width changes.
+    // content width changes (debounced: coalesces a whole resize drag).
     if (!text_.isEmpty() && qAbs(renderedWidth_ - viewport()->width()) > 16) {
       renderedWidth_ = viewport()->width();
-      renderMarkdown();
+      resizeTimer_.start();
     }
     syncHeight();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    resizeTimer_.stop();
+    QTextEdit::hideEvent(event);
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -266,6 +279,7 @@ private:
   int renderedWidth_ = 0;
   QTextDocument *cachedDoc_ = nullptr;
   quint64 cachedKey_ = 0;
+  QTimer resizeTimer_;
 };
 
 // styles.css .compaction-card: border-tertiary, radius 8, bg-subtle,
@@ -1743,15 +1757,20 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
   titleLayout->addWidget(title);
   layout->addWidget(titleHost);
 
-  const qint64 totalField = qint64(usage.value(QStringLiteral("totalTokens")).toDouble());
+  // Clamp in the double domain before casting (persisted usage is external
+  // JSON; 1e30 → qint64 is UB).
+  const auto clampedCount = [](const QJsonValue &value) {
+    return qint64(qBound(0.0, value.toDouble(), 9e15));
+  };
+  const qint64 totalField = clampedCount(usage.value(QStringLiteral("totalTokens")));
   const qint64 total = totalField > 0
       ? totalField
-      : qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
-            + qint64(usage.value(QStringLiteral("outputTokens")).toDouble());
+      : clampedCount(usage.value(QStringLiteral("inputTokens")))
+            + clampedCount(usage.value(QStringLiteral("outputTokens")));
   struct Row { QString label; QString value; };
   QVector<Row> rows;
-  const auto addCount = [&rows](const QString &label, const QJsonValue &value) {
-    const qint64 n = qint64(value.toDouble());
+  const auto addCount = [&rows, &clampedCount](const QString &label, const QJsonValue &value) {
+    const qint64 n = clampedCount(value);
     if (n > 0) rows.append({label, formatExactTokens(n)});
   };
   addCount(QStringLiteral("Input"), usage.value(QStringLiteral("inputTokens")));
@@ -2219,7 +2238,7 @@ public:
     renderTimer_ = new QTimer(this);
     renderTimer_->setSingleShot(true);
     renderTimer_->setInterval(50);
-    connect(renderTimer_, &QTimer::timeout, this, [this] { applyTrailing(); });
+    connect(renderTimer_, &QTimer::timeout, this, [this] { refreshSteps(); });
 
     connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
       if (!message_.content.isEmpty() || !message_.parts.isEmpty()) setMessage(message_);
@@ -2406,7 +2425,9 @@ public:
   void appendReasoning(const QString &delta)
   {
     appendMessageReasoningPart(parts_, delta);
-    refreshSteps();
+    // Same 50ms coalescing as text: a synchronous re-parse + markdown
+    // re-render per delta is O(n^2) on reasoning-heavy streams.
+    if (!renderTimer_->isActive()) renderTimer_->start();
   }
 
   void toolStarted(const ToolCall &call)
@@ -2434,7 +2455,7 @@ public:
   {
     running_ = false;
     if (renderTimer_->isActive()) renderTimer_->stop();
-    applyTrailing();
+    refreshSteps(); // flushes coalesced reasoning/text deltas (incl. applyTrailing)
     thinking_->setRunning(false);
     worked_->setElapsed(nowMs() - startedAt_);
     footer_->setActions(!content_.isEmpty(), false);
@@ -2447,7 +2468,7 @@ public:
   {
     running_ = false;
     if (renderTimer_->isActive()) renderTimer_->stop();
-    applyTrailing();
+    refreshSteps();
     thinking_->setRunning(false);
     footer_->setError(error.isEmpty() ? QStringLiteral("Stopped") : error);
     footer_->setActions(!content_.isEmpty(), true);

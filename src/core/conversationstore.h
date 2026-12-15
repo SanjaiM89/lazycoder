@@ -3,6 +3,8 @@
 // an existing profile can be opened by either application during migration.
 #pragma once
 
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -133,6 +135,15 @@ public:
   Session &create(const QString &title, const QString &workspace, const QString &mode,
                   const QString &model = QString());
   void remove(const QString &id);
+  // Ids evicted by the kMaxSessions cap in create() since the last drain.
+  // The store itself cannot clean up per-session agent/UI state, so the
+  // owner drains these and runs its revoke path for each.
+  QStringList takeEvictedSessionIds()
+  {
+    QStringList out = evictedIds_;
+    evictedIds_.clear();
+    return out;
+  }
   // Fork at the last completed assistant turn (DSH session fork): the new
   // session inherits the message prefix through that boundary, the goal/
   // todo snapshot, and changes up to the cut. Engine session ids and the
@@ -167,10 +178,20 @@ public:
   static QVector<Message> trimmed(const QVector<Message> &messages, int maxMessages = 1000);
 
 private:
+  // Serializes a snapshot copy off-thread. save() stays synchronous;
+  // saveSoon() coalesces through saveTimer_ and flushes via flushAsync().
+  void flushAsync();
+  static void writeStoreFile(const QString &directory, const QVector<Session> &snapshot);
+
   QString directory_;
   QVector<Session> sessions_;
+  QStringList evictedIds_;
   QTimer *saveTimer_ = nullptr;
-  bool savePending_ = false;
+  QFuture<void> saveFuture_;
+  QFutureWatcher<void> saveWatcher_;
+  bool savePending_ = false;  // coalesced mutation waiting for the timer
+  bool saveInFlight_ = false; // worker is serializing a snapshot
+  bool saveAgain_ = false;    // mutation arrived while a write was in flight
 };
 
 } // namespace lazycoder
