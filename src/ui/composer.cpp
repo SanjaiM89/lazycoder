@@ -1131,24 +1131,36 @@ void Composer::setModelLabel(const QString &label, bool connected)
   if (auto *chip = static_cast<ModelChip *>(modelChip_)) chip->setLabel(label, connected);
 }
 
-void Composer::addRecord(const QJsonObject &record)
+QString Composer::addRecord(const QJsonObject &record, bool insertToken)
 {
-  if (attachments_.size() >= 8) return;
+  if (attachments_.size() >= 8) return QString();
   const QString key = record.value(QStringLiteral("key")).toString();
   for (const QJsonValue &value : attachments_) {
-    if (value.toObject().value(QStringLiteral("key")).toString() == key) return;
+    if (value.toObject().value(QStringLiteral("key")).toString() == key) return QString();
   }
   QJsonObject enriched = record;
   const QString kind = kindForRecord(enriched);
-  const QString label = sanitizeTokenLabel(
-      enriched.value(QStringLiteral("name")).toString(QStringLiteral("file")), kind);
+  // Images get short sequential labels ([image1], [image2], ...) instead
+  // of the full generated filename in the prompt text.
+  QString label;
+  if (kind == QStringLiteral("image")) {
+    int n = 1;
+    for (const QJsonValue &value : attachments_) {
+      if (value.toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("image")) ++n;
+    }
+    label = QStringLiteral("image%1").arg(n);
+  } else {
+    label = sanitizeTokenLabel(
+        enriched.value(QStringLiteral("name")).toString(QStringLiteral("file")), kind);
+  }
   const QString contextId = contextIdFor(kind, key);
   enriched[QStringLiteral("contextId")] = contextId;
   enriched[QStringLiteral("kind")] = kind;
   enriched[QStringLiteral("label")] = label;
   attachments_.append(enriched);
   refreshAttachments();
-  insertAttachmentToken(enriched);
+  if (insertToken) insertAttachmentToken(enriched);
+  return label;
 }
 
 void Composer::insertAttachmentToken(const QJsonObject &record)
@@ -1343,6 +1355,48 @@ bool Composer::addPasted(const QMimeData *data)
     return true;
   }
   const QString text = data->hasText() ? data->text() : QString();
+  if (input_ && text.contains(QStringLiteral("lazycoder-context://"))) {
+    const QVector<InlineToken> tokens = findInlineTokens(text);
+    if (!tokens.isEmpty()) {
+      // Copied chat text: restore the attachment records behind its inline
+      // tokens (so thumbnails come back) and renumber image labels to the
+      // short [imageN] form instead of the long generated filenames.
+      QHash<QString, QString> labelByContext;
+      int imageN = 0;
+      for (const QJsonValue &value : attachments_) {
+        if (value.toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("image")) ++imageN;
+      }
+      for (const InlineToken &token : tokens) {
+        if (labelByContext.contains(token.contextId)) continue;
+        QString assigned = token.label;
+        if (token.kind == QStringLiteral("image")) assigned = QStringLiteral("image%1").arg(++imageN);
+        bool alreadyAttached = false;
+        for (const QJsonValue &value : attachments_) {
+          if (value.toObject().value(QStringLiteral("contextId")).toString() == token.contextId)
+            alreadyAttached = true;
+        }
+        if (!alreadyAttached && attachmentResolver_) {
+          const QJsonObject recovered = attachmentResolver_(token.kind, token.contextId);
+          if (!recovered.isEmpty()) {
+            if (const QString added = addRecord(recovered, false); !added.isEmpty()) assigned = added;
+          }
+        }
+        labelByContext.insert(token.contextId, assigned);
+      }
+      QString rewritten = text;
+      for (int i = int(tokens.size()) - 1; i >= 0; --i) {
+        const InlineToken &token = tokens[i];
+        rewritten.replace(token.start, token.end - token.start,
+                          formatInlineToken(labelByContext.value(token.contextId), token.kind,
+                                            token.contextId));
+      }
+      QTextCursor pasteCursor = input_->textCursor();
+      pasteCursor.insertText(rewritten);
+      input_->setTextCursor(pasteCursor);
+      refreshTokenSelections();
+      return true;
+    }
+  }
   if (!text.isEmpty() && text.toUtf8().size() >= 32 * 1024 && attachments_.size() < 8) {
     QString name = QStringLiteral("pasted-text.txt");
     int sequence = 2;

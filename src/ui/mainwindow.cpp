@@ -3050,6 +3050,7 @@ void MainWindow::buildUi()
   connect(home_, &HomeView::projectRequested, this, &MainWindow::showProjectSwitcher);
   connect(home_, &HomeView::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   if (Composer *composer = home_->composer()) {
+    attachAttachmentResolver(composer);
     composer->setPermissions(settings_.permissionRead, settings_.permissionWrite,
                              settings_.permissionCommands);
     composer->setModelOptions(QStringList{sessionModelFor(settings_)} + settings_.recentModels);
@@ -3467,6 +3468,7 @@ void MainWindow::buildTaskView()
   sideLayout->addWidget(sideThread_, 1);
 
   sideComposer_ = new Composer(sidePane_, true);
+  attachAttachmentResolver(sideComposer_);
   sideComposer_->setPlaceholder(QStringLiteral("Ask a follow-up about this task…"));
   sideComposer_->setSendKey(settings_.sendKey);
   sideComposer_->setPermissions(settings_.permissionRead, settings_.permissionWrite,
@@ -3634,6 +3636,7 @@ void MainWindow::buildTaskView()
   shellLayout->addWidget(backgroundBar_, 0, Qt::AlignHCenter);
 
   taskComposer_ = new Composer(shell, true);
+  attachAttachmentResolver(taskComposer_);
   taskComposer_->setPlaceholder(
       QStringLiteral("Reply, refine the task, or ask a question…  (/btw: side question)"));
   taskComposer_->setSendKey(settings_.sendKey);
@@ -6170,6 +6173,23 @@ void MainWindow::goForward()
   navigatingHistory_ = false;
   titleBar_->setCanGoBack(viewHistoryIndex_ > 0);
   titleBar_->setCanGoForward(viewHistoryIndex_ + 1 < viewHistory_.size());
+}
+
+void MainWindow::attachAttachmentResolver(Composer *composer)
+{
+  if (!composer) return;
+  composer->setAttachmentResolver([this](const QString &, const QString &contextId) {
+    if (!store_) return QJsonObject();
+    for (const Session &session : store_->sessions()) {
+      for (const Message &message : session.messages) {
+        for (const QJsonValue &value : message.attachments) {
+          const QJsonObject record = value.toObject();
+          if (record.value(QStringLiteral("contextId")).toString() == contextId) return record;
+        }
+      }
+    }
+    return QJsonObject();
+  });
 }
 
 PreviewPanel *MainWindow::ensurePreviewPanel()

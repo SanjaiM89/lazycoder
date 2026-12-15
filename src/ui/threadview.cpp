@@ -2052,12 +2052,27 @@ public:
     auto *layout = new QVBoxLayout(box);
     layout->setContentsMargins(14, 11, 14, 11);
     layout->setSpacing(0);
-    // Inline attachment tokens render as accent name spans, not raw links.
-    QString display = message.content.toHtmlEscaped();
-    static const QRegularExpression tokenRe(
-        QStringLiteral("\\[([^\\]\\n]{1,80})\\]\\(lazycoder-context://v1/(?:image|file)/[a-z0-9_-]+\\)"));
-    display.replace(tokenRe, QStringLiteral("<span style=\"color:%1;font-weight:600\">\\1</span>")
-                                 .arg(theme().accent.name()));
+    // Inline attachment tokens render as accent spans, not raw links;
+    // images show short sequential [imageN] labels instead of filenames.
+    QString display;
+    {
+      const QString escaped = message.content.toHtmlEscaped();
+      static const QRegularExpression tokenRe(
+          QStringLiteral("\\[([^\\]\\n]{1,80})\\]\\(lazycoder-context://v1/(image|file)/[a-z0-9_-]+\\)"));
+      int last = 0;
+      int imageN = 0;
+      for (auto it = tokenRe.globalMatch(escaped); it.hasNext();) {
+        const QRegularExpressionMatch match = it.next();
+        display += escaped.mid(last, match.capturedStart() - last);
+        const QString shown = match.captured(2) == QStringLiteral("image")
+            ? QStringLiteral("image%1").arg(++imageN)
+            : match.captured(1);
+        display += QStringLiteral("<span style=\"color:%1;font-weight:600\">%2</span>")
+                       .arg(theme().accent.name(), shown);
+        last = match.capturedEnd();
+      }
+      display += escaped.mid(last);
+    }
     auto *label = new QLabel(display, box);
     label->setTextFormat(Qt::RichText);
     label->setWordWrap(true);
