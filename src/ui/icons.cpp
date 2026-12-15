@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QHash>
+#include <QImage>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPolygonF>
@@ -705,6 +706,48 @@ QPixmap iconPixmap(const QString &name, int size, const QColor &color,
 {
   const int px = qMax(1, int(size * devicePixelRatio));
   return cachedIconRaster(name, px, size, devicePixelRatio, color, stroke);
+}
+
+QPixmap brandIconPixmap(const QString &name, int size, qreal devicePixelRatio,
+                        const QColor &tintForBlack)
+{
+  QString resource;
+  if (name == QStringLiteral("lazychat"))
+    resource = QStringLiteral(":/resources/logo.svg");
+  else if (name == QStringLiteral("claude"))
+    resource = QStringLiteral(":/resources/brand-claude.svg");
+  else if (name == QStringLiteral("opencode"))
+    resource = QStringLiteral(":/resources/brand-opencode.svg");
+  else if (name == QStringLiteral("antigravity"))
+    resource = QStringLiteral(":/resources/brand-antigravity.svg");
+  else
+    return iconPixmap(name, size, tintForBlack, devicePixelRatio);
+
+  const int px = qMax(1, qRound(size * devicePixelRatio));
+  QImage image(resource);
+  if (image.isNull()) {
+    return iconPixmap(name == QStringLiteral("lazychat") ? QStringLiteral("code") : name, size,
+                      tintForBlack, devicePixelRatio);
+  }
+  // Supersample before tinting/scaling so black-source logos (OpenCode)
+  // recolor cleanly without haloing.
+  image = image.convertToFormat(QImage::Format_ARGB32);
+  const int target = qMax(px * 2, 32);
+  image = image.scaled(target, target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  if (tintForBlack.isValid()) {
+    for (int y = 0; y < image.height(); ++y) {
+      QRgb *row = reinterpret_cast<QRgb *>(image.scanLine(y));
+      for (int x = 0; x < image.width(); ++x) {
+        const QRgb pixel = row[x];
+        if (qRed(pixel) == 0 && qGreen(pixel) == 0 && qBlue(pixel) == 0 && qAlpha(pixel) > 0)
+          row[x] = qRgba(tintForBlack.red(), tintForBlack.green(), tintForBlack.blue(), qAlpha(pixel));
+      }
+    }
+  }
+  QPixmap pixmap = QPixmap::fromImage(
+      image.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+  pixmap.setDevicePixelRatio(devicePixelRatio);
+  return pixmap;
 }
 
 QIcon appIcon()
