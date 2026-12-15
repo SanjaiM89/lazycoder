@@ -56,7 +56,7 @@ jobs:
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON
           cmake --build build -j"$(nproc)"
-      - name: Linuxdeployqt (bundle Qt libs/plugins)
+      - name: Linuxdeployqt (bundle Qt libs/plugins + AppImage)
         run: |
           # DB2/Oracle SQL drivers need vendor client libs that don't exist
           # here; the app uses SQLite only — drop them so ldd resolution passes.
@@ -68,10 +68,7 @@ jobs:
           cp build/lazycoder AppDir/usr/bin/
           cp packaging/lazycoder.desktop AppDir/usr/share/applications/
           cp resources/app.png AppDir/usr/share/icons/hicolor/512x512/apps/lazycoder.png
-          /tmp/linuxdeployqt.AppImage --appimage-extract-and-run AppDir/usr/bin/lazycoder -extra-plugins=platforms,imageformats
-      - name: AppImage
-        run: |
-          /tmp/linuxdeployqt.AppImage --appimage-extract-and-run AppDir -appimage
+          /tmp/linuxdeployqt.AppImage --appimage-extract-and-run AppDir/usr/bin/lazycoder -appimage -no-translations -extra-plugins=platforms,imageformats
           mv ./*.AppImage "lazycoder_${{ needs.version.outputs.version }}_amd64.AppImage"
       - name: Tarball bundle
         run: |
