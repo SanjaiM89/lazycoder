@@ -6,6 +6,13 @@ QVector<SseEvent> SseParser::feed(const QByteArray &chunk)
 {
   QVector<SseEvent> events;
   buffer_.append(chunk);
+  // Bound memory against a misbehaving endpoint streaming without line
+  // terminators (the chat client's 16 MiB cap covers the raw body, not
+  // this parser's retained state): drop the in-flight event and resync.
+  if (buffer_.size() > 16 * 1024 * 1024 || dataLines_.size() > 10000) {
+    reset();
+    return events;
+  }
 
   int newline = buffer_.indexOf('\n');
   while (newline >= 0) {

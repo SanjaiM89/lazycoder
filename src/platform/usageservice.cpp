@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -32,7 +33,15 @@ qint64 tokenCount(const QJsonValue &value)
   const double n = value.toDouble(0.0);
   // NOTE: qRound() returns a 32-bit int — OpenCode cache-read counts run
   // into the billions and wrapped negative, zeroing its provider totals.
-  return n > 0 ? qint64(std::llround(n)) : 0;
+  // Clamp in the double domain first: llround(1e30) is UB (out of range).
+  return n > 0 ? qint64(std::llround(qMin(n, 9e15))) : 0;
+}
+
+qint64 saturatingAdd(qint64 a, qint64 b)
+{
+  if (b > 0 && a > std::numeric_limits<qint64>::max() - b) return std::numeric_limits<qint64>::max();
+  if (b < 0 && a < std::numeric_limits<qint64>::min() - b) return std::numeric_limits<qint64>::min();
+  return a + b;
 }
 
 bool makeRecord(UsageRecord *record, const QString &provider, const QString &model,
@@ -48,7 +57,7 @@ bool makeRecord(UsageRecord *record, const QString &provider, const QString &mod
   record->cacheCreationTokens = cacheWrite;
   record->outputTokens = output;
   record->reasoningTokens = reasoning;
-  record->totalTokens = uncached + cached + cacheWrite + output;
+  record->totalTokens = saturatingAdd(saturatingAdd(uncached, cached), saturatingAdd(cacheWrite, output));
   record->costUsd = costUsd;
   return record->totalTokens != 0 || costUsd != 0.0;
 }
@@ -373,7 +382,9 @@ QString pbText(const PbFields &fields, int key)
 qint64 pbTimestamp(const PbFields &fields)
 {
   const qint64 seconds = pbNumber(fields, 1);
-  return seconds > 0 ? seconds * 1000 + pbNumber(fields, 2) / 1000000 : -1;
+  // protobuf fields are clamped at parse time but 9e18 s × 1000 overflows.
+  if (seconds <= 0 || seconds > 9000000000000000LL) return -1;
+  return seconds * 1000 + pbNumber(fields, 2) / 1000000;
 }
 
 QString agModelName(QString name)

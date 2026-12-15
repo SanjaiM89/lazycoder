@@ -13,6 +13,8 @@
 #include <functional>
 #include <memory>
 
+class QAbstractButton;
+class QLabel;
 class QPlainTextEdit;
 
 namespace lazycoder {
@@ -144,6 +146,12 @@ private:
   QWidget *modelPopover_ = nullptr;
   QWidget *attachmentHost_ = nullptr;
   QWidget *statsHost_ = nullptr;
+  // Stat pills are created once and reused (text/visibility updated per
+  // tick); recreating them at 4Hz churned widgets and signal connections.
+  QAbstractButton *speedPill_ = nullptr; // StatPillButton (cpp-local type)
+  QAbstractButton *usagePill_ = nullptr;
+  QLabel *sessionStatsLabel_ = nullptr;
+  ComposerStats lastStats_;
   // Model picker state.
   QString engineId_ = QStringLiteral("local");
   QString endpointModel_;

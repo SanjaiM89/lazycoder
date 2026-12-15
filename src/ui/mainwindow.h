@@ -101,6 +101,7 @@ private:
   void openSession(const QString &id);
 
   void refreshSidebar();
+  void drainEvictedSessions();
   void refreshHome();
   void refreshTask();
   void refreshStatus();
@@ -221,6 +222,7 @@ private:
   QWidget *backgroundBar_ = nullptr;
   class QHBoxLayout *backgroundLayout_ = nullptr;
   QHash<QString, int> notifiedChangeCounts_;
+  bool drainingEvicted_ = false;
   QStringList recentProjects_;
   QJsonArray automations_;
   class QTimer *automationTimer_ = nullptr;
