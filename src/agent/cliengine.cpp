@@ -38,6 +38,10 @@ void CliEngine::start(const QString &commandTemplate, const QString &prompt,
                       const QString &workspace, const QString &model)
 {
   if (process_) abort();
+  if (process_) {
+    process_->deleteLater();
+    process_ = nullptr;
+  }
   output_.clear();
   aborted_ = false;
 
@@ -77,8 +81,14 @@ void CliEngine::start(const QString &commandTemplate, const QString &prompt,
     }
     emit finished(output_, exitCode);
   });
-  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError processError) {
     const QString error = process_ ? process_->errorString() : QStringLiteral("The agent process failed");
+    // FailedToStart never emits finished(): free the dead process here or
+    // a later start() reuse would orphan it (finished path deletes it).
+    if (processError == QProcess::FailedToStart && process_) {
+      process_->deleteLater();
+      process_ = nullptr;
+    }
     emit failed(error, false);
   });
 
