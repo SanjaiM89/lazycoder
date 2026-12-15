@@ -243,8 +243,16 @@ void AppSettings::sanitize()
 
 bool AppSettings::save(const QString &file) const
 {
-  SecretStore::put(QStringLiteral("claudeApiKey"), claudeApiKey, paths::secretsFile());
-  SecretStore::put(QStringLiteral("opencodeApiKey"), opencodeApiKey, paths::secretsFile());
+  // One batched vault transaction for all secret fields below: each
+  // individual put/save rewrites (and re-encrypts) the whole vault.
+  QJsonObject allSecrets = SecretStore::load(paths::secretsFile());
+  const QJsonObject secretsBefore = allSecrets;
+  const auto putSecret = [&allSecrets](const QString &key, const QString &value) {
+    if (value.isEmpty()) allSecrets.remove(key);
+    else allSecrets[key] = value;
+  };
+  putSecret(QStringLiteral("claudeApiKey"), claudeApiKey);
+  putSecret(QStringLiteral("opencodeApiKey"), opencodeApiKey);
   {
     // settings.js secret-name sanitization: uppercase, invalid chars to '_',
     // digit-leading names get an S_ prefix, values capped at 8192 chars.
@@ -265,10 +273,12 @@ bool AppSettings::save(const QString &file) const
       cleaned[name] = value.left(8192);
       ++count;
     }
-    QJsonObject all = SecretStore::load(paths::secretsFile());
-    all[QStringLiteral("secrets")] = cleaned;
-    SecretStore::save(all, paths::secretsFile());
+    allSecrets[QStringLiteral("secrets")] = cleaned;
   }
+  // Settings saves fire on every UI adjustment (theme, resize, model
+  // pick): when no secret actually changed, skip the vault rewrite.
+  if (allSecrets != secretsBefore)
+    SecretStore::save(allSecrets, paths::secretsFile());
   QJsonObject raw = extra_;
   raw[QStringLiteral("schemaVersion")] = 2;
   raw[QStringLiteral("theme")] = theme;
@@ -455,6 +465,9 @@ QByteArray hmacSha256(const QByteArray &key, const QByteArray &data)
 QByteArray pbkdf2Sha256(const QByteArray &password, const QByteArray &salt, int iterations,
                         int dkLen)
 {
+  // Hard bound: iteration counts read back from the vault file must never
+  // be able to pin the UI thread (crafted/corrupt vault hardening).
+  iterations = qBound(1, iterations, 2000000);
   QByteArray out;
   for (quint32 block = 1; int(out.size()) < dkLen; ++block) {
     QByteArray msg = salt;
@@ -575,6 +588,10 @@ struct VaultState {
   QByteArray encKey;
   QByteArray macKey;
   QJsonObject cache;
+  // Website token this process last wrote a DEK wrap for. Lets
+  // syncTokenWrap skip the 100k-iteration PBKDF2 rewrap on every save
+  // when the token (and therefore the wrap) is unchanged.
+  QString tokenWrapFor;
 };
 
 // Constant-time byte equality for MAC checks.
@@ -705,8 +722,8 @@ bool unwrapDekWrap(const QJsonObject &wrap, const QString &secret, QByteArray *d
       QByteArray::fromBase64(wrap.value(QStringLiteral("wrapped")).toString().toLatin1());
   const QByteArray macStored =
       QByteArray::fromBase64(wrap.value(QStringLiteral("mac")).toString().toLatin1());
-  const int iterations = wrap.value(QStringLiteral("iterations")).toInt(100000);
-  if (salt.isEmpty() || nonce.size() != 12 || wrapped.isEmpty()) return false;
+  const int iterations = qBound(1, wrap.value(QStringLiteral("iterations")).toInt(100000), 2000000);
+  if (salt.size() != 16 || nonce.size() != 12 || wrapped.isEmpty()) return false;
   const QByteArray kek = pbkdf2Sha256(secret.toUtf8(), salt, iterations, 32);
   const QByteArray macKey = hmacSha256(kek, QByteArrayLiteral("lazy-vault-dek-mac"));
   const QByteArray expected =
@@ -730,7 +747,8 @@ bool decryptVaultContents(const QJsonObject &envelope, const QByteArray &encKey,
       QByteArray::fromBase64(envelope.value(QStringLiteral("ciphertext")).toString().toLatin1());
   const QByteArray macStored =
       QByteArray::fromBase64(envelope.value(QStringLiteral("mac")).toString().toLatin1());
-  const int iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
+  const int iterations = qBound(1, envelope.value(QStringLiteral("iterations")).toInt(100000), 2000000);
+  if (salt.size() != 16 || nonce.size() != 12) return false;
   const QByteArray expected = vaultMac(macKey, salt, nonce, iterations, cipher);
   if (!ctBytesEqual(expected, macStored)) return false;
   const QByteArray plain = chacha20Crypt(encKey, nonce, 1, cipher);
@@ -746,9 +764,10 @@ void applyUnlockedVaultState(const QString &file, const QByteArray &dek,
   st.file = file;
   st.dek = dek;
   st.salt = QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
-  st.iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
+  st.iterations = qBound(1, envelope.value(QStringLiteral("iterations")).toInt(100000), 2000000);
   deriveFromDek(dek, &st.encKey, &st.macKey);
   st.cache = secrets;
+  st.tokenWrapFor.clear(); // wrap currency unknown until this process writes one
 }
 
 // Keep the envelope's token wrap in sync with the stored website token:
@@ -764,8 +783,11 @@ void syncTokenWrap(const QString &file, const QString &websiteToken)
   if (websiteToken.isEmpty()) {
     if (!dekObject.contains(QStringLiteral("token"))) return;
     dekObject.remove(QStringLiteral("token"));
+    st.tokenWrapFor.clear();
   } else {
+    if (st.tokenWrapFor == websiteToken && dekObject.contains(QStringLiteral("token"))) return;
     dekObject[QStringLiteral("token")] = makeDekWrap(websiteToken, st.dek);
+    st.tokenWrapFor = websiteToken;
   }
   envelope[QStringLiteral("dek")] = dekObject;
   writeVaultEnvelopeObject(file, envelope);
@@ -906,7 +928,7 @@ bool unlockVaultWithPassword(const QString &file, const QString &password)
     // ciphertext/mac stay valid untouched).
     const QByteArray salt =
         QByteArray::fromBase64(envelope.value(QStringLiteral("salt")).toString().toLatin1());
-    const int iterations = envelope.value(QStringLiteral("iterations")).toInt(100000);
+    const int iterations = qBound(1, envelope.value(QStringLiteral("iterations")).toInt(100000), 2000000);
     QByteArray encKey;
     QByteArray macKey;
     deriveVaultKeys(password, salt, iterations, &encKey, &macKey);
@@ -1156,6 +1178,7 @@ void SecretStore::lockVault(const QString &file, bool forgetRemembered)
     st.encKey.clear();
     st.macKey.clear();
     st.cache = QJsonObject();
+    st.tokenWrapFor.clear();
   }
   if (forgetRemembered)
     clearRememberedUnlock(file);
@@ -1241,6 +1264,7 @@ void SecretStore::eraseVault(const QString &file)
     st.encKey.clear();
     st.macKey.clear();
     st.cache = QJsonObject();
+    st.tokenWrapFor.clear();
   }
 }
 
@@ -1264,6 +1288,8 @@ QString SecretStore::get(const QString &key, const QString &file)
 void SecretStore::put(const QString &key, const QString &value, const QString &file)
 {
   QJsonObject secrets = load(file);
+  const QString current = secrets.value(key).toString();
+  if (current == value) return; // unchanged: skip the whole vault rewrite
   if (value.isEmpty()) secrets.remove(key);
   else secrets[key] = value;
   save(secrets, file);

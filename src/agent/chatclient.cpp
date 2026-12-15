@@ -39,8 +39,10 @@ QJsonArray openAiMessages(const QVector<ChatTurnMessage> &messages)
                                      {QStringLiteral("text"), message.content}});
         }
         for (const ChatImage &image : message.images) {
-          const QString url = QStringLiteral("data:") + image.mimeType + QStringLiteral(";base64,")
-              + QString::fromLatin1(image.data.toBase64());
+          const QString url = !image.dataUrl.isEmpty()
+              ? image.dataUrl
+              : QStringLiteral("data:") + image.mimeType + QStringLiteral(";base64,")
+                  + QString::fromLatin1(image.data.toBase64());
           content.append(QJsonObject{
               {QStringLiteral("type"), QStringLiteral("image_url")},
               {QStringLiteral("image_url"), QJsonObject{{QStringLiteral("url"), url}}},
@@ -111,12 +113,15 @@ QJsonArray anthropicMessages(const QVector<ChatTurnMessage> &messages, QString *
                                    {QStringLiteral("text"), message.content}});
       }
       for (const ChatImage &image : message.images) {
+        const QString payload = !image.dataUrl.isEmpty()
+            ? image.dataUrl.mid(image.dataUrl.indexOf(QLatin1Char(',')) + 1)
+            : QString::fromLatin1(image.data.toBase64());
         content.append(QJsonObject{
             {QStringLiteral("type"), QStringLiteral("image")},
             {QStringLiteral("source"),
              QJsonObject{{QStringLiteral("type"), QStringLiteral("base64")},
                          {QStringLiteral("media_type"), image.mimeType},
-                         {QStringLiteral("data"), QString::fromLatin1(image.data.toBase64())}}},
+                         {QStringLiteral("data"), payload}}},
         });
       }
       out.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
@@ -421,7 +426,7 @@ void ChatClient::attachReply(QNetworkReply *reply)
           const QByteArray retryAfter = reply->rawHeader(QByteArrayLiteral("Retry-After"));
           bool afterOk = false;
           const int seconds = retryAfter.toInt(&afterOk);
-          if (afterOk && seconds > 0) delay = qMin(seconds * 1000, 10000);
+          if (afterOk && seconds > 0) delay = qMin(seconds, 10) * 1000; // clamp before ×1000 (overflow)
           const QString what = status > 0 ? QStringLiteral("HTTP ") + QString::number(status)
                                           : reply->errorString();
           scheduleRetry(delay, what);
@@ -504,13 +509,19 @@ void ChatClient::handleOpenAiEvent(const QString &data)
   for (const QJsonValue &value : delta.value(QStringLiteral("tool_calls")).toArray()) {
     const QJsonObject entry = value.toObject();
     const int index = entry.value(QStringLiteral("index")).toInt();
+    // Server-supplied index is untrusted: bound it and the live-call count
+    // so a misbehaving endpoint can't grow the map without limit.
+    if (index < 0 || index > 255) continue;
+    if (!openAiCalls_.contains(index) && openAiCalls_.size() >= 64) continue;
     ChatToolCall &call = openAiCalls_[index];
     if (entry.value(QStringLiteral("id")).isString()) call.id = entry.value(QStringLiteral("id")).toString();
     const QJsonObject function = entry.value(QStringLiteral("function")).toObject();
-    if (function.value(QStringLiteral("name")).isString()) {
+    if (function.value(QStringLiteral("name")).isString()
+        && call.name.size() < 4096) {
       call.name += function.value(QStringLiteral("name")).toString();
     }
-    if (function.value(QStringLiteral("arguments")).isString()) {
+    if (function.value(QStringLiteral("arguments")).isString()
+        && call.argumentsText.size() < 1024 * 1024) {
       call.argumentsText += function.value(QStringLiteral("arguments")).toString();
     }
   }
@@ -527,6 +538,8 @@ void ChatClient::handleAnthropicEvent(const QString &event, const QString &data)
   const QJsonObject object = QJsonDocument::fromJson(data.toUtf8()).object();
   if (event == QStringLiteral("content_block_start")) {
     const int index = object.value(QStringLiteral("index")).toInt();
+    if (index < 0 || index > 255) return;
+    if (!anthropicBlocks_.contains(index) && anthropicBlocks_.size() >= 64) return;
     const QJsonObject block = object.value(QStringLiteral("content_block")).toObject();
     Block &entry = anthropicBlocks_[index];
     entry.type = block.value(QStringLiteral("type")).toString();
@@ -539,6 +552,7 @@ void ChatClient::handleAnthropicEvent(const QString &event, const QString &data)
     }
   } else if (event == QStringLiteral("content_block_delta")) {
     const int index = object.value(QStringLiteral("index")).toInt();
+    if (index < 0 || index > 255) return;
     Block &entry = anthropicBlocks_[index];
     const QJsonObject delta = object.value(QStringLiteral("delta")).toObject();
     const QString type = delta.value(QStringLiteral("type")).toString();
@@ -551,7 +565,8 @@ void ChatClient::handleAnthropicEvent(const QString &event, const QString &data)
       if (!think.isEmpty()) emittedAny_ = true;
       emit reasoningDelta(requestId_, think);
     } else if (type == QStringLiteral("input_json_delta")) {
-      entry.json += delta.value(QStringLiteral("partial_json")).toString();
+      if (entry.json.size() < 1024 * 1024)
+        entry.json += delta.value(QStringLiteral("partial_json")).toString();
     }
   } else if (event == QStringLiteral("content_block_stop")) {
     const int index = object.value(QStringLiteral("index")).toInt();

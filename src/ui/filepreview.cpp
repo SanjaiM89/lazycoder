@@ -207,6 +207,7 @@ QHash<QString, QByteArray> unzipEntries(const QString &path)
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly))
     return out;
+  if (file.size() > 128 * 1024 * 1024) return out; // whole-archive readAll bound
   const QByteArray all = file.readAll();
   if (all.size() < 22)
     return out;

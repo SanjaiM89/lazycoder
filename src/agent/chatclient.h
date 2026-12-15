@@ -31,6 +31,10 @@ struct ChatToolCall {
 struct ChatImage {
   QString mimeType;
   QByteArray data;
+  // Original data: URL when the image arrived as one (stored attachments):
+  // providers reuse it verbatim instead of a base64 decode+re-encode
+  // round-trip on every request round.
+  QString dataUrl;
 };
 
 struct ChatTurnMessage {

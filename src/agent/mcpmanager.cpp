@@ -50,14 +50,26 @@ void McpManager::callTool(const QString &qualifiedName, const QJsonObject &argum
     if (callback) callback(QStringLiteral("Unknown MCP server for ") + qualifiedName, false);
     return;
   }
-  callbacks_.insert(qualifiedName, std::move(callback));
-  client->callTool(tool.name, arguments);
+  const int id = client->callTool(tool.name, arguments);
+  if (id < 0) {
+    if (callback) {
+      callback(id == -2 ? QStringLiteral("MCP server is not running")
+                        : QStringLiteral("MCP server is not ready"),
+               false);
+    }
+    return;
+  }
+  // Keyed by (server, request id): concurrent calls to the same tool each
+  // keep their own callback instead of overwriting one another.
+  callbacks_.insert(client->name() + QLatin1Char('#') + QString::number(id), std::move(callback));
 }
 
-void McpManager::onToolResult(const QString &server, const QString &tool, const QString &output, bool ok)
+void McpManager::onToolResult(const QString &server, const QString &tool, const QString &output, bool ok,
+                              int requestId)
 {
-  const QString qualified = server + QStringLiteral("__") + tool;
-  const auto callback = callbacks_.take(qualified);
+  Q_UNUSED(tool);
+  const QString key = server + QLatin1Char('#') + QString::number(requestId);
+  const auto callback = callbacks_.take(key);
   if (callback) callback(output, ok);
 }
 

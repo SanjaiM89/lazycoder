@@ -1,6 +1,7 @@
 #include "platform/docker.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -113,21 +114,43 @@ QString DockerService::runIn(const QString &dir, const QStringList &args, int ti
     if (error) *error = QStringLiteral("Docker is not installed or not on PATH");
     return {};
   }
-  if (!process.waitForFinished(timeoutMs)) {
-    process.kill();
+  // Drain with caps instead of wait-then-readAll (unbounded buffering
+  // inside QProcess for a spewing `docker logs`).
+  QByteArray capturedOut;
+  QByteArray capturedErr;
+  bool timedOut = false;
+  QElapsedTimer elapsed;
+  elapsed.start();
+  while (process.state() == QProcess::Running) {
+    if (elapsed.elapsed() > timeoutMs) {
+      timedOut = true;
+      process.kill();
+      break;
+    }
+    if (process.waitForReadyRead(100)) {
+      capturedOut += process.readAllStandardOutput();
+      capturedErr += process.readAllStandardError();
+      if (capturedOut.size() > 16 * 1024 * 1024) capturedOut = capturedOut.right(8 * 1024 * 1024);
+      if (capturedErr.size() > 1024 * 1024) capturedErr = capturedErr.right(512 * 1024);
+    }
+  }
+  if (timedOut) {
     process.waitForFinished(2000);
     if (error) *error = QStringLiteral("docker %1 timed out").arg(args.join(QLatin1Char(' ')));
     return {};
   }
+  process.waitForFinished(2000);
+  capturedOut += process.readAllStandardOutput();
+  capturedErr += process.readAllStandardError();
   if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
     if (error) {
-      QString message = QString::fromUtf8(process.readAllStandardError()).trimmed();
+      QString message = QString::fromUtf8(capturedErr).trimmed();
       if (message.isEmpty()) message = QStringLiteral("docker exited with code %1").arg(process.exitCode());
       *error = message.left(300);
     }
     return {};
   }
-  return QString::fromUtf8(process.readAllStandardOutput());
+  return QString::fromUtf8(capturedOut);
 }
 
 DockerSnapshot DockerService::list() const

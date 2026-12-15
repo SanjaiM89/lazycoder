@@ -3,9 +3,11 @@
 #include "core/paths.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 
 namespace lazycoder {
 
@@ -193,6 +195,12 @@ QString renderInstructions(const InstructionChain &chain)
 
 QString instructionFingerprint(const QString &workspaceRoot)
 {
+  // Per-round caller: TTL-cache the scan+hash for 15s per workspace.
+  static thread_local QHash<QString, QPair<qint64, QString>> cache;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (const auto it = cache.constFind(workspaceRoot);
+      it != cache.constEnd() && now - it.value().first < 15000)
+    return it.value().second;
   const QString workspace = QDir::cleanPath(workspaceRoot);
   QStringList parts;
   auto statPart = [&parts](const QString &path) {
@@ -216,8 +224,10 @@ QString instructionFingerprint(const QString &workspaceRoot)
     for (const QString &entry : entries) statPart(rulesDir.filePath(entry));
     if (entries.isEmpty()) parts.append(name + QStringLiteral("|-"));
   }
-  return QString::fromLatin1(
+  const QString result = QString::fromLatin1(
       QCryptographicHash::hash(parts.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha1).toHex());
+  cache.insert(workspaceRoot, {now, result});
+  return result;
 }
 
 QString renderInstructionRemoval(const QString &path)

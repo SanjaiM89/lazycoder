@@ -96,7 +96,8 @@ void McpClient::start()
             send(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                              {QStringLiteral("method"), QStringLiteral("notifications/initialized")}});
             requestTools();
-          });
+          },
+          30000);
 }
 
 void McpClient::stop()
@@ -121,20 +122,18 @@ void McpClient::requestTools()
       if (!tool.name.isEmpty()) tools.append(tool);
     }
     emit toolsListed(config_.name, tools);
-  });
+  },
+                30000);
 }
 
-void McpClient::callTool(const QString &tool, const QJsonObject &arguments)
+int McpClient::callTool(const QString &tool, const QJsonObject &arguments)
 {
-  if (!initialized_) {
-    emit toolResult(config_.name, tool, QStringLiteral("MCP server is not ready"), false);
-    return;
-  }
-  const int id = nextId_;
-  pendingTools_.insert(id, tool);
-  request(QStringLiteral("tools/call"),
-          QJsonObject{{QStringLiteral("name"), tool}, {QStringLiteral("arguments"), arguments}},
-          [this, tool](const QJsonObject &result) {
+  if (!initialized_) return -1;
+  if (process_.state() != QProcess::Running) return -2;
+  const auto holder = std::make_shared<int>(-1);
+  const int id = request(QStringLiteral("tools/call"),
+                         QJsonObject{{QStringLiteral("name"), tool}, {QStringLiteral("arguments"), arguments}},
+                         [this, tool, holder](const QJsonObject &result) {
     QStringList text;
     for (const QJsonValue &value : result.value(QStringLiteral("content")).toArray()) {
       const QJsonObject block = value.toObject();
@@ -143,8 +142,29 @@ void McpClient::callTool(const QString &tool, const QJsonObject &arguments)
       }
     }
     const bool error = result.value(QStringLiteral("isError")).toBool(false);
-    emit toolResult(config_.name, tool, text.join(QLatin1Char('\\n')), !error);
-  });
+                           emit toolResult(config_.name, tool, text.join(QLatin1Char('\\n')), !error, *holder);
+                         });
+  *holder = id;
+  if (id >= 0) pendingTools_.insert(id, tool);
+  return id;
+}
+
+void McpClient::settleRequestTimer(int id)
+{
+  if (QTimer *timer = pendingTimers_.take(id)) timer->deleteLater();
+}
+
+void McpClient::onRequestTimeout(int id)
+{
+  pending_.remove(id);
+  settleRequestTimer(id);
+  const QString tool = pendingTools_.take(id);
+  if (!tool.isEmpty()) {
+    emit toolResult(config_.name, tool, QStringLiteral("MCP server timed out waiting for a response"),
+                    false, id);
+  } else {
+    emit failed(config_.name, QStringLiteral("MCP request timed out"));
+  }
 }
 
 void McpClient::send(const QJsonObject &message)
@@ -158,14 +178,17 @@ void McpClient::failAllPending(const QString &reason)
   const QHash<int, QString> tools = pendingTools_;
   pendingTools_.clear();
   pending_.clear();
+  for (auto it = pendingTimers_.constBegin(); it != pendingTimers_.constEnd(); ++it)
+    it.value()->deleteLater();
+  pendingTimers_.clear();
   buffer_.clear();
   for (auto it = tools.constBegin(); it != tools.constEnd(); ++it) {
-    emit toolResult(config_.name, it.value(), reason, false);
+    emit toolResult(config_.name, it.value(), reason, false, it.key());
   }
 }
 
-void McpClient::request(const QString &method, const QJsonObject &params,
-                        std::function<void(const QJsonObject &)> callback)
+int McpClient::request(const QString &method, const QJsonObject &params,
+                       std::function<void(const QJsonObject &)> callback, int timeoutMs)
 {
   if (process_.state() != QProcess::Running) {
     // Settle immediately instead of stranding the callback in pending_.
@@ -176,14 +199,21 @@ void McpClient::request(const QString &method, const QJsonObject &params,
     errorResult[QStringLiteral("isError")] = true;
     errorResult[QStringLiteral("content")] = QJsonArray{block};
     callback(errorResult);
-    return;
+    return -1;
   }
   const int id = nextId_++;
   pending_.insert(id, std::move(callback));
+  auto *timer = new QTimer(this);
+  timer->setSingleShot(true);
+  timer->setInterval(qMax(1000, timeoutMs));
+  connect(timer, &QTimer::timeout, this, [this, id] { onRequestTimeout(id); });
+  pendingTimers_.insert(id, timer);
+  timer->start();
   send(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                    {QStringLiteral("id"), id},
                    {QStringLiteral("method"), method},
                    {QStringLiteral("params"), params}});
+  return id;
 }
 
 void McpClient::handleLine(const QByteArray &line)
@@ -198,11 +228,12 @@ void McpClient::handleMessage(const QJsonObject &message)
   if (!message.contains(QStringLiteral("id"))) return; // notification
   const int id = message.value(QStringLiteral("id")).toInt();
   const auto callback = pending_.take(id);
+  settleRequestTimer(id);
   if (message.contains(QStringLiteral("error"))) {
     const QString error = message.value(QStringLiteral("error")).toObject()
                               .value(QStringLiteral("message")).toString();
     const QString tool = pendingTools_.take(id);
-    if (!tool.isEmpty()) emit toolResult(config_.name, tool, error, false);
+    if (!tool.isEmpty()) emit toolResult(config_.name, tool, error, false, id);
     else emit failed(config_.name, error);
     return;
   }
