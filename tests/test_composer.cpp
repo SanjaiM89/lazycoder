@@ -365,6 +365,35 @@ private slots:
     QVERIFY(input->toPlainText().contains(QStringLiteral("explain this")));
   }
 
+  // Shift+Enter inserts a newline (and the input grows); plain Enter sends.
+  void shiftEnterInsertsNewlineAndGrows()
+  {
+    Composer composer;
+    composer.resize(700, 260);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    QPlainTextEdit *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input);
+    QSignalSpy submitted(&composer, &Composer::submitted);
+
+    composer.setText(QStringLiteral("hello"));
+    input->setFocus();
+    input->moveCursor(QTextCursor::End);
+    const int heightBefore = input->height();
+
+    QTest::keyClick(input, Qt::Key_Return, Qt::ShiftModifier);
+    QTest::qWait(150);
+    QCOMPARE(input->toPlainText(), QStringLiteral("hello\n"));
+    QCOMPARE(submitted.count(), 0);
+    QVERIFY(input->height() > heightBefore);
+
+    // Plain Enter still sends (sendKey defaults to "enter").
+    QTest::keyClick(input, Qt::Key_Return);
+    QTest::qWait(150);
+    QCOMPARE(submitted.count(), 1);
+    QVERIFY(input->toPlainText().isEmpty());
+  }
+
   // Copying a sent chat (inline [imageN](lazycoder-context://...) tokens)
   // and pasting it back restores the thumbnails and keeps short labels.
   void copiedChatTokensRestoreThumbnails()

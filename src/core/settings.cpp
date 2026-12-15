@@ -122,6 +122,7 @@ AppSettings AppSettings::load(const QString &file)
                               .value(QStringLiteral("secrets")).toObject();
   settings.opencodeApiKey = SecretStore::get(QStringLiteral("opencodeApiKey"), paths::secretsFile());
   settings.opencodeModel = str(raw, "opencodeModel", settings.opencodeModel);
+  settings.modelChosen = boolean(raw, "modelChosen", settings.modelChosen);
   settings.antigravityModel = str(raw, "antigravityModel", settings.antigravityModel);
   settings.sendKey = str(raw, "sendKey", settings.sendKey);
   settings.sidebarWidth = integer(raw, "sidebarWidth", settings.sidebarWidth);
@@ -167,6 +168,25 @@ AppSettings AppSettings::load(const QString &file)
   return settings;
 }
 
+
+void AppSettings::applyDefaultHouseModel()
+{
+  if (modelChosen) return;
+  // Legacy settings (written before modelChosen existed) count as chosen
+  // when any engine/model field differs from the factory defaults.
+  const bool legacyChosen = agentEngine != QStringLiteral("local")
+      || model != QStringLiteral("gpt-4o-mini")
+      || !opencodeModel.isEmpty() || !claudeModel.isEmpty() || !antigravityModel.isEmpty()
+      || !recentModels.isEmpty();
+  if (legacyChosen) {
+    modelChosen = true; // settle the flag; preserve the user's selection
+    return;
+  }
+  // Never picked anything: default to the unlimited house model.
+  agentEngine = QStringLiteral("opencode");
+  opencodeModel = QStringLiteral("opencode/muse-ember-1.1-free");
+  modelChosen = true;
+}
 
 void AppSettings::sanitize()
 {
@@ -285,6 +305,7 @@ bool AppSettings::save(const QString &file) const
     SecretStore::save(allSecrets, paths::secretsFile());
   QJsonObject raw = extra_;
   raw[QStringLiteral("schemaVersion")] = 2;
+  raw[QStringLiteral("modelChosen")] = modelChosen;
   raw[QStringLiteral("theme")] = theme;
   raw[QStringLiteral("fontSize")] = fontSize;
   raw[QStringLiteral("uiDensity")] = uiDensity;

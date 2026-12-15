@@ -147,6 +147,7 @@ private:
   QString pendingSkillBody_;
   bool pasteAsText_ = false;
   void trackPopover(QWidget *card);
+  void refreshModelChip();
   void hidePopovers();
   void hideSlashMenu();
   QStringList effortsFor(const QString &selectedKey) const;
