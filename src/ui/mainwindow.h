@@ -176,6 +176,7 @@ private:
 
   ModelConfig modelConfig() const;
   QString endpointApiKey() const;
+  bool endpointReady() const;
   bool ensureModelReady();
   const Session *activeSession() const;
 
