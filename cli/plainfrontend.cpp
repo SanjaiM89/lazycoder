@@ -222,6 +222,8 @@ void PlainFrontEnd::start()
   connect(app_, &CliApp::pendingChanged, this, [this] { askPendingIfNeeded(); });
 
   if (!opts_.printMode) {
+#ifndef Q_OS_WIN
+    // No fd notification for console stdin on Windows (see tui.cpp).
     stdinNotifier_ = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, this);
     connect(stdinNotifier_, &QSocketNotifier::activated, this, [this] {
       const QByteArray chunk = cliReadStdin();
@@ -242,6 +244,7 @@ void PlainFrontEnd::start()
         if (finished_) return;
       }
     });
+#endif
   }
 
   app_->startDeferred();
