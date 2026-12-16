@@ -178,10 +178,32 @@ struct AgentLoop::Turn {
   WorkspaceSnapshot snapshot;
   bool hasSnapshot = false;
   qint64 firstTokenAt = 0;
+  // Generation-active time for tok/s: delta-to-delta gaps capped at 1s
+  // (see noteGenerationDelta), so tool runs between bursts don't count.
+  qint64 lastDeltaAt = 0;
+  qint64 generationMs = 0;
   QStringList changeIds;
   bool finalized = false;
   qint64 startedAt = 0;
 };
+
+namespace {
+
+// tok/s clock: accumulate gaps between streamed deltas, capped at 1s.
+// Real generation produces deltas every few tens of ms; gaps beyond the
+// cap are thinking/tool-execution pauses between bursts and must not
+// dilute the measured decode rate. (The old first-token-to-turn-end
+// window did exactly that — live speeds collapsed toward 0 tok/s while
+// tools ran — and a late-anchored first token could inflate the rate.)
+constexpr qint64 kGenerationGapCapMs = 1000;
+void noteGenerationDelta(qint64 &lastDeltaAt, qint64 &generationMs)
+{
+  const qint64 now = nowMs();
+  if (lastDeltaAt > 0) generationMs += qMin(now - lastDeltaAt, kGenerationGapCapMs);
+  lastDeltaAt = now;
+}
+
+} // namespace
 
 struct AgentLoop::PendingCompaction {
   QString sessionId;
@@ -1209,6 +1231,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     if (gated.isEmpty()) return;
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     // Bound streamed accumulation (all mirrors): past 1 MiB the text is
     // dropped instead of growing content/parts/UI copies without limit
     // (a spewing CLI resets the stall watchdog on every delta).
@@ -1247,6 +1270,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   });
   connect(client, &ChatClient::reasoningDelta, this, [this, turn](const QString &, const QString &delta) {
     if (turn->finalized) return;
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     if (turn->message.reasoning.size() < 1024 * 1024) {
       turn->message.reasoning += delta;
       turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
@@ -1535,6 +1559,7 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (gated.isEmpty()) return;
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     // Bound streamed accumulation (all mirrors): past 1 MiB the text is
     // dropped instead of growing content/parts/UI copies without limit
     // (a spewing CLI resets the stall watchdog on every delta).
@@ -1722,6 +1747,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (turn->finalized) return;
     const QString visible = withToolSeparator(turn->message, delta);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     // Bound streamed accumulation (all mirrors): past 1 MiB the text is
     // dropped instead of growing content/parts/UI copies without limit
     // (a spewing CLI resets the stall watchdog on every delta).
@@ -1760,6 +1786,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   });
   connect(agent, &AcpAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     if (turn->message.reasoning.size() < 1024 * 1024) {
       turn->message.reasoning += delta;
       turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
@@ -2010,6 +2037,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     if (gated.isEmpty()) return;
     const QString visible = withToolSeparator(turn->message, gated);
     if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     // Bound streamed accumulation (all mirrors): past 1 MiB the text is
     // dropped instead of growing content/parts/UI copies without limit
     // (a spewing CLI resets the stall watchdog on every delta).
@@ -2048,6 +2076,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   });
   connect(agent, &ExternalAgent::reasoningDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
+    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
     if (turn->message.reasoning.size() < 1024 * 1024) {
       turn->message.reasoning += delta;
       turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
@@ -3404,7 +3433,12 @@ void AgentLoop::finishTiming(const std::shared_ptr<Turn> &turn)
                      {QStringLiteral("durationMs"), double(qMax<qint64>(0, finishedAt - createdAt))}};
   if (turn->firstTokenAt > 0) {
     const qint64 ttft = qMax<qint64>(0, turn->firstTokenAt - createdAt);
-    const qint64 decode = qMax<qint64>(0, finishedAt - turn->firstTokenAt);
+    // Decode time = generation-active time (see noteGenerationDelta), not
+    // first-token-to-turn-end: the latter spans every tool run in an
+    // agent turn and made tok/s meaningless in both directions.
+    const qint64 decode = turn->generationMs > 0
+        ? turn->generationMs
+        : qMax<qint64>(0, finishedAt - turn->firstTokenAt);
     timing[QStringLiteral("ttftMs")] = double(ttft);
     timing[QStringLiteral("decodeMs")] = double(decode);
     const double outputTokens = turn->message.usage.value(QStringLiteral("outputTokens")).toDouble();

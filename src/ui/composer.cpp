@@ -258,14 +258,46 @@ QString formatStatsDuration(qint64 ms)
   return QStringLiteral("%1m %2s").arg(whole / 60).arg(whole % 60);
 }
 
+// Floating card shared by the access, model and stat popovers: elevated
+// glass surface (bgElevated fill + border + soft shadow), painted here so
+// every popover reads as the same frosted card instead of bare labels.
+class PopoverCard : public QWidget {
+public:
+  explicit PopoverCard(QWidget *parent = nullptr)
+      : QWidget(parent, Qt::FramelessWindowHint)
+  {
+    // Child of the top-level window (see SlashMenu): tool-window placement
+    // is compositor-controlled on Wayland and ignores move().
+    setAttribute(Qt::WA_StyledBackground, false);
+    auto *shadow = new QGraphicsDropShadowEffect(this);
+    shadow->setBlurRadius(24);
+    shadow->setOffset(0, 6);
+    shadow->setColor(QColor(0, 0, 0, 110));
+    setGraphicsEffect(shadow);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgElevated);
+    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+  }
+};
+
 // Anchored detail popover (.popover-title + .usage-detail-row rows).
 QWidget *showStatPopover(QWidget *anchor, const QString &title,
                          const QVector<QPair<QString, QString>> &rows)
 {
   QWidget *host = static_cast<QWidget *>(anchor->window());
   if (!host || host == anchor) host = anchor;
-  auto *pop = new QWidget(host, Qt::FramelessWindowHint);
-  pop->setAttribute(Qt::WA_TranslucentBackground);
+  // PopoverCard paints the elevated glass surface; a bare translucent
+  // widget here left the rows floating over the chat with no card.
+  auto *pop = new PopoverCard(host);
   auto *layout = new QVBoxLayout(pop);
   layout->setContentsMargins(4, 5, 4, 5);
   layout->setSpacing(0);
@@ -319,34 +351,6 @@ inline QPalette paletteWithColor(const QColor &color)
   return palette;
 }
 
-
-class PopoverCard : public QWidget {
-public:
-  explicit PopoverCard(QWidget *parent = nullptr)
-      : QWidget(parent, Qt::FramelessWindowHint)
-  {
-    // Child of the top-level window (see SlashMenu): tool-window placement
-    // is compositor-controlled on Wayland and ignores move().
-    setAttribute(Qt::WA_StyledBackground, false);
-    auto *shadow = new QGraphicsDropShadowEffect(this);
-    shadow->setBlurRadius(24);
-    shadow->setOffset(0, 6);
-    shadow->setColor(QColor(0, 0, 0, 110));
-    setGraphicsEffect(shadow);
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
-  }
-};
 
 class SlashMenu : public QWidget
 {
@@ -784,6 +788,16 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
 {
   repaintOnThemeChange(this);
   setAttribute(Qt::WA_Hover);
+  // Pre-warm the brand-icon raster cache at the picker rail/row size so
+  // the first picker open does not pay the SVG decode cost (~100s of ms
+  // measured cold). Static cache: later composers reuse this warm-up.
+  {
+    const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+    for (const char *brand : {"lazychat", "claude", "opencode", "antigravity"}) {
+      (void)brandIconPixmap(QString::fromLatin1(brand), 13, dpr,
+                            theme().textSecondary);
+    }
+  }
 
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(compact ? 12 : 13, compact ? 6 : 10, compact ? 10 : 13, compact ? 6 : 9);
@@ -2261,6 +2275,12 @@ void Composer::showModelPopover()
     auto renderReasoning = renderReasoningW.lock();
     if (!renderList || !renderReasoning)
       return;
+    // Bulk rebuild: with up to ~300 model rows, per-insert layout
+    // activation + painting dominated picker-open time. Disable the
+    // layout and painting for the whole rebuild; re-enabling the layout
+    // performs a single activation (and shows the new rows).
+    listHost->setUpdatesEnabled(false);
+    listLayout->setEnabled(false);
     while (listLayout->count() > 1) {
       QLayoutItem *item = listLayout->takeAt(0);
       if (QWidget *widget = item->widget()) widget->deleteLater();
@@ -2337,8 +2357,11 @@ void Composer::showModelPopover()
         if (group.id == QStringLiteral("claude")) iconName = QStringLiteral("claude");
         else if (group.id == QStringLiteral("opencode")) iconName = QStringLiteral("opencode");
         else if (group.id == QStringLiteral("antigravity")) iconName = QStringLiteral("antigravity");
-        else if (QRegularExpression(QStringLiteral("claude"), QRegularExpression::CaseInsensitiveOption).match(model).hasMatch()) iconName = QStringLiteral("claude");
-        else if (QRegularExpression(QStringLiteral("gpt|^o[1-9]|reason"), QRegularExpression::CaseInsensitiveOption).match(model).hasMatch()) iconName = QStringLiteral("openai");
+        else if (model.contains(QStringLiteral("claude"), Qt::CaseInsensitive)) iconName = QStringLiteral("claude");
+        else if (model.contains(QStringLiteral("gpt"), Qt::CaseInsensitive)
+                 || model.contains(QStringLiteral("reason"), Qt::CaseInsensitive)
+                 || (model.size() >= 2 && (model.at(0) == QLatin1Char('o') || model.at(0) == QLatin1Char('O'))
+                     && model.at(1) >= QLatin1Char('1') && model.at(1) <= QLatin1Char('9'))) iconName = QStringLiteral("openai");
         auto *icon = new QLabel(row);
         if (group.id == QStringLiteral("website")) {
           icon->setPixmap(brandIconPixmap(QStringLiteral("lazychat"), 13, devicePixelRatioF(),
@@ -2389,6 +2412,8 @@ void Composer::showModelPopover()
       empty->setAlignment(Qt::AlignCenter);
       listLayout->insertWidget(listLayout->count() - 1, empty);
     }
+    listLayout->setEnabled(true);
+    listHost->setUpdatesEnabled(true);
   };
 
   *renderReasoning = [this, levelsLayout, levelsHost, sideModel,
@@ -2398,6 +2423,8 @@ void Composer::showModelPopover()
       return;
     const QString &selected = pickerSelected_;
     sideModel->setText(selected.mid(selected.indexOf(QLatin1Char(':')) + 1));
+    levelsHost->setUpdatesEnabled(false);
+    levelsLayout->setEnabled(false);
     while (levelsLayout->count() > 0) {
       QLayoutItem *item = levelsLayout->takeAt(0);
       if (QWidget *widget = item->widget()) widget->deleteLater();
@@ -2433,6 +2460,8 @@ void Composer::showModelPopover()
       button->show(); // created after the popover showed: starts hidden otherwise
       levelsLayout->addWidget(button);
     }
+    levelsLayout->setEnabled(true);
+    levelsHost->setUpdatesEnabled(true);
   };
 
   for (auto it = railButtons.constBegin(); it != railButtons.constEnd(); ++it) {

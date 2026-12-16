@@ -724,6 +724,16 @@ QPixmap brandIconPixmap(const QString &name, int size, qreal devicePixelRatio,
     return iconPixmap(name, size, tintForBlack, devicePixelRatio);
 
   const int px = qMax(1, qRound(size * devicePixelRatio));
+  // Cache: the model picker rasterizes the same brand mark for every row
+  // on every open; decoding + scaling + tinting the SVG per row cost
+  // ~ms each and dominated picker-open time. One entry per
+  // (resource, pixel size, tint, dpr); cleared wholesale past 256.
+  static QHash<QString, QPixmap> brandCache;
+  const QString cacheKey = resource + QLatin1Char('#') + QString::number(px) + QLatin1Char('#')
+      + QString::number(tintForBlack.rgba(), 16) + QLatin1Char('#')
+      + QString::number(qRound(devicePixelRatio * 100));
+  if (const auto it = brandCache.constFind(cacheKey); it != brandCache.constEnd())
+    return it.value();
   QImage image(resource);
   if (image.isNull()) {
     return iconPixmap(name == QStringLiteral("lazychat") ? QStringLiteral("code") : name, size,
@@ -747,6 +757,8 @@ QPixmap brandIconPixmap(const QString &name, int size, qreal devicePixelRatio,
   QPixmap pixmap = QPixmap::fromImage(
       image.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation));
   pixmap.setDevicePixelRatio(devicePixelRatio);
+  if (brandCache.size() > 256) brandCache.clear();
+  brandCache.insert(cacheKey, pixmap);
   return pixmap;
 }
 

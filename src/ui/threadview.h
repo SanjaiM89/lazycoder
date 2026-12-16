@@ -24,6 +24,10 @@ struct LiveStream {
   qint64 startedAt = 0;
   qint64 outputChars = 0;
   qint64 firstDeltaAt = 0;
+  // Generation-active time for the live tok/s pill (delta gaps capped at
+  // 1s, mirroring AgentLoop's clock): tool pauses must not dilute it.
+  qint64 lastDeltaAt = 0;
+  qint64 generationMs = 0;
 };
 
 class ThreadView : public QWidget {

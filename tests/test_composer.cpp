@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QElapsedTimer>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
 #include <QVBoxLayout>
@@ -126,6 +127,72 @@ private slots:
     // Popover is deleteLater'd: assert via the live tree, never the freed
     // `search` pointer.
     QTRY_VERIFY(composer.findChild<QLineEdit *>() == nullptr);
+  }
+
+  void modelPickerOpenIsFast()
+  {
+    // Perf regression guard: opening the picker with a full-size catalog
+    // (143 endpoint + 80 OpenCode + 80 Antigravity models) must stay well
+    // under a human-perceptible hitch. Times the cold (first) and warm
+    // (second) open; both printed for the record.
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setEngineState(QStringLiteral("opencode"),
+                            QStringLiteral("opencode/muse-ember-1.1-free"),
+                            {QStringLiteral("muse-ember-1.1-free")}, QString(),
+                            QStringLiteral("opencode/muse-ember-1.1-free"), QString(), false,
+                            QStringLiteral("max"));
+    QStringList endpoint;
+    for (int i = 0; i < 143; ++i)
+      endpoint.append(QStringLiteral("provider/model-%1").arg(i));
+    composer.addEndpointModels(endpoint);
+    QStringList detected;
+    for (int i = 0; i < 80; ++i)
+      detected.append(QStringLiteral("opencode/model-%1").arg(i));
+    composer.setDetectedModels(QStringLiteral("opencode"), detected);
+    QStringList anti;
+    for (int i = 0; i < 80; ++i)
+      anti.append(QStringLiteral("antigravity/model-%1").arg(i));
+    composer.setDetectedModels(QStringLiteral("antigravity"), anti);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    bool layoutOk = true;
+    const auto timedOpen = [&composer, &layoutOk]() -> qint64 {
+      QElapsedTimer timer;
+      timer.start();
+      composer.showModelPopover();
+      const qint64 elapsed = timer.elapsed();
+      // Layout-batching sanity: the card must reach its fixed width and
+      // the last model row must be laid out visible (not squeezed away).
+      QWidget *card = nullptr;
+      for (QWidget *w : composer.findChildren<QWidget *>()) {
+        if (w != &composer && w->windowFlags().testFlag(Qt::FramelessWindowHint) && w->width() > 400)
+          card = w;
+      }
+      if (card == nullptr) layoutOk = false;
+      bool sawLastRow = false;
+      if (card != nullptr) {
+        for (const QLabel *label : card->findChildren<QLabel *>()) {
+          if (label->text() == QStringLiteral("antigravity/model-79") && label->isVisible())
+            sawLastRow = true;
+        }
+      }
+      if (!sawLastRow) layoutOk = false;
+      // Close via Escape on the top-level window (the composer's event
+      // filter routes it to hidePopovers), then drain the deleteLater
+      // queue so the next open starts from a clean state.
+      QCoreApplication::postEvent(composer.window(),
+                                  new QKeyEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier));
+      QCoreApplication::processEvents();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      return elapsed;
+    };
+    const qint64 coldMs = timedOpen();
+    const qint64 warmMs = timedOpen();
+    QVERIFY2(layoutOk, "picker card collapsed or last row invisible after batched rebuild");
+    qDebug() << "model picker open: cold" << coldMs << "ms, warm" << warmMs << "ms";
+    QVERIFY2(warmMs < 250, qPrintable(QStringLiteral("warm picker open took %1 ms").arg(warmMs)));
   }
 
   void slashMenuSitsAboveComposer()
