@@ -204,7 +204,7 @@ bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey)
   form->setSpacing(8);
   form->setLabelAlignment(Qt::AlignLeft);
   auto *endpoint = new QLineEdit(settings.baseUrl, &dialog);
-  endpoint->setPlaceholderText(QStringLiteral("https://api.openai.com/v1"));
+  endpoint->setPlaceholderText(QStringLiteral("https://chat.lazyconverter.space/v1"));
   auto *model = new QLineEdit(settings.model, &dialog);
   model->setPlaceholderText(QStringLiteral("gpt-4o-mini"));
   auto *key = new QLineEdit(apiKey ? *apiKey : QString(), &dialog);

@@ -3988,9 +3988,7 @@ void MainWindow::refreshHome()
   const QString modelName = sessionModelFor(settings_);
   const QString label = cli ? QStringLiteral("External agent CLI")
                             : (modelName.isEmpty() ? QStringLiteral("Configure a model") : modelName);
-  const bool connected = externalEngine || !apiKey_.isEmpty()
-      || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
-      || settings_.baseUrl.contains(QStringLiteral("localhost"));
+  const bool connected = externalEngine || endpointReady();
   home_->setModel(label, connected);
   if (home_->composer()) {
     home_->composer()->setSendKey(settings_.sendKey);
@@ -4059,9 +4057,7 @@ void MainWindow::refreshTask()
                                 settings_.permissionCommands);
   const QString taskModel = sessionModelFor(settings_);
   taskComposer_->setModelLabel(taskModel.isEmpty() ? QStringLiteral("No model") : taskModel,
-                               !apiKey_.isEmpty()
-                                   || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
-                                   || settings_.baseUrl.contains(QStringLiteral("localhost")));
+                               endpointReady());
   updateGoalBar();
   updateTodoPanel();
   presentNextQuestion();
@@ -4184,7 +4180,7 @@ void MainWindow::refreshStatus()
 
   // app.js engineDisplay.
   QString connectionLabel = QStringLiteral("Local");
-  bool connected = !apiKey_.isEmpty();
+  bool connected = endpointReady();
   if (settings_.agentEngine == QStringLiteral("claude")) {
     connectionLabel = QStringLiteral("Claude");
     connected = true;
@@ -4928,10 +4924,18 @@ QString MainWindow::endpointApiKey() const
   // not hold — the loopback sign-in token lives in the vault instead.
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
       || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
-    const QString token = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
-    if (!token.isEmpty()) return token;
+    // Proxy endpoints accept only the signed-in token — never a typed
+    // API key. Empty when signed out (requests then fail auth upstream).
+    return SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
   }
   return apiKey_;
+}
+
+bool MainWindow::endpointReady() const
+{
+  if (!endpointApiKey().isEmpty()) return true;
+  return settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
+      || settings_.baseUrl.contains(QStringLiteral("localhost"));
 }
 
 ModelConfig MainWindow::modelConfig() const
@@ -4977,9 +4981,7 @@ bool MainWindow::ensureModelReady()
     showSettingsTab(QStringLiteral("engines"));
     return false;
   }
-  const bool local = settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
-      || settings_.baseUrl.contains(QStringLiteral("localhost"));
-  if (!apiKey_.isEmpty() || local) return true;
+  if (endpointReady()) return true;
   toast(QStringLiteral("Connect a model endpoint in Settings → Models"), false);
   showSettings();
   return false;
@@ -5159,8 +5161,7 @@ void MainWindow::openBtwPane(const QString &parentSessionId, const QString &firs
     sideComposer_->setMode(QStringLiteral("ask"));
     const QString model = sessionModelFor(settings_);
     sideComposer_->setModelLabel(model.isEmpty() ? QStringLiteral("No model") : model,
-                                 !apiKey_.isEmpty() || settings_.baseUrl.contains(QStringLiteral("127.0.0.1"))
-                                     || settings_.baseUrl.contains(QStringLiteral("localhost")));
+                                 endpointReady());
   }
   refreshBtwPane();
   updateBtwComposerState();
