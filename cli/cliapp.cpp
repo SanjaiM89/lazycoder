@@ -955,6 +955,47 @@ QStringList CliApp::slashCommands()
   };
 }
 
+TrailingSlashCommand CliApp::splitTrailingSlashCommand(const QString &text)
+{
+  TrailingSlashCommand out;
+  const QString trimmed = text.trimmed();
+  const int lastNl = trimmed.lastIndexOf(QLatin1Char('\n'));
+  if (lastNl <= 0) return out; // empty or single-line (the leading-slash path owns it)
+
+  const QStringList lines = trimmed.split(QLatin1Char('\n'));
+  // A command-looking line inside an unclosed ``` fence is draft content.
+  bool inFence = false;
+  for (int i = 0; i + 1 < lines.size(); ++i) {
+    if (lines.at(i).trimmed().startsWith(QStringLiteral("```"))) inFence = !inFence;
+  }
+  if (inFence) return out;
+
+  const QString tail = lines.last().trimmed();
+  if (!tail.startsWith(QLatin1Char('/'))) return out;
+  int end = 0;
+  while (end < tail.size() && !tail.at(end).isSpace()) ++end;
+  const QString token = tail.left(end);
+
+  QString command;
+  for (const QString &known : slashCommands()) {
+    if (known.compare(token, Qt::CaseInsensitive) == 0) {
+      command = known;
+      break;
+    }
+  }
+  if (command.isEmpty() && token.startsWith(QStringLiteral("/skill:"), Qt::CaseInsensitive)
+      && token.size() > 7) {
+    command = QStringLiteral("/skill:") + token.mid(7);
+  }
+  if (command.isEmpty()) return out;
+
+  out.found = true;
+  out.body = trimmed.left(lastNl).trimmed();
+  out.command = command;
+  out.argument = tail.mid(end).trimmed();
+  return out;
+}
+
 QString CliApp::slashHelpText()
 {
   return QStringLiteral(

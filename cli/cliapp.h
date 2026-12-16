@@ -57,6 +57,15 @@ struct SlashOutcome {
   QString submitMode; // empty = current session mode
 };
 
+// A known slash command alone on the last line of a multi-line draft:
+// the draft text before it plus the command to dispatch for that line.
+struct TrailingSlashCommand {
+  bool found = false;
+  QString body; // text before the command line, trimmed
+  QString command; // canonical command token (e.g. "/exit", "/skill:<name>")
+  QString argument; // remainder of the command line, trimmed
+};
+
 struct MentionExpansion {
   QString content;
   QJsonArray attachments;
@@ -116,6 +125,11 @@ public:
   // Slash commands. Front-ends pass the raw command line (starting with '/')
   // and act on the outcome (open a picker, show help, exit, submit, ...).
   SlashOutcome dispatchSlash(const QString &command, const QString &argument);
+  // If `text` is multi-line and its last line is a known slash command
+  // (outside any ``` fence), split it out so the front-end can send the
+  // preceding lines and then dispatch the command — a trailing "/exit"
+  // leaves instead of being sent to the model as chat text.
+  static TrailingSlashCommand splitTrailingSlashCommand(const QString &text);
   static QStringList slashCommands();
   static QString slashHelpText();
 
