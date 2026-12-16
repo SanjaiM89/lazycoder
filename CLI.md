@@ -95,7 +95,10 @@ policy as the desktop composer.
 /usage /tools /mcp /doctor /login /logout /permissions /theme /files
 /settings /review /retry /pin /rename /skill:<name> /exit` — see `/help`
 in-app for details. `/review [staged|branch|commit]` runs a read-only
-review turn in Ask mode, like the GUI.
+review turn in Ask mode, like the GUI. In the TUI, a known slash command
+alone on the last line of a multi-line draft runs after the preceding
+lines are sent, so a draft ending in `/exit` leaves instead of sending
+`/exit` to the model as chat text.
 
 `@path` mentions attach workspace files: text files are inlined (200 KiB
 cap) and images are sent as attachments, mirroring the desktop composer.
