@@ -79,6 +79,9 @@ private:
   QVector<Line> renderSlashMenuLines(int width);
   QVector<Line> renderPickerLines(int width, int rows, int *cursorCol);
   QVector<Line> renderHelpLines(int width, int rows);
+  // Animated brand splash shown for the first ~850ms of a TUI run
+  // (diamond pulse + typewriter name + shimmer line).
+  void renderIntro(qint64 now, int cols, int rows);
   QVector<Line> markdownLines(const QString &text, int width) const;
   Line toolHeaderLine(const TranscriptBlock &block, qint64 now) const;
   QString toolArgsSummary(const ToolCall &call) const;
@@ -169,6 +172,7 @@ private:
   QSize prevSize_;
   bool started_ = false;
   bool finished_ = false;
+  qint64 introEndMs_ = 0;
   int exitCode_ = 0;
 
   QStringList skillsCache_;
