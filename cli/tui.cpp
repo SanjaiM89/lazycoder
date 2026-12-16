@@ -1170,14 +1170,27 @@ void CliTui::renderNow()
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
 
   // Claude Code-style layout: no persistent header. The thread owns the
-  // screen; model/effort/context live in the footer right, the spinner
-  // runs in-flow above the prompt, and the input is a ❯ prompt with a
-  // bottom border only.
+  // screen; model/effort/context live in the footer right and the
+  // spinner runs in-flow above the prompt. The composer itself is a full
+  // rounded rectangle (like the desktop app) that grows with
+  // Shift+Enter lines instead of scrolling away.
   QVector<Line> frame;
 
   // Composer geometry first (thread height depends on it).
-  const EditorLayout layout = layoutEditor(avail - 3);
-  const int composerRows = int(layout.lines.size()) + 1; // lines + bottom border
+  const int boxW = qMax(3, avail - 1);
+  const EditorLayout layout = layoutEditor(boxW - 5);
+  constexpr int kMaxEditorRows = 10;
+  const int editorTotalRows = qMax(1, int(layout.lines.size()));
+  int editorWindowStart = 0;
+  if (editorTotalRows > kMaxEditorRows) {
+    editorWindowStart =
+        qBound(0, layout.cursorLine - kMaxEditorRows + 1, editorTotalRows - kMaxEditorRows);
+    if (layout.cursorLine < editorWindowStart) editorWindowStart = layout.cursorLine;
+    if (layout.cursorLine >= editorWindowStart + kMaxEditorRows)
+      editorWindowStart = layout.cursorLine - kMaxEditorRows + 1;
+  }
+  const int editorVisibleRows = qMin(kMaxEditorRows, editorTotalRows);
+  const int composerRows = editorVisibleRows + 2; // lines + top/bottom borders
   const bool showSlashMenu = overlay_ == Overlay::None && !app_->hasPendingApproval()
       && !app_->hasPendingPlan() && !app_->hasPendingQuestion() && !slashMatches().isEmpty()
       && !editor_.contains(QLatin1Char('\n'));
@@ -1287,32 +1300,88 @@ void CliTui::renderNow()
   // Pending panel (above composer)
   frame += pendingLines;
 
-  // Composer (Claude Code style): ❯ prompt char, no side/top borders,
-  // rounded bottom border only. Prompt dims while a turn runs.
+  // Composer: full rounded rectangle (like the desktop app), ❯ prompt
+  // char on the first line, live markdown styling while typing (code
+  // spans, **bold**, # headings). Grows with Shift+Enter up to
+  // kMaxEditorRows, then windows around the cursor.
   const int composerTopRow = int(frame.size());
   {
-    const QStringList &editorLines = layout.lines.isEmpty()
+    const auto styledEditorLine = [&](const QString &lineText, bool heading) {
+      Line line;
+      if (heading) {
+        line.append(Seg{lineText, sgrFor(ST_HEADING)});
+        return line;
+      }
+      QString pending;
+      const auto flushPending = [&]() {
+        if (!pending.isEmpty()) {
+          line.append(Seg{pending, sgrFor(ST_TEXT)});
+          pending.clear();
+        }
+      };
+      int i = 0;
+      while (i < lineText.size()) {
+        const QChar ch = lineText.at(i);
+        if (ch == QLatin1Char('`')) {
+          const int end = lineText.indexOf(QLatin1Char('`'), i + 1);
+          if (end > i) {
+            flushPending();
+            line.append(Seg{lineText.mid(i, end - i + 1), sgrFor(ST_CODE)});
+            i = end + 1;
+            continue;
+          }
+        } else if (ch == QLatin1Char('*') && i + 1 < lineText.size()
+                   && lineText.at(i + 1) == QLatin1Char('*')) {
+          const int end = lineText.indexOf(QStringLiteral("**"), i + 2);
+          const int after = lineText.indexOf(QLatin1Char('*'), i + 2);
+          if (end > i + 1 && after == end) {
+            flushPending();
+            line.append(Seg{lineText.mid(i, end - i + 2), sgrFor(ST_BOLD)});
+            i = end + 2;
+            continue;
+          }
+        }
+        pending += ch;
+        ++i;
+      }
+      flushPending();
+      return line;
+    };
+
+    Line top;
+    top.append(Seg{QStringLiteral(" ╭") + QString(qMax(0, boxW - 2), QChar(0x2500))
+                       + QChar(0x256e),
+                   sgrFor(ST_TERTIARY)});
+    frame.append(top);
+    const QStringList &allEditorLines = layout.lines.isEmpty()
         ? QStringList{QString()}
         : layout.lines;
-    for (int i = 0; i < editorLines.size(); ++i) {
+    for (int vi = 0; vi < editorVisibleRows; ++vi) {
+      const int i = editorWindowStart + vi;
       Line line;
-      line.append(Seg{QStringLiteral(" "), QString()});
-      if (i == 0) {
-        line.append(Seg{QStringLiteral("❯ "), sgrFor(overlay_ == Overlay::None && app_->isRunning()
-                                                          ? ST_TERTIARY
-                                                          : ST_PRIMARY)});
-      } else {
-        line.append(Seg{QStringLiteral("  "), QString()});
-      }
+      line.append(Seg{QStringLiteral(" │ "), sgrFor(ST_TERTIARY)});
+      line.append(Seg{vi == 0 && editorWindowStart == 0 ? QStringLiteral("❯ ")
+                                                        : QStringLiteral("  "),
+                      sgrFor(overlay_ == Overlay::None && app_->isRunning() ? ST_TERTIARY
+                                                                            : ST_PRIMARY)});
       if (editor_.isEmpty()) {
         line.append(Seg{QStringLiteral("Ask LazyCoder anything…  (/ for commands)"), sgrFor(ST_MUTED)});
       } else {
-        line.append(Seg{editorLines.at(i), sgrFor(ST_TEXT)});
+        const QString &lineText = allEditorLines.at(qMin(i, int(allEditorLines.size()) - 1));
+        const int charStart = i < layout.lineStarts.size() ? layout.lineStarts.at(i) : 0;
+        const bool logicalStart = charStart == 0
+            || (charStart < editor_.size() && editor_.at(charStart - 1) == QLatin1Char('\n'));
+        const bool heading = logicalStart && lineText.startsWith(QLatin1Char('#'));
+        line += styledEditorLine(lineText, heading);
       }
+      const int usedCells = lineWidth(line);
+      const int padTo = 1 + boxW - 1; // margin + box interior (excl. right border)
+      if (usedCells < padTo) line.append(Seg{QString(padTo - usedCells, QLatin1Char(' ')), QString()});
+      line.append(Seg{QStringLiteral("│"), sgrFor(ST_TERTIARY)});
       frame.append(line);
     }
     Line bottom;
-    bottom.append(Seg{QStringLiteral(" ╰") + QString(qMax(0, avail - 3), QChar(0x2500))
+    bottom.append(Seg{QStringLiteral(" ╰") + QString(qMax(0, boxW - 2), QChar(0x2500))
                           + QChar(0x256f),
                       sgrFor(ST_TERTIARY)});
     frame.append(bottom);
@@ -1403,9 +1472,9 @@ void CliTui::renderNow()
     cursorRow = threadRows + spinnerRows + slashRows + pendingCursorRow;
     cursorCol = pendingCursorCol;
   } else if (overlay_ == Overlay::None) {
-    cursorRow = composerTopRow + layout.cursorLine;
-    cursorCol = 3 + layout.cursorCol; // margin + "❯ "
-    if (editor_.isEmpty()) cursorCol = 3;
+    cursorRow = composerTopRow + 1 + (layout.cursorLine - editorWindowStart);
+    cursorCol = 5 + layout.cursorCol; // margin + "│ " + "❯ "
+    if (editor_.isEmpty()) cursorCol = 5;
   }
   if (cursorRow >= 0 && cursorRow < rows) {
     out += QStringLiteral("\x1b[%1;%2H\x1b[?25h").arg(cursorRow + 1).arg(qMax(1, cursorCol + 1));
@@ -2229,6 +2298,19 @@ void CliTui::submitEditor()
     const QString command = trimmed.left(end);
     const QString argument = trimmed.mid(end).trimmed();
     dispatchOutcome(app_->dispatchSlash(command, argument));
+    return;
+  }
+  // A known slash command alone on the last line of a multi-line draft
+  // (Shift+Enter lines or a paste, e.g. "...\n/exit") runs as a command
+  // instead of being sent to the model as chat text: send the preceding
+  // lines first, then dispatch it.
+  const TrailingSlashCommand trailing = CliApp::splitTrailingSlashCommand(trimmed);
+  if (trailing.found) {
+    if (!trailing.body.isEmpty()) {
+      const MentionExpansion expansion = app_->expandMentions(trailing.body);
+      (void)app_->submit(expansion.content, expansion.attachments);
+    }
+    dispatchOutcome(app_->dispatchSlash(trailing.command, trailing.argument));
     return;
   }
   const MentionExpansion expansion = app_->expandMentions(trimmed);

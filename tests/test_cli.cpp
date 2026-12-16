@@ -535,6 +535,42 @@ private slots:
     QVERIFY(!app.activeSession()->hasGoal);
   }
 
+  void splitsTrailingSlashCommand()
+  {
+    // The multi-line TUI draft ending in /exit: preceding lines are the
+    // message body, /exit is dispatched instead of sent to the model.
+    const TrailingSlashCommand exit = CliApp::splitTrailingSlashCommand(
+        QStringLiteral("**bold** and `code` here\nline one **bold**\nline two `code`\n"
+                       "# Heading line\n/exit"));
+    QVERIFY(exit.found);
+    QCOMPARE(exit.body, QStringLiteral("**bold** and `code` here\nline one **bold**\n"
+                                       "line two `code`\n# Heading line"));
+    QCOMPARE(exit.command, QStringLiteral("/exit"));
+    QCOMPARE(exit.argument, QString());
+
+    // Case-insensitive token canonicalizes; argument keeps the rest of the line.
+    const TrailingSlashCommand model = CliApp::splitTrailingSlashCommand(
+        QStringLiteral("draft\n  /MODEL Muse Ember 1.1  "));
+    QVERIFY(model.found);
+    QCOMPARE(model.body, QStringLiteral("draft"));
+    QCOMPARE(model.command, QStringLiteral("/model"));
+    QCOMPARE(model.argument, QStringLiteral("Muse Ember 1.1"));
+
+    const TrailingSlashCommand skill = CliApp::splitTrailingSlashCommand(
+        QStringLiteral("draft\n/skill:notes do the thing"));
+    QVERIFY(skill.found);
+    QCOMPARE(skill.command, QStringLiteral("/skill:notes"));
+    QCOMPARE(skill.argument, QStringLiteral("do the thing"));
+
+    // Not a trailing command: single line (leading-slash path owns it),
+    // plain last line, unknown slash token, and inside an unclosed fence.
+    QVERIFY(!CliApp::splitTrailingSlashCommand(QStringLiteral("/exit")).found);
+    QVERIFY(!CliApp::splitTrailingSlashCommand(QStringLiteral("one\ntwo")).found);
+    QVERIFY(!CliApp::splitTrailingSlashCommand(QStringLiteral("one\n/usr/bin/tool")).found);
+    QVERIFY(!CliApp::splitTrailingSlashCommand(QStringLiteral("one\n```\n/exit")).found);
+    QVERIFY(!CliApp::splitTrailingSlashCommand(QString()).found);
+  }
+
   void cliAppExpandsMentions()
   {
     QTemporaryDir workspace;
