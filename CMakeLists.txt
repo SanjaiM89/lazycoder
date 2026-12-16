@@ -114,12 +114,73 @@ if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 set_target_properties(lazycoder PROPERTIES OUTPUT_NAME lazycoder)
 
+# ------------------------------------------------------------- terminal CLI
+# lazycoder-cli: full-screen/plain terminal front-end over the same
+# lazycoder_cli_core (core+agent+platform sources, no Widgets) as the GUI.
+# It shares the profile (settings/conversations/vault) with the desktop app.
+option(LAZYCODER_BUILD_CLI "Build the LazyCoder terminal client (lazycoder-cli)" ON)
+if(LAZYCODER_BUILD_CLI)
+  set(_lazycoder_cli_core_sources "")
+  foreach(_lz_dir core agent platform)
+    file(GLOB _lz_glob CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${_lz_dir}/*.cpp)
+    list(APPEND _lazycoder_cli_core_sources ${_lz_glob})
+  endforeach()
+  # NOTE: src/core/theme.cpp stays in the CLI core because
+  # AppSettings::sanitize() calls Theme::names(). It includes <QApplication>,
+  # so the CLI core links Qt Widgets for that one shared file; the CLI itself
+  # runs on QCoreApplication and never calls the font/screen/widget helpers.
+  file(GLOB _lazycoder_cli_logic_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cli/*.cpp)
+  list(REMOVE_ITEM _lazycoder_cli_logic_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/cli/main.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cli/tui.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cli/plainfrontend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cli/terminal.cpp)
+  qt_add_library(lazycoder_cli_core STATIC ${_lazycoder_cli_core_sources} ${_lazycoder_cli_logic_sources})
+  target_include_directories(lazycoder_cli_core PUBLIC src cli)
+  target_link_libraries(lazycoder_cli_core PUBLIC
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql)
+  if(UNIX)
+    target_link_libraries(lazycoder_cli_core PUBLIC Qt6::DBus)
+  endif()
+  if(MSVC)
+    target_compile_options(lazycoder_cli_core PRIVATE /W4)
+  else()
+    target_compile_options(lazycoder_cli_core PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(lazycoder_cli_core PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
+  endif()
+  target_compile_definitions(lazycoder_cli_core PUBLIC
+    LAZYCODER_VERSION="${PROJECT_VERSION}"
+    QT_NO_CAST_FROM_ASCII
+  )
+
+  qt_add_executable(lazycoder-cli
+    cli/main.cpp
+    cli/tui.cpp
+    cli/plainfrontend.cpp
+    cli/terminal.cpp
+  )
+  target_link_libraries(lazycoder-cli PRIVATE lazycoder_cli_core)
+  if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(lazycoder-cli PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
+    target_link_options(lazycoder-cli PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
+  endif()
+  set_target_properties(lazycoder-cli PROPERTIES OUTPUT_NAME lazycoder-cli)
+endif()
+
 enable_testing()
 file(GLOB LAZYCODER_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
 foreach(test_source ${LAZYCODER_TEST_SOURCES})
   get_filename_component(test_name ${test_source} NAME_WE)
   qt_add_executable(${test_name} ${test_source})
-  target_link_libraries(${test_name} PRIVATE lazycoder_core Qt6::Test)
+  if(LAZYCODER_BUILD_CLI AND "${test_name}" MATCHES "^test_cli")
+    # CLI-core already contains the shared core/agent/platform sources;
+    # linking lazycoder_core too would duplicate every symbol.
+    target_link_libraries(${test_name} PRIVATE lazycoder_cli_core Qt6::Test)
+  else()
+    target_link_libraries(${test_name} PRIVATE lazycoder_core Qt6::Test)
+  endif()
   add_test(NAME ${test_name} COMMAND ${test_name})
   set_tests_properties(${test_name} PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LAZYCODER_USER_DATA=${CMAKE_CURRENT_BINARY_DIR}/test-data/${test_name}"
@@ -127,6 +188,9 @@ foreach(test_source ${LAZYCODER_TEST_SOURCES})
 endforeach()
 
 install(TARGETS lazycoder RUNTIME DESTINATION bin)
+if(LAZYCODER_BUILD_CLI)
+  install(TARGETS lazycoder-cli RUNTIME DESTINATION bin)
+endif()
 install(FILES resources/app.png DESTINATION share/icons/hicolor/512x512/apps RENAME lazycoder.png)
 install(FILES resources/app-icon.svg DESTINATION share/icons/hicolor/scalable/apps RENAME lazycoder.svg)
 install(FILES packaging/lazycoder.desktop DESTINATION share/applications)

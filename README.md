@@ -37,6 +37,13 @@ Run:
 ./build/lazycoder --workspace=/path/to/project
 ```
 
+Terminal client (same loop, engines, vault and sessions; see `CLI.md`):
+
+```bash
+./build/lazycoder-cli --workspace=/path/to/project   # full-screen TUI
+./build/lazycoder-cli -p "summarize this repo"       # one-shot print mode
+```
+
 Tests:
 
 ```bash
