@@ -260,6 +260,11 @@ void CliTui::start()
   // not wrap and shift every row below them (the old clipped-header /
   // stray-cursor alignment bugs). Restored in restoreTerminal().
   cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H"));
+  // xterm modifyOtherKeys level 1: the terminal reports Shift/Ctrl+Enter
+  // distinctly (CSI 27;mod;13~) instead of sending a bare CR that submits.
+  // Level 1 leaves plain keys (Esc, Ctrl+C, …) untouched. Terminals that
+  // don't support it ignore the sequence.
+  cliWriteStdout(QStringLiteral("\x1b[>4;1m"));
   lastSize_ = terminal_.screenSize();
 
 #ifndef Q_OS_WIN
@@ -358,7 +363,7 @@ void CliTui::restoreTerminal()
     if (started_) terminal_.leaveRaw();
     return;
   }
-  cliWriteStdout(QStringLiteral("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"));
+  cliWriteStdout(QStringLiteral("\x1b[>4;0m\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"));
   if (previousMessageHandler_ != nullptr) {
     qInstallMessageHandler(previousMessageHandler_);
     previousMessageHandler_ = nullptr;
@@ -2090,7 +2095,7 @@ void CliTui::editorKey(const KeyEvent &event)
   case Kind::Enter:
     if (event.control) {
       trySubmit();
-    } else if (event.shift) {
+    } else if (event.shift || event.alt) {
       insertText(QStringLiteral("\n"));
     } else if (app_->settings().sendKey == QStringLiteral("mod-enter")) {
       insertText(QStringLiteral("\n"));

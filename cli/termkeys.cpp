@@ -88,6 +88,17 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
         state_ = State::Ss3;
         continue;
       }
+      if (c == '\r') {
+        // ESC CR = Alt+Enter (some terminals send Shift+Enter this way);
+        // the editor treats Alt+Enter as a newline like Shift+Enter.
+        buffer_.remove(0, 1);
+        state_ = State::Ground;
+        KeyEvent event;
+        event.kind = KeyEvent::Kind::Enter;
+        event.alt = true;
+        events.append(event);
+        continue;
+      }
       // Alt + key: decode one character (possibly UTF-8) as modified input.
       const int len = utf8Length(c);
       if (len == 0) {
@@ -209,6 +220,16 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
         case 8: event.kind = KeyEvent::Kind::End; break;
         case 5: event.kind = KeyEvent::Kind::PageUp; break;
         case 6: event.kind = KeyEvent::Kind::PageDown; break;
+        case 27: {
+          // xterm modifyOtherKeys (enabled by the TUI): CSI 27;mod;code~
+          // reports keys whose modifier would otherwise be lost, e.g.
+          // Shift+Enter as 27;2;13~. Modifiers were parsed above.
+          const int keyCode = QString::fromLatin1(params).section(QLatin1Char(';'), 2, 2).toInt();
+          if (keyCode == 13) event.kind = KeyEvent::Kind::Enter;
+          else if (keyCode == 9) event.kind = KeyEvent::Kind::Tab;
+          else event.kind = KeyEvent::Kind::Unknown;
+          break;
+        }
         default: event.kind = KeyEvent::Kind::Unknown; break;
         }
         break;
