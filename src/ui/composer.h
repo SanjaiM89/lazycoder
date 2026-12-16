@@ -173,6 +173,11 @@ private:
   QHash<QString, QStringList> detectedModels_;
   QHash<QString, QStringList> providerEfforts_;
   QHash<QString, QStringList> endpointEfforts_;
+  // True once either effort catalog has landed. Model picks must not
+  // reset a chosen effort to Auto while the catalog is still in flight
+  // (effortsFor() is empty then, which used to wipe e.g. Max on the
+  // first picker open of a session).
+  bool effortsCatalogLoaded_ = false;
   std::shared_ptr<std::function<void()>> pickerRenderList_;
   std::shared_ptr<std::function<void()>> pickerRenderReasoning_;
   QVector<QPair<QString, QString>> pickerRows_;
