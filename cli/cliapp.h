@@ -76,6 +76,8 @@ class CliApp : public QObject {
 public:
   CliApp(const CliOptions &options, QObject *parent = nullptr);
   ~CliApp() override;
+  // Synchronous final save before an immediate process exit.
+  void flushForExit();
 
   // Load settings/store, wire the agent loop. Returns false with `error` set
   // when the workspace cannot be resolved; front-ends print it and exit.

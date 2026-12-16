@@ -376,14 +376,22 @@ void CliTui::restoreTerminal()
   }
   Logger::instance().setEchoToStderr(true);
   terminal_.leaveRaw();
+  // Clear what the terminal restores: on terminals that don't implement the
+  // alternate screen (or restore it late), the last TUI frame stayed visible
+  // with the shell prompt printed over it. `clear` is what users expect on
+  // quit, so erase the screen and park the cursor at the top.
+  cliWriteStdout(QStringLiteral("\x1b[2J\x1b[H"));
 }
 
 void CliTui::finish(int code)
 {
   if (finished_) return;
+  // Restore BEFORE marking finished: restoreTerminal() early-returns once
+  // finished_ is set, which left the alternate screen (and the whole TUI
+  // frame) on the terminal after quitting.
+  restoreTerminal();
   finished_ = true;
   exitCode_ = code;
-  restoreTerminal();
   QCoreApplication::exit(code);
 }
 
