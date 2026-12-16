@@ -218,8 +218,14 @@ void AppSettings::sanitize()
   }
   language = language.left(12);
   systemPrompt = systemPrompt.left(12000);
-  if (reasoningEffort != QStringLiteral("auto") && reasoningEffort != QStringLiteral("low")
-      && reasoningEffort != QStringLiteral("medium") && reasoningEffort != QStringLiteral("high")) {
+  // Provider-reported effort levels (models.dev / endpoint catalogs) go
+  // beyond low/medium/high: minimal, xhigh and max are offered by current
+  // models and must persist like the rest instead of resetting to auto.
+  reasoningEffort = reasoningEffort.trimmed().toLower();
+  if (reasoningEffort != QStringLiteral("auto") && reasoningEffort != QStringLiteral("minimal")
+      && reasoningEffort != QStringLiteral("low") && reasoningEffort != QStringLiteral("medium")
+      && reasoningEffort != QStringLiteral("high") && reasoningEffort != QStringLiteral("xhigh")
+      && reasoningEffort != QStringLiteral("max")) {
     reasoningEffort = QStringLiteral("auto");
   }
   maxGoalRounds = qBound(1, maxGoalRounds, 100000);
