@@ -195,6 +195,40 @@ private slots:
     QVERIFY2(warmMs < 250, qPrintable(QStringLiteral("warm picker open took %1 ms").arg(warmMs)));
   }
 
+  void modelPickKeepsEffortUntilCatalogLoads()
+  {
+    // Regression: picking a model row before the async effort catalog
+    // lands made effortsFor() empty, and the pick handler reset a valid
+    // Max effort to Auto (chip lost "· Max", settings saved Auto).
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setEngineState(QStringLiteral("opencode"),
+                            QStringLiteral("opencode/muse-ember-1.1-free"),
+                            {}, QString(), QStringLiteral("opencode/muse-ember-1.1-free"),
+                            QString(), false, QStringLiteral("max"));
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    composer.showModelPopover();
+
+    auto *search = composer.findChild<QLineEdit *>();
+    QVERIFY(search != nullptr);
+    QSignalSpy effort(&composer, &Composer::reasoningChanged);
+    // Ctrl+1 picks Muse Ember 1.1 (first LazyChat row) with no catalog
+    // loaded yet: Max must survive.
+    QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
+    QTRY_VERIFY(effort.count() == 0);
+
+    // Catalog lands reporting only low/high for this model: the NEXT
+    // pick now legitimately resets Max -> Auto.
+    composer.setProviderEfforts(
+        {{QStringLiteral("opencode/muse-ember-1.1-free"),
+          {QStringLiteral("low"), QStringLiteral("high")}}});
+    QCOMPARE(effort.count(), 0);
+    QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
+    QTRY_VERIFY(effort.count() >= 1);
+    QCOMPARE(effort.first().at(0).toString(), QStringLiteral("auto"));
+  }
+
   void slashMenuSitsAboveComposer()
   {
     // Regression: the slash menu must float above the composer card, never
