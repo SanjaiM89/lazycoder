@@ -45,8 +45,7 @@ if(Qt6WebEngineWidgets_FOUND)
   set(LAZYCODER_WEBENGINE_FOUND ON)
 endif()
 
-# Sources are globbed while the rewrite grows; the final tree is reviewed and
-# pinned to an explicit list in BUILD.md.
+# Sources are globbed (CONFIGURE_DEPENDS picks up new files automatically).
 file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/*.cpp
