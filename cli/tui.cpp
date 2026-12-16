@@ -170,7 +170,7 @@ CliTui::Palette CliTui::palette() const
     p.danger = QStringLiteral("#fb7185");
     p.success = QStringLiteral("#34d399");
     p.warning = QStringLiteral("#fbbf24");
-    p.codeBg = QStringLiteral("#141519");
+    p.codeBg = QStringLiteral("#23242c");
   }
   return p;
 }
@@ -194,11 +194,17 @@ QString CliTui::sgrFor(int style) const
   case ST_DANGER: fg = p.danger; bold = true; break;
   case ST_SUCCESS: fg = p.success; break;
   case ST_WARNING: fg = p.warning; break;
-  case ST_CODE: fg = p.accent; bg = p.codeBg; break;
-  case ST_HEADING: fg = p.primary; bold = true; break;
+  // Neutral code/headings: violet is reserved for tiny accents (prompt,
+  // spinner, selection marker) so code-heavy replies don't drown in it.
+  case ST_CODE: fg = p.secondary; bg = p.codeBg; break;
+  case ST_HEADING: fg = p.text; bold = true; break;
   case ST_BOLD: fg = p.text; bold = true; break;
   case ST_USER: fg = p.text; bold = true; break;
-  case ST_SELECTED: fg = QStringLiteral("#ffffff"); bg = p.primary; bold = true; break;
+  case ST_SELECTED:
+    fg = p.text;
+    bg = p.light ? QStringLiteral("#e7e2f8") : QStringLiteral("#2e2a3f");
+    bold = true;
+    break;
   case ST_ITALIC_DIM: fg = p.tertiary; italic = true; break;
   default: return QString();
   }
@@ -546,7 +552,7 @@ QVector<CliLine> CliTui::markdownLines(const QString &text, int width) const
           const int endParen = raw.indexOf(QLatin1Char(')'), close + 2);
           if (endParen > close) {
             flushPending();
-            segments.append(Seg{raw.mid(i + 1, close - i - 1), sgrFor(ST_ACCENT)});
+            segments.append(Seg{raw.mid(i + 1, close - i - 1), sgrFor(ST_TEXT)});
             const QString url = raw.mid(close + 2, endParen - close - 2);
             segments.append(Seg{QStringLiteral(" (%1)").arg(url), sgrFor(ST_TERTIARY)});
             i = endParen + 1;
