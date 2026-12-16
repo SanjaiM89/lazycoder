@@ -11,6 +11,9 @@
 #include "tui.h"
 
 #include <QCoreApplication>
+#include <QProcess>
+
+#include <cstdlib>
 
 #include <csignal>
 #include <cstdio>
@@ -162,5 +165,16 @@ int main(int argc, char *argv[])
   }
 
   const int code = app.exec();
-  return qMax(code, 0);
+  // Fast shutdown: after the loop exits, Qt's network/process internals can
+  // spend several seconds joining watcher threads (5s poll timeouts) while
+  // the terminal is already restored and interactive. Flush what matters
+  // explicitly, stop leftover children, then leave immediately.
+  cliApp.flushForExit();
+  for (QProcess *process : app.findChildren<QProcess *>()) {
+    if (process->state() != QProcess::NotRunning) {
+      process->kill();
+      process->waitForFinished(200);
+    }
+  }
+  std::_Exit(qMax(code, 0));
 }
