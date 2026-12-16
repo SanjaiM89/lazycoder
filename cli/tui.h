@@ -109,6 +109,12 @@ private:
     int cursorCol = 0; // cells
   };
   EditorLayout layoutEditor(int width) const;
+  // Composer windowing: the box shows at most kMaxEditorRows lines.
+  // editorScroll_ < 0 follows the cursor; scrolling keys detach it so
+  // earlier lines stay readable, and any edit re-attaches.
+  static constexpr int kMaxEditorRows = 10;
+  int editorVisualLines() const;
+  void scrollEditorBy(int delta);
   void insertText(const QString &text);
   void deleteWordBack();
   void deleteWordForward();
@@ -130,6 +136,7 @@ private:
 
   QString editor_;
   int cursor_ = 0;
+  int editorScroll_ = -1; // first visible editor line; -1 = follow cursor
   QStringList history_;
   int historyIndex_ = -1;
   QString historyDraft_;

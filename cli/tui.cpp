@@ -1267,15 +1267,20 @@ void CliTui::renderNow()
   // Composer geometry first (thread height depends on it).
   const int boxW = qMax(3, avail - 1);
   const EditorLayout layout = layoutEditor(boxW - 5);
-  constexpr int kMaxEditorRows = 10;
   const int editorTotalRows = qMax(1, int(layout.lines.size()));
   int editorWindowStart = 0;
   if (editorTotalRows > kMaxEditorRows) {
-    editorWindowStart =
-        qBound(0, layout.cursorLine - kMaxEditorRows + 1, editorTotalRows - kMaxEditorRows);
-    if (layout.cursorLine < editorWindowStart) editorWindowStart = layout.cursorLine;
-    if (layout.cursorLine >= editorWindowStart + kMaxEditorRows)
-      editorWindowStart = layout.cursorLine - kMaxEditorRows + 1;
+    const int maxStart = editorTotalRows - kMaxEditorRows;
+    if (editorScroll_ >= 0) {
+      // User scrolled: keep the detached window (clamped to the document).
+      editorWindowStart = qBound(0, editorScroll_, maxStart);
+    } else {
+      // Follow the cursor.
+      editorWindowStart = qBound(0, layout.cursorLine - kMaxEditorRows + 1, maxStart);
+      if (layout.cursorLine < editorWindowStart) editorWindowStart = layout.cursorLine;
+      if (layout.cursorLine >= editorWindowStart + kMaxEditorRows)
+        editorWindowStart = layout.cursorLine - kMaxEditorRows + 1;
+    }
   }
   const int editorVisibleRows = qMin(kMaxEditorRows, editorTotalRows);
   const int composerRows = editorVisibleRows + 2; // lines + top/bottom borders
@@ -1437,9 +1442,19 @@ void CliTui::renderNow()
     };
 
     Line top;
-    top.append(Seg{QStringLiteral(" ╭") + QString(qMax(0, boxW - 2), QChar(0x2500))
-                       + QChar(0x256e),
-                   sgrFor(ST_TERTIARY)});
+    {
+      // ╭────╮ with hidden-line markers: ▲N above, ▼N below.
+      const int hiddenAbove = editorWindowStart;
+      const int hiddenBelow = editorTotalRows - (editorWindowStart + editorVisibleRows);
+      QString above = hiddenAbove > 0 ? QStringLiteral(" ▲%1").arg(hiddenAbove) : QString();
+      QString below = hiddenBelow > 0 ? QStringLiteral("▼%1 ").arg(hiddenBelow) : QString();
+      const int used = 2 + cliTextWidth(above) + cliTextWidth(below);
+      top.append(Seg{QStringLiteral(" ╭"), sgrFor(ST_TERTIARY)});
+      if (!above.isEmpty()) top.append(Seg{above, sgrFor(ST_PRIMARY)});
+      top.append(Seg{QString(qMax(0, boxW - used), QChar(0x2500)), sgrFor(ST_TERTIARY)});
+      if (!below.isEmpty()) top.append(Seg{below, sgrFor(ST_PRIMARY)});
+      top.append(Seg{QString(QChar(0x256e)), sgrFor(ST_TERTIARY)});
+    }
     frame.append(top);
     const QStringList &allEditorLines = layout.lines.isEmpty()
         ? QStringList{QString()}
@@ -2134,6 +2149,30 @@ QStringList CliTui::slashMatches() const
   return matches;
 }
 
+int CliTui::editorVisualLines() const
+{
+  const int cols = qMax(20, terminal_.screenSize().width());
+  const int boxW = qMax(3, qMax(10, cols - 1) - 1);
+  return qMax(1, int(layoutEditor(boxW - 5).lines.size()));
+}
+
+void CliTui::scrollEditorBy(int delta)
+{
+  const int total = editorVisualLines();
+  const int maxStart = qMax(0, total - kMaxEditorRows);
+  if (maxStart == 0) return;
+  int start = editorScroll_;
+  if (start < 0) {
+    // Detach from the cursor where the follow window currently is.
+    const int cols = qMax(20, terminal_.screenSize().width());
+    const EditorLayout layout = layoutEditor(qMax(3, cols - 6) - 3);
+    start = qBound(0, layout.cursorLine - kMaxEditorRows + 1, maxStart);
+    if (layout.cursorLine < start) start = layout.cursorLine;
+  }
+  editorScroll_ = qBound(0, start + delta, maxStart);
+  dirty_ = true;
+}
+
 void CliTui::editorKey(const KeyEvent &event)
 {
   using Kind = KeyEvent::Kind;
@@ -2148,6 +2187,26 @@ void CliTui::editorKey(const KeyEvent &event)
     }
     submitEditor();
   };
+
+  // Any edit or cursor move re-attaches the composer window to the cursor
+  // (scrolling keys are not listed, so a scrolled-up draft stays readable).
+  switch (event.kind) {
+  case Kind::Char:
+  case Kind::Backspace:
+  case Kind::Delete:
+  case Kind::Left:
+  case Kind::Right:
+  case Kind::Up:
+  case Kind::Down:
+  case Kind::Home:
+  case Kind::End:
+  case Kind::Enter:
+  case Kind::Paste:
+    editorScroll_ = -1;
+    break;
+  default:
+    break;
+  }
 
   switch (event.kind) {
   case Kind::Char:
@@ -2341,21 +2400,39 @@ void CliTui::editorKey(const KeyEvent &event)
     }
     return;
   case Kind::PageUp:
+    // A draft taller than the composer window scrolls the input first;
+    // otherwise PgUp scrolls the thread (as the hint line says).
+    if (editorVisualLines() > kMaxEditorRows) {
+      scrollEditorBy(-(kMaxEditorRows - 1));
+      return;
+    }
     pinned_ = false;
     scrollFromBottom_ += qMax(4, terminal_.screenSize().height() * 3 / 4);
     dirty_ = true;
     return;
   case Kind::PageDown:
+    if (editorVisualLines() > kMaxEditorRows) {
+      scrollEditorBy(kMaxEditorRows - 1);
+      return;
+    }
     scrollFromBottom_ = qMax(0, scrollFromBottom_ - qMax(4, terminal_.screenSize().height() * 3 / 4));
     if (scrollFromBottom_ == 0) pinned_ = true;
     dirty_ = true;
     return;
   case Kind::MouseWheelUp:
+    if (editorVisualLines() > kMaxEditorRows) {
+      scrollEditorBy(-3);
+      return;
+    }
     pinned_ = false;
     scrollFromBottom_ += 3;
     dirty_ = true;
     return;
   case Kind::MouseWheelDown:
+    if (editorVisualLines() > kMaxEditorRows) {
+      scrollEditorBy(3);
+      return;
+    }
     scrollFromBottom_ = qMax(0, scrollFromBottom_ - 3);
     if (scrollFromBottom_ == 0) pinned_ = true;
     dirty_ = true;
