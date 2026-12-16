@@ -70,6 +70,13 @@ AppSettings AppSettings::load(const QString &file)
   settings.animations = boolean(raw, "animations", settings.animations);
   settings.language = str(raw, "language", settings.language);
   settings.baseUrl = str(raw, "baseUrl", settings.baseUrl);
+  // The shipped default endpoint is the LazyChat proxy (sign-in token
+  // auth). Migrate installs still carrying the old untouched OpenAI
+  // default; any customized endpoint is left alone.
+  if (settings.baseUrl == QStringLiteral("https://api.openai.com/v1")
+      || settings.baseUrl == QStringLiteral("https://api.openai.com/v1/")) {
+    settings.baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
+  }
   settings.model = str(raw, "model", settings.model);
   settings.proxyMode = str(raw, "proxyMode", settings.proxyMode);
   settings.proxyUrl = str(raw, "proxyUrl", settings.proxyUrl);

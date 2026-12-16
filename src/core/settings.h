@@ -28,7 +28,7 @@ public:
   QString language = QStringLiteral("en");
 
   // Model endpoint
-  QString baseUrl = QStringLiteral("https://api.openai.com/v1");
+  QString baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
   QString model = QStringLiteral("gpt-4o-mini");
   double temperature = 0.7;
   int maxTokens = 4096;
