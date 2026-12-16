@@ -1608,12 +1608,14 @@ void Composer::setDetectedModels(const QString &provider, const QStringList &mod
 void Composer::setProviderEfforts(const QHash<QString, QStringList> &efforts)
 {
   providerEfforts_ = efforts;
+  effortsCatalogLoaded_ = true;
   if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
 }
 
 void Composer::setEndpointEfforts(const QHash<QString, QStringList> &efforts)
 {
   endpointEfforts_ = efforts;
+  effortsCatalogLoaded_ = true;
   if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
 }
 
@@ -1638,8 +1640,14 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   if (providerEfforts_.contains(model)) return providerEfforts_.value(model);
   const QString qualified = engine + QLatin1Char('/') + lookupModel;
   if (providerEfforts_.contains(qualified)) return providerEfforts_.value(qualified);
-  const QString tail = model.section(QLatin1Char('/'), -1);
+  const QString tail = lookupModel.section(QLatin1Char('/'), -1);
   if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
+  // Endpoint-reported efforts (proxy /models enrichment) keyed by the
+  // upstream id — the authoritative list for house models when the
+  // models.dev catalog has no entry under the display name.
+  if (endpointEfforts_.contains(lookupModel)) return endpointEfforts_.value(lookupModel);
+  if (endpointEfforts_.contains(tail)) return endpointEfforts_.value(tail);
+  if (endpointEfforts_.contains(model)) return endpointEfforts_.value(model);
   return {};
 }
 
@@ -1826,7 +1834,10 @@ bool Composer::eventFilter(QObject *watched, QEvent *event)
         pickerSelected_ = picked.first + QLatin1Char(':') + picked.second;
         emit providerModelSelected(picked.first, picked.second);
         // Stay open for the reasoning pick beside the list (as with clicks).
-        if (reasoningEffort_ != QStringLiteral("auto")
+        // Reset only once the effort catalog has actually loaded: before
+        // that, effortsFor() is empty for every model and would wipe a
+        // valid Max/Xhigh pick on the first open of a session.
+        if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
             && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
           reasoningEffort_ = QStringLiteral("auto");
           emit reasoningChanged(reasoningEffort_);
@@ -2395,7 +2406,7 @@ void Composer::showModelPopover()
           // effort, Esc, or clicking away closes it.
           pickerSelected_ = group.id + QLatin1Char(':') + model;
           emit providerModelSelected(group.id, model);
-          if (reasoningEffort_ != QStringLiteral("auto")
+          if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
               && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
             reasoningEffort_ = QStringLiteral("auto");
             emit reasoningChanged(reasoningEffort_);
