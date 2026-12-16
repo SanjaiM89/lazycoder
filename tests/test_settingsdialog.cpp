@@ -64,6 +64,28 @@ private slots:
     QCOMPARE(chosen.opencodeModel, QStringLiteral("opencode/subq-savant-1.4-free"));
   }
 
+  void reasoningEffortLevelsPersist()
+  {
+    // Provider-reported levels beyond low/medium/high (minimal, xhigh,
+    // max) must survive sanitize — previously they silently reset to
+    // auto on save/load, so a picked "Max" never stuck (picker chip
+    // showed Auto again on the next open).
+    for (const char *level : {"auto", "minimal", "low", "medium", "high", "xhigh", "max"}) {
+      AppSettings settings;
+      settings.reasoningEffort = QString::fromLatin1(level);
+      settings.sanitize();
+      QCOMPARE(settings.reasoningEffort, QString::fromLatin1(level));
+    }
+    AppSettings bogus;
+    bogus.reasoningEffort = QStringLiteral("turbo");
+    bogus.sanitize();
+    QCOMPARE(bogus.reasoningEffort, QStringLiteral("auto"));
+    AppSettings mixed;
+    mixed.reasoningEffort = QStringLiteral(" Max ");
+    mixed.sanitize();
+    QCOMPARE(mixed.reasoningEffort, QStringLiteral("max"));
+  }
+
   void loopbackCallbackParsesToken()
   {
     QString token;
