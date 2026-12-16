@@ -126,12 +126,17 @@ try:
         msgs = requests[1].get("messages", [])
         has_tool = any(m.get("role") == "tool" for m in msgs)
         print("round2 roles:", [m.get("role") for m in msgs]); check("tool result in round 2", has_tool)
-    # Force a fresh frame and save the final screen for visual inspection.
-    send("\x12")  # Ctrl+R toggles reasoning -> dirty render
+    # Regression guard: after the turn settles, several idle render ticks
+    # pass in which a cache bug used to overwrite each block's first line
+    # with a lone spinner glyph (replies visibly vanished at turn end).
+    # Force a full redraw via resize and require the reply text in it.
+    drain(2)
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 109, 0, 0))
     drain(2)
     last_home = buf.rfind(b"\x1b[H")
     tail = buf[last_home:] if last_home >= 0 else buf
     stripped = ANSI_RE.sub(b"", tail).decode("utf-8", "replace")
+    check("reply still on screen after turn settles", "Done: file written." in stripped)
     open(os.path.join(tempfile.gettempdir(), "cli-mock-final-frame.txt"), "w").write(stripped)
     print("final frame saved")
     send("/exit\r")
