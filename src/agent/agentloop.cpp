@@ -3953,6 +3953,30 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
       out.append(ChatTurnMessage{QStringLiteral("tool"), output, {}, {}, tool.id, {}});
     }
   }
+  // Current turn's in-progress exchange: the history loop above excludes
+  // turn.messageId (the streaming placeholder in the store), so without
+  // this round 2+ would never see the assistant's tool calls or their
+  // results — only the workspace-changes tail below hinted at writes.
+  if (!turn.message.content.isEmpty() || !turn.message.toolCalls.isEmpty()) {
+    QVector<ChatToolCall> calls;
+    for (const ToolCall &tool : turn.message.toolCalls) {
+      ChatToolCall call;
+      call.id = tool.id;
+      call.name = tool.name;
+      call.arguments = tool.input;
+      const QString recorded = tool.extra.value(QStringLiteral("argumentsText")).toString();
+      call.argumentsText = recorded.isEmpty()
+          ? QString::fromUtf8(QJsonDocument(tool.input).toJson(QJsonDocument::Compact))
+          : recorded;
+      calls.append(call);
+    }
+    out.append(ChatTurnMessage{QStringLiteral("assistant"), turn.message.content, {}, calls, {}, {}});
+    for (const ToolCall &tool : turn.message.toolCalls) {
+      if (tool.status == QStringLiteral("running")) continue;
+      const QString output = (tool.output.isEmpty() ? QStringLiteral("(no output)") : tool.output).left(24000);
+      out.append(ChatTurnMessage{QStringLiteral("tool"), output, {}, {}, tool.id, {}});
+    }
+  }
   // Volatile per-turn context (instruction notices, workspace file
   // context, active goal) goes AFTER the stable history prefix so
   // provider prompt caches keep hitting: prefix = system prompt +

@@ -117,3 +117,22 @@ real but reduced implementation, `Not yet` means it is not in this build.
 | Project files explorer | Done | Lazy tree in the sidebar; context menu with Open, Reveal in file manager, Rename… and Move to trash; opens in the editor |
 | Window state persistence | Done | `window-state.json` |
 | Logging | Done | Rotating log file |
+
+## Terminal CLI (`lazycoder-cli`)
+
+Beyond the Electron parity scope above: a C++ terminal client over the same
+agent loop (`CLI.md`). Default route is the LazyChat house model through
+the OpenCode engine, like the GUI's never-chosen default.
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Full-screen TUI | Done | Alternate screen, quantum violet palette, streaming thread with reasoning/tool cards, multiline composer with history, slash autocomplete |
+| Plain + `-p` print front-ends | Done | `--plain` line mode; `-p` one-shot with stdout-pure text and 0/1/130 exit codes; approvals auto-denied, questions dismissed in print mode |
+| Engines: local / Claude / OpenCode / Antigravity / CLI / ACP | Done | Same `AgentLoop` dispatch as the GUI; ACP hosting gate and `--mcp-bridge` self-client included |
+| Model + effort pickers | Done | LazyChat house models, endpoint catalog, Claude presets, live-detected OpenCode/Antigravity models; endpoint + models.dev effort catalogs (`test_cli`) |
+| LazyChat sign-in | Done | Loopback browser flow + hidden paste (`/login`, `/login paste`, `/logout`); never blocks own-engine routes |
+| Approval / question / plan panels | Done | Inline in the TUI (and line prompts in plain mode); background-session pauses are kept until their session is opened |
+| Slash commands | Done | `/model /effort /engine /mode /new /resume /continue /compact /uncompact /goal /diff /status /cost /usage /tools /mcp /doctor /login /permissions /theme /files /settings /review /retry /pin /rename /skill: /exit` |
+| Shared profile | Done | Same `~/.config/LazyCoder` settings, conversations, vault and model-limits cache as the GUI; sessions are interchangeable |
+| Preview tools, Docker/terminal panels, editor | Not yet | GUI-only surfaces; the registry's preview handler is unset in the CLI (tools fail cleanly), Docker tools still work via `docker_*` |
+| Mouse selection / image paste | Not yet | Wheel scrolling works; clipboard image paste and text selection are terminal-emulator territory |
