@@ -15,6 +15,10 @@ public:
   void warn(const QString &message);
   void error(const QString &message);
   QString filePath() const;
+  // Terminal front-ends (CLI TUI) share stderr with the screen: disable
+  // the stderr echo there so log lines can't corrupt the frame. The
+  // rotating file sink is unaffected.
+  void setEchoToStderr(bool on) { echoStderr_ = on; }
 
 private:
   Logger();
@@ -25,6 +29,7 @@ private:
   QFile handle_;
   QMutex mutex_;
   qint64 bytesWritten_ = 0;
+  bool echoStderr_ = true;
 };
 
 inline void logInfo(const QString &message) { Logger::instance().info(message); }
