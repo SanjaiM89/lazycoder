@@ -85,6 +85,13 @@ CliApp::~CliApp()
   delete store_; // plain (non-QObject) store; its dtor flushes pending saves
 }
 
+void CliApp::flushForExit()
+{
+  // Synchronous final save before an immediate process exit (the event
+  // loop will not run again to flush the coalesced async save).
+  if (store_) store_->save();
+}
+
 bool CliApp::init(QString *error)
 {
   settings_ = AppSettings::load(paths::settingsFile());
