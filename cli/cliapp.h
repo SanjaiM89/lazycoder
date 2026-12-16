@@ -1,0 +1,235 @@
+// Front-end-agnostic controller for the LazyCoder terminal client. Owns the
+// shared profile state (AppSettings, ConversationStore, vault-backed
+// secrets), one AgentLoop with every engine the desktop app supports
+// (local endpoint, Claude, OpenCode, Antigravity, generic CLI, ACP hosting),
+// the MCP manager, the model catalog, and slash-command dispatch. The TUI
+// and plain front-ends only render signals and forward user input here, so
+// both share identical behaviour with the GUI app's MainWindow wiring.
+#pragma once
+
+#include "agent/agentloop.h"
+#include "authcli.h"
+#include "catalog.h"
+#include "clioptions.h"
+#include "core/conversationstore.h"
+#include "core/settings.h"
+#include "transcript.h"
+
+#include <QHash>
+#include <QObject>
+#include <QPointer>
+
+template <typename T>
+class QFutureWatcher;
+
+namespace lazycoder {
+
+class McpManager;
+struct UsageSummary;
+
+struct PendingApprovalUi {
+  QString sessionId;
+  QString toolCallId;
+  QString kind; // read | write | command
+  QString description;
+};
+
+struct PendingQuestionUi {
+  QString sessionId;
+  QString toolCallId;
+  QJsonArray questions; // normalized UserQuestion JSON (tools.h shape)
+};
+
+struct PendingPlanUi {
+  QString sessionId;
+  QString toolCallId;
+  QString planMarkdown;
+};
+
+struct SlashOutcome {
+  bool handled = false;
+  bool exitRequested = false;
+  enum class Picker { None, Model, Effort, Session, Permissions } picker = Picker::None;
+  bool showHelp = false;
+  QString payloadText; // rendered as a system block by the front-end
+  QString submitContent; // non-empty = submit as a user turn
+  QJsonArray submitAttachments;
+  QString submitMode; // empty = current session mode
+};
+
+struct MentionExpansion {
+  QString content;
+  QJsonArray attachments;
+};
+
+class CliApp : public QObject {
+  Q_OBJECT
+public:
+  CliApp(const CliOptions &options, QObject *parent = nullptr);
+  ~CliApp() override;
+
+  // Load settings/store, wire the agent loop. Returns false with `error` set
+  // when the workspace cannot be resolved; front-ends print it and exit.
+  bool init(QString *error);
+  void startDeferred(); // MCP start + catalog fetch, after first paint
+
+  const AppSettings &settings() const { return settings_; }
+  const Transcript &transcript() const { return transcript_; }
+  ConversationStore *store() const { return store_; }
+  AgentLoop *agentLoop() const { return agent_; }
+  ModelCatalog *catalog() const { return catalog_; }
+  const QString &workspaceRoot() const { return workspaceRoot_; }
+  QString activeSessionId() const { return activeSessionId_; }
+  Session *activeSession() { return store_ ? store_->find(activeSessionId_) : nullptr; }
+  const Session *activeSession() const { return store_ ? store_->find(activeSessionId_) : nullptr; }
+  QString mode() const;
+  bool isRunning() const;
+  QString runningRequestId() const;
+  int queuedCount() const;
+
+  // Model routing (mirrors MainWindow::modelConfig/endpointApiKey).
+  ModelConfig modelConfig() const;
+  QString endpointApiKey() const;
+  bool endpointReady() const;
+  bool ensureModelReady(QString *error) const;
+  QString effectiveModelDisplay() const;
+  QString engineDisplay() const;
+  QStringList effortsForCurrent() const;
+
+  // Sessions.
+  void newSession();
+  bool openSession(const QString &sessionId);
+  bool continueLastSession();
+  QVector<Session *> workspaceSessions() const;
+  QString sessionModelDisplay(const Session &session) const;
+
+  // Turns.
+  bool submit(const QString &content, const QJsonArray &attachments = {});
+  void cancelActive();
+  void retryActive();
+  bool startTurn(const QString &sessionId, const QString &content, const QString &mode,
+                 const QJsonArray &attachments, bool retry = false);
+
+  // @file mentions -> inline text + image attachments (mirrors Composer).
+  MentionExpansion expandMentions(const QString &content) const;
+
+  // Slash commands. Front-ends pass the raw command line (starting with '/')
+  // and act on the outcome (open a picker, show help, exit, submit, ...).
+  SlashOutcome dispatchSlash(const QString &command, const QString &argument);
+  static QStringList slashCommands();
+  static QString slashHelpText();
+
+  // Picker selections.
+  void selectProviderModel(const QString &provider, const QString &model);
+  void selectEffort(const QString &level);
+  void setMode(const QString &mode);
+  void setPermissions(bool read, bool write, bool commands);
+
+  // Pending interactions (approval / question / plan panels) for the
+  // active session; pauses on background sessions are kept until their
+  // session is opened (or dismissed by the loop on cancel/failure).
+  const PendingApprovalUi &pendingApproval() const;
+  const PendingQuestionUi &pendingQuestion() const;
+  const PendingPlanUi &pendingPlan() const;
+  bool hasPendingApproval() const;
+  bool hasPendingQuestion() const;
+  bool hasPendingPlan() const;
+  void answerApproval(AgentLoop::ApprovalDecision decision);
+  void answerQuestion(const QJsonObject &answers, bool dismissed);
+  void answerPlan(bool approved, const QString &feedback);
+
+  // Sign-in (LazyChat website token). The front-end prints the URL and opens
+  // the browser; completion arrives via signedInChanged.
+  void beginSignIn();
+  // Manual token entry (paste flow): stores the token like the browser flow.
+  bool completeSignInWithToken(const QString &token);
+  void noteSystem(const QString &text);
+  void cancelSignIn() { if (signIn_) signIn_->cancel(); }
+  bool signInActive() const;
+  QUrl signInUrl() const;
+  bool hasWebsiteToken() const;
+  void signOut();
+
+  // Diagnostics + usage + misc payloads for slash commands.
+  QString doctorText() const;
+  QString settingsText() const;
+  QString statusText() const;
+  QString costText() const;
+  QString toolsText() const;
+  QString mcpText() const;
+  QString changesText() const;
+  QString filesText() const;
+  void requestUsage(); // async; result via usageReady(QString)
+
+  bool compactNow();
+  bool uncompactNow();
+  QJsonArray todos() const;
+
+  // Live stats for status lines (generation-active clock, like the GUI).
+  double liveTokensPerSecond() const;
+  qint64 turnElapsedMs() const;
+  QJsonObject sessionUsage(const Session &session) const;
+
+signals:
+  void transcriptChanged();
+  void stateChanged(); // running/queue/elapsed relevant state changed
+  void sessionOpened(const QString &sessionId);
+  void toast(const QString &message, bool error = false);
+  void signInUrlReady(const QUrl &url);
+  void signedInChanged();
+  void usageReady(const QString &text);
+  void catalogChanged();
+  void pendingChanged();
+  // Streaming passthroughs for the plain/print front-ends.
+  void streamedText(const QString &requestId, const QString &delta);
+  void streamedReasoning(const QString &requestId, const QString &delta);
+  void streamedToolStarted(const QString &requestId, const ToolCall &call);
+  void streamedToolFinished(const QString &requestId, const ToolCall &call);
+  void turnDone(const QString &sessionId, const QString &requestId);
+  void turnError(const QString &sessionId, const QString &requestId, const QString &message,
+                 bool aborted);
+
+private:
+  struct Queued {
+    QString content;
+    QString mode;
+    QJsonArray attachments;
+  };
+  struct Live {
+    QString sessionId;
+    qint64 startedMs = 0;
+    qint64 generationMs = 0;
+    qint64 lastDeltaMs = 0;
+    bool sawDelta = false;
+  };
+
+  void saveSettings();
+  void flushQueue(const QString &sessionId);
+  void onUsageFinished();
+  Session *ensureSessionForSubmit(const QString &content);
+  QString titleFrom(const QString &content) const;
+
+  CliOptions opts_;
+  AppSettings settings_;
+  QString apiKey_;
+  ConversationStore *store_ = nullptr;
+  AgentLoop *agent_ = nullptr;
+  McpManager *mcp_ = nullptr;
+  ModelCatalog *catalog_ = nullptr;
+  WebsiteSignIn *signIn_ = nullptr;
+  QString workspaceRoot_;
+  QString activeSessionId_;
+  Transcript transcript_;
+  QHash<QString, QVector<Queued>> queues_;
+  QHash<QString, QString> requestSession_;
+  QHash<QString, QString> requestMessage_;
+  QHash<QString, Live> live_;
+  QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
+  QString pendingSkillName_;
+  QString pendingSkillBody_;
+  QHash<QString, PendingApprovalUi> approvals_; // by toolCallId
+  QHash<QString, PendingQuestionUi> questions_; // by toolCallId
+  QHash<QString, PendingPlanUi> plans_; // by toolCallId
+};
+
+} // namespace lazycoder

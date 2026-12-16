@@ -1,0 +1,166 @@
+// LazyCoder CLI entry point: the terminal client for the same agent loop,
+// engines (local/LazyChat endpoint, Claude, OpenCode, Antigravity, generic
+// CLI, ACP-hosted), tools, vault, settings and sessions as the desktop app.
+// Shares the ~/.config/LazyCoder profile with the GUI build.
+#include "agent/mcpbridge.h"
+#include "cliapp.h"
+#include "clioptions.h"
+#include "core/paths.h"
+#include "plainfrontend.h"
+#include "terminal.h"
+#include "tui.h"
+
+#include <QCoreApplication>
+
+#include <csignal>
+#include <cstdio>
+
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#endif
+
+namespace {
+
+using lazycoder::cliPromptHiddenLine;
+using lazycoder::cliStdinIsTty;
+using lazycoder::cliStdoutIsTty;
+using lazycoder::CliApp;
+using lazycoder::CliOptions;
+using lazycoder::parseCliOptions;
+using lazycoder::SecretStore;
+
+// Terminal vault prompt (create asks twice, minimum 8 chars like the GUI).
+bool vaultPrompt(bool create, const QString &title, QString *out)
+{
+  const QString banner = QStringLiteral("\n%1\n").arg(title);
+  if (create) {
+    const auto first = cliPromptHiddenLine(
+        banner + QStringLiteral("Create a master password for the LazyCoder keychain (min 8 characters): "));
+    if (!first || first->size() < 8) return false;
+    const auto second =
+        cliPromptHiddenLine(QStringLiteral("Confirm master password: "));
+    if (!second || *second != *first) return false;
+    *out = *first;
+    return true;
+  }
+  const auto password = cliPromptHiddenLine(banner + QStringLiteral("Master password: "));
+  if (!password || password->isEmpty()) return false;
+  *out = *password;
+  return true;
+}
+
+// Mirror of the GUI mandatory keychain gate (main.cpp): create or unlock
+// before anything else. Skipped when LAZYCODER_USER_DATA is set (tests).
+bool vaultGate()
+{
+  if (!qEnvironmentVariable("LAZYCODER_USER_DATA").isEmpty()) return true;
+  const QString secretsFile = lazycoder::paths::secretsFile();
+  if (SecretStore::vaultExists(secretsFile)) {
+    (void)SecretStore::load(secretsFile); // prompts to unlock (or remembered unlock)
+    return SecretStore::vaultUnlocked(secretsFile);
+  }
+  return SecretStore::createVaultWithPrompt(secretsFile);
+}
+
+void printOut(const QString &text)
+{
+  lazycoder::cliWriteStdout(text);
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+#ifdef Q_OS_UNIX
+  std::signal(SIGPIPE, SIG_IGN); // QProcess children must not kill the app on EPIPE
+#endif
+  for (int i = 1; i < argc; ++i) {
+    if (QString::fromUtf8(argv[i]) == QStringLiteral("--mcp-bridge")) {
+      QCoreApplication bridgeApp(argc, argv);
+      QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
+      QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+      QCoreApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
+      return lazycoder::runMcpBridgeClient();
+    }
+  }
+
+  QCoreApplication app(argc, argv);
+  QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
+  QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+  QCoreApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
+
+  CliOptions options = parseCliOptions(app.arguments().mid(1));
+  if (options.showHelp) {
+    printOut(lazycoder::cliHelpText());
+    return 0;
+  }
+  if (options.showVersion) {
+    printOut(lazycoder::cliVersionText() + QLatin1Char('\n'));
+    return 0;
+  }
+  if (!options.valid()) {
+    printOut(QStringLiteral("lazycoder-cli: %1\n\n%2").arg(options.error, lazycoder::cliHelpText()));
+    return 2;
+  }
+
+  // Only register the interactive prompt when the gate will run. With
+  // LAZYCODER_USER_DATA set (tests/CI profile override) the gate is skipped
+  // and secrets fall back to the legacy per-secret files — registering the
+  // callback would make the first non-empty secret save (e.g. --api-key)
+  // stop to offer vault creation mid-startup.
+  if (qEnvironmentVariable("LAZYCODER_USER_DATA").isEmpty()) {
+    SecretStore::setVaultPrompt([](bool create, const QString &title, QString *out) {
+      return vaultPrompt(create, title, out);
+    });
+  }
+  if (!vaultGate()) {
+    printOut(QStringLiteral("lazycoder-cli: the LazyCoder keychain is locked — run the CLI in a "
+                            "terminal to unlock it (or set LAZYCODER_USER_DATA for tests).\n"));
+    return 1;
+  }
+
+  CliApp cliApp(options);
+  QString error;
+  if (!cliApp.init(&error)) {
+    printOut(QStringLiteral("lazycoder-cli: %1\n").arg(error));
+    return 1;
+  }
+
+  if (options.doctor) {
+    printOut(cliApp.doctorText() + QLatin1Char('\n'));
+    return 0;
+  }
+
+  const bool interactiveTty = cliStdinIsTty() && cliStdoutIsTty()
+      && qEnvironmentVariable("TERM") != QStringLiteral("dumb");
+  const bool useTui = !options.printMode && !options.plain && interactiveTty;
+
+  QObject *frontEnd = nullptr;
+  lazycoder::PlainFrontEnd *plain = nullptr;
+  lazycoder::CliTui *tui = nullptr;
+  if (useTui) {
+    tui = new lazycoder::CliTui(&cliApp, options, &app);
+    frontEnd = tui;
+  } else {
+    plain = new lazycoder::PlainFrontEnd(&cliApp, options, &app);
+    frontEnd = plain;
+  }
+  Q_UNUSED(frontEnd);
+
+  if (useTui) tui->start();
+  else plain->start();
+
+  // First-run sign-in: nudge into the LazyChat browser flow only when the
+  // active route cannot work without it. Users with their own engines
+  // (OpenCode/Claude/Antigravity/custom endpoint) are never blocked; /login
+  // re-runs the flow any time.
+  if (interactiveTty && !options.printMode && !cliApp.hasWebsiteToken()) {
+    QString routeError;
+    if (!cliApp.ensureModelReady(&routeError)) {
+      cliApp.beginSignIn();
+    }
+  }
+
+  const int code = app.exec();
+  return qMax(code, 0);
+}
