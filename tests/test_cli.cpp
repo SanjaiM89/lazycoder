@@ -167,6 +167,27 @@ private slots:
     QVERIFY(events.at(1).control);
   }
 
+  void decodesModifyOtherKeysShiftEnter()
+  {
+    // xterm modifyOtherKeys (level 1, enabled by the TUI): Shift+Enter is
+    // CSI 27;2;13~ and Ctrl+Enter CSI 27;5;13~, instead of a bare CR that
+    // would submit the draft.
+    KeyDecoder decoder;
+    const QVector<KeyEvent> events = decoder.feed("\x1b[27;2;13~\x1b[27;5;13~");
+    QCOMPARE(events.size(), 2);
+    QCOMPARE(events.at(0).kind, KeyEvent::Kind::Enter);
+    QVERIFY(events.at(0).shift);
+    QVERIFY(!events.at(0).control);
+    QCOMPARE(events.at(1).kind, KeyEvent::Kind::Enter);
+    QVERIFY(events.at(1).control);
+
+    // ESC CR = Alt+Enter (another Shift+Enter encoding some terminals use).
+    const QVector<KeyEvent> altEnter = decoder.feed("\x1b\r");
+    QCOMPARE(altEnter.size(), 1);
+    QCOMPARE(altEnter.at(0).kind, KeyEvent::Kind::Enter);
+    QVERIFY(altEnter.at(0).alt);
+  }
+
   void decodesBracketedPaste()
   {
     KeyDecoder decoder;
