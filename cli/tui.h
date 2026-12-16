@@ -27,6 +27,7 @@ class CliApp;
 struct CliSeg {
   QString text;
   QString sgr; // complete escape sequence ("" = default)
+  bool operator==(const CliSeg &other) const { return text == other.text && sgr == other.sgr; }
 };
 using CliLine = QVector<CliSeg>;
 
@@ -119,6 +120,7 @@ private:
   CliOptions opts_;
   PosixTerminal terminal_;
   QSocketNotifier *stdinNotifier_ = nullptr;
+  QtMessageHandler previousMessageHandler_ = nullptr;
   QTimer *tick_ = nullptr;
   QTimer *escapeTimer_ = nullptr;
   KeyDecoder decoder_;
@@ -161,6 +163,10 @@ private:
   bool dirty_ = true;
   qint64 lastRenderMs_ = 0;
   QSize lastSize_;
+  // Previous emitted frame for row-diff rendering: unchanged rows are
+  // not rewritten (streaming turns only touch the tail + footer).
+  QVector<Line> prevFrame_;
+  QSize prevSize_;
   bool started_ = false;
   bool finished_ = false;
   int exitCode_ = 0;
