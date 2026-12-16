@@ -279,7 +279,7 @@ void CliTui::start()
   });
 
   tick_ = new QTimer(this);
-  tick_->setInterval(100);
+  tick_->setInterval(50); // snappy streaming updates (diff rendering keeps it cheap)
   connect(tick_, &QTimer::timeout, this, [this] {
     pollResize();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -500,7 +500,33 @@ QVector<CliLine> CliTui::markdownLines(const QString &text, int width) const
   QVector<Line> out;
   bool inFence = false;
   const QStringList sourceLines = text.split(QLatin1Char('\n'));
-  for (const QString &raw : sourceLines) {
+  const auto splitCells = [](const QString &line) {
+    QStringList cells;
+    for (const QString &part : line.split(QLatin1Char('|'))) cells.append(part.trimmed());
+    if (!cells.isEmpty() && cells.first().isEmpty()) cells.removeFirst();
+    if (!cells.isEmpty() && cells.last().isEmpty()) cells.removeLast();
+    return cells;
+  };
+  const auto stripInline = [](QString s) {
+    s.remove(QLatin1Char('`'));
+    s.replace(QStringLiteral("**"), QString());
+    s.replace(QStringLiteral("__"), QString());
+    return s;
+  };
+  const auto elideToWidth = [](QString s, int maxCells) {
+    if (cliTextWidth(s) <= maxCells) return s;
+    int cells = 0;
+    int cut = 0;
+    while (cut < s.size()) {
+      const int w = cliTextWidth(QString(s.at(cut)));
+      if (cells + w > maxCells - 1) break;
+      cells += w;
+      ++cut;
+    }
+    return s.left(cut) + QStringLiteral("…");
+  };
+  for (int li = 0; li < sourceLines.size(); ++li) {
+    const QString &raw = sourceLines.at(li);
     if (raw.startsWith(QStringLiteral("```"))) {
       inFence = !inFence;
       out.append(styledLine(raw, ST_MUTED));
@@ -509,6 +535,111 @@ QVector<CliLine> CliTui::markdownLines(const QString &text, int width) const
     if (inFence) {
       out.append(styledLine(raw, ST_CODE));
       continue;
+    }
+    // Markdown table: header row + separator row (|---|---|), then rows.
+    if (raw.contains(QLatin1Char('|')) && li + 1 < sourceLines.size()) {
+      const QStringList header = splitCells(raw);
+      const QStringList separator = splitCells(sourceLines.at(li + 1));
+      bool isTable = !header.isEmpty() && separator.size() == header.size();
+      if (isTable) {
+        for (const QString &cell : separator) {
+          QString t = cell;
+          if (t.startsWith(QLatin1Char(':'))) t = t.mid(1);
+          if (!t.isEmpty() && t.endsWith(QLatin1Char(':'))) t = t.left(t.size() - 1);
+          if (t.isEmpty() || t.trimmed() != t) { isTable = false; break; }
+          for (const QChar ch : t) {
+            if (ch != QLatin1Char('-')) { isTable = false; break; }
+          }
+          if (!isTable) break;
+        }
+      }
+      if (isTable) {
+        enum class Align { Left, Right, Center };
+        QVector<Align> aligns;
+        for (const QString &cell : separator) {
+          const bool l = cell.startsWith(QLatin1Char(':'));
+          const bool r = cell.endsWith(QLatin1Char(':'));
+          aligns.append(l && r ? Align::Center : r ? Align::Right : Align::Left);
+        }
+        QVector<QStringList> rows;
+        int lastRow = li + 1;
+        for (int rj = li + 2; rj < sourceLines.size(); ++rj) {
+          const QString &rowLine = sourceLines.at(rj);
+          if (!rowLine.contains(QLatin1Char('|')) || rowLine.trimmed().isEmpty()) break;
+          QStringList cells = splitCells(rowLine);
+          while (cells.size() > header.size()) cells.removeLast();
+          while (cells.size() < header.size()) cells.append(QString());
+          rows.append(cells);
+          lastRow = rj;
+        }
+        const int colsN = header.size();
+        QVector<int> widths(colsN, 1);
+        const auto measure = [&](const QStringList &cells) {
+          for (int c = 0; c < colsN; ++c)
+            widths[c] = qMax(widths[c], cliTextWidth(stripInline(cells.at(c))));
+        };
+        measure(header);
+        for (const QStringList &row : rows) measure(row);
+        int total = 0;
+        for (int w : widths) total += w;
+        total += 2 * (colsN - 1);
+        while (total > inner) {
+          int widest = -1;
+          for (int c = 0; c < colsN; ++c)
+            if (widths[c] > 3 && (widest < 0 || widths[c] > widths.at(widest))) widest = c;
+          if (widest < 0) break;
+          widths[widest] -= 1;
+          total -= 1;
+        }
+        const auto renderRow = [&](const QStringList &cells, int style) {
+          Line line;
+          for (int c = 0; c < colsN; ++c) {
+            if (c > 0) line.append(Seg{QStringLiteral("  "), QString()});
+            const QString cell = elideToWidth(stripInline(cells.at(c)), widths.at(c));
+            const int pad = widths.at(c) - cliTextWidth(cell);
+            const Align align = aligns.at(c);
+            if (align == Align::Right) {
+              line.append(Seg{QString(qMax(0, pad), QLatin1Char(' ')), QString()});
+              line.append(Seg{cell, sgrFor(style)});
+            } else if (align == Align::Center) {
+              line.append(Seg{QString(qMax(0, pad / 2), QLatin1Char(' ')), QString()});
+              line.append(Seg{cell, sgrFor(style)});
+              line.append(Seg{QString(qMax(0, pad - pad / 2), QLatin1Char(' ')), QString()});
+            } else {
+              line.append(Seg{cell, sgrFor(style)});
+              line.append(Seg{QString(qMax(0, pad), QLatin1Char(' ')), QString()});
+            }
+          }
+          out.append(line);
+        };
+        renderRow(header, ST_BOLD);
+        Line rule;
+        for (int c = 0; c < colsN; ++c) {
+          if (c > 0) rule.append(Seg{QStringLiteral("  "), QString()});
+          rule.append(Seg{QString(widths.at(c), QChar(0x2500)), sgrFor(ST_TERTIARY)});
+        }
+        out.append(rule);
+        for (const QStringList &row : rows) renderRow(row, ST_TEXT);
+        li = lastRow;
+        continue;
+      }
+    }
+    // Horizontal rule.
+    {
+      const QString trimmed = raw.trimmed();
+      if (trimmed.size() >= 3) {
+        const QChar hc = trimmed.at(0);
+        bool hr = hc == QLatin1Char('-') || hc == QLatin1Char('*') || hc == QLatin1Char('_');
+        if (hr) {
+          for (const QChar ch : trimmed) {
+            if (ch != hc && ch != QLatin1Char(' ')) { hr = false; break; }
+          }
+        }
+        if (hr) {
+          out.append(styledLine(QString(inner, QChar(0x2500)), ST_TERTIARY));
+          continue;
+        }
+      }
     }
     // Heading?
     int hashes = 0;
