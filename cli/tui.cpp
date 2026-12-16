@@ -3,6 +3,7 @@
 #include "agent/skills.h"
 #include "catalog.h"
 #include "cliapp.h"
+#include "core/logger.h"
 #include "core/tokens.h"
 #include "pickeritems.h"
 
@@ -235,8 +236,24 @@ void CliTui::start()
 {
   if (started_) return;
   started_ = true;
+  // Keep log chatter off the screen: stderr is the display here. Logger
+  // file sink stays on; Qt's own warnings (e.g. qt.network.*) are routed
+  // into it instead of the default stderr handler.
+  Logger::instance().setEchoToStderr(false);
+  previousMessageHandler_ = qInstallMessageHandler(
+      [](QtMsgType type, const QMessageLogContext &context, const QString &message) {
+        const QString line = context.category != nullptr
+            ? QStringLiteral("%1: %2").arg(QString::fromLatin1(context.category), message)
+            : message;
+        if (type == QtCriticalMsg || type == QtFatalMsg) Logger::instance().error(line);
+        else if (type == QtWarningMsg) Logger::instance().warn(line);
+        else Logger::instance().info(line);
+      });
   terminal_.enterRaw();
-  cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H"));
+  // ?7l disables autowrap: full-width lines (borders, padded rows) must
+  // not wrap and shift every row below them (the old clipped-header /
+  // stray-cursor alignment bugs). Restored in restoreTerminal().
+  cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H"));
   lastSize_ = terminal_.screenSize();
 
 #ifndef Q_OS_WIN
@@ -335,7 +352,12 @@ void CliTui::restoreTerminal()
     if (started_) terminal_.leaveRaw();
     return;
   }
-  cliWriteStdout(QStringLiteral("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b[?1049l"));
+  cliWriteStdout(QStringLiteral("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"));
+  if (previousMessageHandler_ != nullptr) {
+    qInstallMessageHandler(previousMessageHandler_);
+    previousMessageHandler_ = nullptr;
+  }
+  Logger::instance().setEchoToStderr(true);
   terminal_.leaveRaw();
 }
 
@@ -549,17 +571,26 @@ CliLine CliTui::toolHeaderLine(const TranscriptBlock &block, qint64 now) const
   const bool failed = call.status == QStringLiteral("failed");
   Line line;
   if (running) {
-    static const QString frames = QStringLiteral("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏");
-    const int frame = int((now / 90) % 10);
-    line.append(Seg{QString(frames.at(frame)) + QLatin1Char(' '), sgrFor(ST_ACCENT)});
+    // Claude Code spinner set, ping-ponged (· ✢ * ✶ ✻ ✽ …).
+    static const QStringList kFrames = {QStringLiteral("·"), QStringLiteral("✢"),
+                                        QStringLiteral("*"), QStringLiteral("✶"),
+                                        QStringLiteral("✻"), QStringLiteral("✽")};
+    static const QStringList kPingPong = {kFrames.at(0), kFrames.at(1), kFrames.at(2),
+                                          kFrames.at(3), kFrames.at(4), kFrames.at(5),
+                                          kFrames.at(4), kFrames.at(3), kFrames.at(2),
+                                          kFrames.at(1)};
+    line.append(Seg{kPingPong.at(int((now / 120) % kPingPong.size())) + QLatin1Char(' '),
+                    sgrFor(ST_PRIMARY)});
   } else if (failed) {
-    line.append(Seg{QStringLiteral("✗ "), sgrFor(ST_DANGER)});
+    line.append(Seg{QStringLiteral("● "), sgrFor(ST_DANGER)});
   } else {
-    line.append(Seg{QStringLiteral("✓ "), sgrFor(ST_SUCCESS)});
+    line.append(Seg{QStringLiteral("● "), sgrFor(ST_TEXT)});
   }
   line.append(Seg{toolVerb(call.name), sgrFor(ST_BOLD)});
   const QString summary = toolArgsSummary(call);
-  if (!summary.isEmpty()) line.append(Seg{QLatin1Char(' ') + summary, sgrFor(ST_SECONDARY)});
+  if (!summary.isEmpty()) {
+    line.append(Seg{QStringLiteral("(") + summary + QLatin1Char(')'), sgrFor(ST_SECONDARY)});
+  }
   if (!running && call.finishedAt > call.startedAt) {
     line.append(Seg{QStringLiteral("  (%1)").arg(formatElapsed(call.finishedAt - call.startedAt)),
                     sgrFor(ST_MUTED)});
@@ -602,7 +633,7 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
       QString preview = firstLine.left(90);
       if (firstLine.size() > 90) preview += QStringLiteral("…");
       Line line;
-      line.append(Seg{QStringLiteral("✦ Thought"), sgrFor(ST_ITALIC_DIM)});
+      line.append(Seg{QStringLiteral("✻ Thought"), sgrFor(ST_ITALIC_DIM)});
       if (!preview.isEmpty()) line.append(Seg{QStringLiteral(" — ") + preview, sgrFor(ST_ITALIC_DIM)});
       line.append(Seg{QStringLiteral(" (%1 words, Ctrl+R)").arg(words), sgrFor(ST_MUTED)});
       out.append(line);
@@ -626,17 +657,20 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
       int shown = 0;
       for (const QString &outputLine : outputLines) {
         if (shown >= maxLines) break;
-        for (const QString &wrapped : wrapText(outputLine, inner - 4)) {
+        for (const QString &wrapped : wrapText(outputLine, inner - 5)) {
           Line line;
-          line.append(Seg{QStringLiteral("    "), QString()});
-          line.append(Seg{wrapped, sgrFor(ST_SECONDARY)});
+          // Claude Code result gutter: ⎿ on the first line, aligned
+          // spaces on continuations.
+          line.append(Seg{shown == 0 ? QStringLiteral("  ⎿  ") : QStringLiteral("     "),
+                          sgrFor(ST_TERTIARY)});
+          line.append(Seg{wrapped, sgrFor(ST_TERTIARY)});
           out.append(line);
           ++shown;
           if (shown >= maxLines) break;
         }
       }
       if (outputLines.size() > maxLines) {
-        out.append(styledLine(QStringLiteral("    … %1 more lines (Ctrl+O %2)")
+        out.append(styledLine(QStringLiteral("     … %1 more lines (Ctrl+O %2)")
                                   .arg(outputLines.size() - maxLines)
                                   .arg(expandTools_ ? QStringLiteral("collapses") : QStringLiteral("expands")),
                               ST_MUTED));
@@ -985,56 +1019,27 @@ void CliTui::renderNow()
   const QSize size = terminal_.screenSize();
   const int cols = qMax(20, size.width());
   const int rows = qMax(8, size.height());
+  // Usable width: keep the last column spare so no line ever reaches the
+  // edge column (autowrap/clip hazard on some terminals).
+  const int avail = qMax(10, cols - 1);
   lastSize_ = size;
   const bool light = palette().light;
   Q_UNUSED(light);
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
 
-  // Header (3 rows)
+  // Claude Code-style layout: no persistent header. The thread owns the
+  // screen; model/effort/context live in the footer right, the spinner
+  // runs in-flow above the prompt, and the input is a ❯ prompt with a
+  // bottom border only.
   QVector<Line> frame;
-  {
-    Line first;
-    first.append(Seg{QStringLiteral(" ◆ "), sgrFor(ST_PRIMARY)});
-    first.append(Seg{QStringLiteral("LazyCoder"), sgrFor(ST_BOLD)});
-    first.append(Seg{QStringLiteral(" CLI %1").arg(QStringLiteral(LAZYCODER_VERSION)), sgrFor(ST_SECONDARY)});
-    const QString right = app_->effectiveModelDisplay();
-    const int used = lineWidth(first);
-    const int rightWidth = cliTextWidth(right);
-    if (used + 2 + rightWidth <= cols) {
-      first.append(Seg{QString(cols - used - rightWidth, QLatin1Char(' ')), QString()});
-      first.append(Seg{right, sgrFor(ST_ACCENT)});
-    }
-    frame.append(first);
-    Line second;
-    second.append(Seg{QStringLiteral("   %1 · effort %2 · %3 · %4")
-                          .arg(app_->engineDisplay(), app_->settings().reasoningEffort,
-                               app_->mode() == QStringLiteral("agent") ? QStringLiteral("Agent")
-                               : app_->mode() == QStringLiteral("plan") ? QStringLiteral("Plan")
-                                                                        : QStringLiteral("Ask"),
-                               QFileInfo(app_->workspaceRoot()).fileName()),
-                      sgrFor(ST_TERTIARY)});
-    const Session *session = app_->activeSession();
-    if (session) {
-      QString title = session->title;
-      if (cliTextWidth(title) > 34) title = title.left(31) + QStringLiteral("…");
-      const int used2 = lineWidth(second);
-      const int tw = cliTextWidth(title);
-      if (used2 + 2 + tw <= cols) {
-        second.append(Seg{QString(cols - used2 - tw, QLatin1Char(' ')), QString()});
-        second.append(Seg{title, sgrFor(ST_MUTED)});
-      }
-    }
-    frame.append(second);
-    frame.append(styledLine(QString(cols, QChar(0x2500)), ST_MUTED));
-  }
 
   // Composer geometry first (thread height depends on it).
-  const EditorLayout layout = layoutEditor(cols - 4);
-  const int composerRows = int(layout.lines.size()) + 2;
+  const EditorLayout layout = layoutEditor(avail - 3);
+  const int composerRows = int(layout.lines.size()) + 1; // lines + bottom border
   const bool showSlashMenu = overlay_ == Overlay::None && !app_->hasPendingApproval()
       && !app_->hasPendingPlan() && !app_->hasPendingQuestion() && !slashMatches().isEmpty()
       && !editor_.contains(QLatin1Char('\n'));
-  const int slashRows = showSlashMenu ? int(renderSlashMenuLines(cols).size()) : 0;
+  const int slashRows = showSlashMenu ? int(renderSlashMenuLines(avail).size()) : 0;
 
   // Pending panel (above composer, capped).
   int pendingCursorRow = -1;
@@ -1042,23 +1047,41 @@ void CliTui::renderNow()
   QVector<Line> pendingLines;
   const int pendingCap = qMax(4, rows / 3);
   if (overlay_ == Overlay::None) {
-    pendingLines = renderPendingLines(cols, pendingCap, &pendingCursorRow, &pendingCursorCol);
+    pendingLines = renderPendingLines(avail, pendingCap, &pendingCursorRow, &pendingCursorCol);
   }
   const int pendingRows = int(pendingLines.size());
 
   const int footerRows = 2;
-  const int threadRows = qMax(1, rows - 3 - footerRows - composerRows - slashRows - pendingRows);
+  const bool running = overlay_ == Overlay::None && app_->isRunning();
+  const int spinnerRows = running ? 1 : 0;
+  const int threadRows =
+      qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - spinnerRows);
 
   int pickerCursorCol = -1;
   if (overlay_ == Overlay::Picker) {
-    const QVector<Line> pickerLines = renderPickerLines(cols, threadRows, &pickerCursorCol);
+    const QVector<Line> pickerLines = renderPickerLines(avail, threadRows, &pickerCursorCol);
     frame += pickerLines;
-    while (int(frame.size()) < 3 + threadRows) frame.append(Line());
+    while (int(frame.size()) < threadRows) frame.append(Line());
   } else if (overlay_ == Overlay::Help) {
-    const QVector<Line> helpLines = renderHelpLines(cols, threadRows);
+    const QVector<Line> helpLines = renderHelpLines(avail, threadRows);
     frame += helpLines;
   } else {
     QVector<Line> threadLines = renderThreadLines(cols - 2);
+    if (threadLines.isEmpty()) {
+      // Slim welcome in place of Claude Code's bordered logo box.
+      Line welcome;
+      welcome.append(Seg{QStringLiteral("◆ "), sgrFor(ST_PRIMARY)});
+      welcome.append(Seg{QStringLiteral("LazyCoder"), sgrFor(ST_BOLD)});
+      welcome.append(Seg{QStringLiteral(" CLI %1").arg(QStringLiteral(LAZYCODER_VERSION)),
+                         sgrFor(ST_SECONDARY)});
+      threadLines.append(welcome);
+      threadLines.append(styledLine(QStringLiteral("%1 · %2")
+                                         .arg(app_->effectiveModelDisplay(),
+                                              QFileInfo(app_->workspaceRoot()).fileName()),
+                                     ST_TERTIARY));
+      threadLines.append(styledLine(QStringLiteral("Type /help for commands, /model to switch models"),
+                                    ST_MUTED));
+    }
     const int total = int(threadLines.size());
     int start = 0;
     if (pinned_) {
@@ -1068,87 +1091,132 @@ void CliTui::renderNow()
       scrollFromBottom_ = qBound(0, scrollFromBottom_, maxScroll);
       start = qMax(0, total - threadRows - scrollFromBottom_);
     }
-    for (int i = start; i < total && int(frame.size()) < 3 + threadRows; ++i) {
+    for (int i = start; i < total && int(frame.size()) < threadRows; ++i) {
       Line line;
       line.append(Seg{QStringLiteral(" "), QString()});
       line += threadLines.at(i);
       frame.append(line);
     }
-    while (int(frame.size()) < 3 + threadRows) frame.append(Line());
+    while (int(frame.size()) < threadRows) frame.append(Line());
+  }
+
+  // In-flow spinner (Claude Code style): ✻ Verb… (elapsed · ↓ tokens).
+  if (running) {
+    static const QStringList kFrames = {QStringLiteral("·"), QStringLiteral("✢"),
+                                        QStringLiteral("*"), QStringLiteral("✶"),
+                                        QStringLiteral("✻"), QStringLiteral("✽")};
+    static const QStringList kPingPong = {kFrames.at(0), kFrames.at(1), kFrames.at(2),
+                                          kFrames.at(3), kFrames.at(4), kFrames.at(5),
+                                          kFrames.at(4), kFrames.at(3), kFrames.at(2),
+                                          kFrames.at(1)};
+    static const QStringList kVerbs = {QStringLiteral("Working"), QStringLiteral("Thinking"),
+                                       QStringLiteral("Levitating"), QStringLiteral("Pondering"),
+                                       QStringLiteral("Cogitating"), QStringLiteral("Cooking"),
+                                       QStringLiteral("Crafting"), QStringLiteral("Orchestrating"),
+                                       QStringLiteral("Synthesizing"), QStringLiteral("Reasoning")};
+    const QString sessionKey = app_->activeSession() ? app_->activeSession()->id : QString();
+    const QString verb =
+        kVerbs.at(int((now / 8000 + qHash(sessionKey) % 997)) % kVerbs.size());
+    qint64 liveChars = 0;
+    for (const TranscriptBlock &block : app_->transcript().blocks()) {
+      if (block.streaming) liveChars += block.text.size();
+    }
+    const qint64 liveTokens = (liveChars + 2) / 4;
+    Line spinner;
+    spinner.append(Seg{QStringLiteral(" "), QString()});
+    spinner.append(Seg{kPingPong.at(int((now / 120) % kPingPong.size())) + QLatin1Char(' '),
+                       sgrFor(ST_PRIMARY)});
+    QString detail = QStringLiteral(" (%1").arg(formatElapsed(app_->turnElapsedMs()));
+    if (liveTokens > 0) detail += QStringLiteral(" · ↓ %1 tokens").arg(formatTokens(liveTokens));
+    const double speed = app_->liveTokensPerSecond();
+    if (speed > 0) detail += QStringLiteral(" · %1 tok/s").arg(speed, 0, 'f', 0);
+    detail += QLatin1Char(')');
+    spinner.append(Seg{verb + QStringLiteral("…"), sgrFor(ST_SECONDARY)});
+    spinner.append(Seg{detail, sgrFor(ST_MUTED)});
+    frame.append(spinner);
   }
 
   // Slash menu (above composer)
   if (showSlashMenu) {
-    const QVector<Line> menu = renderSlashMenuLines(cols);
+    const QVector<Line> menu = renderSlashMenuLines(avail);
     frame += menu;
   }
 
   // Pending panel (above composer)
   frame += pendingLines;
 
-  // Composer box
+  // Composer (Claude Code style): ❯ prompt char, no side/top borders,
+  // rounded bottom border only. Prompt dims while a turn runs.
   const int composerTopRow = int(frame.size());
   {
-    Line top;
-    top.append(Seg{QStringLiteral("╭"), sgrFor(ST_PRIMARY)});
-    const QString label = QStringLiteral(" Message ");
-    top.append(Seg{label, sgrFor(ST_PRIMARY)});
-    top.append(Seg{QString(qMax(0, cols - 2 - cliTextWidth(label)), QChar(0x2500)) + QChar(0x256e),
-                   sgrFor(ST_PRIMARY)});
-    frame.append(top);
     const QStringList &editorLines = layout.lines.isEmpty()
         ? QStringList{QString()}
         : layout.lines;
     for (int i = 0; i < editorLines.size(); ++i) {
       Line line;
-      line.append(Seg{QStringLiteral("│ "), sgrFor(ST_PRIMARY)});
+      line.append(Seg{QStringLiteral(" "), QString()});
+      if (i == 0) {
+        line.append(Seg{QStringLiteral("❯ "), sgrFor(overlay_ == Overlay::None && app_->isRunning()
+                                                          ? ST_TERTIARY
+                                                          : ST_PRIMARY)});
+      } else {
+        line.append(Seg{QStringLiteral("  "), QString()});
+      }
       if (editor_.isEmpty()) {
         line.append(Seg{QStringLiteral("Ask LazyCoder anything…  (/ for commands)"), sgrFor(ST_MUTED)});
       } else {
         line.append(Seg{editorLines.at(i), sgrFor(ST_TEXT)});
       }
-      const int usedCells = lineWidth(line);
-      if (usedCells < cols - 1) line.append(Seg{QString(cols - 1 - usedCells, QLatin1Char(' ')), QString()});
-      line.append(Seg{QStringLiteral("│"), sgrFor(ST_PRIMARY)});
       frame.append(line);
     }
     Line bottom;
-    bottom.append(Seg{QStringLiteral("╰") + QString(qMax(0, cols - 2), QChar(0x2500))
+    bottom.append(Seg{QStringLiteral(" ╰") + QString(qMax(0, avail - 3), QChar(0x2500))
                           + QChar(0x256f),
-                      sgrFor(ST_PRIMARY)});
+                      sgrFor(ST_TERTIARY)});
     frame.append(bottom);
   }
 
-  // Footer (2 rows)
+  // Footer (2 rows): status left, model/effort/context right (CC style).
   {
     Line status;
+    status.append(Seg{QStringLiteral(" "), QString()});
     if (now < toastUntilMs_ && !toastText_.isEmpty()) {
       status.append(Seg{toastError_ ? QStringLiteral("✗ ") : QStringLiteral("• "), sgrFor(toastError_ ? ST_DANGER : ST_ACCENT)});
       QString text = toastText_.simplified();
-      if (cliTextWidth(text) > cols - 4) text = text.left(cols - 6) + QStringLiteral("…");
+      if (cliTextWidth(text) > avail - 4) text = text.left(avail - 6) + QStringLiteral("…");
       status.append(Seg{text, sgrFor(toastError_ ? ST_DANGER : ST_SECONDARY)});
     } else if (app_->isRunning()) {
-      static const QString frames = QStringLiteral("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏");
-      const int frameIndex = int((now / 90) % 10);
-      status.append(Seg{QString(frames.at(frameIndex)) + QLatin1Char(' '), sgrFor(ST_PRIMARY)});
-      status.append(Seg{QStringLiteral("Working… %1").arg(formatElapsed(app_->turnElapsedMs())),
-                        sgrFor(ST_SECONDARY)});
-      const double speed = app_->liveTokensPerSecond();
-      if (speed > 0) {
-        status.append(Seg{QStringLiteral(" · %1 tok/s").arg(speed, 0, 'f', 0), sgrFor(ST_TERTIARY)});
-      }
       if (app_->queuedCount() > 0) {
-        status.append(Seg{QStringLiteral(" · %1 queued").arg(app_->queuedCount()), sgrFor(ST_TERTIARY)});
-      }
-      if (const Session *session = app_->activeSession()) {
-        const AgentLoop::ContextBreakdown breakdown = app_->agentLoop()->contextBreakdown(*session);
-        const qint64 estTokens = (breakdown.system + breakdown.tools + breakdown.messages) / 4;
-        status.append(Seg{QStringLiteral(" · ctx ~%1").arg(formatTokens(estTokens)), sgrFor(ST_MUTED)});
+        status.append(Seg{QStringLiteral("%1 queued").arg(app_->queuedCount()), sgrFor(ST_TERTIARY)});
       }
     } else {
       status.append(Seg{QStringLiteral("● Ready"), sgrFor(ST_SUCCESS)});
       if (app_->queuedCount() > 0) {
         status.append(Seg{QStringLiteral(" · %1 queued").arg(app_->queuedCount()), sgrFor(ST_TERTIARY)});
+      }
+    }
+    // Right-aligned: effort glyph + model + context size.
+    {
+      const QString effort = app_->settings().reasoningEffort;
+      const QString glyph = effort == QStringLiteral("minimal") || effort == QStringLiteral("low")
+          ? QStringLiteral("○")
+          : effort == QStringLiteral("medium") ? QStringLiteral("◐")
+          : effort == QStringLiteral("max")     ? QStringLiteral("◉")
+          : effort == QStringLiteral("high") || effort == QStringLiteral("xhigh")
+              ? QStringLiteral("●")
+              : QString();
+      QString right = app_->effectiveModelDisplay();
+      if (!glyph.isEmpty()) right += QStringLiteral(" ") + glyph + effort;
+      if (const Session *session = app_->activeSession()) {
+        const AgentLoop::ContextBreakdown breakdown = app_->agentLoop()->contextBreakdown(*session);
+        const qint64 estTokens = (breakdown.system + breakdown.tools + breakdown.messages) / 4;
+        if (estTokens > 0) right += QStringLiteral(" · ctx ~") + formatTokens(estTokens);
+      }
+      const int usedLeft = lineWidth(status);
+      const int rightWidth = cliTextWidth(right);
+      if (usedLeft + 2 + rightWidth <= avail) {
+        status.append(Seg{QString(avail - usedLeft - rightWidth, QLatin1Char(' ')), QString()});
+        status.append(Seg{right, sgrFor(ST_TERTIARY)});
       }
     }
     frame.append(status);
@@ -1162,25 +1230,40 @@ void CliTui::renderNow()
   while (int(frame.size()) < rows) frame.append(Line());
   if (int(frame.size()) > rows) frame.resize(rows);
 
-  QString out = QStringLiteral("\x1b[H");
-  for (const Line &line : frame) {
-    out += lineToAnsi(line);
-    out += QStringLiteral("\x1b[K\r\n");
+  // Emit: diff against the previous frame when geometry is unchanged —
+  // only changed rows are rewritten (streaming touches the tail block
+  // and the footer, not the whole screen). Full redraws join lines with
+  // \r\n and never emit a trailing newline (that scrolled the frame).
+  QString out;
+  const bool canDiff = prevSize_ == size && int(prevFrame_.size()) == int(frame.size());
+  if (canDiff) {
+    for (int i = 0; i < frame.size(); ++i) {
+      if (frame.at(i) == prevFrame_.at(i)) continue;
+      out += QStringLiteral("\x1b[%1;1H").arg(i + 1) + lineToAnsi(frame.at(i)) + QStringLiteral("\x1b[K");
+    }
+  } else {
+    out += QStringLiteral("\x1b[H");
+    for (int i = 0; i < frame.size(); ++i) {
+      if (i > 0) out += QStringLiteral("\r\n");
+      out += lineToAnsi(frame.at(i)) + QStringLiteral("\x1b[K");
+    }
   }
+  prevFrame_ = frame;
+  prevSize_ = size;
   // Cursor placement.
   int cursorRow = -1;
   int cursorCol = -1;
   if (overlay_ == Overlay::Picker && pickerCursorCol >= 0) {
-    cursorRow = 3 + 1; // header + top border
+    cursorRow = 1; // picker box top border is row 0, search row is 1
     cursorCol = pickerCursorCol;
   } else if (pendingCursorRow >= 0) {
     // pending lines start right after thread area (+ slash menu rows)
-    cursorRow = 3 + threadRows + slashRows + pendingCursorRow;
+    cursorRow = threadRows + spinnerRows + slashRows + pendingCursorRow;
     cursorCol = pendingCursorCol;
   } else if (overlay_ == Overlay::None) {
-    cursorRow = composerTopRow + 1 + layout.cursorLine;
-    cursorCol = 2 + layout.cursorCol;
-    if (editor_.isEmpty()) cursorCol = 2;
+    cursorRow = composerTopRow + layout.cursorLine;
+    cursorCol = 3 + layout.cursorCol; // margin + "❯ "
+    if (editor_.isEmpty()) cursorCol = 3;
   }
   if (cursorRow >= 0 && cursorRow < rows) {
     out += QStringLiteral("\x1b[%1;%2H\x1b[?25h").arg(cursorRow + 1).arg(qMax(1, cursorCol + 1));
