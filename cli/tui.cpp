@@ -289,7 +289,9 @@ void CliTui::start()
     pollResize();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool running = app_->isRunning();
-    if ((dirty_ && now - lastRenderMs_ >= 50) || (running && now - lastRenderMs_ >= 240)
+    // The intro animates on its own clock (nothing marks it dirty).
+    if ((introEndMs_ > now && now - lastRenderMs_ >= 50)
+        || (dirty_ && now - lastRenderMs_ >= 50) || (running && now - lastRenderMs_ >= 240)
         || (now < toastUntilMs_ && now - lastRenderMs_ >= 240)) {
       renderNow();
     }
@@ -347,6 +349,10 @@ void CliTui::start()
   });
   connect(app_, &CliApp::signedInChanged, this, [this] { dirty_ = true; });
 
+  // Brand splash for the first ~850ms (skippable via env for tests).
+  if (cliStdoutIsTty() && !qEnvironmentVariableIsSet("LAZYCODER_CLI_NO_INTRO")) {
+    introEndMs_ = QDateTime::currentMSecsSinceEpoch() + 850;
+  }
   app_->startDeferred();
   renderNow();
 
@@ -1160,12 +1166,81 @@ QVector<CliLine> CliTui::renderHelpLines(int width, int rows)
   return out;
 }
 
+// Brand splash: pulsing diamond above a typewriter "LazyCoder" with a
+// shimmering underline. Runs on the same 50ms tick; renderNow() hands
+// over to the real UI once introEndMs_ passes.
+void CliTui::renderIntro(qint64 now, int cols, int rows)
+{
+  const qint64 elapsed = introEndMs_ - now; // ms remaining
+  const int frame = int((850 - elapsed) / 50);
+  static const QStringList kPulse = {QStringLiteral("·"), QStringLiteral("✢"),
+                                     QStringLiteral("✳"), QStringLiteral("✶"),
+                                     QStringLiteral("✻"), QStringLiteral("✽"),
+                                     QStringLiteral("✻"), QStringLiteral("✶")};
+  const QString name = QStringLiteral("LazyCoder");
+  const int revealed = qBound(0, (frame - 3) * 2, int(name.size()));
+  const QString shown = name.left(revealed);
+  const QString cursorMark = revealed < name.size() ? QStringLiteral("▏") : QString();
+
+  QVector<Line> frameLines;
+  for (int i = 0; i < rows; ++i) frameLines.append(Line());
+  const int mid = rows / 2 - 2;
+  {
+    Line logo;
+    logo.append(Seg{QStringLiteral("◆"), sgrFor(ST_PRIMARY)});
+    logo.append(Seg{QStringLiteral("  ") + kPulse.at(frame % kPulse.size()), sgrFor(ST_ACCENT)});
+    int w = 0;
+    for (const auto &seg : logo) w += cliTextWidth(seg.text);
+    logo.insert(0, Seg{QString(qMax(0, (cols - w) / 2), QLatin1Char(' ')), QString()});
+    if (mid >= 0 && mid < rows) frameLines[mid] = logo;
+  }
+  {
+    Line title;
+    title.append(Seg{shown, sgrFor(ST_BOLD)});
+    if (!cursorMark.isEmpty()) title.append(Seg{cursorMark, sgrFor(ST_PRIMARY)});
+    int w = 0;
+    for (const auto &seg : title) w += cliTextWidth(seg.text);
+    title.insert(0, Seg{QString(qMax(0, (cols - w) / 2), QLatin1Char(' ')), QString()});
+    if (mid + 2 >= 0 && mid + 2 < rows) frameLines[mid + 2] = title;
+  }
+  if (revealed >= name.size()) {
+    // Shimmer underline sweeping across the width of the name.
+    const int span = qMin(24, cols - 4);
+    const int head = frame % (span * 2);
+    Line shimmer;
+    shimmer.append(Seg{QString(qMax(0, (cols - span) / 2), QLatin1Char(' ')), QString()});
+    for (int i = 0; i < span; ++i) {
+      const int dist = qAbs(i - head);
+      const QString ch = QStringLiteral("─");
+      shimmer.append(Seg{ch, sgrFor(dist < 3 ? ST_PRIMARY : ST_MUTED)});
+    }
+    if (mid + 3 >= 0 && mid + 3 < rows) frameLines[mid + 3] = shimmer;
+  }
+  QString out = QStringLiteral("\x1b[H");
+  for (int i = 0; i < frameLines.size(); ++i) {
+    if (i > 0) out += QStringLiteral("\r\n");
+    out += lineToAnsi(frameLines.at(i)) + QStringLiteral("\x1b[K");
+  }
+  out += QStringLiteral("\x1b[?25l");
+  cliWriteStdout(out);
+  prevFrame_.clear(); // force a full redraw when the real UI takes over
+}
+
 void CliTui::renderNow()
 {
   if (!started_ || finished_) return;
   const QSize size = terminal_.screenSize();
   const int cols = qMax(20, size.width());
   const int rows = qMax(8, size.height());
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  if (introEndMs_ > nowMs) {
+    renderIntro(nowMs, cols, rows);
+    return;
+  }
+  if (introEndMs_ > 0) {
+    introEndMs_ = 0;
+    cliWriteStdout(QStringLiteral("\x1b[2J"));
+  }
   // Usable width: keep the last column spare so no line ever reaches the
   // edge column (autowrap/clip hazard on some terminals).
   const int avail = qMax(10, cols - 1);
@@ -2108,15 +2183,22 @@ void CliTui::editorKey(const KeyEvent &event)
       if (app_->settings().sendKey == QStringLiteral("mod-enter")) trySubmit();
       else insertText(QStringLiteral("\n"));
     } else if (event.ctrl == 'c') {
+      // Claude Code semantics: running turn -> stop it (handled earlier);
+      // a draft -> clear it; empty prompt -> visible hint, second press
+      // within 2s quits. Never silently ignore a Ctrl+C.
       const qint64 now = QDateTime::currentMSecsSinceEpoch();
-      if (editor_.isEmpty() && now - lastCtrlCMs_ <= 1500) {
-        finish(0);
+      if (!editor_.isEmpty()) {
+        editor_.clear();
+        cursor_ = 0;
+        lastCtrlCMs_ = now;
+        dirty_ = true;
+      } else if (now - lastCtrlCMs_ <= 2000) {
+        finish(130);
         return;
+      } else {
+        lastCtrlCMs_ = now;
+        toastUi(QStringLiteral("Press Ctrl+C again to quit"), false);
       }
-      lastCtrlCMs_ = now;
-      editor_.clear();
-      cursor_ = 0;
-      dirty_ = true;
     } else if (event.ctrl == 'd') {
       if (editor_.isEmpty()) {
         finish(0);
