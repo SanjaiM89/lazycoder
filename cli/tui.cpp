@@ -721,8 +721,13 @@ QVector<CliLine> CliTui::renderThreadLines(int width)
     if (cached.signature != signature) {
       cached.signature = signature;
       cached.lines = renderBlockLines(block, width, now);
-    } else if (block.tool.status == QStringLiteral("running")) {
+    } else if (block.kind == TranscriptBlock::Kind::Tool
+               && block.tool.status == QStringLiteral("running")) {
       // Spinner glyph depends on time; refresh the header line only.
+      // Kind guard matters: TranscriptBlock::tool default-constructs with
+      // status "running", so without it EVERY block's first line was
+      // overwritten by an empty tool header (glyph-only) once its cache
+      // signature stabilized — replies visibly vanished at turn end.
       if (!cached.lines.isEmpty()) cached.lines[0] = toolHeaderLine(block, now);
     }
     out += cached.lines;
