@@ -60,11 +60,17 @@ ctest --output-on-failure
 
 Each `tests/test_*.cpp` is a standalone Qt Test executable.
 
+## Terminal CLI
+
+The same build produces `lazycoder-cli` (disable with
+`-DLAZYCODER_BUILD_CLI=OFF`). It reuses the core/agent/platform sources on
+`QCoreApplication`; see `CLI.md` for usage.
+
 ## Install
 
 ```bash
 cmake --install build --prefix /usr/local
 ```
 
-This installs `bin/lazycoder` and the hicolor icon. A desktop entry is provided
+This installs `bin/lazycoder`, `bin/lazycoder-cli` and the hicolor icon. A desktop entry is provided
 in `packaging/lazycoder.desktop`.

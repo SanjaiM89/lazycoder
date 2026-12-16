@@ -1,0 +1,178 @@
+// Full-screen terminal front-end (Claude Code-style): alternate screen,
+// virtual thread with streaming text/reasoning/tool cards, inline approval /
+// question / plan panels, model/effort/session/permissions pickers, slash
+// autocomplete, multiline composer with history, and the LazyCoder quantum
+// violet palette. All behaviour (engines, tools, sessions, auth) comes from
+// CliApp; this class only renders state and translates keys into CliApp calls.
+#pragma once
+
+#include "cliapp.h"
+#include "clioptions.h"
+#include "pickeritems.h"
+#include "termkeys.h"
+#include "terminal.h"
+#include "transcript.h"
+
+#include <QDateTime>
+#include <QObject>
+#include <QSocketNotifier>
+#include <QTimer>
+
+namespace lazycoder {
+
+class CliApp;
+
+// One styled run of text on a terminal line (shared by member renderers and
+// the free wrap/pad helpers in tui.cpp).
+struct CliSeg {
+  QString text;
+  QString sgr; // complete escape sequence ("" = default)
+};
+using CliLine = QVector<CliSeg>;
+
+class CliTui : public QObject {
+  Q_OBJECT
+public:
+  CliTui(CliApp *app, const CliOptions &options, QObject *parent = nullptr);
+  ~CliTui() override;
+
+  void start();
+  int exitCode() const { return exitCode_; }
+
+private:
+  struct Palette {
+    bool light = false;
+    QString primary; // #8b5cf6 dark / #7c3aed light
+    QString accent; // #a78bfa / #7c3aed
+    QString text;
+    QString secondary;
+    QString tertiary;
+    QString muted;
+    QString border;
+    QString bg;
+    QString danger;
+    QString success;
+    QString warning;
+    QString codeBg;
+  };
+
+  using Seg = CliSeg;
+  using Line = CliLine;
+
+  enum class Overlay { None, Picker, Help };
+  enum class PickerKind { Model, Effort, Session, Permissions };
+
+  void pollResize();
+  void scheduleRender();
+  void renderNow();
+  void restoreTerminal();
+  void finish(int code);
+
+  // Frame sections
+  Palette palette() const;
+  QString sgrFor(int style) const; // style indexes below
+  Line styledLine(const QString &text, int style) const;
+  QVector<Line> renderThreadLines(int width);
+  QVector<Line> renderBlockLines(const TranscriptBlock &block, int width, qint64 now);
+  QVector<Line> renderPendingLines(int width, int maxRows, int *cursorRow, int *cursorCol);
+  QVector<Line> renderSlashMenuLines(int width);
+  QVector<Line> renderPickerLines(int width, int rows, int *cursorCol);
+  QVector<Line> renderHelpLines(int width, int rows);
+  QVector<Line> markdownLines(const QString &text, int width) const;
+  Line toolHeaderLine(const TranscriptBlock &block, qint64 now) const;
+  QString toolArgsSummary(const ToolCall &call) const;
+
+  // Input
+  void onStdinReady();
+  void handleKey(const KeyEvent &event);
+  bool handlePendingKey(const KeyEvent &event);
+  bool handlePickerKey(const KeyEvent &event);
+  bool handleHelpKey(const KeyEvent &event);
+  void editorKey(const KeyEvent &event);
+  void submitEditor();
+  void dispatchOutcome(const SlashOutcome &outcome);
+  void openPicker(PickerKind kind);
+  void closeOverlay();
+  void rebuildPickerFlat();
+  void applyPickerSelection();
+  void toastUi(const QString &message, bool error);
+
+  // Editor helpers (char-wrapped composer)
+  struct EditorLayout {
+    QStringList lines;
+    QVector<int> lineStarts; // char index (UTF-16 units) at each visual line start
+    int cursorLine = 0;
+    int cursorCol = 0; // cells
+  };
+  EditorLayout layoutEditor(int width) const;
+  void insertText(const QString &text);
+  void deleteWordBack();
+  void deleteWordForward();
+  void wordLeft();
+  void wordRight();
+  void historyPrev();
+  void historyNext();
+  QStringList slashMatches() const;
+  void moveCursorVisual(int dLine);
+
+  CliApp *app_ = nullptr;
+  CliOptions opts_;
+  PosixTerminal terminal_;
+  QSocketNotifier *stdinNotifier_ = nullptr;
+  QTimer *tick_ = nullptr;
+  QTimer *escapeTimer_ = nullptr;
+  KeyDecoder decoder_;
+
+  QString editor_;
+  int cursor_ = 0;
+  QStringList history_;
+  int historyIndex_ = -1;
+  QString historyDraft_;
+
+  bool pinned_ = true;
+  int scrollFromBottom_ = 0;
+  bool showReasoning_ = false;
+  bool expandTools_ = false;
+
+  Overlay overlay_ = Overlay::None;
+  PickerKind pickerKind_ = PickerKind::Model;
+  QVector<CliPickerGroup> pickerGroups_;
+  QVector<const CliPickerItem *> pickerFlat_;
+  int pickerSelected_ = 0;
+  QString pickerFilter_;
+  int helpScroll_ = 0;
+
+  // Pending question wizard state.
+  bool questionActive_ = false;
+  QVector<QJsonObject> questionList_;
+  int questionIndex_ = 0;
+  int questionCursor_ = 0; // option index, options.size() = custom-answer row
+  QHash<QString, QStringList> questionSelections_;
+  QHash<QString, QString> questionCustoms_;
+  bool planFeedbackMode_ = false;
+  QString planFeedback_;
+
+  QString toastText_;
+  bool toastError_ = false;
+  qint64 toastUntilMs_ = 0;
+  qint64 lastCtrlCMs_ = 0;
+
+  int slashSelected_ = 0;
+  bool dirty_ = true;
+  qint64 lastRenderMs_ = 0;
+  QSize lastSize_;
+  bool started_ = false;
+  bool finished_ = false;
+  int exitCode_ = 0;
+
+  QStringList skillsCache_;
+  qint64 skillsCacheMs_ = 0;
+
+  struct CachedBlock {
+    QString signature;
+    QVector<Line> lines;
+  };
+  QVector<CachedBlock> blockCache_;
+};
+
+} // namespace lazycoder
