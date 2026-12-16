@@ -239,8 +239,14 @@ void CliTui::start()
   cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H"));
   lastSize_ = terminal_.screenSize();
 
+#ifndef Q_OS_WIN
+  // QSocketNotifier cannot watch console stdin on Windows (and
+  // STDIN_FILENO doesn't exist in MSVC). Until a ReadConsoleInput pump
+  // lands, the Windows TUI renders but takes no keyboard input; print
+  // mode (-p) is unaffected. All stdinNotifier_ uses null-check.
   stdinNotifier_ = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, this);
   connect(stdinNotifier_, &QSocketNotifier::activated, this, &CliTui::onStdinReady);
+#endif
 
   escapeTimer_ = new QTimer(this);
   escapeTimer_->setSingleShot(true);
