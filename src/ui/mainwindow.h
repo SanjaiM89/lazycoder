@@ -376,6 +376,7 @@ private:
   int confirmCloseWhileRunning();
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
+  qint64 endpointModelsFetchedMs_ = 0; // picker-open /models fetch TTL anchor
   QHash<QString, int> agentPreviewTabs_;
   QHash<QString, QHash<QString, QString>> agentPreviewRefs_;
   int agentPreviewCounter_ = 0;

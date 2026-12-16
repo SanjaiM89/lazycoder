@@ -5292,7 +5292,9 @@ void MainWindow::updateComposerStats()
     if (it->sessionId != activeSessionId_) continue;
     stats.live = true;
     stats.liveTokens = qint64(std::round(double(it->outputChars) / 4.0));
-    const qint64 decodeMs = it->firstDeltaAt ? nowMs() - it->firstDeltaAt : 0;
+    // Generation-active time only: elapsed-since-first-delta diluted the
+    // live rate toward 0 during tool runs (0.9 tok/s while bursting).
+    const qint64 decodeMs = it->generationMs;
     stats.liveSpeed = decodeMs > 250 && stats.liveTokens > 0
         ? double(qRound((double(stats.liveTokens) / (double(decodeMs) / 1000.0)) * 10.0) / 10.0)
         : 0.0;
@@ -5566,6 +5568,11 @@ void MainWindow::fetchPickerModels()
     });
   }
 
+  // The endpoint /models catalog changes rarely; refetching it on every
+  // picker open paid a network round trip + JSON parse each time. 60s TTL
+  // (attempts count too, so an unreachable endpoint is not retried per open).
+  if (nowMs() - endpointModelsFetchedMs_ < 60000) return;
+  endpointModelsFetchedMs_ = nowMs();
   fetchEndpointModels([this](bool ok, const QStringList &models, const QString &) {
     if (!ok || models.isEmpty()) return;
     if (home_ && home_->composer()) home_->composer()->addEndpointModels(models);
@@ -6007,7 +6014,12 @@ void MainWindow::onTextDelta(const QString &requestId, const QString &delta)
   if (it == live_.end()) return;
   it->content += delta;
   it->outputChars += delta.size();
-  if (!it->firstDeltaAt) it->firstDeltaAt = nowMs();
+  {
+    const qint64 now = nowMs();
+    if (!it->firstDeltaAt) it->firstDeltaAt = now;
+    if (it->lastDeltaAt > 0) it->generationMs += qMin(now - it->lastDeltaAt, qint64(1000));
+    it->lastDeltaAt = now;
+  }
   it->partsBuffer.append(it->parts, QStringLiteral("text"), delta);
   if (ThreadView *view = viewForSession(it->sessionId)) {
     view->appendText(requestId, delta);
@@ -6019,6 +6031,11 @@ void MainWindow::onReasoningDelta(const QString &requestId, const QString &delta
 {
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
+  {
+    const qint64 now = nowMs();
+    if (it->lastDeltaAt > 0) it->generationMs += qMin(now - it->lastDeltaAt, qint64(1000));
+    it->lastDeltaAt = now;
+  }
   it->reasoning += delta;
   it->partsBuffer.append(it->parts, QStringLiteral("reasoning"), delta);
   if (ThreadView *view = viewForSession(it->sessionId)) view->appendReasoning(requestId, delta);
