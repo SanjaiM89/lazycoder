@@ -50,25 +50,12 @@ Tests:
 cd build && ctest --output-on-failure
 ```
 
-See `BUILD.md` for packaging, `ARCHITECTURE.md` for the module design,
-`MIGRATION.md` for moving an existing profile over, `FEATURE_PARITY.md` for the
-honest status of each original feature and `TESTING.md` for the test strategy.
-
 ## Status
-
-The reference build is `qoder-rebuild` (LazyCoder 0.6.3), the Electron app in
-this repository, not the vendor package. Its `forest-dark` theme is the default
-(`#191b1a` page, `#222523` container, `#4d9c61` primary, `#73cd94` accent). The
-shell follows its stylesheet: a 40px title bar, a 40px dock rail, a 244px
-sidebar, a plain main area and a 24px status bar. The welcome card is 690x446
-on `bg-container` with no border, a 28px primary pill, a language pill and a
-352px art column (`TESTING.md` has the measurements).
 
 The home screen, task thread, streaming agent loop, tool execution,
 project-scoped Docker panel, settings and JSON-compatible session store are
-implemented and tested. `FEATURE_PARITY.md` lists what is still missing (for
-example the vendor cloud agent, accounts and the extension host) - nothing is
-claimed as done unless it exists in the build.
+implemented and tested. Nothing is claimed as done unless it exists in the
+build.
 
 The post-login pages inside the card were never captured from the shipped
 client because that needs a vendor account. Their content is reconstructed from
