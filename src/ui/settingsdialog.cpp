@@ -914,7 +914,7 @@ QWidget *SettingsDialog::buildModelsPage()
   });
 
   baseUrl_ = new QLineEdit(draft_.baseUrl, page);
-  baseUrl_->setPlaceholderText(QStringLiteral("https://api.openai.com/v1"));
+  baseUrl_->setPlaceholderText(QStringLiteral("https://chat.lazyconverter.space/v1"));
   baseUrl_->setFont(codeFont(12));
   styleField(baseUrl_);
   baseUrl_->setFont(codeFont(12));
