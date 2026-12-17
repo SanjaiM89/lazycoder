@@ -3,6 +3,7 @@
 #include "agent/skills.h"
 #include "catalog.h"
 #include "cliapp.h"
+#include "clipboardimage.h"
 #include "core/logger.h"
 #include "core/tokens.h"
 #include "pickeritems.h"
@@ -2530,6 +2531,8 @@ void CliTui::editorKey(const KeyEvent &event)
       if (!editor_.isEmpty()) {
         editor_.clear();
         cursor_ = 0;
+        pastedImages_.clear();
+        pasteCounter_ = 0;
         lastCtrlCMs_ = now;
         dirty_ = true;
       } else if (now - lastCtrlCMs_ <= 2000) {
@@ -2547,6 +2550,27 @@ void CliTui::editorKey(const KeyEvent &event)
       const int next = nextCodePoint(editor_, cursor_);
       editor_.remove(cursor_, next - cursor_);
       dirty_ = true;
+    } else if (event.ctrl == 'v') {
+      // Clipboard image paste, mirroring the desktop composer: the image
+      // becomes an attachment and an [imageN] marker in the editor.
+      QByteArray bytes;
+      QString mime;
+      QString error;
+      if (readClipboardImage(&bytes, &mime, &error)) {
+        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+        const QString marker = QStringLiteral("[image%1]").arg(++pasteCounter_);
+        pastedImages_.append(QJsonObject{
+            {QStringLiteral("marker"), marker},
+            {QStringLiteral("attachment"),
+             QJsonObject{{QStringLiteral("name"), QStringLiteral("pasted-image-%1.png").arg(stamp)},
+                         {QStringLiteral("mime"), mime},
+                         {QStringLiteral("dataUrl"),
+                          QStringLiteral("data:%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()))}}}});
+        insertText(marker + QLatin1Char(' '));
+        toastUi(QStringLiteral("Image attached (%1)").arg(pasteCounter_), false);
+      } else {
+        toastUi(error.isEmpty() ? QStringLiteral("No image in the clipboard") : error, true);
+      }
     } else if (event.ctrl == 'r') {
       showReasoning_ = !showReasoning_;
       dirty_ = true;
@@ -2748,8 +2772,26 @@ void CliTui::editorKey(const KeyEvent &event)
 
 void CliTui::submitEditor()
 {
-  const QString text = editor_;
+  QString text = editor_;
   if (text.trimmed().isEmpty()) return;
+  // Clipboard images pasted with Ctrl+V ride along like @image mentions:
+  // strip their [imageN] markers from the text and collect the records.
+  // A marker erased from the draft (backspace) drops its image too.
+  QJsonArray pastedAttachments;
+  if (!pastedImages_.isEmpty()) {
+    for (const QJsonObject &pasted : std::as_const(pastedImages_)) {
+      const QString marker = pasted.value(QStringLiteral("marker")).toString();
+      if (!text.contains(marker)) continue;
+      text.remove(marker);
+      pastedAttachments.append(pasted.value(QStringLiteral("attachment")).toObject());
+    }
+    pastedImages_.clear();
+    pasteCounter_ = 0;
+  }
+  const auto withPasted = [pastedAttachments](QJsonArray attachments) {
+    for (const QJsonValue &value : pastedAttachments) attachments.append(value);
+    return attachments;
+  };
   if (history_.isEmpty() || history_.last() != text) history_.append(text);
   historyIndex_ = -1;
   historyDraft_.clear();
@@ -2780,7 +2822,7 @@ void CliTui::submitEditor()
   }
   if (app_->btwOpen()) {
     const MentionExpansion expansion = app_->expandMentions(trimmed);
-    (void)app_->submitSide(expansion.content, expansion.attachments);
+    (void)app_->submitSide(expansion.content, withPasted(expansion.attachments));
     return;
   }
   // A known slash command alone on the last line of a multi-line draft
@@ -2791,13 +2833,13 @@ void CliTui::submitEditor()
   if (trailing.found) {
     if (!trailing.body.isEmpty()) {
       const MentionExpansion expansion = app_->expandMentions(trailing.body);
-      (void)app_->submit(expansion.content, expansion.attachments);
+      (void)app_->submit(expansion.content, withPasted(expansion.attachments));
     }
     dispatchOutcome(app_->dispatchSlash(trailing.command, trailing.argument));
     return;
   }
   const MentionExpansion expansion = app_->expandMentions(trimmed);
-  (void)app_->submit(expansion.content, expansion.attachments);
+  (void)app_->submit(expansion.content, withPasted(expansion.attachments));
 }
 
 void CliTui::dispatchOutcome(const SlashOutcome &outcome)
