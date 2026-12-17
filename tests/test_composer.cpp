@@ -213,7 +213,7 @@ private slots:
     auto *search = composer.findChild<QLineEdit *>();
     QVERIFY(search != nullptr);
     QSignalSpy effort(&composer, &Composer::reasoningChanged);
-    // Ctrl+1 picks Muse Ember 1.1 (first LazyChat row) with no catalog
+    // Ctrl+1 picks Muse Ember 1.1 (first LazyCoder row) with no catalog
     // loaded yet: Max must survive.
     QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
     QTRY_VERIFY(effort.count() == 0);
@@ -343,7 +343,7 @@ private slots:
     QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("again"));
   }
 
-  void websiteModelsAreLazyChatUnlimited()
+  void websiteModelsAreLazyCoderUnlimited()
   {
     Composer composer;
     composer.resize(900, 300);

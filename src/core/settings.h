@@ -72,7 +72,7 @@ public:
   QString opencodeModel;
   QString antigravityModel;
   // True once the user has explicitly picked a model/engine. Until then
-  // the default house model (LazyChat Muse Ember 1.1) applies — see
+  // the default house model (LazyCoder Muse Ember 1.1) applies — see
   // applyDefaultHouseModel(). Legacy settings without the flag are
   // detected via their non-default engine/model fields.
   bool modelChosen = false;
@@ -109,7 +109,7 @@ public:
   QString updateUrl = QStringLiteral("https://lazychatapp.lazyconverter.space/updates/manifest.json");
 
   // Profile (empty = no display name set; identity comes from the
-  // LazyChat website sign-in, never a synthetic local user)
+  // LazyCoder website sign-in, never a synthetic local user)
   QString profileName;
   QString profileEmail;
   QString profilePhotoUrl; // Google profile picture from the sign-in token

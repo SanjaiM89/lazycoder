@@ -1,5 +1,5 @@
 // Picker item builders shared by the TUI and plain front-ends. Groups mirror
-// the desktop composer's model popover (LazyChat Models / Custom Endpoint /
+// the desktop composer's model popover (LazyCoder Models / Custom Endpoint /
 // Claude Agent / OpenCode / Antigravity) so both LazyCoder front-ends present
 // engines and models identically.
 #pragma once

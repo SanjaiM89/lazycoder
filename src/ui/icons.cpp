@@ -712,7 +712,7 @@ QPixmap brandIconPixmap(const QString &name, int size, qreal devicePixelRatio,
                         const QColor &tintForBlack)
 {
   QString resource;
-  if (name == QStringLiteral("lazychat"))
+  if (name == QStringLiteral("lazycoder"))
     resource = QStringLiteral(":/resources/logo.svg");
   else if (name == QStringLiteral("claude"))
     resource = QStringLiteral(":/resources/brand-claude.svg");
@@ -736,7 +736,7 @@ QPixmap brandIconPixmap(const QString &name, int size, qreal devicePixelRatio,
     return it.value();
   QImage image(resource);
   if (image.isNull()) {
-    return iconPixmap(name == QStringLiteral("lazychat") ? QStringLiteral("code") : name, size,
+    return iconPixmap(name == QStringLiteral("lazycoder") ? QStringLiteral("code") : name, size,
                       tintForBlack, devicePixelRatio);
   }
   // Supersample before tinting/scaling so black-source logos (OpenCode)

@@ -793,7 +793,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   // measured cold). Static cache: later composers reuse this warm-up.
   {
     const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
-    for (const char *brand : {"lazychat", "claude", "opencode", "antigravity"}) {
+    for (const char *brand : {"lazycoder", "claude", "opencode", "antigravity"}) {
       (void)brandIconPixmap(QString::fromLatin1(brand), 13, dpr,
                             theme().textSecondary);
     }
@@ -1627,7 +1627,7 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
     return endpointEfforts_.value(model);
   }
-  // House LazyChat models are picked by display name but catalogued
+  // House LazyCoder models are picked by display name but catalogued
   // (models.dev / proxy) under their OpenCode upstream ids.
   QString lookupModel = model;
   if (engine == QStringLiteral("website")) {
@@ -2218,8 +2218,8 @@ void Composer::showModelPopover()
   const auto currentKey = [this] {
     if (engineId_ == QStringLiteral("claude")) return QStringLiteral("claude:") + claudeModel_;
     if (engineId_ == QStringLiteral("opencode")) {
-      // House LazyChat models run on the OpenCode engine but are picked
-      // (and highlighted) in the LazyChat group.
+      // House LazyCoder models run on the OpenCode engine but are picked
+      // (and highlighted) in the LazyCoder group.
       if (opencodeModel_ == QStringLiteral("opencode/muse-ember-1.1-free")
           || opencodeModel_ == QStringLiteral("muse-ember-1.1-free"))
         return QStringLiteral("website:Muse Ember 1.1");
@@ -2251,9 +2251,9 @@ void Composer::showModelPopover()
     // No hardcoded endpoint presets: this section shows only the user's
     // configured model, recently used models, and models fetched from
     // (or added for) their own endpoint.
-    // House LazyChat models: unlimited, executed through the OpenCode
+    // House LazyCoder models: unlimited, executed through the OpenCode
     // engine loop (official client), listed ahead of the fold.
-    groups.append({QStringLiteral("website"), QStringLiteral("LazyChat Models"), QStringLiteral("Unlimited"),
+    groups.append({QStringLiteral("website"), QStringLiteral("LazyCoder Models"), QStringLiteral("Unlimited"),
                    {QStringLiteral("Muse Ember 1.1"), QStringLiteral("SubQ Savant 1.4")}});
     groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels});
     groups.append({QStringLiteral("claude"),
@@ -2375,7 +2375,7 @@ void Composer::showModelPopover()
                      && model.at(1) >= QLatin1Char('1') && model.at(1) <= QLatin1Char('9'))) iconName = QStringLiteral("openai");
         auto *icon = new QLabel(row);
         if (group.id == QStringLiteral("website")) {
-          icon->setPixmap(brandIconPixmap(QStringLiteral("lazychat"), 13, devicePixelRatioF(),
+          icon->setPixmap(brandIconPixmap(QStringLiteral("lazycoder"), 13, devicePixelRatioF(),
                                           theme().textSecondary));
         } else if (iconName == QStringLiteral("claude") || iconName == QStringLiteral("opencode")
                    || iconName == QStringLiteral("antigravity")) {

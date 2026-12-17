@@ -1584,10 +1584,10 @@ QWidget *SettingsDialog::buildSecretsPage()
     QStringList tokenValues;
     if (!promptGlassFields(
             this, QStringLiteral("Reset master password"),
-            QStringLiteral("Forgot your master password? Paste your LazyChat login token to "
+            QStringLiteral("Forgot your master password? Paste your LazyCoder login token to "
                            "prove it's your account. Your stored secrets stay encrypted and "
                            "untouched — you'll set a new password next."),
-            {QStringLiteral("Paste your LazyChat login token")},
+            {QStringLiteral("Paste your LazyCoder login token")},
             QStringLiteral("Verify token"), &tokenValues))
       return;
     const QString token = tokenValues.value(0).trimmed();
@@ -1785,7 +1785,7 @@ QWidget *SettingsDialog::buildAccountPage()
   QWidget *page = pageShell(&layout);
 
   layout->addWidget(sectionHead(QStringLiteral("Account"),
-                                QStringLiteral("Your LazyChat account and hosted usage.")));
+                                QStringLiteral("Your LazyCoder account and hosted usage.")));
 
   // Identity (from the website/Google sign-in; read-only here).
   auto *hero = new QWidget(page);
@@ -1812,10 +1812,10 @@ QWidget *SettingsDialog::buildAccountPage()
   }
   accountEmailLabel_ = new QLabel(draft_.signedIn
                                       ? (draft_.profileEmail.isEmpty()
-                                             ? QStringLiteral("lazychat account")
+                                             ? QStringLiteral("lazycoder account")
                                              : draft_.profileEmail)
                                       : QStringLiteral("Sign in on the website to use hosted "
-                                                       "LazyChat models."),
+                                                       "LazyCoder models."),
                                   heroCopy);
   accountEmailLabel_->setFont(uiFont(11));
   accountEmailLabel_->setWordWrap(true);
@@ -1829,8 +1829,8 @@ QWidget *SettingsDialog::buildAccountPage()
   heroLayout->addWidget(heroCopy, 1);
   layout->addWidget(hero);
 
-  // Hosted usage: placeholder until hosted LazyChat models launch.
-  layout->addWidget(sectionHead(QStringLiteral("LazyChat usage"),
+  // Hosted usage: placeholder until hosted LazyCoder models launch.
+  layout->addWidget(sectionHead(QStringLiteral("LazyCoder usage"),
                                 QStringLiteral("Hosted model usage for this account.")));
   auto *card = new QWidget(page);
   card->setAutoFillBackground(true);
@@ -1866,7 +1866,7 @@ QWidget *SettingsDialog::buildAccountPage()
   usageRow(QStringLiteral("Tokens used"), QStringLiteral("—"));
   usageRow(QStringLiteral("Hosted models"), QStringLiteral("—"));
   auto *note = new QLabel(
-      QStringLiteral("Hosted LazyChat models haven't launched yet, so there is no hosted "
+      QStringLiteral("Hosted LazyCoder models haven't launched yet, so there is no hosted "
                      "usage to show. Usage on your own endpoint is counted in the Usage "
                      "dashboard (account menu)."),
       card);
@@ -1899,7 +1899,7 @@ QWidget *SettingsDialog::buildAccountPage()
       accountNameLabel_->setText(draft_.profileName.isEmpty() ? QStringLiteral("Signed in")
                                                               : draft_.profileName);
       accountEmailLabel_->setText(draft_.profileEmail.isEmpty()
-                                      ? QStringLiteral("lazychat account")
+                                      ? QStringLiteral("lazycoder account")
                                       : draft_.profileEmail);
       if (accountAvatar_)
         accountAvatar_->setInitial(draft_.profileName.isEmpty() ? QStringLiteral("?")
@@ -1913,7 +1913,7 @@ QWidget *SettingsDialog::buildAccountPage()
         profileName_->setText(draft_.profileName.isEmpty() ? QStringLiteral("Signed in")
                                                             : draft_.profileName);
       if (profileEmail_)
-        profileEmail_->setText(draft_.profileEmail.isEmpty() ? QStringLiteral("lazychat account")
+        profileEmail_->setText(draft_.profileEmail.isEmpty() ? QStringLiteral("lazycoder account")
                                                               : draft_.profileEmail);
       emit toastRequested(QStringLiteral("Signed in"), false);
     }
@@ -2035,8 +2035,8 @@ QWidget *SettingsDialog::buildAboutPage()
   };
   linksLayout->addWidget(linkButton(
       QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary, devicePixelRatioF())),
-      QStringLiteral("lazychat.lazyconverter.space"),
-      QStringLiteral("https://lazychat.lazyconverter.space")));
+      QStringLiteral("lazycoder.lazyconverter.space"),
+      QStringLiteral("https://lazycoder.lazyconverter.space")));
   linksLayout->addWidget(linkButton(githubIcon(), QStringLiteral("github.com/SanjaiM89"),
                                     QStringLiteral("https://github.com/SanjaiM89")));
   linksLayout->addStretch(1);
@@ -2051,11 +2051,11 @@ QWidget *SettingsDialog::buildAboutPage()
   legalLayout->addWidget(linkButton(
       QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary, devicePixelRatioF())),
       QStringLiteral("Terms & Conditions"),
-      QStringLiteral("https://lazychat.lazyconverter.space/terms")));
+      QStringLiteral("https://lazycoder.lazyconverter.space/terms")));
   legalLayout->addWidget(linkButton(
       QIcon(iconPixmap(QStringLiteral("shield"), 12, theme().textSecondary, devicePixelRatioF())),
       QStringLiteral("Privacy Policy"),
-      QStringLiteral("https://lazychat.lazyconverter.space/privacy")));
+      QStringLiteral("https://lazycoder.lazyconverter.space/privacy")));
   legalLayout->addStretch(1);
   layout->addWidget(legalRow);
 

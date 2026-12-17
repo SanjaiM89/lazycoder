@@ -131,7 +131,7 @@ QString permissionSummary(bool read, bool write, bool commands)
   return parts.isEmpty() ? QStringLiteral("No access") : parts.join(QStringLiteral(" · "));
 }
 
-// The LazyChat quantum mark for the terminal: two entangled photons (● and
+// The LazyCoder quantum mark for the terminal: two entangled photons (● and
 // ○) orbit a pulsing nucleus (◆), always 180° apart - the same rotational
 // symmetry as the crescent logo. Hand-tuned orbit slots on a 5x11 grid so
 // the pair traces a smooth ellipse; one frame per call.
@@ -399,8 +399,8 @@ void CliTui::start()
     toastUi(message, error);
   });
   connect(app_, &CliApp::signInUrlReady, this, [this](const QUrl &url) {
-    toastUi(QStringLiteral("LazyChat sign-in opened in your browser (check the tab)"), false);
-    app_->noteSystem(QStringLiteral("Sign in to LazyChat: %1").arg(url.toString()));
+    toastUi(QStringLiteral("LazyCoder sign-in opened in your browser (check the tab)"), false);
+    app_->noteSystem(QStringLiteral("Sign in to LazyCoder: %1").arg(url.toString()));
     (void)cliTryOpenBrowser(url);
   });
   connect(app_, &CliApp::usageReady, this, [this](const QString &text) { app_->noteSystem(text); });
@@ -2822,11 +2822,11 @@ void CliTui::dispatchOutcome(const SlashOutcome &outcome)
   }
   if (!outcome.payloadText.isEmpty()) {
     if (outcome.payloadText.startsWith(QChar(0x01))) {
-      // Manual LazyChat token entry: suspend the TUI, read hidden on /dev/tty.
+      // Manual LazyCoder token entry: suspend the TUI, read hidden on /dev/tty.
       if (stdinNotifier_) stdinNotifier_->setEnabled(false);
       terminal_.leaveRaw();
       const std::optional<QString> token =
-          cliPromptHiddenLine(QStringLiteral("Paste your LazyChat token: "));
+          cliPromptHiddenLine(QStringLiteral("Paste your LazyCoder token: "));
       terminal_.enterRaw();
       if (stdinNotifier_) stdinNotifier_->setEnabled(true);
       decoder_.reset();
