@@ -3,6 +3,12 @@
 
 #include <QtTest>
 #include <QDateTime>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 
 using namespace lazycoder;
@@ -280,6 +286,88 @@ private slots:
     for (int i = 0; i < 50 && loop.isRunning(id); ++i)
       QTest::qWait(100);
     QVERIFY(!loop.isRunning(id));
+  }
+
+  void historyPairsUnansweredToolCalls()
+  {
+    // A "running" tool call left in history (crash / killed turn) used to be
+    // dropped from the outgoing request, leaving an assistant tool call with
+    // no paired result - strict providers reject that on the next turn.
+    // The harness must close it with a synthetic outcome-unknown result.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("check the file");
+    store.append(id, user);
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    ToolCall leftover;
+    leftover.id = QStringLiteral("call-leftover");
+    leftover.name = QStringLiteral("read_file");
+    leftover.status = QStringLiteral("running"); // never settled
+    assistant.toolCalls.append(leftover);
+    store.append(id, assistant);
+
+    // Minimal OpenAI-compatible SSE endpoint that captures the request body.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QByteArray captured;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &captured] {
+      QTcpSocket *socket = server.nextPendingConnection();
+      QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &captured] {
+        captured += socket->readAll();
+        if (!captured.contains("\r\n\r\n")) return;
+        const int headerEnd = captured.indexOf("\r\n\r\n") + 4;
+        const int lengthAt = captured.indexOf("Content-Length:");
+        if (lengthAt < 0) return;
+        const int lengthEnd = captured.indexOf("\r\n", lengthAt);
+        const int bodyLength = captured.mid(lengthAt + 15, lengthEnd - lengthAt - 15).trimmed().toInt();
+        if (captured.size() - headerEnd < bodyLength) return;
+        const QByteArray reply =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+            "data: [DONE]\n\n";
+        socket->write(reply);
+        socket->disconnectFromHost();
+      });
+    });
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-pairing");
+    request.content = QStringLiteral("what did you find?");
+    request.model.baseUrl = QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort());
+    request.model.model = QStringLiteral("mock-model");
+    QVERIFY(loop.start(request));
+    QTRY_VERIFY_WITH_TIMEOUT(captured.contains("\r\n\r\n"), 10000);
+    const int headerEnd = captured.indexOf("\r\n\r\n") + 4;
+    const QJsonObject body = QJsonDocument::fromJson(captured.mid(headerEnd)).object();
+    const QJsonArray messages = body.value(QStringLiteral("messages")).toArray();
+    bool sawCall = false;
+    bool sawPairedResult = false;
+    for (const QJsonValue &value : messages) {
+      const QJsonObject message = value.toObject();
+      if (message.value(QStringLiteral("role")).toString() != QStringLiteral("tool")) continue;
+      if (message.value(QStringLiteral("tool_call_id")).toString() != QStringLiteral("call-leftover")) continue;
+      sawPairedResult = true;
+      QVERIFY(message.value(QStringLiteral("content")).toString().contains(QStringLiteral("outcome unknown")));
+    }
+    for (const QJsonValue &value : messages) {
+      const QJsonArray calls = value.toObject().value(QStringLiteral("tool_calls")).toArray();
+      for (const QJsonValue &call : calls) {
+        if (call.toObject().value(QStringLiteral("id")).toString() == QStringLiteral("call-leftover"))
+          sawCall = true;
+      }
+    }
+    QVERIFY(sawCall);
+    QVERIFY(sawPairedResult);
+    for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(50);
   }
 
   void goalArmingDefaultsOff()
