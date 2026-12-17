@@ -1,5 +1,5 @@
 // LazyCoder CLI entry point: the terminal client for the same agent loop,
-// engines (local/LazyChat endpoint, Claude, OpenCode, Antigravity, generic
+// engines (local/LazyCoder endpoint, Claude, OpenCode, Antigravity, generic
 // CLI, ACP-hosted), tools, vault, settings and sessions as the desktop app.
 // Shares the ~/.config/LazyCoder profile with the GUI build.
 #include "agent/mcpbridge.h"
@@ -153,16 +153,10 @@ int main(int argc, char *argv[])
   if (useTui) tui->start();
   else plain->start();
 
-  // First-run sign-in: nudge into the LazyChat browser flow only when the
-  // active route cannot work without it. Users with their own engines
-  // (OpenCode/Claude/Antigravity/custom endpoint) are never blocked; /login
-  // re-runs the flow any time.
-  if (interactiveTty && !options.printMode && !cliApp.hasWebsiteToken()) {
-    QString routeError;
-    if (!cliApp.ensureModelReady(&routeError)) {
-      cliApp.beginSignIn();
-    }
-  }
+  // Never force a sign-in at startup: the CLI stays usable with any engine or
+  // custom endpoint. Choosing a LazyCoder model without a session token hints
+  // at /login (see selectProviderModel), and a submit that needs the hosted
+  // route fails with a message pointing there.
 
   const int code = app.exec();
   // Fast shutdown: after the loop exits, Qt's network/process internals can

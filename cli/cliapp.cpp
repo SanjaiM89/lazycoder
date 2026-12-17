@@ -70,7 +70,7 @@ CliApp::CliApp(const CliOptions &options, QObject *parent)
     emit signedInChanged();
     const QString who = settings_.profileEmail.isEmpty() ? settings_.profileName
                                                            : settings_.profileEmail;
-    emit toast(who.isEmpty() ? QStringLiteral("Signed in to LazyChat")
+    emit toast(who.isEmpty() ? QStringLiteral("Signed in to LazyCoder")
                              : QStringLiteral("Signed in as %1").arg(who));
   });
   connect(signIn_, &WebsiteSignIn::failed, this, [this](const QString &message) {
@@ -430,7 +430,7 @@ bool CliApp::ensureModelReady(QString *error) const
   }
   if (endpointReady()) return true;
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))) {
-    return fail(QStringLiteral("Not signed in to LazyChat. Run /login to sign in, or configure a "
+    return fail(QStringLiteral("Not signed in to LazyCoder. Run /login to sign in, or configure a "
                                "custom endpoint with --base-url/--api-key."));
   }
   return fail(QStringLiteral("No API key for %1. Set one with --api-key or in desktop Settings → Models.")
@@ -887,12 +887,17 @@ void CliApp::selectProviderModel(const QString &provider, const QString &model)
   if (provider == QStringLiteral("website")) {
     const QString upstream = houseUpstreamForDisplay(model);
     if (upstream.isEmpty()) {
-      emit toast(QStringLiteral("Unknown LazyChat model: %1").arg(model), true);
+      emit toast(QStringLiteral("Unknown LazyCoder model: %1").arg(model), true);
       return;
     }
     settings_.agentEngine = QStringLiteral("opencode");
     settings_.opencodeModel = upstream;
-    toastText = QStringLiteral("LazyChat model %1 (unlimited)").arg(model);
+    toastText = QStringLiteral("LazyCoder model %1 (unlimited)").arg(model);
+    // Hosted LazyCoder models belong to your LazyCoder account: hint at the
+    // sign-in once, without blocking the CLI (other engines keep working).
+    if (!hasWebsiteToken()) {
+      toastText += QStringLiteral(" — run /login to use LazyCoder models");
+    }
   } else if (provider == QStringLiteral("claude")) {
     settings_.agentEngine = QStringLiteral("claude");
     settings_.claudeModel = model;
@@ -1015,7 +1020,7 @@ void CliApp::answerPlan(bool approved, const QString &feedback)
 void CliApp::beginSignIn()
 {
   if (hasWebsiteToken()) {
-    emit toast(QStringLiteral("Already signed in to LazyChat"));
+    emit toast(QStringLiteral("Already signed in to LazyCoder"));
     return;
   }
   signIn_->start();
@@ -1032,7 +1037,7 @@ bool CliApp::completeSignInWithToken(const QString &token)
   saveSettings();
   emit signedInChanged();
   emit toast(settings_.profileEmail.isEmpty()
-                 ? QStringLiteral("Signed in to LazyChat")
+                 ? QStringLiteral("Signed in to LazyCoder")
                  : QStringLiteral("Signed in as %1").arg(settings_.profileEmail));
   return true;
 }
@@ -1068,7 +1073,7 @@ void CliApp::signOut()
   settings_.profilePhotoUrl.clear();
   saveSettings();
   emit signedInChanged();
-  emit toast(QStringLiteral("Signed out of LazyChat (/login to sign in again)"));
+  emit toast(QStringLiteral("Signed out of LazyCoder (/login to sign in again)"));
 }
 
 // ------------------------------------------------------------------------ slash
@@ -1160,8 +1165,8 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/tools"), QStringLiteral("Tool list (built-in + MCP)")},
       {QStringLiteral("/mcp"), QStringLiteral("MCP servers and their tools")},
       {QStringLiteral("/doctor"), QStringLiteral("Engine, endpoint, vault diagnostics")},
-      {QStringLiteral("/login"), QStringLiteral("Sign in to LazyChat")},
-      {QStringLiteral("/logout"), QStringLiteral("Sign out of LazyChat")},
+      {QStringLiteral("/login"), QStringLiteral("Sign in to LazyCoder")},
+      {QStringLiteral("/logout"), QStringLiteral("Sign out of LazyCoder")},
       {QStringLiteral("/permissions"), QStringLiteral("Read/write/command permissions")},
       {QStringLiteral("/theme"), QStringLiteral("Toggle dark/light theme")},
       {QStringLiteral("/files"), QStringLiteral("List workspace files")},
@@ -1184,7 +1189,7 @@ QString CliApp::slashHelpText()
 {
   return QStringLiteral(
       "Commands:\n"
-      "  /model [name]      Pick model (LazyChat / endpoint / Claude / OpenCode / Antigravity)\n"
+      "  /model [name]      Pick model (LazyCoder / endpoint / Claude / OpenCode / Antigravity)\n"
       "  /effort [level]    Reasoning effort: auto minimal low medium high xhigh max\n"
       "  /engine <name>     local | claude | opencode | antigravity | cli (opens /model)\n"
       "  /mode <mode>       agent | ask | plan   (/agent /ask /plan switch directly)\n"
@@ -1202,8 +1207,8 @@ QString CliApp::slashHelpText()
       "  /tools             Tool list (built-in + MCP)\n"
       "  /mcp               MCP servers and their tools\n"
       "  /doctor            Engine paths, endpoint, vault and profile diagnostics\n"
-      "  /login [paste]     Sign in to LazyChat (/login paste enters a token manually)\n"
-      "  /logout            Sign out of LazyChat\n"
+      "  /login [paste]     Sign in to LazyCoder (/login paste enters a token manually)\n"
+      "  /logout            Sign out of LazyCoder\n"
       "  /permissions       Read/write/command permission toggles\n"
       "  /theme             Toggle quantum violet dark/light\n"
       "  /files             List workspace files (one level)\n"
@@ -1616,7 +1621,7 @@ QString CliApp::doctorText() const
   lines.append(QStringLiteral("  effort:    %1").arg(settings_.reasoningEffort));
   lines.append(QStringLiteral("  signed in: %1")
                    .arg(settings_.signedIn && hasWebsiteToken()
-                            ? (settings_.profileEmail.isEmpty() ? QStringLiteral("LazyChat") : settings_.profileEmail)
+                            ? (settings_.profileEmail.isEmpty() ? QStringLiteral("LazyCoder") : settings_.profileEmail)
                             : QStringLiteral("no")));
   lines.append(QStringLiteral("  sessions:  %1 total, %2 in this workspace")
                    .arg(store_ ? store_->sessions().size() : 0)
