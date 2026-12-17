@@ -78,6 +78,14 @@ public:
   };
 
   void setMcpManager(McpManager *manager) { mcp_ = manager; }
+  // Crash recovery: sessions whose last top-level turn never finalized
+  // (the process died mid-turn), newest marker first. The marker is
+  // cleared automatically when the turn finalizes.
+  QVector<QString> pendingResumeSessionIds() const;
+  void clearPendingResume(const QString &sessionId);
+  // Forget every engine-side session id (retry/recovery starts fresh engines).
+  static void resetEngineSessions(Session *session);
+
   void setPreviewHandler(std::function<ToolResult(const QString &, const QJsonObject &)> handler)
   {
     previewHandler_ = std::move(handler);
@@ -191,7 +199,6 @@ private:
   void deliverBackgroundResult(const QString &childRequestId, bool ok, const QString &text);
   void embedTurnChanges(const std::shared_ptr<Turn> &turn);
   void finishTiming(const std::shared_ptr<Turn> &turn);
-  static void resetEngineSessions(Session *session);
   bool beginTurn(const Request &request);
   void runModel(const std::shared_ptr<Turn> &turn);
   void runCliEngine(const std::shared_ptr<Turn> &turn, const Session &session);
