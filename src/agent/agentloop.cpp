@@ -23,6 +23,8 @@
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QJsonDocument>
+
+#include <algorithm>
 #include <QSaveFile>
 #include <QSet>
 
@@ -721,6 +723,19 @@ bool AgentLoop::beginTurn(const Request &request)
 {
   Session *session = store_->find(request.sessionId);
   if (!session || isRunning(request.sessionId)) return false;
+
+  // Crash-resume marker: persisted while a top-level turn runs and removed
+  // on every finalize path. A marker found at startup means the previous
+  // process died mid-turn, so the front-end can reopen and continue it.
+  if (request.depth == 0) {
+    session->extra[QStringLiteral("resumePending")] = QJsonObject{
+        {QStringLiteral("requestId"), request.requestId},
+        {QStringLiteral("content"), request.content},
+        {QStringLiteral("mode"), request.mode},
+        {QStringLiteral("retry"), request.isRetry},
+        {QStringLiteral("at"), double(nowMs())}};
+    store_->save();
+  }
 
   // A turn interrupted by an app close can leave the CLI session waiting on
   // its own unfinished turn forever: start that engine fresh (main.js).
@@ -3473,10 +3488,41 @@ void AgentLoop::settleRunningTools(const std::shared_ptr<Turn> &turn)
   }
 }
 
+// The turn is over (finished, failed or cancelled): nothing to resume.
+static void clearResumePending(ConversationStore *store, const QString &sessionId)
+{
+  Session *session = store ? store->find(sessionId) : nullptr;
+  if (!session || !session->extra.contains(QStringLiteral("resumePending"))) return;
+  session->extra.remove(QStringLiteral("resumePending"));
+  store->saveSoon();
+}
+
+QVector<QString> AgentLoop::pendingResumeSessionIds() const
+{
+  QVector<QPair<qint64, QString>> found;
+  if (!store_) return {};
+  for (const Session &session : store_->sessions()) {
+    const QJsonObject marker = session.extra.value(QStringLiteral("resumePending")).toObject();
+    if (marker.isEmpty()) continue;
+    found.append({qint64(marker.value(QStringLiteral("at")).toDouble()), session.id});
+  }
+  std::sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+  QVector<QString> ids;
+  ids.reserve(found.size());
+  for (const auto &entry : found) ids.append(entry.second);
+  return ids;
+}
+
+void AgentLoop::clearPendingResume(const QString &sessionId)
+{
+  clearResumePending(store_, sessionId);
+}
+
 void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
 {
   if (turn->finalized) return;
   turn->finalized = true;
+  clearResumePending(store_, turn->sessionId);
   turn->message.streaming = false;
   turn->message.canContinue = false;
   sanitizeTurnText(turn);
@@ -3559,6 +3605,7 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
 {
   if (turn->finalized) return;
   turn->finalized = true;
+  clearResumePending(store_, turn->sessionId);
   // DSH: an agent error disarms automatic continuation (phase stays active;
   // the user rearms by speaking again or via /goal resume).
   armedGoals_.remove(turn->sessionId);
