@@ -310,6 +310,41 @@ void CliApp::startDeferred()
   if (mcp_) mcp_->start();
   catalog_->refresh(settings_.baseUrl, endpointApiKey(), settings_.opencodePath,
                     settings_.antigravityPath);
+  recoverInterruptedTask();
+}
+
+// The previous process died mid-turn (the resume marker survived): reopen
+// that task and continue it. Auto-continues only when the route is ready and
+// the marker is recent; otherwise the session is restored with a continue
+// affordance so no tokens are spent without consent.
+void CliApp::recoverInterruptedTask()
+{
+  if (!agent_ || !store_ || !opts_.prompt.isEmpty()) return;
+  const QVector<QString> pending = agent_->pendingResumeSessionIds();
+  if (pending.isEmpty()) return;
+  const QString sessionId = pending.first();
+  Session *session = store_->find(sessionId);
+  if (!session) return;
+  openSession(sessionId);
+  if (!session->messages.isEmpty() && session->messages.last().isAssistant()) {
+    session->messages.last().canContinue = true;
+  }
+  transcript_.appendSystem(QStringLiteral("Previous task restored after an unexpected exit."));
+  emit transcriptChanged();
+  const QJsonObject marker = session->extra.value(QStringLiteral("resumePending")).toObject();
+  const qint64 at = qint64(marker.value(QStringLiteral("at")).toDouble());
+  const bool recent = nowMs() - at < 24LL * 3600 * 1000;
+  QString error;
+  if (recent && !agent_->isRunning(sessionId) && ensureModelReady(&error)) {
+    // Fresh engine sessions: the old engine may be stuck on its own
+    // unfinished turn (same rule as retryActive()).
+    AgentLoop::resetEngineSessions(session);
+    store_->save();
+    startTurn(sessionId, QString(), session->mode, QJsonArray(), true);
+    emit toast(QStringLiteral("Resumed the interrupted task"), false);
+  } else {
+    emit toast(QStringLiteral("Task restored — send a message to continue"), false);
+  }
 }
 
 void CliApp::saveSettings()

@@ -370,6 +370,44 @@ private slots:
     for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(50);
   }
 
+  void resumeMarkerLifecycle()
+  {
+    // Unexpected exit: the resumePending marker must survive in the store
+    // so the next launch can reopen and continue the task; every orderly
+    // turn end (finish/fail/cancel) clears it.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    QVERIFY(loop.pendingResumeSessionIds().isEmpty());
+
+    settings.agentEngine = QStringLiteral("cli");
+    settings.cliEngineCommand = QStringLiteral("sleep 5");
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-resume");
+    request.content = QStringLiteral("work");
+    QVERIFY(loop.start(request));
+    QVERIFY(store.find(id)->extra.contains(QStringLiteral("resumePending")));
+    QCOMPARE(loop.pendingResumeSessionIds(), QVector<QString>{id});
+
+    // Orderly cancel clears it: a user stop must not auto-resume.
+    loop.cancelSession(id);
+    for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(100);
+    QVERIFY(!loop.isRunning(id));
+    QVERIFY(!store.find(id)->extra.contains(QStringLiteral("resumePending")));
+    QVERIFY(loop.pendingResumeSessionIds().isEmpty());
+
+    // A marker left by a dead process is what recovery sees on relaunch.
+    store.find(id)->extra[QStringLiteral("resumePending")] =
+        QJsonObject{{QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch())}};
+    QCOMPARE(loop.pendingResumeSessionIds(), QVector<QString>{id});
+    loop.clearPendingResume(id);
+    QVERIFY(loop.pendingResumeSessionIds().isEmpty());
+  }
+
   void goalArmingDefaultsOff()
   {
     QTemporaryDir dir;
