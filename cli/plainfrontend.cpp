@@ -117,7 +117,7 @@ void PlainFrontEnd::banner()
                .arg(app_->engineDisplay(), app_->effectiveModelDisplay(),
                     app_->settings().reasoningEffort, app_->mode()));
   if (!app_->hasWebsiteToken()) {
-    printOut(QStringLiteral("  Not signed in — run /login for LazyChat models (or use --engine/--model).\n"));
+    printOut(QStringLiteral("  Not signed in — run /login for LazyCoder models (or use --engine/--model).\n"));
   }
   printOut(QStringLiteral("  Type /help for commands. Ctrl+C stops the turn.\n"));
 }
@@ -212,7 +212,7 @@ void PlainFrontEnd::start()
             else promptIdle();
           });
   connect(app_, &CliApp::signInUrlReady, this, [this](const QUrl &url) {
-    printOut(QStringLiteral("\nOpen this URL to sign in to LazyChat:\n  %1\n").arg(url.toString()));
+    printOut(QStringLiteral("\nOpen this URL to sign in to LazyCoder:\n  %1\n").arg(url.toString()));
     (void)cliTryOpenBrowser(url);
   });
   connect(app_, &CliApp::usageReady, this, [this](const QString &text) {
@@ -461,7 +461,7 @@ void PlainFrontEnd::handleSlashOutcome(const QString &line)
   if (!outcome.payloadText.isEmpty()) {
     if (outcome.payloadText.startsWith(QChar(0x01))) {
       await_ = Await::LoginPaste;
-      printOut(QStringLiteral("Paste your LazyChat token (echoed in plain mode; use the TUI to hide it): "));
+      printOut(QStringLiteral("Paste your LazyCoder token (echoed in plain mode; use the TUI to hide it): "));
       return;
     }
     printOut(outcome.payloadText + QLatin1Char('\n'));

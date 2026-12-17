@@ -145,7 +145,7 @@ QString sessionModelFor(const AppSettings &settings)
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
-  // House LazyChat models display under their product names.
+  // House LazyCoder models display under their product names.
   if (raw == QStringLiteral("opencode/muse-ember-1.1-free")
       || raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
   if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
@@ -3870,7 +3870,7 @@ QString MainWindow::accountDisplayName() const
   if (!settings_.signedIn) return QStringLiteral("Not signed in");
   if (!settings_.profileName.trimmed().isEmpty()) return settings_.profileName.trimmed();
   if (!settings_.profileEmail.trimmed().isEmpty()) return settings_.profileEmail.trimmed();
-  return QStringLiteral("LazyChat account");
+  return QStringLiteral("LazyCoder account");
 }
 
 void MainWindow::refreshProfilePhoto()
@@ -3972,7 +3972,7 @@ void MainWindow::refreshSidebar()
   sidebar_->setActiveTask(activeSessionId_);
   sidebar_->setProfilePhoto(profilePhoto_);
   sidebar_->setProfile(accountDisplayName(),
-                       settings_.signedIn ? QStringLiteral("lazychat account")
+                       settings_.signedIn ? QStringLiteral("lazycoder account")
                                           : QStringLiteral("Website sign-in required"),
                        settings_.profileColor);
 }
@@ -4520,7 +4520,7 @@ void MainWindow::showProfileMenu(QWidget *anchor)
   head.isHeader = true;
   head.label = accountDisplayName();
   head.sublabel = settings_.profileEmail.isEmpty()
-      ? (settings_.signedIn ? QStringLiteral("lazychat account")
+      ? (settings_.signedIn ? QStringLiteral("lazycoder account")
                             : QStringLiteral("Website sign-in required"))
       : settings_.profileEmail;
   head.icon = QIcon(avatarPixmap(accountDisplayName(), 28, profilePhoto_));
@@ -4919,7 +4919,7 @@ void MainWindow::saveModelLimitsCache()
 
 QString MainWindow::endpointApiKey() const
 {
-  // The LazyChat proxy (chat.lazyconverter.space / local :8787) requires
+  // The LazyCoder proxy (chat.lazyconverter.space / local :8787) requires
   // the signed-in Firebase ID token, which the endpoint key field does
   // not hold — the loopback sign-in token lives in the vault instead.
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
@@ -5316,7 +5316,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
   if (provider == QStringLiteral("website")) {
-    // House LazyChat models: unlimited, executed through the OpenCode
+    // House LazyCoder models: unlimited, executed through the OpenCode
     // engine loop (official client free tier), not the proxy endpoint.
     const QString upstream = model == QStringLiteral("Muse Ember 1.1")
         ? QStringLiteral("opencode/muse-ember-1.1-free")
@@ -5324,7 +5324,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
             ? QStringLiteral("opencode/subq-savant-1.4-free")
             : QString();
     if (upstream.isEmpty()) {
-      toast(QStringLiteral("Unknown LazyChat model: %1").arg(model), true);
+      toast(QStringLiteral("Unknown LazyCoder model: %1").arg(model), true);
       return;
     }
     settings_.agentEngine = QStringLiteral("opencode");
@@ -5333,7 +5333,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     applySettings();
     refreshHome();
     refreshTask();
-    toast(QStringLiteral("LazyChat model %1 (unlimited)").arg(model));
+    toast(QStringLiteral("LazyCoder model %1 (unlimited)").arg(model));
     return;
   }
   if (provider == QStringLiteral("claude")) {
@@ -6161,8 +6161,8 @@ void MainWindow::maybePromptTermsAcceptance()
   boxLayout->setContentsMargins(0, 0, 0, 0);
   boxLayout->setSpacing(10);
   auto *links = new QLabel(
-      QStringLiteral("Read the <a href=\"https://lazychat.lazyconverter.space/terms\">Terms &amp; "
-                     "Conditions</a> and <a href=\"https://lazychat.lazyconverter.space/privacy\">"
+      QStringLiteral("Read the <a href=\"https://lazycoder.lazyconverter.space/terms\">Terms &amp; "
+                     "Conditions</a> and <a href=\"https://lazycoder.lazyconverter.space/privacy\">"
                      "Privacy Policy</a> on our website."),
       box);
   links->setOpenExternalLinks(true);

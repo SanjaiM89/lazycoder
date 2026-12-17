@@ -33,7 +33,7 @@ private slots:
 
   void defaultHouseModelOnlyForNeverChosen()
   {
-    // Never picked anything: default to LazyChat Muse Ember 1.1.
+    // Never picked anything: default to LazyCoder Muse Ember 1.1.
     AppSettings fresh;
     fresh.applyDefaultHouseModel();
     QCOMPARE(fresh.agentEngine, QStringLiteral("opencode"));

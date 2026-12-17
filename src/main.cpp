@@ -118,7 +118,7 @@ int main(int argc, char *argv[])
   const bool hasWebsiteToken =
       !lazycoder::SecretStore::get(QStringLiteral("websiteToken"), lazycoder::paths::secretsFile()).isEmpty();
   if ((!settings.signedIn || !hasWebsiteToken) && screenshot.isEmpty()) {
-    // Every user signs in with the LazyChat website account before the
+    // Every user signs in with the LazyCoder website account before the
     // shell opens. There is no offline/local-user bypass; a legacy
     // signedIn flag without a website token does not count.
     lazycoder::AuthWindow auth(&settings);
