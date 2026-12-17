@@ -112,6 +112,24 @@ models, permissions, MCP servers and sign-in carry over between the two
 front-ends. `LAZYCODER_USER_DATA` overrides the profile directory (and, as
 in the GUI, skips the mandatory vault prompt — used by tests).
 
+## Install
+
+Linux (extracts the CLI and its bundled Qt runtime from the latest release):
+
+```bash
+curl -fsSL https://lazycoder.lazyconverter.space/install-cli.sh | bash
+```
+
+Windows 10/11 (PowerShell; runs the branded installer silently - it ships
+the desktop app and `lazycoder-cli`):
+
+```powershell
+irm https://lazycoder.lazyconverter.space/install-cli.ps1 | iex
+```
+
+Both scripts also live in `scripts/` and read the public update manifest, so
+they always install the latest release.
+
 ## Options
 
 ```
