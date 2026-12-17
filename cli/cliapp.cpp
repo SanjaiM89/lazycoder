@@ -128,8 +128,11 @@ bool CliApp::init(QString *error)
   if (changed) saveSettings();
 
   workspaceRoot_ = opts_.workspace;
-  if (!isExistingDir(workspaceRoot_)) workspaceRoot_ = settings_.lastWorkspace;
+  // The directory the CLI is launched from wins: a stale lastWorkspace from
+  // an earlier project must not hijack the session. --workspace still wins
+  // over both, and lastWorkspace remains the fallback when the cwd is unusable.
   if (!isExistingDir(workspaceRoot_)) workspaceRoot_ = QDir::currentPath();
+  if (!isExistingDir(workspaceRoot_)) workspaceRoot_ = settings_.lastWorkspace;
   if (!isExistingDir(workspaceRoot_)) {
     if (error) *error = QStringLiteral("workspace does not exist: %1").arg(workspaceRoot_);
     return false;
