@@ -3948,8 +3948,14 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
     if (message.content.isEmpty() && calls.isEmpty()) continue;
     out.append(ChatTurnMessage{QStringLiteral("assistant"), message.content, {}, calls, {}, {}});
     for (const ToolCall &tool : message.toolCalls) {
-      if (tool.status == QStringLiteral("running")) continue;
-      const QString output = (tool.output.isEmpty() ? QStringLiteral("(no output)") : tool.output).left(24000);
+      // Every call needs a paired result: a "running" call in history means
+      // the turn never settled it (crash, kill, power loss). Sending the
+      // call without a result makes the next request invalid for strict
+      // providers, so close it with a synthetic outcome-unknown result
+      // (the same recovery the DeepSeek harness logs for unanswered calls).
+      const QString output = tool.status == QStringLiteral("running")
+          ? QStringLiteral("(tool outcome unknown: the turn ended before this tool finished)")
+          : (tool.output.isEmpty() ? QStringLiteral("(no output)") : tool.output).left(24000);
       out.append(ChatTurnMessage{QStringLiteral("tool"), output, {}, {}, tool.id, {}});
     }
   }
