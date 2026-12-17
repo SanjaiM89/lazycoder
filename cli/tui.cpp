@@ -9,7 +9,9 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
+#include <QPoint>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QProcessEnvironment>
@@ -116,6 +118,68 @@ QString toolVerb(const QString &name)
   if (name.startsWith(QStringLiteral("background_process"))) return QStringLiteral("Background");
   if (name.startsWith(QStringLiteral("memory_"))) return QStringLiteral("Memory");
   return name;
+}
+
+// Compact permission state for the footer / Shift+Tab toast.
+QString permissionSummary(bool read, bool write, bool commands)
+{
+  if (read && write && commands) return QStringLiteral("Full access");
+  QStringList parts;
+  if (read) parts << QStringLiteral("read");
+  if (write) parts << QStringLiteral("write");
+  if (commands) parts << QStringLiteral("run");
+  return parts.isEmpty() ? QStringLiteral("No access") : parts.join(QStringLiteral(" · "));
+}
+
+// The LazyChat quantum mark for the terminal: two entangled photons (● and
+// ○) orbit a pulsing nucleus (◆), always 180° apart - the same rotational
+// symmetry as the crescent logo. Hand-tuned orbit slots on a 5x11 grid so
+// the pair traces a smooth ellipse; one frame per call.
+QStringList quantumMarkLines(int frame)
+{
+  // Orbit slots as QPoint(col, row), clockwise from the top, symmetric
+  // about the centre (col 7, row 2).
+  static const QVector<QPoint> kOrbit{
+      {5, 0}, {6, 0}, {7, 0}, {8, 0}, {9, 0},
+      {11, 1}, {12, 2}, {11, 3},
+      {9, 4}, {8, 4}, {7, 4}, {6, 4}, {5, 4},
+      {3, 3}, {2, 2}, {3, 1},
+  };
+  const int n = int(kOrbit.size());
+  const int a = ((frame % n) + n) % n;
+  const int b = (a + n / 2) % n;
+  QStringList grid;
+  for (int r = 0; r < 5; ++r) grid.append(QString(15, QLatin1Char(' ')));
+  const auto plot = [&grid](QPoint p, QChar ch) {
+    if (p.y() >= 0 && p.y() < grid.size() && p.x() >= 0 && p.x() < grid.at(0).size())
+      grid[p.y()][p.x()] = ch;
+  };
+  for (const QPoint &slot : kOrbit) plot(slot, QChar(0x00b7)); // faint orbit
+  plot(kOrbit.at(a), QChar(0x25cf)); // ● photon A
+  plot(kOrbit.at(b), QChar(0x25cb)); // ○ photon B (entangled partner)
+  // Nucleus pulses with the same frame clock.
+  static const QStringList kNucleus{QStringLiteral("◆"), QStringLiteral("✦"),
+                                    QStringLiteral("✧"), QStringLiteral("◇")};
+  const QString nucleus = kNucleus.at((frame / 2) % kNucleus.size());
+  grid[2][7] = nucleus.at(0);
+  // One common trim for every row: trimming rows independently would shift
+  // each row and destroy the ellipse.
+  int first = grid.at(0).size();
+  int last = 0;
+  for (const QString &line : grid) {
+    for (int i = 0; i < line.size(); ++i) {
+      if (line.at(i) == QLatin1Char(' ')) continue;
+      first = qMin(first, i);
+      last = qMax(last, i);
+    }
+  }
+  QStringList out;
+  if (first > last) {
+    for (int r = 0; r < 5; ++r) out.append(QString());
+    return out;
+  }
+  for (const QString &line : grid) out.append(line.mid(first, last - first + 1));
+  return out;
 }
 
 QString displayTail(const QString &text, int maxChars)
@@ -289,7 +353,12 @@ void CliTui::start()
     pollResize();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool running = app_->isRunning();
-    // The intro animates on its own clock (nothing marks it dirty).
+    // The intro and the welcome mark animate on their own clock (nothing
+    // marks them dirty).
+    if (introEndMs_ == 0 && app_->transcript().blocks().isEmpty() && !running
+        && now - lastRenderMs_ >= 120) {
+      dirty_ = true;
+    }
     if ((introEndMs_ > now && now - lastRenderMs_ >= 50)
         || (dirty_ && now - lastRenderMs_ >= 50) || (running && now - lastRenderMs_ >= 240)
         || (now < toastUntilMs_ && now - lastRenderMs_ >= 240)) {
@@ -859,11 +928,17 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
 
 QVector<CliLine> CliTui::renderThreadLines(int width)
 {
+  return renderTranscriptLines(app_->transcript(), blockCache_, width);
+}
+
+QVector<CliLine> CliTui::renderTranscriptLines(const Transcript &transcript,
+                                              QVector<CachedBlock> &cache, int width)
+{
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
   QVector<Line> out;
-  const QVector<TranscriptBlock> &blocks = app_->transcript().blocks();
+  const QVector<TranscriptBlock> &blocks = transcript.blocks();
   const int startBlock = qMax(0, int(blocks.size()) - 400);
-  if (int(blockCache_.size()) < int(blocks.size())) blockCache_.resize(blocks.size());
+  if (int(cache.size()) < int(blocks.size())) cache.resize(blocks.size());
   for (int i = startBlock; i < blocks.size(); ++i) {
     const TranscriptBlock &block = blocks.at(i);
     QString signature = block.messageId + QLatin1Char('|') + QString::number(int(block.kind))
@@ -873,7 +948,7 @@ QVector<CliLine> CliTui::renderThreadLines(int width)
         + QLatin1Char('|') + QString::number(qHash(block.text)) + QLatin1Char('|')
         + block.tool.id + block.tool.status + QString::number(qHash(block.tool.output))
         + QString::number(block.tool.finishedAt);
-    CachedBlock &cached = blockCache_[i];
+    CachedBlock &cached = cache[i];
     if (cached.signature != signature) {
       cached.signature = signature;
       cached.lines = renderBlockLines(block, width, now);
@@ -1013,19 +1088,51 @@ QVector<CliLine> CliTui::renderPendingLines(int width, int maxRows, int *cursorR
 
 QVector<CliLine> CliTui::renderSlashMenuLines(int width)
 {
+  // Claude Code-style command suggestions: "/command" in a fixed column,
+  // dimmed one-line description after it, the selected row in the accent
+  // colour (no chip), at most 6 rows windowed around the selection.
   QVector<Line> out;
   const QStringList matches = slashMatches();
   if (matches.isEmpty()) return out;
-  const int show = qMin<int>(matches.size(), 8);
-  for (int i = 0; i < show; ++i) {
-    const bool selected = i == slashSelected_;
-    Line line;
-    line.append(Seg{selected ? QStringLiteral(" › ") : QStringLiteral("   "),
-                    sgrFor(selected ? ST_PRIMARY : ST_MUTED)});
-    line.append(Seg{matches.at(i), sgrFor(selected ? ST_SELECTED : ST_SECONDARY)});
-    out.append(padLine(line, width));
+  constexpr int kMaxVisible = 6;
+  const int total = int(matches.size());
+  const int visibleCount = qMin(kMaxVisible, total);
+  int start = 0;
+  if (total > visibleCount) start = qBound(0, slashSelected_ - visibleCount / 2, total - visibleCount);
+  int nameColumn = 0;
+  for (int i = start; i < start + visibleCount; ++i) {
+    nameColumn = qMax(nameColumn, cliTextWidth(matches.at(i)));
   }
-  Q_UNUSED(width);
+  nameColumn = qMin(nameColumn, qMax(10, width / 3));
+  for (int i = start; i < start + visibleCount; ++i) {
+    const bool selected = i == slashSelected_;
+    const QString name = matches.at(i);
+    Line line;
+    line.append(Seg{QStringLiteral("  "), QString()});
+    QString shownName = name;
+    while (cliTextWidth(shownName) > nameColumn && shownName.size() > 1) shownName.chop(1);
+    line.append(Seg{shownName, sgrFor(selected ? ST_ACCENT : ST_SECONDARY)});
+    const int pad = nameColumn - cliTextWidth(shownName) + 2;
+    line.append(Seg{QString(qMax(1, pad), QLatin1Char(' ')), QString()});
+    QString description = CliApp::slashCommandDescription(name);
+    const int used = lineWidth(line);
+    const int budget = width - used - 1;
+    if (!description.isEmpty() && budget > 4) {
+      if (cliTextWidth(description) > budget) {
+        int cells = 0;
+        int cut = 0;
+        while (cut < description.size()) {
+          const int w = cliTextWidth(QString(description.at(cut)));
+          if (cells + w > budget - 1) break;
+          cells += w;
+          ++cut;
+        }
+        description = description.left(cut) + QStringLiteral("…");
+      }
+      line.append(Seg{description, sgrFor(selected ? ST_ACCENT : ST_MUTED)});
+    }
+    out.append(line);
+  }
   return out;
 }
 
@@ -1159,6 +1266,162 @@ QVector<CliLine> CliTui::renderPickerLines(int width, int rows, int *cursorCol)
   return out;
 }
 
+// Welcome panel for an empty thread: our quantum mark animating at the top,
+// then who you are, the active model and the workspace - plus a "what's new"
+// column when the terminal is wide enough. Unique to the LazyCoder CLI.
+QVector<CliLine> CliTui::welcomeLines(int width, qint64 now)
+{
+  QVector<Line> out;
+  const QStringList mark = quantumMarkLines(int(now / 120));
+  const QString profile = app_->settings().profileName;
+  const QString welcome = profile.isEmpty()
+      ? QStringLiteral("Welcome to LazyCoder!")
+      : QStringLiteral("Welcome back %1!").arg(profile);
+  const QString effort = app_->settings().reasoningEffort;
+  const QString modelLine = app_->effectiveModelDisplay()
+      + (effort == QStringLiteral("auto") ? QString() : QStringLiteral(" · ") + effort.left(1).toUpper() + effort.mid(1));
+  QString workspace = app_->workspaceRoot();
+  const QString home = QDir::homePath();
+  if (!home.isEmpty() && workspace.startsWith(home)) workspace = QStringLiteral("~") + workspace.mid(home.size());
+
+  const int w = qMax(40, width);
+  // Left panel: welcome + mark + model + workspace. Right panel (wide
+  // terminals): what's new / tips.
+  const bool twoColumn = w >= 78;
+  const int leftW = twoColumn ? qMin(46, w / 2) : w;
+  const int rightW = twoColumn ? w - leftW : 0;
+
+  QStringList leftBody;
+  leftBody << QString();
+  leftBody << welcome;
+  leftBody << QString();
+  leftBody += mark;
+  leftBody << QString();
+  leftBody << modelLine;
+  leftBody << workspace;
+  QStringList rightBody;
+  if (twoColumn) {
+    rightBody << QStringLiteral("What's new");
+    rightBody << QStringLiteral(" · /model picker with live catalogs");
+    rightBody << QStringLiteral(" · markdown tables in replies");
+    rightBody << QStringLiteral(" · scrollable multi-line composer");
+    rightBody << QStringLiteral(" · Shift+Enter for a new line");
+    rightBody << QString();
+    rightBody << QStringLiteral("Tips");
+    rightBody << QStringLiteral(" · Ctrl+O expands tool output");
+    rightBody << QStringLiteral(" · Ctrl+R toggles reasoning");
+    rightBody << QStringLiteral(" · /help for every command");
+  }
+  const int bodyRows = qMax(int(leftBody.size()), int(rightBody.size()));
+  const int innerLeft = leftW - 4;
+  const int innerRight = rightW > 0 ? rightW - 3 : 0;
+  const auto centered = [](const QString &text, int cells) {
+    const int pad = qMax(0, (cells - cliTextWidth(text)) / 2);
+    QString t = text;
+    while (cliTextWidth(t) > cells && t.size() > 1) t.chop(1);
+    return QString(pad, QLatin1Char(' ')) + t;
+  };
+  // Top border with the brand on it.
+  {
+    Line top;
+    const QString label = QStringLiteral(" ◆ LazyCoder CLI %1 ").arg(QStringLiteral(LAZYCODER_VERSION));
+    top.append(Seg{QStringLiteral("╭"), sgrFor(ST_TERTIARY)});
+    top.append(Seg{QChar(0x2500) + label, sgrFor(ST_PRIMARY)});
+    top.append(Seg{QString(qMax(0, leftW - 3 - cliTextWidth(label)), QChar(0x2500)), sgrFor(ST_TERTIARY)});
+    top.append(Seg{QStringLiteral("╮"), sgrFor(ST_TERTIARY)});
+    if (twoColumn) top.append(Seg{QString(qMax(0, rightW - 1), QChar(0x2500)) + QChar(0x256e), sgrFor(ST_TERTIARY)});
+    out.append(top);
+  }
+  for (int i = 0; i < bodyRows; ++i) {
+    Line line;
+    line.append(Seg{QStringLiteral("│ "), sgrFor(ST_TERTIARY)});
+    const bool markRow = i >= 3 && i < 3 + mark.size();
+    QString leftText;
+    int leftStyle = ST_SECONDARY;
+    if (markRow) {
+      leftText = centered(mark.at(i - 3), innerLeft - 1);
+      leftStyle = ST_PRIMARY;
+    } else if (i == 1) {
+      leftText = centered(i < leftBody.size() ? leftBody.at(i) : QString(), innerLeft - 1);
+      leftStyle = ST_BOLD;
+    } else {
+      leftText = i < leftBody.size() ? leftBody.at(i) : QString();
+      if (cliTextWidth(leftText) > innerLeft - 1) {
+        int cut = leftText.size();
+        while (cut > 1 && cliTextWidth(leftText.left(cut)) > innerLeft - 2) --cut;
+        leftText = leftText.left(cut) + QStringLiteral("…");
+      }
+    }
+    line.append(Seg{leftText, sgrFor(leftStyle)});
+    line.append(Seg{QString(qMax(0, innerLeft - cliTextWidth(leftText)), QLatin1Char(' ')), QString()});
+    line.append(Seg{QStringLiteral(" │"), sgrFor(ST_TERTIARY)});
+    if (twoColumn) {
+      line.append(Seg{QStringLiteral(" "), QString()});
+      const QString right = i < rightBody.size() ? rightBody.at(i) : QString();
+      const bool section = right == QStringLiteral("What's new") || right == QStringLiteral("Tips");
+      QString rightText = right;
+      if (cliTextWidth(rightText) > innerRight - 1) {
+        int cut = rightText.size();
+        while (cut > 1 && cliTextWidth(rightText.left(cut)) > innerRight - 2) --cut;
+        rightText = rightText.left(cut) + QStringLiteral("…");
+      }
+      line.append(Seg{rightText, sgrFor(section ? ST_PRIMARY : ST_SECONDARY)});
+      line.append(Seg{QString(qMax(0, innerRight - cliTextWidth(rightText)), QLatin1Char(' ')), QString()});
+      line.append(Seg{QStringLiteral(" │"), sgrFor(ST_TERTIARY)});
+    }
+    out.append(line);
+  }
+  {
+    Line bottom;
+    bottom.append(Seg{QStringLiteral("╰") + QString(qMax(0, leftW - 2), QChar(0x2500)) + QChar(0x256f),
+                      sgrFor(ST_TERTIARY)});
+    if (twoColumn)
+      bottom.append(Seg{QString(qMax(0, rightW - 1), QChar(0x2500)) + QChar(0x256f), sgrFor(ST_TERTIARY)});
+    out.append(bottom);
+  }
+  return out;
+}
+
+// /btw split pane: bordered side transcript with a visible close hint.
+// Only this pane is cancellable - the main screen is the main thing.
+QVector<CliLine> CliTui::renderBtwLines(int width, int rows)
+{
+  QVector<Line> out;
+  if (rows < 3) return out;
+  const QString title =
+      QStringLiteral(" btw · Context from · %1 ").arg(app_->sideContextLabel());
+  const QString close = app_->sideIsRunning() ? QStringLiteral(" ✕ Esc cancels ")
+                                              : QStringLiteral(" ✕ Esc closes ");
+  Line top;
+  top.append(Seg{QStringLiteral("╭"), sgrFor(ST_TERTIARY)});
+  top.append(Seg{title, sgrFor(ST_ACCENT)});
+  const int used = 1 + cliTextWidth(title);
+  const int dashes = width - used - cliTextWidth(close) - 1;
+  top.append(Seg{QString(qMax(0, dashes), QChar(0x2500)), sgrFor(ST_TERTIARY)});
+  top.append(Seg{close, sgrFor(ST_MUTED)});
+  top.append(Seg{QStringLiteral("╮"), sgrFor(ST_TERTIARY)});
+  out.append(top);
+
+  const int contentRows = rows - 2;
+  const QVector<Line> sideLines = renderTranscriptLines(app_->sideTranscript(), sideBlockCache_, width - 4);
+  const int total = int(sideLines.size());
+  const int start = qMax(0, total - contentRows);
+  for (int i = 0; i < contentRows; ++i) {
+    Line line;
+    line.append(Seg{QStringLiteral("│ "), sgrFor(ST_TERTIARY)});
+    if (start + i < total) line += sideLines.at(start + i);
+    const int w = lineWidth(line);
+    if (w < width - 2) line.append(Seg{QString(width - 2 - w, QLatin1Char(' ')), QString()});
+    line.append(Seg{QStringLiteral("│"), sgrFor(ST_TERTIARY)});
+    out.append(line);
+  }
+  Line bottom;
+  bottom.append(Seg{QStringLiteral("╰") + QString(qMax(0, width - 2), QChar(0x2500)) + QChar(0x256f),
+                    sgrFor(ST_TERTIARY)});
+  out.append(bottom);
+  return out;
+}
+
 QVector<CliLine> CliTui::renderHelpLines(int width, int rows)
 {
   QVector<Line> out;
@@ -1181,10 +1444,6 @@ void CliTui::renderIntro(qint64 now, int cols, int rows)
 {
   const qint64 elapsed = introEndMs_ - now; // ms remaining
   const int frame = int((850 - elapsed) / 50);
-  static const QStringList kPulse = {QStringLiteral("·"), QStringLiteral("✢"),
-                                     QStringLiteral("✳"), QStringLiteral("✶"),
-                                     QStringLiteral("✻"), QStringLiteral("✽"),
-                                     QStringLiteral("✻"), QStringLiteral("✶")};
   const QString name = QStringLiteral("LazyCoder");
   const int revealed = qBound(0, (frame - 3) * 2, int(name.size()));
   const QString shown = name.left(revealed);
@@ -1192,15 +1451,14 @@ void CliTui::renderIntro(qint64 now, int cols, int rows)
 
   QVector<Line> frameLines;
   for (int i = 0; i < rows; ++i) frameLines.append(Line());
-  const int mid = rows / 2 - 2;
-  {
-    Line logo;
-    logo.append(Seg{QStringLiteral("◆"), sgrFor(ST_PRIMARY)});
-    logo.append(Seg{QStringLiteral("  ") + kPulse.at(frame % kPulse.size()), sgrFor(ST_ACCENT)});
-    int w = 0;
-    for (const auto &seg : logo) w += cliTextWidth(seg.text);
-    logo.insert(0, Seg{QString(qMax(0, (cols - w) / 2), QLatin1Char(' ')), QString()});
-    if (mid >= 0 && mid < rows) frameLines[mid] = logo;
+  const QStringList mark = quantumMarkLines(int(now / 120));
+  const int mid = rows / 2 - 2 - mark.size() / 2;
+  for (int m = 0; m < mark.size(); ++m) {
+    const int row = mid + m;
+    if (row < 0 || row >= rows) continue;
+    const int pad = qMax(0, (cols - cliTextWidth(mark.at(m))) / 2);
+    frameLines[row] = Line{Seg{QString(pad, QLatin1Char(' ')), QString()},
+                           Seg{mark.at(m), sgrFor(m == mark.size() / 2 ? ST_PRIMARY : ST_ACCENT)}};
   }
   {
     Line title;
@@ -1209,7 +1467,8 @@ void CliTui::renderIntro(qint64 now, int cols, int rows)
     int w = 0;
     for (const auto &seg : title) w += cliTextWidth(seg.text);
     title.insert(0, Seg{QString(qMax(0, (cols - w) / 2), QLatin1Char(' ')), QString()});
-    if (mid + 2 >= 0 && mid + 2 < rows) frameLines[mid + 2] = title;
+    const int titleRow = mid + mark.size() + 1;
+    if (titleRow >= 0 && titleRow < rows) frameLines[titleRow] = title;
   }
   if (revealed >= name.size()) {
     // Shimmer underline sweeping across the width of the name.
@@ -1222,7 +1481,8 @@ void CliTui::renderIntro(qint64 now, int cols, int rows)
       const QString ch = QStringLiteral("─");
       shimmer.append(Seg{ch, sgrFor(dist < 3 ? ST_PRIMARY : ST_MUTED)});
     }
-    if (mid + 3 >= 0 && mid + 3 < rows) frameLines[mid + 3] = shimmer;
+    const int shimmerRow = mid + mark.size() + 2;
+    if (shimmerRow >= 0 && shimmerRow < rows) frameLines[shimmerRow] = shimmer;
   }
   QString out = QStringLiteral("\x1b[H");
   for (int i = 0; i < frameLines.size(); ++i) {
@@ -1304,6 +1564,11 @@ void CliTui::renderNow()
   const int spinnerRows = running ? 1 : 0;
   const int threadRows =
       qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - spinnerRows);
+  // /btw split: the side pane takes a slice of the thread area; the main
+  // transcript keeps the rest (it is never replaced or hidden).
+  const bool showSide = app_->btwOpen() && overlay_ == Overlay::None;
+  const int sideRows = showSide ? qBound(5, qMin(14, threadRows / 3), qMax(5, threadRows - 2)) : 0;
+  const int mainRows = qMax(1, threadRows - sideRows);
 
   int pickerCursorCol = -1;
   if (overlay_ == Overlay::Picker) {
@@ -1316,19 +1581,7 @@ void CliTui::renderNow()
   } else {
     QVector<Line> threadLines = renderThreadLines(cols - 2);
     if (threadLines.isEmpty()) {
-      // Slim welcome in place of Claude Code's bordered logo box.
-      Line welcome;
-      welcome.append(Seg{QStringLiteral("◆ "), sgrFor(ST_PRIMARY)});
-      welcome.append(Seg{QStringLiteral("LazyCoder"), sgrFor(ST_BOLD)});
-      welcome.append(Seg{QStringLiteral(" CLI %1").arg(QStringLiteral(LAZYCODER_VERSION)),
-                         sgrFor(ST_SECONDARY)});
-      threadLines.append(welcome);
-      threadLines.append(styledLine(QStringLiteral("%1 · %2")
-                                         .arg(app_->effectiveModelDisplay(),
-                                              QFileInfo(app_->workspaceRoot()).fileName()),
-                                     ST_TERTIARY));
-      threadLines.append(styledLine(QStringLiteral("Type /help for commands, /model to switch models"),
-                                    ST_MUTED));
+      threadLines = welcomeLines(cols - 2, now);
     }
     const int total = int(threadLines.size());
     int start = 0;
@@ -1339,24 +1592,21 @@ void CliTui::renderNow()
       scrollFromBottom_ = qBound(0, scrollFromBottom_, maxScroll);
       start = qMax(0, total - threadRows - scrollFromBottom_);
     }
-    for (int i = start; i < total && int(frame.size()) < threadRows; ++i) {
+    for (int i = start; i < total && int(frame.size()) < mainRows; ++i) {
       Line line;
       line.append(Seg{QStringLiteral(" "), QString()});
       line += threadLines.at(i);
       frame.append(line);
     }
-    while (int(frame.size()) < threadRows) frame.append(Line());
+    while (int(frame.size()) < mainRows) frame.append(Line());
   }
 
   // In-flow spinner (Claude Code style): ✻ Verb… (elapsed · ↓ tokens).
   if (running) {
-    static const QStringList kFrames = {QStringLiteral("·"), QStringLiteral("✢"),
-                                        QStringLiteral("*"), QStringLiteral("✶"),
-                                        QStringLiteral("✻"), QStringLiteral("✽")};
-    static const QStringList kPingPong = {kFrames.at(0), kFrames.at(1), kFrames.at(2),
-                                          kFrames.at(3), kFrames.at(4), kFrames.at(5),
-                                          kFrames.at(4), kFrames.at(3), kFrames.at(2),
-                                          kFrames.at(1)};
+    // Entangled pair orbiting (● and ○ stay opposite) - the loading form
+    // of the welcome mark.
+    static const QStringList kEntangle = {QStringLiteral("●·○·"), QStringLiteral("·●·○"),
+                                          QStringLiteral("○·●·"), QStringLiteral("·○·●")};
     static const QStringList kVerbs = {QStringLiteral("Working"), QStringLiteral("Thinking"),
                                        QStringLiteral("Levitating"), QStringLiteral("Pondering"),
                                        QStringLiteral("Cogitating"), QStringLiteral("Cooking"),
@@ -1372,7 +1622,7 @@ void CliTui::renderNow()
     const qint64 liveTokens = (liveChars + 2) / 4;
     Line spinner;
     spinner.append(Seg{QStringLiteral(" "), QString()});
-    spinner.append(Seg{kPingPong.at(int((now / 120) % kPingPong.size())) + QLatin1Char(' '),
+    spinner.append(Seg{kEntangle.at(int((now / 120) % kEntangle.size())) + QLatin1Char(' '),
                        sgrFor(ST_PRIMARY)});
     QString detail = QStringLiteral(" (%1").arg(formatElapsed(app_->turnElapsedMs()));
     if (liveTokens > 0) detail += QStringLiteral(" · ↓ %1 tokens").arg(formatTokens(liveTokens));
@@ -1383,6 +1633,10 @@ void CliTui::renderNow()
     spinner.append(Seg{detail, sgrFor(ST_MUTED)});
     frame.append(spinner);
   }
+
+  // /btw split pane (its own transcript, closable with Esc - the main
+  // screen below is never closed).
+  if (showSide) frame += renderBtwLines(avail, sideRows);
 
   // Slash menu (above composer)
   if (showSlashMenu) {
@@ -1499,12 +1753,21 @@ void CliTui::renderNow()
       QString text = toastText_.simplified();
       if (cliTextWidth(text) > avail - 4) text = text.left(avail - 6) + QStringLiteral("…");
       status.append(Seg{text, sgrFor(toastError_ ? ST_DANGER : ST_SECONDARY)});
-    } else if (app_->isRunning()) {
-      if (app_->queuedCount() > 0) {
-        status.append(Seg{QStringLiteral("%1 queued").arg(app_->queuedCount()), sgrFor(ST_TERTIARY)});
-      }
     } else {
-      status.append(Seg{QStringLiteral("● Ready"), sgrFor(ST_SUCCESS)});
+      // Permission state lives where "Ready" used to be (it is what the
+      // next turn will run with): Full access is flagged in warning colour.
+      const AppSettings &permissions = app_->settings();
+      const bool full = permissions.permissionRead && permissions.permissionWrite
+          && permissions.permissionCommands;
+      const QString label = permissionSummary(permissions.permissionRead,
+                                              permissions.permissionWrite,
+                                              permissions.permissionCommands);
+      status.append(Seg{QStringLiteral("● %1").arg(label),
+                        sgrFor(full ? ST_WARNING
+                                    : permissions.permissionRead ? ST_SUCCESS : ST_MUTED)});
+      if (app_->isRunning()) {
+        status.append(Seg{QStringLiteral(" · working"), sgrFor(ST_TERTIARY)});
+      }
       if (app_->queuedCount() > 0) {
         status.append(Seg{QStringLiteral(" · %1 queued").arg(app_->queuedCount()), sgrFor(ST_TERTIARY)});
       }
@@ -1661,6 +1924,16 @@ void CliTui::applyPickerSelection()
     if (item->value == QStringLiteral("read")) read = !read;
     else if (item->value == QStringLiteral("write")) write = !write;
     else if (item->value == QStringLiteral("commands")) commands = !commands;
+    else if (item->value == QStringLiteral("full")) {
+      // One row for "everything": turn all on, or step back to Read-only.
+      if (read && write && commands) {
+        read = true;
+        write = false;
+        commands = false;
+      } else {
+        read = write = commands = true;
+      }
+    }
     app_->setPermissions(read, write, commands);
     pickerGroups_ = cliPermissionGroups(*app_);
     rebuildPickerFlat();
@@ -2390,14 +2663,29 @@ void CliTui::editorKey(const KeyEvent &event)
     }
     insertText(QStringLiteral("    "));
     return;
-  case Kind::BackTab:
-    if (editor_.isEmpty() && app_->activeSession()) {
-      const QString current = app_->mode();
-      const QString next = current == QStringLiteral("agent") ? QStringLiteral("ask")
-          : current == QStringLiteral("ask") ? QStringLiteral("plan")
-                                             : QStringLiteral("agent");
-      app_->setMode(next);
+  case Kind::BackTab: {
+    // Shift+Tab cycles permissions (Claude Code-style): Read →
+    // Read & write → Full access → Read.
+    const AppSettings &s = app_->settings();
+    bool read = s.permissionRead;
+    bool write = s.permissionWrite;
+    bool commands = s.permissionCommands;
+    if (read && write && commands) {
+      read = true;
+      write = false;
+      commands = false;
+    } else if (read && write) {
+      commands = true;
+    } else if (read) {
+      write = true;
+    } else {
+      read = true;
     }
+    app_->setPermissions(read, write, commands);
+    toastUi(QStringLiteral("Permissions: %1").arg(permissionSummary(read, write, commands)), false);
+    dirty_ = true;
+    return;
+  }
     return;
   case Kind::PageUp:
     // A draft taller than the composer window scrolls the input first;
@@ -2438,6 +2726,12 @@ void CliTui::editorKey(const KeyEvent &event)
     dirty_ = true;
     return;
   case Kind::Escape:
+    // The /btw split closes first (cancelling its turn); the main screen
+    // and its turn are never touched by this.
+    if (app_->btwOpen()) {
+      app_->closeBtw();
+      return;
+    }
     if (app_->isRunning()) app_->cancelActive();
     else {
       editor_.clear();
@@ -2464,12 +2758,29 @@ void CliTui::submitEditor()
   slashSelected_ = 0;
 
   const QString trimmed = text.trimmed();
+  // /btw: open (or reuse) the side split pane; text after the command is the
+  // first side question. While the split is open, input goes to the side.
   if (trimmed.startsWith(QLatin1Char('/'))) {
     int end = 0;
     while (end < trimmed.size() && !trimmed.at(end).isSpace()) ++end;
     const QString command = trimmed.left(end);
     const QString argument = trimmed.mid(end).trimmed();
+    if (command == QStringLiteral("/btw")) {
+      app_->openBtw(argument);
+      return;
+    }
+    if (command == QStringLiteral("/close") || command == QStringLiteral("/btwdone")) {
+      if (app_->btwOpen()) {
+        app_->closeBtw();
+        return;
+      }
+    }
     dispatchOutcome(app_->dispatchSlash(command, argument));
+    return;
+  }
+  if (app_->btwOpen()) {
+    const MentionExpansion expansion = app_->expandMentions(trimmed);
+    (void)app_->submitSide(expansion.content, expansion.attachments);
     return;
   }
   // A known slash command alone on the last line of a multi-line draft

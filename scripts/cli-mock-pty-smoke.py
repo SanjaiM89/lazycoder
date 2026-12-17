@@ -117,7 +117,7 @@ try:
     check("approval panel", wait_for("Permission required", 30))
     send("y")  # allow once
     check("tool executed -> final text", wait_for("Done: file written.", 30))
-    check("back to Ready", wait_for("Ready", 20))
+    check("back to idle", wait_for("● read", 20))
     outfile = os.path.join(ws, "out.txt")
     content = open(outfile).read() if os.path.exists(outfile) else ""
     check("out.txt written in workspace", content == "hello-mock\n")
