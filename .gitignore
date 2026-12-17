@@ -2,3 +2,5 @@
 /build-we/
 /build-asan/
 /build-hardened/
+/build-web-backend/
+/lazycoderweb.sqlite*

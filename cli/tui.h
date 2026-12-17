@@ -152,6 +152,12 @@ private:
   int historyIndex_ = -1;
   QString historyDraft_;
 
+  // Clipboard images pasted with Ctrl+V. The editor carries an [imageN]
+  // marker for each; markers are stripped and their records sent as
+  // attachments on submit (same shape as @image mentions).
+  QVector<QJsonObject> pastedImages_;
+  int pasteCounter_ = 0;
+
   bool pinned_ = true;
   int scrollFromBottom_ = 0;
   bool showReasoning_ = false;
