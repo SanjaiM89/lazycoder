@@ -252,6 +252,39 @@ if(LAZYCODER_ZIP_SUPPORT AND ZLIB_FOUND)
   install(FILES "${_zlib_real}" DESTINATION ${LAZYCODER_BUNDLE_LIBDIR}
           RENAME "libz.so.1")
 endif()
+# ICU: a hard dependency of the bundled Qt6Core. Target distros may carry a
+# different ICU major version than the build host (or the Qt prefix), which
+# made the shipped package fail with "libicui18n.so.N: cannot open shared
+# object file". Bundle the exact copy that Qt links against (its SONAME is
+# kept, so it never clashes with the system ICU).
+foreach(_icu_base icuuc icui18n icudata)
+  set(_icu_file "")
+  get_target_property(_core_inc Qt6::Core INTERFACE_INCLUDE_DIRECTORIES)
+  foreach(_base IN LISTS _core_inc)
+    string(REGEX REPLACE "/include(/[^/]+)?$" "" _pfx "${_base}")
+    file(GLOB _cands "${_pfx}/lib/lib${_icu_base}.so.*"
+                     "${_pfx}/lib/x86_64-linux-gnu/lib${_icu_base}.so.*")
+    if(_cands)
+      list(GET _cands 0 _icu_file)
+      break()
+    endif()
+  endforeach()
+  if(NOT _icu_file)
+    # Unique cache variable per library: find_library caches by name.
+    find_library(_icu_lib_${_icu_base} NAMES ${_icu_base})
+    if(_icu_lib_${_icu_base})
+      set(_icu_file "${_icu_lib_${_icu_base}}")
+    endif()
+  endif()
+  if(_icu_file)
+    file(REAL_PATH "${_icu_file}" _icu_real)
+    get_filename_component(_icu_name "${_icu_real}" NAME)
+    message(STATUS "BUNDLE ${_icu_base}: ${_icu_real}")
+    install(FILES "${_icu_real}" DESTINATION ${LAZYCODER_BUNDLE_LIBDIR} RENAME "${_icu_name}")
+  else()
+    message(STATUS "BUNDLE-MISSING ${_icu_base}")
+  endif()
+endforeach()
 execute_process(COMMAND qtpaths6 --plugin-dir
                 OUTPUT_VARIABLE _qt_plugin_dir
                 OUTPUT_STRIP_TRAILING_WHITESPACE)

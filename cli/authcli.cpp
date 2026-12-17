@@ -67,7 +67,7 @@ void applyWebsiteTokenIdentityCli(AppSettings &settings, bool overwrite)
 
 QString websiteSignInUrl(int port, const QString &nonce)
 {
-  QUrl siteUrl(QStringLiteral("https://lazychat.lazyconverter.space/login"));
+  QUrl siteUrl(QStringLiteral("https://lazycoder.lazyconverter.space/login"));
   if (port > 0) {
     const QString callback =
         QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2").arg(port).arg(nonce);

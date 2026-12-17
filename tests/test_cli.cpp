@@ -1,5 +1,5 @@
 // LazyCoder CLI (lazycoder-cli) front-end logic: option parsing, terminal
-// key decoding, transcript model, model catalog parsers, LazyChat sign-in
+// key decoding, transcript model, model catalog parsers, LazyCoder sign-in
 // helpers, and CliApp wiring (model routing, slash dispatch, @mentions).
 // The TUI renderer has no display here; its pure helpers are covered via
 // transcript/wrap and the PTY smoke in CI (see CLI.md).
@@ -456,7 +456,7 @@ private slots:
     QString error;
     QVERIFY2(app.init(&error), qPrintable(error));
     // Fresh profile: never-chosen users land on the unlimited house model
-    // through the OpenCode engine, with the LazyChat endpoint configured.
+    // through the OpenCode engine, with the LazyCoder endpoint configured.
     QCOMPARE(app.settings().agentEngine, QStringLiteral("opencode"));
     QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/muse-ember-1.1-free"));
     QCOMPARE(app.effectiveModelDisplay(), QStringLiteral("Muse Ember 1.1"));
@@ -531,7 +531,7 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY(app.init(&error));
-    // LazyChat endpoint: Bearer is the website token, never a typed key.
+    // LazyCoder endpoint: Bearer is the website token, never a typed key.
     QCOMPARE(app.endpointApiKey(), QString());
     SecretStore::put(QStringLiteral("websiteToken"), QStringLiteral("tok-123"), paths::secretsFile());
     QCOMPARE(app.endpointApiKey(), QStringLiteral("tok-123"));

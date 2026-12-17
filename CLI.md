@@ -14,15 +14,15 @@ cmake --build build -j
 ./build/lazycoder-cli --workspace=/path/to/project
 ```
 
-## First run: LazyChat models by default
+## First run: LazyCoder models by default
 
 A profile that has never picked a model defaults exactly like the desktop
 app: the OpenCode engine with the unlimited house model
-`opencode/muse-ember-1.1-free` (Muse Ember 1.1), against the LazyChat
-endpoint `https://chat.lazyconverter.space/v1`. Hosted LazyChat models need
+`opencode/muse-ember-1.1-free` (Muse Ember 1.1), against the LazyCoder
+endpoint `https://chat.lazyconverter.space/v1`. Hosted LazyCoder models need
 the website sign-in token (the endpoint's Bearer key is that token):
 
-- `/login` opens `lazychat.lazyconverter.space/login` in your browser and
+- `/login` opens `lazycoder.lazyconverter.space/login` in your browser and
   waits for the loopback callback (`127.0.0.1:<port>/auth/callback`), the
   same flow as the desktop auth window. `/login paste` reads a token with
   hidden input. `/logout` clears it.
@@ -34,7 +34,7 @@ the website sign-in token (the endpoint's Bearer key is that token):
 
 | Group | Engine | Notes |
 | --- | --- | --- |
-| LazyChat Models | OpenCode | Muse Ember 1.1, SubQ Savant 1.4 — unlimited house models |
+| LazyCoder Models | OpenCode | Muse Ember 1.1, SubQ Savant 1.4 — unlimited house models |
 | Custom Endpoint | local | Your endpoint's `/models` catalog + recents; Anthropic when the URL says so |
 | Claude Agent | Claude CLI | `claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5` presets |
 | OpenCode | OpenCode CLI / ACP | Detected live via `opencode models` |
@@ -119,7 +119,7 @@ in the GUI, skips the mandatory vault prompt — used by tests).
     --engine <name>      local | claude | opencode | antigravity | cli
     --model <id>         Model id for the engine/endpoint
     --effort <level>     auto | minimal | low | medium | high | xhigh | max
-    --base-url <url>     Model endpoint (default: LazyChat proxy)
+    --base-url <url>     Model endpoint (default: LazyCoder proxy)
     --api-key <key>      API key for a custom endpoint (stored in the vault)
 -p, --print <prompt>     Run one prompt, print the reply, exit
 -c, --continue           Resume the last session in this workspace

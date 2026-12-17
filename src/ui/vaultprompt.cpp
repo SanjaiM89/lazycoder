@@ -481,7 +481,7 @@ bool runVaultPrompt(bool create, bool mandatory, const QString &title, QString *
       const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
       QTcpServer server;
       const bool listening = server.listen(QHostAddress::LocalHost, 0);
-      QUrl siteUrl(QStringLiteral("https://lazychat.lazyconverter.space/login"));
+      QUrl siteUrl(QStringLiteral("https://lazycoder.lazyconverter.space/login"));
       if (listening) {
         const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
                                      .arg(server.serverPort())
@@ -498,7 +498,7 @@ bool runVaultPrompt(bool create, bool mandatory, const QString &title, QString *
       {
         VaultPromptPopup verifyPopup(
             false, false, QStringLiteral("Reset master password"), nullptr, false,
-            QStringLiteral("Sign in to your LazyChat account in the browser to verify it's "
+            QStringLiteral("Sign in to your LazyCoder account in the browser to verify it's "
                            "you. This window continues automatically when you finish "
                            "signing in."),
             QStringLiteral("Master password"), QString(), QString(), true);
