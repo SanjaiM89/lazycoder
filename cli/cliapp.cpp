@@ -156,8 +156,8 @@ bool CliApp::init(QString *error)
 
   // AgentLoop signal wiring (mirrors MainWindow's streaming routing).
   connect(agent_, &AgentLoop::userMessageAdded, this, [this](const QString &sessionId, const Message &message) {
-    if (sessionId == activeSessionId_) {
-      transcript_.appendUser(message.id, message.content);
+    if (Transcript *target = transcriptForSession(sessionId)) {
+      target->appendUser(message.id, message.content);
       emit transcriptChanged();
     }
   });
@@ -183,8 +183,8 @@ bool CliApp::init(QString *error)
   connect(agent_, &AgentLoop::textDelta, this, [this, noteDelta](const QString &requestId, const QString &delta) {
     noteDelta(requestId);
     emit streamedText(requestId, delta);
-    if (requestSession_.value(requestId) == activeSessionId_) {
-      transcript_.appendAssistantText(requestMessage_.value(requestId), delta);
+    if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
+      target->appendAssistantText(requestMessage_.value(requestId), delta);
       emit transcriptChanged();
     }
   });
@@ -192,42 +192,42 @@ bool CliApp::init(QString *error)
           [this, noteDelta](const QString &requestId, const QString &delta) {
             noteDelta(requestId);
             emit streamedReasoning(requestId, delta);
-            if (requestSession_.value(requestId) == activeSessionId_) {
-              transcript_.appendReasoning(requestMessage_.value(requestId), delta);
+            if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
+              target->appendReasoning(requestMessage_.value(requestId), delta);
               emit transcriptChanged();
             }
           });
   connect(agent_, &AgentLoop::toolStarted, this, [this](const QString &requestId, const ToolCall &call) {
     emit streamedToolStarted(requestId, call);
-    if (requestSession_.value(requestId) == activeSessionId_) {
-      transcript_.upsertTool(requestMessage_.value(requestId), call);
+    if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
+      target->upsertTool(requestMessage_.value(requestId), call);
       emit transcriptChanged();
     }
   });
   connect(agent_, &AgentLoop::toolUpdated, this, [this](const QString &requestId, const ToolCall &call) {
-    if (requestSession_.value(requestId) == activeSessionId_) {
-      transcript_.upsertTool(requestMessage_.value(requestId), call);
+    if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
+      target->upsertTool(requestMessage_.value(requestId), call);
       emit transcriptChanged();
     }
   });
   connect(agent_, &AgentLoop::toolFinished, this, [this](const QString &requestId, const ToolCall &call) {
     emit streamedToolFinished(requestId, call);
-    if (requestSession_.value(requestId) == activeSessionId_) {
-      transcript_.upsertTool(requestMessage_.value(requestId), call);
+    if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
+      target->upsertTool(requestMessage_.value(requestId), call);
       emit transcriptChanged();
     }
   });
   connect(agent_, &AgentLoop::retryStatus, this,
           [this](const QString &requestId, int attempt, const QString &message, qint64) {
-            if (requestSession_.value(requestId) == activeSessionId_) {
-              transcript_.appendRetry(requestMessage_.value(requestId), attempt, message);
+            if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
+              target->appendRetry(requestMessage_.value(requestId), attempt, message);
               emit transcriptChanged();
             }
           });
   connect(agent_, &AgentLoop::turnFinished, this, [this](const QString &sessionId, const QString &requestId) {
     const QString messageId = requestMessage_.value(requestId);
-    if (sessionId == activeSessionId_) {
-      transcript_.finishMessage(messageId);
+    if (Transcript *target = transcriptForSession(sessionId)) {
+      target->finishMessage(messageId);
       emit transcriptChanged();
     }
     live_.remove(requestId);
@@ -240,9 +240,9 @@ bool CliApp::init(QString *error)
   connect(agent_, &AgentLoop::turnFailed, this,
           [this](const QString &sessionId, const QString &requestId, const QString &message, bool aborted) {
             const QString messageId = requestMessage_.value(requestId);
-            if (sessionId == activeSessionId_) {
-              transcript_.finishMessage(messageId);
-              if (!aborted) transcript_.appendError(message);
+            if (Transcript *target = transcriptForSession(sessionId)) {
+              target->finishMessage(messageId);
+              if (!aborted) target->appendError(message);
               emit transcriptChanged();
             }
             live_.remove(requestId);
@@ -471,6 +471,7 @@ bool CliApp::openSession(const QString &sessionId)
 {
   Session *session = store_ ? store_->find(sessionId) : nullptr;
   if (!session) return false;
+  if (sessionId != activeSessionId_) closeBtw(); // side pane follows its parent
   activeSessionId_ = sessionId;
   if (!session->workspace.isEmpty() && isExistingDir(session->workspace)) {
     workspaceRoot_ = QDir(session->workspace).absolutePath();
@@ -487,11 +488,105 @@ bool CliApp::openSession(const QString &sessionId)
 
 void CliApp::newSession()
 {
+  closeBtw(); // a side pane belongs to the previous task's context
   activeSessionId_.clear();
   transcript_.clear();
   emit sessionOpened(QString());
   emit transcriptChanged();
   emit stateChanged();
+}
+
+Transcript *CliApp::transcriptForSession(const QString &sessionId)
+{
+  if (sessionId.isEmpty()) return nullptr;
+  if (sessionId == activeSessionId_) return &transcript_;
+  if (!sideSessionId_.isEmpty() && sessionId == sideSessionId_) return &sideTranscript_;
+  return nullptr;
+}
+
+QString CliApp::sideContextLabel() const
+{
+  const Session *parent = activeSession();
+  if (!parent) return QString();
+  return parent->title.isEmpty() ? QStringLiteral("Untitled task") : parent->title;
+}
+
+bool CliApp::sideIsRunning() const
+{
+  return !sideSessionId_.isEmpty() && agent_ && agent_->isRunning(sideSessionId_);
+}
+
+// Mirrors MainWindow::openBtwPane/btwContextFor: a hidden "ask" session
+// linked to the active task, seeded with a snapshot of its recent turns.
+void CliApp::openBtw(const QString &question)
+{
+  if (!store_) return;
+  // /btw on the welcome screen: the side chat needs a parent task, so
+  // start one exactly like a first message would.
+  if (!activeSession()) ensureSessionForSubmit(QStringLiteral("Side question"));
+  Session *parent = activeSession();
+  if (!parent) return;
+  Session *side = sideSession();
+  if (!side) {
+    // Reuse a persisted side session for this parent (survives restarts).
+    for (Session &candidate : store_->sessions()) {
+      if (candidate.extra.value(QStringLiteral("btwParent")).toString() == parent->id) {
+        side = &candidate;
+        break;
+      }
+    }
+  }
+  if (!side) {
+    Session &created = store_->create(QStringLiteral("Side question"), parent->workspace,
+                                      QStringLiteral("ask"), sessionModelDisplay(*parent));
+    created.archived = true; // hidden from the session list
+    created.extra[QStringLiteral("btwParent")] = parent->id;
+    side = &created;
+    store_->save();
+  }
+  sideSessionId_ = side->id;
+  // Fresh parent snapshot on every open: side answers see current work.
+  QStringList parts;
+  const int start = qMax(0, int(parent->messages.size()) - 10);
+  for (int i = start; i < parent->messages.size(); ++i) {
+    const Message &message = parent->messages[i];
+    const QString text = message.content.trimmed();
+    if (text.isEmpty()) continue;
+    parts.append((message.isUser() ? QStringLiteral("User: ") : QStringLiteral("Assistant: "))
+                 + text.left(1500));
+  }
+  side->extra[QStringLiteral("btwContext")] =
+      parts.isEmpty() ? QStringLiteral("(no conversation yet)")
+                      : parts.join(QStringLiteral("\n\n")).left(12000);
+  store_->saveSoon();
+  sideTranscript_.clear();
+  sideTranscript_.seed(*side);
+  emit stateChanged();
+  emit transcriptChanged();
+  if (!question.trimmed().isEmpty()) submitSide(question);
+}
+
+void CliApp::closeBtw()
+{
+  if (sideSessionId_.isEmpty()) return;
+  if (agent_ && agent_->isRunning(sideSessionId_)) agent_->cancelSession(sideSessionId_);
+  sideSessionId_.clear();
+  sideTranscript_.clear();
+  emit stateChanged();
+  emit transcriptChanged();
+}
+
+bool CliApp::submitSide(const QString &content, const QJsonArray &attachments)
+{
+  if (sideSessionId_.isEmpty() || content.trimmed().isEmpty()) return false;
+  Session *side = sideSession();
+  if (!side) return false;
+  if (agent_->isRunning(side->id)) {
+    if (agent_->steer(side->id, content, attachments)) return true;
+    queues_[side->id].append(Queued{content, side->mode, attachments});
+    return true;
+  }
+  return startTurn(side->id, content, side->mode, attachments);
 }
 
 bool CliApp::continueLastSession()
@@ -958,7 +1053,7 @@ QStringList CliApp::slashCommands()
       QStringLiteral("/theme"), QStringLiteral("/files"), QStringLiteral("/settings"),
       QStringLiteral("/review"), QStringLiteral("/retry"), QStringLiteral("/pin"),
       QStringLiteral("/rename"), QStringLiteral("/skill"), QStringLiteral("/exit"),
-      QStringLiteral("/quit"),
+      QStringLiteral("/quit"), QStringLiteral("/btw"), QStringLiteral("/close"),
   };
 }
 
@@ -1001,6 +1096,53 @@ TrailingSlashCommand CliApp::splitTrailingSlashCommand(const QString &text)
   out.command = command;
   out.argument = tail.mid(end).trimmed();
   return out;
+}
+
+QString CliApp::slashCommandDescription(const QString &command)
+{
+  static const QHash<QString, QString> catalog{
+      {QStringLiteral("/help"), QStringLiteral("Show commands and keys")},
+      {QStringLiteral("/model"), QStringLiteral("Pick model")},
+      {QStringLiteral("/effort"), QStringLiteral("Reasoning effort level")},
+      {QStringLiteral("/engine"), QStringLiteral("Switch engine")},
+      {QStringLiteral("/mode"), QStringLiteral("agent | ask | plan")},
+      {QStringLiteral("/agent"), QStringLiteral("Agent mode")},
+      {QStringLiteral("/ask"), QStringLiteral("Ask mode (no edits)")},
+      {QStringLiteral("/plan"), QStringLiteral("Plan mode")},
+      {QStringLiteral("/new"), QStringLiteral("Start a new task")},
+      {QStringLiteral("/clear"), QStringLiteral("Start a new task")},
+      {QStringLiteral("/resume"), QStringLiteral("Open a session")},
+      {QStringLiteral("/continue"), QStringLiteral("Reopen the last session")},
+      {QStringLiteral("/sessions"), QStringLiteral("List sessions in this workspace")},
+      {QStringLiteral("/compact"), QStringLiteral("Compact this conversation")},
+      {QStringLiteral("/uncompact"), QStringLiteral("Undo the last compaction")},
+      {QStringLiteral("/goal"), QStringLiteral("Set or manage a goal")},
+      {QStringLiteral("/diff"), QStringLiteral("Files changed in this task")},
+      {QStringLiteral("/changes"), QStringLiteral("Files changed in this task")},
+      {QStringLiteral("/status"), QStringLiteral("Engine, model, mode, context")},
+      {QStringLiteral("/cost"), QStringLiteral("Session token totals")},
+      {QStringLiteral("/usage"), QStringLiteral("Usage across LazyCoder + CLIs (30d)")},
+      {QStringLiteral("/tools"), QStringLiteral("Tool list (built-in + MCP)")},
+      {QStringLiteral("/mcp"), QStringLiteral("MCP servers and their tools")},
+      {QStringLiteral("/doctor"), QStringLiteral("Engine, endpoint, vault diagnostics")},
+      {QStringLiteral("/login"), QStringLiteral("Sign in to LazyChat")},
+      {QStringLiteral("/logout"), QStringLiteral("Sign out of LazyChat")},
+      {QStringLiteral("/permissions"), QStringLiteral("Read/write/command permissions")},
+      {QStringLiteral("/theme"), QStringLiteral("Toggle dark/light theme")},
+      {QStringLiteral("/files"), QStringLiteral("List workspace files")},
+      {QStringLiteral("/settings"), QStringLiteral("Print effective settings")},
+      {QStringLiteral("/review"), QStringLiteral("Read-only review of git changes")},
+      {QStringLiteral("/retry"), QStringLiteral("Retry the last turn")},
+      {QStringLiteral("/pin"), QStringLiteral("Pin/unpin this task")},
+      {QStringLiteral("/rename"), QStringLiteral("Rename this task")},
+      {QStringLiteral("/exit"), QStringLiteral("Leave LazyCoder CLI")},
+      {QStringLiteral("/quit"), QStringLiteral("Leave LazyCoder CLI")},
+      {QStringLiteral("/btw"), QStringLiteral("Side question in a split pane")},
+      {QStringLiteral("/close"), QStringLiteral("Close the btw split pane")},
+  };
+  if (catalog.contains(command)) return catalog.value(command);
+  if (command.startsWith(QStringLiteral("/skill:"))) return QStringLiteral("Load a skill");
+  return QString();
 }
 
 QString CliApp::slashHelpText()

@@ -73,12 +73,23 @@ private:
   Palette palette() const;
   QString sgrFor(int style) const; // style indexes below
   Line styledLine(const QString &text, int style) const;
+  struct CachedBlock {
+    QString signature;
+    QVector<Line> lines;
+  };
   QVector<Line> renderThreadLines(int width);
+  // Shared renderer for the main thread and the /btw side transcript.
+  QVector<Line> renderTranscriptLines(const Transcript &transcript,
+                                      QVector<CachedBlock> &cache, int width);
   QVector<Line> renderBlockLines(const TranscriptBlock &block, int width, qint64 now);
   QVector<Line> renderPendingLines(int width, int maxRows, int *cursorRow, int *cursorCol);
   QVector<Line> renderSlashMenuLines(int width);
   QVector<Line> renderPickerLines(int width, int rows, int *cursorCol);
   QVector<Line> renderHelpLines(int width, int rows);
+  // Empty-thread welcome panel with the animated quantum mark.
+  QVector<Line> welcomeLines(int width, qint64 now);
+  // /btw split pane: the side transcript in a bordered box.
+  QVector<Line> renderBtwLines(int width, int rows);
   // Animated brand splash shown for the first ~850ms of a TUI run
   // (diamond pulse + typewriter name + shimmer line).
   void renderIntro(qint64 now, int cols, int rows);
@@ -185,11 +196,8 @@ private:
   QStringList skillsCache_;
   qint64 skillsCacheMs_ = 0;
 
-  struct CachedBlock {
-    QString signature;
-    QVector<Line> lines;
-  };
   QVector<CachedBlock> blockCache_;
+  QVector<CachedBlock> sideBlockCache_;
 };
 
 } // namespace lazycoder
