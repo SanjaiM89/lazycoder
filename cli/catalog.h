@@ -51,6 +51,7 @@ class ModelCatalog : public QObject {
   Q_OBJECT
 public:
   explicit ModelCatalog(QObject *parent = nullptr);
+  ~ModelCatalog() override;
 
   void loadLimitsCache();
   void saveLimitsCache() const;

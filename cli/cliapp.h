@@ -82,7 +82,9 @@ public:
   // Load settings/store, wire the agent loop. Returns false with `error` set
   // when the workspace cannot be resolved; front-ends print it and exit.
   bool init(QString *error);
-  void startDeferred(); // MCP start + catalog fetch, after first paint
+  void startDeferred(); // MCP start + catalog fetch + crash recovery, after first paint
+  // Reopen and (when ready/recent) continue a task left running by a dead process.
+  void recoverInterruptedTask();
 
   const AppSettings &settings() const { return settings_; }
   const Transcript &transcript() const { return transcript_; }
