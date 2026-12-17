@@ -1,0 +1,64 @@
+# LazyCoder Web full stack: Next.js front-end + C++ backend + PostgreSQL
+# (database `lazycoderweb`, all chats) + Neo4j (per-user memory graph).
+#
+#   docker compose up --build
+#   -> web UI      http://localhost:3000
+#   -> backend     http://localhost:8788
+#   -> Postgres    localhost:5432  db=lazycoderweb user=lazycoder
+#   -> Neo4j       http://localhost:7474 (neo4j / password123)
+#
+# Change the passwords in .env (see .env.example) before any real deployment.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lazycoderweb
+      POSTGRES_USER: ${LAZYCG_PG_USER:-lazycoder}
+      POSTGRES_PASSWORD: ${LAZYCG_PG_PASSWORD:-lazycoder}
+    ports:
+      - "5432:5432"
+    volumes:
+      - lazycoderweb-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LAZYCG_PG_USER:-lazycoder} -d lazycoderweb"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  neo4j:
+    image: neo4j:5
+    environment:
+      NEO4J_AUTH: neo4j/${LAZYCG_NEO4J_PASSWORD:-password123}
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - lazycoderweb-neo4jdata:/data
+
+  backend:
+    build: ./backend
+    environment:
+      LAZYCODER_WEB_PORT: "8788"
+      LAZYCODER_WEB_PG: "host=postgres port=5432 dbname=lazycoderweb user=${LAZYCG_PG_USER:-lazycoder} password=${LAZYCG_PG_PASSWORD:-lazycoder}"
+      LAZYCODER_WEB_NEO4J_URL: "http://neo4j:7474"
+      LAZYCODER_WEB_NEO4J_AUTH: "neo4j:${LAZYCG_NEO4J_PASSWORD:-password123}"
+    ports:
+      - "8788:8788"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    environment:
+      LAZYCODER_WEB_BACKEND: "http://backend:8788"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  lazycoderweb-pgdata:
+  lazycoderweb-neo4jdata:
