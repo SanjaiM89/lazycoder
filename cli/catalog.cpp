@@ -325,6 +325,19 @@ void ModelCatalog::fetchProviderEfforts()
   });
 }
 
+ModelCatalog::~ModelCatalog()
+{
+  // Stop detection children deterministically: disconnect their handlers
+  // first (they capture `this`), then kill and reap.
+  for (QProcess *process : findChildren<QProcess *>()) {
+    process->disconnect();
+    if (process->state() != QProcess::NotRunning) {
+      process->kill();
+      process->waitForFinished(1000);
+    }
+  }
+}
+
 void ModelCatalog::fetchDetectedCli(const QString &providerId, const QString &executable,
                                     int timeoutMs, qint64 ttlMs)
 {
@@ -333,7 +346,10 @@ void ModelCatalog::fetchDetectedCli(const QString &providerId, const QString &ex
     const qint64 ttl = detected_.value(providerId).isEmpty() ? 10000 : ttlMs;
     if (nowMs() - cached.value() < ttl) return;
   }
-  auto *process = new QProcess(qApp);
+  // Owned by the catalog (not qApp): the catalog destructor below reaps the
+  // child, so a QProcess can never be destroyed while its process is still
+  // running (valgrind flagged waitid on freed memory at teardown).
+  auto *process = new QProcess(this);
   process->setProgram(executable);
   process->setArguments({QStringLiteral("models")});
   const QPointer<ModelCatalog> alive(this);
