@@ -170,7 +170,7 @@ public:
   void answerQuestion(const QJsonObject &answers, bool dismissed);
   void answerPlan(bool approved, const QString &feedback);
 
-  // Sign-in (LazyChat website token). The front-end prints the URL and opens
+  // Sign-in (LazyCoder website token). The front-end prints the URL and opens
   // the browser; completion arrives via signedInChanged.
   void beginSignIn();
   // Manual token entry (paste flow): stores the token like the browser flow.

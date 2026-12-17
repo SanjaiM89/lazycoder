@@ -169,7 +169,7 @@ LoginLabels LoginLabels::forLanguage(const QString &)
   labels.networkSettings = QStringLiteral("Network settings");
   labels.noticeTitle = QStringLiteral("Sign in to LazyCoder");
   labels.noticeBodyOne = QStringLiteral(
-      "Hosted LazyChat models need a website account. Open lazychat.lazyconverter.space, sign in "
+      "Hosted LazyCoder models need a website account. Open lazycoder.lazyconverter.space, sign in "
       "(or create an account), then paste your access token into LazyCoder via the Sign in button.");
   labels.noticeBodyTwo = QStringLiteral(
       "Your own engines keep working either way: OpenCode, Claude, Antigravity, or any "
@@ -328,11 +328,11 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   layout->setContentsMargins(24, 22, 24, 18);
   layout->setSpacing(12);
 
-  auto *title = new QLabel(QStringLiteral("Sign in with your LazyChat account"), &dialog);
+  auto *title = new QLabel(QStringLiteral("Sign in with your LazyCoder account"), &dialog);
   title->setFont(uiFont(17, QFont::DemiBold));
   layout->addWidget(title);
   layout->addWidget(mutedCopy(
-      QStringLiteral("Your browser opens the LazyChat sign-in page. Sign in there and you will be "
+      QStringLiteral("Your browser opens the LazyCoder sign-in page. Sign in there and you will be "
                      "returned here automatically — no token to copy.\n"
                      "Hosted models unlock with sign-in; your own engines (OpenCode, Claude, "
                      "Antigravity, custom endpoints) keep working either way."),
@@ -343,7 +343,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
   QTcpServer server(&dialog);
   const bool listening = server.listen(QHostAddress::LocalHost, 0);
-  QUrl siteUrl(QStringLiteral("https://lazychat.lazyconverter.space/login"));
+  QUrl siteUrl(QStringLiteral("https://lazycoder.lazyconverter.space/login"));
   if (listening) {
     const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
                                  .arg(server.serverPort())
@@ -895,7 +895,7 @@ void AuthWindow::openModelSettings()
   if (!key.isEmpty()) SecretStore::put(QStringLiteral("apiKey"), key, paths::secretsFile());
   settings_->save(paths::settingsFile());
   // Connecting a model endpoint is not a sign-in: every user signs in with
-  // the LazyChat website account before entering the shell.
+  // the LazyCoder website account before entering the shell.
 }
 
 

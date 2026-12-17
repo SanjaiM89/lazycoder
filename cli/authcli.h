@@ -1,4 +1,4 @@
-// LazyChat website sign-in for the terminal client: same loopback browser
+// LazyCoder website sign-in for the terminal client: same loopback browser
 // flow as the desktop auth window (the site redirects to
 // http://127.0.0.1:<port>/auth/callback?state=<nonce> with the token), plus
 // the JWT identity helpers shared with the GUI profile.
