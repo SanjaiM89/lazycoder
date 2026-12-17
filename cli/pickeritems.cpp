@@ -173,18 +173,22 @@ QVector<CliPickerGroup> cliPermissionGroups(const CliApp &app)
   const AppSettings &settings = app.settings();
   CliPickerGroup group;
   group.label = QStringLiteral("Permissions — Enter toggles");
+  const bool fullAccess = settings.permissionRead && settings.permissionWrite
+      && settings.permissionCommands;
   const struct {
     QString value;
     QString label;
     QString note;
     bool on;
   } rows[] = {
-      {QStringLiteral("read"), QStringLiteral("Read files"),
+      {QStringLiteral("read"), QStringLiteral("Read"),
        QStringLiteral("read/list/search/glob, docker list/logs"), settings.permissionRead},
-      {QStringLiteral("write"), QStringLiteral("Write files"),
+      {QStringLiteral("write"), QStringLiteral("Write"),
        QStringLiteral("write_file/edit_file (asks when off)"), settings.permissionWrite},
       {QStringLiteral("commands"), QStringLiteral("Run commands"),
        QStringLiteral("run_command/docker actions (asks when off)"), settings.permissionCommands},
+      {QStringLiteral("full"), QStringLiteral("Full access"),
+       QStringLiteral("everything allowed, no prompts (Shift+Tab cycles)"), fullAccess},
   };
   for (const auto &row : rows) {
     CliPickerItem item;

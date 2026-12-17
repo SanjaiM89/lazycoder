@@ -93,6 +93,18 @@ public:
   QString activeSessionId() const { return activeSessionId_; }
   Session *activeSession() { return store_ ? store_->find(activeSessionId_) : nullptr; }
   const Session *activeSession() const { return store_ ? store_->find(activeSessionId_) : nullptr; }
+  // /btw side chat (split pane): a hidden "ask" session linked to the
+  // active task, seeded with a context snapshot the agent loop reads
+  // from extra.btwContext. The main session is never replaced.
+  QString sideSessionId() const { return sideSessionId_; }
+  Session *sideSession() { return store_ && !sideSessionId_.isEmpty() ? store_->find(sideSessionId_) : nullptr; }
+  const Transcript &sideTranscript() const { return sideTranscript_; }
+  QString sideContextLabel() const;
+  bool sideIsRunning() const;
+  bool btwOpen() const { return !sideSessionId_.isEmpty(); }
+  void openBtw(const QString &question = {});
+  void closeBtw();
+  bool submitSide(const QString &content, const QJsonArray &attachments = {});
   QString mode() const;
   bool isRunning() const;
   QString runningRequestId() const;
@@ -133,6 +145,8 @@ public:
   // leaves instead of being sent to the model as chat text.
   static TrailingSlashCommand splitTrailingSlashCommand(const QString &text);
   static QStringList slashCommands();
+  // Short one-liner shown beside the command in the TUI autocomplete.
+  static QString slashCommandDescription(const QString &command);
   static QString slashHelpText();
 
   // Picker selections.
@@ -236,6 +250,11 @@ private:
   QString workspaceRoot_;
   QString activeSessionId_;
   Transcript transcript_;
+  QString sideSessionId_; // /btw split-pane session (empty = closed)
+  Transcript sideTranscript_;
+  // Routes an agent event to the transcript of its session (main or /btw
+  // side); null for background sessions.
+  Transcript *transcriptForSession(const QString &sessionId);
   QHash<QString, QVector<Queued>> queues_;
   QHash<QString, QString> requestSession_;
   QHash<QString, QString> requestMessage_;
