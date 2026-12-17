@@ -8,6 +8,7 @@
 #include "cliapp.h"
 #include "clioptions.h"
 #include "core/paths.h"
+#include "pickeritems.h"
 #include "termkeys.h"
 #include "transcript.h"
 
@@ -460,6 +461,65 @@ private slots:
     QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/muse-ember-1.1-free"));
     QCOMPARE(app.effectiveModelDisplay(), QStringLiteral("Muse Ember 1.1"));
     QCOMPARE(app.settings().baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
+  }
+
+  void permissionsIncludeFullAccess()
+  {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    CliOptions options;
+    options.workspace = workspace.path();
+    CliApp app(options);
+    QString error;
+    QVERIFY2(app.init(&error), qPrintable(error));
+    app.setPermissions(true, true, true);
+    const QVector<CliPickerGroup> groups = cliPermissionGroups(app);
+    QVERIFY(!groups.isEmpty());
+    QStringList values;
+    bool fullOn = false;
+    for (const CliPickerItem &item : groups.first().items) {
+      values.append(item.value);
+      if (item.value == QStringLiteral("full")) fullOn = item.current;
+    }
+    QCOMPARE(values, (QStringList{QStringLiteral("read"), QStringLiteral("write"),
+                                 QStringLiteral("commands"), QStringLiteral("full")}));
+    QVERIFY(fullOn); // all three on -> Full access row reads on
+    app.setPermissions(true, false, false);
+    // Keep the returned vector alive: iterating a member of a temporary is
+    // dangling in C++20.
+    const QVector<CliPickerGroup> groupsAfter = cliPermissionGroups(app);
+    bool fullOff = true;
+    for (const CliPickerItem &item : groupsAfter.first().items) {
+      if (item.value == QStringLiteral("full")) fullOff = !item.current;
+    }
+    QVERIFY(fullOff);
+  }
+
+  void btwSplitLifecycle()
+  {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    CliOptions options;
+    options.workspace = workspace.path();
+    CliApp app(options);
+    QString error;
+    QVERIFY2(app.init(&error), qPrintable(error));
+    // /btw hangs off an active task: create and open one first.
+    Session &parent = app.store()->create(QStringLiteral("Task"), workspace.path(),
+                                         QStringLiteral("agent"), QStringLiteral("m"));
+    QVERIFY(app.openSession(parent.id));
+    QVERIFY(!app.btwOpen());
+    app.openBtw();
+    QVERIFY(app.btwOpen());
+    QVERIFY(app.sideSession() != nullptr);
+    // The side session is hidden from the session list and linked to the
+    // parent, with a context snapshot the agent loop injects.
+    for (const Session *candidate : app.workspaceSessions()) {
+      QVERIFY(candidate->id != app.sideSessionId());
+    }
+    QVERIFY(!app.sideSession()->extra.value(QStringLiteral("btwContext")).isNull());
+    app.closeBtw();
+    QVERIFY(!app.btwOpen());
   }
 
   void cliAppEndpointKeySelection()
