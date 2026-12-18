@@ -199,6 +199,7 @@ private slots:
     bool sawSpawnTool = false;
     int requestCount = 0;
     int workerRequests = 0;
+    MockLlmServer *serverPtr = nullptr;
     MockLlmServer server([&](const QJsonObject &request) -> MockLlmServer::Reply {
       ++requestCount;
       const QString system = systemPrompt(request);
@@ -210,7 +211,7 @@ private slots:
         maxActiveChildren = qMax(maxActiveChildren, activeChildren);
         const QString task = lastUserText(request);
         // Decrement when the delayed response is about to be sent.
-        QTimer::singleShot(120, &server, [&activeChildren] { --activeChildren; });
+        QTimer::singleShot(120, serverPtr, [&activeChildren] { --activeChildren; });
         return {textSse(QStringLiteral("child result: ") + task), 120};
       }
       if (!hasToolResult(request)) {
@@ -230,6 +231,7 @@ private slots:
       }
       return {textSse(QStringLiteral("swarm complete")), 0};
     });
+    serverPtr = &server;
     QVERIFY(server.listen());
 
     ConversationStore store(dir.path());
