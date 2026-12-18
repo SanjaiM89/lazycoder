@@ -104,17 +104,16 @@ private slots:
     QCOMPARE(tree->model()->rowCount(), 16);
 
     manager.cancelAll();
-    QTRY_VERIFY_WITH_TIMEOUT(
-        [&] {
-          for (int row = 0; row < tree->model()->rowCount(); ++row) {
-            if (!tree->model()->index(row, 1).data().toString().contains(
-                    QStringLiteral("cancelled"))) {
-              return false;
-            }
-          }
-          return true;
-        }(),
-        4000);
+    const auto allCancelled = [&] {
+      for (int row = 0; row < tree->model()->rowCount(); ++row) {
+        if (!tree->model()->index(row, 1).data().toString().contains(
+                QStringLiteral("cancelled"))) {
+          return false;
+        }
+      }
+      return true;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(allCancelled(), 4000);
     QCOMPARE(runner.cancelled.size(), 16);
   }
 };
