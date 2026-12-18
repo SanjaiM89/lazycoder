@@ -25,6 +25,10 @@
 namespace lazycoder {
 namespace {
 
+// Periodic full repaint (see renderNow): heals a terminal-side clear or
+// scroll that the row diff cannot detect.
+constexpr qint64 kFullRedrawMs = 30000;
+
 enum Style {
   ST_DEFAULT = 0,
   ST_PRIMARY,
@@ -2038,9 +2042,13 @@ void CliTui::renderNow()
   // only changed rows are rewritten (streaming touches the tail block
   // and the footer, not the whole screen). Full redraws join lines with
   // \r\n and never emit a trailing newline (that scrolled the frame).
+  // A periodic full repaint self-heals desyncs the diff can't see: a clear
+  // or scroll done by the terminal (or a stray escape sequence) leaves
+  // unchanged rows - composer, footer - invisible forever otherwise.
   QString out;
   const QString bgSgr = sgrFor(ST_BG);
-  const bool canDiff = prevSize_ == size && int(prevFrame_.size()) == int(frame.size());
+  const bool forceFull = !selectionMode_ && now - lastFullRedrawMs_ >= kFullRedrawMs;
+  const bool canDiff = !forceFull && prevSize_ == size && int(prevFrame_.size()) == int(frame.size());
   if (canDiff) {
     for (int i = 0; i < frame.size(); ++i) {
       if (frame.at(i) == prevFrame_.at(i)) continue;
@@ -2052,6 +2060,7 @@ void CliTui::renderNow()
       if (i > 0) out += QStringLiteral("\r\n");
       out += lineToAnsi(frame.at(i), bgSgr) + QStringLiteral("\x1b[K");
     }
+    lastFullRedrawMs_ = now;
   }
   out += QStringLiteral("\x1b[0m"); // never leave attributes active past the frame
   prevFrame_ = frame;
@@ -2914,7 +2923,11 @@ void CliTui::editorKey(const KeyEvent &event)
       expandTools_ = !expandTools_;
       dirty_ = true;
     } else if (event.ctrl == 'l') {
+      // Repaint from scratch: clearing the screen while the diff renderer
+      // still holds the old frame leaves every unchanged row blank (the
+      // composer and footer stayed invisible until something repainted them).
       cliWriteStdout(QStringLiteral("\x1b[2J"));
+      prevFrame_.clear();
       dirty_ = true;
     } else if (event.ctrl == 'a') {
       cursor_ = 0;
