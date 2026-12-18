@@ -224,6 +224,7 @@ private:
   int slashSelected_ = 0;
   bool dirty_ = true;
   qint64 lastRenderMs_ = 0;
+  qint64 lastFullRedrawMs_ = 0; // last non-diff frame (periodic self-heal)
   QSize lastSize_;
   // Previous emitted frame for row-diff rendering: unchanged rows are
   // not rewritten (streaming turns only touch the tail + footer).
