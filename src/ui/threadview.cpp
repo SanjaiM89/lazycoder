@@ -1,5 +1,6 @@
 #include "ui/threadview.h"
 
+#include "agent/swarm.h"
 #include "agent/tools.h"
 #include "ui/icons.h"
 #include "core/diff.h"
@@ -1112,7 +1113,7 @@ public:
     layout->setSpacing(0);
 
     const bool failed = toolCallFailed(call);
-    subagentSessionId_ = call.name == QStringLiteral("task")
+    subagentSessionId_ = isSwarmSpawnToolName(call.name)
                              ? call.extra.value(QStringLiteral("subagentSessionId")).toString()
                              : QString();
 

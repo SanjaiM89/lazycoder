@@ -4,12 +4,13 @@
 
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QTcpSocket>
 
 #include <functional>
 
 class QTcpServer;
-class QTcpSocket;
 
 namespace lcweb {
 
@@ -34,7 +35,9 @@ public:
   bool started() const { return started_; }
 
 private:
-  QTcpSocket *socket_;
+  // QPointer: the server deletes the socket when the client disconnects,
+  // while a long stream (chat/opencode) can still be running.
+  QPointer<QTcpSocket> socket_;
   bool started_ = false;
   bool chunked_ = false;
   bool ended_ = false;

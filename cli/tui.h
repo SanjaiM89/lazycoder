@@ -89,7 +89,7 @@ private:
   // Empty-thread welcome panel with the animated quantum mark.
   QVector<Line> welcomeLines(int width, qint64 now);
   // /btw split pane: the side transcript in a bordered box.
-  QVector<Line> renderBtwLines(int width, int rows);
+  QVector<Line> renderBtwLines(int width, int rows, bool highlight);
   // Animated brand splash shown for the first ~850ms of a TUI run
   // (diamond pulse + typewriter name + shimmer line).
   void renderIntro(qint64 now, int cols, int rows);
@@ -111,6 +111,8 @@ private:
   void rebuildPickerFlat();
   void applyPickerSelection();
   void toastUi(const QString &message, bool error);
+  // /btw split width: the side pane's columns for a given usable width.
+  int sideWidth(int avail) const;
 
   // Editor helpers (char-wrapped composer)
   struct EditorLayout {
@@ -120,6 +122,25 @@ private:
     int cursorCol = 0; // cells
   };
   EditorLayout layoutEditor(int width) const;
+  static EditorLayout layoutFor(const QString &text, int cursor, int width);
+  // Two composers share editor_/cursor_: only the focused one edits them,
+  // the other side's draft waits here and swaps in on focus change.
+  struct EditorDraft {
+    QString text;
+    int cursor = 0;
+    int scroll = -1;
+  };
+  EditorDraft draftFor(bool side) const;
+  void focusComposer(bool side);
+  void setHoverTracking(bool on);
+  // Ctrl+G: release the terminal's mouse capture so text can be selected
+  // and copied natively; toggling back restores the UI's mouse modes.
+  void setSelectionMode(bool on);
+  // One composer box (rounded border, ❯ prompt, markdown-tinted lines,
+  // windowed around the cursor). cursorRow/Col are relative to its first row.
+  QVector<CliLine> renderComposerBox(const QString &text, int cursor, int boxW, int scroll,
+                                    const QString &placeholder, bool focused,
+                                    int *cursorRow, int *cursorCol);
   // Composer windowing: the box shows at most kMaxEditorRows lines.
   // editorScroll_ < 0 follows the cursor; scrolling keys detach it so
   // earlier lines stay readable, and any edit re-attaches.
@@ -148,6 +169,15 @@ private:
   QString editor_;
   int cursor_ = 0;
   int editorScroll_ = -1; // first visible editor line; -1 = follow cursor
+  EditorDraft mainDraft_; // stored while the side composer has focus
+  EditorDraft sideDraft_; // stored while the main composer has focus
+  bool sideFocused_ = false;
+  bool hoverDivider_ = false;
+  bool selectionMode_ = false; // Ctrl+G released the mouse for text selection
+  // Composer geometry from the last render (mouse hit testing).
+  int composerTopRow_ = -1;
+  int composerRows_ = 0;
+  int composerSideStart_ = -1; // 1-based column where the side composer begins
   QStringList history_;
   int historyIndex_ = -1;
   QString historyDraft_;
@@ -162,6 +192,11 @@ private:
   int scrollFromBottom_ = 0;
   bool showReasoning_ = false;
   bool expandTools_ = false;
+
+  // /btw split: share of the width taken by the side pane, and whether its
+  // divider is being dragged with the mouse.
+  double splitRatio_ = 0.5;
+  bool splitDrag_ = false;
 
   Overlay overlay_ = Overlay::None;
   PickerKind pickerKind_ = PickerKind::Model;

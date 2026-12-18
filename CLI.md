@@ -82,6 +82,9 @@ your configured command template.
 | Ctrl+R / Ctrl+O | Toggle reasoning / expand tool output |
 | Tab (empty editor) | Cycle mode Agent → Plan → Ask |
 | PgUp/PgDn, mouse wheel | Scroll the thread |
+| Ctrl+V | Attach an image from the system clipboard (shown as `[imageN]`; backspacing the marker drops it) |
+| Ctrl+G | Release the mouse so the terminal can select/copy thread text; press again to recapture (Shift+drag also bypasses mouse capture in most terminals) |
+| /btw + drag | With the btw split open, drag its border (⇔) with the mouse to resize; click either composer to focus it |
 | Esc | Close picker/help; dismiss question; reject plan; deny approval; cancel turn |
 
 While a turn runs: typing and pressing Enter steers the local loop at the

@@ -1,9 +1,12 @@
 #include "chatproxy.h"
+#include "dockersandbox.h"
 #include "storage.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkAccessManager>
@@ -144,6 +147,49 @@ void parseOpenCodeEvent(const std::shared_ptr<EngineStream> &stream, const QJson
   }
 
   const QString partType = part.value(QStringLiteral("type")).toString();
+  // Tool calls from opencode (shell, write, read, edit, glob...). Emit each
+  // update as a tool activity so the chat shows what the agent is doing.
+  if (type == QStringLiteral("tool_use") || type == QStringLiteral("tool")
+      || partType == QStringLiteral("tool")) {
+    const QJsonObject state = part.value(QStringLiteral("state")).toObject();
+    QString status = state.value(QStringLiteral("status")).toString(QStringLiteral("running"));
+    if (status == QStringLiteral("pending") || status == QStringLiteral("in_progress")) status = QStringLiteral("running");
+    else if (status == QStringLiteral("error")) status = QStringLiteral("failed");
+    const QString tool = part.value(QStringLiteral("tool")).toString(
+        part.value(QStringLiteral("name")).toString(QStringLiteral("tool")));
+    const QJsonObject input = state.value(QStringLiteral("input")).toObject();
+    QString summary;
+    for (const char *key : {"command", "filePath", "path", "pattern", "url", "description"}) {
+      const QString value = input.value(QLatin1String(key)).toString();
+      if (!value.trimmed().isEmpty()) { summary = value.trimmed(); break; }
+    }
+    if (summary.isEmpty() && !input.isEmpty())
+      summary = QString::fromUtf8(QJsonDocument(input).toJson(QJsonDocument::Compact));
+    if (summary.size() > 500) summary = summary.left(500) + QStringLiteral("…");
+    QString output = state.value(QStringLiteral("output")).toString();
+    if (output.isEmpty()) output = state.value(QStringLiteral("error")).toString();
+    if (output.isEmpty() && state.value(QStringLiteral("metadata")).toObject()
+            .value(QStringLiteral("content")).isArray()) {
+      QStringList parts;
+      for (const QJsonValue &item : state.value(QStringLiteral("metadata")).toObject()
+               .value(QStringLiteral("content")).toArray()) {
+        const QString text = item.toObject().value(QStringLiteral("text")).toString();
+        if (!text.isEmpty()) parts << text;
+      }
+      output = parts.join(QStringLiteral("\n"));
+    }
+    if (output.size() > 6000) output = output.left(6000) + QStringLiteral("\n…");
+    const QString id = part.value(QStringLiteral("id")).toString(
+        part.value(QStringLiteral("partID")).toString());
+    stream->response->write(sseEvent(QJsonObject{
+        {QStringLiteral("lazycoder_event"), QStringLiteral("tool")},
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), tool},
+        {QStringLiteral("input"), summary},
+        {QStringLiteral("output"), output},
+        {QStringLiteral("status"), status}}));
+    return;
+  }
   if (type == QStringLiteral("text") || partType == QStringLiteral("text")
       || type == QStringLiteral("reasoning") || partType == QStringLiteral("reasoning")) {
     const bool reasoning = type == QStringLiteral("reasoning") || partType == QStringLiteral("reasoning");
@@ -220,28 +266,119 @@ QString promptFromMessages(const QJsonArray &messages)
     if (role == QLatin1String("user")) prompt += content + QLatin1String("\n\n");
     else prompt += QStringLiteral("[") + role + QStringLiteral("] ") + content + QLatin1String("\n\n");
   }
-  if (prompt.size() > 60000) prompt = prompt.right(60000);
+  if (prompt.size() > 300000) prompt = prompt.right(300000);
   return prompt.trimmed();
+}
+
+// ---- auto-compaction (model context window vs current context size) --------
+int contextWindowFor(const QString &model)
+{
+  const QString m = model.toLower();
+  if (m.contains(QLatin1String("gemini"))) return 1000000;
+  if (m.contains(QLatin1String("claude")) || m.contains(QLatin1String("gpt-5"))
+      || m.contains(QLatin1String("o3")) || m.contains(QLatin1String("o4"))) return 200000;
+  if (m.contains(QLatin1String("gpt-4")) || m.contains(QLatin1String("muse-ember"))
+      || m.contains(QLatin1String("subq-savant")) || m.contains(QLatin1String("deepseek"))
+      || m.contains(QLatin1String("qwen")) || m.contains(QLatin1String("llama"))
+      || m.contains(QLatin1String("nemotron")) || m.contains(QLatin1String("mimo"))
+      || m.contains(QLatin1String("flint")) || m.contains(QLatin1String("hy4"))
+      || m.contains(QLatin1String("big-pickle")) || m.contains(QLatin1String("tidepool"))) return 128000;
+  return 128000;
+}
+
+int estimateTokens(const QString &text)
+{
+  return text.isEmpty() ? 0 : (text.size() + 3) / 4;
+}
+
+int messageTokens(const QJsonObject &message)
+{
+  return estimateTokens(message.value(QStringLiteral("content")).toString()) + 6;
+}
+
+struct CompactedHistory {
+  QJsonArray messages;   // kept messages, oldest first
+  QString summary;       // summary of dropped messages (injected into the system prompt)
+  int tokens = 0;        // estimated tokens after compaction
+  int window = 128000;   // model context window
+  int dropped = 0;       // number of messages summarized
+  bool compacted = false;
+};
+
+// Keeps the newest messages that fit in ~75% of the model context window and
+// replaces older messages with a compact summary. Leaves room for the reply.
+CompactedHistory compactHistory(const QJsonArray &history, const QString &system,
+                                const QString &model)
+{
+  CompactedHistory out;
+  out.window = contextWindowFor(model);
+  const int budget = int(out.window * 0.75);
+  const int systemTokens = estimateTokens(system);
+  int total = systemTokens;
+  for (const QJsonValue &value : history) total += messageTokens(value.toObject());
+  if (total <= budget) {
+    out.messages = history;
+    out.tokens = total;
+    return out;
+  }
+  const int summaryBudget = qMin(2500, qMax(300, budget / 10));
+  const int keepBudget = qMax(256, budget - systemTokens - summaryBudget);
+  int cut = history.size();
+  int used = 0;
+  QList<QJsonObject> kept;
+  while (cut > 0) {
+    const QJsonObject message = history.at(cut - 1).toObject();
+    const int tokens = messageTokens(message);
+    if (used + tokens > keepBudget) {
+      if (kept.isEmpty()) {
+        // Always keep the newest message, trimmed if needed.
+        QJsonObject trimmed = message;
+        const int maxChars = qMax(400, (keepBudget - used) * 4);
+        trimmed[QStringLiteral("content")] = message.value(QStringLiteral("content")).toString().left(maxChars);
+        kept.prepend(trimmed);
+        used += messageTokens(trimmed);
+        --cut;
+      }
+      break;
+    }
+    used += tokens;
+    kept.prepend(message);
+    --cut;
+  }
+  out.dropped = cut;
+  out.compacted = cut > 0;
+  QStringList lines;
+  const int perMessage = cut > 0 ? qBound(80, (summaryBudget * 4) / (cut * 2), 600) : 0;
+  for (int i = 0; i < cut; ++i) {
+    const QJsonObject message = history.at(i).toObject();
+    QString text = message.value(QStringLiteral("content")).toString().simplified();
+    if (text.size() > perMessage) text = text.left(perMessage) + QStringLiteral("…");
+    const QString role = message.value(QStringLiteral("role")).toString() == QLatin1String("user")
+        ? QStringLiteral("User") : QStringLiteral("Assistant");
+    lines << role + QStringLiteral(": ") + text;
+  }
+  out.summary = lines.join(QLatin1Char('\n'));
+  if (out.summary.size() > summaryBudget * 4)
+    out.summary = out.summary.right(summaryBudget * 4);
+  QJsonArray messages;
+  for (const QJsonObject &message : kept) messages.append(message);
+  out.messages = messages;
+  out.tokens = systemTokens + used + estimateTokens(out.summary);
+  return out;
 }
 
 const char *kBaseSystem =
     "You are LazyCoder, a helpful AI assistant inside the LazyCoder web app. "
     "Answer clearly in Markdown. "
-    "When the user asks you to create a file, document, spreadsheet, "
-    "presentation, PDF or self-contained page, include exactly one fenced "
-    "block tagged `artifact` containing JSON the UI turns into a real "
-    "downloadable file. Example:\n"
-    "```artifact\n"
-    "{\"kind\":\"xlsx\",\"title\":\"Budget\",\"sheets\":[{\"name\":\"Sheet1\","
-    "\"headers\":[\"Item\",\"Cost\"],\"rows\":[[\"Rent\",\"1200\"]]}]}\n"
-    "```\n"
-    "kind is one of: pdf, xlsx, docx, csv, md, txt, html. For documents use "
-    "\"sections\":[{\"heading\":\"...\",\"body\":\"...\"}] plus an optional "
-    "\"table\":{\"headers\":[...],\"rows\":[[...]]}. For spreadsheets use "
-    "\"sheets\":[{\"name\":\"...\",\"headers\":[...],\"rows\":[[...]]}]. "
-    "Keep the JSON valid (no trailing commas, escape quotes). "
-    "When editing values in an attached spreadsheet or document, emit a fresh "
-    "artifact with the full updated contents so the user can download it.";
+    "When the user asks you to create a real file (PDF, XLSX, DOCX, PPTX, CSV, image, HTML, Markdown, text, JSON), "
+    "create the actual file in the user's workspace folder with code or tools. Never describe a PDF, "
+    "spreadsheet or document as JSON or as an artifact JSON block. "
+    "Use Python in the sandbox: `python3` on the OpenCode CLI, or the `lazy__sandbox_run` tool on API endpoints. "
+    "Libraries available in the sandbox: reportlab (PDF), openpyxl (XLSX), python-docx (DOCX), "
+    "python-pptx (PPTX), pillow and matplotlib (images), pandas. "
+    "Save the file with a clear name and correct extension in the current folder (/workspace inside the sandbox). "
+    "The app automatically shows new workspace files as real artifacts in the side panel for preview, download and share. "
+    "In your reply, name the file and briefly summarize what it contains.";
 
 // Tiny, predictable auto-memory: explicit remember-me requests and a few
 // "fact about me" shapes. Deliberately conservative — no silent profiling.
@@ -294,6 +431,132 @@ struct RoundState {
   std::function<void()> nextRound;   // self-reference for the tool loop
 };
 
+// ---- workspace file artifacts ------------------------------------------------
+struct WorkspaceFileStamp {
+  qint64 modified = 0;
+  qint64 size = 0;
+};
+
+QHash<QString, WorkspaceFileStamp> snapshotWorkspace(const QString &dir)
+{
+  QHash<QString, WorkspaceFileStamp> out;
+  if (dir.isEmpty()) return out;
+  QDir root(dir);
+  QDirIterator it(dir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString path = it.next();
+    const QString rel = root.relativeFilePath(path);
+    if (rel.startsWith(QLatin1Char('.')) || rel.contains(QLatin1String("/."))) continue;
+    const QFileInfo info(path);
+    WorkspaceFileStamp stamp;
+    stamp.modified = info.lastModified().toMSecsSinceEpoch();
+    stamp.size = info.size();
+    out.insert(rel, stamp);
+  }
+  return out;
+}
+
+QString artifactKindFor(const QString &fileName)
+{
+  const QString name = fileName.toLower();
+  const int dot = name.lastIndexOf(QLatin1Char('.'));
+  const QString ext = dot >= 0 ? name.mid(dot + 1) : QString();
+  if (ext == QLatin1String("pdf")) return QStringLiteral("pdf");
+  if (ext == QLatin1String("xlsx") || ext == QLatin1String("xls")) return QStringLiteral("xlsx");
+  if (ext == QLatin1String("docx") || ext == QLatin1String("doc")) return QStringLiteral("docx");
+  if (ext == QLatin1String("pptx") || ext == QLatin1String("ppt")) return QStringLiteral("pptx");
+  if (ext == QLatin1String("csv") || ext == QLatin1String("tsv")) return QStringLiteral("csv");
+  if (ext == QLatin1String("md") || ext == QLatin1String("markdown")) return QStringLiteral("md");
+  if (ext == QLatin1String("txt")) return QStringLiteral("txt");
+  if (ext == QLatin1String("html") || ext == QLatin1String("htm")) return QStringLiteral("html");
+  if (ext == QLatin1String("json")) return QStringLiteral("json");
+  if (ext == QLatin1String("png") || ext == QLatin1String("jpg") || ext == QLatin1String("jpeg")
+      || ext == QLatin1String("webp") || ext == QLatin1String("gif") || ext == QLatin1String("svg"))
+    return QStringLiteral("image");
+  if (ext == QLatin1String("mp4") || ext == QLatin1String("webm") || ext == QLatin1String("mov")
+      || ext == QLatin1String("m4v")) return QStringLiteral("video");
+  if (ext == QLatin1String("mp3") || ext == QLatin1String("wav") || ext == QLatin1String("ogg")
+      || ext == QLatin1String("m4a")) return QStringLiteral("audio");
+  return QString();
+}
+
+QString artifactMimeFor(const QString &kind, const QString &fileName)
+{
+  const QString name = fileName.toLower();
+  if (kind == QLatin1String("pdf")) return QStringLiteral("application/pdf");
+  if (kind == QLatin1String("xlsx")) return QStringLiteral("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  if (kind == QLatin1String("docx")) return QStringLiteral("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  if (kind == QLatin1String("pptx")) return QStringLiteral("application/vnd.openxmlformats-officedocument.presentationml.presentation");
+  if (kind == QLatin1String("csv")) return QStringLiteral("text/csv");
+  if (kind == QLatin1String("md")) return QStringLiteral("text/markdown");
+  if (kind == QLatin1String("txt")) return QStringLiteral("text/plain");
+  if (kind == QLatin1String("html")) return QStringLiteral("text/html");
+  if (kind == QLatin1String("json")) return QStringLiteral("application/json");
+  if (kind == QLatin1String("image")) {
+    if (name.endsWith(QLatin1String(".jpg")) || name.endsWith(QLatin1String(".jpeg"))) return QStringLiteral("image/jpeg");
+    if (name.endsWith(QLatin1String(".webp"))) return QStringLiteral("image/webp");
+    if (name.endsWith(QLatin1String(".gif"))) return QStringLiteral("image/gif");
+    if (name.endsWith(QLatin1String(".svg"))) return QStringLiteral("image/svg+xml");
+    return QStringLiteral("image/png");
+  }
+  if (kind == QLatin1String("video")) {
+    if (name.endsWith(QLatin1String(".webm"))) return QStringLiteral("video/webm");
+    if (name.endsWith(QLatin1String(".mov"))) return QStringLiteral("video/quicktime");
+    return QStringLiteral("video/mp4");
+  }
+  if (kind == QLatin1String("audio")) {
+    if (name.endsWith(QLatin1String(".wav"))) return QStringLiteral("audio/wav");
+    if (name.endsWith(QLatin1String(".ogg"))) return QStringLiteral("audio/ogg");
+    return QStringLiteral("audio/mpeg");
+  }
+  return QStringLiteral("application/octet-stream");
+}
+
+// New or changed workspace files from this turn become downloadable artifacts.
+void emitWorkspaceArtifacts(const std::shared_ptr<Response> &response, Storage *storage,
+                            const QString &userId, const QString &sessionId,
+                            const QString &dir,
+                            const QHash<QString, WorkspaceFileStamp> &before)
+{
+  if (!response || dir.isEmpty()) return;
+  const QHash<QString, WorkspaceFileStamp> after = snapshotWorkspace(dir);
+  QStringList changed;
+  for (auto it = after.constBegin(); it != after.constEnd(); ++it) {
+    if (before.contains(it.key())) {
+      const WorkspaceFileStamp previous = before.value(it.key());
+      if (previous.modified == it.value().modified && previous.size == it.value().size) continue;
+    }
+    changed << it.key();
+  }
+  changed.sort();
+  for (const QString &rel : changed) {
+    const QString name = QFileInfo(rel).fileName();
+    const QString kind = artifactKindFor(name);
+    if (kind.isEmpty()) continue;
+    QFile file(dir + QLatin1Char('/') + rel);
+    if (!file.open(QIODevice::ReadOnly)) continue;
+    if (file.size() <= 0 || file.size() > 25 * 1024 * 1024) continue;
+    const QByteArray bytes = file.readAll();
+    file.close();
+    if (!storage) continue;
+    StoredFile stored;
+    stored.userId = userId;
+    stored.sessionId = sessionId;
+    stored.name = name;
+    stored.mime = artifactMimeFor(kind, name);
+    stored.bytes = bytes;
+    const QString fileId = storage->saveFile(stored);
+    if (fileId.isEmpty()) continue;
+    response->write(sseEvent(QJsonObject{
+        {QStringLiteral("lazycoder_event"), QStringLiteral("artifact")},
+        {QStringLiteral("id"), fileId},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("mime"), stored.mime},
+        {QStringLiteral("size"), bytes.size()},
+        {QStringLiteral("kind"), kind}}));
+  }
+}
+
 } // namespace
 
 ChatProxy::ChatProxy() : network_(new QNetworkAccessManager)
@@ -330,6 +593,16 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
 
   // ---- system context: base + skills + memory + files + project ----------
   QString system = QString::fromLatin1(kBaseSystem);
+  system += QStringLiteral(
+      "\n\n## Sandbox\n"
+      "Python code runs inside an isolated Docker sandbox container (one container per task, no network, "
+      "removed after the run; each user has their own workspace). "
+      "On the OpenCode CLI, python3 and python are already routed into the sandbox with the current "
+      "folder mounted at /workspace. With OpenAI-compatible endpoints, use the lazy__sandbox_run tool. "
+      "Installed libraries: reportlab, openpyxl, python-docx, python-pptx, pillow, matplotlib, pandas. "
+      "Save generated files (PDF, XLSX, DOCX, images) in the current workspace folder; the app "
+      "automatically shows new workspace files in the side panel. Do not emit an `artifact` JSON "
+      "block for files you created with code.");
   QStringList skillNamesSeen;
   const auto appendSkill = [&](const QString &name, const QString &description, const QString &skillBody) {
     if (name.isEmpty() || skillNamesSeen.contains(name)) return;
@@ -374,16 +647,30 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
   if (!projectInstruction.isEmpty())
     system += QStringLiteral("\n\n## Project instructions\n") + projectInstruction;
 
-  QJsonArray upstreamMessages;
-  upstreamMessages.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
-                                      {QStringLiteral("content"), system}});
+  QJsonArray historyMessages;
   for (const QJsonValue &value : history) {
     const QJsonObject message = value.toObject();
     const QString role = message.value(QStringLiteral("role")).toString();
     if (role != QLatin1String("user") && role != QLatin1String("assistant")) continue;
-    upstreamMessages.append(QJsonObject{{QStringLiteral("role"), role},
-                                        {QStringLiteral("content"), message.value(QStringLiteral("content")).toString()}});
+    historyMessages.append(QJsonObject{{QStringLiteral("role"), role},
+                                       {QStringLiteral("content"), message.value(QStringLiteral("content")).toString()}});
   }
+  const CompactedHistory compacted = compactHistory(historyMessages, system, model);
+  if (!compacted.summary.isEmpty()) {
+    system += QStringLiteral("\n\n## Earlier conversation (auto-compacted to fit the model context window)\n")
+              + compacted.summary;
+  }
+  QJsonArray upstreamMessages;
+  upstreamMessages.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
+                                      {QStringLiteral("content"), system}});
+  for (const QJsonValue &value : compacted.messages)
+    upstreamMessages.append(value.toObject());
+  const QJsonObject contextEvent{
+      {QStringLiteral("lazycoder_event"), QStringLiteral("context")},
+      {QStringLiteral("tokens"), compacted.tokens},
+      {QStringLiteral("window"), compacted.window},
+      {QStringLiteral("compacted"), compacted.compacted},
+      {QStringLiteral("dropped"), compacted.dropped}};
 
   // ---- image attachments (pasted screenshots / uploaded images) ------------
   struct AttachedImage {
@@ -430,6 +717,10 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     }
   }
 
+  // Snapshot the user's workspace before the turn so new files become artifacts.
+  const QString artifactDir = DockerSandbox::workspaceForUser(userId);
+  const QHash<QString, WorkspaceFileStamp> workspaceBefore = snapshotWorkspace(artifactDir);
+
   // ---- external CLI engines --------------------------------------------------
   if (config.engine == QLatin1String("opencode") || config.engine == QLatin1String("antigravity")) {
     const bool opencode = config.engine == QLatin1String("opencode");
@@ -445,9 +736,13 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     }
     if (executable.isEmpty()) executable = opencode ? QStringLiteral("opencode") : QStringLiteral("agy");
     const QString prompt = promptFromMessages(upstreamMessages);
+    const QString sandboxDir = artifactDir;
     QStringList arguments;
     if (opencode) {
-      arguments << QStringLiteral("run") << QStringLiteral("--format") << QStringLiteral("json");
+      // --standalone: run a private local server so the process keeps our
+      // workspace cwd and PATH (the python→Docker sandbox wrappers).
+      arguments << QStringLiteral("run") << QStringLiteral("--standalone")
+                << QStringLiteral("--format") << QStringLiteral("json");
       if (!model.isEmpty()) arguments << QStringLiteral("--model") << model;
       for (const AttachedImage &image : images) {
         QString suffix = QStringLiteral("png");
@@ -477,11 +772,25 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     // a piped stdin to EOF before it emits its first event, so an open pipe
     // hangs the turn forever with no output at all.
     process->setStandardInputFile(QProcess::nullDevice());
+    if (opencode) {
+      // Each user gets their own workspace folder. The python/python3
+      // wrappers on PATH route code into the temporary Docker sandbox.
+      process->setWorkingDirectory(sandboxDir);
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      const QString shim = DockerSandbox::shimPath(sandboxDir);
+      const QString existingPath = env.value(QStringLiteral("PATH"));
+      env.insert(QStringLiteral("PATH"),
+                 existingPath.isEmpty() ? shim : shim + QLatin1Char(':') + existingPath);
+      // QProcess changes the real cwd but not the inherited PWD variable.
+      env.insert(QStringLiteral("PWD"), sandboxDir);
+      process->setProcessEnvironment(env);
+    }
     const QString sid = sessionId;
     const QString mdl = model;
     Storage *store = storage;
     stream->response->begin(200, "text/event-stream",
                             {{QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
+    stream->response->write(sseEvent(contextEvent));
     QObject::connect(process, &QProcess::readyReadStandardOutput, process,
                      [process, stream, opencode] {
       stream->tail += process->readAllStandardOutput();
@@ -497,7 +806,7 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
       if (stream->stderrText.size() < 4000)
         stream->stderrText += process->readAllStandardError().left(4000 - stream->stderrText.size());
     });
-    const auto finishStream = [stream, sid, store, mdl]() {
+    const auto finishStream = [stream, sid, store, mdl, artifactDir, workspaceBefore, userId]() {
       if (stream->done) return;
       stream->done = true;
       if (stream->assistantText.trimmed().isEmpty()) {
@@ -508,6 +817,7 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
       }
       if (store && !sid.isEmpty() && !stream->assistantText.isEmpty())
         store->appendMessage(sid, QStringLiteral("assistant"), stream->assistantText, mdl);
+      emitWorkspaceArtifacts(stream->response, store, userId, sid, artifactDir, workspaceBefore);
       for (const QString &path : stream->tempFiles) QFile::remove(path);
       stream->tempFiles.clear();
       stream->response->write("data: [DONE]\n\n");
@@ -607,9 +917,10 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
   }
 
   state->response->begin(200, "text/event-stream", {{QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
+  state->response->write(sseEvent(contextEvent));
 
   std::function<void()> doRound;
-  doRound = [this, state]() mutable {
+  doRound = [this, state, artifactDir, workspaceBefore]() mutable {
     QJsonObject payload;
     payload[QStringLiteral("model")] = state->model;
     payload[QStringLiteral("messages")] = state->messages;
@@ -672,7 +983,7 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     });
 
     QObject::connect(reply, &QNetworkReply::finished, reply,
-            [reply, state, this]() mutable {
+            [reply, state, this, artifactDir, workspaceBefore]() mutable {
       const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
       const QByteArray rest = reply->readAll();
       reply->deleteLater();
@@ -681,6 +992,8 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
         if (state->storage && !state->sessionId.isEmpty() && !state->fullText.trimmed().isEmpty())
           state->storage->appendMessage(state->sessionId, QStringLiteral("assistant"),
                                         state->fullText, state->model);
+        emitWorkspaceArtifacts(state->response, state->storage, state->userId, state->sessionId,
+                               artifactDir, workspaceBefore);
         state->response->write("data: [DONE]\n\n");
         state->response->end();
       };

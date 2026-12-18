@@ -31,6 +31,9 @@ struct KeyEvent {
     Paste, // bracketed paste payload in text
     MouseWheelUp,
     MouseWheelDown,
+    MousePress,   // button pressed at (x, y)
+    MouseDrag,    // pointer moved with a button held
+    MouseRelease, // button released
     Unknown,
   };
   Kind kind = Kind::Unknown;
@@ -39,6 +42,9 @@ struct KeyEvent {
   bool alt = false;
   bool shift = false;
   bool control = false; // Ctrl+arrow/function via CSI modifier parameter
+  int x = 0;            // mouse: 1-based terminal column
+  int y = 0;            // mouse: 1-based terminal row
+  int button = 0;       // mouse: 0 left, 1 middle, 2 right
 };
 
 class KeyDecoder {

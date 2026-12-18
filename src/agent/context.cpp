@@ -256,6 +256,24 @@ QString compactionTranscript(const QVector<Message> &older)
   return parts.join(QStringLiteral("\n\n")).left(60000);
 }
 
+QString btwContextSnapshot(const QVector<Message> &messages, const QString &liveTail, int maxMessages,
+                           int maxChars)
+{
+  const int start = qMax(0, int(messages.size()) - qMax(1, maxMessages));
+  QString text = compactionTranscript(messages.mid(start));
+  const QString tail = redactSecrets(liveTail).trimmed();
+  if (!tail.isEmpty()) {
+    if (!text.isEmpty()) text += QStringLiteral("\n\n");
+    text += QStringLiteral("Assistant (in progress): ") + tail.right(1500);
+  }
+  if (text.isEmpty()) return QStringLiteral("(no conversation yet)");
+  if (maxChars > 0 && text.size() > maxChars) {
+    const QString marker = QStringLiteral("…(earlier context trimmed)\n");
+    text = marker + text.right(qMax(0, maxChars - int(marker.size())));
+  }
+  return text;
+}
+
 int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns, int maxChars)
 {
   // Protected tail: the last keepRecentTurns user-opened turns stay verbatim

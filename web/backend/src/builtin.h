@@ -11,6 +11,8 @@
 //              sqlite_query (read-only SELECT on a workspace .sqlite file)
 //   memory     memory_search / remember (Neo4j facts via Storage)
 //   utilities  datetime, calculator (safe expression parser)
+//   sandbox    sandbox_run (Python inside a temporary Docker container,
+//              one per user, removed after the run)
 #pragma once
 
 #include <QJsonArray>
@@ -54,6 +56,7 @@ private:
   QString callSqliteQuery(const QJsonObject &args, bool *ok);
   QString callMemorySearch(const QJsonObject &args, const QString &userId, bool *ok);
   QString callRemember(const QJsonObject &args, const QString &userId, bool *ok);
+  QString callSandboxRun(const QJsonObject &args, const QString &userId, bool *ok);
 
   QString workspaceRoot() const;
   bool resolveInWorkspace(const QString &relative, QString *absolute) const;

@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QJsonDocument>
 #include <QMimeDatabase>
 #include <QCoreApplication>
 #include <QtConcurrentRun>
@@ -175,16 +176,19 @@ bool CliApp::init(QString *error)
             live_.insert(requestId, live);
             emit stateChanged();
           });
-  const auto noteDelta = [this](const QString &requestId) {
+  const auto noteDelta = [this](const QString &requestId, qint64 chars) {
     auto it = live_.find(requestId);
     if (it == live_.end()) return;
+    const qint64 count = qMax<qint64>(0, chars);
+    it.value().outputChars += count;
+    it.value().streamedChars += count;
     const qint64 now = nowMs();
     if (it.value().sawDelta) it.value().generationMs += qMin<qint64>(now - it.value().lastDeltaMs, 1000);
     it.value().sawDelta = true;
     it.value().lastDeltaMs = now;
   };
   connect(agent_, &AgentLoop::textDelta, this, [this, noteDelta](const QString &requestId, const QString &delta) {
-    noteDelta(requestId);
+    noteDelta(requestId, delta.size());
     emit streamedText(requestId, delta);
     if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
       target->appendAssistantText(requestMessage_.value(requestId), delta);
@@ -193,7 +197,7 @@ bool CliApp::init(QString *error)
   });
   connect(agent_, &AgentLoop::reasoningDelta, this,
           [this, noteDelta](const QString &requestId, const QString &delta) {
-            noteDelta(requestId);
+            noteDelta(requestId, delta.size());
             emit streamedReasoning(requestId, delta);
             if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
               target->appendReasoning(requestMessage_.value(requestId), delta);
@@ -201,6 +205,15 @@ bool CliApp::init(QString *error)
             }
           });
   connect(agent_, &AgentLoop::toolStarted, this, [this](const QString &requestId, const ToolCall &call) {
+    // Tool arguments are model output too - usually the bulk of an agent
+    // turn (file contents, patches, commands) - so they feed the live token
+    // estimate even though they never render as streamed text.
+    if (auto it = live_.find(requestId); it != live_.end()) {
+      const QString arguments = call.extra.value(QStringLiteral("argumentsText")).toString();
+      it.value().outputChars += arguments.isEmpty()
+          ? QJsonDocument(call.input).toJson(QJsonDocument::Compact).size()
+          : arguments.size();
+    }
     emit streamedToolStarted(requestId, call);
     if (Transcript *target = transcriptForSession(requestSession_.value(requestId))) {
       target->upsertTool(requestMessage_.value(requestId), call);
@@ -258,6 +271,12 @@ bool CliApp::init(QString *error)
   connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &sessionId) {
     if (sessionId == activeSessionId_) emit stateChanged();
   });
+  connect(agent_, &AgentLoop::systemNote, this, [this](const QString &sessionId, const QString &text) {
+    if (Transcript *target = transcriptForSession(sessionId)) {
+      target->appendSystem(text);
+      emit transcriptChanged();
+    }
+  });
   connect(agent_, &AgentLoop::goalChanged, this, [this](const QString &sessionId) {
     if (sessionId == activeSessionId_) emit stateChanged();
   });
@@ -266,10 +285,11 @@ bool CliApp::init(QString *error)
   });
   connect(agent_, &AgentLoop::compactionFinished, this,
           [this](const QString &, bool automatic, int removed, bool summarized) {
-            emit toast(automatic ? QStringLiteral("Conversation auto-compacted (%1 messages removed)")
-                                 : QStringLiteral("Conversation compacted (%1 messages removed%2)")
-                                       .arg(removed)
-                                       .arg(summarized ? QStringLiteral(", summarized") : QString()));
+            const QString text = automatic
+                ? QStringLiteral("Conversation auto-compacted (%1 messages removed)").arg(removed)
+                : QStringLiteral("Conversation compacted (%1 messages removed%2)").arg(removed)
+                      .arg(summarized ? QStringLiteral(", summarized") : QString());
+            emit toast(text);
             emit stateChanged();
           });
   connect(agent_, &AgentLoop::approvalRequested, this,
@@ -316,38 +336,28 @@ void CliApp::startDeferred()
   recoverInterruptedTask();
 }
 
-// The previous process died mid-turn (the resume marker survived): reopen
-// that task and continue it. Auto-continues only when the route is ready and
-// the marker is recent; otherwise the session is restored with a continue
-// affordance so no tokens are spent without consent.
+// The previous process died mid-turn (the resume marker survived). Launch is
+// always a new chat: never reopen or auto-continue a session (the old
+// auto-resume hijacked the launch with another project's task). The
+// interrupted task stays available through /resume, where it is marked.
 void CliApp::recoverInterruptedTask()
 {
   if (!agent_ || !store_ || !opts_.prompt.isEmpty()) return;
-  const QVector<QString> pending = agent_->pendingResumeSessionIds();
-  if (pending.isEmpty()) return;
-  const QString sessionId = pending.first();
-  Session *session = store_->find(sessionId);
-  if (!session) return;
-  openSession(sessionId);
-  if (!session->messages.isEmpty() && session->messages.last().isAssistant()) {
-    session->messages.last().canContinue = true;
+  QStringList titles;
+  for (const QString &sessionId : agent_->pendingResumeSessionIds()) {
+    const Session *session = store_->find(sessionId);
+    if (!session) continue;
+    // Only this workspace's tasks: an interrupted task in another project
+    // must not leak into this one.
+    const QString workspace = session->workspace.isEmpty()
+        ? QString()
+        : QDir(session->workspace).absolutePath();
+    if (workspace != workspaceRoot_) continue;
+    titles.append(session->title.isEmpty() ? QStringLiteral("(untitled)") : session->title);
   }
-  transcript_.appendSystem(QStringLiteral("Previous task restored after an unexpected exit."));
-  emit transcriptChanged();
-  const QJsonObject marker = session->extra.value(QStringLiteral("resumePending")).toObject();
-  const qint64 at = qint64(marker.value(QStringLiteral("at")).toDouble());
-  const bool recent = nowMs() - at < 24LL * 3600 * 1000;
-  QString error;
-  if (recent && !agent_->isRunning(sessionId) && ensureModelReady(&error)) {
-    // Fresh engine sessions: the old engine may be stuck on its own
-    // unfinished turn (same rule as retryActive()).
-    AgentLoop::resetEngineSessions(session);
-    store_->save();
-    startTurn(sessionId, QString(), session->mode, QJsonArray(), true);
-    emit toast(QStringLiteral("Resumed the interrupted task"), false);
-  } else {
-    emit toast(QStringLiteral("Task restored — send a message to continue"), false);
-  }
+  if (titles.isEmpty()) return;
+  noteSystem(QStringLiteral("Interrupted task available: %1 — /resume to open it, /retry to continue it.")
+                 .arg(titles.join(QStringLiteral(", "))));
 }
 
 void CliApp::saveSettings()
@@ -517,6 +527,16 @@ bool CliApp::openSession(const QString &sessionId)
     saveSettings();
   }
   transcript_.seed(*session);
+  if (session->extra.contains(QStringLiteral("resumePending"))) {
+    // The previous process died mid-turn. Mark the tail continuable (a new
+    // turn resets the stale engine session) and say how to pick it back up.
+    if (!session->messages.isEmpty() && session->messages.last().isAssistant()) {
+      session->messages.last().canContinue = true;
+    }
+    transcript_.appendSystem(
+        QStringLiteral("This task was interrupted by an unexpected exit — /retry continues it, "
+                       "or send a message to take it from here."));
+  }
   emit sessionOpened(sessionId);
   emit transcriptChanged();
   emit pendingChanged();
@@ -584,18 +604,17 @@ void CliApp::openBtw(const QString &question)
   }
   sideSessionId_ = side->id;
   // Fresh parent snapshot on every open: side answers see current work.
-  QStringList parts;
-  const int start = qMax(0, int(parent->messages.size()) - 10);
-  for (int i = start; i < parent->messages.size(); ++i) {
-    const Message &message = parent->messages[i];
-    const QString text = message.content.trimmed();
-    if (text.isEmpty()) continue;
-    parts.append((message.isUser() ? QStringLiteral("User: ") : QStringLiteral("Assistant: "))
-                 + text.left(1500));
+  // Tool calls and results are most of an agentic task's context, so the
+  // snapshot mirrors the compaction transcript (prose + reasoning + tools)
+  // instead of only message prose.
+  QString liveTail;
+  if (activeSessionId_ == parent->id) {
+    for (const TranscriptBlock &block : transcript_.blocks()) {
+      if (!block.streaming || block.kind == TranscriptBlock::Kind::Tool) continue;
+      liveTail = block.text; // the latest streaming block is the live tail
+    }
   }
-  side->extra[QStringLiteral("btwContext")] =
-      parts.isEmpty() ? QStringLiteral("(no conversation yet)")
-                      : parts.join(QStringLiteral("\n\n")).left(12000);
+  side->extra[QStringLiteral("btwContext")] = btwContextSnapshot(parent->messages, liveTail);
   store_->saveSoon();
   sideTranscript_.clear();
   sideTranscript_.seed(*side);
@@ -629,11 +648,12 @@ bool CliApp::submitSide(const QString &content, const QJsonArray &attachments)
 
 bool CliApp::continueLastSession()
 {
+  // Workspace-scoped only: falling back to "most recent session anywhere"
+  // would reopen another project's task from here (the GUI can do that
+  // because its session list is global; the CLI launches per project).
   const QVector<Session *> sessions = workspaceSessions();
-  if (!sessions.isEmpty()) return openSession(sessions.first()->id);
-  // Fall back to the most recent session anywhere (GUI resumeCandidate).
-  if (Session *candidate = store_->resumeCandidate()) return openSession(candidate->id);
-  return false;
+  if (sessions.isEmpty()) return false;
+  return openSession(sessions.first()->id);
 }
 
 Session *CliApp::ensureSessionForSubmit(const QString &content)
@@ -766,21 +786,38 @@ void CliApp::retryActive()
   startTurn(session->id, QString(), session->mode, QJsonArray(), true);
 }
 
+qint64 CliApp::liveOutputTokens() const
+{
+  const QString requestId = agent_ ? agent_->requestIdFor(activeSessionId_) : QString();
+  const auto it = live_.constFind(requestId);
+  if (it == live_.constEnd()) return 0;
+  // The provider's usage for this message is authoritative once a round has
+  // reported it (it covers tool calls and reasoning, which never stream as
+  // transcript text); the character estimate keeps the counter moving while
+  // the model is still generating.
+  qint64 usageTokens = 0;
+  const QString messageId = requestMessage_.value(requestId);
+  if (const Session *session = activeSession(); session && !messageId.isEmpty()) {
+    for (const Message &message : session->messages) {
+      if (message.id != messageId) continue;
+      usageTokens = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+      break;
+    }
+  }
+  return qMax(usageTokens, (it.value().outputChars + 2) / 4);
+}
+
 double CliApp::liveTokensPerSecond() const
 {
   if (live_.isEmpty()) return 0.0;
   // Generation-active speed from the most recently started live turn of the
-  // active session, using its persisted usage once deltas stop.
-  const Session *session = activeSession();
-  if (!session) return 0.0;
-  const Message *last = nullptr;
-  for (const Message &message : session->messages) {
-    if (message.isAssistant()) last = &message;
-  }
+  // active session. Only streamed text/reasoning counts: they are the deltas
+  // that produced generationMs, and provider usage carries no decode time
+  // (tool arguments arrive in one flush, so they cannot drive a live rate).
   const QString requestId = agent_ ? agent_->requestIdFor(activeSessionId_) : QString();
   const auto it = live_.constFind(requestId);
   if (it == live_.constEnd() || it.value().generationMs <= 0) return 0.0;
-  const qint64 total = qint64(last ? last->usage.value(QStringLiteral("totalTokens")).toDouble() : 0);
+  const qint64 total = (it.value().streamedChars + 2) / 4;
   if (total <= 0) return 0.0;
   return double(total) / (double(it.value().generationMs) / 1000.0);
 }
@@ -788,6 +825,14 @@ double CliApp::liveTokensPerSecond() const
 qint64 CliApp::turnElapsedMs() const
 {
   const QString requestId = agent_ ? agent_->requestIdFor(activeSessionId_) : QString();
+  const auto it = live_.constFind(requestId);
+  return it == live_.constEnd() ? 0 : nowMs() - it.value().startedMs;
+}
+
+qint64 CliApp::sideElapsedMs() const
+{
+  const QString requestId =
+      agent_ && !sideSessionId_.isEmpty() ? agent_->requestIdFor(sideSessionId_) : QString();
   const auto it = live_.constFind(requestId);
   return it == live_.constEnd() ? 0 : nowMs() - it.value().startedMs;
 }
@@ -1334,6 +1379,10 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
       out.picker = SlashOutcome::Picker::Session;
       return out;
     }
+    if (arg == QStringLiteral("last")) {
+      if (!continueLastSession()) emit toast(QStringLiteral("No previous session in this workspace"), true);
+      return out;
+    }
     for (Session *session : workspaceSessions()) {
       if (session->id.startsWith(arg) || session->id == arg
           || session->title.contains(arg, Qt::CaseInsensitive)) {
@@ -1659,6 +1708,11 @@ QString CliApp::settingsText() const
           .arg(settings_.subagents ? QStringLiteral("on") : QStringLiteral("off"))
           .arg(settings_.subagentDepth)
           .arg(settings_.maxLiveSubagents),
+      QStringLiteral("  swarm:      %1 (concurrent %2, depth %3, budget %4k)")
+          .arg(settings_.swarmEnabled ? QStringLiteral("on") : QStringLiteral("off"))
+          .arg(settings_.swarmMaxConcurrent)
+          .arg(settings_.swarmMaxDepth)
+          .arg(settings_.swarmTokenBudget / 1000),
       QStringLiteral("  max rounds: %1 tool, %2 goal").arg(settings_.maxToolRounds).arg(settings_.maxGoalRounds),
       QStringLiteral("  send key:   %1").arg(settings_.sendKey),
       QStringLiteral("  proxy:      %1 %2").arg(settings_.proxyMode, settings_.proxyUrl),

@@ -10,12 +10,14 @@
 #include "agent/mcpmanager.h"
 #include "agent/instructions.h"
 #include "agent/skills.h"
+#include "agent/swarm.h"
 #include "core/logger.h"
 #include "core/tokens.h"
 #include "platform/sandbox.h"
 #include "platform/workspace.h"
 #include "core/paths.h"
 
+#include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -23,6 +25,8 @@
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QJsonDocument>
+#include <QSysInfo>
+#include <QCoreApplication>
 
 #include <algorithm>
 #include <QSaveFile>
@@ -32,6 +36,14 @@
 #include <QTimer>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <unistd.h>
+#endif
 
 namespace lazycoder {
 
@@ -74,16 +86,6 @@ QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
 // thread.js parts model helpers live in conversationstore (shared with the
 // live thread mirror). Thin wrappers keep the call sites short.
-void appendTextPart(Message &message, const QString &delta)
-{
-  appendMessageTextPart(message.parts, delta);
-}
-
-void appendReasoningPart(Message &message, const QString &delta)
-{
-  appendMessageReasoningPart(message.parts, delta);
-}
-
 void appendToolPart(Message &message, const QString &toolId)
 {
   appendMessageToolPart(message.parts, toolId);
@@ -121,12 +123,15 @@ struct AgentLoop::Turn {
   bool goalComplete = false; // reply carried a GOAL_COMPLETE marker line
   QString goalPrompt;
   int round = 0;
+  int maxToolRounds = 100; // global setting, capped by the swarm role's max turns
   int depth = 0; // subagent delegation depth
+  QSet<QString> swarmAgentIds; // workers spawned by this turn (cancelled with it)
   int successfulTools = 0;
   QString approvedToolCallId; // one-shot approval consumed by this call
   QString lastToolKey;
   int lastToolCount = 0;
   QString pendingReminder; // repeat-tool reminder for the next model round
+  QStringList steeredMessageIds; // user messages steered in, not yet sent to the model
   QString childRequestId; // running `task` delegation, if any
   int parallelInFlight = 0; // prepared tools currently executing (cap 8)
   QSet<int> launchedTools; // tool indices launched but not yet settled
@@ -154,6 +159,7 @@ struct AgentLoop::Turn {
   ExternalAgent *external = nullptr;
   AcpAgent *acp = nullptr;
   bool acpFallbackDone = false;
+  bool btwContextSent = false; // parent snapshot delivered to an external engine
   // File content before an external write tool ran, by tool id.
   QHash<QString, QPair<QString, QString>> externalFiles;
   // chat.js runAgent bookkeeping: merged usage, overflow retry, doom loop.
@@ -205,6 +211,43 @@ void noteGenerationDelta(qint64 &lastDeltaAt, qint64 &generationMs)
   lastDeltaAt = now;
 }
 
+// True when `pid` is a live process (<=0 is unknown, treated as dead).
+// Crash-resume markers are written while a turn runs, so a marker owned by a
+// live process belongs to another CLI instance that is still working - two
+// instances share one profile and must never resume each other's tasks.
+bool processAlive(qint64 pid)
+{
+  if (pid <= 0) return false;
+#ifdef Q_OS_WIN
+  HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+  if (!handle) return false;
+  DWORD code = 0;
+  const bool alive = GetExitCodeProcess(handle, &code) && code == STILL_ACTIVE;
+  CloseHandle(handle);
+  return alive;
+#else
+  return ::kill(pid_t(pid), 0) == 0 || errno == EPERM;
+#endif
+}
+
+// /btw side sessions: engines that run outside our own loop (CLI, ACP,
+// external agent) never see the system prompt that carries
+// extra.btwContext, so the parent snapshot rides on the prompt instead -
+// once per turn, since those engines keep their own conversation state.
+QString btwContextPreamble(const Session &session, bool &sent)
+{
+  if (sent) return {};
+  sent = true;
+  const QString context = session.extra.value(QStringLiteral("btwContext")).toString();
+  if (context.isEmpty()) return {};
+  return QStringLiteral(
+             "[btw] Side question about a parent task running separately in another "
+             "session. Answer from the parent context below (read-only tools are "
+             "available if you need more); do not act on the parent task itself.\n\n"
+             "Parent context:\n%1\n\n---\n\n")
+      .arg(context);
+}
+
 } // namespace
 
 struct AgentLoop::PendingCompaction {
@@ -231,6 +274,9 @@ AgentLoop::AgentLoop(ConversationStore *store, AppSettings *settings, QObject *p
       },
       this);
   bgProcesses_ = new BackgroundProcessManager(this);
+  swarm_ = std::make_unique<SwarmManager>(store_, settings_);
+  connect(swarm_.get(), &SwarmManager::agentFinished, this,
+          [this](const AgentResult &result) { onSwarmAgentFinished(result); });
   // Engine stall watchdog feed: every outbound activity signal restarts
   // the per-turn timer (see armEngineStallWatchdog).
   connect(this, &AgentLoop::textDelta, this, [this](const QString &requestId, const QString &) { noteEngineActivity(requestId); });
@@ -562,6 +608,14 @@ bool AgentLoop::steer(const QString &sessionId, const QString &content, const QJ
   user.attachments = attachments;
   user.extra[QStringLiteral("steered")] = true;
   if (Message *stored = store_->append(sessionId, user)) {
+    // Remember it on the running turn: if the model finishes before a tool
+    // boundary, onStreamFinished runs one more round so the message is
+    // actually answered instead of being silently left behind.
+    for (const auto &turn : turns_) {
+      if (turn->sessionId != sessionId || turn->finalized) continue;
+      turn->steeredMessageIds.append(stored->id);
+      break;
+    }
     emit userMessageAdded(sessionId, *stored);
     return true;
   }
@@ -651,6 +705,11 @@ AgentLoop::~AgentLoop()
   compactions_.clear();
   backgroundTasks_.clear();
   queuedStarts_.clear();
+  swarmSpawns_.clear();
+  backgroundSwarms_.clear();
+  swarmWaits_.clear();
+  swarmAgentByRequest_.clear();
+  swarm_.reset(); // stops worker timers; child turns were cancelled above
 }
 
 bool AgentLoop::isRunning(const QString &sessionId) const
@@ -696,10 +755,16 @@ bool AgentLoop::start(const Request &request)
   // and the kept turns are what the thread shows for this turn (main.js).
   // The threshold follows the effective model's provider-reported window,
   // whatever engine runs the turn (local loop, OpenCode, Antigravity, ...).
-  if (!request.isRetry && shouldAutoCompact(session->messages, request.model.contextLimit)) {
+  if (!request.isRetry && !request.skipAutoCompact
+      && shouldAutoCompact(session->messages, request.model.contextLimit)) {
     compactSession(request.sessionId, request.model, true,
                    [this, request](bool, int, bool) {
-                     if (!queueStart(request)) {
+                     // One attempt only: never re-enter the auto-compaction
+                     // check from its own callback (a kept span that stays
+                     // over the window would loop compact -> start -> compact).
+                     Request next = request;
+                     next.skipAutoCompact = true;
+                     if (!queueStart(next)) {
                        emit turnFailed(request.sessionId, request.requestId,
                                        QStringLiteral("Task was removed"), false);
                      }
@@ -733,6 +798,7 @@ bool AgentLoop::beginTurn(const Request &request)
         {QStringLiteral("content"), request.content},
         {QStringLiteral("mode"), request.mode},
         {QStringLiteral("retry"), request.isRetry},
+        {QStringLiteral("pid"), double(QCoreApplication::applicationPid())},
         {QStringLiteral("at"), double(nowMs())}};
     store_->save();
   }
@@ -819,6 +885,9 @@ bool AgentLoop::beginTurn(const Request &request)
   turn->goalRound = request.isGoalRound;
   turn->goalPrompt = request.goalPrompt;
   turn->depth = request.depth;
+  turn->maxToolRounds = qMax(1, settings_->maxToolRounds);
+  const int swarmMaxTurns = session->extra.value(QStringLiteral("swarmMaxTurns")).toInt();
+  if (swarmMaxTurns > 0) turn->maxToolRounds = qMin(turn->maxToolRounds, swarmMaxTurns);
   // A human speaking in a goal session rearms auto-continuation (DSH: the
   // human resume path). Nothing is armed at startup, so a restored active
   // goal never continues until the user actually sends a message.
@@ -1168,6 +1237,22 @@ void AgentLoop::cancel(const QString &requestId)
   if (turn->acp) turn->acp->abort();
   // Stopping a parent turn stops its running subagent too.
   if (!turn->childRequestId.isEmpty()) cancel(turn->childRequestId);
+  if (swarm_) {
+    const QSet<QString> agentIds = turn->swarmAgentIds;
+    for (const QString &agentId : agentIds) backgroundSwarms_.remove(agentId);
+    QStringList staleWaits;
+    for (auto it = swarmWaits_.constBegin(); it != swarmWaits_.constEnd(); ++it) {
+      if (it.value().turn == turn) staleWaits.append(it.key());
+    }
+    for (const QString &key : staleWaits) {
+      const PendingSwarmWait wait = swarmWaits_.take(key);
+      if (wait.timer) {
+        wait.timer->stop();
+        wait.timer->deleteLater();
+      }
+    }
+    for (const QString &agentId : agentIds) swarm_->cancel(agentId);
+  }
 }
 
 void AgentLoop::cancelSession(const QString &sessionId)
@@ -1192,6 +1277,13 @@ void AgentLoop::cancelSession(const QString &sessionId)
   for (const QString &childRequestId : orphaned) cancel(childRequestId);
   const QString requestId = requestIdFor(sessionId);
   if (!requestId.isEmpty()) cancel(requestId);
+  if (swarm_) {
+    for (auto it = backgroundSwarms_.begin(); it != backgroundSwarms_.end();) {
+      if (it.value().parentSessionId == sessionId) it = backgroundSwarms_.erase(it);
+      else ++it;
+    }
+    swarm_->cancelForParent(sessionId);
+  }
   dismissPendingQuestions(sessionId);
   dismissPendingApprovals(sessionId);
   dismissPendingPlans(sessionId);
@@ -1208,7 +1300,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     failTurn(turn, QStringLiteral("Task was removed"), true);
     return;
   }
-  if (turn->round >= qMax(1, settings_->maxToolRounds) && !turn->summaryRound) {
+  if (turn->round >= qMax(1, turn->maxToolRounds) && !turn->summaryRound) {
     if (beginSummaryRound(turn)) {
       // Fall through: one final text-only round (tools cleared below).
     } else {
@@ -1325,6 +1417,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     if (turn->finalized) return;
     turn->usageRound = usage;
     turn->message.usage = mergeUsage(turn->usageBase, usage);
+    noteSwarmUsage(turn, usage);
   });
   connect(client, &ChatClient::retrying, this,
           [this, turn](const QString &, int attempt, const QString &message, qint64 delayMs) {
@@ -1332,6 +1425,9 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     if (turn->finalized) return;
     turn->partsBuffer.flush(turn->message.parts); appendRetryPart(turn->message, attempt, message, delayMs);
     emit retryStatus(turn->requestId, attempt, message, delayMs);
+    if (delayMs > 0 && swarm_ && !swarmAgentIdForSession(turn->sessionId).isEmpty()) {
+      swarm_->noteRateLimited(int(delayMs));
+    }
   });
   connect(client, &ChatClient::contextOverflow, this, [this, turn](const QString &, const QString &message) {
     if (turn->finalized) return;
@@ -1351,6 +1447,12 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
 
   QVector<ChatTurnMessage> messages = buildMessages(*session, *turn);
   turn->pendingReminder.clear(); // consumed into this round's request
+  // Worker role restrictions (tool allow-list, read-only, no nested spawn)
+  // are layered on top of the mode/settings allow-list below.
+  const SwarmWorkerPolicy swarmPolicy = SwarmWorkerPolicy::forSession(*session);
+  const int swarmDepthCap = swarm_ ? swarm_->limits().maxDepth : 0;
+  const bool swarmToolsAllowed = settings_->enableTools && settings_->swarmEnabled
+      && turn->depth < swarmDepthCap && swarmPolicy.allowsTool(QStringLiteral("spawn_agent"));
   QVector<ToolSchema> tools;
   if (settings_->enableTools) {
     QStringList allow;
@@ -1377,6 +1479,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
       for (const QString &name : settings_->tools) allow.append(aliases.value(name, name));
     }
     for (const ToolSchema &schema : ToolRegistry::schemas()) {
+      if (!swarmPolicy.allowsTool(schema.name)) continue;
       if (allow.isEmpty() || allow.contains(schema.name)) tools.append(schema);
     }
   }
@@ -1389,8 +1492,26 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   }
   // Subagent delegation (DSH/Kilo task tool): offered only while enabled and
   // below the depth cap; the loop executes it as a child turn.
-  if (settings_->enableTools && settings_->subagents && turn->depth < settings_->subagentDepth) {
+  if (settings_->enableTools && settings_->subagents && turn->depth < settings_->subagentDepth
+      && swarmPolicy.allowsTool(QStringLiteral("task"))) {
     tools.append(ToolRegistry::taskSchema());
+  }
+  // Swarm fan-out tools. Workers only receive them when their role can spawn
+  // and the depth cap still allows another level.
+  if (swarmToolsAllowed && swarm_) {
+    const QString ws = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    tools.append(ToolRegistry::spawnAgentSchema(swarm_->roleNames(ws)));
+    tools.append(ToolRegistry::waitAgentsSchema());
+    tools.append(ToolRegistry::listAgentsSchema());
+    tools.append(ToolRegistry::cancelAgentSchema());
+    tools.append(ToolRegistry::reviewAgentSchema());
+  }
+  if (settings_->enableTools && settings_->swarmEnabled) {
+    // Coordination tools are useful at every depth (a worker at the depth cap
+    // can still claim board tasks or reply to a peer). The role allow-list
+    // filter below removes them for restricted roles.
+    tools.append(ToolRegistry::swarmBoardSchema());
+    tools.append(ToolRegistry::messageAgentSchema());
   }
   if (settings_->enableTools && settings_->memoryBank && turn->mode == QStringLiteral("agent")) {
     tools.append(ToolRegistry::memoryRecallSchema());
@@ -1407,6 +1528,15 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
                             {QStringLiteral("properties"), QJsonObject{}}}
               : tool.inputSchema});
     }
+  }
+  // Final policy pass: catches goal/plan/memory/MCP schemas appended above.
+  {
+    QVector<ToolSchema> filtered;
+    filtered.reserve(tools.size());
+    for (const ToolSchema &schema : tools) {
+      if (swarmPolicy.allowsTool(schema.name)) filtered.append(schema);
+    }
+    tools = filtered;
   }
   if (turn->summaryRound) {
     // Kilo max-steps: the cap round is text-only; force a useful summary
@@ -1564,6 +1694,7 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
     finalizeTurn(turn);
     return;
   }
+  prompt = btwContextPreamble(session, turn->btwContextSent) + prompt;
   if (!turn->goalRound) prompt += QStringLiteral("\n\n") + goalMarkerInstruction();
   auto *engine = new CliEngine(this);
   turn->cli = engine;
@@ -1679,6 +1810,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     finalizeTurn(turn);
     return;
   }
+  prompt = btwContextPreamble(session, turn->btwContextSent) + prompt;
 
   auto *agent = new AcpAgent(this);
   turn->acp = agent;
@@ -1873,6 +2005,9 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (turn->finalized) return;
     turn->partsBuffer.flush(turn->message.parts); appendRetryPart(turn->message, attempt, message, delayMs);
     emit retryStatus(turn->requestId, attempt, message, delayMs);
+    if (delayMs > 0 && swarm_ && !swarmAgentIdForSession(turn->sessionId).isEmpty()) {
+      swarm_->noteRateLimited(int(delayMs));
+    }
   });
   connect(agent, &AcpAgent::unavailable, this, [this, turn](const QString &message) {
     if (turn->finalized) return;
@@ -1880,6 +2015,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     if (pristine && !turn->acpFallbackDone) {
       // main.js runAcpRound fallback: the legacy adapter covers CLIs without acp.
       turn->acpFallbackDone = true;
+      turn->btwContextSent = false; // the fallback engine needs the preamble again
       if (turn->acp) {
         turn->acp->disconnect(this);
         turn->acp->deleteLater();
@@ -1997,6 +2133,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     finalizeTurn(turn);
     return;
   }
+  prompt = btwContextPreamble(session, turn->btwContextSent) + prompt;
 
   ExternalAgent::Config config;
   config.kind = kind;
@@ -2187,12 +2324,21 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   connect(agent, &ExternalAgent::usage, this, [this, turn](const QJsonObject &usage) {
     if (turn->finalized) return;
     turn->message.usage = usage;
+    noteSwarmUsage(turn, usage);
   });
   connect(agent, &ExternalAgent::retrying, this,
           [this, turn](int attempt, const QString &message, qint64 delayMs) {
     if (turn->finalized) return;
     turn->partsBuffer.flush(turn->message.parts); appendRetryPart(turn->message, attempt, message, delayMs);
     emit retryStatus(turn->requestId, attempt, message, delayMs);
+    if (delayMs > 0 && swarm_ && !swarmAgentIdForSession(turn->sessionId).isEmpty()) {
+      swarm_->noteRateLimited(int(delayMs));
+    }
+  });
+  connect(agent, &ExternalAgent::notice, this, [this, turn](const QString &text) {
+    if (turn->finalized) return;
+    // UI status only: not persisted, so it never enters the model context.
+    emit systemNote(turn->sessionId, text);
   });
   connect(agent, &ExternalAgent::toolUpdated, this,
           [this, turn](const QString &id, const QJsonObject &input, const QString &outputDelta) {
@@ -2280,6 +2426,15 @@ void AgentLoop::onStreamFinished(const std::shared_ptr<Turn> &turn, const QStrin
         }
       }
     }
+    // A message steered in while this turn ran but never reached the model
+    // (the reply ended before a tool boundary): run one more round so it is
+    // actually answered instead of being silently left behind.
+    if (!turn->steeredMessageIds.isEmpty() && !turn->summaryRound) {
+      turn->steeredMessageIds.clear();
+      persistAssistant(turn);
+      runModel(turn);
+      return;
+    }
     finalizeTurn(turn);
     return;
   }
@@ -2357,10 +2512,20 @@ ToolContext AgentLoop::buildToolContext(const Session &session, const Turn &turn
   context.diagnoseCommands = settings_->diagnoseCommands;
   context.memoryEnabled = settings_->memoryBank;
   context.memoryPath = QDir(context.workspaceRoot).filePath(QStringLiteral(".lazycoder/memory.json"));
+  // A worker can never have more permission than its parent, and a read-only
+  // swarm role cannot write or execute even when the parent could.
+  const SwarmWorkerPolicy swarmPolicy = SwarmWorkerPolicy::forSession(session);
+  const bool roleCanWrite = !swarmPolicy.worker || swarmPolicy.canWrite;
   context.allowRead = settings_->permissionRead || approvedOnce || grantedKinds.contains(QStringLiteral("read"));
-  context.allowWrite = settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write"));
-  context.allowCommands = settings_->permissionCommands || approvedOnce
-      || grantedKinds.contains(QStringLiteral("command"));
+  context.allowWrite = roleCanWrite
+      && (settings_->permissionWrite || approvedOnce || grantedKinds.contains(QStringLiteral("write")));
+  context.allowCommands = roleCanWrite
+      && (settings_->permissionCommands || approvedOnce || grantedKinds.contains(QStringLiteral("command")));
+  if (swarmPolicy.worker && swarm_
+      && session.extra.value(QStringLiteral("swarmWorkspaceMode")).toString()
+          == QStringLiteral("shared")) {
+    context.allowedWritePaths = swarm_->writePathsForAgent(swarmAgentIdForSession(session.id));
+  }
   context.sandbox = settings_->sandbox;
   context.sandboxMasks = settings_->sandboxMasks;
   context.cancelled = turn.cancelled;
@@ -2467,7 +2632,10 @@ namespace {
 bool isPauseBarrierTool(const QString &name)
 {
   return name == QStringLiteral("task") || name == QStringLiteral("question")
-      || name == QStringLiteral("exit_plan") || name == QStringLiteral("skill");
+      || name == QStringLiteral("exit_plan") || name == QStringLiteral("skill")
+      || name == QStringLiteral("wait_agents") || name == QStringLiteral("list_agents")
+      || name == QStringLiteral("cancel_agent") || name == QStringLiteral("swarm_board")
+      || name == QStringLiteral("message_agent") || name == QStringLiteral("review_agent");
 }
 
 // Tools that may execute concurrently with other prepared tools (Kilo
@@ -2518,12 +2686,12 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
 
   if (firstUnlaunched() < 0) {
     if (turn->parallelInFlight > 0) return; // completions re-enter to continue
-    if (turn->round >= qMax(1, settings_->maxToolRounds)) {
+    if (turn->round >= qMax(1, turn->maxToolRounds)) {
       if (!turn->summaryRound && beginSummaryRound(turn)) {
         runModel(turn);
         return;
       }
-      if (turn->summaryRound && turn->round > qMax(1, settings_->maxToolRounds)) {
+      if (turn->summaryRound && turn->round > qMax(1, turn->maxToolRounds)) {
         finalizeTurn(turn); // summary round already streamed
         return;
       }
@@ -2547,6 +2715,10 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     if (!parentId.isEmpty()) kinds.unite(sessionApprovals_.value(parentId));
     return kinds;
   }();
+  const SwarmWorkerPolicy swarmPolicy = SwarmWorkerPolicy::forSession(*session);
+  const QString swarmAgentId = swarmAgentIdForSession(turn->sessionId);
+  const QString approvalOwner = swarmUiSessionFor(turn->sessionId);
+  const QString approvalPrefix = swarmUiPrefixFor(turn->sessionId);
 
   while (true) {
     const int index = firstUnlaunched();
@@ -2554,6 +2726,30 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     const QString name = turn->message.toolCalls[index].name;
     const QJsonObject input = turn->message.toolCalls[index].input;
     const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
+
+    // Hard role boundary: a worker cannot call a tool outside its allow-list,
+    // even if the model hallucinates the name or an MCP server exposes it.
+    if (!swarmPolicy.allowsTool(name)) {
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = QStringLiteral("failed");
+      call.output = QStringLiteral("Tool '%1' is not available to this subagent role (%2).")
+                        .arg(name, swarmPolicy.role.isEmpty() ? QStringLiteral("worker") : swarmPolicy.role);
+      call.finishedAt = nowMs();
+      emit toolFinished(turn->requestId, call);
+      persistAssistant(turn);
+      continue;
+    }
+
+    // Swarm spawns are long-running parallel work: launch the child turn and
+    // leave the tool call running so the rest of the batch can start too.
+    // Foreground completions re-enter the scheduler; background spawns settle
+    // immediately and deliver their result as a follow-up turn.
+    if (name == QStringLiteral("spawn_agent")) {
+      if (turn->parallelInFlight >= kMaxParallelInFlight) return;
+      turn->launchedTools.insert(index);
+      launchSpawnTool(turn, index);
+      continue;
+    }
 
     // Pause-type barriers run alone after the in-flight batch drains.
     if (isPauseBarrierTool(name)) {
@@ -2564,12 +2760,32 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         handleQuestionTool(turn, index);
       } else if (name == QStringLiteral("exit_plan")) {
         handleExitPlanTool(turn, index);
+      } else if (name == QStringLiteral("wait_agents")) {
+        handleWaitAgentsTool(turn, index);
+      } else if (name == QStringLiteral("list_agents")) {
+        handleListAgentsTool(turn, index);
+      } else if (name == QStringLiteral("cancel_agent")) {
+        handleCancelAgentTool(turn, index);
+      } else if (name == QStringLiteral("swarm_board")) {
+        handleSwarmBoardTool(turn, index);
+      } else if (name == QStringLiteral("message_agent")) {
+        handleMessageAgentTool(turn, index);
+      } else if (name == QStringLiteral("review_agent")) {
+        handleReviewAgentTool(turn, index);
       } else {
         handleSkillTool(turn, index);
       }
       return;
     }
 
+    // A preceding spawn/task may have created child sessions, and
+    // ConversationStore keeps sessions in a QVector: the pointer from the
+    // top of this scheduler pass can be dangling by now.
+    session = store_->find(turn->sessionId);
+    if (!session) {
+      failTurn(turn, QStringLiteral("Task was removed"), true);
+      return;
+    }
     ToolContext context = buildToolContext(*session, *turn, approvedOnce, grantedKinds);
     ToolRegistry registry(context);
 
@@ -2645,8 +2861,11 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         pending.turn = turn;
         pending.index = index;
         pendingApprovals_.insert(call.id, pending);
-        emit approvalRequested(turn->sessionId, call.id, kind,
-                               detail.isEmpty() ? name : name + QLatin1String(": ") + detail.left(160));
+        if (!swarmAgentId.isEmpty() && swarm_) swarm_->notePermission(swarmAgentId, true);
+        emit approvalRequested(approvalOwner, call.id, kind,
+                               approvalPrefix
+                                   + (detail.isEmpty() ? name
+                                                       : name + QLatin1String(": ") + detail.left(160)));
         return;
       }
     }
@@ -2693,9 +2912,12 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         pending.turn = turn;
         pending.index = index;
         pendingApprovals_.insert(call.id, pending);
-        emit approvalRequested(turn->sessionId, call.id, kind,
-                               pre.reason.isEmpty() ? name
-                                                    : name + QLatin1String(": ") + pre.reason.left(160));
+        if (!swarmAgentId.isEmpty() && swarm_) swarm_->notePermission(swarmAgentId, true);
+        emit approvalRequested(approvalOwner, call.id, kind,
+                               approvalPrefix
+                                   + (pre.reason.isEmpty()
+                                          ? name
+                                          : name + QLatin1String(": ") + pre.reason.left(160)));
         return;
       }
       if (!pre.additionalContext.isEmpty()) {
@@ -2854,6 +3076,10 @@ void AgentLoop::answerApproval(const QString &toolCallId, ApprovalDecision decis
   if (it == pendingApprovals_.end()) return;
   const PendingApproval pending = it.value();
   pendingApprovals_.erase(it);
+  if (swarm_) {
+    const QString agentId = swarmAgentIdForSession(pending.sessionId);
+    if (!agentId.isEmpty()) swarm_->notePermission(agentId, false);
+  }
   if (pending.turn->finalized) return;
   if (decision == ApprovalDecision::Deny) {
     finishTaskTool(pending.turn, pending.index, false,
@@ -3077,8 +3303,13 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
   if (background) {
     // Async delegation: the parent continues now; completion is delivered
     // as a follow-up turn in the parent session (Kilo background tasks).
-    backgroundTasks_.insert(childRequestId,
-                            BackgroundTask{turn->sessionId, childSessionId, description, turn->model, turn->depth});
+    BackgroundTask task;
+    task.parentSessionId = turn->sessionId;
+    task.childSessionId = childSessionId;
+    task.description = description;
+    task.model = turn->model;
+    task.depth = turn->depth;
+    backgroundTasks_.insert(childRequestId, task);
     BackgroundTask &stored = backgroundTasks_[childRequestId];
     stored.finishedConn = connect(this, &AgentLoop::turnFinished, this,
                                   [this, childRequestId](const QString &, const QString &requestId) {
@@ -3180,6 +3411,505 @@ void AgentLoop::deliverBackgroundResult(const QString &childRequestId, bool ok, 
                          .arg(task.description.isEmpty() ? QString() : QStringLiteral(" - ") + task.description)
                          .arg(result.left(12000));
   queueStart(delivery);
+}
+
+void AgentLoop::settleSwarmCall(const std::shared_ptr<Turn> &turn, int index, bool ok,
+                                const QString &text, const QString &agentId,
+                                const QString &childSessionId)
+{
+  if (!turn || turn->finalized) return;
+  if (index < 0 || index >= turn->message.toolCalls.size()) return;
+  ToolCall &call = turn->message.toolCalls[index];
+  call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
+  call.output = text;
+  call.finishedAt = nowMs();
+  if (!agentId.isEmpty()) call.extra[QStringLiteral("swarmAgentId")] = agentId;
+  if (!childSessionId.isEmpty()) call.extra[QStringLiteral("subagentSessionId")] = childSessionId;
+  if (ok) turn->successfulTools += 1;
+  noteToolCallRepeat(turn, call);
+  emit toolFinished(turn->requestId, call);
+  persistAssistant(turn);
+}
+
+void AgentLoop::launchSpawnTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, false, message);
+  };
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  SpawnRequest request;
+  request.role = input.value(QStringLiteral("role")).toString();
+  if (request.role.trimmed().isEmpty()) request.role = QStringLiteral("general");
+  request.taskPrompt = input.value(QStringLiteral("task")).toString();
+  request.label = input.value(QStringLiteral("label")).toString().trimmed();
+  if (request.label.isEmpty()) request.label = request.role;
+  bool workspaceOk = false;
+  request.workspace =
+      workspaceModeFromString(input.value(QStringLiteral("workspace")).toString(), &workspaceOk);
+  if (!workspaceOk) {
+    return fail(QStringLiteral("workspace must be shared, git_worktree or temp_copy."));
+  }
+  for (const QJsonValue &value : input.value(QStringLiteral("write_paths")).toArray()) {
+    if (value.isString()) request.writePaths.append(value.toString());
+  }
+  if (input.value(QStringLiteral("result_schema")).isObject()) {
+    request.resultSchema = input.value(QStringLiteral("result_schema")).toObject();
+  }
+  launchSpawnRequest(turn, index, request,
+                     input.value(QStringLiteral("background")).toBool(false));
+}
+
+void AgentLoop::launchSpawnRequest(const std::shared_ptr<Turn> &turn, int index,
+                                   const SpawnRequest &request, bool background,
+                                   const QString &workspaceOverride)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, false, message);
+  };
+  if (!swarm_ || !settings_->swarmEnabled) {
+    return fail(QStringLiteral("Agent swarm is disabled in Settings."));
+  }
+  Session *parent = store_->find(turn->sessionId);
+  if (!parent) return fail(QStringLiteral("Parent task not found."));
+
+  SpawnContext context;
+  context.parentSessionId = turn->sessionId;
+  context.workspace = workspaceOverride.isEmpty()
+      ? (parent->workspace.isEmpty() ? paths::defaultWorkspace() : parent->workspace)
+      : workspaceOverride;
+  context.mode = turn->mode;
+  context.parentDepth = turn->depth;
+  context.callerCanSpawn = SwarmWorkerPolicy::forSession(*parent).allowsTool(QStringLiteral("spawn_agent"));
+  if (!context.callerCanSpawn) {
+    return fail(QStringLiteral("This subagent role cannot spawn further agents."));
+  }
+
+  const ModelConfig parentModel = turn->model;
+  SwarmRunner runner;
+  runner.start = [this, parentModel](const SwarmTurnSpec &spec) {
+    Request child;
+    child.sessionId = spec.sessionId;
+    child.requestId = spec.requestId;
+    child.content = spec.taskPrompt;
+    child.mode = spec.mode;
+    child.model = parentModel;
+    if (!spec.modelOverride.isEmpty()) child.model.model = spec.modelOverride;
+    child.depth = spec.depth;
+    swarmAgentByRequest_.insert(spec.requestId, spec.agentId);
+    if (!start(child)) {
+      swarmAgentByRequest_.remove(spec.requestId);
+      return false;
+    }
+    return true;
+  };
+  runner.cancel = [this](const QString &requestId) { cancel(requestId); };
+
+  const SpawnReply reply = swarm_->spawn(request, context, runner);
+  if (!reply.ok()) return fail(reply.error);
+  const QString agentId = reply.agentId;
+  turn->swarmAgentIds.insert(agentId);
+  const QString childSessionId = swarm_->childSessionIdForAgent(agentId);
+  if (background) {
+    backgroundSwarms_.insert(agentId, BackgroundSwarm{turn->sessionId, parentModel, turn->depth,
+                                                      request.label});
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, true,
+                    QStringLiteral("Subagent started in the background [agent_id: %1, session: %2]. "
+                                   "Do not poll or duplicate its work; its result is delivered "
+                                   "automatically when it finishes.")
+                        .arg(agentId, childSessionId),
+                    agentId, childSessionId);
+    return;
+  }
+  ++turn->parallelInFlight;
+  swarmSpawns_.insert(agentId, PendingSwarmSpawn{turn, index});
+}
+
+void AgentLoop::handleReviewAgentTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  if (!swarm_) {
+    settleSwarmCall(turn, index, false, QStringLiteral("The agent swarm is unavailable."));
+    executeNextTool(turn);
+    return;
+  }
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  const QString subjectId = input.value(QStringLiteral("agent_id")).toString();
+  const AgentResult subject = swarm_->result(subjectId);
+  if (subject.id.isEmpty()) {
+    settleSwarmCall(turn, index, false, QStringLiteral("Unknown agent %1.").arg(subjectId));
+    executeNextTool(turn);
+    return;
+  }
+  if (!agentStateIsTerminal(subject.finalState)) {
+    settleSwarmCall(turn, index, false,
+                    QStringLiteral("Agent %1 is still %2; wait for it before reviewing.")
+                        .arg(subjectId, agentStateName(subject.finalState)));
+    executeNextTool(turn);
+    return;
+  }
+
+  SpawnRequest review;
+  review.role = QStringLiteral("reviewer");
+  review.label = QStringLiteral("Review %1")
+                     .arg(subject.label.isEmpty() ? subjectId : subject.label);
+  const QString focus = input.value(QStringLiteral("focus")).toString().trimmed();
+  QString task =
+      QStringLiteral("Independently review the work of worker %1 (role %2, final state %3).\n"
+                     "You did not write this code. Inspect the actual files and report concrete "
+                     "defects first as file:line + why + suggested fix, then risks and missing tests. "
+                     "Do not restate the diff.\n\n"
+                     "Worker summary:\n%4\n\nDiff summary:\n%5\n\nChanged files:\n%6\n\n"
+                     "Workspace to inspect: %7")
+          .arg(subjectId, subject.role, agentStateName(subject.finalState),
+               subject.summary.left(6000),
+               subject.diffStat.isEmpty() ? QStringLiteral("(none reported)") : subject.diffStat.left(3000),
+               subject.artifacts.isEmpty() ? QStringLiteral("(none reported)")
+                                          : subject.artifacts.join(QStringLiteral(", ")),
+               subject.workspace.isEmpty()
+                   ? (store_->find(turn->sessionId)
+                          ? store_->find(turn->sessionId)->workspace
+                          : paths::defaultWorkspace())
+                   : subject.workspace);
+  if (!focus.isEmpty()) task += QStringLiteral("\nFocus the review on: ") + focus.left(1000);
+  review.taskPrompt = task.left(16000);
+
+  turn->launchedTools.insert(index);
+  launchSpawnRequest(turn, index, review, false,
+                     subject.workspace.isEmpty() ? QString() : subject.workspace);
+}
+
+void AgentLoop::handleWaitAgentsTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    settleSwarmCall(turn, index, false, message);
+    executeNextTool(turn);
+  };
+  if (!swarm_) return fail(QStringLiteral("The agent swarm is unavailable."));
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  QStringList ids;
+  for (const QJsonValue &value : input.value(QStringLiteral("agent_ids")).toArray()) {
+    if (value.isString()) ids.append(value.toString());
+  }
+  if (ids.isEmpty()) {
+    for (auto it = backgroundSwarms_.constBegin(); it != backgroundSwarms_.constEnd(); ++it) {
+      if (it.value().parentSessionId == turn->sessionId) ids.append(it.key());
+    }
+  }
+  ids.removeDuplicates();
+  if (ids.isEmpty()) {
+    settleSwarmCall(turn, index, true, QStringLiteral("No background swarm agents to wait for."));
+    executeNextTool(turn);
+    return;
+  }
+  bool allDone = true;
+  for (const QString &id : ids) {
+    if (!swarm_->isFinished(id)) {
+      allDone = false;
+      break;
+    }
+  }
+  if (!allDone) {
+    turn->launchedTools.insert(index);
+    const QString callId = turn->message.toolCalls[index].id;
+    QTimer *timer = nullptr;
+    const int timeoutSeconds = int(input.value(QStringLiteral("timeout_s")).toDouble());
+    if (timeoutSeconds > 0) {
+      timer = new QTimer(this);
+      timer->setSingleShot(true);
+      timer->setInterval(timeoutSeconds * 1000);
+      connect(timer, &QTimer::timeout, this, [this, callId] { finishSwarmWait(callId, true); });
+      timer->start();
+    }
+    swarmWaits_.insert(callId, PendingSwarmWait{turn, index, ids, timer});
+    return;
+  }
+  QStringList lines;
+  for (const QString &id : ids) {
+    backgroundSwarms_.remove(id); // awaited now; no duplicate follow-up turn
+    const AgentResult result = swarm_->result(id);
+    lines.append(QStringLiteral("- %1 [%2] %3: %4")
+                     .arg(id, result.role, agentStateName(result.finalState),
+                          result.summary.isEmpty() ? result.error : result.summary));
+  }
+  settleSwarmCall(turn, index, true, lines.join(QLatin1Char('\n')));
+  executeNextTool(turn);
+}
+
+void AgentLoop::handleListAgentsTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  if (!swarm_) {
+    settleSwarmCall(turn, index, false, QStringLiteral("The agent swarm is unavailable."));
+    executeNextTool(turn);
+    return;
+  }
+  const QString swarmId = SwarmManager::swarmIdFor(store_, turn->sessionId);
+  const SwarmSnapshot snapshot = swarm_->snapshot(swarmId);
+  QStringList lines;
+  lines.append(QStringLiteral("Swarm %1: %2 agents, %3 running, %4 queued, %5 completed, "
+                              "%6 failed, %7 cancelled; %8/%9 tokens")
+                   .arg(swarmId.left(8))
+                   .arg(snapshot.total)
+                   .arg(snapshot.running)
+                   .arg(snapshot.queued)
+                   .arg(snapshot.completed)
+                   .arg(snapshot.failed)
+                   .arg(snapshot.cancelled)
+                   .arg(snapshot.usage.total())
+                   .arg(snapshot.tokenBudget));
+  for (const AgentSnapshot &agent : snapshot.agents) {
+    lines.append(QStringLiteral("- %1 [%2] %3: %4s, %5 tokens%6")
+                     .arg(agent.id, agent.role, agentStateName(agent.state))
+                     .arg(agent.elapsedMs / 1000)
+                     .arg(agent.usage.total())
+                     .arg(agent.currentAction.isEmpty() ? QString()
+                                                        : QStringLiteral(", ") + agent.currentAction));
+  }
+  settleSwarmCall(turn, index, true, lines.join(QLatin1Char('\n')));
+  executeNextTool(turn);
+}
+
+void AgentLoop::handleCancelAgentTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  if (!swarm_) {
+    settleSwarmCall(turn, index, false, QStringLiteral("The agent swarm is unavailable."));
+    executeNextTool(turn);
+    return;
+  }
+  const QString agentId = turn->message.toolCalls[index].input
+                              .value(QStringLiteral("agent_id")).toString();
+  if (agentId.isEmpty()) {
+    settleSwarmCall(turn, index, false, QStringLiteral("cancel_agent requires an agent_id."));
+    executeNextTool(turn);
+    return;
+  }
+  // Deferred: SwarmManager::cancel emits agentFinished synchronously, which
+  // can re-enter this turn's scheduler through a pending spawn call.
+  QTimer::singleShot(0, swarm_.get(), [swarm = swarm_.get(), agentId] {
+    if (swarm) swarm->cancel(agentId);
+  });
+  settleSwarmCall(turn, index, true,
+                  QStringLiteral("Cancellation requested for agent %1.").arg(agentId));
+  executeNextTool(turn);
+}
+
+void AgentLoop::handleSwarmBoardTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  if (!swarm_) {
+    settleSwarmCall(turn, index, false, QStringLiteral("The agent swarm is unavailable."));
+    executeNextTool(turn);
+    return;
+  }
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  const QString swarmId = SwarmManager::swarmIdFor(store_, turn->sessionId);
+  const QString agentId = swarmAgentIdForSession(turn->sessionId);
+  const QString text = swarm_->boardAction(swarmId, agentId,
+                                           input.value(QStringLiteral("action")).toString(
+                                               QStringLiteral("list")),
+                                           input);
+  settleSwarmCall(turn, index, true, text);
+  executeNextTool(turn);
+}
+
+void AgentLoop::handleMessageAgentTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    settleSwarmCall(turn, index, false, message);
+    executeNextTool(turn);
+  };
+  if (!swarm_) return fail(QStringLiteral("The agent swarm is unavailable."));
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  const QString targetId = input.value(QStringLiteral("agent_id")).toString();
+  const QString text = input.value(QStringLiteral("message")).toString().trimmed();
+  if (targetId.isEmpty()) return fail(QStringLiteral("message_agent requires an agent_id."));
+  if (text.isEmpty()) return fail(QStringLiteral("message_agent requires a message."));
+  const QString swarmId = SwarmManager::swarmIdFor(store_, turn->sessionId);
+  if (swarm_->swarmIdForAgent(targetId) != swarmId) {
+    return fail(QStringLiteral("Agent %1 is not part of this swarm.").arg(targetId));
+  }
+  const QString sender = swarmAgentIdForSession(turn->sessionId);
+  if (sender == targetId) return fail(QStringLiteral("Cannot message yourself."));
+  const QString targetSessionId = swarm_->childSessionIdForAgent(targetId);
+  if (targetSessionId.isEmpty()) return fail(QStringLiteral("Unknown agent %1.").arg(targetId));
+
+  const QString from = sender.isEmpty() ? QStringLiteral("orchestrator") : sender;
+  swarm_->recordPeerMessage(swarmId, from, targetId, text);
+  bool delivered = false;
+  if (isRunning(targetSessionId)) {
+    delivered = steer(targetSessionId,
+                      QStringLiteral("[Peer message from %1 via swarm mailbox] %2").arg(from, text),
+                      {});
+  }
+  settleSwarmCall(turn, index, true,
+                  delivered
+                      ? QStringLiteral("Delivered to %1's running turn (also stored in its mailbox).")
+                            .arg(targetId)
+                      : QStringLiteral("Stored in %1's mailbox; it is not running, so it will read it "
+                                       "with swarm_board action=inbox when resumed.")
+                            .arg(targetId));
+  executeNextTool(turn);
+}
+
+void AgentLoop::onSwarmAgentFinished(const AgentResult &result)
+{
+  const auto spawnIt = swarmSpawns_.find(result.id);
+  if (spawnIt != swarmSpawns_.end()) {
+    const PendingSwarmSpawn pending = spawnIt.value();
+    swarmSpawns_.erase(spawnIt);
+    if (pending.turn && !pending.turn->finalized && !pending.turn->cancelled->load()) {
+      const bool ok = result.finalState == AgentState::Completed;
+      QString text = result.summary;
+      if (!ok) {
+        const QString error = result.error.isEmpty() ? agentStateName(result.finalState)
+                                                     : result.error;
+        text = QStringLiteral("Subagent %1: %2").arg(agentStateName(result.finalState), error);
+        if (!result.summary.isEmpty()) text += QLatin1String("\n") + result.summary;
+      }
+      text += formatAgentResultDetails(result);
+      if (!result.id.isEmpty()) {
+        text += QStringLiteral("\n[agent_id: %1 - use review_agent, wait_agents or cancel_agent]")
+                    .arg(result.id);
+      }
+      settleSwarmCall(pending.turn, pending.index, ok, text, result.id, result.sessionId);
+      pending.turn->launchedTools.remove(pending.index);
+      pending.turn->parallelInFlight = qMax(0, pending.turn->parallelInFlight - 1);
+      executeNextTool(pending.turn);
+      return;
+    }
+  }
+
+  bool awaited = false;
+  for (const PendingSwarmWait &wait : swarmWaits_) {
+    if (wait.agentIds.contains(result.id)) {
+      awaited = true;
+      break;
+    }
+  }
+  if (!awaited && backgroundSwarms_.contains(result.id)) deliverSwarmResult(result.id, result);
+
+  // A background wait_agents call resumes once its last target is terminal.
+  for (auto it = swarmWaits_.begin(); it != swarmWaits_.end(); ++it) {
+    bool allDone = true;
+    for (const QString &id : it.value().agentIds) {
+      if (!swarm_->isFinished(id)) {
+        allDone = false;
+        break;
+      }
+    }
+    if (!allDone) continue;
+    finishSwarmWait(it.key(), false);
+    return;
+  }
+}
+
+void AgentLoop::finishSwarmWait(const QString &toolCallId, bool timedOut)
+{
+  auto it = swarmWaits_.find(toolCallId);
+  if (it == swarmWaits_.end()) return;
+  const PendingSwarmWait pending = it.value();
+  swarmWaits_.erase(it);
+  if (pending.timer) {
+    pending.timer->stop();
+    pending.timer->deleteLater();
+  }
+  if (!pending.turn || pending.turn->finalized) return;
+  QStringList lines;
+  for (const QString &id : pending.agentIds) {
+    backgroundSwarms_.remove(id); // consumed by the wait, no follow-up turn
+    const AgentResult target = swarm_->result(id);
+    lines.append(QStringLiteral("- %1 [%2] %3: %4")
+                     .arg(id, target.role, agentStateName(target.finalState),
+                          target.summary.isEmpty() ? target.error : target.summary));
+  }
+  if (timedOut) lines.prepend(QStringLiteral("Wait timed out; current results:"));
+  settleSwarmCall(pending.turn, pending.index, true, lines.join(QLatin1Char('\n')));
+  pending.turn->launchedTools.remove(pending.index);
+  executeNextTool(pending.turn);
+}
+
+void AgentLoop::deliverSwarmResult(const QString &agentId, const AgentResult &result)
+{
+  const auto it = backgroundSwarms_.find(agentId);
+  if (it == backgroundSwarms_.end()) return;
+  const BackgroundSwarm task = it.value();
+  backgroundSwarms_.erase(it);
+  Session *parent = store_->find(task.parentSessionId);
+  if (!parent) return;
+
+  const bool ok = result.finalState == AgentState::Completed;
+  Request delivery;
+  delivery.sessionId = task.parentSessionId;
+  delivery.requestId = uuid();
+  delivery.mode = parent->mode;
+  delivery.model = task.model;
+  delivery.depth = task.depth;
+  delivery.taskResult = true;
+  delivery.taskId = result.sessionId;
+  delivery.content =
+      QStringLiteral("[Background swarm agent %1]%2\n%3\n\nIncorporate this result into your work. "
+                     "Do not claim the overall task is done until every required background result "
+                     "has arrived; if all are in, give your final answer now.")
+          .arg(ok ? QStringLiteral("completed") : QStringLiteral("failed"))
+          .arg(task.label.isEmpty() ? QString() : QStringLiteral(" - ") + task.label)
+          .arg(result.summary.left(12000) + formatAgentResultDetails(result));
+  queueStart(delivery);
+}
+
+QString AgentLoop::swarmAgentIdForSession(const QString &sessionId) const
+{
+  const Session *session = store_->find(sessionId);
+  return session ? session->extra.value(QStringLiteral("swarmAgentId")).toString() : QString();
+}
+
+QString AgentLoop::swarmUiSessionFor(const QString &sessionId) const
+{
+  const Session *session = store_->find(sessionId);
+  if (!session || session->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()) {
+    return sessionId;
+  }
+  const QString parent = session->extra.value(QStringLiteral("subagentParent")).toString();
+  return parent.isEmpty() ? sessionId : parent;
+}
+
+QString AgentLoop::swarmUiPrefixFor(const QString &sessionId) const
+{
+  const Session *session = store_->find(sessionId);
+  if (!session || session->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()) {
+    return QString();
+  }
+  QString label = session->extra.value(QStringLiteral("swarmLabel")).toString();
+  if (label.isEmpty()) label = session->extra.value(QStringLiteral("swarmRole")).toString();
+  if (label.isEmpty()) label = QStringLiteral("worker");
+  return QStringLiteral("[%1] ").arg(label);
+}
+
+void AgentLoop::noteSwarmUsage(const std::shared_ptr<Turn> &turn, const QJsonObject &usage)
+{
+  if (!swarm_ || !turn) return;
+  const QString agentId = swarmAgentIdForSession(turn->sessionId);
+  if (agentId.isEmpty()) return;
+  // Deferred: noteUsage may cancel this very turn, and aborting the stream
+  // from inside its own signal is unsafe.
+  QTimer::singleShot(0, this, [this, agentId, usage] {
+    if (swarm_) swarm_->noteUsage(agentId, usage);
+  });
+}
+
+void AgentLoop::settleSwarmAgent(const std::shared_ptr<Turn> &turn, bool ok, bool aborted)
+{
+  if (!swarm_) return;
+  const auto it = swarmAgentByRequest_.find(turn->requestId);
+  if (it == swarmAgentByRequest_.end()) return;
+  const QString agentId = it.value();
+  swarmAgentByRequest_.erase(it);
+  if (ok) {
+    swarm_->noteFinished(agentId, AgentState::Completed);
+  } else {
+    swarm_->noteFinished(agentId,
+                         aborted ? AgentState::Cancelled : AgentState::Failed,
+                         aborted ? QStringLiteral("Stopped") : QStringLiteral("Worker turn failed"));
+  }
 }
 
 bool AgentLoop::queueStart(const Request &request)
@@ -3504,6 +4234,10 @@ QVector<QString> AgentLoop::pendingResumeSessionIds() const
   for (const Session &session : store_->sessions()) {
     const QJsonObject marker = session.extra.value(QStringLiteral("resumePending")).toObject();
     if (marker.isEmpty()) continue;
+    // A marker owned by a live process is a turn still running in another
+    // CLI instance, not an interrupted task (legacy markers carry no pid).
+    const qint64 pid = qint64(marker.value(QStringLiteral("pid")).toDouble());
+    if (pid > 0 && pid != QCoreApplication::applicationPid() && processAlive(pid)) continue;
     found.append({qint64(marker.value(QStringLiteral("at")).toDouble()), session.id});
   }
   std::sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
@@ -3599,6 +4333,7 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
       compactSession(turn->sessionId, turn->model, true);
     }
   }
+  settleSwarmAgent(turn, true, false);
 }
 
 void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted)
@@ -3664,6 +4399,7 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   emit turnFailed(turn->sessionId, turn->requestId, message, aborted);
   emit sessionChanged(turn->sessionId);
   drainQueuedStarts(turn->sessionId);
+  settleSwarmAgent(turn, false, aborted);
 }
 
 void AgentLoop::maybeStartGoalRound(const std::shared_ptr<Turn> &turn)
@@ -3884,6 +4620,29 @@ QString AgentLoop::systemPrompt(const Session &session) const
   }
   const QString wsRoot =
       session.workspace.isEmpty() ? paths::defaultWorkspace() : session.workspace;
+  const QString swarmRole = session.extra.value(QStringLiteral("swarmRole")).toString();
+  if (!swarmRole.isEmpty()) {
+    const QString rolePrompt =
+        session.extra.value(QStringLiteral("swarmRolePrompt")).toString();
+    lines.append(
+        QStringLiteral("You are a worker sub-agent (role: %1) in an agent swarm. You do not share "
+                       "the parent conversation; complete only the delegated task and finish with a "
+                       "compact result (answer, file paths as evidence, actions taken, open "
+                       "questions). Never ask the user questions - return them as open questions. %2")
+            .arg(swarmRole, rolePrompt));
+    lines.append(QStringLiteral("Environment: workspace %1; platform %2; date %3.")
+                     .arg(wsRoot, QSysInfo::prettyProductName(),
+                          QDate::currentDate().toString(Qt::ISODate)));
+  } else if (settings_->swarmEnabled && swarm_ && swarm_->limits().maxDepth > 0
+             && !session.extra.contains(QStringLiteral("subagentParent"))) {
+    lines.append(swarmOrchestratorPrompt());
+    if (swarm_) {
+      const QString catalog = swarm_->roleCatalog(wsRoot);
+      if (!catalog.isEmpty()) {
+        lines.append(QStringLiteral("Available worker roles:\n") + catalog);
+      }
+    }
+  }
   // Bound the per-workspace discovery caches: every workspace ever opened
   // otherwise retains its rendered instructions/skills/memory forever.
   if (instructionCache_.size() > 16 || skillsCache_.size() > 16 || memoryCache_.size() > 16) {
