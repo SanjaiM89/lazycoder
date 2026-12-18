@@ -1,4 +1,5 @@
 #include "builtin.h"
+#include "dockersandbox.h"
 #include "storage.h"
 
 #include <QDateTime>
@@ -60,6 +61,8 @@ const ToolDef kTools[] = {
      R"json({"type":"object","properties":{"query":{"type":"string","description":"Optional substring filter"}}})json"},
     {"lazy__remember", "memory", "Save a fact about this user to long-term memory (Neo4j).",
      R"json({"type":"object","properties":{"fact":{"type":"string"}},"required":["fact"]})json"},
+    {"lazy__sandbox_run", "sandbox", "Run Python code inside an isolated Docker sandbox (no network, CPU/memory limited). A fresh container is created for the run and removed after it. The user's own workspace is mounted at /workspace, so files written there (PDF, XLSX, DOCX, PNG…) stay in the user's workspace. Installed libraries: reportlab, openpyxl, python-docx, python-pptx, pillow, matplotlib, pandas.",
+     R"json({"type":"object","properties":{"code":{"type":"string","description":"Python source code to run"},"timeout":{"type":"integer","description":"Timeout in seconds (default 30, max 120)"}},"required":["code"]})json"},
 };
 
 QNetworkAccessManager &net()
@@ -259,7 +262,8 @@ struct Calculator {
 QStringList BuiltinTools::groupNames()
 {
   return {QStringLiteral("web"), QStringLiteral("files"), QStringLiteral("git"),
-          QStringLiteral("data"), QStringLiteral("memory"), QStringLiteral("utilities")};
+          QStringLiteral("data"), QStringLiteral("memory"), QStringLiteral("utilities"),
+          QStringLiteral("sandbox")};
 }
 
 QString BuiltinTools::groupOf(const QString &qualifiedName)
@@ -342,6 +346,7 @@ QString BuiltinTools::call(const QString &qualifiedName, const QJsonObject &argu
   if (tool == QLatin1String("lazy__sqlite_query")) return callSqliteQuery(arguments, ok);
   if (tool == QLatin1String("lazy__memory_search")) return callMemorySearch(arguments, userId, ok);
   if (tool == QLatin1String("lazy__remember")) return callRemember(arguments, userId, ok);
+  if (tool == QLatin1String("lazy__sandbox_run")) return callSandboxRun(arguments, userId, ok);
   return fail(QStringLiteral("unknown built-in tool: %1").arg(tool));
 }
 
@@ -629,6 +634,31 @@ QString BuiltinTools::callRemember(const QJsonObject &args, const QString &userI
   if (fact.isEmpty()) { if (ok) *ok = false; return QStringLiteral("fact is required"); }
   storage_->rememberFact(userId, fact);
   return QStringLiteral("remembered: %1").arg(fact.left(500));
+}
+
+QString BuiltinTools::callSandboxRun(const QJsonObject &args, const QString &userId, bool *ok)
+{
+  const QString code = args.value(QStringLiteral("code")).toString();
+  if (code.trimmed().isEmpty()) {
+    if (ok) *ok = false;
+    return QStringLiteral("code is required");
+  }
+  if (code.size() > 200000) {
+    if (ok) *ok = false;
+    return QStringLiteral("code is too large");
+  }
+  const int timeout = qBound(1, args.value(QStringLiteral("timeout")).toInt(30), 120);
+  const SandboxResult result = DockerSandbox::runPython(userId, code, timeout);
+  QStringList lines;
+  lines << QStringLiteral("Exit code: %1").arg(result.exitCode);
+  if (!result.error.isEmpty()) lines << QStringLiteral("Sandbox error: ") + result.error;
+  if (!result.output.isEmpty()) lines << result.output;
+  else if (result.error.isEmpty()) lines << QStringLiteral("(no output)");
+  if (!result.files.isEmpty()) {
+    lines << QStringLiteral("Workspace files:") << result.files.join(QStringLiteral("\n"));
+  }
+  if (ok) *ok = result.ok;
+  return lines.join(QLatin1Char('\n'));
 }
 
 } // namespace lcweb

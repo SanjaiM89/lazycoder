@@ -15,6 +15,7 @@ class QTextEdit;
 class QHBoxLayout;
 class QLineEdit;
 class QListWidget;
+class QPlainTextEdit;
 class QPushButton;
 class QSlider;
 class QSpinBox;
@@ -29,7 +30,8 @@ class ThemePicker;
 class SettingsDialog : public QWidget {
   Q_OBJECT
 public:
-  SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent = nullptr);
+  SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent = nullptr,
+                 const QString &workspaceRoot = QString());
 
   void applyTo(AppSettings *settings) const;
   QString apiKey() const;
@@ -43,6 +45,7 @@ signals:
   void resetRequested();
   void testConnectionRequested(const QString &baseUrl, const QString &apiKey);
   void signOutRequested();
+  void rolesChanged();
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -58,13 +61,22 @@ private:
   QWidget *buildPermissionsPage();
   QWidget *buildSecretsPage();
   QWidget *buildMcpPage();
+  QWidget *buildAgentsPage();
   QWidget *buildAccountPage();
   QWidget *buildAboutPage();
   void refreshSecretsRows();
+  void refreshRoles();
   void updateKeyState();
 
   AppSettings draft_;
   QString apiKey_;
+  QString workspaceRoot_;
+  QListWidget *rolesList_ = nullptr;
+  QPlainTextEdit *roleEditor_ = nullptr;
+  QLabel *rolePathLabel_ = nullptr;
+  QPushButton *roleSave_ = nullptr;
+  QPushButton *roleDelete_ = nullptr;
+  QString currentRolePath_;
   QWidget *card_ = nullptr;
   QListWidget *nav_ = nullptr;
   QStackedWidget *stack_ = nullptr;
@@ -96,10 +108,15 @@ private:
   SwitchButton *sandbox_ = nullptr;
   SwitchButton *acpHost_ = nullptr;
   SwitchButton *subagents_ = nullptr;
+  SwitchButton *swarmEnabled_ = nullptr;
   SwitchButton *enableTools_ = nullptr;
   QSpinBox *maxToolRounds_ = nullptr;
   QSpinBox *maxGoalRounds_ = nullptr;
   QSpinBox *subagentDepth_ = nullptr;
+  QSpinBox *swarmConcurrent_ = nullptr;
+  QSpinBox *swarmDepth_ = nullptr;
+  QSpinBox *swarmBudget_ = nullptr;
+  QSpinBox *swarmTimeout_ = nullptr;
   QSpinBox *goalBlockedAfter_ = nullptr;
   SwitchButton *notifications_ = nullptr;
   // Secrets tab state (settings.js secretDraft semantics).

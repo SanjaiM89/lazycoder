@@ -119,6 +119,28 @@ browser — but configure Postgres so chats survive restarts.
 | `POST /api/documents` | JSON spec → real file |
 | `POST /api/documents/parse` | uploaded file → editable JSON |
 
+## Docker sandbox (per-user Python tasks)
+
+Each user gets their own workspace folder
+(`LAZYCODER_WEB_SANDBOX_ROOT`, default `<workspace>/sandbox/<user>`). Python
+code runs in a fresh Docker container (`docker run --rm`) that is created for
+one task and removed right after it, so no sandbox container stays around.
+Limits: no network, 512 MB memory, 1 CPU, 128 pids, read-only root, only the
+user's workspace mounted at `/workspace`. Installed: reportlab, openpyxl,
+python-docx, python-pptx, pillow, matplotlib, pandas.
+
+```bash
+docker build -t lazycoder-sandbox:latest web/sandbox   # once
+```
+
+- OpenAI-compatible endpoints: tool `lazy__sandbox_run` (Connectors group
+  "Docker sandbox").
+- OpenCode CLI: `python3` / `python` are routed into the sandbox with the
+  user's workspace as `/workspace`.
+
+Env: `LAZYCODER_SANDBOX_IMAGE` (default `lazycoder-sandbox:latest`),
+`LAZYCODER_SANDBOX_DOCKER`, `LAZYCODER_WEB_SANDBOX_ROOT`.
+
 Env: `LAZYCODER_WEB_PORT`, `LAZYCODER_WEB_PG` (conn string or
 `postgres://` URL, db `lazycoderweb`), `LAZYCODER_WEB_SQLITE`,
 `LAZYCODER_WEB_NEO4J_URL/_AUTH` (or `_USER/_PASSWORD`),

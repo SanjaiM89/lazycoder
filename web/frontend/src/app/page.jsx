@@ -74,6 +74,8 @@ export default function Page() {
   const [artifact, setArtifact] = useState(null)
   const [backendDown, setBackendDown] = useState(false)
   const [openThinking, setOpenThinking] = useState({})
+  const [openTools, setOpenTools] = useState({})
+  const [contextInfo, setContextInfo] = useState(null)
   const scrollRef = useRef(null)
   const inputRef = useRef(null)
   const abortRef = useRef(null)
@@ -170,6 +172,9 @@ export default function Page() {
     setMessages([])
     setAttachments([])
     setArtifact(null)
+    setOpenTools({})
+    setOpenThinking({})
+    setContextInfo(null)
     setInput('')
     setBusy(false)
     requestAnimationFrame(() => inputRef.current?.focus())
@@ -186,6 +191,7 @@ export default function Page() {
     setActiveId(session.id)
     setArtifact(null)
     setAttachments([])
+    setContextInfo(null)
     if (session.messages?.length) {
       setMessages(session.messages)
       return
@@ -244,7 +250,11 @@ export default function Page() {
           method: 'POST',
           body: JSON.stringify({ name: file.name, mime: file.type, sessionId: activeId || '', dataBase64 }),
         })
-        const attachment = { ...base, id: result.id, kind: result.kind || 'txt', text: result.text || '' }
+        const isImage = (result.kind || '').startsWith('image') || (file.type || '').startsWith('image/')
+        const attachment = {
+          ...base, id: result.id, kind: result.kind || 'txt', text: result.text || '',
+          previewUrl: isImage ? `data:${file.type || 'image/png'};base64,${dataBase64}` : '',
+        }
         added.push(attachment)
         // Open parsed spreadsheets/documents in the artifact editor so the
         // user can fix values/cells and download the edited file.
@@ -260,7 +270,12 @@ export default function Page() {
               table: parsed.table,
             },
           })
-        } else if (parsed?.text && (parsed.kind === 'pdf' || parsed.kind === 'docx')) {
+        } else if ((parsed?.kind === 'pptx' || parsed?.kind === 'docx') && result.id) {
+          setArtifact({
+            title: parsed.title || file.name.replace(/\.[^.]+$/, ''),
+            kind: parsed.kind, fileId: result.id, mime: result.mime || file.type || '', name: file.name, doc: null,
+          })
+        } else if (parsed?.text && parsed.kind === 'pdf') {
           setArtifact({
             title: parsed.title || file.name.replace(/\.[^.]+$/, ''),
             kind: parsed.kind,
@@ -368,6 +383,13 @@ export default function Page() {
     } else if (activeModel.provider === 'opencode' || activeModel.provider === 'antigravity') {
       headers['x-lazycoder-engine'] = activeModel.provider
       headers['x-lazycoder-model'] = activeModel.id === activeModel.provider ? '' : activeModel.id
+    } else if (activeModel.provider === 'house') {
+      // The LazyCoder house endpoint is currently unreachable (Cloudflare
+      // 530). Run the same named models through the OpenCode CLI instead, so
+      // the chat gets streaming text, thinking and tool activity.
+      headers['x-lazycoder-engine'] = 'opencode'
+      headers['x-lazycoder-model'] = activeModel.id.startsWith('opencode/')
+        ? activeModel.id : `opencode/${activeModel.id}`
     } else {
       headers['x-lazycoder-engine'] = 'local'
       headers['x-lazycoder-model'] = activeModel.id
@@ -411,6 +433,7 @@ export default function Page() {
     let assistantText = ''
     let reasoningText = ''
     let activities = []
+    let fileArtifact = null
     const render = () => setMessages([...history, {
       role: 'assistant', content: assistantText, reasoning: reasoningText, activities: [...activities],
     }])
@@ -457,12 +480,34 @@ export default function Page() {
           try { event = JSON.parse(payload) } catch { continue }
           // Tool activity events from the backend MCP loop.
           const toolEvent = event['lazycoder_event']
+          if (toolEvent === 'context') {
+            setContextInfo(event)
+            continue
+          }
           if (toolEvent === 'tool') {
-            const entry = { name: event.name || 'tool', status: event.status || 'running', output: event.output || '' }
-            const runningIndex = activities.findIndex((item) => item.name === entry.name && item.status === 'running')
-            if (runningIndex >= 0) activities[runningIndex] = entry
+            const entry = {
+              id: event.id || '', name: event.name || 'tool', status: event.status || 'running',
+              input: event.input || '', output: event.output || '',
+            }
+            const existing = entry.id
+              ? activities.findIndex((item) => item.id === entry.id)
+              : activities.findIndex((item) => item.name === entry.name && item.status === 'running')
+            if (existing >= 0) activities[existing] = { ...activities[existing], ...entry }
             else activities.push(entry)
             render()
+            continue
+          }
+          if (toolEvent === 'artifact') {
+            // A real file created in the workspace (PDF, XLSX, image…) opens in the side panel.
+            fileArtifact = {
+              title: String(event.name || 'file').replace(/\.[^.]+$/, ''),
+              kind: event.kind || 'file',
+              fileId: event.id,
+              mime: event.mime || '',
+              name: event.name || 'file',
+              doc: null,
+            }
+            setArtifact(fileArtifact)
             continue
           }
           const delta = event.choices?.[0]?.delta || {}
@@ -474,7 +519,9 @@ export default function Page() {
       render()
       const finalMessages = [...history, { role: 'assistant', content: assistantText, reasoning: reasoningText, activities }]
       const found = extractArtifacts(assistantText)
-      if (found.length) {
+      if (fileArtifact) {
+        setArtifact(fileArtifact)
+      } else if (found.length) {
         const last = found[found.length - 1]
         setArtifact({ title: last.title, kind: last.kind, doc: last.doc })
         persistArtifact(last.doc, id)
@@ -595,6 +642,11 @@ export default function Page() {
           <span className="title">{activeSession?.title || (messages.length ? messages[0]?.content?.slice(0, 60) : 'New chat')}</span>
           {activeProject && <span className="project-pill" title={activeProject.description || ''}>{activeProject.name}</span>}
           {backendDown && <span className="project-pill" title="Backend unreachable — showing cached chats">offline cache</span>}
+          {contextInfo && contextInfo.window > 0 && (
+            <span className="project-pill" title={`Estimated context ${contextInfo.tokens} of ${contextInfo.window} tokens${contextInfo.compacted ? ` — ${contextInfo.dropped} older messages auto-compacted` : ''}`}>
+              Context {Math.min(100, Math.round((contextInfo.tokens / contextInfo.window) * 100))}%{contextInfo.compacted ? ' · auto-compacted' : ''}
+            </span>
+          )}
           <span className="spacer" />
           <button type="button" className="icon-btn" aria-label="Search chats" onClick={() => setSearchOpen(true)}>⌕</button>
           <button type="button" className="icon-btn" aria-label="Export chat" disabled={!messages.length}
@@ -637,34 +689,65 @@ export default function Page() {
                           </>
                         ) : (
                           <>
-                            {message.reasoning && (
-                              <div className="thinking">
-                                <button type="button" className="thinking-head"
-                                  onClick={() => setOpenThinking((current) => ({ ...current, [index]: !current[index] }))}
-                                  aria-expanded={!!openThinking[index]}>
-                                  <span aria-hidden="true">✦</span> Thinking
-                                  <span style={{ marginLeft: 'auto' }}>{openThinking[index] ? '▾' : '▸'}</span>
-                                </button>
-                                {openThinking[index] && (
-                                  <div className="thinking-body"><Markdown text={message.reasoning} /></div>
-                                )}
-                              </div>
-                            )}
+                            {message.reasoning && (() => {
+                              const thinkingOpen = openThinking[index] ?? (busy && isLastAssistant)
+                              return (
+                                <div className="thinking">
+                                  <button type="button" className="thinking-head"
+                                    onClick={() => setOpenThinking((current) => ({ ...current, [index]: !thinkingOpen }))}
+                                    aria-expanded={thinkingOpen}>
+                                    <span aria-hidden="true">✦</span> Thinking
+                                    <span style={{ marginLeft: 'auto' }}>{thinkingOpen ? '▾' : '▸'}</span>
+                                  </button>
+                                  {thinkingOpen && (
+                                    <div className="thinking-body"><Markdown text={message.reasoning} /></div>
+                                  )}
+                                </div>
+                              )
+                            })()}
                             {message.activities?.length > 0 && (
                               <div className="tool-activity">
-                                {message.activities.map((activity, ai) => (
-                                  <div key={ai} className="tool-row" title={activity.output || ''}>
-                                    <span aria-hidden="true">⌘</span>
-                                    <span className="tool-name">{activity.name}</span>
-                                    <span className={'tool-status ' + activity.status}>{activity.status}</span>
-                                  </div>
-                                ))}
+                                {message.activities.map((activity, ai) => {
+                                  const key = index + ':' + ai
+                                  const detail = [
+                                    activity.input ? '$ ' + activity.input : '',
+                                    activity.output || '',
+                                  ].filter(Boolean).join('\n')
+                                  return (
+                                    <div key={activity.id || ai} className="tool-block">
+                                      <button type="button" className="tool-row"
+                                        title={detail}
+                                        onClick={() => setOpenTools((current) => ({ ...current, [key]: !current[key] }))}
+                                        aria-expanded={!!openTools[key]}>
+                                        <span aria-hidden="true">⌘</span>
+                                        <span className="tool-name">{activity.name}</span>
+                                        {activity.input && (
+                                          <span className="tool-summary">{activity.input}</span>
+                                        )}
+                                        <span className={'tool-status ' + activity.status}>{activity.status}</span>
+                                        {detail && <span className="tool-caret">{openTools[key] ? '▾' : '▸'}</span>}
+                                      </button>
+                                      {openTools[key] && detail && (
+                                        <pre className="tool-detail">{detail}</pre>
+                                      )}
+                                    </div>
+                                  )
+                                })}
                               </div>
+                            )}
+                            {busy && isLastAssistant && !message.content && !message.reasoning
+                              && !(message.activities?.length > 0) && (
+                              <div className="working-line">Working…</div>
                             )}
                             <div className="body">
                               <Markdown text={stripArtifacts(message.content || '')} />
                               {busy && index === messages.length - 1 && <span className="streaming-cursor">▍</span>}
                             </div>
+                            {!busy && isLastAssistant && message.role === 'assistant' && (
+                              <div className="retry-row">
+                                <button type="button" className="retry-btn" onClick={retryLast}>↻ Retry</button>
+                              </div>
+                            )}
                             {artifacts.map((found, ai) => (
                               <div key={ai} className="artifact-card">
                                 <span className="artifact-card-icon" aria-hidden="true">{found.kind === 'xlsx' || found.kind === 'csv' ? '▦' : '▤'}</span>
@@ -687,9 +770,7 @@ export default function Page() {
                             {message.role === 'user' && (
                               <button type="button" className="msg-action-btn" onClick={() => editMessage(index)}>✎ Edit</button>
                             )}
-                            {message.role === 'assistant' && isLastAssistant && (
-                              <button type="button" className="msg-action-btn" onClick={retryLast}>↻ Retry</button>
-                            )}
+
                           </div>
                         )}
                       </div>

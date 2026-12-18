@@ -134,7 +134,7 @@ CliOptions parseCliOptions(const QStringList &args)
 
 QString cliVersionText()
 {
-  return QStringLiteral("lazycoder-cli %1").arg(QStringLiteral(LAZYCODER_VERSION));
+  return QStringLiteral("lazycode %1").arg(QStringLiteral(LAZYCODER_VERSION));
 }
 
 QString cliHelpText()
@@ -148,7 +148,7 @@ QString cliHelpText()
       "the OpenCode engine); Claude, OpenCode, Antigravity and custom\n"
       "OpenAI-compatible or Anthropic endpoints are supported the same way.\n"
       "\n"
-      "Usage: lazycoder-cli [options] [initial prompt]\n"
+      "Usage: lazycode [options] [initial prompt]\n"
       "\n"
       "Options:\n"
       "  -w, --workspace <path>   Project folder (default: last project or cwd)\n"

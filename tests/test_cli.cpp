@@ -14,6 +14,7 @@
 
 #include <QtTest>
 
+#include <QDateTime>
 #include <QFile>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -520,6 +521,73 @@ private slots:
     QVERIFY(!app.sideSession()->extra.value(QStringLiteral("btwContext")).isNull());
     app.closeBtw();
     QVERIFY(!app.btwOpen());
+  }
+
+  void interruptedTaskIsHintedNotAutoOpened()
+  {
+    QTemporaryDir workspace;
+    QTemporaryDir other;
+    QVERIFY(workspace.isValid() && other.isValid());
+    // A task interrupted in ANOTHER project must not leak into this launch.
+    {
+      CliOptions options;
+      options.workspace = other.path();
+      CliApp app(options);
+      QString error;
+      QVERIFY2(app.init(&error), qPrintable(error));
+      Session &session = app.store()->create(QStringLiteral("Other project task"), other.path(),
+                                             QStringLiteral("agent"), QStringLiteral("m"));
+      session.extra[QStringLiteral("resumePending")] = QJsonObject{
+          {QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch())}};
+      app.store()->save();
+    }
+    CliOptions options;
+    options.workspace = workspace.path();
+    CliApp app(options);
+    QString error;
+    QVERIFY2(app.init(&error), qPrintable(error));
+    app.recoverInterruptedTask();
+    QVERIFY(app.activeSessionId().isEmpty()); // launch is always a new chat
+    QVERIFY(app.transcript().blocks().isEmpty()); // and no hint from another project
+
+    // The same workspace's interrupted task is hinted, still without
+    // opening it or spending tokens on an automatic continue.
+    Session &local = app.store()->create(QStringLiteral("Local interrupted task"), workspace.path(),
+                                         QStringLiteral("agent"), QStringLiteral("m"));
+    local.extra[QStringLiteral("resumePending")] =
+        QJsonObject{{QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch())}};
+    app.store()->save();
+    app.recoverInterruptedTask();
+    QVERIFY(app.activeSessionId().isEmpty());
+    bool hinted = false;
+    for (const TranscriptBlock &block : app.transcript().blocks()) {
+      if (block.kind == TranscriptBlock::Kind::System
+          && block.text.contains(QStringLiteral("Interrupted task available"))) {
+        hinted = true;
+      }
+    }
+    QVERIFY(hinted);
+  }
+
+  void sessionPickerMarksInterruptedSessions()
+  {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    CliOptions options;
+    options.workspace = workspace.path();
+    CliApp app(options);
+    QString error;
+    QVERIFY2(app.init(&error), qPrintable(error));
+    Session &session = app.store()->create(QStringLiteral("Half-done task"), workspace.path(),
+                                           QStringLiteral("agent"), QStringLiteral("m"));
+    session.extra[QStringLiteral("resumePending")] = QJsonObject{};
+    QString note;
+    for (const CliPickerGroup &group : cliSessionGroups(app)) {
+      for (const CliPickerItem &item : group.items) {
+        if (item.value == session.id) note = item.note;
+      }
+    }
+    QVERIFY(note.contains(QStringLiteral("interrupted")));
   }
 
   void cliAppEndpointKeySelection()
