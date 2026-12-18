@@ -35,6 +35,7 @@ class HomeView;
 class IconButton;
 class PillButton;
 class Sidebar;
+class SwarmPanel;
 class TitleBar;
 class ToastHost;
 class PreviewPanel;
@@ -150,6 +151,8 @@ private:
   void toggleContextPanel();
   void toggleTerminal();
   void togglePreview();
+  void toggleSwarmPanel();
+  void showSwarmPanel();
   void applyPanelWidths();
   void toggleDarkTheme();
   void showShortcuts();
@@ -245,6 +248,10 @@ private:
   PillButton *goalPill_ = nullptr;
   IconButton *pinButton_ = nullptr;
   ThreadView *thread_ = nullptr;
+  // Read-only worker transcript windows (swarm subagents), keyed by session.
+  QHash<QString, QPointer<QWidget>> workerTranscriptDialogs_;
+  QHash<QString, QPointer<ThreadView>> workerTranscriptViews_;
+  void openWorkerTranscript(const QString &sessionId);
   Composer *taskComposer_ = nullptr;
   // /btw split side pane (T3 side chat): a separate archived session bound
   // to the active parent task, with its own transcript + composer. The
@@ -297,6 +304,8 @@ private:
   QLabel *goalObjective_ = nullptr;
   IconButton *goalToggle_ = nullptr;
   ContextPanel *context_ = nullptr;
+  SwarmPanel *swarmPanel_ = nullptr;
+  QString activeSwarmId_;
   DockerPanel *dockerPanel_ = nullptr;
   // Lazy panels: placeholders hold their layout slots until first use.
   class QVBoxLayout *outerLayout_ = nullptr;

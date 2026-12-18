@@ -221,14 +221,32 @@ export default function Composer({
 
         {(attachments.length > 0 || pendingSkills.length > 0) && (
           <div className="composer-chips">
-            {attachments.map((file, index) => (
-              <span key={file.id || index} className="attach-chip" title={file.text ? file.text.slice(0, 200) : file.name}>
-                <span aria-hidden="true">{file.kind === 'xlsx' || file.kind === 'csv' ? '▦' : file.kind === 'pdf' ? '▤' : '▣'}</span>
-                {file.name}
-                <button type="button" aria-label={`Remove ${file.name}`}
-                  onClick={() => onRemoveAttachment?.(index)}>✕</button>
-              </span>
-            ))}
+            {attachments.map((file, index) => {
+              const isImage = file.kind === 'image' || (file.mime || '').startsWith('image/')
+              if (isImage) {
+                return (
+                  <span key={file.id || index} className="attach-image" title={file.name}>
+                    <span className="attach-image-frame">
+                      {file.previewUrl
+                        ? <img src={file.previewUrl} alt={file.name} />
+                        : <span className="attach-image-fallback" aria-hidden="true">▣</span>}
+                      <button type="button" className="attach-image-remove"
+                        aria-label={`Remove ${file.name}`}
+                        onClick={() => onRemoveAttachment?.(index)}>✕</button>
+                    </span>
+                    <span className="attach-image-name">{file.name}</span>
+                  </span>
+                )
+              }
+              return (
+                <span key={file.id || index} className="attach-chip" title={file.text ? file.text.slice(0, 200) : file.name}>
+                  <span aria-hidden="true">{file.kind === 'xlsx' || file.kind === 'csv' ? '▦' : file.kind === 'pdf' ? '▤' : '▣'}</span>
+                  {file.name}
+                  <button type="button" aria-label={`Remove ${file.name}`}
+                    onClick={() => onRemoveAttachment?.(index)}>✕</button>
+                </span>
+              )
+            })}
             {pendingSkills.map((name) => (
               <span key={name} className="attach-chip skill-chip">
                 ✦ {name}

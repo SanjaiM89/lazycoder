@@ -8,7 +8,11 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QAbstractButton>
+#include <QDir>
+#include <QFile>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QPlainTextEdit>
 #include <QSlider>
 
 using namespace lazycoder;
@@ -108,6 +112,37 @@ private slots:
         QStringLiteral("s1"), &token));
     QVERIFY(!parseLoopbackAuthCallback(
         QUrl(QStringLiteral("http://127.0.0.1:54321/auth/callback?other=1")), QString(), &token));
+  }
+
+  void agentsTabListsAndEditsProjectRoles()
+  {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    const QString directory = QDir(workspace.path()).filePath(QStringLiteral(".lazycoder/agents"));
+    QVERIFY(QDir().mkpath(directory));
+    QFile role(QDir(directory).filePath(QStringLiteral("myrole.md")));
+    QVERIFY(role.open(QIODevice::WriteOnly | QIODevice::Text));
+    role.write("---\nname: myrole\ndescription: project role\n---\nDo the thing.\n");
+    role.close();
+
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString(), nullptr, workspace.path());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("agents"));
+    QCoreApplication::processEvents();
+
+    bool sawRole = false;
+    for (QListWidget *list : dialog.findChildren<QListWidget *>()) {
+      for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->text().contains(QStringLiteral("myrole"))) sawRole = true;
+      }
+    }
+    QVERIFY(sawRole);
+    auto *editor = dialog.findChild<QPlainTextEdit *>();
+    QVERIFY(editor);
+    QVERIFY(editor->toPlainText().contains(QStringLiteral("name: myrole")));
   }
 
   void modelsTabHasEngineCardsAndTest()

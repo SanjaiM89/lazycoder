@@ -1,6 +1,7 @@
 #include "agent/tools.h"
 
 #include "agent/backgroundprocess.h"
+#include "agent/swarm.h"
 #include "platform/docker.h"
 #include "platform/sandbox.h"
 
@@ -214,6 +215,26 @@ QString diagnosticsSuffix(const QString &diagnostics, const QString &relativePat
 {
   if (diagnostics.isEmpty()) return {};
   return QStringLiteral("\n[diagnostics for %1]\n%2").arg(relativePath, diagnostics);
+}
+
+QString canonicalWritePath(const QString &path)
+{
+  const QString canonical = QFileInfo(path).canonicalFilePath();
+  if (!canonical.isEmpty()) return canonical;
+  const QString parent = QFileInfo(QFileInfo(path).absolutePath()).canonicalFilePath();
+  return parent.isEmpty() ? QDir::cleanPath(path)
+                          : QDir(parent).filePath(QFileInfo(path).fileName());
+}
+
+// Shared-workspace swarm workers may only write the files they declared (and
+// locked) at spawn time. Empty list = ordinary agent or isolated workspace.
+ToolResult swarmWriteGuard(const ToolContext &context, const QString &path)
+{
+  if (context.allowedWritePaths.isEmpty()) return {};
+  if (context.allowedWritePaths.contains(canonicalWritePath(path))) return {};
+  return ToolResult{false,
+                    QStringLiteral("Path is outside this worker's declared write set: %1").arg(path),
+                    {}};
 }
 
 // Empty ToolResult (ok) = mutation may proceed.
@@ -615,6 +636,9 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("preview_close"),
       QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
       QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("task"),
+      QStringLiteral("spawn_agent"), QStringLiteral("wait_agents"), QStringLiteral("list_agents"),
+      QStringLiteral("cancel_agent"), QStringLiteral("swarm_board"), QStringLiteral("message_agent"),
+      QStringLiteral("review_agent"),
       QStringLiteral("schedule_wakeup"), QStringLiteral("cancel_wakeup"), QStringLiteral("question"),
       QStringLiteral("todo_write"), QStringLiteral("exit_plan"), QStringLiteral("skill"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
@@ -816,6 +840,158 @@ ToolSchema ToolRegistry::skillSchema()
       objectSchema({{QStringLiteral("name"),
                      stringProp(QStringLiteral("Skill name, exactly as listed in the system prompt"))}},
                    QJsonArray{QStringLiteral("name")})};
+}
+
+ToolSchema ToolRegistry::spawnAgentSchema(const QStringList &roles)
+{
+  QJsonObject roleSchema{{QStringLiteral("type"), QStringLiteral("string")},
+                         {QStringLiteral("description"),
+                          QStringLiteral("Worker role from the swarm role registry")}};
+  if (!roles.isEmpty()) {
+    QJsonArray names;
+    for (const QString &role : roles) names.append(role);
+    roleSchema[QStringLiteral("enum")] = names;
+  }
+  return ToolSchema{
+      QStringLiteral("spawn_agent"),
+      QStringLiteral(
+          "Delegate an independent, self-contained subtask to a worker agent with its own context "
+          "window, role prompt and tool allow-list. Workers do not see this conversation: include "
+          "all needed facts, paths, constraints and the exact output format. Launch independent "
+          "workers in the same turn so they run in parallel. Use for context isolation, parallel "
+          "research/analysis, or independent review - not for small, sequential or tightly coupled "
+          "work. Foreground (default) returns the worker's compact result; background returns an "
+          "agent id and delivers the result later. Never let two workers edit the same files."),
+      objectSchema({{QStringLiteral("role"), roleSchema},
+                    {QStringLiteral("label"),
+                     stringProp(QStringLiteral("Short (3-5 words) UI title for the worker"))},
+                    {QStringLiteral("task"),
+                     stringProp(QStringLiteral("The complete, self-contained task for the worker"))},
+                    {QStringLiteral("workspace"),
+                     QJsonObject{
+                         {QStringLiteral("type"), QStringLiteral("string")},
+                         {QStringLiteral("enum"),
+                          QJsonArray{QStringLiteral("shared"), QStringLiteral("git_worktree"),
+                                     QStringLiteral("temp_copy")}},
+                         {QStringLiteral("description"),
+                          QStringLiteral("shared (default) = same directory, read-only unless write paths "
+                                         "are declared; git_worktree = isolated branch/worktree for parallel "
+                                         "edits; temp_copy = isolated copy for non-git projects")}}},
+                    {QStringLiteral("write_paths"),
+                     QJsonObject{
+                         {QStringLiteral("type"), QStringLiteral("array")},
+                         {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                         {QStringLiteral("description"),
+                          QStringLiteral("Shared workspace only: workspace-relative files this worker will "
+                                         "write. Required for a writing worker; must be disjoint from live "
+                                         "workers.")}}},
+                    {QStringLiteral("result_schema"),
+                     QJsonObject{
+                         {QStringLiteral("type"), QStringLiteral("object")},
+                         {QStringLiteral("description"),
+                          QStringLiteral("Optional JSON-schema subset (type, required, properties, items, "
+                                         "enum) the worker's final answer must match. One corrective "
+                                         "retry is made when validation fails.")}}},
+                    {QStringLiteral("background"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                 {QStringLiteral("description"),
+                                  QStringLiteral("True: return immediately with an agent id and deliver the "
+                                                 "result later; false (default): wait for the result")}}}},
+                   QJsonArray{QStringLiteral("role"), QStringLiteral("task")})};
+}
+
+ToolSchema ToolRegistry::waitAgentsSchema()
+{
+  return ToolSchema{
+      QStringLiteral("wait_agents"),
+      QStringLiteral("Wait for background swarm workers to finish and return their results. Use only "
+                     "for agents you started with background=true; foreground spawns already return "
+                     "their result."),
+      objectSchema({{QStringLiteral("agent_ids"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                 {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                                 {QStringLiteral("description"), QStringLiteral("Agent ids to wait for; omit to wait for every background worker of this task")}}},
+                    {QStringLiteral("timeout_s"),
+                     QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                 {QStringLiteral("description"), QStringLiteral("Optional timeout in seconds")}}}},
+                   QJsonArray{})};
+}
+
+ToolSchema ToolRegistry::listAgentsSchema()
+{
+  return ToolSchema{
+      QStringLiteral("list_agents"),
+      QStringLiteral("List this task's swarm workers with their role, state, elapsed time, token "
+                     "usage and current action. Does not wait."),
+      objectSchema({}, QJsonArray{})};
+}
+
+ToolSchema ToolRegistry::cancelAgentSchema()
+{
+  return ToolSchema{
+      QStringLiteral("cancel_agent"),
+      QStringLiteral("Cancel one running or queued swarm worker by agent id. Its partial result is "
+                     "returned to the waiting tool call."),
+      objectSchema({{QStringLiteral("agent_id"),
+                     stringProp(QStringLiteral("Agent id returned by spawn_agent"))}},
+                   QJsonArray{QStringLiteral("agent_id")})};
+}
+
+ToolSchema ToolRegistry::swarmBoardSchema()
+{
+  return ToolSchema{
+      QStringLiteral("swarm_board"),
+      QStringLiteral(
+          "Shared task board for this swarm. Use it to coordinate independent workers: list the "
+          "board, add a task, atomically claim one, update your task, or read your peer inbox. "
+          "Claims are compare-and-set: a task already owned by another worker cannot be claimed."),
+      objectSchema(
+          {{QStringLiteral("action"),
+            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                        {QStringLiteral("enum"),
+                         QJsonArray{QStringLiteral("list"), QStringLiteral("add"),
+                                    QStringLiteral("claim"), QStringLiteral("update"),
+                                    QStringLiteral("inbox")}}}},
+           {QStringLiteral("task_id"), stringProp(QStringLiteral("Task id for claim/update"))},
+           {QStringLiteral("title"), stringProp(QStringLiteral("Task title for add"))},
+           {QStringLiteral("note"), stringProp(QStringLiteral("Note for add/update"))},
+           {QStringLiteral("status"),
+            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                        {QStringLiteral("enum"),
+                         QJsonArray{QStringLiteral("todo"), QStringLiteral("claimed"),
+                                    QStringLiteral("done"), QStringLiteral("blocked")}}}}},
+          QJsonArray{QStringLiteral("action")})};
+}
+
+ToolSchema ToolRegistry::messageAgentSchema()
+{
+  return ToolSchema{
+      QStringLiteral("message_agent"),
+      QStringLiteral(
+          "Send a short message to another worker in this swarm (peer coordination). The message "
+          "is delivered into the target's running turn when possible and is always stored in its "
+          "mailbox (read it with swarm_board action=inbox). Use sparingly: do not duplicate work or "
+          "send secrets."),
+      objectSchema({{QStringLiteral("agent_id"),
+                     stringProp(QStringLiteral("Target agent id (w-...)"))},
+                    {QStringLiteral("message"),
+                     stringProp(QStringLiteral("Short, self-contained message"))}},
+                   QJsonArray{QStringLiteral("agent_id"), QStringLiteral("message")})};
+}
+
+ToolSchema ToolRegistry::reviewAgentSchema()
+{
+  return ToolSchema{
+      QStringLiteral("review_agent"),
+      QStringLiteral(
+          "Have an independent reviewer (read-only role) inspect a finished worker's result, diff "
+          "and workspace. Use after an implementer or researcher finishes when correctness matters. "
+          "Returns the review as the tool result."),
+      objectSchema({{QStringLiteral("agent_id"),
+                     stringProp(QStringLiteral("Finished worker id to review"))},
+                    {QStringLiteral("focus"),
+                     stringProp(QStringLiteral("Optional area to focus the review on"))}},
+                   QJsonArray{QStringLiteral("agent_id")})};
 }
 
 ToolSchema ToolRegistry::taskSchema()
@@ -1039,6 +1215,10 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
     // Safety net: AgentLoop intercepts task before the registry; reaching
     // here means no loop is driving this call (direct registry use).
     return ToolResult{false, QStringLiteral("Subagent delegation is unavailable in this runtime."), {}};
+  }
+  if (isSwarmToolName(name)) {
+    // Safety net: AgentLoop intercepts the swarm tools.
+    return ToolResult{false, QStringLiteral("Agent swarm tools are unavailable in this runtime."), {}};
   }
   if (name == QStringLiteral("question")) {
     // Safety net: AgentLoop/bridge intercept question before the registry.
@@ -1448,6 +1628,7 @@ ToolResult ToolRegistry::writeFile(const QJsonObject &arguments) const
   if (QFileInfo(path).isSymLink()) {
     return ToolResult{false, QStringLiteral("Refusing to write through a symlink"), {}};
   }
+  if (const ToolResult guard = swarmWriteGuard(context_, path); !guard.ok) return guard;
   if (const ToolResult guard = fsGuardCheck(context_, path); !guard.ok) return guard;
   const QString content = arguments.value(QStringLiteral("content")).toString();
   if (content.toUtf8().size() > kMaxFileBytes) {
@@ -1629,6 +1810,7 @@ ToolResult ToolRegistry::editFile(const QJsonObject &arguments) const
   if (QFileInfo(path).isSymLink()) {
     return ToolResult{false, QStringLiteral("Refusing to write through a symlink"), {}};
   }
+  if (const ToolResult guard = swarmWriteGuard(context_, path); !guard.ok) return guard;
   if (const ToolResult guard = fsGuardCheck(context_, path); !guard.ok) return guard;
   const QString oldString = arguments.value(QStringLiteral("old_string")).toString();
   const QString newString = arguments.value(QStringLiteral("new_string")).toString();

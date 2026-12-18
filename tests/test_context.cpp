@@ -203,6 +203,35 @@ private slots:
     QVERIFY(transcript.contains(QStringLiteral("Tool error")));
   }
 
+  void btwSnapshotIncludesToolsAndLiveTail()
+  {
+    QCOMPARE(btwContextSnapshot({}), QStringLiteral("(no conversation yet)"));
+    QVector<Message> messages(2);
+    messages[0].role = QStringLiteral("user");
+    messages[0].content = QStringLiteral("write the parser");
+    messages[1].role = QStringLiteral("assistant");
+    ToolCall call;
+    call.id = QStringLiteral("t1");
+    call.name = QStringLiteral("write_file");
+    call.input = QJsonObject{{QStringLiteral("path"), QStringLiteral("parser.cpp")},
+                             {QStringLiteral("content"), QStringLiteral("int main() {}")}};
+    call.output = QStringLiteral("wrote parser.cpp");
+    call.status = QStringLiteral("done");
+    messages[1].toolCalls.append(call);
+
+    const QString snapshot = btwContextSnapshot(messages, QStringLiteral("next I will compile"));
+    QVERIFY(snapshot.contains(QStringLiteral("write the parser")));
+    QVERIFY(snapshot.contains(QStringLiteral("write_file")));
+    QVERIFY(snapshot.contains(QStringLiteral("wrote parser.cpp")));
+    QVERIFY(snapshot.contains(QStringLiteral("Assistant (in progress): next I will compile")));
+
+    // The cap keeps the newest context (tail), not the oldest.
+    const QString capped = btwContextSnapshot(messages, QString(20000, QLatin1Char('a')), 10, 400);
+    QVERIFY(capped.size() <= 400);
+    QVERIFY(capped.endsWith(QStringLiteral("aaaa")));
+    QVERIFY(capped.startsWith(QStringLiteral("…(earlier context trimmed)")));
+  }
+
   void secretsRedactedFromTranscriptAndFacts()
   {
     QCOMPARE(redactSecrets(QStringLiteral("API_KEY=sk-live-12345678")),

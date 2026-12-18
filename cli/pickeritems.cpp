@@ -151,11 +151,20 @@ QVector<CliPickerGroup> cliSessionGroups(const CliApp &app)
   for (const Session *session : app.workspaceSessions()) {
     CliPickerItem item;
     item.label = session->title.isEmpty() ? QStringLiteral("(untitled)") : session->title;
+    // What is happening in each session right now: a live turn, or a turn
+    // left hanging by a dead process (the crash-resume marker).
+    QStringList state;
+    if (app.agentLoop() && app.agentLoop()->isRunning(session->id))
+      state.append(QStringLiteral("● running"));
+    if (session->extra.contains(QStringLiteral("resumePending")))
+      state.append(QStringLiteral("⏸ interrupted"));
+    if (session->id == app.activeSessionId()) state.append(QStringLiteral("active"));
     const QDateTime updated = QDateTime::fromMSecsSinceEpoch(session->updatedAt);
-    item.note = QStringLiteral("%1 · %2 · %3 msg")
-                    .arg(app.sessionModelDisplay(*session),
-                         updated.toString(QStringLiteral("yyyy-MM-dd HH:mm")))
-                    .arg(session->messages.size());
+    item.note = (state.isEmpty() ? QString() : state.join(QStringLiteral(" · ")) + QStringLiteral(" · "))
+        + QStringLiteral("%1 · %2 · %3 msg")
+              .arg(app.sessionModelDisplay(*session),
+                   updated.toString(QStringLiteral("yyyy-MM-dd HH:mm")))
+              .arg(session->messages.size());
     item.current = session->id == app.activeSessionId();
     item.value = session->id;
     group.items.append(item);
