@@ -13,6 +13,8 @@
 
 #include <zlib.h>
 
+#include <algorithm>
+
 namespace lcweb {
 
 namespace {
@@ -320,6 +322,81 @@ QString sectionsText(const QJsonObject &document, const QString &headingPrefix)
 
 // --- parsing (uploaded file -> editable JSON) -----------------------------------------
 
+struct PackageRels {
+  QHash<QString, QString> targets; // relationship id -> target
+  QHash<QString, QString> types;   // relationship id -> relationship type
+};
+
+QString relsPathFor(const QString &part)
+{
+  const int slash = part.lastIndexOf(QLatin1Char('/'));
+  if (slash < 0) return QStringLiteral("_rels/") + part + QStringLiteral(".rels");
+  return part.left(slash + 1) + QStringLiteral("_rels/") + part.mid(slash + 1) + QStringLiteral(".rels");
+}
+
+QString resolvePart(const QString &sourcePart, const QString &target)
+{
+  if (target.startsWith(QLatin1Char('/'))) return target.mid(1);
+  QStringList parts = sourcePart.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+  if (!parts.isEmpty()) parts.removeLast();
+  for (const QString &segment : target.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+    if (segment == QLatin1String(".")) continue;
+    if (segment == QLatin1String("..")) { if (!parts.isEmpty()) parts.removeLast(); }
+    else parts << segment;
+  }
+  return parts.join(QLatin1Char('/'));
+}
+
+PackageRels readPackageRels(const QHash<QString, QByteArray> &entries, const QString &part)
+{
+  PackageRels rels;
+  const QString path = relsPathFor(part);
+  if (!entries.contains(path)) return rels;
+  QXmlStreamReader reader(entries.value(path));
+  while (!reader.atEnd()) {
+    if (reader.readNext() == QXmlStreamReader::StartElement
+        && reader.name() == QLatin1String("Relationship")) {
+      const QString id = reader.attributes().value(QStringLiteral("Id")).toString();
+      const QString target = reader.attributes().value(QStringLiteral("Target")).toString();
+      const QString type = reader.attributes().value(QStringLiteral("Type")).toString();
+      if (!id.isEmpty() && !target.isEmpty()) {
+        rels.targets.insert(id, target);
+        rels.types.insert(id, type);
+      }
+    }
+  }
+  return rels;
+}
+
+QString relTargetForType(const PackageRels &rels, const QString &typeSuffix)
+{
+  for (auto it = rels.types.constBegin(); it != rels.types.constEnd(); ++it)
+    if (it.value().endsWith(typeSuffix)) return rels.targets.value(it.key());
+  return QString();
+}
+
+QString mediaMime(const QString &path)
+{
+  const QString lower = path.toLower();
+  if (lower.endsWith(QLatin1String(".png"))) return QStringLiteral("image/png");
+  if (lower.endsWith(QLatin1String(".jpg")) || lower.endsWith(QLatin1String(".jpeg"))) return QStringLiteral("image/jpeg");
+  if (lower.endsWith(QLatin1String(".gif"))) return QStringLiteral("image/gif");
+  if (lower.endsWith(QLatin1String(".bmp"))) return QStringLiteral("image/bmp");
+  if (lower.endsWith(QLatin1String(".webp"))) return QStringLiteral("image/webp");
+  if (lower.endsWith(QLatin1String(".svg"))) return QStringLiteral("image/svg+xml");
+  return QString();
+}
+
+QString mediaDataUrl(const QHash<QString, QByteArray> &entries, const QString &path)
+{
+  if (!entries.contains(path)) return QString();
+  const QString mime = mediaMime(path);
+  if (mime.isEmpty()) return QString();
+  const QByteArray bytes = entries.value(path);
+  if (bytes.isEmpty() || bytes.size() > 5 * 1024 * 1024) return QString();
+  return QStringLiteral("data:%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()));
+}
+
 QJsonArray parseCsvRows(const QString &text)
 {
   QJsonArray rows;
@@ -457,14 +534,34 @@ QJsonObject parseXlsx(const QByteArray &bytes)
   }
   const QJsonArray shared = entries.contains(QStringLiteral("xl/sharedStrings.xml"))
       ? sharedStrings(entries.value(QStringLiteral("xl/sharedStrings.xml"))) : QJsonArray();
+  // Real sheet names from workbook.xml + its relationships.
+  QHash<QString, QString> sheetNamesByPath;
+  if (entries.contains(QStringLiteral("xl/workbook.xml"))) {
+    const PackageRels workbookRels = readPackageRels(entries, QStringLiteral("xl/workbook.xml"));
+    QXmlStreamReader reader(entries.value(QStringLiteral("xl/workbook.xml")));
+    while (!reader.atEnd()) {
+      if (reader.readNext() == QXmlStreamReader::StartElement
+          && reader.name() == QLatin1String("sheet")) {
+        const QString name = reader.attributes().value(QStringLiteral("name")).toString();
+        QString rid = reader.attributes().value(QStringLiteral("r:id")).toString();
+        if (rid.isEmpty()) rid = reader.attributes().value(QStringLiteral("id")).toString();
+        const QString target = workbookRels.targets.value(rid);
+        if (!name.isEmpty() && !target.isEmpty())
+          sheetNamesByPath.insert(resolvePart(QStringLiteral("xl/workbook.xml"), target), name);
+      }
+    }
+  }
   QStringList sheetPaths;
   for (const QString &key : entries.keys())
     if (key.startsWith(QStringLiteral("xl/worksheets/sheet")) && key.endsWith(QStringLiteral(".xml")))
       sheetPaths << key;
   sheetPaths.sort();
   QJsonArray sheets;
-  for (int i = 0; i < sheetPaths.size(); ++i)
-    sheets.append(parseXlsxSheet(entries.value(sheetPaths.at(i)), shared, QStringLiteral("Sheet%1").arg(i + 1)));
+  for (int i = 0; i < sheetPaths.size(); ++i) {
+    const QString path = sheetPaths.at(i);
+    const QString name = sheetNamesByPath.value(path, QStringLiteral("Sheet%1").arg(i + 1));
+    sheets.append(parseXlsxSheet(entries.value(path), shared, name));
+  }
   result[QStringLiteral("sheets")] = sheets;
   if (!sheets.isEmpty()) {
     result[QStringLiteral("table")] = sheets.first().toObject();
@@ -800,6 +897,503 @@ QString extractDocxText(const QByteArray &bytes)
   return text.trimmed();
 }
 
+// ---- DOCX: styled paragraphs, runs, tables and pictures ---------------------
+QString xmlAttr(const QXmlStreamReader &reader, const QString &name)
+{
+  const auto attrs = reader.attributes();
+  const QString direct = attrs.value(name).toString();
+  if (!direct.isEmpty()) return direct;
+  for (const QXmlStreamAttribute &attribute : attrs)
+    if (attribute.name() == name) return attribute.value().toString();
+  return QString();
+}
+
+void parseDocxParagraph(QXmlStreamReader &reader, const PackageRels &rels,
+                        const QHash<QString, QByteArray> &entries,
+                        QJsonArray *blocks, QStringList *textLines)
+{
+  QJsonArray runs;
+  QStringList images;
+  QString paragraphText, style, align;
+  bool inParagraphProps = false;
+  bool inRun = false;
+  bool inRunProps = false;
+  QString runText, runColor;
+  bool runBold = false, runItalic = false, runUnderline = false;
+  double runSize = 0;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("pPr")) inParagraphProps = true;
+      else if (inParagraphProps && name == QLatin1String("pStyle"))
+        style = xmlAttr(reader, QStringLiteral("val"));
+      else if (inParagraphProps && name == QLatin1String("jc"))
+        align = xmlAttr(reader, QStringLiteral("val"));
+      else if (inParagraphProps && name == QLatin1String("outlineLvl")) {
+        if (style.isEmpty()) style = QStringLiteral("Heading%1").arg(
+            xmlAttr(reader, QStringLiteral("val")).toInt() + 1);
+      } else if (name == QLatin1String("r")) {
+        inRun = true;
+        runText.clear(); runColor.clear();
+        runBold = runItalic = runUnderline = false; runSize = 0;
+      } else if (inRun && name == QLatin1String("rPr")) inRunProps = true;
+      else if (inRunProps && inRun && name == QLatin1String("b")) {
+        const QString v = xmlAttr(reader, QStringLiteral("val"));
+        runBold = v.isEmpty() || v == QLatin1String("1") || v == QLatin1String("true");
+      } else if (inRunProps && inRun && name == QLatin1String("i")) {
+        const QString v = xmlAttr(reader, QStringLiteral("val"));
+        runItalic = v.isEmpty() || v == QLatin1String("1") || v == QLatin1String("true");
+      } else if (inRunProps && inRun && name == QLatin1String("u")) {
+        const QString v = xmlAttr(reader, QStringLiteral("val"));
+        runUnderline = v != QLatin1String("none") && v != QLatin1String("0");
+      } else if (inRunProps && inRun && name == QLatin1String("sz")) {
+        runSize = xmlAttr(reader, QStringLiteral("val")).toDouble() / 2.0;
+      } else if (inRunProps && inRun && name == QLatin1String("color")) {
+        runColor = xmlAttr(reader, QStringLiteral("val"));
+      } else if (inRun && !inRunProps && name == QLatin1String("t")) {
+        const QString text = reader.readElementText();
+        runText += text; paragraphText += text;
+      } else if (inRun && !inRunProps && name == QLatin1String("br")) {
+        runText += QLatin1Char('\n'); paragraphText += QLatin1Char('\n');
+      } else if (inRun && !inRunProps && name == QLatin1String("tab")) {
+        runText += QLatin1Char('\t'); paragraphText += QLatin1Char('\t');
+      } else if (inRun && name == QLatin1String("blip")) {
+        const QString embed = xmlAttr(reader, QStringLiteral("embed"));
+        if (!embed.isEmpty()) images << embed;
+      }
+    } else if (token == QXmlStreamReader::EndElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("pPr")) inParagraphProps = false;
+      else if (name == QLatin1String("rPr")) inRunProps = false;
+      else if (name == QLatin1String("r") && inRun) {
+        if (!runText.isEmpty()) {
+          QJsonObject run{{QStringLiteral("text"), runText}};
+          if (runBold) run[QStringLiteral("bold")] = true;
+          if (runItalic) run[QStringLiteral("italic")] = true;
+          if (runUnderline) run[QStringLiteral("underline")] = true;
+          if (runSize > 0) run[QStringLiteral("size")] = runSize;
+          if (!runColor.isEmpty()) run[QStringLiteral("color")] = runColor;
+          runs.append(run);
+        }
+        inRun = false;
+      } else if (name == QLatin1String("p")) {
+        break;
+      }
+    }
+  }
+  if (!paragraphText.trimmed().isEmpty() || !runs.isEmpty()) {
+    QJsonObject block{{QStringLiteral("type"), QStringLiteral("paragraph")},
+                      {QStringLiteral("runs"), runs},
+                      {QStringLiteral("text"), paragraphText}};
+    if (!style.isEmpty()) block[QStringLiteral("style")] = style;
+    if (!align.isEmpty()) block[QStringLiteral("align")] = align;
+    blocks->append(block);
+    if (!paragraphText.trimmed().isEmpty()) textLines->append(paragraphText.trimmed());
+  }
+  for (const QString &embed : images) {
+    const QString target = rels.targets.value(embed);
+    if (target.isEmpty()) continue;
+    const QString src = mediaDataUrl(entries, resolvePart(QStringLiteral("word/document.xml"), target));
+    if (!src.isEmpty())
+      blocks->append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                 {QStringLiteral("src"), src}});
+  }
+}
+
+QJsonObject parseDocxTable(QXmlStreamReader &reader)
+{
+  QJsonArray rows;
+  QJsonArray row;
+  QString cellText;
+  bool inCell = false;
+  bool inParagraphProps = false;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("tr")) row = QJsonArray();
+      else if (name == QLatin1String("tc")) { cellText.clear(); inCell = true; }
+      else if (inCell && name == QLatin1String("pPr")) inParagraphProps = true;
+      else if (inCell && !inParagraphProps && name == QLatin1String("t"))
+        cellText += reader.readElementText();
+      else if (inCell && !inParagraphProps && name == QLatin1String("br")) cellText += QLatin1Char('\n');
+      else if (inCell && !inParagraphProps && name == QLatin1String("tab")) cellText += QLatin1Char('\t');
+    } else if (token == QXmlStreamReader::EndElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("pPr")) inParagraphProps = false;
+      else if (name == QLatin1String("p") && inCell) {
+        if (!cellText.isEmpty() && !cellText.endsWith(QLatin1Char('\n'))) cellText += QLatin1Char('\n');
+      } else if (name == QLatin1String("tc")) {
+        row.append(cellText.trimmed());
+        cellText.clear(); inCell = false;
+      } else if (name == QLatin1String("tr")) {
+        if (!row.isEmpty()) rows.append(row);
+      } else if (name == QLatin1String("tbl")) {
+        break;
+      }
+    }
+  }
+  return QJsonObject{{QStringLiteral("type"), QStringLiteral("table")},
+                     {QStringLiteral("rows"), rows}};
+}
+
+QJsonObject parseDocx(const QByteArray &bytes, const QHash<QString, QByteArray> &entries)
+{
+  Q_UNUSED(bytes);
+  QJsonObject result;
+  result[QStringLiteral("kind")] = QStringLiteral("docx");
+  const PackageRels rels = readPackageRels(entries, QStringLiteral("word/document.xml"));
+  QXmlStreamReader reader(entries.value(QStringLiteral("word/document.xml")));
+  QJsonArray blocks;
+  QStringList textLines;
+  bool inBody = false;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token != QXmlStreamReader::StartElement) continue;
+    const QString name = reader.name().toString();
+    if (name == QLatin1String("body")) inBody = true;
+    else if (inBody && name == QLatin1String("p"))
+      parseDocxParagraph(reader, rels, entries, &blocks, &textLines);
+    else if (inBody && name == QLatin1String("tbl")) {
+      const QJsonObject table = parseDocxTable(reader);
+      if (!table.value(QStringLiteral("rows")).toArray().isEmpty()) {
+        blocks.append(table);
+        for (const QJsonValue &row : table.value(QStringLiteral("rows")).toArray())
+          for (const QJsonValue &cellValue : row.toArray())
+            if (!cellValue.toString().trimmed().isEmpty()) textLines << cellValue.toString().trimmed();
+      }
+    }
+  }
+  result[QStringLiteral("blocks")] = blocks;
+  result[QStringLiteral("text")] = textLines.join(QLatin1Char('\n')).trimmed();
+  return result;
+}
+
+// ---- PPTX: slides with positioned text boxes, pictures and tables -----------
+
+QHash<QString, QJsonObject> parsePlaceholderXfrms(const QByteArray &xml)
+{
+  QHash<QString, QJsonObject> map;
+  QXmlStreamReader reader(xml);
+  bool inShape = false;
+  bool inShapeProps = false;
+  QString phIdx, phType;
+  QJsonObject xfrm;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("sp")) {
+        inShape = true; inShapeProps = false; phIdx.clear(); phType.clear(); xfrm = QJsonObject();
+      } else if (inShape && name == QLatin1String("ph")) {
+        phIdx = reader.attributes().value(QStringLiteral("idx")).toString();
+        phType = reader.attributes().value(QStringLiteral("type")).toString();
+      } else if (inShape && name == QLatin1String("spPr")) inShapeProps = true;
+      else if (inShapeProps && name == QLatin1String("off")) {
+        xfrm[QStringLiteral("x")] = reader.attributes().value(QStringLiteral("x")).toLongLong();
+        xfrm[QStringLiteral("y")] = reader.attributes().value(QStringLiteral("y")).toLongLong();
+      } else if (inShapeProps && name == QLatin1String("ext")) {
+        xfrm[QStringLiteral("w")] = reader.attributes().value(QStringLiteral("cx")).toLongLong();
+        xfrm[QStringLiteral("h")] = reader.attributes().value(QStringLiteral("cy")).toLongLong();
+      }
+    } else if (token == QXmlStreamReader::EndElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("spPr")) inShapeProps = false;
+      else if (name == QLatin1String("sp")) {
+        if (inShape && xfrm.contains(QStringLiteral("w"))) {
+          if (!phIdx.isEmpty()) map.insert(QStringLiteral("idx:") + phIdx, xfrm);
+          if (!phType.isEmpty()) map.insert(QStringLiteral("type:") + phType, xfrm);
+        }
+        inShape = false;
+      }
+    }
+  }
+  return map;
+}
+
+void parsePptxTextShape(QXmlStreamReader &reader, const QByteArray &xml,
+                        const PackageRels &rels, const QHash<QString, QByteArray> &entries,
+                        const QHash<QString, QJsonObject> &layoutPh,
+                        const QHash<QString, QJsonObject> &masterPh,
+                        long long slideW, long long slideH,
+                        QJsonArray *elements, QStringList *textLines)
+{
+  Q_UNUSED(xml);
+  QString phIdx, phType;
+  QJsonObject xfrm;
+  bool inShapeProps = false;
+  bool inTxBody = false;
+  bool inParagraph = false;
+  bool inRun = false;
+  bool inRunProps = false;
+  QString align = QStringLiteral("l");
+  QJsonArray paragraphs;
+  QJsonArray runs;
+  QString paragraphText, runText, runColor;
+  bool runBold = false, runItalic = false, runUnderline = false;
+  double runSize = 0;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("ph")) {
+        phIdx = reader.attributes().value(QStringLiteral("idx")).toString();
+        phType = reader.attributes().value(QStringLiteral("type")).toString();
+      } else if (name == QLatin1String("spPr")) inShapeProps = true;
+      else if (inShapeProps && name == QLatin1String("off")) {
+        xfrm[QStringLiteral("x")] = reader.attributes().value(QStringLiteral("x")).toLongLong();
+        xfrm[QStringLiteral("y")] = reader.attributes().value(QStringLiteral("y")).toLongLong();
+      } else if (inShapeProps && name == QLatin1String("ext")) {
+        xfrm[QStringLiteral("w")] = reader.attributes().value(QStringLiteral("cx")).toLongLong();
+        xfrm[QStringLiteral("h")] = reader.attributes().value(QStringLiteral("cy")).toLongLong();
+      } else if (name == QLatin1String("txBody")) inTxBody = true;
+      else if (inTxBody && name == QLatin1String("p")) {
+        inParagraph = true;
+        align = QStringLiteral("l"); runs = QJsonArray(); paragraphText.clear();
+      } else if (inParagraph && name == QLatin1String("pPr")) {
+        const QString value = reader.attributes().value(QStringLiteral("algn")).toString();
+        if (!value.isEmpty()) align = value;
+      } else if (inParagraph && name == QLatin1String("r")) {
+        inRun = true; runText.clear(); runColor.clear();
+        runBold = runItalic = runUnderline = false; runSize = 0;
+      } else if (inRun && name == QLatin1String("rPr")) {
+        inRunProps = true;
+        const auto attrs = reader.attributes();
+        const QString b = attrs.value(QStringLiteral("b")).toString();
+        const QString i = attrs.value(QStringLiteral("i")).toString();
+        const QString u = attrs.value(QStringLiteral("u")).toString();
+        const QString sz = attrs.value(QStringLiteral("sz")).toString();
+        runBold = b == QLatin1String("1") || b == QLatin1String("true");
+        runItalic = i == QLatin1String("1") || i == QLatin1String("true");
+        runUnderline = !u.isEmpty() && u != QLatin1String("none");
+        if (!sz.isEmpty()) runSize = sz.toDouble() / 100.0;
+      } else if (inRunProps && name == QLatin1String("srgbClr")) {
+        runColor = reader.attributes().value(QStringLiteral("val")).toString();
+      } else if (inRun && !inRunProps && name == QLatin1String("t")) {
+        const QString text = reader.readElementText();
+        runText += text; paragraphText += text;
+      } else if (inRun && !inRunProps && name == QLatin1String("br")) {
+        runText += QLatin1Char('\n'); paragraphText += QLatin1Char('\n');
+      }
+    } else if (token == QXmlStreamReader::EndElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("spPr")) inShapeProps = false;
+      else if (name == QLatin1String("rPr")) inRunProps = false;
+      else if (name == QLatin1String("r") && inRun) {
+        if (!runText.isEmpty()) {
+          QJsonObject run{{QStringLiteral("text"), runText}};
+          if (runBold) run[QStringLiteral("bold")] = true;
+          if (runItalic) run[QStringLiteral("italic")] = true;
+          if (runUnderline) run[QStringLiteral("underline")] = true;
+          if (runSize > 0) run[QStringLiteral("size")] = runSize;
+          if (!runColor.isEmpty()) run[QStringLiteral("color")] = runColor;
+          runs.append(run);
+        }
+        inRun = false;
+      } else if (inTxBody && name == QLatin1String("p") && inParagraph) {
+        if (!paragraphText.trimmed().isEmpty() || !runs.isEmpty()) {
+          paragraphs.append(QJsonObject{{QStringLiteral("align"), align},
+                                        {QStringLiteral("runs"), runs},
+                                        {QStringLiteral("text"), paragraphText}});
+          if (!paragraphText.trimmed().isEmpty()) textLines->append(paragraphText.trimmed());
+        }
+        inParagraph = false;
+      } else if (name == QLatin1String("txBody")) inTxBody = false;
+      else if (name == QLatin1String("sp")) break;
+    }
+  }
+  if (paragraphs.isEmpty()) return;
+  if (!xfrm.contains(QStringLiteral("w")) || !xfrm.contains(QStringLiteral("h")) || xfrm.value(QStringLiteral("w")).toInteger() <= 0) {
+    QJsonObject inherited;
+    if (!phIdx.isEmpty() && layoutPh.contains(QStringLiteral("idx:") + phIdx))
+      inherited = layoutPh.value(QStringLiteral("idx:") + phIdx);
+    else if (!phType.isEmpty() && layoutPh.contains(QStringLiteral("type:") + phType))
+      inherited = layoutPh.value(QStringLiteral("type:") + phType);
+    else if (!phIdx.isEmpty() && masterPh.contains(QStringLiteral("idx:") + phIdx))
+      inherited = masterPh.value(QStringLiteral("idx:") + phIdx);
+    else if (!phType.isEmpty() && masterPh.contains(QStringLiteral("type:") + phType))
+      inherited = masterPh.value(QStringLiteral("type:") + phType);
+    if (!inherited.isEmpty()) xfrm = inherited;
+  }
+  if (!xfrm.contains(QStringLiteral("w")) || xfrm.value(QStringLiteral("w")).toInteger() <= 0) {
+    xfrm[QStringLiteral("x")] = slideW / 16;
+    xfrm[QStringLiteral("y")] = slideH / 16;
+    xfrm[QStringLiteral("w")] = slideW * 7 / 8;
+    xfrm[QStringLiteral("h")] = slideH * 3 / 4;
+  }
+  QJsonObject element{{QStringLiteral("type"), QStringLiteral("text")},
+                      {QStringLiteral("x"), xfrm.value(QStringLiteral("x"))},
+                      {QStringLiteral("y"), xfrm.value(QStringLiteral("y"))},
+                      {QStringLiteral("w"), xfrm.value(QStringLiteral("w"))},
+                      {QStringLiteral("h"), xfrm.value(QStringLiteral("h"))},
+                      {QStringLiteral("paragraphs"), paragraphs}};
+  elements->append(element);
+  Q_UNUSED(rels);
+  Q_UNUSED(entries);
+}
+
+void parsePptxPicture(QXmlStreamReader &reader, const QString &slidePath, const PackageRels &rels,
+                      const QHash<QString, QByteArray> &entries,
+                      QJsonArray *elements)
+{
+  QJsonObject xfrm;
+  QString embed;
+  bool inShapeProps = false;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("spPr")) inShapeProps = true;
+      else if (inShapeProps && name == QLatin1String("off")) {
+        xfrm[QStringLiteral("x")] = reader.attributes().value(QStringLiteral("x")).toLongLong();
+        xfrm[QStringLiteral("y")] = reader.attributes().value(QStringLiteral("y")).toLongLong();
+      } else if (inShapeProps && name == QLatin1String("ext")) {
+        xfrm[QStringLiteral("w")] = reader.attributes().value(QStringLiteral("cx")).toLongLong();
+        xfrm[QStringLiteral("h")] = reader.attributes().value(QStringLiteral("cy")).toLongLong();
+      } else if (name == QLatin1String("blip")) {
+        embed = reader.attributes().value(QStringLiteral("r:embed")).toString();
+        if (embed.isEmpty()) embed = reader.attributes().value(QStringLiteral("embed")).toString();
+      }
+    } else if (token == QXmlStreamReader::EndElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("spPr")) inShapeProps = false;
+      else if (name == QLatin1String("pic")) break;
+    }
+  }
+  const QString target = rels.targets.value(embed);
+  if (target.isEmpty() || !xfrm.contains(QStringLiteral("w"))) return;
+  const QString src = mediaDataUrl(entries, resolvePart(slidePath, target));
+  if (src.isEmpty()) return;
+  elements->append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                               {QStringLiteral("x"), xfrm.value(QStringLiteral("x"))},
+                               {QStringLiteral("y"), xfrm.value(QStringLiteral("y"))},
+                               {QStringLiteral("w"), xfrm.value(QStringLiteral("w"))},
+                               {QStringLiteral("h"), xfrm.value(QStringLiteral("h"))},
+                               {QStringLiteral("src"), src}});
+}
+
+void parsePptxTable(QXmlStreamReader &reader, QJsonArray *elements)
+{
+  QJsonObject xfrm;
+  QJsonArray rows;
+  QJsonArray row;
+  QString cellText;
+  bool inCell = false;
+  while (!reader.atEnd()) {
+    const QXmlStreamReader::TokenType token = reader.readNext();
+    if (token == QXmlStreamReader::StartElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("off")) {
+        xfrm[QStringLiteral("x")] = reader.attributes().value(QStringLiteral("x")).toLongLong();
+        xfrm[QStringLiteral("y")] = reader.attributes().value(QStringLiteral("y")).toLongLong();
+      } else if (name == QLatin1String("ext")) {
+        xfrm[QStringLiteral("w")] = reader.attributes().value(QStringLiteral("cx")).toLongLong();
+        xfrm[QStringLiteral("h")] = reader.attributes().value(QStringLiteral("cy")).toLongLong();
+      } else if (name == QLatin1String("tr")) row = QJsonArray();
+      else if (name == QLatin1String("tc")) { cellText.clear(); inCell = true; }
+      else if (inCell && name == QLatin1String("t")) cellText += reader.readElementText();
+    } else if (token == QXmlStreamReader::EndElement) {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("p") && inCell) {
+        if (!cellText.isEmpty() && !cellText.endsWith(QLatin1Char('\n'))) cellText += QLatin1Char('\n');
+      } else if (name == QLatin1String("tc")) {
+        row.append(cellText.trimmed()); cellText.clear(); inCell = false;
+      } else if (name == QLatin1String("tr")) {
+        if (!row.isEmpty()) rows.append(row);
+      } else if (name == QLatin1String("graphicFrame")) {
+        break;
+      }
+    }
+  }
+  if (rows.isEmpty() || !xfrm.contains(QStringLiteral("w"))) return;
+  elements->append(QJsonObject{{QStringLiteral("type"), QStringLiteral("table")},
+                               {QStringLiteral("x"), xfrm.value(QStringLiteral("x"))},
+                               {QStringLiteral("y"), xfrm.value(QStringLiteral("y"))},
+                               {QStringLiteral("w"), xfrm.value(QStringLiteral("w"))},
+                               {QStringLiteral("h"), xfrm.value(QStringLiteral("h"))},
+                               {QStringLiteral("rows"), rows}});
+}
+
+QJsonObject parsePptx(const QByteArray &bytes, const QHash<QString, QByteArray> &entries)
+{
+  Q_UNUSED(bytes);
+  QJsonObject result;
+  result[QStringLiteral("kind")] = QStringLiteral("pptx");
+  long long slideW = 12192000;
+  long long slideH = 6858000;
+  QStringList slidePaths;
+  const PackageRels presRels = readPackageRels(entries, QStringLiteral("ppt/presentation.xml"));
+  if (entries.contains(QStringLiteral("ppt/presentation.xml"))) {
+    QXmlStreamReader reader(entries.value(QStringLiteral("ppt/presentation.xml")));
+    while (!reader.atEnd()) {
+      if (reader.readNext() != QXmlStreamReader::StartElement) continue;
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("sldSz")) {
+        const long long cx = reader.attributes().value(QStringLiteral("cx")).toLongLong();
+        const long long cy = reader.attributes().value(QStringLiteral("cy")).toLongLong();
+        if (cx > 0 && cy > 0) { slideW = cx; slideH = cy; }
+      } else if (name == QLatin1String("sldId")) {
+        QString rid = reader.attributes().value(QStringLiteral("r:id")).toString();
+        if (rid.isEmpty()) rid = reader.attributes().value(QStringLiteral("id")).toString();
+        const QString target = presRels.targets.value(rid);
+        if (!target.isEmpty())
+          slidePaths << resolvePart(QStringLiteral("ppt/presentation.xml"), target);
+      }
+    }
+  }
+  if (slidePaths.isEmpty()) {
+    for (const QString &key : entries.keys()) {
+      if (key.startsWith(QStringLiteral("ppt/slides/slide")) && key.endsWith(QStringLiteral(".xml"))
+          && !key.contains(QStringLiteral("_rels/")))
+        slidePaths << key;
+    }
+    std::sort(slidePaths.begin(), slidePaths.end(), [](const QString &a, const QString &b) {
+      return a.mid(QStringLiteral("ppt/slides/slide").size()).toInt()
+          < b.mid(QStringLiteral("ppt/slides/slide").size()).toInt();
+    });
+  }
+  QJsonArray slides;
+  QStringList allText;
+  for (const QString &slidePath : slidePaths) {
+    const PackageRels rels = readPackageRels(entries, slidePath);
+    // Whiteboard background from the slide layout/master (optional, skipped).
+    QHash<QString, QJsonObject> layoutPh;
+    QHash<QString, QJsonObject> masterPh;
+    const QString layoutTarget = relTargetForType(rels, QStringLiteral("slideLayout"));
+    if (!layoutTarget.isEmpty()) {
+      const QString layoutPath = resolvePart(slidePath, layoutTarget);
+      if (entries.contains(layoutPath)) layoutPh = parsePlaceholderXfrms(entries.value(layoutPath));
+      const PackageRels layoutRels = readPackageRels(entries, layoutPath);
+      const QString masterTarget = relTargetForType(layoutRels, QStringLiteral("slideMaster"));
+      if (!masterTarget.isEmpty()) {
+        const QString masterPath = resolvePart(layoutPath, masterTarget);
+        if (entries.contains(masterPath)) masterPh = parsePlaceholderXfrms(entries.value(masterPath));
+      }
+    }
+    QJsonArray elements;
+    const QByteArray xmlBytes = entries.value(slidePath);
+    QXmlStreamReader reader(xmlBytes);
+    while (!reader.atEnd()) {
+      if (reader.readNext() != QXmlStreamReader::StartElement) continue;
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("sp"))
+        parsePptxTextShape(reader, xmlBytes, rels, entries, layoutPh, masterPh,
+                           slideW, slideH, &elements, &allText);
+      else if (name == QLatin1String("pic"))
+        parsePptxPicture(reader, slidePath, rels, entries, &elements);
+      else if (name == QLatin1String("graphicFrame"))
+        parsePptxTable(reader, &elements);
+    }
+    slides.append(QJsonObject{{QStringLiteral("elements"), elements}});
+  }
+  result[QStringLiteral("slides")] = slides;
+  result[QStringLiteral("slideWidth")] = slideW;
+  result[QStringLiteral("slideHeight")] = slideH;
+  result[QStringLiteral("text")] = allText.join(QLatin1Char('\n')).trimmed();
+  return result;
+}
+
 } // namespace
 
 bool renderDocument(const QJsonObject &document, QByteArray *bytes, QString *fileName,
@@ -869,21 +1463,37 @@ QJsonObject parseDocument(const QByteArray &bytes, const QString &fileName)
                           ? fileName.lastIndexOf(QLatin1Char('.')) : fileName.size());
   result[QStringLiteral("title")] = title;
   if (lower.endsWith(QStringLiteral(".xlsx")) || lower.endsWith(QStringLiteral(".xls"))
+      || lower.endsWith(QStringLiteral(".docx")) || lower.endsWith(QStringLiteral(".doc"))
+      || lower.endsWith(QStringLiteral(".pptx")) || lower.endsWith(QStringLiteral(".ppt"))
       || bytes.startsWith("PK\x03\x04")) {
-    // Could be DOCX too; distinguish by entries after a cheap probe.
+    // Office Open XML files are ZIP archives; tell them apart by their parts.
     QHash<QString, QByteArray> entries;
-    if (zipRead(bytes, &entries) && entries.contains(QStringLiteral("word/document.xml"))) {
+    if (zipRead(bytes, &entries)) {
+      if (entries.contains(QStringLiteral("word/document.xml"))) {
+        result = parseDocx(bytes, entries);
+        result[QStringLiteral("title")] = title;
+        return result;
+      }
+      if (entries.contains(QStringLiteral("ppt/presentation.xml"))) {
+        result = parsePptx(bytes, entries);
+        result[QStringLiteral("title")] = title;
+        return result;
+      }
+    }
+    if (!lower.endsWith(QStringLiteral(".docx")) && !lower.endsWith(QStringLiteral(".doc"))
+        && !lower.endsWith(QStringLiteral(".pptx")) && !lower.endsWith(QStringLiteral(".ppt"))) {
+      result = parseXlsx(bytes);
+      result[QStringLiteral("title")] = title;
+      return result;
+    }
+    if (lower.endsWith(QStringLiteral(".docx")) || lower.endsWith(QStringLiteral(".doc"))) {
       result[QStringLiteral("kind")] = QStringLiteral("docx");
       result[QStringLiteral("text")] = extractDocxText(bytes);
       return result;
     }
-    result = parseXlsx(bytes);
-    result[QStringLiteral("title")] = title;
-    return result;
-  }
-  if (lower.endsWith(QStringLiteral(".docx"))) {
-    result[QStringLiteral("kind")] = QStringLiteral("docx");
-    result[QStringLiteral("text")] = extractDocxText(bytes);
+    result[QStringLiteral("kind")] = QStringLiteral("pptx");
+    result[QStringLiteral("slides")] = QJsonArray();
+    result[QStringLiteral("text")] = QString();
     return result;
   }
   if (lower.endsWith(QStringLiteral(".png")) || lower.endsWith(QStringLiteral(".jpg"))

@@ -16,6 +16,7 @@ export const BUILTIN_GROUPS = [
   { id: 'data', label: 'Databases', icon: '⛁', description: 'Read-only SQL against Postgres (lazycoderweb) and workspace SQLite files.' },
   { id: 'memory', label: 'Memory', icon: '◈', description: 'Search and add to your Neo4j memory graph.' },
   { id: 'utilities', label: 'Utilities', icon: '∑', description: 'Date/time and a safe calculator.' },
+  { id: 'sandbox', label: 'Docker sandbox', icon: '⬢', description: 'Run Python in a temporary Docker container per user. No network, limits on CPU/memory, removed after each run.' },
 ]
 
 export const BUILTIN_SAMPLES = {
@@ -33,6 +34,7 @@ export const BUILTIN_SAMPLES = {
   sqlite_query: { file: 'test.db', sql: 'select 1 as ok' },
   memory_search: { query: '' },
   remember: { fact: 'User is testing LazyCoder connectors' },
+  sandbox_run: { code: 'from reportlab.pdfgen import canvas\nc = canvas.Canvas("sandbox-test.pdf")\nc.drawString(72, 720, "Hello from the Docker sandbox")\nc.save()\nprint("created sandbox-test.pdf")' },
 }
 
 export const CONNECTOR_CATALOG = [

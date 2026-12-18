@@ -71,6 +71,9 @@ struct ToolContext {
   bool sandbox = false;
   QStringList sandboxMasks;
   std::shared_ptr<std::atomic_bool> cancelled;
+  // Canonical absolute paths a shared-workspace swarm worker may write. Empty
+  // = no extra restriction (normal agent, or an isolated worker workspace).
+  QStringList allowedWritePaths;
   QProcessEnvironment extraEnvironment;
   GoalSnapshot goal;
   // Goal authority (DSH tool-goal): create/edit/pause/resume need a direct
@@ -157,6 +160,18 @@ public:
   // the registry only holds the safety-net stub). Offered by the loop only
   // when subagents are enabled and depth allows.
   static ToolSchema taskSchema();
+  // Agent-swarm delegation (Phase 1): spawn_agent fans work out to role-based
+  // workers; wait/list/cancel manage their lifecycle. AgentLoop intercepts
+  // them and SwarmManager owns the queue, limits and results.
+  static ToolSchema spawnAgentSchema(const QStringList &roles = {});
+  static ToolSchema waitAgentsSchema();
+  static ToolSchema listAgentsSchema();
+  static ToolSchema cancelAgentSchema();
+  // Shared task board + peer messages (Phase 4).
+  static ToolSchema swarmBoardSchema();
+  static ToolSchema messageAgentSchema();
+  // Independent reviewer for a finished worker (reviewer role, read-only).
+  static ToolSchema reviewAgentSchema();
   // Structured question to the user (T3 pending user input): AgentLoop and
   // the ACP bridge intercept it and block until the panel above the
   // composer is answered; the registry only holds the safety-net stub.

@@ -58,6 +58,12 @@ QStringList importantFacts(const QVector<Message> &messages, int limit = 40, int
 // truncated per tool like Kilo's serialize), so decisions made through
 // tools survive compaction instead of vanishing from the summary.
 QString compactionTranscript(const QVector<Message> &older);
+// Compact parent-task snapshot for a /btw side session: recent prose,
+// reasoning, tool calls and results (secret-redacted), plus the live partial
+// answer when the parent turn is still streaming. Tail-first: the most recent
+// work survives the character cap.
+QString btwContextSnapshot(const QVector<Message> &messages, const QString &liveTail = {},
+                           int maxMessages = 10, int maxChars = 12000);
 // Clear oversized tool outputs outside the protected recent turns in place
 // (DSH tool-result-pruner / Kilo prune): the kept span stays readable while
 // its oldest bulk stops costing context on every future turn. Returns the

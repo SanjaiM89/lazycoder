@@ -198,8 +198,13 @@ public:
   QJsonArray todos() const;
 
   // Live stats for status lines (generation-active clock, like the GUI).
+  // Output tokens produced by the running turn: the provider's reported
+  // output usage when it has arrived, else the streamed-character estimate
+  // (text + reasoning + tool-call arguments).
+  qint64 liveOutputTokens() const;
   double liveTokensPerSecond() const;
   qint64 turnElapsedMs() const;
+  qint64 sideElapsedMs() const;
   QJsonObject sessionUsage(const Session &session) const;
 
 signals:
@@ -232,6 +237,14 @@ private:
     qint64 startedMs = 0;
     qint64 generationMs = 0;
     qint64 lastDeltaMs = 0;
+    // Every output character the turn produced: streamed text, reasoning and
+    // tool-call arguments (the code the model writes through tools). The
+    // transcript's streaming text alone stalled the counter on tool-heavy
+    // turns, where the model writes code instead of prose.
+    qint64 outputChars = 0;
+    // Text + reasoning characters only: they drive the generation-active
+    // clock, so tok/s stays measured against the deltas that produced it.
+    qint64 streamedChars = 0;
     bool sawDelta = false;
   };
 
