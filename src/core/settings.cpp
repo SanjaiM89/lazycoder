@@ -113,6 +113,12 @@ AppSettings AppSettings::load(const QString &file)
   settings.subagents = boolean(raw, "subagents", settings.subagents);
   settings.subagentDepth = integer(raw, "subagentDepth", settings.subagentDepth);
   settings.maxLiveSubagents = integer(raw, "maxLiveSubagents", settings.maxLiveSubagents);
+  settings.swarmEnabled = boolean(raw, "swarmEnabled", settings.swarmEnabled);
+  settings.swarmMaxConcurrent = integer(raw, "swarmMaxConcurrent", settings.swarmMaxConcurrent);
+  settings.swarmMaxDepth = integer(raw, "swarmMaxDepth", settings.swarmMaxDepth);
+  settings.swarmMaxTotalAgents = integer(raw, "swarmMaxTotalAgents", settings.swarmMaxTotalAgents);
+  settings.swarmTokenBudget = integer(raw, "swarmTokenBudget", settings.swarmTokenBudget);
+  settings.swarmWorkerTimeoutSec = integer(raw, "swarmWorkerTimeoutSec", settings.swarmWorkerTimeoutSec);
   settings.acpHost = boolean(raw, "acpHost", settings.acpHost);
   settings.maxToolRounds = integer(raw, "maxToolRounds", settings.maxToolRounds);
   settings.maxGoalRounds = integer(raw, "maxGoalRounds", settings.maxGoalRounds);
@@ -232,6 +238,11 @@ void AppSettings::sanitize()
   maxToolRounds = qBound(1, maxToolRounds, 5000);
   subagentDepth = qBound(0, subagentDepth, 5);
   maxLiveSubagents = qBound(1, maxLiveSubagents, 64);
+  swarmMaxConcurrent = qBound(1, swarmMaxConcurrent, 16);
+  swarmMaxDepth = qBound(0, swarmMaxDepth, 3);
+  swarmMaxTotalAgents = qBound(1, swarmMaxTotalAgents, 200);
+  swarmTokenBudget = qBound(1000, swarmTokenBudget, 100000000);
+  swarmWorkerTimeoutSec = qBound(1, swarmWorkerTimeoutSec, 86400);
   goalBlockedAfterRounds = qBound(1, goalBlockedAfterRounds, 50);
   profileName = profileName.trimmed().left(60);
   if (profileName == QStringLiteral("Local user")) profileName.clear(); // legacy placeholder, not an identity
@@ -351,6 +362,12 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("subagents")] = subagents;
   raw[QStringLiteral("subagentDepth")] = subagentDepth;
   raw[QStringLiteral("maxLiveSubagents")] = maxLiveSubagents;
+  raw[QStringLiteral("swarmEnabled")] = swarmEnabled;
+  raw[QStringLiteral("swarmMaxConcurrent")] = swarmMaxConcurrent;
+  raw[QStringLiteral("swarmMaxDepth")] = swarmMaxDepth;
+  raw[QStringLiteral("swarmMaxTotalAgents")] = swarmMaxTotalAgents;
+  raw[QStringLiteral("swarmTokenBudget")] = swarmTokenBudget;
+  raw[QStringLiteral("swarmWorkerTimeoutSec")] = swarmWorkerTimeoutSec;
   raw[QStringLiteral("acpHost")] = acpHost;
   raw[QStringLiteral("maxToolRounds")] = maxToolRounds;
   raw[QStringLiteral("maxGoalRounds")] = maxGoalRounds;

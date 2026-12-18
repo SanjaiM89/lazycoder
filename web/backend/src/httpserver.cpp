@@ -17,6 +17,7 @@ void Response::begin(int status, const QByteArray &contentType,
 {
   if (started_) return;
   started_ = true;
+  if (!socket_) return;
   const char *reason = status == 200 ? "OK" : status == 201 ? "Created"
       : status == 204 ? "No Content"
       : status == 400 ? "Bad Request" : status == 401 ? "Unauthorized"
@@ -45,7 +46,7 @@ void Response::begin(int status, const QByteArray &contentType,
 
 void Response::write(const QByteArray &bytes)
 {
-  if (!started_ || ended_ || bytes.isEmpty()) return;
+  if (!started_ || ended_ || bytes.isEmpty() || !socket_) return;
   if (chunked_) {
     socket_->write(QByteArray::number(bytes.size(), 16) + "\r\n");
     socket_->write(bytes);
@@ -59,6 +60,7 @@ void Response::end()
 {
   if (!started_ || ended_) return;
   ended_ = true;
+  if (!socket_) return;
   if (chunked_) socket_->write("0\r\n\r\n");
   socket_->disconnectFromHost();
 }

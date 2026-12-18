@@ -102,7 +102,7 @@ int main(int argc, char *argv[])
     return 0;
   }
   if (!options.valid()) {
-    printOut(QStringLiteral("lazycoder-cli: %1\n\n%2").arg(options.error, lazycoder::cliHelpText()));
+    printOut(QStringLiteral("lazycode: %1\n\n%2").arg(options.error, lazycoder::cliHelpText()));
     return 2;
   }
 
@@ -125,7 +125,7 @@ int main(int argc, char *argv[])
   CliApp cliApp(options);
   QString error;
   if (!cliApp.init(&error)) {
-    printOut(QStringLiteral("lazycoder-cli: %1\n").arg(error));
+    printOut(QStringLiteral("lazycode: %1\n").arg(error));
     return 1;
   }
 

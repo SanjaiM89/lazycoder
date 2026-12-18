@@ -26,11 +26,15 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QIcon>
+#include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -42,6 +46,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTextEdit>
@@ -577,8 +582,9 @@ private:
   QString chosen_;
 };
 
-SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent)
-    : QWidget(parent), draft_(*settings), apiKey_(apiKey)
+SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent,
+                               const QString &workspaceRoot)
+    : QWidget(parent), draft_(*settings), apiKey_(apiKey), workspaceRoot_(workspaceRoot)
 {
   setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_StyledBackground, false);
@@ -646,6 +652,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("shield"), QStringLiteral("Permissions")},
       {QStringLiteral("lock"), QStringLiteral("Secrets")},
       {QStringLiteral("plug"), QStringLiteral("MCP servers")},
+      {QStringLiteral("bot"), QStringLiteral("Agents")},
       {QStringLiteral("user"), QStringLiteral("Account")},
       {QStringLiteral("info"), QStringLiteral("About")},
   };
@@ -676,6 +683,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   addPage(buildPermissionsPage());
   addPage(buildSecretsPage());
   addPage(buildMcpPage());
+  addPage(buildAgentsPage());
   addPage(buildAccountPage());
   addPage(buildAboutPage());
   bodyLayout->addWidget(stack_, 1);
@@ -1200,6 +1208,13 @@ QWidget *SettingsDialog::buildModelsPage()
       QStringLiteral("Subagents"),
       QStringLiteral("Let the agent delegate exploration and review to specialized subagents."),
       subagents_, page));
+  swarmEnabled_ = new SwitchButton(page);
+  swarmEnabled_->initChecked(draft_.swarmEnabled);
+  extrasLayout->addWidget(switchRow(
+      QStringLiteral("Agent swarm"),
+      QStringLiteral("Let the agent fan independent subtasks out to several role-based workers in "
+                     "parallel. Each worker has its own context and budget; off by default."),
+      swarmEnabled_, page));
   extrasHost_->setVisible(activeEngine_ != QStringLiteral("local"));
   layout->addWidget(extrasHost_);
 
@@ -1260,6 +1275,33 @@ QWidget *SettingsDialog::buildModelsPage()
   generation->addRow(twoFieldRow(
       QStringLiteral("Max delegation depth (0 = subagents cannot delegate further)."), new QWidget(page),
       QStringLiteral("Rounds a blocker must persist before 'blocked' is accepted."), new QWidget(page)));
+  swarmConcurrent_ = new QSpinBox(page);
+  swarmConcurrent_->setRange(1, 16);
+  swarmConcurrent_->setValue(draft_.swarmMaxConcurrent);
+  styleField(swarmConcurrent_);
+  swarmDepth_ = new QSpinBox(page);
+  swarmDepth_->setRange(0, 3);
+  swarmDepth_->setValue(draft_.swarmMaxDepth);
+  styleField(swarmDepth_);
+  generation->addRow(twoFieldRow(QStringLiteral("Swarm concurrent"), swarmConcurrent_,
+                                 QStringLiteral("Swarm depth"), swarmDepth_));
+  generation->addRow(twoFieldRow(
+      QStringLiteral("Workers running at once (hard cap 16)."), new QWidget(page),
+      QStringLiteral("Delegation depth (1 = workers cannot spawn)."), new QWidget(page)));
+  swarmBudget_ = new QSpinBox(page);
+  swarmBudget_->setRange(1000, 100000000);
+  swarmBudget_->setSingleStep(10000);
+  swarmBudget_->setValue(draft_.swarmTokenBudget);
+  styleField(swarmBudget_);
+  swarmTimeout_ = new QSpinBox(page);
+  swarmTimeout_->setRange(1, 86400);
+  swarmTimeout_->setValue(draft_.swarmWorkerTimeoutSec);
+  styleField(swarmTimeout_);
+  generation->addRow(twoFieldRow(QStringLiteral("Swarm token budget"), swarmBudget_,
+                                 QStringLiteral("Worker timeout (s)"), swarmTimeout_));
+  generation->addRow(twoFieldRow(
+      QStringLiteral("Input+output tokens per root task."), new QWidget(page),
+      QStringLiteral("A worker past this is cancelled with a partial result."), new QWidget(page)));
 
   enableTools_ = new SwitchButton(page);
   enableTools_->initChecked(draft_.enableTools);
@@ -1779,6 +1821,218 @@ QWidget *SettingsDialog::buildMcpPage()
   return page;
 }
 
+QWidget *SettingsDialog::buildAgentsPage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+  layout->addWidget(sectionHead(QStringLiteral("Agents"),
+                                QStringLiteral("Swarm roles and delegation workers.")));
+  auto *description = new QLabel(
+      QStringLiteral("Roles are markdown files with frontmatter (name, description, tools, model, "
+                     "max_turns, max_tokens, can_write, can_spawn). Project roles override user "
+                     "roles, which override the built-ins. Changes apply to the next spawned worker."),
+      page);
+  description->setWordWrap(true);
+  description->setFont(uiFont(10.5));
+  QPalette descriptionPalette = description->palette();
+  descriptionPalette.setColor(QPalette::WindowText, theme().textTertiary);
+  description->setPalette(descriptionPalette);
+  layout->addWidget(description);
+
+  auto *host = new QWidget(page);
+  auto *hostLayout = new QHBoxLayout(host);
+  hostLayout->setContentsMargins(0, 6, 0, 0);
+  hostLayout->setSpacing(10);
+  rolesList_ = new QListWidget(host);
+  rolesList_->setFixedWidth(220);
+  rolesList_->setMinimumHeight(300);
+  rolesList_->setFont(uiFont(11));
+  roleEditor_ = new QPlainTextEdit(host);
+  roleEditor_->setFont(codeFont(12));
+  roleEditor_->setPlaceholderText(QStringLiteral("Select a role to edit its markdown."));
+  roleEditor_->setMinimumHeight(300);
+  hostLayout->addWidget(rolesList_, 0);
+  hostLayout->addWidget(roleEditor_, 1);
+  layout->addWidget(host, 1);
+
+  rolePathLabel_ = new QLabel(page);
+  rolePathLabel_->setFont(uiFont(10));
+  rolePathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  QPalette pathPalette = rolePathLabel_->palette();
+  pathPalette.setColor(QPalette::WindowText, theme().textMuted);
+  rolePathLabel_->setPalette(pathPalette);
+  layout->addWidget(rolePathLabel_);
+
+  auto *buttons = new QWidget(page);
+  auto *buttonLayout = new QHBoxLayout(buttons);
+  buttonLayout->setContentsMargins(0, 0, 0, 0);
+  buttonLayout->setSpacing(6);
+  auto *newRole = new QPushButton(QStringLiteral("New role"), buttons);
+  auto *openFolder = new QPushButton(QStringLiteral("Open folder"), buttons);
+  roleSave_ = new QPushButton(QStringLiteral("Save role"), buttons);
+  roleDelete_ = new QPushButton(QStringLiteral("Delete role"), buttons);
+  buttonLayout->addWidget(newRole);
+  buttonLayout->addWidget(openFolder);
+  buttonLayout->addStretch(1);
+  buttonLayout->addWidget(roleDelete_);
+  buttonLayout->addWidget(roleSave_);
+  layout->addWidget(buttons);
+
+  connect(rolesList_, &QListWidget::currentItemChanged, this,
+          [this](QListWidgetItem *current, QListWidgetItem *) {
+            currentRolePath_ = current ? current->data(Qt::UserRole).toString() : QString();
+            const bool hasRole = !currentRolePath_.isEmpty();
+            roleSave_->setEnabled(hasRole);
+            roleDelete_->setEnabled(hasRole);
+            if (!hasRole) {
+              roleEditor_->clear();
+              rolePathLabel_->setText(QStringLiteral("No role files yet."));
+              return;
+            }
+            QFile file(currentRolePath_);
+            if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+              roleEditor_->setPlainText(QString::fromUtf8(file.readAll()));
+            }
+            rolePathLabel_->setText(currentRolePath_);
+          });
+  connect(roleSave_, &QPushButton::clicked, this, [this] {
+    if (currentRolePath_.isEmpty()) return;
+    QSaveFile file(currentRolePath_);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+      emit toastRequested(QStringLiteral("Could not write the role file"), true);
+      return;
+    }
+    file.write(roleEditor_->toPlainText().toUtf8());
+    if (!file.commit()) {
+      emit toastRequested(QStringLiteral("Could not save the role file"), true);
+      return;
+    }
+    emit rolesChanged();
+    emit toastRequested(QStringLiteral("Role saved"), false);
+  });
+  connect(roleDelete_, &QPushButton::clicked, this, [this] {
+    if (currentRolePath_.isEmpty()) return;
+    if (QMessageBox::question(this, QStringLiteral("Delete role"),
+                              QStringLiteral("Delete %1?").arg(QFileInfo(currentRolePath_).fileName()))
+        != QMessageBox::Yes) {
+      return;
+    }
+    QFile::remove(currentRolePath_);
+    currentRolePath_.clear();
+    emit rolesChanged();
+    refreshRoles();
+  });
+  connect(newRole, &QPushButton::clicked, this, [this] {
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("New role"),
+                                               QStringLiteral("Role name (letters, digits, - or _)"),
+                                               QLineEdit::Normal, QString(), &accepted)
+                             .trimmed();
+    if (!accepted || name.isEmpty()) return;
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_-]+$"));
+    if (!valid.match(name).hasMatch()) {
+      emit toastRequested(QStringLiteral("Invalid role name"), true);
+      return;
+    }
+    const QString directory = workspaceRoot_.isEmpty()
+        ? QDir(paths::userDataDir()).filePath(QStringLiteral("agents"))
+        : QDir(workspaceRoot_).filePath(QStringLiteral(".lazycoder/agents"));
+    QDir().mkpath(directory);
+    const QString path = QDir(directory).filePath(name + QStringLiteral(".md"));
+    if (QFileInfo::exists(path)) {
+      emit toastRequested(QStringLiteral("That role file already exists"), true);
+      return;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+      emit toastRequested(QStringLiteral("Could not create the role file"), true);
+      return;
+    }
+    file.write(QStringLiteral(
+                   "---\nname: %1\ndescription: %1 worker\ntools: [list_files, read_file, "
+                   "search_files, glob_files]\nmodel:\nmax_turns: 15\nmax_tokens: 60000\n"
+                   "can_write: false\ncan_spawn: false\n---\n"
+                   "You are a %1 specialist. Complete the delegated task and return a compact "
+                   "result with file paths as evidence.\n")
+                   .arg(name)
+                   .toUtf8());
+    file.close();
+    emit rolesChanged();
+    refreshRoles();
+    for (int row = 0; row < rolesList_->count(); ++row) {
+      if (rolesList_->item(row)->data(Qt::UserRole).toString() == path) {
+        rolesList_->setCurrentRow(row);
+        break;
+      }
+    }
+  });
+  connect(openFolder, &QPushButton::clicked, this, [this] {
+    const QString directory = workspaceRoot_.isEmpty()
+        ? QDir(paths::userDataDir()).filePath(QStringLiteral("agents"))
+        : QDir(workspaceRoot_).filePath(QStringLiteral(".lazycoder/agents"));
+    QDir().mkpath(directory);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
+  });
+
+  refreshRoles();
+  return page;
+}
+
+void SettingsDialog::refreshRoles()
+{
+  if (!rolesList_) return;
+  const QString previous = currentRolePath_;
+  QSignalBlocker blocker(rolesList_);
+  rolesList_->clear();
+  QSet<QString> seen;
+  const auto addDirectory = [this, &seen](const QString &directory, const QString &scope) {
+    const QFileInfoList files =
+        QDir(directory).entryInfoList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
+    for (const QFileInfo &info : files) {
+      const QString path = info.absoluteFilePath();
+      if (seen.contains(path)) continue;
+      seen.insert(path);
+      auto *item = new QListWidgetItem(
+          QStringLiteral("%1  ·  %2").arg(info.completeBaseName(), scope), rolesList_);
+      item->setData(Qt::UserRole, path);
+      item->setToolTip(path);
+    }
+  };
+  if (!workspaceRoot_.isEmpty()) {
+    addDirectory(QDir(workspaceRoot_).filePath(QStringLiteral(".lazycoder/agents")),
+                 QStringLiteral("project"));
+    addDirectory(QDir(workspaceRoot_).filePath(QStringLiteral(".harness/agents")),
+                 QStringLiteral("project"));
+  }
+  addDirectory(QDir(paths::userDataDir()).filePath(QStringLiteral("agents")), QStringLiteral("user"));
+  addDirectory(QDir::homePath() + QStringLiteral("/.harness/agents"), QStringLiteral("user"));
+
+  int selectRow = -1;
+  for (int row = 0; row < rolesList_->count(); ++row) {
+    if (rolesList_->item(row)->data(Qt::UserRole).toString() == previous) {
+      selectRow = row;
+      break;
+    }
+  }
+  if (selectRow < 0 && rolesList_->count() > 0) selectRow = 0;
+  if (selectRow >= 0) {
+    rolesList_->setCurrentRow(selectRow);
+    // setCurrentRow was inside the signal blocker: load the editor explicitly.
+    currentRolePath_ = rolesList_->item(selectRow)->data(Qt::UserRole).toString();
+    QFile file(currentRolePath_);
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      roleEditor_->setPlainText(QString::fromUtf8(file.readAll()));
+    }
+    rolePathLabel_->setText(currentRolePath_);
+  }
+  if (roleSave_) roleSave_->setEnabled(selectRow >= 0);
+  if (roleDelete_) roleDelete_->setEnabled(selectRow >= 0);
+  if (selectRow < 0 && roleEditor_) {
+    roleEditor_->clear();
+    rolePathLabel_->setText(QStringLiteral("No role files yet."));
+  }
+}
+
 QWidget *SettingsDialog::buildAccountPage()
 {
   QVBoxLayout *layout = nullptr;
@@ -2119,6 +2373,10 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (permissionCommands_) settings->permissionCommands = permissionCommands_->isChecked();
   if (sandbox_) settings->sandbox = sandbox_->isChecked();
   if (subagentDepth_) settings->subagentDepth = subagentDepth_->value();
+  if (swarmConcurrent_) settings->swarmMaxConcurrent = swarmConcurrent_->value();
+  if (swarmDepth_) settings->swarmMaxDepth = swarmDepth_->value();
+  if (swarmBudget_) settings->swarmTokenBudget = swarmBudget_->value();
+  if (swarmTimeout_) settings->swarmWorkerTimeoutSec = swarmTimeout_->value();
   if (goalBlockedAfter_) settings->goalBlockedAfterRounds = goalBlockedAfter_->value();
   if (maxToolRounds_) settings->maxToolRounds = maxToolRounds_->value();
   if (maxGoalRounds_) settings->maxGoalRounds = maxGoalRounds_->value();
@@ -2150,6 +2408,7 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   }
   if (acpHost_) settings->acpHost = acpHost_->isChecked();
   if (subagents_) settings->subagents = subagents_->isChecked();
+  if (swarmEnabled_) settings->swarmEnabled = swarmEnabled_->isChecked();
   if (enableTools_) settings->enableTools = enableTools_->isChecked();
   if (model_) {
     QStringList recent{settings->model};
@@ -2180,12 +2439,14 @@ void SettingsDialog::setTab(const QString &tab)
       {QStringLiteral("general"), 0},   {QStringLiteral("models"), 1},
       {QStringLiteral("permissions"), 2}, {QStringLiteral("secrets"), 3},
       {QStringLiteral("mcp"), 4},      {QStringLiteral("engines"), 1},
-      {QStringLiteral("account"), 5},  {QStringLiteral("about"), 6}};
+      {QStringLiteral("agents"), 5},   {QStringLiteral("account"), 6},
+      {QStringLiteral("about"), 7}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
     if (stack_) stack_->setCurrentIndex(row);
     if (row == 3) refreshSecretsRows(); // Secrets page: refresh keychain state
+    if (row == 5) refreshRoles();       // Agents page: pick up external edits
   }
 }
 

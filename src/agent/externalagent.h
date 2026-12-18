@@ -76,6 +76,9 @@ signals:
   void toolFinished(const QString &id, const QString &output, bool failed, const QJsonObject &extra);
   void usage(const QJsonObject &usage);
   void retrying(int attempt, const QString &message, qint64 delayMs = 0);
+  // Short user-facing status (e.g. a background subagent starting); rendered
+  // as a system line in the transcript.
+  void notice(const QString &text);
   void failed(const QString &message, bool aborted);
   void finished();
 

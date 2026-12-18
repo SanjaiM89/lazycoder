@@ -40,6 +40,8 @@ enum Style {
   ST_HEADING,
   ST_BOLD,
   ST_USER,
+  ST_USER_BAND,
+  ST_BG,
   ST_SELECTED,
   ST_ITALIC_DIM,
 };
@@ -99,21 +101,41 @@ QString formatElapsed(qint64 ms)
 
 QString toolVerb(const QString &name)
 {
-  if (name == QStringLiteral("read_file")) return QStringLiteral("Read");
-  if (name == QStringLiteral("write_file")) return QStringLiteral("Write");
-  if (name == QStringLiteral("edit_file")) return QStringLiteral("Edit");
-  if (name == QStringLiteral("run_command")) return QStringLiteral("Run");
-  if (name == QStringLiteral("search_files")) return QStringLiteral("Search");
-  if (name == QStringLiteral("glob_files")) return QStringLiteral("Glob");
-  if (name == QStringLiteral("list_files") || name == QStringLiteral("list_directory"))
+  if (name == QStringLiteral("read_file") || name == QStringLiteral("read")) return QStringLiteral("Read");
+  if (name == QStringLiteral("write_file") || name == QStringLiteral("write")) return QStringLiteral("Write");
+  if (name == QStringLiteral("edit_file") || name == QStringLiteral("edit")
+      || name == QStringLiteral("multiedit") || name == QStringLiteral("patch")
+      || name == QStringLiteral("apply_patch")) {
+    return QStringLiteral("Edit");
+  }
+  if (name == QStringLiteral("run_command") || name == QStringLiteral("bash")
+      || name == QStringLiteral("shell")) {
+    return QStringLiteral("Shell");
+  }
+  if (name == QStringLiteral("search_files") || name == QStringLiteral("grep")) return QStringLiteral("Search");
+  if (name == QStringLiteral("glob_files") || name == QStringLiteral("glob")) return QStringLiteral("Glob");
+  if (name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")
+      || name == QStringLiteral("list")) {
     return QStringLiteral("List");
+  }
   if (name == QStringLiteral("question")) return QStringLiteral("Ask");
-  if (name == QStringLiteral("todo_write")) return QStringLiteral("Todos");
-  if (name == QStringLiteral("task")) return QStringLiteral("Subagent");
+  if (name == QStringLiteral("todo_write") || name == QStringLiteral("todowrite")) return QStringLiteral("Todos");
+  if (name == QStringLiteral("task") || name == QStringLiteral("subagent")
+      || name == QStringLiteral("spawn_agent")) {
+    return QStringLiteral("Subagent");
+  }
+  if (name == QStringLiteral("wait_agents")) return QStringLiteral("Wait");
+  if (name == QStringLiteral("list_agents")) return QStringLiteral("Agents");
+  if (name == QStringLiteral("cancel_agent")) return QStringLiteral("Cancel");
+  if (name == QStringLiteral("swarm_board")) return QStringLiteral("Board");
+  if (name == QStringLiteral("message_agent")) return QStringLiteral("Message");
+  if (name == QStringLiteral("review_agent")) return QStringLiteral("Review");
   if (name == QStringLiteral("skill")) return QStringLiteral("Skill");
   if (name == QStringLiteral("exit_plan")) return QStringLiteral("Plan");
   if (name == QStringLiteral("create_goal") || name == QStringLiteral("set_goal"))
     return QStringLiteral("Goal");
+  if (name == QStringLiteral("webfetch")) return QStringLiteral("Fetch");
+  if (name == QStringLiteral("websearch")) return QStringLiteral("Web search");
   if (name.startsWith(QStringLiteral("docker_"))) return QStringLiteral("Docker");
   if (name.startsWith(QStringLiteral("preview_"))) return QStringLiteral("Preview");
   if (name.startsWith(QStringLiteral("background_process"))) return QStringLiteral("Background");
@@ -223,7 +245,7 @@ CliTui::Palette CliTui::palette() const
     p.warning = QStringLiteral("#b45309");
     p.codeBg = QStringLiteral("#ececf0");
   } else {
-    // LazyCoder quantum-dark: charcoal + void violet (theme.cpp).
+    // LazyCoder quantum-dark: near-black canvas with void-violet accents.
     p.primary = QStringLiteral("#8b5cf6");
     p.accent = QStringLiteral("#a78bfa");
     p.text = QStringLiteral("#f4f4f6");
@@ -231,11 +253,11 @@ CliTui::Palette CliTui::palette() const
     p.tertiary = QStringLiteral("#8e8e99");
     p.muted = QStringLiteral("#6d6d78");
     p.border = QStringLiteral("#33343c");
-    p.bg = QStringLiteral("#17181c");
+    p.bg = QStringLiteral("#0c0b10");
     p.danger = QStringLiteral("#fb7185");
     p.success = QStringLiteral("#34d399");
     p.warning = QStringLiteral("#fbbf24");
-    p.codeBg = QStringLiteral("#23242c");
+    p.codeBg = QStringLiteral("#1b1926");
   }
   return p;
 }
@@ -244,7 +266,6 @@ QString CliTui::sgrFor(int style) const
 {
   if (colorsOff()) return QString();
   const Palette p = palette();
-  QString attrs;
   QString fg;
   QString bg;
   bool bold = false;
@@ -265,6 +286,13 @@ QString CliTui::sgrFor(int style) const
   case ST_HEADING: fg = p.text; bold = true; break;
   case ST_BOLD: fg = p.text; bold = true; break;
   case ST_USER: fg = p.text; bold = true; break;
+  // User turns sit on a violet-tinted band so "what I sent" reads apart
+  // from the model's plain reply (Claude Code / pi composer style).
+  case ST_USER_BAND:
+    fg = p.text;
+    bg = p.light ? QStringLiteral("#ece7fb") : QStringLiteral("#1e1a2e");
+    break;
+  case ST_BG: bg = p.bg; break;
   case ST_SELECTED:
     fg = p.text;
     bg = p.light ? QStringLiteral("#e7e2f8") : QStringLiteral("#2e2a3f");
@@ -273,11 +301,13 @@ QString CliTui::sgrFor(int style) const
   case ST_ITALIC_DIM: fg = p.tertiary; italic = true; break;
   default: return QString();
   }
-  attrs = bold ? QStringLiteral("1;") : QString();
-  if (italic) attrs += QStringLiteral("3;");
-  attrs += rgbEscape(fg, 38);
-  if (!bg.isEmpty()) attrs += QLatin1Char(';') + rgbEscape(bg, 48);
-  return QStringLiteral("\x1b[%1m").arg(attrs);
+  QStringList params;
+  if (bold) params << QStringLiteral("1");
+  if (italic) params << QStringLiteral("3");
+  if (!fg.isEmpty()) params << rgbEscape(fg, 38);
+  if (!bg.isEmpty()) params << rgbEscape(bg, 48);
+  if (params.isEmpty()) return QString();
+  return QStringLiteral("\x1b[%1m").arg(params.join(QLatin1Char(';')));
 }
 
 CliLine CliTui::styledLine(const QString &text, int style) const
@@ -298,6 +328,9 @@ QString CliTui::toolArgsSummary(const ToolCall &call) const
   if (!query.isEmpty()) return query.left(70);
   const QString url = input.value(QStringLiteral("url")).toString();
   if (!url.isEmpty()) return url;
+  // Subagent/task cards: the short job title is the useful summary.
+  const QString description = input.value(QStringLiteral("description")).toString();
+  if (!description.isEmpty()) return description.left(70);
   return QString();
 }
 
@@ -324,7 +357,7 @@ void CliTui::start()
   // ?7l disables autowrap: full-width lines (borders, padded rows) must
   // not wrap and shift every row below them (the old clipped-header /
   // stray-cursor alignment bugs). Restored in restoreTerminal().
-  cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H"));
+  cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[2J\x1b[H"));
   // xterm modifyOtherKeys level 1: the terminal reports Shift/Ctrl+Enter
   // distinctly (CSI 27;mod;13~) instead of sending a bare CR that submits.
   // Level 1 leaves plain keys (Esc, Ctrl+C, …) untouched. Terminals that
@@ -353,7 +386,7 @@ void CliTui::start()
   connect(tick_, &QTimer::timeout, this, [this] {
     pollResize();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const bool running = app_->isRunning();
+    const bool running = app_->isRunning() || app_->sideIsRunning();
     // The intro and the welcome mark animate on their own clock (nothing
     // marks them dirty).
     if (introEndMs_ == 0 && app_->transcript().blocks().isEmpty() && !running
@@ -424,6 +457,14 @@ void CliTui::start()
     introEndMs_ = QDateTime::currentMSecsSinceEpoch() + 850;
   }
   app_->startDeferred();
+  // Explicit resume flags: -c reopens the last task, --resume [id] opens the
+  // session (picker without an id). A positional prompt keeps its old
+  // meaning (start a new turn) and wins over resume.
+  if (opts_.prompt.isEmpty()) {
+    if (opts_.continueLast) dispatchOutcome(app_->dispatchSlash(QStringLiteral("/continue"), {}));
+    else if (opts_.hasResume)
+      dispatchOutcome(app_->dispatchSlash(QStringLiteral("/resume"), opts_.resumeId));
+  }
   renderNow();
 
   if (!opts_.prompt.isEmpty()) {
@@ -439,7 +480,7 @@ void CliTui::restoreTerminal()
     if (started_) terminal_.leaveRaw();
     return;
   }
-  cliWriteStdout(QStringLiteral("\x1b[>4;0m\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"));
+  cliWriteStdout(QStringLiteral("\x1b[>4;0m\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"));
   if (previousMessageHandler_ != nullptr) {
     qInstallMessageHandler(previousMessageHandler_);
     previousMessageHandler_ = nullptr;
@@ -497,14 +538,17 @@ CliLine padLine(const CliLine &line, int width)
   return out;
 }
 
-QString lineToAnsi(const CliLine &line)
+QString lineToAnsi(const CliLine &line, const QString &bgSgr = QString())
 {
   QString out;
   for (const auto &seg : line) {
-    if (seg.sgr.isEmpty()) out += seg.text;
-    else out += seg.sgr + seg.text + QStringLiteral("\x1b[0m");
+    out += bgSgr;
+    if (!seg.sgr.isEmpty()) out += seg.sgr + seg.text + QStringLiteral("\x1b[0m");
+    else out += seg.text;
   }
-  return out;
+  // Leave the canvas background active so the caller's erase-to-EOL also
+  // paints the rest of the row; the frame emission resets at the end.
+  return out + bgSgr;
 }
 
 int lineWidth(const CliLine &line)
@@ -810,9 +854,10 @@ CliLine CliTui::toolHeaderLine(const TranscriptBlock &block, qint64 now) const
   } else if (failed) {
     line.append(Seg{QStringLiteral("● "), sgrFor(ST_DANGER)});
   } else {
-    line.append(Seg{QStringLiteral("● "), sgrFor(ST_TEXT)});
+    // Violet is the tool accent (dot + verb); a failure keeps the red dot.
+    line.append(Seg{QStringLiteral("● "), sgrFor(ST_ACCENT)});
   }
-  line.append(Seg{toolVerb(call.name), sgrFor(ST_BOLD)});
+  line.append(Seg{toolVerb(call.name), sgrFor(ST_PRIMARY)});
   const QString summary = toolArgsSummary(call);
   if (!summary.isEmpty()) {
     line.append(Seg{QStringLiteral("(") + summary + QLatin1Char(')'), sgrFor(ST_SECONDARY)});
@@ -834,9 +879,12 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
     const QStringList wrapped = wrapText(shown, inner - 2);
     for (int i = 0; i < wrapped.size(); ++i) {
       Line line;
-      line.append(Seg{i == 0 ? QStringLiteral("❯ ") : QStringLiteral("  "),
-                      sgrFor(i == 0 ? ST_PRIMARY : ST_USER)});
-      line.append(Seg{wrapped.at(i), sgrFor(ST_USER)});
+      line.append(Seg{i == 0 ? QStringLiteral("❯ ") : QStringLiteral("  "), sgrFor(ST_PRIMARY)});
+      // Pad the band to the full row so the user's turn reads as one block,
+      // clearly apart from the model's plain reply.
+      const QString text = wrapped.at(i);
+      line.append(Seg{text + QString(qMax(0, inner - 2 - cliTextWidth(text)), QLatin1Char(' ')),
+                      sgrFor(ST_USER_BAND)});
       out.append(line);
     }
     break;
@@ -876,10 +924,68 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
   }
   case TranscriptBlock::Kind::Tool: {
     out.append(toolHeaderLine(block, now));
+    // File change under a write/edit card: path, +N/-M and the changed lines
+    // (bounded), mirroring the desktop card's diff panel.
+    const QJsonObject diff = block.tool.extra.value(QStringLiteral("diff")).toObject();
+    if (!diff.isEmpty()) {
+      const QString before = diff.value(QStringLiteral("before")).toString();
+      const QString after = diff.value(QStringLiteral("after")).toString();
+      const QString path = diff.value(QStringLiteral("path")).toString(QStringLiteral("file"));
+      const QStringList beforeLines = before.isEmpty() ? QStringList() : before.split(QLatin1Char('\n'));
+      const QStringList afterLines = after.isEmpty() ? QStringList() : after.split(QLatin1Char('\n'));
+      int prefix = 0;
+      while (prefix < beforeLines.size() && prefix < afterLines.size()
+             && beforeLines.at(prefix) == afterLines.at(prefix)) ++prefix;
+      int suffix = 0;
+      while (suffix < beforeLines.size() - prefix && suffix < afterLines.size() - prefix
+             && beforeLines.at(beforeLines.size() - 1 - suffix)
+                 == afterLines.at(afterLines.size() - 1 - suffix)) ++suffix;
+      const int removed = beforeLines.size() - prefix - suffix;
+      const int added = afterLines.size() - prefix - suffix;
+      Line summaryLine;
+      summaryLine.append(Seg{QStringLiteral("  \u00b1 "), sgrFor(ST_ACCENT)});
+      summaryLine.append(Seg{path, sgrFor(ST_SECONDARY)});
+      summaryLine.append(Seg{QStringLiteral("  +%1").arg(added), sgrFor(ST_SUCCESS)});
+      summaryLine.append(Seg{QStringLiteral(" -%1").arg(removed), sgrFor(ST_DANGER)});
+      out.append(summaryLine);
+      const auto diffLine = [&](const QString &text, int style, QChar marker) {
+        Line line;
+        line.append(Seg{QStringLiteral("    ") + marker + QLatin1Char(' '), sgrFor(style)});
+        QString body = text;
+        if (cliTextWidth(body) > inner - 6) body = body.left(qMax(1, inner - 7)) + QStringLiteral("\u2026");
+        line.append(Seg{body, sgrFor(style)});
+        return line;
+      };
+      const int maxDiffLines = expandTools_ ? 30 : 8;
+      int shown = 0;
+      for (int i = qMax(0, prefix - 2); i < prefix && shown < maxDiffLines; ++i, ++shown)
+        out.append(diffLine(beforeLines.at(i), ST_TERTIARY, QLatin1Char(' ')));
+      for (int i = 0; i < removed && shown < maxDiffLines; ++i, ++shown)
+        out.append(diffLine(beforeLines.at(prefix + i), ST_DANGER, QLatin1Char('-')));
+      for (int i = 0; i < added && shown < maxDiffLines; ++i, ++shown)
+        out.append(diffLine(afterLines.at(prefix + i), ST_SUCCESS, QLatin1Char('+')));
+      for (int i = 0; i < qMin(2, suffix) && shown < maxDiffLines; ++i, ++shown)
+        out.append(diffLine(afterLines.at(afterLines.size() - suffix + i), ST_TERTIARY, QLatin1Char(' ')));
+      if (removed + added > shown) {
+        out.append(styledLine(QStringLiteral("    \u2026 %1 more changed lines (Ctrl+O %2)")
+                                  .arg(removed + added - shown)
+                                  .arg(expandTools_ ? QStringLiteral("collapses") : QStringLiteral("expands")),
+                              ST_MUTED));
+      }
+    }
     const QString output = block.tool.output.trimmed();
     if (!output.isEmpty()) {
       const QStringList outputLines = output.split(QLatin1Char('\n'));
-      const int maxLines = expandTools_ ? 40 : 6;
+      // Read/search/list results are noise by default (Claude Code collapses
+      // them): the header already names the file or pattern, so the body only
+      // shows on Ctrl+O.
+      const QString toolName = block.tool.name.toLower();
+      const bool quietTool = toolName == QStringLiteral("read") || toolName == QStringLiteral("read_file")
+          || toolName == QStringLiteral("grep") || toolName == QStringLiteral("search_files")
+          || toolName == QStringLiteral("glob") || toolName == QStringLiteral("glob_files")
+          || toolName == QStringLiteral("list") || toolName == QStringLiteral("ls")
+          || toolName == QStringLiteral("list_files");
+      const int maxLines = expandTools_ ? 40 : quietTool ? 0 : 6;
       int shown = 0;
       for (const QString &outputLine : outputLines) {
         if (shown >= maxLines) break;
@@ -888,7 +994,7 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
           // Claude Code result gutter: ⎿ on the first line, aligned
           // spaces on continuations.
           line.append(Seg{shown == 0 ? QStringLiteral("  ⎿  ") : QStringLiteral("     "),
-                          sgrFor(ST_TERTIARY)});
+                          sgrFor(shown == 0 ? ST_ACCENT : ST_TERTIARY)});
           line.append(Seg{wrapped, sgrFor(ST_TERTIARY)});
           out.append(line);
           ++shown;
@@ -896,8 +1002,10 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
         }
       }
       if (outputLines.size() > maxLines) {
-        out.append(styledLine(QStringLiteral("     … %1 more lines (Ctrl+O %2)")
+        out.append(styledLine(QStringLiteral("     … %1 %2 (Ctrl+O %3)")
                                   .arg(outputLines.size() - maxLines)
+                                  .arg(outputLines.size() - maxLines == 1 ? QStringLiteral("line")
+                                                                         : QStringLiteral("lines"))
                                   .arg(expandTools_ ? QStringLiteral("collapses") : QStringLiteral("expands")),
                               ST_MUTED));
       }
@@ -1385,40 +1493,89 @@ QVector<CliLine> CliTui::welcomeLines(int width, qint64 now)
 
 // /btw split pane: bordered side transcript with a visible close hint.
 // Only this pane is cancellable - the main screen is the main thing.
-QVector<CliLine> CliTui::renderBtwLines(int width, int rows)
+int CliTui::sideWidth(int avail) const
+{
+  const int minSide = qMin(24, avail / 2);
+  return qBound(minSide, int(avail * splitRatio_), qMax(minSide, avail - minSide));
+}
+
+// Shared loading spinner (Claude Code style): an entangled pair orbiting
+// while a verb names what the model is doing.
+static QString spinnerGlyph(qint64 now)
+{
+  static const QStringList kEntangle = {QStringLiteral("●·○·"), QStringLiteral("·●·○"),
+                                        QStringLiteral("○·●·"), QStringLiteral("·○·●")};
+  return kEntangle.at(int((now / 120) % kEntangle.size()));
+}
+
+static QString spinnerVerb(const QString &key, qint64 now)
+{
+  static const QStringList kVerbs = {QStringLiteral("Working"), QStringLiteral("Thinking"),
+                                     QStringLiteral("Levitating"), QStringLiteral("Pondering"),
+                                     QStringLiteral("Cogitating"), QStringLiteral("Cooking"),
+                                     QStringLiteral("Crafting"), QStringLiteral("Orchestrating"),
+                                     QStringLiteral("Synthesizing"), QStringLiteral("Reasoning")};
+  return kVerbs.at(int((now / 8000 + qHash(key) % 997) % kVerbs.size()));
+}
+
+QVector<CliLine> CliTui::renderBtwLines(int width, int rows, bool highlight)
 {
   QVector<Line> out;
   if (rows < 3) return out;
-  const QString title =
+  // The pane's left border doubles as the split divider: it lights up
+  // (hover) and brightens while dragged, since terminals can't change the
+  // mouse cursor into a resize pointer.
+  const int border = highlight ? ST_PRIMARY : ST_TERTIARY;
+  QString title =
       QStringLiteral(" btw · Context from · %1 ").arg(app_->sideContextLabel());
-  const QString close = app_->sideIsRunning() ? QStringLiteral(" ✕ Esc cancels ")
-                                              : QStringLiteral(" ✕ Esc closes ");
+  const QString close = app_->sideIsRunning() ? QStringLiteral(" ⇔ drag · ✕ Esc cancels ")
+                                              : QStringLiteral(" ⇔ drag · ✕ Esc closes ");
+  // A narrow split must keep the box intact: elide the context label first.
+  const int room = width - 2 - cliTextWidth(close);
+  while (!title.isEmpty() && cliTextWidth(title) > room) title.chop(1);
   Line top;
-  top.append(Seg{QStringLiteral("╭"), sgrFor(ST_TERTIARY)});
+  top.append(Seg{QStringLiteral("╭"), sgrFor(border)});
   top.append(Seg{title, sgrFor(ST_ACCENT)});
   const int used = 1 + cliTextWidth(title);
   const int dashes = width - used - cliTextWidth(close) - 1;
-  top.append(Seg{QString(qMax(0, dashes), QChar(0x2500)), sgrFor(ST_TERTIARY)});
+  top.append(Seg{QString(qMax(0, dashes), QChar(0x2500)), sgrFor(border)});
   top.append(Seg{close, sgrFor(ST_MUTED)});
-  top.append(Seg{QStringLiteral("╮"), sgrFor(ST_TERTIARY)});
+  top.append(Seg{QStringLiteral("╮"), sgrFor(border)});
   out.append(top);
 
-  const int contentRows = rows - 2;
+  const bool sideRunning = app_->sideIsRunning();
+  const int contentRows = rows - 2 - (sideRunning ? 1 : 0);
   const QVector<Line> sideLines = renderTranscriptLines(app_->sideTranscript(), sideBlockCache_, width - 4);
   const int total = int(sideLines.size());
   const int start = qMax(0, total - contentRows);
   for (int i = 0; i < contentRows; ++i) {
     Line line;
-    line.append(Seg{QStringLiteral("│ "), sgrFor(ST_TERTIARY)});
+    line.append(Seg{QStringLiteral("│ "), sgrFor(border)});
     if (start + i < total) line += sideLines.at(start + i);
     const int w = lineWidth(line);
     if (w < width - 2) line.append(Seg{QString(width - 2 - w, QLatin1Char(' ')), QString()});
-    line.append(Seg{QStringLiteral("│"), sgrFor(ST_TERTIARY)});
+    line.append(Seg{QStringLiteral("│"), sgrFor(border)});
     out.append(line);
+  }
+  if (sideRunning) {
+    // In-flow loading row for the btw turn, like the main spinner.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    Line spinner;
+    spinner.append(Seg{QStringLiteral("│ "), sgrFor(border)});
+    spinner.append(Seg{spinnerGlyph(now) + QLatin1Char(' '), sgrFor(ST_PRIMARY)});
+    spinner.append(Seg{spinnerVerb(app_->sideSessionId(), now) + QStringLiteral("…"),
+                       sgrFor(ST_SECONDARY)});
+    const qint64 elapsed = app_->sideElapsedMs();
+    if (elapsed > 0)
+      spinner.append(Seg{QStringLiteral(" (%1)").arg(formatElapsed(elapsed)), sgrFor(ST_MUTED)});
+    const int w = lineWidth(spinner);
+    if (w < width - 2) spinner.append(Seg{QString(width - 2 - w, QLatin1Char(' ')), QString()});
+    spinner.append(Seg{QStringLiteral("│"), sgrFor(border)});
+    out.append(spinner);
   }
   Line bottom;
   bottom.append(Seg{QStringLiteral("╰") + QString(qMax(0, width - 2), QChar(0x2500)) + QChar(0x256f),
-                    sgrFor(ST_TERTIARY)});
+                    sgrFor(border)});
   out.append(bottom);
   return out;
 }
@@ -1486,13 +1643,130 @@ void CliTui::renderIntro(qint64 now, int cols, int rows)
     if (shimmerRow >= 0 && shimmerRow < rows) frameLines[shimmerRow] = shimmer;
   }
   QString out = QStringLiteral("\x1b[H");
+  const QString bg = sgrFor(ST_BG);
   for (int i = 0; i < frameLines.size(); ++i) {
     if (i > 0) out += QStringLiteral("\r\n");
-    out += lineToAnsi(frameLines.at(i)) + QStringLiteral("\x1b[K");
+    out += lineToAnsi(frameLines.at(i), bg) + QStringLiteral("\x1b[K");
   }
-  out += QStringLiteral("\x1b[?25l");
+  out += QStringLiteral("\x1b[0m\x1b[?25l");
   cliWriteStdout(out);
   prevFrame_.clear(); // force a full redraw when the real UI takes over
+}
+
+// One composer box: rounded border, ❯ prompt, live markdown tinting of the
+// line being typed, windowed around the cursor when taller than
+// kMaxEditorRows. Shared by the single composer and the /btw split's two.
+QVector<CliLine> CliTui::renderComposerBox(const QString &text, int cursor, int boxW, int scroll,
+                                          const QString &placeholder, bool focused,
+                                          int *cursorRow, int *cursorCol)
+{
+  QVector<Line> out;
+  const EditorLayout layout = layoutFor(text, cursor, boxW - 5);
+  const int totalRows = qMax(1, int(layout.lines.size()));
+  const int visibleRows = qMin(kMaxEditorRows, totalRows);
+  int windowStart = 0;
+  if (totalRows > kMaxEditorRows) {
+    const int maxStart = totalRows - kMaxEditorRows;
+    if (scroll >= 0) {
+      windowStart = qBound(0, scroll, maxStart);
+    } else {
+      windowStart = qBound(0, layout.cursorLine - kMaxEditorRows + 1, maxStart);
+      if (layout.cursorLine < windowStart) windowStart = layout.cursorLine;
+      if (layout.cursorLine >= windowStart + kMaxEditorRows)
+        windowStart = layout.cursorLine - kMaxEditorRows + 1;
+    }
+  }
+  if (cursorRow) *cursorRow = 1 + layout.cursorLine - windowStart;
+  if (cursorCol) *cursorCol = 5 + layout.cursorCol;
+
+  const auto styledEditorLine = [&](const QString &lineText, bool heading) {
+    Line line;
+    if (heading) {
+      line.append(Seg{lineText, sgrFor(ST_HEADING)});
+      return line;
+    }
+    QString pending;
+    const auto flushPending = [&]() {
+      if (!pending.isEmpty()) {
+        line.append(Seg{pending, sgrFor(ST_TEXT)});
+        pending.clear();
+      }
+    };
+    int i = 0;
+    while (i < lineText.size()) {
+      const QChar ch = lineText.at(i);
+      if (ch == QLatin1Char('`')) {
+        const int end = lineText.indexOf(QLatin1Char('`'), i + 1);
+        if (end > i) {
+          flushPending();
+          line.append(Seg{lineText.mid(i, end - i + 1), sgrFor(ST_CODE)});
+          i = end + 1;
+          continue;
+        }
+      } else if (ch == QLatin1Char('*') && i + 1 < lineText.size()
+                 && lineText.at(i + 1) == QLatin1Char('*')) {
+        const int end = lineText.indexOf(QStringLiteral("**"), i + 2);
+        const int after = lineText.indexOf(QLatin1Char('*'), i + 2);
+        if (end > i + 1 && after == end) {
+          flushPending();
+          line.append(Seg{lineText.mid(i, end - i + 2), sgrFor(ST_BOLD)});
+          i = end + 2;
+          continue;
+        }
+      }
+      pending += ch;
+      ++i;
+    }
+    flushPending();
+    return line;
+  };
+
+  Line top;
+  {
+    // ╭────╮ with hidden-line markers: ▲N above, ▼N below.
+    const int hiddenAbove = windowStart;
+    const int hiddenBelow = totalRows - (windowStart + visibleRows);
+    QString above = hiddenAbove > 0 ? QStringLiteral(" ▲%1").arg(hiddenAbove) : QString();
+    QString below = hiddenBelow > 0 ? QStringLiteral("▼%1 ").arg(hiddenBelow) : QString();
+    const int used = 2 + cliTextWidth(above) + cliTextWidth(below);
+    top.append(Seg{QStringLiteral(" ╭"), sgrFor(ST_TERTIARY)});
+    if (!above.isEmpty()) top.append(Seg{above, sgrFor(ST_PRIMARY)});
+    top.append(Seg{QString(qMax(0, boxW - used), QChar(0x2500)), sgrFor(ST_TERTIARY)});
+    if (!below.isEmpty()) top.append(Seg{below, sgrFor(ST_PRIMARY)});
+    top.append(Seg{QString(QChar(0x256e)), sgrFor(ST_TERTIARY)});
+  }
+  out.append(top);
+  const QStringList &allEditorLines = layout.lines.isEmpty()
+      ? QStringList{QString()}
+      : layout.lines;
+  for (int vi = 0; vi < visibleRows; ++vi) {
+    const int i = windowStart + vi;
+    Line line;
+    line.append(Seg{QStringLiteral(" │ "), sgrFor(ST_TERTIARY)});
+    line.append(Seg{vi == 0 && windowStart == 0 ? QStringLiteral("❯ ") : QStringLiteral("  "),
+                    sgrFor(focused ? ST_PRIMARY : ST_MUTED)});
+    if (text.isEmpty()) {
+      line.append(Seg{placeholder, sgrFor(ST_MUTED)});
+    } else {
+      const QString &lineText = allEditorLines.at(qMin(i, int(allEditorLines.size()) - 1));
+      const int charStart = i < layout.lineStarts.size() ? layout.lineStarts.at(i) : 0;
+      const bool logicalStart = charStart == 0
+          || (charStart < text.size() && text.at(charStart - 1) == QLatin1Char('\n'));
+      const bool heading = logicalStart && lineText.startsWith(QLatin1Char('#'));
+      line += styledEditorLine(lineText, heading);
+    }
+    const int usedCells = lineWidth(line);
+    const int padTo = boxW; // margin + box interior (excl. right border)
+    if (usedCells < padTo) line.append(Seg{QString(padTo - usedCells, QLatin1Char(' ')), QString()});
+    line.append(Seg{QStringLiteral("│"), sgrFor(ST_TERTIARY)});
+    out.append(line);
+  }
+  Line bottom;
+  bottom.append(Seg{QStringLiteral(" ╰") + QString(qMax(0, boxW - 2), QChar(0x2500))
+                        + QChar(0x256f),
+                    sgrFor(ST_TERTIARY)});
+  out.append(bottom);
+  return out;
 }
 
 void CliTui::renderNow()
@@ -1525,27 +1799,24 @@ void CliTui::renderNow()
   // Shift+Enter lines instead of scrolling away.
   QVector<Line> frame;
 
-  // Composer geometry first (thread height depends on it).
-  const int boxW = qMax(3, avail - 1);
-  const EditorLayout layout = layoutEditor(boxW - 5);
-  const int editorTotalRows = qMax(1, int(layout.lines.size()));
-  int editorWindowStart = 0;
-  if (editorTotalRows > kMaxEditorRows) {
-    const int maxStart = editorTotalRows - kMaxEditorRows;
-    if (editorScroll_ >= 0) {
-      // User scrolled: keep the detached window (clamped to the document).
-      editorWindowStart = qBound(0, editorScroll_, maxStart);
-    } else {
-      // Follow the cursor.
-      editorWindowStart = qBound(0, layout.cursorLine - kMaxEditorRows + 1, maxStart);
-      if (layout.cursorLine < editorWindowStart) editorWindowStart = layout.cursorLine;
-      if (layout.cursorLine >= editorWindowStart + kMaxEditorRows)
-        editorWindowStart = layout.cursorLine - kMaxEditorRows + 1;
-    }
-  }
-  const int editorVisibleRows = qMin(kMaxEditorRows, editorTotalRows);
-  const int composerRows = editorVisibleRows + 2; // lines + top/bottom borders
-  const bool showSlashMenu = overlay_ == Overlay::None && !app_->hasPendingApproval()
+  // Composer geometry first (thread height depends on it). With the /btw
+  // split open there are two composers side by side, one under each pane.
+  const bool showSide = app_->btwOpen() && overlay_ == Overlay::None;
+  // A split closed via session switch leaves sideFocused_ set until the
+  // next keypress syncs it (handleKey); render as main-focused meanwhile.
+  const bool effectiveSideFocused = sideFocused_ && app_->btwOpen();
+  const int sideCols = showSide ? sideWidth(avail) : 0;
+  const int mainCols = showSide ? qMax(10, avail - sideCols) : avail;
+  const int mainBoxW = qMax(3, (showSide ? mainCols : avail) - 1);
+  const int sideBoxW = showSide ? qMax(3, sideCols - 1) : 0;
+  const EditorDraft mainEditor = draftFor(false);
+  const EditorDraft sideEditor = showSide ? draftFor(true) : EditorDraft{};
+  const int editorVisibleRows = qMin(
+      kMaxEditorRows, qMax(1, int(layoutFor(mainEditor.text, mainEditor.cursor, mainBoxW - 5).lines.size())));
+  const int sideVisibleRows = showSide ? qMin(
+      kMaxEditorRows, qMax(1, int(layoutFor(sideEditor.text, sideEditor.cursor, sideBoxW - 5).lines.size()))) : 0;
+  const int composerRows = qMax(editorVisibleRows, sideVisibleRows) + 2; // lines + top/bottom borders
+  const bool showSlashMenu = !effectiveSideFocused && overlay_ == Overlay::None && !app_->hasPendingApproval()
       && !app_->hasPendingPlan() && !app_->hasPendingQuestion() && !slashMatches().isEmpty()
       && !editor_.contains(QLatin1Char('\n'));
   const int slashRows = showSlashMenu ? int(renderSlashMenuLines(avail).size()) : 0;
@@ -1565,66 +1836,47 @@ void CliTui::renderNow()
   const int spinnerRows = running ? 1 : 0;
   const int threadRows =
       qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - spinnerRows);
-  // /btw split: the side pane takes a slice of the thread area; the main
-  // transcript keeps the rest (it is never replaced or hidden).
-  const bool showSide = app_->btwOpen() && overlay_ == Overlay::None;
-  const int sideRows = showSide ? qBound(5, qMin(14, threadRows / 3), qMax(5, threadRows - 2)) : 0;
-  const int mainRows = qMax(1, threadRows - sideRows);
 
   int pickerCursorCol = -1;
+  QVector<Line> mainLines;
   if (overlay_ == Overlay::Picker) {
     const QVector<Line> pickerLines = renderPickerLines(avail, threadRows, &pickerCursorCol);
-    frame += pickerLines;
-    while (int(frame.size()) < threadRows) frame.append(Line());
+    mainLines += pickerLines;
+    while (int(mainLines.size()) < threadRows) mainLines.append(Line());
   } else if (overlay_ == Overlay::Help) {
-    const QVector<Line> helpLines = renderHelpLines(avail, threadRows);
-    frame += helpLines;
+    mainLines = renderHelpLines(avail, threadRows);
   } else {
-    QVector<Line> threadLines = renderThreadLines(cols - 2);
+    const int bodyRows = qMax(1, threadRows - spinnerRows);
+    QVector<Line> threadLines = renderThreadLines(qMax(10, mainCols - 1));
     if (threadLines.isEmpty()) {
-      threadLines = welcomeLines(cols - 2, now);
+      threadLines = welcomeLines(qMax(10, mainCols - 1), now);
     }
     const int total = int(threadLines.size());
     int start = 0;
     if (pinned_) {
-      start = qMax(0, total - threadRows);
+      start = qMax(0, total - bodyRows);
     } else {
-      const int maxScroll = qMax(0, total - threadRows);
+      const int maxScroll = qMax(0, total - bodyRows);
       scrollFromBottom_ = qBound(0, scrollFromBottom_, maxScroll);
-      start = qMax(0, total - threadRows - scrollFromBottom_);
+      start = qMax(0, total - bodyRows - scrollFromBottom_);
     }
-    for (int i = start; i < total && int(frame.size()) < mainRows; ++i) {
+    for (int i = start; i < total && int(mainLines.size()) < bodyRows; ++i) {
       Line line;
       line.append(Seg{QStringLiteral(" "), QString()});
       line += threadLines.at(i);
-      frame.append(line);
+      mainLines.append(line);
     }
-    while (int(frame.size()) < mainRows) frame.append(Line());
+    while (int(mainLines.size()) < bodyRows) mainLines.append(Line());
   }
 
   // In-flow spinner (Claude Code style): ✻ Verb… (elapsed · ↓ tokens).
   if (running) {
-    // Entangled pair orbiting (● and ○ stay opposite) - the loading form
-    // of the welcome mark.
-    static const QStringList kEntangle = {QStringLiteral("●·○·"), QStringLiteral("·●·○"),
-                                          QStringLiteral("○·●·"), QStringLiteral("·○·●")};
-    static const QStringList kVerbs = {QStringLiteral("Working"), QStringLiteral("Thinking"),
-                                       QStringLiteral("Levitating"), QStringLiteral("Pondering"),
-                                       QStringLiteral("Cogitating"), QStringLiteral("Cooking"),
-                                       QStringLiteral("Crafting"), QStringLiteral("Orchestrating"),
-                                       QStringLiteral("Synthesizing"), QStringLiteral("Reasoning")};
     const QString sessionKey = app_->activeSession() ? app_->activeSession()->id : QString();
-    const QString verb =
-        kVerbs.at(int((now / 8000 + qHash(sessionKey) % 997)) % kVerbs.size());
-    qint64 liveChars = 0;
-    for (const TranscriptBlock &block : app_->transcript().blocks()) {
-      if (block.streaming) liveChars += block.text.size();
-    }
-    const qint64 liveTokens = (liveChars + 2) / 4;
+    const QString verb = spinnerVerb(sessionKey, now);
+    const qint64 liveTokens = app_->liveOutputTokens();
     Line spinner;
     spinner.append(Seg{QStringLiteral(" "), QString()});
-    spinner.append(Seg{kEntangle.at(int((now / 120) % kEntangle.size())) + QLatin1Char(' '),
-                       sgrFor(ST_PRIMARY)});
+    spinner.append(Seg{spinnerGlyph(now) + QLatin1Char(' '), sgrFor(ST_PRIMARY)});
     QString detail = QStringLiteral(" (%1").arg(formatElapsed(app_->turnElapsedMs()));
     if (liveTokens > 0) detail += QStringLiteral(" · ↓ %1 tokens").arg(formatTokens(liveTokens));
     const double speed = app_->liveTokensPerSecond();
@@ -1632,12 +1884,24 @@ void CliTui::renderNow()
     detail += QLatin1Char(')');
     spinner.append(Seg{verb + QStringLiteral("…"), sgrFor(ST_SECONDARY)});
     spinner.append(Seg{detail, sgrFor(ST_MUTED)});
-    frame.append(spinner);
+    mainLines.append(spinner);
   }
+  while (int(mainLines.size()) < threadRows) mainLines.append(Line());
 
   // /btw split pane (its own transcript, closable with Esc - the main
-  // screen below is never closed).
-  if (showSide) frame += renderBtwLines(avail, sideRows);
+  // screen is never closed): rendered beside the thread, sharing its rows.
+  if (showSide) {
+    const QVector<Line> sideLines = renderBtwLines(sideCols, threadRows, hoverDivider_ || splitDrag_);
+    for (int i = 0; i < threadRows; ++i) {
+      Line row = mainLines.at(i);
+      const int width = lineWidth(row);
+      if (width < mainCols) row.append(Seg{QString(mainCols - width, QLatin1Char(' ')), QString()});
+      row += sideLines.value(i);
+      frame.append(row);
+    }
+  } else {
+    frame += mainLines;
+  }
 
   // Slash menu (above composer)
   if (showSlashMenu) {
@@ -1648,102 +1912,62 @@ void CliTui::renderNow()
   // Pending panel (above composer)
   frame += pendingLines;
 
-  // Composer: full rounded rectangle (like the desktop app), ❯ prompt
-  // char on the first line, live markdown styling while typing (code
-  // spans, **bold**, # headings). Grows with Shift+Enter up to
-  // kMaxEditorRows, then windows around the cursor.
+  // Composer(s): rounded rectangle(s) aligned with the panes above - one when
+  // the /btw split is closed, one under each pane when it is open.
   const int composerTopRow = int(frame.size());
+  int composerCursorRow = -1;
+  int composerCursorCol = -1;
   {
-    const auto styledEditorLine = [&](const QString &lineText, bool heading) {
-      Line line;
-      if (heading) {
-        line.append(Seg{lineText, sgrFor(ST_HEADING)});
-        return line;
-      }
-      QString pending;
-      const auto flushPending = [&]() {
-        if (!pending.isEmpty()) {
-          line.append(Seg{pending, sgrFor(ST_TEXT)});
-          pending.clear();
+    int leftCursorRow = -1;
+    int leftCursorCol = -1;
+    const QVector<Line> left = renderComposerBox(
+        mainEditor.text, mainEditor.cursor, mainBoxW, mainEditor.scroll,
+        QStringLiteral("Ask LazyCoder anything…  (/ for commands)"), !effectiveSideFocused,
+        &leftCursorRow, &leftCursorCol);
+    if (!showSide) {
+      frame += left;
+      composerCursorRow = composerTopRow + leftCursorRow;
+      composerCursorCol = leftCursorCol;
+    } else {
+      int rightCursorRow = -1;
+      int rightCursorCol = -1;
+      const QVector<Line> right = renderComposerBox(
+          sideEditor.text, sideEditor.cursor, sideBoxW, sideEditor.scroll,
+          QStringLiteral("Ask btw…"), effectiveSideFocused, &rightCursorRow, &rightCursorCol);
+      // Equal-height boxes: pad the shorter one with empty interior rows
+      // so both bottom borders stay on the same row.
+      const int targetRows = qMax(int(left.size()), int(right.size()));
+      const auto padBox = [&](QVector<Line> box, int boxWidth) {
+        while (int(box.size()) < targetRows) {
+          Line blank;
+          blank.append(Seg{QStringLiteral(" │ "), sgrFor(ST_TERTIARY)});
+          if (3 < boxWidth) blank.append(Seg{QString(boxWidth - 3, QLatin1Char(' ')), QString()});
+          blank.append(Seg{QStringLiteral("│"), sgrFor(ST_TERTIARY)});
+          box.insert(box.size() - 1, blank);
         }
+        return box;
       };
-      int i = 0;
-      while (i < lineText.size()) {
-        const QChar ch = lineText.at(i);
-        if (ch == QLatin1Char('`')) {
-          const int end = lineText.indexOf(QLatin1Char('`'), i + 1);
-          if (end > i) {
-            flushPending();
-            line.append(Seg{lineText.mid(i, end - i + 1), sgrFor(ST_CODE)});
-            i = end + 1;
-            continue;
-          }
-        } else if (ch == QLatin1Char('*') && i + 1 < lineText.size()
-                   && lineText.at(i + 1) == QLatin1Char('*')) {
-          const int end = lineText.indexOf(QStringLiteral("**"), i + 2);
-          const int after = lineText.indexOf(QLatin1Char('*'), i + 2);
-          if (end > i + 1 && after == end) {
-            flushPending();
-            line.append(Seg{lineText.mid(i, end - i + 2), sgrFor(ST_BOLD)});
-            i = end + 2;
-            continue;
-          }
-        }
-        pending += ch;
-        ++i;
+      const QVector<Line> leftRows = padBox(left, mainBoxW);
+      const QVector<Line> rightRows = padBox(right, sideBoxW);
+      for (int i = 0; i < targetRows; ++i) {
+        Line row = leftRows.value(i);
+        const int width = lineWidth(row);
+        if (width < mainCols) row.append(Seg{QString(mainCols - width, QLatin1Char(' ')), QString()});
+        row += rightRows.value(i);
+        frame.append(row);
       }
-      flushPending();
-      return line;
-    };
-
-    Line top;
-    {
-      // ╭────╮ with hidden-line markers: ▲N above, ▼N below.
-      const int hiddenAbove = editorWindowStart;
-      const int hiddenBelow = editorTotalRows - (editorWindowStart + editorVisibleRows);
-      QString above = hiddenAbove > 0 ? QStringLiteral(" ▲%1").arg(hiddenAbove) : QString();
-      QString below = hiddenBelow > 0 ? QStringLiteral("▼%1 ").arg(hiddenBelow) : QString();
-      const int used = 2 + cliTextWidth(above) + cliTextWidth(below);
-      top.append(Seg{QStringLiteral(" ╭"), sgrFor(ST_TERTIARY)});
-      if (!above.isEmpty()) top.append(Seg{above, sgrFor(ST_PRIMARY)});
-      top.append(Seg{QString(qMax(0, boxW - used), QChar(0x2500)), sgrFor(ST_TERTIARY)});
-      if (!below.isEmpty()) top.append(Seg{below, sgrFor(ST_PRIMARY)});
-      top.append(Seg{QString(QChar(0x256e)), sgrFor(ST_TERTIARY)});
-    }
-    frame.append(top);
-    const QStringList &allEditorLines = layout.lines.isEmpty()
-        ? QStringList{QString()}
-        : layout.lines;
-    for (int vi = 0; vi < editorVisibleRows; ++vi) {
-      const int i = editorWindowStart + vi;
-      Line line;
-      line.append(Seg{QStringLiteral(" │ "), sgrFor(ST_TERTIARY)});
-      line.append(Seg{vi == 0 && editorWindowStart == 0 ? QStringLiteral("❯ ")
-                                                        : QStringLiteral("  "),
-                      sgrFor(overlay_ == Overlay::None && app_->isRunning() ? ST_TERTIARY
-                                                                            : ST_PRIMARY)});
-      if (editor_.isEmpty()) {
-        line.append(Seg{QStringLiteral("Ask LazyCoder anything…  (/ for commands)"), sgrFor(ST_MUTED)});
+      if (effectiveSideFocused) {
+        composerCursorRow = composerTopRow + rightCursorRow;
+        composerCursorCol = mainCols + rightCursorCol;
       } else {
-        const QString &lineText = allEditorLines.at(qMin(i, int(allEditorLines.size()) - 1));
-        const int charStart = i < layout.lineStarts.size() ? layout.lineStarts.at(i) : 0;
-        const bool logicalStart = charStart == 0
-            || (charStart < editor_.size() && editor_.at(charStart - 1) == QLatin1Char('\n'));
-        const bool heading = logicalStart && lineText.startsWith(QLatin1Char('#'));
-        line += styledEditorLine(lineText, heading);
+        composerCursorRow = composerTopRow + leftCursorRow;
+        composerCursorCol = leftCursorCol;
       }
-      const int usedCells = lineWidth(line);
-      const int padTo = 1 + boxW - 1; // margin + box interior (excl. right border)
-      if (usedCells < padTo) line.append(Seg{QString(padTo - usedCells, QLatin1Char(' ')), QString()});
-      line.append(Seg{QStringLiteral("│"), sgrFor(ST_TERTIARY)});
-      frame.append(line);
     }
-    Line bottom;
-    bottom.append(Seg{QStringLiteral(" ╰") + QString(qMax(0, boxW - 2), QChar(0x2500))
-                          + QChar(0x256f),
-                      sgrFor(ST_TERTIARY)});
-    frame.append(bottom);
   }
+  composerTopRow_ = composerTopRow;
+  composerRows_ = int(frame.size()) - composerTopRow;
+  composerSideStart_ = showSide ? mainCols + 1 : -1;
 
   // Footer (2 rows): status left, model/effort/context right (CC style).
   {
@@ -1798,9 +2022,11 @@ void CliTui::renderNow()
       }
     }
     frame.append(status);
-    const QString hints = app_->isRunning()
-        ? QStringLiteral("Ctrl+C stop · type to steer/queue · Ctrl+R reasoning")
-        : QStringLiteral("Enter send · Shift+Enter newline · Ctrl+C stop · Ctrl+R reasoning · PgUp scroll · /help");
+    const QString hints = selectionMode_
+        ? QStringLiteral("Selection mode · drag to select · copy with the terminal shortcut · Ctrl+G recaptures the mouse")
+        : app_->isRunning()
+            ? QStringLiteral("Ctrl+C stop · type to steer/queue · Ctrl+R reasoning · Ctrl+G select text")
+            : QStringLiteral("Enter send · Shift+Enter newline · Ctrl+C stop · Ctrl+R reasoning · PgUp scroll · Ctrl+G select · /help");
     frame.append(styledLine(QStringLiteral(" ") + hints, ST_MUTED));
   }
 
@@ -1813,19 +2039,21 @@ void CliTui::renderNow()
   // and the footer, not the whole screen). Full redraws join lines with
   // \r\n and never emit a trailing newline (that scrolled the frame).
   QString out;
+  const QString bgSgr = sgrFor(ST_BG);
   const bool canDiff = prevSize_ == size && int(prevFrame_.size()) == int(frame.size());
   if (canDiff) {
     for (int i = 0; i < frame.size(); ++i) {
       if (frame.at(i) == prevFrame_.at(i)) continue;
-      out += QStringLiteral("\x1b[%1;1H").arg(i + 1) + lineToAnsi(frame.at(i)) + QStringLiteral("\x1b[K");
+      out += QStringLiteral("\x1b[%1;1H").arg(i + 1) + lineToAnsi(frame.at(i), bgSgr) + QStringLiteral("\x1b[K");
     }
   } else {
     out += QStringLiteral("\x1b[H");
     for (int i = 0; i < frame.size(); ++i) {
       if (i > 0) out += QStringLiteral("\r\n");
-      out += lineToAnsi(frame.at(i)) + QStringLiteral("\x1b[K");
+      out += lineToAnsi(frame.at(i), bgSgr) + QStringLiteral("\x1b[K");
     }
   }
+  out += QStringLiteral("\x1b[0m"); // never leave attributes active past the frame
   prevFrame_ = frame;
   prevSize_ = size;
   // Cursor placement.
@@ -1835,13 +2063,12 @@ void CliTui::renderNow()
     cursorRow = 1; // picker box top border is row 0, search row is 1
     cursorCol = pickerCursorCol;
   } else if (pendingCursorRow >= 0) {
-    // pending lines start right after thread area (+ slash menu rows)
-    cursorRow = threadRows + spinnerRows + slashRows + pendingCursorRow;
+    // pending lines start right after the thread area (+ slash menu rows)
+    cursorRow = threadRows + slashRows + pendingCursorRow;
     cursorCol = pendingCursorCol;
   } else if (overlay_ == Overlay::None) {
-    cursorRow = composerTopRow + 1 + (layout.cursorLine - editorWindowStart);
-    cursorCol = 5 + layout.cursorCol; // margin + "│ " + "❯ "
-    if (editor_.isEmpty()) cursorCol = 5;
+    cursorRow = composerCursorRow;
+    cursorCol = composerCursorCol;
   }
   if (cursorRow >= 0 && cursorRow < rows) {
     out += QStringLiteral("\x1b[%1;%2H\x1b[?25h").arg(cursorRow + 1).arg(qMax(1, cursorCol + 1));
@@ -2067,6 +2294,62 @@ void CliTui::handleKey(const KeyEvent &event)
 {
   if (finished_) return;
   using Kind = KeyEvent::Kind;
+  // Ctrl+G toggles selection mode: mouse reporting is what stops the
+  // terminal from selecting text (drags become app events), so releasing it
+  // hands selection/copy back to the terminal until Ctrl+G recaptures.
+  if (event.kind == Kind::Ctrl && event.ctrl == 'g') {
+    setSelectionMode(!selectionMode_);
+    return;
+  }
+  // The split can be closed behind the TUI's back (session switch in
+  // CliApp). If the side composer still holds focus without a split,
+  // hand the editor back to the main draft and stop hover tracking.
+  if (sideFocused_ && !app_->btwOpen()) {
+    focusComposer(false);
+    setHoverTracking(false);
+  }
+  // /btw divider drag: the side pane's left border is resizable with the
+  // mouse, whatever has keyboard focus.
+  if (app_->btwOpen() && overlay_ == Overlay::None) {
+    const int cols = qMax(20, terminal_.screenSize().width());
+    const int avail = qMax(10, cols - 1);
+    const int divider = avail - sideWidth(avail) + 1; // 1-based column of the pane border
+    if (event.kind == Kind::MousePress && event.button == 0 && qAbs(event.x - divider) <= 1) {
+      splitDrag_ = true;
+      dirty_ = true;
+      return;
+    }
+    if (event.kind == Kind::MouseDrag && event.button == 3) {
+      // Motion without a held button: highlight the divider when the
+      // pointer is on it (terminals can't change the mouse cursor shape,
+      // so the border itself lights up as the grab affordance).
+      const bool hover = qAbs(event.x - divider) <= 1;
+      if (hover != hoverDivider_) {
+        hoverDivider_ = hover;
+        dirty_ = true;
+      }
+      return;
+    }
+    if (event.kind == Kind::MouseDrag && splitDrag_) {
+      // Dragging the border to column x leaves x-1 columns to the main pane.
+      splitRatio_ = qBound(0.15, double(avail - (event.x - 1)) / double(avail), 0.85);
+      dirty_ = true;
+      return;
+    }
+    if (event.kind == Kind::MouseRelease && splitDrag_) {
+      splitDrag_ = false;
+      return;
+    }
+  }
+  // Clicking a composer focuses it (the split has one under each pane).
+  if (event.kind == Kind::MousePress && event.button == 0 && overlay_ == Overlay::None
+      && composerTopRow_ >= 0) {
+    const int row = event.y - 1;
+    if (row >= composerTopRow_ && row < composerTopRow_ + composerRows_) {
+      focusComposer(composerSideStart_ > 0 && event.x >= composerSideStart_);
+      return;
+    }
+  }
   if (event.kind == Kind::Ctrl && event.ctrl == 'c' && app_->isRunning()) {
     app_->cancelActive();
     return;
@@ -2249,6 +2532,11 @@ bool CliTui::handlePendingKey(const KeyEvent &event)
 
 CliTui::EditorLayout CliTui::layoutEditor(int width) const
 {
+  return layoutFor(editor_, cursor_, width);
+}
+
+CliTui::EditorLayout CliTui::layoutFor(const QString &text, int cursor, int width)
+{
   EditorLayout layout;
   width = qMax(4, width);
   QString current;
@@ -2261,30 +2549,30 @@ CliTui::EditorLayout CliTui::layoutEditor(int width) const
     currentWidth = 0;
     lineStart = nextStart;
   };
-  for (int i = 0; i < editor_.size();) {
-    if (i == cursor_) {
+  for (int i = 0; i < text.size();) {
+    if (i == cursor) {
       layout.cursorLine = int(layout.lines.size());
       layout.cursorCol = currentWidth;
     }
-    const QChar ch = editor_.at(i);
+    const QChar ch = text.at(i);
     if (ch == QLatin1Char('\n')) {
-      const int next = nextCodePoint(editor_, i);
+      const int next = nextCodePoint(text, i);
       pushLine(next);
       i = next;
       continue;
     }
-    const int step = nextCodePoint(editor_, i) - i;
-    const int cw = cliCharWidth(codePointAt(editor_, i));
+    const int step = nextCodePoint(text, i) - i;
+    const int cw = cliCharWidth(codePointAt(text, i));
     if (currentWidth + cw > width && currentWidth > 0) pushLine(i);
-    current += editor_.mid(i, step);
+    current += text.mid(i, step);
     currentWidth += cw;
     i += step;
   }
-  if (cursor_ >= editor_.size()) {
+  if (cursor >= text.size()) {
     layout.cursorLine = int(layout.lines.size());
     layout.cursorCol = currentWidth;
   }
-  pushLine(editor_.size());
+  pushLine(text.size());
   return layout;
 }
 
@@ -2444,6 +2732,54 @@ void CliTui::scrollEditorBy(int delta)
     if (layout.cursorLine < start) start = layout.cursorLine;
   }
   editorScroll_ = qBound(0, start + delta, maxStart);
+  dirty_ = true;
+}
+
+CliTui::EditorDraft CliTui::draftFor(bool side) const
+{
+  if (side == sideFocused_) return {editor_, cursor_, editorScroll_};
+  return side ? sideDraft_ : mainDraft_;
+}
+
+void CliTui::focusComposer(bool side)
+{
+  if (side == sideFocused_) return;
+  EditorDraft &leaving = sideFocused_ ? sideDraft_ : mainDraft_;
+  leaving = {editor_, cursor_, editorScroll_};
+  sideFocused_ = side;
+  const EditorDraft next = side ? sideDraft_ : mainDraft_;
+  editor_ = next.text;
+  cursor_ = next.cursor;
+  editorScroll_ = next.scroll;
+  dirty_ = true;
+}
+
+void CliTui::setHoverTracking(bool on)
+{
+  if (selectionMode_) return; // the mouse is released: keep it that way
+  // ?1003 adds plain pointer motion (hover) on top of ?1002's reports.
+  // Turning it back on with ?1002h alone would leave ?1003 active, so
+  // disabling must turn 1003 off first, then re-enable button-event tracking.
+  cliWriteStdout(on ? QStringLiteral("\x1b[?1003h")
+                    : QStringLiteral("\x1b[?1003l\x1b[?1002h"));
+  if (!on) hoverDivider_ = false;
+}
+
+void CliTui::setSelectionMode(bool on)
+{
+  if (selectionMode_ == on) return;
+  selectionMode_ = on;
+  if (on) {
+    // Release every tracking mode the UI may hold: while any is active the
+    // terminal forwards drags to the app instead of selecting text.
+    cliWriteStdout(QStringLiteral("\x1b[?1003l\x1b[?1002l"));
+  } else {
+    // Restore what the UI normally uses: button events, plus hover motion
+    // while the /btw split is open.
+    cliWriteStdout(app_->btwOpen() && overlay_ == Overlay::None
+                       ? QStringLiteral("\x1b[?1002h\x1b[?1003h\x1b[?1006h")
+                       : QStringLiteral("\x1b[?1002h\x1b[?1006h"));
+  }
   dirty_ = true;
 }
 
@@ -2754,6 +3090,8 @@ void CliTui::editorKey(const KeyEvent &event)
     // and its turn are never touched by this.
     if (app_->btwOpen()) {
       app_->closeBtw();
+      focusComposer(false);
+      setHoverTracking(false);
       return;
     }
     if (app_->isRunning()) app_->cancelActive();
@@ -2800,8 +3138,15 @@ void CliTui::submitEditor()
   slashSelected_ = 0;
 
   const QString trimmed = text.trimmed();
+  // The side composer talks to the btw session; the left composer always
+  // talks to the main session (both can run at once).
+  if (app_->btwOpen() && sideFocused_) {
+    const MentionExpansion expansion = app_->expandMentions(trimmed);
+    (void)app_->submitSide(expansion.content, withPasted(expansion.attachments));
+    return;
+  }
   // /btw: open (or reuse) the side split pane; text after the command is the
-  // first side question. While the split is open, input goes to the side.
+  // first side question. The side composer takes focus when it opens.
   if (trimmed.startsWith(QLatin1Char('/'))) {
     int end = 0;
     while (end < trimmed.size() && !trimmed.at(end).isSpace()) ++end;
@@ -2809,20 +3154,21 @@ void CliTui::submitEditor()
     const QString argument = trimmed.mid(end).trimmed();
     if (command == QStringLiteral("/btw")) {
       app_->openBtw(argument);
+      // The side composer takes focus, matching the old "input goes to btw
+      // while it is open" flow; click the left bar to type there instead.
+      focusComposer(true);
+      setHoverTracking(true);
       return;
     }
     if (command == QStringLiteral("/close") || command == QStringLiteral("/btwdone")) {
       if (app_->btwOpen()) {
         app_->closeBtw();
+        focusComposer(false);
+        setHoverTracking(false);
         return;
       }
     }
     dispatchOutcome(app_->dispatchSlash(command, argument));
-    return;
-  }
-  if (app_->btwOpen()) {
-    const MentionExpansion expansion = app_->expandMentions(trimmed);
-    (void)app_->submitSide(expansion.content, withPasted(expansion.attachments));
     return;
   }
   // A known slash command alone on the last line of a multi-line draft

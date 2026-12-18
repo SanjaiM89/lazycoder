@@ -74,6 +74,28 @@ export function savePrefs(prefs) {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch { /* ignore */ }
 }
 
+// URL for a stored file (uploaded attachment or generated workspace file).
+export function fileUrl(id, download = false) {
+  return `/api/files/${encodeURIComponent(id)}${download ? '?download=1' : ''}`
+}
+
+export async function fileBlob(id) {
+  const response = await fetch(fileUrl(id))
+  if (!response.ok) throw new Error(`File failed (${response.status})`)
+  return response.blob()
+}
+
+// POST a JSON document spec to the backend and return the rendered file blob.
+export async function documentBlob(doc) {
+  const response = await fetch('/api/documents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(doc),
+  })
+  if (!response.ok) throw new Error(`Document failed (${response.status})`)
+  return response.blob()
+}
+
 // POST a JSON document spec to the C++ backend and download the real file.
 export async function downloadDocument(doc, fallbackName = 'document') {
   const response = await fetch('/api/documents', {

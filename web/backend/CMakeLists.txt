@@ -24,6 +24,8 @@ add_executable(lazycoder-web-backend
   src/mcpclient.h
   src/builtin.cpp
   src/builtin.h
+  src/dockersandbox.cpp
+  src/dockersandbox.h
 )
 
 target_link_libraries(lazycoder-web-backend PRIVATE

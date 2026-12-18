@@ -151,11 +151,21 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
 
       KeyEvent event;
       if (params.startsWith('<')) {
-        // SGR mouse report: <button;x;y followed by M (press) or m (release).
+        // SGR mouse report: <button;x;y followed by M (press/motion) or
+        // m (release). Low bits carry the button, 32 = motion, 64 = wheel.
         const QString body = QString::fromLatin1(params.mid(1));
-        const int button = body.section(QLatin1Char(';'), 0, 0).toInt();
-        if ((finalByte == 'M' || finalByte == 'm') && (button & 64)) {
-          event.kind = (button & 1) ? KeyEvent::Kind::MouseWheelDown : KeyEvent::Kind::MouseWheelUp;
+        const QStringList parts = body.split(QLatin1Char(';'));
+        const int code = parts.value(0).toInt();
+        event.x = parts.value(1).toInt();
+        event.y = parts.value(2).toInt();
+        if ((finalByte == 'M' || finalByte == 'm') && (code & 64)) {
+          event.kind = (code & 1) ? KeyEvent::Kind::MouseWheelDown : KeyEvent::Kind::MouseWheelUp;
+        } else if (finalByte == 'M') {
+          event.kind = (code & 32) ? KeyEvent::Kind::MouseDrag : KeyEvent::Kind::MousePress;
+          event.button = code & 3;
+        } else if (finalByte == 'm') {
+          event.kind = KeyEvent::Kind::MouseRelease;
+          event.button = code & 3;
         }
         events.append(event);
         continue;

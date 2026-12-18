@@ -252,7 +252,15 @@ void PlainFrontEnd::start()
   if (!opts_.prompt.isEmpty()) {
     submitText(opts_.prompt);
   } else if (!opts_.printMode) {
-    promptIdle();
+    // Explicit resume flags (see the TUI): -c reopens the last task,
+    // --resume [id] opens a session or the picker.
+    if (opts_.continueLast || opts_.hasResume) {
+      handleSlashOutcome(opts_.continueLast ? QStringLiteral("/continue")
+                                            : QStringLiteral("/resume ") + opts_.resumeId);
+      if (await_ == Await::None) promptIdle();
+    } else {
+      promptIdle();
+    }
   }
 }
 

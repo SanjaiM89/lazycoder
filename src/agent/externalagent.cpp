@@ -871,6 +871,21 @@ void ExternalAgent::parseOpenCode(const QJsonObject &event)
 
   if (type == QStringLiteral("error") || type == QStringLiteral("session.error")) {
     emit failed(openCodeErrorMessage(event), false);
+    return;
+  }
+
+  if (type == QStringLiteral("background_wait")) {
+    // OpenCode runs subagents as background jobs: the parent stream only
+    // carries this job list, so surface it as a visible status line.
+    const QJsonArray jobs = event.value(QStringLiteral("jobs")).toArray(
+        props.value(QStringLiteral("jobs")).toArray());
+    for (const QJsonValue &value : jobs) {
+      const QJsonObject job = value.toObject();
+      if (job.value(QStringLiteral("kind")).toString() != QStringLiteral("subagent")) continue;
+      QString title = job.value(QStringLiteral("title")).toString();
+      if (title.isEmpty()) title = job.value(QStringLiteral("id")).toString();
+      if (!title.isEmpty()) emit notice(QStringLiteral("Subagent running: ") + title);
+    }
   }
 }
 

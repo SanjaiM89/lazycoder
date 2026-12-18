@@ -20,6 +20,7 @@
 #include "agent/skills.h"
 #include "agent/externalagent.h"
 #include "agent/goal.h"
+#include "agent/swarm.h"
 #include "ui/authwindow.h"
 #include "ui/markdown.h"
 
@@ -39,6 +40,7 @@
 #include "ui/settingsdialog.h"
 #include "ui/previewpanel.h"
 #include "ui/sidebar.h"
+#include "ui/swarmpanel.h"
 #include "ui/terminalpanel.h"
 #include "ui/threadview.h"
 #include "ui/titlebar.h"
@@ -3122,6 +3124,26 @@ void MainWindow::buildUi()
     }
     toast(QStringLiteral("Saved ") + QFileInfo(path).fileName());
   });
+  // Swarm monitor (right side, left of the context panel): hidden until the
+  // active task has workers or the user toggles it with Ctrl+Shift+A.
+  swarmPanel_ = new SwarmPanel(central);
+  swarmPanel_->setFixedWidth(340);
+  swarmPanel_->hide();
+  body->addWidget(swarmPanel_);
+  connect(swarmPanel_, &SwarmPanel::closeRequested, this, [this] {
+    if (swarmPanel_) swarmPanel_->hide();
+  });
+  connect(swarmPanel_, &SwarmPanel::openAgentRequested, this,
+          [this](const QString &sessionId) { openWorkerTranscript(sessionId); });
+  if (agent_ && agent_->swarm()) {
+    SwarmManager *swarm = agent_->swarm();
+    swarmPanel_->setManager(swarm);
+    swarmPanel_->setSwarmId(activeSwarmId_);
+    connect(swarm, &SwarmManager::agentSpawned, this, [this, swarm](const QString &agentId) {
+      if (swarm->swarmIdForAgent(agentId) == activeSwarmId_) showSwarmPanel();
+    });
+  }
+
   contextHandle_ = new PanelResizeHandle(central);
   contextHandle_->hide();
   static_cast<PanelResizeHandle *>(contextHandle_)->onDrag = [this](int dx) {
@@ -3221,6 +3243,8 @@ void MainWindow::buildUi()
   connect(contextShortcut, &QShortcut::activated, this, &MainWindow::toggleContextPanel);
   auto *terminalShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+`")), this);
   connect(terminalShortcut, &QShortcut::activated, this, &MainWindow::toggleTerminal);
+  auto *swarmShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")), this);
+  connect(swarmShortcut, &QShortcut::activated, this, &MainWindow::toggleSwarmPanel);
   auto *openProjectShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+O")), this);
   connect(openProjectShortcut, &QShortcut::activated, this, &MainWindow::openProject);
   auto *palette2Shortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")), this);
@@ -3270,6 +3294,7 @@ void MainWindow::buildUi()
   });
   metaTwin(QStringLiteral("Ctrl+Shift+G"), QStringLiteral("Meta+Shift+G"), [this] { showEnvironmentPanel(); });
   metaTwin(QStringLiteral("Ctrl+Shift+T"), QStringLiteral("Meta+Shift+T"), [this] { toggleDarkTheme(); });
+  metaTwin(QStringLiteral("Ctrl+Shift+A"), QStringLiteral("Meta+Shift+A"), [this] { toggleSwarmPanel(); });
 }
 
 void MainWindow::toggleDarkTheme()
@@ -3440,8 +3465,14 @@ void MainWindow::buildTaskView()
   connect(thread_, &ThreadView::openChangeRequested, this, &MainWindow::openChangePath);
   connect(thread_, &ThreadView::reviewRequested, this, &MainWindow::openChangePath);
   connect(thread_, &ThreadView::undoRequested, this, &MainWindow::undoActiveChanges);
-  connect(thread_, &ThreadView::openSubagentRequested, this,
-          [this](const QString &childId) { openSession(childId); });
+  connect(thread_, &ThreadView::openSubagentRequested, this, [this](const QString &childId) {
+    const Session *child = store_->find(childId);
+    if (child && !child->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()) {
+      openWorkerTranscript(childId);
+    } else {
+      openSession(childId);
+    }
+  });
   mainLayout->addWidget(thread_, 1);
 
   // /btw side pane: "Context from · <parent task>" header, its own
@@ -3840,6 +3871,11 @@ void MainWindow::newTask()
   if (!navigatingHistory_) recordView(QString());
   closeBtwPane();
   activeSessionId_.clear();
+  activeSwarmId_.clear();
+  if (swarmPanel_) {
+    swarmPanel_->setSwarmId(QString());
+    swarmPanel_->hide();
+  }
   pages_->setCurrentWidget(home_);
   if (sidebar_) sidebar_->setActiveTask(QString());
   if (dock_) dock_->setActiveView(QStringLiteral("tasks"));
@@ -3855,6 +3891,11 @@ void MainWindow::openSession(const QString &id)
   if (!navigatingHistory_) recordView(id);
   closeBtwPane(); // a side pane belongs to the previous task's context
   activeSessionId_ = id;
+  activeSwarmId_ = SwarmManager::swarmIdFor(store_, id);
+  if (agent_ && agent_->swarm() && !session->workspace.isEmpty()) {
+    agent_->swarm()->restoreSwarm(session->workspace, activeSwarmId_);
+  }
+  if (swarmPanel_) swarmPanel_->setSwarmId(activeSwarmId_);
   if (!session->workspace.isEmpty() && session->workspace != workspace_.root()) {
     setWorkspace(session->workspace, false);
   }
@@ -3863,6 +3904,63 @@ void MainWindow::openSession(const QString &id)
   refreshTask();
   updateComposerState();
   taskComposer_->focusInput();
+}
+
+void MainWindow::openWorkerTranscript(const QString &sessionId)
+{
+  if (sessionId.isEmpty()) return;
+  if (QWidget *existing = workerTranscriptDialogs_.value(sessionId)) {
+    existing->raise();
+    existing->activateWindow();
+    return;
+  }
+  Session *session = store_->find(sessionId);
+  if (!session) return;
+  auto *dialog = new QDialog(this, Qt::Window);
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setWindowTitle(QStringLiteral("Worker transcript · %1").arg(session->title));
+  dialog->resize(860, 660);
+  auto *layout = new QVBoxLayout(dialog);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+  const QString role = session->extra.value(QStringLiteral("swarmRole")).toString();
+  auto *banner = new QLabel(
+      QStringLiteral("Read-only transcript · %1%2")
+          .arg(role.isEmpty() ? QStringLiteral("worker") : role,
+               session->extra.value(QStringLiteral("swarmLabel")).toString().isEmpty()
+                   ? QString()
+                   : QStringLiteral(" · ")
+                         + session->extra.value(QStringLiteral("swarmLabel")).toString()),
+      dialog);
+  banner->setContentsMargins(14, 8, 14, 8);
+  banner->setFont(uiFont(10.5, QFont::DemiBold));
+  banner->setAutoFillBackground(true);
+  QPalette bannerPalette = banner->palette();
+  bannerPalette.setColor(QPalette::Window, theme().bgSubtle);
+  bannerPalette.setColor(QPalette::WindowText, theme().textSecondary);
+  banner->setPalette(bannerPalette);
+  layout->addWidget(banner);
+  auto *view = new ThreadView(dialog);
+  layout->addWidget(view, 1);
+
+  LiveStream live;
+  bool hasLive = false;
+  for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
+    if (it->sessionId == sessionId) {
+      live = it.value();
+      hasLive = true;
+      break;
+    }
+  }
+  if (hasLive) live.partsBuffer.flush(live.parts);
+  view->setSession(*session, hasLive ? &live : nullptr);
+  workerTranscriptDialogs_.insert(sessionId, dialog);
+  workerTranscriptViews_.insert(sessionId, view);
+  connect(dialog, &QObject::destroyed, this, [this, sessionId] {
+    workerTranscriptDialogs_.remove(sessionId);
+    workerTranscriptViews_.remove(sessionId);
+  });
+  dialog->show();
 }
 
 QString MainWindow::accountDisplayName() const
@@ -5087,29 +5185,22 @@ ThreadView *MainWindow::viewForSession(const QString &sessionId)
   if (!sessionId.isEmpty() && sessionId == activeSessionId_) return thread_;
   if (!sessionId.isEmpty() && sessionId == sideSessionId_ && sidePane_ && sidePane_->isVisible())
     return sideThread_;
+  if (ThreadView *worker = workerTranscriptViews_.value(sessionId); worker && worker->isVisible()) {
+    return worker;
+  }
   return nullptr;
 }
 
 QString MainWindow::btwContextFor(const Session &parent) const
 {
-  QStringList parts;
-  const int start = qMax(0, int(parent.messages.size()) - 10);
-  for (int i = start; i < parent.messages.size(); ++i) {
-    const Message &message = parent.messages[i];
-    const QString text = message.content.trimmed();
-    if (text.isEmpty()) continue;
-    parts.append((message.isUser() ? QStringLiteral("User: ") : QStringLiteral("Assistant: "))
-                 + text.left(1500));
-  }
   // The streaming tail is not persisted until tool/finalize boundaries, so
   // include the live partial answer when the parent turn is running.
+  QString liveTail;
   for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
-    if (it.value().sessionId == parent.id && !it.value().content.trimmed().isEmpty()) {
-      parts.append(QStringLiteral("Assistant (in progress): ") + it.value().content.trimmed().right(1500));
-    }
+    if (it.value().sessionId == parent.id && !it.value().content.trimmed().isEmpty())
+      liveTail = it.value().content;
   }
-  if (parts.isEmpty()) return QStringLiteral("(no conversation yet)");
-  return parts.join(QStringLiteral("\n\n")).left(12000);
+  return btwContextSnapshot(parent.messages, liveTail);
 }
 
 void MainWindow::openBtwPane(const QString &parentSessionId, const QString &firstQuestion)
@@ -6259,6 +6350,9 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
   refreshSidebar();
   if (sessionId == activeSessionId_) refreshTask();
   if (sessionId == sideSessionId_) refreshBtwPane();
+  if (ThreadView *worker = workerTranscriptViews_.value(sessionId)) {
+    if (const Session *session = store_->find(sessionId)) worker->setSession(*session, nullptr);
+  }
   updateComposerState();
   refreshBackgroundBar();
   if (!isActiveWindow() && sessionId != sideSessionId_) {
@@ -6290,6 +6384,8 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   } else if (sessionId == sideSessionId_ && sideThread_) {
     sideThread_->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
     refreshBtwPane();
+  } else if (ThreadView *worker = workerTranscriptViews_.value(sessionId)) {
+    worker->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
   }
   if (!aborted) {
     if (toasts_) toasts_->showToast(message, ToastKind::Error, 3600, QStringLiteral("Model error"));
@@ -6424,16 +6520,19 @@ void MainWindow::applyPanelWidths()
   const int width = centralWidget()->width();
   if (width <= 0) return;
   const bool previewOpen = preview_ && preview_->isVisible();
-  const int maxSide = qMax(320, width - 420);
+  const int swarmWidth = swarmPanel_ && swarmPanel_->isVisible() ? swarmPanel_->width() : 0;
+  const int available = qMax(0, width - swarmWidth);
+  const int maxSide = qMax(320, available - 420);
   if (context_ && context_->isOpen()) {
     const int pct = previewOpen ? 46 : 48;
-    const int wanted = settings_.contextPanelWidth > 0 ? settings_.contextPanelWidth : width * pct / 100;
+    const int wanted = settings_.contextPanelWidth > 0 ? settings_.contextPanelWidth
+                                                       : available * pct / 100;
     context_->setFixedWidth(qBound(300, qMin(wanted, maxSide), 1400));
   }
   if (contextHandle_) contextHandle_->setVisible(context_ && context_->isOpen());
   if (previewOpen) {
-    const int autoWidth = width <= 1180 ? qBound(300, width * 48 / 100, 780)
-                                        : qBound(340, width * 44 / 100, 780);
+    const int autoWidth = available <= 1180 ? qBound(300, available * 48 / 100, 780)
+                                            : qBound(340, available * 44 / 100, 780);
     const int wanted = settings_.previewPanelWidth > 0 ? settings_.previewPanelWidth : autoWidth;
     preview_->setFixedWidth(qBound(260, qMin(wanted, maxSide), 1400));
   }
@@ -6468,6 +6567,30 @@ void MainWindow::toggleContextPanel()
   if (context_->isOpen()) context_->closePanel();
   else showEnvironmentPanel();
   if (home_) home_->setCompact(context_->isOpen());
+}
+
+void MainWindow::toggleSwarmPanel()
+{
+  if (!swarmPanel_) return;
+  if (swarmPanel_->isVisible()) {
+    swarmPanel_->hide();
+    applyPanelWidths();
+    return;
+  }
+  showSwarmPanel();
+}
+
+void MainWindow::showSwarmPanel()
+{
+  if (!swarmPanel_) return;
+  activeSwarmId_ = activeSessionId_.isEmpty()
+      ? QString()
+      : SwarmManager::swarmIdFor(store_, activeSessionId_);
+  swarmPanel_->setSwarmId(activeSwarmId_);
+  swarmPanel_->show();
+  swarmPanel_->raise();
+  swarmPanel_->refresh();
+  applyPanelWidths();
 }
 
 void MainWindow::showEnvironmentPanel()
@@ -7424,7 +7547,7 @@ void MainWindow::showSettingsTab(const QString &tab)
     settingsDialog_->setFocus();
     return;
   }
-  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget());
+  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
   settingsDialog_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
   overlay->setTab(tab);
@@ -7445,6 +7568,9 @@ void MainWindow::showSettingsTab(const QString &tab)
   });
   connect(overlay, &SettingsDialog::toastRequested, this,
           [this](const QString &message, bool error) { toast(message, error); });
+  connect(overlay, &SettingsDialog::rolesChanged, this, [this] {
+    if (agent_ && agent_->swarm()) agent_->swarm()->reloadRoles(workspace_.root());
+  });
   connect(overlay, &SettingsDialog::resetRequested, this, [this, overlay] {
     resetAllSettings(overlay);
   });
@@ -7489,7 +7615,7 @@ void MainWindow::showSettings()
     settingsDialog_->setFocus();
     return;
   }
-  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget());
+  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
   settingsDialog_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
   connect(overlay, &SettingsDialog::cancelled, this, [this, overlay] {
@@ -7508,6 +7634,9 @@ void MainWindow::showSettings()
   });
   connect(overlay, &SettingsDialog::toastRequested, this,
           [this](const QString &message, bool error) { toast(message, error); });
+  connect(overlay, &SettingsDialog::rolesChanged, this, [this] {
+    if (agent_ && agent_->swarm()) agent_->swarm()->reloadRoles(workspace_.root());
+  });
   connect(overlay, &SettingsDialog::resetRequested, this, [this, overlay] {
     resetAllSettings(overlay);
   });

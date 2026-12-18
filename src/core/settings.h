@@ -58,6 +58,14 @@ public:
   bool subagents = true;
   int subagentDepth = 1; // max delegation depth (0 = subagents cannot delegate; DSH/Kilo default)
   int maxLiveSubagents = 8; // per-tree cap on simultaneously running children (DSH pool)
+  // Agent swarm (orchestrator fan-out). Off until enabled: every worker
+  // multiplies token cost. Limits are hard caps enforced by SwarmManager.
+  bool swarmEnabled = false;
+  int swarmMaxConcurrent = 4; // absolute cap 16 (settings.sanitize)
+  int swarmMaxDepth = 1;      // absolute cap 3
+  int swarmMaxTotalAgents = 20;
+  int swarmTokenBudget = 400000; // per swarm (root task)
+  int swarmWorkerTimeoutSec = 600;
   bool acpHost = true;
   int maxToolRounds = 100;
   int maxGoalRounds = 8;

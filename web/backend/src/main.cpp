@@ -62,8 +62,12 @@ void arrayReply(lcweb::Response &response, int status, const QJsonArray &array)
 QString pathTail(const QString &path, const QString &prefix)
 {
   QString tail = path.mid(prefix.size());
-  const int slash = tail.indexOf(QLatin1Char('/'));
-  if (slash >= 0) tail = tail.left(slash);
+  // request.path keeps the query string (Request::query parses it from
+  // there), so the tail id must stop at '?' as well as '/'.
+  int cut = tail.indexOf(QLatin1Char('/'));
+  const int query = tail.indexOf(QLatin1Char('?'));
+  if (query >= 0 && (cut < 0 || query < cut)) cut = query;
+  if (cut >= 0) tail = tail.left(cut);
   return QString::fromUtf8(QByteArray::fromPercentEncoding(tail.toUtf8()));
 }
 
@@ -395,6 +399,33 @@ int main(int argc, char *argv[])
   server.route(QStringLiteral("GET"), QStringLiteral("/api/files"),
                [&storage, userId](const lcweb::Request &request, lcweb::Response &response) {
     arrayReply(response, 200, storage.files(userId(request), request.query(QStringLiteral("session"))));
+  });
+  server.routePrefix(QStringLiteral("/api/files/"),
+                     [&storage, userId](const lcweb::Request &request, lcweb::Response &response) {
+    if (request.method != QLatin1String("GET")) {
+      jsonReply(response, 405, QJsonObject{{QStringLiteral("error"), QStringLiteral("method not allowed")}});
+      return;
+    }
+    const QString id = pathTail(request.path, QStringLiteral("/api/files/"));
+    lcweb::StoredFile file;
+    if (!storage.fileBytes(id, userId(request), &file)) {
+      jsonReply(response, 404, QJsonObject{{QStringLiteral("error"), QStringLiteral("not found")}});
+      return;
+    }
+    QString mime = file.mime.trimmed();
+    if (mime.isEmpty()) mime = QStringLiteral("application/octet-stream");
+    const bool download = request.query(QStringLiteral("download")) == QLatin1String("1");
+    QString safeName = file.name;
+    safeName.replace(QLatin1Char('"'), QLatin1Char('_'));
+    safeName.replace(QLatin1Char('\r'), QLatin1Char('_'));
+    safeName.replace(QLatin1Char('\n'), QLatin1Char('_'));
+    response.begin(200, mime.toUtf8(), {
+        {QStringLiteral("Content-Disposition"),
+         QStringLiteral("%1; filename=\"%2\"")
+             .arg(download ? QStringLiteral("attachment") : QStringLiteral("inline"), safeName)},
+        {QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
+    response.write(file.bytes);
+    response.end();
   });
 
   // --- memory ------------------------------------------------------------------------------------
