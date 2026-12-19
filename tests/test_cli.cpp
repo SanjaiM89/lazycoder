@@ -760,7 +760,7 @@ private slots:
     QString error;
     QVERIFY(app.init(&error));
     const QString doctor = app.doctorText();
-    QVERIFY(doctor.contains(QStringLiteral("LazyCoder CLI diagnostics")));
+    QVERIFY(doctor.contains(QStringLiteral("LazyCode CLI diagnostics")));
     QVERIFY(doctor.contains(QStringLiteral("endpoint:")));
     QVERIFY(doctor.contains(QStringLiteral("engine:")));
     QVERIFY(app.settingsText().contains(QStringLiteral("Effective settings")));
