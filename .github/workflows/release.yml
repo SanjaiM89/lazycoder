@@ -189,7 +189,11 @@ jobs:
 
   publish:
     needs: [version, linux, windows, github-release]
-    if: always() && !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped') && vars.ENABLE_HOST_PUBLISH == 'true'
+    # One publish per release: the Cloudflare OAuth refresh token is single-use
+    # and rotates on every exchange, so a main-push run and the tag run that
+    # follows it published back-to-back made the second exchange fail with 400.
+    # Tag runs publish after github-release, when every artifact URL exists.
+    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped') && vars.ENABLE_HOST_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
