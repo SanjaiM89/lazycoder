@@ -87,12 +87,12 @@ VaultPromptPopup::VaultPromptPopup(bool create, bool mandatory, const QString &t
           ? descriptionOverride
           : create
           ? QStringLiteral("Your API keys and website sign-in token will be encrypted with "
-                           "this password in LazyCoder's own keychain — never stored in "
-                           "plain text. LazyCoder needs the password to unlock your secrets "
+                           "this password in LazyCode's own keychain — never stored in "
+                           "plain text. LazyCode needs the password to unlock your secrets "
                            "each time it starts, so the app stays locked until you set one. "
                            "There is no recovery if you forget it.")
           : QStringLiteral("Enter your master password to unlock your encrypted secrets "
-                           "(API keys and sign-in token). LazyCoder stays locked until the "
+                           "(API keys and sign-in token). LazyCode stays locked until the "
                            "correct password is entered."),
       this);
   descLabel->setAutoFillBackground(false);
@@ -481,7 +481,7 @@ bool runVaultPrompt(bool create, bool mandatory, const QString &title, QString *
       const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
       QTcpServer server;
       const bool listening = server.listen(QHostAddress::LocalHost, 0);
-      QUrl siteUrl(QStringLiteral("https://lazycoder.lazyconverter.space/login"));
+      QUrl siteUrl(QStringLiteral("https://lazycode.lazyconverter.space/login"));
       if (listening) {
         const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
                                      .arg(server.serverPort())
@@ -498,7 +498,7 @@ bool runVaultPrompt(bool create, bool mandatory, const QString &title, QString *
       {
         VaultPromptPopup verifyPopup(
             false, false, QStringLiteral("Reset master password"), nullptr, false,
-            QStringLiteral("Sign in to your LazyCoder account in the browser to verify it's "
+            QStringLiteral("Sign in to your LazyCode account in the browser to verify it's "
                            "you. This window continues automatically when you finish "
                            "signing in."),
             QStringLiteral("Master password"), QString(), QString(), true);
@@ -550,7 +550,7 @@ bool runVaultPrompt(bool create, bool mandatory, const QString &title, QString *
                         respond("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                                 "Connection: close\r\n\r\n"
                                 "<html><body style=\"font-family:sans-serif;text-align:center;"
-                                "margin-top:80px\"><h2>Signed in to LazyCoder</h2>"
+                                "margin-top:80px\"><h2>Signed in to LazyCode</h2>"
                                 "<p>You can close this tab and return to the app.</p>"
                                 "</body></html>");
                         QString email;

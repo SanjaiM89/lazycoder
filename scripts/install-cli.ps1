@@ -1,11 +1,11 @@
-# Install the LazyCoder CLI on Windows (10/11).
+# Install the LazyCode CLI on Windows (10/11).
 #
-#   irm https://lazycoder.lazyconverter.space/install-cli.ps1 | iex
+#   irm https://lazycode.lazyconverter.space/install-cli.ps1 | iex
 #
-# Downloads the latest LazyCoder installer and runs it silently: it ships
-# both the desktop app and lazycoder-cli with their Qt runtime.
-# Running this command accepts the LazyCoder Terms & Privacy policy
-# (https://lazycoder.lazyconverter.space/terms).
+# Downloads the latest LazyCode installer and runs it silently: it ships
+# both the desktop app and lazycode with their Qt runtime.
+# Running this command accepts the LazyCode Terms & Privacy policy
+# (https://lazycode.lazyconverter.space/terms).
 $ErrorActionPreference = "Stop"
 
 $manifestUrl = if ($env:LAZYCODER_MANIFEST_URL) { $env:LAZYCODER_MANIFEST_URL }
@@ -20,19 +20,19 @@ try {
   $entry = $manifest.platforms.windows | Where-Object { $_.format -eq "exe" } | Select-Object -First 1
   if (-not $entry) { throw "no Windows installer found in the update manifest" }
 
-  Write-Host "Downloading LazyCoder $($manifest.version) installer"
+  Write-Host "Downloading LazyCode $($manifest.version) installer"
   Invoke-WebRequest -UseBasicParsing -Uri $entry.parts[0] -OutFile "$tmp\setup.exe"
 
-  Write-Host "Installing (desktop app + lazycoder-cli)…"
+  Write-Host "Installing (desktop app + lazycode)…"
   $process = Start-Process -FilePath "$tmp\setup.exe" -ArgumentList "/S" -Wait -PassThru
   if ($process.ExitCode -ne 0) { throw "installer exited with code $($process.ExitCode)" }
 
-  $cli = Join-Path $env:LOCALAPPDATA "Programs\LazyCoder\lazycoder-cli.exe"
+  $cli = Join-Path $env:LOCALAPPDATA "Programs\LazyCode\lazycode.exe"
   if (Test-Path $cli) {
     Write-Host "Installed: $cli"
     & $cli --version
   } else {
-    Write-Host "Installed LazyCoder $($manifest.version). Open a new terminal and run: lazycoder-cli --version"
+    Write-Host "Installed LazyCode $($manifest.version). Open a new terminal and run: lazycode --version"
   }
 } finally {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

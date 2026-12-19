@@ -76,7 +76,7 @@ void fetchRemoteImage(const QString &url, QTextDocument *document)
   cache.pending.insert(url);
   QPointer<QTextDocument> guard(document);
   QNetworkRequest request{QUrl(url)};
-  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCoder"));
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCode"));
   request.setTransferTimeout(15000);
   QNetworkReply *reply = cache.manager->get(request);
   // Bound buffered bytes: an endless/slow-drip body would otherwise grow

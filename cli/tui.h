@@ -1,7 +1,7 @@
 // Full-screen terminal front-end (Claude Code-style): alternate screen,
 // virtual thread with streaming text/reasoning/tool cards, inline approval /
 // question / plan panels, model/effort/session/permissions pickers, slash
-// autocomplete, multiline composer with history, and the LazyCoder quantum
+// autocomplete, multiline composer with history, and the LazyCode quantum
 // violet palette. All behaviour (engines, tools, sessions, auth) comes from
 // CliApp; this class only renders state and translates keys into CliApp calls.
 #pragma once

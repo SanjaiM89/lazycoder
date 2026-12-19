@@ -1,6 +1,6 @@
-# LazyCoder CLI (`lazycoder-cli`)
+# LazyCode CLI (`lazycode`)
 
-The terminal client for LazyCoder: the same agent loop, tools, engines,
+The terminal client for LazyCode: the same agent loop, tools, engines,
 vault, settings and sessions as the desktop app, in a full-screen TUI
 (Claude Code-style) or a plain line-oriented front-end. It is built from the
 shared `lazycoder_cli_core` (the `src/core`, `src/agent` and `src/platform`
@@ -11,18 +11,18 @@ though Qt Widgets is linked because the shared `src/core/theme.cpp` includes
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/lazycoder-cli --workspace=/path/to/project
+./build/lazycode --workspace=/path/to/project
 ```
 
-## First run: LazyCoder models by default
+## First run: LazyCode models by default
 
 A profile that has never picked a model defaults exactly like the desktop
 app: the OpenCode engine with the unlimited house model
-`opencode/muse-ember-1.1-free` (Muse Ember 1.1), against the LazyCoder
-endpoint `https://chat.lazyconverter.space/v1`. Hosted LazyCoder models need
+`opencode/muse-ember-1.1-free` (Muse Ember 1.1), against the LazyCode
+endpoint `https://chat.lazyconverter.space/v1`. Hosted LazyCode models need
 the website sign-in token (the endpoint's Bearer key is that token):
 
-- `/login` opens `lazycoder.lazyconverter.space/login` in your browser and
+- `/login` opens `lazycode.lazyconverter.space/login` in your browser and
   waits for the loopback callback (`127.0.0.1:<port>/auth/callback`), the
   same flow as the desktop auth window. `/login paste` reads a token with
   hidden input. `/logout` clears it.
@@ -34,7 +34,7 @@ the website sign-in token (the endpoint's Bearer key is that token):
 
 | Group | Engine | Notes |
 | --- | --- | --- |
-| LazyCoder Models | OpenCode | Muse Ember 1.1, SubQ Savant 1.4 — unlimited house models |
+| LazyCode Models | OpenCode | Muse Ember 1.1, SubQ Savant 1.4 — unlimited house models |
 | Custom Endpoint | local | Your endpoint's `/models` catalog + recents; Anthropic when the URL says so |
 | Claude Agent | Claude CLI | `claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5` presets |
 | OpenCode | OpenCode CLI / ACP | Detected live via `opencode models` |
@@ -60,7 +60,7 @@ your configured command template.
 ## Front-ends
 
 - **TUI** (default on a tty): alternate screen, violet quantum palette
-  (primary `#8b5cf6`, accent `#a78bfa` on dark — the LazyCoder brand
+  (primary `#8b5cf6`, accent `#a78bfa` on dark — the LazyCode brand
   violet; `/theme` toggles the light variant), streaming thread with
   collapsible reasoning and tool cards, multiline composer with history,
   slash autocomplete, and pickers for model/effort/session/permissions.
@@ -120,14 +120,14 @@ in the GUI, skips the mandatory vault prompt — used by tests).
 Linux (extracts the CLI and its bundled Qt runtime from the latest release):
 
 ```bash
-curl -fsSL https://lazycoder.lazyconverter.space/install-cli.sh | bash
+curl -fsSL https://lazycode.lazyconverter.space/install-cli.sh | bash
 ```
 
 Windows 10/11 (PowerShell; runs the branded installer silently - it ships
-the desktop app and `lazycoder-cli`):
+the desktop app and `lazycode`):
 
 ```powershell
-irm https://lazycoder.lazyconverter.space/install-cli.ps1 | iex
+irm https://lazycode.lazyconverter.space/install-cli.ps1 | iex
 ```
 
 Both scripts also live in `scripts/` and read the public update manifest, so
@@ -140,7 +140,7 @@ they always install the latest release.
     --engine <name>      local | claude | opencode | antigravity | cli
     --model <id>         Model id for the engine/endpoint
     --effort <level>     auto | minimal | low | medium | high | xhigh | max
-    --base-url <url>     Model endpoint (default: LazyCoder proxy)
+    --base-url <url>     Model endpoint (default: LazyCode proxy)
     --api-key <key>      API key for a custom endpoint (stored in the vault)
 -p, --print <prompt>     Run one prompt, print the reply, exit
 -c, --continue           Resume the last session in this workspace

@@ -26,7 +26,7 @@ void cliWriteStdout(const QString &text);
 
 // Prompt on /dev/tty (falling back to stdin/stdout) with echo disabled when
 // on a tty. Returns nullopt on EOF/error. Used for the vault master password
-// and LazyCoder token paste. The returned line has no trailing newline.
+// and LazyCode token paste. The returned line has no trailing newline.
 std::optional<QString> cliPromptHiddenLine(const QString &prompt);
 // Same but with visible echo disabled only when `hidden`; plain otherwise.
 std::optional<QString> cliPromptLine(const QString &prompt, bool hidden);

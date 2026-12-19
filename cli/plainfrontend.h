@@ -2,7 +2,7 @@
 // one-shot mode. Streams deltas to stdout as they arrive (print mode: only
 // assistant text on stdout, progress on stderr), reads prompt lines on
 // stdin, and drives the same slash commands, pickers (numbered lists),
-// approvals/questions/plans and LazyCoder sign-in as the TUI.
+// approvals/questions/plans and LazyCode sign-in as the TUI.
 #pragma once
 
 #include "clioptions.h"
