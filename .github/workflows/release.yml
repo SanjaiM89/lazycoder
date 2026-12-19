@@ -96,10 +96,11 @@ jobs:
             fi
           done
           ls -la AppDir/usr/plugins/platforms/
-          # Wrap AppRun so Qt tries Wayland first and falls back to X11/xcb.
+          # Replace linuxdeploy's AppRun symlink with a real wrapper file (never write through the symlink!).
+          rm -f AppDir/AppRun
           cat > AppDir/AppRun <<'EOF'
           #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
+          HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
           export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export QT_PLUGIN_PATH="$HERE/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
           export QML2_IMPORT_PATH="$HERE/usr/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
@@ -107,6 +108,7 @@ jobs:
           exec "$HERE/usr/bin/lazycoder" "$@"
           EOF
           chmod +x AppDir/AppRun
+          file AppDir/usr/bin/lazycoder | grep -q ELF
           PATH="/tmp/deploybin:$PATH" /tmp/deploybin/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
             --appdir "$PWD/AppDir" \
             --output appimage
@@ -117,7 +119,7 @@ jobs:
           cp -r AppDir/usr stage/
           cat > stage/AppRun <<'EOF'
           #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
+          HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
           export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export QT_PLUGIN_PATH="$HERE/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
           export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
