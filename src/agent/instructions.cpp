@@ -153,8 +153,13 @@ InstructionChain discoverInstructions(const QString &workspaceRoot, int maxBytes
   }
   if (chain.files.size() == 1 && totalBytes() > maxBytes) {
     InstructionFile &only = chain.files.first();
-    while (only.content.toUtf8().size() > maxBytes && !only.content.isEmpty()) {
-      only.content.chop(1);
+    // Truncate in UTF-8 bytes directly (avoid O(n^2) char-by-char re-encoding)
+    // and back up past any incomplete continuation byte.
+    QByteArray utf8 = only.content.toUtf8();
+    if (utf8.size() > maxBytes) {
+      int cut = qMax(0, maxBytes);
+      while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut)) & 0xC0) == 0x80) --cut;
+      only.content = QString::fromUtf8(utf8.constData(), cut);
     }
     only.digest = instructionDigest(only.content);
     chain.truncated = true;

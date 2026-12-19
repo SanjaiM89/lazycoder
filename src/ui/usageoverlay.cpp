@@ -734,6 +734,7 @@ void UsageOverlay::rebuild()
   breakdownControl_->setCurrent(breakdownId_ == QStringLiteral("model") ? 0 : 1);
   breakdownControl_->onChanged = [this](int index) {
     breakdownId_ = index == 0 ? QStringLiteral("model") : QStringLiteral("time");
+    rebuild();
   };
   breakdownHead->addWidget(breakdownControl_);
   breakdownLayout->addLayout(breakdownHead);

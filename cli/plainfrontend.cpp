@@ -21,12 +21,12 @@ namespace lazycoder {
 namespace {
 
 #ifdef Q_OS_UNIX
-int signalPipeWriteFd = -1;
+volatile sig_atomic_t signalPipeWriteFd = -1;
 void onSignal(int)
 {
   if (signalPipeWriteFd >= 0) {
     const char byte = 1;
-    (void)::write(signalPipeWriteFd, &byte, 1);
+    (void)::write(int(signalPipeWriteFd), &byte, 1);
   }
 }
 
@@ -84,7 +84,21 @@ PlainFrontEnd::PlainFrontEnd(CliApp *app, const CliOptions &options, QObject *pa
 {
 }
 
-PlainFrontEnd::~PlainFrontEnd() = default;
+PlainFrontEnd::~PlainFrontEnd()
+{
+#ifdef Q_OS_UNIX
+  if (signalReadFd_ >= 0) {
+    std::signal(SIGINT, prevSigInt_ ? prevSigInt_ : SIG_DFL);
+    std::signal(SIGTERM, prevSigTerm_ ? prevSigTerm_ : SIG_DFL);
+    if (signalPipeWriteFd >= 0) {
+      ::close(int(signalPipeWriteFd));
+      signalPipeWriteFd = -1;
+    }
+    ::close(signalReadFd_);
+    signalReadFd_ = -1;
+  }
+#endif
+}
 
 void PlainFrontEnd::printOut(const QString &text)
 {
@@ -148,8 +162,9 @@ void PlainFrontEnd::start()
 #ifdef Q_OS_UNIX
   int signalReadFd = -1;
   if (makeSignalPipe(&signalReadFd) >= 0) {
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
+    signalReadFd_ = signalReadFd;
+    prevSigInt_ = std::signal(SIGINT, onSignal);
+    prevSigTerm_ = std::signal(SIGTERM, onSignal);
     signalNotifier_ = new QSocketNotifier(signalReadFd, QSocketNotifier::Read, this);
     connect(signalNotifier_, &QSocketNotifier::activated, this, [this, signalReadFd] {
       char buffer[64];
@@ -226,11 +241,14 @@ void PlainFrontEnd::start()
     // No fd notification for console stdin on Windows (see tui.cpp).
     stdinNotifier_ = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, this);
     connect(stdinNotifier_, &QSocketNotifier::activated, this, [this] {
-      const QByteArray chunk = cliReadStdin();
+      bool eof = false;
+      const QByteArray chunk = cliReadStdin(65536, &eof);
       if (chunk.isEmpty()) {
-        stdinEof_ = true;
-        stdinNotifier_->setEnabled(false);
-        if (!app_->isRunning() && app_->queuedCount() == 0) finish(0);
+        if (eof) {
+          stdinEof_ = true;
+          stdinNotifier_->setEnabled(false);
+          if (!app_->isRunning() && app_->queuedCount() == 0) finish(0);
+        }
         return;
       }
       inputBuffer_.append(chunk);
@@ -332,15 +350,18 @@ void PlainFrontEnd::handleLine(const QString &line)
   }
   if (await_ == Await::PlanFeedback && app_->hasPendingPlan()) {
     await_ = Await::None;
+    if (questionIndex_ == 1) {
+      questionIndex_ = 0;
+      app_->answerPlan(false, trimmed);
+      promptIdle();
+      return;
+    }
     const QString lower = trimmed.toLower();
     if (lower == QStringLiteral("y") || lower == QStringLiteral("yes")) {
       app_->answerPlan(true, QString());
     } else if (lower == QStringLiteral("n") || lower.startsWith(QStringLiteral("no"))) {
       printOut(QStringLiteral("Feedback (Enter for none): "));
-      await_ = Await::PlanFeedback; // second line: feedback text (state below re-enters)
-      // Distinguish verdict vs feedback by tracking via a sentinel: reuse
-      // await but check hasPendingPlan again next line with feedbackMode flag
-      // encoded in questionIndex_ (0=verdict, 1=feedback).
+      await_ = Await::PlanFeedback;
       questionIndex_ = 1;
       return;
     } else {
@@ -352,14 +373,15 @@ void PlainFrontEnd::handleLine(const QString &line)
   if (await_ == Await::Question && app_->hasPendingQuestion()) {
     const PendingQuestionUi pending = app_->pendingQuestion();
     const QJsonArray questions = pending.questions;
-    if (trimmed.isEmpty() || trimmed == QStringLiteral("q") || trimmed == QStringLiteral("cancel")) {
+    if (questions.isEmpty() || trimmed.isEmpty() || trimmed == QStringLiteral("q")
+        || trimmed == QStringLiteral("cancel")) {
       await_ = Await::None;
       questionAnswers_ = QJsonObject();
       app_->answerQuestion({}, true);
       promptIdle();
       return;
     }
-    const QJsonObject current = questions.at(questionIndex_).toObject();
+    const QJsonObject current = questions.at(qMin(questionIndex_, int(questions.size()) - 1)).toObject();
     const QString id = current.value(QStringLiteral("id")).toString();
     const QJsonArray options = current.value(QStringLiteral("options")).toArray();
     QString answer;

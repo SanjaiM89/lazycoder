@@ -1252,12 +1252,22 @@ public:
           statusText = QStringLiteral("Failed");
           statusColor = theme().danger;
         }
-        static const QRegularExpression exitRe(QStringLiteral("exit=(\\d+)"));
-        auto exitMatch = exitRe.globalMatch(outputText);
-        QRegularExpressionMatch lastExit;
-        while (exitMatch.hasNext()) lastExit = exitMatch.next();
-        if (!running && lastExit.hasMatch()) {
-          const int code = lastExit.captured(1).toInt();
+        bool hasExitCode = false;
+        int code = 0;
+        if (call.extra.contains(QStringLiteral("exitCode"))) {
+          code = call.extra.value(QStringLiteral("exitCode")).toInt();
+          hasExitCode = true;
+        } else {
+          static const QRegularExpression exitRe(QStringLiteral("(?:\\[exit\\s+|exit=)(\\d+)"));
+          auto exitMatch = exitRe.globalMatch(outputText);
+          QRegularExpressionMatch lastExit;
+          while (exitMatch.hasNext()) lastExit = exitMatch.next();
+          if (lastExit.hasMatch()) {
+            code = lastExit.captured(1).toInt();
+            hasExitCode = true;
+          }
+        }
+        if (!running && hasExitCode) {
           statusText = QStringLiteral("Exit %1").arg(code);
           statusColor = code == 0 ? theme().success : theme().danger;
         }
@@ -1851,9 +1861,16 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
 }
 
 // thread.js renderChanges: Edited-N-files card with Undo/Review.
+struct ChangeSummary {
+  QString path;
+  bool reverted = false;
+  int additions = 0;
+  int deletions = 0;
+};
+
 class ChangesCardFinal : public QWidget {
 public:
-  ChangesCardFinal(const QVector<Change> &changes, QWidget *parent = nullptr) : QWidget(parent)
+  ChangesCardFinal(const QVector<ChangeSummary> &changes, QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     repaintOnThemeChange(this);
@@ -1864,12 +1881,11 @@ public:
     qint64 additions = 0;
     qint64 deletions = 0;
     int count = 0;
-    for (const Change &change : changes) {
+    for (const ChangeSummary &change : changes) {
       if (change.reverted) continue;
       ++count;
-      const QPair<int, int> stats = diffStats(change.before, change.after);
-      additions += stats.first;
-      deletions += stats.second;
+      additions += change.additions;
+      deletions += change.deletions;
     }
 
     auto *head = new QWidget(this);
@@ -1913,7 +1929,7 @@ public:
     rowsLayout->setContentsMargins(0, 0, 0, 0);
     rowsLayout->setSpacing(0);
     bool first = true;
-    for (const Change &change : changes) {
+    for (const ChangeSummary &change : changes) {
       if (firstPath_.isEmpty()) firstPath_ = change.path;
       auto *row = new ChangeRow(change, first, rowsHost);
       row->onClicked = [this](const QString &path) {
@@ -1942,7 +1958,7 @@ protected:
 private:
   class ChangeRow : public QWidget {
   public:
-    ChangeRow(const Change &change, bool first, QWidget *parent) : QWidget(parent), path_(change.path)
+    ChangeRow(const ChangeSummary &change, bool first, QWidget *parent) : QWidget(parent), path_(change.path)
     {
       setCursor(Qt::PointingHandCursor);
       setAttribute(Qt::WA_Hover);
@@ -1964,10 +1980,9 @@ private:
         badgeLayout->addWidget(makeTextLabel(QStringLiteral("reverted"), 9, theme().textTertiary, badge));
         layout->addWidget(badge);
       }
-      const QPair<int, int> stats = diffStats(change.before, change.after);
-      layout->addWidget(makeStatChip(QStringLiteral("+%1").arg(stats.first), theme().success,
+      layout->addWidget(makeStatChip(QStringLiteral("+%1").arg(change.additions), theme().success,
                                      theme().alpha(theme().success, 0.14), this));
-      layout->addWidget(makeStatChip(QStringLiteral("-%1").arg(stats.second), theme().danger,
+      layout->addWidget(makeStatChip(QStringLiteral("-%1").arg(change.deletions), theme().danger,
                                      theme().alpha(theme().danger, 0.14), this));
       Q_UNUSED(first);
     }
@@ -2390,9 +2405,23 @@ public:
     }
     const QJsonArray changeValues = message.extra.value(QStringLiteral("changes")).toArray();
     if (!changeValues.isEmpty()) {
-      QVector<Change> changes;
+      QVector<ChangeSummary> changes;
       for (const QJsonValue &value : changeValues) {
-        if (value.isObject()) changes.append(Change::fromJson(value.toObject()));
+        if (!value.isObject()) continue;
+        const QJsonObject obj = value.toObject();
+        ChangeSummary summary;
+        summary.path = obj.value(QStringLiteral("path")).toString();
+        summary.reverted = obj.value(QStringLiteral("reverted")).toBool();
+        if (obj.contains(QStringLiteral("additions")) || obj.contains(QStringLiteral("deletions"))) {
+          summary.additions = obj.value(QStringLiteral("additions")).toInt();
+          summary.deletions = obj.value(QStringLiteral("deletions")).toInt();
+        } else {
+          const QPair<int, int> stats = diffStats(obj.value(QStringLiteral("before")).toString(),
+                                                  obj.value(QStringLiteral("after")).toString());
+          summary.additions = stats.first;
+          summary.deletions = stats.second;
+        }
+        changes.append(summary);
       }
       if (!changes.isEmpty()) {
         auto *card = new ChangesCardFinal(changes, blocksHost_);
@@ -2495,6 +2524,7 @@ public:
       if (tool.id == call.id) { tool = call; break; }
     }
     thinking_->updateTool(call);
+    refreshSteps();
   }
 
   void retryStatus(int attempt, const QString &messageText, qint64 delayMs)
@@ -2555,7 +2585,7 @@ private:
     for (const ToolCall &tool : tools_) toolsById.insert(tool.id, tool);
     const QVector<MsgStep> steps = thinkingStepsOf(parseMsgParts(parts_), toolsById);
     thinking_->setSteps(toThinkingParts(steps), tools_);
-    thinking_->setVisible(!steps.isEmpty());
+    thinking_->setVisible(running_ || !steps.isEmpty());
     // Text that stopped being trailing becomes a note step; the body only
     // ever shows the current trailing text.
     applyTrailing();

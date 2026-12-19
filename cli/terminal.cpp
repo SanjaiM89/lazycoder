@@ -4,6 +4,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -25,6 +26,7 @@ bool writeAllFd(int fd, const char *data, qint64 size)
   while (size > 0) {
 #ifdef Q_OS_UNIX
     const ssize_t written = ::write(fd, data, size_t(size));
+    if (written < 0 && errno == EINTR) continue;
 #else
     const int written = _write(fd, data, int(size));
 #endif
@@ -49,13 +51,17 @@ std::optional<QString> readLineFromFd(int fd, bool hidden, int outFd, const QStr
     raw.c_lflag &= ~tcflag_t(ECHO);
     ::tcsetattr(fd, TCSANOW, &raw);
   }
-  QString line;
+  QByteArray rawLine;
   bool ok = false;
+  bool cancelled = false;
   bool lastWasCr = false;
   char buffer[256];
   while (true) {
 #ifdef Q_OS_UNIX
-    const ssize_t count = ::read(fd, buffer, sizeof(buffer));
+    ssize_t count = -1;
+    do {
+      count = ::read(fd, buffer, sizeof(buffer));
+    } while (count < 0 && errno == EINTR);
 #else
     const int count = _read(fd, buffer, int(sizeof(buffer)));
 #endif
@@ -63,27 +69,36 @@ std::optional<QString> readLineFromFd(int fd, bool hidden, int outFd, const QStr
     ok = true;
     for (ssize_t i = 0; i < count; ++i) {
       const char c = buffer[i];
+      if (c == '\n' && lastWasCr) {
+        lastWasCr = false;
+        continue;
+      }
       if (c == '\n' || c == '\r') {
         if (c == '\r') lastWasCr = true;
         goto done;
       }
-      if (c == '\n' && lastWasCr) continue;
       if (c == 0x7f || c == '\b') {
-        line.chop(1);
+        // Drop one full UTF-8 code point (skip continuation bytes).
+        while (!rawLine.isEmpty() && (static_cast<unsigned char>(rawLine.back()) & 0xC0) == 0x80) {
+          rawLine.chop(1);
+        }
+        if (!rawLine.isEmpty()) rawLine.chop(1);
         continue;
       }
-      if (c == 3) { // Ctrl+C byte in raw-ish input: treat as cancel
-        line.clear();
+      if (c == 3) { // Ctrl+C byte: treat as cancel
+        rawLine.clear();
+        cancelled = true;
         goto done;
       }
       lastWasCr = false;
-      line += QLatin1Char(c);
+      rawLine.append(c);
     }
   }
 done:
   if (haveTermios) ::tcsetattr(fd, TCSANOW, &saved);
   if (hidden) writeAllFd(outFd, "\n", 1);
-  return ok ? std::optional<QString>(line) : std::nullopt;
+  if (cancelled || !ok) return std::nullopt;
+  return QString::fromUtf8(rawLine);
 #else
   Q_UNUSED(fd);
   Q_UNUSED(hidden);
@@ -113,19 +128,33 @@ bool cliStdoutIsTty()
 #endif
 }
 
-QByteArray cliReadStdin(int maxBytes)
+QByteArray cliReadStdin(int maxBytes, bool *eof)
 {
+  if (eof) *eof = false;
 #ifdef Q_OS_UNIX
   char buffer[65536];
   const int want = qMin(maxBytes, int(sizeof(buffer)));
-  const ssize_t count = ::read(STDIN_FILENO, buffer, size_t(want));
-  if (count <= 0) return {};
+  ssize_t count = -1;
+  do {
+    count = ::read(STDIN_FILENO, buffer, size_t(want));
+  } while (count < 0 && errno == EINTR);
+  if (count == 0) {
+    if (eof) *eof = true;
+    return {};
+  }
+  if (count < 0) {
+    if (eof && errno != EAGAIN && errno != EWOULDBLOCK) *eof = true;
+    return {};
+  }
   return QByteArray(buffer, int(count));
 #else
   char buffer[65536];
   const int want = qMin(maxBytes, int(sizeof(buffer)));
   const int count = _read(_fileno(stdin), buffer, want);
-  if (count <= 0) return {};
+  if (count <= 0) {
+    if (eof) *eof = true;
+    return {};
+  }
   return QByteArray(buffer, count);
 #endif
 }

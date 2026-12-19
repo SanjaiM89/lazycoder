@@ -825,8 +825,9 @@ void ContextPanel::activateTab(const QString &key, bool focusEditor)
 void ContextPanel::pruneTabs()
 {
   // Cap retained tabs (each hidden editor/viewer holds a full document
-  // for the panel's lifetime): evict oldest clean file tabs first.
-  // Active, dirty, and non-file tabs are never pruned.
+  // for the panel's lifetime): evict oldest clean file tabs first, then
+  // oldest diff tabs (which hold large QTableWidgets). Active and dirty
+  // tabs are never pruned.
   while (tabs_.size() >= 20) {
     QString victim;
     for (const Tab &tab : tabs_) {
@@ -835,6 +836,14 @@ void ContextPanel::pruneTabs()
       if (tab.editor && tab.editor->isDirty()) continue;
       victim = tab.key;
       break;
+    }
+    if (victim.isEmpty()) {
+      for (const Tab &tab : tabs_) {
+        if (tab.key == activeKey_) continue;
+        if (tab.kind != QStringLiteral("diff")) continue;
+        victim = tab.key;
+        break;
+      }
     }
     if (victim.isEmpty()) break;
     closeTab(victim);

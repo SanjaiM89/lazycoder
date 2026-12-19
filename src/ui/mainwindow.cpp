@@ -790,13 +790,13 @@ public:
 
   std::function<void()> onActivate;
 
-  void setUsage(qint64 used, int percent)
+  void setUsage(qint64 used, int percent, qint64 limit = 200000)
   {
     used_ = used;
     percent_ = percent;
-    setToolTip(QStringLiteral("Context window %1% · %2 of 200,000 tokens")
+    setToolTip(QStringLiteral("Context window %1% · %2 of %3 tokens")
                    .arg(percent)
-                   .arg(formatExactTokens(used)));
+                   .arg(formatExactTokens(used), formatExactTokens(limit)));
     update();
   }
 
@@ -2737,6 +2737,9 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::turnFinished, this, &MainWindow::onTurnFinished);
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
   connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &) { refreshSidebar(); });
+  connect(agent_, &AgentLoop::systemNote, this, [this](const QString &sessionId, const QString &text) {
+    if (sessionId == activeSessionId_) toast(text);
+  });
   // Live theme preview (Settings → Appearance card clicks) only flips
   // ThemeManager; widgets keep constructor-baked palettes from the old
   // theme (paint-based widgets repaint correctly, palette-based ones —
@@ -2823,9 +2826,17 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
         widget->setPalette(pal);
     }
   });
+  connect(agent_, &AgentLoop::compactionStarted, this,
+          [this](const QString &sessionId, bool) {
+    if (sessionId == activeSessionId_ || sessionId == sideSessionId_) {
+      updateComposerState();
+      if (sessionId == activeSessionId_) toast(QStringLiteral("Compacting context…"));
+    }
+  });
   connect(agent_, &AgentLoop::compactionFinished, this,
           [this](const QString &sessionId, bool automatic, int removed, bool summarized) {
     if (sessionId == activeSessionId_) refreshTask();
+    else if (sessionId == sideSessionId_) updateBtwComposerState();
     refreshSidebar();
     if (automatic) {
       if (removed > 0) {
@@ -3139,6 +3150,7 @@ void MainWindow::buildUi()
     SwarmManager *swarm = agent_->swarm();
     swarmPanel_->setManager(swarm);
     swarmPanel_->setSwarmId(activeSwarmId_);
+    disconnect(swarm, &SwarmManager::agentSpawned, this, nullptr);
     connect(swarm, &SwarmManager::agentSpawned, this, [this, swarm](const QString &agentId) {
       if (swarm->swarmIdForAgent(agentId) == activeSwarmId_) showSwarmPanel();
     });
@@ -3763,6 +3775,8 @@ void MainWindow::rebuildUi()
   goalObjective_ = nullptr;
   goalToggle_ = nullptr;
   context_ = nullptr;
+  preview_ = nullptr;
+  dockerPanel_ = nullptr;
   toasts_ = nullptr;
   buildUi();
   refreshSidebar();
@@ -4264,8 +4278,9 @@ void MainWindow::updateGoalBar()
 
 void MainWindow::updateComposerState()
 {
-  const bool running = !activeSessionId_.isEmpty() && agent_->isRunning(activeSessionId_);
-  if (taskComposer_) taskComposer_->setBusy(running);
+  const bool busy = !activeSessionId_.isEmpty()
+      && (agent_->isRunning(activeSessionId_) || agent_->isCompacting(activeSessionId_));
+  if (taskComposer_) taskComposer_->setBusy(busy);
   if (home_) home_->setBusy(false);
   updateBtwComposerState();
 }
@@ -4304,8 +4319,21 @@ void MainWindow::refreshStatus()
     for (const Change &change : session->changes) {
       if (!change.reverted) ++changes;
     }
-    for (const Message &message : session->messages) {
-      used += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
+    // Context occupancy is the latest turn's prompt footprint (not cumulative
+    // billed totalTokens summed across all turns).
+    for (int i = int(session->messages.size()) - 1; i >= 0; --i) {
+      const QJsonObject &usage = session->messages.at(i).usage;
+      const qint64 prompt = qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
+          + qint64(usage.value(QStringLiteral("cacheReadTokens")).toDouble())
+          + qint64(usage.value(QStringLiteral("cacheWriteTokens")).toDouble());
+      if (prompt > 0) {
+        used = prompt;
+        break;
+      }
+    }
+    if (used <= 0 && !session->messages.isEmpty()) {
+      const AgentLoop::ContextBreakdown breakdown = agent_->contextBreakdown(*session);
+      used = breakdown.system + breakdown.tools + breakdown.messages;
     }
   }
   const int displayLimit = displayContextLimit();
@@ -4313,7 +4341,7 @@ void MainWindow::refreshStatus()
 
   if (contextRail_) {
     const int percent = int(qBound<qint64>(qint64(0), used * 100 / qMax(1, displayLimit), qint64(100)));
-    static_cast<ContextRail *>(contextRail_)->setUsage(used, percent);
+    static_cast<ContextRail *>(contextRail_)->setUsage(used, percent, displayLimit);
   }
 }
 
@@ -4355,33 +4383,37 @@ QVector<DetectedEditor> detectEditors()
 QPixmap avatarPixmap(const QString &name, int size, const QPixmap &photo = QPixmap())
 {
   const qreal dpr = [] {
-    if (const QScreen *screen = QGuiApplication::primaryScreen()) return screen->devicePixelRatio();
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) return qMax<qreal>(1.0, screen->devicePixelRatio());
     return 1.0;
   }();
-  QPixmap pixmap(size, size);
+  const int px = qMax(1, qRound(size * dpr));
+  const QRect logicalRect(0, 0, size, size);
+  QPixmap pixmap(px, px);
   pixmap.setDevicePixelRatio(dpr);
   pixmap.fill(Qt::transparent);
   QPainter painter(&pixmap);
   painter.setRenderHint(QPainter::Antialiasing, true);
   if (!photo.isNull()) {
     QPainterPath clip;
-    clip.addEllipse(pixmap.rect());
+    clip.addEllipse(logicalRect);
     painter.setClipPath(clip);
-    const QSize target(size * int(dpr), size * int(dpr));
+    const QSize target(px, px);
     const QPixmap scaled =
         photo.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     const int x = (scaled.width() - target.width()) / 2;
     const int y = (scaled.height() - target.height()) / 2;
-    painter.drawPixmap(0, 0, scaled.copy(x, y, target.width(), target.height()));
+    QPixmap cropped = scaled.copy(x, y, target.width(), target.height());
+    cropped.setDevicePixelRatio(dpr);
+    painter.drawPixmap(0, 0, cropped);
     return pixmap;
   }
   painter.setPen(Qt::NoPen);
   painter.setBrush(theme().bgMuted);
-  painter.drawEllipse(pixmap.rect());
+  painter.drawEllipse(logicalRect);
   painter.setPen(theme().textSecondary);
   painter.setFont(uiFont(11, QFont::DemiBold));
   const QString initials = name.trimmed().isEmpty() ? QStringLiteral("L") : name.trimmed().left(1).toUpper();
-  painter.drawText(pixmap.rect(), Qt::AlignCenter, initials);
+  painter.drawText(logicalRect, Qt::AlignCenter, initials);
   return pixmap;
 }
 
@@ -4790,10 +4822,20 @@ void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
   const qint64 limit = displayContextLimit();
   if (session) {
     messageCount = session->messages.size();
-    for (const Message &message : session->messages) {
-      used += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
-    }
     breakdown = agent_->contextBreakdown(*session);
+    for (int i = int(session->messages.size()) - 1; i >= 0; --i) {
+      const QJsonObject &usage = session->messages.at(i).usage;
+      const qint64 prompt = qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
+          + qint64(usage.value(QStringLiteral("cacheReadTokens")).toDouble())
+          + qint64(usage.value(QStringLiteral("cacheWriteTokens")).toDouble());
+      if (prompt > 0) {
+        used = prompt;
+        break;
+      }
+    }
+    if (used <= 0 && !session->messages.isEmpty()) {
+      used = breakdown.system + breakdown.tools + breakdown.messages;
+    }
   }
   const int percent = int(qBound<qint64>(qint64(0), used * 100 / limit, qint64(100)));
   auto *popup = new GlassCardPopup(this);
@@ -5300,8 +5342,11 @@ void MainWindow::refreshBtwPane()
 
 void MainWindow::updateBtwComposerState()
 {
-  if (sideComposer_)
-    sideComposer_->setBusy(!sideSessionId_.isEmpty() && agent_->isRunning(sideSessionId_));
+  if (sideComposer_) {
+    const bool busy = !sideSessionId_.isEmpty()
+        && (agent_->isRunning(sideSessionId_) || agent_->isCompacting(sideSessionId_));
+    sideComposer_->setBusy(busy);
+  }
 }
 
 void MainWindow::flushQueue(const QString &sessionId)
@@ -6682,8 +6727,17 @@ void MainWindow::clearSession(const QString &sessionId)
   agent_->cancelGoalWakeup(sessionId);
   agent_->clearApprovals(sessionId);
   agent_->revokeBridgeSession(sessionId); // stops background processes, drops per-session loop state
-  if (store_->find(sideSessionId_)) closeBtwPane(); // context no longer matches this task
+  if (!sideSessionId_.isEmpty()) {
+    const Session *side = store_->find(sideSessionId_);
+    if (!side || side->extra.value(QStringLiteral("btwParent")).toString() == sessionId) {
+      closeBtwPane();
+    }
+  }
   queues_.remove(sessionId);
+  approvalQueue_.remove(sessionId);
+  questionQueue_.remove(sessionId);
+  planQueue_.remove(sessionId);
+  notifiedChangeCounts_.remove(sessionId);
   session->messages.clear();
   session->changes.clear();
   session->attachments = QJsonArray();
@@ -6927,8 +6981,14 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
       process.setProgram(QStringLiteral("/bin/sh"));
       process.setArguments({QStringLiteral("-c"), script});
       process.setWorkingDirectory(root);
+      process.setStandardErrorFile(QProcess::nullDevice());
       process.start();
-      if (!process.waitForStarted(5000) || !process.waitForFinished(20000)) return QString();
+      if (!process.waitForStarted(5000)) return QString();
+      if (!process.waitForFinished(20000)) {
+        process.kill();
+        process.waitForFinished(500);
+        return QString();
+      }
       return QString::fromUtf8(process.readAllStandardOutput());
     };
     const QString stat = gitOut(statCommand).trimmed();
@@ -7775,6 +7835,11 @@ void MainWindow::showPalette()
             }
             if (!skipped) rels.append(rel);
           }
+          for (auto it = fileCache.begin(); it != fileCache.end();) {
+            if (now - it.value().first >= 10000) it = fileCache.erase(it);
+            else ++it;
+          }
+          if (fileCache.size() >= 16) fileCache.clear();
           fileCache.insert(root, {now, rels});
         }
         int found = 0;

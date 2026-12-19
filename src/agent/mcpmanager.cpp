@@ -34,6 +34,10 @@ void McpManager::onToolsListed(const QString &server, const QVector<McpTool> &to
   tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
                              [&server](const McpTool &tool) { return tool.server == server; }),
                tools_.end());
+  for (auto it = byName_.begin(); it != byName_.end();) {
+    if (it.value().server == server) it = byName_.erase(it);
+    else ++it;
+  }
   for (const McpTool &tool : tools) {
     tools_.append(tool);
     byName_.insert(tool.qualifiedName(), tool);

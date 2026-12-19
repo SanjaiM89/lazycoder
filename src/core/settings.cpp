@@ -130,10 +130,10 @@ AppSettings AppSettings::load(const QString &file)
   settings.antigravityPath = str(raw, "antigravityPath", settings.antigravityPath);
   settings.claudeModel = str(raw, "claudeModel", settings.claudeModel);
   settings.projectScripts = raw.value(QStringLiteral("projectScripts")).toObject();
-  settings.claudeApiKey = SecretStore::get(QStringLiteral("claudeApiKey"), paths::secretsFile());
-  settings.namedSecrets = SecretStore::load(paths::secretsFile())
-                              .value(QStringLiteral("secrets")).toObject();
-  settings.opencodeApiKey = SecretStore::get(QStringLiteral("opencodeApiKey"), paths::secretsFile());
+  const QJsonObject secretsObj = SecretStore::load(paths::secretsFile());
+  settings.claudeApiKey = secretsObj.value(QStringLiteral("claudeApiKey")).toString();
+  settings.namedSecrets = secretsObj.value(QStringLiteral("secrets")).toObject();
+  settings.opencodeApiKey = secretsObj.value(QStringLiteral("opencodeApiKey")).toString();
   settings.opencodeModel = str(raw, "opencodeModel", settings.opencodeModel);
   settings.modelChosen = boolean(raw, "modelChosen", settings.modelChosen);
   settings.termsAcceptedVersion = integer(raw, "termsAcceptedVersion", settings.termsAcceptedVersion);
@@ -477,7 +477,7 @@ QHash<QString, QJsonValue> readSecretFiles(const QString &dir)
     QFile handle(info.absoluteFilePath());
     if (!handle.open(QIODevice::ReadOnly)) continue;
     const QJsonArray doc = QJsonDocument::fromJson(handle.readAll()).array();
-    if (!doc.isEmpty()) result.insert(info.baseName(), doc.first());
+    if (!doc.isEmpty()) result.insert(info.completeBaseName(), doc.first());
   }
   return result;
 }
@@ -1231,6 +1231,9 @@ void SecretStore::lockVault(const QString &file, bool forgetRemembered)
   VaultState &st = vaultState();
   if (st.file == file) {
     st.unlocked = false;
+    st.dek.fill('\0');
+    st.encKey.fill('\0');
+    st.macKey.fill('\0');
     st.dek.clear();
     st.encKey.clear();
     st.macKey.clear();
@@ -1317,6 +1320,9 @@ void SecretStore::eraseVault(const QString &file)
   VaultState &st = vaultState();
   if (st.file == file) {
     st.unlocked = false;
+    st.dek.fill('\0');
+    st.encKey.fill('\0');
+    st.macKey.fill('\0');
     st.dek.clear();
     st.encKey.clear();
     st.macKey.clear();

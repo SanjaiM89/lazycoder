@@ -41,6 +41,7 @@ private:
 
   SwarmManager *manager_ = nullptr;
   QString swarmId_;
+  QString lastSnapshotSignature_;
   QLabel *title_ = nullptr;
   QLabel *stats_ = nullptr;
   QLabel *budgetLabel_ = nullptr;
