@@ -67,7 +67,7 @@ void applyWebsiteTokenIdentityCli(AppSettings &settings, bool overwrite)
 
 QString websiteSignInUrl(int port, const QString &nonce)
 {
-  QUrl siteUrl(QStringLiteral("https://lazycoder.lazyconverter.space/login"));
+  QUrl siteUrl(QStringLiteral("https://lazycode.lazyconverter.space/login"));
   if (port > 0) {
     const QString callback =
         QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2").arg(port).arg(nonce);
@@ -154,7 +154,7 @@ void WebsiteSignIn::handleConnection()
                 "Connection: close\r\n\r\n"
                 "<html><body style=\"font-family:sans-serif;"
                 "text-align:center;margin-top:80px\">"
-                "<h2>Signed in to LazyCoder</h2>"
+                "<h2>Signed in to LazyCode</h2>"
                 "<p>You can close this tab and return to the terminal.</p>"
                 "</body></html>");
         cancel();

@@ -147,7 +147,7 @@ QString sessionModelFor(const AppSettings &settings)
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
-  // House LazyCoder models display under their product names.
+  // House LazyCode models display under their product names.
   if (raw == QStringLiteral("opencode/muse-ember-1.1-free")
       || raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
   if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
@@ -1518,7 +1518,7 @@ public:
     auto *title = new QLabel(titleText, headCopy);
     title->setFont(uiFont(17, QFont::DemiBold));
     headCopyLayout->addWidget(title);
-    auto *sub = new QLabel(QStringLiteral("LazyCoder %1 → %2")
+    auto *sub = new QLabel(QStringLiteral("LazyCode %1 → %2")
                                .arg(QStringLiteral(LAZYCODER_VERSION), manifest_.version),
                            headCopy);
     sub->setFont(uiFont(10.5));
@@ -1624,7 +1624,7 @@ public:
     connect(updater_, &Updater::installOpened, this, [this](const QString &) {
       state_ = State::Ready;
       status_->setText(QStringLiteral("The installer was opened with your desktop's installer. "
-                                      "Finish there, then relaunch LazyCoder."));
+                                      "Finish there, then relaunch LazyCode."));
       update_->setText(QStringLiteral("Installer opened"));
       update_->setEnabled(false);
       later_->setEnabled(true);
@@ -2876,7 +2876,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
             if (sessionId == activeSessionId_) presentNextPlan();
           });
 
-  setWindowTitle(QStringLiteral("LazyCoder"));
+  setWindowTitle(QStringLiteral("LazyCode"));
   setWindowIcon(appIcon());
   setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
   setMinimumSize(980, 620);
@@ -3982,7 +3982,7 @@ QString MainWindow::accountDisplayName() const
   if (!settings_.signedIn) return QStringLiteral("Not signed in");
   if (!settings_.profileName.trimmed().isEmpty()) return settings_.profileName.trimmed();
   if (!settings_.profileEmail.trimmed().isEmpty()) return settings_.profileEmail.trimmed();
-  return QStringLiteral("LazyCoder account");
+  return QStringLiteral("LazyCode account");
 }
 
 void MainWindow::refreshProfilePhoto()
@@ -4007,7 +4007,7 @@ void MainWindow::refreshProfilePhoto()
   if (!modelsNam_) modelsNam_ = new QNetworkAccessManager(this);
   QNetworkRequest request{QUrl(url)};
   request.setHeader(QNetworkRequest::UserAgentHeader,
-                    QStringLiteral("LazyCoder profile photo"));
+                    QStringLiteral("LazyCode profile photo"));
   QNetworkReply *reply = modelsNam_->get(request);
   connect(reply, &QNetworkReply::finished, this, [this, reply, cacheFile, url] {
     reply->deleteLater();
@@ -4589,7 +4589,7 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
   items.append(makeItem(QStringLiteral("Close project"), QStringLiteral("x"), [this] {
     if (!confirmGlassAction(QStringLiteral("Close project?"),
                             QStringLiteral("Open files and conversations stay available, but "
-                                           "LazyCoder will no longer read this folder."),
+                                           "LazyCode will no longer read this folder."),
                             QStringLiteral("Close project"), false))
       return;
     setWorkspace(QString(), false);
@@ -4977,7 +4977,7 @@ void MainWindow::checkForUpdates(bool userInitiated)
                 manifest, QStringLiteral(LAZYCODER_VERSION), firstSeen,
                 updater_->postponedUntil(), nowMs());
             if (!decision.available) {
-              if (userInitiated) toast(QStringLiteral("LazyCoder is up to date"));
+              if (userInitiated) toast(QStringLiteral("LazyCode is up to date"));
               return;
             }
             // Electron hides the overlay while a normal update is postponed.
@@ -5059,7 +5059,7 @@ void MainWindow::saveModelLimitsCache()
 
 QString MainWindow::endpointApiKey() const
 {
-  // The LazyCoder proxy (chat.lazyconverter.space / local :8787) requires
+  // The LazyCode proxy (chat.lazyconverter.space / local :8787) requires
   // the signed-in Firebase ID token, which the endpoint key field does
   // not hold — the loopback sign-in token lives in the vault instead.
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
@@ -5452,7 +5452,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
   if (provider == QStringLiteral("website")) {
-    // House LazyCoder models: unlimited, executed through the OpenCode
+    // House LazyCode models: unlimited, executed through the OpenCode
     // engine loop (official client free tier), not the proxy endpoint.
     const QString upstream = model == QStringLiteral("Muse Ember 1.1")
         ? QStringLiteral("opencode/muse-ember-1.1-free")
@@ -5460,7 +5460,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
             ? QStringLiteral("opencode/subq-savant-1.4-free")
             : QString();
     if (upstream.isEmpty()) {
-      toast(QStringLiteral("Unknown LazyCoder model: %1").arg(model), true);
+      toast(QStringLiteral("Unknown LazyCode model: %1").arg(model), true);
       return;
     }
     settings_.agentEngine = QStringLiteral("opencode");
@@ -5469,7 +5469,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     applySettings();
     refreshHome();
     refreshTask();
-    toast(QStringLiteral("LazyCoder model %1 (unlimited)").arg(model));
+    toast(QStringLiteral("LazyCode model %1 (unlimited)").arg(model));
     return;
   }
   if (provider == QStringLiteral("claude")) {
@@ -5605,7 +5605,7 @@ void MainWindow::fetchProviderEfforts()
   effortsFetchStarted_ = true;
   if (!modelsNam_) modelsNam_ = new QNetworkAccessManager(this);
   QNetworkRequest request{QUrl(QStringLiteral("https://models.dev/api.json"))};
-  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCoder/0.7")); // api 403s without a UA
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCode/0.7")); // api 403s without a UA
   request.setTransferTimeout(20000);
   QNetworkReply *reply = modelsNam_->get(request);
   connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -6287,7 +6287,7 @@ void MainWindow::maybePromptTermsAcceptance()
     return;
 
   auto *dialog = new GlassDialog(centralWidget());
-  dialog->setTitle(QStringLiteral("Welcome to LazyCoder"));
+  dialog->setTitle(QStringLiteral("Welcome to LazyCode"));
   dialog->setDescription(
       QStringLiteral("Before you continue, please review and accept our Terms & Conditions and "
                      "Privacy Policy. In short: don't abuse the Service — and we do not store "
@@ -6297,8 +6297,8 @@ void MainWindow::maybePromptTermsAcceptance()
   boxLayout->setContentsMargins(0, 0, 0, 0);
   boxLayout->setSpacing(10);
   auto *links = new QLabel(
-      QStringLiteral("Read the <a href=\"https://lazycoder.lazyconverter.space/terms\">Terms &amp; "
-                     "Conditions</a> and <a href=\"https://lazycoder.lazyconverter.space/privacy\">"
+      QStringLiteral("Read the <a href=\"https://lazycode.lazyconverter.space/terms\">Terms &amp; "
+                     "Conditions</a> and <a href=\"https://lazycode.lazyconverter.space/privacy\">"
                      "Privacy Policy</a> on our website."),
       box);
   links->setOpenExternalLinks(true);
@@ -6402,7 +6402,7 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
   refreshBackgroundBar();
   if (!isActiveWindow() && sessionId != sideSessionId_) {
     const Session *done = store_->find(sessionId);
-    const QString title = done && !done->title.isEmpty() ? done->title : QStringLiteral("LazyCoder");
+    const QString title = done && !done->title.isEmpty() ? done->title : QStringLiteral("LazyCode");
     notify::taskComplete(title, QStringLiteral("Task completed"));
   }
   flushQueue(sessionId);
@@ -8394,15 +8394,15 @@ void MainWindow::setupSystemTray()
 {
   if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
   tray_ = new QSystemTrayIcon(appIcon(), this);
-  tray_->setToolTip(QStringLiteral("LazyCoder"));
+  tray_->setToolTip(QStringLiteral("LazyCode"));
   auto *menu = new QMenu(this);
-  menu->addAction(QStringLiteral("Show LazyCoder"), this, [this] {
+  menu->addAction(QStringLiteral("Show LazyCode"), this, [this] {
     showNormal();
     raise();
     activateWindow();
   });
   menu->addSeparator();
-  menu->addAction(QStringLiteral("Quit LazyCoder"), this, [this] {
+  menu->addAction(QStringLiteral("Quit LazyCode"), this, [this] {
     showNormal();
     raise();
     activateWindow();
@@ -8440,7 +8440,7 @@ int MainWindow::confirmCloseWhileRunning()
   auto *dialog = new GlassDialog(centralWidget());
   dialog->setTitle(QStringLiteral("Task still running"));
   dialog->setDescription(QStringLiteral(
-      "A task is still running. Keep LazyCoder running in the background "
+      "A task is still running. Keep LazyCode running in the background "
       "(system tray) so it can finish, or quit the app now?"));
   auto *cancel = new GlassButton(QStringLiteral("Cancel"), dialog);
   auto *quit = new GlassButton(QStringLiteral("Quit app"), dialog);

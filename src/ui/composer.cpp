@@ -1636,7 +1636,7 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
     return endpointEfforts_.value(model);
   }
-  // House LazyCoder models are picked by display name but catalogued
+  // House LazyCode models are picked by display name but catalogued
   // (models.dev / proxy) under their OpenCode upstream ids.
   QString lookupModel = model;
   if (engine == QStringLiteral("website")) {
@@ -2227,8 +2227,8 @@ void Composer::showModelPopover()
   const auto currentKey = [this] {
     if (engineId_ == QStringLiteral("claude")) return QStringLiteral("claude:") + claudeModel_;
     if (engineId_ == QStringLiteral("opencode")) {
-      // House LazyCoder models run on the OpenCode engine but are picked
-      // (and highlighted) in the LazyCoder group.
+      // House LazyCode models run on the OpenCode engine but are picked
+      // (and highlighted) in the LazyCode group.
       if (opencodeModel_ == QStringLiteral("opencode/muse-ember-1.1-free")
           || opencodeModel_ == QStringLiteral("muse-ember-1.1-free"))
         return QStringLiteral("website:Muse Ember 1.1");
@@ -2260,9 +2260,9 @@ void Composer::showModelPopover()
     // No hardcoded endpoint presets: this section shows only the user's
     // configured model, recently used models, and models fetched from
     // (or added for) their own endpoint.
-    // House LazyCoder models: unlimited, executed through the OpenCode
+    // House LazyCode models: unlimited, executed through the OpenCode
     // engine loop (official client), listed ahead of the fold.
-    groups.append({QStringLiteral("website"), QStringLiteral("LazyCoder Models"), QStringLiteral("Unlimited"),
+    groups.append({QStringLiteral("website"), QStringLiteral("LazyCode Models"), QStringLiteral("Unlimited"),
                    {QStringLiteral("Muse Ember 1.1"), QStringLiteral("SubQ Savant 1.4")}});
     groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels});
     groups.append({QStringLiteral("claude"),

@@ -1,5 +1,5 @@
 #pragma once
-// Glisse-style ContextMenu for Qt 6 (Widgets), adapted for LazyCoder.
+// Glisse-style ContextMenu for Qt 6 (Widgets), adapted for LazyCode.
 // A menu of glass that opens where an area is right-clicked: blurred
 // backdrop snapshot, tint + sheen, rim light, springy scale/fade open
 // animation growing from the cursor corner, and a sliding hover pill.

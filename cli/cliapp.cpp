@@ -79,7 +79,7 @@ CliApp::CliApp(const CliOptions &options, QObject *parent)
     emit signedInChanged();
     const QString who = settings_.profileEmail.isEmpty() ? settings_.profileName
                                                            : settings_.profileEmail;
-    emit toast(who.isEmpty() ? QStringLiteral("Signed in to LazyCoder")
+    emit toast(who.isEmpty() ? QStringLiteral("Signed in to LazyCode")
                              : QStringLiteral("Signed in as %1").arg(who));
   });
   connect(signIn_, &WebsiteSignIn::failed, this, [this](const QString &message) {
@@ -426,7 +426,7 @@ void CliApp::installCliUpdate(const QString &version, const QString &packagePath
 #ifdef Q_OS_WIN
   if (QProcess::startDetached(packagePath, {QStringLiteral("/S")})) {
     updatedVersion_ = version;
-    emit toast(QStringLiteral("LazyCoder v%1 installing — restart to use the updated version").arg(version), false);
+    emit toast(QStringLiteral("LazyCode v%1 installing — restart to use the updated version").arg(version), false);
     emit stateChanged();
   } else {
     logWarn(QStringLiteral("cli auto-update: failed to launch installer %1").arg(packagePath));
@@ -471,7 +471,7 @@ void CliApp::installCliUpdate(const QString &version, const QString &packagePath
             if (wrapper.open(QIODevice::WriteOnly)) {
               const QByteArray script = QByteArrayLiteral(
                   "#!/usr/bin/env bash\n"
-                  "# LazyCoder CLI launcher (installed by install-cli.sh / auto-updater)\n"
+                  "# LazyCode CLI launcher (installed by install-cli.sh / auto-updater)\n"
                   "root=\"$(dirname \"$(readlink -f \"$0\")\")/../opt/lazycoder/current\"\n"
                   "lib=\"$root/usr/lib/x86_64-linux-gnu\"\n"
                   "export LD_LIBRARY_PATH=\"$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
@@ -484,7 +484,7 @@ void CliApp::installCliUpdate(const QString &version, const QString &packagePath
               wrapper.commit();
             }
             updatedVersion_ = version;
-            emit toast(QStringLiteral("LazyCoder v%1 installed — restart to run the updated version").arg(version), false);
+            emit toast(QStringLiteral("LazyCode v%1 installed — restart to run the updated version").arg(version), false);
             emit stateChanged();
           });
   process->start(dpkgDeb, {QStringLiteral("-x"), packagePath, dest});
@@ -600,7 +600,7 @@ bool CliApp::ensureModelReady(QString *error) const
   }
   if (endpointReady()) return true;
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))) {
-    return fail(QStringLiteral("Not signed in to LazyCoder. Run /login to sign in, or configure a "
+    return fail(QStringLiteral("Not signed in to LazyCode. Run /login to sign in, or configure a "
                                "custom endpoint with --base-url/--api-key."));
   }
   return fail(QStringLiteral("No API key for %1. Set one with --api-key or in desktop Settings → Models.")
@@ -1227,16 +1227,16 @@ void CliApp::selectProviderModel(const QString &provider, const QString &model)
   if (provider == QStringLiteral("website")) {
     const QString upstream = houseUpstreamForDisplay(model);
     if (upstream.isEmpty()) {
-      emit toast(QStringLiteral("Unknown LazyCoder model: %1").arg(model), true);
+      emit toast(QStringLiteral("Unknown LazyCode model: %1").arg(model), true);
       return;
     }
     settings_.agentEngine = QStringLiteral("opencode");
     settings_.opencodeModel = upstream;
-    toastText = QStringLiteral("LazyCoder model %1 (unlimited)").arg(model);
-    // Hosted LazyCoder models belong to your LazyCoder account: hint at the
+    toastText = QStringLiteral("LazyCode model %1 (unlimited)").arg(model);
+    // Hosted LazyCode models belong to your LazyCode account: hint at the
     // sign-in once, without blocking the CLI (other engines keep working).
     if (!hasWebsiteToken()) {
-      toastText += QStringLiteral(" — run /login to use LazyCoder models");
+      toastText += QStringLiteral(" — run /login to use LazyCode models");
     }
   } else if (provider == QStringLiteral("claude")) {
     settings_.agentEngine = QStringLiteral("claude");
@@ -1360,7 +1360,7 @@ void CliApp::answerPlan(bool approved, const QString &feedback)
 void CliApp::beginSignIn()
 {
   if (hasWebsiteToken()) {
-    emit toast(QStringLiteral("Already signed in to LazyCoder"));
+    emit toast(QStringLiteral("Already signed in to LazyCode"));
     return;
   }
   signIn_->start();
@@ -1377,7 +1377,7 @@ bool CliApp::completeSignInWithToken(const QString &token)
   saveSettings();
   emit signedInChanged();
   emit toast(settings_.profileEmail.isEmpty()
-                 ? QStringLiteral("Signed in to LazyCoder")
+                 ? QStringLiteral("Signed in to LazyCode")
                  : QStringLiteral("Signed in as %1").arg(settings_.profileEmail));
   return true;
 }
@@ -1413,7 +1413,7 @@ void CliApp::signOut()
   settings_.profilePhotoUrl.clear();
   saveSettings();
   emit signedInChanged();
-  emit toast(QStringLiteral("Signed out of LazyCoder (/login to sign in again)"));
+  emit toast(QStringLiteral("Signed out of LazyCode (/login to sign in again)"));
 }
 
 // ------------------------------------------------------------------------ slash
@@ -1502,12 +1502,12 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/changes"), QStringLiteral("Files changed in this task")},
       {QStringLiteral("/status"), QStringLiteral("Engine, model, mode, context")},
       {QStringLiteral("/cost"), QStringLiteral("Session token totals")},
-      {QStringLiteral("/usage"), QStringLiteral("Usage across LazyCoder + CLIs (30d)")},
+      {QStringLiteral("/usage"), QStringLiteral("Usage across LazyCode + CLIs (30d)")},
       {QStringLiteral("/tools"), QStringLiteral("Tool list (built-in + MCP)")},
       {QStringLiteral("/mcp"), QStringLiteral("MCP servers and their tools")},
       {QStringLiteral("/doctor"), QStringLiteral("Engine, endpoint, vault diagnostics")},
-      {QStringLiteral("/login"), QStringLiteral("Sign in to LazyCoder")},
-      {QStringLiteral("/logout"), QStringLiteral("Sign out of LazyCoder")},
+      {QStringLiteral("/login"), QStringLiteral("Sign in to LazyCode")},
+      {QStringLiteral("/logout"), QStringLiteral("Sign out of LazyCode")},
       {QStringLiteral("/permissions"), QStringLiteral("Read/write/command permissions")},
       {QStringLiteral("/theme"), QStringLiteral("Toggle dark/light theme")},
       {QStringLiteral("/files"), QStringLiteral("List workspace files")},
@@ -1520,8 +1520,8 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/swarm"), QStringLiteral("Alias for /agents")},
       {QStringLiteral("/subagents"), QStringLiteral("Alias for /agents")},
       {QStringLiteral("/back"), QStringLiteral("Return to parent task from a subagent")},
-      {QStringLiteral("/exit"), QStringLiteral("Leave LazyCoder CLI")},
-      {QStringLiteral("/quit"), QStringLiteral("Leave LazyCoder CLI")},
+      {QStringLiteral("/exit"), QStringLiteral("Leave LazyCode CLI")},
+      {QStringLiteral("/quit"), QStringLiteral("Leave LazyCode CLI")},
       {QStringLiteral("/btw"), QStringLiteral("Side question in a split pane")},
       {QStringLiteral("/close"), QStringLiteral("Close the btw split pane")},
   };
@@ -1534,7 +1534,7 @@ QString CliApp::slashHelpText()
 {
   return QStringLiteral(
       "Commands:\n"
-      "  /model [name]      Pick model (LazyCoder / endpoint / Claude / OpenCode / Antigravity)\n"
+      "  /model [name]      Pick model (LazyCode / endpoint / Claude / OpenCode / Antigravity)\n"
       "  /effort [level]    Reasoning effort: auto minimal low medium high xhigh max\n"
       "  /engine <name>     local | claude | opencode | antigravity | cli (opens /model)\n"
       "  /mode <mode>       agent | ask | plan   (/agent /ask /plan switch directly)\n"
@@ -1548,12 +1548,12 @@ QString CliApp::slashHelpText()
       "  /diff, /changes    Files changed in this task, with diffs\n"
       "  /status            Engine, model, mode, context and token usage\n"
       "  /cost              Session token totals\n"
-      "  /usage             Usage across LazyCoder + Claude/OpenCode/Antigravity (30d)\n"
+      "  /usage             Usage across LazyCode + Claude/OpenCode/Antigravity (30d)\n"
       "  /tools             Tool list (built-in + MCP)\n"
       "  /mcp               MCP servers and their tools\n"
       "  /doctor            Engine paths, endpoint, vault and profile diagnostics\n"
-      "  /login [paste]     Sign in to LazyCoder (/login paste enters a token manually)\n"
-      "  /logout            Sign out of LazyCoder\n"
+      "  /login [paste]     Sign in to LazyCode (/login paste enters a token manually)\n"
+      "  /logout            Sign out of LazyCode\n"
       "  /permissions       Read/write/command permission toggles\n"
       "  /theme             Toggle quantum violet dark/light\n"
       "  /files             List workspace files (one level)\n"
@@ -1564,7 +1564,7 @@ QString CliApp::slashHelpText()
       "  /rename <title>    Rename this task\n"
       "  /skill:<name> [text]  Load a skill (workspace/user SKILL.md) for this/next message\n"
       "  /help              This list\n"
-      "  /exit, /quit       Leave LazyCoder CLI\n"
+      "  /exit, /quit       Leave LazyCode CLI\n"
       "\nKeys: Enter send · Shift+Enter newline · Ctrl+C stop/clear · Ctrl+R reasoning\n"
       "  Ctrl+O expand tool output · PgUp/PgDn scroll · Tab cycle mode (empty editor)\n"
       "  @path mentions attach workspace files (text inline, images as attachments)");
@@ -1949,7 +1949,7 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
 QString CliApp::doctorText() const
 {
   QStringList lines;
-  lines.append(QStringLiteral("LazyCoder CLI diagnostics"));
+  lines.append(QStringLiteral("LazyCode CLI diagnostics"));
   lines.append(QStringLiteral("  profile:   %1").arg(paths::userDataDir()));
   lines.append(QStringLiteral("  settings:  %1").arg(paths::settingsFile()));
   lines.append(QStringLiteral("  secrets:   %1 (vault %2)")
@@ -1979,7 +1979,7 @@ QString CliApp::doctorText() const
   lines.append(QStringLiteral("  effort:    %1").arg(settings_.reasoningEffort));
   lines.append(QStringLiteral("  signed in: %1")
                    .arg(settings_.signedIn && hasWebsiteToken()
-                            ? (settings_.profileEmail.isEmpty() ? QStringLiteral("LazyCoder") : settings_.profileEmail)
+                            ? (settings_.profileEmail.isEmpty() ? QStringLiteral("LazyCode") : settings_.profileEmail)
                             : QStringLiteral("no")));
   lines.append(QStringLiteral("  sessions:  %1 total, %2 in this workspace")
                    .arg(store_ ? store_->sessions().size() : 0)

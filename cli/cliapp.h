@@ -1,4 +1,4 @@
-// Front-end-agnostic controller for the LazyCoder terminal client. Owns the
+// Front-end-agnostic controller for the LazyCode terminal client. Owns the
 // shared profile state (AppSettings, ConversationStore, vault-backed
 // secrets), one AgentLoop with every engine the desktop app supports
 // (local endpoint, Claude, OpenCode, Antigravity, generic CLI, ACP hosting),
@@ -192,7 +192,7 @@ public:
   void answerQuestion(const QJsonObject &answers, bool dismissed);
   void answerPlan(bool approved, const QString &feedback);
 
-  // Sign-in (LazyCoder website token). The front-end prints the URL and opens
+  // Sign-in (LazyCode website token). The front-end prints the URL and opens
   // the browser; completion arrives via signedInChanged.
   void beginSignIn();
   // Manual token entry (paste flow): stores the token like the browser flow.

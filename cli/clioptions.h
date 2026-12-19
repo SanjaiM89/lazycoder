@@ -1,4 +1,4 @@
-// Command-line parsing for the LazyCoder terminal client. Pure logic (no
+// Command-line parsing for the LazyCode terminal client. Pure logic (no
 // application state) so it can be unit-tested without a display or network.
 #pragma once
 

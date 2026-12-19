@@ -162,15 +162,15 @@ LoginLabels LoginLabels::forLanguage(const QString &)
 {
   LoginLabels labels;
   labels.title = QStringLiteral("Welcome, my friend 👋🏻");
-  labels.lede = QStringLiteral("Agentic Coding Platform for Everyone\nLazyCoder is all you need.");
+  labels.lede = QStringLiteral("Agentic Coding Platform for Everyone\nLazyCode is all you need.");
   labels.signIn = QStringLiteral("Sign in");
   labels.language = QStringLiteral("English");
   labels.feedback = QStringLiteral("Can’t sign in? Send feedback");
   labels.networkSettings = QStringLiteral("Network settings");
-  labels.noticeTitle = QStringLiteral("Sign in to LazyCoder");
+  labels.noticeTitle = QStringLiteral("Sign in to LazyCode");
   labels.noticeBodyOne = QStringLiteral(
-      "Hosted LazyCoder models need a website account. Open lazycoder.lazyconverter.space, sign in "
-      "(or create an account), then paste your access token into LazyCoder via the Sign in button.");
+      "Hosted LazyCode models need a website account. Open lazycode.lazyconverter.space, sign in "
+      "(or create an account), then paste your access token into LazyCode via the Sign in button.");
   labels.noticeBodyTwo = QStringLiteral(
       "Your own engines keep working either way: OpenCode, Claude, Antigravity, or any "
       "OpenAI-compatible endpoint you connect yourself.");
@@ -183,7 +183,7 @@ LoginLabels LoginLabels::forLanguage(const QString &)
 bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey)
 {
   QDialog dialog(parent);
-  dialog.setWindowTitle(QStringLiteral("Sign in to LazyCoder"));
+  dialog.setWindowTitle(QStringLiteral("Sign in to LazyCode"));
   dialog.setModal(true);
   dialog.setMinimumWidth(460);
   applyDialogPalette(dialog);
@@ -196,7 +196,7 @@ bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey)
   title->setFont(uiFont(17, QFont::DemiBold));
   layout->addWidget(title);
   layout->addWidget(mutedCopy(
-      QStringLiteral("LazyCoder runs on the model endpoint you choose. Enter an "
+      QStringLiteral("LazyCode runs on the model endpoint you choose. Enter an "
                      "OpenAI-compatible or Anthropic endpoint to sign in."),
       &dialog));
 
@@ -319,7 +319,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
     return true;
   }
   QDialog dialog(parent);
-  dialog.setWindowTitle(QStringLiteral("Sign in to LazyCoder"));
+  dialog.setWindowTitle(QStringLiteral("Sign in to LazyCode"));
   dialog.setModal(true);
   dialog.setMinimumWidth(480);
   applyDialogPalette(dialog);
@@ -328,11 +328,11 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   layout->setContentsMargins(24, 22, 24, 18);
   layout->setSpacing(12);
 
-  auto *title = new QLabel(QStringLiteral("Sign in with your LazyCoder account"), &dialog);
+  auto *title = new QLabel(QStringLiteral("Sign in with your LazyCode account"), &dialog);
   title->setFont(uiFont(17, QFont::DemiBold));
   layout->addWidget(title);
   layout->addWidget(mutedCopy(
-      QStringLiteral("Your browser opens the LazyCoder sign-in page. Sign in there and you will be "
+      QStringLiteral("Your browser opens the LazyCode sign-in page. Sign in there and you will be "
                      "returned here automatically — no token to copy.\n"
                      "Hosted models unlock with sign-in; your own engines (OpenCode, Claude, "
                      "Antigravity, custom endpoints) keep working either way."),
@@ -343,7 +343,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
   const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
   QTcpServer server(&dialog);
   const bool listening = server.listen(QHostAddress::LocalHost, 0);
-  QUrl siteUrl(QStringLiteral("https://lazycoder.lazyconverter.space/login"));
+  QUrl siteUrl(QStringLiteral("https://lazycode.lazyconverter.space/login"));
   if (listening) {
     const QString callback = QStringLiteral("http://127.0.0.1:%1/auth/callback?state=%2")
                                  .arg(server.serverPort())
@@ -413,7 +413,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
                                          "charset=utf-8\r\nConnection: close\r\n\r\n"
                                          "<html><body style=\"font-family:sans-serif;"
                                          "text-align:center;margin-top:80px\">"
-                                         "<h2>Signed in to LazyCoder</h2>"
+                                         "<h2>Signed in to LazyCode</h2>"
                                                  "<p>You can close this tab and return to the app.</p>"
                                          "</body></html>");
                                  capturedToken = token;
@@ -484,7 +484,7 @@ bool promptForWebsiteToken(QWidget *parent, AppSettings &settings)
 AuthWindow::AuthWindow(AppSettings *settings, QWidget *parent)
     : QDialog(parent), settings_(settings)
 {
-  setWindowTitle(QStringLiteral("LazyCoder"));
+  setWindowTitle(QStringLiteral("LazyCode"));
   setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
   setWindowIcon(QIcon(QStringLiteral(":/resources/app.png")));
   setMinimumSize(760, 560);
@@ -895,7 +895,7 @@ void AuthWindow::openModelSettings()
   if (!key.isEmpty()) SecretStore::put(QStringLiteral("apiKey"), key, paths::secretsFile());
   settings_->save(paths::settingsFile());
   // Connecting a model endpoint is not a sign-in: every user signs in with
-  // the LazyCoder website account before entering the shell.
+  // the LazyCode website account before entering the shell.
 }
 
 

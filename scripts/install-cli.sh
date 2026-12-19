@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Install the LazyCoder CLI (lazycode) on Linux.
+# Install the LazyCode CLI (lazycode) on Linux.
 #
-#   curl -fsSL https://lazycoder.lazyconverter.space/install-cli.sh | bash
+#   curl -fsSL https://lazycode.lazyconverter.space/install-cli.sh | bash
 #
 # Downloads the latest release package, extracts the CLI together with the
 # bundled Qt runtime it links against, and drops a wrapper on PATH.
@@ -77,7 +77,7 @@ version="${version:-latest}"
 [ -n "$url" ] || die "No Linux package found in the update manifest."
 
 dest="$PREFIX/opt/lazycoder/$version"
-note "Installing LazyCoder CLI $version"
+note "Installing LazyCode CLI $version"
 mkdir -p "$dest"
 if [ -t 2 ]; then
   curl -fL --retry 3 --progress-bar -o "$tmp/app.deb" "$url"
@@ -94,7 +94,7 @@ wrapper="$PREFIX/bin/lazycode"
 wrapper_tmp="$wrapper.new.$$"
 cat > "$wrapper_tmp" <<'EOF'
 #!/usr/bin/env bash
-# LazyCoder CLI launcher (installed by install-cli.sh)
+# LazyCode CLI launcher (installed by install-cli.sh)
 root="$(dirname "$(readlink -f "$0")")/../opt/lazycoder/current"
 lib="$root/usr/lib/x86_64-linux-gnu"
 export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

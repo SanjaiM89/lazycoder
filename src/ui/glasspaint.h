@@ -1,6 +1,6 @@
 #pragma once
 // Shared glass-painting helpers used by every glass component.
-// Adapted for LazyCoder: the glass tint comes from the app theme
+// Adapted for LazyCode: the glass tint comes from the app theme
 // (charcoal surfaces in quantum-dark, light surfaces in quantum-light).
 
 #include "core/theme.h"
