@@ -1,4 +1,4 @@
-// Signed-out login window, ported from qoder-rebuild (LazyCoder 0.6.3).
+// Signed-out login window, ported from qoder-rebuild (LazyCode 0.6.3).
 //
 // Source evidence: qoder-rebuild/src/renderer/index.html lines 20-63 (the
 // .auth-card markup and the #signin-notice dialog) and styles.css lines
@@ -7,7 +7,7 @@
 // mark, a 20/32 title, a 13/20 lede, a 28px primary pill with a 28px language
 // pill, a 12px footer row (space-between) and a 352px art column.
 //
-// Behaviour: every user signs in with the LazyCoder website account (token
+// Behaviour: every user signs in with the LazyCode website account (token
 // pasted back into the app) before the shell opens - there is no offline
 // bypass. "Can't sign in? Send feedback" opens the notice fallback and
 // "Network settings" opens the model form.
@@ -43,7 +43,7 @@ struct LoginLabels {
 // Native model form used by the notice and by Settings -> Models.
 bool promptForModel(QWidget *parent, AppSettings &settings, QString *apiKey);
 
-// Website sign-in (lazycoder.lazyconverter.space): opens the site in the
+// Website sign-in (lazycode.lazyconverter.space): opens the site in the
 // browser, takes the access token the user pastes back, stores it in the
 // secrets store and marks the settings signed in. Returns true on success.
 bool promptForWebsiteToken(QWidget *parent, AppSettings &settings);

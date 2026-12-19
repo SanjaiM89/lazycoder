@@ -1,5 +1,5 @@
-// LazyCoder CLI entry point: the terminal client for the same agent loop,
-// engines (local/LazyCoder endpoint, Claude, OpenCode, Antigravity, generic
+// LazyCode CLI entry point: the terminal client for the same agent loop,
+// engines (local/LazyCode endpoint, Claude, OpenCode, Antigravity, generic
 // CLI, ACP-hosted), tools, vault, settings and sessions as the desktop app.
 // Shares the ~/.config/LazyCoder profile with the GUI build.
 #include "agent/mcpbridge.h"
@@ -38,7 +38,7 @@ bool vaultPrompt(bool create, const QString &title, QString *out)
   const QString banner = QStringLiteral("\n%1\n").arg(title);
   if (create) {
     const auto first = cliPromptHiddenLine(
-        banner + QStringLiteral("Create a master password for the LazyCoder keychain (min 8 characters): "));
+        banner + QStringLiteral("Create a master password for the LazyCode keychain (min 8 characters): "));
     if (!first || first->size() < 8) return false;
     const auto second =
         cliPromptHiddenLine(QStringLiteral("Confirm master password: "));
@@ -80,16 +80,16 @@ int main(int argc, char *argv[])
   for (int i = 1; i < argc; ++i) {
     if (QString::fromUtf8(argv[i]) == QStringLiteral("--mcp-bridge")) {
       QCoreApplication bridgeApp(argc, argv);
-      QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
-      QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+      QCoreApplication::setApplicationName(QStringLiteral("LazyCode"));
+      QCoreApplication::setOrganizationName(QStringLiteral("LazyCode"));
       QCoreApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
       return lazycoder::runMcpBridgeClient();
     }
   }
 
   QCoreApplication app(argc, argv);
-  QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
-  QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+  QCoreApplication::setApplicationName(QStringLiteral("LazyCode"));
+  QCoreApplication::setOrganizationName(QStringLiteral("LazyCode"));
   QCoreApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
 
   CliOptions options = parseCliOptions(app.arguments().mid(1));
@@ -117,7 +117,7 @@ int main(int argc, char *argv[])
     });
   }
   if (!vaultGate()) {
-    printOut(QStringLiteral("lazycoder-cli: the LazyCoder keychain is locked — run the CLI in a "
+    printOut(QStringLiteral("lazycode: the LazyCode keychain is locked — run the CLI in a "
                             "terminal to unlock it (or set LAZYCODER_USER_DATA for tests).\n"));
     return 1;
   }
@@ -154,7 +154,7 @@ int main(int argc, char *argv[])
   else plain->start();
 
   // Never force a sign-in at startup: the CLI stays usable with any engine or
-  // custom endpoint. Choosing a LazyCoder model without a session token hints
+  // custom endpoint. Choosing a LazyCode model without a session token hints
   // at /login (see selectProviderModel), and a submit that needs the hosted
   // route fails with a message pointing there.
 

@@ -42,7 +42,7 @@ void parseEndpointModelsCli(const QJsonObject &body, QStringList *models,
 QStringList parseDetectedModelsCli(const QString &providerId, const QString &output);
 
 // Reasoning levels available for an engine+model, endpoint catalog first.
-// `engine` is a LazyCoder agentEngine value (local|claude|opencode|
+// `engine` is a LazyCode agentEngine value (local|claude|opencode|
 // antigravity) or "website" for a house model picked by display name.
 QStringList cliEffortsFor(const QString &engine, const QString &model,
                           const QHash<QString, QStringList> &providerEfforts,

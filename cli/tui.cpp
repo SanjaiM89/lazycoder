@@ -167,7 +167,7 @@ QString permissionSummary(bool read, bool write, bool commands)
   return parts.isEmpty() ? QStringLiteral("No access") : parts.join(QStringLiteral(" · "));
 }
 
-// The LazyCoder quantum mark for the terminal: two entangled photons (● and
+// The LazyCode quantum mark for the terminal: two entangled photons (● and
 // ○) orbit a pulsing nucleus (◆), always 180° apart - the same rotational
 // symmetry as the crescent logo. Hand-tuned orbit slots on a 5x11 grid so
 // the pair traces a smooth ellipse; one frame per call.
@@ -258,7 +258,7 @@ CliTui::Palette CliTui::palette() const
     p.warning = QStringLiteral("#b45309");
     p.codeBg = QStringLiteral("#ececf0");
   } else {
-    // LazyCoder quantum-dark: near-black canvas with void-violet accents.
+    // LazyCode quantum-dark: near-black canvas with void-violet accents.
     p.primary = QStringLiteral("#8b5cf6");
     p.accent = QStringLiteral("#a78bfa");
     p.text = QStringLiteral("#f4f4f6");
@@ -468,8 +468,8 @@ void CliTui::start()
     toastUi(message, error);
   });
   connect(app_, &CliApp::signInUrlReady, this, [this](const QUrl &url) {
-    toastUi(QStringLiteral("LazyCoder sign-in opened in your browser (check the tab)"), false);
-    app_->noteSystem(QStringLiteral("Sign in to LazyCoder: %1").arg(url.toString()));
+    toastUi(QStringLiteral("LazyCode sign-in opened in your browser (check the tab)"), false);
+    app_->noteSystem(QStringLiteral("Sign in to LazyCode: %1").arg(url.toString()));
     (void)cliTryOpenBrowser(url);
   });
   connect(app_, &CliApp::usageReady, this, [this](const QString &text) { app_->noteSystem(text); });
@@ -1540,14 +1540,14 @@ QVector<CliLine> CliTui::renderPickerLines(int width, int rows, int *cursorCol)
 
 // Welcome panel for an empty thread: our quantum mark animating at the top,
 // then who you are, the active model and the workspace - plus a "what's new"
-// column when the terminal is wide enough. Unique to the LazyCoder CLI.
+// column when the terminal is wide enough. Unique to the LazyCode CLI.
 QVector<CliLine> CliTui::welcomeLines(int width, qint64 now)
 {
   QVector<Line> out;
   const QStringList mark = quantumMarkLines(int(now / 120));
   const QString profile = app_->settings().profileName;
   const QString welcome = profile.isEmpty()
-      ? QStringLiteral("Welcome to LazyCoder!")
+      ? QStringLiteral("Welcome to LazyCode!")
       : QStringLiteral("Welcome back %1!").arg(profile);
   const QString effort = app_->settings().reasoningEffort;
   const QString modelLine = app_->effectiveModelDisplay()
@@ -1596,7 +1596,7 @@ QVector<CliLine> CliTui::welcomeLines(int width, qint64 now)
   // Top border with the brand on it.
   {
     Line top;
-    const QString label = QStringLiteral(" ◆ LazyCoder CLI %1 ").arg(QStringLiteral(LAZYCODER_VERSION));
+    const QString label = QStringLiteral(" ◆ LazyCode CLI %1 ").arg(QStringLiteral(LAZYCODER_VERSION));
     top.append(Seg{QStringLiteral("╭"), sgrFor(ST_TERTIARY)});
     top.append(Seg{QChar(0x2500) + label, sgrFor(ST_PRIMARY)});
     top.append(Seg{QString(qMax(0, leftW - 3 - cliTextWidth(label)), QChar(0x2500)), sgrFor(ST_TERTIARY)});
@@ -1758,14 +1758,14 @@ QVector<CliLine> CliTui::renderHelpLines(int width, int rows)
   return out;
 }
 
-// Brand splash: pulsing diamond above a typewriter "LazyCoder" with a
+// Brand splash: pulsing diamond above a typewriter "LazyCode" with a
 // shimmering underline. Runs on the same 50ms tick; renderNow() hands
 // over to the real UI once introEndMs_ passes.
 void CliTui::renderIntro(qint64 now, int cols, int rows)
 {
   const qint64 elapsed = introEndMs_ - now; // ms remaining
   const int frame = int((850 - elapsed) / 50);
-  const QString name = QStringLiteral("LazyCoder");
+  const QString name = QStringLiteral("LazyCode");
   const int revealed = qBound(0, (frame - 3) * 2, int(name.size()));
   const QString shown = name.left(revealed);
   const QString cursorMark = revealed < name.size() ? QStringLiteral("▏") : QString();
@@ -2111,7 +2111,7 @@ void CliTui::renderNow()
     int leftCursorCol = -1;
     const QVector<Line> left = renderComposerBox(
         mainEditor.text, mainEditor.cursor, mainBoxW, mainEditor.scroll,
-        QStringLiteral("Ask LazyCoder anything…  (/ for commands)"), !effectiveSideFocused,
+        QStringLiteral("Ask LazyCode anything…  (/ for commands)"), !effectiveSideFocused,
         &leftCursorRow, &leftCursorCol);
     if (!showSide) {
       frame += left;
@@ -3512,7 +3512,7 @@ void CliTui::dispatchOutcome(const SlashOutcome &outcome)
   }
   if (!outcome.payloadText.isEmpty()) {
     if (outcome.payloadText.startsWith(QChar(0x01))) {
-      // Manual LazyCoder token entry: suspend the TUI (timers + alt screen +
+      // Manual LazyCode token entry: suspend the TUI (timers + alt screen +
       // mouse capture) so the animation timer never paints over the prompt.
       if (tick_) tick_->stop();
       if (escapeTimer_) escapeTimer_->stop();
@@ -3520,7 +3520,7 @@ void CliTui::dispatchOutcome(const SlashOutcome &outcome)
       cliWriteStdout(QStringLiteral("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?7h\x1b[?25h\x1b[?1049l"));
       terminal_.leaveRaw();
       const std::optional<QString> token =
-          cliPromptHiddenLine(QStringLiteral("Paste your LazyCoder token: "));
+          cliPromptHiddenLine(QStringLiteral("Paste your LazyCode token: "));
       terminal_.enterRaw();
       cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1002h\x1b[?1006h\x1b[2J\x1b[H"));
       if (app_->btwOpen() && overlay_ == Overlay::None) {
