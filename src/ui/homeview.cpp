@@ -385,7 +385,7 @@ void HomeView::paintBackdrop(QPainter &painter)
   painter.fillRect(bounds, glowOne);
 
   QRadialGradient glowTwo(bounds.bottomRight() - QPointF(120, -80), 320);
-  glowTwo.setColorAt(0, QColor(203, 183, 132, 0.10));
+  glowTwo.setColorAt(0, QColor(203, 183, 132, 26));
   glowTwo.setColorAt(1, Qt::transparent);
   painter.fillRect(bounds, glowTwo);
 

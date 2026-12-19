@@ -10,6 +10,11 @@
 #include <QProcess>
 #include <QRegularExpression>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <unistd.h>
+#endif
+
 namespace lazycoder {
 
 namespace {
@@ -95,6 +100,9 @@ HookDecision runHooks(const QVector<HookSpec> &hooks, const QString &event,
       if (matcher.isValid() && !matcher.match(matcherName).hasMatch()) continue;
     }
     QProcess process;
+#ifdef Q_OS_UNIX
+    process.setChildProcessModifier([] { ::setsid(); });
+#endif
     process.setProgram(QStringLiteral("/bin/sh"));
     process.setArguments({QStringLiteral("-c"), spec.command});
     process.start();
@@ -114,7 +122,13 @@ HookDecision runHooks(const QVector<HookSpec> &hooks, const QString &event,
     while (process.state() == QProcess::Running) {
       if (elapsed.elapsed() > spec.timeoutSec * 1000) {
         timedOut = true;
+#ifdef Q_OS_UNIX
+        const qint64 pid = process.processId();
+        if (pid > 1) ::kill(-static_cast<pid_t>(pid), SIGKILL);
+        else process.kill();
+#else
         process.kill();
+#endif
         break;
       }
       if (process.waitForReadyRead(100)) {

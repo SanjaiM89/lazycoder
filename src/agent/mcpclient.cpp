@@ -36,13 +36,15 @@ McpClient::McpClient(McpServerConfig config, QObject *parent) : QObject(parent),
       buffer_.clear();
       return;
     }
-    int newline = buffer_.indexOf('\n');
+    int offset = 0;
+    int newline = buffer_.indexOf('\n', offset);
     while (newline >= 0) {
-      const QByteArray line = buffer_.left(newline).trimmed();
-      buffer_.remove(0, newline + 1);
+      const QByteArray line = buffer_.mid(offset, newline - offset).trimmed();
+      offset = newline + 1;
       if (!line.isEmpty()) handleLine(line);
-      newline = buffer_.indexOf('\n');
+      newline = buffer_.indexOf('\n', offset);
     }
+    if (offset > 0) buffer_.remove(0, offset);
   });
   connect(&process_, &QProcess::readyReadStandardError, this, [this] {
     const QString error = QString::fromUtf8(process_.readAllStandardError()).trimmed();
@@ -142,7 +144,7 @@ int McpClient::callTool(const QString &tool, const QJsonObject &arguments)
       }
     }
     const bool error = result.value(QStringLiteral("isError")).toBool(false);
-                           emit toolResult(config_.name, tool, text.join(QLatin1Char('\\n')), !error, *holder);
+    emit toolResult(config_.name, tool, text.join(QLatin1Char('\n')), !error, *holder);
                          });
   *holder = id;
   if (id >= 0) pendingTools_.insert(id, tool);

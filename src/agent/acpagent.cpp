@@ -11,9 +11,28 @@
 
 #include <stdexcept>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <unistd.h>
+#endif
+
 namespace lazycoder {
 
 namespace {
+
+void killProcessGroup(QProcess *process, bool hard)
+{
+  if (!process || process->state() == QProcess::NotRunning) return;
+#ifdef Q_OS_UNIX
+  const qint64 pid = process->processId();
+  if (pid > 1) {
+    ::kill(-static_cast<pid_t>(pid), hard ? SIGKILL : SIGTERM);
+    return;
+  }
+#endif
+  if (hard) process->kill();
+  else process->terminate();
+}
 
 constexpr int kMaxLine = 32 * 1024 * 1024;
 constexpr int kMaxLiveTerminals = 16;
@@ -79,7 +98,8 @@ QString contentText(const QJsonValue &content)
 bool isTerminalStatus(const QString &status)
 {
   return status == QStringLiteral("completed") || status == QStringLiteral("done")
-      || status == QStringLiteral("failed");
+      || status == QStringLiteral("failed") || status == QStringLiteral("error")
+      || status == QStringLiteral("cancelled") || status == QStringLiteral("canceled");
 }
 
 QString canonicalToolName(const QJsonObject &update, const QString *knownName = nullptr)
@@ -174,14 +194,14 @@ AcpAgent::~AcpAgent()
   closeConnection();
   for (auto it = terminals_.begin(); it != terminals_.end(); ++it) {
     if (it->process) {
-      it->process->kill();
+      killProcessGroup(it->process, true);
       it->process->waitForFinished(300);
       delete it->process;
     }
     if (it->killTimer) delete it->killTimer;
   }
   if (process_) {
-    process_->kill();
+    killProcessGroup(process_, true);
     process_->waitForFinished(500);
     delete process_;
   }
@@ -189,6 +209,12 @@ AcpAgent::~AcpAgent()
 
 void AcpAgent::start(const Config &config)
 {
+  if (process_) {
+    process_->disconnect(this);
+    killProcessGroup(process_, true);
+    process_->deleteLater();
+    process_ = nullptr;
+  }
   config_ = config;
   phase_ = Phase::Starting;
   closed_ = false;
@@ -360,6 +386,9 @@ void AcpAgent::spawnProcess()
   env.insert(QStringLiteral("TERM"), QStringLiteral("dumb"));
 
   process_ = new QProcess(this);
+#ifdef Q_OS_UNIX
+  process_->setChildProcessModifier([] { ::setsid(); });
+#endif
   process_->setWorkingDirectory(config_.workspace.isEmpty() ? QDir::currentPath() : config_.workspace);
 
   QProcessEnvironment sandboxEnv;
@@ -378,12 +407,14 @@ void AcpAgent::spawnProcess()
       closeConnection();
       return;
     }
+    int offset = 0;
     int index = 0;
-    while ((index = int(buffer_.indexOf('\n'))) >= 0) {
-      const QString line = QString::fromUtf8(buffer_.left(index)).trimmed();
-      buffer_.remove(0, index + 1);
+    while ((index = int(buffer_.indexOf('\n', offset))) >= 0) {
+      const QString line = QString::fromUtf8(buffer_.mid(offset, index - offset)).trimmed();
+      offset = index + 1;
       if (!line.isEmpty()) receiveLine(line);
     }
+    if (offset > 0) buffer_.remove(0, offset);
   });
   connect(process_, &QProcess::readyReadStandardError, this, [this] {
     process_->readAllStandardError();
@@ -404,6 +435,19 @@ void AcpAgent::spawnProcess()
       delete abortKillTimer_;
       abortKillTimer_ = nullptr;
     }
+    // Reclaim spawned terminals and waiter timers when the ACP agent exits.
+    for (QTimer *timer : std::as_const(waiterTimers_)) {
+      if (timer) {
+        timer->stop();
+        timer->deleteLater();
+      }
+    }
+    waiterTimers_.clear();
+    for (auto it = terminals_.begin(); it != terminals_.end(); ++it) {
+      it->waiters.clear();
+      killTerminalRecord(it.value());
+    }
+    terminals_.clear();
     if (!settled_) {
       settled_ = true;
       failAllPending(QStringLiteral("The agent exited with code %1.").arg(code));
@@ -556,10 +600,10 @@ void AcpAgent::closeConnection()
 {
   closed_ = true;
   if (process_) {
-    process_->terminate();
+    killProcessGroup(process_, false);
     QPointer<QProcess> process = process_;
     QTimer::singleShot(800, this, [process] {
-      if (process && process->state() != QProcess::NotRunning) process->kill();
+      killProcessGroup(process.data(), true);
     });
   }
 }
@@ -667,7 +711,7 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
       // follows does not replay it.
       const QString key = QStringLiteral("msg:")
           + update.value(QStringLiteral("messageId")).toString(QStringLiteral("default"));
-      textState_[key] = textState_.value(key) + delta;
+      textState_[key] += delta;
       emitTextEvent(delta);
     }
   } else if (kind == QStringLiteral("agent_thought_chunk")) {
@@ -675,7 +719,7 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
     if (!delta.isEmpty()) {
       const QString key = QStringLiteral("thought:")
           + update.value(QStringLiteral("messageId")).toString(QStringLiteral("default"));
-      textState_[key] = textState_.value(key) + delta;
+      textState_[key] += delta;
       emit reasoningDelta(delta);
     }
   } else if (kind == QStringLiteral("agent_message")) {
@@ -854,6 +898,9 @@ QJsonObject AcpAgent::createTerminal(const QJsonObject &params)
   const QString terminalId = QStringLiteral("acp_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
 
   auto *process = new QProcess(this);
+#ifdef Q_OS_UNIX
+  process->setChildProcessModifier([] { ::setsid(); });
+#endif
   process->setWorkingDirectory(dir);
   process->setProcessEnvironment(env);
   process->setProcessChannelMode(QProcess::SeparateChannels);
@@ -947,6 +994,18 @@ std::optional<QJsonObject> AcpAgent::waitForExit(qint64 requestId, const QJsonOb
     timer->deleteLater();
     auto recordIt = terminals_.find(terminalId);
     if (recordIt != terminals_.end()) {
+      const QString prefix = terminalId + QLatin1Char(':');
+      for (auto wit = waiterTimers_.begin(); wit != waiterTimers_.end();) {
+        if (wit.key().startsWith(prefix)) {
+          if (wit.value()) {
+            wit.value()->stop();
+            wit.value()->deleteLater();
+          }
+          wit = waiterTimers_.erase(wit);
+        } else {
+          ++wit;
+        }
+      }
       recordIt->waiters.clear();
       killTerminalRecord(recordIt.value());
     }
@@ -966,14 +1025,14 @@ std::optional<QJsonObject> AcpAgent::waitForExit(qint64 requestId, const QJsonOb
 void AcpAgent::killTerminalRecord(Terminal &terminal)
 {
   if (terminal.exited || !terminal.process) return;
-  terminal.process->terminate();
+  killProcessGroup(terminal.process, false);
   if (!terminal.killTimer) {
     QPointer<QProcess> process = terminal.process;
     terminal.killTimer = new QTimer(this);
     terminal.killTimer->setSingleShot(true);
     terminal.killTimer->setInterval(800);
     connect(terminal.killTimer, &QTimer::timeout, this, [process] {
-      if (process && process->state() != QProcess::NotRunning) process->kill();
+      killProcessGroup(process.data(), true);
     });
     terminal.killTimer->start();
   }
@@ -987,10 +1046,10 @@ void AcpAgent::releaseTerminal(const QString &terminalId)
   terminals_.erase(it);
   if (record.process) {
     record.process->disconnect(this);
-    record.process->terminate();
+    killProcessGroup(record.process, false);
     QPointer<QProcess> process = record.process;
     QTimer::singleShot(800, this, [process] {
-      if (process && process->state() != QProcess::NotRunning) process->kill();
+      killProcessGroup(process.data(), true);
       if (process) process->deleteLater();
     });
   }
@@ -1017,7 +1076,7 @@ void AcpAgent::abort()
     connect(abortKillTimer_, &QTimer::timeout, this, [process] {
       // Escalate to SIGKILL: the agent already ignored session/cancel, so
       // a second SIGTERM (terminate) may never settle the turn.
-      if (process && process->state() != QProcess::NotRunning) process->kill();
+      killProcessGroup(process.data(), true);
     });
     abortKillTimer_->start();
   }

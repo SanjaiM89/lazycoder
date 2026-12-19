@@ -421,6 +421,79 @@ private slots:
     loop.setGoalArmed(id, false);
     QVERIFY(!loop.goalArmed(id));
   }
+
+  void compactionSignalsAndCancelAbortsWaiters()
+  {
+    // A silent endpoint keeps compactSession() in flight so we can verify
+    // compactionStarted, isCompacting(), waiter counting, and cancelSession().
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    for (int i = 0; i < 6; ++i) {
+      Message message;
+      message.role = i % 2 ? QStringLiteral("assistant") : QStringLiteral("user");
+      message.content = QString(30000, QLatin1Char('a' + i)); // >32k window threshold
+      store.append(id, message);
+    }
+
+    int startedCount = 0;
+    int finishedCount = 0;
+    int finishedRemoved = -1;
+    QStringList failedRequests;
+    bool allAborted = true;
+    connect(&loop, &AgentLoop::compactionStarted, this, [&](const QString &sid, bool automatic) {
+      QCOMPARE(sid, id);
+      QVERIFY(automatic);
+      ++startedCount;
+    });
+    connect(&loop, &AgentLoop::compactionFinished, this,
+            [&](const QString &sid, bool, int removed, bool) {
+              QCOMPARE(sid, id);
+              ++finishedCount;
+              finishedRemoved = removed;
+            });
+    connect(&loop, &AgentLoop::turnFailed, this,
+            [&](const QString &, const QString &requestId, const QString &, bool aborted) {
+              failedRequests.append(requestId);
+              allAborted = allAborted && aborted;
+            });
+
+    AgentLoop::Request first;
+    first.sessionId = id;
+    first.requestId = QStringLiteral("req-first");
+    first.content = QStringLiteral("continue");
+    first.model.baseUrl = QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort());
+    first.model.apiKey = QStringLiteral("test-key");
+    first.model.model = QStringLiteral("test-model");
+    first.model.contextLimit = 32768;
+
+    QVERIFY(loop.start(first));
+    QCOMPARE(startedCount, 1);
+    QVERIFY(loop.isCompacting(id));
+    QCOMPARE(loop.compactionWaiterCount(id), 1);
+
+    AgentLoop::Request second = first;
+    second.requestId = QStringLiteral("req-second");
+    second.content = QStringLiteral("follow-up");
+    QVERIFY(loop.start(second));
+    QCOMPARE(loop.compactionWaiterCount(id), 2);
+
+    loop.cancelSession(id);
+    QVERIFY(!loop.isCompacting(id));
+    QCOMPARE(loop.compactionWaiterCount(id), 0);
+    QCOMPARE(finishedCount, 1);
+    QCOMPARE(finishedRemoved, 0);
+    QCOMPARE(failedRequests, (QStringList{QStringLiteral("req-first"), QStringLiteral("req-second")}));
+    QVERIFY(allAborted);
+    QVERIFY(!loop.isRunning(id));
+  }
 };
 
 QTEST_MAIN(TestAgentLoop)

@@ -97,12 +97,13 @@ private:
 
   Kind kind_ = OpenCode;
   QProcess *process_ = nullptr;
-  QString buffer_;
+  QByteArray buffer_;
   QString stderrText_;
   bool skipLine_ = false;
   bool firstLineLogged_ = false;
   bool aborted_ = false;
   bool done_ = false;
+  quint64 runGen_ = 0; // invalidates delayed drain timers across start() reuse
   QHash<QString, QString> textState_;
   QHash<QString, QString> partTypes_;
   QHash<QString, qint64> toolOutLen_;

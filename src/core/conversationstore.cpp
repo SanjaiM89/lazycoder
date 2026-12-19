@@ -1,13 +1,17 @@
 #include "core/conversationstore.h"
 
+#include "core/diff.h"
 #include "core/logger.h"
 #include "core/paths.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSaveFile>
 #include <QSet>
 #include <QtConcurrent>
@@ -20,6 +24,18 @@
 namespace lazycoder {
 
 namespace {
+bool isSafeSessionId(const QString &id)
+{
+  if (id.isEmpty() || id == QLatin1String(".") || id == QLatin1String("..")) return false;
+  return !id.contains(QLatin1Char('/')) && !id.contains(QLatin1Char('\\'))
+      && !id.contains(QStringLiteral(".."));
+}
+
+QString changesSidecarPath(const QString &directory, const QString &sessionId)
+{
+  return directory + QStringLiteral("/changes/") + sessionId + QStringLiteral(".json");
+}
+
 void appendMergedPart(QJsonArray &parts, const QString &type, const QString &delta)
 {
   if (delta.isEmpty()) return;
@@ -334,6 +350,7 @@ ConversationStore::ConversationStore(QString directory) : directory_(std::move(d
   saveTimer_->setInterval(400);
   QObject::connect(saveTimer_, &QTimer::timeout, [this] { flushAsync(); });
   QObject::connect(&saveWatcher_, &QFutureWatcher<void>::finished, &saveWatcher_, [this] {
+    if (!saveInFlight_) return; // stale finished signal after synchronous save()
     saveInFlight_ = false;
     if (saveAgain_) {
       saveAgain_ = false;
@@ -389,18 +406,133 @@ void ConversationStore::load()
     // the runtime caps are enforced in create()/append(), mirror them here.
     if (sessions_.size() >= kMaxSessions) break;
     Session session = Session::fromJson(value.toObject());
+    const bool useSidecar = session.extra.take(QStringLiteral("changesSidecar")).toBool();
+    if (useSidecar && isSafeSessionId(session.id)) {
+      QFile sidecar(changesSidecarPath(directory_, session.id));
+      if (sidecar.open(QIODevice::ReadOnly)) {
+        const QJsonDocument sideDoc = QJsonDocument::fromJson(sidecar.readAll());
+        if (sideDoc.isArray()) {
+          session.changes.clear();
+          for (const QJsonValue &cv : sideDoc.array()) {
+            if (cv.isObject()) session.changes.append(Change::fromJson(cv.toObject()));
+          }
+        }
+      }
+    }
     if (session.messages.size() > kMaxMessages)
       session.messages = trimmed(session.messages, kMaxMessages);
-    if (session.changes.size() > 200) session.changes.resize(200);
+    if (session.changes.size() > 200)
+      session.changes = session.changes.mid(session.changes.size() - 200);
+    qint64 contentChars = 0;
+    for (const Change &c : session.changes)
+      contentChars += c.before.size() + c.after.size();
+    while (session.changes.size() > 1 && contentChars > 8000000) {
+      const Change &oldest = session.changes.first();
+      contentChars -= oldest.before.size() + oldest.after.size();
+      session.changes.removeFirst();
+    }
+    // Slim duplicated before/after snapshots from message.extra["changes"]
+    // (authoritative copies stay in session.changes[]) while preserving diff stats.
+    for (Message &msg : session.messages) {
+      if (!msg.extra.contains(QStringLiteral("changes"))) continue;
+      QJsonArray arr = msg.extra.value(QStringLiteral("changes")).toArray();
+      bool changed = false;
+      for (int i = 0; i < arr.size(); ++i) {
+        if (!arr[i].isObject()) continue;
+        QJsonObject obj = arr[i].toObject();
+        if (obj.contains(QStringLiteral("before")) || obj.contains(QStringLiteral("after"))) {
+          if (!obj.contains(QStringLiteral("additions")) && !obj.contains(QStringLiteral("deletions"))) {
+            const QPair<int, int> stats = diffStats(obj.value(QStringLiteral("before")).toString(),
+                                                    obj.value(QStringLiteral("after")).toString());
+            obj[QStringLiteral("additions")] = stats.first;
+            obj[QStringLiteral("deletions")] = stats.second;
+          }
+          obj.remove(QStringLiteral("before"));
+          obj.remove(QStringLiteral("after"));
+          arr[i] = obj;
+          changed = true;
+        }
+      }
+      if (changed) msg.extra[QStringLiteral("changes")] = arr;
+    }
+    // Strip heavy duplicated changes/attachments from compaction undo archives.
+    const auto stripArchive = [](QJsonObject &archive) {
+      for (const QString &listKey : {QStringLiteral("messages"), QStringLiteral("keepMessages")}) {
+        if (!archive.contains(listKey)) continue;
+        QJsonArray msgs = archive.value(listKey).toArray();
+        for (int i = 0; i < msgs.size(); ++i) {
+          if (!msgs[i].isObject()) continue;
+          QJsonObject m = msgs[i].toObject();
+          m.remove(QStringLiteral("changes"));
+          m.remove(QStringLiteral("attachments"));
+          msgs[i] = m;
+        }
+        archive[listKey] = msgs;
+      }
+    };
+    if (session.extra.contains(QStringLiteral("compactedArchive"))) {
+      QJsonObject archive = session.extra.value(QStringLiteral("compactedArchive")).toObject();
+      stripArchive(archive);
+      session.extra[QStringLiteral("compactedArchive")] = archive;
+    }
+    if (session.extra.contains(QStringLiteral("compactionArchiveStack"))) {
+      QJsonArray stack = session.extra.value(QStringLiteral("compactionArchiveStack")).toArray();
+      for (int i = 0; i < stack.size(); ++i) {
+        if (!stack[i].isObject()) continue;
+        QJsonObject archive = stack[i].toObject();
+        stripArchive(archive);
+        stack[i] = archive;
+      }
+      session.extra[QStringLiteral("compactionArchiveStack")] = stack;
+    }
     sessions_.append(std::move(session));
   }
 }
 
 void ConversationStore::writeStoreFile(const QString &directory, const QVector<Session> &snapshot)
 {
+  // Serialize concurrent saves (e.g. a stale finished() signal letting a new
+  // flushAsync() overlap with synchronous save()).
+  static QMutex writeMutex;
+  QMutexLocker lock(&writeMutex);
+  static QHash<QString, QByteArray> sidecarHashes;
   QDir().mkpath(directory);
   QJsonArray array;
-  for (const Session &session : snapshot) array.append(session.toJson());
+  for (const Session &session : snapshot) {
+    QJsonObject obj = session.toJson();
+    if (isSafeSessionId(session.id)) {
+      const QString sidecarPath = changesSidecarPath(directory, session.id);
+      if (!session.changes.isEmpty()) {
+        const QByteArray changeBytes =
+            QJsonDocument(obj.value(QStringLiteral("changes")).toArray()).toJson(QJsonDocument::Compact);
+        const QByteArray hash = QCryptographicHash::hash(changeBytes, QCryptographicHash::Sha256);
+        if (sidecarHashes.value(sidecarPath) != hash || !QFileInfo::exists(sidecarPath)) {
+          QDir().mkpath(directory + QStringLiteral("/changes"));
+          QSaveFile sc(sidecarPath);
+          if (sc.open(QIODevice::WriteOnly)) {
+            sc.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            if (sc.write(changeBytes) == changeBytes.size() && sc.commit()) {
+              sidecarHashes.insert(sidecarPath, hash);
+              obj[QStringLiteral("changes")] = QJsonArray();
+              obj[QStringLiteral("changesSidecar")] = true;
+            } else {
+              logWarn(QStringLiteral("changes sidecar save failed for ") + session.id + QStringLiteral(": ") + sc.errorString());
+            }
+          } else {
+            logWarn(QStringLiteral("changes sidecar open failed for ") + session.id + QStringLiteral(": ") + sc.errorString());
+          }
+        } else {
+          obj[QStringLiteral("changes")] = QJsonArray();
+          obj[QStringLiteral("changesSidecar")] = true;
+        }
+      } else {
+        if (QFileInfo::exists(sidecarPath)) QFile::remove(sidecarPath);
+        sidecarHashes.remove(sidecarPath);
+        obj.remove(QStringLiteral("changesSidecar"));
+      }
+    }
+    array.append(obj);
+  }
   const QJsonObject root{{QStringLiteral("sessions"), array}};
 
   const QString file = directory + QStringLiteral("/conversations.json");
@@ -424,7 +556,9 @@ void ConversationStore::save()
   savePending_ = false;
   saveAgain_ = false;
   if (saveInFlight_) {
+    saveWatcher_.blockSignals(true);
     saveFuture_.waitForFinished();
+    saveWatcher_.blockSignals(false);
     saveInFlight_ = false;
   }
   writeStoreFile(directory_, sessions_);
@@ -494,6 +628,9 @@ void ConversationStore::remove(const QString &id)
   const int index = indexOf(id);
   if (index < 0) return;
   sessions_.remove(index);
+  if (isSafeSessionId(id)) {
+    QFile::remove(changesSidecarPath(directory_, id));
+  }
   saveSoon();
 }
 

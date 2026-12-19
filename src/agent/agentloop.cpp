@@ -11,6 +11,7 @@
 #include "agent/instructions.h"
 #include "agent/skills.h"
 #include "agent/swarm.h"
+#include "core/diff.h"
 #include "core/logger.h"
 #include "core/tokens.h"
 #include "platform/sandbox.h"
@@ -253,13 +254,15 @@ QString btwContextPreamble(const Session &session, bool &sent)
 struct AgentLoop::PendingCompaction {
   QString sessionId;
   bool automatic = false;
+  bool cancelled = false;
   QVector<Message> older;
   QVector<Message> keep;
   QStringList facts;
   std::function<void(bool, int, bool)> done;
   // Turns that arrived while this compaction runs; begun after it settles so
   // the completion splice can never overwrite a just-stored user message.
-  QVector<std::function<void()>> waiters;
+  // Argument is true when the user cancelled the compaction.
+  QVector<std::function<void(bool)>> waiters;
   ChatClient *client = nullptr;
   QString summary;
 };
@@ -349,6 +352,11 @@ void AgentLoop::revokeBridgeSession(const QString &sessionId)
   fsObservations_.remove(sessionId);
   hooksBySession_.remove(sessionId);
   hookStartedSessions_.remove(sessionId);
+  armedGoals_.remove(sessionId);
+  if (QTimer *timer = wakeupTimers_.take(sessionId)) {
+    timer->stop();
+    timer->deleteLater();
+  }
 }
 
 // mcp-tools.js bridge executor: app-side tools for ACP engines, executed
@@ -720,6 +728,17 @@ bool AgentLoop::isRunning(const QString &sessionId) const
   return false;
 }
 
+bool AgentLoop::isCompacting(const QString &sessionId) const
+{
+  return compactions_.contains(sessionId);
+}
+
+int AgentLoop::compactionWaiterCount(const QString &sessionId) const
+{
+  if (auto pending = compactions_.value(sessionId)) return int(pending->waiters.size());
+  return 0;
+}
+
 QString AgentLoop::requestIdFor(const QString &sessionId) const
 {
   for (const auto &turn : turns_) {
@@ -742,7 +761,12 @@ bool AgentLoop::start(const Request &request)
     // stranding its MainWindow live-stream entry. queueStart chains
     // behind the running turn instead; a hard refusal (session deleted)
     // settles via turnFailed so the UI cleans up.
-    pending->waiters.append([this, request] {
+    pending->waiters.append([this, request](bool cancelled) {
+      if (cancelled) {
+        emit turnFailed(request.sessionId, request.requestId,
+                        QStringLiteral("Stopped"), true);
+        return;
+      }
       if (!queueStart(request)) {
         emit turnFailed(request.sessionId, request.requestId,
                         QStringLiteral("Task was removed"), false);
@@ -757,19 +781,29 @@ bool AgentLoop::start(const Request &request)
   // whatever engine runs the turn (local loop, OpenCode, Antigravity, ...).
   if (!request.isRetry && !request.skipAutoCompact
       && shouldAutoCompact(session->messages, request.model.contextLimit)) {
-    compactSession(request.sessionId, request.model, true,
-                   [this, request](bool, int, bool) {
-                     // One attempt only: never re-enter the auto-compaction
-                     // check from its own callback (a kept span that stays
-                     // over the window would loop compact -> start -> compact).
-                     Request next = request;
-                     next.skipAutoCompact = true;
-                     if (!queueStart(next)) {
-                       emit turnFailed(request.sessionId, request.requestId,
-                                       QStringLiteral("Task was removed"), false);
-                     }
-                   });
-    return true;
+    compactSession(request.sessionId, request.model, true);
+    if (auto pending = compactions_.value(request.sessionId)) {
+      pending->waiters.append([this, request](bool cancelled) {
+        if (cancelled) {
+          emit turnFailed(request.sessionId, request.requestId,
+                          QStringLiteral("Stopped"), true);
+          return;
+        }
+        // One attempt only: never re-enter the auto-compaction
+        // check from its own callback (a kept span that stays
+        // over the window would loop compact -> start -> compact).
+        Request next = request;
+        next.skipAutoCompact = true;
+        if (!queueStart(next)) {
+          emit turnFailed(request.sessionId, request.requestId,
+                          QStringLiteral("Task was removed"), false);
+        }
+      });
+      return true;
+    }
+    Request next = request;
+    next.skipAutoCompact = true;
+    return beginTurn(next);
   }
   return beginTurn(request);
 }
@@ -792,6 +826,7 @@ bool AgentLoop::beginTurn(const Request &request)
   // Crash-resume marker: persisted while a top-level turn runs and removed
   // on every finalize path. A marker found at startup means the previous
   // process died mid-turn, so the front-end can reopen and continue it.
+  bool needSave = false;
   if (request.depth == 0) {
     session->extra[QStringLiteral("resumePending")] = QJsonObject{
         {QStringLiteral("requestId"), request.requestId},
@@ -800,7 +835,7 @@ bool AgentLoop::beginTurn(const Request &request)
         {QStringLiteral("retry"), request.isRetry},
         {QStringLiteral("pid"), double(QCoreApplication::applicationPid())},
         {QStringLiteral("at"), double(nowMs())}};
-    store_->save();
+    needSave = true;
   }
 
   // A turn interrupted by an app close can leave the CLI session waiting on
@@ -810,10 +845,16 @@ bool AgentLoop::beginTurn(const Request &request)
       if (!session->messages[i].isAssistant()) continue;
       if (session->messages[i].canContinue) {
         resetEngineSessions(session);
-        store_->save();
+        needSave = true;
       }
       break;
     }
+  }
+  // Persist resumePending + engine-session reset in a single write (and defer
+  // until after retry trimming when hooks will not run).
+  if (needSave && (request.isGoalRound || !request.isRetry)) {
+    store_->save();
+    needSave = false;
   }
 
   // Command hooks (Claude dialect): SessionStart once per session, then
@@ -839,6 +880,7 @@ bool AgentLoop::beginTurn(const Request &request)
                                                    QStringLiteral("UserPromptSubmit"),
                                                    QString(), payload);
     if (submitted.block) {
+      if (request.depth == 0) clearPendingResume(session->id);
       emit turnFailed(session->id, request.requestId,
                       submitted.reason.isEmpty() ? QStringLiteral("Prompt blocked by a hook")
                                                  : submitted.reason,
@@ -1039,6 +1081,7 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   compactions_.insert(sessionId, pending);
 
   const auto complete = [this, pending, automatic](const QString &modelSummary) {
+    if (pending->cancelled) return;
     compactions_.remove(pending->sessionId);
     if (pending->client) {
       pending->client->disconnect(this);
@@ -1051,7 +1094,7 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
       // Settle queued starts too (each fails into turnFailed) instead of
       // dropping them silently with their MainWindow live entries.
       for (const auto &waiter : pending->waiters) {
-        if (waiter) waiter();
+        if (waiter) waiter(false);
       }
       return;
     }
@@ -1068,24 +1111,26 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
                          "context]\n\n%2")
               .arg(pending->older.size())
               .arg(compactionTranscript(pending->older).left(3000));
-    // Shrink oversized kept content/tool outputs (single-turn sessions
-    // carry their bulk here); originals join the archive below so
-    // /uncompact restores them verbatim.
+    // Shadow the older span into the session archive (bounded) so the last
+    // compaction can be undone with restoreLastCompaction (/uncompact).
+    // Strip heavy file-snapshot copies (`extra.changes` and `toolCalls[].extra.diff`):
+    // full before/after snapshots live once in `session.changes`.
+    const auto toArchiveJson = [](const Message &message) {
+      QJsonObject json = message.toJson();
+      json.remove(QStringLiteral("changes"));
+      if (json.contains(QStringLiteral("toolCalls"))) {
+        QJsonArray calls = json.value(QStringLiteral("toolCalls")).toArray();
+        for (int i = 0; i < calls.size(); ++i) {
+          QJsonObject call = calls.at(i).toObject();
+          call.remove(QStringLiteral("diff"));
+          calls[i] = call;
+        }
+        json[QStringLiteral("toolCalls")] = calls;
+      }
+      return json;
+    };
     const QVector<Message> keepOriginals = pending->keep;
     const int shrunkKept = shrinkKeptMessagesForCompaction(pending->keep);
-    QJsonArray keepArchived;
-    if (shrunkKept > 0) {
-      qint64 keepChars = 0;
-      for (const Message &message : keepOriginals) {
-        const QJsonObject json = message.toJson();
-        keepChars += QJsonDocument(json).toJson(QJsonDocument::Compact).size();
-        if (keepChars > 4000000) {
-          keepArchived = QJsonArray();
-          break;
-        }
-        keepArchived.append(json);
-      }
-    }
     Message note;
     note.id = uuid();
     note.role = QStringLiteral("user");
@@ -1098,19 +1143,29 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
         {QStringLiteral("facts"), QJsonValue(double(pending->facts.size()))},
         {QStringLiteral("factsList"), QJsonArray::fromStringList(pending->facts)},
         {QStringLiteral("shrunk"), QJsonValue(double(shrunkKept))}};
-    // Shadow the older span into the session archive (bounded) so the last
-    // compaction can be undone with restoreLastCompaction (/uncompact);
-    // the visible transcript is note + kept turns, exactly as before.
     qint64 archiveChars = 0;
     QJsonArray archived;
     for (const Message &message : pending->older) {
-      const QJsonObject json = message.toJson();
+      const QJsonObject json = toArchiveJson(message);
       archiveChars += QJsonDocument(json).toJson(QJsonDocument::Compact).size();
       if (archiveChars > 4000000) {
         archived = QJsonArray();
         break;
       }
       archived.append(json);
+    }
+    QJsonArray keepArchived;
+    if (!archived.isEmpty() && shrunkKept > 0) {
+      qint64 keepChars = 0;
+      for (const Message &message : keepOriginals) {
+        const QJsonObject json = toArchiveJson(message);
+        keepChars += QJsonDocument(json).toJson(QJsonDocument::Compact).size();
+        if (keepChars > 4000000) {
+          keepArchived = QJsonArray();
+          break;
+        }
+        keepArchived.append(json);
+      }
     }
     if (!archived.isEmpty()) {
       // Multi-generation shadow stack: the previous archive becomes the
@@ -1175,12 +1230,16 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
     // bloated history. Forgetting the ids makes the next engine turn start
     // fresh from the compacted prefix (runExternalEngine/runAcpEngine).
     resetEngineSessions(current);
-    store_->save();
+    // When a queued turn is waiting right behind this compaction, beginTurn()
+    // persists synchronously moments later; defer the intermediate write so a
+    // multi-megabyte store isn't serialized twice back-to-back.
+    if (pending->waiters.isEmpty()) store_->save();
+    else store_->saveSoon();
     emit sessionChanged(pending->sessionId);
     emit compactionFinished(pending->sessionId, automatic, pending->older.size(), summarized);
     if (pending->done) pending->done(true, pending->older.size(), summarized);
     for (const auto &waiter : pending->waiters) {
-      if (waiter) waiter();
+      if (waiter) waiter(false);
     }
   };
 
@@ -1190,17 +1249,30 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   // compaction should still get a real AI summary whenever ANY configured
   // provider can summarize.
   ModelConfig summaryModel = model;
-  if (summaryModel.apiKey.trimmed().isEmpty() && !settings_->opencodeApiKey.trimmed().isEmpty()) {
-    summaryModel.baseUrl = QStringLiteral("https://opencode.ai/zen/v1");
-    summaryModel.apiKey = settings_->opencodeApiKey;
-    summaryModel.model = settings_->opencodeModel.section(QLatin1Char('/'), -1);
-    summaryModel.providerHint = QStringLiteral("openai");
-  } else if (summaryModel.apiKey.trimmed().isEmpty()
-             && !settings_->claudeApiKey.trimmed().isEmpty()) {
-    summaryModel.baseUrl = QStringLiteral("https://api.anthropic.com/v1");
-    summaryModel.apiKey = settings_->claudeApiKey;
-    summaryModel.model = settings_->claudeModel.section(QLatin1Char('/'), -1);
-    summaryModel.providerHint = QStringLiteral("anthropic");
+  const auto bareModel = [](const QString &raw) {
+    return raw.section(QLatin1Char('#'), 0, 0).section(QLatin1Char('/'), -1).trimmed();
+  };
+  if (summaryModel.apiKey.trimmed().isEmpty()) {
+    const bool preferClaude = settings_->agentEngine == QStringLiteral("claude");
+    if (preferClaude && !settings_->claudeApiKey.trimmed().isEmpty()) {
+      summaryModel.baseUrl = QStringLiteral("https://api.anthropic.com/v1");
+      summaryModel.apiKey = settings_->claudeApiKey;
+      summaryModel.model = bareModel(settings_->claudeModel);
+      summaryModel.providerHint = QStringLiteral("anthropic");
+    } else if (!settings_->opencodeApiKey.trimmed().isEmpty()) {
+      summaryModel.baseUrl = QStringLiteral("https://opencode.ai/zen/v1");
+      summaryModel.apiKey = settings_->opencodeApiKey;
+      summaryModel.model = bareModel(settings_->opencodeModel);
+      summaryModel.providerHint = QStringLiteral("openai");
+    } else if (!settings_->claudeApiKey.trimmed().isEmpty()) {
+      summaryModel.baseUrl = QStringLiteral("https://api.anthropic.com/v1");
+      summaryModel.apiKey = settings_->claudeApiKey;
+      summaryModel.model = bareModel(settings_->claudeModel);
+      summaryModel.providerHint = QStringLiteral("anthropic");
+    }
+  } else if (summaryModel.model.contains(QLatin1Char('/'))
+             && summaryModel.model.startsWith(QStringLiteral("opencode/"))) {
+    summaryModel.model = bareModel(summaryModel.model);
   }
   if (summaryModel.apiKey.trimmed().isEmpty() || summaryModel.model.trimmed().isEmpty()) {
     complete(QString());
@@ -1215,12 +1287,20 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   pending->client = client;
   client->configure(summaryModel.baseUrl, summaryModel.apiKey, summaryModel.model, 0.2, 1200);
   client->setProviderHint(summaryModel.providerHint);
+  // Don't leave user input stalled behind a slow/unreachable summary endpoint
+  // for the full 180s chat timeout: fall back cleanly to the trimmed note.
+  client->setStallTimeout(20000);
   connect(client, &ChatClient::textDelta, this,
           [pending](const QString &, const QString &delta) { pending->summary += delta; });
   connect(client, &ChatClient::finished, this,
           [complete, pending](const QString &, const QString &) { complete(pending->summary); });
   connect(client, &ChatClient::failed, this,
           [complete](const QString &, const QString &, bool) { complete(QString()); });
+  // ChatClient settles silently on contextOverflow (never emits finished/failed),
+  // so handle it here or compactions_[sessionId] hangs and leaks forever.
+  connect(client, &ChatClient::contextOverflow, this,
+          [complete](const QString &, const QString &) { complete(QString()); });
+  emit compactionStarted(sessionId, automatic);
   client->start(QStringLiteral("compact-%1").arg(uuid()),
                 QVector<ChatTurnMessage>{ChatTurnMessage{QStringLiteral("user"), prompt, {}, {}, {}, {}}},
                 {});
@@ -1260,6 +1340,21 @@ void AgentLoop::cancelSession(const QString &sessionId)
   // User stop drops queued follow-ups and forgets background delegations
   // first, so their cancelled completions cannot start a fresh turn.
   queuedStarts_.remove(sessionId);
+  if (auto pending = compactions_.take(sessionId)) {
+    pending->cancelled = true;
+    if (pending->client) {
+      pending->client->disconnect(this);
+      pending->client->abort();
+      pending->client->deleteLater();
+      pending->client = nullptr;
+    }
+    emit compactionFinished(sessionId, pending->automatic, 0, false);
+    emit sessionChanged(sessionId);
+    if (pending->done) pending->done(false, 0, false);
+    for (const auto &waiter : pending->waiters) {
+      if (waiter) waiter(true);
+    }
+  }
   QStringList orphaned;
   for (auto it = backgroundTasks_.begin(); it != backgroundTasks_.end();) {
     if (it.value().parentSessionId == sessionId) {
@@ -1964,7 +2059,12 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     for (ToolCall &call : turn->message.toolCalls) {
       if (call.id != id) continue;
       if (!input.isEmpty()) call.input = input;
-      call.output = (call.output + outputDelta).right(8000);
+      // ACP sends cumulative output on content chunks; avoid duplicating it.
+      if (!call.output.isEmpty() && outputDelta.startsWith(call.output)) {
+        call.output = outputDelta.right(8000);
+      } else {
+        call.output = (call.output + outputDelta).right(8000);
+      }
       emit toolUpdated(turn->requestId, call);
       return;
     }
@@ -2311,7 +2411,8 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
             if (session && !session->workspace.isEmpty()) {
               const QString relative = QDir(session->workspace).relativeFilePath(entry.first);
               if (!relative.startsWith(QStringLiteral(".."))) {
-                store_->addChange(session->id, relative, entry.second, after);
+                const Change created = store_->addChange(session->id, relative, entry.second, after);
+                if (!created.id.isEmpty()) turn->changeIds.append(created.id);
               }
             }
           }
@@ -2323,8 +2424,24 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
   });
   connect(agent, &ExternalAgent::usage, this, [this, turn](const QJsonObject &usage) {
     if (turn->finalized) return;
+    // ExternalAgent emits cumulative totals; forward only the per-event delta
+    // to SwarmManager so token budgets don't grow quadratically.
+    const QJsonObject prev = turn->message.usage;
     turn->message.usage = usage;
-    noteSwarmUsage(turn, usage);
+    const auto numDelta = [&usage, &prev](const char *key) -> double {
+      const QString k = QLatin1String(key);
+      return qMax(0.0, usage.value(k).toDouble() - prev.value(k).toDouble());
+    };
+    QJsonObject delta;
+    const double inD = numDelta("inputTokens");
+    const double outD = numDelta("outputTokens");
+    const double totD = numDelta("totalTokens");
+    const double costD = numDelta("costUsd");
+    if (inD > 0) delta[QStringLiteral("inputTokens")] = inD;
+    if (outD > 0) delta[QStringLiteral("outputTokens")] = outD;
+    if (totD > 0) delta[QStringLiteral("totalTokens")] = totD;
+    if (costD > 0) delta[QStringLiteral("costUsd")] = costD;
+    if (!delta.isEmpty()) noteSwarmUsage(turn, delta);
   });
   connect(agent, &ExternalAgent::retrying, this,
           [this, turn](int attempt, const QString &message, qint64 delayMs) {
@@ -2942,7 +3059,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
           failTurn(turn, QStringLiteral("Stopped"), true);
           return;
         }
-        {
+        if (index < turn->message.toolCalls.size()) {
           const ToolCall &callRef = turn->message.toolCalls[index];
           const Session *sess = store_->find(turn->sessionId);
           const QString ws = sess && !sess->workspace.isEmpty() ? sess->workspace
@@ -3511,6 +3628,16 @@ void AgentLoop::launchSpawnRequest(const std::shared_ptr<Turn> &turn, int index,
   const QString agentId = reply.agentId;
   turn->swarmAgentIds.insert(agentId);
   const QString childSessionId = swarm_->childSessionIdForAgent(agentId);
+  // Stamp subagent metadata immediately so live chat rows show the label/role
+  // and can open the child transcript while the worker is still running.
+  if (index >= 0 && index < turn->message.toolCalls.size()) {
+    ToolCall &call = turn->message.toolCalls[index];
+    call.extra[QStringLiteral("swarmAgentId")] = agentId;
+    if (!childSessionId.isEmpty()) call.extra[QStringLiteral("subagentSessionId")] = childSessionId;
+    if (!request.label.isEmpty()) call.extra[QStringLiteral("subagentDescription")] = request.label;
+    if (!request.role.isEmpty()) call.extra[QStringLiteral("subagentRole")] = request.role;
+    emit toolUpdated(turn->requestId, call);
+  }
   if (background) {
     backgroundSwarms_.insert(agentId, BackgroundSwarm{turn->sessionId, parentModel, turn->depth,
                                                       request.label});
@@ -3788,8 +3915,10 @@ void AgentLoop::onSwarmAgentFinished(const AgentResult &result)
   }
   if (!awaited && backgroundSwarms_.contains(result.id)) deliverSwarmResult(result.id, result);
 
-  // A background wait_agents call resumes once its last target is terminal.
-  for (auto it = swarmWaits_.begin(); it != swarmWaits_.end(); ++it) {
+  // Background wait_agents calls resume once their last target is terminal.
+  // Collect all ready waiters first because finishSwarmWait() mutates swarmWaits_.
+  QStringList readyWaits;
+  for (auto it = swarmWaits_.cbegin(); it != swarmWaits_.cend(); ++it) {
     bool allDone = true;
     for (const QString &id : it.value().agentIds) {
       if (!swarm_->isFinished(id)) {
@@ -3797,9 +3926,10 @@ void AgentLoop::onSwarmAgentFinished(const AgentResult &result)
         break;
       }
     }
-    if (!allDone) continue;
-    finishSwarmWait(it.key(), false);
-    return;
+    if (allDone) readyWaits.append(it.key());
+  }
+  for (const QString &toolCallId : readyWaits) {
+    finishSwarmWait(toolCallId, false);
   }
 }
 
@@ -4160,7 +4290,15 @@ void AgentLoop::embedTurnChanges(const std::shared_ptr<Turn> &turn)
     seen.insert(id);
     for (const Change &change : session->changes) {
       if (change.id == id) {
-        changes.append(change.toJson());
+        // Omit full before/after snapshots (they live authoritatively in
+        // session.changes[] for undo/diff) so messages stay compact.
+        const QPair<int, int> stats = diffStats(change.before, change.after);
+        QJsonObject slim = change.toJson();
+        slim.remove(QStringLiteral("before"));
+        slim.remove(QStringLiteral("after"));
+        slim[QStringLiteral("additions")] = stats.first;
+        slim[QStringLiteral("deletions")] = stats.second;
+        changes.append(slim);
         break;
       }
     }

@@ -58,8 +58,8 @@ void Logger::write(const QString &level, const QString &message)
       handle_.write(bytes);
       bytesWritten_ += bytes.size();
     }
+    if (echoStderr_) std::fputs(bytes.constData(), stderr);
   }
-  if (echoStderr_) std::fputs(bytes.constData(), stderr);
 }
 
 } // namespace lazycoder

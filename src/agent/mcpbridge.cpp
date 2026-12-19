@@ -103,8 +103,9 @@ void McpBridge::onSocketData(QTcpSocket *socket)
     socket->disconnectFromHost();
     return;
   }
-  // Detach the buffered bytes before executing: replies disconnect the
-  // socket, which removes its buffer entry mid-loop.
+  // Detach the buffered bytes before executing: replies may disconnect the
+  // socket, which removes its buffer entry mid-loop. Preserve any trailing
+  // partial line until the next TCP chunk arrives.
   const QByteArray buffer = stored;
   stored.clear();
 
@@ -136,6 +137,11 @@ void McpBridge::onSocketData(QTcpSocket *socket)
       guard->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
       guard->disconnectFromHost();
     });
+  }
+  if (offset < buffer.size()) {
+    if (auto it = buffers_.find(socket); it != buffers_.end()) {
+      it.value() = buffer.mid(offset) + it.value();
+    }
   }
 }
 

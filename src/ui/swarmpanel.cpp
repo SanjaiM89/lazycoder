@@ -257,11 +257,11 @@ void SwarmPanel::updateHeader(const SwarmSnapshot &snapshot)
 
 void SwarmPanel::refresh()
 {
-  const QString selected = selectedAgentId();
-  model_->clear();
-  model_->setHorizontalHeaderLabels({QStringLiteral("Worker"), QStringLiteral("State"),
-                                     QStringLiteral("Tokens"), QStringLiteral("Doing")});
   if (!manager_) {
+    lastSnapshotSignature_.clear();
+    model_->clear();
+    model_->setHorizontalHeaderLabels({QStringLiteral("Worker"), QStringLiteral("State"),
+                                       QStringLiteral("Tokens"), QStringLiteral("Doing")});
     updateHeader(SwarmSnapshot{});
     updateActions();
     return;
@@ -269,6 +269,19 @@ void SwarmPanel::refresh()
   const SwarmSnapshot snapshot = manager_->snapshot(swarmId_);
   updateHeader(snapshot);
   const Theme &theme = ThemeManager::instance().theme();
+  QString sig = theme.name + QLatin1Char('|') + QString::number(snapshot.agents.size());
+  for (const AgentSnapshot &agent : snapshot.agents) {
+    sig += QLatin1Char('|') + agent.id + QLatin1Char(',') + agent.label + QLatin1Char(',')
+        + agent.role + QLatin1Char(',') + QString::number(int(agent.state)) + QLatin1Char(',')
+        + QString::number(agent.usage.total()) + QLatin1Char(',') + agent.currentAction
+        + QLatin1Char(',') + agent.sessionId + QLatin1Char(',') + (agent.isolated ? QLatin1Char('1') : QLatin1Char('0'));
+  }
+  if (sig == lastSnapshotSignature_) return;
+  lastSnapshotSignature_ = sig;
+  const QString selected = selectedAgentId();
+  model_->clear();
+  model_->setHorizontalHeaderLabels({QStringLiteral("Worker"), QStringLiteral("State"),
+                                     QStringLiteral("Tokens"), QStringLiteral("Doing")});
   int selectRow = -1;
   for (int row = 0; row < snapshot.agents.size(); ++row) {
     const AgentSnapshot &agent = snapshot.agents.at(row);
@@ -301,25 +314,27 @@ QString SwarmPanel::selectedAgentId() const
 {
   const QModelIndexList rows = tree_->selectionModel()->selectedRows();
   if (rows.isEmpty()) return QString();
-  return model_->item(rows.first().row(), 0)->data(Qt::UserRole).toString();
+  QStandardItem *item = model_->item(rows.first().row(), 0);
+  return item ? item->data(Qt::UserRole).toString() : QString();
 }
 
 QString SwarmPanel::selectedSessionId() const
 {
   const QModelIndexList rows = tree_->selectionModel()->selectedRows();
   if (rows.isEmpty()) return QString();
-  return model_->item(rows.first().row(), 0)->data(Qt::UserRole + 1).toString();
+  QStandardItem *item = model_->item(rows.first().row(), 0);
+  return item ? item->data(Qt::UserRole + 1).toString() : QString();
 }
 
 void SwarmPanel::updateActions()
 {
   const QModelIndexList rows = tree_->selectionModel()->selectedRows();
-  const bool selected = !rows.isEmpty();
+  QStandardItem *item = rows.isEmpty() ? nullptr : model_->item(rows.first().row(), 0);
+  const bool selected = item != nullptr;
   const AgentState state = selected
-      ? AgentState(model_->item(rows.first().row(), 0)->data(Qt::UserRole + 2).toInt())
+      ? AgentState(item->data(Qt::UserRole + 2).toInt())
       : AgentState::Queued;
-  const bool isolated = selected
-      && model_->item(rows.first().row(), 0)->data(Qt::UserRole + 3).toBool();
+  const bool isolated = selected && item->data(Qt::UserRole + 3).toBool();
   const bool terminal = selected && agentStateIsTerminal(state);
   open_->setEnabled(selected && !selectedSessionId().isEmpty());
   cancel_->setEnabled(selected && !terminal);

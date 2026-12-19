@@ -33,7 +33,9 @@ BackgroundProcessManager::~BackgroundProcessManager()
   for (Entry &entry : entries_) {
     if (entry.process && entry.process->state() != QProcess::NotRunning) {
 #ifdef Q_OS_UNIX
-      ::kill(-entry.process->processId(), SIGKILL);
+      if (const qint64 pid = entry.process->processId(); pid > 1) {
+        ::kill(-static_cast<pid_t>(pid), SIGKILL);
+      }
 #endif
       entry.process->kill();
       entry.process->waitForFinished(500);
@@ -191,19 +193,19 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
   });
   connect(process, &QProcess::finished, this, [this, id](int code, QProcess::ExitStatus status) {
     auto it = entries_.find(id);
-    if (it == entries_.end() || it.value().exited) return;
-    it.value().exited = true;
-    if (status == QProcess::NormalExit) {
-      it.value().exitCode = code;
-      it.value().hasExitCode = true;
+    if (it == entries_.end()) return;
+    if (!it.value().exited) {
+      it.value().exited = true;
+      if (status == QProcess::NormalExit) {
+        it.value().exitCode = code;
+        it.value().hasExitCode = true;
+      }
     }
-    // Drain whatever is still buffered before settling the tail.
+    // Always drain and free the finished QProcess even if errorOccurred(Crashed)
+    // already flipped `exited = true` before `finished` fired.
     if (QProcess *p = it.value().process) {
       appendOutput(it.value(), QString::fromUtf8(p->readAllStandardOutput()));
       appendOutput(it.value(), QString::fromUtf8(p->readAllStandardError()));
-      // Free the finished QProcess now; the entry (output tail, exit code)
-      // stays readable until stop(), but the process object must not
-      // accumulate for the app lifetime.
       it.value().process = nullptr;
       p->deleteLater();
     }
