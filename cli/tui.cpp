@@ -1,5 +1,6 @@
 #include "tui.h"
 
+#include "agent/context.h"
 #include "agent/skills.h"
 #include "catalog.h"
 #include "cliapp.h"
@@ -2203,13 +2204,15 @@ void CliTui::renderNow()
       if (const Session *session = app_->activeSession()) {
         if (session->id != cachedCtxSessionId_ || cachedCtxMs_ == 0
             || (ctxDirty_ && now - cachedCtxMs_ >= 1000)) {
-          const AgentLoop::ContextBreakdown breakdown = app_->agentLoop()->contextBreakdown(*session);
-          cachedCtxTokens_ = breakdown.system + breakdown.tools + breakdown.messages;
+          // Exact context only: the engine's per-request prompt or a
+          // plausible provider prompt; no character approximation.
+          cachedCtxTokens_ = contextPromptTokens(session->messages,
+                                                 app_->modelConfig().contextLimit);
           cachedCtxSessionId_ = session->id;
           cachedCtxMs_ = now;
           ctxDirty_ = false;
         }
-        if (cachedCtxTokens_ > 0) right += QStringLiteral(" · ctx ~") + formatTokens(cachedCtxTokens_);
+        if (cachedCtxTokens_ > 0) right += QStringLiteral(" · ctx ") + formatTokens(cachedCtxTokens_);
       } else {
         cachedCtxSessionId_.clear();
         cachedCtxTokens_ = 0;

@@ -27,6 +27,7 @@
 #include "agent/context.h"
 #include "core/logger.h"
 #include "core/paths.h"
+#include "core/usagelimit.h"
 #include "ui/bootoverlay.h"
 #include "ui/composer.h"
 #include "ui/contextpanel.h"
@@ -44,6 +45,7 @@
 #include "ui/terminalpanel.h"
 #include "ui/threadview.h"
 #include "ui/titlebar.h"
+#include "ui/usagelimitbar.h"
 #include "ui/usageoverlay.h"
 #include "ui/widgets.h"
 
@@ -716,7 +718,10 @@ protected:
     // Right: bell, then the context meter (bar + mono token label;
     // click opens the context window popover).
     const qreal bellW = 26;
-    const qreal meterW = 74 + 6 + metrics.horizontalAdvance(formatTokens(used_));
+    // used_ < 0: no accurate context number is known - show a dash instead
+    // of an approximation.
+    const QString meterText = used_ >= 0 ? formatTokens(used_) : QStringLiteral("--");
+    const qreal meterW = 74 + 6 + metrics.horizontalAdvance(meterText);
     const qreal rightX = width() - 8;
     meterRect_ = QRectF(rightX - meterW - 12, midY - 9.5, meterW + 12, 19);
     bellRect_ = QRectF(meterRect_.left() - bellW - 1, midY - 9.5, bellW, 19);
@@ -741,7 +746,9 @@ protected:
     const qreal barX = meterRect_.left() + 6;
     const qreal barH = 3 + 1 * anim;
     const int percent = int(qBound<qint64>(qint64(0),
-                                           contextLimit_ > 0 ? used_ * 100 / contextLimit_ : 0,
+                                           (contextLimit_ > 0 && used_ > 0)
+                                               ? used_ * 100 / contextLimit_
+                                               : 0,
                                            qint64(100)));
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.alpha(t.fillSecondary, 0.55 + 0.2 * anim));
@@ -758,7 +765,7 @@ protected:
         int(t.textTertiary.green() + (t.textPrimary.green() - t.textTertiary.green()) * textBlend),
         int(t.textTertiary.blue() + (t.textPrimary.blue() - t.textTertiary.blue()) * textBlend));
     painter.setPen(textCol);
-    painter.drawText(QPointF(barX + 74 + 6, midY + 3.5), formatTokens(used_));
+    painter.drawText(QPointF(barX + 74 + 6, midY + 3.5), meterText);
   }
 
 private:
@@ -3728,6 +3735,47 @@ void MainWindow::buildTaskView()
     store_->save();
     refreshTask();
   });
+  // Usage-limit recovery banner (T3 "Resume at reset" / "Snooze until
+  // reset"): shown when a turn stopped on a provider quota, so the user can
+  // schedule the continuation instead of babysitting the clock.
+  usageBar_ = new UsageLimitBar(shell);
+  usageBar_->onResumeToggled = [this] {
+    auto it = usageRecovery_.find(activeSessionId_);
+    if (it == usageRecovery_.end()) return;
+    const qint64 now = nowMs();
+    if (it->resetAtMs > 0 && it->resetAtMs <= now) {
+      if (!agent_->isRunning(activeSessionId_)) resumeUsageTurn(activeSessionId_);
+      return;
+    }
+    it->autoResume = !it->autoResume;
+    if (it->autoResume) it->snoozed = false;
+    updateUsageBar();
+    if (it->autoResume) armUsageReset(activeSessionId_, it->resetAtMs);
+  };
+  usageBar_->onSnoozeToggled = [this] {
+    auto it = usageRecovery_.find(activeSessionId_);
+    if (it == usageRecovery_.end()) return;
+    it->snoozed = !it->snoozed;
+    if (it->snoozed) it->autoResume = false;
+    updateUsageBar();
+    if (it->snoozed && it->resetAtMs > nowMs()) armUsageReset(activeSessionId_, it->resetAtMs);
+  };
+  usageBar_->onDismissed = [this] {
+    usageRecovery_.remove(activeSessionId_);
+    updateUsageBar();
+  };
+  {
+    auto *usageHost = new QWidget(shell);
+    auto *usageHostLayout = new QHBoxLayout(usageHost);
+    usageHostLayout->setContentsMargins(0, 0, 0, 0);
+    usageHostLayout->setSpacing(0);
+    usageHostLayout->addStretch(1);
+    usageHostLayout->addWidget(usageBar_, 100);
+    usageHostLayout->addStretch(1);
+    usageBar_->setMaximumWidth(941);
+    shellLayout->addWidget(usageHost);
+  }
+
   taskComposer_->setMaximumWidth(941); // rendered 1476px at 1858px window, cut 25% then 15%
   {
     // Centered stretch host: a bare AlignHCenter would shrink the composer
@@ -3774,6 +3822,7 @@ void MainWindow::rebuildUi()
   goalPhase_ = nullptr;
   goalObjective_ = nullptr;
   goalToggle_ = nullptr;
+  usageBar_ = nullptr;
   context_ = nullptr;
   preview_ = nullptr;
   dockerPanel_ = nullptr;
@@ -4175,6 +4224,7 @@ void MainWindow::refreshTask()
   presentNextQuestion();
   presentNextApproval();
   presentNextPlan();
+  updateUsageBar();
   updateComposerState();
   updateComposerStats(); // visible-only push: refresh the now-shown composer
   refreshStatus();
@@ -4314,34 +4364,25 @@ void MainWindow::refreshStatus()
                            : QStringLiteral("no git"));
 
   int changes = 0;
-  qint64 used = 0;
+  qint64 used = -1; // unknown: the meter shows "--" instead of an estimate
+  const int displayLimit = displayContextLimit();
   if (const Session *session = activeSession()) {
     for (const Change &change : session->changes) {
       if (!change.reverted) ++changes;
     }
-    // Context occupancy is the latest turn's prompt footprint (not cumulative
-    // billed totalTokens summed across all turns).
-    for (int i = int(session->messages.size()) - 1; i >= 0; --i) {
-      const QJsonObject &usage = session->messages.at(i).usage;
-      const qint64 prompt = qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
-          + qint64(usage.value(QStringLiteral("cacheReadTokens")).toDouble())
-          + qint64(usage.value(QStringLiteral("cacheWriteTokens")).toDouble());
-      if (prompt > 0) {
-        used = prompt;
-        break;
-      }
-    }
-    if (used <= 0 && !session->messages.isEmpty()) {
-      const AgentLoop::ContextBreakdown breakdown = agent_->contextBreakdown(*session);
-      used = breakdown.system + breakdown.tools + breakdown.messages;
-    }
+    // Only an accurate occupancy: the engine's last per-request prompt, or a
+    // stored provider prompt that fits the window. Merged cache counters read
+    // 6M+ for a ~300k context and must not be displayed as if exact.
+    const int exact = contextPromptTokens(session->messages, displayLimit);
+    if (exact > 0) used = exact;
   }
-  const int displayLimit = displayContextLimit();
   strip->setData(connectionLabel, connected, workspaceName, branchText, changes, used, displayLimit);
 
   if (contextRail_) {
-    const int percent = int(qBound<qint64>(qint64(0), used * 100 / qMax(1, displayLimit), qint64(100)));
-    static_cast<ContextRail *>(contextRail_)->setUsage(used, percent, displayLimit);
+    const int percent = used > 0
+        ? int(qBound<qint64>(qint64(0), used * 100 / qMax(1, displayLimit), qint64(100)))
+        : 0;
+    static_cast<ContextRail *>(contextRail_)->setUsage(qMax<qint64>(0, used), percent, displayLimit);
   }
 }
 
@@ -4823,19 +4864,10 @@ void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
   if (session) {
     messageCount = session->messages.size();
     breakdown = agent_->contextBreakdown(*session);
-    for (int i = int(session->messages.size()) - 1; i >= 0; --i) {
-      const QJsonObject &usage = session->messages.at(i).usage;
-      const qint64 prompt = qint64(usage.value(QStringLiteral("inputTokens")).toDouble())
-          + qint64(usage.value(QStringLiteral("cacheReadTokens")).toDouble())
-          + qint64(usage.value(QStringLiteral("cacheWriteTokens")).toDouble());
-      if (prompt > 0) {
-        used = prompt;
-        break;
-      }
-    }
-    if (used <= 0 && !session->messages.isEmpty()) {
-      used = breakdown.system + breakdown.tools + breakdown.messages;
-    }
+    // Accurate occupancy only (engine per-request prompt or a plausible
+    // provider prompt); raw merged counters once read 22M for a ~300k
+    // context, so nothing is shown when the number is not trustworthy.
+    used = contextPromptTokens(session->messages, int(qMin<qint64>(limit, INT_MAX)));
   }
   const int percent = int(qBound<qint64>(qint64(0), used * 100 / limit, qint64(100)));
   auto *popup = new GlassCardPopup(this);
@@ -4846,7 +4878,10 @@ void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
     titleLayout->setContentsMargins(9, 5, 9, 4);
     titleLayout->addWidget(popupTitle(QStringLiteral("Context window"), titleHost));
     layout->addWidget(titleHost);
-    popupDetailRow(layout, QStringLiteral("Used"), QStringLiteral("%1 tokens").arg(formatExactTokens(used)), titleHost);
+    popupDetailRow(layout, QStringLiteral("Used"),
+                   used > 0 ? QStringLiteral("%1 tokens").arg(formatExactTokens(used))
+                            : QStringLiteral("unknown - no exact count yet"),
+                   titleHost);
     popupDetailRow(layout, QStringLiteral("Limit"),
                    QStringLiteral("%1 tokens%2")
                        .arg(formatExactTokens(limit))
@@ -5024,15 +5059,29 @@ int MainWindow::contextLimitForModel(const QString &model) const
   return 0;
 }
 
+// The raw engine model id ("opencode/subq-savant-1.4-free"), the key the
+// limits cache is indexed by. sessionModelFor() returns the *display* name,
+// which never matches the cache and made the popover report the 150k
+// fallback threshold as the model's window.
+QString MainWindow::effectiveModelId() const
+{
+  const QString &engine = settings_.agentEngine;
+  return engine == QStringLiteral("claude") ? settings_.claudeModel
+      : engine == QStringLiteral("opencode") ? settings_.opencodeModel
+      : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
+      : engine == QStringLiteral("cli") ? QString()
+      : settings_.model;
+}
+
 int MainWindow::displayContextLimit() const
 {
-  const int resolved = contextLimitForModel(sessionModelFor(settings_));
+  const int resolved = contextLimitForModel(effectiveModelId());
   return resolved > 0 ? resolved : autoCompactThresholdTokens(0);
 }
 
 bool MainWindow::contextLimitResolved() const
 {
-  return contextLimitForModel(sessionModelFor(settings_)) > 0;
+  return contextLimitForModel(effectiveModelId()) > 0;
 }
 
 void MainWindow::loadModelLimitsCache()
@@ -5090,13 +5139,7 @@ ModelConfig MainWindow::modelConfig() const
   config.maxTokens = settings_.maxTokens;
   // Auto-compaction pressure follows the effective model's window, whichever
   // engine will actually run the turn (DSH/Kilo per-route policy).
-  const QString &engine = settings_.agentEngine;
-  const QString effective = engine == QStringLiteral("claude") ? settings_.claudeModel
-      : engine == QStringLiteral("opencode") ? settings_.opencodeModel
-      : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
-      : engine == QStringLiteral("cli") ? QString()
-                                         : settings_.model;
-  config.contextLimit = contextLimitForModel(effective);
+  config.contextLimit = contextLimitForModel(effectiveModelId());
   return config;
 }
 
@@ -5173,6 +5216,10 @@ void MainWindow::startTurn(const QString &sessionId, const QString &content, con
                            const QJsonArray &attachments, bool retry)
 {
   if (!ensureModelReady()) return;
+  // No turn for this session is running here (callers guard on isRunning),
+  // so any live entry left for it is an orphan from a dropped request -
+  // finalize it instead of letting a second "Working for" panel stack up.
+  dropLiveForSession(sessionId, QStringLiteral("Stopped"));
   const QString requestId = uuid();
   LiveStream live;
   live.sessionId = sessionId;
@@ -5196,6 +5243,8 @@ void MainWindow::startTurn(const QString &sessionId, const QString &content, con
     toast(QStringLiteral("Could not start this task"), true);
     return;
   }
+  // A fresh turn supersedes any pending limit recovery for this session.
+  if (usageRecovery_.remove(sessionId) > 0) updateUsageBar();
   updateComposerState();
 }
 
@@ -6137,7 +6186,9 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
   auto it = live_.find(requestId);
   if (it != live_.end()) it->messageId = messageId;
   if (ThreadView *view = viewForSession(sessionId)) {
-    view->beginAssistant(requestId, messageId);
+    // A replayed assistantStarted for the same request must not spawn a
+    // second live bubble (the first would be orphaned with a running timer).
+    if (!view->hasLiveAssistant(requestId)) view->beginAssistant(requestId, messageId);
     if (view == thread_) taskComposer_->setBusy(true);
     else if (sideComposer_) sideComposer_->setBusy(true);
   }
@@ -6214,21 +6265,99 @@ void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QStr
   if (ThreadView *view = viewForSession(it->sessionId)) view->retryStatus(requestId, attempt, message, delayMs);
 }
 
+QString MainWindow::continuePromptFor(const Message &message) const
+{
+  QString reason;
+  if (!message.error.isEmpty()) {
+    reason = QStringLiteral(" The previous turn was interrupted: %1.").arg(message.error);
+  }
+  return QStringLiteral("Continue from where you left off.%1 "
+                        "Do not repeat steps that already completed; check the last result before continuing.")
+      .arg(reason);
+}
+
 // app.js continueMessage: resume with the full context of why the turn stopped.
 void MainWindow::onContinueMessage(const Message &message)
 {
   if (activeSessionId_.isEmpty() || agent_->isRunning(activeSessionId_)) return;
   const Session *session = activeSession();
   if (!session) return;
-  QString reason;
-  if (!message.error.isEmpty()) {
-    reason = QStringLiteral(" The previous turn was interrupted: %1.").arg(message.error);
-  }
-  const QString content = QStringLiteral("Continue from where you left off.%1 "
-                                         "Do not repeat steps that already completed; check the last result before continuing.")
-                              .arg(reason);
-  startTurn(activeSessionId_, content,
+  startTurn(activeSessionId_, continuePromptFor(message),
             session->mode.isEmpty() ? QStringLiteral("agent") : session->mode, QJsonArray());
+}
+
+// T3 usage-limit recovery. A turn that died on a provider quota keeps the
+// reset time from its error text so the composer can offer to resume at the
+// reset or snooze the reminder instead of leaving a dead error card.
+void MainWindow::noteUsageLimitFailure(const QString &sessionId, const QString &message)
+{
+  const qint64 now = nowMs();
+  const UsageLimitInfo info = parseUsageLimit(message, now);
+  if (!info.limited) return;
+  UsageRecovery &state = usageRecovery_[sessionId];
+  state.message = message;
+  state.resetAtMs = info.resetAtMs;
+  state.autoResume = false;
+  state.snoozed = false;
+  updateUsageBar();
+  if (state.resetAtMs > now) armUsageReset(sessionId, state.resetAtMs);
+}
+
+void MainWindow::armUsageReset(const QString &sessionId, qint64 atMs)
+{
+  const qint64 delay = atMs - nowMs();
+  if (delay <= 0) {
+    handleUsageReset(sessionId);
+    return;
+  }
+  // One-shot with identity check: a newer failure or a cancelled schedule
+  // for the same session simply makes this callback a no-op.
+  QTimer::singleShot(int(qMin<qint64>(delay, 24LL * 3600 * 1000)), this, [this, sessionId, atMs] {
+    auto it = usageRecovery_.find(sessionId);
+    if (it == usageRecovery_.end() || it->resetAtMs != atMs) return;
+    if (nowMs() < atMs) { // capped early: the real reset is still ahead
+      armUsageReset(sessionId, atMs);
+      return;
+    }
+    handleUsageReset(sessionId);
+  });
+}
+
+void MainWindow::handleUsageReset(const QString &sessionId)
+{
+  auto it = usageRecovery_.find(sessionId);
+  if (it == usageRecovery_.end()) return;
+  const bool resume = it->autoResume;
+  if (it->snoozed) it->snoozed = false; // snooze only lasts until the reset
+  it->autoResume = false;
+  updateUsageBar();
+  if (resume && !agent_->isRunning(sessionId)) resumeUsageTurn(sessionId);
+}
+
+void MainWindow::resumeUsageTurn(const QString &sessionId)
+{
+  Session *session = store_->find(sessionId);
+  if (!session) return;
+  const Message *last = nullptr;
+  for (const Message &message : session->messages) {
+    if (message.isAssistant()) last = &message;
+  }
+  if (!last) return;
+  startTurn(sessionId, continuePromptFor(*last),
+            session->mode.isEmpty() ? QStringLiteral("agent") : session->mode, QJsonArray());
+}
+
+void MainWindow::updateUsageBar()
+{
+  if (!usageBar_) return;
+  const auto it = usageRecovery_.constFind(activeSessionId_);
+  if (it == usageRecovery_.constEnd()) {
+    usageBar_->clear();
+    return;
+  }
+  usageBar_->present(it->message, it->resetAtMs, nowMs());
+  usageBar_->setAutoResume(it->autoResume);
+  usageBar_->setSnoozed(it->snoozed);
 }
 
 // app.js openChange: show that file's diff in the context panel.
@@ -6405,6 +6534,7 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
     const QString title = done && !done->title.isEmpty() ? done->title : QStringLiteral("LazyCode");
     notify::taskComplete(title, QStringLiteral("Task completed"));
   }
+  dropLiveForSession(sessionId, QStringLiteral("Stopped"));
   flushQueue(sessionId);
 }
 
@@ -6422,6 +6552,7 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   }
   live_.remove(requestId);
   requestSession_.remove(requestId);
+  if (!aborted) noteUsageLimitFailure(sessionId, message);
   closeAgentPreviewTabs();
   if (sessionId == activeSessionId_) {
     thread_->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
@@ -6440,9 +6571,27 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   refreshSidebar();
   updateComposerState();
   refreshBackgroundBar();
+  dropLiveForSession(sessionId, QStringLiteral("Stopped"));
   // Flush on failure too: a queued follow-up otherwise strands forever and
   // the next user message overtakes it (sent before the older queued one).
   flushQueue(sessionId);
+}
+
+// Finalizes and forgets every live stream still attached to a session. Turn
+// end already removes its own request; this sweeps orphans that a dropped or
+// replayed request left behind (their panel would keep a "Working for" timer).
+void MainWindow::dropLiveForSession(const QString &sessionId, const QString &reason)
+{
+  ThreadView *view = nullptr;
+  if (sessionId == activeSessionId_) view = thread_;
+  else if (sessionId == sideSessionId_) view = sideThread_;
+  else view = workerTranscriptViews_.value(sessionId);
+  for (auto it = live_.begin(); it != live_.end();) {
+    if (it.value().sessionId != sessionId) { ++it; continue; }
+    if (view && view->hasLiveAssistant(it.key())) view->failAssistant(it.key(), reason);
+    requestSession_.remove(it.key());
+    it = live_.erase(it);
+  }
 }
 
 // ------------------------------------------------------------------- panels
