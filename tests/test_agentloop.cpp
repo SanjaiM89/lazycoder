@@ -77,6 +77,7 @@ private slots:
       store.append(id, message);
     }
     Session *stored = store.find(id);
+    stored->messages.last().extra[QStringLiteral("contextTokens")] = 123456.0;
     stored->extra[QStringLiteral("claudeSessionId")] = QStringLiteral("c1");
     stored->extra[QStringLiteral("opencodeSessionId")] = QStringLiteral("o1");
     stored->extra[QStringLiteral("antigravitySessionId")] = QStringLiteral("a1");
@@ -97,6 +98,10 @@ private slots:
     QVERIFY(compacted);
     QCOMPARE(removed, 8);
     QCOMPARE(store.find(id)->messages.size(), 3); // note + last user turn pair
+    // Stale per-request prompt records must not survive the splice.
+    for (const Message &message : store.find(id)->messages) {
+      QVERIFY(!message.extra.contains(QStringLiteral("contextTokens")));
+    }
 
     // The CLI/ACP engines must not resume their pre-compaction sessions:
     // every engine id is forgotten so the next turn starts from the
@@ -107,6 +112,45 @@ private slots:
     QVERIFY(!extra.contains(QStringLiteral("antigravitySessionId")));
     QVERIFY(!extra.contains(QStringLiteral("opencodeAcpSessionId")));
     QVERIFY(!extra.contains(QStringLiteral("antigravityAcpSessionId")));
+  }
+
+  // Compacting an already-compacted span must not report "Compacted 1
+  // messages": the only removable message is the previous note itself.
+  void compactOnAlreadyCompactedSpanReportsNothing()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+    Session &session = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent"));
+    const QString id = session.id;
+    Message note;
+    note.role = QStringLiteral("user");
+    note.content = QStringLiteral("[Conversation compacted - summary] earlier work");
+    note.extra[QStringLiteral("compaction")] = QJsonObject{{QStringLiteral("automatic"), true}};
+    store.append(id, note);
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("latest ask");
+    store.append(id, user);
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    assistant.content = QStringLiteral("answer");
+    store.append(id, assistant);
+
+    bool doneFired = false;
+    bool compacted = true;
+    int removed = -1;
+    loop.compactSession(id, ModelConfig{}, false, [&](bool did, int count, bool) {
+      doneFired = true;
+      compacted = did;
+      removed = count;
+    });
+    QVERIFY(doneFired);
+    QVERIFY(!compacted);
+    QCOMPARE(removed, 0);
+    QCOMPARE(store.find(id)->messages.size(), 3);
   }
 
   void compactionRestoreBringsShadowedMessagesBack()

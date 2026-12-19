@@ -46,7 +46,21 @@ QString redactSecrets(const QString &text);
 
 // compaction.js ports: provider-usage-aware estimate, auto-compact policy,
 // the safe cut index, and the verbatim facts kept beside a model summary.
-int estimateContextTokens(const QVector<Message> &messages);
+// Prompt size for the next request: the last provider usage when it is
+// plausible, otherwise characters/4 over content, tool inputs and outputs.
+// Pass the model's context window so impossible cumulative counters can be
+// rejected instead of driving auto-compaction on every turn.
+int estimateContextTokens(const QVector<Message> &messages, int contextLimit = 0);
+
+// Prompt part of a stored usage object (input + cache, minus the cached
+// subset when the provider folds it into prompt_tokens).
+qint64 promptTokensOf(const QJsonObject &usage);
+
+// Accurate context occupancy only: the per-request prompt an engine recorded
+// (message.extra.contextTokens) or a plausible stored provider prompt.
+// Returns 0 when nothing accurate is known - status displays must show
+// "unknown" rather than an approximation.
+int contextPromptTokens(const QVector<Message> &messages, int contextLimit = 0);
 // Auto-compact pressure threshold in tokens. With a known model window this
 // follows DSH compaction-basic / Kilo overflow: 80% of the window, never
 // above window-minus-headroom. Unknown window (0) keeps the legacy 150k.
