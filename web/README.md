@@ -25,6 +25,15 @@ docker compose up --build        # http://localhost:3000
 Postgres (`lazycoderweb`) and Neo4j (`neo4j/<password>`) start alongside;
 the backend image installs the QPSQL driver.
 
+The free-model engine runs the OpenCode CLI, so the compose file mounts the
+host install (`~/.opencode`, override with `OPENCODE_HOME`) into the backend
+read-only and keeps the CLI's data in the `opencode-data` volume. If the free
+tier asks you to sign in, run once:
+
+```bash
+docker compose exec backend /opt/opencode/bin/opencode auth login
+```
+
 ## Run it (host binaries)
 
 Backend (Qt 6 dev + zlib; for Postgres also the QPSQL driver
@@ -63,6 +72,12 @@ browser — but configure Postgres so chats survive restarts.
   `current`, `∞`, Ctrl+N · REASONING pane · "Model settings" footer):
   LazyCoder models (Muse Ember 1.1, SubQ Savant 1.4 — via our proxy),
   Custom Endpoint (your key), OpenCode, Antigravity.
+- **Free-model rotation:** the OpenCode free tier meters each model
+  separately (429 `FreeUsageLimitError` with a retry window). When the
+  selected free model is out of quota or retired, the backend retries the
+  same prompt on the next free model from the picker list, so the turn
+  still answers; if every model is metered, the error includes the retry
+  time.
 - **Bring your own key**: Settings → Models & keys stores endpoints
   (name, base URL, API key, model) **only in your browser**; keys are
   sent per request as headers and never saved server-side. “Fetch
