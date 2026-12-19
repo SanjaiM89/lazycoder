@@ -1645,9 +1645,14 @@ public:
     });
     connect(updater_, &Updater::installed, this, [this] {
       installed_ = true;
-      // Electron installUpdate: app.relaunch() + exit(0) after dpkg succeeds.
+      // Electron installUpdate: app.relaunch() + exit(0) after the install.
+      // An AppImage was replaced on disk while running from its mount, so
+      // relaunch the image file itself, not the stale mounted executable.
       const QStringList args = QCoreApplication::arguments().mid(1);
-      QProcess::startDetached(QCoreApplication::applicationFilePath(), args);
+      QString relaunch = QCoreApplication::applicationFilePath();
+      const QString appImage = qEnvironmentVariable("APPIMAGE");
+      if (!appImage.isEmpty() && QFileInfo::exists(appImage)) relaunch = appImage;
+      QProcess::startDetached(relaunch, args);
       QCoreApplication::quit();
     });
 
@@ -5026,7 +5031,9 @@ void MainWindow::checkForUpdates(bool userInitiated)
                 ? QStringLiteral("win32")
                 : product == QStringLiteral("macos") ? QStringLiteral("darwin")
                                                      : QStringLiteral("linux");
-            const UpdateFile file = selectUpdateFile(manifest, platform, QSysInfo::currentCpuArchitecture());
+            const UpdateFile file = selectUpdateFile(manifest, platform,
+                                                     QSysInfo::currentCpuArchitecture(),
+                                                     Updater::preferredUpdateFormat());
             const QString manifestUrl = qEnvironmentVariable("LAZYCODER_UPDATE_URL", settings_.updateUrl);
             auto *dialog = new UpdateDialog(updater_, manifest, decision, manifestUrl, file, this);
             dialog->setAttribute(Qt::WA_DeleteOnClose);

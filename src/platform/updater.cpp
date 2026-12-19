@@ -299,14 +299,27 @@ bool isPackagedBuild()
 
 QString installFormat(const UpdateFile &file, const QString &packagePath)
 {
-  if (!file.format.isEmpty()) return file.format;
+  if (!file.format.isEmpty()) return file.format.toLower();
   const QString name = QFileInfo(packagePath).fileName();
-  if (name.endsWith(QStringLiteral(".tar.gz"))) return QStringLiteral("tar.gz");
-  const QString suffix = QFileInfo(packagePath).suffix();
+  if (name.endsWith(QStringLiteral(".tar.gz"), Qt::CaseInsensitive)) return QStringLiteral("tar.gz");
+  const QString suffix = QFileInfo(packagePath).suffix().toLower();
   return suffix.isEmpty() ? QStringLiteral("bin") : suffix;
 }
 
+bool runningFromAppImage()
+{
+  const QString image = qEnvironmentVariable("APPIMAGE");
+  return !image.isEmpty() && QFileInfo::exists(image);
+}
+
 } // namespace
+
+QString Updater::preferredUpdateFormat()
+{
+  if (runningFromAppImage()) return QStringLiteral("appimage");
+  if (isPackagedBuild()) return QStringLiteral("deb");
+  return {};
+}
 
 void Updater::install(const QString &packagePath)
 {
@@ -314,9 +327,47 @@ void Updater::install(const QString &packagePath)
     emit installFailed(QStringLiteral("The installer file is missing."));
     return;
   }
+  const QString format = installFormat(file_, packagePath);
+  // Running from an AppImage: replace the image itself. Opening the .deb in
+  // the desktop installer for an AppImage user updated nothing they ran.
+  if (format == QStringLiteral("appimage") && runningFromAppImage()) {
+    const QString target = qEnvironmentVariable("APPIMAGE");
+    const QFileInfo targetInfo(target);
+    if (!targetInfo.isWritable()) {
+      emit installFailed(QStringLiteral("The AppImage at %1 is not writable. Install the .deb instead.").arg(target));
+      return;
+    }
+    QFile source(packagePath);
+    if (!source.open(QIODevice::ReadOnly)) {
+      emit installFailed(source.errorString());
+      return;
+    }
+    QSaveFile output(target); // temp file in the same dir, atomic rename on commit
+    if (!output.open(QIODevice::WriteOnly)) {
+      emit installFailed(output.errorString());
+      return;
+    }
+    while (!source.atEnd()) {
+      const QByteArray chunk = source.read(1 << 20);
+      if (output.write(chunk) != chunk.size()) {
+        const QString error = output.errorString();
+        output.cancelWriting();
+        emit installFailed(error);
+        return;
+      }
+    }
+    if (!output.commit()) {
+      emit installFailed(output.errorString());
+      return;
+    }
+    QFile::setPermissions(target, targetInfo.permissions() | QFileDevice::ExeOwner);
+    logInfo(QStringLiteral("update: replaced AppImage %1 with %2").arg(target, packagePath));
+    emit installed();
+    return;
+  }
   // Legacy installUpdate: packaged .deb installs via pkexec + relaunch;
   // everything else is handed to the desktop to open.
-  if (installFormat(file_, packagePath) != QStringLiteral("deb") || !isPackagedBuild()) {
+  if (format != QStringLiteral("deb") || !isPackagedBuild()) {
     if (QDesktopServices::openUrl(QUrl::fromLocalFile(packagePath)))
       emit installOpened(packagePath);
     else
