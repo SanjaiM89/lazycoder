@@ -6,6 +6,8 @@
 #include <QApplication>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTextDocument>
 
 using namespace lazycoder;
@@ -300,6 +302,188 @@ private slots:
     }
     QVERIFY(sawCopyButton);
     view.grab().save(QStringLiteral("/tmp/opencode/terminal-finished.png"));
+  }
+
+  // A replayed assistantStarted for the same request used to create a second
+  // live bubble; the first stayed orphaned with its "Working for" timer.
+  void duplicateBeginAssistantKeepsOneLiveBubble()
+  {
+    ThreadView view;
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    view.beginAssistant(QStringLiteral("req-1"), QStringLiteral("msg-1"));
+    QVERIFY(view.hasLiveAssistant(QStringLiteral("req-1")));
+    view.beginAssistant(QStringLiteral("req-1"), QStringLiteral("msg-1"));
+    view.appendText(QStringLiteral("req-1"), QStringLiteral("hello"));
+
+    int working = 0;
+    for (const QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Working for"))) ++working;
+    }
+    QCOMPARE(working, 1);
+
+    view.failAssistant(QStringLiteral("req-1"), QStringLiteral("Stopped"));
+    QVERIFY(!view.hasLiveAssistant(QStringLiteral("req-1")));
+  }
+
+  // A call left "running" when the turn dies must settle (no spinner, no
+  // present-tense label) instead of shimmering forever above the error.
+  void failedTurnSettlesRunningTools()
+  {
+    ThreadView view;
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    view.beginAssistant(QStringLiteral("req-1"), QStringLiteral("msg-1"));
+    ToolCall call;
+    call.id = QStringLiteral("call_1");
+    call.name = QStringLiteral("bash");
+    call.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("sleep 5")}};
+    call.status = QStringLiteral("running");
+    view.toolStarted(QStringLiteral("req-1"), call);
+    view.failAssistant(QStringLiteral("req-1"), QStringLiteral("Network unreachable"));
+
+    bool sawRunning = false;
+    for (const QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().startsWith(QStringLiteral("Running "))) sawRunning = true;
+    }
+    QVERIFY2(!sawRunning, "a settled tool must not keep its present-tense running label");
+  }
+
+  // A replayed tool part used to duplicate the row and inflate the group
+  // summary ("Read 2 files" for one file).
+  void replayedToolPartRendersOnce()
+  {
+    ToolCall read;
+    read.id = QStringLiteral("call_1");
+    read.name = QStringLiteral("read_file");
+    read.input = QJsonObject{{QStringLiteral("path"), QStringLiteral("src/lexer.cpp")}};
+    read.status = QStringLiteral("done");
+
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message assistant;
+    assistant.id = QStringLiteral("m1");
+    assistant.role = QStringLiteral("assistant");
+    assistant.parts = QJsonArray{
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("reasoning")},
+                    {QStringLiteral("text"), QStringLiteral("checking")}},
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")}, {QStringLiteral("id"), QStringLiteral("call_1")}},
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")}, {QStringLiteral("id"), QStringLiteral("call_1")}},
+    };
+    assistant.toolCalls = {read};
+    session.messages = {assistant};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QVERIFY(hasLabelText(view, QStringLiteral("Read 1 file")));
+    QVERIFY(!hasLabelText(view, QStringLiteral("Read 2 files")));
+  }
+
+  // Expanding the work-group head must only unfold the group; the rows
+  // inside keep their own collapsed bodies.
+  void expandingWorkGroupDoesNotExpandRows()
+  {
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message assistant;
+    assistant.id = QStringLiteral("m1");
+    assistant.role = QStringLiteral("assistant");
+    QJsonArray parts;
+    for (int i = 0; i < 3; ++i) {
+      ToolCall call;
+      call.id = QStringLiteral("call_%1").arg(i);
+      call.name = QStringLiteral("bash");
+      call.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("echo %1").arg(i)}};
+      call.output = QStringLiteral("line one\nline two\nline three");
+      call.status = QStringLiteral("done");
+      assistant.toolCalls.append(call);
+      parts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")},
+                               {QStringLiteral("id"), call.id}});
+    }
+    assistant.parts = parts;
+    session.messages = {assistant};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QLabel *groupLabel = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Ran 3 commands"))) groupLabel = label;
+    }
+    QVERIFY(groupLabel);
+    QWidget *head = groupLabel->parentWidget();
+    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(6, head->height() / 2));
+    QTest::qWait(150);
+
+    int visibleBodies = 0;
+    for (const QPlainTextEdit *edit : view.findChildren<QPlainTextEdit *>()) {
+      if (edit->isVisible()) ++visibleBodies;
+    }
+    QCOMPARE(visibleBodies, 0);
+  }
+
+  // Clicking a group head to expand it must not yank the transcript to the
+  // bottom of the newly grown content.
+  void expandingGroupKeepsScrollPosition()
+  {
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message assistant;
+    assistant.id = QStringLiteral("m1");
+    assistant.role = QStringLiteral("assistant");
+    QJsonArray parts;
+    for (int i = 0; i < 8; ++i) {
+      ToolCall call;
+      call.id = QStringLiteral("call_%1").arg(i);
+      call.name = QStringLiteral("bash");
+      call.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("echo %1").arg(i)}};
+      call.output = QStringLiteral("out");
+      call.status = QStringLiteral("done");
+      assistant.toolCalls.append(call);
+      parts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")},
+                               {QStringLiteral("id"), call.id}});
+    }
+    // A tall text block above the group so the transcript actually scrolls
+    // even while the group is collapsed.
+    QString tall;
+    for (int i = 0; i < 40; ++i) tall += QStringLiteral("paragraph %1 with some words\n\n").arg(i);
+    assistant.parts = QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                             {QStringLiteral("text"), tall}}};
+    for (const QJsonValue &part : parts) assistant.parts.append(part);
+    session.messages = {assistant};
+
+    ThreadView view;
+    view.resize(900, 260);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    auto *scroll = view.findChild<QScrollArea *>();
+    QVERIFY(scroll);
+    QScrollBar *bar = scroll->verticalScrollBar();
+    bar->setValue(bar->maximum());
+    const int before = bar->value();
+    QVERIFY(before > 0);
+
+    QLabel *groupLabel = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Ran 8 commands"))) groupLabel = label;
+    }
+    QVERIFY(groupLabel);
+    QWidget *head = groupLabel->parentWidget();
+    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(6, head->height() / 2));
+    QTest::qWait(200);
+    QCOMPARE(bar->value(), before);
   }
 
   void partsRoundTripThroughJson()

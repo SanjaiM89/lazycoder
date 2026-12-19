@@ -686,6 +686,43 @@ private slots:
     QVERIFY(!app.activeSession()->hasGoal);
   }
 
+  void cliAppUsageLimitRecovery()
+  {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    CliOptions options;
+    options.workspace = workspace.path();
+    CliApp app(options);
+    QString error;
+    QVERIFY(app.init(&error));
+    Session &session = app.store()->create(QStringLiteral("limit"), workspace.path(),
+                                           QStringLiteral("agent"));
+    QVERIFY(app.openSession(session.id));
+
+    // A usage-limit failure records the reset window and explains the
+    // recovery commands in the transcript.
+    QMetaObject::invokeMethod(app.agentLoop(), "turnFailed", Q_ARG(QString, session.id),
+                              Q_ARG(QString, QStringLiteral("req-limit")),
+                              Q_ARG(QString, QStringLiteral("Usage limit reached. Retry after 11:52 AM.")),
+                              Q_ARG(bool, false));
+    bool sawHint = false;
+    for (const TranscriptBlock &block : app.transcript().blocks()) {
+      if (block.kind == TranscriptBlock::Kind::System
+          && block.text.contains(QStringLiteral("Usage limit reached"))) {
+        sawHint = true;
+      }
+    }
+    QVERIFY(sawHint);
+    QVERIFY(CliApp::slashCommands().contains(QStringLiteral("/resume-at-reset")));
+    QVERIFY(CliApp::slashCommands().contains(QStringLiteral("/snooze-until-reset")));
+
+    QSignalSpy toasts(&app, &CliApp::toast);
+    (void)app.dispatchSlash(QStringLiteral("/snooze-until-reset"), QString());
+    QVERIFY(toasts.takeFirst().at(0).toString().contains(QStringLiteral("Snoozed")));
+    (void)app.dispatchSlash(QStringLiteral("/resume-at-reset"), QString());
+    QVERIFY(toasts.takeFirst().at(0).toString().contains(QStringLiteral("resume"), Qt::CaseInsensitive));
+  }
+
   void splitsTrailingSlashCommand()
   {
     // The multi-line TUI draft ending in /exit: preceding lines are the

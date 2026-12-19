@@ -76,6 +76,71 @@ private slots:
     QCOMPARE(estimateContextTokens(messages), 1000);
   }
 
+  // Engines merge usage across a turn's steps and some proxies report
+  // session-cumulative cache counters; an impossible prompt must not drive
+  // the estimate (and with it auto-compaction) when the window is known.
+  void estimateRejectsImpossibleCumulativeUsage()
+  {
+    QVector<Message> messages(2);
+    messages[0].role = QStringLiteral("user");
+    messages[0].content = QString(4000, QLatin1Char('x'));
+    messages[1].role = QStringLiteral("assistant");
+    messages[1].usage = QJsonObject{{QStringLiteral("inputTokens"), 240857.0},
+                                    {QStringLiteral("outputTokens"), 65774.0},
+                                    {QStringLiteral("cacheReadTokens"), 22363648.0},
+                                    {QStringLiteral("totalTokens"), 306631.0}};
+    // 4M window (SubQ Savant): 22.6M cannot be a real prompt -> chars/4.
+    QCOMPARE(estimateContextTokens(messages, 4194304), 1000);
+    // Unknown window keeps the old provider-first behavior.
+    QCOMPARE(estimateContextTokens(messages), 22670279);
+  }
+
+  // The status meter shows only accurate occupancy: an engine-recorded
+  // per-request prompt, or a plausible stored prompt - never a guess.
+  void contextPromptTokensOnlyAccurateSources()
+  {
+    QVector<Message> messages(2);
+    messages[0].role = QStringLiteral("user");
+    messages[0].content = QString(4000, QLatin1Char('x'));
+    messages[1].role = QStringLiteral("assistant");
+    messages[1].usage = QJsonObject{{QStringLiteral("inputTokens"), 240857.0},
+                                    {QStringLiteral("outputTokens"), 65774.0},
+                                    {QStringLiteral("cacheReadTokens"), 22363648.0},
+                                    {QStringLiteral("totalTokens"), 306631.0}};
+    QCOMPARE(contextPromptTokens(messages, 4194304), 0); // merged counter: unknown
+    // An engine-recorded per-request prompt is exact and wins.
+    messages[1].extra[QStringLiteral("contextTokens")] = 187000.0;
+    QCOMPARE(contextPromptTokens(messages, 4194304), 187000);
+    QCOMPARE(estimateContextTokens(messages, 4194304), 187000);
+    // Plausible stored prompt without the exact record.
+    messages[1].extra = QJsonObject();
+    messages[1].usage = QJsonObject{{QStringLiteral("inputTokens"), 1000.0},
+                                    {QStringLiteral("outputTokens"), 200.0},
+                                    {QStringLiteral("cacheReadTokens"), 400.0},
+                                    {QStringLiteral("totalTokens"), 1200.0}};
+    QCOMPARE(contextPromptTokens(messages), 1000);
+    QCOMPARE(contextPromptTokens(QVector<Message>{}), 0);
+  }
+
+  void estimateDoesNotDoubleCountOpenAiCache()
+  {
+    QVector<Message> messages(2);
+    messages[0].role = QStringLiteral("user");
+    messages[1].role = QStringLiteral("assistant");
+    messages[1].usage = QJsonObject{{QStringLiteral("inputTokens"), 1000.0},
+                                    {QStringLiteral("outputTokens"), 200.0},
+                                    {QStringLiteral("cacheReadTokens"), 400.0},
+                                    {QStringLiteral("totalTokens"), 1200.0}};
+    // OpenAI-style: cached is a subset of prompt_tokens, total = prompt + completion.
+    QCOMPARE(estimateContextTokens(messages), 1200);
+    // Anthropic-style: cache read is separate and larger than the fresh input.
+    messages[1].usage = QJsonObject{{QStringLiteral("inputTokens"), 500.0},
+                                    {QStringLiteral("outputTokens"), 200.0},
+                                    {QStringLiteral("cacheReadTokens"), 20000.0},
+                                    {QStringLiteral("totalTokens"), 700.0}};
+    QCOMPARE(estimateContextTokens(messages), 20700);
+  }
+
   void autoCompactPolicyMatchesCompactionJs()
   {
     QVector<Message> few(6);

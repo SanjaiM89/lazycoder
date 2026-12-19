@@ -1422,6 +1422,20 @@ public:
     refreshHead();
   }
 
+  // The turn is over: a call that never reported back must stop reading as
+  // still running (spinner + shimmer + present-tense label), matching the
+  // failure state the agent loop persists for interrupted calls.
+  void settle()
+  {
+    if (settled_) return;
+    settled_ = true;
+    refreshHead();
+    if (call_.status == QStringLiteral("running")) {
+      signature_.clear();
+      rebuildBody();
+    }
+  }
+
   void update(const ToolCall &call)
   {
     setProperty("toolCallId", call.id); // background bar openBackground target
@@ -1437,15 +1451,22 @@ public:
   }
 
 private:
+  QString displayStatus() const
+  {
+    return settled_ && call_.status == QStringLiteral("running") ? QStringLiteral("failed")
+                                                                  : call_.status;
+  }
+
   void refreshHead()
   {
     if (call_.name.isEmpty() && call_.id.isEmpty()) return;
-    const bool failed = toolCallFailed(call_);
+    const bool failed = toolCallFailed(call_) || displayStatus() == QStringLiteral("failed");
     ToolCall labelCall = call_;
     if (active_ && !failed) labelCall.status = QStringLiteral("running");
+    else if (settled_) labelCall.status = displayStatus();
     head_->setLabel(toolWorkLabel(labelCall));
     head_->setFailed(failed);
-    head_->setShimmer(active_ || call_.status == QStringLiteral("running"));
+    head_->setShimmer(!settled_ && (active_ || call_.status == QStringLiteral("running")));
   }
 
   void rebuildBody()
@@ -1483,10 +1504,10 @@ private:
                                           framed ? 12 : 0, framed ? 10 : 0);
       terminalPanel_->update();
     }
-    terminalPanel_->failed = toolCallFailed(call_);
+    terminalPanel_->failed = toolCallFailed(call_) || displayStatus() == QStringLiteral("failed");
     if (framed) {
       const Theme &t = theme();
-      const bool termRunning = call_.status == QStringLiteral("running");
+      const bool termRunning = displayStatus() == QStringLiteral("running");
       const bool termFailed = toolCallFailed(call_);
       terminalPanel_->accent = termRunning ? t.primary : (termFailed ? t.danger : t.success);
       if (termStatus_) {
@@ -1609,6 +1630,7 @@ protected:
   bool expanded_ = false;
   bool hasBody_ = false;
   bool active_ = false;
+  bool settled_ = false;
   int lastWidth_ = -1;
 };
 
@@ -1690,6 +1712,11 @@ void ThinkingPanel::setRunning(bool running)
   // labels and shimmer follow the panel state.
   for (auto it = reasoningNodes_.begin(); it != reasoningNodes_.end(); ++it) {
     it.value()->setRunning(running);
+  }
+  // A turn ends with calls still marked running (abort, crash, quota) -
+  // settle them so no row keeps its spinner above a finished turn.
+  if (!running) {
+    for (auto it = toolNodes_.begin(); it != toolNodes_.end(); ++it) it.value()->settle();
   }
   title_->setText(running ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
   if (waitingRow_) {

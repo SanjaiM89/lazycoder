@@ -685,6 +685,11 @@ void ExternalAgent::addUsage(qint64 input, qint64 output, qint64 reasoning, qint
   if (addition.isEmpty()) return;
   usage_ = mergeUsage(usage_, addition);
   emit usage(usage_);
+  // The prompt of this one request (not the running sum): the last event of
+  // a turn is the current context size.
+  const qint64 prompt = qMax<qint64>(0, input) + qMax<qint64>(0, cacheRead)
+      + qMax<qint64>(0, cacheWrite);
+  if (prompt > 0) emit contextUsage(prompt);
 }
 
 // claude-agent.js normalizeSdkMessage.

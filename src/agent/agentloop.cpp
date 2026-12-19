@@ -1055,6 +1055,21 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
     finish(false, 0, false);
     return;
   }
+  // An already-compacted span (only the previous compaction note) has
+  // nothing older to summarize: report "nothing to compact" instead of
+  // "Compacted 1 messages", which reads like the window was reduced when
+  // the kept transcript is unchanged.
+  {
+    const QVector<Message> older = session->messages.mid(0, cut);
+    const bool onlyCompactionNotes = std::all_of(older.begin(), older.end(), [](const Message &m) {
+      return m.extra.contains(QStringLiteral("compaction")) || m.role == QStringLiteral("system");
+    });
+    if (onlyCompactionNotes) {
+      emit compactionFinished(sessionId, automatic, 0, false);
+      finish(false, 0, false);
+      return;
+    }
+  }
 
   auto pending = std::make_shared<PendingCompaction>();
   pending->sessionId = sessionId;
@@ -1213,6 +1228,11 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
     current->messages = QVector<Message>{note};
     current->messages += pending->keep;
     current->messages += lateMessages;
+    // Per-request prompt records describe the pre-compaction transcript:
+    // keeping them would make the status meter show a stale occupancy.
+    for (Message &message : current->messages) {
+      message.extra.remove(QStringLiteral("contextTokens"));
+    }
     // Prune bulk still riding in the kept span (DSH tool-result-pruner):
     // oldest tool outputs collapse to a placeholder so they stop costing
     // context on every future turn.
@@ -1252,6 +1272,16 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   const auto bareModel = [](const QString &raw) {
     return raw.section(QLatin1Char('#'), 0, 0).section(QLatin1Char('/'), -1).trimmed();
   };
+  // Summarize with the model this session is actually served by. settings.model
+  // is shared across engines and can be a leftover from another one
+  // ("gpt-4o-mini" while OpenCode runs SubQ Savant): the summary request then
+  // fails upstream and /compact silently reports "no model summary available".
+  const QString engineModel = settings_->agentEngine == QStringLiteral("opencode")
+      ? settings_->opencodeModel
+      : settings_->agentEngine == QStringLiteral("antigravity") ? settings_->antigravityModel
+      : settings_->agentEngine == QStringLiteral("claude")      ? settings_->claudeModel
+                                                                 : QString();
+  if (!engineModel.trimmed().isEmpty()) summaryModel.model = bareModel(engineModel);
   if (summaryModel.apiKey.trimmed().isEmpty()) {
     const bool preferClaude = settings_->agentEngine == QStringLiteral("claude");
     if (preferClaude && !settings_->claudeApiKey.trimmed().isEmpty()) {
@@ -1512,6 +1542,10 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     if (turn->finalized) return;
     turn->usageRound = usage;
     turn->message.usage = mergeUsage(turn->usageBase, usage);
+    // Each round reports its own prompt; the last round is the context size.
+    if (const qint64 prompt = promptTokensOf(usage); prompt > 0) {
+      turn->message.extra[QStringLiteral("contextTokens")] = double(prompt);
+    }
     noteSwarmUsage(turn, usage);
   });
   connect(client, &ChatClient::retrying, this,
@@ -2421,6 +2455,12 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
       emit toolFinished(turn->requestId, call);
       return;
     }
+  });
+  connect(agent, &ExternalAgent::contextUsage, this, [this, turn](qint64 promptTokens) {
+    if (turn->finalized || promptTokens <= 0) return;
+    // Last request wins: this is the exact context occupancy for the status
+    // meter, while message.usage below stays the cumulative billed total.
+    turn->message.extra[QStringLiteral("contextTokens")] = double(promptTokens);
   });
   connect(agent, &ExternalAgent::usage, this, [this, turn](const QJsonObject &usage) {
     if (turn->finalized) return;

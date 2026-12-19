@@ -208,6 +208,20 @@ private:
   void onTurnFinished(const QString &sessionId, const QString &requestId);
   void onTurnFailed(const QString &sessionId, const QString &requestId, const QString &message,
                     bool aborted);
+  void dropLiveForSession(const QString &sessionId, const QString &reason);
+  // Usage-limit recovery ("Resume at reset" / "Snooze until reset").
+  struct UsageRecovery {
+    QString message;
+    qint64 resetAtMs = 0;
+    bool autoResume = false;
+    bool snoozed = false;
+  };
+  QString continuePromptFor(const Message &message) const;
+  void noteUsageLimitFailure(const QString &sessionId, const QString &message);
+  void armUsageReset(const QString &sessionId, qint64 atMs);
+  void handleUsageReset(const QString &sessionId);
+  void resumeUsageTurn(const QString &sessionId);
+  void updateUsageBar();
 
   AppSettings settings_;
   QString apiKey_;
@@ -217,6 +231,8 @@ private:
   QString activeSessionId_;
   QHash<QString, LiveStream> live_;        // requestId -> streaming state
   QHash<QString, QString> requestSession_; // requestId -> sessionId
+  QHash<QString, UsageRecovery> usageRecovery_; // sessionId -> limit recovery
+  class UsageLimitBar *usageBar_ = nullptr;
   QHash<QString, QVector<Queued>> queues_;
   QVector<Notification> notifications_;
   QVector<BackgroundEntry> backgroundItems_;
@@ -368,6 +384,7 @@ private:
   QHash<QString, int> modelLimits_;             // models.dev catalog: "provider/model" + bare id -> context window
   QHash<QString, QStringList> endpointEfforts_; // effort fields from endpoint /models, by model id
   int contextLimitForModel(const QString &model) const;
+  QString effectiveModelId() const;
   // Resolved OpenCode/catalog window for the effective model, falling
   // back to the auto-compact threshold (never a fixed "300k" guess) for
   // display denominators when no source has described the model yet.
