@@ -75,6 +75,9 @@ signals:
   void toolUpdated(const QString &id, const QJsonObject &input, const QString &outputDelta);
   void toolFinished(const QString &id, const QString &output, bool failed, const QJsonObject &extra);
   void usage(const QJsonObject &usage);
+  // Prompt tokens of the latest request as reported by the engine - usage()
+  // above is cumulative across steps and unusable as a context size.
+  void contextUsage(qint64 promptTokens);
   void retrying(int attempt, const QString &message, qint64 delayMs = 0);
   // Short user-facing status (e.g. a background subagent starting); rendered
   // as a system line in the transcript.

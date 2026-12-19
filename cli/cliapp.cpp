@@ -12,6 +12,7 @@
 #include "core/paths.h"
 #include "core/tokens.h"
 #include "core/update.h"
+#include "core/usagelimit.h"
 #include "platform/updater.h"
 #include "platform/usageservice.h"
 #include "platform/workspace.h"
@@ -280,6 +281,7 @@ bool CliApp::init(QString *error)
               if (!aborted) target->appendError(message);
               emit transcriptChanged();
             }
+            if (!aborted) noteUsageLimit(sessionId, message);
             live_.remove(requestId);
             requestSession_.remove(requestId);
             requestMessage_.remove(requestId);
@@ -1071,6 +1073,74 @@ void CliApp::retryActive()
   startTurn(session->id, QString(), session->mode, QJsonArray(), true);
 }
 
+// T3 usage-limit recovery: remember the reset time from the provider error
+// and offer "/resume-at-reset" (auto retry when the window rolls over) and
+// "/snooze-until-reset" (drop the reminder) instead of a dead error line.
+void CliApp::noteUsageLimit(const QString &sessionId, const QString &message)
+{
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const UsageLimitInfo info = parseUsageLimit(message, now);
+  if (!info.limited) return;
+  LimitRecovery &state = limitRecovery_[sessionId];
+  state.resetAtMs = info.resetAtMs;
+  state.autoResume = false;
+  state.snoozed = false;
+  QString hint = usageResetDescription(info.resetAtMs, now);
+  if (info.resetAtMs > now) {
+    hint += QStringLiteral(" · /resume-at-reset to continue automatically, /snooze-until-reset to dismiss");
+  }
+  if (Transcript *target = transcriptForSession(sessionId)) {
+    target->appendSystem(QStringLiteral("Usage limit reached - %1").arg(hint));
+    emit transcriptChanged();
+  }
+}
+
+void CliApp::armLimitReset(const QString &sessionId, qint64 atMs)
+{
+  const qint64 delay = atMs - QDateTime::currentMSecsSinceEpoch();
+  if (delay <= 0) {
+    handleLimitReset(sessionId);
+    return;
+  }
+  QTimer::singleShot(int(qMin<qint64>(delay, 24LL * 3600 * 1000)), this, [this, sessionId, atMs] {
+    auto it = limitRecovery_.find(sessionId);
+    if (it == limitRecovery_.end() || it->resetAtMs != atMs) return;
+    if (QDateTime::currentMSecsSinceEpoch() < atMs) { // capped early
+      armLimitReset(sessionId, atMs);
+      return;
+    }
+    handleLimitReset(sessionId);
+  });
+}
+
+void CliApp::handleLimitReset(const QString &sessionId)
+{
+  auto it = limitRecovery_.find(sessionId);
+  if (it == limitRecovery_.end()) return;
+  const bool resume = it->autoResume;
+  it->snoozed = false;
+  it->autoResume = false;
+  if (!resume) return;
+  if (sessionId == activeSessionId_) {
+    noteSystem(QStringLiteral("Usage window reset - resuming the last turn."));
+  }
+  resumeLimitTurn(sessionId);
+}
+
+void CliApp::resumeLimitTurn(const QString &sessionId)
+{
+  Session *session = store_->find(sessionId);
+  if (!session || agent_->isRunning(sessionId)) return;
+  for (const QString &field : {QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
+                               QStringLiteral("antigravitySessionId"),
+                               QStringLiteral("opencodeAcpSessionId"),
+                               QStringLiteral("antigravityAcpSessionId")}) {
+    session->extra.remove(field);
+  }
+  store_->save();
+  startTurn(sessionId, QString(), session->mode, QJsonArray(), true);
+}
+
 qint64 CliApp::liveOutputTokens() const
 {
   const QString requestId = agent_ ? agent_->requestIdFor(activeSessionId_) : QString();
@@ -1431,7 +1501,9 @@ QStringList CliApp::slashCommands()
       QStringLiteral("/tools"), QStringLiteral("/mcp"), QStringLiteral("/doctor"),
       QStringLiteral("/login"), QStringLiteral("/logout"), QStringLiteral("/permissions"),
       QStringLiteral("/theme"), QStringLiteral("/files"), QStringLiteral("/settings"),
-      QStringLiteral("/review"), QStringLiteral("/retry"), QStringLiteral("/pin"),
+      QStringLiteral("/review"), QStringLiteral("/retry"),
+      QStringLiteral("/resume-at-reset"), QStringLiteral("/snooze-until-reset"),
+      QStringLiteral("/pin"),
       QStringLiteral("/rename"), QStringLiteral("/skill"), QStringLiteral("/agents"),
       QStringLiteral("/swarm"), QStringLiteral("/subagents"), QStringLiteral("/back"),
       QStringLiteral("/exit"), QStringLiteral("/quit"), QStringLiteral("/btw"), QStringLiteral("/close"),
@@ -1514,6 +1586,8 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/settings"), QStringLiteral("Print effective settings")},
       {QStringLiteral("/review"), QStringLiteral("Read-only review of git changes")},
       {QStringLiteral("/retry"), QStringLiteral("Retry the last turn")},
+      {QStringLiteral("/resume-at-reset"), QStringLiteral("Auto-continue when the usage limit resets")},
+      {QStringLiteral("/snooze-until-reset"), QStringLiteral("Dismiss the usage-limit reminder")},
       {QStringLiteral("/pin"), QStringLiteral("Pin/unpin this task")},
       {QStringLiteral("/rename"), QStringLiteral("Rename this task")},
       {QStringLiteral("/agents"), QStringLiteral("List/inspect subagents and swarm workers")},
@@ -1560,6 +1634,8 @@ QString CliApp::slashHelpText()
       "  /settings          Print effective settings\n"
       "  /review [scope]    Read-only review of git changes (staged|branch|commit|worktree)\n"
       "  /retry             Retry the last turn (fresh engine sessions)\n"
+      "  /resume-at-reset   Auto-continue the last turn when the usage limit resets\n"
+      "  /snooze-until-reset  Dismiss the usage-limit reminder until reset\n"
       "  /pin               Pin/unpin this task\n"
       "  /rename <title>    Rename this task\n"
       "  /skill:<name> [text]  Load a skill (workspace/user SKILL.md) for this/next message\n"
@@ -1862,6 +1938,37 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
     retryActive();
     return out;
   }
+  if (command == QStringLiteral("/resume-at-reset")) {
+    auto it = limitRecovery_.find(activeSessionId_);
+    if (it == limitRecovery_.end()) {
+      emit toast(QStringLiteral("No usage limit to resume from"), true);
+      return out;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (it->resetAtMs > 0 && it->resetAtMs <= now) {
+      resumeLimitTurn(activeSessionId_);
+      return out;
+    }
+    it->autoResume = !it->autoResume;
+    if (it->autoResume) it->snoozed = false;
+    emit toast(it->autoResume
+                   ? QStringLiteral("Will resume at reset - %1").arg(usageResetDescription(it->resetAtMs, now))
+                   : QStringLiteral("Auto-resume cancelled"));
+    if (it->autoResume) armLimitReset(activeSessionId_, it->resetAtMs);
+    return out;
+  }
+  if (command == QStringLiteral("/snooze-until-reset")) {
+    auto it = limitRecovery_.find(activeSessionId_);
+    if (it == limitRecovery_.end()) {
+      emit toast(QStringLiteral("No usage limit to snooze"), true);
+      return out;
+    }
+    it->snoozed = !it->snoozed;
+    if (it->snoozed) it->autoResume = false;
+    emit toast(it->snoozed ? QStringLiteral("Snoozed until reset")
+                           : QStringLiteral("Usage-limit reminder restored"));
+    return out;
+  }
   if (command == QStringLiteral("/pin")) {
     Session *session = activeSession();
     if (!session) {
@@ -2047,14 +2154,17 @@ QString CliApp::statusText() const
                      .arg(formatTokens(qint64(usage.value(QStringLiteral("inputTokens")).toDouble())))
                      .arg(formatTokens(qint64(usage.value(QStringLiteral("outputTokens")).toDouble()))));
     const AgentLoop::ContextBreakdown breakdown = agent_->contextBreakdown(*session);
-    const qint64 est = breakdown.system + breakdown.tools + breakdown.messages;
     const ModelConfig cfg = modelConfig();
     const int limit = cfg.contextLimit;
+    // Accurate occupancy only (engine prompt or a plausible provider prompt);
+    // the breakdown below stays explicitly an estimate.
+    const int exact = contextPromptTokens(session->messages, limit);
+    const QString usedText = exact > 0 ? formatTokens(exact) : QStringLiteral("unknown");
     lines.append(limit > 0
-                     ? QStringLiteral("Context: ~%1 / %2 tokens (system %3 · tools %4 · messages %5)")
-                           .arg(formatTokens(est), formatTokens(limit), formatTokens(breakdown.system),
+                     ? QStringLiteral("Context: %1 / %2 tokens (est. system %3 · tools %4 · messages %5)")
+                           .arg(usedText, formatTokens(limit), formatTokens(breakdown.system),
                                 formatTokens(breakdown.tools), formatTokens(breakdown.messages))
-                     : QStringLiteral("Context: ~%1 tokens (window unknown)").arg(formatTokens(est)));
+                     : QStringLiteral("Context: %1 tokens (window unknown)").arg(usedText));
     if (session->hasGoal) {
       lines.append(QStringLiteral("Goal: %1 — %2 (round %3/%4)")
                        .arg(session->goal.phase, session->goal.objective)

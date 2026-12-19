@@ -272,6 +272,17 @@ private:
     bool sawDelta = false;
   };
 
+  // Usage-limit recovery (T3 "Resume at reset" / "Snooze until reset").
+  struct LimitRecovery {
+    qint64 resetAtMs = 0;
+    bool autoResume = false;
+    bool snoozed = false;
+  };
+  void noteUsageLimit(const QString &sessionId, const QString &message);
+  void armLimitReset(const QString &sessionId, qint64 atMs);
+  void handleLimitReset(const QString &sessionId);
+  void resumeLimitTurn(const QString &sessionId);
+
   void saveSettings();
   void flushQueue(const QString &sessionId);
   void onUsageFinished();
@@ -300,6 +311,7 @@ private:
   QHash<QString, QString> requestSession_;
   QHash<QString, QString> requestMessage_;
   QHash<QString, Live> live_;
+  QHash<QString, LimitRecovery> limitRecovery_; // by sessionId
   QHash<QString, qint64> compactingSince_; // by sessionId
   QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
   Updater *updater_ = nullptr;

@@ -36,6 +36,7 @@ public:
   explicit ThreadView(QWidget *parent = nullptr);
 
   void setSession(const Session &session, const LiveStream *live = nullptr);
+  bool hasLiveAssistant(const QString &requestId) const;
   void beginAssistant(const QString &requestId, const QString &messageId);
   void appendText(const QString &requestId, const QString &delta);
   void appendReasoning(const QString &requestId, const QString &delta);
@@ -47,6 +48,9 @@ public:
   void appendUserMessage(const Message &message);
   void scrollToBottom();
   bool scrollToToolCall(const QString &toolCallId);
+  // User-driven expansion/collapse: stop auto-sticking to the bottom so the
+  // growing body does not yank the transcript past the row that was clicked.
+  void holdScrollPosition();
 
 protected:
   void resizeEvent(QResizeEvent *event) override;
