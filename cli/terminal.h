@@ -17,8 +17,9 @@ namespace lazycoder {
 bool cliStdinIsTty();
 bool cliStdoutIsTty();
 // Read up to `maxBytes` from stdin without blocking past what's available
-// when the fd is ready (callers gate with QSocketNotifier).
-QByteArray cliReadStdin(int maxBytes = 65536);
+// when the fd is ready (callers gate with QSocketNotifier). If `eof` is
+// non-null, it is set to true only on true EOF (not EINTR/EAGAIN).
+QByteArray cliReadStdin(int maxBytes = 65536, bool *eof = nullptr);
 // Write all bytes to stdout; returns false on EPIPE/error.
 bool cliWriteStdout(const QByteArray &bytes);
 void cliWriteStdout(const QString &text);

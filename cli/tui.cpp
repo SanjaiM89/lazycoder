@@ -4,6 +4,7 @@
 #include "catalog.h"
 #include "cliapp.h"
 #include "clipboardimage.h"
+#include "core/diff.h"
 #include "core/logger.h"
 #include "core/tokens.h"
 #include "pickeritems.h"
@@ -13,10 +14,13 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QPoint>
+#include <QPointer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QtConcurrentRun>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -106,8 +110,13 @@ QString formatElapsed(qint64 ms)
 QString toolVerb(const QString &name)
 {
   if (name == QStringLiteral("read_file") || name == QStringLiteral("read")) return QStringLiteral("Read");
-  if (name == QStringLiteral("write_file") || name == QStringLiteral("write")) return QStringLiteral("Write");
+  if (name == QStringLiteral("write_file") || name == QStringLiteral("write")
+      || name == QStringLiteral("write_to_file")) {
+    return QStringLiteral("Write");
+  }
   if (name == QStringLiteral("edit_file") || name == QStringLiteral("edit")
+      || name == QStringLiteral("replace_file_content")
+      || name == QStringLiteral("multi_replace_file_content")
       || name == QStringLiteral("multiedit") || name == QStringLiteral("patch")
       || name == QStringLiteral("apply_patch")) {
     return QStringLiteral("Edit");
@@ -119,10 +128,10 @@ QString toolVerb(const QString &name)
   if (name == QStringLiteral("search_files") || name == QStringLiteral("grep")) return QStringLiteral("Search");
   if (name == QStringLiteral("glob_files") || name == QStringLiteral("glob")) return QStringLiteral("Glob");
   if (name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")
-      || name == QStringLiteral("list")) {
+      || name == QStringLiteral("list") || name == QStringLiteral("ls")) {
     return QStringLiteral("List");
   }
-  if (name == QStringLiteral("question")) return QStringLiteral("Ask");
+  if (name == QStringLiteral("question") || name == QStringLiteral("AskUserQuestion")) return QStringLiteral("Ask");
   if (name == QStringLiteral("todo_write") || name == QStringLiteral("todowrite")) return QStringLiteral("Todos");
   if (name == QStringLiteral("task") || name == QStringLiteral("subagent")
       || name == QStringLiteral("spawn_agent")) {
@@ -138,8 +147,8 @@ QString toolVerb(const QString &name)
   if (name == QStringLiteral("exit_plan")) return QStringLiteral("Plan");
   if (name == QStringLiteral("create_goal") || name == QStringLiteral("set_goal"))
     return QStringLiteral("Goal");
-  if (name == QStringLiteral("webfetch")) return QStringLiteral("Fetch");
-  if (name == QStringLiteral("websearch")) return QStringLiteral("Web search");
+  if (name == QStringLiteral("webfetch") || name == QStringLiteral("web_fetch")) return QStringLiteral("Fetch");
+  if (name == QStringLiteral("websearch") || name == QStringLiteral("web_search")) return QStringLiteral("Web search");
   if (name.startsWith(QStringLiteral("docker_"))) return QStringLiteral("Docker");
   if (name.startsWith(QStringLiteral("preview_"))) return QStringLiteral("Preview");
   if (name.startsWith(QStringLiteral("background_process"))) return QStringLiteral("Background");
@@ -322,19 +331,24 @@ CliLine CliTui::styledLine(const QString &text, int style) const
 QString CliTui::toolArgsSummary(const ToolCall &call) const
 {
   const QJsonObject &input = call.input;
-  const QString path = input.value(QStringLiteral("path")).toString();
-  if (!path.isEmpty()) return path;
+  // Subagent / swarm cards: prefer persisted description, then label/role.
+  const QString subDesc = call.extra.value(QStringLiteral("subagentDescription")).toString();
+  const QString subRole = call.extra.value(QStringLiteral("subagentRole")).toString();
+  if (!subDesc.isEmpty()) {
+    return (!subRole.isEmpty() && subRole != subDesc)
+        ? QStringLiteral("%1 [%2]").arg(subDesc.left(60), subRole)
+        : subDesc.left(70);
+  }
+  for (const char *key : {"path", "filePath", "file_path", "file"}) {
+    const QString v = input.value(QLatin1String(key)).toString();
+    if (!v.isEmpty()) return v;
+  }
   const QString command = input.value(QStringLiteral("command")).toString();
   if (!command.isEmpty()) return command.simplified().left(70);
-  const QString pattern = input.value(QStringLiteral("pattern")).toString();
-  const QString query = input.value(QStringLiteral("query")).toString();
-  if (!pattern.isEmpty()) return pattern;
-  if (!query.isEmpty()) return query.left(70);
-  const QString url = input.value(QStringLiteral("url")).toString();
-  if (!url.isEmpty()) return url;
-  // Subagent/task cards: the short job title is the useful summary.
-  const QString description = input.value(QStringLiteral("description")).toString();
-  if (!description.isEmpty()) return description.left(70);
+  for (const char *key : {"pattern", "query", "url", "label", "description", "role", "agent_id", "objective"}) {
+    const QString v = input.value(QLatin1String(key)).toString();
+    if (!v.isEmpty()) return v.simplified().left(70);
+  }
   return QString();
 }
 
@@ -390,23 +404,37 @@ void CliTui::start()
   connect(tick_, &QTimer::timeout, this, [this] {
     pollResize();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const bool running = app_->isRunning() || app_->sideIsRunning();
+    const bool running = app_->isRunning() || app_->sideIsRunning() || app_->isCompacting();
     // The intro and the welcome mark animate on their own clock (nothing
     // marks them dirty).
     if (introEndMs_ == 0 && app_->transcript().blocks().isEmpty() && !running
         && now - lastRenderMs_ >= 120) {
       dirty_ = true;
     }
+    if (toastUntilMs_ > 0 && now >= toastUntilMs_) {
+      toastUntilMs_ = 0;
+      toastText_.clear();
+      dirty_ = true;
+    }
     if ((introEndMs_ > now && now - lastRenderMs_ >= 50)
-        || (dirty_ && now - lastRenderMs_ >= 50) || (running && now - lastRenderMs_ >= 240)
+        || (dirty_ && now - lastRenderMs_ >= 50) || (running && now - lastRenderMs_ >= 120)
         || (now < toastUntilMs_ && now - lastRenderMs_ >= 240)) {
       renderNow();
     }
   });
   tick_->start();
 
-  connect(app_, &CliApp::transcriptChanged, this, [this] { dirty_ = true; });
-  connect(app_, &CliApp::stateChanged, this, [this] { dirty_ = true; });
+  connect(app_, &CliApp::transcriptChanged, this, [this] {
+    ctxDirty_ = true;
+    dirty_ = true;
+  });
+  connect(app_, &CliApp::stateChanged, this, [this] {
+    if (overlay_ == Overlay::Picker && pickerKind_ == PickerKind::Agents) {
+      refreshAgentsPicker();
+    }
+    ctxDirty_ = true;
+    dirty_ = true;
+  });
   connect(app_, &CliApp::pendingChanged, this, [this] {
     // (Re)initialise the question wizard when a new question arrives.
     if (app_->hasPendingQuestion() && !questionActive_) {
@@ -429,8 +457,11 @@ void CliTui::start()
   });
   connect(app_, &CliApp::sessionOpened, this, [this](const QString &) {
     blockCache_.clear();
+    sideBlockCache_.clear();
     pinned_ = true;
     scrollFromBottom_ = 0;
+    ctxDirty_ = true;
+    cachedCtxMs_ = 0;
     dirty_ = true;
   });
   connect(app_, &CliApp::toast, this, [this](const QString &message, bool error) {
@@ -443,7 +474,7 @@ void CliTui::start()
   });
   connect(app_, &CliApp::usageReady, this, [this](const QString &text) { app_->noteSystem(text); });
   connect(app_, &CliApp::catalogChanged, this, [this] {
-    if (overlay_ == Overlay::Picker) {
+    if (overlay_ == Overlay::Picker && pickerKind_ != PickerKind::Agents) {
       const int selected = pickerSelected_;
       pickerGroups_ = pickerKind_ == PickerKind::Model ? cliModelGroups(*app_)
           : pickerKind_ == PickerKind::Effort ? cliEffortGroups(*app_)
@@ -484,6 +515,9 @@ void CliTui::restoreTerminal()
     if (started_) terminal_.leaveRaw();
     return;
   }
+  if (tick_) tick_->stop();
+  if (escapeTimer_) escapeTimer_->stop();
+  if (stdinNotifier_) stdinNotifier_->setEnabled(false);
   cliWriteStdout(QStringLiteral("\x1b[>4;0m\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"));
   if (previousMessageHandler_ != nullptr) {
     qInstallMessageHandler(previousMessageHandler_);
@@ -842,33 +876,69 @@ CliLine CliTui::toolHeaderLine(const TranscriptBlock &block, qint64 now) const
 {
   const ToolCall &call = block.tool;
   const bool running = call.status == QStringLiteral("running");
-  const bool failed = call.status == QStringLiteral("failed");
+  const bool failed = call.status == QStringLiteral("failed") || call.status == QStringLiteral("error");
+  const bool cancelled = call.status == QStringLiteral("cancelled") || call.status == QStringLiteral("canceled");
+  const bool isSubagent = call.name == QStringLiteral("task")
+      || call.name == QStringLiteral("subagent")
+      || call.name == QStringLiteral("spawn_agent")
+      || call.name == QStringLiteral("review_agent");
   Line line;
   if (running) {
-    // Claude Code spinner set, ping-ponged (· ✢ * ✶ ✻ ✽ …).
-    static const QStringList kFrames = {QStringLiteral("·"), QStringLiteral("✢"),
-                                        QStringLiteral("*"), QStringLiteral("✶"),
-                                        QStringLiteral("✻"), QStringLiteral("✽")};
-    static const QStringList kPingPong = {kFrames.at(0), kFrames.at(1), kFrames.at(2),
-                                          kFrames.at(3), kFrames.at(4), kFrames.at(5),
-                                          kFrames.at(4), kFrames.at(3), kFrames.at(2),
-                                          kFrames.at(1)};
+    // Stepped spinner set (· ✢ * ✶ ✻ ✽ …) matching T3/Claude activity rhythm.
+    static const QStringList kPingPong = {
+        QStringLiteral("·"), QStringLiteral("✢"), QStringLiteral("*"),
+        QStringLiteral("✶"), QStringLiteral("✻"), QStringLiteral("✽"),
+        QStringLiteral("✻"), QStringLiteral("✶"), QStringLiteral("*"),
+        QStringLiteral("✢")};
     line.append(Seg{kPingPong.at(int((now / 120) % kPingPong.size())) + QLatin1Char(' '),
                     sgrFor(ST_PRIMARY)});
   } else if (failed) {
-    line.append(Seg{QStringLiteral("● "), sgrFor(ST_DANGER)});
+    line.append(Seg{QStringLiteral("✗ "), sgrFor(ST_DANGER)});
+  } else if (cancelled) {
+    line.append(Seg{QStringLiteral("■ "), sgrFor(ST_MUTED)});
+  } else if (isSubagent) {
+    line.append(Seg{QStringLiteral("✓ "), sgrFor(ST_SUCCESS)});
   } else {
-    // Violet is the tool accent (dot + verb); a failure keeps the red dot.
     line.append(Seg{QStringLiteral("● "), sgrFor(ST_ACCENT)});
   }
-  line.append(Seg{toolVerb(call.name), sgrFor(ST_PRIMARY)});
+  line.append(Seg{toolVerb(call.name), sgrFor(failed ? ST_DANGER : isSubagent ? ST_BOLD : ST_PRIMARY)});
   const QString summary = toolArgsSummary(call);
   if (!summary.isEmpty()) {
-    line.append(Seg{QStringLiteral("(") + summary + QLatin1Char(')'), sgrFor(ST_SECONDARY)});
+    line.append(Seg{isSubagent ? QStringLiteral("  ") + summary
+                               : QStringLiteral("(") + summary + QLatin1Char(')'),
+                    sgrFor(ST_SECONDARY)});
+  }
+  // Exit code badge (Shell/Command across all 3 engines).
+  if (!running) {
+    bool hasExit = false;
+    int exitCode = 0;
+    if (call.extra.contains(QStringLiteral("exitCode"))) {
+      exitCode = call.extra.value(QStringLiteral("exitCode")).toInt();
+      hasExit = true;
+    } else if (call.name == QStringLiteral("run_command") || call.name == QStringLiteral("bash")
+               || call.name == QStringLiteral("shell")) {
+      static const QRegularExpression exitRe(QStringLiteral("(?:\\[exit\\s+|exit=)(\\d+)"));
+      auto it = exitRe.globalMatch(call.output);
+      QRegularExpressionMatch last;
+      while (it.hasNext()) last = it.next();
+      if (last.hasMatch()) {
+        exitCode = last.captured(1).toInt();
+        hasExit = true;
+      }
+    }
+    if (hasExit && exitCode != 0) {
+      line.append(Seg{QStringLiteral("  exit %1").arg(exitCode), sgrFor(ST_DANGER)});
+    }
   }
   if (!running && call.finishedAt > call.startedAt) {
     line.append(Seg{QStringLiteral("  (%1)").arg(formatElapsed(call.finishedAt - call.startedAt)),
                     sgrFor(ST_MUTED)});
+  } else if (running && call.startedAt > 0) {
+    line.append(Seg{QStringLiteral("  (%1)").arg(formatElapsed(qMax<qint64>(0, now - call.startedAt))),
+                    sgrFor(ST_MUTED)});
+  }
+  if (isSubagent && !call.extra.value(QStringLiteral("subagentSessionId")).toString().isEmpty()) {
+    line.append(Seg{QStringLiteral("  · /agents"), sgrFor(ST_MUTED)});
   }
   return line;
 }
@@ -911,7 +981,15 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
       QString preview = firstLine.left(90);
       if (firstLine.size() > 90) preview += QStringLiteral("…");
       Line line;
-      line.append(Seg{QStringLiteral("✻ Thought"), sgrFor(ST_ITALIC_DIM)});
+      if (block.streaming) {
+        static const QStringList kThinkFrames = {
+            QStringLiteral("·"), QStringLiteral("✢"), QStringLiteral("*"),
+            QStringLiteral("✶"), QStringLiteral("✻"), QStringLiteral("✽")};
+        line.append(Seg{kThinkFrames.at(int((now / 120) % kThinkFrames.size())) + QStringLiteral(" Thinking"),
+                        sgrFor(ST_PRIMARY)});
+      } else {
+        line.append(Seg{QStringLiteral("✻ Thought"), sgrFor(ST_ITALIC_DIM)});
+      }
       if (!preview.isEmpty()) line.append(Seg{QStringLiteral(" — ") + preview, sgrFor(ST_ITALIC_DIM)});
       line.append(Seg{QStringLiteral(" (%1 words, Ctrl+R)").arg(words), sgrFor(ST_MUTED)});
       out.append(line);
@@ -928,51 +1006,39 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
   }
   case TranscriptBlock::Kind::Tool: {
     out.append(toolHeaderLine(block, now));
-    // File change under a write/edit card: path, +N/-M and the changed lines
-    // (bounded), mirroring the desktop card's diff panel.
+    // File change under a write/edit card: unified diff + accurate +N/-M stats.
     const QJsonObject diff = block.tool.extra.value(QStringLiteral("diff")).toObject();
     if (!diff.isEmpty()) {
       const QString before = diff.value(QStringLiteral("before")).toString();
       const QString after = diff.value(QStringLiteral("after")).toString();
       const QString path = diff.value(QStringLiteral("path")).toString(QStringLiteral("file"));
-      const QStringList beforeLines = before.isEmpty() ? QStringList() : before.split(QLatin1Char('\n'));
-      const QStringList afterLines = after.isEmpty() ? QStringList() : after.split(QLatin1Char('\n'));
-      int prefix = 0;
-      while (prefix < beforeLines.size() && prefix < afterLines.size()
-             && beforeLines.at(prefix) == afterLines.at(prefix)) ++prefix;
-      int suffix = 0;
-      while (suffix < beforeLines.size() - prefix && suffix < afterLines.size() - prefix
-             && beforeLines.at(beforeLines.size() - 1 - suffix)
-                 == afterLines.at(afterLines.size() - 1 - suffix)) ++suffix;
-      const int removed = beforeLines.size() - prefix - suffix;
-      const int added = afterLines.size() - prefix - suffix;
+      const QPair<int, int> stats = diffStats(before, after);
       Line summaryLine;
       summaryLine.append(Seg{QStringLiteral("  \u00b1 "), sgrFor(ST_ACCENT)});
       summaryLine.append(Seg{path, sgrFor(ST_SECONDARY)});
-      summaryLine.append(Seg{QStringLiteral("  +%1").arg(added), sgrFor(ST_SUCCESS)});
-      summaryLine.append(Seg{QStringLiteral(" -%1").arg(removed), sgrFor(ST_DANGER)});
+      summaryLine.append(Seg{QStringLiteral("  +%1").arg(stats.first), sgrFor(ST_SUCCESS)});
+      summaryLine.append(Seg{QStringLiteral(" -%1").arg(stats.second), sgrFor(ST_DANGER)});
       out.append(summaryLine);
-      const auto diffLine = [&](const QString &text, int style, QChar marker) {
-        Line line;
-        line.append(Seg{QStringLiteral("    ") + marker + QLatin1Char(' '), sgrFor(style)});
-        QString body = text;
-        if (cliTextWidth(body) > inner - 6) body = body.left(qMax(1, inner - 7)) + QStringLiteral("\u2026");
-        line.append(Seg{body, sgrFor(style)});
-        return line;
-      };
-      const int maxDiffLines = expandTools_ ? 30 : 8;
+      const QStringList hunks = unifiedDiff(before, after, 1);
+      const int maxDiffLines = expandTools_ ? 30 : 10;
       int shown = 0;
-      for (int i = qMax(0, prefix - 2); i < prefix && shown < maxDiffLines; ++i, ++shown)
-        out.append(diffLine(beforeLines.at(i), ST_TERTIARY, QLatin1Char(' ')));
-      for (int i = 0; i < removed && shown < maxDiffLines; ++i, ++shown)
-        out.append(diffLine(beforeLines.at(prefix + i), ST_DANGER, QLatin1Char('-')));
-      for (int i = 0; i < added && shown < maxDiffLines; ++i, ++shown)
-        out.append(diffLine(afterLines.at(prefix + i), ST_SUCCESS, QLatin1Char('+')));
-      for (int i = 0; i < qMin(2, suffix) && shown < maxDiffLines; ++i, ++shown)
-        out.append(diffLine(afterLines.at(afterLines.size() - suffix + i), ST_TERTIARY, QLatin1Char(' ')));
-      if (removed + added > shown) {
-        out.append(styledLine(QStringLiteral("    \u2026 %1 more changed lines (Ctrl+O %2)")
-                                  .arg(removed + added - shown)
+      for (const QString &hunk : hunks) {
+        if (shown >= maxDiffLines) break;
+        int style = ST_TERTIARY;
+        if (hunk.startsWith(QLatin1Char('+'))) style = ST_SUCCESS;
+        else if (hunk.startsWith(QLatin1Char('-'))) style = ST_DANGER;
+        else if (hunk.startsWith(QStringLiteral("@@"))) style = ST_ACCENT;
+        QString body = hunk;
+        if (cliTextWidth(body) > inner - 4) body = body.left(qMax(1, inner - 5)) + QStringLiteral("\u2026");
+        Line line;
+        line.append(Seg{QStringLiteral("    "), QString()});
+        line.append(Seg{body, sgrFor(style)});
+        out.append(line);
+        ++shown;
+      }
+      if (hunks.size() > shown) {
+        out.append(styledLine(QStringLiteral("    \u2026 %1 more diff lines (Ctrl+O %2)")
+                                  .arg(hunks.size() - shown)
                                   .arg(expandTools_ ? QStringLiteral("collapses") : QStringLiteral("expands")),
                               ST_MUTED));
       }
@@ -988,7 +1054,7 @@ QVector<CliLine> CliTui::renderBlockLines(const TranscriptBlock &block, int widt
           || toolName == QStringLiteral("grep") || toolName == QStringLiteral("search_files")
           || toolName == QStringLiteral("glob") || toolName == QStringLiteral("glob_files")
           || toolName == QStringLiteral("list") || toolName == QStringLiteral("ls")
-          || toolName == QStringLiteral("list_files");
+          || toolName == QStringLiteral("list_files") || toolName == QStringLiteral("list_directory");
       const int maxLines = expandTools_ ? 40 : quietTool ? 0 : 6;
       int shown = 0;
       for (const QString &outputLine : outputLines) {
@@ -1052,15 +1118,28 @@ QVector<CliLine> CliTui::renderTranscriptLines(const Transcript &transcript,
   const QVector<TranscriptBlock> &blocks = transcript.blocks();
   const int startBlock = qMax(0, int(blocks.size()) - 400);
   if (int(cache.size()) < int(blocks.size())) cache.resize(blocks.size());
+  // Release cached rendered lines for scrolled-out history beyond 400 blocks.
+  for (int j = 0; j < startBlock; ++j) {
+    if (!cache[j].lines.isEmpty()) {
+      cache[j].lines.clear();
+      cache[j].signature.clear();
+    }
+  }
   for (int i = startBlock; i < blocks.size(); ++i) {
     const TranscriptBlock &block = blocks.at(i);
     QString signature = block.messageId + QLatin1Char('|') + QString::number(int(block.kind))
         + QLatin1Char('|') + QString::number(width) + QLatin1Char('|')
+        + QString::number(palette().light ? 1 : 0) + QLatin1Char('|')
         + QString::number(block.streaming ? 1 : 0) + QLatin1Char('|')
         + QString::number(showReasoning_ ? 1 : 0) + QString::number(expandTools_ ? 1 : 0)
+        + QLatin1Char('|') + QString::number(block.attempt)
         + QLatin1Char('|') + QString::number(qHash(block.text)) + QLatin1Char('|')
-        + block.tool.id + block.tool.status + QString::number(qHash(block.tool.output))
-        + QString::number(block.tool.finishedAt);
+        + block.tool.id + block.tool.name + block.tool.status
+        + QString::number(qHash(block.tool.output))
+        + QLatin1Char('|') + QString::number(qHash(QJsonDocument(block.tool.extra.value(QStringLiteral("diff")).toObject()).toJson(QJsonDocument::Compact)))
+        + QLatin1Char('|') + QString::number(qHash(QJsonDocument(block.tool.input).toJson(QJsonDocument::Compact)))
+        + QLatin1Char('|') + QString::number(block.tool.startedAt)
+        + QLatin1Char('|') + QString::number(block.tool.finishedAt);
     CachedBlock &cached = cache[i];
     if (cached.signature != signature) {
       cached.signature = signature;
@@ -1073,6 +1152,8 @@ QVector<CliLine> CliTui::renderTranscriptLines(const Transcript &transcript,
       // overwritten by an empty tool header (glyph-only) once its cache
       // signature stabilized — replies visibly vanished at turn end.
       if (!cached.lines.isEmpty()) cached.lines[0] = toolHeaderLine(block, now);
+    } else if (block.kind == TranscriptBlock::Kind::Reasoning && block.streaming && !showReasoning_) {
+      cached.lines = renderBlockLines(block, width, now);
     }
     out += cached.lines;
     const bool last = i + 1 >= blocks.size();
@@ -1113,7 +1194,7 @@ QVector<CliLine> CliTui::renderPendingLines(int width, int maxRows, int *cursorR
     } else {
       content.append(styledLine(QStringLiteral("[y] Approve and execute    [n] Reject"), ST_ACCENT));
     }
-  } else if (app_->hasPendingQuestion() && questionActive_) {
+  } else if (app_->hasPendingQuestion() && questionActive_ && !questionList_.isEmpty()) {
     const QJsonObject &question = questionList_.at(qMin(questionIndex_, questionList_.size() - 1));
     title = QStringLiteral("Question %1/%2").arg(questionIndex_ + 1).arg(questionList_.size());
     content.append(styledLine(question.value(QStringLiteral("header")).toString(), ST_PRIMARY));
@@ -1253,12 +1334,90 @@ namespace {
 
 } // namespace
 
+QVector<CliLine> CliTui::renderSubagentStripLines(int width, qint64 now)
+{
+  QVector<Line> out;
+  if (app_->isViewingSubagent()) {
+    const Session *active = app_->activeSession();
+    const QString title = active && !active->title.isEmpty() ? active->title : QStringLiteral("Subagent");
+    Line banner;
+    banner.append(Seg{QStringLiteral(" ↩ "), sgrFor(ST_PRIMARY)});
+    banner.append(Seg{QStringLiteral("Viewing subagent: ") + title, sgrFor(ST_BOLD)});
+    banner.append(Seg{QStringLiteral("  (/back or Esc to return to parent task)"), sgrFor(ST_MUTED)});
+    out.append(banner);
+    return out;
+  }
+  const QVector<SubagentRow> all = app_->activeSubagents();
+  QVector<SubagentRow> visible;
+  for (const SubagentRow &row : all) {
+    if (row.active || row.state == QStringLiteral("failed")) visible.append(row);
+  }
+  if (visible.isEmpty()) return out;
+  // T3 Code INLINE_AGENT_LIMIT = 3 stacked rows in chat above the composer.
+  constexpr int kInlineLimit = 3;
+  const int showCount = qMin(kInlineLimit, int(visible.size()));
+  for (int i = 0; i < showCount; ++i) {
+    const SubagentRow &row = visible.at(i);
+    Line line;
+    line.append(Seg{QStringLiteral(" "), QString()});
+    if (row.active) {
+      static const QStringList kSubFrames = {
+          QStringLiteral("●·○·"), QStringLiteral("·●·○"),
+          QStringLiteral("○·●·"), QStringLiteral("·○·●")};
+      line.append(Seg{kSubFrames.at(int((now / 120) % kSubFrames.size())) + QLatin1Char(' '),
+                      sgrFor(ST_PRIMARY)});
+    } else if (row.state == QStringLiteral("failed")) {
+      line.append(Seg{QStringLiteral("✗ "), sgrFor(ST_DANGER)});
+    } else if (row.state == QStringLiteral("cancelled") || row.state == QStringLiteral("interrupted")) {
+      line.append(Seg{QStringLiteral("■ "), sgrFor(ST_MUTED)});
+    } else {
+      line.append(Seg{QStringLiteral("✓ "), sgrFor(ST_SUCCESS)});
+    }
+    line.append(Seg{row.label, sgrFor(ST_BOLD)});
+    if (!row.role.isEmpty() && row.role != row.label) {
+      line.append(Seg{QStringLiteral(" [%1]").arg(row.role), sgrFor(ST_MUTED)});
+    }
+    QString right;
+    if (row.tokens > 0) right += formatTokens(row.tokens) + QStringLiteral(" tok");
+    if (row.elapsedMs > 0) {
+      if (!right.isEmpty()) right += QStringLiteral(" · ");
+      right += formatElapsed(row.elapsedMs);
+    }
+    if (showCount == 1 && i == 0) {
+      if (!right.isEmpty()) right += QStringLiteral(" · ");
+      right += QStringLiteral("/agents");
+    }
+    const int leftBase = lineWidth(line);
+    const int rightW = cliTextWidth(right);
+    const int previewBudget = qMax(0, width - leftBase - rightW - 4);
+    if (!row.action.isEmpty() && previewBudget > 8) {
+      QString preview = row.action.simplified();
+      if (cliTextWidth(preview) > previewBudget) preview = preview.left(qMax(1, previewBudget - 1)) + QStringLiteral("…");
+      line.append(Seg{QStringLiteral("  ") + preview, sgrFor(row.state == QStringLiteral("failed") ? ST_DANGER : ST_TERTIARY)});
+    }
+    const int used = lineWidth(line);
+    if (!right.isEmpty() && used + 2 + rightW <= width) {
+      line.append(Seg{QString(width - used - rightW, QLatin1Char(' ')), QString()});
+      line.append(Seg{right, sgrFor(ST_MUTED)});
+    }
+    out.append(line);
+  }
+  if (visible.size() > showCount) {
+    out.append(styledLine(QStringLiteral("   +%1 more subagent%2 — /agents to inspect or cancel")
+                              .arg(visible.size() - showCount)
+                              .arg(visible.size() - showCount == 1 ? QString() : QStringLiteral("s")),
+                          ST_MUTED));
+  }
+  return out;
+}
+
 QVector<CliLine> CliTui::renderPickerLines(int width, int rows, int *cursorCol)
 {
   *cursorCol = -1;
   const QString title = pickerKind_ == PickerKind::Model ? QStringLiteral("Select model")
       : pickerKind_ == PickerKind::Effort ? QStringLiteral("Reasoning effort")
       : pickerKind_ == PickerKind::Session ? QStringLiteral("Sessions")
+      : pickerKind_ == PickerKind::Agents ? QStringLiteral("Subagents & workers (Enter open · x cancel)")
                                            : QStringLiteral("Permissions");
   // Flatten with group headers, respecting the filter.
   struct Row {
@@ -1835,11 +1994,17 @@ void CliTui::renderNow()
   }
   const int pendingRows = int(pendingLines.size());
 
+  // Subagent inline strip / child-transcript return banner (above composer).
+  const QVector<Line> subagentLines =
+      overlay_ == Overlay::None ? renderSubagentStripLines(avail, now) : QVector<Line>();
+  const int subagentRows = int(subagentLines.size());
+
   const int footerRows = 2;
-  const bool running = overlay_ == Overlay::None && app_->isRunning();
+  const bool compacting = overlay_ == Overlay::None && app_->isCompacting();
+  const bool running = overlay_ == Overlay::None && (app_->isRunning() || compacting);
   const int spinnerRows = running ? 1 : 0;
   const int threadRows =
-      qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - spinnerRows);
+      qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - subagentRows - spinnerRows);
 
   int pickerCursorCol = -1;
   QVector<Line> mainLines;
@@ -1850,7 +2015,8 @@ void CliTui::renderNow()
   } else if (overlay_ == Overlay::Help) {
     mainLines = renderHelpLines(avail, threadRows);
   } else {
-    const int bodyRows = qMax(1, threadRows - spinnerRows);
+    // spinnerRows was already subtracted from threadRows above (avoid double subtraction).
+    const int bodyRows = qMax(1, threadRows);
     QVector<Line> threadLines = renderThreadLines(qMax(10, mainCols - 1));
     if (threadLines.isEmpty()) {
       threadLines = welcomeLines(qMax(10, mainCols - 1), now);
@@ -1873,30 +2039,46 @@ void CliTui::renderNow()
     while (int(mainLines.size()) < bodyRows) mainLines.append(Line());
   }
 
-  // In-flow spinner (Claude Code style): ✻ Verb… (elapsed · ↓ tokens).
+  // In-flow spinner (T3/Claude style): ✻ Verb… (elapsed · ↓ tokens).
   if (running) {
-    const QString sessionKey = app_->activeSession() ? app_->activeSession()->id : QString();
-    const QString verb = spinnerVerb(sessionKey, now);
-    const qint64 liveTokens = app_->liveOutputTokens();
     Line spinner;
     spinner.append(Seg{QStringLiteral(" "), QString()});
     spinner.append(Seg{spinnerGlyph(now) + QLatin1Char(' '), sgrFor(ST_PRIMARY)});
-    QString detail = QStringLiteral(" (%1").arg(formatElapsed(app_->turnElapsedMs()));
-    if (liveTokens > 0) detail += QStringLiteral(" · ↓ %1 tokens").arg(formatTokens(liveTokens));
-    const double speed = app_->liveTokensPerSecond();
-    if (speed > 0) detail += QStringLiteral(" · %1 tok/s").arg(speed, 0, 'f', 0);
-    detail += QLatin1Char(')');
-    spinner.append(Seg{verb + QStringLiteral("…"), sgrFor(ST_SECONDARY)});
-    spinner.append(Seg{detail, sgrFor(ST_MUTED)});
+    if (compacting && !app_->isRunning()) {
+      const qint64 elapsed = app_->compactionElapsedMs();
+      spinner.append(Seg{QStringLiteral("Compacting context…"), sgrFor(ST_SECONDARY)});
+      if (elapsed > 0) {
+        spinner.append(Seg{QStringLiteral(" (%1)").arg(formatElapsed(elapsed)), sgrFor(ST_MUTED)});
+      }
+    } else {
+      int activeSubCount = 0;
+      for (const SubagentRow &sr : app_->activeSubagents()) {
+        if (sr.active) ++activeSubCount;
+      }
+      const QString sessionKey = app_->activeSession() ? app_->activeSession()->id : QString();
+      const QString verb = activeSubCount > 0
+          ? (activeSubCount == 1 ? QStringLiteral("Waiting on a subagent")
+                                 : QStringLiteral("Waiting on %1 subagents").arg(activeSubCount))
+          : spinnerVerb(sessionKey, now);
+      const qint64 liveTokens = app_->liveOutputTokens();
+      QString detail = QStringLiteral(" (%1").arg(formatElapsed(app_->turnElapsedMs()));
+      if (liveTokens > 0) detail += QStringLiteral(" · ↓ %1 tokens").arg(formatTokens(liveTokens));
+      const double speed = app_->liveTokensPerSecond();
+      if (speed > 0) detail += QStringLiteral(" · %1 tok/s").arg(speed, 0, 'f', 0);
+      detail += QLatin1Char(')');
+      spinner.append(Seg{verb + QStringLiteral("…"), sgrFor(ST_SECONDARY)});
+      spinner.append(Seg{detail, sgrFor(ST_MUTED)});
+    }
     mainLines.append(spinner);
   }
-  while (int(mainLines.size()) < threadRows) mainLines.append(Line());
+  while (int(mainLines.size()) < threadRows + spinnerRows) mainLines.append(Line());
 
   // /btw split pane (its own transcript, closable with Esc - the main
   // screen is never closed): rendered beside the thread, sharing its rows.
+  const int paneRows = threadRows + spinnerRows;
   if (showSide) {
-    const QVector<Line> sideLines = renderBtwLines(sideCols, threadRows, hoverDivider_ || splitDrag_);
-    for (int i = 0; i < threadRows; ++i) {
+    const QVector<Line> sideLines = renderBtwLines(sideCols, paneRows, hoverDivider_ || splitDrag_);
+    for (int i = 0; i < paneRows; ++i) {
       Line row = mainLines.at(i);
       const int width = lineWidth(row);
       if (width < mainCols) row.append(Seg{QString(mainCols - width, QLatin1Char(' ')), QString()});
@@ -1912,6 +2094,9 @@ void CliTui::renderNow()
     const QVector<Line> menu = renderSlashMenuLines(avail);
     frame += menu;
   }
+
+  // Subagent inline strip / child banner (above composer)
+  frame += subagentLines;
 
   // Pending panel (above composer)
   frame += pendingLines;
@@ -1994,7 +2179,9 @@ void CliTui::renderNow()
       status.append(Seg{QStringLiteral("● %1").arg(label),
                         sgrFor(full ? ST_WARNING
                                     : permissions.permissionRead ? ST_SUCCESS : ST_MUTED)});
-      if (app_->isRunning()) {
+      if (app_->isCompacting()) {
+        status.append(Seg{QStringLiteral(" · compacting"), sgrFor(ST_TERTIARY)});
+      } else if (app_->isRunning()) {
         status.append(Seg{QStringLiteral(" · working"), sgrFor(ST_TERTIARY)});
       }
       if (app_->queuedCount() > 0) {
@@ -2014,9 +2201,23 @@ void CliTui::renderNow()
       QString right = app_->effectiveModelDisplay();
       if (!glyph.isEmpty()) right += QStringLiteral(" ") + glyph + effort;
       if (const Session *session = app_->activeSession()) {
-        const AgentLoop::ContextBreakdown breakdown = app_->agentLoop()->contextBreakdown(*session);
-        const qint64 estTokens = (breakdown.system + breakdown.tools + breakdown.messages) / 4;
-        if (estTokens > 0) right += QStringLiteral(" · ctx ~") + formatTokens(estTokens);
+        if (session->id != cachedCtxSessionId_ || cachedCtxMs_ == 0
+            || (ctxDirty_ && now - cachedCtxMs_ >= 1000)) {
+          const AgentLoop::ContextBreakdown breakdown = app_->agentLoop()->contextBreakdown(*session);
+          cachedCtxTokens_ = breakdown.system + breakdown.tools + breakdown.messages;
+          cachedCtxSessionId_ = session->id;
+          cachedCtxMs_ = now;
+          ctxDirty_ = false;
+        }
+        if (cachedCtxTokens_ > 0) right += QStringLiteral(" · ctx ~") + formatTokens(cachedCtxTokens_);
+      } else {
+        cachedCtxSessionId_.clear();
+        cachedCtxTokens_ = 0;
+        cachedCtxMs_ = 0;
+      }
+      if (!app_->updatedVersion().isEmpty()) {
+        status.append(Seg{QStringLiteral(" · "), sgrFor(ST_MUTED)});
+        status.append(Seg{QStringLiteral("\u2191 v%1 ready (restart)").arg(app_->updatedVersion()), sgrFor(ST_SUCCESS)});
       }
       const int usedLeft = lineWidth(status);
       const int rightWidth = cliTextWidth(right);
@@ -2028,6 +2229,8 @@ void CliTui::renderNow()
     frame.append(status);
     const QString hints = selectionMode_
         ? QStringLiteral("Selection mode · drag to select · copy with the terminal shortcut · Ctrl+G recaptures the mouse")
+        : app_->isCompacting()
+            ? QStringLiteral("Ctrl+C stop · type to queue · Ctrl+R reasoning · Ctrl+G select text")
         : app_->isRunning()
             ? QStringLiteral("Ctrl+C stop · type to steer/queue · Ctrl+R reasoning · Ctrl+G select text")
             : QStringLiteral("Enter send · Shift+Enter newline · Ctrl+C stop · Ctrl+R reasoning · PgUp scroll · Ctrl+G select · /help");
@@ -2072,8 +2275,8 @@ void CliTui::renderNow()
     cursorRow = 1; // picker box top border is row 0, search row is 1
     cursorCol = pickerCursorCol;
   } else if (pendingCursorRow >= 0) {
-    // pending lines start right after the thread area (+ slash menu rows)
-    cursorRow = threadRows + slashRows + pendingCursorRow;
+    // pending lines start right after the thread area (+ spinner + slash + subagent rows)
+    cursorRow = threadRows + spinnerRows + slashRows + subagentRows + pendingCursorRow;
     cursorCol = pendingCursorCol;
   } else if (overlay_ == Overlay::None) {
     cursorRow = composerCursorRow;
@@ -2105,6 +2308,44 @@ void CliTui::rebuildPickerFlat()
   pickerSelected_ = qBound(0, pickerSelected_, qMax(0, pickerFlat_.size() - 1));
 }
 
+void CliTui::refreshAgentsPicker()
+{
+  const QVector<SubagentRow> rows = app_->activeSubagents();
+  CliPickerGroup activeGroup{QStringLiteral("Active"), QStringLiteral("running"), {}};
+  CliPickerGroup doneGroup{QStringLiteral("Completed"), QStringLiteral("history"), {}};
+  for (const SubagentRow &row : rows) {
+    CliPickerItem item;
+    const QString badge = row.active ? QStringLiteral("◉ ")
+        : row.state == QStringLiteral("failed") ? QStringLiteral("✗ ")
+        : (row.state == QStringLiteral("cancelled") || row.state == QStringLiteral("interrupted"))
+            ? QStringLiteral("■ ")
+            : QStringLiteral("✓ ");
+    item.label = badge + row.label + (!row.role.isEmpty() && row.role != row.label
+                                          ? QStringLiteral(" [%1]").arg(row.role)
+                                          : QString());
+    QStringList meta;
+    meta << row.state;
+    if (row.tokens > 0) meta << formatTokens(row.tokens) + QStringLiteral(" tok");
+    if (row.elapsedMs > 0) meta << formatElapsed(row.elapsedMs);
+    if (!row.action.isEmpty()) meta << row.action.simplified().left(45);
+    item.note = meta.join(QStringLiteral(" · "));
+    item.provider = row.id;      // agent id (for x cancel)
+    item.value = row.sessionId;  // child session id (for Enter open)
+    if (row.active) activeGroup.items.append(item);
+    else doneGroup.items.append(item);
+  }
+  pickerGroups_.clear();
+  if (!activeGroup.items.isEmpty()) pickerGroups_.append(activeGroup);
+  if (!doneGroup.items.isEmpty()) pickerGroups_.append(doneGroup);
+  if (pickerGroups_.isEmpty()) {
+    CliPickerItem empty;
+    empty.label = QStringLiteral("No subagents for this task yet");
+    empty.note = QStringLiteral("spawn_agent / task workers appear here");
+    pickerGroups_.append(CliPickerGroup{QStringLiteral("Subagents"), QString(), {empty}});
+  }
+  rebuildPickerFlat();
+}
+
 void CliTui::openPicker(PickerKind kind)
 {
   pickerKind_ = kind;
@@ -2118,6 +2359,7 @@ void CliTui::openPicker(PickerKind kind)
   case PickerKind::Effort: pickerGroups_ = cliEffortGroups(*app_); break;
   case PickerKind::Session: pickerGroups_ = cliSessionGroups(*app_); break;
   case PickerKind::Permissions: pickerGroups_ = cliPermissionGroups(*app_); break;
+  case PickerKind::Agents: refreshAgentsPicker(); break;
   }
   rebuildPickerFlat();
   pickerSelected_ = 0;
@@ -2151,6 +2393,10 @@ void CliTui::applyPickerSelection()
     closeOverlay();
     break;
   case PickerKind::Session:
+    if (!item->value.isEmpty()) (void)app_->openSession(item->value);
+    closeOverlay();
+    break;
+  case PickerKind::Agents:
     if (!item->value.isEmpty()) (void)app_->openSession(item->value);
     closeOverlay();
     break;
@@ -2230,6 +2476,17 @@ bool CliTui::handlePickerKey(const KeyEvent &event)
     return true;
   case Kind::Char:
     if (event.alt) return true;
+    if (pickerKind_ == PickerKind::Agents && pickerFilter_.isEmpty()
+        && event.text.compare(QStringLiteral("x"), Qt::CaseInsensitive) == 0
+        && !pickerFlat_.isEmpty()) {
+      const CliPickerItem *item = pickerFlat_.at(qBound(0, pickerSelected_, pickerFlat_.size() - 1));
+      if (!item->provider.isEmpty() && app_->cancelSubagent(item->provider)) {
+        toastUi(QStringLiteral("Cancelling subagent…"), false);
+        refreshAgentsPicker();
+        dirty_ = true;
+      }
+      return true;
+    }
     pickerFilter_ += event.text;
     pickerSelected_ = 0;
     rebuildPickerFlat();
@@ -2285,10 +2542,13 @@ bool CliTui::handleHelpKey(const KeyEvent &event)
 
 void CliTui::onStdinReady()
 {
-  const QByteArray chunk = cliReadStdin();
+  bool eof = false;
+  const QByteArray chunk = cliReadStdin(65536, &eof);
   if (chunk.isEmpty()) {
-    if (stdinNotifier_) stdinNotifier_->setEnabled(false);
-    if (!app_->isRunning()) finish(0);
+    if (eof) {
+      if (stdinNotifier_) stdinNotifier_->setEnabled(false);
+      if (!app_->isRunning() && !app_->isCompacting()) finish(0);
+    }
     return;
   }
   const QVector<KeyEvent> events = decoder_.feed(chunk);
@@ -2359,7 +2619,7 @@ void CliTui::handleKey(const KeyEvent &event)
       return;
     }
   }
-  if (event.kind == Kind::Ctrl && event.ctrl == 'c' && app_->isRunning()) {
+  if (event.kind == Kind::Ctrl && event.ctrl == 'c' && (app_->isRunning() || app_->isCompacting())) {
     app_->cancelActive();
     return;
   }
@@ -2795,8 +3055,9 @@ void CliTui::setSelectionMode(bool on)
 void CliTui::editorKey(const KeyEvent &event)
 {
   using Kind = KeyEvent::Kind;
+  const bool effectiveSideFocused = sideFocused_ && app_->btwOpen();
   const QStringList matches = slashMatches();
-  const bool menuOpen = !matches.isEmpty() && overlay_ == Overlay::None;
+  const bool menuOpen = !effectiveSideFocused && !matches.isEmpty() && overlay_ == Overlay::None;
   const auto trySubmit = [this, menuOpen, matches]() {
     if (menuOpen && editor_ != matches.at(qBound(0, slashSelected_, matches.size() - 1))) {
       editor_ = matches.at(qBound(0, slashSelected_, matches.size() - 1));
@@ -2896,26 +3157,42 @@ void CliTui::editorKey(const KeyEvent &event)
       editor_.remove(cursor_, next - cursor_);
       dirty_ = true;
     } else if (event.ctrl == 'v') {
-      // Clipboard image paste, mirroring the desktop composer: the image
-      // becomes an attachment and an [imageN] marker in the editor.
-      QByteArray bytes;
-      QString mime;
-      QString error;
-      if (readClipboardImage(&bytes, &mime, &error)) {
-        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-        const QString marker = QStringLiteral("[image%1]").arg(++pasteCounter_);
-        pastedImages_.append(QJsonObject{
-            {QStringLiteral("marker"), marker},
-            {QStringLiteral("attachment"),
-             QJsonObject{{QStringLiteral("name"), QStringLiteral("pasted-image-%1.png").arg(stamp)},
-                         {QStringLiteral("mime"), mime},
-                         {QStringLiteral("dataUrl"),
-                          QStringLiteral("data:%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()))}}}});
-        insertText(marker + QLatin1Char(' '));
-        toastUi(QStringLiteral("Image attached (%1)").arg(pasteCounter_), false);
-      } else {
-        toastUi(error.isEmpty() ? QStringLiteral("No image in the clipboard") : error, true);
-      }
+      // Clipboard image paste runs off the UI thread so a hung wl-paste/xclip
+      // owner cannot freeze the terminal event loop.
+      if (pasteInFlight_) return;
+      pasteInFlight_ = true;
+      QPointer<CliTui> self(this);
+      (void)QtConcurrent::run([self] {
+        QByteArray bytes;
+        QString mime;
+        QString error;
+        const bool ok = readClipboardImage(&bytes, &mime, &error);
+        QCoreApplication *app = QCoreApplication::instance();
+        if (!app) return;
+        QMetaObject::invokeMethod(
+            app,
+            [self, ok, bytes = std::move(bytes), mime = std::move(mime), error = std::move(error)] {
+              if (!self) return;
+              self->pasteInFlight_ = false;
+              if (self->finished_) return;
+              if (ok) {
+                const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+                const QString marker = QStringLiteral("[image%1]").arg(++self->pasteCounter_);
+                self->pastedImages_.append(QJsonObject{
+                    {QStringLiteral("marker"), marker},
+                    {QStringLiteral("attachment"),
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("pasted-image-%1.png").arg(stamp)},
+                                 {QStringLiteral("mime"), mime},
+                                 {QStringLiteral("dataUrl"),
+                                  QStringLiteral("data:%1;base64,%2").arg(mime, QString::fromLatin1(bytes.toBase64()))}}}});
+                self->insertText(marker + QLatin1Char(' '));
+                self->toastUi(QStringLiteral("Image attached (%1)").arg(self->pasteCounter_), false);
+              } else {
+                self->toastUi(error.isEmpty() ? QStringLiteral("No image in the clipboard") : error, true);
+              }
+            },
+            Qt::QueuedConnection);
+      });
     } else if (event.ctrl == 'r') {
       showReasoning_ = !showReasoning_;
       dirty_ = true;
@@ -3103,14 +3380,21 @@ void CliTui::editorKey(const KeyEvent &event)
     // and its turn are never touched by this.
     if (app_->btwOpen()) {
       app_->closeBtw();
+      sideBlockCache_.clear();
       focusComposer(false);
       setHoverTracking(false);
       return;
     }
-    if (app_->isRunning()) app_->cancelActive();
+    if (app_->isViewingSubagent()) {
+      (void)app_->returnToParentSession();
+      return;
+    }
+    if (app_->isRunning() || app_->isCompacting()) app_->cancelActive();
     else {
       editor_.clear();
       cursor_ = 0;
+      pastedImages_.clear();
+      pasteCounter_ = 0;
       dirty_ = true;
     }
     return;
@@ -3143,7 +3427,10 @@ void CliTui::submitEditor()
     for (const QJsonValue &value : pastedAttachments) attachments.append(value);
     return attachments;
   };
-  if (history_.isEmpty() || history_.last() != text) history_.append(text);
+  if (history_.isEmpty() || history_.last() != text) {
+    history_.append(text);
+    while (history_.size() > 200) history_.removeFirst();
+  }
   historyIndex_ = -1;
   historyDraft_.clear();
   editor_.clear();
@@ -3176,6 +3463,7 @@ void CliTui::submitEditor()
     if (command == QStringLiteral("/close") || command == QStringLiteral("/btwdone")) {
       if (app_->btwOpen()) {
         app_->closeBtw();
+        sideBlockCache_.clear();
         focusComposer(false);
         setHoverTracking(false);
         return;
@@ -3212,7 +3500,8 @@ void CliTui::dispatchOutcome(const SlashOutcome &outcome)
     openPicker(outcome.picker == SlashOutcome::Picker::Model ? PickerKind::Model
                  : outcome.picker == SlashOutcome::Picker::Effort ? PickerKind::Effort
                  : outcome.picker == SlashOutcome::Picker::Session ? PickerKind::Session
-                                                                     : PickerKind::Permissions);
+                 : outcome.picker == SlashOutcome::Picker::Agents ? PickerKind::Agents
+                                                                    : PickerKind::Permissions);
     return;
   }
   if (outcome.showHelp) {
@@ -3223,13 +3512,23 @@ void CliTui::dispatchOutcome(const SlashOutcome &outcome)
   }
   if (!outcome.payloadText.isEmpty()) {
     if (outcome.payloadText.startsWith(QChar(0x01))) {
-      // Manual LazyCoder token entry: suspend the TUI, read hidden on /dev/tty.
+      // Manual LazyCoder token entry: suspend the TUI (timers + alt screen +
+      // mouse capture) so the animation timer never paints over the prompt.
+      if (tick_) tick_->stop();
+      if (escapeTimer_) escapeTimer_->stop();
       if (stdinNotifier_) stdinNotifier_->setEnabled(false);
+      cliWriteStdout(QStringLiteral("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?7h\x1b[?25h\x1b[?1049l"));
       terminal_.leaveRaw();
       const std::optional<QString> token =
           cliPromptHiddenLine(QStringLiteral("Paste your LazyCoder token: "));
       terminal_.enterRaw();
+      cliWriteStdout(QStringLiteral("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1002h\x1b[?1006h\x1b[2J\x1b[H"));
+      if (app_->btwOpen() && overlay_ == Overlay::None) {
+        cliWriteStdout(QStringLiteral("\x1b[?1003h"));
+      }
+      prevFrame_.clear();
       if (stdinNotifier_) stdinNotifier_->setEnabled(true);
+      if (tick_) tick_->start();
       decoder_.reset();
       if (token && !token->trimmed().isEmpty()) (void)app_->completeSignInWithToken(*token);
       dirty_ = true;

@@ -330,6 +330,38 @@ private slots:
     QCOMPARE(ordered.first()->id, a);
     QCOMPARE(ordered.at(1)->id, b);
   }
+
+  void persistsChangesInSidecarAndDeletesOnRemove()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QString id;
+    {
+      ConversationStore store(dir.path());
+      id = store.create(QStringLiteral("Sidecar"), dir.path(), QStringLiteral("agent")).id;
+      store.addChange(id, QStringLiteral("hello.cpp"), QStringLiteral("old"), QStringLiteral("new"));
+      store.save();
+
+      QFile mainFile(dir.path() + QStringLiteral("/conversations.json"));
+      QVERIFY(mainFile.open(QIODevice::ReadOnly));
+      const QJsonObject sess = QJsonDocument::fromJson(mainFile.readAll())
+                                   .object().value(QStringLiteral("sessions")).toArray().first().toObject();
+      QVERIFY(sess.value(QStringLiteral("changesSidecar")).toBool());
+      QVERIFY(sess.value(QStringLiteral("changes")).toArray().isEmpty());
+      QVERIFY(QFileInfo::exists(dir.path() + QStringLiteral("/changes/") + id + QStringLiteral(".json")));
+    }
+    ConversationStore reloaded(dir.path());
+    const Session *session = reloaded.find(id);
+    QVERIFY(session);
+    QCOMPARE(session->changes.size(), 1);
+    QCOMPARE(session->changes.first().path, QStringLiteral("hello.cpp"));
+    QCOMPARE(session->changes.first().before, QStringLiteral("old"));
+    QCOMPARE(session->changes.first().after, QStringLiteral("new"));
+
+    reloaded.remove(id);
+    reloaded.save();
+    QVERIFY(!QFileInfo::exists(dir.path() + QStringLiteral("/changes/") + id + QStringLiteral(".json")));
+  }
 };
 
 QTEST_MAIN(TestStore)

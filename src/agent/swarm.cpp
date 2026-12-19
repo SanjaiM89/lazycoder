@@ -186,12 +186,14 @@ bool copyWorkspace(const QString &source, const QString &target)
       continue;
     }
     const QString destination = QDir(target).filePath(entry.fileName());
-    if (entry.isDir()) {
-      if (!copyWorkspace(entry.absoluteFilePath(), destination)) return false;
-    } else if (entry.isSymLink()) {
+    // Check isSymLink() BEFORE isDir(): symlink-to-directory reports both,
+    // so recursing first caused infinite loops on cyclic symlinks.
+    if (entry.isSymLink()) {
       const QString linkTarget = entry.symLinkTarget();
       if (QFile::exists(destination)) QFile::remove(destination);
       if (!QFile::link(linkTarget, destination)) return false;
+    } else if (entry.isDir()) {
+      if (!copyWorkspace(entry.absoluteFilePath(), destination)) return false;
     } else if (!QFile::copy(entry.absoluteFilePath(), destination)) {
       return false;
     }
@@ -475,22 +477,23 @@ WorkspaceMode workspaceModeFromString(const QString &value, bool *ok)
 TokenUsage tokenUsageFromJson(const QJsonObject &usage)
 {
   TokenUsage out;
-  out.input = jsonInt(usage, {QStringLiteral("input_tokens"), QStringLiteral("prompt_tokens"),
-                             QStringLiteral("input")});
-  out.output = jsonInt(usage, {QStringLiteral("output_tokens"), QStringLiteral("completion_tokens"),
-                              QStringLiteral("output")});
+  out.input = jsonInt(usage, {QStringLiteral("inputTokens"), QStringLiteral("input_tokens"),
+                              QStringLiteral("prompt_tokens"), QStringLiteral("input")});
+  out.output = jsonInt(usage, {QStringLiteral("outputTokens"), QStringLiteral("output_tokens"),
+                               QStringLiteral("completion_tokens"), QStringLiteral("output")});
   if (out.input == 0 && out.output == 0) {
     const QJsonObject tokens = usage.value(QStringLiteral("tokens")).toObject();
     if (!tokens.isEmpty()) {
       out = tokenUsageFromJson(tokens);
-      out.costUsd = usage.value(QStringLiteral("cost_usd")).toDouble(
-          usage.value(QStringLiteral("costUsd")).toDouble());
+      out.costUsd = usage.value(QStringLiteral("costUsd")).toDouble(
+          usage.value(QStringLiteral("cost_usd")).toDouble());
       return out;
     }
-    out.output = jsonInt(usage, {QStringLiteral("total_tokens"), QStringLiteral("total")});
+    out.output = jsonInt(usage, {QStringLiteral("totalTokens"), QStringLiteral("total_tokens"),
+                                 QStringLiteral("total")});
   }
-  out.costUsd = usage.value(QStringLiteral("cost_usd")).toDouble(
-      usage.value(QStringLiteral("costUsd")).toDouble(usage.value(QStringLiteral("cost")).toDouble()));
+  out.costUsd = usage.value(QStringLiteral("costUsd")).toDouble(
+      usage.value(QStringLiteral("cost_usd")).toDouble(usage.value(QStringLiteral("cost")).toDouble()));
   return out;
 }
 
@@ -1413,10 +1416,10 @@ void SwarmManager::pump(const QString &swarmId)
   // A provider retry in any worker holds back new starts so a fan-out does
   // not multiply the same 429. Running workers keep their own backoff.
   if (!queues_.value(swarmId).isEmpty() && rateLimitDelayMs() > 0) {
-    if (!ratePumpScheduled_) {
-      ratePumpScheduled_ = true;
+    if (!ratePumpScheduled_.contains(swarmId)) {
+      ratePumpScheduled_.insert(swarmId);
       QTimer::singleShot(rateLimitDelayMs(), this, [this, swarmId] {
-        ratePumpScheduled_ = false;
+        ratePumpScheduled_.remove(swarmId);
         pump(swarmId);
       });
     }
@@ -1429,8 +1432,8 @@ void SwarmManager::pump(const QString &swarmId)
     if (it == agents_.end() || it->state != AgentState::Queued) continue;
     if (usageBySwarm_.value(swarmId).total() >= lim.totalTokenBudget) {
       // Budget is exhausted: settle everything still queued without starting.
-      if (!budgetWarned_) {
-        budgetWarned_ = true;
+      if (!budgetWarned_.contains(swarmId)) {
+        budgetWarned_.insert(swarmId);
         emit budgetWarning(QStringLiteral("Swarm token budget reached (%1 tokens); queued workers were cancelled.")
                                .arg(lim.totalTokenBudget));
       }
@@ -1669,8 +1672,8 @@ void SwarmManager::noteUsage(const QString &agentId, const QJsonObject &usage)
   }
   const SwarmLimits lim = limits();
   if (usageBySwarm_.value(swarmId).total() > lim.totalTokenBudget) {
-    if (!budgetWarned_) {
-      budgetWarned_ = true;
+    if (!budgetWarned_.contains(swarmId)) {
+      budgetWarned_.insert(swarmId);
       emit budgetWarning(QStringLiteral("Swarm token budget exceeded (%1/%2 tokens); workers were cancelled.")
                              .arg(usageBySwarm_.value(swarmId).total())
                              .arg(lim.totalTokenBudget));
@@ -1901,9 +1904,21 @@ void SwarmManager::persistAgent(const AgentRecord &record, const AgentResult &re
     transcript.commit();
   }
 
+  const int summaryCap = limits().summaryCap;
   QJsonArray agents;
   for (const AgentRecord &other : agents_) {
     if (other.swarmId != record.swarmId) continue;
+    QString summary;
+    if (other.id == record.id) {
+      summary = result.summary;
+    } else {
+      summary = truncateResult(readSummary(other), summaryCap);
+      if (summary.isEmpty() && (other.state == AgentState::Cancelled
+                                || other.state == AgentState::TimedOut
+                                || other.state == AgentState::Failed)) {
+        summary = QStringLiteral("(worker produced no result)");
+      }
+    }
     agents.append(QJsonObject{
         {QStringLiteral("id"), other.id},
         {QStringLiteral("sessionId"), other.sessionId},
@@ -1911,7 +1926,7 @@ void SwarmManager::persistAgent(const AgentRecord &record, const AgentResult &re
         {QStringLiteral("label"), other.label},
         {QStringLiteral("state"), agentStateName(other.state)},
         {QStringLiteral("error"), other.error},
-        {QStringLiteral("summary"), makeResult(other).summary},
+        {QStringLiteral("summary"), summary},
         {QStringLiteral("partial"), other.partial},
         {QStringLiteral("workspace"), other.workspace},
         {QStringLiteral("workspaceMode"), workspaceModeName(other.workspaceMode)},

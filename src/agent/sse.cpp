@@ -14,10 +14,11 @@ QVector<SseEvent> SseParser::feed(const QByteArray &chunk)
     return events;
   }
 
-  int newline = buffer_.indexOf('\n');
+  int offset = 0;
+  int newline = buffer_.indexOf('\n', offset);
   while (newline >= 0) {
-    QByteArray raw = buffer_.left(newline);
-    buffer_.remove(0, newline + 1);
+    QByteArray raw = buffer_.mid(offset, newline - offset);
+    offset = newline + 1;
     if (raw.endsWith('\r')) raw.chop(1);
 
     const QString line = QString::fromUtf8(raw);
@@ -34,8 +35,9 @@ QVector<SseEvent> SseParser::feed(const QByteArray &chunk)
       else if (field == QStringLiteral("data")) dataLines_.append(value);
       // id / retry are not needed by the chat streams.
     }
-    newline = buffer_.indexOf('\n');
+    newline = buffer_.indexOf('\n', offset);
   }
+  if (offset > 0) buffer_.remove(0, offset);
   return events;
 }
 

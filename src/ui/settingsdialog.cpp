@@ -4,6 +4,7 @@
 
 #include <QShowEvent>
 
+#include "core/logger.h"
 #include "core/paths.h"
 #include "core/theme.h"
 #include "ui/glassbutton.h"
@@ -1098,16 +1099,16 @@ QWidget *SettingsDialog::buildModelsPage()
       {QStringLiteral("cli"), QStringLiteral("terminal"), QStringLiteral("External CLI"),
        QStringLiteral("Run a custom agent command template in the project")},
   };
-  QHash<QString, EngineCardButton *> cardButtons;
+  auto cardButtons = std::make_shared<QHash<QString, EngineCardButton *>>();
   for (int i = 0; i < engineCards.size(); ++i) {
     const EngineCard &card = engineCards[i];
     auto *button = new EngineCardButton(card.icon, card.title, card.desc, engineGrid);
     button->cardActive = activeEngine_ == card.id;
-    cardButtons.insert(card.id, button);
+    cardButtons->insert(card.id, button);
     engineLayout->addWidget(button, i / 2, i % 2);
-    connect(button, &QAbstractButton::clicked, this, [this, card, &cardButtons] {
+    connect(button, &QAbstractButton::clicked, this, [this, card, cardButtons] {
       activeEngine_ = card.id;
-      for (auto it = cardButtons.constBegin(); it != cardButtons.constEnd(); ++it) {
+      for (auto it = cardButtons->constBegin(); it != cardButtons->constEnd(); ++it) {
         it.value()->cardActive = it.key() == card.id;
         it.value()->update();
       }
@@ -1817,6 +1818,29 @@ QWidget *SettingsDialog::buildMcpPage()
   styleField(mcp_);
   mcp_->setPlainText(QString::fromUtf8(QJsonDocument(draft_.mcpServers).toJson(QJsonDocument::Indented)));
   layout->addWidget(mcp_);
+  auto *mcpError = new QLabel(page);
+  mcpError->setWordWrap(true);
+  mcpError->setFont(uiFont(10));
+  QPalette errorPalette = mcpError->palette();
+  errorPalette.setColor(QPalette::WindowText, theme().danger);
+  mcpError->setPalette(errorPalette);
+  mcpError->setVisible(false);
+  layout->addWidget(mcpError);
+  connect(mcp_, &QTextEdit::textChanged, mcpError, [this, mcpError] {
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(mcp_->toPlainText().toUtf8(), &parseError);
+    if (parseError.error != QJsonParseError::NoError) {
+      mcpError->setText(QStringLiteral("Invalid JSON (offset %1): %2 — changes will not be saved until fixed.")
+                            .arg(parseError.offset)
+                            .arg(parseError.errorString()));
+      mcpError->setVisible(true);
+    } else if (!doc.isObject()) {
+      mcpError->setText(QStringLiteral("Expected a top-level JSON object — changes will not be saved until fixed."));
+      mcpError->setVisible(true);
+    } else {
+      mcpError->setVisible(false);
+    }
+  });
   layout->addStretch(1);
   return page;
 }
@@ -2419,8 +2443,16 @@ void SettingsDialog::applyTo(AppSettings *settings) const
     settings->recentModels = recent;
   }
   if (mcp_) {
-    const QJsonDocument document = QJsonDocument::fromJson(mcp_->toPlainText().toUtf8());
-    if (document.isObject()) settings->mcpServers = document.object();
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(mcp_->toPlainText().toUtf8(), &parseError);
+    if (parseError.error == QJsonParseError::NoError && document.isObject()) {
+      settings->mcpServers = document.object();
+    } else {
+      logWarn(QStringLiteral("settings: ignoring invalid MCP servers JSON: %1")
+                  .arg(parseError.error != QJsonParseError::NoError
+                           ? parseError.errorString()
+                           : QStringLiteral("expected a top-level JSON object")));
+    }
   }
 }
 
