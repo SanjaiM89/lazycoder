@@ -186,8 +186,8 @@ jobs:
           path: LazyCoder-*-windows-x64-setup.exe
 
   publish:
-    needs: [version, linux, windows]
-    if: vars.ENABLE_HOST_PUBLISH == 'true'
+    needs: [version, linux, windows, github-release]
+    if: always() && !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped') && vars.ENABLE_HOST_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
