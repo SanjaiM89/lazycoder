@@ -114,26 +114,50 @@ ContextResult buildContext(const QVector<Message> &messages, const ContextOption
   return result;
 }
 
-int estimateContextTokens(const QVector<Message> &messages)
+qint64 promptTokensOf(const QJsonObject &usage)
 {
-  // The provider's own usage for the last turn is exact when present.
-  for (int i = messages.size() - 1; i >= 0; --i) {
-    const QJsonObject usage = messages[i].usage;
-    if (usage.isEmpty()) continue;
-    // Clamp in the double domain before casting: provider usage is
-    // external JSON, and 1e30 → qint64/int is UB / wraps negative.
-    const auto clamped = [](const QJsonValue &value) {
-      return qint64(qBound(0.0, value.toDouble(), 9e15));
-    };
-    const qint64 prompt = clamped(usage.value(QStringLiteral("inputTokens")))
-        + clamped(usage.value(QStringLiteral("cacheReadTokens")))
-        + clamped(usage.value(QStringLiteral("cacheWriteTokens")));
-    if (prompt > 0) {
-      const double totalD = qBound(0.0, double(prompt) + usage.value(QStringLiteral("outputTokens")).toDouble(),
-                                   double(INT_MAX));
-      return int(totalD);
-    }
+  // Clamp in the double domain before casting: provider usage is external
+  // JSON, and 1e30 → qint64/int is UB / wraps negative.
+  const auto clamped = [](const QJsonValue &value) {
+    return qint64(qBound(0.0, value.toDouble(), 9e15));
+  };
+  const qint64 input = clamped(usage.value(QStringLiteral("inputTokens")));
+  const qint64 output = clamped(usage.value(QStringLiteral("outputTokens")));
+  const qint64 cacheRead = clamped(usage.value(QStringLiteral("cacheReadTokens")));
+  const qint64 cacheWrite = clamped(usage.value(QStringLiteral("cacheWriteTokens")));
+  const qint64 total = clamped(usage.value(QStringLiteral("totalTokens")));
+  qint64 prompt = input + cacheRead + cacheWrite;
+  // OpenAI-style accounting: total = prompt + completion and the cached
+  // count is a subset of prompt_tokens - adding it again inflates.
+  if (total > 0 && total == input + output && cacheRead > 0 && cacheRead <= input) {
+    prompt = input;
   }
+  return qMax<qint64>(0, prompt);
+}
+
+int contextPromptTokens(const QVector<Message> &messages, int contextLimit)
+{
+  // Only numbers that are actually accurate: a per-request prompt recorded
+  // by the engine, or a stored provider prompt that fits the model window.
+  // 0 means unknown - the caller shows nothing instead of an approximation.
+  for (int i = messages.size() - 1; i >= 0; --i) {
+    const Message &message = messages[i];
+    const qint64 exact = qint64(message.extra.value(QStringLiteral("contextTokens")).toDouble());
+    if (exact > 0) return int(qBound<qint64>(0, exact, qint64(INT_MAX)));
+    if (message.usage.isEmpty()) continue;
+    const qint64 prompt = promptTokensOf(message.usage);
+    if (prompt <= 0) continue;
+    // Merged/cumulative counters can exceed the window; skip those entries.
+    if (contextLimit > 0 && prompt > contextLimit) continue;
+    return int(qBound<qint64>(0, prompt, qint64(INT_MAX)));
+  }
+  return 0;
+}
+
+int estimateContextTokens(const QVector<Message> &messages, int contextLimit)
+{
+  // Character estimate over everything the request carries: the fallback,
+  // and the sanity floor for provider counters (see below).
   qint64 chars = 0;
   for (const Message &message : messages) {
     chars += message.content.size();
@@ -142,7 +166,28 @@ int estimateContextTokens(const QVector<Message> &messages)
       chars += QJsonDocument(call.input).toJson(QJsonDocument::Compact).size();
     }
   }
-  return int(chars / 4);
+  const qint64 charTokens = chars / 4;
+
+  // The provider's own usage for the last turn is exact when present - but
+  // engines merge usage across every step of a turn (and some proxies report
+  // session-cumulative cache counters), so a stored value can be far larger
+  // than any real prompt. A prompt can never exceed the model window: when it
+  // does, the counter is bogus and the character estimate is the better
+  // number (trusting it made auto-compaction fire on every single turn).
+  for (int i = messages.size() - 1; i >= 0; --i) {
+    const Message &message = messages[i];
+    // An engine-recorded per-request prompt is exact - prefer it.
+    const qint64 exact = qint64(message.extra.value(QStringLiteral("contextTokens")).toDouble());
+    if (exact > 0) return int(qBound<qint64>(0, exact, qint64(INT_MAX)));
+    if (message.usage.isEmpty()) continue;
+    const qint64 prompt = promptTokensOf(message.usage);
+    if (prompt <= 0) continue;
+    const qint64 output = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+    const qint64 estimate = prompt + qMax<qint64>(0, output);
+    if (contextLimit > 0 && estimate > contextLimit) break; // impossible prompt
+    return int(qBound<qint64>(0, estimate, qint64(INT_MAX)));
+  }
+  return int(qMin<qint64>(charTokens, INT_MAX));
 }
 
 int autoCompactThresholdTokens(int contextLimit)
@@ -159,7 +204,7 @@ int autoCompactThresholdTokens(int contextLimit)
 bool shouldAutoCompact(const QVector<Message> &messages, int contextLimit)
 {
   if (messages.size() <= 1) return false;
-  return estimateContextTokens(messages) >= autoCompactThresholdTokens(contextLimit);
+  return estimateContextTokens(messages, contextLimit) >= autoCompactThresholdTokens(contextLimit);
 }
 
 int compactionCutIndex(const QVector<Message> &messages)

@@ -42,6 +42,19 @@ namespace {
 
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
+// A row expanded by the reader must not keep the transcript pinned to the
+// bottom: the range change from the growing body would otherwise scroll far
+// past the row that was clicked.
+void holdScrollAnchor(QWidget *from)
+{
+  for (QWidget *ancestor = from->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+    if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
+      threadView->holdScrollPosition();
+      return;
+    }
+  }
+}
+
 QString formatDuration(qint64 milliseconds)
 {
   const qint64 total = (qMax<qint64>(0, milliseconds) + 500) / 1000;
@@ -474,6 +487,7 @@ QVector<MsgStep> thinkingStepsOf(const QVector<MsgPart> &parts,
   int reasoningIndex = 0;
   int noteIndex = 0;
   int retryIndex = 0;
+  QSet<QString> seenToolIds; // one row per call even if the part was replayed
   const auto flushReasoning = [&](bool streaming) {
     if (reasoning.trimmed().isEmpty()) { reasoning.clear(); return; }
     MsgStep step;
@@ -508,6 +522,8 @@ QVector<MsgStep> thinkingStepsOf(const QVector<MsgPart> &parts,
     flushReasoning(false);
     flushNote();
     if (part.type == QStringLiteral("tool")) {
+      if (seenToolIds.contains(part.id)) continue;
+      seenToolIds.insert(part.id);
       const auto it = toolsById.constFind(part.id);
       if (it == toolsById.constEnd()) continue;
       MsgStep step;
@@ -583,6 +599,7 @@ QVector<MsgBlock> messageBlocksOf(const Message &message)
   };
 
   if (!message.parts.isEmpty()) {
+    QSet<QString> seenToolIds; // a replayed tool part must not duplicate its row
     for (const MsgPart &part : parseMsgParts(message.parts)) {
       if (part.type == QStringLiteral("text")) {
         if (!blocks.isEmpty() && blocks.last().type == QStringLiteral("text")) blocks.last().text += part.text;
@@ -608,6 +625,8 @@ QVector<MsgBlock> messageBlocksOf(const Message &message)
         block.delayMs = part.delayMs;
         blocks.append(block);
       } else if (part.type == QStringLiteral("tool")) {
+        if (seenToolIds.contains(part.id)) continue;
+        seenToolIds.insert(part.id);
         const auto it = toolsById.constFind(part.id);
         ToolCall tool = it != toolsById.constEnd() ? it.value() : ToolCall();
         if (it == toolsById.constEnd()) {
@@ -1388,6 +1407,7 @@ private:
   void togglePanels()
   {
     if (!diffSection_ && !detailsBody_) return;
+    holdScrollAnchor(this);
     const bool anyClosed = (diffSection_ && (!diffBody_ || diffBody_->isHidden()))
         || (detailsBody_ && detailsBody_->isHidden());
     const bool next = anyClosed;
@@ -1476,6 +1496,7 @@ protected:
     }
     if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
       if (text_.trimmed().isEmpty()) return true;
+      holdScrollAnchor(this);
       open_ = !open_;
       body_->setVisible(open_);
       chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
@@ -1630,6 +1651,7 @@ protected:
       label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
     }
     if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
+      holdScrollAnchor(this);
       open_ = !open_;
       body_->setVisible(open_);
       chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
@@ -2849,6 +2871,10 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
 
 void ThreadView::beginAssistant(const QString &requestId, const QString &)
 {
+  // Idempotent per request: a replayed assistantStarted (resume, engine
+  // restart, duplicated signal) must not create a second live bubble - the
+  // first would be orphaned in the layout with its spinner still running.
+  if (live_.contains(requestId)) return;
   auto *view = new AssistantMessage(content_);
   view->onCopy = [this](const QString &text) { emit copyRequested(text); };
   view->onRetry = [this] { emit retryRequested(); };
@@ -2867,6 +2893,11 @@ void ThreadView::beginAssistant(const QString &requestId, const QString &)
 ThreadView::AssistantMessage *ThreadView::liveMessage(const QString &requestId)
 {
   return live_.value(requestId, nullptr);
+}
+
+bool ThreadView::hasLiveAssistant(const QString &requestId) const
+{
+  return live_.contains(requestId);
 }
 
 void ThreadView::appendText(const QString &requestId, const QString &delta)
@@ -2931,6 +2962,11 @@ void ThreadView::scrollToBottom()
   QTimer::singleShot(0, this, [this] {
     scroll_->verticalScrollBar()->setValue(scroll_->verticalScrollBar()->maximum());
   });
+}
+
+void ThreadView::holdScrollPosition()
+{
+  stickToBottom_ = false;
 }
 
 } // namespace lazycoder
