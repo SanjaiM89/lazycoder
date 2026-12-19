@@ -51,8 +51,11 @@ struct UpdateManifest {
   bool isValid() const { return !version.isEmpty(); }
 };
 
+// `preferredFormat` (e.g. "appimage" when running from one, "deb" for a
+// system-installed build) is tried before the default deb > appimage > rpm >
+// tar.gz order, so the updater installs the artifact matching this install.
 UpdateFile selectUpdateFile(const UpdateManifest &manifest, const QString &platform,
-                            const QString &arch);
+                            const QString &arch, const QString &preferredFormat = {});
 
 struct UpdateDecision {
   bool available = false;

@@ -34,6 +34,11 @@ public:
   void install(const QString &packagePath);
   void abort();
 
+  // How this build is installed: "appimage" when running from an AppImage
+  // (the image is replaced in place - no desktop installer), "deb" for a
+  // system-installed build, empty for an unpackaged dev build.
+  static QString preferredUpdateFormat();
+
 signals:
   void checked(const UpdateManifest &manifest);
   void checkFailed(const QString &message);
