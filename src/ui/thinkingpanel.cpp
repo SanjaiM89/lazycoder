@@ -6,6 +6,7 @@
 #include "ui/markdown.h"
 #include "ui/widgets.h"
 
+#include <QDateTime>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
@@ -51,12 +52,17 @@ ToolMeta toolMetaFor(const QString &name)
   static const QHash<QString, ToolMeta> meta{
       {S("list_files"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
       {S("list_directory"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
+      {S("list"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
+      {S("ls"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
       {S("search_files"), {S("search"), S("Searching code"), S("Searched code"), S("Searching for {t}"), S("Searched for {t}"), S("search")}},
       {S("read_file"), {S("eye"), S("Reading file"), S("Read file"), S("Reading {t}"), S("Read {t}"), S("read")}},
       {S("read"), {S("eye"), S("Reading file"), S("Read file"), S("Reading {t}"), S("Read {t}"), S("read")}},
       {S("write_file"), {S("edit"), S("Writing file"), S("Wrote file"), S("Writing {t}"), S("Wrote {t}"), S("write")}},
+      {S("write_to_file"), {S("edit"), S("Writing file"), S("Wrote file"), S("Writing {t}"), S("Wrote {t}"), S("write")}},
       {S("write"), {S("edit"), S("Writing file"), S("Wrote file"), S("Writing {t}"), S("Wrote {t}"), S("write")}},
       {S("edit_file"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
+      {S("replace_file_content"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
+      {S("multi_replace_file_content"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
       {S("edit"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
       {S("multiedit"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
       {S("patch"), {S("edit"), S("Patching file"), S("Patched file"), S("Patching {t}"), S("Patched {t}"), S("patch")}},
@@ -67,16 +73,31 @@ ToolMeta toolMetaFor(const QString &name)
       {S("run_command"), {S("terminal"), S("Running command"), S("Ran command"), {}, {}, S("run")}},
       {S("shell"), {S("terminal"), S("Running command"), S("Ran command"), {}, {}, S("run")}},
       {S("bash"), {S("terminal"), S("Running command"), S("Ran command"), {}, {}, S("run")}},
+      {S("background_process"), {S("terminal"), S("Managing process"), S("Managed process"), S("Managing {t}"), S("Managed {t}"), S("run")}},
       {S("webfetch"), {S("globe"), S("Fetching page"), S("Fetched page"), S("Fetching {t}"), S("Fetched {t}"), S("fetch")}},
+      {S("web_fetch"), {S("globe"), S("Fetching page"), S("Fetched page"), S("Fetching {t}"), S("Fetched {t}"), S("fetch")}},
       {S("web_search"), {S("globe"), S("Searching the web"), S("Searched the web"), S("Searching the web for {t}"), S("Searched the web for {t}"), S("search")}},
-      {S("task"), {S("bot"), S("Running subagent"), S("Ran subagent"), {}, {}, S("run")}},
-      {S("spawn_agent"), {S("bot"), S("Spawning subagent"), S("Spawned subagent"), {}, {}, S("run")}},
-      {S("wait_agents"), {S("bot"), S("Waiting for subagents"), S("Waited for subagents"), {}, {}, S("wait")}},
+      {S("websearch"), {S("globe"), S("Searching the web"), S("Searched the web"), S("Searching the web for {t}"), S("Searched the web for {t}"), S("search")}},
+      {S("task"), {S("bot"), S("Running subagent"), S("Ran subagent"), S("Subagent: {t}"), S("Subagent: {t}"), S("run")}},
+      {S("subagent"), {S("bot"), S("Running subagent"), S("Ran subagent"), S("Subagent: {t}"), S("Subagent: {t}"), S("run")}},
+      {S("spawn_agent"), {S("bot"), S("Spawning subagent"), S("Spawned subagent"), S("Subagent: {t}"), S("Subagent: {t}"), S("run")}},
+      {S("wait_agents"), {S("bot"), S("Waiting on subagents"), S("Waited on subagents"), {}, {}, S("wait")}},
       {S("list_agents"), {S("bot"), S("Listing subagents"), S("Listed subagents"), {}, {}, S("list")}},
-      {S("cancel_agent"), {S("bot"), S("Cancelling subagent"), S("Cancelled subagent"), {}, {}, S("cancel")}},
+      {S("cancel_agent"), {S("bot"), S("Stopping subagent"), S("Stopped subagent"), S("Stopping {t}"), S("Stopped {t}"), S("cancel")}},
       {S("swarm_board"), {S("list"), S("Updating swarm board"), S("Updated swarm board"), {}, {}, S("update")}},
-      {S("message_agent"), {S("message"), S("Messaging worker"), S("Messaged worker"), {}, {}, S("send")}},
-      {S("review_agent"), {S("bot"), S("Reviewing worker"), S("Reviewed worker"), {}, {}, S("review")}},
+      {S("message_agent"), {S("message"), S("Messaging worker"), S("Messaged worker"), S("Messaging {t}"), S("Messaged {t}"), S("send")}},
+      {S("review_agent"), {S("bot"), S("Reviewing worker"), S("Reviewed worker"), S("Reviewing {t}"), S("Reviewed {t}"), S("review")}},
+      {S("todo_write"), {S("list"), S("Updating tasks"), S("Updated tasks"), {}, {}, S("update")}},
+      {S("todowrite"), {S("list"), S("Updating tasks"), S("Updated tasks"), {}, {}, S("update")}},
+      {S("question"), {S("message"), S("Asking question"), S("Asked question"), {}, {}, S("ask")}},
+      {S("AskUserQuestion"), {S("message"), S("Asking question"), S("Asked question"), {}, {}, S("ask")}},
+      {S("exit_plan"), {S("target"), S("Proposing plan"), S("Proposed plan"), {}, {}, S("plan")}},
+      {S("skill"), {S("zap"), S("Loading skill"), S("Loaded skill"), S("Loading {t}"), S("Loaded {t}"), S("load")}},
+      {S("memory_recall"), {S("brain"), S("Recalling memory"), S("Recalled memory"), S("Recalling {t}"), S("Recalled {t}"), S("recall")}},
+      {S("memory_save"), {S("brain"), S("Saving memory"), S("Saved memory"), S("Saving {t}"), S("Saved {t}"), S("save")}},
+      {S("schedule_wakeup"), {S("clock"), S("Scheduling wakeup"), S("Scheduled wakeup"), {}, {}, S("schedule")}},
+      {S("cancel_wakeup"), {S("clock"), S("Cancelling wakeup"), S("Cancelled wakeup"), {}, {}, S("cancel")}},
+      {S("get_goal"), {S("target"), S("Checking goal"), S("Checked goal"), {}, {}, S("check")}},
       {S("set_goal"), {S("target"), S("Setting goal"), S("Set goal"), {}, {}, S("set")}},
       {S("create_goal"), {S("target"), S("Setting goal"), S("Set goal"), {}, {}, S("set")}},
       {S("update_goal"), {S("target"), S("Updating goal"), S("Updated goal"), {}, {}, S("update")}},
@@ -146,26 +167,35 @@ QString commandPromptText(const ToolCall &call)
 
 QString toolBodyText(const ToolCall &call)
 {
-  const QString path = call.input.value(QStringLiteral("path")).toString();
-  if (call.name == QStringLiteral("edit_file")) {
-    QStringList lines;
-    lines << QStringLiteral("@@ %1 @@").arg(path);
-    for (const QString &line : call.input.value(QStringLiteral("old_string")).toString().split(QLatin1Char('\n'))) {
-      lines << QLatin1Char('-') + line;
+  QString path = call.input.value(QStringLiteral("path")).toString();
+  if (path.isEmpty()) path = call.input.value(QStringLiteral("filePath")).toString();
+  if (path.isEmpty()) path = call.input.value(QStringLiteral("file_path")).toString();
+  if (call.name == QStringLiteral("edit_file") || call.name == QStringLiteral("edit")
+      || call.name == QStringLiteral("replace_file_content")) {
+    const QString oldText = call.input.value(QStringLiteral("old_string")).toString(
+        call.input.value(QStringLiteral("oldString")).toString(
+            call.input.value(QStringLiteral("oldText")).toString()));
+    const QString newText = call.input.value(QStringLiteral("new_string")).toString(
+        call.input.value(QStringLiteral("newString")).toString(
+            call.input.value(QStringLiteral("newText")).toString()));
+    if (!oldText.isEmpty() || !newText.isEmpty()) {
+      QStringList lines;
+      lines << QStringLiteral("@@ %1 @@").arg(path);
+      for (const QString &line : oldText.split(QLatin1Char('\n'))) lines << QLatin1Char('-') + line;
+      for (const QString &line : newText.split(QLatin1Char('\n'))) lines << QLatin1Char('+') + line;
+      return lines.join(QLatin1Char('\n'));
     }
-    for (const QString &line : call.input.value(QStringLiteral("new_string")).toString().split(QLatin1Char('\n'))) {
-      lines << QLatin1Char('+') + line;
-    }
-    return lines.join(QLatin1Char('\n'));
   }
-  if (call.name == QStringLiteral("write_file")) {
-    QStringList lines;
-    lines << QStringLiteral("@@ %1 @@").arg(path);
-    for (const QString &line : call.input.value(QStringLiteral("content")).toString().split(QLatin1Char('\n'))) {
-      lines << QLatin1Char('+') + line;
+  if (call.name == QStringLiteral("write_file") || call.name == QStringLiteral("write")
+      || call.name == QStringLiteral("write_to_file")) {
+    const QString content = call.input.value(QStringLiteral("content")).toString();
+    if (!content.isEmpty()) {
+      QStringList lines;
+      lines << QStringLiteral("@@ %1 @@").arg(path);
+      for (const QString &line : content.split(QLatin1Char('\n'))) lines << QLatin1Char('+') + line;
+      if (lines.size() > 400) lines = lines.mid(0, 400) + QStringList{QStringLiteral("…")};
+      return lines.join(QLatin1Char('\n'));
     }
-    if (lines.size() > 400) lines = lines.mid(0, 400) + QStringList{QStringLiteral("…")};
-    return lines.join(QLatin1Char('\n'));
   }
   if (shellToolNames().contains(call.name)) {
     // The command itself is rendered as the terminal panel's prompt line;
@@ -300,11 +330,11 @@ public:
       chevTimer_->setInterval(16);
       connect(chevTimer_, &QTimer::timeout, this, [this] {
         const int step = 8; // ~200ms sweep, like T3's duration-200
-        chevAngle_ += (chevTarget_ > chevAngle_) ? step : -step;
-        if ((chevTarget_ >= chevAngle_) == (chevTarget_ >= chevAngle_ - step)
-            || qAbs(chevTarget_ - chevAngle_) < step) {
+        if (qAbs(chevTarget_ - chevAngle_) <= step) {
           chevAngle_ = chevTarget_;
           chevTimer_->stop();
+        } else {
+          chevAngle_ += (chevTarget_ > chevAngle_) ? step : -step;
         }
         update();
       });
@@ -498,7 +528,8 @@ QString toolKindIcon(const QString &name)
 // pattern/objective/tabId/title, whitespace-collapsed.
 QString toolArgumentText(const QJsonObject &input)
 {
-  for (const char *key : {"url", "query", "path", "filePath", "command", "pattern", "objective", "tabId", "title"}) {
+  for (const char *key : {"url", "query", "path", "filePath", "file_path", "file", "command",
+                          "pattern", "label", "description", "role", "objective", "tabId", "title"}) {
     const QString value = input.value(QLatin1String(key)).toString();
     if (!value.isEmpty()) return QString(value).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).left(140);
   }
@@ -562,17 +593,21 @@ QString labelTarget(const ToolCall &call)
   switch (toolActionKind(call.name)) {
     case ToolAction::Read:
     case ToolAction::Edit:
-      return firstPresent(call.input, {"path", "filePath"});
+      return firstPresent(call.input, {"path", "filePath", "file_path", "file"});
     case ToolAction::CodeSearch:
-      return firstPresent(call.input, {"pattern", "query", "path"});
+      return firstPresent(call.input, {"pattern", "query", "path", "filePath", "file_path"});
     case ToolAction::WebSearch:
-      return call.name == QStringLiteral("webfetch")
+      return (call.name == QStringLiteral("webfetch") || call.name == QStringLiteral("web_fetch"))
           ? firstPresent(call.input, {"url"})
           : firstPresent(call.input, {"query"});
     case ToolAction::Browser:
       return firstPresent(call.input, {"url", "title", "tabId"});
+    case ToolAction::Subagent: {
+      const QString desc = call.extra.value(QStringLiteral("subagentDescription")).toString();
+      if (!desc.isEmpty()) return desc.left(80);
+      return firstPresent(call.input, {"label", "description", "role", "agent_id", "objective"});
+    }
     case ToolAction::Command:
-    case ToolAction::Subagent:
     case ToolAction::Other:
       break;
   }
@@ -585,20 +620,32 @@ QString labelTarget(const ToolCall &call)
 ToolAction toolActionKind(const QString &name)
 {
   if (name == QStringLiteral("read_file") || name == QStringLiteral("read")
-      || name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")) {
+      || name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")
+      || name == QStringLiteral("list") || name == QStringLiteral("ls")) {
     return ToolAction::Read;
   }
-  if (editToolNames().contains(name)) return ToolAction::Edit;
+  if (editToolNames().contains(name) || name == QStringLiteral("replace_file_content")
+      || name == QStringLiteral("multi_replace_file_content")
+      || name == QStringLiteral("write_to_file")) {
+    return ToolAction::Edit;
+  }
   if (shellToolNames().contains(name)) return ToolAction::Command;
   if (name == QStringLiteral("grep") || name == QStringLiteral("search_files")
       || name == QStringLiteral("glob") || name == QStringLiteral("glob_files")) {
     return ToolAction::CodeSearch;
   }
-  if (name == QStringLiteral("web_search") || name == QStringLiteral("webfetch")) {
+  if (name == QStringLiteral("web_search") || name == QStringLiteral("websearch")
+      || name == QStringLiteral("webfetch") || name == QStringLiteral("web_fetch")) {
     return ToolAction::WebSearch;
   }
   if (name.startsWith(QStringLiteral("preview_"))) return ToolAction::Browser;
-  if (name == QStringLiteral("task")) return ToolAction::Subagent;
+  if (name == QStringLiteral("task") || name == QStringLiteral("subagent")
+      || name == QStringLiteral("spawn_agent") || name == QStringLiteral("wait_agents")
+      || name == QStringLiteral("list_agents") || name == QStringLiteral("cancel_agent")
+      || name == QStringLiteral("review_agent") || name == QStringLiteral("swarm_board")
+      || name == QStringLiteral("message_agent")) {
+    return ToolAction::Subagent;
+  }
   return ToolAction::Other;
 }
 
@@ -642,7 +689,7 @@ int distinctFileCount(ToolAction action, const QVector<ToolCall> &entries)
   QSet<QString> files;
   int withoutFiles = 0;
   for (const ToolCall &entry : entries) {
-    const QString path = firstPresent(entry.input, {"path", "filePath"});
+    const QString path = firstPresent(entry.input, {"path", "filePath", "file_path", "file"});
     if (path.isEmpty()) {
       withoutFiles++;
     } else {
@@ -705,6 +752,9 @@ QString actionClause(ToolAction action, const QVector<ToolCall> &entries, bool p
           ? QStringLiteral("Using browser %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
           : QStringLiteral("Used browser %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"));
     case ToolAction::Subagent:
+      return presentTense
+          ? (count == 1 ? QStringLiteral("Running 1 subagent") : QStringLiteral("Running %1 subagents").arg(count))
+          : (count == 1 ? QStringLiteral("Ran 1 subagent") : QStringLiteral("Ran %1 subagents").arg(count));
     case ToolAction::Other:
       return presentTense
           ? (count == 1 ? QStringLiteral("Using 1 tool") : QStringLiteral("Using %1 tools").arg(count))
@@ -857,7 +907,7 @@ public:
   void setRunning(bool running)
   {
     running_ = running;
-    if (running && isVisible()) timer_.start();
+    if (running && isVisible() && uiAnimationsEnabled()) timer_.start();
     else timer_.stop();
     update();
   }
@@ -866,7 +916,7 @@ protected:
   void showEvent(QShowEvent *event) override
   {
     QWidget::showEvent(event);
-    if (running_) timer_.start();
+    if (running_ && uiAnimationsEnabled()) timer_.start();
   }
 
   void hideEvent(QHideEvent *event) override
@@ -1283,9 +1333,9 @@ public:
 
     head_ = new WorkLogHeadWidget(this);
     head_->onClick = [this] {
-      // Subagent rows open the child thread (T3) instead of expanding.
+      // Subagent / swarm spawn rows open the child thread (T3) instead of expanding.
       const QString subId = call_.extra.value(QStringLiteral("subagentSessionId")).toString();
-      if (call_.name == QStringLiteral("task") && !subId.isEmpty() && onOpenSubagent) {
+      if (toolActionKind(call_.name) == ToolAction::Subagent && !subId.isEmpty() && onOpenSubagent) {
         onOpenSubagent(subId);
         return;
       }
@@ -1446,12 +1496,22 @@ private:
           statusText = QStringLiteral("Failed");
           statusColor = t.danger;
         }
-        static const QRegularExpression exitRe(QStringLiteral("exit=(\\d+)"));
-        auto exitMatch = exitRe.globalMatch(call_.output);
-        QRegularExpressionMatch lastExit;
-        while (exitMatch.hasNext()) lastExit = exitMatch.next();
-        if (!termRunning && lastExit.hasMatch()) {
-          const int code = lastExit.captured(1).toInt();
+        bool hasExitCode = false;
+        int code = 0;
+        if (call_.extra.contains(QStringLiteral("exitCode"))) {
+          code = call_.extra.value(QStringLiteral("exitCode")).toInt();
+          hasExitCode = true;
+        } else {
+          static const QRegularExpression exitRe(QStringLiteral("(?:\\[exit\\s+|exit=)(\\d+)"));
+          auto exitMatch = exitRe.globalMatch(call_.output);
+          QRegularExpressionMatch lastExit;
+          while (exitMatch.hasNext()) lastExit = exitMatch.next();
+          if (lastExit.hasMatch()) {
+            code = lastExit.captured(1).toInt();
+            hasExitCode = true;
+          }
+        }
+        if (!termRunning && hasExitCode) {
           statusText = QStringLiteral("Exit %1").arg(code);
           statusColor = code == 0 ? t.success : t.danger;
           terminalPanel_->accent = statusColor;
@@ -1638,15 +1698,19 @@ void ThinkingPanel::setRunning(bool running)
   }
   orb_->setRunning(running);
   if (!timer_) return;
-  if (running) timer_->start();
-  else timer_->stop();
+  if (running) {
+    if (startedMs_ <= 0) startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
+    timer_->start();
+  } else {
+    timer_->stop();
+  }
 }
 
 void ThinkingPanel::tick()
 {
   if (!running_) return;
-  elapsed_ += 1000;
-  setElapsed(elapsed_);
+  if (startedMs_ <= 0) startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
+  setElapsed(qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startedMs_));
 }
 
 void ThinkingPanel::setElapsed(qint64 milliseconds)
@@ -1859,10 +1923,19 @@ void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<T
   if (waitingRow_) waitingRow_->setVisible(running_ && !hasSteps_);
   setVisible(!parts.isEmpty() || running_);
   if (!parts.isEmpty()) {
-    int toolCount = 0;
-    for (const ThinkingPart &part : parts) if (part.kind == ThinkingPart::Tool) ++toolCount;
-    Q_UNUSED(toolCount);
-    title_->setText(running_ ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
+    int runningSubagents = 0;
+    for (const ToolCall &tool : tools) {
+      if (tool.status == QStringLiteral("running") && toolActionKind(tool.name) == ToolAction::Subagent) {
+        ++runningSubagents;
+      }
+    }
+    if (running_ && runningSubagents > 0) {
+      title_->setText(runningSubagents == 1
+                          ? QStringLiteral("Waiting on a subagent ·")
+                          : QStringLiteral("Waiting on %1 subagents ·").arg(runningSubagents));
+    } else {
+      title_->setText(running_ ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
+    }
   }
 }
 

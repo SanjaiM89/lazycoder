@@ -5,11 +5,14 @@
 #include "agent/mcpclient.h"
 #include "agent/mcpmanager.h"
 #include "agent/skills.h"
+#include "agent/swarm.h"
 #include "agent/tools.h"
 #include "authcli.h"
 #include "core/logger.h"
 #include "core/paths.h"
 #include "core/tokens.h"
+#include "core/update.h"
+#include "platform/updater.h"
 #include "platform/usageservice.h"
 #include "platform/workspace.h"
 
@@ -19,6 +22,11 @@
 #include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QMimeDatabase>
+#include <QProcess>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <QTimer>
 #include <QCoreApplication>
 #include <QtConcurrentRun>
 #include <QUuid>
@@ -83,6 +91,10 @@ CliApp::CliApp(const CliOptions &options, QObject *parent)
 
 CliApp::~CliApp()
 {
+  if (usageWatcher_) {
+    usageWatcher_->disconnect(this);
+    if (usageWatcher_->isRunning()) usageWatcher_->waitForFinished();
+  }
   delete store_; // plain (non-QObject) store; its dtor flushes pending saves
 }
 
@@ -149,6 +161,13 @@ bool CliApp::init(QString *error)
   agent_ = new AgentLoop(store_, &settings_, this);
   agent_->setModelProvider([this] { return modelConfig(); });
   agent_->restoreGoalWakeups();
+  if (SwarmManager *swarm = agent_->swarm()) {
+    connect(swarm, &SwarmManager::agentSpawned, this, [this](const QString &) { emit stateChanged(); });
+    connect(swarm, &SwarmManager::agentStateChanged, this, [this](const QString &, AgentState) { emit stateChanged(); });
+    connect(swarm, &SwarmManager::agentUsageChanged, this, [this](const QString &, const TokenUsage &) { emit stateChanged(); });
+    connect(swarm, &SwarmManager::agentFinished, this, [this](const AgentResult &) { emit stateChanged(); });
+    connect(swarm, &SwarmManager::swarmFinished, this, [this](const QString &) { emit stateChanged(); });
+  }
 
   mcp_ = new McpManager(settings_.mcpServers, this);
   agent_->setMcpManager(mcp_);
@@ -283,13 +302,25 @@ bool CliApp::init(QString *error)
   connect(agent_, &AgentLoop::todosChanged, this, [this](const QString &sessionId) {
     if (sessionId == activeSessionId_) emit stateChanged();
   });
+  connect(agent_, &AgentLoop::compactionStarted, this,
+          [this](const QString &sessionId, bool) {
+            compactingSince_.insert(sessionId, nowMs());
+            if (sessionId == activeSessionId_) emit stateChanged();
+          });
   connect(agent_, &AgentLoop::compactionFinished, this,
-          [this](const QString &, bool automatic, int removed, bool summarized) {
-            const QString text = automatic
-                ? QStringLiteral("Conversation auto-compacted (%1 messages removed)").arg(removed)
-                : QStringLiteral("Conversation compacted (%1 messages removed%2)").arg(removed)
-                      .arg(summarized ? QStringLiteral(", summarized") : QString());
-            emit toast(text);
+          [this](const QString &sessionId, bool automatic, int removed, bool summarized) {
+            compactingSince_.remove(sessionId);
+            if (sessionId == activeSessionId_ && removed > 0) {
+              if (const Session *current = activeSession()) transcript_.seed(*current);
+              emit transcriptChanged();
+            }
+            if (removed > 0) {
+              const QString text = automatic
+                  ? QStringLiteral("Conversation auto-compacted (%1 messages removed)").arg(removed)
+                  : QStringLiteral("Conversation compacted (%1 messages removed%2)").arg(removed)
+                        .arg(summarized ? QStringLiteral(", summarized") : QString());
+              emit toast(text);
+            }
             emit stateChanged();
           });
   connect(agent_, &AgentLoop::approvalRequested, this,
@@ -334,6 +365,132 @@ void CliApp::startDeferred()
   catalog_->refresh(settings_.baseUrl, endpointApiKey(), settings_.opencodePath,
                     settings_.antigravityPath);
   recoverInterruptedTask();
+  QTimer::singleShot(800, this, &CliApp::startAutoUpdate);
+}
+
+void CliApp::startAutoUpdate()
+{
+  if (!qEnvironmentVariable("LAZYCODER_USER_DATA").isEmpty()) return;
+  if (qEnvironmentVariable("LAZYCODER_NO_AUTO_UPDATE") == QStringLiteral("1")) return;
+  if (updater_) return;
+
+  const QString manifestUrl = qEnvironmentVariable("LAZYCODER_UPDATE_URL", settings_.updateUrl);
+  if (manifestUrl.isEmpty()) return;
+
+  updater_ = new Updater(this);
+  connect(updater_, &Updater::checked, this, [this, manifestUrl](const UpdateManifest &manifest) {
+    if (compareVersions(manifest.version, QStringLiteral(LAZYCODER_VERSION)) <= 0) return;
+#if defined(Q_OS_WIN)
+    const QString platform = QStringLiteral("win32");
+#elif defined(Q_OS_MAC)
+    const QString platform = QStringLiteral("darwin");
+#else
+    const QString platform = QStringLiteral("linux");
+#endif
+    const QString arch = QSysInfo::currentCpuArchitecture().contains(QStringLiteral("arm64"))
+        || QSysInfo::currentCpuArchitecture().contains(QStringLiteral("aarch64"))
+        ? QStringLiteral("arm64")
+        : QStringLiteral("x64");
+    const UpdateFile file = selectUpdateFile(manifest, platform, arch);
+    if (!file.usable()) {
+      logInfo(QStringLiteral("cli auto-update: %1 available but no usable %2/%3 asset")
+                  .arg(manifest.version, platform, arch));
+      return;
+    }
+    pendingUpdateVersion_ = manifest.version;
+#ifdef Q_OS_WIN
+    const QString dest = QDir::tempPath() + QStringLiteral("/lazycoder-cli-update-%1.exe").arg(manifest.version);
+#else
+    const QString dest = QDir::tempPath() + QStringLiteral("/lazycoder-cli-update-%1.deb").arg(manifest.version);
+#endif
+    updater_->download(file, manifestUrl, dest);
+  });
+  connect(updater_, &Updater::checkFailed, this, [](const QString &message) {
+    logInfo(QStringLiteral("cli auto-update check skipped: %1").arg(message));
+  });
+  connect(updater_, &Updater::downloaded, this, [this](const QString &path) {
+    installCliUpdate(pendingUpdateVersion_, path);
+  });
+  connect(updater_, &Updater::downloadFailed, this, [](const QString &message) {
+    logWarn(QStringLiteral("cli auto-update download failed: %1").arg(message));
+  });
+  updater_->check(manifestUrl);
+}
+
+void CliApp::installCliUpdate(const QString &version, const QString &packagePath)
+{
+  if (version.isEmpty() || version.contains(QLatin1Char('/')) || version.contains(QLatin1Char('\\'))
+      || version.contains(QStringLiteral("..")) || packagePath.isEmpty() || !QFileInfo::exists(packagePath)) {
+    return;
+  }
+#ifdef Q_OS_WIN
+  if (QProcess::startDetached(packagePath, {QStringLiteral("/S")})) {
+    updatedVersion_ = version;
+    emit toast(QStringLiteral("LazyCoder v%1 installing — restart to use the updated version").arg(version), false);
+    emit stateChanged();
+  } else {
+    logWarn(QStringLiteral("cli auto-update: failed to launch installer %1").arg(packagePath));
+  }
+#elif defined(Q_OS_UNIX)
+  const QString dpkgDeb = QStandardPaths::findExecutable(QStringLiteral("dpkg-deb"));
+  if (dpkgDeb.isEmpty()) {
+    QFile::remove(packagePath);
+    logWarn(QStringLiteral("cli auto-update: dpkg-deb not found; skipping automatic install of %1").arg(version));
+    return;
+  }
+  const QString prefix = qEnvironmentVariable("LAZYCODER_PREFIX", QDir::homePath() + QStringLiteral("/.local"));
+  const QString dest = prefix + QStringLiteral("/opt/lazycoder/") + version;
+  if (!QDir().mkpath(dest)) {
+    QFile::remove(packagePath);
+    logWarn(QStringLiteral("cli auto-update: cannot create %1").arg(dest));
+    return;
+  }
+  auto *process = new QProcess(this);
+  connect(process, &QProcess::errorOccurred, this, [process, packagePath](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart) {
+      QFile::remove(packagePath);
+      process->deleteLater();
+      logWarn(QStringLiteral("cli auto-update: failed to start dpkg-deb"));
+    }
+  });
+  connect(process, &QProcess::finished, this,
+          [this, process, version, prefix, dest, packagePath](int exitCode, QProcess::ExitStatus status) {
+            process->deleteLater();
+            QFile::remove(packagePath);
+            if (status != QProcess::NormalExit || exitCode != 0) {
+              logWarn(QStringLiteral("cli auto-update: dpkg-deb failed (code %1)").arg(exitCode));
+              return;
+            }
+            const QString currentLink = prefix + QStringLiteral("/opt/lazycoder/current");
+            QProcess::execute(QStringLiteral("ln"), {QStringLiteral("-sfn"), dest, currentLink});
+
+            const QString binDir = prefix + QStringLiteral("/bin");
+            QDir().mkpath(binDir);
+            const QString wrapperPath = binDir + QStringLiteral("/lazycode");
+            QSaveFile wrapper(wrapperPath);
+            if (wrapper.open(QIODevice::WriteOnly)) {
+              const QByteArray script = QByteArrayLiteral(
+                  "#!/usr/bin/env bash\n"
+                  "# LazyCoder CLI launcher (installed by install-cli.sh / auto-updater)\n"
+                  "root=\"$(dirname \"$(readlink -f \"$0\")\")/../opt/lazycoder/current\"\n"
+                  "lib=\"$root/usr/lib/x86_64-linux-gnu\"\n"
+                  "export LD_LIBRARY_PATH=\"$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+                  "export QT_PLUGIN_PATH=\"$lib/qt6/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}\"\n"
+                  "exec \"$root/usr/bin/lazycoder-cli\" \"$@\"\n");
+              wrapper.write(script);
+              wrapper.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                                     | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                                     | QFileDevice::ReadOther | QFileDevice::ExeOther);
+              wrapper.commit();
+            }
+            updatedVersion_ = version;
+            emit toast(QStringLiteral("LazyCoder v%1 installed — restart to run the updated version").arg(version), false);
+            emit stateChanged();
+          });
+  process->start(dpkgDeb, {QStringLiteral("-x"), packagePath, dest});
+#else
+  QFile::remove(packagePath);
+#endif
 }
 
 // The previous process died mid-turn (the resume marker survived). Launch is
@@ -515,11 +672,117 @@ QVector<Session *> CliApp::workspaceSessions() const
   return out;
 }
 
+QVector<SubagentRow> CliApp::activeSubagents() const
+{
+  QVector<SubagentRow> rows;
+  if (!store_ || activeSessionId_.isEmpty()) return rows;
+  QSet<QString> seenSessions;
+  // 1. Swarm workers belonging to the active session.
+  if (agent_ && agent_->swarm()) {
+    SwarmManager *swarm = agent_->swarm();
+    QString swarmId;
+    if (const Session *active = activeSession()) {
+      swarmId = active->extra.value(QStringLiteral("swarmId")).toString();
+    }
+    const SwarmSnapshot snap = swarm->snapshot(swarmId);
+    for (const AgentSnapshot &agent : snap.agents) {
+      // Only show agents belonging to this session's swarm/parent.
+      const Session *child = !agent.sessionId.isEmpty() ? store_->find(agent.sessionId) : nullptr;
+      const QString parentId = child ? child->extra.value(QStringLiteral("subagentParent")).toString() : QString();
+      const QString rootId = child ? child->extra.value(QStringLiteral("swarmRoot")).toString() : QString();
+      if (!swarmId.isEmpty()) {
+        // Already filtered by swarmId.
+      } else if (parentId != activeSessionId_ && rootId != activeSessionId_) {
+        continue;
+      }
+      SubagentRow row;
+      row.id = agent.id;
+      row.sessionId = agent.sessionId;
+      row.label = agent.label.isEmpty() ? agent.id : agent.label;
+      row.role = agent.role;
+      row.state = agentStateName(agent.state);
+      row.action = agent.currentAction;
+      row.tokens = agent.usage.total();
+      row.elapsedMs = agent.elapsedMs;
+      row.active = !agentStateIsTerminal(agent.state);
+      row.isSwarm = true;
+      if (!row.sessionId.isEmpty()) seenSessions.insert(row.sessionId);
+      rows.append(row);
+    }
+  }
+  // 2. Foreground/background `task` child sessions for this parent.
+  for (const Session &candidate : store_->sessions()) {
+    if (seenSessions.contains(candidate.id)) continue;
+    if (candidate.extra.value(QStringLiteral("subagentParent")).toString() != activeSessionId_) continue;
+    if (candidate.extra.contains(QStringLiteral("btwParent"))) continue;
+    SubagentRow row;
+    row.id = candidate.id;
+    row.sessionId = candidate.id;
+    row.label = candidate.title.isEmpty() ? QStringLiteral("Subagent") : candidate.title;
+    row.role = candidate.extra.value(QStringLiteral("swarmRole")).toString(QStringLiteral("task"));
+    const bool running = agent_ && agent_->isRunning(candidate.id);
+    const bool failed = !candidate.messages.isEmpty() && !candidate.messages.last().error.isEmpty();
+    row.active = running;
+    row.state = running ? QStringLiteral("running") : (failed ? QStringLiteral("failed") : QStringLiteral("completed"));
+    row.action = failed ? candidate.messages.last().error.simplified().left(80)
+        : (!candidate.messages.isEmpty() ? candidate.messages.last().content.simplified().left(80) : QString());
+    row.elapsedMs = candidate.updatedAt > candidate.createdAt ? candidate.updatedAt - candidate.createdAt : 0;
+    row.isSwarm = false;
+    rows.append(row);
+  }
+  // Live agents first, then failed/waiting, then settled (T3 Code order).
+  std::stable_sort(rows.begin(), rows.end(), [](const SubagentRow &a, const SubagentRow &b) {
+    if (a.active != b.active) return a.active;
+    const bool aFail = a.state == QStringLiteral("failed");
+    const bool bFail = b.state == QStringLiteral("failed");
+    if (aFail != bFail) return aFail;
+    return false;
+  });
+  return rows;
+}
+
+bool CliApp::cancelSubagent(const QString &agentId)
+{
+  if (!agent_ || agentId.isEmpty()) return false;
+  if (agent_->swarm() && !agent_->swarm()->childSessionIdForAgent(agentId).isEmpty()) {
+    return agent_->swarm()->cancel(agentId);
+  }
+  if (agent_->isRunning(agentId)) {
+    agent_->cancelSession(agentId);
+    emit stateChanged();
+    return true;
+  }
+  return false;
+}
+
+bool CliApp::isViewingSubagent() const
+{
+  return !subagentParentSessionId().isEmpty();
+}
+
+QString CliApp::subagentParentSessionId() const
+{
+  const Session *session = activeSession();
+  if (!session) return {};
+  return session->extra.value(QStringLiteral("subagentParent")).toString();
+}
+
+bool CliApp::returnToParentSession()
+{
+  const QString parent = subagentParentSessionId();
+  if (parent.isEmpty()) return false;
+  return openSession(parent);
+}
+
 bool CliApp::openSession(const QString &sessionId)
 {
   Session *session = store_ ? store_->find(sessionId) : nullptr;
   if (!session) return false;
-  if (sessionId != activeSessionId_) closeBtw(); // side pane follows its parent
+  if (sessionId != activeSessionId_) {
+    closeBtw(); // side pane follows its parent
+    pendingSkillName_.clear();
+    pendingSkillBody_.clear();
+  }
   activeSessionId_ = sessionId;
   if (!session->workspace.isEmpty() && isExistingDir(session->workspace)) {
     workspaceRoot_ = QDir(session->workspace).absolutePath();
@@ -548,9 +811,12 @@ void CliApp::newSession()
 {
   closeBtw(); // a side pane belongs to the previous task's context
   activeSessionId_.clear();
+  pendingSkillName_.clear();
+  pendingSkillBody_.clear();
   transcript_.clear();
   emit sessionOpened(QString());
   emit transcriptChanged();
+  emit pendingChanged();
   emit stateChanged();
 }
 
@@ -626,7 +892,11 @@ void CliApp::openBtw(const QString &question)
 void CliApp::closeBtw()
 {
   if (sideSessionId_.isEmpty()) return;
-  if (agent_ && agent_->isRunning(sideSessionId_)) agent_->cancelSession(sideSessionId_);
+  const QString closing = sideSessionId_;
+  queues_.remove(closing);
+  if (agent_ && (agent_->isRunning(closing) || agent_->isCompacting(closing))) {
+    agent_->cancelSession(closing);
+  }
   sideSessionId_.clear();
   sideTranscript_.clear();
   emit stateChanged();
@@ -678,6 +948,17 @@ bool CliApp::isRunning() const
   return agent_ && agent_->isRunning(activeSessionId_);
 }
 
+bool CliApp::isCompacting() const
+{
+  return agent_ && agent_->isCompacting(activeSessionId_);
+}
+
+qint64 CliApp::compactionElapsedMs() const
+{
+  const auto it = compactingSince_.constFind(activeSessionId_);
+  return it == compactingSince_.constEnd() ? 0 : qMax<qint64>(0, nowMs() - it.value());
+}
+
 QString CliApp::runningRequestId() const
 {
   return agent_ ? agent_->requestIdFor(activeSessionId_) : QString();
@@ -685,7 +966,8 @@ QString CliApp::runningRequestId() const
 
 int CliApp::queuedCount() const
 {
-  return queues_.value(activeSessionId_).size();
+  const int waiters = agent_ ? agent_->compactionWaiterCount(activeSessionId_) : 0;
+  return queues_.value(activeSessionId_).size() + waiters;
 }
 
 // ---------------------------------------------------------------------- turns
@@ -757,6 +1039,9 @@ bool CliApp::startTurn(const QString &sessionId, const QString &content, const Q
     emit toast(QStringLiteral("Could not start this task"), true);
     return false;
   }
+  if (agent_->isCompacting(sessionId)) {
+    emit toast(QStringLiteral("Compacting context — your message will send next"));
+  }
   catalog_->refresh(settings_.baseUrl, endpointApiKey(), settings_.opencodePath,
                     settings_.antigravityPath);
   emit stateChanged();
@@ -810,16 +1095,23 @@ qint64 CliApp::liveOutputTokens() const
 double CliApp::liveTokensPerSecond() const
 {
   if (live_.isEmpty()) return 0.0;
-  // Generation-active speed from the most recently started live turn of the
-  // active session. Only streamed text/reasoning counts: they are the deltas
-  // that produced generationMs, and provider usage carries no decode time
-  // (tool arguments arrive in one flush, so they cannot drive a live rate).
   const QString requestId = agent_ ? agent_->requestIdFor(activeSessionId_) : QString();
   const auto it = live_.constFind(requestId);
-  if (it == live_.constEnd() || it.value().generationMs <= 0) return 0.0;
-  const qint64 total = (it.value().streamedChars + 2) / 4;
-  if (total <= 0) return 0.0;
-  return double(total) / (double(it.value().generationMs) / 1000.0);
+  if (it == live_.constEnd()) return 0.0;
+  // Generation-active time is the honest burst rate, but some engines stream
+  // a whole round in one delta (or only report provider usage), leaving it
+  // zero - fall back to the turn's wall clock so a speed always shows.
+  const qint64 elapsedMs = qMax<qint64>(1, nowMs() - it.value().startedMs);
+  if (it.value().generationMs >= 250) {
+    // Only streamed text/reasoning counts here: they are the deltas that
+    // produced generationMs (tool arguments arrive in one flush).
+    const qint64 streamed = (it.value().streamedChars + 2) / 4;
+    if (streamed <= 0) return 0.0;
+    return double(streamed) / (double(it.value().generationMs) / 1000.0);
+  }
+  const qint64 tokens = liveOutputTokens();
+  if (tokens <= 0) return 0.0;
+  return double(tokens) / (double(elapsedMs) / 1000.0);
 }
 
 qint64 CliApp::turnElapsedMs() const
@@ -1140,8 +1432,9 @@ QStringList CliApp::slashCommands()
       QStringLiteral("/login"), QStringLiteral("/logout"), QStringLiteral("/permissions"),
       QStringLiteral("/theme"), QStringLiteral("/files"), QStringLiteral("/settings"),
       QStringLiteral("/review"), QStringLiteral("/retry"), QStringLiteral("/pin"),
-      QStringLiteral("/rename"), QStringLiteral("/skill"), QStringLiteral("/exit"),
-      QStringLiteral("/quit"), QStringLiteral("/btw"), QStringLiteral("/close"),
+      QStringLiteral("/rename"), QStringLiteral("/skill"), QStringLiteral("/agents"),
+      QStringLiteral("/swarm"), QStringLiteral("/subagents"), QStringLiteral("/back"),
+      QStringLiteral("/exit"), QStringLiteral("/quit"), QStringLiteral("/btw"), QStringLiteral("/close"),
   };
 }
 
@@ -1223,6 +1516,10 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/retry"), QStringLiteral("Retry the last turn")},
       {QStringLiteral("/pin"), QStringLiteral("Pin/unpin this task")},
       {QStringLiteral("/rename"), QStringLiteral("Rename this task")},
+      {QStringLiteral("/agents"), QStringLiteral("List/inspect subagents and swarm workers")},
+      {QStringLiteral("/swarm"), QStringLiteral("Alias for /agents")},
+      {QStringLiteral("/subagents"), QStringLiteral("Alias for /agents")},
+      {QStringLiteral("/back"), QStringLiteral("Return to parent task from a subagent")},
       {QStringLiteral("/exit"), QStringLiteral("Leave LazyCoder CLI")},
       {QStringLiteral("/quit"), QStringLiteral("Leave LazyCoder CLI")},
       {QStringLiteral("/btw"), QStringLiteral("Side question in a split pane")},
@@ -1634,6 +1931,15 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
     return out;
   }
 
+  if (command == QStringLiteral("/agents") || command == QStringLiteral("/swarm")
+      || command == QStringLiteral("/subagents")) {
+    out.picker = SlashOutcome::Picker::Agents;
+    return out;
+  }
+  if (command == QStringLiteral("/back")) {
+    if (!returnToParentSession()) emit toast(QStringLiteral("Not viewing a subagent transcript"));
+    return out;
+  }
   emit toast(QStringLiteral("Unknown command: %1 — /help lists commands").arg(command), true);
   return out;
 }
@@ -1741,12 +2047,13 @@ QString CliApp::statusText() const
                      .arg(formatTokens(qint64(usage.value(QStringLiteral("inputTokens")).toDouble())))
                      .arg(formatTokens(qint64(usage.value(QStringLiteral("outputTokens")).toDouble()))));
     const AgentLoop::ContextBreakdown breakdown = agent_->contextBreakdown(*session);
-    const qint64 est = (breakdown.system + breakdown.tools + breakdown.messages) / 4;
-    const int limit = contextLimitFor(catalog_, effectiveModelDisplay());
+    const qint64 est = breakdown.system + breakdown.tools + breakdown.messages;
+    const ModelConfig cfg = modelConfig();
+    const int limit = cfg.contextLimit;
     lines.append(limit > 0
                      ? QStringLiteral("Context: ~%1 / %2 tokens (system %3 · tools %4 · messages %5)")
-                           .arg(formatTokens(est), formatTokens(limit), formatTokens(breakdown.system / 4),
-                                formatTokens(breakdown.tools / 4), formatTokens(breakdown.messages / 4))
+                           .arg(formatTokens(est), formatTokens(limit), formatTokens(breakdown.system),
+                                formatTokens(breakdown.tools), formatTokens(breakdown.messages))
                      : QStringLiteral("Context: ~%1 tokens (window unknown)").arg(formatTokens(est)));
     if (session->hasGoal) {
       lines.append(QStringLiteral("Goal: %1 — %2 (round %3/%4)")
@@ -1857,12 +2164,14 @@ QJsonArray CliApp::todos() const
 bool CliApp::compactNow()
 {
   Session *session = activeSession();
-  if (!session || agent_->isRunning(session->id)) return false;
-  agent_->compactSession(session->id, modelConfig(), false, [this](bool compacted, int removed, bool summarized) {
-    if (compacted) {
-      if (const Session *current = activeSession()) transcript_.seed(*current);
-      emit transcriptChanged();
-    }
+  if (!session || agent_->isRunning(session->id) || agent_->isCompacting(session->id)) return false;
+  const QString targetId = session->id;
+  QPointer<CliApp> self(this);
+  agent_->compactSession(targetId, modelConfig(), false,
+                         [self, targetId](bool compacted, int removed, bool summarized) {
+    if (!self || !compacted || self->activeSessionId_ != targetId) return;
+    if (const Session *current = self->activeSession()) self->transcript_.seed(*current);
+    emit self->transcriptChanged();
     Q_UNUSED(summarized);
     Q_UNUSED(removed);
   });
@@ -1891,11 +2200,13 @@ bool CliApp::uncompactNow()
 
 void CliApp::requestUsage()
 {
+  if (!usageWatcher_ || usageWatcher_->isRunning()) return;
   UsageService service(store_);
   const UsageService::OwnSnapshot own = service.snapshotOwn(30);
   auto *watcher = usageWatcher_;
-  QFuture<UsageSummary> future = QtConcurrent::run([store = store_, own, days = 30]() {
-    UsageService worker(store);
+  // computeSummary() only reads own + external transcripts/stats; never touch store_ off-thread.
+  QFuture<UsageSummary> future = QtConcurrent::run([own, days = 30]() {
+    UsageService worker(nullptr);
     return worker.computeSummary(days, own);
   });
   watcher->setFuture(future);

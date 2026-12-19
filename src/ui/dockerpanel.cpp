@@ -505,8 +505,10 @@ QString DockerPanel::snapshotSignature(const DockerSnapshot &snapshot) const
   QString sig = snapshot.available ? QStringLiteral("ok") : QStringLiteral("err");
   sig += QLatin1Char('|') + snapshot.error + QLatin1Char('|') + snapshot.root;
   for (const DockerContainer &c : snapshot.containers) {
+    // Omit volatile uptime text (`c.status`, e.g. "Up 3 seconds") so polling
+    // doesn't tear down and rebuild the entire container tree every 3s.
     sig += QLatin1Char('|') + c.id + QLatin1Char(',') + c.name + QLatin1Char(',') + c.image
-        + QLatin1Char(',') + c.state + QLatin1Char(',') + c.status + QLatin1Char(',')
+        + QLatin1Char(',') + c.state + QLatin1Char(',')
         + c.project + QLatin1Char(',') + c.service + QLatin1Char(',')
         + c.ports.join(QLatin1Char('+')) + QLatin1Char(',') + QString::number(c.created);
   }

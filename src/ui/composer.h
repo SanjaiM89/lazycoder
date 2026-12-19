@@ -49,6 +49,7 @@ class Composer : public QWidget {
   Q_OBJECT
 public:
   explicit Composer(QWidget *parent = nullptr, bool compact = false);
+  ~Composer() override;
 
   void setBusy(bool busy);
   bool isBusy() const { return busy_; }

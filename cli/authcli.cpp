@@ -17,7 +17,7 @@ bool parseLoopbackAuthCallbackCli(const QUrl &url, const QString &expectedState,
 {
   const QUrlQuery query(url);
   const QString state = query.queryItemValue(QStringLiteral("state"));
-  if (!expectedState.isEmpty() && !state.isEmpty() && state != expectedState) return false;
+  if (!expectedState.isEmpty() && state != expectedState) return false;
   for (const char *key : {"token", "access_token", "auth_token", "code"}) {
     const QString value = query.queryItemValue(QLatin1String(key)).trimmed();
     if (!value.isEmpty()) {
@@ -127,25 +127,28 @@ void WebsiteSignIn::handleConnection()
   while (server_->hasPendingConnections()) {
     QTcpSocket *socket = server_->nextPendingConnection();
     if (!socket) break;
+    // Always reclaim the socket on drop, even if the client never finishes headers.
+    connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     auto request = std::make_shared<QByteArray>();
     auto handled = std::make_shared<bool>(false);
-    auto *context = this;
-    connect(socket, &QTcpSocket::readyRead, this, [this, context, socket, request, handled] {
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket, request, handled] {
       *request += socket->readAll();
       if (*handled) return;
       if (!request->contains("\r\n\r\n") && request->size() < 16384) return;
       *handled = true;
       const QString firstLine = QString::fromLatin1(*request).section(QLatin1Char('\n'), 0, 0);
-      const QString target = firstLine.split(QLatin1Char(' ')).value(1);
+      const QStringList parts = firstLine.split(QLatin1Char(' '));
+      const QString method = parts.value(0);
+      const QString target = parts.value(1);
       const QUrl url(QStringLiteral("http://127.0.0.1") + target);
       const auto respond = [socket](const QByteArray &response) {
         socket->write(response);
         socket->flush();
         socket->disconnectFromHost();
-        connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
       };
       QString token;
-      if (parseLoopbackAuthCallbackCli(url, nonce_, &token)) {
+      if (method == QStringLiteral("GET") && url.path() == QStringLiteral("/auth/callback")
+          && parseLoopbackAuthCallbackCli(url, nonce_, &token)) {
         logInfo(QStringLiteral("sign-in loopback: token received"));
         respond("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                 "Connection: close\r\n\r\n"
@@ -159,7 +162,6 @@ void WebsiteSignIn::handleConnection()
       } else {
         respond("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nWaiting for sign-in…");
       }
-      Q_UNUSED(context);
     });
   }
 }

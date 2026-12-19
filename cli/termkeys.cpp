@@ -25,8 +25,11 @@ int cliCharWidth(char32_t cp)
 {
   if (cp == 0) return 0;
   if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
-  // Combining marks and zero-width characters.
-  if ((cp >= 0x300 && cp <= 0x36f) || cp == 0x200b || cp == 0xfe0f) return 0;
+  // Combining marks, variation selectors, ZWJ, and emoji skin-tone modifiers.
+  if ((cp >= 0x300 && cp <= 0x36f) || cp == 0x200b || cp == 0x200d
+      || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0x1f3fb && cp <= 0x1f3ff)) {
+    return 0;
+  }
   // Wide CJK / fullwidth ranges (approximation sufficient for layout).
   if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf)
       || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff)
@@ -40,9 +43,14 @@ int cliCharWidth(char32_t cp)
 int cliTextWidth(const QString &text)
 {
   int width = 0;
-  for (const QChar &ch : text) {
-    if (ch.isHighSurrogate()) continue;
-    width += cliCharWidth(ch.unicode());
+  for (int i = 0; i < text.size(); ++i) {
+    const QChar ch = text.at(i);
+    char32_t cp = ch.unicode();
+    if (ch.isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate()) {
+      cp = QChar::surrogateToUcs4(ch, text.at(i + 1));
+      ++i;
+    }
+    width += cliCharWidth(cp);
   }
   return width;
 }
@@ -52,46 +60,49 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
   QVector<KeyEvent> events;
   buffer_.append(bytes);
   static const QByteArray pasteEnd = QByteArrayLiteral("\x1b[201~");
+  int pos = 0;
 
-  while (!buffer_.isEmpty()) {
+  while (pos < buffer_.size()) {
+    const int avail = buffer_.size() - pos;
     if (state_ == State::Paste) {
-      const int end = buffer_.indexOf(pasteEnd);
+      const int end = buffer_.indexOf(pasteEnd, pos);
       if (end < 0) {
         // Keep the tail: it may hold a split terminator.
-        if (buffer_.size() > 1024 * 1024) {
+        if (avail > 1024 * 1024) {
+          const int keep = pasteEnd.size();
           KeyEvent event;
           event.kind = KeyEvent::Kind::Paste;
-          event.text = QString::fromUtf8(buffer_.left(buffer_.size() - pasteEnd.size()));
+          event.text = QString::fromUtf8(buffer_.constData() + pos, avail - keep);
           events.append(event);
-          buffer_.remove(0, buffer_.size() - pasteEnd.size());
+          pos = buffer_.size() - keep;
         }
         break;
       }
       KeyEvent event;
       event.kind = KeyEvent::Kind::Paste;
-      event.text = QString::fromUtf8(buffer_.left(end));
+      event.text = QString::fromUtf8(buffer_.constData() + pos, end - pos);
       events.append(event);
-      buffer_.remove(0, end + pasteEnd.size());
+      pos = end + pasteEnd.size();
       state_ = State::Ground;
       continue;
     }
 
     if (state_ == State::Esc) {
-      const uchar c = uchar(buffer_.at(0));
+      const uchar c = uchar(buffer_.at(pos));
       if (c == '[') {
-        buffer_.remove(0, 1);
+        ++pos;
         state_ = State::Csi;
         continue;
       }
       if (c == 'O') {
-        buffer_.remove(0, 1);
+        ++pos;
         state_ = State::Ss3;
         continue;
       }
       if (c == '\r') {
         // ESC CR = Alt+Enter (some terminals send Shift+Enter this way);
         // the editor treats Alt+Enter as a newline like Shift+Enter.
-        buffer_.remove(0, 1);
+        ++pos;
         state_ = State::Ground;
         KeyEvent event;
         event.kind = KeyEvent::Kind::Enter;
@@ -102,24 +113,23 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
       // Alt + key: decode one character (possibly UTF-8) as modified input.
       const int len = utf8Length(c);
       if (len == 0) {
-        buffer_.remove(0, 1);
+        ++pos;
         state_ = State::Ground;
         continue;
       }
-      if (buffer_.size() < len) break; // wait for the rest of the character
+      if (avail < len) break; // wait for the rest of the character
       KeyEvent event;
       event.kind = KeyEvent::Kind::Char;
       event.alt = true;
-      event.text = QString::fromUtf8(buffer_.left(len));
-      buffer_.remove(0, len);
+      event.text = QString::fromUtf8(buffer_.constData() + pos, len);
+      pos += len;
       state_ = State::Ground;
       events.append(event);
       continue;
     }
 
     if (state_ == State::Ss3) {
-      const uchar c = uchar(buffer_.at(0));
-      buffer_.remove(0, 1);
+      const uchar c = uchar(buffer_.at(pos++));
       state_ = State::Ground;
       KeyEvent event;
       switch (c) {
@@ -137,16 +147,23 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
 
     if (state_ == State::Csi) {
       int finalIndex = -1;
-      for (int i = 0; i < buffer_.size(); ++i) {
+      for (int i = pos; i < buffer_.size(); ++i) {
         if (isCsiFinal(uchar(buffer_.at(i)))) {
           finalIndex = i;
           break;
         }
       }
-      if (finalIndex < 0) break; // incomplete sequence, wait for more bytes
-      const QByteArray params = buffer_.left(finalIndex);
+      if (finalIndex < 0) {
+        // Bound malformed/truncated CSI sequences so input never wedges or grows unboundedly.
+        if (avail > 256) {
+          pos = buffer_.size();
+          state_ = State::Ground;
+        }
+        break;
+      }
+      const QByteArray params = buffer_.mid(pos, finalIndex - pos);
       const uchar finalByte = uchar(buffer_.at(finalIndex));
-      buffer_.remove(0, finalIndex + 1);
+      pos = finalIndex + 1;
       state_ = State::Ground;
 
       KeyEvent event;
@@ -170,16 +187,16 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
         events.append(event);
         continue;
       }
-      if (params.isEmpty() && finalByte == 'M' && !buffer_.isEmpty()) {
+      if (params.isEmpty() && finalByte == 'M' && pos < buffer_.size()) {
         // Legacy X10 mouse report: ESC [ M + 3 payload bytes.
-        if (buffer_.size() < 3) {
+        if (buffer_.size() - pos < 3) {
           // Not enough bytes arrived with this chunk; the payload bytes are
           // indistinguishable from keys, so drop the report rather than
           // misparse. SGR (the '<' form) is what modern terminals send.
-          buffer_.clear();
+          pos = buffer_.size();
         } else {
-          const int button = uchar(buffer_.at(0)) - 32;
-          buffer_.remove(0, 3);
+          const int button = uchar(buffer_.at(pos)) - 32;
+          pos += 3;
           if (button & 64) {
             event.kind = (button & 1) ? KeyEvent::Kind::MouseWheelDown
                                        : KeyEvent::Kind::MouseWheelUp;
@@ -251,10 +268,10 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
     }
 
     // Ground state.
-    const uchar c = uchar(buffer_.at(0));
+    const uchar c = uchar(buffer_.at(pos));
     if (c == 0x1b) {
-      buffer_.remove(0, 1);
-      if (buffer_.isEmpty()) {
+      ++pos;
+      if (pos >= buffer_.size()) {
         state_ = State::Esc; // may be a lone Escape; flushPending() resolves it
         break;
       }
@@ -262,9 +279,9 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
       continue;
     }
     if (c == '\r') {
-      buffer_.remove(0, 1);
+      ++pos;
       // A CRLF pair is one Enter keypress, not two.
-      if (!buffer_.isEmpty() && buffer_.at(0) == '\n') buffer_.remove(0, 1);
+      if (pos < buffer_.size() && buffer_.at(pos) == '\n') ++pos;
       KeyEvent event;
       event.kind = KeyEvent::Kind::Enter;
       events.append(event);
@@ -273,7 +290,7 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
     if (c == '\n') {
       // Lone LF is Ctrl+J on a raw terminal (Shift+Enter in several
       // terminals); the front-end decides newline vs submit by sendKey.
-      buffer_.remove(0, 1);
+      ++pos;
       KeyEvent event;
       event.kind = KeyEvent::Kind::Ctrl;
       event.ctrl = 'j';
@@ -281,21 +298,21 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
       continue;
     }
     if (c == '\t') {
-      buffer_.remove(0, 1);
+      ++pos;
       KeyEvent event;
       event.kind = KeyEvent::Kind::Tab;
       events.append(event);
       continue;
     }
     if (c == 0x7f || c == 0x08) {
-      buffer_.remove(0, 1);
+      ++pos;
       KeyEvent event;
       event.kind = KeyEvent::Kind::Backspace;
       events.append(event);
       continue;
     }
     if (c == 0x00) {
-      buffer_.remove(0, 1);
+      ++pos;
       KeyEvent event;
       event.kind = KeyEvent::Kind::Ctrl;
       event.ctrl = ' ';
@@ -303,7 +320,7 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
       continue;
     }
     if (c < 0x20) {
-      buffer_.remove(0, 1);
+      ++pos;
       KeyEvent event;
       event.kind = KeyEvent::Kind::Ctrl;
       event.ctrl = char('a' + c - 1);
@@ -316,16 +333,18 @@ QVector<KeyEvent> KeyDecoder::feed(const QByteArray &bytes)
     }
     const int len = utf8Length(c);
     if (len == 0) {
-      buffer_.remove(0, 1);
+      ++pos;
       continue;
     }
-    if (buffer_.size() < len) break; // split character, wait for the rest
+    if (avail < len) break; // split character, wait for the rest
     KeyEvent event;
     event.kind = KeyEvent::Kind::Char;
-    event.text = QString::fromUtf8(buffer_.left(len));
-    buffer_.remove(0, len);
+    event.text = QString::fromUtf8(buffer_.constData() + pos, len);
+    pos += len;
     events.append(event);
   }
+  if (pos >= buffer_.size()) buffer_.clear();
+  else if (pos > 0) buffer_.remove(0, pos);
   return events;
 }
 

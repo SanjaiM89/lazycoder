@@ -153,6 +153,8 @@ public:
   void cancel(const QString &requestId);
   void cancelSession(const QString &sessionId);
   bool isRunning(const QString &sessionId) const;
+  bool isCompacting(const QString &sessionId) const;
+  int compactionWaiterCount(const QString &sessionId) const;
   QString requestIdFor(const QString &sessionId) const;
 
 signals:
@@ -169,6 +171,7 @@ signals:
   void systemNote(const QString &sessionId, const QString &text);
   void goalChanged(const QString &sessionId);
   void todosChanged(const QString &sessionId);
+  void compactionStarted(const QString &sessionId, bool automatic);
   void compactionFinished(const QString &sessionId, bool automatic, int removed, bool summarized);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
   void toolUpdated(const QString &requestId, const ToolCall &call);

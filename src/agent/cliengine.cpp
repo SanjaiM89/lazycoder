@@ -82,6 +82,7 @@ void CliEngine::start(const QString &commandTemplate, const QString &prompt,
     emit finished(output_, exitCode);
   });
   connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError processError) {
+    if (aborted_) return;
     const QString error = process_ ? process_->errorString() : QStringLiteral("The agent process failed");
     // FailedToStart never emits finished(): free the dead process here or
     // a later start() reuse would orphan it (finished path deletes it).

@@ -61,7 +61,7 @@ private:
   using Line = CliLine;
 
   enum class Overlay { None, Picker, Help };
-  enum class PickerKind { Model, Effort, Session, Permissions };
+  enum class PickerKind { Model, Effort, Session, Permissions, Agents };
 
   void pollResize();
   void scheduleRender();
@@ -84,6 +84,7 @@ private:
   QVector<Line> renderBlockLines(const TranscriptBlock &block, int width, qint64 now);
   QVector<Line> renderPendingLines(int width, int maxRows, int *cursorRow, int *cursorCol);
   QVector<Line> renderSlashMenuLines(int width);
+  QVector<Line> renderSubagentStripLines(int width, qint64 now);
   QVector<Line> renderPickerLines(int width, int rows, int *cursorCol);
   QVector<Line> renderHelpLines(int width, int rows);
   // Empty-thread welcome panel with the animated quantum mark.
@@ -109,6 +110,7 @@ private:
   void openPicker(PickerKind kind);
   void closeOverlay();
   void rebuildPickerFlat();
+  void refreshAgentsPicker();
   void applyPickerSelection();
   void toastUi(const QString &message, bool error);
   // /btw split width: the side pane's columns for a given usable width.
@@ -187,6 +189,7 @@ private:
   // attachments on submit (same shape as @image mentions).
   QVector<QJsonObject> pastedImages_;
   int pasteCounter_ = 0;
+  bool pasteInFlight_ = false;
 
   bool pinned_ = true;
   int scrollFromBottom_ = 0;
@@ -240,6 +243,13 @@ private:
 
   QVector<CachedBlock> blockCache_;
   QVector<CachedBlock> sideBlockCache_;
+
+  // Cached footer ctx estimate (avoids re-serializing all tool schemas/inputs
+  // on every 50ms render frame).
+  QString cachedCtxSessionId_;
+  qint64 cachedCtxTokens_ = 0;
+  qint64 cachedCtxMs_ = 0;
+  bool ctxDirty_ = true;
 };
 
 } // namespace lazycoder

@@ -116,6 +116,7 @@ private:
   bool running_ = false;
   bool hasSteps_ = false;
   qint64 elapsed_ = 0;
+  qint64 startedMs_ = 0;
 };
 
 } // namespace lazycoder
