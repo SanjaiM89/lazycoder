@@ -42,6 +42,14 @@ services:
       LAZYCODER_WEB_PG: "host=postgres port=5432 dbname=lazycoderweb user=${LAZYCG_PG_USER:-lazycoder} password=${LAZYCG_PG_PASSWORD:-lazycoder}"
       LAZYCODER_WEB_NEO4J_URL: "http://neo4j:7474"
       LAZYCODER_WEB_NEO4J_AUTH: "neo4j:${LAZYCG_NEO4J_PASSWORD:-password123}"
+      # The free-model engine runs the OpenCode CLI. The host install is
+      # mounted read-only below; point OPENCODE_HOME elsewhere if needed.
+      OPENCODE_BIN: "${OPENCODE_BIN:-/opt/opencode/bin/opencode}"
+    volumes:
+      - "${OPENCODE_HOME:-${HOME}/.opencode}:/opt/opencode:ro"
+      # Sign-in and session state of the CLI inside the container (persisted
+      # so a one-time `opencode auth login` survives restarts).
+      - opencode-data:/root/.local/share/opencode
     ports:
       - "8788:8788"
     depends_on:
@@ -62,3 +70,4 @@ services:
 volumes:
   lazycoderweb-pgdata:
   lazycoderweb-neo4jdata:
+  opencode-data:

@@ -18,7 +18,8 @@ const HOUSE_MODELS = [
 ]
 // Free models served by the OpenCode CLI (`opencode models | grep '^opencode/'`).
 // Ids are already provider-qualified because the CLI runs them as
-// `opencode run --model opencode/<name>`.
+// `opencode run --model opencode/<name>`. Retired models must be removed here:
+// the backend rotates through the same list when the free tier meters one out.
 const OPENCODE_FREE_MODELS = [
   { id: 'opencode/big-pickle', label: 'Big Pickle' },
   { id: 'opencode/deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash' },
@@ -30,7 +31,6 @@ const OPENCODE_FREE_MODELS = [
   { id: 'opencode/nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning' },
   { id: 'opencode/nemotron-3.5-super-vl-free', label: 'Nemotron 3.5 Super VL' },
   { id: 'opencode/subq-savant-1.4-free', label: 'SubQ Savant 1.4' },
-  { id: 'opencode/tidepool-alpha-free', label: 'Tidepool Alpha' },
 ]
 const CACHE_KEY = 'lazycoder-web-cache-v2'
 
