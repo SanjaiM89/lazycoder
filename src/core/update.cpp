@@ -95,7 +95,7 @@ QString normalizeArch(QString arch)
 } // namespace
 
 UpdateFile selectUpdateFile(const UpdateManifest &manifest, const QString &platform,
-                            const QString &arch)
+                            const QString &arch, const QString &preferredFormat)
 {
   const QString key = platform == QStringLiteral("win32") ? QStringLiteral("windows")
       : platform == QStringLiteral("darwin") ? QStringLiteral("macos") : QStringLiteral("linux");
@@ -113,8 +113,13 @@ UpdateFile selectUpdateFile(const UpdateManifest &manifest, const QString &platf
   const QVector<UpdateFile> pool = byArch.isEmpty() ? usable : byArch;
 
   if (key == QStringLiteral("linux")) {
-    for (const QString &format : {QStringLiteral("deb"), QStringLiteral("appimage"),
-                                  QStringLiteral("rpm"), QStringLiteral("tar.gz")}) {
+    QStringList formats{QStringLiteral("deb"), QStringLiteral("appimage"),
+                        QStringLiteral("rpm"), QStringLiteral("tar.gz")};
+    if (!preferredFormat.isEmpty()) {
+      formats.removeAll(preferredFormat);
+      formats.prepend(preferredFormat);
+    }
+    for (const QString &format : formats) {
       for (const UpdateFile &file : pool) {
         if (file.format == format) return file;
       }
