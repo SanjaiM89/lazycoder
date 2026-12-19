@@ -99,6 +99,15 @@ QString openCodeErrorMessage(const QJsonObject &event)
   return QStringLiteral("OpenCode reported an error without details");
 }
 
+// `retryAfterMs` says when the free tier reopens; a bare "limit reached"
+// leaves the dashboard with no idea whether to wait a minute or an hour.
+void appendRetryHint(QString &message, const QJsonObject &error)
+{
+  const int retryAfterMs = error.value(QStringLiteral("retryAfterMs")).toInt();
+  if (retryAfterMs > 0)
+    message += QStringLiteral(" Try again in about %1 min.").arg((retryAfterMs + 59999) / 60000);
+}
+
 // Handles one `opencode run --format json` event line. Mirrors the desktop
 // parseOpenCode: text parts carry the full text so far (emit only the new
 // suffix), message.part.delta carries incremental deltas, reasoning parts go
@@ -135,14 +144,17 @@ void parseOpenCodeEvent(const std::shared_ptr<EngineStream> &stream, const QJson
   if (type == QStringLiteral("message.updated")
       && props.value(QStringLiteral("info")).toObject().contains(QStringLiteral("error"))) {
     stream->sawError = true;
+    const QJsonObject error = props.value(QStringLiteral("info")).toObject()
+                                  .value(QStringLiteral("error")).toObject();
     stream->errorMessage = openCodeErrorMessage(QJsonObject{
-        {QStringLiteral("error"),
-         props.value(QStringLiteral("info")).toObject().value(QStringLiteral("error"))}});
+        {QStringLiteral("error"), error}});
+    appendRetryHint(stream->errorMessage, error);
     return;
   }
   if (type == QStringLiteral("error") || type == QStringLiteral("session.error")) {
     stream->sawError = true;
     stream->errorMessage = openCodeErrorMessage(event);
+    appendRetryHint(stream->errorMessage, event.value(QStringLiteral("error")).toObject());
     return;
   }
 
@@ -557,6 +569,176 @@ void emitWorkspaceArtifacts(const std::shared_ptr<Response> &response, Storage *
   }
 }
 
+// ---- OpenCode CLI engine run ----------------------------------------------
+// Free models are metered per model by the OpenCode free tier. When the
+// selected one is metered out (or retired), the run retries the same prompt
+// on the next free model instead of failing the whole turn: the "engine
+// loop" the model picker advertises.
+const QStringList kOpenCodeFreeModels = {
+    QStringLiteral("opencode/big-pickle"),
+    QStringLiteral("opencode/deepseek-v4.1-flash-free"),
+    QStringLiteral("opencode/flint-v1.1-free"),
+    QStringLiteral("opencode/hy4-flash-free"),
+    QStringLiteral("opencode/iceman-free"),
+    QStringLiteral("opencode/mimo-v2.6-flash-free"),
+    QStringLiteral("opencode/muse-ember-1.1-free"),
+    QStringLiteral("opencode/nemotron-3.5-lightning-free"),
+    QStringLiteral("opencode/nemotron-3.5-super-vl-free"),
+    QStringLiteral("opencode/subq-savant-1.4-free")};
+
+bool isRetryableEngineError(const QString &message)
+{
+  return message.contains(QLatin1String("Free usage limit"), Qt::CaseInsensitive)
+      || message.contains(QLatin1String("free-limit"), Qt::CaseInsensitive)
+      || message.contains(QLatin1String("Model unavailable"), Qt::CaseInsensitive);
+}
+
+// One CLI engine turn: a streamed response plus the models still to try.
+struct EngineRun {
+  std::shared_ptr<EngineStream> stream;
+  QString executable;
+  QString prompt;
+  QString sandboxDir;
+  QStringList imageArgs;   // --file flags for attached images
+  QStringList candidates;  // model ids, in attempt order
+  int index = 0;
+  bool opencode = true;
+  QString sessionId;
+  QString model;           // requested model, stored with the reply
+  Storage *storage = nullptr;
+  QString artifactDir;
+  QHash<QString, WorkspaceFileStamp> workspaceBefore;
+  QString userId;
+};
+
+void finishEngineRun(const std::shared_ptr<EngineRun> &run)
+{
+  const std::shared_ptr<EngineStream> &stream = run->stream;
+  if (stream->done) return;
+  stream->done = true;
+  if (stream->assistantText.trimmed().isEmpty()) {
+    if (!stream->errorMessage.isEmpty())
+      streamEngineText(stream, stream->errorMessage);
+    else if (!stream->stderrText.trimmed().isEmpty())
+      streamEngineText(stream, QString::fromUtf8(stream->stderrText.trimmed().left(500)));
+  }
+  if (run->storage && !run->sessionId.isEmpty() && !stream->assistantText.isEmpty())
+    run->storage->appendMessage(run->sessionId, QStringLiteral("assistant"), stream->assistantText,
+                                run->model);
+  emitWorkspaceArtifacts(stream->response, run->storage, run->userId, run->sessionId,
+                         run->artifactDir, run->workspaceBefore);
+  for (const QString &path : stream->tempFiles) QFile::remove(path);
+  stream->tempFiles.clear();
+  stream->response->write("data: [DONE]\n\n");
+  stream->response->end();
+}
+
+void startEngineRun(const std::shared_ptr<EngineRun> &run);
+
+// A process finished: rotate to the next free model on a retryable error,
+// otherwise close the stream.
+void continueEngineRun(const std::shared_ptr<EngineRun> &run, int exitCode,
+                       QProcess::ExitStatus status, QProcess *process)
+{
+  const std::shared_ptr<EngineStream> &stream = run->stream;
+  stream->tail += process->readAllStandardOutput();
+  if (stream->stderrText.size() < 4000)
+    stream->stderrText += process->readAllStandardError().left(4000 - stream->stderrText.size());
+  if (!stream->tail.trimmed().isEmpty()) {
+    handleEngineLine(stream, run->opencode, stream->tail);
+    stream->tail.clear();
+  }
+  if (status == QProcess::CrashExit) {
+    stream->sawError = true;
+    stream->errorMessage = QStringLiteral("Engine crashed.");
+  } else if (exitCode != 0 && !stream->sawError && stream->assistantText.isEmpty()) {
+    stream->sawError = true;
+    stream->errorMessage = QStringLiteral("Engine exited with code %1.").arg(exitCode);
+  }
+  const bool retryable = stream->assistantText.isEmpty() && isRetryableEngineError(stream->errorMessage);
+  if (run->opencode && retryable && run->index + 1 < run->candidates.size()) {
+    ++run->index;
+    // Reset the per-attempt state but keep the response open.
+    stream->tail.clear();
+    stream->stderrText.clear();
+    stream->errorMessage.clear();
+    stream->sawError = false;
+    stream->textState.clear();
+    stream->partTypes.clear();
+    startEngineRun(run);
+    return;
+  }
+  finishEngineRun(run);
+}
+
+void startEngineRun(const std::shared_ptr<EngineRun> &run)
+{
+  const QString model = run->candidates.value(run->index);
+  QStringList arguments;
+  if (run->opencode) {
+    // --standalone: run a private local server so the process keeps our
+    // workspace cwd and PATH (the python→Docker sandbox wrappers).
+    arguments << QStringLiteral("run") << QStringLiteral("--standalone")
+              << QStringLiteral("--format") << QStringLiteral("json");
+    if (!model.isEmpty()) arguments << QStringLiteral("--model") << model;
+    arguments << run->imageArgs << run->prompt;
+  } else {
+    arguments << QStringLiteral("--print") << run->prompt << QStringLiteral("--output-format")
+              << QStringLiteral("stream-json");
+    if (!model.isEmpty()) arguments << QStringLiteral("--model") << model;
+  }
+  auto *process = new QProcess;
+  // The prompt travels in argv, so stdin must be /dev/null: opencode drains
+  // a piped stdin to EOF before it emits its first event, so an open pipe
+  // hangs the turn forever with no output at all.
+  process->setStandardInputFile(QProcess::nullDevice());
+  if (run->opencode) {
+    // Each user gets their own workspace folder. The python/python3
+    // wrappers on PATH route code into the temporary Docker sandbox.
+    process->setWorkingDirectory(run->sandboxDir);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString shim = DockerSandbox::shimPath(run->sandboxDir);
+    const QString existingPath = env.value(QStringLiteral("PATH"));
+    env.insert(QStringLiteral("PATH"),
+               existingPath.isEmpty() ? shim : shim + QLatin1Char(':') + existingPath);
+    // QProcess changes the real cwd but not the inherited PWD variable.
+    env.insert(QStringLiteral("PWD"), run->sandboxDir);
+    process->setProcessEnvironment(env);
+  }
+  QObject::connect(process, &QProcess::readyReadStandardOutput, process,
+                   [process, run] {
+    const std::shared_ptr<EngineStream> &stream = run->stream;
+    stream->tail += process->readAllStandardOutput();
+    int newline = -1;
+    while ((newline = stream->tail.indexOf('\n')) >= 0) {
+      const QByteArray line = stream->tail.left(newline);
+      stream->tail.remove(0, newline + 1);
+      handleEngineLine(stream, run->opencode, line);
+    }
+  });
+  QObject::connect(process, &QProcess::readyReadStandardError, process,
+                   [process, run] {
+    const std::shared_ptr<EngineStream> &stream = run->stream;
+    if (stream->stderrText.size() < 4000)
+      stream->stderrText += process->readAllStandardError().left(4000 - stream->stderrText.size());
+  });
+  QObject::connect(process, &QProcess::finished, process,
+                   [process, run](int exitCode, QProcess::ExitStatus status) {
+    continueEngineRun(run, exitCode, status, process);
+    process->deleteLater();
+  });
+  QObject::connect(process, &QProcess::errorOccurred, process,
+                   [process, run](QProcess::ProcessError error) {
+    if (error != QProcess::FailedToStart) return;
+    run->stream->sawError = true;
+    run->stream->errorMessage =
+        QStringLiteral("Could not start the engine CLI (%1).").arg(process->errorString());
+    finishEngineRun(run);
+    process->deleteLater();
+  });
+  process->start(run->executable, arguments);
+}
+
 } // namespace
 
 ChatProxy::ChatProxy() : network_(new QNetworkAccessManager)
@@ -735,15 +917,25 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
       }
     }
     if (executable.isEmpty()) executable = opencode ? QStringLiteral("opencode") : QStringLiteral("agy");
-    const QString prompt = promptFromMessages(upstreamMessages);
-    const QString sandboxDir = artifactDir;
-    QStringList arguments;
+    auto run = std::make_shared<EngineRun>();
+    run->executable = executable;
+    run->prompt = promptFromMessages(upstreamMessages);
+    run->sandboxDir = artifactDir;
+    run->opencode = opencode;
+    run->sessionId = sessionId;
+    run->model = model;
+    run->storage = storage;
+    run->artifactDir = artifactDir;
+    run->workspaceBefore = workspaceBefore;
+    run->userId = userId;
+    run->candidates << model;
+    if (opencode && kOpenCodeFreeModels.contains(model)) {
+      // The free tier meters each model separately: fall through the rest of
+      // the free list when the selected one is out of quota or retired.
+      for (const QString &free : kOpenCodeFreeModels)
+        if (!run->candidates.contains(free)) run->candidates << free;
+    }
     if (opencode) {
-      // --standalone: run a private local server so the process keeps our
-      // workspace cwd and PATH (the python→Docker sandbox wrappers).
-      arguments << QStringLiteral("run") << QStringLiteral("--standalone")
-                << QStringLiteral("--format") << QStringLiteral("json");
-      if (!model.isEmpty()) arguments << QStringLiteral("--model") << model;
       for (const AttachedImage &image : images) {
         QString suffix = QStringLiteral("png");
         if (image.mime.contains(QLatin1String("jpeg")) || image.mime.contains(QLatin1String("jpg"))) suffix = QStringLiteral("jpg");
@@ -754,104 +946,18 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
         QFile out(path);
         if (out.open(QIODevice::WriteOnly) && out.write(image.bytes) == image.bytes.size()) {
           out.close();
-          arguments << QStringLiteral("--file") << path;
+          run->imageArgs << QStringLiteral("--file") << path;
           tempFiles.append(path);
         }
       }
-      arguments << prompt;
-    } else {
-      arguments << QStringLiteral("--print") << prompt << QStringLiteral("--output-format")
-                << QStringLiteral("stream-json");
-      if (!model.isEmpty()) arguments << QStringLiteral("--model") << model;
     }
-    auto stream = std::make_shared<EngineStream>();
-    stream->tempFiles = tempFiles;
-    stream->response = std::make_shared<Response>(response);
-    auto *process = new QProcess;
-    // The prompt travels in argv, so stdin must be /dev/null: opencode drains
-    // a piped stdin to EOF before it emits its first event, so an open pipe
-    // hangs the turn forever with no output at all.
-    process->setStandardInputFile(QProcess::nullDevice());
-    if (opencode) {
-      // Each user gets their own workspace folder. The python/python3
-      // wrappers on PATH route code into the temporary Docker sandbox.
-      process->setWorkingDirectory(sandboxDir);
-      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-      const QString shim = DockerSandbox::shimPath(sandboxDir);
-      const QString existingPath = env.value(QStringLiteral("PATH"));
-      env.insert(QStringLiteral("PATH"),
-                 existingPath.isEmpty() ? shim : shim + QLatin1Char(':') + existingPath);
-      // QProcess changes the real cwd but not the inherited PWD variable.
-      env.insert(QStringLiteral("PWD"), sandboxDir);
-      process->setProcessEnvironment(env);
-    }
-    const QString sid = sessionId;
-    const QString mdl = model;
-    Storage *store = storage;
-    stream->response->begin(200, "text/event-stream",
-                            {{QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
-    stream->response->write(sseEvent(contextEvent));
-    QObject::connect(process, &QProcess::readyReadStandardOutput, process,
-                     [process, stream, opencode] {
-      stream->tail += process->readAllStandardOutput();
-      int newline = -1;
-      while ((newline = stream->tail.indexOf('\n')) >= 0) {
-        const QByteArray line = stream->tail.left(newline);
-        stream->tail.remove(0, newline + 1);
-        handleEngineLine(stream, opencode, line);
-      }
-    });
-    QObject::connect(process, &QProcess::readyReadStandardError, process,
-                     [process, stream] {
-      if (stream->stderrText.size() < 4000)
-        stream->stderrText += process->readAllStandardError().left(4000 - stream->stderrText.size());
-    });
-    const auto finishStream = [stream, sid, store, mdl, artifactDir, workspaceBefore, userId]() {
-      if (stream->done) return;
-      stream->done = true;
-      if (stream->assistantText.trimmed().isEmpty()) {
-        if (!stream->errorMessage.isEmpty())
-          streamEngineText(stream, stream->errorMessage);
-        else if (!stream->stderrText.trimmed().isEmpty())
-          streamEngineText(stream, QString::fromUtf8(stream->stderrText.trimmed().left(500)));
-      }
-      if (store && !sid.isEmpty() && !stream->assistantText.isEmpty())
-        store->appendMessage(sid, QStringLiteral("assistant"), stream->assistantText, mdl);
-      emitWorkspaceArtifacts(stream->response, store, userId, sid, artifactDir, workspaceBefore);
-      for (const QString &path : stream->tempFiles) QFile::remove(path);
-      stream->tempFiles.clear();
-      stream->response->write("data: [DONE]\n\n");
-      stream->response->end();
-    };
-    QObject::connect(process, &QProcess::finished, process,
-                     [process, stream, opencode, finishStream](int exitCode, QProcess::ExitStatus status) {
-      stream->tail += process->readAllStandardOutput();
-      if (stream->stderrText.size() < 4000)
-        stream->stderrText += process->readAllStandardError().left(4000 - stream->stderrText.size());
-      if (!stream->tail.trimmed().isEmpty()) {
-        handleEngineLine(stream, opencode, stream->tail);
-        stream->tail.clear();
-      }
-      if (status == QProcess::CrashExit) {
-        stream->sawError = true;
-        stream->errorMessage = QStringLiteral("Engine crashed.");
-      } else if (exitCode != 0 && !stream->sawError && stream->assistantText.isEmpty()) {
-        stream->sawError = true;
-        stream->errorMessage = QStringLiteral("Engine exited with code %1.").arg(exitCode);
-      }
-      finishStream();
-      process->deleteLater();
-    });
-    QObject::connect(process, &QProcess::errorOccurred, process,
-                     [process, stream, finishStream](QProcess::ProcessError error) {
-      if (error != QProcess::FailedToStart) return;
-      stream->sawError = true;
-      stream->errorMessage = QStringLiteral("Could not start the engine CLI (%1).")
-                                 .arg(process->errorString());
-      finishStream();
-      process->deleteLater();
-    });
-    process->start(executable, arguments);
+    run->stream = std::make_shared<EngineStream>();
+    run->stream->tempFiles = tempFiles;
+    run->stream->response = std::make_shared<Response>(response);
+    run->stream->response->begin(200, "text/event-stream",
+                                 {{QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
+    run->stream->response->write(sseEvent(contextEvent));
+    startEngineRun(run);
     return;
   }
 
