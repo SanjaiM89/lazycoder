@@ -78,17 +78,51 @@ jobs:
           cp build/lazycoder AppDir/usr/bin/
           cp packaging/lazycoder.desktop AppDir/usr/share/applications/
           cp resources/app.png AppDir/usr/share/icons/hicolor/512x512/apps/lazycoder.png
+          # Bundle Wayland platform & shell-integration plugins alongside xcb so
+          # the AppImage launches cleanly on Wayland sessions without requiring
+          # host Qt plugins.
+          EXTRA_PLATFORM_PLUGINS="libqwayland-egl.so;libqwayland-generic.so" \
+          EXTRA_QT_PLUGINS="wayland-shell-integration;wayland-graphics-integration-client;wayland-decoration-client" \
           PATH="/tmp/deploybin:$PATH" /tmp/deploybin/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
             --appdir "$PWD/AppDir" \
             --executable "$PWD/AppDir/usr/bin/lazycoder" \
             --desktop-file "$PWD/packaging/lazycoder.desktop" \
-            --plugin qt --output appimage
+            --plugin qt
+          # Double-check Wayland plugins made it in; copy explicitly if missed.
+          for sub in platforms wayland-shell-integration wayland-graphics-integration-client wayland-decoration-client; do
+            if [ -d "$QT_ROOT_DIR/plugins/$sub" ]; then
+              mkdir -p "AppDir/usr/plugins/$sub"
+              cp -n "$QT_ROOT_DIR/plugins/$sub"/*.so "AppDir/usr/plugins/$sub/" 2>/dev/null || true
+            fi
+          done
+          ls -la AppDir/usr/plugins/platforms/
+          # Wrap AppRun so Qt tries Wayland first and falls back to X11/xcb.
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$HERE/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+          export QML2_IMPORT_PATH="$HERE/usr/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+          export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+          exec "$HERE/usr/bin/lazycoder" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          PATH="/tmp/deploybin:$PATH" /tmp/deploybin/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
+            --appdir "$PWD/AppDir" \
+            --output appimage
           mv ./*.AppImage "lazycoder_${{ needs.version.outputs.version }}_amd64.AppImage"
       - name: Tarball bundle
         run: |
           rm -rf stage && mkdir -p stage
           cp -r AppDir/usr stage/
-          printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lazycoder" "$@"\n' > stage/AppRun
+          cat > stage/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$HERE/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+          export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+          exec "$HERE/usr/bin/lazycoder" "$@"
+          EOF
           chmod +x stage/AppRun
           tar -czf "lazycoder_${{ needs.version.outputs.version }}_linux-x86_64.tar.gz" -C stage .
       - name: Deb package

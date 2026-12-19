@@ -23,7 +23,7 @@ namespace lazycoder {
 
 namespace {
 
-// "What can LazyCoder help you build?" (index.html line 159) with the product
+// "What can LazyCode help you build?" (index.html line 159) with the product
 // name in the accent colour, at the 46px / -0.045em display size.
 class HeroTitle : public QWidget {
 public:
@@ -56,7 +56,7 @@ protected:
     struct Run { QString text; QColor color; };
     QVector<Run> runs{
         {QStringLiteral("What can "), t.textPrimary},
-        {QStringLiteral("LazyCoder"), t.accent},
+        {QStringLiteral("LazyCode"), t.accent},
         {QStringLiteral(" help you build"), t.textPrimary},
     };
     // app.js updateHomeCopy: "... build in <workspace>?".
@@ -254,7 +254,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   column->addWidget(composer_);
   // composer.js line 75: the same hint under the home composer.
   hintLabel_ = new QLabel(
-      QStringLiteral("LazyCoder can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"),
+      QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"),
       inner_);
   hintLabel_->setAlignment(Qt::AlignCenter);
   hintLabel_->setFont(uiFont(10.5));
@@ -353,8 +353,8 @@ void HomeView::setCompact(bool compact)
   if (hintLabel_) {
     // composer.js: the kbd send hint hides in the compact (task) composer.
     hintLabel_->setText(compact
-                            ? QStringLiteral("LazyCoder can make mistakes. Review diffs before shipping.")
-                            : QStringLiteral("LazyCoder can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"));
+                            ? QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.")
+                            : QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"));
   }
 }
 

@@ -36,7 +36,7 @@ struct ProviderInfo {
 const QVector<ProviderInfo> &providers()
 {
   static const QVector<ProviderInfo> list{
-      {QStringLiteral("lazycoder"), QStringLiteral("LazyCoder"), QColor(QStringLiteral("#4d9c61"))},
+      {QStringLiteral("lazycoder"), QStringLiteral("LazyCode"), QColor(QStringLiteral("#4d9c61"))},
       {QStringLiteral("claude"), QStringLiteral("Claude Code"), QColor(QStringLiteral("#d97757"))},
       {QStringLiteral("opencode"), QStringLiteral("OpenCode"), QColor(QStringLiteral("#5b9bbd"))},
       {QStringLiteral("antigravity"), QStringLiteral("Antigravity"), QColor(QStringLiteral("#8c7bd1"))},
@@ -758,7 +758,7 @@ void UsageOverlay::rebuild()
     modelLayout->setContentsMargins(0, 0, 0, 0);
     modelLayout->setSpacing(6);
     if (!header && !provider.isEmpty()) modelLayout->addWidget(makeDot(provider, modelCell));
-    // House LazyCoder models (unlimited via the OpenCode engine): branded
+    // House LazyCode models (unlimited via the OpenCode engine): branded
     // name + infinity marker instead of a raw upstream id.
     const QString modelText = cells.value(1);
     const QString modelLower = modelText.toLower();
@@ -766,8 +766,8 @@ void UsageOverlay::rebuild()
                                         || modelLower.contains(QStringLiteral("subq-savant-1.4")));
     const QString shownModel = houseModel
         ? (modelLower.contains(QStringLiteral("muse-ember-1.1"))
-               ? QStringLiteral("LazyCoder · Muse Ember 1.1")
-               : QStringLiteral("LazyCoder · SubQ Savant 1.4"))
+               ? QStringLiteral("LazyCode · Muse Ember 1.1")
+               : QStringLiteral("LazyCode · SubQ Savant 1.4"))
         : modelText;
     auto *modelLabel = makeLabel(shownModel, header ? 9 : 10,
                                  header ? theme().textTertiary : theme().textSecondary, modelCell);
@@ -779,7 +779,7 @@ void UsageOverlay::rebuild()
     modelLayout->addWidget(modelLabel, 1);
     if (houseModel) {
       auto *infinity = makeLabel(QStringLiteral("∞"), 11, theme().accent, modelCell, QFont::Bold);
-      infinity->setToolTip(QStringLiteral("Unlimited — LazyCoder model"));
+      infinity->setToolTip(QStringLiteral("Unlimited — LazyCode model"));
       modelLayout->addWidget(infinity);
     }
     rowLayout->addWidget(modelCell, 1);

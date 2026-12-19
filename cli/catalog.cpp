@@ -303,7 +303,7 @@ void ModelCatalog::fetchProviderEfforts()
   if (effortsFetchStarted_) return;
   effortsFetchStarted_ = true;
   QNetworkRequest request{QUrl(QStringLiteral("https://models.dev/api.json"))};
-  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCoder/0.7"));
+  request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("LazyCode/0.7"));
   request.setTransferTimeout(20000);
   QNetworkReply *reply = nam_->get(request);
   const QPointer<ModelCatalog> alive(this);

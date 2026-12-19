@@ -2650,7 +2650,7 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   QPalette titlePalette;
   titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
   title->setPalette(titlePalette);
-  auto *subtitle = new QLabel(QStringLiteral("Describe what you want to change. LazyCoder will explore the project and propose a diff."), empty_);
+  auto *subtitle = new QLabel(QStringLiteral("Describe what you want to change. LazyCode will explore the project and propose a diff."), empty_);
   subtitle->setAlignment(Qt::AlignCenter);
   subtitle->setWordWrap(true);
   subtitle->setFont(uiFont(11.5));

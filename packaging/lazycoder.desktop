@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=LazyCoder
+Name=LazyCode
 GenericName=Coding agent
 Comment=Agent workbench for human and AI software teams
 Exec=lazycoder %F

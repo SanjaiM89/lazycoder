@@ -1141,7 +1141,7 @@ QWidget *SettingsDialog::buildModelsPage()
   opencodeKeyEdit_->setFont(codeFont(12));
   extrasForm->addRow(fieldLabel(QStringLiteral("OpenCode API key")), keyFieldRow(opencodeKeyEdit_));
   extrasForm->addRow(QString(), hint(QStringLiteral(
-      "With a key, OpenCode runs hosted by LazyCoder (ACP) so its tools, permissions and goals "
+      "With a key, OpenCode runs hosted by LazyCode (ACP) so its tools, permissions and goals "
       "come from this app. Without one, the installed CLI runs its own loop and its free usage.")));
 
   antigravityModel_ = new QLineEdit(draft_.antigravityModel, page);
@@ -1394,7 +1394,7 @@ QWidget *SettingsDialog::buildPermissionsPage()
   };
   const QVector<PermRow> rows{
       {QStringLiteral("read"), QStringLiteral("eye"), QStringLiteral("Read project files"),
-       QStringLiteral("List, read and search files in the open project so the model can build context. Without this, LazyCoder cannot inspect your code."),
+       QStringLiteral("List, read and search files in the open project so the model can build context. Without this, LazyCode cannot inspect your code."),
        draft_.permissionRead, &permissionRead_},
       {QStringLiteral("write"), QStringLiteral("edit"), QStringLiteral("Edit project files"),
        QStringLiteral("Create and modify files. Every edit is shown as a diff and can be reverted from the task."),
@@ -1627,10 +1627,10 @@ QWidget *SettingsDialog::buildSecretsPage()
     QStringList tokenValues;
     if (!promptGlassFields(
             this, QStringLiteral("Reset master password"),
-            QStringLiteral("Forgot your master password? Paste your LazyCoder login token to "
+            QStringLiteral("Forgot your master password? Paste your LazyCode login token to "
                            "prove it's your account. Your stored secrets stay encrypted and "
                            "untouched — you'll set a new password next."),
-            {QStringLiteral("Paste your LazyCoder login token")},
+            {QStringLiteral("Paste your LazyCode login token")},
             QStringLiteral("Verify token"), &tokenValues))
       return;
     const QString token = tokenValues.value(0).trimmed();
@@ -2063,7 +2063,7 @@ QWidget *SettingsDialog::buildAccountPage()
   QWidget *page = pageShell(&layout);
 
   layout->addWidget(sectionHead(QStringLiteral("Account"),
-                                QStringLiteral("Your LazyCoder account and hosted usage.")));
+                                QStringLiteral("Your LazyCode account and hosted usage.")));
 
   // Identity (from the website/Google sign-in; read-only here).
   auto *hero = new QWidget(page);
@@ -2093,7 +2093,7 @@ QWidget *SettingsDialog::buildAccountPage()
                                              ? QStringLiteral("lazycoder account")
                                              : draft_.profileEmail)
                                       : QStringLiteral("Sign in on the website to use hosted "
-                                                       "LazyCoder models."),
+                                                       "LazyCode models."),
                                   heroCopy);
   accountEmailLabel_->setFont(uiFont(11));
   accountEmailLabel_->setWordWrap(true);
@@ -2107,8 +2107,8 @@ QWidget *SettingsDialog::buildAccountPage()
   heroLayout->addWidget(heroCopy, 1);
   layout->addWidget(hero);
 
-  // Hosted usage: placeholder until hosted LazyCoder models launch.
-  layout->addWidget(sectionHead(QStringLiteral("LazyCoder usage"),
+  // Hosted usage: placeholder until hosted LazyCode models launch.
+  layout->addWidget(sectionHead(QStringLiteral("LazyCode usage"),
                                 QStringLiteral("Hosted model usage for this account.")));
   auto *card = new QWidget(page);
   card->setAutoFillBackground(true);
@@ -2144,7 +2144,7 @@ QWidget *SettingsDialog::buildAccountPage()
   usageRow(QStringLiteral("Tokens used"), QStringLiteral("—"));
   usageRow(QStringLiteral("Hosted models"), QStringLiteral("—"));
   auto *note = new QLabel(
-      QStringLiteral("Hosted LazyCoder models haven't launched yet, so there is no hosted "
+      QStringLiteral("Hosted LazyCode models haven't launched yet, so there is no hosted "
                      "usage to show. Usage on your own endpoint is counted in the Usage "
                      "dashboard (account menu)."),
       card);
@@ -2219,7 +2219,7 @@ QWidget *SettingsDialog::buildAboutPage()
   auto *heroCopyLayout = new QVBoxLayout(heroCopy);
   heroCopyLayout->setContentsMargins(0, 0, 0, 0);
   heroCopyLayout->setSpacing(2);
-  auto *heroTitle = new QLabel(QStringLiteral("LazyCoder"), heroCopy);
+  auto *heroTitle = new QLabel(QStringLiteral("LazyCode"), heroCopy);
   heroTitle->setFont(uiFont(15, QFont::DemiBold));
   QPalette heroPalette;
   heroPalette.setColor(QPalette::WindowText, theme().textPrimary);
@@ -2313,8 +2313,8 @@ QWidget *SettingsDialog::buildAboutPage()
   };
   linksLayout->addWidget(linkButton(
       QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary, devicePixelRatioF())),
-      QStringLiteral("lazycoder.lazyconverter.space"),
-      QStringLiteral("https://lazycoder.lazyconverter.space")));
+      QStringLiteral("lazycode.lazyconverter.space"),
+      QStringLiteral("https://lazycode.lazyconverter.space")));
   linksLayout->addWidget(linkButton(githubIcon(), QStringLiteral("github.com/SanjaiM89"),
                                     QStringLiteral("https://github.com/SanjaiM89")));
   linksLayout->addStretch(1);
@@ -2329,11 +2329,11 @@ QWidget *SettingsDialog::buildAboutPage()
   legalLayout->addWidget(linkButton(
       QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary, devicePixelRatioF())),
       QStringLiteral("Terms & Conditions"),
-      QStringLiteral("https://lazycoder.lazyconverter.space/terms")));
+      QStringLiteral("https://lazycode.lazyconverter.space/terms")));
   legalLayout->addWidget(linkButton(
       QIcon(iconPixmap(QStringLiteral("shield"), 12, theme().textSecondary, devicePixelRatioF())),
       QStringLiteral("Privacy Policy"),
-      QStringLiteral("https://lazycoder.lazyconverter.space/privacy")));
+      QStringLiteral("https://lazycode.lazyconverter.space/privacy")));
   legalLayout->addStretch(1);
   layout->addWidget(legalRow);
 
