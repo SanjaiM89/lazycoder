@@ -157,6 +157,7 @@ QString runPostEditCommand(const QString &commandTemplate, const QString &path,
     }
   }
   process.setProcessEnvironment(env);
+  process.setProcessChannelMode(QProcess::MergedChannels); // avoid stderr pipe deadlock
   process.start();
   if (!process.waitForStarted(5000)) return {};
   process.closeWriteChannel();
@@ -265,7 +266,8 @@ ToolResult fsGuardCheck(const ToolContext &context, const QString &path)
   if (!stale && exists) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {};
-    const QByteArray bytes = file.readAll();
+    if (file.size() > 16 * 1024 * 1024) return {}; // avoid unbounded read on huge files
+    const QByteArray bytes = file.read(16 * 1024 * 1024 + 1);
     stale = fsVersionToken(bytes, info) != observed.version;
   }
   if (stale) {

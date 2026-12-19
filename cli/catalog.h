@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QStringList>
 
 class QNetworkAccessManager;
@@ -90,6 +91,7 @@ private:
   QHash<QString, int> limits_;
   QHash<QString, QStringList> detected_;
   QHash<QString, qint64> detectedAtMs_;
+  QSet<QString> inFlightCli_;
   qint64 endpointFetchedMs_ = 0;
   bool effortsFetchStarted_ = false;
   bool effortsLoaded_ = false;

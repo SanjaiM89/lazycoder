@@ -25,6 +25,7 @@ class QFutureWatcher;
 namespace lazycoder {
 
 class McpManager;
+class Updater;
 struct UsageSummary;
 
 struct PendingApprovalUi {
@@ -49,7 +50,7 @@ struct PendingPlanUi {
 struct SlashOutcome {
   bool handled = false;
   bool exitRequested = false;
-  enum class Picker { None, Model, Effort, Session, Permissions } picker = Picker::None;
+  enum class Picker { None, Model, Effort, Session, Permissions, Agents } picker = Picker::None;
   bool showHelp = false;
   QString payloadText; // rendered as a system block by the front-end
   QString submitContent; // non-empty = submit as a user turn
@@ -64,6 +65,19 @@ struct TrailingSlashCommand {
   QString body; // text before the command line, trimmed
   QString command; // canonical command token (e.g. "/exit", "/skill:<name>")
   QString argument; // remainder of the command line, trimmed
+};
+
+struct SubagentRow {
+  QString id;        // swarm agent id or child session id
+  QString sessionId; // child session id (openable transcript)
+  QString label;
+  QString role;
+  QString state;     // queued | running | waiting | completed | failed | cancelled
+  QString action;    // live currentAction or result preview
+  qint64 tokens = 0;
+  qint64 elapsedMs = 0;
+  bool active = false;
+  bool isSwarm = false;
 };
 
 struct MentionExpansion {
@@ -109,6 +123,8 @@ public:
   bool submitSide(const QString &content, const QJsonArray &attachments = {});
   QString mode() const;
   bool isRunning() const;
+  bool isCompacting() const;
+  qint64 compactionElapsedMs() const;
   QString runningRequestId() const;
   int queuedCount() const;
 
@@ -127,6 +143,12 @@ public:
   bool continueLastSession();
   QVector<Session *> workspaceSessions() const;
   QString sessionModelDisplay(const Session &session) const;
+  // Subagents & swarm workers belonging to the active session (live first).
+  QVector<SubagentRow> activeSubagents() const;
+  bool cancelSubagent(const QString &agentId);
+  bool isViewingSubagent() const;
+  QString subagentParentSessionId() const;
+  bool returnToParentSession();
 
   // Turns.
   bool submit(const QString &content, const QJsonArray &attachments = {});
@@ -206,6 +228,8 @@ public:
   qint64 turnElapsedMs() const;
   qint64 sideElapsedMs() const;
   QJsonObject sessionUsage(const Session &session) const;
+  // Non-empty once an automatic background update has finished installing.
+  QString updatedVersion() const { return updatedVersion_; }
 
 signals:
   void transcriptChanged();
@@ -251,6 +275,8 @@ private:
   void saveSettings();
   void flushQueue(const QString &sessionId);
   void onUsageFinished();
+  void startAutoUpdate();
+  void installCliUpdate(const QString &version, const QString &packagePath);
   Session *ensureSessionForSubmit(const QString &content);
   QString titleFrom(const QString &content) const;
 
@@ -274,7 +300,11 @@ private:
   QHash<QString, QString> requestSession_;
   QHash<QString, QString> requestMessage_;
   QHash<QString, Live> live_;
+  QHash<QString, qint64> compactingSince_; // by sessionId
   QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
+  Updater *updater_ = nullptr;
+  QString pendingUpdateVersion_;
+  QString updatedVersion_;
   QString pendingSkillName_;
   QString pendingSkillBody_;
   QHash<QString, PendingApprovalUi> approvals_; // by toolCallId

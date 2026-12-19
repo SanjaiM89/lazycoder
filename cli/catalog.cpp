@@ -341,11 +341,13 @@ ModelCatalog::~ModelCatalog()
 void ModelCatalog::fetchDetectedCli(const QString &providerId, const QString &executable,
                                     int timeoutMs, qint64 ttlMs)
 {
+  if (inFlightCli_.contains(providerId)) return; // avoid duplicate concurrent spawns
   const auto cached = detectedAtMs_.constFind(providerId);
   if (cached != detectedAtMs_.constEnd()) {
     const qint64 ttl = detected_.value(providerId).isEmpty() ? 10000 : ttlMs;
     if (nowMs() - cached.value() < ttl) return;
   }
+  inFlightCli_.insert(providerId);
   // Owned by the catalog (not qApp): the catalog destructor below reaps the
   // child, so a QProcess can never be destroyed while its process is still
   // running (valgrind flagged waitid on freed memory at teardown).
@@ -353,20 +355,29 @@ void ModelCatalog::fetchDetectedCli(const QString &providerId, const QString &ex
   process->setProgram(executable);
   process->setArguments({QStringLiteral("models")});
   const QPointer<ModelCatalog> alive(this);
-  connect(process, &QProcess::finished, this, [alive, process, providerId](int, QProcess::ExitStatus status) {
+  auto settled = std::make_shared<bool>(false);
+  connect(process, &QProcess::finished, this,
+          [alive, process, providerId, settled](int, QProcess::ExitStatus status) {
+    if (*settled) return;
+    *settled = true;
     QStringList models;
     if (status == QProcess::NormalExit) {
       models = parseDetectedModelsCli(providerId, QString::fromUtf8(process->readAllStandardOutput()));
     }
     process->deleteLater();
     if (!alive) return;
+    alive->inFlightCli_.remove(providerId);
     alive->detected_.insert(providerId, models);
     alive->detectedAtMs_.insert(providerId, nowMs());
     emit alive->catalogChanged();
   });
-  connect(process, &QProcess::errorOccurred, this, [alive, process, providerId](QProcess::ProcessError) {
+  connect(process, &QProcess::errorOccurred, this,
+          [alive, process, providerId, settled](QProcess::ProcessError error) {
+    if (error != QProcess::FailedToStart || *settled) return;
+    *settled = true;
     process->deleteLater();
     if (!alive) return;
+    alive->inFlightCli_.remove(providerId);
     alive->detected_.insert(providerId, {});
     alive->detectedAtMs_.insert(providerId, nowMs());
     emit alive->catalogChanged();

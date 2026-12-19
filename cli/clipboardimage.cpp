@@ -16,6 +16,7 @@ QByteArray runTool(const QString &program, const QStringList &arguments, bool *o
 {
   if (ok) *ok = false;
   QProcess process;
+  process.setStandardErrorFile(QProcess::nullDevice());
   process.start(program, arguments);
   if (!process.waitForStarted(500)) return {};
   if (!process.waitForFinished(timeoutMs)) {

@@ -1119,13 +1119,22 @@ void Composer::submit()
   clear();
 }
 
+Composer::~Composer()
+{
+  hidePopovers();
+  if (slash_) {
+    slash_->hide();
+    slash_->deleteLater();
+    slash_ = nullptr;
+  }
+}
+
 void Composer::clear()
 {
   input_->clear();
   attachments_ = QJsonArray();
   refreshAttachments();
-  if (accessPopover_) { accessPopover_->deleteLater(); accessPopover_ = nullptr; }
-  if (modelPopover_) { modelPopover_->deleteLater(); modelPopover_ = nullptr; }
+  hidePopovers();
   grow();
   updateSend();
 }

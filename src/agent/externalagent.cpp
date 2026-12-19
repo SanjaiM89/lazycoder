@@ -15,9 +15,28 @@
 #include <QStandardPaths>
 #include <QTimer>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <unistd.h>
+#endif
+
 namespace lazycoder {
 
 namespace {
+
+void killProcessGroup(QProcess *process, bool hard)
+{
+  if (!process || process->state() == QProcess::NotRunning) return;
+#ifdef Q_OS_UNIX
+  const qint64 pid = process->processId();
+  if (pid > 1) {
+    ::kill(-static_cast<pid_t>(pid), hard ? SIGKILL : SIGTERM);
+    return;
+  }
+#endif
+  if (hard) process->kill();
+  else process->terminate();
+}
 
 QString firstText(const QJsonObject &object, const QStringList &keys)
 {
@@ -101,11 +120,23 @@ QString stripOpenCodeEnvelope(const QString &raw)
 QString toolOutputText(const QString &name, const QJsonValue &raw)
 {
   QString text;
-  if (raw.isString()) text = raw.toString();
-  else if (raw.isObject() && raw.toObject().value(QStringLiteral("text")).isString()) {
-    text = raw.toObject().value(QStringLiteral("text")).toString();
+  if (raw.isString()) {
+    text = raw.toString();
+  } else if (raw.isObject()) {
+    const QJsonObject obj = raw.toObject();
+    if (obj.value(QStringLiteral("text")).isString()) text = obj.value(QStringLiteral("text")).toString();
+    else if (obj.value(QStringLiteral("output")).isString()) text = obj.value(QStringLiteral("output")).toString();
+    else if (obj.value(QStringLiteral("stdout")).isString() || obj.value(QStringLiteral("stderr")).isString()) {
+      text = obj.value(QStringLiteral("stdout")).toString();
+      const QString err = obj.value(QStringLiteral("stderr")).toString();
+      if (!err.isEmpty()) text += (text.isEmpty() ? QString() : QStringLiteral("\n")) + err;
+    } else {
+      text = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    }
+  } else if (raw.isArray()) {
+    text = QString::fromUtf8(QJsonDocument(raw.toArray()).toJson(QJsonDocument::Compact));
   } else if (!raw.isUndefined() && !raw.isNull()) {
-    text = QString::fromUtf8(QJsonDocument(raw.toObject()).toJson(QJsonDocument::Compact));
+    text = raw.toVariant().toString();
   }
   Q_UNUSED(name);
   return stripOpenCodeEnvelope(text).left(8000);
@@ -141,22 +172,29 @@ QJsonObject extractToolDiffFor(const QString &name, const QJsonObject &input,
   }
   const QString lower = name.trimmed().toLower();
   QString path = input.value(QStringLiteral("filePath")).toString();
+  if (path.isEmpty()) path = input.value(QStringLiteral("file_path")).toString();
   if (path.isEmpty()) path = input.value(QStringLiteral("path")).toString();
   if (path.isEmpty()) path = input.value(QStringLiteral("file")).toString();
   if (path.isEmpty()) path = metadata.value(QStringLiteral("path")).toString();
   if (path.isEmpty()) path = metadata.value(QStringLiteral("filePath")).toString();
+  if (path.isEmpty()) path = metadata.value(QStringLiteral("file_path")).toString();
   const QJsonValue oldValue = input.contains(QStringLiteral("oldString"))
       ? input.value(QStringLiteral("oldString"))
       : input.contains(QStringLiteral("old_string")) ? input.value(QStringLiteral("old_string"))
                                                     : input.value(QStringLiteral("oldText"));
   const QJsonValue newValue = input.contains(QStringLiteral("newString"))
       ? input.value(QStringLiteral("newString"))
+      : input.contains(QStringLiteral("new_string")) ? input.value(QStringLiteral("new_string"))
       : input.contains(QStringLiteral("content"))
             ? input.value(QStringLiteral("content"))
             : input.value(QStringLiteral("newText"));
-  static const QSet<QString> editTools{QStringLiteral("edit"), QStringLiteral("write"),
-                                       QStringLiteral("write_file"), QStringLiteral("multiedit"),
-                                       QStringLiteral("patch"), QStringLiteral("apply_patch")};
+  static const QSet<QString> editTools{QStringLiteral("edit"), QStringLiteral("edit_file"),
+                                       QStringLiteral("write"), QStringLiteral("write_file"),
+                                       QStringLiteral("write_to_file"),
+                                       QStringLiteral("replace_file_content"),
+                                       QStringLiteral("multi_replace_file_content"),
+                                       QStringLiteral("multiedit"), QStringLiteral("patch"),
+                                       QStringLiteral("apply_patch")};
   if (oldValue.isUndefined() && newValue.isUndefined()) return {};
   if (!editTools.contains(lower) && oldValue.isUndefined()) return {};
   const QString before = oldValue.toVariant().toString();
@@ -308,7 +346,7 @@ ExternalAgent::~ExternalAgent()
 {
   if (process_) {
     process_->disconnect(this);
-    process_->kill();
+    killProcessGroup(process_, true);
     process_->waitForFinished(1000);
   }
 }
@@ -417,13 +455,6 @@ QStringList ExternalAgent::argumentsFor(const Config &config)
           "\"reviewer\":{\"description\":\"Reviews a change for correctness, regressions, security and style. Use it after editing.\",\"prompt\":\"Review the current working tree changes. Report concrete problems with file references and suggested fixes.\",\"tools\":[\"Read\",\"Glob\",\"Grep\"]}}");
       args << QStringLiteral("--agents") << QString::fromLatin1(agentsJson);
     }
-    if (config.subagents) {
-      // CLAUDE_SUBAGENTS in the Electron main process.
-      static const QString agentsJson = QStringLiteral(
-          "{\"explore\":{\"description\":\"Read-only codebase explorer. Use it to find files, trace symbols and understand structure before editing.\",\"prompt\":\"Explore the repository and report concise findings with file paths. Do not modify any file.\",\"tools\":[\"Read\",\"Glob\",\"Grep\"]},"
-          "\"reviewer\":{\"description\":\"Reviews a change for correctness, regressions, security and style. Use it after editing.\",\"prompt\":\"Review the current working tree changes. Report concrete problems with file references and suggested fixes.\",\"tools\":[\"Read\",\"Glob\",\"Grep\"]}}");
-      args << QStringLiteral("--agents") << agentsJson;
-    }
     args << QStringLiteral("--append-system-prompt")
          << QStringLiteral(
                 "You are running inside LazyCoder, a desktop coding workspace. Keep responses concise and use the workspace tools. "
@@ -470,6 +501,7 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
     process_ = nullptr;
   }
   kind_ = config.kind;
+  const quint64 gen = ++runGen_;
   buffer_.clear();
   stderrText_.clear();
   aborted_ = false;
@@ -484,6 +516,9 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
   usage_ = QJsonObject();
 
   process_ = new QProcess(this);
+#ifdef Q_OS_UNIX
+  process_->setChildProcessModifier([] { ::setsid(); });
+#endif
   process_->setWorkingDirectory(config.workspace.isEmpty() ? QDir::currentPath() : config.workspace);
   // The prompt travels in argv, so stdin must be /dev/null rather than
   // Qt's open pipe: opencode slurps piped stdin to EOF before it starts
@@ -495,9 +530,9 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
   process_->setProcessEnvironment(env);
 
   connect(process_, &QProcess::readyReadStandardOutput, this, [this] {
-    buffer_ += QString::fromUtf8(process_->readAllStandardOutput());
+    buffer_ += process_->readAllStandardOutput();
     if (skipLine_) {
-      const int newline = int(buffer_.indexOf(QLatin1Char('\n')));
+      const qsizetype newline = buffer_.indexOf('\n');
       if (newline < 0) { buffer_.clear(); return; }
       buffer_ = buffer_.mid(newline + 1);
       skipLine_ = false;
@@ -507,24 +542,26 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
       skipLine_ = true;
       return;
     }
-    int index = 0;
-    while ((index = int(buffer_.indexOf(QLatin1Char('\n')))) >= 0) {
-      const QString line = buffer_.left(index).trimmed();
-      buffer_ = buffer_.mid(index + 1);
+    qsizetype offset = 0;
+    qsizetype index = 0;
+    while ((index = buffer_.indexOf('\n', offset)) >= 0) {
+      const QString line = QString::fromUtf8(buffer_.constData() + offset, index - offset).trimmed();
+      offset = index + 1;
       if (!line.isEmpty()) handleLine(line);
     }
+    if (offset > 0) buffer_.remove(0, offset);
   });
   connect(process_, &QProcess::readyReadStandardError, this, [this] {
     if (stderrText_.size() < 4000) stderrText_ += QString::fromUtf8(process_->readAllStandardError());
   });
-  connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-    if (done_) return;
+  connect(process_, &QProcess::errorOccurred, this, [this, gen](QProcess::ProcessError error) {
+    if (done_ || runGen_ != gen) return;
     const QString message = process_ ? process_->errorString() : QStringLiteral("The engine process failed");
     if (process_ && process_->state() != QProcess::NotRunning
         && error != QProcess::FailedToStart) {
       // Let the stdout pipe drain before failing the turn.
-      QTimer::singleShot(250, this, [this, message] {
-        if (done_) return;
+      QTimer::singleShot(250, this, [this, gen, message] {
+        if (done_ || runGen_ != gen) return;
         done_ = true;
         emit failed(message, aborted_);
       });
@@ -532,7 +569,8 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
     }
     if (error == QProcess::FailedToStart) {
       // Flush leftover stdout first so a start failure still surfaces output.
-      if (!buffer_.trimmed().isEmpty()) handleLine(buffer_.trimmed());
+      const QString rest = QString::fromUtf8(buffer_).trimmed();
+      if (!rest.isEmpty()) handleLine(rest);
       buffer_.clear();
       // No finished() follows a failed start: free the dead process here.
       if (process_) {
@@ -544,12 +582,15 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
     done_ = true;
     emit failed(message, aborted_);
   });
-  connect(process_, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
-    if (done_) return;
+  connect(process_, &QProcess::finished, this, [this, gen](int exitCode, QProcess::ExitStatus status) {
+    if (done_ || runGen_ != gen) return;
     // Let the stdout pipe flush before the turn ends.
-    QTimer::singleShot(200, this, [this, exitCode, status] {
-      if (done_) return;
-      if (!skipLine_ && !buffer_.trimmed().isEmpty()) handleLine(buffer_.trimmed());
+    QTimer::singleShot(200, this, [this, gen, exitCode, status] {
+      if (done_ || runGen_ != gen) return;
+      if (!skipLine_) {
+        const QString rest = QString::fromUtf8(buffer_).trimmed();
+        if (!rest.isEmpty()) handleLine(rest);
+      }
       buffer_.clear();
       flushThinkSplitter();
       if (process_) {
@@ -593,17 +634,17 @@ void ExternalAgent::abort()
 {
   if (!process_) return;
   aborted_ = true;
-  process_->terminate();
+  killProcessGroup(process_, false);
   QPointer<QProcess> process = process_;
   QTimer::singleShot(800, this, [process] {
-    if (process && process->state() != QProcess::NotRunning) process->kill();
+    killProcessGroup(process.data(), true);
   });
 }
 
 void ExternalAgent::flush()
 {
-  if (!buffer_.trimmed().isEmpty()) {
-    const QString rest = buffer_.trimmed();
+  const QString rest = QString::fromUtf8(buffer_).trimmed();
+  if (!rest.isEmpty()) {
     buffer_.clear();
     handleLine(rest);
   }
@@ -902,32 +943,49 @@ void ExternalAgent::parseAntigravity(const QJsonObject &payload)
     const QJsonObject step = payload.value(QStringLiteral("step_update")).toObject();
     const QString id = QStringLiteral("agy-") + QString::number(step.value(QStringLiteral("step_index")).toInt());
     const QString stepType = step.value(QStringLiteral("step_type")).toString();
+    if (stepType == QStringLiteral("thinking") || stepType == QStringLiteral("reasoning")) {
+      const QString delta = step.value(QStringLiteral("text_delta")).toString(
+          step.value(QStringLiteral("thinking")).toString());
+      if (!delta.isEmpty()) emit reasoningDelta(delta);
+      return;
+    }
     if (stepType == QStringLiteral("agent_response")) {
       const QString delta = step.value(QStringLiteral("text_delta")).toString();
-      if (!delta.isEmpty()) emit textDelta(delta);
+      if (!delta.isEmpty()) emitTextThroughSplitter(delta);
       return;
     }
     if (stepType != QStringLiteral("tool")) return;
     const QJsonObject info = step.value(QStringLiteral("tool_info")).toObject();
     const QString name = step.value(QStringLiteral("tool_name")).toString(
         info.value(QStringLiteral("name")).toString(QStringLiteral("tool")));
-    const QString state = step.value(QStringLiteral("state")).toString();
-    if (state == QStringLiteral("ACTIVE") || state == QStringLiteral("RUNNING")) {
+    const QJsonObject params = info.value(QStringLiteral("parameters")).toObject();
+    const QString state = step.value(QStringLiteral("state")).toString().toUpper();
+    if (state.isEmpty() || state == QStringLiteral("PENDING")
+        || state == QStringLiteral("ACTIVE") || state == QStringLiteral("RUNNING")) {
       if (!toolOutLen_.contains(id)) {
         toolOutLen_.insert(id, 0);
-        emit toolStarted(id, name, info.value(QStringLiteral("parameters")).toObject());
+        emit toolStarted(id, name, params);
       }
       return;
     }
+    // Emit toolStarted for unseen terminal tools so AgentLoop doesn't drop them.
+    if (!toolOutLen_.contains(id)) {
+      emit toolStarted(id, name, params);
+    }
     toolOutLen_.remove(id);
     const QJsonValue raw = info.value(QStringLiteral("output"));
-    const QString output = (raw.isString() ? raw.toString()
-                                           : QString::fromUtf8(QJsonDocument(raw.toObject()).toJson(QJsonDocument::Compact)))
-                               .left(4000);
+    const QString output = toolOutputText(name, raw);
     QJsonObject extra;
-    QJsonObject diff = extractToolDiffFor(name, info.value(QStringLiteral("parameters")).toObject(), info);
+    QJsonObject diff = extractToolDiffFor(name, params, info);
     if (!diff.isEmpty()) extra[QStringLiteral("diff")] = diff;
-    emit toolFinished(id, output, state == QStringLiteral("ERROR") || step.contains(QStringLiteral("error")), extra);
+    int exitCode = 0;
+    if (extractToolExitCodeFor(info, raw, &exitCode)) {
+      extra[QStringLiteral("exitCode")] = exitCode;
+    }
+    const bool failedTool = state == QStringLiteral("ERROR") || state == QStringLiteral("FAILED")
+        || state == QStringLiteral("CANCELLED") || state == QStringLiteral("CANCELED")
+        || step.contains(QStringLiteral("error"));
+    emit toolFinished(id, output, failedTool, extra);
     return;
   }
   if (event == QStringLiteral("result")) {

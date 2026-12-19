@@ -624,6 +624,10 @@ void ChatClient::scheduleRetry(int delayMs, const QString &message)
     rawHead_.clear();
     buffer_.clear();
     parser_.reset();
+    openAiCalls_.clear();
+    anthropicBlocks_.clear();
+    usage_ = QJsonObject();
+    anthropicUsageRaw_ = QJsonObject();
     stallTimer_.start(stallTimeout_);
     if (isAnthropic()) sendAnthropic(lastMessages_, lastTools_);
     else sendOpenAi(lastMessages_, lastTools_);
@@ -718,6 +722,11 @@ void ChatClient::finishOnce(const QString &reason)
   settled_ = true;
   running_ = false;
   stallTimer_.stop();
+  rawBody_.clear();
+  rawHead_.clear();
+  buffer_.clear();
+  lastMessages_.clear();
+  lastTools_.clear();
   emit finished(requestId_, reason);
 }
 
@@ -728,6 +737,11 @@ void ChatClient::failOnce(const QString &message, bool aborted)
   running_ = false;
   aborted_ = aborted;
   stallTimer_.stop();
+  rawBody_.clear();
+  rawHead_.clear();
+  buffer_.clear();
+  lastMessages_.clear();
+  lastTools_.clear();
   QPointer<QNetworkReply> reply = reply_;
   reply_ = nullptr;
   logWarn(QStringLiteral("chat stream failed: ") + message);

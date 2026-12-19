@@ -378,8 +378,8 @@ private:
   QHash<QString, QString> pathOwners_;       // swarm|path -> live agent id
   mutable QMutex boardMutex_;                // board.json read/modify/write
   qint64 rateLimitedUntilMs_ = 0;
-  bool ratePumpScheduled_ = false;
-  bool budgetWarned_ = false;
+  QSet<QString> ratePumpScheduled_;
+  QSet<QString> budgetWarned_;
   bool pumping_ = false; // re-entrancy guard: completions may call pump()
 };
 

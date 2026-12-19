@@ -149,8 +149,23 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   restart->setRadius(6);
   restart->setToolTip(QStringLiteral("Restart"));
   connect(restart, &QAbstractButton::clicked, this, [this] {
-    stopProcess();
+    if (process_) {
+      QProcess *old = process_;
+      process_ = nullptr;
+      old->disconnect(this);
+      old->closeWriteChannel();
+      old->terminate();
+      QTimer::singleShot(800, old, [old] {
+        if (old->state() != QProcess::NotRunning) old->kill();
+        old->deleteLater();
+      });
+    }
+    stopping_ = false;
     buffer_.clear();
+    flushedChars_ = 0;
+    pendingTrim_ = 0;
+    pendingEscape_.clear();
+    pendingBytes_.clear();
     if (output_) output_->clear();
     startSession();
   });
@@ -279,6 +294,7 @@ void TerminalPanel::closeSession()
   flushedChars_ = 0;
   pendingTrim_ = 0;
   pendingEscape_.clear();
+  pendingBytes_.clear();
   if (output_) output_->clear();
   if (cwd_) cwd_->setText(QString());
   if (input_) input_->setDisabled(true);
@@ -491,6 +507,8 @@ bool TerminalPanel::eventFilter(QObject *watched, QEvent *event)
   }
   if (key->key() == Qt::Key_L && (key->modifiers() & Qt::ControlModifier)) {
     buffer_.clear();
+    flushedChars_ = 0;
+    pendingTrim_ = 0;
     if (output_) output_->clear();
     return true;
   }

@@ -45,6 +45,9 @@ private:
   CliOptions opts_;
   QSocketNotifier *stdinNotifier_ = nullptr;
   QSocketNotifier *signalNotifier_ = nullptr;
+  int signalReadFd_ = -1;
+  void (*prevSigInt_)(int) = nullptr;
+  void (*prevSigTerm_)(int) = nullptr;
   QByteArray inputBuffer_;
   bool stdinEof_ = false;
   bool started_ = false;

@@ -419,8 +419,10 @@ private slots:
     QVERIFY(!parseLoopbackAuthCallbackCli(
         QUrl(QStringLiteral("http://127.0.0.1:9999/auth/callback?token=abc&state=wrong")),
         QStringLiteral("s1"), &token));
-    QVERIFY(parseLoopbackAuthCallbackCli(
+    QVERIFY(!parseLoopbackAuthCallbackCli(
         QUrl(QStringLiteral("http://127.0.0.1:9999/auth/callback?code=xyz")), QStringLiteral("s1"), &token));
+    QVERIFY(parseLoopbackAuthCallbackCli(
+        QUrl(QStringLiteral("http://127.0.0.1:9999/auth/callback?code=xyz")), QString(), &token));
     QCOMPARE(token, QStringLiteral("xyz"));
     QVERIFY(!parseLoopbackAuthCallbackCli(QUrl(QStringLiteral("http://127.0.0.1/x?other=1")),
                                            QString(), &token));
