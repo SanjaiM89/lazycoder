@@ -15,6 +15,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QString>
+#include <QVector>
 
 #include <functional>
 #include <optional>
@@ -57,6 +58,15 @@ public:
   void start(const Config &config);
   void abort();
 
+  // A terminal that was still running when the turn ended. The caller adopts
+  // the QProcess so it keeps running (and stays visible) after the agent turn.
+  struct DetachedTerminal {
+    QString command;
+    QProcess *process = nullptr;
+    QString output;
+  };
+  QVector<DetachedTerminal> detachLiveTerminals();
+
 signals:
   void textDelta(const QString &delta);
   void reasoningDelta(const QString &delta);
@@ -77,6 +87,7 @@ private:
   };
   struct Terminal {
     QProcess *process = nullptr;
+    QString command;
     QString output;
     int limit = 200000;
     bool exited = false;

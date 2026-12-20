@@ -7,9 +7,11 @@
 
 #include <QHash>
 #include <QSet>
+#include <QVariant>
 #include <QWidget>
 
 class QComboBox;
+class QEvent;
 class QLabel;
 class QTextEdit;
 class QHBoxLayout;
@@ -53,6 +55,7 @@ protected:
   void mousePressEvent(QMouseEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
   QRectF cardRect() const;
@@ -67,6 +70,15 @@ private:
   void refreshSecretsRows();
   void refreshRoles();
   void updateKeyState();
+  void indexPageKeywords();
+  void filterNav(const QString &query);
+  void cycleTab(int step);
+  void requestClose();
+  bool confirmDiscard();
+  bool isDirty() const;
+  void updateDirtyState();
+  QHash<const QObject *, QVariant> snapshotValues() const;
+  QString specialState() const;
 
   AppSettings draft_;
   QString apiKey_;
@@ -80,6 +92,15 @@ private:
   QWidget *card_ = nullptr;
   QListWidget *nav_ = nullptr;
   QStackedWidget *stack_ = nullptr;
+  QLineEdit *search_ = nullptr;
+  QLabel *searchEmpty_ = nullptr;
+  QStringList pageKeywords_;
+  QPushButton *saveButton_ = nullptr;
+  QLabel *dirtyLabel_ = nullptr;
+  // Baseline for unsaved-changes detection: every input widget's value plus
+  // the non-widget state (engine choice, theme preview, secret drafts).
+  QHash<const QObject *, QVariant> baseline_;
+  QString baselineSpecial_;
 
   QComboBox *theme_ = nullptr;
   ThemePicker *themePicker_ = nullptr;
