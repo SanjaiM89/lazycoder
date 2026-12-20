@@ -112,7 +112,11 @@ public:
   int contextPanelWidth = 0; // 0 = automatic percentage width
   int previewPanelWidth = 0;
   int conversationWidth = 0; // 0 = adaptive chat column; else dragged px (DeepSeek Harness width handles)
-  int uiScale = 120;         // whole-UI zoom percent, applied at startup (QT_SCALE_FACTOR)
+  int uiScale = 0;           // 0 = automatic (fit to the screen); else whole-UI zoom percent at startup
+  // Last seen primary screen (logical geometry): the automatic UI scale is
+  // resolved from this before QApplication exists.
+  int screenLogicalWidth = 0;
+  int screenLogicalHeight = 0;
   int dockerPanelHeight = 280;
   bool onboarded = false;
   bool signedIn = false;

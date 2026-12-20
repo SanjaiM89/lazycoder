@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
+#include <QScreen>
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QVBoxLayout>
@@ -26,6 +27,25 @@ int chatContentWidth(int viewportWidth, int preference)
   const int maxWidth = qMax(chatContentMin, available - chatEdgeBudget);
   if (preference > 0) return qBound(chatContentMin, preference, maxWidth);
   return qBound(chatContentMin, int(available * 0.64), chatContentMax);
+}
+
+int automaticUiScale(int logicalWidth, int logicalHeight)
+{
+  if (logicalWidth <= 0) return 100;
+  // Reference layout: 1500x850 logical pixels read well at 100%. Wider or
+  // taller screens zoom up to 150%, smaller ones stay at 100%. Logical pixels
+  // already include the system scale factor, so the result builds on it.
+  // Rounded to 10% to match the settings choices.
+  const int byWidth = int(100.0 * logicalWidth / 1500.0 + 0.5);
+  const int byHeight = logicalHeight > 0 ? int(100.0 * logicalHeight / 850.0 + 0.5) : byWidth;
+  return qBound(100, qMin(byWidth, byHeight) / 10 * 10, 150);
+}
+
+int automaticUiScaleForScreen(const QScreen *screen)
+{
+  if (!screen) return 100;
+  const QRect logical = screen->availableGeometry();
+  return automaticUiScale(logical.width(), logical.height());
 }
 } // namespace metrics
 
