@@ -6,6 +6,7 @@
 #include "ui/widgets.h"
 
 #include <QContextMenuEvent>
+#include <QDateTime>
 #include <QStyledItemDelegate>
 #include <QTimer>
 
@@ -35,9 +36,39 @@ void paintText(QPainter &painter, const QRectF &rect, const QString &text, const
   painter.setFont(font);
   painter.setPen(color);
   const QFontMetrics metrics(font);
-  const QString elided = metrics.elidedText(text, Qt::ElideRight, int(rect.width()));
+  const QString elided = metrics.elidedText(text, Qt::ElideRight, qMax(0, int(rect.width())));
   painter.drawText(rect, alignment, elided);
 }
+
+QString compactRelativeTime(qint64 epochMs)
+{
+  if (epochMs <= 0) return QStringLiteral("now");
+  const qint64 delta = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - epochMs);
+  if (delta < 60 * 1000LL) return QStringLiteral("now");
+  if (delta < 60 * 60 * 1000LL) return QStringLiteral("%1m").arg(delta / (60 * 1000LL));
+  if (delta < 24 * 60 * 60 * 1000LL) return QStringLiteral("%1h").arg(delta / (60 * 60 * 1000LL));
+  const qint64 days = delta / (24 * 60 * 60 * 1000LL);
+  if (days < 30) return QStringLiteral("%1d").arg(days);
+  if (days < 365) return QStringLiteral("%1mo").arg(qMax<qint64>(1, days / 30));
+  return QStringLiteral("%1y").arg(qMax<qint64>(1, days / 365));
+}
+
+// Subtle vertical guide rail behind expanded project conversations.
+class ProjectChatsContainer : public QWidget {
+public:
+  explicit ProjectChatsContainer(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setPen(QPen(theme().alpha(theme().border, 0.7), 1.0));
+    painter.drawLine(QPointF(12.5, 2.0), QPointF(12.5, height() - 6.0));
+  }
+};
 
 class NavRow : public QAbstractButton {
 public:
@@ -83,7 +114,7 @@ class WorkspaceRow : public QAbstractButton {
 public:
   explicit WorkspaceRow(QWidget *parent = nullptr) : QAbstractButton(parent)
   {
-    setFixedHeight(38);
+    setFixedHeight(42);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(QStringLiteral("Switch project"));
@@ -101,24 +132,24 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (underMouse()) {
-      painter.setPen(Qt::NoPen);
+      painter.setPen(QPen(t.alpha(t.border, 0.65), 1.0));
       painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 1.5, -0.5, -1.5), 7, 7);
     }
     const QString name = path_.isEmpty() ? QStringLiteral("No project")
                                          : QFileInfo(QDir::cleanPath(path_)).fileName();
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.primarySoft);
-    painter.drawRoundedRect(QRectF(8, 9, 20, 20), 5, 5);
-    painter.setPen(t.primary);
-    painter.setFont(uiFont(10, QFont::DemiBold));
-    painter.drawText(QRectF(8, 9, 20, 20), Qt::AlignCenter, name.left(1).toUpper());
+    painter.drawRoundedRect(QRectF(8, 10, 22, 22), 6, 6);
+    painter.setPen(t.dark ? t.accent : t.primary);
+    painter.setFont(uiFont(10.5, QFont::DemiBold));
+    painter.drawText(QRectF(8, 10, 22, 22), Qt::AlignCenter, name.left(1).toUpper());
 
-    painter.setFont(uiFont(8.5));
+    painter.setFont(uiFont(9, QFont::Medium));
     painter.setPen(t.textMuted);
-    painter.drawText(QRectF(36, 5, width() - 60, 12), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("PROJECT"));
-    paintText(painter, QRectF(36, 17, width() - 60, 16), name, uiFont(11.5, QFont::Medium), t.textPrimary);
-    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 22, 14, 10, 10), t.textTertiary);
+    painter.drawText(QRectF(38, 6, width() - 62, 13), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("WORKSPACE"));
+    paintText(painter, QRectF(38, 19, width() - 62, 17), name, uiFont(12, QFont::Medium), t.textPrimary);
+    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 22, 16, 11, 11), t.textTertiary);
   }
 
 private:
@@ -133,7 +164,7 @@ public:
   explicit TaskRow(const TaskSummary &task, QWidget *parent = nullptr)
       : QAbstractButton(parent), task_(task)
   {
-    setFixedHeight(32);
+    setFixedHeight(30);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(task.title);
@@ -180,52 +211,74 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (active_) {
-      painter.setPen(Qt::NoPen);
+      painter.setPen(QPen(t.alpha(t.borderStrong, 0.48), 1.0));
       painter.setBrush(t.bgActive);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0), 7, 7);
     } else if (underMouse()) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7, 7);
     }
-    const int indent = depth_ * 22;
+    const int indent = depth_ * 18;
     if (depth_ > 0) {
-      painter.setPen(QPen(t.alpha(t.textMuted, 0.65), 1));
+      painter.setPen(QPen(t.alpha(t.borderStrong, 0.55), 1.0));
       for (int lvl = 1; lvl < depth_; ++lvl) {
         if (lvl - 1 < ancestors_.size() && ancestors_[lvl - 1]) {
-          const qreal gx = 12 + (lvl - 1) * 22;
+          const qreal gx = 10.5 + (lvl - 1) * 18;
           painter.drawLine(QPointF(gx, 0), QPointF(gx, height()));
         }
       }
-      const qreal gx = 12 + (depth_ - 1) * 22;
+      const qreal gx = 10.5 + (depth_ - 1) * 18;
       const qreal midY = height() / 2.0;
       painter.drawLine(QPointF(gx, 0), QPointF(gx, hasNextSibling_ ? height() : midY));
-      painter.drawLine(QPointF(gx, midY), QPointF(gx + 10, midY));
+      painter.drawLine(QPointF(gx, midY), QPointF(gx + 8, midY));
     }
-    paintIcon(painter, task_.pinned ? QStringLiteral("pin") : QStringLiteral("chat"),
-              QRectF(7 + indent, (height() - 16) / 2.0, 16, 16),
-              active_ ? t.primary : t.textTertiary);
-    // Single-line row (reference style): title left, time right.
-    paintText(painter, QRectF(31 + indent, 0, width() - 72 - indent, height()), task_.title,
-              uiFont(11.5, hasChildren_ ? QFont::DemiBold : QFont::Normal), t.textPrimary);
-    if (!task_.running && !underMouse() && !active_) {
-      paintText(painter, QRectF(width() - 44, 0, 36, height()), relativeTime(task_.updatedAt),
-                uiFont(9), t.textMuted, Qt::AlignRight | Qt::AlignVCenter);
+
+    const qreal iconX = 8 + indent;
+    const bool hot = underMouse() || active_;
+    if (task_.pinned) {
+      paintIcon(painter, QStringLiteral("pin"),
+                QRectF(iconX, (height() - 13) / 2.0, 13, 13),
+                active_ ? t.accent : t.textTertiary);
+    } else {
+      paintIcon(painter, QStringLiteral("chat"),
+                QRectF(iconX, (height() - 13) / 2.0, 13, 13),
+                active_ ? t.accent : (hot ? t.textSecondary : t.textMuted));
+    }
+
+    const qreal textLeft = iconX + 20;
+    const bool showTime = !task_.running && !hot;
+    const bool showMenu = !task_.running && hot;
+    const QString timeStr = showTime ? compactRelativeTime(task_.updatedAt) : QString();
+    const QFont timeFont = uiFont(10, QFont::Normal);
+    const int timeW = showTime ? QFontMetrics(timeFont).horizontalAdvance(timeStr) : 0;
+    // Guarantee clean horizontal gap between elided title and right-side slot.
+    const qreal rightReserve = showTime ? (timeW + 18) : (showMenu || task_.running ? 28 : 10);
+    const QFont titleFont = uiFont(12, (active_ || hasChildren_) ? QFont::Medium : QFont::Normal);
+    const QColor titleColor = active_ ? t.textPrimary : (hot ? t.textPrimary : t.textSecondary);
+    paintText(painter, QRectF(textLeft, 0, qMax(16.0, width() - textLeft - rightReserve), height()),
+              task_.title, titleFont, titleColor);
+
+    if (showTime) {
+      painter.setFont(timeFont);
+      painter.setPen(t.textMuted);
+      painter.drawText(QRectF(width() - timeW - 10, 0, timeW + 2, height()),
+                       Qt::AlignRight | Qt::AlignVCenter, timeStr);
     }
 
     if (task_.running) {
-      // .task-live: 6px primary dot with soft halo, pulsing.
+      // .task-live: 6px accent dot with soft pulsing halo.
       const qreal pulse = uiAnimationsEnabled() ? 0.5 + 0.5 * std::sin(angle_ * 3.14159265 / 180.0) : 0.5;
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.primarySoft, 0.55 + 0.45 * pulse));
-      painter.drawEllipse(QPointF(width() - 24, height() / 2.0), 5.5, 5.5);
-      painter.setBrush(t.primary);
-      const qreal r = 2.7 + 0.5 * pulse;
-      painter.drawEllipse(QPointF(width() - 24, height() / 2.0), r, r);
-    } else if (underMouse() || active_) {
-      // .task-more: 22px hover menu button.
+      painter.setBrush(t.alpha(t.accent, 0.25 + 0.25 * pulse));
+      painter.drawEllipse(QPointF(width() - 15, height() / 2.0), 5.5, 5.5);
+      painter.setBrush(t.accent);
+      const qreal r = 2.8 + 0.5 * pulse;
+      painter.drawEllipse(QPointF(width() - 15, height() / 2.0), r, r);
+    } else if (showMenu) {
       paintIcon(painter, QStringLiteral("more"),
-                QRectF(width() - 29, (height() - 14) / 2.0, 14, 14), t.textMuted);
+                QRectF(width() - 23, (height() - 14) / 2.0, 14, 14),
+                active_ ? t.textSecondary : t.textMuted);
     }
   }
 
@@ -295,45 +348,50 @@ protected:
   }
 };
 
-// .project-head: caret + folder + name + count, hover "+" for a new chat.
+// .project-head: caret + folder + name + pill count badge (swaps to "+" on hover).
 class GroupHead : public QWidget {
 public:
   GroupHead(const QString &root, const QString &name, int count, bool collapsed, bool current,
             QWidget *parent = nullptr)
       : QWidget(parent)
   {
-    setFixedHeight(24);
+    setFixedHeight(28);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 2, 4, 2);
-    layout->setSpacing(5);
+    layout->setContentsMargins(6, 0, 6, 0);
+    layout->setSpacing(6);
     auto *caret = new QLabel(this);
     caret->setPixmap(iconPixmap(collapsed ? QStringLiteral("chevron-right") : QStringLiteral("chevron-down"),
-                                10, theme().textTertiary, devicePixelRatioF()));
-    caret->setFixedSize(10, 10);
+                                10, theme().textMuted, devicePixelRatioF()));
+    caret->setFixedSize(11, 11);
     layout->addWidget(caret);
     auto *folder = new QLabel(this);
-    folder->setPixmap(iconPixmap(QStringLiteral("folder"), 12, theme().textTertiary, devicePixelRatioF()));
-    folder->setFixedSize(12, 12);
+    folder->setPixmap(iconPixmap(collapsed ? QStringLiteral("folder") : QStringLiteral("folder-open"),
+                                 13, current ? theme().accent : theme().textTertiary, devicePixelRatioF()));
+    folder->setFixedSize(13, 13);
     layout->addWidget(folder);
     auto *nameLabel = new QLabel(name, this);
-    QFont nameFont = uiFont(10.5, QFont::DemiBold);
-    nameFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.3);
-    nameLabel->setFont(nameFont);
+    nameLabel->setFont(uiFont(12, current ? QFont::DemiBold : QFont::Medium));
     QPalette namePalette;
-    namePalette.setColor(QPalette::WindowText, current ? theme().textSecondary : theme().textTertiary);
+    namePalette.setColor(QPalette::WindowText, current ? theme().textPrimary : theme().textSecondary);
     nameLabel->setPalette(namePalette);
     nameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(nameLabel, 1);
-    auto *countLabel = new QLabel(QString::number(count), this);
-    countLabel->setFont(uiFont(9.5, QFont::Medium));
-    QPalette countPalette;
-    countPalette.setColor(QPalette::WindowText, theme().textMuted);
-    countLabel->setPalette(countPalette);
-    layout->addWidget(countLabel);
-    plusButton_ = new IconButton(QStringLiteral("plus"), 11, this);
+
+    countBadge_ = new QLabel(QString::number(count), this);
+    countBadge_->setFont(uiFont(9.5, QFont::Medium));
+    countBadge_->setAlignment(Qt::AlignCenter);
+    countBadge_->setFixedHeight(17);
+    countBadge_->setMinimumWidth(19);
+    const Theme &t = theme();
+    countBadge_->setStyleSheet(
+        QStringLiteral("background: %1; color: %2; border-radius: 8px; padding: 0 5px;")
+            .arg(t.bgMuted.name(), t.textTertiary.name()));
+    layout->addWidget(countBadge_);
+
+    plusButton_ = new IconButton(QStringLiteral("plus"), 12, this);
     plusButton_->setFixedSize(20, 20);
     plusButton_->setRadius(5);
     plusButton_->setToolTip(QStringLiteral("New chat in ") + name);
@@ -357,11 +415,19 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(Qt::NoPen);
     painter.setBrush(theme().bgHover);
-    painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7, 7);
   }
 
-  void enterEvent(QEnterEvent *) override { if (plusButton_) plusButton_->show(); }
-  void leaveEvent(QEvent *) override { if (plusButton_) plusButton_->hide(); }
+  void enterEvent(QEnterEvent *) override
+  {
+    if (countBadge_) countBadge_->hide();
+    if (plusButton_) plusButton_->show();
+  }
+  void leaveEvent(QEvent *) override
+  {
+    if (plusButton_) plusButton_->hide();
+    if (countBadge_) countBadge_->show();
+  }
 
   void mousePressEvent(QMouseEvent *event) override
   {
@@ -375,6 +441,7 @@ protected:
   }
 
 private:
+  QLabel *countBadge_ = nullptr;
   IconButton *plusButton_ = nullptr;
 };
 
@@ -499,16 +566,38 @@ private:
 
 QLabel *sectionLabel(const QString &text, QWidget *parent)
 {
-  // .side-section-head: 10px/600, letter-spacing .06em, uppercase, tertiary.
-  auto *label = new QLabel(text.toUpper(), parent);
-  QFont font = uiFont(10, QFont::DemiBold);
-  font.setLetterSpacing(QFont::AbsoluteSpacing, 0.6);
-  label->setFont(font);
+  // Clean muted sentence-case header matching Antigravity's sidebar rhythm.
+  auto *label = new QLabel(text, parent);
+  label->setFont(uiFont(10.5, QFont::Medium));
   QPalette palette;
   palette.setColor(QPalette::WindowText, theme().textTertiary);
   label->setPalette(palette);
-  label->setContentsMargins(7, 12, 7, 5);
+  label->setContentsMargins(6, 10, 4, 4);
   return label;
+}
+
+QPushButton *makeSectionAction(const QString &text, QWidget *parent)
+{
+  auto *button = new QPushButton(text, parent);
+  button->setFlat(true);
+  button->setCursor(Qt::PointingHandCursor);
+  button->setFont(uiFont(10, QFont::Medium));
+  button->setFixedHeight(22);
+  button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  const auto applyStyle = [button] {
+    const Theme &t = theme();
+    const QColor hov = t.bgHover;
+    button->setStyleSheet(
+        QStringLiteral("QPushButton { border: none; background: transparent; color: %1;"
+                       "  padding: 0 7px; border-radius: 5px; }"
+                       "QPushButton:hover { background: rgba(%2,%3,%4,%5); color: %6; }")
+            .arg(t.textTertiary.name())
+            .arg(hov.red()).arg(hov.green()).arg(hov.blue()).arg(hov.alpha())
+            .arg(t.textPrimary.name()));
+  };
+  applyStyle();
+  QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, button, applyStyle);
+  return button;
 }
 
 // .dock-logo: a 28px tile with the 18px product mark.
@@ -741,22 +830,21 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
 
   auto *recentHead = new QWidget(tasksPanel_);
   auto *recentLayout = new QHBoxLayout(recentHead);
-  recentLayout->setContentsMargins(0, 8, 4, 2);
-  recentLayout->addWidget(sectionLabel(QStringLiteral("Recent tasks"), recentHead), 1);
-  auto *allTasks = new QPushButton(QStringLiteral("All"), recentHead);
-  allTasks->setFlat(true);
-  allTasks->setCursor(Qt::PointingHandCursor);
-  allTasks->setFont(uiFont(10, QFont::Medium));
-  {
-    QPalette allPalette = allTasks->palette();
-    allPalette.setColor(QPalette::ButtonText, theme().textTertiary);
-    allTasks->setPalette(allPalette);
-  }
-  connect(allTasks, &QPushButton::clicked, this, [this] {
+  recentLayout->setContentsMargins(0, 10, 2, 2);
+  recentLayout->setSpacing(4);
+  auto *projectsLabel = sectionLabel(QStringLiteral("Projects"), recentHead);
+  projectsLabel->setContentsMargins(6, 0, 0, 0);
+  recentLayout->addWidget(projectsLabel, 1);
+  auto *allTasks = makeSectionAction(QStringLiteral("All"), recentHead);
+  allTasks->setToolTip(QStringLiteral("Show all conversations"));
+  connect(allTasks, &QPushButton::clicked, this, [this, allTasks] {
     showAllTasks_ = !showAllTasks_;
+    allTasks->setText(showAllTasks_ ? QStringLiteral("Less") : QStringLiteral("All"));
+    allTasks->setToolTip(showAllTasks_ ? QStringLiteral("Show fewer conversations")
+                                       : QStringLiteral("Show all conversations"));
     rebuildTasks();
   });
-  recentLayout->addWidget(allTasks);
+  recentLayout->addWidget(allTasks, 0, Qt::AlignRight | Qt::AlignVCenter);
   tasksLayout->addWidget(recentHead);
 
   auto *taskHost = new QWidget(tasksPanel_);
@@ -804,20 +892,13 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   filesLayout->setSpacing(2);
   auto *filesHead = new QWidget(filesPanel_);
   auto *filesHeadLayout = new QHBoxLayout(filesHead);
-  filesHeadLayout->setContentsMargins(8, 0, 4, 4);
+  filesHeadLayout->setContentsMargins(2, 0, 2, 4);
   filesTitle_ = sectionLabel(QStringLiteral("Project files"), filesHead);
+  filesTitle_->setContentsMargins(6, 0, 0, 0);
   filesHeadLayout->addWidget(filesTitle_, 1);
-  auto *refresh = new QPushButton(QStringLiteral("Refresh"), filesHead);
-  refresh->setFlat(true);
-  refresh->setCursor(Qt::PointingHandCursor);
-  refresh->setFont(uiFont(10, QFont::Medium));
-  {
-    QPalette refreshPalette = refresh->palette();
-    refreshPalette.setColor(QPalette::ButtonText, theme().textTertiary);
-    refresh->setPalette(refreshPalette);
-  }
+  auto *refresh = makeSectionAction(QStringLiteral("Refresh"), filesHead);
   connect(refresh, &QPushButton::clicked, this, &Sidebar::refreshFiles);
-  filesHeadLayout->addWidget(refresh);
+  filesHeadLayout->addWidget(refresh, 0, Qt::AlignRight | Qt::AlignVCenter);
   filesLayout->addWidget(filesHead);
 
   fileTree_ = new QTreeWidget(filesPanel_);
@@ -844,14 +925,16 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
     // rgba() not QColor::name(): theme hover/active colors carry alpha
     // (e.g. white @10) and name() would make the selection opaque white.
     const QColor sel = theme().bgActive;
+    const QColor selFg = theme().dark ? theme().accent : theme().primary;
     fileTree_->setStyleSheet(
         QStringLiteral("QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
-                       "QTreeWidget::item:selected { background: rgba(%1,%2,%3,%4); }"
+                       "QTreeWidget::item:selected { background: rgba(%1,%2,%3,%4); color: %5; }"
                        "QTreeWidget::branch { background: transparent; }")
             .arg(sel.red())
             .arg(sel.green())
             .arg(sel.blue())
-            .arg(sel.alpha()));
+            .arg(sel.alpha())
+            .arg(selFg.name()));
   };
   applyTreeStyle();
   connect(&ThemeManager::instance(), &ThemeManager::changed, this, applyTreeStyle);
@@ -1134,10 +1217,10 @@ void Sidebar::rebuildTasks()
     head->onMenu = [this, root](const QPoint &position) { emit projectMenuRequested(root, position); };
     taskLayout->addWidget(head);
     if (collapsed) continue;
-    auto *chatsHost = new QWidget(taskHost);
+    auto *chatsHost = new ProjectChatsContainer(taskHost);
     auto *chatsLayout = new QVBoxLayout(chatsHost);
-    chatsLayout->setContentsMargins(7, 4, 0, 4);
-    chatsLayout->setSpacing(7);
+    chatsLayout->setContentsMargins(18, 2, 0, 6);
+    chatsLayout->setSpacing(2);
     // Nest child tasks (subagents) under their parents with elbow
     // connectors, reference-style; roots keep store order, children
     // follow their parent. Unreachable rows (cycles) fall back to roots.

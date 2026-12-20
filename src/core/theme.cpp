@@ -517,54 +517,53 @@ Theme Theme::acidLight()
   return t;
 }
 
-// Quantum Ultraviolet: the entangled-pair duotone from the brand mark -
-// void violet-black surfaces, ultraviolet primary, cyan accent. Deliberately
-// unlike the warm cream/clay of other AI products.
+// Everforest Slate: muted cool charcoal-slate surfaces, warm cream text,
+// forest-sage active highlights, dusty coral and seafoam accents.
 Theme Theme::quantumDark()
 {
   Theme t;
   t.name = QStringLiteral("quantum-dark");
   t.dark = true;
-  t.bgLayout = QColor(QStringLiteral("#17181c"));
-  t.bgContainer = QColor(QStringLiteral("#1e1f24"));
-  t.bgBase = QColor(QStringLiteral("#1a1b1f"));
-  t.bgElevated = QColor(QStringLiteral("#26272e"));
-  t.bgSubtle = QColor(QStringLiteral("#1d1e23"));
-  t.bgMuted = QColor(QStringLiteral("#2c2d34"));
-  t.bgInset = QColor(QStringLiteral("#121316"));
-  t.bgHover = QColor(255, 255, 255, 10);
-  t.bgActive = QColor(QStringLiteral("#35363f"));
-  t.textPrimary = QColor(QStringLiteral("#f4f4f6"));
-  t.textSecondary = QColor(QStringLiteral("#b9b9c2"));
-  t.textTertiary = QColor(QStringLiteral("#8e8e99"));
-  t.textMuted = QColor(QStringLiteral("#6d6d78"));
-  t.textInverse = QColor(QStringLiteral("#17181c"));
-  t.border = QColor(QStringLiteral("#33343c"));
-  t.borderSecondary = QColor(QStringLiteral("#3d3e47"));
-  t.borderTertiary = QColor(QStringLiteral("#282930"));
-  t.borderStrong = QColor(QStringLiteral("#4c4d59"));
-  t.primary = QColor(QStringLiteral("#8b5cf6"));
-  t.primaryHover = QColor(QStringLiteral("#a78bfa"));
-  t.primaryActive = QColor(QStringLiteral("#7c4dff"));
-  t.primarySoft = QColor(QStringLiteral("#2a2140"));
-  t.primarySofter = QColor(QStringLiteral("#211a33"));
-  t.primaryFg = QColor(QStringLiteral("#ffffff"));
-  t.accent = QColor(QStringLiteral("#a78bfa"));
-  t.danger = QColor(QStringLiteral("#fb7185"));
-  t.dangerSoft = QColor(QStringLiteral("#3a1420"));
-  t.warning = QColor(QStringLiteral("#fbbf24"));
-  t.warningSoft = QColor(QStringLiteral("#38290e"));
-  t.success = QColor(QStringLiteral("#34d399"));
-  t.successSoft = QColor(QStringLiteral("#0d2b22"));
-  t.info = QColor(QStringLiteral("#a78bfa"));
-  t.infoSoft = QColor(QStringLiteral("#241640"));
-  t.codeBg = QColor(QStringLiteral("#141519"));
-  t.selection = QColor(QStringLiteral("#3b2a6e"));
-  t.scrollbar = QColor(QStringLiteral("#3d3e47"));
-  t.heroTint = QColor(QStringLiteral("#1d1e23"));
-  t.statusBg = QColor(QStringLiteral("#1a1b1f"));
-  t.fillSecondary = QColor(QStringLiteral("#35363f"));
-  t.fillTertiary = QColor(QStringLiteral("#2c2d34"));
+  t.bgLayout = QColor(QStringLiteral("#212629"));
+  t.bgContainer = QColor(QStringLiteral("#262c2f"));
+  t.bgBase = QColor(QStringLiteral("#22272a"));
+  t.bgElevated = QColor(QStringLiteral("#2b3235"));
+  t.bgSubtle = QColor(QStringLiteral("#212629"));
+  t.bgMuted = QColor(QStringLiteral("#2e3538"));
+  t.bgInset = QColor(QStringLiteral("#1b2023"));
+  t.bgHover = QColor(255, 255, 255, 11);
+  t.bgActive = QColor(QStringLiteral("#334037"));
+  t.textPrimary = QColor(QStringLiteral("#d4d0c2"));
+  t.textSecondary = QColor(QStringLiteral("#9da8a2"));
+  t.textTertiary = QColor(QStringLiteral("#7e8987"));
+  t.textMuted = QColor(QStringLiteral("#677270"));
+  t.textInverse = QColor(QStringLiteral("#1c2124"));
+  t.border = QColor(QStringLiteral("#31393c"));
+  t.borderSecondary = QColor(QStringLiteral("#394246"));
+  t.borderTertiary = QColor(QStringLiteral("#272d30"));
+  t.borderStrong = QColor(QStringLiteral("#485457"));
+  t.primary = QColor(QStringLiteral("#9ab580"));
+  t.primaryHover = QColor(QStringLiteral("#a9c48f"));
+  t.primaryActive = QColor(QStringLiteral("#87a26d"));
+  t.primarySoft = QColor(QStringLiteral("#334037"));
+  t.primarySofter = QColor(QStringLiteral("#29332d"));
+  t.primaryFg = QColor(QStringLiteral("#1b211c"));
+  t.accent = QColor(QStringLiteral("#8eb8ab"));
+  t.danger = QColor(QStringLiteral("#cf828b"));
+  t.dangerSoft = QColor(QStringLiteral("#3a262a"));
+  t.warning = QColor(QStringLiteral("#d4b880"));
+  t.warningSoft = QColor(QStringLiteral("#383123"));
+  t.success = QColor(QStringLiteral("#a4bc7d"));
+  t.successSoft = QColor(QStringLiteral("#2c3728"));
+  t.info = QColor(QStringLiteral("#8eb8ab"));
+  t.infoSoft = QColor(QStringLiteral("#243433"));
+  t.codeBg = QColor(QStringLiteral("#1e2326"));
+  t.selection = QColor(QStringLiteral("#3b4f41"));
+  t.scrollbar = QColor(QStringLiteral("#3c4648"));
+  t.heroTint = QColor(QStringLiteral("#22272a"));
+  t.statusBg = QColor(QStringLiteral("#212629"));
+  t.fillSecondary = QColor(QStringLiteral("#334037"));
+  t.fillTertiary = QColor(QStringLiteral("#2b3235"));
   t.shadowSm = QColor(0, 0, 0, 61);
   t.shadowMd = QColor(0, 0, 0, 26);
   t.shadowLg = QColor(0, 0, 0, 102);
@@ -576,49 +575,49 @@ Theme Theme::quantumLight()
   Theme t;
   t.name = QStringLiteral("quantum-light");
   t.dark = false;
-  t.bgLayout = QColor(QStringLiteral("#f4f4f6"));
-  t.bgContainer = QColor(QStringLiteral("#f4f4f6"));
-  t.bgBase = QColor(QStringLiteral("#f4f4f6"));
-  t.bgElevated = QColor(QStringLiteral("#ffffff"));
-  t.bgSubtle = QColor(QStringLiteral("#ededf0"));
-  t.bgMuted = QColor(QStringLiteral("#e3e3e8"));
-  t.bgInset = QColor(QStringLiteral("#ececf0"));
-  t.bgHover = QColor(90, 60, 180, 8);
-  t.bgActive = QColor(QStringLiteral("#d8d8e2"));
-  t.textPrimary = QColor(QStringLiteral("#17181c"));
-  t.textSecondary = QColor(QStringLiteral("#55565f"));
-  t.textTertiary = QColor(QStringLiteral("#76777f"));
-  t.textMuted = QColor(QStringLiteral("#a3a3ad"));
-  t.textInverse = QColor(QStringLiteral("#ffffff"));
-  t.border = QColor(QStringLiteral("#d8d8de"));
-  t.borderSecondary = QColor(QStringLiteral("#e2e2e7"));
-  t.borderTertiary = QColor(QStringLiteral("#ececf0"));
-  t.borderStrong = QColor(QStringLiteral("#bdbdc7"));
-  t.primary = QColor(QStringLiteral("#7c3aed"));
-  t.primaryHover = QColor(QStringLiteral("#6d28d9"));
-  t.primaryActive = QColor(QStringLiteral("#8b5cf6"));
-  t.primarySoft = QColor(QStringLiteral("#ede9fe"));
-  t.primarySofter = QColor(QStringLiteral("#f5f2ff"));
-  t.primaryFg = QColor(QStringLiteral("#ffffff"));
-  t.accent = QColor(QStringLiteral("#7c3aed"));
-  t.danger = QColor(QStringLiteral("#e11d48"));
-  t.dangerSoft = QColor(QStringLiteral("#ffe4e6"));
-  t.warning = QColor(QStringLiteral("#b45309"));
-  t.warningSoft = QColor(QStringLiteral("#fef3c7"));
-  t.success = QColor(QStringLiteral("#059669"));
-  t.successSoft = QColor(QStringLiteral("#d1fae5"));
-  t.info = QColor(QStringLiteral("#7c3aed"));
-  t.infoSoft = QColor(QStringLiteral("#ede9fe"));
-  t.codeBg = QColor(QStringLiteral("#ececf0"));
-  t.selection = QColor(QStringLiteral("#d6c8fb"));
-  t.scrollbar = QColor(QStringLiteral("#cfcfd8"));
-  t.heroTint = QColor(QStringLiteral("#ededf0"));
-  t.statusBg = QColor(QStringLiteral("#ededf0"));
-  t.fillSecondary = QColor(QStringLiteral("#2e2f36"));
-  t.fillTertiary = QColor(QStringLiteral("#23242a"));
-  t.shadowSm = QColor(QStringLiteral("#1a0b2e0a"));
-  t.shadowMd = QColor(QStringLiteral("#1a0b2e12"));
-  t.shadowLg = QColor(QStringLiteral("#1a0b2e20"));
+  t.bgLayout = QColor(QStringLiteral("#f3f4f0"));
+  t.bgContainer = QColor(QStringLiteral("#f7f8f5"));
+  t.bgBase = QColor(QStringLiteral("#f5f6f2"));
+  t.bgElevated = QColor(QStringLiteral("#fbfcf9"));
+  t.bgSubtle = QColor(QStringLiteral("#eceee9"));
+  t.bgMuted = QColor(QStringLiteral("#e2e5de"));
+  t.bgInset = QColor(QStringLiteral("#eaede7"));
+  t.bgHover = QColor(50, 75, 60, 10);
+  t.bgActive = QColor(QStringLiteral("#dce5dc"));
+  t.textPrimary = QColor(QStringLiteral("#242a28"));
+  t.textSecondary = QColor(QStringLiteral("#525e59"));
+  t.textTertiary = QColor(QStringLiteral("#727e79"));
+  t.textMuted = QColor(QStringLiteral("#98a39e"));
+  t.textInverse = QColor(QStringLiteral("#f8faf7"));
+  t.border = QColor(QStringLiteral("#d4dad3"));
+  t.borderSecondary = QColor(QStringLiteral("#dde2dc"));
+  t.borderTertiary = QColor(QStringLiteral("#e7ebe6"));
+  t.borderStrong = QColor(QStringLiteral("#b6c0b8"));
+  t.primary = QColor(QStringLiteral("#567559"));
+  t.primaryHover = QColor(QStringLiteral("#466149"));
+  t.primaryActive = QColor(QStringLiteral("#658868"));
+  t.primarySoft = QColor(QStringLiteral("#e2ece2"));
+  t.primarySofter = QColor(QStringLiteral("#eef4ee"));
+  t.primaryFg = QColor(QStringLiteral("#f8faf7"));
+  t.accent = QColor(QStringLiteral("#4d8078"));
+  t.danger = QColor(QStringLiteral("#b45a63"));
+  t.dangerSoft = QColor(QStringLiteral("#f6e7e8"));
+  t.warning = QColor(QStringLiteral("#9a773c"));
+  t.warningSoft = QColor(QStringLiteral("#f5efe1"));
+  t.success = QColor(QStringLiteral("#5d7d47"));
+  t.successSoft = QColor(QStringLiteral("#e8efe2"));
+  t.info = QColor(QStringLiteral("#4d8078"));
+  t.infoSoft = QColor(QStringLiteral("#e3efed"));
+  t.codeBg = QColor(QStringLiteral("#eaede7"));
+  t.selection = QColor(QStringLiteral("#cfe0d1"));
+  t.scrollbar = QColor(QStringLiteral("#c7cec7"));
+  t.heroTint = QColor(QStringLiteral("#eceee9"));
+  t.statusBg = QColor(QStringLiteral("#eceee9"));
+  t.fillSecondary = QColor(QStringLiteral("#2c3831"));
+  t.fillTertiary = QColor(QStringLiteral("#222b26"));
+  t.shadowSm = QColor(QStringLiteral("#18211a0a"));
+  t.shadowMd = QColor(QStringLiteral("#18211a12"));
+  t.shadowLg = QColor(QStringLiteral("#18211a20"));
   return t;
 }
 
@@ -903,7 +902,8 @@ static QString monoFamily()
   static const QString family = [] {
     const QString picked = pickFamily({QStringLiteral("JetBrains Mono"), QStringLiteral("Cascadia Code"),
                                        QStringLiteral("Fira Code"), QStringLiteral("SF Mono"),
-                                       QStringLiteral("Menlo"), QStringLiteral("DejaVu Sans Mono"),
+                                       QStringLiteral("Menlo"), QStringLiteral("Noto Sans Mono"),
+                                       QStringLiteral("DejaVu Sans Mono"),
                                        QStringLiteral("Liberation Mono")});
     return picked.isEmpty() ? QStringLiteral("Monospace") : picked;
   }();
@@ -940,11 +940,28 @@ static qreal screenDpi()
   return 96.0;
 }
 
-static void setFractionalPixelSize(QFont &font, qreal pixelSize, qreal dpi)
+static qreal antigravityPixelSize(qreal pixelSize, bool mono)
+{
+  // Lift smaller legacy chrome sizes (9-13px) gently toward Antigravity's
+  // readable Inter scale while keeping body text (14px+) and headings unchanged.
+  if (mono) {
+    if (pixelSize < 12.0) return pixelSize + 0.5;
+    return pixelSize;
+  }
+  if (pixelSize <= 9.0) return pixelSize + 1.5;   // 9 -> 10.5
+  if (pixelSize <= 10.0) return pixelSize + 1.25; // 10 -> 11.25
+  if (pixelSize <= 11.0) return pixelSize + 1.0;  // 11 -> 12.0
+  if (pixelSize <= 12.0) return 12.0 + (pixelSize - 11.0) * 0.8; // 11->12.0, 11.5->12.4, 12->12.8
+  if (pixelSize <= 14.0) return 12.8 + (pixelSize - 12.0) * 0.6; // 13->13.4, 14->14.0
+  return pixelSize;
+}
+
+static void setFractionalPixelSize(QFont &font, qreal pixelSize, qreal dpi, bool mono)
 {
   // QFont has no fractional pixel setter; go through points at the logical DPI
   // so CSS-style sizes like 12.5px land closer than integer rounding.
-  font.setPointSizeF(pixelSize * g_uiFontScale * 72.0 / dpi);
+  const qreal tuned = antigravityPixelSize(pixelSize, mono);
+  font.setPointSizeF(tuned * g_uiFontScale * 72.0 / dpi);
 }
 
 // uiFont()/codeFont() run inside paint events and size hints all over the UI;
@@ -993,11 +1010,14 @@ static QFont makeFont(bool mono, qreal pixelSize, int weight, bool italic, qreal
   if (const auto it = cache.constFind(key); it != cache.constEnd()) return it.value();
 
   QFont font(mono ? monoFamily() : sansFamily());
-  setFractionalPixelSize(font, pixelSize, dpi);
+  setFractionalPixelSize(font, pixelSize, dpi, mono);
+  // Match Electron/Chromium (Antigravity) smooth Inter rendering instead of
+  // harsh full-pixel stem snapping on Linux FreeType.
+  font.setHintingPreference(QFont::PreferNoHinting);
+  font.setStyleStrategy(QFont::PreferAntialias);
   if (!mono) {
     font.setWeight(QFont::Weight(weight));
     font.setItalic(italic);
-    font.setHintingPreference(QFont::PreferFullHinting);
   } else {
     font.setStyleHint(QFont::Monospace);
   }
@@ -1046,6 +1066,7 @@ void applyApplicationPalette(const Theme &theme)
   palette.setColor(QPalette::Disabled, QPalette::Text, theme.textMuted);
   palette.setColor(QPalette::Disabled, QPalette::ButtonText, theme.textMuted);
   qApp->setPalette(palette);
+  qApp->setFont(uiFont(13));
 }
 
 ThemeManager &ThemeManager::instance()

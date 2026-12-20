@@ -460,7 +460,7 @@ QVector<int> GlassSegmentedControl::preferredWidths() const
   QVector<int> widths;
   const QFontMetrics metrics(uiFont(11));
   for (const QString &label : labels_)
-    widths.append(metrics.horizontalAdvance(label) + 22);
+    widths.append(metrics.horizontalAdvance(label) + 18);
   return widths;
 }
 
@@ -470,6 +470,11 @@ QSize GlassSegmentedControl::sizeHint() const
   for (int w : preferredWidths())
     total += w;
   return QSize(total, heightPx_);
+}
+
+QSize GlassSegmentedControl::minimumSizeHint() const
+{
+  return sizeHint();
 }
 
 QRectF GlassSegmentedControl::itemRect(int index) const

@@ -80,16 +80,21 @@ int main(int argc, char *argv[])
   for (int i = 1; i < argc; ++i) {
     if (QString::fromUtf8(argv[i]) == QStringLiteral("--mcp-bridge")) {
       QCoreApplication bridgeApp(argc, argv);
-      QCoreApplication::setApplicationName(QStringLiteral("LazyCode"));
-      QCoreApplication::setOrganizationName(QStringLiteral("LazyCode"));
+      // Same profile as the GUI (which kept "LazyCoder" for upgrade
+      // compatibility): a different name splits the config dir and the CLI
+      // would never find the existing keychain.
+      QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
+      QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
       QCoreApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
       return lazycoder::runMcpBridgeClient();
     }
   }
 
   QCoreApplication app(argc, argv);
-  QCoreApplication::setApplicationName(QStringLiteral("LazyCode"));
-  QCoreApplication::setOrganizationName(QStringLiteral("LazyCode"));
+  // Matches the GUI's org/app id so both share ~/.config/LazyCoder (settings,
+  // keychain, sessions). The user-facing brand is LazyCode; the path is not.
+  QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
+  QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
   QCoreApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
 
   CliOptions options = parseCliOptions(app.arguments().mid(1));

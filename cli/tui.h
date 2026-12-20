@@ -85,6 +85,7 @@ private:
   QVector<Line> renderPendingLines(int width, int maxRows, int *cursorRow, int *cursorCol);
   QVector<Line> renderSlashMenuLines(int width);
   QVector<Line> renderSubagentStripLines(int width, qint64 now);
+  QVector<Line> renderQueuedMessagesLines(int width);
   QVector<Line> renderPickerLines(int width, int rows, int *cursorCol);
   QVector<Line> renderHelpLines(int width, int rows);
   // Empty-thread welcome panel with the animated quantum mark.
@@ -250,6 +251,13 @@ private:
   qint64 cachedCtxTokens_ = 0;
   qint64 cachedCtxMs_ = 0;
   bool ctxDirty_ = true;
+
+  // Queued Messages panel geometry (0-based row indices from last frame)
+  bool queueExpanded_ = true;
+  int queuedTopRow_ = -1;
+  int queuedRows_ = 0;
+  int queuedWidth_ = 0;
+  int queuedVisibleCount_ = 0;
 };
 
 } // namespace lazycoder
