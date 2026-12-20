@@ -128,6 +128,7 @@ BackgroundProcessInfo BackgroundProcessManager::toInfo(const Entry &entry) const
   info.hasExitCode = entry.hasExitCode;
   info.startedAt = entry.startedAt;
   info.tail = entry.output;
+  info.adopted = entry.adopted;
   return info;
 }
 
@@ -179,7 +180,24 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
   entry.process = process;
   entry.startedAt = QDateTime::currentMSecsSinceEpoch();
   entries_.insert(id, entry);
+  wireProcess(id, process);
 
+  process->start();
+  if (!process->waitForStarted(5000)) {
+    const QString message = process->errorString();
+    entries_.remove(id);
+    delete process;
+    logWarn(QStringLiteral("background_process %1 failed to start: %2").arg(id, message));
+    if (error) *error = QStringLiteral("Could not start background process: ") + message;
+    return {};
+  }
+  logInfo(QStringLiteral("background_process %1 started (session %2): %3")
+              .arg(id, sessionId.left(8), command.left(120)));
+  return id;
+}
+
+void BackgroundProcessManager::wireProcess(const QString &id, QProcess *process)
+{
   const auto append = [this, id](const QByteArray &bytes) {
     auto it = entries_.find(id);
     if (it == entries_.end()) return;
@@ -209,6 +227,7 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
       it.value().process = nullptr;
       p->deleteLater();
     }
+    if (it.value().adopted) emit processChanged(it.value().sessionId);
   });
   connect(process, &QProcess::errorOccurred, this, [this, id](QProcess::ProcessError error) {
     if (error != QProcess::FailedToStart && error != QProcess::Crashed) return;
@@ -218,19 +237,41 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
     appendOutput(it.value(), QStringLiteral("\n[process error: ")
                                  + (it.value().process ? it.value().process->errorString() : QString())
                                  + QStringLiteral("]\n"));
+    if (it.value().adopted) emit processChanged(it.value().sessionId);
   });
+}
 
-  process->start();
-  if (!process->waitForStarted(5000)) {
-    const QString message = process->errorString();
-    entries_.remove(id);
-    delete process;
-    logWarn(QStringLiteral("background_process %1 failed to start: %2").arg(id, message));
-    if (error) *error = QStringLiteral("Could not start background process: ") + message;
+QString BackgroundProcessManager::adopt(const QString &sessionId, const QString &command,
+                                        QProcess *process, const QString &initialOutput)
+{
+  if (!process || !onManagerThread(this)) return {};
+  if (process->state() == QProcess::NotRunning) {
+    process->deleteLater();
     return {};
   }
-  logInfo(QStringLiteral("background_process %1 started (session %2): %3")
+  // 接管 ACP 会话遗留的终端进程：输出环、停止与生命周期归后台管理器所有。
+  const QString id = QStringLiteral("bg_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  process->setParent(this);
+  Entry entry;
+  entry.id = id;
+  entry.sessionId = sessionId;
+  entry.command = command;
+  entry.process = process;
+  entry.startedAt = QDateTime::currentMSecsSinceEpoch();
+  entry.adopted = true;
+  entry.output = initialOutput;
+  if (entry.output.size() > kMaxOutputChars) entry.output = entry.output.right(kMaxOutputChars);
+  entries_.insert(id, entry);
+  wireProcess(id, process);
+  // Drain bytes already buffered in the pipe while the ACP agent owned it.
+  auto it = entries_.find(id);
+  if (it != entries_.end()) {
+    appendOutput(it.value(), QString::fromUtf8(process->readAllStandardOutput()));
+    appendOutput(it.value(), QString::fromUtf8(process->readAllStandardError()));
+  }
+  logInfo(QStringLiteral("background_process %1 adopted (session %2): %3")
               .arg(id, sessionId.left(8), command.left(120)));
+  emit processChanged(sessionId);
   return id;
 }
 
@@ -261,9 +302,12 @@ bool BackgroundProcessManager::stopImpl(const QString &id)
   auto it = entries_.find(id);
   if (it == entries_.end()) return false;
   Entry &entry = it.value();
+  const QString sessionId = entry.sessionId;
+  const bool adopted = entry.adopted;
   if (entry.exited || !entry.process || entry.process->state() == QProcess::NotRunning) {
     if (entry.process) entry.process->deleteLater();
     entries_.erase(it);
+    if (adopted) emit processChanged(sessionId);
     return true;
   }
   killGroup(entry, false);
@@ -275,6 +319,7 @@ bool BackgroundProcessManager::stopImpl(const QString &id)
       killGroup(pending.value(), true);
     }
   });
+  if (adopted) emit processChanged(sessionId);
   return true;
 }
 

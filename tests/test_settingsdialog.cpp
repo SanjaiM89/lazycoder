@@ -13,6 +13,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSlider>
 
 using namespace lazycoder;
@@ -257,6 +258,100 @@ private slots:
     AppSettings settings;
     SettingsDialog dialog(&settings, QStringLiteral("sk-stored"));
     QCOMPARE(dialog.apiKey(), QStringLiteral("sk-stored"));
+  }
+
+  void searchFiltersSections()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+    QLineEdit *search = nullptr;
+    for (QLineEdit *edit : dialog.findChildren<QLineEdit *>()) {
+      if (edit->placeholderText().contains(QStringLiteral("Search settings"))) search = edit;
+    }
+    QVERIFY(search);
+    QListWidget *nav = nullptr;
+    for (QListWidget *list : dialog.findChildren<QListWidget *>()) {
+      for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->text() == QStringLiteral("General")) nav = list;
+      }
+    }
+    QVERIFY(nav);
+    const int total = nav->count();
+
+    // A field label inside the Models page matches even though the nav
+    // title does not contain the word.
+    search->setText(QStringLiteral("temperature"));
+    QCoreApplication::processEvents();
+    int visible = 0;
+    for (int row = 0; row < nav->count(); ++row) {
+      if (!nav->item(row)->isHidden()) ++visible;
+    }
+    QCOMPARE(visible, 1);
+    QVERIFY(!nav->item(1)->isHidden());
+    QCOMPARE(nav->currentRow(), 1);
+
+    // Clearing the query restores every section.
+    search->clear();
+    QCoreApplication::processEvents();
+    visible = 0;
+    for (int row = 0; row < nav->count(); ++row) {
+      if (!nav->item(row)->isHidden()) ++visible;
+    }
+    QCOMPARE(visible, total);
+  }
+
+  void saveButtonTracksUnsavedChanges()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+    QPushButton *save = nullptr;
+    for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+      if (button->text().contains(QStringLiteral("Save changes"))) save = button;
+    }
+    QVERIFY(save);
+    QVERIFY(!save->isEnabled());
+
+    QLineEdit *baseUrl = nullptr;
+    for (QLineEdit *edit : dialog.findChildren<QLineEdit *>()) {
+      if (edit->text() == settings.baseUrl) baseUrl = edit;
+    }
+    QVERIFY(baseUrl);
+    baseUrl->setText(settings.baseUrl + QStringLiteral("/x"));
+    QVERIFY(save->isEnabled());
+
+    // Reverting the value clears the dirty state again.
+    baseUrl->setText(settings.baseUrl);
+    QVERIFY(!save->isEnabled());
+  }
+
+  void ctrlTabCyclesSections()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+    QListWidget *nav = nullptr;
+    for (QListWidget *list : dialog.findChildren<QListWidget *>()) {
+      for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->text() == QStringLiteral("General")) nav = list;
+      }
+    }
+    QVERIFY(nav);
+    QCOMPARE(nav->currentRow(), 0);
+    QTest::keyClick(&dialog, Qt::Key_Tab, Qt::ControlModifier);
+    QCOMPARE(nav->currentRow(), 1);
+    QTest::keyClick(&dialog, Qt::Key_Tab, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(nav->currentRow(), 0);
   }
 };
 
