@@ -3466,8 +3466,20 @@ void CliTui::editorKey(const KeyEvent &event)
       dirty_ = true;
     } else {
       const int width = qMax(4, terminal_.screenSize().width() - 4);
-      if (layoutEditor(width).cursorLine > 0) moveCursorVisual(-1);
-      else historyPrev();
+      if (layoutEditor(width).cursorLine > 0) {
+        moveCursorVisual(-1);
+      } else if (editor_.isEmpty() && app_->queuedCount() > 0) {
+        // Claude Code parity: Up on an empty prompt pulls the queued
+        // message back into the editor instead of opening history.
+        const QString popped = app_->popQueuedForEditing();
+        if (!popped.isEmpty()) {
+          editor_ = popped;
+          cursor_ = editor_.size();
+          dirty_ = true;
+        }
+      } else {
+        historyPrev();
+      }
     }
     return;
   case Kind::Down:
@@ -3586,6 +3598,17 @@ void CliTui::editorKey(const KeyEvent &event)
     if (app_->isViewingSubagent()) {
       (void)app_->returnToParentSession();
       return;
+    }
+    // Claude Code parity: with messages queued, Esc edits them instead of
+    // cancelling the running turn (they would otherwise send afterwards).
+    if (editor_.isEmpty() && app_->queuedCount() > 0) {
+      const QString popped = app_->popQueuedForEditing();
+      if (!popped.isEmpty()) {
+        editor_ = popped;
+        cursor_ = editor_.size();
+        dirty_ = true;
+        return;
+      }
     }
     if (app_->isRunning() || app_->isCompacting()) app_->cancelActive();
     else {
