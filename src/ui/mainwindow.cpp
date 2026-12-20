@@ -3708,6 +3708,9 @@ void MainWindow::buildTaskView()
     saveSettings();
     applyConversationWidths();
   });
+  // The resolved column changes on window resize and panel toggles: keep the
+  // composer bars aligned with it (the width is not persisted here).
+  connect(thread_, &ThreadView::columnWidthChanged, this, [this](int) { applyConversationWidths(); });
   connect(thread_, &ThreadView::retryRequested, this, &MainWindow::retryActive);
   connect(thread_, &ThreadView::copyRequested, this, [this](const QString &text) {
     QApplication::clipboard()->setText(text);
