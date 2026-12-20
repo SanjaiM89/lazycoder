@@ -2799,6 +2799,7 @@ public:
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, body_);
     thinking_->setRunning(true);
     thinking_->setVisible(true); // live header (orb + elapsed) from turn start
+    if (uiAnimationsEnabled()) fadeIn(thinking_, 260);
     body_->hide();
     footer_->setActions(false, false);
   }
@@ -2904,9 +2905,14 @@ private:
   {
     const QString trailing = trailingTextOf(parseMsgParts(parts_));
     if (trailing == bodyText_) return;
+    const bool wasEmpty = bodyText_.isEmpty();
     bodyText_ = trailing;
     body_->setVisible(!trailing.isEmpty());
-    if (!trailing.isEmpty()) body_->setMarkdown(trailing);
+    if (!trailing.isEmpty()) {
+      body_->setMarkdown(trailing);
+      // ZCode `zcode-stream-text-in` (260ms smooth fade-in on first appearance)
+      if (wasEmpty && running_) fadeIn(body_, 260);
+    }
   }
 
   WorkedLine *worked_ = nullptr;
