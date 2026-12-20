@@ -142,6 +142,8 @@ AppSettings AppSettings::load(const QString &file)
   settings.sidebarWidth = integer(raw, "sidebarWidth", settings.sidebarWidth);
   settings.contextPanelWidth = integer(raw, "contextPanelWidth", settings.contextPanelWidth);
   settings.previewPanelWidth = integer(raw, "previewPanelWidth", settings.previewPanelWidth);
+  settings.conversationWidth = integer(raw, "conversationWidth", settings.conversationWidth);
+  settings.uiScale = integer(raw, "uiScale", settings.uiScale);
   settings.dockerPanelHeight = integer(raw, "dockerPanelHeight", settings.dockerPanelHeight);
   settings.onboarded = boolean(raw, "onboarded", settings.onboarded);
   settings.signedIn = boolean(raw, "signedIn", settings.signedIn);
@@ -212,9 +214,11 @@ void AppSettings::sanitize()
   temperature = qBound(0.0, temperature, 2.0);
   maxTokens = qBound(128, maxTokens, 128000);
   fontSize = qBound(11, fontSize, 20);
-  sidebarWidth = qBound(208, sidebarWidth, 420);
+  sidebarWidth = qBound(264, sidebarWidth, 420);
   if (contextPanelWidth > 0) contextPanelWidth = qBound(300, contextPanelWidth, 1400);
   if (previewPanelWidth > 0) previewPanelWidth = qBound(260, previewPanelWidth, 1400);
+  if (conversationWidth > 0) conversationWidth = qBound(640, conversationWidth, 4000);
+  uiScale = qBound(80, uiScale, 200);
   dockerPanelHeight = qBound(160, dockerPanelHeight, 800);
   if (uiDensity != QStringLiteral("comfortable") && uiDensity != QStringLiteral("compact")) {
     uiDensity = QStringLiteral("comfortable");
@@ -388,6 +392,8 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("sidebarWidth")] = sidebarWidth;
   raw[QStringLiteral("contextPanelWidth")] = contextPanelWidth;
   raw[QStringLiteral("previewPanelWidth")] = previewPanelWidth;
+  raw[QStringLiteral("conversationWidth")] = conversationWidth;
+  raw[QStringLiteral("uiScale")] = uiScale;
   raw[QStringLiteral("dockerPanelHeight")] = dockerPanelHeight;
   raw[QStringLiteral("onboarded")] = onboarded;
   raw[QStringLiteral("signedIn")] = signedIn;

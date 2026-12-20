@@ -6,6 +6,7 @@
 
 #include "core/logger.h"
 #include "core/paths.h"
+#include "core/permissions.h"
 #include "core/theme.h"
 #include "ui/glassbutton.h"
 #include "ui/glassdialog.h"
@@ -440,6 +441,83 @@ protected:
     painter.setBrush(cardActive ? t.primarySofter : (underMouse() ? t.bgHover : Qt::transparent));
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
   }
+};
+
+// .permission-preset: selectable full-width access-level card (the DSH
+// PermissionRow options, rendered as a radio list). Paints its own chrome so
+// the whole row stays one button and the risk tone can follow the preset.
+class PermissionPresetCard : public QAbstractButton {
+public:
+  explicit PermissionPresetCard(PermissionPreset preset, QWidget *parent = nullptr)
+      : QAbstractButton(parent), preset_(preset)
+  {
+    setCheckable(true);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setMinimumHeight(62);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
+    connect(this, &QAbstractButton::toggled, this, [this](bool) { update(); });
+  }
+
+  PermissionPreset preset() const { return preset_; }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool active = isChecked();
+    const bool risk = preset_ == PermissionPreset::FullAccess;
+    const QColor accent = risk ? t.danger : t.primary;
+    painter.setPen(QPen(active ? t.alpha(accent, 0.55) : t.border, 1));
+    painter.setBrush(active ? (risk ? t.dangerSoft : t.primarySofter)
+                            : (underMouse() ? t.bgHover : QColor(Qt::transparent)));
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+
+    const QRectF chip(12, (height() - 28) / 2.0, 28, 28);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(risk ? t.alpha(t.danger, 0.16) : t.bgMuted);
+    painter.drawRoundedRect(chip, 7, 7);
+    const QString icon = preset_ == PermissionPreset::ReadOnly
+        ? QStringLiteral("eye")
+        : preset_ == PermissionPreset::WorkspaceWrite ? QStringLiteral("edit")
+                                                      : QStringLiteral("alert");
+    paintIcon(painter, icon, chip.adjusted(7, 7, -7, -7),
+              risk ? t.danger : (active ? accent : t.textSecondary));
+
+    const qreal textX = chip.right() + 12;
+    painter.setFont(uiFont(12, QFont::DemiBold));
+    painter.setPen(t.textPrimary);
+    painter.drawText(QRectF(textX, 10, width() - textX - 42, 18),
+                     Qt::AlignVCenter | Qt::AlignLeft, presetLabel(preset_));
+    painter.setFont(uiFont(10));
+    painter.setPen(t.textTertiary);
+    painter.drawText(QRectF(textX, 29, width() - textX - 42, 26),
+                     Qt::TextWordWrap | Qt::AlignTop | Qt::AlignLeft,
+                     presetDescription(preset_));
+
+    const QRectF ring(width() - 30, height() / 2.0 - 8, 16, 16);
+    painter.setPen(QPen(active ? accent : t.borderStrong, 1.2));
+    painter.setBrush(active ? accent : QBrush(Qt::NoBrush));
+    painter.drawEllipse(ring);
+    if (active) {
+      // Crisp tick inside the filled radio (the 16px glyph icon was too small
+      // to read at this size).
+      painter.setPen(QPen(risk ? QColor(255, 255, 255) : t.primaryFg, 1.6, Qt::SolidLine,
+                          Qt::RoundCap, Qt::RoundJoin));
+      painter.setBrush(Qt::NoBrush);
+      QPainterPath tick;
+      tick.moveTo(ring.left() + 4.2, ring.center().y() + 0.2);
+      tick.lineTo(ring.center().x() - 0.6, ring.bottom() - 4.2);
+      tick.lineTo(ring.right() - 3.8, ring.top() + 4.2);
+      painter.drawPath(tick);
+    }
+  }
+
+private:
+  PermissionPreset preset_;
 };
 
 void styleField(QWidget *widget)
@@ -887,6 +965,11 @@ void SettingsDialog::indexPageKeywords()
         for (int i = 0; i < combo->count(); ++i) words << combo->itemText(i);
       }
       for (QPushButton *button : page->findChildren<QPushButton *>()) words << button->text();
+      // Custom-painted controls (permission preset cards) carry their copy as
+      // accessible text rather than child labels.
+      for (QAbstractButton *button : page->findChildren<QAbstractButton *>()) {
+        if (!button->accessibleName().isEmpty()) words << button->accessibleName();
+      }
       for (QPlainTextEdit *edit : page->findChildren<QPlainTextEdit *>()) words << edit->placeholderText();
       for (QTextEdit *edit : page->findChildren<QTextEdit *>()) words << edit->placeholderText();
     }
@@ -1080,6 +1163,15 @@ QWidget *SettingsDialog::buildGeneralPage()
   });
   appearance->addRow(fieldLabel(QStringLiteral("Interface scale")), fontSizeHost);
 
+  uiScale_ = new QComboBox(page);
+  for (int percent = 80; percent <= 200; percent += 10) {
+    uiScale_->addItem(QStringLiteral("%1%").arg(percent), percent);
+  }
+  uiScale_->setCurrentIndex(qMax(0, uiScale_->findData(draft_.uiScale)));
+  uiScale_->setToolTip(QStringLiteral("Zooms the whole interface (text, icons, spacing). Applies after restarting LazyCoder."));
+  styleField(uiScale_);
+  appearance->addRow(fieldLabel(QStringLiteral("UI scale")), uiScale_);
+
   density_ = new QComboBox(page);
   density_->addItem(QStringLiteral("Comfortable"), QStringLiteral("comfortable"));
   density_->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
@@ -1103,7 +1195,7 @@ QWidget *SettingsDialog::buildGeneralPage()
                                 QStringLiteral("Where tasks and chat history are kept.")));
   QFormLayout *workspace = form(layout);
   sidebarWidth_ = new QSlider(Qt::Horizontal, page);
-  sidebarWidth_->setRange(208, 420);
+  sidebarWidth_->setRange(264, 420);
   sidebarWidth_->setSingleStep(4);
   sidebarWidth_->setValue(draft_.sidebarWidth);
   auto *sidebarHost = new QWidget(page);
@@ -1133,6 +1225,14 @@ QWidget *SettingsDialog::buildGeneralPage()
   workspace->addRow(fieldLabel(QStringLiteral("Language")), language_);
 
   // (No update-manifest field: the update endpoint is fixed internally.)
+
+  layout->addWidget(sectionHead(QStringLiteral("Notifications"),
+                                QStringLiteral("Optional desktop alerts when a long task finishes.")));
+  notifications_ = new SwitchButton(page);
+  notifications_->initChecked(draft_.notifications);
+  layout->addWidget(switchRow(QStringLiteral("Task complete notifications"),
+                              QStringLiteral("Uses the operating system notification centre."),
+                              notifications_, page));
 
   layout->addStretch(1);
   return page;
@@ -1632,9 +1732,129 @@ QWidget *SettingsDialog::buildPermissionsPage()
   QVBoxLayout *layout = nullptr;
   QWidget *page = pageShell(&layout);
 
-  // settings.js Permissions tab: gated tool rows + notice + notifications.
-  layout->addWidget(sectionHead(QStringLiteral("Tool permissions"),
-                                QStringLiteral("These gates are enforced in the main process, not only in the UI.")));
+  // Permission mode presets (DSH permission-presets): one named access level
+  // that rewrites the three tool gates together. The composer's permission chip
+  // switches the same mode per task.
+  layout->addWidget(sectionHead(
+      QStringLiteral("Permission mode"),
+      QStringLiteral("The default access level for new tasks. These gates are enforced in the "
+                     "main process, not only in the UI.")));
+
+  const PermissionPreset initial =
+      presetForAccess(draft_.permissionRead, draft_.permissionWrite, draft_.permissionCommands);
+  for (PermissionPreset preset : selectablePresets()) {
+    auto *card = new PermissionPresetCard(preset, page);
+    card->setObjectName(QStringLiteral("permissionPreset_") + presetId(preset));
+    card->setAccessibleName(presetLabel(preset));
+    card->setAccessibleDescription(presetDescription(preset));
+    card->setToolTip(presetDescription(preset));
+    card->setChecked(preset == initial);
+    connect(card, &QAbstractButton::clicked, this, [this, preset] {
+      const PermissionPreset now = presetForAccess(
+          permissionRead_ && permissionRead_->isChecked(),
+          permissionWrite_ && permissionWrite_->isChecked(),
+          permissionCommands_ && permissionCommands_->isChecked());
+      if (preset == now) {
+        syncPermissionPreset();
+        return;
+      }
+      if (presetNeedsConfirmation(preset)) {
+        pendingPermissionPreset_ = preset;
+        if (permissionRiskAck_) permissionRiskAck_->setChecked(false);
+        if (permissionRiskEnable_) permissionRiskEnable_->setEnabled(false);
+        if (permissionRiskCard_) permissionRiskCard_->show();
+        syncPermissionPreset();
+        return;
+      }
+      applyPermissionPreset(preset);
+    });
+    permissionPresetCards_.append(card);
+    layout->addWidget(card);
+  }
+
+  permissionPresetSummary_ = new QLabel(page);
+  permissionPresetSummary_->setFont(uiFont(10));
+  permissionPresetSummary_->setWordWrap(true);
+  {
+    QPalette palette = permissionPresetSummary_->palette();
+    palette.setColor(QPalette::WindowText, theme().textTertiary);
+    permissionPresetSummary_->setPalette(palette);
+  }
+  layout->addWidget(permissionPresetSummary_);
+
+  // Risk acknowledgement (DSH RiskConfirmation): Full access is never applied
+  // silently - it waits for the checkbox and the explicit enable action.
+  permissionRiskCard_ = new QWidget(page);
+  permissionRiskCard_->setObjectName(QStringLiteral("permissionRiskCard"));
+  permissionRiskCard_->setAutoFillBackground(true);
+  {
+    QPalette palette = permissionRiskCard_->palette();
+    palette.setColor(QPalette::Window, theme().dangerSoft);
+    palette.setColor(QPalette::Base, theme().dangerSoft);
+    permissionRiskCard_->setPalette(palette);
+  }
+  auto *riskLayout = new QVBoxLayout(permissionRiskCard_);
+  riskLayout->setContentsMargins(14, 12, 14, 12);
+  riskLayout->setSpacing(8);
+  auto *riskTitle = new QLabel(QStringLiteral("Enable Full access?"), permissionRiskCard_);
+  riskTitle->setFont(uiFont(12, QFont::DemiBold));
+  {
+    QPalette palette = riskTitle->palette();
+    palette.setColor(QPalette::WindowText, theme().danger);
+    riskTitle->setPalette(palette);
+  }
+  riskLayout->addWidget(riskTitle);
+  auto *riskDesc = new QLabel(
+      QStringLiteral("Full access reduces confirmation steps and lets the agent perform more "
+                     "actions directly, including file changes and external commands. Only use "
+                     "it when you trust the tasks ahead."),
+      permissionRiskCard_);
+  riskDesc->setFont(uiFont(10.5));
+  riskDesc->setWordWrap(true);
+  {
+    QPalette palette = riskDesc->palette();
+    palette.setColor(QPalette::WindowText, theme().textSecondary);
+    riskDesc->setPalette(palette);
+  }
+  riskLayout->addWidget(riskDesc);
+  permissionRiskAck_ =
+      new QCheckBox(QStringLiteral("I understand the risks and want to continue"),
+                    permissionRiskCard_);
+  permissionRiskAck_->setObjectName(QStringLiteral("permissionRiskAck"));
+  permissionRiskAck_->setFont(uiFont(10.5));
+  riskLayout->addWidget(permissionRiskAck_);
+  auto *riskButtons = new QHBoxLayout;
+  riskButtons->addStretch(1);
+  auto *riskCancel = new QPushButton(QStringLiteral("Cancel"), permissionRiskCard_);
+  auto *riskEnable = new QPushButton(QStringLiteral("Enable Full access"), permissionRiskCard_);
+  riskEnable->setObjectName(QStringLiteral("permissionRiskEnable"));
+  permissionRiskEnable_ = riskEnable;
+  riskEnable->setEnabled(false);
+  connect(permissionRiskAck_, &QCheckBox::toggled, riskEnable, &QWidget::setEnabled);
+  connect(riskCancel, &QPushButton::clicked, this, [this] {
+    pendingPermissionPreset_ = PermissionPreset::Custom;
+    if (permissionRiskAck_) permissionRiskAck_->setChecked(false);
+    if (permissionRiskEnable_) permissionRiskEnable_->setEnabled(false);
+    if (permissionRiskCard_) permissionRiskCard_->hide();
+    syncPermissionPreset();
+  });
+  connect(riskEnable, &QPushButton::clicked, this, [this] {
+    const PermissionPreset preset = pendingPermissionPreset_;
+    pendingPermissionPreset_ = PermissionPreset::Custom;
+    if (permissionRiskAck_) permissionRiskAck_->setChecked(false);
+    if (permissionRiskCard_) permissionRiskCard_->hide();
+    applyPermissionPreset(preset);
+  });
+  riskButtons->addWidget(riskCancel);
+  riskButtons->addWidget(riskEnable);
+  riskLayout->addLayout(riskButtons);
+  permissionRiskCard_->hide();
+  layout->addWidget(permissionRiskCard_);
+
+  layout->addWidget(sectionHead(
+      QStringLiteral("Fine-grained access"),
+      QStringLiteral("The individual tool gates behind the mode. Changing one selects Custom "
+                     "when the combination no longer matches a preset.")));
 
   struct PermRow {
     QString key;
@@ -1689,6 +1909,13 @@ QWidget *SettingsDialog::buildPermissionsPage()
     auto *toggle = new SwitchButton(host);
     toggle->initChecked(row.value);
     *row.target = toggle;
+    // A manual gate change re-derives the preset (Custom when nothing matches)
+    // and cancels any pending Full-access confirmation.
+    connect(toggle, &QAbstractButton::toggled, this, [this](bool) {
+      pendingPermissionPreset_ = PermissionPreset::Custom;
+      if (permissionRiskCard_) permissionRiskCard_->hide();
+      syncPermissionPreset();
+    });
     hostLayout->addWidget(toggle, 0, Qt::AlignTop);
     layout->addWidget(host);
   }
@@ -1715,16 +1942,50 @@ QWidget *SettingsDialog::buildPermissionsPage()
   noticeLayout->addWidget(noticeText, 1);
   layout->addWidget(notice);
 
-  layout->addWidget(sectionHead(QStringLiteral("Notifications"),
-                                QStringLiteral("Optional desktop alerts when a long task finishes.")));
-  notifications_ = new SwitchButton(page);
-  notifications_->initChecked(draft_.notifications);
-  layout->addWidget(switchRow(QStringLiteral("Task complete notifications"),
-                              QStringLiteral("Uses the operating system notification centre."),
-                              notifications_, page));
-
+  syncPermissionPreset();
   layout->addStretch(1);
   return page;
+}
+
+void SettingsDialog::applyPermissionPreset(PermissionPreset preset)
+{
+  if (preset == PermissionPreset::Custom) return;
+  const PermissionAccess access = accessForPreset(preset);
+  if (permissionRead_) permissionRead_->setChecked(access.read);
+  if (permissionWrite_) permissionWrite_->setChecked(access.write);
+  if (permissionCommands_) permissionCommands_->setChecked(access.commands);
+  if (permissionRiskCard_) permissionRiskCard_->hide();
+  syncPermissionPreset();
+}
+
+void SettingsDialog::syncPermissionPreset()
+{
+  if (!permissionRead_ || !permissionWrite_ || !permissionCommands_) return;
+  const PermissionPreset preset =
+      presetForAccess(permissionRead_->isChecked(), permissionWrite_->isChecked(),
+                      permissionCommands_->isChecked());
+  for (QAbstractButton *card : permissionPresetCards_) {
+    auto *presetCard = static_cast<PermissionPresetCard *>(card);
+    const bool checked = presetCard->preset() == preset;
+    if (presetCard->isChecked() != checked) presetCard->setChecked(checked);
+  }
+  if (permissionPresetSummary_) {
+    if (preset == PermissionPreset::Custom) {
+      const int granted = int(permissionRead_->isChecked())
+          + int(permissionWrite_->isChecked()) + int(permissionCommands_->isChecked());
+      permissionPresetSummary_->setText(
+          QStringLiteral("Custom mix · %1 of 3 gates granted.").arg(granted));
+    } else {
+      permissionPresetSummary_->setText(
+          QStringLiteral("Current: %1. %2").arg(presetLabel(preset), presetDescription(preset)));
+    }
+  }
+  if (permissionRiskCard_ && permissionRiskCard_->isVisible()
+      && preset == pendingPermissionPreset_) {
+    pendingPermissionPreset_ = PermissionPreset::Custom;
+    permissionRiskCard_->hide();
+  }
+  updateDirtyState();
 }
 
 QWidget *SettingsDialog::buildSecretsPage()
@@ -2638,6 +2899,7 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (density_) settings->uiDensity = density_->currentData().toString();
   if (language_) settings->language = language_->currentData().toString();
   if (fontSize_) settings->fontSize = fontSize_->value();
+  if (uiScale_) settings->uiScale = uiScale_->currentData().toInt();
   if (animations_) settings->animations = animations_->isChecked();
   if (sendKey_) settings->sendKey = sendKey_->currentIndex() == 1 ? QStringLiteral("mod-enter")
                                                                   : QStringLiteral("enter");

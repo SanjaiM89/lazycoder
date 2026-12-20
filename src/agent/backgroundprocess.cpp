@@ -159,7 +159,13 @@ QString BackgroundProcessManager::startImpl(const QString &sessionId, const QStr
   }
   // Dead entries must not wedge the cap forever: recycle the oldest one
   // (its process object is already freed; this drops the retained tail).
-  if (mine >= kMaxPerSession && !oldestExited.isEmpty()) entries_.remove(oldestExited);
+  // A crashed entry can still hold its QProcess until `finished` arrives;
+  // free it here so recycling cannot orphan process objects.
+  if (mine >= kMaxPerSession && !oldestExited.isEmpty()) {
+    auto it = entries_.find(oldestExited);
+    if (it != entries_.end() && it.value().process) it.value().process->deleteLater();
+    entries_.remove(oldestExited);
+  }
 
   const QString id = QStringLiteral("bg_") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
   auto *process = new QProcess(this);

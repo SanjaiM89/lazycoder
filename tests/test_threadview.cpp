@@ -4,10 +4,14 @@
 #include <QtTest>
 #include <QAbstractButton>
 #include <QApplication>
+#include <QBuffer>
+#include <QFileInfo>
+#include <QImage>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSignalSpy>
 #include <QTextDocument>
 
 using namespace lazycoder;
@@ -602,6 +606,169 @@ private slots:
     const int panelBottom = livePanel->mapTo(content, QPoint(0, livePanel->height())).y();
     QVERIFY2(content->height() - panelBottom <= 80,
              qPrintable(QStringLiteral("content %1 panelBottom %2").arg(content->height()).arg(panelBottom)));
+  }
+
+  void shortUserMessageStaysOneLine()
+  {
+    // A wrapping QLabel's default size hint is roughly square, which wrapped
+    // short user messages two lines early. The bubble must use the width its
+    // text needs (up to the bubble cap) instead.
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message user;
+    user.id = QStringLiteral("u1");
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("understand this codebase");
+    session.messages = {user};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QLabel *bubble = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("understand this codebase"))) bubble = label;
+    }
+    QVERIFY(bubble);
+    const QFontMetrics metrics(bubble->font());
+    QVERIFY2(bubble->height() < metrics.lineSpacing() * 2,
+             qPrintable(QStringLiteral("bubble %1x%2 line %3")
+                            .arg(bubble->width()).arg(bubble->height()).arg(metrics.lineSpacing())));
+  }
+
+void clickingAttachmentChipRequestsFileOpen()
+  {
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message user;
+    user.id = QStringLiteral("u1");
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("Here is the log");
+    user.attachments = QJsonArray{
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("app.log")},
+                    {QStringLiteral("path"), QStringLiteral("/tmp/app.log")}}};
+    session.messages = {user};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QLabel *chipLabel = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("app.log")) chipLabel = label;
+    }
+    QVERIFY(chipLabel);
+    QSignalSpy spy(&view, &ThreadView::fileOpenRequested);
+    QTest::mouseClick(chipLabel->parentWidget(), Qt::LeftButton);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().first().toString(), QStringLiteral("/tmp/app.log"));
+  }
+
+  void clickingAttachmentImageRequestsFileOpen()
+  {
+    QImage image(4, 4, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    QVERIFY(image.save(&buffer, "PNG"));
+
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message user;
+    user.id = QStringLiteral("u1");
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("Here is a shot");
+    user.attachments = QJsonArray{QJsonObject{
+        {QStringLiteral("name"), QStringLiteral("shot.png")},
+        {QStringLiteral("mime"), QStringLiteral("image/png")},
+        {QStringLiteral("dataUrl"),
+         QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64())}}};
+    session.messages = {user};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QLabel *thumb = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->toolTip() == QStringLiteral("shot.png")) thumb = label;
+    }
+    QVERIFY(thumb);
+    QSignalSpy spy(&view, &ThreadView::fileOpenRequested);
+    QTest::mouseClick(thumb, Qt::LeftButton);
+    QCOMPARE(spy.count(), 1);
+    const QString path = spy.first().first().toString();
+    QVERIFY(path.endsWith(QStringLiteral(".png")));
+    QVERIFY(QFileInfo::exists(path));
+  }
+
+  void doubleClickingToolRowRequestsFileOpen()
+  {
+    Session session;
+    session.id = QStringLiteral("s1");
+    Message assistant;
+    assistant.id = QStringLiteral("a1");
+    assistant.role = QStringLiteral("assistant");
+    ToolCall read;
+    read.id = QStringLiteral("c1");
+    read.name = QStringLiteral("read_file");
+    read.input = QJsonObject{{QStringLiteral("path"), QStringLiteral("src/lexer.cpp")}};
+    read.output = QStringLiteral("line one");
+    read.status = QStringLiteral("done");
+    assistant.toolCalls = {read};
+    assistant.parts = QJsonArray{
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")}, {QStringLiteral("id"), QStringLiteral("c1")}}};
+    session.messages = {assistant};
+
+    ThreadView view;
+    view.resize(900, 700);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QLabel *rowLabel = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Read src/lexer.cpp"))) rowLabel = label;
+    }
+    QVERIFY(rowLabel);
+    QSignalSpy spy(&view, &ThreadView::fileOpenRequested);
+    QTest::mouseDClick(rowLabel->parentWidget(), Qt::LeftButton);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().first().toString(), QStringLiteral("src/lexer.cpp"));
+  }
+
+  void contentColumnMatchesDeepseekWidths()
+  {
+    // DeepSeek Harness: clamp(680, 64% of the conversation area, 880), with
+    // the dragged preference overriding within 176px of the edges.
+    ThreadView view;
+    view.resize(1600, 800);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QCOMPARE(view.contentWidth(), 880); // 64% of 1600 is 1024, capped
+
+    view.resize(900, 800);
+    QCOMPARE(view.contentWidth(), 680); // 64% of 900 is 576, floored
+
+    view.resize(1600, 800);
+    view.setContentWidthPreference(1200);
+    QCOMPARE(view.contentWidth(), 1200);
+    QCOMPARE(view.contentWidthPreference(), 1200);
+
+    // The preference can never eat the edge budget.
+    view.setContentWidthPreference(5000);
+    QVERIFY(view.contentWidth() < 1500);
+    QVERIFY(view.contentWidth() >= 1300);
+
+    view.setContentWidthPreference(0); // back to adaptive
+    QCOMPARE(view.contentWidth(), 880);
   }
 
   void partsRoundTripThroughJson()

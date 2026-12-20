@@ -40,6 +40,7 @@
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
 #include "ui/previewpanel.h"
+#include "ui/projectswitcher.h"
 #include "ui/sidebar.h"
 #include "ui/swarmpanel.h"
 #include "ui/terminalpanel.h"
@@ -1984,66 +1985,6 @@ private:
   QPushButton *update_ = nullptr;
 };
 
-class ProjectSwitcher : public QDialog {
-public:
-  ProjectSwitcher(const QStringList &projects, const QString &current, QWidget *parent)
-      : QDialog(parent, Qt::Popup)
-  {
-    setFixedSize(400, 430);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(12, 10, 12, 10);
-    layout->setSpacing(8);
-    auto *title = new QLabel(QStringLiteral("Projects"), this);
-    title->setFont(uiFont(12, QFont::DemiBold));
-    layout->addWidget(title);
-    list_ = new QListWidget(this);
-    list_->setFrameShape(QFrame::NoFrame);
-    list_->setFont(uiFont(11.5));
-    list_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
-    QPalette listPalette = list_->palette();
-    listPalette.setColor(QPalette::Base, theme().bgElevated);
-    listPalette.setColor(QPalette::Text, theme().textSecondary);
-    listPalette.setColor(QPalette::Highlight, theme().fillTertiary);
-    listPalette.setColor(QPalette::HighlightedText, theme().textPrimary);
-    list_->setPalette(listPalette);
-    for (const QString &path : projects) {
-      auto *item = new QListWidgetItem(QFileInfo(path).fileName() + QLatin1Char('\n') + path, list_);
-      item->setData(Qt::UserRole, path);
-      item->setSizeHint(QSize(0, 46));
-      if (path == current) list_->setCurrentItem(item);
-    }
-    layout->addWidget(list_, 1);
-    auto *open = new QPushButton(QStringLiteral("Open folder…"), this);
-    connect(open, &QPushButton::clicked, this, [this] {
-      openFolder_ = true;
-      accept();
-    });
-    layout->addWidget(open);
-    connect(list_, &QListWidget::itemClicked, this, [this](QListWidgetItem *) { accept(); });
-    connect(list_, &QListWidget::itemActivated, this, [this](QListWidgetItem *) { accept(); });
-  }
-
-  QString chosen() const
-  {
-    return list_->currentItem() ? list_->currentItem()->data(Qt::UserRole).toString() : QString();
-  }
-  bool wantsOpenFolder() const { return openFolder_; }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme().border, 1));
-    painter.setBrush(theme().bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-  }
-
-private:
-  QListWidget *list_ = nullptr;
-  bool openFolder_ = false;
-};
-
 class AutomationEditor : public QWidget {
 public:
   AutomationEditor(const QJsonObject &item, QWidget *parent) : QWidget(parent), item_(item)
@@ -3294,7 +3235,13 @@ void MainWindow::buildUi()
     }
   });
   connect(sidebar_, &Sidebar::searchRequested, this, &MainWindow::showPalette);
-  connect(sidebar_, &Sidebar::projectSwitchRequested, this, [this] { showProjectMenu(sidebar_->workspaceRowWidget()); });
+  connect(sidebar_, &Sidebar::projectSwitchRequested, this, &MainWindow::showProjectSwitcher);
+  connect(sidebar_, &Sidebar::projectAddRequested, this, &MainWindow::addWorkspace);
+  connect(sidebar_, &Sidebar::taskSearchActiveChanged, this, [this](bool active) {
+    chatSearchActive_ = active;
+    // Build message-text haystacks for the first active search, then filter.
+    if (active) refreshSidebar();
+  });
   connect(sidebar_, &Sidebar::taskActivated, this, &MainWindow::openSession);
   connect(sidebar_, &Sidebar::taskMenuRequested, this,
           [this](const QString &id, const QPoint &position) { showTaskMenuFor(id, position); });
@@ -3541,17 +3488,30 @@ void MainWindow::buildUi()
   connect(closeTabShortcut, &QShortcut::activated, this, [this] {
     if (context_ && context_->isOpen()) static_cast<ContextPanel *>(context_)->closePanel();
   });
-  const auto zoomKey = [this](const QString &sequence, double factor) {
+  // Ctrl+= / Ctrl+- / Ctrl+0: whole-UI zoom. Qt's global scale factor only
+  // applies at startup, so the setting is saved for the next launch while the
+  // text zoom gives immediate feedback in this run.
+  const auto zoomKey = [this](const QString &sequence, int percentStep) {
     auto *shortcut = new QShortcut(QKeySequence(sequence), this);
-    connect(shortcut, &QShortcut::activated, this, [this, factor] {
-      uiZoom_ = factor == 0.0 ? 1.0 : qBound(0.5, uiZoom_ * factor, 2.0);
+    connect(shortcut, &QShortcut::activated, this, [this, percentStep] {
+      const int next = percentStep == 0 ? 100 : qBound(80, settings_.uiScale + percentStep, 200);
+      uiZoom_ = percentStep == 0
+          ? 1.0
+          : qBound(0.5, uiZoom_ * (percentStep > 0 ? 1.1 : 1.0 / 1.1), 2.0);
       applyZoom();
+      if (next == settings_.uiScale) {
+        toast(QStringLiteral("UI scale %1%").arg(next));
+        return;
+      }
+      settings_.uiScale = next;
+      saveSettings();
+      toast(QStringLiteral("UI scale %1% - restart LazyCoder to apply").arg(next));
     });
   };
-  zoomKey(QStringLiteral("Ctrl+="), 1.1);
-  zoomKey(QStringLiteral("Ctrl++"), 1.1);
-  zoomKey(QStringLiteral("Ctrl+-"), 1.0 / 1.1);
-  zoomKey(QStringLiteral("Ctrl+0"), 0.0);
+  zoomKey(QStringLiteral("Ctrl+="), 10);
+  zoomKey(QStringLiteral("Ctrl++"), 10);
+  zoomKey(QStringLiteral("Ctrl+-"), -10);
+  zoomKey(QStringLiteral("Ctrl+0"), 0);
   // Electron treats Cmd like Ctrl (metaKey || ctrlKey): mirror with Meta twins.
   const auto metaTwin = [this](const QString &ctrlSequence, const QString &metaSequence, auto slot) {
     Q_UNUSED(ctrlSequence);
@@ -3742,6 +3702,12 @@ void MainWindow::buildTaskView()
   mainLayout->setSpacing(0);
 
   thread_ = new ThreadView(mainPane);
+  thread_->setContentWidthPreference(settings_.conversationWidth);
+  connect(thread_, &ThreadView::contentWidthChanged, this, [this](int width) {
+    settings_.conversationWidth = width;
+    saveSettings();
+    applyConversationWidths();
+  });
   connect(thread_, &ThreadView::retryRequested, this, &MainWindow::retryActive);
   connect(thread_, &ThreadView::copyRequested, this, [this](const QString &text) {
     QApplication::clipboard()->setText(text);
@@ -3750,6 +3716,7 @@ void MainWindow::buildTaskView()
   connect(thread_, &ThreadView::continueRequested, this, &MainWindow::onContinueMessage);
   connect(thread_, &ThreadView::openChangeRequested, this, &MainWindow::openChangePath);
   connect(thread_, &ThreadView::reviewRequested, this, &MainWindow::openChangePath);
+  connect(thread_, &ThreadView::fileOpenRequested, this, &MainWindow::openChatPath);
   connect(thread_, &ThreadView::undoRequested, this, &MainWindow::undoActiveChanges);
   connect(thread_, &ThreadView::openSubagentRequested, this, [this](const QString &childId) {
     const Session *child = store_->find(childId);
@@ -3788,6 +3755,7 @@ void MainWindow::buildTaskView()
   sideLayout->addWidget(sideHead);
 
   sideThread_ = new ThreadView(sidePane_);
+  sideThread_->setWidthHandlesEnabled(false);
   connect(sideThread_, &ThreadView::copyRequested, this,
           [this](const QString &text) { QApplication::clipboard()->setText(text); toast(QStringLiteral("Copied to clipboard")); });
   connect(sideThread_, &ThreadView::retryRequested, this, [this] {
@@ -4077,6 +4045,7 @@ void MainWindow::buildTaskView()
     shellLayout->addWidget(composerHost);
   }
 
+  applyConversationWidths();
   mainLayout->addWidget(shell);
 }
 
@@ -4130,7 +4099,13 @@ void MainWindow::applySettings()
     return;
   }
   if (taskComposer_) taskComposer_->setSendKey(settings_.sendKey);
-  if (home_ && home_->composer()) home_->composer()->setSendKey(settings_.sendKey);
+  if (home_ && home_->composer()) {
+    home_->composer()->setSendKey(settings_.sendKey);
+    // The permission preset may have changed on the Permissions page: the
+    // home composer is not rebuilt by applySettings, so push it here.
+    home_->composer()->setPermissions(settings_.permissionRead, settings_.permissionWrite,
+                                      settings_.permissionCommands);
+  }
   if (sidebar_) sidebar_->setWidth(settings_.sidebarWidth);
   refreshHome();
   refreshSidebar();
@@ -4195,9 +4170,20 @@ void MainWindow::showProjectSwitcher()
 {
   ProjectSwitcher switcher(recentProjects_, workspace_.root(), this);
   switcher.move(mapToGlobal(QPoint((width() - switcher.width()) / 2, 80)));
-  if (switcher.exec() != QDialog::Accepted) return;
-  if (switcher.wantsOpenFolder()) {
-    openProject();
+  const int result = switcher.exec();
+  // "Remove from workspaces" is a list edit, not a pick: apply it even when
+  // the popup was then dismissed.
+  const QStringList removed = switcher.removed();
+  if (!removed.isEmpty()) {
+    for (const QString &path : removed) recentProjects_.removeAll(path);
+    saveProjects();
+    settings_.sandboxMasks = recentProjects_;
+    saveSettings();
+    refreshSidebar();
+  }
+  if (result != QDialog::Accepted) return;
+  if (switcher.wantsAddWorkspace()) {
+    addWorkspace();
     return;
   }
   const QString chosen = switcher.chosen();
@@ -4209,6 +4195,19 @@ void MainWindow::openProject()
   const QString root = QFileDialog::getExistingDirectory(
       this, QStringLiteral("Open project folder"),
       workspace_.root().isEmpty() ? paths::homeDir() : workspace_.root());
+  if (root.isEmpty()) return;
+  setWorkspace(root);
+}
+
+// DSH "add workspace": register another folder and make it the active
+// project. The navigation dialog can also create a directory, which is how a
+// brand-new workspace is started.
+void MainWindow::addWorkspace()
+{
+  const QString root = QFileDialog::getExistingDirectory(
+      this, QStringLiteral("Add workspace folder"),
+      workspace_.root().isEmpty() ? paths::homeDir() : workspace_.root(),
+      QFileDialog::ShowDirsOnly);
   if (root.isEmpty()) return;
   setWorkspace(root);
 }
@@ -4409,9 +4408,26 @@ void MainWindow::refreshSidebar()
   if (!sidebar_) return;
   QVector<TaskSummary> tasks;
   for (Session *session : store_->ordered()) {
+    // Lower-cased haystack for the sidebar chat search: the title plus recent
+    // message text, bounded so a long transcript does not cost every refresh.
+    // Built only while the inline search holds text.
+    QString searchText;
+    if (chatSearchActive_) {
+      searchText = session->title;
+      int budget = 64 * 1024;
+      for (int i = session->messages.size() - 1; i >= 0 && budget > 0; --i) {
+        const QString &content = session->messages.at(i).content;
+        if (content.isEmpty()) continue;
+        const QString part = content.left(budget);
+        searchText += QLatin1Char('\n') + part;
+        budget -= part.size();
+      }
+      searchText = searchText.toLower();
+    }
     tasks.append(TaskSummary{session->id, session->title, session->mode, session->workspace,
                              session->updatedAt, session->pinned, agent_->isRunning(session->id),
-                             session->extra.value(QStringLiteral("subagentParent")).toString()});
+                             session->extra.value(QStringLiteral("subagentParent")).toString(),
+                             searchText});
   }
   sidebar_->setTasks(tasks);
   sidebar_->setWorkspace(workspace_.root());
@@ -4792,7 +4808,9 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
 
   if (root.isEmpty()) {
     openGlass({makeItem(QStringLiteral("Open project folder…"), QStringLiteral("folder-open"),
-                        [this] { openProject(); })},
+                        [this] { openProject(); }),
+               makeItem(QStringLiteral("Switch workspace…"), QStringLiteral("folder"),
+                        [this] { showProjectSwitcher(); })},
               QPoint(anchorRect.left() - 8, anchorRect.bottom() + 8), QStringLiteral("Project"));
     return;
   }
@@ -4842,6 +4860,11 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
     }
     items.append(editorItem);
   }
+
+  items.append(makeItem(QStringLiteral("Add folder to project…"), QStringLiteral("folder-open"),
+                        [this] { addWorkspace(); }));
+  items.append(makeItem(QStringLiteral("Switch workspace…"), QStringLiteral("folder"),
+                        [this] { showProjectSwitcher(); }));
 
   items.append(makeItem(QStringLiteral("Add project script"), QStringLiteral("plus"),
                         [this, root] {
@@ -7165,6 +7188,23 @@ void MainWindow::applyPanelWidths()
   if (previewHandle_) previewHandle_->setVisible(previewOpen);
 }
 
+// DeepSeek Harness conversation widths: the transcript column is adaptive
+// (or the dragged preference) and the composer card stays 32px wider than
+// it, so the input, goal bar, usage bar and queue line up with the messages.
+void MainWindow::applyConversationWidths()
+{
+  if (!thread_) return;
+  const int column = thread_->contentWidth() > 0
+      ? thread_->contentWidth()
+      : metrics::chatContentWidth(thread_->width(), settings_.conversationWidth);
+  const int card = column + metrics::chatContentExtra;
+  if (taskComposer_) taskComposer_->setMaximumWidth(card);
+  if (goalBar_) goalBar_->setMaximumWidth(card);
+  if (usageBar_) usageBar_->setMaximumWidth(card);
+  if (queuedPanel_) queuedPanel_->setMaximumWidth(card);
+  if (backgroundBar_) backgroundBar_->setMaximumWidth(card);
+}
+
 void MainWindow::toggleTerminal()
 {
   if (!terminal_) return;
@@ -7980,6 +8020,23 @@ void MainWindow::openFile(const QString &relativePath)
   while (recentFiles_.size() > 20) recentFiles_.removeLast();
 }
 
+void MainWindow::openChatPath(const QString &path)
+{
+  if (path.isEmpty()) return;
+  if (!workspace_.resolve(path).isEmpty()) {
+    openFile(path);
+    return;
+  }
+  const QFileInfo info(path);
+  if (!info.exists() || !info.isFile()) {
+    toast(QStringLiteral("Could not open %1").arg(QFileInfo(path).fileName()), true);
+    return;
+  }
+  // Outside the workspace (an attachment materialized in the temp dir): the
+  // context panel previews it directly.
+  context_->showFile(info.absoluteFilePath());
+}
+
 void MainWindow::loadAutomations()
 {
   automations_ = QJsonArray();
@@ -8201,12 +8258,17 @@ void MainWindow::showSettingsTab(const QString &tab)
     overlay->deleteLater();
   });
   connect(overlay, &SettingsDialog::saved, this, [this, overlay] {
+    const int previousScale = settings_.uiScale;
     overlay->applyTo(&settings_);
     apiKey_ = overlay->apiKey();
     SecretStore::put(QStringLiteral("apiKey"), apiKey_, paths::secretsFile());
     saveSettings();
     applySettings();
-    toast(QStringLiteral("Settings saved"));
+    if (settings_.uiScale != previousScale) {
+      toast(QStringLiteral("UI scale %1% - restart LazyCoder to apply").arg(settings_.uiScale));
+    } else {
+      toast(QStringLiteral("Settings saved"));
+    }
     overlay->deleteLater();
   });
   connect(overlay, &SettingsDialog::toastRequested, this,
@@ -8267,12 +8329,17 @@ void MainWindow::showSettings()
     overlay->deleteLater();
   });
   connect(overlay, &SettingsDialog::saved, this, [this, overlay] {
+    const int previousScale = settings_.uiScale;
     overlay->applyTo(&settings_);
     apiKey_ = overlay->apiKey();
     SecretStore::put(QStringLiteral("apiKey"), apiKey_, paths::secretsFile());
     saveSettings();
     applySettings();
-    toast(QStringLiteral("Settings saved"));
+    if (settings_.uiScale != previousScale) {
+      toast(QStringLiteral("UI scale %1% - restart LazyCoder to apply").arg(settings_.uiScale));
+    } else {
+      toast(QStringLiteral("Settings saved"));
+    }
     overlay->deleteLater();
   });
   connect(overlay, &SettingsDialog::toastRequested, this,
@@ -8313,6 +8380,9 @@ void MainWindow::showPalette()
        workspace_.root().isEmpty() ? QStringLiteral("Choose a folder")
                                    : QFileInfo(workspace_.root()).fileName(),
        QStringLiteral("Ctrl O"), QString(), [this] { openProject(); }},
+      {QStringLiteral("plus"), QStringLiteral("Add workspace folder…"), QStringLiteral("Project"),
+       QStringLiteral("Register another folder as a workspace"), QString(), QString(),
+       [this] { addWorkspace(); }},
   };
   if (!workspace_.root().isEmpty()) {
     commands.append({QStringLiteral("files"), QStringLiteral("Show project files"), QStringLiteral("Project"),
@@ -8997,6 +9067,7 @@ void MainWindow::resizeEvent(QResizeEvent *event)
   }
   positionContextRail();
   applyPanelWidths();
+  applyConversationWidths();
   if (terminal_ && terminal_->isVisible() && centralWidget()) {
     const QRect area = centralWidget()->rect();
     terminal_->setGeometry(48, qMax(0, area.height() - 24 - 276), qMax(200, area.width() - 48 - 24), 276);
