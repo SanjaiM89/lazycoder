@@ -54,6 +54,7 @@ public:
 
 protected:
   void resizeEvent(QResizeEvent *event) override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
   void retryRequested();
@@ -78,6 +79,7 @@ private:
   QHash<QString, AssistantMessage *> live_;
   QString lastSessionSignature_;
   bool stickToBottom_ = true;
+  bool layoutSyncPending_ = false;
   class IconButton *jump_ = nullptr;
 };
 
