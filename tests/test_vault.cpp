@@ -28,6 +28,23 @@ private slots:
     QCOMPARE(SecretStore::chacha20Xor(key, nonce, 1, cipher), plain);
   }
 
+  // A fresh profile has no config dir yet; vault creation must create it
+  // instead of failing (which made the CLI ask for a master password on
+  // every launch).
+  void vaultCreationMakesMissingDirectories()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.path() + QStringLiteral("/fresh/profile/secrets.json");
+    SecretStore::setVaultPrompt([](bool, const QString &, QString *out) {
+      *out = QStringLiteral("correct-horse-9");
+      return true;
+    });
+    QVERIFY(SecretStore::createVault(file, QStringLiteral("correct-horse-9")));
+    QVERIFY(SecretStore::vaultExists(file));
+    QVERIFY(QFileInfo::exists(dir.path() + QStringLiteral("/fresh/profile/keychain.vault")));
+  }
+
   void vaultRoundTripAndTamper()
   {
     QTemporaryDir dir;

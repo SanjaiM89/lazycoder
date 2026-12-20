@@ -191,6 +191,7 @@ public:
   void setCurrentIndex(int index, bool animate = true);
   int currentIndex() const { return current_; }
   QSize sizeHint() const override;
+  QSize minimumSizeHint() const override;
 
 signals:
   void currentIndexChanged(int index);

@@ -1257,6 +1257,245 @@ private:
   QHash<QString, QString> customs_;
   bool suppressToggle_ = false;
 };
+// Antigravity-style Queued Messages card placed right above the composer:
+// collapsible header with count badge + status subtitle, and per-message
+// rows with optional image thumbnail + Send now / Edit / Delete actions.
+class QueuedMessagesPanel : public QWidget {
+public:
+  struct Entry {
+    QString content;
+    QJsonArray attachments;
+  };
+
+  explicit QueuedMessagesPanel(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    head_ = new QWidget(this);
+    head_->setFixedHeight(34);
+    head_->setCursor(Qt::PointingHandCursor);
+    head_->setAttribute(Qt::WA_Hover);
+    auto *headLayout = new QHBoxLayout(head_);
+    headLayout->setContentsMargins(12, 0, 10, 0);
+    headLayout->setSpacing(8);
+
+    title_ = new QLabel(QStringLiteral("Queued Messages"), head_);
+    title_->setFont(uiFont(12, QFont::Medium));
+    headLayout->addWidget(title_);
+
+    countBadge_ = new QLabel(QStringLiteral("0"), head_);
+    countBadge_->setFont(uiFont(10, QFont::DemiBold));
+    countBadge_->setAlignment(Qt::AlignCenter);
+    countBadge_->setFixedHeight(18);
+    countBadge_->setMinimumWidth(18);
+    headLayout->addWidget(countBadge_);
+
+    subtitle_ = new QLabel(QStringLiteral("Sends after agent finishes working"), head_);
+    subtitle_->setFont(uiFont(11));
+    subtitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    headLayout->addWidget(subtitle_, 1);
+
+    chevron_ = new QLabel(head_);
+    chevron_->setFixedSize(14, 14);
+    chevron_->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(chevron_);
+
+    head_->installEventFilter(this);
+    root->addWidget(head_);
+
+    body_ = new QWidget(this);
+    bodyLayout_ = new QVBoxLayout(body_);
+    bodyLayout_->setContentsMargins(0, 0, 0, 4);
+    bodyLayout_->setSpacing(0);
+    root->addWidget(body_);
+
+    applyTheme();
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { applyTheme(); });
+    hide();
+  }
+
+  void setEntries(const QVector<Entry> &entries, const QString &subtitle = QString())
+  {
+    if (entries.isEmpty()) {
+      entries_.clear();
+      hide();
+      return;
+    }
+    entries_ = entries;
+    countBadge_->setText(QString::number(entries_.size()));
+    subtitle_->setText(subtitle.isEmpty()
+                           ? QStringLiteral("Sends after agent finishes working")
+                           : subtitle);
+    rebuildRows();
+    body_->setVisible(expanded_);
+    updateChevron();
+    applyTheme();
+    show();
+    updateGeometry();
+    update();
+  }
+
+  std::function<void(int)> onSendNow;
+  std::function<void(int)> onEdit;
+  std::function<void(int)> onDelete;
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == head_ && event->type() == QEvent::MouseButtonRelease) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      if (me->button() == Qt::LeftButton) {
+        expanded_ = !expanded_;
+        body_->setVisible(expanded_);
+        updateChevron();
+        updateGeometry();
+        update();
+        return true;
+      }
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
+    if (expanded_ && !entries_.isEmpty()) {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.drawLine(QPointF(1, 34), QPointF(width() - 1, 34));
+    }
+  }
+
+private:
+  void applyTheme()
+  {
+    const Theme &t = theme();
+    QPalette tp;
+    tp.setColor(QPalette::WindowText, t.textPrimary);
+    title_->setPalette(tp);
+    QPalette sp;
+    sp.setColor(QPalette::WindowText, t.textMuted);
+    subtitle_->setPalette(sp);
+    countBadge_->setStyleSheet(
+        QStringLiteral("background: %1; color: %2; border-radius: 9px; padding: 0 5px;")
+            .arg(t.bgMuted.name(), t.textSecondary.name()));
+    updateChevron();
+    update();
+  }
+
+  void updateChevron()
+  {
+    chevron_->setPixmap(iconPixmap(
+        expanded_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+        12, theme().textTertiary, devicePixelRatioF()));
+  }
+
+  QPixmap thumbnailFor(const QJsonArray &attachments) const
+  {
+    for (const QJsonValue &val : attachments) {
+      const QJsonObject obj = val.toObject();
+      const QString mime = obj.value(QStringLiteral("mime")).toString();
+      if (!mime.startsWith(QStringLiteral("image/"))) continue;
+      QImage img;
+      const QString dataUrl = obj.value(QStringLiteral("dataUrl")).toString();
+      const int comma = dataUrl.indexOf(QLatin1Char(','));
+      if (comma > 0) img.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()));
+      if (img.isNull()) {
+        const QString path = obj.value(QStringLiteral("path")).toString();
+        if (!path.isEmpty()) img.load(path);
+      }
+      if (!img.isNull()) {
+        const QImage scaled = img.scaled(22, 22, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        const int x = qMax(0, (scaled.width() - 22) / 2);
+        const int y = qMax(0, (scaled.height() - 22) / 2);
+        QImage cropped = scaled.copy(x, y, qMin(22, scaled.width()), qMin(22, scaled.height()));
+        QPixmap out(22, 22);
+        out.fill(Qt::transparent);
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(0, 0, 22, 22), 5, 5);
+        p.setClipPath(clip);
+        p.drawImage(0, 0, cropped);
+        return out;
+      }
+    }
+    return QPixmap();
+  }
+
+  void rebuildRows()
+  {
+    while (bodyLayout_->count() > 0) {
+      QLayoutItem *item = bodyLayout_->takeAt(0);
+      if (QWidget *w = item->widget()) w->deleteLater();
+      delete item;
+    }
+    const Theme &t = theme();
+    for (int i = 0; i < entries_.size(); ++i) {
+      const Entry &entry = entries_[i];
+      auto *row = new QWidget(body_);
+      row->setFixedHeight(36);
+      auto *rl = new QHBoxLayout(row);
+      rl->setContentsMargins(12, 0, 8, 0);
+      rl->setSpacing(8);
+
+      const QPixmap thumb = thumbnailFor(entry.attachments);
+      if (!thumb.isNull()) {
+        auto *thumbLabel = new QLabel(row);
+        thumbLabel->setFixedSize(22, 22);
+        thumbLabel->setPixmap(thumb);
+        rl->addWidget(thumbLabel);
+      }
+
+      QString preview = entry.content.simplified();
+      if (preview.isEmpty() && !entry.attachments.isEmpty())
+        preview = QStringLiteral("[%1 attachment%2]").arg(entry.attachments.size())
+                      .arg(entry.attachments.size() == 1 ? QString() : QStringLiteral("s"));
+      auto *label = makeLabel(preview, t.textPrimary, uiFont(12));
+      label->setWordWrap(false);
+      label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      label->setToolTip(entry.content);
+      rl->addWidget(label, 1);
+
+      const auto makeBtn = [row](const QString &icon, const QString &tip) {
+        auto *b = new IconButton(icon, 13, row);
+        b->setFixedSize(24, 24);
+        b->setRadius(6);
+        b->setToolTip(tip);
+        return b;
+      };
+      auto *sendBtn = makeBtn(QStringLiteral("arrow-right"), QStringLiteral("Send now"));
+      auto *editBtn = makeBtn(QStringLiteral("edit"), QStringLiteral("Edit queued message"));
+      auto *delBtn = makeBtn(QStringLiteral("trash"), QStringLiteral("Delete queued message"));
+      connect(sendBtn, &QAbstractButton::clicked, this, [this, i] { if (onSendNow) onSendNow(i); });
+      connect(editBtn, &QAbstractButton::clicked, this, [this, i] { if (onEdit) onEdit(i); });
+      connect(delBtn, &QAbstractButton::clicked, this, [this, i] { if (onDelete) onDelete(i); });
+      rl->addWidget(sendBtn);
+      rl->addWidget(editBtn);
+      rl->addWidget(delBtn);
+      bodyLayout_->addWidget(row);
+    }
+  }
+
+  QWidget *head_ = nullptr;
+  QLabel *title_ = nullptr;
+  QLabel *countBadge_ = nullptr;
+  QLabel *subtitle_ = nullptr;
+  QLabel *chevron_ = nullptr;
+  QWidget *body_ = nullptr;
+  QVBoxLayout *bodyLayout_ = nullptr;
+  QVector<Entry> entries_;
+  bool expanded_ = true;
+};
+
 // T3-style pending approval: gated tool paused awaiting Allow once /
 // Allow for session / Deny.
 class PermissionPanel : public QWidget {
@@ -3080,6 +3319,8 @@ void MainWindow::buildUi()
 
   // .main is a plain bg-layout area: no card, no border.
   auto *card = new QWidget(central);
+  card->setMinimumWidth(360);
+  card->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   auto *cardLayout = new QVBoxLayout(card);
   cardLayout->setContentsMargins(0, 0, 0, 0);
   cardLayout->setSpacing(0);
@@ -3129,6 +3370,13 @@ void MainWindow::buildUi()
   connect(context_, &ContextPanel::toastRequested, this, [this](const QString &message, bool error) {
     toast(message, error);
   });
+  connect(context_, &ContextPanel::reviewCommentRequested, this, [this](const QString &prompt) {
+    if (!taskComposer_) return;
+    const QString existing = taskComposer_->text().trimmed();
+    taskComposer_->setText(existing.isEmpty() ? prompt : existing + QStringLiteral("\n\n") + prompt);
+    taskComposer_->focusInput();
+    toast(QStringLiteral("Comment added to composer"), false);
+  });
   connect(context_, &ContextPanel::revertRequested, this, [this](const QString &changeId) {
     if (activeSessionId_.isEmpty()) return;
     store_->revertChange(activeSessionId_, changeId);
@@ -3171,7 +3419,10 @@ void MainWindow::buildUi()
   contextHandle_ = new PanelResizeHandle(central);
   contextHandle_->hide();
   static_cast<PanelResizeHandle *>(contextHandle_)->onDrag = [this](int dx) {
-    if (context_) context_->setFixedWidth(qBound(300, context_->width() - dx, 1400));
+    if (!context_) return;
+    const int maxW = maxSidePanelWidth(preview_ && preview_->isVisible());
+    context_->setMaximumWidth(qMax(300, maxW));
+    context_->setFixedWidth(qBound(300, context_->width() - dx, qMax(300, maxW)));
   };
   static_cast<PanelResizeHandle *>(contextHandle_)->onRelease = [this] {
     if (!context_) return;
@@ -3184,7 +3435,10 @@ void MainWindow::buildUi()
   previewHandle_ = new PanelResizeHandle(central);
   previewHandle_->hide();
   static_cast<PanelResizeHandle *>(previewHandle_)->onDrag = [this](int dx) {
-    if (preview_) preview_->setFixedWidth(qBound(260, preview_->width() - dx, 1400));
+    if (!preview_) return;
+    const int maxW = maxSidePanelWidth(false);
+    preview_->setMaximumWidth(qMax(260, maxW));
+    preview_->setFixedWidth(qBound(260, preview_->width() - dx, qMax(260, maxW)));
   };
   static_cast<PanelResizeHandle *>(previewHandle_)->onRelease = [this] {
     if (!preview_) return;
@@ -3362,14 +3616,20 @@ void MainWindow::buildTaskView()
   headLayout->addWidget(glyph);
 
   auto *titles = new QWidget(header);
+  titles->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  titles->setMinimumWidth(0);
   auto *titleLayout = new QVBoxLayout(titles);
   titleLayout->setContentsMargins(0, 0, 0, 0);
   titleLayout->setSpacing(0);
   taskTitle_ = makeLabel(QStringLiteral("New task"), theme().textPrimary, uiFont(13, QFont::DemiBold), titles);
+  taskTitle_->setWordWrap(false);
+  taskTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   taskSub_ = makeLabel(QStringLiteral("Agent mode · local workspace"), theme().textTertiary, uiFont(10), titles);
+  taskSub_->setWordWrap(false);
+  taskSub_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   titleLayout->addWidget(taskTitle_);
   titleLayout->addWidget(taskSub_);
-  headLayout->addWidget(titles);
+  headLayout->addWidget(titles, 1);
 
   auto *menuButton = new IconButton(QStringLiteral("more"), 14, header);
   menuButton->setFixedSize(28, 28);
@@ -3781,6 +4041,23 @@ void MainWindow::buildTaskView()
     shellLayout->addWidget(usageHost);
   }
 
+  {
+    auto *queued = new QueuedMessagesPanel(shell);
+    queued->setMaximumWidth(941);
+    queued->onSendNow = [this](int index) { sendQueuedNow(index); };
+    queued->onEdit = [this](int index) { editQueued(index); };
+    queued->onDelete = [this](int index) { deleteQueued(index); };
+    queuedPanel_ = queued;
+    auto *queuedHost = new QWidget(shell);
+    auto *queuedHostLayout = new QHBoxLayout(queuedHost);
+    queuedHostLayout->setContentsMargins(0, 0, 0, 0);
+    queuedHostLayout->setSpacing(0);
+    queuedHostLayout->addStretch(1);
+    queuedHostLayout->addWidget(queuedPanel_, 100);
+    queuedHostLayout->addStretch(1);
+    shellLayout->addWidget(queuedHost);
+  }
+
   taskComposer_->setMaximumWidth(941); // rendered 1476px at 1858px window, cut 25% then 15%
   {
     // Centered stretch host: a bare AlignHCenter would shrink the composer
@@ -3971,6 +4248,7 @@ void MainWindow::openSession(const QString &id)
   if (sidebar_) sidebar_->setActiveTask(id);
   refreshTask();
   updateComposerState();
+  updateQueuedPanel();
   taskComposer_->focusInput();
 }
 
@@ -4206,6 +4484,7 @@ void MainWindow::refreshTask()
                         + QStringLiteral("  ▾"));
   pinButton_->setActive(session->pinned);
   updateSubagentBanner();
+  updateQueuedPanel();
 
   LiveStream live;
   bool hasLive = false;
@@ -5197,15 +5476,9 @@ void MainWindow::submitFromTask(const QString &content, const QString &mode, con
 {
   if (activeSessionId_.isEmpty()) return;
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
-  if (agent_->isRunning(activeSessionId_)) {
-    // Local loop: steer mid-turn (picked up at the next tool boundary);
-    // external one-shot engines keep the after-turn queue.
-    if (agent_->steer(activeSessionId_, content, attachments)) {
-      toast(QStringLiteral("Steering sent - the agent picks it up at the next step"), false);
-      return;
-    }
+  if (agent_->isRunning(activeSessionId_) || agent_->isCompacting(activeSessionId_)) {
     queues_[activeSessionId_].append(Queued{content, mode, attachments});
-    toast(QStringLiteral("Message queued - it is sent when this turn ends"), false);
+    updateQueuedPanel();
     return;
   }
   if (const auto queued = queues_.constFind(activeSessionId_);
@@ -5408,12 +5681,86 @@ void MainWindow::updateBtwComposerState()
 void MainWindow::flushQueue(const QString &sessionId)
 {
   auto it = queues_.find(sessionId);
-  if (it == queues_.end() || it->isEmpty()) return;
-  if (agent_->isRunning(sessionId)) return;
+  if (it == queues_.end() || it->isEmpty()) {
+    if (sessionId == activeSessionId_) updateQueuedPanel();
+    return;
+  }
+  if (agent_->isRunning(sessionId) || agent_->isCompacting(sessionId)) {
+    if (sessionId == activeSessionId_) updateQueuedPanel();
+    return;
+  }
   const Queued next = it->first();
   it->removeFirst();
   if (it->isEmpty()) queues_.erase(it);
+  if (sessionId == activeSessionId_) updateQueuedPanel();
   startTurn(sessionId, next.content, next.mode, next.attachments);
+}
+
+void MainWindow::updateQueuedPanel()
+{
+  auto *panel = static_cast<QueuedMessagesPanel *>(queuedPanel_);
+  if (!panel) return;
+  if (activeSessionId_.isEmpty()) {
+    panel->setEntries({});
+    return;
+  }
+  const QVector<Queued> items = queues_.value(activeSessionId_);
+  QVector<QueuedMessagesPanel::Entry> entries;
+  entries.reserve(items.size());
+  for (const Queued &q : items) {
+    entries.append(QueuedMessagesPanel::Entry{q.content, q.attachments});
+  }
+  const QString subtitle = agent_->isCompacting(activeSessionId_)
+      ? QStringLiteral("Waiting for compaction to finish")
+      : QStringLiteral("Sends after agent finishes working");
+  panel->setEntries(entries, subtitle);
+}
+
+void MainWindow::sendQueuedNow(int index)
+{
+  if (activeSessionId_.isEmpty()) return;
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return;
+  const Queued item = it->takeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  if (agent_->isRunning(activeSessionId_)) {
+    if (agent_->steer(activeSessionId_, item.content, item.attachments)) {
+      toast(QStringLiteral("Steering sent — picked up at the next step"), false);
+      updateQueuedPanel();
+      return;
+    }
+    // External one-shot engine: place at front and cancel current turn so
+    // flushQueue immediately sends it next.
+    queues_[activeSessionId_].prepend(item);
+    updateQueuedPanel();
+    agent_->cancelSession(activeSessionId_);
+    return;
+  }
+  updateQueuedPanel();
+  startTurn(activeSessionId_, item.content, item.mode, item.attachments);
+}
+
+void MainWindow::editQueued(int index)
+{
+  if (activeSessionId_.isEmpty() || !taskComposer_) return;
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return;
+  const Queued item = it->takeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  taskComposer_->setText(item.content);
+  taskComposer_->setAttachments(item.attachments);
+  taskComposer_->focusInput();
+  updateQueuedPanel();
+}
+
+void MainWindow::deleteQueued(int index)
+{
+  if (activeSessionId_.isEmpty()) return;
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return;
+  it->removeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  updateQueuedPanel();
 }
 
 // ------------------------------------------------------------- agent events
@@ -6371,12 +6718,49 @@ void MainWindow::updateUsageBar()
 void MainWindow::openChangePath(const QString &path)
 {
   Session *session = store_->find(activeSessionId_);
-  if (!session || path.isEmpty()) return;
-  const Change *found = nullptr;
+  if (!session) return;
+  // Build the active (non-reverted) changes list for the Review panel.
+  QVector<Change> allChanges;
+  QHash<QString, Change> latestByPath;
+  QStringList order;
   for (const Change &change : session->changes) {
-    if (change.path == path) found = &change;
+    if (change.reverted) continue;
+    if (!latestByPath.contains(change.path)) order.append(change.path);
+    latestByPath[change.path] = change;
   }
-  if (found) context_->showDiff(*found);
+  for (const QString &p : order) allChanges.append(latestByPath[p]);
+
+  if (allChanges.isEmpty()) {
+    toast(QStringLiteral("No active changes to review"), false);
+    return;
+  }
+
+  // Use the last user message as the "For Turn" label if available.
+  QString turnLabel;
+  for (int i = session->messages.size() - 1; i >= 0; --i) {
+    if (session->messages[i].role == QStringLiteral("user")) {
+      turnLabel = session->messages[i].content.simplified();
+      break;
+    }
+  }
+  // Collect changes recorded in the last assistant message for "For Turn".
+  QVector<Change> turnChanges;
+  QSet<QString> turnPaths;
+  for (int i = session->messages.size() - 1; i >= 0; --i) {
+    if (session->messages[i].role == QStringLiteral("assistant")) {
+      const QJsonArray arr = session->messages[i].extra.value(QStringLiteral("changes")).toArray();
+      for (const QJsonValue &v : arr) {
+        const QString p = v.toObject().value(QStringLiteral("path")).toString();
+        if (!p.isEmpty() && latestByPath.contains(p) && !turnPaths.contains(p)) {
+          turnPaths.insert(p);
+          turnChanges.append(latestByPath[p]);
+        }
+      }
+      break;
+    }
+  }
+  if (!path.isEmpty() && !turnPaths.contains(path)) turnChanges.clear();
+  context_->showReview(workspace_.root(), allChanges, turnChanges, turnLabel, path);
 }
 
 // app.js undoChanges: revert every live change of the active task.
@@ -6715,27 +7099,50 @@ void MainWindow::togglePreview()
 
 // .context 48% (46% while the preview is open) min 400 max 860;
 // .preview 44% min 340 max 780 (48%/300px at <=1180px window widths).
+int MainWindow::maxSidePanelWidth(bool includePreview) const
+{
+  if (!centralWidget()) return 860;
+  const int width = centralWidget()->width();
+  const int dockWidth = dock_ && dock_->isVisible() ? dock_->width() : 0;
+  const int sidebarWidth = sidebar_ && sidebar_->isVisible() ? sidebar_->width() : 0;
+  const int swarmWidth = swarmPanel_ && swarmPanel_->isVisible() ? swarmPanel_->width() : 0;
+  const int previewWidth = includePreview && preview_ && preview_->isVisible() ? preview_->width() : 0;
+  const int handles = (contextHandle_ && contextHandle_->isVisible() ? contextHandle_->width() : 0)
+      + (previewHandle_ && previewHandle_->isVisible() ? previewHandle_->width() : 0);
+  const int available = width - dockWidth - sidebarWidth - swarmWidth - previewWidth - handles;
+  return qMax(300, available - 380);
+}
+
 void MainWindow::applyPanelWidths()
 {
   if (!centralWidget()) return;
   const int width = centralWidget()->width();
   if (width <= 0) return;
   const bool previewOpen = preview_ && preview_->isVisible();
+  const int dockWidth = dock_ && dock_->isVisible() ? dock_->width() : 0;
+  const int sidebarWidth = sidebar_ && sidebar_->isVisible() ? sidebar_->width() : 0;
   const int swarmWidth = swarmPanel_ && swarmPanel_->isVisible() ? swarmPanel_->width() : 0;
-  const int available = qMax(0, width - swarmWidth);
-  const int maxSide = qMax(320, available - 420);
+  const int handles = (contextHandle_ && contextHandle_->isVisible() ? contextHandle_->width() : 0)
+      + (previewHandle_ && previewHandle_->isVisible() ? previewHandle_->width() : 0);
+  const int available = qMax(0, width - dockWidth - sidebarWidth - swarmWidth - handles);
+  const int maxSide = qMax(300, available - 380);
   if (context_ && context_->isOpen()) {
     const int pct = previewOpen ? 46 : 48;
     const int wanted = settings_.contextPanelWidth > 0 ? settings_.contextPanelWidth
                                                        : available * pct / 100;
-    context_->setFixedWidth(qBound(300, qMin(wanted, maxSide), 1400));
+    const int finalMax = previewOpen ? qMax(300, maxSide - (preview_->width() > 0 ? preview_->width() : 0)) : maxSide;
+    context_->setMaximumWidth(qMax(300, finalMax));
+    context_->setFixedWidth(qBound(300, qMin(wanted, finalMax), qMax(300, finalMax)));
   }
   if (contextHandle_) contextHandle_->setVisible(context_ && context_->isOpen());
   if (previewOpen) {
-    const int autoWidth = available <= 1180 ? qBound(300, available * 48 / 100, 780)
-                                            : qBound(340, available * 44 / 100, 780);
+    const int autoWidth = available <= 1180 ? qBound(260, available * 48 / 100, 780)
+                                            : qBound(300, available * 44 / 100, 780);
     const int wanted = settings_.previewPanelWidth > 0 ? settings_.previewPanelWidth : autoWidth;
-    preview_->setFixedWidth(qBound(260, qMin(wanted, maxSide), 1400));
+    const int ctxW = context_ && context_->isOpen() ? context_->width() : 0;
+    const int finalMax = qMax(260, maxSide - ctxW);
+    preview_->setMaximumWidth(qMax(260, finalMax));
+    preview_->setFixedWidth(qBound(260, qMin(wanted, finalMax), qMax(260, finalMax)));
   }
   if (previewHandle_) previewHandle_->setVisible(previewOpen);
 }

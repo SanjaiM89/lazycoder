@@ -199,14 +199,14 @@ private:
 
   void refreshFormats()
   {
-    comFormat_.setForeground(QColor(dark_ ? "#6f7a71" : "#8b938c"));
+    comFormat_.setForeground(QColor(dark_ ? "#697372" : "#8b938c"));
     comFormat_.setFontItalic(true);
-    strFormat_.setForeground(QColor(dark_ ? "#9ad6a9" : "#3f7a57"));
-    numFormat_.setForeground(QColor(dark_ ? "#e0b568" : "#a66a12"));
-    keyFormat_.setForeground(QColor(dark_ ? "#8ebae8" : "#386a9c"));
+    strFormat_.setForeground(QColor(dark_ ? "#a4bc7d" : "#4b6f47"));
+    numFormat_.setForeground(QColor(dark_ ? "#d4b880" : "#9a773c"));
+    keyFormat_.setForeground(QColor(dark_ ? "#cf828b" : "#a8525c"));
     keyFormat_.setFontWeight(QFont::DemiBold);
-    fnFormat_.setForeground(QColor(dark_ ? "#c7a6ef" : "#76569e"));
-    tagFormat_.setForeground(QColor(dark_ ? "#ef8a83" : "#b73a34"));
+    fnFormat_.setForeground(QColor(dark_ ? "#8eb8ab" : "#3f756d"));
+    tagFormat_.setForeground(QColor(dark_ ? "#cf828b" : "#a8525c"));
   }
 
   bool python_ = false;
@@ -259,12 +259,15 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent)
   lineNumberArea_ = new LineNumberArea(this);
   viewport()->setAutoFillBackground(false);
 
-  QPalette palette = this->palette();
-  palette.setColor(QPalette::Base, theme().bgContainer);
-  palette.setColor(QPalette::Text, theme().textPrimary);
-  palette.setColor(QPalette::Highlight, theme().selection);
-  palette.setColor(QPalette::HighlightedText, theme().textPrimary);
-  setPalette(palette);
+  const auto applyPalette = [this] {
+    QPalette palette = this->palette();
+    palette.setColor(QPalette::Base, theme().bgBase);
+    palette.setColor(QPalette::Text, theme().textPrimary);
+    palette.setColor(QPalette::Highlight, theme().selection);
+    palette.setColor(QPalette::HighlightedText, theme().textPrimary);
+    setPalette(palette);
+  };
+  applyPalette();
 
   connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
   connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::updateLineNumberArea);
@@ -272,8 +275,10 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent)
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::updateCursorPosition);
   connect(this, &QPlainTextEdit::textChanged, this, &CodeEditor::updateDirtyState);
   highlighter_ = new SyntaxHighlighter(document(), false, false, theme().dark);
-  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this, applyPalette] {
+    applyPalette();
     if (highlighter_) highlighter_->setDark(theme().dark);
+    highlightCurrentLine();
   });
 
   updateLineNumberAreaWidth(0);
@@ -309,7 +314,10 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
 {
   QPainter painter(lineNumberArea_);
   const Theme &t = theme();
-  painter.fillRect(event->rect(), t.bgSubtle);
+  painter.fillRect(event->rect(), t.bgBase);
+  painter.setPen(t.borderTertiary);
+  painter.drawLine(lineNumberArea_->width() - 1, event->rect().top(),
+                   lineNumberArea_->width() - 1, event->rect().bottom());
   painter.setFont(codeFont(11));
 
   QTextBlock block = firstVisibleBlock();

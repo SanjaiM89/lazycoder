@@ -549,8 +549,8 @@ public:
     // light-violet counterpart. Legacy theme ids still resolve in
     // Theme::byName and migrate on settings load.
     const QVector<Entry> entries{
-        {QStringLiteral("quantum-light"), QStringLiteral("Quantum light"), QStringLiteral("Charcoal and violet"), QStringLiteral("#f4f4f6"), QStringLiteral("#7c3aed"), QStringLiteral("#d6c8fb")},
-        {QStringLiteral("quantum-dark"), QStringLiteral("Quantum dark"), QStringLiteral("Charcoal + void violet"), QStringLiteral("#17181c"), QStringLiteral("#a78bfa"), QStringLiteral("#35363f")},
+        {QStringLiteral("quantum-light"), QStringLiteral("Sage light"), QStringLiteral("Parchment & muted sage"), QStringLiteral("#f3f4f0"), QStringLiteral("#567559"), QStringLiteral("#dce5dc")},
+        {QStringLiteral("quantum-dark"), QStringLiteral("Sage dark"), QStringLiteral("Slate & muted sage"), QStringLiteral("#22272a"), QStringLiteral("#a4bc7d"), QStringLiteral("#334037")},
     };
     chosen_ = current.isEmpty() ? QStringLiteral("quantum-dark") : current;
     auto *grid = new QGridLayout(this);
