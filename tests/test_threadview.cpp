@@ -120,7 +120,7 @@ private slots:
     QVERIFY(hasLabelText(view, QStringLiteral("Read src/lexer.cpp")));
     QVERIFY(hasLabelText(view, QStringLiteral("Wrote src/lexer.cpp")));
     QVERIFY(hasLabelText(view, QStringLiteral("Need to check the lexer first.")));
-    QVERIFY(hasLabelText(view, QStringLiteral("Edited 1 file")));
+    QVERIFY(hasLabelText(view, QStringLiteral("1 file changed")));
     QVERIFY(hasLabelText(view, QStringLiteral("Retrying (attempt 2)")));
     QVERIFY(hasLabelText(view, QStringLiteral("Network unreachable")));
     QVERIFY(hasLabelText(view, QStringLiteral("src/lexer.cpp")));

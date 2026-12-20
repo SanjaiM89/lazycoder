@@ -88,6 +88,7 @@ public:
   void clear();
   QString text() const;
   void setText(const QString &text);
+  void setAttachments(const QJsonArray &attachments);
   void openAttachDialog();
 
 signals:
@@ -126,6 +127,8 @@ private:
   void ensureInlineTokens();
   void refreshTokenSelections();
   void grow();
+  void updateResponsiveLayout();
+  void refreshPlaceholder();
   void updateSlashMenu();
   // Menu selection fills the command into the input (does not execute);
   // pressing Enter submits it through the normal slash parsing in submit().
@@ -192,6 +195,7 @@ private:
   QString sendKey_ = QStringLiteral("enter");
   QString modelLabel_ = QStringLiteral("Configure a model");
   int growWidth_ = -1; // last viewport width grow() ran at (layout freshness)
+  QString fullPlaceholder_;
   bool modelConnected_ = true;
   bool permissionRead_ = true;
   bool permissionWrite_ = false;

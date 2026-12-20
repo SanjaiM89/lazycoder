@@ -120,6 +120,10 @@ private:
   void stopActive();
   void retryActive();
   void flushQueue(const QString &sessionId);
+  void updateQueuedPanel();
+  void sendQueuedNow(int index);
+  void editQueued(int index);
+  void deleteQueued(int index);
 
   void showSettings();
   void showSettingsTab(const QString &tab);
@@ -154,6 +158,7 @@ private:
   void toggleSwarmPanel();
   void showSwarmPanel();
   void applyPanelWidths();
+  int maxSidePanelWidth(bool includePreview) const;
   void toggleDarkTheme();
   void showShortcuts();
   void applyZoom();
@@ -234,6 +239,7 @@ private:
   QHash<QString, UsageRecovery> usageRecovery_; // sessionId -> limit recovery
   class UsageLimitBar *usageBar_ = nullptr;
   QHash<QString, QVector<Queued>> queues_;
+  QWidget *queuedPanel_ = nullptr;
   QVector<Notification> notifications_;
   QVector<BackgroundEntry> backgroundItems_;
   QHash<QString, QPair<bool, qint64>> backgroundAlive_;

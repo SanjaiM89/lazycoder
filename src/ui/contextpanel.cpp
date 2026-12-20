@@ -5,6 +5,7 @@
 #include "ui/codeeditor.h"
 #include "ui/filepreview.h"
 #include "ui/icons.h"
+#include "ui/reviewpanel.h"
 #include "ui/widgets.h"
 
 #include <QDir>
@@ -81,6 +82,16 @@ public:
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     repaintOnThemeChange(this);
   }
+
+  QSize sizeHint() const override
+  {
+    const QFontMetrics fm(uiFont(10.5));
+    const int dirtyW = dirty_ ? 11 : 0;
+    const int wanted = 8 + dirtyW + fm.horizontalAdvance(label_) + 6 + kCloseSize + 6;
+    return QSize(qBound(72, wanted, 200), 28);
+  }
+
+  QSize minimumSizeHint() const override { return QSize(56, 28); }
 
   std::function<void()> onActivate;
   std::function<void()> onClose;
@@ -336,7 +347,7 @@ ContextPanel::ContextPanel(QWidget *parent) : QWidget(parent)
 {
   // .context: 48% width, min 400, max 860 (MainWindow sets the concrete
   // width from the window size; these bounds keep the layout sane).
-  setMinimumWidth(400);
+  setMinimumWidth(300);
   setMaximumWidth(860);
   repaintOnThemeChange(this);
 
@@ -490,6 +501,7 @@ void ContextPanel::detachBodyContent()
       for (const Tab &tab : tabs_) {
         if (tab.editor == widget || tab.viewer == widget) isEditor = true;
       }
+      if (reviewPanel_ && widget == reviewPanel_) isEditor = true;
       if (isEditor) {
         widget->setParent(this);
         widget->hide();
@@ -597,9 +609,9 @@ void ContextPanel::buildDiffBody(Tab &tab)
   tab.diffTruncated = diff.truncated;
   const Theme &t = theme();
 
-  // .diff-file-head (32px, bg-subtle, mono path + stats).
+  // .diff-file-head + subtle bottom divider
   auto *head = new QWidget;
-  head->setFixedHeight(32);
+  head->setFixedHeight(36);
   head->setAutoFillBackground(true);
   {
     QPalette headPalette = head->palette();
@@ -608,33 +620,178 @@ void ContextPanel::buildDiffBody(Tab &tab)
     head->setPalette(headPalette);
   }
   auto *headLayout = new QHBoxLayout(head);
-  headLayout->setContentsMargins(11, 0, 11, 0);
+  headLayout->setContentsMargins(12, 0, 12, 0);
   headLayout->setSpacing(8);
   auto *glyph = new QLabel(head);
-  glyph->setPixmap(iconPixmap(QStringLiteral("diff"), 12, t.textSecondary, head->devicePixelRatioF()));
-  glyph->setFixedSize(12, 12);
+  glyph->setPixmap(iconPixmap(QStringLiteral("file-diff"), 13, t.accent, head->devicePixelRatioF()));
+  glyph->setFixedSize(14, 14);
   headLayout->addWidget(glyph);
-  auto *pathLabel = makeLabel(tab.path, t.textSecondary, codeFont(10));
-  pathLabel->setWordWrap(false);
-  pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  headLayout->addWidget(pathLabel, 1);
-  headLayout->addWidget(makeLabel(QStringLiteral("+%1").arg(diff.additions), t.success, codeFont(9.5)));
-  headLayout->addWidget(makeLabel(QStringLiteral("−%1").arg(diff.deletions), t.danger, codeFont(9.5)));
+  const QFileInfo fi(tab.path);
+  auto *nameLabel = makeLabel(fi.fileName().isEmpty() ? tab.path : fi.fileName(),
+                              t.textPrimary, uiFont(12, QFont::DemiBold));
+  headLayout->addWidget(nameLabel);
+  const QString dir = fi.path() == QStringLiteral(".") ? QString() : fi.path();
+  if (!dir.isEmpty()) {
+    auto *dirLabel = makeLabel(dir, t.textMuted, uiFont(11));
+    dirLabel->setWordWrap(false);
+    dirLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    dirLabel->setToolTip(tab.path);
+    headLayout->addWidget(dirLabel, 1);
+  } else {
+    headLayout->addStretch(1);
+  }
+  headLayout->addWidget(makeLabel(QStringLiteral("+%1").arg(diff.additions), t.success, codeFont(10.5)));
+  headLayout->addWidget(makeLabel(QStringLiteral("-%1").arg(diff.deletions), t.danger, codeFont(10.5)));
   body_->insertWidget(body_->count() - 1, head);
 
-  QVector<DiffRow> changed;
-  for (const DiffRow &row : diff.rows) {
-    if (row.type != QLatin1Char(' ')) changed.append(row);
+  auto *headLine = new QWidget;
+  headLine->setFixedHeight(1);
+  headLine->setAutoFillBackground(true);
+  {
+    QPalette lp = headLine->palette();
+    lp.setColor(QPalette::Window, t.borderTertiary);
+    headLine->setPalette(lp);
   }
-  if (changed.isEmpty()) {
-    auto *empty = makeLabel(QStringLiteral("No changes to show."), t.textTertiary, uiFont(11));
+  body_->insertWidget(body_->count() - 1, headLine);
+
+  // Build hunks with 3 lines of surrounding context and collapsed separator gaps.
+  constexpr int kContext = 3;
+  QVector<bool> keep(diff.rows.size(), false);
+  bool anyChange = false;
+  for (int i = 0; i < diff.rows.size(); ++i) {
+    if (diff.rows[i].type != QLatin1Char(' ')) {
+      anyChange = true;
+      const int lo = qMax(0, i - kContext);
+      const int hi = qMin(int(diff.rows.size()) - 1, i + kContext);
+      for (int j = lo; j <= hi; ++j) keep[j] = true;
+    }
+  }
+  if (!anyChange) {
+    auto *empty = makeLabel(QStringLiteral("No changes to show."), t.textTertiary, uiFont(12));
     empty->setAlignment(Qt::AlignCenter);
     body_->insertWidget(body_->count() - 1, empty, 1);
     return;
   }
 
-  // .diff-table: old/new line numbers, sign, code; changed rows only.
-  auto *table = new QTableWidget(changed.size() + (diff.truncated ? 1 : 0), 4);
+  // Purely added (new) or purely deleted files use a full-width single-pane
+  // view so half the panel isn't left empty; mixed edits show side-by-side.
+  bool hasOld = false;
+  bool hasNew = false;
+  for (const DiffRow &row : diff.rows) {
+    if (row.oldNo > 0) hasOld = true;
+    if (row.newNo > 0) hasNew = true;
+    if (hasOld && hasNew) break;
+  }
+  const bool singlePane = !hasOld || !hasNew;
+
+  if (singlePane) {
+    const bool allAdded = !hasOld;
+    auto *table = new QTableWidget(diff.rows.size() + (diff.truncated ? 1 : 0), 2);
+    table->setFont(codeFont(11));
+    table->setFrameShape(QFrame::NoFrame);
+    table->setShowGrid(false);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    table->setFocusPolicy(Qt::NoFocus);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->hide();
+    table->verticalHeader()->hide();
+    table->verticalHeader()->setDefaultSectionSize(22);
+    table->setColumnWidth(0, 48);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    table->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+    {
+      QPalette tablePalette = table->palette();
+      tablePalette.setColor(QPalette::Base, t.bgBase);
+      tablePalette.setColor(QPalette::Text, t.textSecondary);
+      table->setPalette(tablePalette);
+    }
+    const QColor tintBg = allAdded ? t.alpha(t.success, 0.12) : t.alpha(t.danger, 0.12);
+    const QColor numFg = allAdded ? t.success : t.danger;
+    for (int r = 0; r < diff.rows.size(); ++r) {
+      const DiffRow &dr = diff.rows[r];
+      const int lineNo = allAdded ? dr.newNo : dr.oldNo;
+      auto *numItem = new QTableWidgetItem(lineNo > 0 ? QString::number(lineNo) : QString());
+      numItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+      numItem->setForeground(numFg);
+      numItem->setBackground(tintBg);
+      auto *codeItem = new QTableWidgetItem(dr.text);
+      codeItem->setForeground(t.textPrimary);
+      codeItem->setBackground(tintBg);
+      table->setItem(r, 0, numItem);
+      table->setItem(r, 1, codeItem);
+      table->setRowHeight(r, 22);
+    }
+    if (diff.truncated) {
+      const int r = diff.rows.size();
+      auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
+      note->setForeground(t.textTertiary);
+      note->setBackground(t.bgSubtle);
+      note->setFont(uiFont(10.5));
+      table->setItem(r, 0, note);
+      table->setSpan(r, 0, 1, 2);
+      table->setRowHeight(r, 26);
+    }
+    body_->insertWidget(body_->count() - 1, table, 20);
+    return;
+  }
+
+  struct SplitRow {
+    bool isGap = false;
+    int gapLines = 0;
+    int oldNo = 0;
+    int newNo = 0;
+    QString oldText;
+    QString newText;
+    bool isDel = false;
+    bool isAdd = false;
+  };
+  QVector<SplitRow> split;
+  int i = 0;
+  while (i < diff.rows.size()) {
+    if (!keep[i]) {
+      int gap = 0;
+      while (i < diff.rows.size() && !keep[i]) { ++gap; ++i; }
+      SplitRow sr;
+      sr.isGap = true;
+      sr.gapLines = gap;
+      split.append(sr);
+      continue;
+    }
+    if (diff.rows[i].type == QLatin1Char(' ')) {
+      SplitRow sr;
+      sr.oldNo = diff.rows[i].oldNo;
+      sr.newNo = diff.rows[i].newNo;
+      sr.oldText = diff.rows[i].text;
+      sr.newText = diff.rows[i].text;
+      split.append(sr);
+      ++i;
+      continue;
+    }
+    QVector<DiffRow> dels, adds;
+    while (i < diff.rows.size() && diff.rows[i].type != QLatin1Char(' ')) {
+      if (diff.rows[i].type == QLatin1Char('-')) dels.append(diff.rows[i]);
+      else adds.append(diff.rows[i]);
+      ++i;
+    }
+    const int n = qMax(dels.size(), adds.size());
+    for (int k = 0; k < n; ++k) {
+      SplitRow sr;
+      if (k < dels.size()) {
+        sr.oldNo = dels[k].oldNo;
+        sr.oldText = dels[k].text;
+        sr.isDel = true;
+      }
+      if (k < adds.size()) {
+        sr.newNo = adds[k].newNo;
+        sr.newText = adds[k].text;
+        sr.isAdd = true;
+      }
+      split.append(sr);
+    }
+  }
+
+  // Side-by-side diff table (old# | old | new# | new), matching Antigravity Review.
+  auto *table = new QTableWidget(split.size() + (diff.truncated ? 1 : 0), 4);
   table->setFont(codeFont(11));
   table->setFrameShape(QFrame::NoFrame);
   table->setShowGrid(false);
@@ -643,53 +800,71 @@ void ContextPanel::buildDiffBody(Tab &tab)
   table->setEditTriggers(QAbstractItemView::NoEditTriggers);
   table->horizontalHeader()->hide();
   table->verticalHeader()->hide();
-  table->verticalHeader()->setDefaultSectionSize(19);
+  table->verticalHeader()->setDefaultSectionSize(22);
   table->setColumnWidth(0, 42);
-  table->setColumnWidth(1, 42);
-  table->setColumnWidth(2, 18);
+  table->setColumnWidth(2, 42);
+  table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
   table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
   table->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   {
     QPalette tablePalette = table->palette();
-    tablePalette.setColor(QPalette::Base, t.bgContainer);
+    tablePalette.setColor(QPalette::Base, t.bgBase);
     tablePalette.setColor(QPalette::Text, t.textSecondary);
     table->setPalette(tablePalette);
   }
-  const QColor addBg = t.alpha(t.success, 0.10);
-  const QColor delBg = t.alpha(t.danger, 0.09);
-  for (int r = 0; r < changed.size(); ++r) {
-    const DiffRow &row = changed[r];
-    const bool add = row.type == QLatin1Char('+');
-    const int oldNo = row.oldNo;
-    const int newNo = row.newNo;
-    auto *oldItem = new QTableWidgetItem(oldNo > 0 ? QString::number(oldNo) : QString());
-    oldItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    oldItem->setForeground(t.textMuted);
-    auto *newItem = new QTableWidgetItem(newNo > 0 ? QString::number(newNo) : QString());
-    newItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    newItem->setForeground(t.textMuted);
-    auto *signItem = new QTableWidgetItem(add ? QStringLiteral("+") : QStringLiteral("−"));
-    signItem->setTextAlignment(Qt::AlignCenter | Qt::AlignVCenter);
-    signItem->setForeground(add ? t.success : t.danger);
-    auto *codeItem = new QTableWidgetItem(row.text);
-    codeItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    codeItem->setForeground(t.textSecondary);
-    const QColor bg = add ? addBg : delBg;
-    for (QTableWidgetItem *item : {oldItem, newItem, signItem, codeItem}) {
-      item->setBackground(bg);
+  table->setStyleSheet(QStringLiteral(
+      "QTableWidget { border: none; background: %1; gridline-color: transparent; }"
+      "QTableWidget::item { padding: 0 6px; border: none; }").arg(t.bgBase.name()));
+  const QColor delBg = t.alpha(t.danger, 0.14);
+  const QColor addBg = t.alpha(t.success, 0.14);
+  const QColor emptyBg = t.alpha(t.bgMuted, 0.35);
+  const QColor gapBg = t.bgSubtle;
+
+  for (int r = 0; r < split.size(); ++r) {
+    const SplitRow &sr = split[r];
+    if (sr.isGap) {
+      auto *gap = new QTableWidgetItem(
+          QStringLiteral("+%1 more line%2").arg(sr.gapLines).arg(sr.gapLines == 1 ? QString() : QStringLiteral("s")));
+      gap->setTextAlignment(Qt::AlignCenter);
+      gap->setForeground(t.textMuted);
+      gap->setBackground(gapBg);
+      gap->setFont(uiFont(10));
+      table->setItem(r, 0, gap);
+      table->setSpan(r, 0, 1, 4);
+      table->setRowHeight(r, 24);
+      continue;
     }
-    table->setItem(r, 0, oldItem);
-    table->setItem(r, 1, newItem);
-    table->setItem(r, 2, signItem);
-    table->setItem(r, 3, codeItem);
-    table->setRowHeight(r, 19);
+    auto *oldNo = new QTableWidgetItem(sr.oldNo > 0 ? QString::number(sr.oldNo) : QString());
+    oldNo->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    oldNo->setForeground(sr.isDel ? t.danger : t.textMuted);
+    auto *oldCode = new QTableWidgetItem(sr.oldText);
+    oldCode->setForeground(sr.isDel ? t.textPrimary : t.textSecondary);
+
+    auto *newNo = new QTableWidgetItem(sr.newNo > 0 ? QString::number(sr.newNo) : QString());
+    newNo->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    newNo->setForeground(sr.isAdd ? t.success : t.textMuted);
+    auto *newCode = new QTableWidgetItem(sr.newText);
+    newCode->setForeground(sr.isAdd ? t.textPrimary : t.textSecondary);
+
+    const QColor leftBg = sr.isDel ? delBg : (sr.oldNo == 0 ? emptyBg : t.bgBase);
+    const QColor rightBg = sr.isAdd ? addBg : (sr.newNo == 0 ? emptyBg : t.bgBase);
+    oldNo->setBackground(leftBg);
+    oldCode->setBackground(leftBg);
+    newNo->setBackground(rightBg);
+    newCode->setBackground(rightBg);
+
+    table->setItem(r, 0, oldNo);
+    table->setItem(r, 1, oldCode);
+    table->setItem(r, 2, newNo);
+    table->setItem(r, 3, newCode);
+    table->setRowHeight(r, 22);
   }
   if (diff.truncated) {
-    const int r = changed.size();
+    const int r = split.size();
     auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
     note->setForeground(t.textTertiary);
-    note->setBackground(t.bgSubtle);
-    note->setFont(uiFont(10));
+    note->setBackground(gapBg);
+    note->setFont(uiFont(10.5));
     table->setItem(r, 0, note);
     table->setSpan(r, 0, 1, 4);
     table->setRowHeight(r, 26);
@@ -780,6 +955,11 @@ void ContextPanel::updateFooterForActive()
     footerRight_->setText(tab->diffTruncated ? QStringLiteral("Truncated") : QStringLiteral("Working change"));
     return;
   }
+  if (tab->kind == QStringLiteral("review")) {
+    footerLeft_->setText(QStringLiteral("Review"));
+    footerRight_->setText(QStringLiteral("Click any line to comment"));
+    return;
+  }
   footerLeft_->setText(QStringLiteral("Workspace"));
   footerRight_->setText(tab->name);
 }
@@ -813,6 +993,18 @@ void ContextPanel::activateTab(const QString &key, bool focusEditor)
   detachBodyContent();
   if (tab->kind == QStringLiteral("file")) buildFileBody(*tab);
   else if (tab->kind == QStringLiteral("diff")) buildDiffBody(*tab);
+  else if (tab->kind == QStringLiteral("review")) {
+    view_ = QStringLiteral("review");
+    body_->setContentsMargins(0, 0, 0, 0);
+    if (!reviewPanel_) {
+      reviewPanel_ = new ReviewPanel(this);
+      connect(reviewPanel_, &ReviewPanel::toastRequested, this, &ContextPanel::toastRequested);
+      connect(reviewPanel_, &ReviewPanel::sendCommentRequested, this, &ContextPanel::reviewCommentRequested);
+    }
+    body_->insertWidget(body_->count() - 1, reviewPanel_, 20);
+    reviewPanel_->show();
+    activePane_ = reviewPanel_;
+  }
   else if (tab->dockerMode) buildDockerBody(*tab);
   else buildEnvironmentBody(*tab);
   renderTabs();
@@ -1114,6 +1306,34 @@ void ContextPanel::showDiff(const Change &change)
   tab.path = change.path;
   tab.change = change;
   pruneTabs(), tabs_.append(tab);
+  activateTab(key, false);
+}
+
+void ContextPanel::showReview(const QString &workspace,
+                              const QVector<Change> &allChanges,
+                              const QVector<Change> &turnChanges,
+                              const QString &turnLabel,
+                              const QString &focusPath)
+{
+  workspace_ = workspace;
+  if (!reviewPanel_) {
+    reviewPanel_ = new ReviewPanel(this);
+    reviewPanel_->hide();
+    connect(reviewPanel_, &ReviewPanel::toastRequested, this, &ContextPanel::toastRequested);
+    connect(reviewPanel_, &ReviewPanel::sendCommentRequested, this, &ContextPanel::reviewCommentRequested);
+  }
+  reviewPanel_->setWorkspace(workspace);
+  reviewPanel_->setChanges(allChanges, turnChanges, turnLabel, focusPath);
+
+  const QString key = QStringLiteral("review");
+  if (!findTab(key)) {
+    Tab tab;
+    tab.key = key;
+    tab.kind = QStringLiteral("review");
+    tab.name = QStringLiteral("Review");
+    pruneTabs();
+    tabs_.prepend(tab);
+  }
   activateTab(key, false);
 }
 

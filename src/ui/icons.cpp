@@ -420,6 +420,71 @@ void drawGlyph(QPainter &p, const QString &name)
     back.quadTo(4, 16, 6, 16);
     back.lineTo(8, 16);
     p.drawPath(back);
+  } else if (name == QStringLiteral("thumbs-up")) {
+    line(7, 10.5, 7, 20);
+    QPainterPath hand;
+    hand.moveTo(7, 10.5);
+    hand.lineTo(11, 4.5);
+    hand.quadTo(12.2, 3.2, 13.4, 4.2);
+    hand.quadTo(14.1, 4.9, 13.8, 6.2);
+    hand.lineTo(13, 10);
+    hand.lineTo(18.2, 10);
+    hand.quadTo(20, 10, 19.8, 11.9);
+    hand.lineTo(18.6, 18.2);
+    hand.quadTo(18.2, 20, 16.4, 20);
+    hand.lineTo(4.6, 20);
+    hand.quadTo(3.5, 20, 3.5, 18.8);
+    hand.lineTo(3.5, 11.8);
+    hand.quadTo(3.5, 10.5, 4.8, 10.5);
+    hand.closeSubpath();
+    p.drawPath(hand);
+  } else if (name == QStringLiteral("thumbs-down")) {
+    line(17, 13.5, 17, 4);
+    QPainterPath hand;
+    hand.moveTo(17, 13.5);
+    hand.lineTo(13, 19.5);
+    hand.quadTo(11.8, 20.8, 10.6, 19.8);
+    hand.quadTo(9.9, 19.1, 10.2, 17.8);
+    hand.lineTo(11, 14);
+    hand.lineTo(5.8, 14);
+    hand.quadTo(4, 14, 4.2, 12.1);
+    hand.lineTo(5.4, 5.8);
+    hand.quadTo(5.8, 4, 7.6, 4);
+    hand.lineTo(19.4, 4);
+    hand.quadTo(20.5, 4, 20.5, 5.2);
+    hand.lineTo(20.5, 12.2);
+    hand.quadTo(20.5, 13.5, 19.2, 13.5);
+    hand.closeSubpath();
+    p.drawPath(hand);
+  } else if (name == QStringLiteral("git-fork")) {
+    // Antigravity-style split/retry icon.
+    line(12, 20, 12, 12);
+    QPainterPath left;
+    left.moveTo(12, 12);
+    left.quadTo(12, 8.5, 7, 6);
+    p.drawPath(left);
+    p.drawPolyline(QPolygonF{QPointF(10, 5.5), QPointF(6.5, 5.8), QPointF(7.4, 9.2)});
+    QPainterPath right;
+    right.moveTo(12, 12);
+    right.quadTo(12, 8.5, 17, 6);
+    p.drawPath(right);
+    p.drawPolyline(QPolygonF{QPointF(14, 5.5), QPointF(17.5, 5.8), QPointF(16.6, 9.2)});
+  } else if (name == QStringLiteral("file-diff")) {
+    QPainterPath doc;
+    doc.moveTo(14, 3);
+    doc.lineTo(7, 3);
+    doc.quadTo(5, 3, 5, 5);
+    doc.lineTo(5, 19);
+    doc.quadTo(5, 21, 7, 21);
+    doc.lineTo(17, 21);
+    doc.quadTo(19, 21, 19, 19);
+    doc.lineTo(19, 8);
+    doc.closeSubpath();
+    p.drawPath(doc);
+    p.drawPolyline(QPolygonF{QPointF(14, 3), QPointF(14, 8), QPointF(19, 8)});
+    line(9.5, 12.5, 14.5, 12.5);
+    line(12, 10, 12, 15);
+    line(9.5, 17.5, 14.5, 17.5);
   } else if (name == QStringLiteral("undo")) {
     p.drawPolyline(QPolygonF{QPointF(9, 14), QPointF(4, 9), QPointF(9, 4)});
     line(4, 9, 13, 9);
