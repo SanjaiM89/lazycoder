@@ -1349,10 +1349,14 @@ public:
 private:
   void applyExpanded(bool expanded)
   {
+    // Streaming refreshes call setStreaming(true) on every reconcile. Only
+    // animate on an actual hidden->visible transition; restarting fadeIn each
+    // time kept the live thought near opacity 0 so it never became readable.
+    if (expanded_ == expanded) return;
     expanded_ = expanded;
     head_->setExpanded(expanded_);
-    if (expanded_ && uiAnimationsEnabled()) fadeIn(body_, 220);
     body_->setVisible(expanded_);
+    if (expanded_ && uiAnimationsEnabled()) fadeIn(body_, 220);
     refreshHead();
   }
 

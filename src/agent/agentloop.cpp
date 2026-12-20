@@ -278,6 +278,8 @@ AgentLoop::AgentLoop(ConversationStore *store, AppSettings *settings, QObject *p
       },
       this);
   bgProcesses_ = new BackgroundProcessManager(this);
+  connect(bgProcesses_, &BackgroundProcessManager::processChanged, this,
+          &AgentLoop::backgroundProcessesChanged);
   swarm_ = std::make_unique<SwarmManager>(store_, settings_);
   connect(swarm_.get(), &SwarmManager::agentFinished, this,
           [this](const AgentResult &result) { onSwarmAgentFinished(result); });
@@ -331,6 +333,21 @@ void AgentLoop::noteEngineActivity(const QString &requestId)
 {
   const std::shared_ptr<Turn> turn = turns_.value(requestId);
   if (turn && turn->engineStallTimer && !turn->finalized) turn->engineStallTimer->start();
+}
+
+QVector<BackgroundProcessInfo> AgentLoop::backgroundProcesses(const QString &sessionId) const
+{
+  QVector<BackgroundProcessInfo> out;
+  if (!bgProcesses_) return out;
+  for (const BackgroundProcessInfo &info : bgProcesses_->list(sessionId)) {
+    if (info.adopted && info.running) out.append(info);
+  }
+  return out;
+}
+
+bool AgentLoop::stopBackgroundProcess(const QString &id)
+{
+  return bgProcesses_ && bgProcesses_->stop(id);
 }
 
 QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
@@ -4439,6 +4456,7 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
 {
   if (turn->finalized) return;
   turn->finalized = true;
+  bool adoptedTerminals = false;
   clearResumePending(store_, turn->sessionId);
   turn->message.streaming = false;
   turn->message.canContinue = false;
@@ -4487,8 +4505,20 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
     turn->external = nullptr;
   }
   if (turn->acp) {
-    turn->acp->disconnect(this);
-    turn->acp->deleteLater();
+    AcpAgent *acp = turn->acp;
+    acp->disconnect(this);
+    // 模型回复已结束但 hosted 终端仍在运行：移交给后台管理器，保持可见可停，
+    // 不随本轮 AcpAgent 析构被杀掉（与 ZCode 后台 Bash 行为一致）。
+    if (bgProcesses_) {
+      const QVector<AcpAgent::DetachedTerminal> live = acp->detachLiveTerminals();
+      for (const AcpAgent::DetachedTerminal &terminal : live) {
+        if (!bgProcesses_->adopt(turn->sessionId, terminal.command, terminal.process,
+                                 terminal.output).isEmpty()) {
+          adoptedTerminals = true;
+        }
+      }
+    }
+    acp->deleteLater();
     turn->acp = nullptr;
   }
   turn->disconnectChildWatchers();
@@ -4500,6 +4530,8 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   turns_.remove(turn->requestId);
   emit turnFinished(turn->sessionId, turn->requestId);
   emit sessionChanged(turn->sessionId);
+  // turnFinished 刷新时本会话仍被视为 busy；移除后重新通知，让后台终端立即显示。
+  if (adoptedTerminals) emit backgroundProcessesChanged(turn->sessionId);
   dismissPendingQuestions(turn->sessionId);
   dismissPendingApprovals(turn->sessionId);
   dismissPendingPlans(turn->sessionId);

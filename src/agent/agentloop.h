@@ -3,6 +3,7 @@
 // continues goal rounds until the goal completes or runs out of rounds.
 #pragma once
 
+#include "agent/backgroundprocess.h"
 #include "agent/chatclient.h"
 #include "agent/hooks.h"
 #include "agent/instructions.h"
@@ -156,6 +157,9 @@ public:
   bool isCompacting(const QString &sessionId) const;
   int compactionWaiterCount(const QString &sessionId) const;
   QString requestIdFor(const QString &sessionId) const;
+  // ACP agent terminals kept alive after their model reply ended.
+  QVector<BackgroundProcessInfo> backgroundProcesses(const QString &sessionId) const;
+  bool stopBackgroundProcess(const QString &id);
 
 signals:
   void userMessageAdded(const QString &sessionId, const Message &message);
@@ -182,6 +186,7 @@ signals:
                          const QString &description);
   // Plan mode: exit_plan paused the turn awaiting the user's verdict.
   void planProposed(const QString &sessionId, const QString &toolCallId, const QString &planMarkdown);
+  void backgroundProcessesChanged(const QString &sessionId);
 
 private:
   struct Turn;

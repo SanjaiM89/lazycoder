@@ -1,5 +1,7 @@
 #include "agent/acpagent.h"
 #include "agent/agentloop.h"
+#include "agent/backgroundprocess.h"
+#include <QProcess>
 
 #include <QtTest>
 #include <QTemporaryDir>
@@ -120,6 +122,204 @@ private slots:
     QVERIFY(permissionAsked);
     QVERIFY(wroteOk);
     QVERIFY(QFileInfo::exists(dir.path() + QStringLiteral("/written.txt")));
+  }
+
+  void liveTerminalIsAdoptedAfterTurn()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile seed(dir.path() + QStringLiteral("/hello.txt"));
+    QVERIFY(seed.open(QIODevice::WriteOnly));
+    seed.write("hello from file\n");
+    seed.close();
+
+    bool finished = false;
+    QString failure;
+    AcpAgent agent;
+    agent.readTextFileHandler = [&dir](const QJsonObject &params) -> QJsonObject {
+      if (params.value(QStringLiteral("path")).toString() != dir.path() + QStringLiteral("/hello.txt")) {
+        throw std::runtime_error("read path mismatch");
+      }
+      QFile file(dir.path() + QStringLiteral("/hello.txt"));
+      if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("File not found");
+      return QJsonObject{{QStringLiteral("content"), QString::fromUtf8(file.readAll())}};
+    };
+    agent.writeTextFileHandler = [&dir](const QJsonObject &params) -> QJsonObject {
+      QFile out(dir.path() + QStringLiteral("/written.txt"));
+      if (!out.open(QIODevice::WriteOnly)) throw std::runtime_error("cannot write");
+      out.write(params.value(QStringLiteral("content")).toString().toUtf8());
+      return QJsonObject();
+    };
+    agent.permissionHandler = [](const QJsonObject &params) -> QJsonObject {
+      return QJsonObject{{QStringLiteral("outcome"),
+                          choosePermissionOption(true, true, false,
+                                                 params.value(QStringLiteral("toolCall")).toObject(),
+                                                 params.value(QStringLiteral("options")).toArray())}};
+    };
+    connect(&agent, &AcpAgent::finished, &agent, [&finished] { finished = true; });
+    connect(&agent, &AcpAgent::failed, &agent, [&failure](const QString &message, bool) {
+      failure = message;
+    });
+    connect(&agent, &AcpAgent::unavailable, &agent, [&failure](const QString &message) {
+      failure = message;
+    });
+
+    AcpAgent::Config config;
+    config.label = QStringLiteral("OpenCode");
+    config.executable = script;
+    config.model = QStringLiteral("mock/model");
+    config.workspace = dir.path();
+    config.prompt = QStringLiteral("run a background server");
+    config.environment.insert(QStringLiteral("MOCK_ACP_WORKSPACE"), dir.path());
+    config.environment.insert(QStringLiteral("MOCK_ACP_BG_TERMINAL"), QStringLiteral("1"));
+    agent.start(config);
+    QTRY_VERIFY_WITH_TIMEOUT(finished || !failure.isEmpty(), 20000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(finished);
+
+    // The mock finished the prompt while its terminal is still running. It
+    // must detach and keep running under the background manager (not die
+    // with the AcpAgent), like ZCode's background bash task.
+    const QVector<AcpAgent::DetachedTerminal> detached = agent.detachLiveTerminals();
+    QCOMPARE(detached.size(), 1);
+    QVERIFY(detached.first().command.contains(QStringLiteral("sleep 30")));
+    QProcess *process = detached.first().process;
+    QVERIFY(process);
+    QCOMPARE(process->state(), QProcess::Running);
+
+    BackgroundProcessManager manager;
+    const QString id = manager.adopt(QStringLiteral("s1"), detached.first().command, process,
+                                     detached.first().output);
+    QVERIFY(!id.isEmpty());
+    QVector<BackgroundProcessInfo> listed = manager.list(QStringLiteral("s1"));
+    QCOMPARE(listed.size(), 1);
+    QVERIFY(listed.first().adopted);
+    QVERIFY(listed.first().running);
+    QTRY_VERIFY_WITH_TIMEOUT(manager.list(QStringLiteral("s1")).first().tail.contains(QStringLiteral("bg-line")), 5000);
+
+    QVERIFY(manager.stop(id));
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.list(QStringLiteral("s1")).first().running, 5000);
+  }
+
+  // End to end through AgentLoop: an ACP turn that leaves a terminal running
+  // must adopt it in finalizeTurn, announce it to the UI, and stop it on
+  // request without touching the turn bookkeeping.
+  void agentLoopAdoptsTerminalAfterAcpTurn()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+    QFile::setPermissions(script, QFile::permissions(script) | QFileDevice::ExeOwner
+                                      | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile seed(dir.path() + QStringLiteral("/hello.txt"));
+    QVERIFY(seed.open(QIODevice::WriteOnly));
+    seed.write("hello from file\n");
+    seed.close();
+
+    qputenv("MOCK_ACP_WORKSPACE", dir.path().toUtf8());
+    qputenv("MOCK_ACP_BG_TERMINAL", "1");
+
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("opencode");
+    settings.acpHost = true;
+    settings.opencodeApiKey = QStringLiteral("sk-test");
+    settings.opencodePath = script;
+    settings.opencodeModel = QStringLiteral("mock/model");
+    settings.sandbox = false;
+    settings.permissionRead = true;
+    settings.permissionWrite = true;
+    settings.permissionCommands = true;
+    AgentLoop loop(&store, &settings);
+    loop.setModelProvider([] { return ModelConfig{}; });
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("run a background server");
+    store.append(id, user);
+
+    QStringList changedSessions;
+    connect(&loop, &AgentLoop::backgroundProcessesChanged, &loop,
+            [&changedSessions](const QString &sessionId) { changedSessions.append(sessionId); });
+
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-acp-bg");
+    request.content = user.content;
+    QVERIFY(loop.start(request));
+
+    QTRY_VERIFY_WITH_TIMEOUT(!loop.backgroundProcesses(id).isEmpty(), 20000);
+    QVERIFY(!loop.isRunning(id));
+    const QVector<BackgroundProcessInfo> adopted = loop.backgroundProcesses(id);
+    QCOMPARE(adopted.size(), 1);
+    QVERIFY(adopted.first().adopted);
+    QVERIFY(adopted.first().running);
+    QVERIFY(adopted.first().command.contains(QStringLiteral("sleep 30")));
+    QVERIFY(changedSessions.contains(id));
+
+    QVERIFY(loop.stopBackgroundProcess(adopted.first().id));
+    QTRY_VERIFY_WITH_TIMEOUT(loop.backgroundProcesses(id).isEmpty(), 10000);
+
+    qunsetenv("MOCK_ACP_BG_TERMINAL");
+    qunsetenv("MOCK_ACP_WORKSPACE");
+  }
+
+  // Destroying the loop while an adopted terminal is still running must not
+  // crash: the manager's destructor owns killing and reaping it (ASAN runs
+  // this test, so a dangling process/lambda shows up as a use-after-free).
+  void adoptedTerminalSurvivesLoopTeardown()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile seed(dir.path() + QStringLiteral("/hello.txt"));
+    QVERIFY(seed.open(QIODevice::WriteOnly));
+    seed.write("hello from file\n");
+    seed.close();
+
+    qputenv("MOCK_ACP_WORKSPACE", dir.path().toUtf8());
+    qputenv("MOCK_ACP_BG_TERMINAL", "1");
+
+    {
+      ConversationStore store(dir.path());
+      AppSettings settings;
+      settings.agentEngine = QStringLiteral("opencode");
+      settings.acpHost = true;
+      settings.opencodeApiKey = QStringLiteral("sk-test");
+      settings.opencodePath = script;
+      settings.opencodeModel = QStringLiteral("mock/model");
+      settings.sandbox = false;
+      settings.permissionRead = true;
+      settings.permissionWrite = true;
+      settings.permissionCommands = true;
+      AgentLoop loop(&store, &settings);
+      loop.setModelProvider([] { return ModelConfig{}; });
+
+      const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+      Message user;
+      user.role = QStringLiteral("user");
+      user.content = QStringLiteral("run a background server");
+      store.append(id, user);
+      AgentLoop::Request request;
+      request.sessionId = id;
+      request.requestId = QStringLiteral("req-acp-bg-teardown");
+      request.content = user.content;
+      QVERIFY(loop.start(request));
+      QTRY_VERIFY_WITH_TIMEOUT(!loop.backgroundProcesses(id).isEmpty(), 20000);
+      // Scope exit destroys the loop with the terminal still running.
+      QTest::qWait(100);
+    }
+
+    qunsetenv("MOCK_ACP_BG_TERMINAL");
+    qunsetenv("MOCK_ACP_WORKSPACE");
   }
 };
 
