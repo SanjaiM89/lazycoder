@@ -252,12 +252,13 @@ private:
   bool diffMode_ = true;
 };
 
-// T3 WorkLogRow (WorkLog.tsx): a flat 24px row - 24px icon slot with a
-// centred 16px muted icon, gap 6, one single-line secondary label, and
-// muted trailing marks (failed X, then a chevron that rotates 90deg when
-// expanded). Running rows shine instead of glowing: the label is repainted
-// with a 72px foreground band sweeping across it in 30 steps over 2.2s
-// (index.css live-tool-shine). No card, no border, no hover fill.
+// ZCode WorkLogRow + QueuedSummaryContent + ToolCallProgressIndicator:
+// - 60fps ZCode `gradient-flow` sweep across running labels (4s cycle).
+// - Rolling text swap (300ms ease-out): old label slides up & fades while new
+//   label slides in from below whenever the label changes.
+// - Indeterminate 2px progress bar (1.2s ease-in-out) along the bottom edge
+//   while the tool call (read, write, edit, command, search) is running.
+// - Smooth 200ms chevron rotation (0 -> 90deg) and opacity fade on hover.
 class WorkLogHeadWidget : public QWidget {
 public:
   explicit WorkLogHeadWidget(QWidget *parent = nullptr) : QWidget(parent)
@@ -277,6 +278,29 @@ public:
   void setLabel(const QString &label)
   {
     if (label_ == label) return;
+    // ZCode QueuedSummaryContent rolling swap when transitioning text in place.
+    if (!label_.isEmpty() && uiAnimationsEnabled() && isVisible()) {
+      prevLabel_ = label_;
+      rollT_ = 0.0;
+      if (!rollTimer_) {
+        rollTimer_ = new QTimer(this);
+        rollTimer_->setInterval(16);
+        connect(rollTimer_, &QTimer::timeout, this, [this] {
+          const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - rollStartMs_;
+          rollT_ = qBound<qreal>(0.0, elapsed / 300.0, 1.0);
+          if (rollT_ >= 1.0) {
+            rollTimer_->stop();
+            prevLabel_.clear();
+          }
+          update();
+        });
+      }
+      rollStartMs_ = QDateTime::currentMSecsSinceEpoch();
+      rollTimer_->start();
+    } else {
+      prevLabel_.clear();
+      rollT_ = 1.0;
+    }
     label_ = label;
     update();
   }
@@ -299,18 +323,17 @@ public:
   }
   void setShimmer(bool shimmer)
   {
+    if (shimmer_ == shimmer) return;
     shimmer_ = shimmer;
     if (shimmer && uiAnimationsEnabled()) {
       if (!shineTimer_) {
         shineTimer_ = new QTimer(this);
-        shineTimer_->setInterval(shineIntervalMs());
+        shineTimer_->setInterval(16); // smooth 60fps ZCode gradient-flow + progress bar
         connect(shineTimer_, &QTimer::timeout, this, [this] {
-          shinePhase_ = (shinePhase_ + 1) % 31;
           update();
         });
       }
-      shineTimer_->setInterval(shineIntervalMs());
-      if (!shineTimer_->isActive()) shineTimer_->start();
+      if (isVisible() && !shineTimer_->isActive()) shineTimer_->start();
     } else if (shineTimer_) {
       shineTimer_->stop();
     }
@@ -329,12 +352,13 @@ public:
       chevTimer_ = new QTimer(this);
       chevTimer_->setInterval(16);
       connect(chevTimer_, &QTimer::timeout, this, [this] {
-        const int step = 8; // ~200ms sweep, like T3's duration-200
-        if (qAbs(chevTarget_ - chevAngle_) <= step) {
+        const qreal diff = chevTarget_ - chevAngle_;
+        if (qAbs(diff) <= 1.2) {
           chevAngle_ = chevTarget_;
           chevTimer_->stop();
         } else {
-          chevAngle_ += (chevTarget_ > chevAngle_) ? step : -step;
+          // Ease-out curve matching ZCode duration-200 ease-out chevron rotation.
+          chevAngle_ += diff * 0.24;
         }
         update();
       });
@@ -345,54 +369,55 @@ public:
   std::function<void()> onClick;
 
 protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    if (shimmer_ && shineTimer_ && uiAnimationsEnabled() && !shineTimer_->isActive())
+      shineTimer_->start();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    if (shineTimer_) shineTimer_->stop();
+    QWidget::hideEvent(event);
+  }
+
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
 
-    // T3 rows show the ring on focus-visible only: keyboard focus, not a
-    // stray initial/mouse focus.
+    // Focus-visible ring only on keyboard navigation.
     if (hasFocus() && keyboardFocus_) {
       painter.setPen(QPen(t.alpha(t.primary, 0.7), 1.5));
       painter.setBrush(Qt::NoBrush);
       painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
     }
 
-    // Hover wash behind expandable rows (modern row affordance; the flat
-    // T3 row had no hover fill at all).
+    // Hover wash behind expandable rows.
     if (underMouse() && chevronVisible_) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.bgHover);
       painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
     }
 
-    // Icon chip tile instead of the bare glyph: tone follows the tool
-    // family (edit/brain primary, terminal/web info, failure danger).
-    QColor chipBg = t.dark ? t.alpha(t.fillSecondary, 0.55) : t.bgMuted;
-    QColor chipBorder = t.borderTertiary;
-    QColor iconColor = t.textSecondary;
+    // Flat ZCode-style leading icon (no boxed tile background behind the glyph).
+    QColor iconColor = t.textTertiary;
     if (failed_) {
-      chipBg = t.alpha(t.danger, 0.14);
-      chipBorder = t.alpha(t.danger, 0.35);
       iconColor = t.danger;
+    } else if (shimmer_) {
+      iconColor = t.accent;
     } else if (icon_ == QStringLiteral("edit") || icon_ == QStringLiteral("brain")
                || icon_ == QStringLiteral("bot")) {
-      chipBg = t.alpha(t.primary, 0.16);
-      chipBorder = t.alpha(t.primary, 0.30);
       iconColor = t.accent;
     } else if (icon_ == QStringLiteral("terminal") || icon_ == QStringLiteral("globe")
                || icon_ == QStringLiteral("monitor")) {
-      chipBg = t.alpha(t.info, 0.14);
-      chipBorder = t.alpha(t.info, 0.30);
       iconColor = t.info;
     }
     const QRectF chip(2, (height() - 24) / 2.0, 24, 24);
-    painter.setPen(QPen(chipBorder, 1));
-    painter.setBrush(chipBg);
-    painter.drawRoundedRect(chip, 7, 7);
     paintIcon(painter, icon_, QRectF(chip.center().x() - 7.5, chip.center().y() - 7.5, 15, 15),
-              iconColor, 1.9);
+              iconColor, 1.75);
 
     int trailingW = 0;
     if (chevronVisible_) trailingW += 16;
@@ -403,58 +428,92 @@ protected:
     const QString shown = QFontMetrics(font).elidedText(label_, Qt::ElideRight, textAvail);
     const QRectF textRect(textX, 0, textAvail, height());
     painter.setFont(font);
-    painter.setPen(t.textSecondary);
-    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, shown);
 
-    if (shimmer_ && uiAnimationsEnabled()) {
-      // T3 live-tool-shine: a 4.5rem (72px) band sweeps the full row in
-      // 30 steps (2.2s at their 736px column). Our pane is wider, so the
-      // step interval scales with width to keep the same band speed
-      // (~400px/s) instead of crossing twice as fast.
-      const qreal bandW = 72;
-      const qreal travel = qMax(0, width()) + 2 * bandW;
-      const qreal start = -bandW + travel * (shinePhase_ / 30.0);
-      QLinearGradient gradient(start, 0, start + bandW, 0);
-      gradient.setColorAt(0, Qt::transparent);
-      gradient.setColorAt(0.35, t.alpha(t.textPrimary, 0.35));
-      gradient.setColorAt(0.5, t.alpha(t.textPrimary, 0.95));
-      gradient.setColorAt(0.65, t.alpha(t.textPrimary, 0.35));
-      gradient.setColorAt(1, Qt::transparent);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto drawLabelWithShimmer = [&](const QRectF &r, const QString &text, qreal opacity) {
+      painter.save();
+      painter.setOpacity(opacity);
+      painter.setPen(shimmer_ ? t.textSecondary : t.textSecondary);
+      painter.drawText(r, Qt::AlignVCenter | Qt::AlignLeft, text);
+      if (shimmer_ && uiAnimationsEnabled()) {
+        // ZCode `gradient-flow` (4s linear, sweeps 0..50%, holds 50..100%).
+        const qreal phase = std::fmod(now / 4000.0, 1.0);
+        const qreal sweep = phase < 0.5 ? (phase / 0.5) : 1.0;
+        const qreal textW = qMax<qreal>(80.0, QFontMetricsF(font).horizontalAdvance(text));
+        const qreal gradW = textW * 2.4;
+        const qreal startX = r.left() - gradW * 0.6 + (textW + gradW * 0.8) * sweep;
+        QLinearGradient grad(startX, 0, startX + gradW * 0.55, 0);
+        grad.setColorAt(0.0, t.alpha(t.textPrimary, 0.0));
+        grad.setColorAt(0.32, t.alpha(t.textPrimary, 0.20));
+        grad.setColorAt(0.50, t.alpha(t.textPrimary, 0.96));
+        grad.setColorAt(0.68, t.alpha(t.textPrimary, 0.20));
+        grad.setColorAt(1.0, t.alpha(t.textPrimary, 0.0));
+        painter.setClipRect(r);
+        painter.setPen(QPen(QBrush(grad), 1));
+        painter.drawText(r, Qt::AlignVCenter | Qt::AlignLeft, text);
+      }
+      painter.restore();
+    };
+
+    if (!prevLabel_.isEmpty() && rollT_ < 1.0) {
+      // ZCode cubic-bezier(0.4, 0, 0.2, 1) approximated by smooth cubic ease-out.
+      const qreal ease = 1.0 - std::pow(1.0 - rollT_, 3.0);
+      const qreal shift = 10.0; // ~0.8em roll
       painter.save();
       painter.setClipRect(textRect);
-      painter.setPen(QPen(gradient, 1));
-      painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, shown);
+      const QString prevShown = QFontMetrics(font).elidedText(prevLabel_, Qt::ElideRight, textAvail);
+      drawLabelWithShimmer(textRect.translated(0, -shift * ease), prevShown, 1.0 - ease);
+      drawLabelWithShimmer(textRect.translated(0, shift * (1.0 - ease)), shown, ease);
+      painter.restore();
+    } else {
+      drawLabelWithShimmer(textRect, shown, 1.0);
+    }
+
+    // ZCode `tool-call-progress-indeterminate` (1.2s ease-in-out infinite):
+    // thin 2px sliding highlight along the bottom edge under the label while running.
+    if (shimmer_ && uiAnimationsEnabled() && textAvail > 24) {
+      const qreal p = std::fmod(now / 1200.0, 1.0);
+      // ease-in-out
+      const qreal ep = p < 0.5 ? 2.0 * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 2.0) / 2.0;
+      const qreal trackX = textX;
+      const qreal trackW = textAvail;
+      const qreal barW = trackW * 0.33;
+      const qreal barX = trackX - barW + (trackW + barW) * ep;
+      const qreal barY = height() - 2.0;
+      painter.save();
+      painter.setClipRect(QRectF(trackX, barY, trackW, 2.0));
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.accent, 0.14));
+      painter.drawRoundedRect(QRectF(trackX, barY, trackW, 1.6), 0.8, 0.8);
+      QLinearGradient barGrad(barX, 0, barX + barW, 0);
+      barGrad.setColorAt(0.0, t.alpha(t.accent, 0.0));
+      barGrad.setColorAt(0.5, t.alpha(t.accent, 0.85));
+      barGrad.setColorAt(1.0, t.alpha(t.accent, 0.0));
+      painter.setBrush(barGrad);
+      painter.drawRoundedRect(QRectF(barX, barY, barW, 1.8), 0.9, 0.9);
       painter.restore();
     }
 
     int right = width() - 2;
     if (chevronVisible_) {
+      const qreal chevAlpha = (expanded_ || underMouse()) ? 0.95 : 0.35;
       painter.save();
       painter.translate(right - 8, height() / 2.0);
       painter.rotate(chevAngle_);
       paintIcon(painter, QStringLiteral("chevron-right"), QRectF(-6, -6, 12, 12),
-                t.alpha(t.textMuted, 0.7), 1.9);
+                t.alpha(t.textMuted, chevAlpha), 1.9);
       painter.restore();
       right -= 16;
     }
     if (failed_) {
       paintIcon(painter, QStringLiteral("close"), QRectF(right - 14, (height() - 12) / 2.0, 12, 12),
-                t.alpha(t.danger, 0.4), 1.9);
+                t.alpha(t.danger, 0.55), 1.9);
     }
   }
 
   void resizeEvent(QResizeEvent *event) override
   {
     QWidget::resizeEvent(event);
-    if (shineTimer_) shineTimer_->setInterval(shineIntervalMs());
-  }
-
-  // 2.2s/30 steps at T3's 736px column width => ~400px/s band speed;
-  // wider panes stretch the period proportionally (73ms floor = T3 exact).
-  int shineIntervalMs() const
-  {
-    const qreal travel = qMax(0, width()) + 144.0;
-    return qBound(73, int(travel / 30.0 / 400.0 * 1000.0), 500);
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -494,11 +553,14 @@ protected:
 private:
   QString icon_ = QStringLiteral("wrench");
   QString label_;
+  QString prevLabel_;
   QTimer *shineTimer_ = nullptr;
   QTimer *chevTimer_ = nullptr;
-  int shinePhase_ = 0;
-  int chevAngle_ = 0;
-  int chevTarget_ = 0;
+  QTimer *rollTimer_ = nullptr;
+  qint64 rollStartMs_ = 0;
+  qreal rollT_ = 1.0;
+  qreal chevAngle_ = 0.0;
+  qreal chevTarget_ = 0.0;
   bool expanded_ = false;
   bool chevronVisible_ = false;
   bool failed_ = false;
@@ -891,22 +953,28 @@ QString thoughtPreviewLine(const QString &markdown)
 
 
 // ---------------------------------------------------------------------- Orb
+// Port of ZCode's ChatLoadingOrbs (chat-loading.tsx), morphed into our own
+// LazyCode logo (two entangled crescents sampled from resources/brand/logo.svg)
+// instead of ZCode's "Z" dot matrix. 105-dot 3D Fibonacci sphere rotating at
+// 60fps over an 8240ms cycle (5000ms sphere -> 1296ms morph -> 864ms hold
+// -> 792ms morph back).
 class ThinkingPanel::Orb : public QWidget {
 public:
   explicit Orb(QWidget *parent = nullptr) : QWidget(parent)
   {
-    setFixedSize(18, 18);
-    timer_.setInterval(40);
-    connect(&timer_, &QTimer::timeout, this, [this] {
-      angle_ = std::fmod(angle_ + 5.0, 360.0);
-      update();
-    });
+    setFixedSize(20, 20);
+    initGeometry();
+    startedMs_ = QDateTime::currentMSecsSinceEpoch();
+    timer_.setInterval(16); // smooth 60fps
+    connect(&timer_, &QTimer::timeout, this, [this] { update(); });
     repaintOnThemeChange(this);
   }
 
   void setRunning(bool running)
   {
+    if (running_ == running) return;
     running_ = running;
+    if (running) startedMs_ = QDateTime::currentMSecsSinceEpoch();
     if (running && isVisible() && uiAnimationsEnabled()) timer_.start();
     else timer_.stop();
     update();
@@ -925,31 +993,112 @@ protected:
     QWidget::hideEvent(event);
   }
 
-protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    QRadialGradient gradient(QPointF(7, 6), 14);
-    gradient.setColorAt(0, t.accent);
-    gradient.setColorAt(0.5, t.primary);
-    gradient.setColorAt(1, t.primarySoft);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(gradient);
-    painter.drawEllipse(QRectF(1, 1, 16, 16));
+    const Theme &t = theme();
+    const QColor dotColor = running_ ? t.accent : t.textTertiary;
 
-    QColor ring = t.accent;
-    ring.setAlphaF(running_ ? 0.9 : 0.25);
-    QPen pen(ring, 1.6, Qt::SolidLine, Qt::RoundCap);
-    painter.setPen(pen);
-    painter.setBrush(Qt::NoBrush);
-    painter.drawArc(QRectF(0.8, 0.8, 16.4, 16.4), int(-angle_ * 16), int((running_ ? 120 : 300) * 16));
+    if (!running_ || !uiAnimationsEnabled()) {
+      // Static settled dot-matrix glyph.
+      for (const QPointF &pt : zPoints_) {
+        painter.setOpacity(0.9);
+        painter.setBrush(dotColor);
+        painter.drawEllipse(pt, 0.72, 0.72);
+      }
+      return;
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qreal elapsed = std::fmod(qreal(now - startedMs_), 8240.0);
+    const auto easeMorph = [](qreal x) {
+      return x < 0.5 ? 4.0 * x * x * x : 1.0 - std::pow(-2.0 * x + 2.0, 3.0) / 2.0;
+    };
+    qreal morph = 0.0;
+    if (elapsed < 5000.0) morph = 0.0;
+    else if (elapsed < 6296.0) morph = easeMorph((elapsed - 5000.0) / 1296.0);
+    else if (elapsed < 7160.0) morph = 1.0;
+    else if (elapsed < 7952.0) morph = 1.0 - easeMorph((elapsed - 7160.0) / 792.0);
+    else morph = 0.0;
+
+    const qreal angle = (now / 2500.0) * 2.0 * 3.14159265358979323846;
+    const qreal cosA = std::cos(angle);
+    const qreal sinA = std::sin(angle);
+    const qreal count = qreal(kDotCount);
+
+    painter.setBrush(dotColor);
+    for (int i = 0; i < kDotCount; ++i) {
+      const Vec3 &sp = sphere_[i];
+      const qreal orbX = 10.0 + 8.5 * (sp.x * cosA + sp.z * sinA);
+      const qreal orbY = 10.0 - 8.5 * sp.y;
+      const qreal depth = (-sp.x * sinA + sp.z * cosA + 1.0) * 0.5;
+      const qreal orbOpacity = (i % 3 == 0) ? (0.35 + 0.60 * depth) : 0.0;
+
+      const qreal stagger = (morph == 0.0 || morph == 1.0)
+          ? morph
+          : qBound<qreal>(0.0, morph + (i / count - 0.5) * 0.06, 1.0);
+      const bool isTarget = targetIndex_[i] >= 0;
+      const QPointF tgt = isTarget ? zPoints_[targetIndex_[i]] : QPointF(orbX, orbY);
+      const qreal dx = tgt.x() - orbX;
+      const qreal dy = tgt.y() - orbY;
+      const qreal len = std::hypot(dx, dy);
+      const qreal invLen = len > 1e-6 ? 1.0 / len : 1.0;
+      const qreal arc = std::sin(3.14159265358979323846 * stagger) * 0.45 * ((i % 2) ? 1.0 : -1.0);
+      const qreal px = orbX + dx * stagger - dy * invLen * arc;
+      const qreal py = orbY + dy * stagger + dx * invLen * arc;
+      const qreal alpha = orbOpacity + ((isTarget ? 1.0 : 0.0) - orbOpacity) * stagger;
+      if (alpha <= 0.02) continue;
+      painter.setOpacity(alpha);
+      painter.drawEllipse(QPointF(px, py), 0.65, 0.65);
+    }
   }
 
 private:
+  struct Vec3 { qreal x, y, z; };
+  static constexpr int kDotCount = 105;
+
+  void initGeometry()
+  {
+    // Sampled centerline of both entangled photon-arc crescents from
+    // resources/brand/logo.svg, mapped cleanly into the 20x20 orb viewport.
+    static const qreal kLogoCoords[][2] = {
+      // Upper-left crescent
+      {12.21, 3.36}, {11.12, 3.09}, {10.00, 3.00}, {9.10, 3.06}, {8.02, 3.29},
+      {6.96, 3.69},  {6.00, 4.25},  {5.14, 4.96},  {4.53, 5.63}, {3.91, 6.55},
+      {3.44, 7.57},  {3.13, 8.64},  {3.00, 9.75},  {3.03, 10.65}, {3.22, 11.75},
+      // Lower-right crescent (180-degree symmetric partner)
+      {7.79, 16.64}, {8.88, 16.91}, {10.00, 17.00}, {10.90, 16.94}, {11.98, 16.71},
+      {13.04, 16.31},{14.00, 15.75},{14.86, 15.04}, {15.47, 14.37}, {16.09, 13.45},
+      {16.56, 12.43},{16.87, 11.36},{17.00, 10.25}, {16.97, 9.35},  {16.78, 8.25},
+    };
+    constexpr int kLogoCount = int(sizeof(kLogoCoords) / sizeof(kLogoCoords[0]));
+    zPoints_.clear();
+    zPoints_.reserve(kLogoCount);
+    for (int i = 0; i < kLogoCount; ++i)
+      zPoints_.append(QPointF(kLogoCoords[i][0], kLogoCoords[i][1]));
+
+    sphere_.resize(kDotCount);
+    targetIndex_.fill(-1, kDotCount);
+    const qreal golden = 3.14159265358979323846 * (3.0 - std::sqrt(5.0));
+    for (int i = 0; i < kDotCount; ++i) {
+      const qreal y = 1.0 - (qreal(i) / (kDotCount - 1)) * 2.0;
+      const qreal r = std::sqrt(qMax<qreal>(0.0, 1.0 - y * y));
+      const qreal theta = golden * i;
+      sphere_[i] = {std::cos(theta) * r, y, std::sin(theta) * r};
+    }
+    for (int j = 0; j < kLogoCount; ++j) {
+      const int idx = (j * kDotCount) / kLogoCount;
+      if (idx >= 0 && idx < kDotCount) targetIndex_[idx] = j;
+    }
+  }
+
   QTimer timer_;
-  qreal angle_ = 0;
+  QVector<Vec3> sphere_;
+  QVector<QPointF> zPoints_;
+  QVector<int> targetIndex_;
+  qint64 startedMs_ = 0;
   bool running_ = false;
 };
 
@@ -1142,6 +1291,7 @@ private:
   {
     expanded_ = expanded;
     head_->setExpanded(expanded_);
+    if (expanded_ && uiAnimationsEnabled()) fadeIn(body_, 220);
     body_->setVisible(expanded_);
     refreshHead();
   }
@@ -1288,32 +1438,77 @@ protected:
 // while running, green done, red failed).
 class TerminalBodyHost : public QWidget {
 public:
-  explicit TerminalBodyHost(QWidget *parent = nullptr) : QWidget(parent) {}
+  explicit TerminalBodyHost(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    animTimer_.setInterval(16);
+    connect(&animTimer_, &QTimer::timeout, this, [this] { update(); });
+  }
   bool framed = false;
   bool failed = false;
+  bool running = false;
   QColor accent;
 
+  void setRunning(bool on)
+  {
+    if (running == on) return;
+    running = on;
+    if (running && isVisible() && uiAnimationsEnabled()) animTimer_.start();
+    else animTimer_.stop();
+    update();
+  }
+
 protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    if (running && uiAnimationsEnabled()) animTimer_.start();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    animTimer_.stop();
+    QWidget::hideEvent(event);
+  }
+
   void paintEvent(QPaintEvent *) override
   {
     if (!framed) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     painter.setBrush(t.codeBg);
     painter.setPen(QPen(failed ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    painter.drawRoundedRect(bounds, 9, 9);
+
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(rect()), 9, 9);
+    painter.save();
+    painter.setClipPath(clip);
     if (accent.isValid()) {
-      painter.save();
-      QPainterPath clip;
-      clip.addRoundedRect(QRectF(rect()), 9, 9);
-      painter.setClipPath(clip);
       painter.setPen(Qt::NoPen);
       painter.setBrush(accent);
       painter.drawRoundedRect(QRectF(0, 6, 3, height() - 12), 1.5, 1.5);
-      painter.restore();
     }
+    // ZCode-style indeterminate execution bar sweeping across the top edge
+    // while a terminal command is actively running.
+    if (running && uiAnimationsEnabled()) {
+      const qint64 now = QDateTime::currentMSecsSinceEpoch();
+      const qreal p = std::fmod(now / 1200.0, 1.0);
+      const qreal ep = p < 0.5 ? 2.0 * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 2.0) / 2.0;
+      const qreal barW = width() * 0.33;
+      const qreal barX = -barW + (width() + barW) * ep;
+      QLinearGradient barGrad(barX, 0, barX + barW, 0);
+      barGrad.setColorAt(0.0, t.alpha(t.accent, 0.0));
+      barGrad.setColorAt(0.5, t.alpha(t.accent, 0.90));
+      barGrad.setColorAt(1.0, t.alpha(t.accent, 0.0));
+      painter.fillRect(QRectF(barX, 0, barW, 2.0), barGrad);
+    }
+    painter.restore();
   }
+
+private:
+  QTimer animTimer_;
 };
 
 // ----------------------------------------------------------------- ToolStep
@@ -1510,6 +1705,7 @@ private:
       const bool termRunning = displayStatus() == QStringLiteral("running");
       const bool termFailed = toolCallFailed(call_);
       terminalPanel_->accent = termRunning ? t.primary : (termFailed ? t.danger : t.success);
+      terminalPanel_->setRunning(termRunning && !settled_);
       if (termStatus_) {
         QString statusText = termRunning ? QStringLiteral("Running") : QStringLiteral("Done");
         QColor statusColor = termRunning ? t.primary : t.success;
@@ -1550,6 +1746,7 @@ private:
       prompt_->show();
       terminalPanel_->update();
     } else {
+      terminalPanel_->setRunning(false);
       if (headerRow_) headerRow_->hide();
       prompt_->hide();
     }
@@ -1603,7 +1800,7 @@ protected:
     if (expanded_) body_->setVisible(true);
     body_->setMaximumHeight(bodyCap());
     auto *animation = new QPropertyAnimation(body_, "minimumHeight", this);
-    animation->setDuration(uiAnimationsEnabled() ? 180 : 0);
+    animation->setDuration(uiAnimationsEnabled() ? 260 : 0);
     animation->setEasingCurve(QEasingCurve::OutCubic);
     const int target = expanded_ ? expandedHeight() : 0;
     animation->setStartValue(body_->minimumHeight());
@@ -1634,6 +1831,75 @@ protected:
   int lastWidth_ = -1;
 };
 
+namespace {
+// ZCode `animated-gradient-text` label for ThinkingPanel's "Working for" header.
+class GradientTitleLabel : public QLabel {
+public:
+  explicit GradientTitleLabel(const QString &text, QWidget *parent = nullptr) : QLabel(text, parent)
+  {
+    timer_.setInterval(16);
+    connect(&timer_, &QTimer::timeout, this, [this] { update(); });
+  }
+
+  void setAnimating(bool on)
+  {
+    if (animating_ == on) return;
+    animating_ = on;
+    if (on && isVisible() && uiAnimationsEnabled()) timer_.start();
+    else timer_.stop();
+    update();
+  }
+
+protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QLabel::showEvent(event);
+    if (animating_ && uiAnimationsEnabled()) timer_.start();
+  }
+
+  void hideEvent(QHideEvent *event) override
+  {
+    timer_.stop();
+    QLabel::hideEvent(event);
+  }
+
+  void paintEvent(QPaintEvent *event) override
+  {
+    if (!animating_ || !uiAnimationsEnabled()) {
+      QLabel::paintEvent(event);
+      return;
+    }
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    painter.setFont(font());
+    const QRectF r = rect();
+    painter.setPen(t.textSecondary);
+    painter.drawText(r, alignment() | Qt::AlignVCenter, text());
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qreal phase = std::fmod(now / 4000.0, 1.0);
+    const qreal sweep = phase < 0.5 ? (phase / 0.5) : 1.0;
+    const qreal textW = qMax<qreal>(80.0, QFontMetricsF(font()).horizontalAdvance(text()));
+    const qreal gradW = textW * 2.4;
+    const qreal startX = r.left() - gradW * 0.6 + (textW + gradW * 0.8) * sweep;
+    QLinearGradient grad(startX, 0, startX + gradW * 0.55, 0);
+    grad.setColorAt(0.0, t.alpha(t.textPrimary, 0.0));
+    grad.setColorAt(0.32, t.alpha(t.textPrimary, 0.22));
+    grad.setColorAt(0.50, t.alpha(t.textPrimary, 0.98));
+    grad.setColorAt(0.68, t.alpha(t.textPrimary, 0.22));
+    grad.setColorAt(1.0, t.alpha(t.textPrimary, 0.0));
+    painter.setClipRect(r);
+    painter.setPen(QPen(QBrush(grad), 1));
+    painter.drawText(r, alignment() | Qt::AlignVCenter, text());
+  }
+
+private:
+  QTimer timer_;
+  bool animating_ = false;
+};
+} // namespace
+
 // -------------------------------------------------------------- ThinkingPanel
 ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
 {
@@ -1641,17 +1907,16 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   repaintOnThemeChange(this);
 
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(12, 10, 12, 10);
+  layout->setContentsMargins(0, 2, 0, 2);
   layout->setSpacing(4);
 
-  // Live header hierarchy: orb + demi-bold title, muted tabular timer -
-  // the panel itself is a bordered container card (see paintEvent), so a
-  // streaming turn reads as one working surface, not loose log lines.
+  // Flat ZCode-style header: morphing logo orb + gradient-flow title + timer,
+  // sitting directly on the chat canvas with no card background or border.
   auto *header = new QHBoxLayout;
   header->setContentsMargins(0, 0, 0, 4);
   header->setSpacing(8);
   orb_ = new Orb(this);
-  title_ = new QLabel(QStringLiteral("Thinking"), this);
+  title_ = new GradientTitleLabel(QStringLiteral("Thinking"), this);
   title_->setFont(uiFont(13, QFont::DemiBold));
   QPalette titlePalette;
   titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
@@ -1692,12 +1957,8 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
 
 void ThinkingPanel::paintEvent(QPaintEvent *)
 {
-  QPainter painter(this);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  const Theme &t = theme();
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.setBrush(t.bgContainer);
-  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+  // Intentionally transparent — matches ZCode's flat inline thinking/working
+  // rows sitting directly on the conversation background with no card box.
 }
 
 QSize ThinkingPanel::sizeHint() const
@@ -1719,6 +1980,7 @@ void ThinkingPanel::setRunning(bool running)
     for (auto it = toolNodes_.begin(); it != toolNodes_.end(); ++it) it.value()->settle();
   }
   title_->setText(running ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
+  if (auto *gt = static_cast<GradientTitleLabel *>(title_)) gt->setAnimating(running);
   if (waitingRow_) {
     static_cast<WorkLogHeadWidget *>(waitingRow_)->setShimmer(running);
     waitingRow_->setVisible(running && !hasSteps_);
@@ -1766,7 +2028,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       auto node = reasoningNodes_.find(key);
       if (node == reasoningNodes_.end()) {
         auto *step = new ReasoningStep(stepsHost_);
-        fadeIn(step, 180);
+        fadeIn(step, 260);
         reasoningNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = reasoningNodes_.find(key);
@@ -1782,7 +2044,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       auto node = noteNodes_.find(key);
       if (node == noteNodes_.end()) {
         auto *step = new NoteStep(stepsHost_);
-        fadeIn(step, 180);
+        fadeIn(step, 260);
         noteNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = noteNodes_.find(key);
@@ -1794,7 +2056,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       auto node = retryNodes_.find(key);
       if (node == retryNodes_.end()) {
         auto *step = new RetryStep(stepsHost_);
-        fadeIn(step, 180);
+        fadeIn(step, 260);
         retryNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = retryNodes_.find(key);
@@ -1809,7 +2071,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
         step->onOpenSubagent = [this](const QString &childId) {
           if (onOpenSubagent) onOpenSubagent(childId);
         };
-        fadeIn(step, 180);
+        fadeIn(step, 260);
         toolNodes_.insert(key, step);
         stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
         node = toolNodes_.find(key);
