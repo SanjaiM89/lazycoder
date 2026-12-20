@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "core/permissions.h"
 #include "ui/icons.h"
 #include "core/tokens.h"
 #include "ui/widgets.h"
@@ -26,6 +27,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
@@ -165,11 +167,16 @@ public:
 
   QString label() const
   {
-    const int n = count();
-    if (n == 3) return QStringLiteral("Full access");
-    if (n == 0) return QStringLiteral("No access");
-    if (n == 1 && read) return QStringLiteral("Read");
-    return QStringLiteral("%1 of 3").arg(n);
+    // DSH names the permission mode, not a count: the chip reads
+    // "Read only" / "Workspace write" / "Full access", and Custom keeps the
+    // honest "2 of 3" form because no preset describes it.
+    const PermissionPreset preset = presetForAccess(read, write, commands);
+    if (preset == PermissionPreset::Custom) {
+      const int n = count();
+      if (n == 0) return QStringLiteral("No access");
+      return QStringLiteral("%1 of 3").arg(n);
+    }
+    return presetLabel(preset);
   }
 
   bool compactIcon = false;
@@ -205,9 +212,21 @@ protected:
       painter.setBrush(t.bgHover);
       painter.drawRoundedRect(rect(), 6, 6);
     }
-    const bool full = count() == 3;
-    paintIcon(painter, full ? QStringLiteral("alert") : QStringLiteral("shield"),
-              QRectF(5, 6, 12, 12), full ? t.danger : t.textTertiary, 1.5);
+    // Glyph per mode, following DSH's permission glyph set: eye for read
+    // only, pencil for workspace write, warning for full access, shield for
+    // a custom mix.
+    const PermissionPreset preset = presetForAccess(read, write, commands);
+    QString icon = QStringLiteral("shield");
+    QColor tint = t.textTertiary;
+    if (preset == PermissionPreset::ReadOnly) {
+      icon = QStringLiteral("eye");
+    } else if (preset == PermissionPreset::WorkspaceWrite) {
+      icon = QStringLiteral("edit");
+    } else if (preset == PermissionPreset::FullAccess) {
+      icon = QStringLiteral("alert");
+      tint = t.danger;
+    }
+    paintIcon(painter, icon, QRectF(5, 6, 12, 12), tint, 1.5);
     if (!compactIcon) {
       painter.setFont(uiFont(10.5, QFont::Medium));
       painter.setPen(t.textSecondary);
@@ -223,6 +242,54 @@ protected:
 };
 
 // Small floating card shared by the access and model popovers.
+
+// One permission mode in the composer popover (DSH PermissionSelect menu):
+// icon + label, a hover wash and a trailing check on the active mode.
+class AccessPresetRow : public QAbstractButton {
+public:
+  AccessPresetRow(PermissionPreset preset, bool active, QWidget *parent = nullptr)
+      : QAbstractButton(parent), preset_(preset), active_(active)
+  {
+    setFixedHeight(28);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(presetDescription(preset));
+    repaintOnThemeChange(this);
+    connect(this, &QAbstractButton::clicked, this, [this] {
+      if (onPick) onPick();
+    });
+  }
+  std::function<void()> onPick;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(rect(), 6, 6);
+    }
+    const bool risk = preset_ == PermissionPreset::FullAccess;
+    const QString icon = preset_ == PermissionPreset::ReadOnly ? QStringLiteral("eye")
+        : preset_ == PermissionPreset::WorkspaceWrite                 ? QStringLiteral("edit")
+                                                                     : QStringLiteral("alert");
+    paintIcon(painter, icon, QRectF(6, (height() - 13) / 2.0, 13, 13),
+              risk ? t.danger : (active_ ? t.primary : t.textTertiary));
+    painter.setFont(uiFont(11, active_ ? QFont::DemiBold : QFont::Medium));
+    painter.setPen(active_ ? t.textPrimary : t.textSecondary);
+    painter.drawText(QRectF(25, 0, width() - 46, height()), Qt::AlignVCenter | Qt::AlignLeft,
+                     presetLabel(preset_));
+    if (active_) paintIcon(painter, QStringLiteral("check"), QRectF(width() - 19, (height() - 11) / 2.0, 11, 11),
+                           t.primary);
+  }
+
+private:
+  PermissionPreset preset_;
+  bool active_;
+};
 
 // .composer-stat pill (speed / token usage), painted like the usage pill.
 class StatPillButton : public QAbstractButton {
@@ -940,6 +1007,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
 
   auto *access = new AccessChip(this);
   accessChip_ = access;
+  access->setObjectName(QStringLiteral("accessChip"));
   access->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   access->onPressed = [this] { showAccessPopover(); };
   bar->addWidget(access, 0);
@@ -2004,19 +2072,84 @@ void Composer::showAccessPopover()
     return;
   }
   auto *card = new PopoverCard(window() ? window() : this);
+  card->setObjectName(QStringLiteral("accessPopover"));
   accessPopover_ = card;
   trackPopover(card);
   card->setFixedWidth(248);
   auto *layout = new QVBoxLayout(card);
   layout->setContentsMargins(9, 9, 9, 8);
-  layout->setSpacing(4);
+  layout->setSpacing(2);
 
-  auto *title = new QLabel(QStringLiteral("Access permissions"), card);
+  auto *title = new QLabel(QStringLiteral("Permission mode"), card);
   title->setFont(uiFont(10, QFont::DemiBold));
   QPalette titlePalette;
   titlePalette.setColor(QPalette::WindowText, theme().textTertiary);
   title->setPalette(titlePalette);
   layout->addWidget(title);
+
+  // Preset rows are the primary control (DSH PermissionSelect): picking one
+  // rewrites the three gates together. Full access is gated by an explicit
+  // acknowledgement before it is applied.
+  const PermissionPreset current =
+      presetForAccess(permissionRead_, permissionWrite_, permissionCommands_);
+  const auto applyPreset = [this](PermissionPreset preset) {
+    const PermissionPreset now =
+        presetForAccess(permissionRead_, permissionWrite_, permissionCommands_);
+    if (preset == now) {
+      hidePopovers();
+      return;
+    }
+    if (presetNeedsConfirmation(preset)) {
+      QMessageBox box(window() ? window() : this);
+      box.setIcon(QMessageBox::Warning);
+      box.setWindowTitle(QStringLiteral("Enable Full access?"));
+      box.setText(QStringLiteral("Full access lets the agent read, edit and run commands "
+                                 "without stopping for confirmation."));
+      box.setInformativeText(QStringLiteral("Only use it when you trust the current task."));
+      auto *ack = new QCheckBox(QStringLiteral("I understand the risks and want to continue"), &box);
+      box.setCheckBox(ack);
+      box.setStandardButtons(QMessageBox::Cancel | QMessageBox::Ok);
+      if (QAbstractButton *ok = box.button(QMessageBox::Ok)) {
+        ok->setText(QStringLiteral("Enable Full access"));
+        ok->setEnabled(false);
+        QObject::connect(ack, &QCheckBox::toggled, ok, &QWidget::setEnabled);
+      }
+      if (box.exec() != QMessageBox::Ok) return;
+    }
+    const PermissionAccess access = accessForPreset(preset);
+    permissionRead_ = access.read;
+    permissionWrite_ = access.write;
+    permissionCommands_ = access.commands;
+    updateAccessLabel();
+    emit permissionsChanged(permissionRead_, permissionWrite_, permissionCommands_);
+    hidePopovers();
+  };
+  for (PermissionPreset preset : selectablePresets()) {
+    auto *row = new AccessPresetRow(preset, preset == current, card);
+    row->setObjectName(QStringLiteral("accessPreset_") + presetId(preset));
+    row->onPick = [applyPreset, preset] { applyPreset(preset); };
+    layout->addWidget(row);
+  }
+  if (current == PermissionPreset::Custom) {
+    auto *custom = new QLabel(
+        QStringLiteral("Custom mix · %1 of 3 gates granted").arg(
+            int(permissionRead_) + int(permissionWrite_) + int(permissionCommands_)),
+        card);
+    custom->setFont(uiFont(9.5));
+    custom->setContentsMargins(25, 0, 0, 2);
+    QPalette customPalette;
+    customPalette.setColor(QPalette::WindowText, theme().textMuted);
+    custom->setPalette(customPalette);
+    layout->addWidget(custom);
+  }
+
+  auto *fineHead = new QLabel(QStringLiteral("Fine-grained"), card);
+  fineHead->setFont(uiFont(10, QFont::DemiBold));
+  fineHead->setContentsMargins(0, 7, 0, 2);
+  QPalette finePalette;
+  finePalette.setColor(QPalette::WindowText, theme().textTertiary);
+  fineHead->setPalette(finePalette);
+  layout->addWidget(fineHead);
 
   const auto row = [&](const QString &label, const QString &hintText, bool checked,
                        std::function<void(bool)> changed) {

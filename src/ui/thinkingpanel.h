@@ -58,6 +58,9 @@ ToolAction toolActionKind(const QString &name);
 // ("Ran npm"); the full command lives in the expanded body.
 QString toolWorkLabel(const ToolCall &call);
 
+// File a read/edit tool call operated on (empty for tools that name none).
+QString toolTargetPath(const ToolCall &call);
+
 // T3 summarizeToolGroup: clause summary of a run of tool calls, e.g.
 // "Read 2 files and ran 1 command", at most two priority clauses plus
 // "performed N other actions". Present tense while any call is running.

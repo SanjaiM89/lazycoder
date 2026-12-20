@@ -6,3 +6,6 @@
 /lazycoderweb.sqlite*
 /lazycoder-workspace/
 /the_quantum_typist.pdf
+/build-dbg/
+/CMakeFiles/
+/.lazycoder/

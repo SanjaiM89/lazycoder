@@ -18,15 +18,27 @@ namespace lazycoder {
 
 namespace metrics {
 // Metrics of the Electron stylesheet (qoder-rebuild/src/renderer/styles.css):
-// --titlebar-h: 40px, --statusbar-h: 24px, --sidebar-width: 244px, a 40px
-// dock with 8px/4px margins and a 20px radius, and a plain main area (no card).
+// --titlebar-h: 40px, --statusbar-h: 24px, a 40px dock with 8px/4px margins
+// and a 20px radius, and a plain main area (no card). The sidebar default
+// follows the DeepSeek Harness frame: 280px wide, 264px minimum.
 constexpr int titlebarHeight = 40;
 constexpr int statusbarHeight = 24;
-constexpr int sidebarWidth = 244;
+constexpr int sidebarWidth = 280;
 constexpr int dockWidth = 40;
 constexpr int dockMarginX = 4;
 constexpr int dockMarginY = 8;
 constexpr int taskHeadHeight = 60; // styles.css .task-head flex-basis
+
+// DeepSeek Harness conversation widths (ui-conversation skeleton): the
+// transcript keeps 64% of the conversation area, bounded to 680..880px, and
+// the composer card is 32px wider. A dragged width preference overrides the
+// adaptive value within the same bounds; 176px stay free for the edge
+// handles and gutters around the column.
+constexpr int chatContentMin = 680;
+constexpr int chatContentMax = 880;
+constexpr int chatContentExtra = 32;
+constexpr int chatEdgeBudget = 176;
+int chatContentWidth(int viewportWidth, int preference = 0);
 } // namespace metrics
 
 const Theme &theme();

@@ -85,6 +85,9 @@ private:
   QVector<Line> renderPendingLines(int width, int maxRows, int *cursorRow, int *cursorCol);
   QVector<Line> renderSlashMenuLines(int width);
   QVector<Line> renderSubagentStripLines(int width, qint64 now);
+  // Rows the inline strip shows (running or failed, T3 order) - shared by the
+  // renderer and the click hit-test.
+  QVector<SubagentRow> inlineSubagentRows() const;
   QVector<Line> renderQueuedMessagesLines(int width);
   QVector<Line> renderPickerLines(int width, int rows, int *cursorCol);
   QVector<Line> renderHelpLines(int width, int rows);
@@ -258,6 +261,10 @@ private:
   int queuedRows_ = 0;
   int queuedWidth_ = 0;
   int queuedVisibleCount_ = 0;
+
+  // Inline subagent strip geometry (click a row to open that subagent)
+  int subagentTopRow_ = -1;
+  int subagentStripRows_ = 0;
 };
 
 } // namespace lazycoder

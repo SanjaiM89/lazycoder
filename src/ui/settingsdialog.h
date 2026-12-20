@@ -3,13 +3,16 @@
 // theme palette; no native window frame is involved.
 #pragma once
 
+#include "core/permissions.h"
 #include "core/settings.h"
 
 #include <QHash>
 #include <QSet>
 #include <QVariant>
+#include <QVector>
 #include <QWidget>
 
+class QAbstractButton;
 class QComboBox;
 class QEvent;
 class QLabel;
@@ -22,6 +25,7 @@ class QPushButton;
 class QSlider;
 class QSpinBox;
 class QStackedWidget;
+class QCheckBox;
 
 namespace lazycoder {
 
@@ -77,6 +81,8 @@ private:
   bool confirmDiscard();
   bool isDirty() const;
   void updateDirtyState();
+  void syncPermissionPreset();
+  void applyPermissionPreset(PermissionPreset preset);
   QHash<const QObject *, QVariant> snapshotValues() const;
   QString specialState() const;
 
@@ -115,6 +121,7 @@ private:
   QComboBox *language_ = nullptr;
   QSlider *fontSize_ = nullptr;
   QSlider *sidebarWidth_ = nullptr;
+  QComboBox *uiScale_ = nullptr;
   SwitchButton *animations_ = nullptr;
   QComboBox *sendKey_ = nullptr;
   QLineEdit *baseUrl_ = nullptr;
@@ -126,6 +133,12 @@ private:
   SwitchButton *permissionRead_ = nullptr;
   SwitchButton *permissionWrite_ = nullptr;
   SwitchButton *permissionCommands_ = nullptr;
+  QVector<QAbstractButton *> permissionPresetCards_;
+  QLabel *permissionPresetSummary_ = nullptr;
+  QWidget *permissionRiskCard_ = nullptr;
+  QCheckBox *permissionRiskAck_ = nullptr;
+  QPushButton *permissionRiskEnable_ = nullptr;
+  PermissionPreset pendingPermissionPreset_ = PermissionPreset::Custom;
   SwitchButton *sandbox_ = nullptr;
   SwitchButton *acpHost_ = nullptr;
   SwitchButton *subagents_ = nullptr;
