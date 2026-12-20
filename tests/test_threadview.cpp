@@ -486,6 +486,124 @@ private slots:
     QCOMPARE(bar->value(), before);
   }
 
+  void rendersGoalRoundContinuationRow()
+  {
+    Session session;
+    session.id = QStringLiteral("goal");
+    session.title = QStringLiteral("Goal task");
+    session.mode = QStringLiteral("agent");
+    Message round;
+    round.id = QStringLiteral("round-1");
+    round.role = QStringLiteral("user");
+    round.content = QStringLiteral("<goal_round>continue</goal_round>");
+    round.extra[QStringLiteral("goalRound")] = true;
+    round.extra[QStringLiteral("objective")] = QStringLiteral("Ship the native build");
+    round.extra[QStringLiteral("roundsStarted")] = 1.0;
+    round.extra[QStringLiteral("maxRounds")] = 8.0;
+    session.messages = {round};
+
+    ThreadView view;
+    view.resize(900, 400);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QTest::qWait(50);
+
+    QLabel *rowLabel = nullptr;
+    for (QLabel *label : view.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Goal round 1/8"))) rowLabel = label;
+    }
+    QVERIFY(rowLabel);
+    QVERIFY2(rowLabel->width() > 100, "goal-round label must not collapse to zero width");
+    QVERIFY(rowLabel->text().contains(QStringLiteral("continuing")));
+  }
+
+  void expandingLiveGroupHasNoStaleBottomSpace()
+  {
+    Session session;
+    session.id = QStringLiteral("s1");
+    for (int i = 0; i < 4; ++i) {
+      Message u;
+      u.id = QStringLiteral("u%1").arg(i);
+      u.role = QStringLiteral("user");
+      u.content = QStringLiteral("Continue from where you left off. The previous turn was interrupted. Do not repeat steps that already completed.");
+      session.messages.append(u);
+      Message hist;
+      hist.id = QStringLiteral("h%1").arg(i);
+      hist.role = QStringLiteral("assistant");
+      QString tall;
+      for (int k = 0; k < 12; ++k) tall += QStringLiteral("paragraph %1 with some words\n\n").arg(k);
+      hist.content = tall;
+      hist.parts = QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                          {QStringLiteral("text"), hist.content}}};
+      session.messages.append(hist);
+    }
+
+    ThreadView view;
+    view.resize(1000, 600);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    view.beginAssistant(QStringLiteral("r1"), QStringLiteral("m1"));
+    for (int i = 0; i < 3; ++i) {
+      ToolCall call;
+      call.id = QStringLiteral("c%1").arg(i);
+      call.name = QStringLiteral("bash");
+      call.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("echo %1").arg(i)}};
+      call.output = QStringLiteral("out");
+      call.status = QStringLiteral("done");
+      view.toolStarted(QStringLiteral("r1"), call);
+      view.toolFinished(QStringLiteral("r1"), call);
+    }
+    view.appendText(QStringLiteral("r1"),
+                    QStringLiteral("The routine candidate arrives on TaskUpdated. Let me see how the Qt session handles that event and the surrounding wiring."));
+    ToolCall tail;
+    tail.id = QStringLiteral("ct");
+    tail.name = QStringLiteral("read_file");
+    tail.input = QJsonObject{{QStringLiteral("path"), QStringLiteral("src/session.cpp")}};
+    tail.status = QStringLiteral("running");
+    view.toolStarted(QStringLiteral("r1"), tail);
+    QTest::qWait(150);
+
+    auto *scroll = view.findChild<QScrollArea *>();
+    QVERIFY(scroll);
+    QScrollBar *bar = scroll->verticalScrollBar();
+    bar->setValue(bar->maximum());
+    QWidget *content = scroll->widget();
+
+    ThinkingPanel *livePanel = nullptr;
+    for (ThinkingPanel *p : view.findChildren<ThinkingPanel *>()) {
+      if (p->isVisible()) livePanel = p;
+    }
+    QVERIFY(livePanel);
+    QWidget *head = nullptr;
+    for (QWidget *w : livePanel->findChildren<QWidget *>()) {
+      if (!w->isVisible() || w->height() != 28 || w->width() < 100) continue;
+      if (!head || w->mapTo(livePanel, QPoint(0, 0)).y() < head->mapTo(livePanel, QPoint(0, 0)).y()) head = w;
+    }
+    QVERIFY(head);
+    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(6, head->height() / 2));
+    QTest::qWait(40);
+
+    // The note row is built while the group is collapsed. It must report its
+    // real one/two-line height as soon as the group expands, not the 384px cap
+    // from a hidden narrow-width render.
+    QTextEdit *note = nullptr;
+    for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
+      if (edit->isVisible() && edit->toPlainText().contains(QStringLiteral("routine candidate"))) note = edit;
+    }
+    QVERIFY(note);
+    QVERIFY2(note->height() < 100, qPrintable(QString::number(note->height())));
+
+    // No stale blank space after the last row at the bottom of the transcript.
+    bar->setValue(bar->maximum());
+    QTest::qWait(150);
+    const int panelBottom = livePanel->mapTo(content, QPoint(0, livePanel->height())).y();
+    QVERIFY2(content->height() - panelBottom <= 80,
+             qPrintable(QStringLiteral("content %1 panelBottom %2").arg(content->height()).arg(panelBottom)));
+  }
+
   void partsRoundTripThroughJson()
   {
     const Session session = richSession();
