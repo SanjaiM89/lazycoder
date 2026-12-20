@@ -88,13 +88,30 @@ public:
   {
     label = text;
     connected = isConnected;
+    setToolTip(label);
+    updateGeometry();
+    update();
+  }
+
+  bool compactIcon = false;
+
+  void setCompact(bool compact)
+  {
+    if (compactIcon == compact) return;
+    compactIcon = compact;
     updateGeometry();
     update();
   }
 
   QSize sizeHint() const override
   {
+    if (compactIcon) return QSize(30, 24);
     return QSize(qMin(190, QFontMetrics(uiFont(10.5)).horizontalAdvance(label) + 34), 24);
+  }
+
+  QSize minimumSizeHint() const override
+  {
+    return compactIcon ? QSize(30, 24) : QSize(56, 24);
   }
 
 protected:
@@ -111,11 +128,13 @@ protected:
     painter.setPen(Qt::NoPen);
     painter.setBrush(connected ? t.accent : t.textMuted);
     painter.drawEllipse(QPointF(8, height() / 2.0), 3, 3);
-    painter.setFont(uiFont(10.5));
-    painter.setPen(t.textTertiary);
-    const QRectF textRect(16, 0, width() - 32, height());
-    painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-                     QFontMetrics(uiFont(10.5)).elidedText(label, Qt::ElideRight, int(textRect.width())));
+    if (!compactIcon && width() > 38) {
+      painter.setFont(uiFont(10.5));
+      painter.setPen(t.textTertiary);
+      const QRectF textRect(16, 0, qMax(0, width() - 32), height());
+      painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                       QFontMetrics(uiFont(10.5)).elidedText(label, Qt::ElideRight, int(textRect.width())));
+    }
     paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 14, (height() - 9) / 2.0, 9, 9),
               t.textMuted);
   }
@@ -153,9 +172,26 @@ public:
     return QStringLiteral("%1 of 3").arg(n);
   }
 
+  bool compactIcon = false;
+
+  void setCompact(bool compact)
+  {
+    if (compactIcon == compact) return;
+    compactIcon = compact;
+    setToolTip(label());
+    updateGeometry();
+    update();
+  }
+
   QSize sizeHint() const override
   {
-    return QSize(QFontMetrics(uiFont(10.5, QFont::Medium)).horizontalAdvance(label()) + 46, 24);
+    if (compactIcon) return QSize(28, 24);
+    return QSize(QFontMetrics(uiFont(10.5, QFont::Medium)).horizontalAdvance(label()) + 38, 24);
+  }
+
+  QSize minimumSizeHint() const override
+  {
+    return compactIcon ? QSize(28, 24) : sizeHint();
   }
 
 protected:
@@ -172,9 +208,11 @@ protected:
     const bool full = count() == 3;
     paintIcon(painter, full ? QStringLiteral("alert") : QStringLiteral("shield"),
               QRectF(5, 6, 12, 12), full ? t.danger : t.textTertiary, 1.5);
-    painter.setFont(uiFont(10.5, QFont::Medium));
-    painter.setPen(t.textSecondary);
-    painter.drawText(QRectF(21, 0, width() - 34, height()), Qt::AlignVCenter | Qt::AlignLeft, label());
+    if (!compactIcon) {
+      painter.setFont(uiFont(10.5, QFont::Medium));
+      painter.setPen(t.textSecondary);
+      painter.drawText(QRectF(21, 0, qMax(0, width() - 34), height()), Qt::AlignVCenter | Qt::AlignLeft, label());
+    }
     paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 12, 8, 9, 9), t.textMuted);
   }
 
@@ -820,23 +858,24 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
 
   auto *input = new ComposerInput(this);
   input_ = input;
-  input->setPlaceholderText(
-      QStringLiteral("Describe what you want to build, fix, or understand…  (/btw: side question)"));
+  fullPlaceholder_ = QStringLiteral("Describe what you want to build, fix, or understand…  (/btw: side question)");
+  input->setPlaceholderText(fullPlaceholder_);
   input->setFont(uiFont(compact ? 13 : 14));
   QPalette inputPalette = input->palette();
   inputPalette.setColor(QPalette::Base, Qt::transparent);
   inputPalette.setColor(QPalette::Text, theme().textPrimary);
   inputPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
   input->setPalette(inputPalette);
-  input->setMinimumHeight(compact ? 30 : 36);
+  input->setMinimumHeight(compact ? 32 : 38);
   input->setMaximumHeight(210);
   layout->addWidget(input);
 
   // .composer-stats line: speed pill, token pill, session total.
   statsHost_ = new QWidget(this);
+  statsHost_->setFixedHeight(22);
   auto *statsLayout = new QHBoxLayout(statsHost_);
-  statsLayout->setContentsMargins(4, 0, 4, 5);
-  statsLayout->setSpacing(3);
+  statsLayout->setContentsMargins(4, 1, 4, 2);
+  statsLayout->setSpacing(4);
   statsLayout->addStretch(1);
   statsHost_->hide();
   layout->addWidget(statsHost_);
@@ -890,22 +929,24 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
           this, [this] { grow(); });
 
   auto *bar = new QHBoxLayout;
-  bar->setContentsMargins(0, 0, 0, 0);
-  bar->setSpacing(5);
+  bar->setContentsMargins(0, 2, 0, 0);
+  bar->setSpacing(4);
 
   attach_ = new IconButton(QStringLiteral("paperclip"), 14, this);
   attach_->setFixedSize(26, 26);
   attach_->setToolTip(QStringLiteral("Add files"));
   connect(attach_, &QAbstractButton::clicked, this, &Composer::openAttachDialog);
-  bar->addWidget(attach_);
+  bar->addWidget(attach_, 0);
 
   auto *access = new AccessChip(this);
   accessChip_ = access;
+  access->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   access->onPressed = [this] { showAccessPopover(); };
-  bar->addWidget(access);
+  bar->addWidget(access, 0);
 
   auto *mode = new GlassSegmentedControl(
       {QStringLiteral("Agent"), QStringLiteral("Plan"), QStringLiteral("Ask")}, 26, this);
+  mode->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   modeSwitchWidget_ = mode;
   connect(mode, &GlassSegmentedControl::currentIndexChanged, this, [this](int index) {
     mode_ = index == 1 ? QStringLiteral("plan")
@@ -913,12 +954,14 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
                          : QStringLiteral("agent");
     emit modeChanged(mode_);
   });
-  bar->addWidget(mode);
+  bar->addWidget(mode, 0);
 
   auto *model = new ModelChip(this);
   modelChip_ = model;
+  model->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  model->setMaximumWidth(190);
   model->onPressed = [this] { showModelPopover(); };
-  bar->addWidget(model);
+  bar->addWidget(model, 1);
 
   bar->addStretch(1);
 
@@ -930,17 +973,20 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
     if (!input_->toPlainText().trimmed().isEmpty() || !attachments_.isEmpty()) submit();
     else if (busy_) emit stopRequested();
   });
-  bar->addWidget(send);
+  bar->addWidget(send, 0);
 
   layout->addLayout(bar);
   grow();
   updateSend();
+  updateResponsiveLayout();
 }
 
 void Composer::grow()
 {
   if (!input_) return;
-  const int minimum = compact_ ? 26 : 32;
+  const QFontMetricsF fmMin(input_->font());
+  const int lineFloor = qCeil(fmMin.lineSpacing() + 2.0 * input_->document()->documentMargin());
+  const int minimum = qMax(compact_ ? 30 : 34, lineFloor);
   const int viewportWidth = input_->viewport()->width();
   if (viewportWidth <= 0) {
     growWidth_ = -1;
@@ -1145,6 +1191,16 @@ void Composer::setText(const QString &text)
 {
   input_->setPlainText(text);
   input_->moveCursor(QTextCursor::End);
+  grow();
+  updateSend();
+}
+
+void Composer::setAttachments(const QJsonArray &attachments)
+{
+  attachments_ = attachments;
+  refreshAttachments();
+  grow();
+  updateSend();
 }
 
 void Composer::focusInput()
@@ -1162,7 +1218,67 @@ void Composer::setBusy(bool busy)
 
 void Composer::setPlaceholder(const QString &text)
 {
-  input_->setPlaceholderText(text);
+  fullPlaceholder_ = text;
+  refreshPlaceholder();
+}
+
+void Composer::refreshPlaceholder()
+{
+  if (!input_) return;
+  const int w = width();
+  if (w > 0 && w < 460) {
+    input_->setPlaceholderText(QStringLiteral("Reply, or ask a question…"));
+  } else {
+    input_->setPlaceholderText(fullPlaceholder_);
+  }
+}
+
+void Composer::updateResponsiveLayout()
+{
+  const int w = width();
+  if (w <= 0) return;
+  const bool compactAccess = w < 520;
+  const bool compactModel = w < 350;
+  if (auto *access = static_cast<AccessChip *>(accessChip_)) {
+    access->setCompact(compactAccess);
+  }
+  if (auto *model = static_cast<ModelChip *>(modelChip_)) {
+    model->setCompact(compactModel);
+  }
+  // Hide secondary stats pills on very narrow panes so nothing clips/overlaps.
+  if (statsHost_) {
+    const bool hideSpeed = w < 380;
+    const bool hasAny = speedPill_ || usagePill_ || sessionStatsLabel_;
+    if (speedPill_ && lastStats_.tokensPerSecond <= 0 && lastStats_.liveSpeed <= 0)
+      speedPill_->hide();
+    else if (speedPill_)
+      speedPill_->setVisible(!hideSpeed && (lastStats_.liveSpeed > 0 || lastStats_.tokensPerSecond > 0));
+    if (sessionStatsLabel_ && w < 480)
+      sessionStatsLabel_->hide();
+    if (usagePill_) {
+      const qint64 total = qint64(lastStats_.sessionUsage.value(QStringLiteral("totalTokens")).toDouble());
+      const qint64 usageTotal = (lastStats_.live && lastStats_.liveTokens > 0) ? lastStats_.liveTokens : total;
+      if (usageTotal > 0) {
+        if (w < 430) {
+          static_cast<StatPillButton *>(usagePill_)->setText(
+              QStringLiteral("%1 tok").arg(formatTokens(usageTotal)));
+        } else {
+          const qint64 billed = qint64(lastStats_.sessionUsage.value(QStringLiteral("inputTokens")).toDouble())
+              + qint64(lastStats_.sessionUsage.value(QStringLiteral("cacheReadTokens")).toDouble())
+              + qint64(lastStats_.sessionUsage.value(QStringLiteral("cacheWriteTokens")).toDouble());
+          const bool hit = billed > 0;
+          const int pct = hit ? int(qMin<qint64>(100, qRound(
+              double(lastStats_.sessionUsage.value(QStringLiteral("cacheReadTokens")).toDouble())
+              / double(billed) * 100.0))) : 0;
+          static_cast<StatPillButton *>(usagePill_)->setText(
+              QStringLiteral("%1 tokens%2").arg(formatTokens(usageTotal))
+                  .arg(hit ? QStringLiteral(" · %1% cache").arg(pct) : QString()));
+        }
+      }
+    }
+    if (!hasAny) statsHost_->hide();
+  }
+  refreshPlaceholder();
 }
 
 void Composer::setMode(const QString &mode)
@@ -1785,6 +1901,7 @@ void Composer::updateStats(const ComposerStats &stats)
   sessionStatsLabel_->setText(showSession
                                   ? QStringLiteral("%1 this session").arg(formatTokens(stats.sessionTokens))
                                   : QString());
+  updateResponsiveLayout();
 }
 
 void Composer::trackPopover(QWidget *card)
@@ -2516,6 +2633,7 @@ void Composer::showModelPopover()
 void Composer::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
+  updateResponsiveLayout();
   // Rewrap when the width changes, then resize to the wrapped content.
   grow();
   if (slash_ && slash_->isVisible()) updateSlashMenu();

@@ -16,7 +16,7 @@ template <typename T> class QFutureWatcher;
 class QHBoxLayout;
 class QVBoxLayout;
 
-namespace lazycoder { class CodeEditor; class IconButton; }
+namespace lazycoder { class CodeEditor; class IconButton; class ReviewPanel; }
 
 namespace lazycoder {
 
@@ -37,6 +37,11 @@ public:
   void saveActiveFile();
   void toggleSplit();
   void showDiff(const Change &change);
+  void showReview(const QString &workspace,
+                  const QVector<Change> &allChanges,
+                  const QVector<Change> &turnChanges = {},
+                  const QString &turnLabel = QString(),
+                  const QString &focusPath = QString());
   void closePanel();
   bool isOpen() const { return isVisible(); }
   bool hasDirtyActive() const;
@@ -51,6 +56,7 @@ signals:
   void fileSaved(const QString &path, const QString &before, const QString &after);
   void revertRequested(const QString &changeId);
   void activeFileChanged(const QString &path);
+  void reviewCommentRequested(const QString &prompt);
   void becameVisible();
 
 protected:
@@ -128,6 +134,7 @@ private:
   QHash<QString, VolumeRow *> volumeRows_;
   QString workspace_;
   QString view_ = QStringLiteral("environment");
+  ReviewPanel *reviewPanel_ = nullptr;
   bool dockerBusy_ = false;
   bool dockerPending_ = false;
   QFutureWatcher<DockerSnapshot> *dockerWatcher_ = nullptr;

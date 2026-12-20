@@ -972,6 +972,62 @@ int CliApp::queuedCount() const
   return queues_.value(activeSessionId_).size() + waiters;
 }
 
+QVector<CliApp::QueuedMessage> CliApp::queuedMessages() const
+{
+  QVector<QueuedMessage> out;
+  const QVector<Queued> items = queues_.value(activeSessionId_);
+  out.reserve(items.size());
+  for (const Queued &q : items) {
+    out.append(QueuedMessage{q.content, q.mode, q.attachments});
+  }
+  return out;
+}
+
+bool CliApp::sendQueuedNow(int index)
+{
+  if (activeSessionId_.isEmpty()) return false;
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return false;
+  const Queued item = it->takeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  if (agent_ && agent_->isRunning(activeSessionId_)) {
+    if (agent_->steer(activeSessionId_, item.content, item.attachments)) {
+      emit toast(QStringLiteral("Steering sent — picked up at the next step"));
+      emit stateChanged();
+      return true;
+    }
+    queues_[activeSessionId_].prepend(item);
+    emit stateChanged();
+    agent_->cancelSession(activeSessionId_);
+    return true;
+  }
+  emit stateChanged();
+  return startTurn(activeSessionId_, item.content, item.mode, item.attachments);
+}
+
+bool CliApp::takeQueued(int index, QueuedMessage *out)
+{
+  if (activeSessionId_.isEmpty()) return false;
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return false;
+  const Queued item = it->takeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  if (out) *out = QueuedMessage{item.content, item.mode, item.attachments};
+  emit stateChanged();
+  return true;
+}
+
+bool CliApp::removeQueued(int index)
+{
+  if (activeSessionId_.isEmpty()) return false;
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return false;
+  it->removeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  emit stateChanged();
+  return true;
+}
+
 // ---------------------------------------------------------------------- turns
 
 bool CliApp::submit(const QString &contentIn, const QJsonArray &attachments)
@@ -993,13 +1049,8 @@ bool CliApp::submit(const QString &contentIn, const QJsonArray &attachments)
   }
   Session *session = ensureSessionForSubmit(content);
   if (!session) return false;
-  if (agent_->isRunning(session->id)) {
-    if (agent_->steer(session->id, content, attachments)) {
-      emit toast(QStringLiteral("Steering sent — picked up at the next step"));
-      return true;
-    }
+  if (agent_->isRunning(session->id) || agent_->isCompacting(session->id)) {
     queues_[session->id].append(Queued{content, session->mode, attachments});
-    emit toast(QStringLiteral("Message queued — sent when this turn ends"));
     emit stateChanged();
     return true;
   }
@@ -1053,7 +1104,6 @@ bool CliApp::startTurn(const QString &sessionId, const QString &content, const Q
 void CliApp::cancelActive()
 {
   if (activeSessionId_.isEmpty()) return;
-  queues_.remove(activeSessionId_);
   agent_->cancelSession(activeSessionId_);
   emit toast(QStringLiteral("Stopping…"));
   emit stateChanged();

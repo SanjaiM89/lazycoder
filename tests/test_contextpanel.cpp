@@ -103,8 +103,9 @@ private slots:
     QVERIFY(panel.isVisible());
     auto *table = panel.findChild<QTableWidget *>();
     QVERIFY(table);
-    // two -> TWO (1 del + 1 add) plus the added fourth line.
-    QCOMPARE(table->rowCount(), 3);
+    // Side-by-side diff keeps surrounding context lines around changes.
+    QCOMPARE(table->columnCount(), 4);
+    QCOMPARE(table->rowCount(), 5);
 
     bool footerOk = false;
     for (QLabel *label : panel.findChildren<QLabel *>()) {

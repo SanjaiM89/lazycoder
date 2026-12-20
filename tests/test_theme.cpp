@@ -37,20 +37,21 @@ private slots:
 
   void quantumThemesAreWired()
   {
-    // Charcoal surfaces with void violet as the secondary/button color:
-    // neutral charcoal everywhere, violet only where action lives.
+    // Everforest-slate surfaces with warm cream text and muted sage accents.
     const Theme dark = Theme::quantumDark();
     QVERIFY(dark.dark);
-    QCOMPARE(dark.bgLayout.name(), QStringLiteral("#17181c"));
-    QCOMPARE(dark.codeBg.name(), QStringLiteral("#141519"));
-    QCOMPARE(dark.primary.name(), QStringLiteral("#8b5cf6"));
-    QCOMPARE(dark.accent.name(), QStringLiteral("#a78bfa"));
-    QCOMPARE(dark.textPrimary.name(), QStringLiteral("#f4f4f6"));
+    QCOMPARE(dark.bgLayout.name(), QStringLiteral("#212629"));
+    QCOMPARE(dark.bgBase.name(), QStringLiteral("#22272a"));
+    QCOMPARE(dark.bgActive.name(), QStringLiteral("#334037"));
+    QCOMPARE(dark.codeBg.name(), QStringLiteral("#1e2326"));
+    QCOMPARE(dark.primary.name(), QStringLiteral("#9ab580"));
+    QCOMPARE(dark.accent.name(), QStringLiteral("#8eb8ab"));
+    QCOMPARE(dark.textPrimary.name(), QStringLiteral("#d4d0c2"));
     QVERIFY(dark.fillSecondary.isValid());
     const Theme light = Theme::quantumLight();
     QVERIFY(!light.dark);
-    QCOMPARE(light.primary.name(), QStringLiteral("#7c3aed"));
-    QCOMPARE(light.accent.name(), QStringLiteral("#7c3aed"));
+    QCOMPARE(light.primary.name(), QStringLiteral("#567559"));
+    QCOMPARE(light.accent.name(), QStringLiteral("#4d8078"));
     QVERIFY(Theme::names().contains(QStringLiteral("quantum-dark")));
     QVERIFY(Theme::names().contains(QStringLiteral("quantum-light")));
     QVERIFY(Theme::names().contains(QStringLiteral("acid-dark")));

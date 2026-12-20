@@ -127,6 +127,15 @@ public:
   qint64 compactionElapsedMs() const;
   QString runningRequestId() const;
   int queuedCount() const;
+  struct QueuedMessage {
+    QString content;
+    QString mode;
+    QJsonArray attachments;
+  };
+  QVector<QueuedMessage> queuedMessages() const;
+  bool sendQueuedNow(int index);
+  bool takeQueued(int index, QueuedMessage *out);
+  bool removeQueued(int index);
 
   // Model routing (mirrors MainWindow::modelConfig/endpointApiKey).
   ModelConfig modelConfig() const;

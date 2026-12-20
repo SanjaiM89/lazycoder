@@ -705,7 +705,12 @@ QByteArray vaultMac(const QByteArray &macKey, const QByteArray &salt, const QByt
 
 bool writeVaultEnvelopeObject(const QString &file, const QJsonObject &envelope)
 {
-  QSaveFile out(vaultPathFor(file));
+  const QString path = vaultPathFor(file);
+  // QSaveFile does not create parent directories: on a fresh profile the
+  // config dir may not exist yet, which made vault creation fail silently
+  // (the CLI then asked for a master password on every launch).
+  QDir().mkpath(QFileInfo(path).absolutePath());
+  QSaveFile out(path);
   if (!out.open(QIODevice::WriteOnly))
     return false;
   out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);

@@ -14,9 +14,9 @@ namespace lazycoder {
 
 namespace {
 // The boot screen is intentionally always dark, exactly like the Electron one.
-const QColor kBackground(QStringLiteral("#17181c"));
-const QColor kMark(QStringLiteral("#a78bfa")); // violet-400, brand tint
-const QColor kWord(QStringLiteral("#8e8e99"));
+const QColor kBackground(QStringLiteral("#212629"));
+const QColor kMark(QStringLiteral("#a4bc7d")); // muted sage green
+const QColor kWord(QStringLiteral("#7e8987"));
 const QColor kTrack(255, 255, 255, 20); // #ffffff14
 } // namespace
 
