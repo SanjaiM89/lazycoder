@@ -52,6 +52,16 @@ public:
   // growing body does not yank the transcript past the row that was clicked.
   void holdScrollPosition();
 
+  // DeepSeek Harness conversation column: adaptive by default
+  // (clamp(680, 64% of the view, 880)), overridden by a dragged width
+  // preference (0 = adaptive).
+  void setContentWidthPreference(int width);
+  int contentWidthPreference() const { return widthPreference_; }
+  int contentWidth() const { return contentWidth_; }
+  // Embedded occurrences (the side thread) keep the adaptive column but do
+  // not offer drag handles.
+  void setWidthHandlesEnabled(bool enabled);
+
 protected:
   void resizeEvent(QResizeEvent *event) override;
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -64,6 +74,11 @@ signals:
   void reviewRequested(const QString &path);
   void undoRequested();
   void openSubagentRequested(const QString &sessionId);
+  // A file or image in the transcript was clicked: open it. The path may be
+  // workspace-relative, absolute, or a materialized attachment in the temp dir.
+  void fileOpenRequested(const QString &path);
+  // The column was dragged to a new width: persist the preference.
+  void contentWidthChanged(int width);
 
 private:
   class AssistantMessage;
@@ -71,6 +86,8 @@ private:
   void clearMessages();
   void addUserMessage(const Message &message);
   void addAssistantMessage(const Message &message);
+  void updateContentWidth();
+  void positionWidthHandles(int side);
 
   class ScrollArea *scroll_ = nullptr;
   QWidget *content_ = nullptr;
@@ -81,6 +98,11 @@ private:
   bool stickToBottom_ = true;
   bool layoutSyncPending_ = false;
   class IconButton *jump_ = nullptr;
+  QWidget *leftHandle_ = nullptr;
+  QWidget *rightHandle_ = nullptr;
+  int widthPreference_ = 0;
+  int contentWidth_ = 0;
+  bool handlesEnabled_ = true;
 };
 
 } // namespace lazycoder

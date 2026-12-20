@@ -7,6 +7,7 @@
 
 #include <QContextMenuEvent>
 #include <QDateTime>
+#include <QLineEdit>
 #include <QStyledItemDelegate>
 #include <QTimer>
 
@@ -231,10 +232,12 @@ private:
   bool current_ = false;
 };
 
-// Subtle hover "+" button revealed when hovering a project folder header.
+// Subtle hover action button revealed when hovering a project folder header.
 class FolderPlusButton : public QAbstractButton {
 public:
-  explicit FolderPlusButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  explicit FolderPlusButton(const QString &iconName = QStringLiteral("plus"),
+                            QWidget *parent = nullptr)
+      : QAbstractButton(parent), icon_(iconName)
   {
     setFixedSize(20, 20);
     setCursor(Qt::PointingHandCursor);
@@ -254,9 +257,11 @@ protected:
       p.setBrush(t.dark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 14));
       p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0);
     }
-    paintIcon(p, QStringLiteral("plus"), QRectF(4, 4, 12, 12),
-              hot ? t.textPrimary : t.textTertiary);
+    paintIcon(p, icon_, QRectF(4, 4, 12, 12), hot ? t.textPrimary : t.textTertiary);
   }
+
+private:
+  QString icon_;
 };
 
 // Clean Finder-style folder group container: completely flat when collapsed,
@@ -333,16 +338,21 @@ class WorkspaceRow : public QAbstractButton {
 public:
   explicit WorkspaceRow(QWidget *parent = nullptr) : QAbstractButton(parent)
   {
-    setFixedHeight(42);
+    // DSH project row: one compact line, rounded hover fill, trailing actions
+    // that replace the chevron while the pointer is on the row.
+    setFixedHeight(34);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
-    setToolTip(QStringLiteral("Switch project"));
+    setToolTip(QStringLiteral("Switch workspace"));
   }
   void setWorkspace(const QString &path)
   {
     path_ = path;
+    setToolTip(path.isEmpty() ? QStringLiteral("No workspace open") : path);
     update();
   }
+  std::function<void()> onAdd;
+  std::function<void()> onMenu;
 
 protected:
   void paintEvent(QPaintEvent *) override
@@ -350,25 +360,44 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (underMouse()) {
-      painter.setPen(QPen(t.alpha(t.border, 0.65), 1.0));
+    const bool hot = underMouse() || isDown();
+    const QRectF row = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
+    if (hot) {
+      painter.setPen(Qt::NoPen);
       painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 1.5, -0.5, -1.5), 7, 7);
+      painter.drawRoundedRect(row, 8, 8);
     }
-    const QString name = path_.isEmpty() ? QStringLiteral("No project")
+    const QString name = path_.isEmpty() ? QStringLiteral("Choose workspace")
                                          : QFileInfo(QDir::cleanPath(path_)).fileName();
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.primarySoft);
-    painter.drawRoundedRect(QRectF(8, 10, 22, 22), 6, 6);
-    painter.setPen(t.dark ? t.accent : t.primary);
-    painter.setFont(uiFont(10.5, QFont::DemiBold));
-    painter.drawText(QRectF(8, 10, 22, 22), Qt::AlignCenter, name.left(1).toUpper());
+    paintIcon(painter, QStringLiteral("folder"), QRectF(8, (height() - 15) / 2.0, 15, 15),
+              path_.isEmpty() ? t.textTertiary : t.primary);
+    paintText(painter, QRectF(30, 0, width() - 64, height()), name, uiFont(12, QFont::Medium),
+              path_.isEmpty() ? t.textSecondary : t.textPrimary);
+    if (hot) {
+      // Hover actions: add a folder to the workspace list, then the menu.
+      paintIcon(painter, QStringLiteral("plus"), QRectF(width() - 43, (height() - 12) / 2.0, 12, 12),
+                t.textSecondary);
+      paintIcon(painter, QStringLiteral("more"), QRectF(width() - 23, (height() - 13) / 2.0, 13, 13),
+                t.textSecondary);
+    } else {
+      paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 20, (height() - 10) / 2.0, 10, 10),
+                t.textTertiary);
+    }
+  }
 
-    painter.setFont(uiFont(9, QFont::Medium));
-    painter.setPen(t.textMuted);
-    painter.drawText(QRectF(38, 6, width() - 62, 13), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("WORKSPACE"));
-    paintText(painter, QRectF(38, 19, width() - 62, 17), name, uiFont(12, QFont::Medium), t.textPrimary);
-    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 22, 16, 11, 11), t.textTertiary);
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    const qreal x = event->position().x();
+    if (event->button() == Qt::LeftButton && x >= width() - 52) {
+      if (x >= width() - 30) {
+        if (onMenu) onMenu();
+      } else if (onAdd) {
+        onAdd();
+      }
+      event->accept();
+      return;
+    }
+    QAbstractButton::mousePressEvent(event);
   }
 
 private:
@@ -653,11 +682,21 @@ public:
     layout->setContentsMargins(7, 0, 6, 0);
     layout->setSpacing(6);
 
-    auto *caret = new DisclosureChevron(!collapsed, current, this);
-    layout->addWidget(caret);
-
-    auto *folder = new MacFolderIconWidget(!collapsed, current, this);
-    layout->addWidget(folder);
+    // One fixed 16px leading slot: folder normally, chevron on hover (DSH
+    // project row). Keeping both in the slot prevents the title from shifting.
+    auto *lead = new QWidget(this);
+    lead->setFixedSize(16, 16);
+    auto *leadLayout = new QHBoxLayout(lead);
+    leadLayout->setContentsMargins(0, 0, 0, 0);
+    leadLayout->setSpacing(0);
+    auto *caret = new DisclosureChevron(!collapsed, current, lead);
+    caret->hide();
+    caret_ = caret;
+    leadLayout->addWidget(caret, 0, Qt::AlignCenter);
+    auto *folder = new MacFolderIconWidget(!collapsed, current, lead);
+    folder_ = folder;
+    leadLayout->addWidget(folder, 0, Qt::AlignCenter);
+    layout->addWidget(lead);
 
     auto *nameLabel = new QLabel(name, this);
     nameLabel->setFont(uiFont(12, current ? QFont::DemiBold : QFont::Medium));
@@ -674,13 +713,21 @@ public:
     countBadge_ = new CountLabel(count, current, this);
     layout->addWidget(countBadge_);
 
-    plusButton_ = new FolderPlusButton(this);
+    plusButton_ = new FolderPlusButton(QStringLiteral("plus"), this);
     plusButton_->setToolTip(QStringLiteral("New chat in ") + name);
     plusButton_->hide();
     connect(plusButton_, &QAbstractButton::clicked, this, [this, root] {
       if (onNew) onNew(root);
     });
     layout->addWidget(plusButton_);
+
+    moreButton_ = new FolderPlusButton(QStringLiteral("more"), this);
+    moreButton_->setToolTip(QStringLiteral("Workspace actions"));
+    moreButton_->hide();
+    connect(moreButton_, &QAbstractButton::clicked, this, [this] {
+      if (onMenu) onMenu(moreButton_->mapToGlobal(QPoint(0, moreButton_->height())));
+    });
+    layout->addWidget(moreButton_);
     setToolTip(root.isEmpty() ? QStringLiteral("Chats without a project") : root);
   }
 
@@ -702,13 +749,21 @@ protected:
 
   void enterEvent(QEnterEvent *) override
   {
+    // DSH project row: the folder glyph gives way to the disclosure chevron
+    // while the pointer is on the row.
+    if (caret_) caret_->show();
+    if (folder_) folder_->hide();
     if (countBadge_) countBadge_->hide();
     if (plusButton_) plusButton_->show();
+    if (moreButton_) moreButton_->show();
     update();
   }
   void leaveEvent(QEvent *) override
   {
+    if (caret_) caret_->hide();
+    if (folder_) folder_->show();
     if (plusButton_) plusButton_->hide();
+    if (moreButton_) moreButton_->hide();
     if (countBadge_) countBadge_->show();
     update();
   }
@@ -727,6 +782,9 @@ protected:
 private:
   CountLabel *countBadge_ = nullptr;
   FolderPlusButton *plusButton_ = nullptr;
+  FolderPlusButton *moreButton_ = nullptr;
+  QWidget *caret_ = nullptr;
+  QWidget *folder_ = nullptr;
 };
 
 QString scheduleLabel(const QString &schedule)
@@ -1086,6 +1144,12 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *workspaceHeadLayout = new QHBoxLayout(workspaceHead);
   workspaceHeadLayout->setContentsMargins(0, 8, 0, 2);
   workspaceHeadLayout->addWidget(sectionLabel(QStringLiteral("Workspaces"), workspaceHead), 1);
+  auto *addWorkspace = new IconButton(QStringLiteral("plus"), 13, workspaceHead);
+  addWorkspace->setFixedSize(20, 20);
+  addWorkspace->setRadius(4);
+  addWorkspace->setToolTip(QStringLiteral("Add workspace folder"));
+  connect(addWorkspace, &QAbstractButton::clicked, this, &Sidebar::projectAddRequested);
+  workspaceHeadLayout->addWidget(addWorkspace);
   auto *collapse = new IconButton(QStringLiteral("sidebar"), 13, workspaceHead);
   collapse->setFixedSize(20, 20);
   collapse->setRadius(4);
@@ -1096,8 +1160,36 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
 
   auto *workspace = new WorkspaceRow(tasksPanel_);
   connect(workspace, &QAbstractButton::clicked, this, &Sidebar::projectSwitchRequested);
+  static_cast<WorkspaceRow *>(workspace)->onAdd = [this] { emit projectAddRequested(); };
+  static_cast<WorkspaceRow *>(workspace)->onMenu = [this, workspace] {
+    emit projectMenuRequested(workspace_, workspace->mapToGlobal(QPoint(8, workspace->height())));
+  };
   workspaceRow_ = workspace;
   tasksLayout->addWidget(workspace);
+
+  // Inline chat search (DSH workspace browser): filters the grouped task list
+  // by title and recent message text, and shows matching chats even when
+  // their project folder is collapsed.
+  taskSearch_ = new QLineEdit(tasksPanel_);
+  taskSearch_->setPlaceholderText(QStringLiteral("Search chats…"));
+  taskSearch_->setClearButtonEnabled(true);
+  taskSearch_->setFont(uiFont(11));
+  taskSearch_->setFixedHeight(28);
+  taskSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 12, theme().textMuted,
+                                         devicePixelRatioF())),
+                        QLineEdit::LeadingPosition);
+  {
+    QPalette palette = taskSearch_->palette();
+    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Text, theme().textPrimary);
+    palette.setColor(QPalette::PlaceholderText, theme().textMuted);
+    taskSearch_->setPalette(palette);
+  }
+  connect(taskSearch_, &QLineEdit::textChanged, this, [this](const QString &text) {
+    emit taskSearchActiveChanged(!text.trimmed().isEmpty());
+    rebuildTasks();
+  });
+  tasksLayout->addWidget(taskSearch_);
   tasksLayout->addSpacing(4);
 
   auto *pinnedHead = sectionLabel(QStringLiteral("Pinned"), tasksPanel_);
@@ -1137,6 +1229,17 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   taskLayout->setSpacing(2);
   taskHost->setObjectName(QStringLiteral("taskHost"));
   tasksLayout->addWidget(taskHost);
+
+  tasksNoResults_ = new QLabel(QStringLiteral("No matching chats"), tasksPanel_);
+  tasksNoResults_->setAlignment(Qt::AlignCenter);
+  tasksNoResults_->setFont(uiFont(10.5));
+  {
+    QPalette palette = tasksNoResults_->palette();
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    tasksNoResults_->setPalette(palette);
+  }
+  tasksNoResults_->hide();
+  tasksLayout->addWidget(tasksNoResults_);
 
   auto *empty = new QWidget(tasksPanel_);
   auto *emptyLayout = new QVBoxLayout(empty);
@@ -1185,6 +1288,33 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   filesHeadLayout->addWidget(refresh, 0, Qt::AlignRight | Qt::AlignVCenter);
   filesLayout->addWidget(filesHead);
 
+  // Inline workspace search (DSH files pane): matching relative paths are
+  // listed flat while the field holds text; clearing restores the tree.
+  fileSearch_ = new QLineEdit(filesPanel_);
+  fileSearch_->setPlaceholderText(QStringLiteral("Search project files…"));
+  fileSearch_->setClearButtonEnabled(true);
+  fileSearch_->setFont(uiFont(11));
+  fileSearch_->setFixedHeight(28);
+  fileSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 12, theme().textMuted,
+                                         devicePixelRatioF())),
+                         QLineEdit::LeadingPosition);
+  {
+    QPalette palette = fileSearch_->palette();
+    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Text, theme().textPrimary);
+    palette.setColor(QPalette::PlaceholderText, theme().textMuted);
+    fileSearch_->setPalette(palette);
+  }
+  fileSearchTimer_ = new QTimer(this);
+  fileSearchTimer_->setSingleShot(true);
+  fileSearchTimer_->setInterval(160);
+  connect(fileSearchTimer_, &QTimer::timeout, this,
+          [this] { filterFiles(fileSearch_ ? fileSearch_->text() : QString()); });
+  connect(fileSearch_, &QLineEdit::textChanged, this, [this] {
+    if (fileSearchTimer_) fileSearchTimer_->start();
+  });
+  filesLayout->addWidget(fileSearch_);
+
   fileTree_ = new QTreeWidget(filesPanel_);
   fileTree_->setHeaderHidden(true);
   fileTree_->setColumnCount(2); // column 1: changed-file dot (explorer.js tree-dot)
@@ -1209,11 +1339,17 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
     // rgba() not QColor::name(): theme hover/active colors carry alpha
     // (e.g. white @10) and name() would make the selection opaque white.
     const QColor sel = theme().bgActive;
+    const QColor hov = theme().bgHover;
     const QColor selFg = theme().dark ? theme().accent : theme().primary;
     fileTree_->setStyleSheet(
         QStringLiteral("QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
-                       "QTreeWidget::item:selected { background: rgba(%1,%2,%3,%4); color: %5; }"
+                       "QTreeWidget::item:hover { background: rgba(%1,%2,%3,%4); }"
+                       "QTreeWidget::item:selected { background: rgba(%5,%6,%7,%8); color: %9; }"
                        "QTreeWidget::branch { background: transparent; }")
+            .arg(hov.red())
+            .arg(hov.green())
+            .arg(hov.blue())
+            .arg(hov.alpha())
             .arg(sel.red())
             .arg(sel.green())
             .arg(sel.blue())
@@ -1380,7 +1516,13 @@ void Sidebar::setWorkspace(const QString &path)
   // widgets. Only (re)build when the workspace actually changed (or the
   // tree is still empty). Expanded folders populate fresh from disk on
   // expand, so contents stay correct.
-  if (changed || !fileTree_ || fileTree_->topLevelItemCount() == 0) refreshFiles();
+  const bool searching = fileSearch_ && !fileSearch_->text().trimmed().isEmpty();
+  if (searching && !path.isEmpty()) {
+    fileSearchActive_ = false;
+    filterFiles(fileSearch_->text());
+  } else if (changed || !fileTree_ || fileTree_->topLevelItemCount() == 0) {
+    refreshFiles();
+  }
 }
 
 void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
@@ -1402,11 +1544,13 @@ void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
   };
   if (sameStructure(true)) {
     tasks_ = tasks;
+    // A live query depends on searchText, which structural identity ignores.
+    if (!taskQuery().isEmpty()) rebuildTasks();
     return;
   }
   const bool metadataOnly = sameStructure(false);
   tasks_ = tasks;
-  if (metadataOnly) {
+  if (metadataOnly && taskQuery().isEmpty()) {
     QHash<QString, TaskRow *> byId;
     for (TaskRow *row : findChildren<TaskRow *>()) byId.insert(row->task().id, row);
     for (const TaskSummary &task : tasks_) {
@@ -1435,6 +1579,14 @@ void Sidebar::rebuildTasks()
   clear(pinnedLayout);
   clear(taskLayout);
 
+  const QString query = taskQuery();
+  const bool searching = !query.isEmpty();
+  const auto matches = [&query](const TaskSummary &task) {
+    if (query.isEmpty()) return true;
+    if (task.title.toLower().contains(query)) return true;
+    return !task.searchText.isEmpty() && task.searchText.contains(query);
+  };
+
   const auto makeRow = [this](const TaskSummary &task, QWidget *host) {
     auto *row = new TaskRow(task, host);
     row->setActive(task.id == activeTask_);
@@ -1449,7 +1601,7 @@ void Sidebar::rebuildTasks()
   // Pinned first, capped at six (app.js renderTaskLists).
   int pinnedCount = 0;
   for (const TaskSummary &task : tasks_) {
-    if (!task.pinned || pinnedCount >= 6) continue;
+    if (!task.pinned || pinnedCount >= 6 || !matches(task)) continue;
     pinnedLayout->addWidget(makeRow(task, pinnedHost));
     ++pinnedCount;
   }
@@ -1459,13 +1611,14 @@ void Sidebar::rebuildTasks()
   QStringList groupOrder;
   QHash<QString, QVector<TaskSummary>> groups;
   for (const TaskSummary &task : tasks_) {
-    if (task.pinned) continue;
+    if (task.pinned || !matches(task)) continue;
     if (!groups.contains(task.workspace)) groupOrder.append(task.workspace);
     groups[task.workspace].append(task);
   }
   // The open project always appears as a group (even with no chats yet) so
-  // a new chat can be started in it from the hover + button.
-  if (!workspace_.isEmpty() && !groups.contains(workspace_)) {
+  // a new chat can be started in it from the hover + button. While searching,
+  // only groups with matching chats are drawn.
+  if (!searching && !workspace_.isEmpty() && !groups.contains(workspace_)) {
     groups[workspace_] = {};
     groupOrder.append(workspace_);
   }
@@ -1485,12 +1638,16 @@ void Sidebar::rebuildTasks()
   // project (sorted first) starve every other project to a single row
   // even when expanded. Each expanded group shows up to `limit` chats.
   const int limit = showAllTasks_ ? 100 : 9;
+  int shownGroups = 0;
   for (const QString &root : groupOrder) {
     const QVector<TaskSummary> &sessions = groups[root];
     const int visibleCount = qMin(int(sessions.size()), limit);
     const bool collapsed = !expandedProjects_.contains(root);
     const bool isCurrent = !root.isEmpty() && root == workspace_;
-    const bool showChildren = !collapsed && visibleCount > 0;
+    // Search results always expand: a match inside a collapsed folder must
+    // stay visible, the way DSH's search results replace the grouped list.
+    const bool showChildren = (searching || !collapsed) && visibleCount > 0;
+    ++shownGroups;
 
     auto *card = new ProjectFolderCard(isCurrent, showChildren, taskHost);
     auto *cardLayout = new QVBoxLayout(card);
@@ -1554,6 +1711,16 @@ void Sidebar::rebuildTasks()
     taskLayout->addWidget(card);
   }
   tasksEmpty_->setVisible(tasks_.isEmpty());
+  if (tasksNoResults_) {
+    const bool nothingMatched =
+        searching && !tasks_.isEmpty() && pinnedCount == 0 && shownGroups == 0;
+    tasksNoResults_->setVisible(nothingMatched);
+  }
+}
+
+QString Sidebar::taskQuery() const
+{
+  return taskSearch_ ? taskSearch_->text().trimmed().toLower() : QString();
 }
 
 void Sidebar::setActiveTask(const QString &id)
@@ -1607,6 +1774,7 @@ void Sidebar::rebuildAutomations()
 void Sidebar::refreshFiles()
 {
   if (!fileTree_) return;
+  fileSearchActive_ = false;
   fileTree_->clear();
   if (workspace_.isEmpty() || !QFileInfo(workspace_).isDir()) return;
   auto *root = new QTreeWidgetItem(fileTree_);
@@ -1619,6 +1787,42 @@ void Sidebar::refreshFiles()
   root->setData(0, Qt::UserRole + 2, true);
   new QTreeWidgetItem(root); // placeholder so it is expandable
   root->setExpanded(true);
+}
+
+// Workspace search: flat, matching relative paths while the field holds text.
+// The walk prunes heavy directories in WorkspaceService, so results stay cheap
+// even in a big checkout.
+void Sidebar::filterFiles(const QString &query)
+{
+  if (!fileTree_) return;
+  const QString trimmed = query.trimmed();
+  if (trimmed.isEmpty()) {
+    if (!fileSearchActive_) return;
+    refreshFiles();
+    return;
+  }
+  if (workspace_.isEmpty() || !QFileInfo(workspace_).isDir()) return;
+  fileSearchActive_ = true;
+  fileTree_->clear();
+  const QStringList matches = WorkspaceService(workspace_).searchFiles(trimmed, 400);
+  for (const QString &entry : matches) {
+    const bool isDir = entry.endsWith(QLatin1Char('/'));
+    const QString path = isDir ? entry.left(entry.size() - 1) : entry;
+    auto *item = new QTreeWidgetItem(fileTree_);
+    item->setText(0, path);
+    item->setToolTip(0, path);
+    item->setIcon(0, QIcon(iconPixmap(fileTypeIcon(path, isDir), 13,
+                                     isDir ? theme().accent : theme().textTertiary,
+                                     devicePixelRatioF())));
+    item->setData(0, Qt::UserRole, path);
+    item->setData(0, Qt::UserRole + 1, true);
+    item->setData(0, Qt::UserRole + 2, isDir);
+  }
+  if (matches.isEmpty()) {
+    auto *empty = new QTreeWidgetItem(fileTree_);
+    empty->setText(0, QStringLiteral("No matching files"));
+    empty->setFlags(Qt::NoItemFlags);
+  }
 }
 
 namespace {
@@ -1750,7 +1954,7 @@ void Sidebar::setCollapsed(bool collapsed)
 
 void Sidebar::setWidth(int width)
 {
-  targetWidth_ = qBound(200, width, 420);
+  targetWidth_ = qBound(264, width, 420);
   if (!collapsed_) setFixedWidth(targetWidth_);
 }
 

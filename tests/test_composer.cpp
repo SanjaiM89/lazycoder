@@ -545,6 +545,44 @@ private slots:
     }
     QCOMPARE(thumbs, 1);
   }
+
+  void accessPopoverOffersPresets()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setPermissions(true, false, false);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *chip = composer.findChild<QWidget *>(QStringLiteral("accessChip"));
+    QVERIFY(chip);
+    QTest::mouseClick(chip, Qt::LeftButton);
+    QTRY_VERIFY(composer.findChild<QWidget *>(QStringLiteral("accessPopover")) != nullptr);
+    QWidget *popover = composer.findChild<QWidget *>(QStringLiteral("accessPopover"));
+    const QPixmap popoverShot = popover->grab();
+    QVERIFY(!popoverShot.isNull());
+    popoverShot.save(QStringLiteral("/tmp/opencode/composer-permissions.png"));
+
+    // The three named modes are offered; the fine-grained checkbox rows stay
+    // behind them so a custom mix is still reachable.
+    for (const char *id : {"read-only", "workspace-write", "danger-full-access"}) {
+      QVERIFY2(popover->findChild<QAbstractButton *>(
+                   QStringLiteral("accessPreset_") + QString::fromLatin1(id)) != nullptr, id);
+    }
+
+    QSignalSpy changed(&composer, &Composer::permissionsChanged);
+    auto *workspaceWrite = popover->findChild<QAbstractButton *>(
+        QStringLiteral("accessPreset_workspace-write"));
+    QVERIFY(workspaceWrite);
+    workspaceWrite->click();
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.first().at(0).toBool(), true);
+    QCOMPARE(changed.first().at(1).toBool(), true);
+    QCOMPARE(changed.first().at(2).toBool(), false);
+    // Choosing a mode closes the popover.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!composer.findChild<QWidget *>(QStringLiteral("accessPopover")));
+  }
 };
 
 QTEST_MAIN(TestComposer)

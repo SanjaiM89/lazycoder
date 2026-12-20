@@ -50,7 +50,23 @@ int main(int argc, char *argv[])
       return lazycoder::runMcpBridgeClient();
     }
   }
-    QApplication app(argc, argv);
+  // Whole-UI zoom: Qt fixes its global scale factor when the application
+  // starts, so the saved UI scale (Settings > Appearance, Ctrl+= / Ctrl+-)
+  // is exported here, before QApplication exists. It multiplies the screen's
+  // own device pixel ratio. An explicit QT_SCALE_FACTOR from the environment
+  // wins.
+  if (!qEnvironmentVariableIsSet("QT_SCALE_FACTOR")) {
+    // paths::settingsFile() resolves from these names; the app sets the same
+    // values again after construction.
+    QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
+    QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+    const lazycoder::AppSettings early =
+        lazycoder::AppSettings::load(lazycoder::paths::settingsFile());
+    if (early.uiScale != 100) {
+      qputenv("QT_SCALE_FACTOR", QByteArray::number(early.uiScale / 100.0, 'g', 4));
+    }
+  }
+  QApplication app(argc, argv);
   QApplication::setApplicationName(QStringLiteral("LazyCoder"));
   QApplication::setApplicationDisplayName(QStringLiteral("LazyCoder"));
   QApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));

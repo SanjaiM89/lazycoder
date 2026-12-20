@@ -13,6 +13,8 @@
 #include <QFileInfo>
 #include <QDesktopServices>
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QGuiApplication>
 #include <QMouseEvent>
 #include <QHBoxLayout>
@@ -21,9 +23,11 @@
 #include <QPainterPath>
 #include <QScrollBar>
 #include <QAbstractTextDocumentLayout>
+#include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextEdit>
+#include <QTextImageFormat>
 #include <QTimer>
 #include <QJsonDocument>
 #include <QSyntaxHighlighter>
@@ -248,13 +252,57 @@ protected:
     }
     const QString href = anchorAt(event->pos());
     if (!href.isEmpty()) {
-      QDesktopServices::openUrl(QUrl(href));
+      openHref(href);
       return;
+    }
+    // Inline images are not anchors: resolve the image char under the cursor.
+    const QTextCursor cursor = cursorForPosition(event->pos());
+    for (const int position : {cursor.position(), cursor.position() + 1}) {
+      QTextCursor probe = cursor;
+      probe.setPosition(position);
+      const QTextImageFormat image = probe.charFormat().toImageFormat();
+      if (image.isValid() && !image.name().isEmpty()) {
+        openTarget(image.name());
+        return;
+      }
     }
     QTextEdit::mousePressEvent(event);
   }
 
 private:
+  // Route local files and images to the thread's file opener (the app's
+  // viewer); web links keep going to the system browser.
+  void openHref(const QString &href)
+  {
+    if (href.startsWith(QLatin1Char('#'))) return;
+    const QUrl url(href);
+    if (url.scheme().isEmpty() || url.scheme() == QStringLiteral("file")) {
+      QString path = url.scheme() == QStringLiteral("file") ? url.toLocalFile() : href;
+      // "src/foo.cpp:12", "src/foo.cpp:12:4" and "src/foo.cpp#L12" name a line
+      // in the file, not a file called "foo.cpp:12".
+      static const QRegularExpression lineSuffix(QStringLiteral("(?::\\d+(?::\\d+)?|#L\\d+)$"));
+      path.remove(lineSuffix);
+      if (openTarget(path)) return;
+    }
+    QDesktopServices::openUrl(url);
+  }
+
+  bool openTarget(const QString &path)
+  {
+    if (path.isEmpty()) return false;
+    if (path.startsWith(QStringLiteral("http://")) || path.startsWith(QStringLiteral("https://"))
+        || path.startsWith(QStringLiteral("mailto:"))) {
+      QDesktopServices::openUrl(QUrl(path));
+      return true;
+    }
+    for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+      if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
+        emit threadView->fileOpenRequested(path);
+        return true;
+      }
+    }
+    return false;
+  }
   bool appendSuffix(const QString &suffix)
   {
     QTextDocument *doc = document();
@@ -1146,6 +1194,7 @@ public:
     subagentSessionId_ = isSwarmSpawnToolName(call.name)
                              ? call.extra.value(QStringLiteral("subagentSessionId")).toString()
                              : QString();
+    openPath_ = toolTargetPath(call);
 
     head_ = new QWidget(this);
     head_->installEventFilter(this);
@@ -1374,6 +1423,14 @@ protected:
     if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
       label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
     }
+    if (watched == head_ && event->type() == QEvent::MouseButtonDblClick && !openPath_.isEmpty()) {
+      for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+        if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
+          emit threadView->fileOpenRequested(openPath_);
+          return true;
+        }
+      }
+    }
     if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
       if (!subagentSessionId_.isEmpty()) {
         for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
@@ -1438,6 +1495,7 @@ private:
   QLabel *chevron_ = nullptr;
   QString labelFull_;
   QString subagentSessionId_;
+  QString openPath_;
   QWidget *diffSection_ = nullptr;
   ToolBodyView *diffBody_ = nullptr;
   QString diffBefore_;
@@ -2267,6 +2325,91 @@ private:
   QString labelFull_;
 };
 
+// A word-wrapped QLabel reports a roughly square size hint, so a short user
+// message wraps two lines early instead of using the width the bubble has.
+// Report the rich text's unwrapped width instead: the bubble's maximum width
+// caps long messages, and height-for-width wraps them at the width handed out.
+class BubbleLabel : public QLabel {
+public:
+  BubbleLabel(const QString &text, QWidget *parent) : QLabel(text, parent)
+  {
+    setTextFormat(Qt::RichText);
+    setWordWrap(true);
+  }
+
+  QSize sizeHint() const override
+  {
+    QTextDocument doc;
+    doc.setDefaultFont(font());
+    doc.setHtml(text());
+    const QMargins margins = contentsMargins();
+    const int ideal = qCeil(doc.idealWidth()) + margins.left() + margins.right();
+    return QSize(ideal, heightForWidth(ideal));
+  }
+};
+
+// A thumbnail that opens its target on a left click (and therefore on a
+// double click too: the first press already opens it).
+class ClickableLabel : public QLabel {
+public:
+  using QLabel::QLabel;
+  std::function<void()> onClick;
+
+protected:
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onClick) {
+      onClick();
+      return;
+    }
+    QLabel::mousePressEvent(event);
+  }
+};
+
+// ChipBox is click-through by default (stat pills sit inside buttons); an
+// attachment chip is its own click target.
+class ClickableChip : public ChipBox {
+public:
+  explicit ClickableChip(QWidget *parent = nullptr) : ChipBox(theme().bgSubtle, 6, parent)
+  {
+    setAttribute(Qt::WA_TransparentForMouseEvents, false);
+  }
+  std::function<void()> onClick;
+
+protected:
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onClick) {
+      onClick();
+      return;
+    }
+    ChipBox::mousePressEvent(event);
+  }
+};
+
+// Pasted attachments exist only as data URLs inside the session; opening one
+// needs a file, so drop the bytes in the temp dir once and reuse that path.
+QString materializeAttachment(const QByteArray &bytes, const QString &name)
+{
+  if (bytes.isEmpty()) return {};
+  const QString fileName = QFileInfo(name).fileName().isEmpty()
+      ? QStringLiteral("attachment") : QFileInfo(name).fileName();
+  const QString digest = QString::fromLatin1(
+      QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex().left(16));
+  const QString suffix = QFileInfo(fileName).suffix();
+  const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+                          .filePath(QStringLiteral("lazycoder-attachments"));
+  QDir().mkpath(dir);
+  const QString path = QDir(dir).filePath(
+      digest + (suffix.isEmpty() ? QString() : QLatin1Char('.') + suffix));
+  if (!QFileInfo::exists(path)) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return {};
+    file.write(bytes);
+  }
+  return path;
+}
+
 class UserBubble : public QWidget {
 public:
   explicit UserBubble(const Message &message, QWidget *parent = nullptr) : QWidget(parent), content_(message.content)
@@ -2300,9 +2443,7 @@ public:
       }
       display += escaped.mid(last);
     }
-    auto *label = new QLabel(display, box);
-    label->setTextFormat(Qt::RichText);
-    label->setWordWrap(true);
+    auto *label = new BubbleLabel(display, box);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     label->setFont(uiFont(13.5));
     QPalette palette;
@@ -2320,29 +2461,45 @@ public:
       for (const QJsonValue &value : message.attachments) {
         const QJsonObject attachment = value.toObject();
         const QString dataUrl = attachment.value(QStringLiteral("dataUrl")).toString();
+        const QString attachmentPath = attachment.value(QStringLiteral("path")).toString();
+        const QString attachmentName =
+            attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
         const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
         if (dataUrl.startsWith(QStringLiteral("data:")) && comma >= 0
             && dataUrl.mid(5, comma - 5).contains(QStringLiteral("image/"))) {
-          const QImage image =
-              loadImageScaledFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 240);
+          const QByteArray bytes = QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1());
+          const QImage image = loadImageScaledFromData(bytes, 240);
           if (image.isNull()) continue;
-          auto *thumb = new QLabel(row);
+          auto *thumb = new ClickableLabel(row);
           thumb->setPixmap(roundedPixmap(
               QPixmap::fromImage(image).scaled(240, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation), 10));
+          thumb->setCursor(Qt::PointingHandCursor);
+          thumb->setToolTip(attachmentName);
+          thumb->onClick = [this, attachmentPath, bytes, attachmentName] {
+            const QString target = attachmentPath.isEmpty()
+                ? materializeAttachment(bytes, attachmentName) : attachmentPath;
+            if (!target.isEmpty() && onOpenFile) onOpenFile(target);
+          };
           rowLayout->addWidget(thumb);
           any = true;
           continue;
         }
-        auto *chip = new ChipBox(theme().bgSubtle, 6, row);
+        auto *chip = new ClickableChip(row);
         auto *chipLayout = new QHBoxLayout(chip);
         chipLayout->setContentsMargins(7, 4, 7, 4);
         chipLayout->setSpacing(5);
         auto *icon = new QLabel(chip);
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
         icon->setPixmap(iconPixmap(QStringLiteral("file"), 12, theme().textSecondary, devicePixelRatioF()));
         chipLayout->addWidget(icon);
-        chipLayout->addWidget(makeTextLabel(
-            attachment.value(QStringLiteral("name")).toString(QStringLiteral("file")), 11,
-            theme().textSecondary, chip));
+        auto *nameLabel = makeTextLabel(attachmentName, 11, theme().textSecondary, chip);
+        nameLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+        chipLayout->addWidget(nameLabel);
+        if (!attachmentPath.isEmpty()) {
+          chip->setCursor(Qt::PointingHandCursor);
+          chip->setToolTip(attachmentPath);
+          chip->onClick = [this, attachmentPath] { if (onOpenFile) onOpenFile(attachmentPath); };
+        }
         rowLayout->addWidget(chip);
         any = true;
       }
@@ -2374,6 +2531,7 @@ public:
   }
 
   std::function<void(const QString &)> onCopy;
+  std::function<void(const QString &)> onOpenFile;
 
 protected:
   void enterEvent(QEnterEvent *) override { if (copyButton_) copyButton_->show(); }
@@ -2946,6 +3104,88 @@ private:
 };
 
 // ------------------------------------------------------------------ ThreadView
+namespace {
+
+// Invisible edge strip beside the conversation column (DeepSeek Harness
+// width handles): dragging grows or shrinks the column, a hover shows a slim
+// accent bar so the affordance is discoverable.
+class WidthHandle : public QWidget {
+public:
+  explicit WidthHandle(QWidget *parent) : QWidget(parent)
+  {
+    setCursor(Qt::SizeHorCursor);
+    setAttribute(Qt::WA_Hover);
+    setMouseTracking(true);
+  }
+
+  // One step of pointer travel (px, positive = right) per move event.
+  std::function<void(int step)> onDrag;
+  std::function<void()> onCommit;
+  std::function<void()> onReset; // double click: back to the adaptive width
+
+protected:
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() != Qt::LeftButton) return QWidget::mousePressEvent(event);
+    pressX_ = event->globalPosition().x();
+    lastX_ = pressX_;
+    dragging_ = true;
+    update();
+    event->accept();
+  }
+
+  void mouseMoveEvent(QMouseEvent *event) override
+  {
+    if (!dragging_) return;
+    const qreal x = event->globalPosition().x();
+    const int step = qRound(x - lastX_);
+    if (step == 0) return;
+    lastX_ = x;
+    if (onDrag) onDrag(step);
+  }
+
+  void mouseReleaseEvent(QMouseEvent *event) override
+  {
+    if (dragging_ && event->button() == Qt::LeftButton) {
+      dragging_ = false;
+      update();
+      if (onCommit) onCommit();
+    }
+    QWidget::mouseReleaseEvent(event);
+  }
+
+  void mouseDoubleClickEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onReset) {
+      onReset();
+      event->accept();
+      return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+  }
+
+  void enterEvent(QEnterEvent *) override { hovered_ = true; update(); }
+  void leaveEvent(QEvent *) override { hovered_ = false; update(); }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    if (!hovered_ && !dragging_) return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme().alpha(theme().primary, dragging_ ? 0.8 : 0.45));
+    painter.drawRoundedRect(QRectF(width() / 2.0 - 1.5, 10, 3, height() - 20), 1.5, 1.5);
+  }
+
+private:
+  bool dragging_ = false;
+  bool hovered_ = false;
+  qreal pressX_ = 0;
+  qreal lastX_ = 0;
+};
+
+} // namespace
+
 ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
 {
   auto *outer = new QVBoxLayout(this);
@@ -3006,6 +3246,38 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   jump->hide();
   connect(jump, &QAbstractButton::clicked, this, &ThreadView::scrollToBottom);
   jump_ = jump;
+
+  // Width handles beside the conversation column (hidden while the window is
+  // too narrow to leave a gutter). They sit above the scroll area and are
+  // positioned from the column geometry in updateContentWidth().
+  auto *left = new WidthHandle(this);
+  auto *right = new WidthHandle(this);
+  left->setObjectName(QStringLiteral("conversationWidthHandle"));
+  right->setObjectName(QStringLiteral("conversationWidthHandle"));
+  leftHandle_ = left;
+  rightHandle_ = right;
+  left->hide();
+  right->hide();
+  const auto wireHandle = [this](WidthHandle *handle, bool leftSide) {
+    handle->onDrag = [this, leftSide](int step) {
+      const int viewport = width();
+      const int base = widthPreference_ > 0 ? widthPreference_ : contentWidth_;
+      const int maxWidth = qMax(metrics::chatContentMin, viewport - metrics::chatEdgeBudget);
+      // The column is centred, so both edges move: one pointer pixel is two
+      // width pixels.
+      widthPreference_ = qBound(metrics::chatContentMin,
+                                base + (leftSide ? -step : step) * 2, maxWidth);
+      updateContentWidth();
+    };
+    handle->onCommit = [this] { emit contentWidthChanged(widthPreference_); };
+    handle->onReset = [this] {
+      widthPreference_ = 0;
+      updateContentWidth();
+      emit contentWidthChanged(0);
+    };
+  };
+  wireHandle(left, true);
+  wireHandle(right, false);
 }
 
 bool ThreadView::eventFilter(QObject *watched, QEvent *event)
@@ -3029,12 +3301,51 @@ bool ThreadView::eventFilter(QObject *watched, QEvent *event)
 void ThreadView::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
-  // .thread-inner is at most 820px and centred.
-  if (layout_) {
-    const int side = qMax(26, (width() - 820) / 2);
-    layout_->setContentsMargins(side, 22, side, 32);
-  }
+  updateContentWidth();
   if (jump_) jump_->move((width() - jump_->width()) / 2, height() - jump_->height() - 18);
+}
+
+void ThreadView::setContentWidthPreference(int width)
+{
+  widthPreference_ = qMax(0, width);
+  updateContentWidth();
+}
+
+void ThreadView::setWidthHandlesEnabled(bool enabled)
+{
+  handlesEnabled_ = enabled;
+  updateContentWidth();
+}
+
+// DeepSeek Harness conversation column: centred, adaptive by default and
+// overridden by the dragged preference. The scroll area keeps the full pane
+// width (scrollbar at the pane edge); only the inner column narrows.
+void ThreadView::updateContentWidth()
+{
+  if (!layout_) return;
+  // The scroll area fills this widget; its viewport lags one layout pass
+  // behind in resizeEvent, so measure the ThreadView itself.
+  const int viewport = width();
+  if (viewport <= 0) return;
+  contentWidth_ = qMin(metrics::chatContentWidth(viewport, widthPreference_),
+                       qMax(0, viewport - 32));
+  const int side = qMax(16, (viewport - contentWidth_) / 2);
+  layout_->setContentsMargins(side, 22, side, 32);
+  positionWidthHandles(side);
+}
+
+void ThreadView::positionWidthHandles(int side)
+{
+  if (!leftHandle_ || !rightHandle_) return;
+  const int handleWidth = 12;
+  const bool visible = handlesEnabled_ && side >= handleWidth + 8;
+  leftHandle_->setVisible(visible);
+  rightHandle_->setVisible(visible);
+  if (!visible) return;
+  leftHandle_->setGeometry(side - handleWidth - 4, 0, handleWidth, height());
+  rightHandle_->setGeometry(side + contentWidth_ + 4, 0, handleWidth, height());
+  leftHandle_->raise();
+  rightHandle_->raise();
 }
 
 void ThreadView::clearMessages()
@@ -3088,6 +3399,7 @@ void ThreadView::addUserMessage(const Message &message)
   }
   auto *bubble = new UserBubble(message, content_);
   bubble->onCopy = [this](const QString &text) { emit copyRequested(text); };
+  bubble->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
   auto *row = new QWidget(content_);
   auto *layout = new QHBoxLayout(row);
   layout->setContentsMargins(0, 0, 0, 0);

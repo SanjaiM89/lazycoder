@@ -1,4 +1,4 @@
-// Left navigation: floating dock + 220px sidebar with three views - tasks,
+// Left navigation: floating dock + 280px sidebar with three views - tasks,
 // project files and automations - plus the usage card and profile row.
 #pragma once
 
@@ -12,7 +12,9 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 class QLabel;
+class QLineEdit;
 class QPixmap;
+class QTimer;
 
 namespace lazycoder {
 
@@ -25,6 +27,9 @@ struct TaskSummary {
   bool pinned = false;
   bool running = false;
   QString parentId; // subagent parent task, empty for roots (sidebar tree nesting)
+  // Lower-cased haystack for the sidebar chat search: title plus recent
+  // message text, built by the owner (empty means title-only matches).
+  QString searchText;
 };
 
 struct AutomationSummary {
@@ -93,6 +98,10 @@ signals:
   void automationsRequested();
   void searchRequested();
   void projectSwitchRequested();
+  void projectAddRequested();
+  // Emitted when the inline chat search gains or loses text, so the owner
+  // only builds message-text haystacks while a search is actually active.
+  void taskSearchActiveChanged(bool active);
   void taskActivated(const QString &id);
   void taskMenuRequested(const QString &id, const QPoint &globalPosition);
   void projectNewRequested(const QString &root);
@@ -123,11 +132,18 @@ private:
   void rebuildAutomations();
   void populateFiles(QTreeWidgetItem *item, const QString &relative);
   void activateView(const QString &view);
+  void filterFiles(const QString &query);
+  QString taskQuery() const;
 
   QWidget *tasksPanel_ = nullptr;
   QWidget *filesPanel_ = nullptr;
   QWidget *automationsPanel_ = nullptr;
   QTreeWidget *fileTree_ = nullptr;
+  QLineEdit *taskSearch_ = nullptr;
+  QLineEdit *fileSearch_ = nullptr;
+  QLabel *tasksNoResults_ = nullptr;
+  QTimer *fileSearchTimer_ = nullptr;
+  bool fileSearchActive_ = false;
   QSet<QString> changedFiles_;
   QWidget *pinnedHead_ = nullptr;
   QLabel *filesTitle_ = nullptr;
@@ -145,7 +161,7 @@ private:
   QString workspace_;
   QString view_ = QStringLiteral("tasks");
   bool collapsed_ = false;
-  int targetWidth_ = 220;
+  int targetWidth_ = 280;
   bool resizing_ = false;
   qreal resizeStartX_ = 0;
   int resizeStartWidth_ = 0;

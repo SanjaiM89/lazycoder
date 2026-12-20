@@ -35,10 +35,14 @@ int countOverlappingWidgets(const QWidget &root)
   for (int i = 0; i < widgets.size(); ++i) {
     const QWidget *a = widgets[i];
     if (!a->isVisible() || a->width() <= 0 || a->height() <= 0) continue;
+    // Width handles are intentional overlays on the scroll area (the
+    // DeepSeek Harness drag affordance), not layout-managed rows.
+    if (a->objectName() == QStringLiteral("conversationWidthHandle")) continue;
     const QRect ra = QRect(a->mapToGlobal(QPoint(0, 0)), a->size());
     for (int j = i + 1; j < widgets.size(); ++j) {
       const QWidget *b = widgets[j];
       if (!b->isVisible() || b->width() <= 0 || b->height() <= 0) continue;
+      if (b->objectName() == QStringLiteral("conversationWidthHandle")) continue;
       if (a->isAncestorOf(b) || b->isAncestorOf(a)) continue;
       const QRect inter = ra.intersected(QRect(b->mapToGlobal(QPoint(0, 0)), b->size()));
       if (inter.width() > 8 && inter.height() > 4) ++overlaps;

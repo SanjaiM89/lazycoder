@@ -756,6 +756,17 @@ QString toolWorkLabel(const ToolCall &call)
   return running ? meta.doing : meta.did;
 }
 
+QString toolTargetPath(const ToolCall &call)
+{
+  switch (toolActionKind(call.name)) {
+    case ToolAction::Read:
+    case ToolAction::Edit:
+      return firstPresent(call.input, {"path", "filePath", "file_path", "file"});
+    default:
+      return {};
+  }
+}
+
 namespace {
 
 // T3 toolGroupActionCount for read/edit: distinct files, with file-less
