@@ -79,6 +79,9 @@ signals:
   void fileOpenRequested(const QString &path);
   // The column was dragged to a new width: persist the preference.
   void contentWidthChanged(int width);
+  // The resolved column width changed (resize, panel toggle or drag). The
+  // composer bars follow it; this one is not persisted.
+  void columnWidthChanged(int width);
 
 private:
   class AssistantMessage;

@@ -3327,11 +3327,13 @@ void ThreadView::updateContentWidth()
   // behind in resizeEvent, so measure the ThreadView itself.
   const int viewport = width();
   if (viewport <= 0) return;
+  const int previous = contentWidth_;
   contentWidth_ = qMin(metrics::chatContentWidth(viewport, widthPreference_),
                        qMax(0, viewport - 32));
   const int side = qMax(16, (viewport - contentWidth_) / 2);
   layout_->setContentsMargins(side, 22, side, 32);
   positionWidthHandles(side);
+  if (contentWidth_ != previous) emit columnWidthChanged(contentWidth_);
 }
 
 void ThreadView::positionWidthHandles(int side)
