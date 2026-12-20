@@ -1017,6 +1017,22 @@ bool CliApp::takeQueued(int index, QueuedMessage *out)
   return true;
 }
 
+QString CliApp::popQueuedForEditing()
+{
+  auto it = queues_.find(activeSessionId_);
+  if (it == queues_.end()) return {};
+  QStringList texts;
+  for (int i = it->size() - 1; i >= 0; --i) {
+    if (!it.value().at(i).attachments.isEmpty()) continue; // image would be lost
+    texts.prepend(it.value().at(i).content);
+    it.value().removeAt(i);
+  }
+  if (it->isEmpty()) queues_.erase(it);
+  if (texts.isEmpty()) return {};
+  emit stateChanged();
+  return texts.join(QStringLiteral("\n\n"));
+}
+
 bool CliApp::removeQueued(int index)
 {
   if (activeSessionId_.isEmpty()) return false;

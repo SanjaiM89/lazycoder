@@ -136,6 +136,10 @@ public:
   bool sendQueuedNow(int index);
   bool takeQueued(int index, QueuedMessage *out);
   bool removeQueued(int index);
+  // Claude Code parity: Up/Esc on an empty prompt pulls the queued messages
+  // back into the editor (they are removed from the queue). Attachments stay
+  // queued. Returns the joined text, empty when nothing was popped.
+  QString popQueuedForEditing();
 
   // Model routing (mirrors MainWindow::modelConfig/endpointApiKey).
   ModelConfig modelConfig() const;
