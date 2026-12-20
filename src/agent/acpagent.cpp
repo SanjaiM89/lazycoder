@@ -907,6 +907,8 @@ QJsonObject AcpAgent::createTerminal(const QJsonObject &params)
 
   Terminal &terminal = terminals_[terminalId];
   terminal.process = process;
+  terminal.command = args.isEmpty() ? command
+                                    : command + QLatin1Char(' ') + args.join(QLatin1Char(' '));
   terminal.limit = limit;
 
   const auto append = [this, terminalId](const QByteArray &bytes) {
@@ -1059,6 +1061,33 @@ void AcpAgent::releaseTerminal(const QString &terminalId)
     for (const auto &waiter : record.waiters) waiter(status);
   }
   if (record.killTimer) record.killTimer->deleteLater();
+}
+
+QVector<AcpAgent::DetachedTerminal> AcpAgent::detachLiveTerminals()
+{
+  QVector<DetachedTerminal> out;
+  for (auto it = terminals_.begin(); it != terminals_.end();) {
+    Terminal &terminal = it.value();
+    if (terminal.exited || !terminal.process || terminal.process->state() == QProcess::NotRunning) {
+      ++it;
+      continue;
+    }
+    // 模型回复已结束但终端仍在运行：移交给后台管理器，不能随 ACP 进程一起杀掉。
+    QObject::disconnect(terminal.process, nullptr, this, nullptr);
+    if (terminal.killTimer) {
+      terminal.killTimer->stop();
+      terminal.killTimer->deleteLater();
+      terminal.killTimer = nullptr;
+    }
+    terminal.waiters.clear();
+    DetachedTerminal detached;
+    detached.command = terminal.command.isEmpty() ? it.key() : terminal.command;
+    detached.process = terminal.process;
+    detached.output = terminal.output;
+    it = terminals_.erase(it);
+    out.append(detached);
+  }
+  return out;
 }
 
 void AcpAgent::abort()

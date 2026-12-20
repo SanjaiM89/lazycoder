@@ -1989,7 +1989,6 @@ public:
   ProjectSwitcher(const QStringList &projects, const QString &current, QWidget *parent)
       : QDialog(parent, Qt::Popup)
   {
-    setAttribute(Qt::WA_DeleteOnClose);
     setFixedSize(400, 430);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
@@ -2988,6 +2987,9 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::turnFinished, this, &MainWindow::onTurnFinished);
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
   connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &) { refreshSidebar(); });
+  connect(agent_, &AgentLoop::backgroundProcessesChanged, this, [this](const QString &sessionId) {
+    if (sessionId == activeSessionId_) refreshBackgroundBar();
+  });
   connect(agent_, &AgentLoop::systemNote, this, [this](const QString &sessionId, const QString &text) {
     if (sessionId == activeSessionId_) toast(text);
   });
@@ -8745,6 +8747,31 @@ void MainWindow::refreshBackgroundBar()
       entries.append(entry);
     }
   }
+  // ACP terminals still running after the model reply ended (ZCode background
+  // bash parity): listed here so they stay visible and can be stopped.
+  if (agent_ && !activeSessionId_.isEmpty()) {
+    const Session *session = store_->find(activeSessionId_);
+    for (const BackgroundProcessInfo &info : agent_->backgroundProcesses(activeSessionId_)) {
+      if (!info.running) continue;
+      BackgroundEntry entry;
+      entry.key = QStringLiteral("process:") + info.id;
+      entry.kind = QStringLiteral("process");
+      entry.processId = info.id;
+      entry.command = info.command;
+      entry.status = QStringLiteral("running");
+      if (session) {
+        for (const Message &message : session->messages) {
+          for (const ToolCall &tool : message.toolCalls) {
+            if (tool.input.value(QStringLiteral("command")).toString().trimmed()
+                == info.command.trimmed()) {
+              entry.toolId = tool.id;
+            }
+          }
+        }
+      }
+      entries.append(entry);
+    }
+  }
 
   // Prune dismissals for processes that no longer exist.
   {
@@ -8828,7 +8855,8 @@ void MainWindow::renderBackgroundBar(const QVector<BackgroundEntry> &visible)
   }
   for (const BackgroundEntry &entry : visible) {
     const bool liveKnown = backgroundAlive_.value(entry.key, {false, 0}).first;
-    const bool killable = entry.kind == QStringLiteral("terminal") || entry.pid > 0 || liveKnown;
+    const bool killable = entry.kind == QStringLiteral("terminal")
+        || entry.kind == QStringLiteral("process") || entry.pid > 0 || liveKnown;
     const QString label = entry.kind == QStringLiteral("terminal")
         ? QStringLiteral("Terminal")
         : entry.command;
@@ -8843,7 +8871,11 @@ void MainWindow::renderBackgroundBar(const QVector<BackgroundEntry> &visible)
     const QString key = entry.key;
     chip->onOpen = [this, key] { openBackground(key); };
     chip->onAction = [this, key, entry, killable] {
-      if (entry.kind == QStringLiteral("terminal")) {
+      if (entry.kind == QStringLiteral("process")) {
+        if (agent_) agent_->stopBackgroundProcess(entry.processId);
+        dismissedBackground_.insert(key);
+        refreshBackgroundBar();
+      } else if (entry.kind == QStringLiteral("terminal")) {
         stopBackgroundTerminal();
       } else if (killable) {
         stopBackgroundProcess(entry);

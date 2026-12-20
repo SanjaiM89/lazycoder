@@ -55,6 +55,14 @@ def main():
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif method == "session/prompt":
             sid = msg["params"]["sessionId"]
+            if os.environ.get("MOCK_ACP_BG_TERMINAL"):
+                # Leave a terminal running after the prompt settles (background
+                # bash parity): the host must keep it alive after the turn.
+                client_request("terminal/create", {
+                    "command": "/bin/sh",
+                    "args": ["-c", "echo bg-line; sleep 30"],
+                    "cwd": workspace,
+                })
             # fs/read_text_file round-trip
             read_result = client_request("fs/read_text_file", {"path": workspace + "/hello.txt"})
             assert read_result.get("content", "").startswith("hello"), read_result

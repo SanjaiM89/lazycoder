@@ -27,6 +27,7 @@ struct BackgroundProcessInfo {
   bool hasExitCode = false;
   qint64 startedAt = 0;
   QString tail; // retained output (tail-capped)
+  bool adopted = false; // an ACP agent terminal kept running after its turn
 };
 
 class BackgroundProcessManager : public QObject {
@@ -41,10 +42,17 @@ public:
   // Empty id + non-empty *error when the cap is reached or start fails.
   QString start(const QString &sessionId, const QString &command, const QString &workingDir,
                 QString *error);
+  // Takes ownership of a still-running QProcess (an ACP agent terminal whose
+  // model reply ended) so it survives the turn and stays visible in the UI.
+  QString adopt(const QString &sessionId, const QString &command, QProcess *process,
+                const QString &initialOutput);
   bool info(const QString &sessionId, const QString &id, BackgroundProcessInfo *out) const;
   QVector<BackgroundProcessInfo> list(const QString &sessionId) const;
   bool stop(const QString &id);
   void stopSession(const QString &sessionId);
+
+signals:
+  void processChanged(const QString &sessionId);
 
 private:
   struct Entry {
@@ -57,6 +65,7 @@ private:
     int exitCode = -1;
     bool hasExitCode = false;
     qint64 startedAt = 0;
+    bool adopted = false;
   };
 
   QString startImpl(const QString &sessionId, const QString &command, const QString &workingDir,
@@ -67,6 +76,7 @@ private:
   void stopSessionImpl(const QString &sessionId);
   void killGroup(Entry &entry, bool hard);
   void appendOutput(Entry &entry, const QString &chunk);
+  void wireProcess(const QString &id, QProcess *process);
   BackgroundProcessInfo toInfo(const Entry &entry) const;
 
   QHash<QString, Entry> entries_; // process id -> entry
