@@ -1335,6 +1335,89 @@ namespace {
 
 } // namespace
 
+// Antigravity-style collapsible Queued Messages card above the composer:
+// header with count badge + subtitle + chevron, and rows with [→] send now,
+// [✎] edit into composer, [✕] delete.
+QVector<CliLine> CliTui::renderQueuedMessagesLines(int width)
+{
+  QVector<Line> out;
+  queuedVisibleCount_ = 0;
+  const QVector<CliApp::QueuedMessage> items = app_->queuedMessages();
+  if (items.isEmpty() || width < 28) return out;
+
+  const QString borderSgr = sgrFor(ST_TERTIARY);
+  const QString countText = QStringLiteral(" %1 ").arg(items.size());
+  const QString title = QStringLiteral(" Queued Messages ");
+  const QString subtitle = app_->isCompacting()
+      ? QStringLiteral(" Waiting for compaction ")
+      : QStringLiteral(" Sends after agent finishes working ");
+  const QString chev = queueExpanded_ ? QStringLiteral(" ⌄ ") : QStringLiteral(" › ");
+
+  Line top;
+  top.append(Seg{QStringLiteral("╭"), borderSgr});
+  top.append(Seg{title, sgrFor(ST_BOLD)});
+  top.append(Seg{countText, sgrFor(ST_PRIMARY)});
+  int used = 1 + cliTextWidth(title) + cliTextWidth(countText);
+  const int chevW = cliTextWidth(chev);
+  if (used + cliTextWidth(subtitle) + chevW + 3 <= width) {
+    top.append(Seg{subtitle, sgrFor(ST_MUTED)});
+    used += cliTextWidth(subtitle);
+  }
+  const int fill = qMax(0, width - used - chevW - 1);
+  if (fill > 0) top.append(Seg{QString(fill, QChar(0x2500)), borderSgr});
+  top.append(Seg{chev, sgrFor(ST_TERTIARY)});
+  top.append(Seg{QStringLiteral("╮"), borderSgr});
+  out.append(top);
+
+  if (queueExpanded_) {
+    constexpr int kMaxRows = 4;
+    const int shown = qMin(kMaxRows, int(items.size()));
+    queuedVisibleCount_ = shown;
+    // Fixed right-side action controls: " →  ✎  ✕ " (width 11)
+    const QString actions = QStringLiteral(" →  ✎  ✕ ");
+    const int actW = cliTextWidth(actions);
+    const int maxTextW = qMax(4, width - 4 - actW);
+    for (int i = 0; i < shown; ++i) {
+      QString preview = items[i].content.simplified();
+      if (preview.isEmpty() && !items[i].attachments.isEmpty())
+        preview = QStringLiteral("[%1 attachment%2]")
+                      .arg(items[i].attachments.size())
+                      .arg(items[i].attachments.size() == 1 ? QString() : QStringLiteral("s"));
+      if (cliTextWidth(preview) > maxTextW) {
+        int cut = preview.size();
+        while (cut > 1 && cliTextWidth(preview.left(cut)) > maxTextW - 1) --cut;
+        preview = preview.left(cut) + QStringLiteral("…");
+      }
+      const int pad = qMax(0, maxTextW - cliTextWidth(preview));
+      Line row;
+      row.append(Seg{QStringLiteral("│ "), borderSgr});
+      row.append(Seg{preview, sgrFor(ST_TEXT)});
+      if (pad > 0) row.append(Seg{QString(pad, QLatin1Char(' ')), QString()});
+      row.append(Seg{QStringLiteral(" → "), sgrFor(ST_ACCENT)});
+      row.append(Seg{QStringLiteral(" ✎ "), sgrFor(ST_SECONDARY)});
+      row.append(Seg{QStringLiteral(" ✕ "), sgrFor(ST_DANGER)});
+      row.append(Seg{QStringLiteral(" │"), borderSgr});
+      out.append(row);
+    }
+    if (items.size() > shown) {
+      const QString more = QStringLiteral("+%1 more queued").arg(items.size() - shown);
+      const int pad = qMax(0, width - 4 - cliTextWidth(more));
+      Line moreLine;
+      moreLine.append(Seg{QStringLiteral("│ "), borderSgr});
+      moreLine.append(Seg{more, sgrFor(ST_MUTED)});
+      if (pad > 0) moreLine.append(Seg{QString(pad, QLatin1Char(' ')), QString()});
+      moreLine.append(Seg{QStringLiteral(" │"), borderSgr});
+      out.append(moreLine);
+    }
+  }
+
+  Line bot;
+  bot.append(Seg{QStringLiteral("╰") + QString(qMax(0, width - 2), QChar(0x2500)) + QStringLiteral("╯"),
+                 borderSgr});
+  out.append(bot);
+  return out;
+}
+
 QVector<CliLine> CliTui::renderSubagentStripLines(int width, qint64 now)
 {
   QVector<Line> out;
@@ -2000,12 +2083,17 @@ void CliTui::renderNow()
       overlay_ == Overlay::None ? renderSubagentStripLines(avail, now) : QVector<Line>();
   const int subagentRows = int(subagentLines.size());
 
+  // Queued Messages panel (above composer, right under subagent/pending).
+  const QVector<Line> queuedLines =
+      overlay_ == Overlay::None ? renderQueuedMessagesLines(mainBoxW) : QVector<Line>();
+  const int queuedRows = int(queuedLines.size());
+
   const int footerRows = 2;
   const bool compacting = overlay_ == Overlay::None && app_->isCompacting();
   const bool running = overlay_ == Overlay::None && (app_->isRunning() || compacting);
   const int spinnerRows = running ? 1 : 0;
   const int threadRows =
-      qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - subagentRows - spinnerRows);
+      qMax(1, rows - footerRows - composerRows - slashRows - pendingRows - subagentRows - queuedRows - spinnerRows);
 
   int pickerCursorCol = -1;
   QVector<Line> mainLines;
@@ -2101,6 +2189,18 @@ void CliTui::renderNow()
 
   // Pending panel (above composer)
   frame += pendingLines;
+
+  // Queued Messages panel (right above composer)
+  if (!queuedLines.isEmpty()) {
+    queuedTopRow_ = int(frame.size());
+    queuedRows_ = int(queuedLines.size());
+    queuedWidth_ = mainBoxW;
+    frame += queuedLines;
+  } else {
+    queuedTopRow_ = -1;
+    queuedRows_ = 0;
+    queuedWidth_ = 0;
+  }
 
   // Composer(s): rounded rectangle(s) aligned with the panes above - one when
   // the /btw split is closed, one under each pane when it is open.
@@ -2613,12 +2713,83 @@ void CliTui::handleKey(const KeyEvent &event)
       return;
     }
   }
+  // Mouse interactions on the Queued Messages card (collapse / send now / edit / delete).
+  if (event.kind == Kind::MousePress && event.button == 0 && overlay_ == Overlay::None
+      && queuedTopRow_ >= 0 && queuedRows_ > 0) {
+    const int row = event.y - 1;
+    if (row >= queuedTopRow_ && row < queuedTopRow_ + queuedRows_ && event.x <= queuedWidth_) {
+      if (row == queuedTopRow_) {
+        queueExpanded_ = !queueExpanded_;
+        dirty_ = true;
+        return;
+      }
+      const int idx = row - (queuedTopRow_ + 1);
+      if (queueExpanded_ && idx >= 0 && idx < queuedVisibleCount_) {
+        // Right action slots (1-based column x): " →  ✎  ✕  │"
+        // Rightmost border is at queuedWidth_, preceding 11 cols hold the 3 buttons.
+        const int rightEdge = queuedWidth_ - 2; // last cell before " │"
+        if (event.x >= rightEdge - 2 && event.x <= rightEdge) {
+          app_->removeQueued(idx);
+          toastUi(QStringLiteral("Removed queued message"), false);
+          dirty_ = true;
+          return;
+        }
+        if (event.x >= rightEdge - 5 && event.x < rightEdge - 2) {
+          CliApp::QueuedMessage item;
+          if (app_->takeQueued(idx, &item)) {
+            if (app_->btwOpen() && sideFocused_) focusComposer(false);
+            editor_ = item.content;
+            cursor_ = editor_.size();
+            editorScroll_ = -1;
+            toastUi(QStringLiteral("Editing queued message"), false);
+            dirty_ = true;
+          }
+          return;
+        }
+        if (event.x >= rightEdge - 8 && event.x < rightEdge - 5) {
+          app_->sendQueuedNow(idx);
+          dirty_ = true;
+          return;
+        }
+      }
+    }
+  }
   // Clicking a composer focuses it (the split has one under each pane).
   if (event.kind == Kind::MousePress && event.button == 0 && overlay_ == Overlay::None
       && composerTopRow_ >= 0) {
     const int row = event.y - 1;
     if (row >= composerTopRow_ && row < composerTopRow_ + composerRows_) {
       focusComposer(composerSideStart_ > 0 && event.x >= composerSideStart_);
+      return;
+    }
+  }
+  // Alt+Q toggles Queued Messages collapse; Alt+S sends first queued now; Alt+E edits it; Alt+X deletes it.
+  if (event.kind == Kind::Char && event.alt && overlay_ == Overlay::None && app_->queuedCount() > 0) {
+    const QString ch = event.text.toLower();
+    if (ch == QStringLiteral("q")) {
+      queueExpanded_ = !queueExpanded_;
+      dirty_ = true;
+      return;
+    }
+    if (ch == QStringLiteral("s")) {
+      app_->sendQueuedNow(0);
+      dirty_ = true;
+      return;
+    }
+    if (ch == QStringLiteral("e")) {
+      CliApp::QueuedMessage item;
+      if (app_->takeQueued(0, &item)) {
+        if (app_->btwOpen() && sideFocused_) focusComposer(false);
+        editor_ = item.content;
+        cursor_ = editor_.size();
+        editorScroll_ = -1;
+        dirty_ = true;
+      }
+      return;
+    }
+    if (ch == QStringLiteral("x")) {
+      app_->removeQueued(0);
+      dirty_ = true;
       return;
     }
   }

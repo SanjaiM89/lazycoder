@@ -10,6 +10,7 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -1882,13 +1883,49 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
   pop->show();
 }
 
-// thread.js renderChanges: Edited-N-files card with Undo/Review.
+// Antigravity-style collapsible files-changed card: compact summary header
+// ("N files changed  +A -D  >") with Review/Undo on the right; expands on
+// click into clean file rows that open each file's diff in the Review panel.
 struct ChangeSummary {
   QString path;
   bool reverted = false;
   int additions = 0;
   int deletions = 0;
 };
+
+struct FileGlyphInfo {
+  QString label;
+  QColor color;
+};
+
+FileGlyphInfo fileGlyphFor(const QString &path, const Theme &t)
+{
+  const QString ext = QFileInfo(path).suffix().toLower();
+  if (ext == QStringLiteral("cpp") || ext == QStringLiteral("cc") || ext == QStringLiteral("cxx")
+      || ext == QStringLiteral("hpp") || ext == QStringLiteral("hh"))
+    return {QStringLiteral("c++"), t.dark ? QColor(QStringLiteral("#7ea8d9")) : QColor(QStringLiteral("#3b6aa0"))};
+  if (ext == QStringLiteral("c") || ext == QStringLiteral("h"))
+    return {QStringLiteral("c"), t.dark ? QColor(QStringLiteral("#7ea8d9")) : QColor(QStringLiteral("#3b6aa0"))};
+  if (ext == QStringLiteral("ts") || ext == QStringLiteral("tsx"))
+    return {QStringLiteral("ts"), t.dark ? QColor(QStringLiteral("#7ba8d6")) : QColor(QStringLiteral("#356a9c"))};
+  if (ext == QStringLiteral("js") || ext == QStringLiteral("jsx") || ext == QStringLiteral("mjs")
+      || ext == QStringLiteral("cjs"))
+    return {QStringLiteral("js"), t.dark ? QColor(QStringLiteral("#d4b880")) : QColor(QStringLiteral("#9a773c"))};
+  if (ext == QStringLiteral("py"))
+    return {QStringLiteral("py"), t.dark ? QColor(QStringLiteral("#8eb8ab")) : QColor(QStringLiteral("#3f756d"))};
+  if (ext == QStringLiteral("rs"))
+    return {QStringLiteral("rs"), t.dark ? QColor(QStringLiteral("#cf9274")) : QColor(QStringLiteral("#a05a38"))};
+  if (ext == QStringLiteral("vue"))
+    return {QStringLiteral("vue"), t.success};
+  if (ext == QStringLiteral("json") || ext == QStringLiteral("yaml") || ext == QStringLiteral("yml")
+      || ext == QStringLiteral("toml"))
+    return {QStringLiteral("{}"), t.warning};
+  if (ext == QStringLiteral("md") || ext == QStringLiteral("txt"))
+    return {QStringLiteral("md"), t.textSecondary};
+  if (ext == QStringLiteral("css") || ext == QStringLiteral("scss") || ext == QStringLiteral("html"))
+    return {QStringLiteral("ui"), t.danger};
+  return {QString(), t.textTertiary};
+}
 
 class ChangesCardFinal : public QWidget {
 public:
@@ -1911,56 +1948,81 @@ public:
     }
 
     auto *head = new QWidget(this);
+    head->setFixedHeight(42);
+    head->setCursor(Qt::PointingHandCursor);
+    head->setAttribute(Qt::WA_Hover);
     auto *headLayout = new QHBoxLayout(head);
-    headLayout->setContentsMargins(10, 8, 8, 8);
-    headLayout->setSpacing(8);
-    headLayout->addWidget(new IconChip(QStringLiteral("file"), ChipTone::Primary, 28, head));
-    auto *titleHost = new QWidget(head);
-    auto *titleLayout = new QVBoxLayout(titleHost);
-    titleLayout->setContentsMargins(0, 0, 0, 0);
-    titleLayout->setSpacing(1);
-    titleLayout->addWidget(makeTextLabel(
-        QStringLiteral("Edited %1 file%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")),
-        13, theme().textPrimary, titleHost, QFont::DemiBold));
-    auto *statsHost = new QWidget(titleHost);
-    auto *statsLayout = new QHBoxLayout(statsHost);
-    statsLayout->setContentsMargins(0, 1, 0, 0);
-    statsLayout->setSpacing(6);
-    statsLayout->addWidget(makeStatChip(QStringLiteral("+%1").arg(additions), theme().success,
-                                        theme().alpha(theme().success, 0.14), statsHost));
-    statsLayout->addWidget(makeStatChip(QStringLiteral("\u2212%1").arg(deletions), theme().danger,
-                                        theme().alpha(theme().danger, 0.14), statsHost));
-    statsLayout->addStretch(1);
-    titleLayout->addWidget(statsHost);
-    headLayout->addWidget(titleHost);
-    headLayout->addStretch(1);
+    headLayout->setContentsMargins(12, 0, 8, 0);
+    headLayout->setSpacing(6);
+
+    const Theme &t = theme();
+    auto *summaryLabel = makeTextLabel(
+        QStringLiteral("%1 file%2 changed").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")),
+        12.5, t.textPrimary, head, QFont::Medium);
+    summaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    summaryLabel->setMinimumWidth(56);
+    headLayout->addWidget(summaryLabel, 1);
+
+    headLayout->addWidget(makeTextLabel(QStringLiteral("+%1").arg(additions), 11.5, t.success, head, QFont::Medium));
+    headLayout->addWidget(makeTextLabel(QStringLiteral("-%1").arg(deletions), 11.5, t.danger, head, QFont::Medium));
+
+    chevron_ = new QLabel(head);
+    chevron_->setFixedSize(14, 14);
+    chevron_->setAlignment(Qt::AlignCenter);
+    headLayout->addWidget(chevron_);
+
     if (count > 0) {
-      auto *undo = new MiniPillButton(MiniPillButton::Pill, QStringLiteral("Undo"), head);
+      auto *undo = new ReviewActionButton(QStringLiteral("undo"), QStringLiteral("Undo"), true, head);
+      undo->setToolTip(QStringLiteral("Revert these changes"));
       connect(undo, &QAbstractButton::clicked, this, [this] { if (onUndo) onUndo(); });
       headLayout->addWidget(undo);
     }
-    auto *review = new MiniPillButton(MiniPillButton::Pill, QStringLiteral("Review"), head);
+    auto *review = new ReviewActionButton(QStringLiteral("file-diff"), QStringLiteral("Review"), false, head);
+    review->setToolTip(QStringLiteral("Open diff review"));
     connect(review, &QAbstractButton::clicked, this, [this] {
       if (onReview) onReview(firstPath_);
     });
     headLayout->addWidget(review);
+
+    head->installEventFilter(this);
     layout->addWidget(head);
 
-    auto *rowsHost = new QWidget(this);
+    // Collapsible file list (collapsed by default like Antigravity).
+    bodyHost_ = new QWidget(this);
+    auto *bodyOuter = new QVBoxLayout(bodyHost_);
+    bodyOuter->setContentsMargins(0, 0, 0, 0);
+    bodyOuter->setSpacing(0);
+
+    auto *rowsHost = new QWidget(bodyHost_);
     auto *rowsLayout = new QVBoxLayout(rowsHost);
-    rowsLayout->setContentsMargins(0, 0, 0, 0);
+    rowsLayout->setContentsMargins(0, 4, 0, 4);
     rowsLayout->setSpacing(0);
-    bool first = true;
     for (const ChangeSummary &change : changes) {
       if (firstPath_.isEmpty()) firstPath_ = change.path;
-      auto *row = new ChangeRow(change, first, rowsHost);
+      auto *row = new ChangeRow(change, rowsHost);
       row->onClicked = [this](const QString &path) {
         if (onOpenChange) onOpenChange(path);
       };
       rowsLayout->addWidget(row);
-      first = false;
     }
-    layout->addWidget(rowsHost);
+
+    if (changes.size() > 8) {
+      auto *scroll = new QScrollArea(bodyHost_);
+      scroll->setWidgetResizable(true);
+      scroll->setFrameShape(QFrame::NoFrame);
+      scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+      scroll->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+      scroll->viewport()->setAutoFillBackground(false);
+      scroll->setWidget(rowsHost);
+      scroll->setFixedHeight(8 * 34 + 8);
+      bodyOuter->addWidget(scroll);
+    } else {
+      bodyOuter->addWidget(rowsHost);
+    }
+
+    bodyHost_->hide();
+    layout->addWidget(bodyHost_);
+    updateChevron();
   }
 
   std::function<void()> onUndo;
@@ -1968,45 +2030,153 @@ public:
   std::function<void(const QString &)> onOpenChange;
 
 protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (event->type() == QEvent::MouseButtonRelease) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      if (me->button() == Qt::LeftButton) {
+        toggleExpanded();
+        return true;
+      }
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme().border, 1));
-    painter.setBrush(theme().bgContainer);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    const Theme &t = theme();
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    if (expanded_) {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.drawLine(QPointF(1, 42), QPointF(width() - 1, 42));
+    }
   }
 
 private:
-  class ChangeRow : public QWidget {
+  void toggleExpanded()
+  {
+    expanded_ = !expanded_;
+    bodyHost_->setVisible(expanded_);
+    updateChevron();
+    updateGeometry();
+    update();
+  }
+
+  void updateChevron()
+  {
+    if (!chevron_) return;
+    chevron_->setPixmap(iconPixmap(
+        expanded_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+        12, theme().textTertiary, devicePixelRatioF()));
+  }
+
+  class ReviewActionButton : public QAbstractButton {
   public:
-    ChangeRow(const ChangeSummary &change, bool first, QWidget *parent) : QWidget(parent), path_(change.path)
+    ReviewActionButton(const QString &icon, const QString &label, bool ghost, QWidget *parent)
+        : QAbstractButton(parent), icon_(icon), label_(label), ghost_(ghost)
     {
       setCursor(Qt::PointingHandCursor);
       setAttribute(Qt::WA_Hover);
-      setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      setFixedHeight(26);
       repaintOnThemeChange(this);
+      const QFontMetrics fm(uiFont(11.5, QFont::Medium));
+      setFixedWidth(fm.horizontalAdvance(label_) + 34);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+      QPainter painter(this);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      const Theme &t = theme();
+      const bool hot = underMouse() || isDown();
+      if (ghost_) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(hot ? t.bgHover : Qt::transparent);
+      } else {
+        painter.setPen(QPen(hot ? t.borderStrong : t.borderSecondary, 1));
+        painter.setBrush(hot ? t.bgMuted : t.bgElevated);
+      }
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+      const QColor fg = hot ? t.textPrimary : (ghost_ ? t.textTertiary : t.textSecondary);
+      paintIcon(painter, icon_, QRectF(8, (height() - 13) / 2.0, 13, 13), fg, 1.5);
+      painter.setFont(uiFont(11.5, QFont::Medium));
+      painter.setPen(fg);
+      painter.drawText(QRectF(25, 0, width() - 31, height()), Qt::AlignVCenter | Qt::AlignLeft, label_);
+    }
+
+  private:
+    QString icon_;
+    QString label_;
+    bool ghost_ = false;
+  };
+
+  class ChangeRow : public QWidget {
+  public:
+    explicit ChangeRow(const ChangeSummary &change, QWidget *parent)
+        : QWidget(parent), path_(change.path)
+    {
+      setCursor(Qt::PointingHandCursor);
+      setAttribute(Qt::WA_Hover);
+      setFixedHeight(34);
+      setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      setToolTip(QStringLiteral("Open diff for ") + change.path);
+      repaintOnThemeChange(this);
+
       auto *layout = new QHBoxLayout(this);
-      layout->setContentsMargins(12, 7, 12, 7);
+      layout->setContentsMargins(14, 0, 14, 0);
       layout->setSpacing(8);
-      layout->addWidget(new IconChip(QStringLiteral("file"), ChipTone::Muted, 20, this));
-      auto *pathLabel = makeTextLabel(change.path, 11, theme().textSecondary, this);
-      pathLabel->setFont(codeFont(11));
-      pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      pathLabel->setToolTip(change.path);
-      layout->addWidget(pathLabel, 1);
+
+      const Theme &t = theme();
+      const FileGlyphInfo glyph = fileGlyphFor(change.path, t);
+      if (!glyph.label.isEmpty()) {
+        auto *ext = new QLabel(glyph.label, this);
+        ext->setFont(codeFont(10));
+        ext->setFixedWidth(24);
+        ext->setAlignment(Qt::AlignCenter);
+        QPalette ep;
+        ep.setColor(QPalette::WindowText, glyph.color);
+        ext->setPalette(ep);
+        layout->addWidget(ext);
+      } else {
+        auto *ico = new QLabel(this);
+        ico->setFixedSize(24, 16);
+        ico->setAlignment(Qt::AlignCenter);
+        ico->setPixmap(iconPixmap(QStringLiteral("file"), 13, t.textTertiary, devicePixelRatioF()));
+        layout->addWidget(ico);
+      }
+
+      const QFileInfo fi(change.path);
+      const QString baseName = fi.fileName().isEmpty() ? change.path : fi.fileName();
+      const QString dirPath = fi.path() == QStringLiteral(".") ? QString() : fi.path();
+
+      auto *baseLabel = makeTextLabel(baseName, 12, t.textPrimary, this, QFont::Medium);
+      baseLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+      layout->addWidget(baseLabel);
+
+      if (!dirPath.isEmpty()) {
+        auto *dirLabel = makeTextLabel(dirPath, 11.5, t.textMuted, this, QFont::Normal);
+        dirLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        dirLabel->setToolTip(change.path);
+        layout->addWidget(dirLabel, 1);
+      } else {
+        layout->addStretch(1);
+      }
+
       if (change.reverted) {
-        auto *badge = new ChipBox(theme().bgMuted, 4, this);
+        auto *badge = new ChipBox(t.bgMuted, 4, this);
         auto *badgeLayout = new QHBoxLayout(badge);
-        badgeLayout->setContentsMargins(5, 1, 5, 1);
-        badgeLayout->addWidget(makeTextLabel(QStringLiteral("reverted"), 9, theme().textTertiary, badge));
+        badgeLayout->setContentsMargins(6, 1, 6, 1);
+        badgeLayout->addWidget(makeTextLabel(QStringLiteral("reverted"), 9.5, t.textTertiary, badge));
         layout->addWidget(badge);
       }
-      layout->addWidget(makeStatChip(QStringLiteral("+%1").arg(change.additions), theme().success,
-                                     theme().alpha(theme().success, 0.14), this));
-      layout->addWidget(makeStatChip(QStringLiteral("-%1").arg(change.deletions), theme().danger,
-                                     theme().alpha(theme().danger, 0.14), this));
-      Q_UNUSED(first);
+
+      layout->addWidget(makeTextLabel(QStringLiteral("+%1").arg(change.additions), 11.5, t.success, this, QFont::Medium));
+      layout->addWidget(makeTextLabel(QStringLiteral("-%1").arg(change.deletions), 11.5, t.danger, this, QFont::Medium));
     }
 
     std::function<void(const QString &)> onClicked;
@@ -2014,15 +2184,11 @@ private:
   protected:
     void paintEvent(QPaintEvent *) override
     {
+      if (!underMouse()) return;
       QPainter painter(this);
-      painter.setRenderHint(QPainter::Antialiasing, true);
-      if (underMouse()) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(theme().bgHover);
-        painter.drawRect(rect());
-      }
-      painter.setPen(QPen(theme().borderTertiary, 1));
-      painter.drawLine(0, 0, width(), 0);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(theme().bgHover);
+      painter.drawRect(rect());
     }
 
     void mousePressEvent(QMouseEvent *event) override
@@ -2036,6 +2202,9 @@ private:
   };
 
   QString firstPath_;
+  QLabel *chevron_ = nullptr;
+  QWidget *bodyHost_ = nullptr;
+  bool expanded_ = false;
 };
 
 
@@ -2220,46 +2389,85 @@ private:
   TextActionButton *copyButton_ = nullptr;
 };
 
-// Actions under an assistant message (.msg-actions): labelled Copy/Retry
-// buttons shown on message hover.
+// Antigravity-style action bar beneath completed assistant messages:
+// Copy, Fork/Retry, Thumbs up, Thumbs down + subtle muted timestamp.
 class MessageFooter : public QWidget {
 public:
   explicit MessageFooter(QWidget *parent = nullptr) : QWidget(parent)
   {
-    setFixedHeight(24);
+    setFixedHeight(28);
+    repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setContentsMargins(0, 4, 0, 0);
     layout->setSpacing(2);
+
+    copy_ = new FooterIconButton(QStringLiteral("copy"), QStringLiteral("Copy response"), this);
+    copy_->hide();
+    connect(copy_, &QAbstractButton::clicked, this, [this] {
+      if (onCopy) onCopy();
+      copy_->setActive(true, theme().success, QStringLiteral("check"));
+      QTimer::singleShot(1400, copy_, [this] {
+        copy_->setActive(false, theme().textMuted, QStringLiteral("copy"));
+      });
+    });
+
+    fork_ = new FooterIconButton(QStringLiteral("git-fork"), QStringLiteral("Retry response"), this);
+    fork_->hide();
+    connect(fork_, &QAbstractButton::clicked, this, [this] { if (onRetry) onRetry(); });
+
+    thumbUp_ = new FooterIconButton(QStringLiteral("thumbs-up"), QStringLiteral("Good response"), this);
+    thumbUp_->hide();
+    connect(thumbUp_, &QAbstractButton::clicked, this, [this] {
+      vote_ = (vote_ == 1) ? 0 : 1;
+      syncVotes();
+    });
+
+    thumbDown_ = new FooterIconButton(QStringLiteral("thumbs-down"), QStringLiteral("Bad response"), this);
+    thumbDown_->hide();
+    connect(thumbDown_, &QAbstractButton::clicked, this, [this] {
+      vote_ = (vote_ == -1) ? 0 : -1;
+      syncVotes();
+    });
+
+    layout->addWidget(copy_);
+    layout->addWidget(fork_);
+    layout->addWidget(thumbUp_);
+    layout->addWidget(thumbDown_);
+
     label_ = new QLabel(this);
     label_->setFont(uiFont(10.5));
+    label_->setContentsMargins(6, 0, 0, 0);
     QPalette palette;
     palette.setColor(QPalette::WindowText, theme().textMuted);
     label_->setPalette(palette);
     layout->addWidget(label_);
     layout->addStretch(1);
-    copy_ = new TextActionButton(QStringLiteral("copy"), QStringLiteral("Copy"), this);
-    copy_->hide();
-    connect(copy_, &QAbstractButton::clicked, this, [this] { if (onCopy) onCopy(); });
-    retry_ = new TextActionButton(QStringLiteral("refresh"), QStringLiteral("Retry"), this);
-    retry_->hide();
-    connect(retry_, &QAbstractButton::clicked, this, [this] { if (onRetry) onRetry(); });
-    layout->addWidget(copy_);
-    layout->addWidget(retry_);
   }
 
   void setError(const QString &error)
   {
+    hasError_ = !error.isEmpty();
     label_->setText(error);
     QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().danger);
+    palette.setColor(QPalette::WindowText, hasError_ ? theme().danger : theme().textMuted);
     label_->setPalette(palette);
+    updateActions();
   }
+
+  void setTimestamp(qint64 epochMs)
+  {
+    if (hasError_ || epochMs <= 0) return;
+    timestampMs_ = epochMs;
+    refreshTimestamp();
+  }
+
   void setActions(bool copy, bool retry)
   {
     hasCopy_ = copy;
     hasRetry_ = retry;
     updateActions();
   }
+
   void setHovered(bool hovered)
   {
     hovered_ = hovered;
@@ -2270,19 +2478,96 @@ public:
   std::function<void()> onRetry;
 
 private:
+  class FooterIconButton : public QAbstractButton {
+  public:
+    FooterIconButton(const QString &icon, const QString &tip, QWidget *parent)
+        : QAbstractButton(parent), icon_(icon)
+    {
+      setFixedSize(24, 24);
+      setCursor(Qt::PointingHandCursor);
+      setAttribute(Qt::WA_Hover);
+      setToolTip(tip);
+      repaintOnThemeChange(this);
+    }
+
+    void setActive(bool active, const QColor &color = QColor(), const QString &iconOverride = QString())
+    {
+      active_ = active;
+      activeColor_ = color;
+      if (!iconOverride.isEmpty()) icon_ = iconOverride;
+      update();
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+      QPainter painter(this);
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      const Theme &t = theme();
+      const bool hot = underMouse() || isDown();
+      if (hot) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(rect(), 6, 6);
+      }
+      const QColor color = active_ && activeColor_.isValid()
+          ? activeColor_
+          : (hot ? t.textPrimary : t.textMuted);
+      paintIcon(painter, icon_, QRectF(5, 5, 14, 14), color, 1.5);
+    }
+
+  private:
+    QString icon_;
+    bool active_ = false;
+    QColor activeColor_;
+  };
+
+  void syncVotes()
+  {
+    thumbUp_->setActive(vote_ == 1, theme().accent);
+    thumbDown_->setActive(vote_ == -1, theme().danger);
+  }
+
+  void refreshTimestamp()
+  {
+    if (hasError_ || timestampMs_ <= 0) return;
+    const qint64 delta = qMax<qint64>(0, nowMs() - timestampMs_);
+    QString text;
+    if (delta < 60 * 1000LL) text = QStringLiteral("just now");
+    else if (delta < 60 * 60 * 1000LL) text = QStringLiteral("%1m ago").arg(delta / (60 * 1000LL));
+    else if (delta < 24 * 60 * 60 * 1000LL) text = QStringLiteral("%1h ago").arg(delta / (60 * 60 * 1000LL));
+    else {
+      const qint64 days = delta / (24 * 60 * 60 * 1000LL);
+      text = days < 30 ? QStringLiteral("%1d ago").arg(days)
+                       : QStringLiteral("%1mo ago").arg(qMax<qint64>(1, days / 30));
+    }
+    label_->setText(text);
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    label_->setPalette(palette);
+  }
+
   void updateActions()
   {
-    copy_->setVisible(hovered_ && hasCopy_);
-    retry_->setVisible(hovered_ && hasRetry_);
-    setVisible(label_->text().isEmpty() ? (hasCopy_ || hasRetry_) : true);
+    const bool showFeedback = hasCopy_ || hasRetry_;
+    copy_->setVisible(hasCopy_);
+    fork_->setVisible(hasRetry_);
+    thumbUp_->setVisible(showFeedback);
+    thumbDown_->setVisible(showFeedback);
+    setVisible(hasError_ || showFeedback);
   }
 
   QLabel *label_ = nullptr;
-  TextActionButton *copy_ = nullptr;
-  TextActionButton *retry_ = nullptr;
+  FooterIconButton *copy_ = nullptr;
+  FooterIconButton *fork_ = nullptr;
+  FooterIconButton *thumbUp_ = nullptr;
+  FooterIconButton *thumbDown_ = nullptr;
   bool hovered_ = false;
   bool hasCopy_ = false;
   bool hasRetry_ = false;
+  bool hasError_ = false;
+  int vote_ = 0; // -1 down, 0 none, +1 up
+  qint64 timestampMs_ = 0;
 };
 
 } // namespace
@@ -2478,6 +2763,7 @@ public:
       blocksLayout_->insertWidget(blocksLayout_->count() - 1, host);
     }
 
+    footer_->setTimestamp(message.createdAt > 0 ? message.createdAt : nowMs());
     footer_->setActions(!message.content.isEmpty(), true);
   }
 
@@ -2564,7 +2850,8 @@ public:
     body_->finalizeStreaming(); // exact full render after incremental streaming
     thinking_->setRunning(false);
     worked_->setElapsed(nowMs() - startedAt_);
-    footer_->setActions(!content_.isEmpty(), false);
+    footer_->setTimestamp(nowMs());
+    footer_->setActions(!content_.isEmpty(), true);
     // A round that produced nothing visible (e.g. marker-only goal reply)
     // must not leave a bare "Worked for Ns" stub behind.
     if (content_.trimmed().isEmpty() && tools_.isEmpty()) hide();
