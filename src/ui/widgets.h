@@ -14,6 +14,8 @@
 
 #include <functional>
 
+class QScreen;
+
 namespace lazycoder {
 
 namespace metrics {
@@ -39,6 +41,13 @@ constexpr int chatContentMax = 880;
 constexpr int chatContentExtra = 32;
 constexpr int chatEdgeBudget = 176;
 int chatContentWidth(int viewportWidth, int preference = 0);
+
+// Whole-UI zoom for the current screen. Qt already applies the system scale
+// factor, so this extra zoom only fits the interface to the logical screen
+// size: 100% on small laptops, up to 150% on large desktops. Width or height
+// <= 0 means "unknown" and resolves to 100%.
+int automaticUiScale(int logicalWidth, int logicalHeight);
+int automaticUiScaleForScreen(const QScreen *screen);
 } // namespace metrics
 
 const Theme &theme();

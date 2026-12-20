@@ -3490,22 +3490,29 @@ void MainWindow::buildUi()
   });
   // Ctrl+= / Ctrl+- / Ctrl+0: whole-UI zoom. Qt's global scale factor only
   // applies at startup, so the setting is saved for the next launch while the
-  // text zoom gives immediate feedback in this run.
+  // text zoom gives immediate feedback in this run. Steps start from what is
+  // on screen (the automatic scale when no manual zoom is chosen); Ctrl+0
+  // returns to automatic.
   const auto zoomKey = [this](const QString &sequence, int percentStep) {
     auto *shortcut = new QShortcut(QKeySequence(sequence), this);
     connect(shortcut, &QShortcut::activated, this, [this, percentStep] {
-      const int next = percentStep == 0 ? 100 : qBound(80, settings_.uiScale + percentStep, 200);
+      const int base = settings_.uiScale > 0
+          ? settings_.uiScale
+          : metrics::automaticUiScaleForScreen(QGuiApplication::primaryScreen());
+      const int next = percentStep == 0 ? 0 : qBound(80, base + percentStep, 200);
       uiZoom_ = percentStep == 0
           ? 1.0
           : qBound(0.5, uiZoom_ * (percentStep > 0 ? 1.1 : 1.0 / 1.1), 2.0);
       applyZoom();
+      const QString label = next == 0 ? QStringLiteral("UI scale automatic")
+                                      : QStringLiteral("UI scale %1%").arg(next);
       if (next == settings_.uiScale) {
-        toast(QStringLiteral("UI scale %1%").arg(next));
+        toast(label);
         return;
       }
       settings_.uiScale = next;
       saveSettings();
-      toast(QStringLiteral("UI scale %1% - restart LazyCoder to apply").arg(next));
+      toast(label + QStringLiteral(" - restart LazyCoder to apply"));
     });
   };
   zoomKey(QStringLiteral("Ctrl+="), 10);
@@ -8268,7 +8275,9 @@ void MainWindow::showSettingsTab(const QString &tab)
     saveSettings();
     applySettings();
     if (settings_.uiScale != previousScale) {
-      toast(QStringLiteral("UI scale %1% - restart LazyCoder to apply").arg(settings_.uiScale));
+      toast((settings_.uiScale == 0 ? QStringLiteral("UI scale automatic")
+                                    : QStringLiteral("UI scale %1%").arg(settings_.uiScale))
+            + QStringLiteral(" - restart LazyCoder to apply"));
     } else {
       toast(QStringLiteral("Settings saved"));
     }
@@ -8339,7 +8348,9 @@ void MainWindow::showSettings()
     saveSettings();
     applySettings();
     if (settings_.uiScale != previousScale) {
-      toast(QStringLiteral("UI scale %1% - restart LazyCoder to apply").arg(settings_.uiScale));
+      toast((settings_.uiScale == 0 ? QStringLiteral("UI scale automatic")
+                                    : QStringLiteral("UI scale %1%").arg(settings_.uiScale))
+            + QStringLiteral(" - restart LazyCoder to apply"));
     } else {
       toast(QStringLiteral("Settings saved"));
     }
