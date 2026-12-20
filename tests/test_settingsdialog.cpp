@@ -3,6 +3,7 @@
 #include "core/paths.h"
 
 #include "ui/authwindow.h"
+#include "ui/widgets.h"
 
 #include <QtTest>
 #include <QTemporaryDir>
@@ -39,11 +40,19 @@ private slots:
 
   void uiScaleStaysInRange()
   {
-    // Whole-UI zoom (QT_SCALE_FACTOR at startup): 80..200 percent.
+    // Whole-UI zoom (QT_SCALE_FACTOR at startup): 0 = automatic, else 80..200.
     AppSettings settings;
     settings.uiScale = 120;
     settings.sanitize();
     QCOMPARE(settings.uiScale, 120);
+
+    settings.uiScale = 0;
+    settings.sanitize();
+    QCOMPARE(settings.uiScale, 0); // automatic survives the clamp
+
+    settings.uiScale = -5;
+    settings.sanitize();
+    QCOMPARE(settings.uiScale, 0);
 
     settings.uiScale = 500;
     settings.sanitize();
@@ -52,6 +61,35 @@ private slots:
     settings.uiScale = 10;
     settings.sanitize();
     QCOMPARE(settings.uiScale, 80);
+  }
+
+  void automaticUiScaleFitsTheScreen()
+  {
+    // Logical pixels already include the system scale: the extra zoom only
+    // fits the interface to the screen size.
+    QCOMPARE(metrics::automaticUiScale(0, 0), 100);        // unknown screen
+    QCOMPARE(metrics::automaticUiScale(1280, 720), 100);   // small laptop
+    QCOMPARE(metrics::automaticUiScale(1858, 1016), 120);
+    QCOMPARE(metrics::automaticUiScale(1920, 1080), 120);
+    QCOMPARE(metrics::automaticUiScale(3840, 2160), 150);  // 4K: capped
+  }
+
+  void screenCacheRoundTrips()
+  {
+    // The automatic scale is resolved before QApplication exists, from the
+    // last seen screen stored in the settings file.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    AppSettings settings;
+    settings.uiScale = 0;
+    settings.screenLogicalWidth = 1858;
+    settings.screenLogicalHeight = 1016;
+    QVERIFY(settings.save(file));
+    const AppSettings loaded = AppSettings::load(file);
+    QCOMPARE(loaded.uiScale, 0);
+    QCOMPARE(loaded.screenLogicalWidth, 1858);
+    QCOMPARE(loaded.screenLogicalHeight, 1016);
   }
 
   void defaultHouseModelOnlyForNeverChosen()

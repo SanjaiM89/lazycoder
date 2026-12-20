@@ -144,6 +144,8 @@ AppSettings AppSettings::load(const QString &file)
   settings.previewPanelWidth = integer(raw, "previewPanelWidth", settings.previewPanelWidth);
   settings.conversationWidth = integer(raw, "conversationWidth", settings.conversationWidth);
   settings.uiScale = integer(raw, "uiScale", settings.uiScale);
+  settings.screenLogicalWidth = integer(raw, "screenLogicalWidth", settings.screenLogicalWidth);
+  settings.screenLogicalHeight = integer(raw, "screenLogicalHeight", settings.screenLogicalHeight);
   settings.dockerPanelHeight = integer(raw, "dockerPanelHeight", settings.dockerPanelHeight);
   settings.onboarded = boolean(raw, "onboarded", settings.onboarded);
   settings.signedIn = boolean(raw, "signedIn", settings.signedIn);
@@ -218,7 +220,10 @@ void AppSettings::sanitize()
   if (contextPanelWidth > 0) contextPanelWidth = qBound(300, contextPanelWidth, 1400);
   if (previewPanelWidth > 0) previewPanelWidth = qBound(260, previewPanelWidth, 1400);
   if (conversationWidth > 0) conversationWidth = qBound(640, conversationWidth, 4000);
-  uiScale = qBound(80, uiScale, 200);
+  // 0 means automatic (fit to the screen); anything else is a zoom percent.
+  uiScale = uiScale <= 0 ? 0 : qBound(80, uiScale, 200);
+  screenLogicalWidth = qBound(0, screenLogicalWidth, 20000);
+  screenLogicalHeight = qBound(0, screenLogicalHeight, 20000);
   dockerPanelHeight = qBound(160, dockerPanelHeight, 800);
   if (uiDensity != QStringLiteral("comfortable") && uiDensity != QStringLiteral("compact")) {
     uiDensity = QStringLiteral("comfortable");
@@ -394,6 +399,8 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("previewPanelWidth")] = previewPanelWidth;
   raw[QStringLiteral("conversationWidth")] = conversationWidth;
   raw[QStringLiteral("uiScale")] = uiScale;
+  raw[QStringLiteral("screenLogicalWidth")] = screenLogicalWidth;
+  raw[QStringLiteral("screenLogicalHeight")] = screenLogicalHeight;
   raw[QStringLiteral("dockerPanelHeight")] = dockerPanelHeight;
   raw[QStringLiteral("onboarded")] = onboarded;
   raw[QStringLiteral("signedIn")] = signedIn;
