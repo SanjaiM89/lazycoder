@@ -6538,7 +6538,23 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
                                     const QString &messageId)
 {
   auto it = live_.find(requestId);
-  if (it != live_.end()) it->messageId = messageId;
+  if (it == live_.end()) {
+    // Automatic goal rounds (and other loop-initiated turns) start inside
+    // AgentLoop, not through MainWindow::startTurn. Without a LiveStream
+    // entry every text/tool delta is ignored and the transcript only shows
+    // the blank thinking row until the turn finishes, so the turn looks
+    // stuck while the model is actually working.
+    LiveStream live;
+    live.sessionId = sessionId;
+    live.requestId = requestId;
+    live.messageId = messageId;
+    live.startedAt = nowMs();
+    live.running = true;
+    live_[requestId] = live;
+    requestSession_[requestId] = sessionId;
+  } else {
+    it->messageId = messageId;
+  }
   if (ThreadView *view = viewForSession(sessionId)) {
     // A replayed assistantStarted for the same request must not spawn a
     // second live bubble (the first would be orphaned with a running timer).
@@ -7270,8 +7286,10 @@ void MainWindow::editGoalPrompt()
     Goal goal = session->goal;
     goal.objective = objective.left(4000);
     store_->updateGoal(session->id, goal);
+    if (goal.phase == QStringLiteral("active")) agent_->setGoalArmed(session->id, true);
   } else {
     store_->setGoal(session->id, objective, settings_.maxGoalRounds);
+    agent_->setGoalArmed(session->id, true);
   }
   updateGoalBar();
   refreshSidebar();

@@ -538,6 +538,49 @@ private slots:
     QVERIFY(allAborted);
     QVERIFY(!loop.isRunning(id));
   }
+
+  void markerGoalInHumanTurnAutoContinues()
+  {
+    // A non-goal-tool engine declares a goal with a leading GOAL: line in a
+    // human turn. That goal must be armed so the loop sends the automatic
+    // continuation round instead of leaving phase=active with nothing running.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString scriptPath = dir.path() + QStringLiteral("/fake-cli.sh");
+    QFile script(scriptPath);
+    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    script.write("#!/bin/bash\n"
+                 "case \"$1\" in\n"
+                 "  *'<goal_round>'*) printf 'Finished the objective.\\nGOAL_COMPLETE\\n' ;;\n"
+                 "  *) printf 'GOAL: Ship the native build\\nStarted.\\n' ;;\n"
+                 "esac\n");
+    script.close();
+    QVERIFY(script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                  | QFileDevice::ExeOwner));
+
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("cli");
+    settings.cliEngineCommand = scriptPath + QStringLiteral(" {prompt}");
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-marker-goal");
+    request.content = QStringLiteral("rebuild the app");
+    QVERIFY(loop.start(request));
+
+    QTRY_VERIFY_WITH_TIMEOUT(store.find(id)->goal.phase == QStringLiteral("complete"), 8000);
+    const Session *session = store.find(id);
+    QCOMPARE(session->goal.objective, QStringLiteral("Ship the native build"));
+    QCOMPARE(session->goal.roundsStarted, 1);
+    bool sawContinuation = false;
+    for (const Message &message : session->messages) {
+      if (message.extra.value(QStringLiteral("goalRound")).toBool()) sawContinuation = true;
+    }
+    QVERIFY2(sawContinuation, "automatic continuation message should be stored");
+  }
 };
 
 QTEST_MAIN(TestAgentLoop)

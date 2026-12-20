@@ -4,6 +4,7 @@
 #include "ui/icons.h"
 #include "core/diff.h"
 #include "ui/markdown.h"
+#include "ui/threadview.h"
 #include "ui/widgets.h"
 
 #include <QDateTime>
@@ -30,6 +31,19 @@
 namespace lazycoder {
 
 namespace {
+
+// A row expanded by the reader must not keep the transcript pinned to the
+// bottom: the range change from the growing live panel would otherwise
+// scroll far past the row that was clicked (blank thread).
+void holdThreadScroll(QWidget *from)
+{
+  for (QWidget *ancestor = from->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+    if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
+      threadView->holdScrollPosition();
+      return;
+    }
+  }
+}
 
 struct ToolMeta {
   QString icon;
@@ -1142,23 +1156,28 @@ public:
     const bool follow = atBottom();
     // Streaming fast path (see MarkdownView): append-only growth inserts
     // the suffix; finalizeStreaming() forces the exact render at the end.
-    const bool incremental = !text_.isEmpty() && text.size() > text_.size() && text.startsWith(text_);
+    const bool incremental = !pendingRender_ && !text_.isEmpty()
+        && text.size() > text_.size() && text.startsWith(text_);
     const QString suffix = incremental ? text.mid(text_.size()) : QString();
     text_ = text;
+    // A row built while hidden (e.g. a completed step folded behind the
+    // work-group toggle) has a tiny fallback viewport width. Rendering there
+    // wraps the text into many lines and caches a huge fixed height (up to
+    // the 384px cap), which leaves a blank gap under the transcript once the
+    // row is revealed. Defer until the first real layout width arrives.
+    if (!isVisible() || viewport()->width() < 120) {
+      pendingRender_ = true;
+      return;
+    }
     if (incremental) {
       QTextCursor cursor(document());
       cursor.movePosition(QTextCursor::End);
       cursor.insertText(suffix);
+      renderedWidth_ = viewport()->width();
+      setFixedHeight(qMin(int(document()->size().height()) + 2, 384));
+      if (follow) followBottom();
     } else {
-      document()->setTextWidth(qMax(80, viewport()->width()));
-      MarkdownRenderer renderer(theme());
-      renderer.render(document(), text);
-    }
-    setFixedHeight(qMin(int(document()->size().height()) + 2, 384));
-    if (follow) {
-      QTimer::singleShot(0, this, [this] {
-        if (auto *bar = verticalScrollBar()) bar->setValue(bar->maximum());
-      });
+      renderNow();
     }
   }
 
@@ -1172,16 +1191,55 @@ public:
   }
 
 protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QTextEdit::showEvent(event);
+    if (!text_.isEmpty() && pendingRender_) {
+      QTimer::singleShot(0, this, [this] {
+        if (isVisible() && pendingRender_ && viewport()->width() >= 120) renderNow();
+      });
+    }
+  }
+
   void resizeEvent(QResizeEvent *event) override
   {
     QTextEdit::resizeEvent(event);
-    if (!text_.isEmpty() && qAbs(renderedWidth_ - viewport()->width()) > 16) {
-      renderedWidth_ = viewport()->width();
-      resizeTimer_.start(); // debounced; see ctor
+    if (text_.isEmpty()) return;
+    const int w = viewport()->width();
+    if (pendingRender_ || qAbs(renderedWidth_ - w) > 16) {
+      if (pendingRender_ || renderedWidth_ < 120) {
+        // First real layout: render now so the row reports its true height
+        // before the surrounding layout settles.
+        if (w >= 120) renderNow();
+        else pendingRender_ = true;
+      } else {
+        renderedWidth_ = w;
+        resizeTimer_.start(); // debounced; see ctor
+      }
     }
   }
 
 private:
+  void renderNow()
+  {
+    if (text_.isEmpty()) return;
+    const bool follow = atBottom();
+    document()->setTextWidth(qMax(80, viewport()->width()));
+    MarkdownRenderer renderer(theme());
+    renderer.render(document(), text_);
+    renderedWidth_ = viewport()->width();
+    pendingRender_ = false;
+    setFixedHeight(qMin(int(document()->size().height()) + 2, 384));
+    if (follow) followBottom();
+  }
+
+  void followBottom()
+  {
+    QTimer::singleShot(0, this, [this] {
+      if (auto *bar = verticalScrollBar()) bar->setValue(bar->maximum());
+    });
+  }
+
   bool atBottom() const
   {
     const auto *bar = verticalScrollBar();
@@ -1190,6 +1248,7 @@ private:
 
   QString text_;
   int renderedWidth_ = 0;
+  bool pendingRender_ = false;
   QTimer resizeTimer_;
 };
 
@@ -1249,6 +1308,7 @@ public:
     head_->setIcon(QStringLiteral("brain"));
     head_->setLabel(QStringLiteral("Thought"));
     head_->onClick = [this] {
+      holdThreadScroll(this);
       userSet_ = true;
       applyExpanded(!expanded_);
     };
@@ -1795,6 +1855,7 @@ protected:
   void toggle()
   {
     if (!hasBody_) return;
+    holdThreadScroll(this);
     expanded_ = !expanded_;
     head_->setExpanded(expanded_);
     if (expanded_) body_->setVisible(true);
@@ -2109,7 +2170,10 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     if (!completedKeys.isEmpty() && !toolsHead_) {
       auto *head = new WorkLogHeadWidget(stepsHost_);
       head->setChevronVisible(true);
-      head->onClick = [this] { setToolsOpen(!toolsOpen_); };
+      head->onClick = [this] {
+        holdThreadScroll(this);
+        setToolsOpen(!toolsOpen_);
+      };
       toolsHead_ = head;
     }
     if (toolsHead_) {
