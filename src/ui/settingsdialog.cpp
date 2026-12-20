@@ -34,6 +34,8 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -1164,11 +1166,15 @@ QWidget *SettingsDialog::buildGeneralPage()
   appearance->addRow(fieldLabel(QStringLiteral("Interface scale")), fontSizeHost);
 
   uiScale_ = new QComboBox(page);
+  // 0 = automatic: fit the interface to the screen (system scale included).
+  uiScale_->addItem(QStringLiteral("Automatic (%1%)")
+                        .arg(metrics::automaticUiScaleForScreen(QGuiApplication::primaryScreen())), 0);
   for (int percent = 80; percent <= 200; percent += 10) {
     uiScale_->addItem(QStringLiteral("%1%").arg(percent), percent);
   }
   uiScale_->setCurrentIndex(qMax(0, uiScale_->findData(draft_.uiScale)));
-  uiScale_->setToolTip(QStringLiteral("Zooms the whole interface (text, icons, spacing). Applies after restarting LazyCoder."));
+  uiScale_->setToolTip(QStringLiteral("Zooms the whole interface (text, icons, spacing). Automatic fits it "
+                                     "to your screen size and system scale. Applies after restarting LazyCoder."));
   styleField(uiScale_);
   appearance->addRow(fieldLabel(QStringLiteral("UI scale")), uiScale_);
 
