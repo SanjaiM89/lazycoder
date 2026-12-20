@@ -9,8 +9,15 @@
 #include "ui/composer.h"
 #include "ui/dockerpanel.h"
 #include "ui/previewpanel.h"
+#include "ui/widgets.h"
 
 #include <QDir>
+#include <QProcess>
+#include <QScreen>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 #include <QAbstractButton>
 
@@ -53,17 +60,24 @@ int main(int argc, char *argv[])
   // Whole-UI zoom: Qt fixes its global scale factor when the application
   // starts, so the saved UI scale (Settings > Appearance, Ctrl+= / Ctrl+-)
   // is exported here, before QApplication exists. It multiplies the screen's
-  // own device pixel ratio. An explicit QT_SCALE_FACTOR from the environment
-  // wins.
+  // own device pixel ratio. Automatic mode (0) fits the interface to the
+  // cached screen size; the real screen is checked again after startup.
+  // An explicit QT_SCALE_FACTOR from the environment wins.
+  const bool relaunchedForScale = qEnvironmentVariableIsSet("LAZYCODER_UI_SCALE_APPLIED");
+  const bool explicitScale = qEnvironmentVariableIsSet("QT_SCALE_FACTOR") && !relaunchedForScale;
+  // paths::settingsFile() resolves from these names; the app sets the same
+  // values again after construction.
+  QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
+  QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
+  const lazycoder::AppSettings early =
+      lazycoder::AppSettings::load(lazycoder::paths::settingsFile());
   if (!qEnvironmentVariableIsSet("QT_SCALE_FACTOR")) {
-    // paths::settingsFile() resolves from these names; the app sets the same
-    // values again after construction.
-    QCoreApplication::setApplicationName(QStringLiteral("LazyCoder"));
-    QCoreApplication::setOrganizationName(QStringLiteral("LazyCoder"));
-    const lazycoder::AppSettings early =
-        lazycoder::AppSettings::load(lazycoder::paths::settingsFile());
-    if (early.uiScale != 100) {
-      qputenv("QT_SCALE_FACTOR", QByteArray::number(early.uiScale / 100.0, 'g', 4));
+    const int scale = early.uiScale > 0
+        ? early.uiScale
+        : lazycoder::metrics::automaticUiScale(early.screenLogicalWidth,
+                                               early.screenLogicalHeight);
+    if (scale != 100) {
+      qputenv("QT_SCALE_FACTOR", QByteArray::number(scale / 100.0, 'g', 4));
     }
   }
   QApplication app(argc, argv);
@@ -75,6 +89,40 @@ int main(int argc, char *argv[])
   QApplication::setDesktopFileName(QStringLiteral("lazycoder"));
   QApplication::setWindowIcon(lazycoder::appIcon());
   QApplication::setFont(lazycoder::uiFont(13));
+  // Automatic UI scale: the real screen is only known once QApplication
+  // exists, while Qt fixes QT_SCALE_FACTOR at construction. If the cached
+  // screen was stale (first run, monitor or resolution change), relaunch once
+  // with the right factor; then remember the screen for the next start.
+  if (!explicitScale) {
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+      const QRect logical = screen->availableGeometry();
+      if (early.uiScale <= 0) {
+        const int wanted = lazycoder::metrics::automaticUiScale(logical.width(), logical.height());
+        const int applied = qEnvironmentVariableIsSet("QT_SCALE_FACTOR")
+            ? qRound(qEnvironmentVariable("QT_SCALE_FACTOR").toDouble() * 100.0)
+            : 100;
+        if (wanted != applied && !relaunchedForScale
+            && !qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT")) {
+          qputenv("LAZYCODER_UI_SCALE_APPLIED", "1");
+          qputenv("QT_SCALE_FACTOR", QByteArray::number(wanted / 100.0, 'g', 4));
+#ifdef Q_OS_UNIX
+          execv(QCoreApplication::applicationFilePath().toLocal8Bit().constData(), argv);
+#endif
+          QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                 QCoreApplication::arguments().mid(1), QDir::currentPath());
+          return 0;
+        }
+      }
+      qunsetenv("LAZYCODER_UI_SCALE_APPLIED");
+      if (early.screenLogicalWidth != logical.width()
+          || early.screenLogicalHeight != logical.height()) {
+        lazycoder::AppSettings updated = early;
+        updated.screenLogicalWidth = logical.width();
+        updated.screenLogicalHeight = logical.height();
+        updated.save(lazycoder::paths::settingsFile());
+      }
+    }
+  }
   // App-owned encrypted keychain: prompt for the master password when the
   // vault needs creating (first secret save) or unlocking (at startup).
   bool mandatoryVaultGate = false;
