@@ -749,13 +749,19 @@ void clickingAttachmentChipRequestsFileOpen()
     // DeepSeek Harness: clamp(680, 64% of the conversation area, 880), with
     // the dragged preference overriding within 176px of the edges.
     ThreadView view;
+    QSignalSpy columnSpy(&view, &ThreadView::columnWidthChanged);
     view.resize(1600, 800);
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
     QCOMPARE(view.contentWidth(), 880); // 64% of 1600 is 1024, capped
+    // The composer bars follow the resolved column: MainWindow relies on
+    // this signal after the thread receives its real size.
+    QVERIFY(!columnSpy.isEmpty());
+    QCOMPARE(columnSpy.last().first().toInt(), 880);
 
     view.resize(900, 800);
     QCOMPARE(view.contentWidth(), 680); // 64% of 900 is 576, floored
+    QCOMPARE(columnSpy.last().first().toInt(), 680);
 
     view.resize(1600, 800);
     view.setContentWidthPreference(1200);
