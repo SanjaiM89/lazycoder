@@ -106,10 +106,13 @@ public:
   QString proxyBypass;
   QString proxyUser;
 
-  // Shell (the Electron stylesheet uses --sidebar-width: 244px)
-  int sidebarWidth = 244;
+  // Shell (defaults to the 280px sidebar width of the DeepSeek Harness frame;
+  // the collapse rail is 56px there, the range is 264-420px)
+  int sidebarWidth = 280;
   int contextPanelWidth = 0; // 0 = automatic percentage width
   int previewPanelWidth = 0;
+  int conversationWidth = 0; // 0 = adaptive chat column; else dragged px (DeepSeek Harness width handles)
+  int uiScale = 120;         // whole-UI zoom percent, applied at startup (QT_SCALE_FACTOR)
   int dockerPanelHeight = 280;
   bool onboarded = false;
   bool signedIn = false;

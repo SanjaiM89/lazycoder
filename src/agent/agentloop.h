@@ -263,6 +263,10 @@ private:
   bool beginSummaryRound(const std::shared_ptr<Turn> &turn);
   void noteEngineActivity(const QString &requestId);
   void settleRunningTools(const std::shared_ptr<Turn> &turn);
+  // True while this turn is waiting on delegated work (foreground task child,
+  // wait_agents, swarm workers, background subagents): the engine watchdog
+  // must not treat the parent's silence as a stalled engine.
+  bool hasLiveChildWork(const std::shared_ptr<Turn> &turn) const;
   void onStreamFinished(const std::shared_ptr<Turn> &turn, const QString &reason);
   void executeNextTool(const std::shared_ptr<Turn> &turn);
   // Tool scheduler: preparation (gates/hooks) is sequential in model

@@ -34,6 +34,9 @@ namespace {
 // scroll that the row diff cannot detect.
 constexpr qint64 kFullRedrawMs = 30000;
 
+// T3 Code INLINE_AGENT_LIMIT: stacked subagent rows above the composer.
+constexpr int kInlineSubagentLimit = 3;
+
 enum Style {
   ST_DEFAULT = 0,
   ST_PRIMARY,
@@ -1418,6 +1421,15 @@ QVector<CliLine> CliTui::renderQueuedMessagesLines(int width)
   return out;
 }
 
+QVector<SubagentRow> CliTui::inlineSubagentRows() const
+{
+  QVector<SubagentRow> visible;
+  for (const SubagentRow &row : app_->activeSubagents()) {
+    if (row.active || row.state == QStringLiteral("failed")) visible.append(row);
+  }
+  return visible;
+}
+
 QVector<CliLine> CliTui::renderSubagentStripLines(int width, qint64 now)
 {
   QVector<Line> out;
@@ -1431,15 +1443,10 @@ QVector<CliLine> CliTui::renderSubagentStripLines(int width, qint64 now)
     out.append(banner);
     return out;
   }
-  const QVector<SubagentRow> all = app_->activeSubagents();
-  QVector<SubagentRow> visible;
-  for (const SubagentRow &row : all) {
-    if (row.active || row.state == QStringLiteral("failed")) visible.append(row);
-  }
+  const QVector<SubagentRow> visible = inlineSubagentRows();
   if (visible.isEmpty()) return out;
   // T3 Code INLINE_AGENT_LIMIT = 3 stacked rows in chat above the composer.
-  constexpr int kInlineLimit = 3;
-  const int showCount = qMin(kInlineLimit, int(visible.size()));
+  const int showCount = qMin(kInlineSubagentLimit, int(visible.size()));
   for (int i = 0; i < showCount; ++i) {
     const SubagentRow &row = visible.at(i);
     Line line;
@@ -2185,6 +2192,8 @@ void CliTui::renderNow()
   }
 
   // Subagent inline strip / child banner (above composer)
+  subagentTopRow_ = int(frame.size());
+  subagentStripRows_ = int(subagentLines.size());
   frame += subagentLines;
 
   // Pending panel (above composer)
@@ -2711,6 +2720,21 @@ void CliTui::handleKey(const KeyEvent &event)
     if (event.kind == Kind::MouseRelease && splitDrag_) {
       splitDrag_ = false;
       return;
+    }
+  }
+  // Clicking a row of the inline subagent strip opens that subagent's
+  // transcript (same as Enter in /agents); Esc there returns to the parent.
+  if (event.kind == Kind::MousePress && event.button == 0 && overlay_ == Overlay::None
+      && !app_->isViewingSubagent() && subagentTopRow_ >= 0 && subagentStripRows_ > 0) {
+    const int row = event.y - 1;
+    const QVector<SubagentRow> rows = inlineSubagentRows();
+    const int shown = qMin(kInlineSubagentLimit, int(rows.size()));
+    if (row >= subagentTopRow_ && row < subagentTopRow_ + shown) {
+      const SubagentRow &target = rows.at(row - subagentTopRow_);
+      if (!target.sessionId.isEmpty()) {
+        (void)app_->openSession(target.sessionId);
+        return;
+      }
     }
   }
   // Mouse interactions on the Queued Messages card (collapse / send now / edit / delete).

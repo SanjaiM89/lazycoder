@@ -96,6 +96,7 @@ private:
 
   void setWorkspace(const QString &root, bool persist = true);
   void openProject();
+  void addWorkspace();
   void showProjectSwitcher();
   void loadProjects();
   void saveProjects();
@@ -159,6 +160,7 @@ private:
   void toggleSwarmPanel();
   void showSwarmPanel();
   void applyPanelWidths();
+  void applyConversationWidths();
   int maxSidePanelWidth(bool includePreview) const;
   void toggleDarkTheme();
   void showShortcuts();
@@ -209,6 +211,9 @@ private:
   ToolResult previewTool(const QString &name, const QJsonObject &arguments);
   ToolResult previewToolOnUi(const QString &name, const QJsonObject &arguments);
   void openChangePath(const QString &path);
+  // Opens a path clicked in the transcript: workspace files go through the
+  // usual file opener, attachments outside the workspace open directly.
+  void openChatPath(const QString &path);
   void undoActiveChanges();
   void onToolFinished(const QString &requestId, const ToolCall &call);
   void onTurnFinished(const QString &sessionId, const QString &requestId);
@@ -252,6 +257,9 @@ private:
   QHash<QString, int> notifiedChangeCounts_;
   bool drainingEvicted_ = false;
   QStringList recentProjects_;
+  // Inline sidebar chat search is active: refreshSidebar builds message-text
+  // haystacks for TaskSummary::searchText only while true.
+  bool chatSearchActive_ = false;
   QJsonArray automations_;
   class QTimer *automationTimer_ = nullptr;
   class QTimer *updateTimer_ = nullptr;

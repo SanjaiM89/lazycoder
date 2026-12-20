@@ -10,6 +10,7 @@
 #include <QStack>
 
 #include <functional>
+#include <algorithm>
 
 namespace lazycoder {
 
@@ -262,6 +263,45 @@ QVector<QJsonObject> WorkspaceService::diffSince(const WorkspaceSnapshot &snapsh
     }
   }
   return changes;
+}
+
+QStringList WorkspaceService::searchFiles(const QString &query, int limit) const
+{
+  QStringList matches;
+  if (root_.isEmpty() || query.trimmed().isEmpty() || limit <= 0) return matches;
+  const QString needle = query.trimmed().toLower();
+  const bool byPath = needle.contains(QLatin1Char('/'));
+  const QString base = QDir::cleanPath(root_);
+  QStack<QString> pending;
+  pending.push(base);
+  while (!pending.isEmpty() && matches.size() < limit) {
+    const QDir dir(pending.pop());
+    const QFileInfoList entries =
+        dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                          QDir::DirsFirst | QDir::Name);
+    for (const QFileInfo &entry : entries) {
+      if (matches.size() >= limit) break;
+      const QString name = entry.fileName();
+      if (name == QStringLiteral(".git")) continue;
+      const QString rel = dir.relativeFilePath(entry.absoluteFilePath());
+      const QString haystack = (byPath ? rel : name).toLower();
+      if (haystack.contains(needle)) {
+        matches << rel + (entry.isDir() ? QStringLiteral("/") : QString());
+      }
+      if (entry.isDir() && !entry.isSymLink() && !skipDirs().contains(name)) {
+        pending.push(entry.absoluteFilePath());
+      }
+    }
+  }
+  // Breadth-first order is not guaranteed by the stack walk: sort shallow
+  // entries first (DSH's result order), then by path.
+  std::sort(matches.begin(), matches.end(), [](const QString &a, const QString &b) {
+    const int depthA = a.count(QLatin1Char('/'));
+    const int depthB = b.count(QLatin1Char('/'));
+    if (depthA != depthB) return depthA < depthB;
+    return a < b;
+  });
+  return matches.mid(0, limit);
 }
 
 } // namespace lazycoder
