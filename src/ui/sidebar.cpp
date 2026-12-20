@@ -53,10 +53,218 @@ QString compactRelativeTime(qint64 epochMs)
   return QStringLiteral("%1y").arg(qMax<qint64>(1, days / 365));
 }
 
-// Subtle vertical guide rail behind expanded project conversations.
-class ProjectChatsContainer : public QWidget {
+// Subtle macOS Finder-style two-tone vector folder icon harmonized with theme colors.
+void paintMacFolderIcon(QPainter &p, const QRectF &box, bool open, bool current)
+{
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+
+  const Theme &t = theme();
+  const bool dark = t.dark;
+
+  // Current project gets the Everforest sage accent; others get a calm slate-sage tone.
+  const QColor base = current
+      ? (dark ? t.accent : t.primary)
+      : (dark ? QColor(118, 134, 134) : QColor(132, 146, 144));
+  const QColor back = base.darker(dark ? 130 : 114);
+  const QColor frontTop = base.lighter(dark ? 110 : 107);
+  const QColor frontBot = base.darker(dark ? 112 : 108);
+
+  const qreal x = box.left();
+  const qreal y = box.top();
+  const qreal w = box.width();
+  const qreal h = box.height();
+
+  // Back plate with clean rounded Finder tab.
+  const qreal tabW = w * 0.42;
+  const qreal tabH = h * 0.22;
+  const qreal backTopY = y + h * 0.08;
+  const qreal bodyTopY = backTopY + tabH * 0.65;
+  const qreal botY = y + h * 0.92;
+  const qreal r = qMax<qreal>(1.5, w * 0.11);
+
+  QPainterPath backPath;
+  backPath.moveTo(x + r * 0.6, backTopY);
+  backPath.lineTo(x + tabW - r * 0.85, backTopY);
+  backPath.quadTo(x + tabW, backTopY, x + tabW + r * 0.65, bodyTopY);
+  backPath.lineTo(x + w - r, bodyTopY);
+  backPath.quadTo(x + w, bodyTopY, x + w, bodyTopY + r);
+  backPath.lineTo(x + w, botY - r);
+  backPath.quadTo(x + w, botY, x + w - r, botY);
+  backPath.lineTo(x + r, botY);
+  backPath.quadTo(x, botY, x, botY - r);
+  backPath.lineTo(x, backTopY + r * 0.6);
+  backPath.quadTo(x, backTopY, x + r * 0.6, backTopY);
+  backPath.closeSubpath();
+
+  p.setPen(Qt::NoPen);
+  p.setBrush(back);
+  p.drawPath(backPath);
+
+  // Subtle paper sheet peek when expanded.
+  if (open) {
+    QRectF sheet(x + w * 0.15, bodyTopY + h * 0.04, w * 0.70, h * 0.30);
+    p.setBrush(QColor(255, 255, 255, dark ? 145 : 225));
+    p.drawRoundedRect(sheet, r * 0.5, r * 0.5);
+  }
+
+  // Front flap (slightly lowered & flared when open).
+  const qreal frontTopY = open ? bodyTopY + h * 0.22 : bodyTopY + h * 0.12;
+  QPainterPath frontPath;
+  if (open) {
+    const qreal flare = w * 0.045;
+    frontPath.moveTo(x - flare + r, frontTopY);
+    frontPath.lineTo(x + w + flare - r, frontTopY);
+    frontPath.quadTo(x + w + flare, frontTopY, x + w + flare * 0.55, frontTopY + r);
+    frontPath.lineTo(x + w, botY - r);
+    frontPath.quadTo(x + w, botY, x + w - r, botY);
+    frontPath.lineTo(x + r, botY);
+    frontPath.quadTo(x, botY, x, botY - r);
+    frontPath.lineTo(x - flare * 0.55, frontTopY + r);
+    frontPath.quadTo(x - flare, frontTopY, x - flare + r, frontTopY);
+  } else {
+    frontPath.addRoundedRect(QRectF(x, frontTopY, w, botY - frontTopY), r, r);
+  }
+  frontPath.closeSubpath();
+
+  QLinearGradient frontGrad(0, frontTopY, 0, botY);
+  frontGrad.setColorAt(0.0, frontTop);
+  frontGrad.setColorAt(1.0, frontBot);
+  p.setBrush(frontGrad);
+  p.drawPath(frontPath);
+
+  // Faint soft top highlight edge (no thick white border).
+  p.setPen(QPen(QColor(255, 255, 255, dark ? 38 : 95), 0.7));
+  p.drawLine(QPointF(x + (open ? 0.0 : r * 0.8), frontTopY + 0.55),
+             QPointF(x + w - (open ? 0.0 : r * 0.8), frontTopY + 0.55));
+
+  p.restore();
+}
+
+class MacFolderIconWidget : public QWidget {
 public:
-  explicit ProjectChatsContainer(QWidget *parent = nullptr) : QWidget(parent)
+  MacFolderIconWidget(bool open, bool current, QWidget *parent = nullptr)
+      : QWidget(parent), open_(open), current_(current)
+  {
+    setFixedSize(16, 15);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    paintMacFolderIcon(p, QRectF(0.5, 1.0, width() - 1.0, height() - 2.0), open_, current_);
+  }
+
+private:
+  bool open_ = false;
+  bool current_ = false;
+};
+
+// Rounded Finder-style disclosure chevron widget.
+class DisclosureChevron : public QWidget {
+public:
+  explicit DisclosureChevron(bool open, bool active, QWidget *parent = nullptr)
+      : QWidget(parent), open_(open), active_(active)
+  {
+    setFixedSize(11, 12);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    p.translate(width() / 2.0, height() / 2.0);
+    if (open_) p.rotate(90.0);
+
+    QPainterPath chevron;
+    chevron.moveTo(-1.7, -3.2);
+    chevron.lineTo(1.7, 0.0);
+    chevron.lineTo(-1.7, 3.2);
+
+    QPen pen(active_ ? t.textSecondary : t.textMuted, 1.4, Qt::SolidLine,
+             Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(chevron);
+  }
+
+private:
+  bool open_ = false;
+  bool active_ = false;
+};
+
+// Quiet borderless item count on project folder headers (matches macOS Finder sidebar).
+class CountLabel : public QWidget {
+public:
+  explicit CountLabel(int count, bool current, QWidget *parent = nullptr)
+      : QWidget(parent), count_(count), current_(current)
+  {
+    setFixedHeight(18);
+    setFont(uiFont(10.5, QFont::Normal));
+    const int tw = QFontMetrics(font()).horizontalAdvance(QString::number(count_));
+    setFixedWidth(qMax(16, tw + 6));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    p.setFont(font());
+    p.setPen(current_ ? t.textSecondary : t.textMuted);
+    p.drawText(rect().adjusted(0, 0, -2, 0), Qt::AlignRight | Qt::AlignVCenter,
+               QString::number(count_));
+  }
+
+private:
+  int count_ = 0;
+  bool current_ = false;
+};
+
+// Subtle hover "+" button revealed when hovering a project folder header.
+class FolderPlusButton : public QAbstractButton {
+public:
+  explicit FolderPlusButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedSize(20, 20);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool hot = underMouse() || isDown();
+    if (hot) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(t.dark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 14));
+      p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0);
+    }
+    paintIcon(p, QStringLiteral("plus"), QRectF(4, 4, 12, 12),
+              hot ? t.textPrimary : t.textTertiary);
+  }
+};
+
+// Clean Finder-style folder group container: completely flat when collapsed,
+// barely-there borderless tinted surface only when expanded.
+class ProjectFolderCard : public QWidget {
+public:
+  explicit ProjectFolderCard(bool current, bool expanded, QWidget *parent = nullptr)
+      : QWidget(parent), current_(current), expanded_(expanded)
   {
     repaintOnThemeChange(this);
   }
@@ -64,10 +272,21 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    QPainter painter(this);
-    painter.setPen(QPen(theme().alpha(theme().border, 0.7), 1.0));
-    painter.drawLine(QPointF(12.5, 2.0), QPointF(12.5, height() - 6.0));
+    if (!expanded_) return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QColor wash = current_
+        ? t.alpha(t.accent, t.dark ? 0.05 : 0.06)
+        : (t.dark ? QColor(255, 255, 255, 7) : QColor(0, 0, 0, 6));
+    p.setPen(Qt::NoPen);
+    p.setBrush(wash);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5), 8.0, 8.0);
   }
+
+private:
+  bool current_ = false;
+  bool expanded_ = false;
 };
 
 class NavRow : public QAbstractButton {
@@ -164,14 +383,15 @@ public:
   explicit TaskRow(const TaskSummary &task, QWidget *parent = nullptr)
       : QAbstractButton(parent), task_(task)
   {
-    setFixedHeight(30);
+    setFixedHeight(29);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(task.title);
   }
   void setActive(bool active) { active_ = active; update(); }
-  // Tree nesting (reference-style): depth indents the row and draws
-  // elbow connectors; ancestors_[level] = that ancestor has a next
+  int depth() const { return depth_; }
+  // Tree nesting (Finder outline style): depth indents the row and draws
+  // rounded elbow connectors; ancestors_[level] = that ancestor has a next
   // sibling (its guide line continues below this row).
   void setTree(int depth, const QVector<bool> &ancestors, bool hasNextSibling, bool hasChildren)
   {
@@ -210,31 +430,45 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const bool dark = t.dark;
+    const QRectF pillRect = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
     if (active_) {
-      painter.setPen(QPen(t.alpha(t.borderStrong, 0.48), 1.0));
+      painter.setPen(Qt::NoPen);
       painter.setBrush(t.bgActive);
-      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0), 7, 7);
+      painter.drawRoundedRect(pillRect, 6.5, 6.5);
+      // Subtle sage accent bar on the leading edge of the active row.
+      painter.setBrush(t.alpha(t.accent, 0.85));
+      painter.drawRoundedRect(QRectF(pillRect.left() + 1.5, pillRect.center().y() - 6.0, 2.2, 12.0), 1.1, 1.1);
     } else if (underMouse()) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7, 7);
+      painter.drawRoundedRect(pillRect, 6.5, 6.5);
     }
-    const int indent = depth_ * 18;
+    const int indent = depth_ * 16;
     if (depth_ > 0) {
-      painter.setPen(QPen(t.alpha(t.borderStrong, 0.55), 1.0));
+      const QColor railColor = dark ? QColor(255, 255, 255, 36) : t.alpha(t.borderStrong, 0.65);
+      painter.setPen(QPen(railColor, 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      painter.setBrush(Qt::NoBrush);
       for (int lvl = 1; lvl < depth_; ++lvl) {
         if (lvl - 1 < ancestors_.size() && ancestors_[lvl - 1]) {
-          const qreal gx = 10.5 + (lvl - 1) * 18;
+          const qreal gx = 9.5 + (lvl - 1) * 16;
           painter.drawLine(QPointF(gx, 0), QPointF(gx, height()));
         }
       }
-      const qreal gx = 10.5 + (depth_ - 1) * 18;
+      const qreal gx = 9.5 + (depth_ - 1) * 16;
       const qreal midY = height() / 2.0;
-      painter.drawLine(QPointF(gx, 0), QPointF(gx, hasNextSibling_ ? height() : midY));
-      painter.drawLine(QPointF(gx, midY), QPointF(gx + 8, midY));
+      const qreal r = 4.5;
+      QPainterPath elbow;
+      elbow.moveTo(gx, 0);
+      elbow.lineTo(gx, qMax<qreal>(0.0, midY - r));
+      elbow.quadTo(gx, midY, gx + r, midY);
+      elbow.lineTo(gx + 7.5, midY);
+      painter.drawPath(elbow);
+      if (hasNextSibling_)
+        painter.drawLine(QPointF(gx, qMax<qreal>(0.0, midY - r)), QPointF(gx, height()));
     }
 
-    const qreal iconX = 8 + indent;
+    const qreal iconX = (active_ ? 9.5 : 8.0) + indent;
     const bool hot = underMouse() || active_;
     if (task_.pinned) {
       paintIcon(painter, QStringLiteral("pin"),
@@ -246,15 +480,15 @@ protected:
                 active_ ? t.accent : (hot ? t.textSecondary : t.textMuted));
     }
 
-    const qreal textLeft = iconX + 20;
+    const qreal textLeft = iconX + 19;
     const bool showTime = !task_.running && !hot;
     const bool showMenu = !task_.running && hot;
     const QString timeStr = showTime ? compactRelativeTime(task_.updatedAt) : QString();
     const QFont timeFont = uiFont(10, QFont::Normal);
     const int timeW = showTime ? QFontMetrics(timeFont).horizontalAdvance(timeStr) : 0;
     // Guarantee clean horizontal gap between elided title and right-side slot.
-    const qreal rightReserve = showTime ? (timeW + 18) : (showMenu || task_.running ? 28 : 10);
-    const QFont titleFont = uiFont(12, (active_ || hasChildren_) ? QFont::Medium : QFont::Normal);
+    const qreal rightReserve = showTime ? (timeW + 16) : (showMenu || task_.running ? 26 : 9);
+    const QFont titleFont = uiFont(11.8, (active_ || hasChildren_) ? QFont::Medium : QFont::Normal);
     const QColor titleColor = active_ ? t.textPrimary : (hot ? t.textPrimary : t.textSecondary);
     paintText(painter, QRectF(textLeft, 0, qMax(16.0, width() - textLeft - rightReserve), height()),
               task_.title, titleFont, titleColor);
@@ -262,7 +496,7 @@ protected:
     if (showTime) {
       painter.setFont(timeFont);
       painter.setPen(t.textMuted);
-      painter.drawText(QRectF(width() - timeW - 10, 0, timeW + 2, height()),
+      painter.drawText(QRectF(width() - timeW - 9, 0, timeW + 2, height()),
                        Qt::AlignRight | Qt::AlignVCenter, timeStr);
     }
 
@@ -271,13 +505,13 @@ protected:
       const qreal pulse = uiAnimationsEnabled() ? 0.5 + 0.5 * std::sin(angle_ * 3.14159265 / 180.0) : 0.5;
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.alpha(t.accent, 0.25 + 0.25 * pulse));
-      painter.drawEllipse(QPointF(width() - 15, height() / 2.0), 5.5, 5.5);
+      painter.drawEllipse(QPointF(width() - 14, height() / 2.0), 5.5, 5.5);
       painter.setBrush(t.accent);
       const qreal r = 2.8 + 0.5 * pulse;
-      painter.drawEllipse(QPointF(width() - 15, height() / 2.0), r, r);
+      painter.drawEllipse(QPointF(width() - 14, height() / 2.0), r, r);
     } else if (showMenu) {
       paintIcon(painter, QStringLiteral("more"),
-                QRectF(width() - 23, (height() - 14) / 2.0, 14, 14),
+                QRectF(width() - 22, (height() - 14) / 2.0, 14, 14),
                 active_ ? t.textSecondary : t.textMuted);
     }
   }
@@ -335,6 +569,61 @@ private:
 };
 
 
+// macOS Finder-style curved tree connectors behind expanded chats inside a project folder.
+class ProjectChatsContainer : public QWidget {
+public:
+  explicit ProjectChatsContainer(bool current, QWidget *parent = nullptr)
+      : QWidget(parent), current_(current)
+  {
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool dark = t.dark;
+
+    // Collect top-level chat rows (depth == 0) to draw smooth curved Finder L-connectors.
+    QVector<qreal> branchYs;
+    const auto rows = findChildren<TaskRow *>(Qt::FindDirectChildrenOnly);
+    for (TaskRow *row : rows) {
+      if (row->depth() == 0)
+        branchYs.append(row->geometry().center().y() + 0.5);
+    }
+    if (branchYs.isEmpty()) return;
+
+    std::sort(branchYs.begin(), branchYs.end());
+    const qreal trunkX = 12.5;
+    const qreal endX = 19.5;
+    const qreal curveR = 4.5;
+    const QColor railColor = current_
+        ? t.alpha(t.accent, dark ? 0.30 : 0.36)
+        : (dark ? QColor(255, 255, 255, 26) : t.alpha(t.borderStrong, 0.55));
+
+    p.setPen(QPen(railColor, 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+
+    // Continuous vertical trunk down to the last top-level row's curve start.
+    const qreal lastY = branchYs.last();
+    if (lastY - curveR > 2.0)
+      p.drawLine(QPointF(trunkX, 2.0), QPointF(trunkX, lastY - curveR));
+
+    for (qreal midY : branchYs) {
+      QPainterPath curve;
+      curve.moveTo(trunkX, qMax<qreal>(2.0, midY - curveR));
+      curve.quadTo(trunkX, midY, trunkX + curveR, midY);
+      curve.lineTo(endX, midY);
+      p.drawPath(curve);
+    }
+  }
+
+private:
+  bool current_ = false;
+};
+
 // Middle-eliding item delegate for the file tree (full name via tooltip).
 class ElideMiddleDelegate : public QStyledItemDelegate {
 public:
@@ -348,52 +637,44 @@ protected:
   }
 };
 
-// .project-head: caret + folder + name + pill count badge (swaps to "+" on hover).
+// Clean macOS Finder-style project folder header: chevron + folder + name + quiet count (swaps to "+" on hover).
 class GroupHead : public QWidget {
 public:
   GroupHead(const QString &root, const QString &name, int count, bool collapsed, bool current,
             QWidget *parent = nullptr)
       : QWidget(parent)
   {
-    setFixedHeight(28);
+    setFixedHeight(30);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     repaintOnThemeChange(this);
+
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 0, 6, 0);
+    layout->setContentsMargins(7, 0, 6, 0);
     layout->setSpacing(6);
-    auto *caret = new QLabel(this);
-    caret->setPixmap(iconPixmap(collapsed ? QStringLiteral("chevron-right") : QStringLiteral("chevron-down"),
-                                10, theme().textMuted, devicePixelRatioF()));
-    caret->setFixedSize(11, 11);
+
+    auto *caret = new DisclosureChevron(!collapsed, current, this);
     layout->addWidget(caret);
-    auto *folder = new QLabel(this);
-    folder->setPixmap(iconPixmap(collapsed ? QStringLiteral("folder") : QStringLiteral("folder-open"),
-                                 13, current ? theme().accent : theme().textTertiary, devicePixelRatioF()));
-    folder->setFixedSize(13, 13);
+
+    auto *folder = new MacFolderIconWidget(!collapsed, current, this);
     layout->addWidget(folder);
+
     auto *nameLabel = new QLabel(name, this);
     nameLabel->setFont(uiFont(12, current ? QFont::DemiBold : QFont::Medium));
-    QPalette namePalette;
-    namePalette.setColor(QPalette::WindowText, current ? theme().textPrimary : theme().textSecondary);
-    nameLabel->setPalette(namePalette);
+    const auto syncNameColor = [nameLabel, current] {
+      QPalette namePalette;
+      namePalette.setColor(QPalette::WindowText, current ? theme().textPrimary : theme().textSecondary);
+      nameLabel->setPalette(namePalette);
+    };
+    syncNameColor();
+    QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, nameLabel, syncNameColor);
     nameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(nameLabel, 1);
 
-    countBadge_ = new QLabel(QString::number(count), this);
-    countBadge_->setFont(uiFont(9.5, QFont::Medium));
-    countBadge_->setAlignment(Qt::AlignCenter);
-    countBadge_->setFixedHeight(17);
-    countBadge_->setMinimumWidth(19);
-    const Theme &t = theme();
-    countBadge_->setStyleSheet(
-        QStringLiteral("background: %1; color: %2; border-radius: 8px; padding: 0 5px;")
-            .arg(t.bgMuted.name(), t.textTertiary.name()));
+    countBadge_ = new CountLabel(count, current, this);
     layout->addWidget(countBadge_);
 
-    plusButton_ = new IconButton(QStringLiteral("plus"), 12, this);
-    plusButton_->setFixedSize(20, 20);
-    plusButton_->setRadius(5);
+    plusButton_ = new FolderPlusButton(this);
     plusButton_->setToolTip(QStringLiteral("New chat in ") + name);
     plusButton_->hide();
     connect(plusButton_, &QAbstractButton::clicked, this, [this, root] {
@@ -411,22 +692,25 @@ protected:
   void paintEvent(QPaintEvent *) override
   {
     if (!underMouse()) return;
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(theme().bgHover);
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7, 7);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    p.setPen(Qt::NoPen);
+    p.setBrush(t.bgHover);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7.0, 7.0);
   }
 
   void enterEvent(QEnterEvent *) override
   {
     if (countBadge_) countBadge_->hide();
     if (plusButton_) plusButton_->show();
+    update();
   }
   void leaveEvent(QEvent *) override
   {
     if (plusButton_) plusButton_->hide();
     if (countBadge_) countBadge_->show();
+    update();
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -441,8 +725,8 @@ protected:
   }
 
 private:
-  QLabel *countBadge_ = nullptr;
-  IconButton *plusButton_ = nullptr;
+  CountLabel *countBadge_ = nullptr;
+  FolderPlusButton *plusButton_ = nullptr;
 };
 
 QString scheduleLabel(const QString &schedule)
@@ -589,7 +873,7 @@ QPushButton *makeSectionAction(const QString &text, QWidget *parent)
     const QColor hov = t.bgHover;
     button->setStyleSheet(
         QStringLiteral("QPushButton { border: none; background: transparent; color: %1;"
-                       "  padding: 0 7px; border-radius: 5px; }"
+                       "  padding: 0 7px; border-radius: 6px; }"
                        "QPushButton:hover { background: rgba(%2,%3,%4,%5); color: %6; }")
             .arg(t.textTertiary.name())
             .arg(hov.red()).arg(hov.green()).arg(hov.blue()).arg(hov.alpha())
@@ -849,8 +1133,8 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
 
   auto *taskHost = new QWidget(tasksPanel_);
   auto *taskLayout = new QVBoxLayout(taskHost);
-  taskLayout->setContentsMargins(0, 0, 0, 0);
-  taskLayout->setSpacing(1);
+  taskLayout->setContentsMargins(0, 2, 0, 2);
+  taskLayout->setSpacing(2);
   taskHost->setObjectName(QStringLiteral("taskHost"));
   tasksLayout->addWidget(taskHost);
 
@@ -1204,59 +1488,70 @@ void Sidebar::rebuildTasks()
   for (const QString &root : groupOrder) {
     const QVector<TaskSummary> &sessions = groups[root];
     const int visibleCount = qMin(int(sessions.size()), limit);
-    const bool collapsed = collapsedProjects_.contains(root);
+    const bool collapsed = !expandedProjects_.contains(root);
+    const bool isCurrent = !root.isEmpty() && root == workspace_;
+    const bool showChildren = !collapsed && visibleCount > 0;
+
+    auto *card = new ProjectFolderCard(isCurrent, showChildren, taskHost);
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(0, 0, 0, 0);
+    cardLayout->setSpacing(0);
+
     auto *head = new GroupHead(root, root.isEmpty() ? QStringLiteral("No project")
                                                      : QFileInfo(root).fileName(),
-                               sessions.size(), collapsed, !root.isEmpty() && root == workspace_, taskHost);
+                               sessions.size(), collapsed, isCurrent, card);
     head->onToggle = [this, root] {
-      if (collapsedProjects_.contains(root)) collapsedProjects_.remove(root);
-      else collapsedProjects_.insert(root);
+      if (expandedProjects_.contains(root)) expandedProjects_.remove(root);
+      else expandedProjects_.insert(root);
       rebuildTasks();
     };
     head->onNew = [this](const QString &newRoot) { emit projectNewRequested(newRoot); };
     head->onMenu = [this, root](const QPoint &position) { emit projectMenuRequested(root, position); };
-    taskLayout->addWidget(head);
-    if (collapsed) continue;
-    auto *chatsHost = new ProjectChatsContainer(taskHost);
-    auto *chatsLayout = new QVBoxLayout(chatsHost);
-    chatsLayout->setContentsMargins(18, 2, 0, 6);
-    chatsLayout->setSpacing(2);
-    // Nest child tasks (subagents) under their parents with elbow
-    // connectors, reference-style; roots keep store order, children
-    // follow their parent. Unreachable rows (cycles) fall back to roots.
-    QSet<QString> inGroup;
-    for (const TaskSummary &task : sessions)
-      inGroup.insert(task.id);
-    QHash<QString, QVector<TaskSummary>> childMap;
-    QVector<TaskSummary> roots;
-    for (const TaskSummary &task : sessions) {
-      if (!task.parentId.isEmpty() && task.parentId != task.id && inGroup.contains(task.parentId))
-        childMap[task.parentId].append(task);
-      else
-        roots.append(task);
+    cardLayout->addWidget(head);
+
+    if (showChildren) {
+      auto *chatsHost = new ProjectChatsContainer(isCurrent, card);
+      auto *chatsLayout = new QVBoxLayout(chatsHost);
+      chatsLayout->setContentsMargins(21, 4, 5, 5);
+      chatsLayout->setSpacing(2);
+      // Nest child tasks (subagents) under their parents with rounded Finder
+      // elbow connectors; roots keep store order, children follow their parent.
+      QSet<QString> inGroup;
+      for (const TaskSummary &task : sessions)
+        inGroup.insert(task.id);
+      QHash<QString, QVector<TaskSummary>> childMap;
+      QVector<TaskSummary> roots;
+      for (const TaskSummary &task : sessions) {
+        if (!task.parentId.isEmpty() && task.parentId != task.id && inGroup.contains(task.parentId))
+          childMap[task.parentId].append(task);
+        else
+          roots.append(task);
+      }
+      QSet<QString> emittedIds;
+      int emitted = 0;
+      const std::function<void(const TaskSummary &, int, const QVector<bool> &, bool)> emitRow =
+          [&](const TaskSummary &task, int depth, const QVector<bool> &ancestors, bool hasNext) {
+            if (emitted >= visibleCount || emittedIds.contains(task.id))
+              return;
+            emittedIds.insert(task.id);
+            auto *row = makeRow(task, chatsHost);
+            row->setTree(depth, ancestors, hasNext, !childMap.value(task.id).isEmpty());
+            chatsLayout->addWidget(row);
+            ++emitted;
+            const QVector<TaskSummary> kids = childMap.value(task.id);
+            QVector<bool> childAncestors = ancestors;
+            childAncestors.append(hasNext);
+            for (int i = 0; i < kids.size(); ++i)
+              emitRow(kids[i], depth + 1, childAncestors, i + 1 < kids.size());
+          };
+      for (int i = 0; i < roots.size(); ++i)
+        emitRow(roots[i], 0, {}, i + 1 < roots.size());
+      for (const TaskSummary &task : sessions)
+        emitRow(task, 0, {}, false); // cycle leftovers surface as roots
+      cardLayout->addWidget(chatsHost);
     }
-    QSet<QString> emittedIds;
-    int emitted = 0;
-    const std::function<void(const TaskSummary &, int, const QVector<bool> &, bool)> emitRow =
-        [&](const TaskSummary &task, int depth, const QVector<bool> &ancestors, bool hasNext) {
-          if (emitted >= visibleCount || emittedIds.contains(task.id))
-            return;
-          emittedIds.insert(task.id);
-          auto *row = makeRow(task, chatsHost);
-          row->setTree(depth, ancestors, hasNext, !childMap.value(task.id).isEmpty());
-          chatsLayout->addWidget(row);
-          ++emitted;
-          const QVector<TaskSummary> kids = childMap.value(task.id);
-          QVector<bool> childAncestors = ancestors;
-          childAncestors.append(hasNext);
-          for (int i = 0; i < kids.size(); ++i)
-            emitRow(kids[i], depth + 1, childAncestors, i + 1 < kids.size());
-        };
-    for (int i = 0; i < roots.size(); ++i)
-      emitRow(roots[i], 0, {}, i + 1 < roots.size());
-    for (const TaskSummary &task : sessions)
-      emitRow(task, 0, {}, false); // cycle leftovers surface as roots
-    taskLayout->addWidget(chatsHost);
+
+    taskLayout->addWidget(card);
   }
   tasksEmpty_->setVisible(tasks_.isEmpty());
 }
