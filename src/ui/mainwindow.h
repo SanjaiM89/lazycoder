@@ -53,6 +53,7 @@ public:
     QString shellId;
     QString toolId;
     QString messageId;
+    QString processId; // BackgroundProcessManager id for ACP background terminals
     int pid = 0;
     QString status; // running | background
   };

@@ -224,6 +224,35 @@ private slots:
   // panel and the finished thread rows.
   // T3 subagent opening: clicking a task row (live or finished) opens the
   // child session instead of expanding the result text.
+  void streamingReasoningStaysVisible()
+  {
+    // Regression: each streaming reconcile re-ran ReasoningStep::applyExpanded,
+    // which restarted fadeIn on the already-open body. The thought stayed near
+    // opacity 0 and never became readable while the model was thinking.
+    ThreadView view;
+    view.resize(1000, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.beginAssistant(QStringLiteral("r1"), QStringLiteral("m1"));
+    for (int i = 0; i < 10; ++i) {
+      view.appendReasoning(QStringLiteral("r1"),
+                           QStringLiteral("Analyzing the streaming thought %1. ").arg(i));
+      QTest::qWait(50);
+    }
+    QTest::qWait(300);
+    QTextEdit *reasoningEdit = nullptr;
+    for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
+      if (edit->isVisible() && edit->toPlainText().contains(QStringLiteral("streaming thought"))) {
+        reasoningEdit = edit;
+        break;
+      }
+    }
+    QVERIFY(reasoningEdit);
+    QWidget *body = reasoningEdit->parentWidget();
+    QVERIFY(body);
+    QVERIFY2(body->graphicsEffect() == nullptr, "live reasoning body is still stuck in a fade-in");
+  }
+
   void subagentRowOpensChild()
   {
     ToolCall task = makeTool(QStringLiteral("task"),

@@ -13,7 +13,9 @@
 #include "ui/widgets.h"
 
 #include <QAbstractButton>
+#include <QAbstractSpinBox>
 #include <QDateTime>
+#include <QEvent>
 #include <QEventLoop>
 #include <QSlider>
 #include <QTimer>
@@ -23,7 +25,9 @@
 #include <QDesktopServices>
 #include <QGridLayout>
 #include <QOperatingSystemVersion>
+#include <QShortcut>
 #include <QSysInfo>
+#include <QTextDocumentFragment>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -53,6 +57,8 @@
 #include <QTextEdit>
 #include <QVBoxLayout>
 
+#include <functional>
+
 namespace lazycoder {
 
 // .switch: 29x17 pill track (border off, primary on), 13px knob.
@@ -63,6 +69,7 @@ public:
     setCheckable(true);
     setFixedSize(29, 17);
     setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::StrongFocus);
     timer_.setInterval(16);
     connect(&timer_, &QTimer::timeout, this, [this] {
       const qreal target = isChecked() ? 1.0 : 0.0;
@@ -96,6 +103,11 @@ protected:
     painter.drawRoundedRect(QRectF(0, 0, 29, 17), 8.5, 8.5);
     painter.setBrush(isChecked() ? t.primaryFg : QColor(QStringLiteral("#ffffff")));
     painter.drawEllipse(QRectF(2 + knob_ * 12, 2, 13, 13));
+    if (hasFocus()) {
+      painter.setPen(QPen(t.primary, 1.5));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(0.75, 0.75, 27.5, 15.5), 8, 8);
+    }
   }
 
 private:
@@ -221,6 +233,8 @@ QWidget *switchRow(const QString &title, const QString &desc, SwitchButton *togg
     copyLayout->addWidget(small);
   }
   layout->addWidget(copy, 1);
+  toggle->setAccessibleName(title);
+  if (!desc.isEmpty()) toggle->setAccessibleDescription(desc);
   layout->addWidget(toggle, 0, Qt::AlignVCenter);
   return row;
 }
@@ -619,7 +633,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   headLayout->addWidget(headCopy, 1);
   auto *close = new IconButton(QStringLiteral("close"), 13, head);
   close->setFixedSize(24, 24);
-  connect(close, &QAbstractButton::clicked, this, [this] { emit cancelled(); });
+  connect(close, &QAbstractButton::clicked, this, [this] { requestClose(); });
   headLayout->addWidget(close, 0, Qt::AlignTop);
   outer->addWidget(head);
 
@@ -633,6 +647,29 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   auto *navColumnLayout = new QVBoxLayout(navColumn);
   navColumnLayout->setContentsMargins(8, 10, 8, 8);
   navColumnLayout->setSpacing(2);
+  search_ = new QLineEdit(navColumn);
+  search_->setPlaceholderText(QStringLiteral("Search settings…"));
+  search_->setClearButtonEnabled(true);
+  search_->setFont(uiFont(11));
+  styleField(search_);
+  {
+    QPalette searchPalette = search_->palette();
+    searchPalette.setColor(QPalette::Base, theme().bgContainer);
+    search_->setPalette(searchPalette);
+  }
+  search_->installEventFilter(this);
+  navColumnLayout->addWidget(search_);
+  navColumnLayout->addSpacing(4);
+  searchEmpty_ = new QLabel(QStringLiteral("No matching settings"), navColumn);
+  searchEmpty_->setFont(uiFont(10));
+  searchEmpty_->setWordWrap(true);
+  {
+    QPalette emptyPalette = searchEmpty_->palette();
+    emptyPalette.setColor(QPalette::WindowText, theme().textMuted);
+    searchEmpty_->setPalette(emptyPalette);
+  }
+  searchEmpty_->hide();
+  navColumnLayout->addWidget(searchEmpty_);
   nav_ = new QListWidget(navColumn);
   nav_->setCursor(Qt::PointingHandCursor);
   nav_->viewport()->setCursor(Qt::PointingHandCursor);
@@ -692,19 +729,72 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   nav_->setCurrentRow(0);
   outer->addWidget(body, 1);
 
+  indexPageKeywords();
+  connect(search_, &QLineEdit::textChanged, this, [this](const QString &query) { filterNav(query); });
+  const auto addShortcut = [this](const QKeySequence &sequence, const std::function<void()> &handler) {
+    auto *shortcut = new QShortcut(sequence, this);
+    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(shortcut, &QShortcut::activated, this, handler);
+  };
+  addShortcut(QKeySequence::Find, [this] {
+    if (!search_) return;
+    search_->setFocus();
+    search_->selectAll();
+  });
+  addShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab), [this] { cycleTab(1); });
+  addShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), [this] { cycleTab(-1); });
+  addShortcut(QKeySequence::Save, [this] {
+    if (saveButton_ && saveButton_->isEnabled()) emit saved();
+  });
+
   auto *footer = new QWidget(card_);
   footer->setFixedHeight(44);
   auto *footerLayout = new QHBoxLayout(footer);
   footerLayout->setContentsMargins(12, 6, 12, 8);
+  dirtyLabel_ = new QLabel(QStringLiteral("Unsaved changes"), footer);
+  dirtyLabel_->setFont(uiFont(10));
+  {
+    QPalette palette = dirtyLabel_->palette();
+    palette.setColor(QPalette::WindowText, theme().textTertiary);
+    dirtyLabel_->setPalette(palette);
+  }
+  dirtyLabel_->hide();
+  footerLayout->addWidget(dirtyLabel_);
   footerLayout->addStretch(1);
   auto *cancel = new QPushButton(QStringLiteral("Cancel"), footer);
-  connect(cancel, &QPushButton::clicked, this, [this] { emit cancelled(); });
+  connect(cancel, &QPushButton::clicked, this, [this] { requestClose(); });
   footerLayout->addWidget(cancel);
-  auto *save = new QPushButton(QStringLiteral("Save changes"), footer);
-  save->setDefault(true);
-  connect(save, &QPushButton::clicked, this, [this] { emit saved(); });
-  footerLayout->addWidget(save);
+  saveButton_ = new QPushButton(QStringLiteral("Save changes"), footer);
+  saveButton_->setDefault(true);
+  connect(saveButton_, &QPushButton::clicked, this, [this] { emit saved(); });
+  footerLayout->addWidget(saveButton_);
   outer->addWidget(footer);
+
+  const auto watch = [this](QObject *object) {
+    if (auto *edit = qobject_cast<QLineEdit *>(object)) {
+      if (edit == search_ || edit == secretNameEdit_ || edit == secretValueEdit_) return;
+      connect(edit, &QLineEdit::textChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *combo = qobject_cast<QComboBox *>(object)) {
+      connect(combo, &QComboBox::currentIndexChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *slider = qobject_cast<QSlider *>(object)) {
+      connect(slider, &QSlider::valueChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *spin = qobject_cast<QSpinBox *>(object)) {
+      connect(spin, &QSpinBox::valueChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *plain = qobject_cast<QPlainTextEdit *>(object)) {
+      if (plain == roleEditor_) return;
+      connect(plain, &QPlainTextEdit::textChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *text = qobject_cast<QTextEdit *>(object)) {
+      connect(text, &QTextEdit::textChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *button = qobject_cast<QAbstractButton *>(object)) {
+      if (!button->isCheckable()) return;
+      connect(button, &QAbstractButton::toggled, this, [this] { updateDirtyState(); });
+    }
+  };
+  for (QObject *object : findChildren<QObject *>()) watch(object);
+
+  baseline_ = snapshotValues();
+  baselineSpecial_ = specialState();
+  updateDirtyState();
 }
 
 QRectF SettingsDialog::cardRect() const
@@ -749,7 +839,7 @@ void SettingsDialog::paintEvent(QPaintEvent *)
 void SettingsDialog::mousePressEvent(QMouseEvent *event)
 {
   if (!cardRect().contains(event->position())) {
-    emit cancelled();
+    requestClose();
     return;
   }
   QWidget::mousePressEvent(event);
@@ -758,10 +848,170 @@ void SettingsDialog::mousePressEvent(QMouseEvent *event)
 void SettingsDialog::keyPressEvent(QKeyEvent *event)
 {
   if (event->key() == Qt::Key_Escape) {
-    emit cancelled();
+    requestClose();
     return;
   }
   QWidget::keyPressEvent(event);
+}
+
+// Search box: Down/Return hand focus to the section list.
+bool SettingsDialog::eventFilter(QObject *watched, QEvent *event)
+{
+  if (watched == search_ && event->type() == QEvent::KeyPress) {
+    auto *key = static_cast<QKeyEvent *>(event);
+    if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+      if (nav_) nav_->setFocus();
+      return true;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void SettingsDialog::indexPageKeywords()
+{
+  pageKeywords_.clear();
+  if (!stack_ || !nav_) return;
+  for (int row = 0; row < stack_->count(); ++row) {
+    auto *scroll = qobject_cast<QScrollArea *>(stack_->widget(row));
+    QWidget *page = scroll ? scroll->widget() : stack_->widget(row);
+    QStringList words;
+    if (page) {
+      for (QLabel *label : page->findChildren<QLabel *>()) {
+        const QString text = label->text();
+        words << (text.contains(QLatin1Char('<'))
+                      ? QTextDocumentFragment::fromHtml(text).toPlainText()
+                      : text);
+      }
+      for (QLineEdit *edit : page->findChildren<QLineEdit *>()) words << edit->placeholderText();
+      for (QComboBox *combo : page->findChildren<QComboBox *>()) {
+        for (int i = 0; i < combo->count(); ++i) words << combo->itemText(i);
+      }
+      for (QPushButton *button : page->findChildren<QPushButton *>()) words << button->text();
+      for (QPlainTextEdit *edit : page->findChildren<QPlainTextEdit *>()) words << edit->placeholderText();
+      for (QTextEdit *edit : page->findChildren<QTextEdit *>()) words << edit->placeholderText();
+    }
+    pageKeywords_ << words.join(QLatin1Char(' ')).toLower();
+  }
+}
+
+void SettingsDialog::filterNav(const QString &query)
+{
+  if (!nav_) return;
+  const QStringList tokens = query.trimmed().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+  int firstVisible = -1;
+  for (int row = 0; row < nav_->count(); ++row) {
+    QListWidgetItem *item = nav_->item(row);
+    const QString haystack =
+        item->text().toLower() + QLatin1Char(' ') + pageKeywords_.value(row);
+    bool match = true;
+    for (const QString &token : tokens) {
+      if (!haystack.contains(token)) {
+        match = false;
+        break;
+      }
+    }
+    item->setHidden(!match);
+    if (match && firstVisible < 0) firstVisible = row;
+  }
+  if (searchEmpty_) searchEmpty_->setVisible(firstVisible < 0);
+  if (firstVisible >= 0
+      && (nav_->currentRow() < 0 || nav_->item(nav_->currentRow())->isHidden())) {
+    nav_->setCurrentRow(firstVisible);
+  }
+}
+
+void SettingsDialog::cycleTab(int step)
+{
+  if (!nav_ || nav_->count() == 0) return;
+  const int count = nav_->count();
+  int row = nav_->currentRow();
+  for (int i = 0; i < count; ++i) {
+    row = (row + step + count) % count;
+    if (!nav_->item(row)->isHidden()) {
+      nav_->setCurrentRow(row);
+      break;
+    }
+  }
+}
+
+// Cancel/Esc/backdrop/close: confirm before throwing away edits.
+void SettingsDialog::requestClose()
+{
+  if (!confirmDiscard()) return;
+  emit cancelled();
+}
+
+bool SettingsDialog::confirmDiscard()
+{
+  if (!isDirty()) return true;
+  return QMessageBox::question(this, QStringLiteral("Discard changes?"),
+                               QStringLiteral("Your settings changes haven't been saved. Discard them?"),
+                               QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel)
+      == QMessageBox::Discard;
+}
+
+QHash<const QObject *, QVariant> SettingsDialog::snapshotValues() const
+{
+  QHash<const QObject *, QVariant> values;
+  const auto skip = [this](const QObject *object) {
+    return object == search_ || object == secretNameEdit_ || object == secretValueEdit_
+        || object == roleEditor_;
+  };
+  for (QLineEdit *edit : findChildren<QLineEdit *>()) {
+    if (skip(edit) || qobject_cast<QAbstractSpinBox *>(edit->parentWidget())) continue;
+    values.insert(edit, edit->text());
+  }
+  for (QComboBox *combo : findChildren<QComboBox *>()) values.insert(combo, combo->currentIndex());
+  for (QSlider *slider : findChildren<QSlider *>()) values.insert(slider, slider->value());
+  for (QSpinBox *spin : findChildren<QSpinBox *>()) values.insert(spin, spin->value());
+  for (QTextEdit *text : findChildren<QTextEdit *>()) values.insert(text, text->toPlainText());
+  for (QPlainTextEdit *text : findChildren<QPlainTextEdit *>()) {
+    if (text == roleEditor_) continue;
+    values.insert(text, text->toPlainText());
+  }
+  for (QAbstractButton *button : findChildren<QAbstractButton *>()) {
+    if (button->isCheckable()) values.insert(button, button->isChecked());
+  }
+  return values;
+}
+
+QString SettingsDialog::specialState() const
+{
+  QStringList drafts;
+  for (auto it = secretDraft_.constBegin(); it != secretDraft_.constEnd(); ++it)
+    drafts << it.key() + QLatin1Char('=') + it.value();
+  drafts.sort();
+  QStringList removed(secretRemoved_.constBegin(), secretRemoved_.constEnd());
+  removed.sort();
+  return QStringList{
+             activeEngine_,
+             themePicker_ ? themePicker_->current() : QString(),
+             keyCleared_ ? QStringLiteral("cleared") : QString(),
+             draft_.signedIn ? QStringLiteral("in") : QStringLiteral("out"),
+             draft_.profileName,
+             draft_.profileEmail,
+             drafts.join(QLatin1Char('\n')),
+             removed.join(QLatin1Char('\n')),
+         }
+      .join(QChar(0x1f));
+}
+
+bool SettingsDialog::isDirty() const
+{
+  if (baseline_.isEmpty() && baselineSpecial_.isEmpty()) return false;
+  const QHash<const QObject *, QVariant> current = snapshotValues();
+  for (auto it = baseline_.constBegin(); it != baseline_.constEnd(); ++it) {
+    if (current.value(it.key()) != it.value()) return true;
+  }
+  return specialState() != baselineSpecial_;
+}
+
+void SettingsDialog::updateDirtyState()
+{
+  if (!saveButton_) return;
+  const bool dirty = isDirty();
+  saveButton_->setEnabled(dirty);
+  if (dirtyLabel_) dirtyLabel_->setVisible(dirty);
 }
 
 // ------------------------------------------------------------------- pages
@@ -805,6 +1055,7 @@ QWidget *SettingsDialog::buildGeneralPage()
   themePicker_->onChanged = [this](const QString &id) {
     themeChoice_ = id;
     ThemeManager::instance().setTheme(id);
+    updateDirtyState();
   };
   layout->addWidget(themePicker_);
 
@@ -1113,6 +1364,7 @@ QWidget *SettingsDialog::buildModelsPage()
         it.value()->update();
       }
       if (extrasHost_) extrasHost_->setVisible(card.id != QStringLiteral("local"));
+      updateDirtyState();
     });
   }
   layout->addWidget(engineGrid);
@@ -1802,6 +2054,7 @@ void SettingsDialog::refreshSecretsRows()
     changePasswordButton_->setVisible(SecretStore::vaultUnlocked(file));
   if (forgetPasswordButton_)
     forgetPasswordButton_->setVisible(SecretStore::vaultExists(file));
+  updateDirtyState();
 }
 
 QWidget *SettingsDialog::buildMcpPage()
@@ -2194,6 +2447,7 @@ QWidget *SettingsDialog::buildAccountPage()
         profileEmail_->setText(draft_.profileEmail.isEmpty() ? QStringLiteral("lazycoder account")
                                                               : draft_.profileEmail);
       emit toastRequested(QStringLiteral("Signed in"), false);
+      updateDirtyState();
     }
   });
   layout->addWidget(accountAuthButton_, 0, Qt::AlignLeft);
