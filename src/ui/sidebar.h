@@ -133,7 +133,7 @@ private:
   QLabel *filesTitle_ = nullptr;
   QWidget *filesEmpty_ = nullptr;
   bool showAllTasks_ = false;
-  QSet<QString> collapsedProjects_;
+  QSet<QString> expandedProjects_;
   QWidget *tasksEmpty_ = nullptr;
   QWidget *workspaceRow_ = nullptr;
   QWidget *profileRow_ = nullptr;
