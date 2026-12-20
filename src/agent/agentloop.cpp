@@ -121,6 +121,7 @@ struct AgentLoop::Turn {
   QString mode;
   QJsonArray attachments;
   bool goalRound = false;
+  bool taskResult = false; // background-subagent completion delivery, not a human prompt
   bool goalComplete = false; // reply carried a GOAL_COMPLETE marker line
   QString goalPrompt;
   int round = 0;
@@ -925,6 +926,7 @@ bool AgentLoop::beginTurn(const Request &request)
   turn->mode = request.mode.isEmpty() ? session->mode : request.mode;
   turn->attachments = request.attachments;
   turn->goalRound = request.isGoalRound;
+  turn->taskResult = request.taskResult;
   turn->goalPrompt = request.goalPrompt;
   turn->depth = request.depth;
   turn->maxToolRounds = qMax(1, settings_->maxToolRounds);
@@ -958,8 +960,10 @@ bool AgentLoop::beginTurn(const Request &request)
         return;
       Session *current = store_->find(turn->sessionId);
       if (!current) return;
+      const bool directHuman = turn->depth == 0 && !turn->taskResult;
       if (!current->hasGoal || current->goal.phase == QStringLiteral("complete")) {
         store_->setGoal(current->id, objective, settings_->maxGoalRounds);
+        if (directHuman) armedGoals_.insert(current->id);
       } else if (current->goal.phase == QStringLiteral("paused")
                  || current->goal.phase == QStringLiteral("blocked")) {
         Goal goal = current->goal;
@@ -969,6 +973,7 @@ bool AgentLoop::beginTurn(const Request &request)
         goal.objective = objective;
         if (wasBlocked) goal.roundsStarted = 0;
         store_->updateGoal(current->id, goal);
+        if (directHuman) armedGoals_.insert(current->id);
       } else {
         return;
       }

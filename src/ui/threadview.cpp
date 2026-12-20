@@ -215,8 +215,18 @@ protected:
     // Fenced code headers place Copy with a right tab, so re-render when the
     // content width changes (debounced: coalesces a whole resize drag).
     if (!text_.isEmpty() && qAbs(renderedWidth_ - viewport()->width()) > 16) {
-      renderedWidth_ = viewport()->width();
-      resizeTimer_.start();
+      const int w = viewport()->width();
+      const bool firstLayout = renderedWidth_ < 120;
+      renderedWidth_ = w;
+      if (firstLayout && w >= 120) {
+        // Widget was rendered while hidden at a tiny fallback width; render
+        // now at the real width instead of keeping the inflated height for
+        // the debounce interval (which leaves a blank bottom gap).
+        resizeTimer_.stop();
+        renderMarkdown();
+      } else {
+        resizeTimer_.start();
+      }
     }
     syncHeight();
   }
@@ -2236,7 +2246,10 @@ public:
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     label_->setToolTip(labelFull_);
     label_->installEventFilter(this);
-    layout->addWidget(label_);
+    // Ignored horizontal policy lets the label elide instead of widening the
+    // row, but without a stretch factor the side stretches take all space and
+    // the label collapses to zero width (only the target icon stayed visible).
+    layout->addWidget(label_, 8);
     layout->addStretch(1);
   }
 
@@ -2947,6 +2960,7 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   layout_->setSpacing(24);
   layout_->addStretch(1);
   scroll_->setWidget(content_);
+  content_->installEventFilter(this);
   outer->addWidget(scroll_);
 
   empty_ = new QWidget(content_);
@@ -2992,6 +3006,24 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   jump->hide();
   connect(jump, &QAbstractButton::clicked, this, &ThreadView::scrollToBottom);
   jump_ = jump;
+}
+
+bool ThreadView::eventFilter(QObject *watched, QEvent *event)
+{
+  if (watched == content_ && event->type() == QEvent::LayoutRequest && !layoutSyncPending_) {
+    layoutSyncPending_ = true;
+    QTimer::singleShot(0, this, [this] {
+      layoutSyncPending_ = false;
+      if (!scroll_ || !content_) return;
+      if (layout_) layout_->activate();
+      // Child rows can change height without the scroll area noticing (a
+      // wrapped note shrinking after its first layout, or a work group
+      // expanding). Re-run QScrollArea's heightForWidth pass so the content
+      // keeps its true height and no blank gap appears at the bottom.
+      scroll_->setWidgetResizable(true);
+    });
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void ThreadView::resizeEvent(QResizeEvent *event)
