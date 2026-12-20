@@ -303,6 +303,13 @@ void AgentLoop::armEngineStallWatchdog(const std::shared_ptr<Turn> &turn)
   connect(timer, &QTimer::timeout, this, [this, requestId] {
     const std::shared_ptr<Turn> turn = turns_.value(requestId);
     if (!turn || turn->finalized) return;
+    // A turn blocked on a subagent / background task is idle by design: the
+    // child's activity is not the parent request's, so keep waiting instead
+    // of killing a healthy delegation after 15 silent minutes.
+    if (hasLiveChildWork(turn)) {
+      turn->engineStallTimer->start();
+      return;
+    }
     logWarn(QStringLiteral("turn %1: engine stall watchdog fired").arg(requestId.left(8)));
     if (turn->cli) turn->cli->abort();
     if (turn->external) turn->external->abort();
@@ -333,6 +340,39 @@ void AgentLoop::noteEngineActivity(const QString &requestId)
 {
   const std::shared_ptr<Turn> turn = turns_.value(requestId);
   if (turn && turn->engineStallTimer && !turn->finalized) turn->engineStallTimer->start();
+}
+
+bool AgentLoop::hasLiveChildWork(const std::shared_ptr<Turn> &turn) const
+{
+  if (!turn) return false;
+  // Foreground `task` delegation: the parent turn is blocked on the child.
+  if (!turn->childRequestId.isEmpty()) return true;
+  if (swarm_) {
+    for (const QString &agentId : turn->swarmAgentIds) {
+      if (!swarm_->isFinished(agentId)) return true;
+    }
+  }
+  // A wait_agents call blocks the turn until every target is terminal.
+  for (auto it = swarmWaits_.constBegin(); it != swarmWaits_.constEnd(); ++it) {
+    if (it.value().turn.get() != turn.get()) continue;
+    for (const QString &agentId : it.value().agentIds) {
+      if (swarm_ && !swarm_->isFinished(agentId)) return true;
+    }
+  }
+  // Background subagents started from this session deliver later.
+  for (auto it = backgroundTasks_.constBegin(); it != backgroundTasks_.constEnd(); ++it) {
+    if (it.value().parentSessionId == turn->sessionId) return true;
+  }
+  // Any running turn in a child session delegated from this one.
+  for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
+    const std::shared_ptr<Turn> &other = it.value();
+    if (!other || other.get() == turn.get() || other->finalized) continue;
+    const Session *child = store_->find(other->sessionId);
+    if (child && child->extra.value(QStringLiteral("subagentParent")).toString() == turn->sessionId) {
+      return true;
+    }
+  }
+  return false;
 }
 
 QVector<BackgroundProcessInfo> AgentLoop::backgroundProcesses(const QString &sessionId) const
@@ -872,7 +912,6 @@ bool AgentLoop::beginTurn(const Request &request)
   // until after retry trimming when hooks will not run).
   if (needSave && (request.isGoalRound || !request.isRetry)) {
     store_->save();
-    needSave = false;
   }
 
   // Command hooks (Claude dialect): SessionStart once per session, then

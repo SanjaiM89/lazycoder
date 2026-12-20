@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QAbstractButton>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
 #include <QLineEdit>
@@ -34,6 +35,23 @@ private slots:
     named.profileName = QStringLiteral("Ada");
     named.sanitize();
     QCOMPARE(named.profileName, QStringLiteral("Ada"));
+  }
+
+  void uiScaleStaysInRange()
+  {
+    // Whole-UI zoom (QT_SCALE_FACTOR at startup): 80..200 percent.
+    AppSettings settings;
+    settings.uiScale = 120;
+    settings.sanitize();
+    QCOMPARE(settings.uiScale, 120);
+
+    settings.uiScale = 500;
+    settings.sanitize();
+    QCOMPARE(settings.uiScale, 200);
+
+    settings.uiScale = 10;
+    settings.sanitize();
+    QCOMPARE(settings.uiScale, 80);
   }
 
   void defaultHouseModelOnlyForNeverChosen()
@@ -352,6 +370,88 @@ private slots:
     QCOMPARE(nav->currentRow(), 1);
     QTest::keyClick(&dialog, Qt::Key_Tab, Qt::ControlModifier | Qt::ShiftModifier);
     QCOMPARE(nav->currentRow(), 0);
+  }
+
+  void everyTabRendersAndDeletesCleanly()
+  {
+    // All eight pages built, rendered and then destroyed through the event
+    // loop: under ASan/LSan this catches crashes and leaks in the pages no
+    // other test visits (General, MCP, Account, About).
+    AppSettings settings;
+    auto *dialog = new SettingsDialog(&settings, QString());
+    dialog->resize(900, 700);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    for (const char *tab : {"general", "models", "permissions", "secrets", "mcp", "agents",
+                            "account", "about"}) {
+      dialog->setTab(QString::fromLatin1(tab));
+      QCoreApplication::processEvents();
+      const QPixmap shot = dialog->grab();
+      QVERIFY2(!shot.isNull(), tab);
+    }
+    dialog->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+  }
+
+  void permissionPresetsDriveTheGates()
+  {
+    AppSettings settings; // defaults: read only
+    QVERIFY(settings.permissionRead);
+    QVERIFY(!settings.permissionWrite);
+    QVERIFY(!settings.permissionCommands);
+
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("permissions"));
+    QCoreApplication::processEvents();
+
+    // A named preset rewrites the three gates together.
+    auto *workspaceWrite = dialog.findChild<QAbstractButton *>(
+        QStringLiteral("permissionPreset_workspace-write"));
+    QVERIFY(workspaceWrite);
+    workspaceWrite->click();
+    QCoreApplication::processEvents();
+    AppSettings afterWrite;
+    dialog.applyTo(&afterWrite);
+    QVERIFY(afterWrite.permissionWrite);
+    QVERIFY(!afterWrite.permissionCommands);
+
+    // Full access arms the risk card first: nothing changes until the risk is
+    // acknowledged and the enable action is pressed.
+    auto *full = dialog.findChild<QAbstractButton *>(
+        QStringLiteral("permissionPreset_danger-full-access"));
+    QVERIFY(full);
+    full->click();
+    QCoreApplication::processEvents();
+    auto *risk = dialog.findChild<QWidget *>(QStringLiteral("permissionRiskCard"));
+    QVERIFY(risk && risk->isVisible());
+    auto *enable = dialog.findChild<QPushButton *>(QStringLiteral("permissionRiskEnable"));
+    QVERIFY(enable && !enable->isEnabled());
+    AppSettings stillWrite;
+    dialog.applyTo(&stillWrite);
+    QVERIFY(!stillWrite.permissionCommands);
+
+    auto *ack = dialog.findChild<QCheckBox *>(QStringLiteral("permissionRiskAck"));
+    QVERIFY(ack);
+    const QPixmap riskShot = risk->grab();
+    QVERIFY(!riskShot.isNull());
+    riskShot.save(QStringLiteral("/tmp/opencode/settings-permissions-risk.png"));
+    ack->setChecked(true);
+    QVERIFY(enable->isEnabled());
+    enable->click();
+    QCoreApplication::processEvents();
+    AppSettings afterFull;
+    dialog.applyTo(&afterFull);
+    QVERIFY(afterFull.permissionCommands);
+    QVERIFY(!risk->isVisible());
+
+    QTest::qWait(260); // the dialog fades in for 220ms on show
+    const QPixmap shot = dialog.grab();
+    QVERIFY(!shot.isNull());
+    shot.save(QStringLiteral("/tmp/opencode/settings-permissions-preset.png"));
   }
 };
 

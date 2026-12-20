@@ -43,6 +43,11 @@ public:
 
   WorkspaceInfo info() const;
   QStringList tree(const QString &relative = QString(), int limit = 800) const;
+  // Case-insensitive name (or relative-path, when the query contains '/')
+  // search over the whole workspace, pruning the same heavy directories as
+  // snapshot(). Directories carry a trailing '/'. Shallow paths come first,
+  // then lexicographic order; at most `limit` entries are returned.
+  QStringList searchFiles(const QString &query, int limit = 400) const;
   QString readTextFile(const QString &relative, qint64 maxBytes = 2 * 1024 * 1024) const;
 
   // Resolves a path inside the root, or returns an empty string when it

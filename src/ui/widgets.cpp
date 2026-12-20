@@ -19,6 +19,16 @@ namespace lazycoder {
 
 const Theme &theme() { return ThemeManager::instance().theme(); }
 
+namespace metrics {
+int chatContentWidth(int viewportWidth, int preference)
+{
+  const int available = qMax(0, viewportWidth);
+  const int maxWidth = qMax(chatContentMin, available - chatEdgeBudget);
+  if (preference > 0) return qBound(chatContentMin, preference, maxWidth);
+  return qBound(chatContentMin, int(available * 0.64), chatContentMax);
+}
+} // namespace metrics
+
 void repaintOnThemeChange(QWidget *widget)
 {
   QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, widget,
