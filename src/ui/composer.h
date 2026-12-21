@@ -8,7 +8,10 @@
 #include <QLineEdit>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QStringList>
+#include <QVector>
 #include <QWidget>
+#include "ui/modelpickerdata.h"
 
 #include <functional>
 #include <memory>
@@ -45,6 +48,12 @@ QStringList effortValuesFromModelObject(const QJsonObject &model);
 // provider in priority order wins the bare key).
 QHash<QString, QStringList> parseProviderEffortCatalog(const QJsonObject &catalog);
 
+#include "ui/modelpickerdata.h"
+
+class IconButton;
+class ModelCatalog;
+class ModelPicker;
+
 class Composer : public QWidget {
   Q_OBJECT
 public:
@@ -78,6 +87,8 @@ public:
   void addEndpointModels(const QStringList &models);
   void setProviderEfforts(const QHash<QString, QStringList> &efforts);
   void setEndpointEfforts(const QHash<QString, QStringList> &efforts);
+  void setModelCatalog(ModelCatalog *catalog);
+  ModelPickerData pickerData() const;
   void focusInput();
   // Slash-menu skill rows (/skill:<name>), fed by MainWindow from skill
   // discovery for the current workspace.
@@ -164,6 +175,7 @@ private:
   QAbstractButton *usagePill_ = nullptr;
   QLabel *sessionStatsLabel_ = nullptr;
   ComposerStats lastStats_;
+
   // Model picker state.
   QString engineId_ = QStringLiteral("local");
   QString endpointModel_;
@@ -188,6 +200,8 @@ private:
   QString pickerSelected_;
   QString pickerFilter_ = QStringLiteral("all");
   QLineEdit *pickerSearch_ = nullptr;
+  ModelPicker *picker_ = nullptr;
+  ModelCatalog *catalog_ = nullptr;
   QWidget *modeSwitchWidget_ = nullptr;
   bool compact_ = false;
   bool busy_ = false;
@@ -205,5 +219,91 @@ private:
   std::function<QJsonObject(const QString &, const QString &)> attachmentResolver_;
   QWidget *slash_ = nullptr;
 };
+
+// Options for one picker instance. Chat uses defaults; Team passes compact
+// placement/help/shortcut settings.
+struct ModelPickerOptions {
+  bool compact = false;
+  bool shortcuts = true;
+  bool autoPosition = true;
+  int wantedHeight = 440;
+  bool showComposerFooterText = true;
+  bool showReasoningHelp = true;
+  // Called right before the card is shown; used by Team to position/size the
+  // popup with placePopup instead of the picker's default placement.
+  std::function<void(QWidget *, QWidget *)> place;
+};
+
+// Reusable model selector popover. The chat composer drives one instance;
+// other screens (Team Mode roles) can host their own so picking a model
+// never mutates the chat's selected model.
+class ModelPicker : public QWidget {
+public:
+  explicit ModelPicker(QWidget *parent = nullptr);
+  ~ModelPicker() override;
+  void setDataSource(std::function<ModelPickerData()> source) { dataSource_ = std::move(source); }
+  void setOptions(const ModelPickerOptions &options) {
+    options_ = options;
+    shortcutsEnabled_ = options.shortcuts;
+  }
+  void setCatalog(ModelCatalog *catalog) { catalog_ = catalog; }
+  void refresh();
+  void open(QWidget *anchor);
+  void close();
+  bool isOpen() const { return open_; }
+
+  std::function<void(const QString &provider, const QString &model)> onModelSelected;
+  std::function<void(const QString &level)> onReasoningChanged;
+  std::function<void()> onModelSettingsRequested;
+  std::function<void()> onPickerOpened;
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+  void syncData();
+  QString currentKey() const;
+  QStringList effortsFor(const QString &selectedKey) const;
+
+  QString engineId_ = QStringLiteral("local");
+  QString endpointModel_;
+  QStringList recentModels_;
+  QStringList endpointFetchedModels_;
+  QString claudeModel_;
+  QString opencodeModel_;
+  QString antigravityModel_;
+  QStringList websiteModels_;
+  QStringList claudeModels_;
+  QStringList endpointModels_;
+  QString currentProvider_;
+  QString currentModel_;
+  QString currentEffort_;
+  bool hasClaudeKey_ = false;
+  QString reasoningEffort_ = QStringLiteral("auto");
+  QHash<QString, QStringList> detectedModels_;
+  QHash<QString, QStringList> providerEfforts_;
+  QHash<QString, QStringList> endpointEfforts_;
+  bool effortsCatalogLoaded_ = false;
+  QString pickerSelected_;
+  QString pickerFilter_ = QStringLiteral("all");
+  QVector<QPair<QString, QString>> pickerRows_;
+  QLineEdit *pickerSearch_ = nullptr;
+  std::shared_ptr<std::function<void()>> pickerRenderList_;
+  std::shared_ptr<std::function<void()>> pickerRenderReasoning_;
+  QWidget *card_ = nullptr;
+  QWidget *anchor_ = nullptr;
+  bool open_ = false;
+  ModelPickerOptions options_;
+  ModelCatalog *catalog_ = nullptr;
+  bool currentOverride_ = false;
+  bool shortcutsEnabled_ = true;
+  std::function<ModelPickerData()> dataSource_;
+};
+
+// Create a picker filled from a ModelCatalog and kept up to date while open.
+// Chosen/reasoning callbacks are deliberately not connected here: chat and
+// Team each handle their own choice.
+ModelPicker *createModelPicker(QWidget *anchor, ModelCatalog *catalog,
+                              const ModelPickerOptions &options);
 
 } // namespace lazycoder

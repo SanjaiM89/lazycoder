@@ -182,6 +182,7 @@ AppSettings AppSettings::load(const QString &file)
     settings.theme = QStringLiteral("quantum-light");
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
+  settings.teamRoles = raw.value(QStringLiteral("teamRoles")).toArray();
   settings.extra_ = raw;
   settings.sanitize();
   return settings;
@@ -424,6 +425,7 @@ bool AppSettings::save(const QString &file) const
   profile[QStringLiteral("color")] = profileColor;
   raw[QStringLiteral("profile")] = profile;
   if (!mcpServers.isEmpty()) raw[QStringLiteral("mcpServers")] = mcpServers;
+  raw[QStringLiteral("teamRoles")] = teamRoles;
 
   QDir().mkpath(QFileInfo(file).absolutePath());
   QSaveFile out(file);
