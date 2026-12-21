@@ -56,6 +56,10 @@ list(APPEND LAZYCODER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamWidgets.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamPage.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamPage.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamModelField.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamModelField.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamRoles.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/RoleWidgets.h
 )
 
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})

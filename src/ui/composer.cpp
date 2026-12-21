@@ -3,9 +3,11 @@
 #include <memory>
 
 #include "core/permissions.h"
+#include "core/modelpresets.h"
 #include "ui/icons.h"
 #include "core/tokens.h"
 #include "ui/widgets.h"
+#include "ui/modelcatalog.h"
 
 #include <QBuffer>
 #include <QCheckBox>
@@ -1241,6 +1243,8 @@ void Composer::submit()
 Composer::~Composer()
 {
   hidePopovers();
+  delete picker_;
+  picker_ = nullptr;
   if (slash_) {
     slash_->hide();
     slash_->deleteLater();
@@ -1724,6 +1728,8 @@ void Composer::setModelOptions(const QStringList &models)
   modelOptions_ = models;
 }
 
+void Composer::setModelCatalog(ModelCatalog *catalog) { catalog_ = catalog; }
+
 void Composer::setEngineState(const QString &engine, const QString &endpointModel,
                               const QStringList &recentModels, const QString &claudeModel,
                               const QString &opencodeModel, const QString &antigravityModel,
@@ -1737,7 +1743,12 @@ void Composer::setEngineState(const QString &engine, const QString &endpointMode
   antigravityModel_ = antigravityModel;
   hasClaudeKey_ = hasClaudeKey;
   reasoningEffort_ = reasoningEffort.isEmpty() ? QStringLiteral("auto") : reasoningEffort;
+  if (catalog_) {
+    catalog_->setEngineState(engineId_, endpointModel_, recentModels_, claudeModel_,
+                             opencodeModel_, antigravityModel_, hasClaudeKey_, reasoningEffort_);
+  }
   refreshModelChip();
+  if (picker_) picker_->refresh();
 }
 
 QStringList effortValuesFromOptions(const QJsonArray &reasoningOptions)
@@ -1801,20 +1812,53 @@ QHash<QString, QStringList> parseProviderEffortCatalog(const QJsonObject &catalo
 void Composer::setDetectedModels(const QString &provider, const QStringList &models)
 {
   detectedModels_.insert(provider, models);
+  if (catalog_) catalog_->setDetectedModels(provider, models);
+  if (picker_) picker_->refresh();
 }
 
 void Composer::setProviderEfforts(const QHash<QString, QStringList> &efforts)
 {
   providerEfforts_ = efforts;
   effortsCatalogLoaded_ = true;
+  if (catalog_) catalog_->setProviderEfforts(efforts);
   if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+  if (picker_) picker_->refresh();
 }
 
 void Composer::setEndpointEfforts(const QHash<QString, QStringList> &efforts)
 {
   endpointEfforts_ = efforts;
   effortsCatalogLoaded_ = true;
+  if (catalog_) catalog_->setEndpointEfforts(efforts);
   if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+  if (picker_) picker_->refresh();
+}
+
+ModelPickerData Composer::pickerData() const
+{
+  if (catalog_) return catalog_->snapshot();
+  ModelPickerData d;
+  d.engineId = engineId_;
+  d.endpointModel = endpointModel_;
+  d.recentModels = recentModels_;
+  d.endpointFetchedModels = endpointFetchedModels_;
+  d.claudeModel = claudeModel_;
+  d.opencodeModel = opencodeModel_;
+  d.antigravityModel = antigravityModel_;
+  d.websiteModels.reserve(houseModels().size());
+  for (const HouseModel &house : houseModels()) d.websiteModels.append(house.displayName);
+  d.claudeModels = claudePresetModels();
+  d.endpointModels = recentModels_;
+  for (const QString &model : endpointFetchedModels_) {
+    if (!model.isEmpty() && !d.endpointModels.contains(model)) d.endpointModels.append(model);
+  }
+  d.hasClaudeKey = hasClaudeKey_;
+  d.detectedModels = detectedModels_;
+  d.providerEfforts = providerEfforts_;
+  d.endpointEfforts = endpointEfforts_;
+  d.effortsCatalogLoaded = effortsCatalogLoaded_;
+  d.reasoningEffort = reasoningEffort_;
+  return d;
 }
 
 QStringList Composer::effortsFor(const QString &selectedKey) const
@@ -1829,10 +1873,8 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   // (models.dev / proxy) under their OpenCode upstream ids.
   QString lookupModel = model;
   if (engine == QStringLiteral("website")) {
-    if (model == QStringLiteral("Muse Ember 1.1"))
-      lookupModel = QStringLiteral("opencode/muse-ember-1.1-free");
-    else if (model == QStringLiteral("SubQ Savant 1.4"))
-      lookupModel = QStringLiteral("opencode/subq-savant-1.4-free");
+    const QString upstream = houseUpstreamForDisplay(model);
+    if (!upstream.isEmpty()) lookupModel = upstream;
   }
   if (providerEfforts_.contains(lookupModel)) return providerEfforts_.value(lookupModel);
   if (providerEfforts_.contains(model)) return providerEfforts_.value(model);
@@ -1856,6 +1898,8 @@ void Composer::addEndpointModels(const QStringList &models)
       endpointFetchedModels_.append(model);
     }
   }
+  if (catalog_) catalog_->addEndpointModels(models);
+  if (picker_) picker_->refresh();
 }
 
 // composer.js updateStats: speed pill, usage pill, session total.
@@ -1985,6 +2029,7 @@ void Composer::trackPopover(QWidget *card)
 
 void Composer::hidePopovers()
 {
+  if (picker_) picker_->close();
   pickerRenderList_.reset();
   pickerRenderReasoning_.reset();
   pickerSearch_ = nullptr;
@@ -2022,34 +2067,7 @@ void Composer::hideSlashMenu()
 
 bool Composer::eventFilter(QObject *watched, QEvent *event)
 {
-  // composer.js openModel: Ctrl+1..9 picks the Nth visible model row.
-  if (modelPopover_ && watched == pickerSearch_ && event->type() == QEvent::KeyPress) {
-    auto *key = static_cast<QKeyEvent *>(event);
-    const bool mod = key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
-    if (mod && key->key() >= Qt::Key_1 && key->key() <= Qt::Key_9) {
-      const int index = key->key() - Qt::Key_1;
-      if (index < pickerRows_.size()) {
-        const QPair<QString, QString> picked = pickerRows_[index];
-        pickerSelected_ = picked.first + QLatin1Char(':') + picked.second;
-        emit providerModelSelected(picked.first, picked.second);
-        // Stay open for the reasoning pick beside the list (as with clicks).
-        // Reset only once the effort catalog has actually loaded: before
-        // that, effortsFor() is empty for every model and would wipe a
-        // valid Max/Xhigh pick on the first open of a session.
-        if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
-            && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
-          reasoningEffort_ = QStringLiteral("auto");
-          emit reasoningChanged(reasoningEffort_);
-            refreshModelChip();
-        }
-        if (pickerRenderList_) (*pickerRenderList_)();
-        if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
-        return true;
-      }
-    }
-  }
-  QWidget *open = accessPopover_ ? accessPopover_
-                                 : (modelPopover_ ? modelPopover_ : statPopover_);
+  QWidget *open = accessPopover_ ? accessPopover_ : statPopover_;
   if (open && watched == window()) {
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
       hidePopovers();
@@ -2287,16 +2305,59 @@ QLabel *pickerLabel(const QString &text, double size, const QColor &color, QWidg
 void Composer::showModelPopover()
 {
   if (!modelChip_) return;
-  if (modelPopover_) {
-    hidePopovers();
-    return;
+  if (!picker_) {
+    if (catalog_) {
+      ModelPickerOptions chat;
+      chat.shortcuts = true;
+      chat.compact = false;
+      chat.autoPosition = true;
+      chat.showComposerFooterText = true;
+      chat.showReasoningHelp = true;
+      picker_ = createModelPicker(modelChip_, catalog_, chat);
+    } else {
+      picker_ = new ModelPicker(window() ? window() : this);
+      picker_->setDataSource([this] { return pickerData(); });
+      picker_->setOptions(ModelPickerOptions{});
+    }
+    picker_->onModelSelected = [this](const QString &provider, const QString &model) {
+      pickerSelected_ = provider + QLatin1Char(':') + model;
+      emit providerModelSelected(provider, model);
+      refreshModelChip();
+    };
+    picker_->onReasoningChanged = [this](const QString &level) {
+      reasoningEffort_ = level;
+      if (catalog_) catalog_->setReasoningEffort(level);
+      emit reasoningChanged(level);
+      refreshModelChip();
+    };
+    picker_->onModelSettingsRequested = [this] {
+      hidePopovers();
+      emit modelSettingsRequested();
+    };
+    picker_->onPickerOpened = [this] { emit modelPickerOpened(); };
   }
-  emit modelPickerOpened();
-
+  if (picker_->isOpen())
+    picker_->close();
+  else
+    picker_->open(modelChip_);
+}
+void ModelPicker::open(QWidget *anchor)
+{
+  if (!anchor) return;
+  anchor_ = anchor;
+  syncData();
+  shortcutsEnabled_ = options_.shortcuts;
+  pickerFilter_ = QStringLiteral("all");
+  if (card_) {
+    card_->hide();
+    card_->deleteLater();
+    card_ = nullptr;
+  }
+  if (onPickerOpened) onPickerOpened();
   auto *card = new PopoverCard(window() ? window() : this);
-  modelPopover_ = card;
-  trackPopover(card);
-  card->setFixedWidth(qMin(560, qMax(320, width() - 16)));
+  card_ = card;
+  if (QWidget *top = window()) top->installEventFilter(this);
+  card->setFixedWidth(520);
   auto *root = new QVBoxLayout(card);
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(0);
@@ -2373,7 +2434,7 @@ void Composer::showModelPopover()
   searchDivider->setFrameShape(QFrame::HLine);
   searchDivider->setFixedHeight(1);
   searchDivider->setAutoFillBackground(true);
-  searchDivider->setPalette(paletteWithColor(theme().borderTertiary));
+  searchDivider->setPalette(paletteWithColor(QColor(0x2e, 0x2e, 0x2e)));
   mainLayout->addWidget(searchDivider);
 
   auto *listScroll = new QScrollArea(mainCol);
@@ -2408,29 +2469,31 @@ void Composer::showModelPopover()
   levelsLayout->setContentsMargins(0, 0, 0, 0);
   levelsLayout->setSpacing(2);
   sideLayout->addWidget(levelsHost);
-  auto *sideHint = new QLabel(
-      QStringLiteral("Sent as <span style='font-family:monospace'>reasoning_effort</span> when the model supports it."),
-      side);
-  sideHint->setFont(uiFont(10));
-  sideHint->setWordWrap(true);
-  {
-    QPalette hintPalette;
-    hintPalette.setColor(QPalette::WindowText, theme().textMuted);
-    sideHint->setPalette(hintPalette);
-  }
   sideLayout->addStretch(1);
-  sideLayout->addWidget(sideHint);
-  auto *sideNoteLine = new QFrame(side);
-  sideNoteLine->setFrameShape(QFrame::HLine);
-  sideNoteLine->setFixedHeight(1);
-  sideNoteLine->setAutoFillBackground(true);
-  sideNoteLine->setPalette(paletteWithColor(theme().borderTertiary));
-  sideLayout->addWidget(sideNoteLine);
-  auto *sideNote = pickerLabel(
-      QStringLiteral("Endpoint, Claude Agent, OpenCode and Antigravity are all available as agent engines."),
-      9.5, theme().textMuted, side);
-  sideNote->setWordWrap(true);
-  sideLayout->addWidget(sideNote);
+  if (options_.showReasoningHelp) {
+    auto *sideHint = new QLabel(
+        QStringLiteral("Sent as <span style='font-family:monospace'>reasoning_effort</span> when the model supports it."),
+        side);
+    sideHint->setFont(uiFont(10));
+    sideHint->setWordWrap(true);
+    {
+      QPalette hintPalette;
+      hintPalette.setColor(QPalette::WindowText, theme().textMuted);
+      sideHint->setPalette(hintPalette);
+    }
+    sideLayout->addWidget(sideHint);
+    auto *sideNoteLine = new QFrame(side);
+    sideNoteLine->setFrameShape(QFrame::HLine);
+    sideNoteLine->setFixedHeight(1);
+    sideNoteLine->setAutoFillBackground(true);
+    sideNoteLine->setPalette(paletteWithColor(QColor(0x2e, 0x2e, 0x2e)));
+    sideLayout->addWidget(sideNoteLine);
+    auto *sideNote = pickerLabel(
+        QStringLiteral("Endpoint, Claude Agent, OpenCode and Antigravity are all available as agent engines."),
+        9.5, theme().textMuted, side);
+    sideNote->setWordWrap(true);
+    sideLayout->addWidget(sideNote);
+  }
   bodyLayout->addWidget(side);
 
   // Footer.
@@ -2442,22 +2505,26 @@ void Composer::showModelPopover()
   footDivider->setFrameShape(QFrame::HLine);
   footDivider->setFixedHeight(1);
   footDivider->setAutoFillBackground(true);
-  footDivider->setPalette(paletteWithColor(theme().borderTertiary));
+  footDivider->setPalette(paletteWithColor(QColor(0x2e, 0x2e, 0x2e)));
   root->addWidget(footDivider);
-  auto *accessHost = new QWidget(foot);
-  auto *accessLayout = new QHBoxLayout(accessHost);
-  accessLayout->setContentsMargins(0, 0, 0, 0);
-  accessLayout->setSpacing(5);
-  auto *shield = new QLabel(accessHost);
-  shield->setPixmap(iconPixmap(QStringLiteral("shield"), 11, theme().textTertiary, devicePixelRatioF()));
-  accessLayout->addWidget(shield);
-  accessLayout->addWidget(pickerLabel(QStringLiteral("Access from the composer"), 10, theme().textTertiary, accessHost));
-  footLayout->addWidget(accessHost);
+  if (options_.showComposerFooterText) {
+    auto *accessHost = new QWidget(foot);
+    auto *accessLayout = new QHBoxLayout(accessHost);
+    accessLayout->setContentsMargins(0, 0, 0, 0);
+    accessLayout->setSpacing(5);
+    auto *shield = new QLabel(accessHost);
+    shield->setPixmap(iconPixmap(QStringLiteral("shield"), 11, theme().textTertiary, devicePixelRatioF()));
+    accessLayout->addWidget(shield);
+    accessLayout->addWidget(pickerLabel(QStringLiteral("Access from the composer"), 10, theme().textTertiary, accessHost));
+    footLayout->addWidget(accessHost);
+  }
   footLayout->addStretch(1);
   auto *manage = new QPushButton(foot);
   manage->setFlat(true);
   manage->setCursor(Qt::PointingHandCursor);
-  manage->setFixedHeight(22);
+  manage->setFixedHeight(24);
+  manage->setMinimumHeight(24);
+  manage->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
   auto *manageLayout = new QHBoxLayout(manage);
   manageLayout->setContentsMargins(7, 0, 7, 0);
   manageLayout->setSpacing(5);
@@ -2465,9 +2532,10 @@ void Composer::showModelPopover()
   manageIcon->setPixmap(iconPixmap(QStringLiteral("sliders"), 12, theme().textTertiary, devicePixelRatioF()));
   manageLayout->addWidget(manageIcon);
   manageLayout->addWidget(pickerLabel(QStringLiteral("Model settings"), 10.5, theme().textTertiary, manage));
+  manage->setMinimumWidth(qMax(manage->sizeHint().width(), 150));
   connect(manage, &QPushButton::clicked, this, [this] {
-    hidePopovers();
-    emit modelSettingsRequested();
+    close();
+    if (onModelSettingsRequested) onModelSettingsRequested();
   });
   footLayout->addWidget(manage);
   root->addWidget(foot);
@@ -2479,22 +2547,6 @@ void Composer::showModelPopover()
   root->addWidget(footDivider);
   root->addWidget(foot);
 
-  const auto currentKey = [this] {
-    if (engineId_ == QStringLiteral("claude")) return QStringLiteral("claude:") + claudeModel_;
-    if (engineId_ == QStringLiteral("opencode")) {
-      // House LazyCode models run on the OpenCode engine but are picked
-      // (and highlighted) in the LazyCode group.
-      if (opencodeModel_ == QStringLiteral("opencode/muse-ember-1.1-free")
-          || opencodeModel_ == QStringLiteral("muse-ember-1.1-free"))
-        return QStringLiteral("website:Muse Ember 1.1");
-      if (opencodeModel_ == QStringLiteral("opencode/subq-savant-1.4-free")
-          || opencodeModel_ == QStringLiteral("subq-savant-1.4-free"))
-        return QStringLiteral("website:SubQ Savant 1.4");
-      return QStringLiteral("opencode:") + opencodeModel_;
-    }
-    if (engineId_ == QStringLiteral("antigravity")) return QStringLiteral("antigravity:") + antigravityModel_;
-    return QStringLiteral("endpoint:") + endpointModel_;
-  };
   pickerSelected_ = currentKey();
   pickerFilter_ = QStringLiteral("all");
 
@@ -2506,25 +2558,18 @@ void Composer::showModelPopover()
   };
   const auto buildGroups = [this] {
     QVector<Group> groups;
-    QStringList endpointModels;
-    const auto addUnique = [&endpointModels](const QString &model) {
-      if (!model.isEmpty() && !endpointModels.contains(model)) endpointModels.append(model);
-    };
-    for (const QString &model : recentModels_) addUnique(model);
-    for (const QString &model : endpointFetchedModels_) addUnique(model);
     // No hardcoded endpoint presets: this section shows only the user's
     // configured model, recently used models, and models fetched from
     // (or added for) their own endpoint.
     // House LazyCode models: unlimited, executed through the OpenCode
     // engine loop (official client), listed ahead of the fold.
     groups.append({QStringLiteral("website"), QStringLiteral("LazyCode Models"), QStringLiteral("Unlimited"),
-                   {QStringLiteral("Muse Ember 1.1"), QStringLiteral("SubQ Savant 1.4")}});
-    groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels});
+                   websiteModels_});
+    groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels_});
     groups.append({QStringLiteral("claude"),
                    QStringLiteral("Claude Agent") + (hasClaudeKey_ ? QString() : QStringLiteral(" · key required")),
                    QString(),
-                   {QStringLiteral("claude-sonnet-4-5"), QStringLiteral("claude-opus-4-5"),
-                    QStringLiteral("claude-haiku-4-5")}});
+                   claudeModels_});
     const QStringList opencodeModels = detectedModels_.value(QStringLiteral("opencode"));
     groups.append({QStringLiteral("opencode"), QStringLiteral("OpenCode"), QString(), opencodeModels});
     const QStringList antigravityModels = detectedModels_.value(QStringLiteral("antigravity"));
@@ -2543,7 +2588,7 @@ void Composer::showModelPopover()
   auto renderReasoning = std::make_shared<std::function<void()>>();
   // Weak self/mutual captures: shared copies here formed a reference
   // cycle (function -> itself) that leaked every popover's closures.
-  *renderList = [this, listLayout, listHost, search, currentKey, buildGroups,
+  *renderList = [this, listLayout, listHost, search, buildGroups,
                  renderListW = std::weak_ptr<std::function<void()>>(renderList),
                  renderReasoningW = std::weak_ptr<std::function<void()>>(renderReasoning)]() mutable {
     auto renderList = renderListW.lock();
@@ -2564,11 +2609,35 @@ void Composer::showModelPopover()
     pickerRows_.clear();
     const QString term = search->text().trimmed().toLower();
     const QString current = currentKey();
+    auto groups = buildGroups();
+    if (!current.isEmpty()) {
+      // Always keep the current row reachable: a saved role model that the
+      // catalog has not refreshed yet still gets a row and the "current" mark.
+      const int sep = current.indexOf(QLatin1Char(':'));
+      const QString gid = sep >= 0 ? current.left(sep) : QStringLiteral("endpoint");
+      const QString model = sep >= 0 ? current.mid(sep + 1) : current;
+      bool found = false;
+      for (const Group &g : groups) {
+        if (g.id == gid && g.models.contains(model)) { found = true; break; }
+      }
+      if (!found) {
+        Group *target = nullptr;
+        for (Group &g : groups) {
+          if (g.id == gid) { target = &g; break; }
+        }
+        if (!target) {
+          for (Group &g : groups) {
+            if (g.id == QStringLiteral("endpoint")) { target = &g; break; }
+          }
+        }
+        if (target) target->models.append(model);
+      }
+    }
     const QString &selected = pickerSelected_;
     const QString chosen = selected.contains(QLatin1Char(':')) ? selected : QStringLiteral("endpoint:") + selected;
     int index = 0;
     bool anyVisible = false;
-    for (const Group &group : buildGroups()) {
+    for (const Group &group : groups) {
       if (pickerFilter_ != QStringLiteral("all") && group.id != pickerFilter_) continue;
       QStringList visible;
       for (const QString &model : group.models) {
@@ -2608,8 +2677,8 @@ void Composer::showModelPopover()
           addLayout->addWidget(pickerLabel(QStringLiteral("Add Endpoint"), 12, theme().accent, addBtn));
           addLayout->addStretch(1);
           connect(addBtn, &QAbstractButton::clicked, this, [this] {
-            hidePopovers();
-            emit modelSettingsRequested();
+            close();
+            if (onModelSettingsRequested) onModelSettingsRequested();
           });
           listLayout->insertWidget(listLayout->count() - 1, addBtn);
           anyVisible = true;
@@ -2669,12 +2738,11 @@ void Composer::showModelPopover()
           // next choice (T3's picker works the same way). Selecting an
           // effort, Esc, or clicking away closes it.
           pickerSelected_ = group.id + QLatin1Char(':') + model;
-          emit providerModelSelected(group.id, model);
+          if (onModelSelected) onModelSelected(group.id, model);
           if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
               && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
             reasoningEffort_ = QStringLiteral("auto");
-            emit reasoningChanged(reasoningEffort_);
-            refreshModelChip();
+            if (onReasoningChanged) onReasoningChanged(reasoningEffort_);
           }
           (*renderList)();
           (*renderReasoning)();
@@ -2727,10 +2795,9 @@ void Composer::showModelPopover()
       }
       connect(button, &QAbstractButton::clicked, this, [this, level, renderReasoning]() mutable {
         reasoningEffort_ = level.first;
-        emit reasoningChanged(level.first);
-        refreshModelChip();
+        if (onReasoningChanged) onReasoningChanged(level.first);
         (*renderReasoning)();
-        hidePopovers();
+        close();
       });
       button->show(); // created after the popover showed: starts hidden otherwise
       levelsLayout->addWidget(button);
@@ -2757,15 +2824,181 @@ void Composer::showModelPopover()
   (*renderReasoning)();
 
   card->adjustSize();
-  QWidget *host = window() ? window() : this;
-  const QPoint anchorPos = modelChip_->mapTo(host, QPoint(0, 0));
-  const int x = qBound(4, anchorPos.x(), qMax(4, host->width() - card->width() - 4));
-  int y = anchorPos.y() - card->height() - 6;
-  if (y < 4) y = anchorPos.y() + modelChip_->height() + 6;
-  card->move(x, y);
+  if (options_.place) {
+    options_.place(card_, anchor_);
+  } else {
+    QWidget *host = window() ? window() : this;
+    const QPoint anchorPos = anchor_->mapTo(host, QPoint(0, 0));
+    const int x = qBound(4, anchorPos.x(), qMax(4, host->width() - card->width() - 4));
+    int y = anchorPos.y() - card->height() - 6;
+    if (y < 4) y = anchorPos.y() + anchor_->height() + 6;
+    card->move(x, y);
+  }
   card->show();
   card->raise();
   search->setFocus();
+  open_ = true;
+}
+
+
+ModelPicker::ModelPicker(QWidget *parent) : QWidget(parent) {}
+
+ModelPicker::~ModelPicker()
+{
+  if (catalog_) catalog_->detach(this);
+}
+
+void ModelPicker::refresh()
+{
+  if (!dataSource_) return;
+  syncData();
+  if (!open_) return;
+  pickerSelected_ = currentKey();
+  if (pickerRenderList_) (*pickerRenderList_)();
+  if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+}
+
+QString ModelPicker::currentKey() const
+{
+  if (currentOverride_) {
+    if (currentProvider_.isEmpty() && currentModel_.isEmpty()) return {};
+    return currentProvider_ + QLatin1Char(':') + currentModel_;
+  }
+  if (engineId_ == QStringLiteral("claude")) return QStringLiteral("claude:") + claudeModel_;
+  if (engineId_ == QStringLiteral("opencode")) {
+    // House LazyCode models run on the OpenCode engine but are picked
+    // (and highlighted) in the LazyCode group.
+    const QString display = houseDisplayForModel(opencodeModel_);
+    if (!display.isEmpty()) return QStringLiteral("website:") + display;
+    return QStringLiteral("opencode:") + opencodeModel_;
+  }
+  if (engineId_ == QStringLiteral("antigravity")) return QStringLiteral("antigravity:") + antigravityModel_;
+  return QStringLiteral("endpoint:") + endpointModel_;
+}
+
+ModelPicker *createModelPicker(QWidget *anchor, ModelCatalog *catalog,
+                              const ModelPickerOptions &options)
+{
+  QWidget *host = anchor ? (anchor->window() ? anchor->window() : anchor) : nullptr;
+  auto *picker = new ModelPicker(host);
+  picker->setOptions(options);
+  if (catalog) {
+    picker->setDataSource([catalog] { return catalog->snapshot(); });
+    picker->setCatalog(catalog);
+    catalog->attach(picker);
+  }
+  return picker;
+}
+
+void ModelPicker::syncData()
+{
+  if (!dataSource_) return;
+  const ModelPickerData d = dataSource_();
+  engineId_ = d.engineId;
+  endpointModel_ = d.endpointModel;
+  recentModels_ = d.recentModels;
+  endpointFetchedModels_ = d.endpointFetchedModels;
+  claudeModel_ = d.claudeModel;
+  opencodeModel_ = d.opencodeModel;
+  antigravityModel_ = d.antigravityModel;
+  websiteModels_ = d.websiteModels;
+  claudeModels_ = d.claudeModels;
+  endpointModels_ = d.endpointModels;
+  hasClaudeKey_ = d.hasClaudeKey;
+  detectedModels_ = d.detectedModels;
+  providerEfforts_ = d.providerEfforts;
+  endpointEfforts_ = d.endpointEfforts;
+  effortsCatalogLoaded_ = d.effortsCatalogLoaded;
+  currentProvider_ = d.currentProvider;
+  currentModel_ = d.currentModel;
+  currentEffort_ = d.currentEffort;
+  currentOverride_ = d.currentOverride;
+  reasoningEffort_ = currentOverride_ ? (currentEffort_.isEmpty() ? d.reasoningEffort : currentEffort_)
+                                     : d.reasoningEffort;
+}
+
+QStringList ModelPicker::effortsFor(const QString &selectedKey) const
+{
+  const int colon = selectedKey.indexOf(QLatin1Char(':'));
+  const QString engine = colon >= 0 ? selectedKey.left(colon) : QStringLiteral("endpoint");
+  const QString model = colon >= 0 ? selectedKey.mid(colon + 1) : selectedKey;
+  if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
+    return endpointEfforts_.value(model);
+  }
+  // House LazyCode models are picked by display name but catalogued
+  // (models.dev / proxy) under their OpenCode upstream ids.
+  QString lookupModel = model;
+  if (engine == QStringLiteral("website")) {
+    const QString upstream = houseUpstreamForDisplay(model);
+    if (!upstream.isEmpty()) lookupModel = upstream;
+  }
+  if (providerEfforts_.contains(lookupModel)) return providerEfforts_.value(lookupModel);
+  if (providerEfforts_.contains(model)) return providerEfforts_.value(model);
+  const QString qualified = engine + QLatin1Char('/') + lookupModel;
+  if (providerEfforts_.contains(qualified)) return providerEfforts_.value(qualified);
+  const QString tail = lookupModel.section(QLatin1Char('/'), -1);
+  if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
+  if (endpointEfforts_.contains(lookupModel)) return endpointEfforts_.value(lookupModel);
+  if (endpointEfforts_.contains(tail)) return endpointEfforts_.value(tail);
+  if (endpointEfforts_.contains(model)) return endpointEfforts_.value(model);
+  return {};
+}
+
+void ModelPicker::close()
+{
+  if (!open_) return;
+  open_ = false;
+  if (card_) {
+    card_->hide();
+    card_->deleteLater();
+    card_ = nullptr;
+  }
+  pickerRenderList_.reset();
+  pickerRenderReasoning_.reset();
+  if (pickerSearch_) {
+    pickerSearch_->removeEventFilter(this);
+    pickerSearch_ = nullptr;
+  }
+  if (QWidget *top = window()) top->removeEventFilter(this);
+}
+
+bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
+{
+  if (event->type() == QEvent::KeyPress && watched == pickerSearch_) {
+    auto *key = static_cast<QKeyEvent *>(event);
+    const bool mod = key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
+    if (shortcutsEnabled_ && mod && key->key() >= Qt::Key_1 && key->key() <= Qt::Key_9) {
+      const int index = key->key() - Qt::Key_1;
+      if (index < pickerRows_.size()) {
+        const auto picked = pickerRows_.at(index);
+        pickerSelected_ = picked.first + QLatin1Char(':') + picked.second;
+        if (onModelSelected) onModelSelected(picked.first, picked.second);
+        if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
+            && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
+          reasoningEffort_ = QStringLiteral("auto");
+          if (onReasoningChanged) onReasoningChanged(reasoningEffort_);
+        }
+        if (pickerRenderList_) (*pickerRenderList_)();
+        if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+        return true;
+      }
+    }
+  }
+  if (open_ && watched == window()) {
+    if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+      close();
+      return true;
+    }
+    if (event->type() == QEvent::MouseButtonPress) {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->button() != Qt::LeftButton) return false;
+      const QPoint global = mouse->globalPosition().toPoint();
+      const QRect pop = card_ ? QRect(card_->mapToGlobal(QPoint(0, 0)), card_->size()) : QRect();
+      const bool onAnchor = anchor_ && QRect(anchor_->mapToGlobal(QPoint(0, 0)), anchor_->size()).contains(global);
+      if (!pop.contains(global) && !onAnchor) close();
+    }
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void Composer::resizeEvent(QResizeEvent *event)
