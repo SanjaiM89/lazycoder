@@ -49,6 +49,7 @@
 #include "ui/usagelimitbar.h"
 #include "ui/usageoverlay.h"
 #include "ui/widgets.h"
+#include "team/TeamPage.h"
 
 #include <memory>
 
@@ -3181,6 +3182,7 @@ void MainWindow::buildUi()
   connect(sidebar_, &Sidebar::newTaskRequested, this, &MainWindow::newTask);
   connect(sidebar_, &Sidebar::automationsRequested, this, [this] {
     if (sidebar_) sidebar_->setView(QStringLiteral("automations"));
+    leaveTeamModeForNavigation();
   });
   connect(sidebar_, &Sidebar::automationNewRequested, this, &MainWindow::newAutomation);
   connect(sidebar_, &Sidebar::automationRunRequested, this, &MainWindow::runAutomation);
@@ -3301,6 +3303,14 @@ void MainWindow::buildUi()
   pages_->addWidget(home_);
   buildTaskView();
   pages_->addWidget(taskView_);
+  teamPage_ = new TeamPage(pages_);
+  pages_->addWidget(teamPage_);
+  connect(sidebar_, &Sidebar::teamRequested, this, [this] {
+    if (pages_->currentWidget() != teamPage_)
+      teamReturnPage_ = pages_->currentWidget();
+    if (sidebar_) sidebar_->setTeamModeActive(true);
+    pages_->setCurrentWidget(teamPage_);
+  });
   pages_->setCurrentWidget(home_);
   cardLayout->addWidget(pages_);
   body->addWidget(card, 1);
@@ -4249,10 +4259,12 @@ void MainWindow::showProjectSwitcher()
   if (result != QDialog::Accepted) return;
   if (switcher.wantsAddWorkspace()) {
     addWorkspace();
+    leaveTeamModeForNavigation();
     return;
   }
   const QString chosen = switcher.chosen();
   if (!chosen.isEmpty() && chosen != workspace_.root()) setWorkspace(chosen);
+  leaveTeamModeForNavigation();
 }
 
 void MainWindow::openProject()
@@ -4277,8 +4289,18 @@ void MainWindow::addWorkspace()
   setWorkspace(root);
 }
 
+void MainWindow::leaveTeamModeForNavigation()
+{
+  if (sidebar_) sidebar_->setTeamModeActive(false);
+  if (!teamPage_ || pages_->currentWidget() != teamPage_) return;
+  QWidget *target = teamReturnPage_;
+  if (!target || target == teamPage_) target = home_;
+  pages_->setCurrentWidget(target);
+}
+
 void MainWindow::newTask()
 {
+  leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(QString());
   closeBtwPane();
   activeSessionId_.clear();
@@ -4299,6 +4321,7 @@ void MainWindow::openSession(const QString &id)
 {
   const Session *session = store_->find(id);
   if (!session) return;
+  leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(id);
   closeBtwPane(); // a side pane belongs to the previous task's context
   activeSessionId_ = id;

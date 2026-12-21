@@ -25,6 +25,8 @@ class QPushButton;
 class QStackedWidget;
 class QSystemTrayIcon;
 
+class TeamPage;
+
 namespace lazycoder {
 
 class Composer;
@@ -103,6 +105,7 @@ private:
   void saveProjects();
   void newTask();
   void openSession(const QString &id);
+  void leaveTeamModeForNavigation();
 
   void refreshSidebar();
   void drainEvictedSessions();
@@ -274,6 +277,8 @@ private:
   HomeView *home_ = nullptr;
   QStackedWidget *pages_ = nullptr;
   QWidget *taskView_ = nullptr;
+  TeamPage *teamPage_ = nullptr;
+  QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;
   QLabel *taskSub_ = nullptr;
   PillButton *projectChip_ = nullptr;
