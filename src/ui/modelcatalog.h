@@ -25,6 +25,7 @@ public:
                       const QString &opencodeModel, const QString &antigravityModel,
                       bool hasClaudeKey, const QString &reasoningEffort);
   void setDetectedModels(const QString &provider, const QStringList &models);
+  void setDetectedNote(const QString &provider, const QString &note);
   void addEndpointModels(const QStringList &models);
   void setProviderEfforts(const QHash<QString, QStringList> &efforts);
   void setEndpointEfforts(const QHash<QString, QStringList> &efforts);
