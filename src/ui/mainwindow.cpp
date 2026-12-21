@@ -6278,10 +6278,13 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
     // Parent to the application, not this window: at quit, ~QProcess emits
     // errorOccurred while MainWindow members are already destroyed, and the
     // lambdas below touch detectedCache_ through a stale `this`.
+    const QString providerId = spec.id;
     auto *process = new QProcess(qApp);
     process->setProgram(executable);
-    process->setArguments({QStringLiteral("models")});
-    const QString providerId = spec.id;
+    if (providerId == QStringLiteral("opencode"))
+      process->setArguments({QStringLiteral("--standalone"), QStringLiteral("models")});
+    else
+      process->setArguments({QStringLiteral("models")});
     const qint64 ttl = spec.ttlMs;
     const QPointer<MainWindow> alive(this);
     const auto settled = std::make_shared<bool>(false);
