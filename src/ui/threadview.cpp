@@ -1032,6 +1032,7 @@ public:
     palette.setColor(QPalette::Base, Qt::transparent);
     palette.setColor(QPalette::Text, theme().textSecondary);
     palette.setColor(QPalette::Highlight, theme().selection);
+    palette.setColor(QPalette::HighlightedText, theme().textPrimary);
     setPalette(palette);
     if (mode == 1) new ToolDiffHighlighter(document());
     else if (mode == 2) new JsonHighlighter(document());

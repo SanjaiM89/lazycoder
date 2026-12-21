@@ -63,6 +63,15 @@ QPixmap blurPixmap(const QPixmap &src, qreal radius)
   return QPixmap::fromImage(out);
 }
 
+// Charcoal-light uses a light hover tint, so hot text must be dark;
+// charcoal-dark (dark tint) and other themes keep white.
+QColor hotTextColor(const Theme &t)
+{
+  if (t.hoverTint.isValid() && !t.dark)
+    return t.textPrimary;
+  return Qt::white;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -225,18 +234,27 @@ protected:
     tint.setAlpha(hasBackdrop_ ? 165 : 242);
     p.fillPath(path, tint);
 
+    // glass rim/sheen base: the theme's glassRim override when set (charcoal uses
+    // a soft neutral grey) so the edge never reads as a stark white border.
+    const QColor rimBase = themeGlassRim(t);
+    auto rimAlpha = [&rimBase](int a) {
+      QColor c = rimBase;
+      c.setAlpha(a);
+      return c;
+    };
+
     QLinearGradient sheen(0, 0, 0, body.height());
-    sheen.setColorAt(0.0, QColor(255, 255, 255, dark ? 30 : 110));
-    sheen.setColorAt(0.45, QColor(255, 255, 255, 0));
-    sheen.setColorAt(1.0, QColor(255, 255, 255, dark ? 8 : 30));
+    sheen.setColorAt(0.0, rimAlpha(dark ? 30 : 110));
+    sheen.setColorAt(0.45, rimAlpha(0));
+    sheen.setColorAt(1.0, rimAlpha(dark ? 8 : 30));
     p.fillRect(body, sheen);
     p.restore();
 
     // glass rim: bright top-left, dim middle, soft bottom-right
     QLinearGradient rim(body.topLeft(), body.bottomRight());
-    rim.setColorAt(0.0, QColor(255, 255, 255, dark ? 120 : 220));
-    rim.setColorAt(0.5, QColor(255, 255, 255, dark ? 24 : 60));
-    rim.setColorAt(1.0, QColor(255, 255, 255, dark ? 80 : 170));
+    rim.setColorAt(0.0, rimAlpha(dark ? 120 : 220));
+    rim.setColorAt(0.5, rimAlpha(dark ? 24 : 60));
+    rim.setColorAt(1.0, rimAlpha(dark ? 80 : 170));
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(QBrush(rim), 1.0));
     p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), kRadius - 0.5, kRadius - 0.5);
@@ -316,7 +334,7 @@ protected:
 
       if (!it.shortcut.isEmpty()) {
         const qreal sw = fm.horizontalAdvance(it.shortcut);
-        QColor sc = hot ? QColor(255, 255, 255, 190) : theme().textTertiary;
+        QColor sc = hot ? hotTextColor(t).lighter(120) : theme().textTertiary;
         if (it.disabled)
           sc.setAlphaF(sc.alphaF() * 0.35);
         p.setPen(sc);
@@ -326,7 +344,7 @@ protected:
 
       if (it.chevron && it.shortcut.isEmpty()) {
         const QPixmap pm = iconPixmap(QStringLiteral("chevron-right"), 12,
-                                      hot ? Qt::white : t.textTertiary, devicePixelRatioF());
+                                      hot ? hotTextColor(t) : t.textTertiary, devicePixelRatioF());
         p.drawPixmap(QPointF(r.right() - kHPad - 12, r.center().y() - 6), pm);
       }
     }
@@ -425,7 +443,7 @@ private:
   {
     const Theme &t = theme();
     if (hot)
-      return Qt::white;
+      return hotTextColor(t);
     QColor c = it.destructive ? t.danger : t.textPrimary;
     if (it.disabled)
       c.setAlphaF(c.alphaF() * 0.35);
@@ -495,7 +513,9 @@ private:
     } else {
       const QRectF target = rects_[idx];
       const Theme &t = theme();
-      pillColor_ = items_[idx].destructive ? t.danger : t.accent;
+      // Hover pill: subtle tint (charcoal hoverTint) instead of solid white
+      // accent; destructive items keep the danger color.
+      pillColor_ = items_[idx].destructive ? t.danger : themeHoverTint(t);
 
       if (prev < 0 && hoverOpacity_ < 0.05) {
         rectAnim_->stop();
