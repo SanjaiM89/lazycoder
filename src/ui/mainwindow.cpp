@@ -8237,7 +8237,12 @@ void MainWindow::openFile(const QString &relativePath)
 {
   const QString absolute = workspace_.resolve(relativePath);
   if (absolute.isEmpty()) return;
+  if (!QFileInfo(absolute).isFile()) return;
+  // Ensure the context panel is visible and sized before showing the file,
+  // mirroring viginity's openFilePath which always lands in a visible pane.
+  if (context_ && !context_->isVisible()) context_->show();
   context_->showFile(absolute);
+  if (context_) applyPanelWidths();
   const QString relative = QDir(workspace_.root()).relativeFilePath(absolute);
   recentFiles_.removeAll(relative);
   recentFiles_.prepend(relative);
