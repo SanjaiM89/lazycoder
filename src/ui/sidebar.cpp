@@ -1618,16 +1618,17 @@ void Sidebar::rebuildTasks()
     if (isTeamGroup)
       head->setToolTip(QStringLiteral("Open team board for ") + groupTitle);
     head->onToggle = [this, root, isTeamGroup] {
+      if (!isTeamGroup) emit projectSelected(root);
       if (isTeamGroup) {
         // Team workspace folder: clicking it opens the team board (ticket
         // status + master prompt); keep the role chats listed under it.
         expandedProjects_.insert(root);
         emit teamProjectClicked(root);
-      } else if (expandedProjects_.contains(root)) {
-        expandedProjects_.remove(root);
-      } else {
-        expandedProjects_.insert(root);
-      }
+    } else if (expandedProjects_.contains(root)) {
+      expandedProjects_.remove(root);
+    } else {
+      expandedProjects_.insert(root);
+    }
       rebuildTasks();
     };
     head->onNew = [this](const QString &newRoot) { emit projectNewRequested(newRoot); };
@@ -1810,13 +1811,13 @@ void Sidebar::populateFiles(const QString &relative, FileTree *tree, FileTreeRow
   const WorkspaceService workspace(workspace_);
   for (const QString &entry : workspace.tree(relative, 800)) {
     const bool isDir = entry.endsWith(QLatin1Char('/'));
-    const QString path = isDir ? entry.left(entry.size() - 1) : entry;
+    const QString name = isDir ? entry.left(entry.size() - 1) : entry;
+    const QString path = relative.isEmpty() ? name : relative + QLatin1Char('/') + name;
     FileTreeRow *child = nullptr;
     if (isDir) {
       child = tree->addFolder(row, QFileInfo(path).fileName(), path, true,
                               changedFiles_.contains(path));
       child->setIconColor(theme().accent);
-      // Folders only expand/collapse; never launch the external file manager.
     } else {
       child = tree->addFile(row, QFileInfo(path).fileName(), path);
       child->setIconColor(theme().textTertiary);

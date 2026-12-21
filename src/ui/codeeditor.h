@@ -21,6 +21,7 @@ public:
   bool loadFile(const QString &path);
   bool saveFile(QString *error = nullptr);
   bool isDirty() const { return dirty_; }
+  bool isLargeFile() const { return largeFile_; }
   QString filePath() const { return path_; }
   QString content() const;
   QString originalContent() const { return savedText_; }
@@ -53,6 +54,7 @@ private:
   QString path_;
   QString savedText_;
   bool dirty_ = false;
+  bool largeFile_ = false;
 };
 
 } // namespace lazycoder
