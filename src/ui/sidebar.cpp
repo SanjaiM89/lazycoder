@@ -1816,16 +1816,11 @@ void Sidebar::populateFiles(const QString &relative, FileTree *tree, FileTreeRow
       child = tree->addFolder(row, QFileInfo(path).fileName(), path, true,
                               changedFiles_.contains(path));
       child->setIconColor(theme().accent);
+      // Folders only expand/collapse; never launch the external file manager.
     } else {
       child = tree->addFile(row, QFileInfo(path).fileName(), path);
       child->setIconColor(theme().textTertiary);
       if (changedFiles_.contains(path)) child->setChanged(true);
-    }
-    if (child) {
-      connect(child, &QAbstractButton::clicked, this, [this, path, isDir] {
-        if (isDir) emit fileOpenFolderRequested(path);
-        else emit fileOpenRequested(path);
-      });
     }
   }
 }
