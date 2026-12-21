@@ -1,4 +1,5 @@
 #include "ui/sidebar.h"
+#include "ui/filetree.h"
 
 #include <QtTest>
 
@@ -134,14 +135,18 @@ private slots:
     QVERIFY(search);
     search->setText(QStringLiteral("needle"));
     QTest::qWait(300); // 160ms debounce + walk
-    auto *tree = sidebar.findChild<QTreeWidget *>();
+    auto *tree = sidebar.findChild<FileTree *>();
     QVERIFY(tree);
-    QCOMPARE(tree->topLevelItemCount(), 1);
-    QVERIFY(tree->topLevelItem(0)->text(0).endsWith(QStringLiteral("needle.cpp")));
+    QCOMPARE(tree->rows().size(), 1);
+    bool foundNeedle = false;
+    for (auto *row : tree->rows()) {
+      if (row && row->text().endsWith(QStringLiteral("needle.cpp"))) foundNeedle = true;
+    }
+    QVERIFY(foundNeedle);
 
     search->clear();
     QTest::qWait(300);
-    QVERIFY(tree->topLevelItemCount() >= 1); // the normal workspace tree is back
+    QVERIFY(tree->rows().size() >= 1); // the normal workspace tree is back
   }
 
   void addWorkspaceActionEmitsRequest()
