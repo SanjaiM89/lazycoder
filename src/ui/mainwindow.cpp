@@ -3355,9 +3355,23 @@ void MainWindow::buildUi()
     if (sidebar_) sidebar_->setTeamModeActive(true);
     pages_->setCurrentWidget(teamPage_);
   });
-  // Clicking a team workspace folder in Projects opens that team's board
-  // (ticket status + master prompt).
-  connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &root) {
+   connect(sidebar_, &Sidebar::projectSelected, this, [this](const QString &root) {
+     if (root.isEmpty() || root == workspace_.root()) return;
+     setWorkspace(root, true);
+     QString latestId;
+     qint64 latestTime = 0;
+     for (Session *session : store_->ordered()) {
+       if (session->workspace == root && session->updatedAt > latestTime) {
+         latestTime = session->updatedAt;
+         latestId = session->id;
+       }
+     }
+     if (!latestId.isEmpty()) openTask(latestId);
+     else newTask();
+   });
+   // Clicking a team workspace folder in Projects opens that team's board
+   // (ticket status + master prompt).
+   connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &root) {
     if (!teamRunner_ || !teamPage_) return;
     QString projectId;
     for (const TeamProject &project : teamRunner_->projects())
