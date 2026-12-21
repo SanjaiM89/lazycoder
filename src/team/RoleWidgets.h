@@ -101,6 +101,7 @@ public:
         for (int i = 0; i < 3; ++i) kind_->addItem(roleKindName(static_cast<RoleKind>(i)));
         model_ = makeModelField(inner, catalog_, onPickerOpened);
         prompt_ = new QPlainTextEdit;
+        prompt_->setObjectName(QStringLiteral("rolePrompt"));
         prompt_->setPlaceholderText(QStringLiteral("Instructions for this role..."));
         prompt_->setMinimumHeight(220);
         error_ = new QLabel;

@@ -84,6 +84,7 @@ public:
                       const QString &opencodeModel, const QString &antigravityModel,
                       bool hasClaudeKey, const QString &reasoningEffort);
   void setDetectedModels(const QString &provider, const QStringList &models);
+  void setDetectedNote(const QString &provider, const QString &note);
   void addEndpointModels(const QStringList &models);
   void setProviderEfforts(const QHash<QString, QStringList> &efforts);
   void setEndpointEfforts(const QHash<QString, QStringList> &efforts);
@@ -187,6 +188,7 @@ private:
   QString reasoningEffort_ = QStringLiteral("auto");
   QStringList endpointFetchedModels_;
   QHash<QString, QStringList> detectedModels_;
+  QHash<QString, QString> detectedNotes_;
   QHash<QString, QStringList> providerEfforts_;
   QHash<QString, QStringList> endpointEfforts_;
   // True once either effort catalog has landed. Model picks must not
@@ -281,6 +283,7 @@ private:
   bool hasClaudeKey_ = false;
   QString reasoningEffort_ = QStringLiteral("auto");
   QHash<QString, QStringList> detectedModels_;
+  QHash<QString, QString> detectedNotes_;
   QHash<QString, QStringList> providerEfforts_;
   QHash<QString, QStringList> endpointEfforts_;
   bool effortsCatalogLoaded_ = false;

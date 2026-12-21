@@ -1,12 +1,37 @@
 #include "TeamPage.h"
+#include "TeamRunner.h"
 
+#include <QApplication>
+#include <QClipboard>
+#include <QDateTime>
+#include <QFileDialog>
 #include <QGridLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QDesktopServices>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QUrl>
+
+#include "agent/agentloop.h"
+#include "core/conversationstore.h"
+#include "core/modelpresets.h"
+#include "ui/composer.h"
+#include "ui/modelcatalog.h"
+#include "ui/modelpickerdata.h"
+#include "ui/threadview.h"
+#include "ui/widgets.h"
+
+using lazycoder::AgentLoop;
+using lazycoder::Composer;
+using lazycoder::Message;
+using lazycoder::Session;
+using lazycoder::ThreadView;
+using lazycoder::ToolCall;
 #include <QStackedWidget>
 #include <QStringList>
 #include <QVBoxLayout>
@@ -35,12 +60,13 @@ const char* kStyle = R"(
 #teamPage QLabel#h1 { font-size: 26px; font-weight: 600; }
 #teamPage QFrame#panel { background: #222222; border: 1px solid #2e2e2e; border-radius: 12px; }
 #teamPage QFrame#banner { background: #2a2314; border: 1px solid #5c4a16; border-radius: 10px; }
-#teamPage QPlainTextEdit { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 12px; padding: 10px; }
-#teamPage QPlainTextEdit:focus { border-color: #7c8cff; }
+#teamPage QPlainTextEdit#diff, #teamPage QPlainTextEdit#rolePrompt { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 12px; padding: 10px; }
+#teamPage QPlainTextEdit#diff:focus, #teamPage QPlainTextEdit#rolePrompt:focus { border-color: #7c8cff; }
 #teamPage QPushButton { background: #262626; color: #ececec; border: 1px solid #353535; border-radius: 8px; padding: 7px 14px; }
 #teamPage QPushButton:hover { background: #303030; }
 #teamPage QPushButton#primary { background: #ececec; color: #181818; border: none; font-weight: 600; }
 #teamPage QPushButton#primary:hover { background: #ffffff; }
+#teamPage QPushButton#roleChip { text-align: left; }
 #teamPage QScrollArea, #teamPage QScrollArea > QWidget > QWidget { background: transparent; border: none; }
 #teamPage QLineEdit, #teamPage QComboBox { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 8px; padding: 8px 10px; }
 #teamPage QLineEdit:focus, #teamPage QComboBox:focus { border-color: #7c8cff; }
@@ -49,21 +75,31 @@ const char* kStyle = R"(
 #teamPage QPushButton#modelField { text-align: left; }
 )";
 
+void clearLayout(QLayout* layout) {
+    while (QLayoutItem* item = layout->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+}
+
 } // namespace
 
 TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
-                       std::function<void()> pickerOpened)
-    : QWidget(parent), onPickerOpened(pickerOpened), catalog_(catalog) {
+                   std::function<void()> pickerOpened, TeamRunner* runner)
+    : QWidget(parent), onPickerOpened(pickerOpened), runner_(runner), catalog_(catalog) {
     setObjectName("teamPage");
     setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(QString::fromUtf8(kStyle));
 
     stack_ = new QStackedWidget;
-    stack_->addWidget(buildSetup());
-    stack_->addWidget(buildBoard());
-
+    stack_->addWidget(buildSetup());     // 0
+    stack_->addWidget(buildBoard());     // 1
     editor_ = new RoleEditorPage(nullptr, catalog_, pickerOpened);
-    stack_->addWidget(editor_);   // index 2
+    stack_->addWidget(editor_);          // 2
+    stack_->addWidget(buildRoleChat());  // 3
 
     editor_->onCancel = [this] { stack_->setCurrentIndex(0); };
     editor_->onSave = [this](const Role& role) {
@@ -72,6 +108,7 @@ TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
             if (r.id == role.id) { r = role; found = true; }
         if (!found) roles_.append(role);
         RoleStore::save(roles_);
+        if (runner_) runner_->syncRoles(roles_);
         rebuildRoles();
         stack_->setCurrentIndex(0);
     };
@@ -79,12 +116,32 @@ TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
         for (int i = roles_.size() - 1; i >= 0; --i)
             if (roles_[i].id == id) roles_.removeAt(i);
         RoleStore::save(roles_);
+        if (runner_) runner_->syncRoles(roles_);
         rebuildRoles();
         stack_->setCurrentIndex(0);
     };
 
     roles_ = RoleStore::load();
+    if (runner_) runner_->syncRoles(roles_);
     rebuildRoles();
+    refreshProjectsList();
+
+    if (runner_) {
+        connect(runner_, &TeamRunner::boardChanged, this, [this] {
+            refresh();
+            refreshProjectsList();
+        });
+        connect(runner_, &TeamRunner::chatChanged, this, [this](const QString& roleId) {
+            if (stack_->currentIndex() == 3) {
+                // On the chat page the ThreadView is fed by live loop
+                // signals; rebuilding the (hidden) board per streamed
+                // delta would be pure waste. showBoard() refreshes later.
+                if (chatRoleId_ == roleId) refreshChat();
+                return;
+            }
+            refresh();
+        });
+    }
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(24, 20, 24, 20);
@@ -100,15 +157,45 @@ QWidget* TeamPage::buildSetup() {
     v->setSpacing(14);
     v->addStretch();
 
-    auto* heading = makeLabel(QStringLiteral("What should your team build?"), QStringLiteral("h1"));
+    auto* heading = makeLabel(QStringLiteral("Create team workspace"), QStringLiteral("h1"));
     heading->setAlignment(Qt::AlignHCenter);
     v->addWidget(heading);
 
+    // Existing team workspaces (also mirrored in the sidebar Projects list).
+    v->addWidget(makeLabel(QStringLiteral("Your team workspaces"), QStringLiteral("strong")));
+    projectsList_ = new QVBoxLayout;
+    projectsList_->setSpacing(6);
+    v->addLayout(projectsList_);
+
+    workspaceName_ = new QLineEdit;
+    workspaceName_->setPlaceholderText(QStringLiteral("Workspace name (shown in the Projects section)"));
+    v->addWidget(makeLabel(QStringLiteral("Workspace name"), QStringLiteral("muted")));
+    v->addWidget(workspaceName_);
+
+    workspaceFolder_ = new QLineEdit;
+    workspaceFolder_->setPlaceholderText(QStringLiteral("Folder for this workspace…"));
+    auto* folderRow = new QHBoxLayout;
+    folderRow->addWidget(workspaceFolder_, 1);
+    auto* browse = makeButton(QStringLiteral("Browse…"));
+    folderRow->addWidget(browse);
+    v->addWidget(makeLabel(QStringLiteral("Folder"), QStringLiteral("muted")));
+    v->addLayout(folderRow);
+    QObject::connect(browse, &QPushButton::clicked, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose workspace folder"),
+                                                              workspaceFolder_->text());
+        if (dir.isEmpty()) return;
+        workspaceFolder_->setText(dir);
+        if (workspaceName_->text().trimmed().isEmpty())
+            workspaceName_->setText(QFileInfo(dir).fileName());
+    });
+
     auto* input = new QPlainTextEdit;
-    input->setPlaceholderText(QStringLiteral("Describe the whole project..."));
-    input->setFixedHeight(120);
+    input->setPlaceholderText(QStringLiteral("Describe the whole project the team should build…"));
+    input->setFixedHeight(110);
+    v->addWidget(makeLabel(QStringLiteral("Project prompt"), QStringLiteral("muted")));
     v->addWidget(input);
 
+    v->addWidget(makeLabel(QStringLiteral("Team roles — click a role to open its chat after setup"), QStringLiteral("strong")));
     roleGrid_ = new QGridLayout;
     roleGrid_->setSpacing(10);
     v->addLayout(roleGrid_);
@@ -116,7 +203,7 @@ QWidget* TeamPage::buildSetup() {
     setupError_->hide();
     v->addWidget(setupError_);
 
-    auto* make = makeButton(QStringLiteral("Make plan"), true);
+    auto* make = makeButton(QStringLiteral("Create workspace & make plan"), true);
     v->addWidget(make, 0, Qt::AlignRight);
     v->addStretch();
 
@@ -125,14 +212,22 @@ QWidget* TeamPage::buildSetup() {
         setupError_->setText(problem);
         setupError_->setVisible(!problem.isEmpty());
         if (!problem.isEmpty()) return;
-        if (input->toPlainText().trimmed().isEmpty()) {
-            input->setFocus();
+        if (!runner_) {
+            setupError_->setText(QStringLiteral("Team execution is not available in this host."));
+            setupError_->show();
             return;
         }
-        loadSampleTickets();
-        stage_ = Stage::Planned;
+        QString name = workspaceName_->text().trimmed();
+        const QString folder = workspaceFolder_->text().trimmed();
+        if (name.isEmpty() && !folder.isEmpty()) name = QFileInfo(folder).fileName();
+        QString error;
+        if (!runner_->createProject(name, folder, input->toPlainText(), &error)) {
+            setupError_->setText(error);
+            setupError_->show();
+            return;
+        }
         selected_ = -1;
-        detail_->hide();
+        if (detail_) detail_->hide();
         refresh();
         stack_->setCurrentIndex(1);
     });
@@ -155,23 +250,35 @@ QWidget* TeamPage::buildBoard() {
     v->setSpacing(12);
 
     auto* header = new QHBoxLayout;
-    header->addWidget(makeLabel(QStringLiteral("Team board"), QStringLiteral("h1")));
+    boardTitle_ = makeLabel(QStringLiteral("Team board"), QStringLiteral("h1"));
+    header->addWidget(boardTitle_);
     header->addStretch();
     progress_ = new QLabel;
     progress_->setObjectName(QStringLiteral("muted"));
     header->addWidget(progress_);
-    auto* pause = makeButton(QStringLiteral("Pause all"));
+    pauseBtn_ = makeButton(QStringLiteral("Pause all"));
     auto* back = makeButton(QStringLiteral("New project"));
-    header->addWidget(pause);
+    header->addWidget(pauseBtn_);
     header->addWidget(back);
     v->addLayout(header);
 
-    QObject::connect(pause, &QPushButton::clicked, this, [pause] {
-        pause->setText(pause->text() == QStringLiteral("Pause all") ? QStringLiteral("Resume all") : QStringLiteral("Pause all"));
+    QObject::connect(pauseBtn_, &QPushButton::clicked, this, [this] {
+        if (runner_) runner_->setPaused(!runner_->paused());
     });
     QObject::connect(back, &QPushButton::clicked, this, [this] {
+        refreshProjectsList();
         stack_->setCurrentIndex(0);
     });
+
+    // The master prompt this workspace was created from.
+    masterPrompt_ = makeLabel(QString(), QStringLiteral("muted"));
+    masterPrompt_->setWordWrap(true);
+    v->addWidget(masterPrompt_);
+
+    // Role strip: click a role to open its live chat.
+    rolesStrip_ = new QHBoxLayout;
+    rolesStrip_->setSpacing(8);
+    v->addLayout(rolesStrip_);
 
     banner_ = new QFrame;
     banner_->setObjectName("banner");
@@ -185,13 +292,12 @@ QWidget* TeamPage::buildBoard() {
     v->addWidget(banner_);
 
     QObject::connect(bannerMain_, &QPushButton::clicked, this, [this] {
-        if (stage_ == Stage::Planned) approve();
-        else { stage_ = Stage::Running; refresh(); }
+        if (!runner_ || runner_->planning()) return;
+        if (runner_->paused()) runner_->setPaused(false);
+        else if (runner_->stage() == 0 && runner_->tickets().isEmpty()) runner_->makePlan();
+        else runner_->approveAndStart();
     });
-    QObject::connect(bannerAlt_, &QPushButton::clicked, this, [this] {
-        if (stage_ == Stage::Planned) stack_->setCurrentIndex(0);
-        else { stage_ = Stage::Running; refresh(); }
-    });
+    QObject::connect(bannerAlt_, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(0); });
 
     auto* body = new QHBoxLayout;
     body->setSpacing(12);
@@ -223,13 +329,16 @@ QWidget* TeamPage::buildBoard() {
     detailMeta_ = makeLabel(QString(), QStringLiteral("muted"));
     detailActivity_ = makeLabel(QString());
     detailDiff_ = new QPlainTextEdit;
+    detailDiff_->setObjectName(QStringLiteral("diff"));
     detailDiff_->setReadOnly(true);
+    auto* openChat = makeButton(QStringLiteral("Open role chat"));
     auto* escalate = makeButton(QStringLiteral("Send to senior"));
     auto* close = makeButton(QStringLiteral("Close"));
     d->addWidget(detailTitle_);
     d->addWidget(detailMeta_);
     d->addWidget(detailActivity_);
     d->addWidget(detailDiff_, 1);
+    d->addWidget(openChat);
     d->addWidget(escalate);
     d->addWidget(close);
     detail_->hide();
@@ -237,23 +346,157 @@ QWidget* TeamPage::buildBoard() {
     v->addLayout(body, 1);
 
     QObject::connect(close, &QPushButton::clicked, this, [this] { detail_->hide(); });
+    QObject::connect(openChat, &QPushButton::clicked, this, [this] {
+        if (selected_ < 0 || !runner_) return;
+        const QVector<Ticket>& tickets = runner_->tickets();
+        if (selected_ < tickets.size() && !tickets.at(selected_).roleId.isEmpty())
+            openRoleChat(tickets.at(selected_).roleId);
+    });
     QObject::connect(escalate, &QPushButton::clicked, this, [this] {
-        if (selected_ < 0 || selected_ >= tickets_.size()) return;
-        tickets_[selected_].owner = seniorOwner_;
-        refresh();
-        showDetail(selected_);
+        if (selected_ < 0 || !runner_) return;
+        const QVector<Ticket>& tickets = runner_->tickets();
+        if (selected_ >= tickets.size()) return;
+        QString seniorId;
+        for (const Role& role : roles_)
+            if (role.kind == RoleKind::Senior) seniorId = role.id;
+        if (seniorId.isEmpty())
+            for (const Role& role : roles_)
+                if (role.kind == RoleKind::Lead) seniorId = role.id;
+        if (!seniorId.isEmpty()) runner_->reassignTicket(tickets.at(selected_).id, seniorId);
+    });
+
+    // Board prompt bar: give the team new work at any time.
+    boardPrompt_ = new QLineEdit;
+    boardPrompt_->setPlaceholderText(
+        QStringLiteral("Give the team a prompt — routed to whoever works on it…"));
+    auto* sendPrompt = makeButton(QStringLiteral("Send to team"), true);
+    auto* promptRow = new QHBoxLayout;
+    promptRow->addWidget(boardPrompt_, 1);
+    promptRow->addWidget(sendPrompt);
+    v->addLayout(promptRow);
+    const auto sendBoardPrompt = [this] {
+        if (!runner_ || boardPrompt_->text().trimmed().isEmpty()) return;
+        runner_->submitProjectPrompt(boardPrompt_->text());
+        boardPrompt_->clear();
+    };
+    QObject::connect(sendPrompt, &QPushButton::clicked, this, sendBoardPrompt);
+    QObject::connect(boardPrompt_, &QLineEdit::returnPressed, this, sendBoardPrompt);
+
+    return page;
+}
+
+QWidget* TeamPage::buildRoleChat() {
+    auto* page = new QWidget;
+    auto* v = new QVBoxLayout(page);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(10);
+
+    auto* head = new QHBoxLayout;
+    auto* back = makeButton(QStringLiteral("← Board"));
+    chatTitle_ = makeLabel(QString(), QStringLiteral("h1"));
+    head->addWidget(back);
+    head->addWidget(chatTitle_);
+    head->addStretch();
+    v->addLayout(head);
+    QObject::connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(1); });
+
+    chatActivity_ = makeLabel(QString(), QStringLiteral("muted"));
+    v->addWidget(chatActivity_);
+
+    // Same ThreadView + Composer as ordinary chats: bubbles, tool rows,
+    // worked-for/stopped states, mode pills and the model chip.
+    thread_ = new ThreadView(page);
+    v->addWidget(thread_, 1);
+
+    composer_ = new Composer(page, true);
+    composer_->setPlaceholder(
+        QStringLiteral("Ask this role anything about the project — changes are handed to whoever owns them…"));
+    if (catalog_) composer_->setModelCatalog(catalog_);
+    // Same centered stretch host as ordinary chats (MainWindow task view):
+    // dominant stretch on the composer so it fills up to the cap — thread
+    // column width + chatContentExtra — instead of shrinking to its hint.
+    composer_->setMaximumWidth(941);
+    auto* composerRow = new QHBoxLayout;
+    composerRow->setContentsMargins(0, 0, 0, 0);
+    composerRow->setSpacing(0);
+    composerRow->addStretch(1);
+    composerRow->addWidget(composer_, 100);
+    composerRow->addStretch(1);
+    v->addLayout(composerRow);
+    QObject::connect(thread_, &ThreadView::columnWidthChanged, this, [this](int width) {
+        if (composer_ && width > 0)
+            composer_->setMaximumWidth(width + lazycoder::metrics::chatContentExtra);
+    });
+
+    QObject::connect(thread_, &ThreadView::continueRequested, this, [this](const Message&) {
+        if (runner_ && !chatRoleId_.isEmpty())
+            runner_->submitToRole(chatRoleId_, QStringLiteral("Continue with the current task."));
+        refreshChat();
+    });
+    QObject::connect(thread_, &ThreadView::retryRequested, this, [this] {
+        if (runner_ && !chatRoleId_.isEmpty())
+            runner_->submitToRole(chatRoleId_, QStringLiteral("Please retry the last request."));
+        refreshChat();
+    });
+    QObject::connect(thread_, &ThreadView::copyRequested, this, [](const QString& text) {
+        QApplication::clipboard()->setText(text);
+    });
+    QObject::connect(thread_, &ThreadView::fileOpenRequested, this, [this](const QString& path) {
+        const QString absolute =
+            QFileInfo(path).isAbsolute()
+                ? path
+                : (runner_ && runner_->hasProject() ? runner_->project().folder + QLatin1Char('/') + path : path);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(absolute));
+    });
+
+    QObject::connect(composer_, &Composer::submitted, this,
+                     [this](const QString& content, const QString& mode, const QJsonArray&) {
+                         if (!runner_ || chatRoleId_.isEmpty() || content.trimmed().isEmpty()) return;
+                         runner_->submitToRole(chatRoleId_, content, mode);
+                         refreshChat();
+                     });
+    QObject::connect(composer_, &Composer::stopRequested, this, [this] {
+        if (runner_ && !chatRoleId_.isEmpty()) runner_->interruptRole(chatRoleId_);
+        refreshChat();
+    });
+    QObject::connect(composer_, &Composer::providerModelSelected, this,
+                     [this](const QString&, const QString& model) {
+                         Role* role = nullptr;
+                         for (Role& r : roles_)
+                             if (r.id == chatRoleId_) role = &r;
+                         if (!role || model.trimmed().isEmpty()) return;
+                         role->modelId = model;
+                         role->modelLabel = model;
+                         RoleStore::save(roles_);
+                         if (runner_) {
+                             runner_->syncRoles(roles_);
+                             refreshComposerForRole(*role);
+                         }
+                         rebuildRoles();
+                     });
+    QObject::connect(composer_, &Composer::reasoningChanged, this, [this](const QString& level) {
+        for (Role& r : roles_)
+            if (r.id == chatRoleId_) r.effort = level;
+        RoleStore::save(roles_);
+        if (runner_) runner_->syncRoles(roles_);
+    });
+    QObject::connect(composer_, &Composer::permissionsChanged, this,
+                     [this](bool read, bool write, bool commands) {
+                         if (lazycoder::AppSettings* live = runner_ ? runner_->liveSettings() : nullptr) {
+                             live->permissionRead = read;
+                             live->permissionWrite = write;
+                             live->permissionCommands = commands;
+                         }
+                     });
+    QObject::connect(composer_, &Composer::modelPickerOpened, this, [this] {
+        if (onPickerOpened) onPickerOpened();
     });
     return page;
 }
 
 void TeamPage::rebuildRoles() {
-    while (QLayoutItem* item = roleGrid_->takeAt(0)) {
-        if (QWidget* w = item->widget()) {
-            w->hide();
-            w->deleteLater();
-        }
-        delete item;
-    }
+    if (!roleGrid_) return;
+    clearLayout(roleGrid_);
     for (int c = 0; c < 3; ++c) roleGrid_->setColumnStretch(c, 1);
 
     int n = 0;
@@ -269,7 +512,7 @@ void TeamPage::rebuildRoles() {
         openEditor(makeRole(QString(), RoleKind::Junior, QString()), true);
     });
     roleGrid_->addWidget(add, n / 3, n % 3);
-    setupError_->hide();
+    if (setupError_) setupError_->hide();
 }
 
 void TeamPage::openEditor(const Role& role, bool isNew) {
@@ -277,41 +520,237 @@ void TeamPage::openEditor(const Role& role, bool isNew) {
     stack_->setCurrentIndex(2);
 }
 
-void TeamPage::loadSampleTickets() {
-    QStringList juniors;
-    QString lead, senior;
-    for (const Role& r : roles_) {
-        const QString owner = r.name + QStringLiteral(" - ") + r.modelLabel;
-        if (r.kind == RoleKind::Junior) juniors << owner;
-        else if (r.kind == RoleKind::Lead) lead = owner;
-        else if (senior.isEmpty()) senior = owner;
+void TeamPage::refreshProjectsList() {
+    if (!projectsList_) return;
+    clearLayout(projectsList_);
+    const QVector<TeamProject> projects = runner_ ? runner_->projects() : QVector<TeamProject>{};
+    if (projects.isEmpty()) {
+        projectsList_->addWidget(makeLabel(
+            QStringLiteral("No team workspaces yet — create one below. It will also appear in the sidebar Projects section."),
+            QStringLiteral("muted")));
+        return;
     }
-    seniorOwner_ = senior.isEmpty() ? lead : senior;
-    const QString a = juniors.value(0);
-    const QString b = juniors.size() > 1 ? juniors.at(1) : a;
-
-    tickets_ = {
-        {QStringLiteral("T1"), QStringLiteral("Create user model"), a, QStringLiteral("Waiting to start"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-        {QStringLiteral("T2"), QStringLiteral("Add login endpoint"), b, QStringLiteral("Waiting for T1"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-        {QStringLiteral("T3"), QStringLiteral("Session security"), seniorOwner_, QStringLiteral("Waiting for T2"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-        {QStringLiteral("T4"), QStringLiteral("Write login tests"), a, QStringLiteral("Waiting for T3"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-    };
+    for (const TeamProject& project : projects) {
+        auto* row = new QWidget;
+        auto* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* label = makeLabel(QStringLiteral("%1\n%2").arg(project.name, project.folder), QStringLiteral("muted"));
+        auto* open = makeButton(QStringLiteral("Open"));
+        layout->addWidget(label, 1);
+        layout->addWidget(open);
+        projectsList_->addWidget(row);
+        QObject::connect(open, &QPushButton::clicked, this, [this, id = project.id] {
+            if (runner_ && runner_->openProject(id)) {
+                selected_ = -1;
+                if (detail_) detail_->hide();
+                refresh();
+                stack_->setCurrentIndex(1);
+            }
+        });
+    }
 }
 
-void TeamPage::approve() {
-    tickets_[0].status = TicketStatus::Done;
-    tickets_[0].activity = QStringLiteral("Tests passed. Approved by senior.");
-    tickets_[0].diff = QStringLiteral("+ class User:\n+     email: str\n+     password_hash: str");
-    tickets_[1].status = TicketStatus::Working;
-    tickets_[1].activity = QStringLiteral("Edited auth.py, 1 test failed, retrying (try 2 of 2)");
-    tickets_[1].diff = QStringLiteral("- return user\n+ return create_session(user)");
-    tickets_[2].status = TicketStatus::Review;
-    tickets_[2].activity = QStringLiteral("Senior is reviewing");
-    stage_ = Stage::NeedsAnswer;
+void TeamPage::showBoard() {
     refresh();
+    stack_->setCurrentIndex(1);
+}
+
+void TeamPage::showRoleChat(const QString& roleId) {
+    openRoleChat(roleId);
+}
+
+void TeamPage::openRoleChat(const QString& roleId) {
+    chatRoleId_ = roleId;
+    renderedSig_.clear();
+    renderedExtra_ = 0;
+    wireRoleLoop(roleId);
+    if (runner_) {
+        if (const Role* role = runner_->roleById(roleId)) refreshComposerForRole(*role);
+    }
+    stack_->setCurrentIndex(3);
+    refreshChat();
+    if (composer_) composer_->focusInput();
+}
+
+void TeamPage::refreshChat() {
+    if (!runner_ || !thread_ || chatRoleId_.isEmpty()) return;
+    const Role* role = runner_->roleById(chatRoleId_);
+    if (!role) return;
+    chatTitle_->setText(role->name);
+    chatActivity_->setText(QStringLiteral("%1 · %2 — %3")
+                               .arg(roleKindName(role->kind),
+                                    role->modelLabel.isEmpty() ? role->modelId : role->modelLabel,
+                                    runner_->roleActivity(chatRoleId_)));
+    const bool running = runner_->roleRunning(chatRoleId_);
+    if (composer_) composer_->setBusy(running);
+    if (composer_ && thread_->contentWidth() > 0)
+        composer_->setMaximumWidth(thread_->contentWidth() + lazycoder::metrics::chatContentExtra);
+    if (running) {
+        // Live loop signals drive the view. If we opened mid-turn, seed the
+        // placeholder with the buffered streaming tail (assistantStarted
+        // already fired for this request before we wired up).
+        const QString requestId = runner_->currentRequestId(chatRoleId_);
+        if (!requestId.isEmpty() && !thread_->hasLiveAssistant(requestId)) {
+            thread_->beginAssistant(requestId, QString());
+            const QString buffered = runner_->streamingText(chatRoleId_);
+            if (!buffered.isEmpty()) thread_->appendText(requestId, buffered);
+        }
+        return;
+    }
+    const Session* session = runner_->roleSession(chatRoleId_);
+    if (!session) return;
+    QString sig = session->id + QLatin1Char('|') + QString::number(session->messages.size()) +
+                  QLatin1Char('|') + QString::number(session->updatedAt);
+    if (!session->messages.isEmpty()) {
+        const Message& last = session->messages.last();
+        sig += QLatin1Char('|') + last.id + QLatin1Char('|') + QString::number(qHash(last.content));
+    }
+    if (sig != renderedSig_) {
+        // Store changed: ThreadView rebuilds from the persisted session
+        // (its own signature guard mirrors this one), so synthetic
+        // routing/status lines must be re-appended from scratch.
+        thread_->setSession(*session);
+        renderedSig_ = sig;
+        renderedExtra_ = 0;
+    }
+    const QStringList extras = runner_->extraLog(chatRoleId_);
+    for (int i = renderedExtra_; i < extras.size(); ++i) appendSynthetic(extras.at(i));
+    renderedExtra_ = extras.size();
+}
+
+void TeamPage::appendSynthetic(const QString& line) {
+    if (!thread_ || line.isEmpty()) return;
+    if (line.startsWith(QStringLiteral("You: "))) {
+        Message message;
+        message.id = QStringLiteral("team-extra-%1").arg(++synthCounter_);
+        message.role = QStringLiteral("user");
+        message.content = line.mid(5);
+        message.createdAt = QDateTime::currentMSecsSinceEpoch();
+        thread_->appendUserMessage(message);
+        return;
+    }
+    const QString requestId = QStringLiteral("team-synth-%1").arg(++synthCounter_);
+    thread_->beginAssistant(requestId, requestId);
+    thread_->appendText(requestId, line);
+    thread_->finishAssistant(requestId);
+}
+
+void TeamPage::wireRoleLoop(const QString& roleId) {
+    if (!runner_ || wiredRoles_.contains(roleId)) return;
+    AgentLoop* loop = runner_->loopFor(roleId);
+    if (!loop) return;
+    wiredRoles_.insert(roleId);
+    const auto isCurrent = [this, roleId] { return chatRoleId_ == roleId && stack_->currentIndex() == 3; };
+    connect(loop, &AgentLoop::userMessageAdded, this, [this, isCurrent](const QString&, const Message& message) {
+        if (isCurrent() && thread_) thread_->appendUserMessage(message);
+    });
+    connect(loop, &AgentLoop::assistantStarted, this,
+            [this, isCurrent](const QString&, const QString& requestId, const QString& messageId) {
+                if (isCurrent() && thread_) thread_->beginAssistant(requestId, messageId);
+            });
+    connect(loop, &AgentLoop::textDelta, this, [this, isCurrent](const QString& requestId, const QString& delta) {
+        if (isCurrent() && thread_) thread_->appendText(requestId, delta);
+    });
+    connect(loop, &AgentLoop::reasoningDelta, this,
+            [this, isCurrent](const QString& requestId, const QString& delta) {
+                if (isCurrent() && thread_) thread_->appendReasoning(requestId, delta);
+            });
+    connect(loop, &AgentLoop::toolStarted, this, [this, isCurrent](const QString& requestId, const ToolCall& call) {
+        if (isCurrent() && thread_) thread_->toolStarted(requestId, call);
+    });
+    connect(loop, &AgentLoop::toolFinished, this,
+            [this, isCurrent](const QString& requestId, const ToolCall& call) {
+                if (isCurrent() && thread_) thread_->toolFinished(requestId, call);
+            });
+    connect(loop, &AgentLoop::retryStatus, this,
+            [this, isCurrent](const QString& requestId, int attempt, const QString& message, qint64 delayMs) {
+                if (isCurrent() && thread_) thread_->retryStatus(requestId, attempt, message, delayMs);
+            });
+    connect(loop, &AgentLoop::turnFinished, this, [this, isCurrent](const QString&, const QString& requestId) {
+        if (isCurrent() && thread_) {
+            thread_->finishAssistant(requestId);
+            refreshChat();
+        }
+    });
+    connect(loop, &AgentLoop::turnFailed, this,
+            [this, isCurrent](const QString&, const QString& requestId, const QString& message, bool) {
+                if (isCurrent() && thread_) {
+                    thread_->failAssistant(requestId, message);
+                    refreshChat();
+                }
+            });
+    connect(loop, &AgentLoop::systemNote, this, [this, isCurrent](const QString&, const QString& text) {
+        if (isCurrent()) appendSynthetic(text);
+    });
+}
+
+void TeamPage::refreshComposerForRole(const Role& role) {
+    if (!composer_) return;
+    const lazycoder::ModelPickerData snapshot = catalog_ ? catalog_->snapshot() : lazycoder::ModelPickerData{};
+    const TeamRoleEngine engine = resolveTeamRoleEngine(role, snapshot);
+    composer_->setEngineState(engine.engine,
+                              engine.engine == QStringLiteral("local") ? engine.model : QString(), {},
+                              engine.engine == QStringLiteral("claude") ? engine.model : QString(),
+                              engine.engine == QStringLiteral("opencode") ? engine.model : QString(),
+                              engine.engine == QStringLiteral("antigravity") ? engine.model : QString(), false,
+                              role.effort.isEmpty() ? QStringLiteral("auto") : role.effort);
+    if (lazycoder::AppSettings* live = runner_ ? runner_->liveSettings() : nullptr) {
+        composer_->setPermissions(live->permissionRead, live->permissionWrite, live->permissionCommands);
+        composer_->setSendKey(live->sendKey);
+    }
+    if (const Session* session = runner_ ? runner_->roleSession(role.id) : nullptr)
+        composer_->setMode(session->mode == QStringLiteral("ask") ? QStringLiteral("ask")
+                                                                  : QStringLiteral("agent"));
+    composer_->setPlaceholder(
+        QStringLiteral("Ask %1 anything about the project — changes are handed to whoever owns them…")
+            .arg(role.name));
+    composer_->setBusy(runner_ && runner_->roleRunning(role.id));
+    // The chip label is fed separately from the engine state.
+    QString display = lazycoder::houseDisplayForModel(engine.model);
+    if (display.isEmpty()) display = engine.model.isEmpty() ? role.modelLabel : engine.model;
+    composer_->setModelLabel(display.isEmpty() ? QStringLiteral("No model") : display, true);
+    // CLI-engine turns carry the role prompt prepended to the user content;
+    // hide that plumbing from the bubbles (store content stays intact).
+    if (thread_) thread_->setStripUserPrefix(role.prompt);
 }
 
 void TeamPage::refresh() {
+    // Role strip (click a role to open its chat).
+    if (rolesStrip_) {
+        clearLayout(rolesStrip_);
+        const QVector<Role> allRoles = runner_ ? runner_->roles() : roles_;
+        for (const Role& role : allRoles) {
+            const QString activity = runner_ ? runner_->roleActivity(role.id) : QStringLiteral("Idle");
+            auto* chip = makeButton(QStringLiteral("%1\n%2 · %3")
+                                        .arg(role.name,
+                                             role.modelLabel.isEmpty() ? role.modelId : role.modelLabel, activity));
+            chip->setObjectName(QStringLiteral("roleChip"));
+            chip->setToolTip(QStringLiteral("Open %1 chat").arg(role.name));
+            rolesStrip_->addWidget(chip, 1);
+            QObject::connect(chip, &QPushButton::clicked, this, [this, id = role.id] { openRoleChat(id); });
+        }
+        rolesStrip_->addStretch(1);
+    }
+
+    if (!runner_ || !runner_->hasProject()) {
+        if (masterPrompt_) masterPrompt_->hide();
+        if (boardTitle_) boardTitle_->setText(QStringLiteral("Team board"));
+        if (progress_) progress_->setText(QString());
+        if (banner_) banner_->hide();
+        if (pauseBtn_) pauseBtn_->setText(QStringLiteral("Pause all"));
+        return;
+    }
+
+    const TeamProject& project = runner_->project();
+    if (boardTitle_) boardTitle_->setText(project.name);
+    if (masterPrompt_) {
+        masterPrompt_->setVisible(!project.prompt.isEmpty());
+        masterPrompt_->setText(project.prompt.isEmpty()
+                                   ? QString()
+                                   : QStringLiteral("Master prompt: ") + project.prompt);
+        masterPrompt_->setToolTip(project.prompt);
+    }
+
     static const QString names[4] = {QStringLiteral("Waiting"), QStringLiteral("Working"),
                                      QStringLiteral("Review"), QStringLiteral("Done")};
     int counts[4] = {0, 0, 0, 0};
@@ -326,10 +765,11 @@ void TeamPage::refresh() {
         }
     }
 
-    for (int i = 0; i < tickets_.size(); ++i) {
-        const int c = static_cast<int>(tickets_[i].status);
+    const QVector<Ticket>& tickets = runner_->tickets();
+    for (int i = 0; i < tickets.size(); ++i) {
+        const int c = static_cast<int>(tickets.at(i).status);
         ++counts[c];
-        auto* card = new TicketCard(tickets_[i]);
+        auto* card = new TicketCard(tickets.at(i));
         card->onClick = [this, i] { showDetail(i); };
         columns_[c]->addWidget(card);
     }
@@ -339,27 +779,73 @@ void TeamPage::refresh() {
         columnTitles_[c]->setText(QStringLiteral("%1  %2").arg(names[c]).arg(counts[c]));
     }
 
-    progress_->setText(QStringLiteral("%1 of %2 done").arg(counts[3]).arg(tickets_.size()));
+    if (progress_)
+        progress_->setText(runner_->planning() && tickets.isEmpty()
+                               ? QStringLiteral("Planning…")
+                               : QStringLiteral("%1 of %2 done").arg(counts[3]).arg(tickets.size()));
+    if (pauseBtn_) pauseBtn_->setText(runner_->paused() ? QStringLiteral("Resume all") : QStringLiteral("Pause all"));
 
-    banner_->setVisible(stage_ != Stage::Running);
-    if (stage_ == Stage::Planned) {
-        bannerText_->setText(QStringLiteral("Plan ready. Check the tickets, then approve."));
-        bannerAlt_->setText(QStringLiteral("Edit project"));
-        bannerMain_->setText(QStringLiteral("Approve and start"));
-    } else if (stage_ == Stage::NeedsAnswer) {
-        bannerText_->setText(QStringLiteral("Needs you: when should a login session expire?"));
-        bannerAlt_->setText(QStringLiteral("1 day"));
-        bannerMain_->setText(QStringLiteral("30 days"));
+    const bool planning = runner_->planning();
+    const bool runningStage = runner_->stage() == 1 && !runner_->paused();
+    const bool showBanner = planning || runner_->paused() || runner_->stage() == 0 || runningStage;
+    if (banner_) banner_->setVisible(showBanner);
+    if (showBanner) {
+        bannerMain_->show();
+        if (planning) {
+            // The lead's planning turn is still running: there is no plan
+            // to approve yet (stage is still 0, tickets still empty).
+            bannerText_->setText(QStringLiteral("Tech lead is planning… tickets will appear here as soon as the plan lands."));
+            bannerAlt_->hide();
+            bannerMain_->show();
+            bannerMain_->setEnabled(false);
+            bannerMain_->setText(QStringLiteral("Planning…"));
+        } else if (runningStage) {
+            QString runningText = QStringLiteral("Team is running.");
+            for (const Ticket& ticket : tickets) {
+                if (ticket.status == TicketStatus::Working) {
+                    runningText = QStringLiteral("Running: %1 %2 — %3. Open a role chat to watch or interrupt.")
+                                      .arg(ticket.id, ticket.title, ticket.owner);
+                    break;
+                }
+                if (ticket.status == TicketStatus::Review && ticket.activity.contains(QStringLiteral("review"), Qt::CaseInsensitive)) {
+                    runningText = QStringLiteral("Reviewing: %1 %2 — %3.").arg(ticket.id, ticket.title, ticket.activity);
+                    break;
+                }
+            }
+            bannerText_->setText(runningText);
+            bannerAlt_->hide();
+            bannerMain_->hide();
+        } else if (runner_->paused()) {
+            bannerText_->setText(QStringLiteral("Team paused. Resume when ready — queued instructions stay queued."));
+            bannerAlt_->hide();
+            bannerMain_->setEnabled(true);
+            bannerMain_->setText(QStringLiteral("Resume"));
+        } else if (tickets.isEmpty()) {
+            bannerText_->setText(QStringLiteral("No tickets yet — make a plan with the tech lead."));
+            bannerAlt_->show();
+            bannerAlt_->setText(QStringLiteral("Edit project"));
+            bannerMain_->setEnabled(true);
+            bannerMain_->setText(QStringLiteral("Make plan"));
+        } else {
+            bannerText_->setText(QStringLiteral("Plan ready. Check the tickets, then approve."));
+            bannerAlt_->show();
+            bannerAlt_->setText(QStringLiteral("Edit project"));
+            bannerMain_->setEnabled(true);
+            bannerMain_->setText(QStringLiteral("Approve and start"));
+        }
     }
+
+    if (detail_ && detail_->isVisible() && selected_ >= 0 && selected_ < tickets.size())
+        showDetail(selected_);
 }
 
 void TeamPage::showDetail(int index) {
-    if (index < 0 || index >= tickets_.size()) return;
+    if (!runner_ || index < 0 || index >= runner_->tickets().size()) return;
     selected_ = index;
-    const Ticket& t = tickets_[index];
+    const Ticket& t = runner_->tickets().at(index);
     detailTitle_->setText(t.id + QStringLiteral("  ") + t.title);
     detailMeta_->setText(t.owner);
     detailActivity_->setText(t.activity);
-    detailDiff_->setPlainText(t.diff);
+    detailDiff_->setPlainText(t.diff.isEmpty() ? QStringLiteral("No changes yet") : t.diff);
     detail_->show();
 }

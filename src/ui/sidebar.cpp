@@ -1668,12 +1668,31 @@ void Sidebar::rebuildTasks()
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
 
-    auto *head = new GroupHead(root, root.isEmpty() ? QStringLiteral("No project")
-                                                     : QFileInfo(root).fileName(),
+    QString groupTitle = root.isEmpty() ? QStringLiteral("No project") : QFileInfo(root).fileName();
+    bool isTeamGroup = false;
+    for (const TaskSummary &task : sessions) {
+      if (!task.projectTitle.isEmpty()) {
+        groupTitle = task.projectTitle;
+        isTeamGroup = true;
+        break;
+      }
+    }
+    auto *head = new GroupHead(root, groupTitle
+                                                     ,
                                sessions.size(), collapsed, isCurrent, card);
-    head->onToggle = [this, root] {
-      if (expandedProjects_.contains(root)) expandedProjects_.remove(root);
-      else expandedProjects_.insert(root);
+    if (isTeamGroup)
+      head->setToolTip(QStringLiteral("Open team board for ") + groupTitle);
+    head->onToggle = [this, root, isTeamGroup] {
+      if (isTeamGroup) {
+        // Team workspace folder: clicking it opens the team board (ticket
+        // status + master prompt); keep the role chats listed under it.
+        expandedProjects_.insert(root);
+        emit teamProjectClicked(root);
+      } else if (expandedProjects_.contains(root)) {
+        expandedProjects_.remove(root);
+      } else {
+        expandedProjects_.insert(root);
+      }
       rebuildTasks();
     };
     head->onNew = [this](const QString &newRoot) { emit projectNewRequested(newRoot); };
