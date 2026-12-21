@@ -88,6 +88,7 @@ public:
   void setProfilePhoto(const QPixmap &pixmap);
   void setView(const QString &view);
   QString view() const { return view_; }
+  void setTeamModeActive(bool active);
   void setCollapsed(bool collapsed);
   bool isCollapsed() const { return collapsed_; }
   void setWidth(int width);
@@ -95,6 +96,7 @@ public:
 
 signals:
   void newTaskRequested();
+  void teamRequested();
   void automationsRequested();
   void searchRequested();
   void projectSwitchRequested();
@@ -155,6 +157,7 @@ private:
   QWidget *profileRow_ = nullptr;
   QWidget *automationList_ = nullptr;
   QWidget *automationsEmpty_ = nullptr;
+  QWidget *teamMode_ = nullptr;
   QVector<TaskSummary> tasks_;
   QVector<AutomationSummary> automations_;
   QString activeTask_;
