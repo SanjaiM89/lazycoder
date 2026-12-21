@@ -171,6 +171,15 @@ static CardLayout measureCard(int width, const QString &title, const QString &su
   layout.titleHeight = qMax(1, layout.titleLines.size()) * layout.titleLineHeight;
   layout.subtitleY = layout.titleY + layout.titleHeight + kTitleGap;
   layout.bodyLines = wrapText(subtitle, bodyFont, qMax(1, width - 34));
+  if (layout.bodyLines.size() > 2) {
+    layout.bodyLines = layout.bodyLines.mid(0, 2);
+    QString &last = layout.bodyLines[1];
+    const QFontMetricsF metrics(bodyFont);
+    const int maxW = qMax(1, width - 34);
+    while (!last.isEmpty() && metrics.horizontalAdvance(last + QStringLiteral("\u2026")) > maxW)
+      last.chop(1);
+    last += QStringLiteral("\u2026");
+  }
   layout.bodyHeight = qMax(1, layout.bodyLines.size()) * layout.bodyLineHeight;
   layout.totalHeight = layout.subtitleY + layout.bodyHeight + kBottom;
   return layout;
@@ -235,16 +244,20 @@ protected:
 
     painter.setFont(uiFont(11.5, QFont::DemiBold));
     painter.setPen(t.textPrimary);
+    qreal titleY = layout.titleY;
     for (const QString &line : layout.titleLines) {
-      painter.drawText(QRectF(11, layout.titleY, width() - 30, layout.titleLineHeight),
+      painter.drawText(QRectF(11, titleY, width() - 30, layout.titleLineHeight),
                        Qt::AlignLeft | Qt::AlignTop, line);
+      titleY += layout.titleLineHeight;
     }
 
     painter.setFont(uiFont(10));
     painter.setPen(t.textTertiary);
+    qreal subtitleY = layout.subtitleY;
     for (const QString &line : layout.bodyLines) {
-      painter.drawText(QRectF(11, layout.subtitleY, width() - 34, layout.bodyLineHeight),
+      painter.drawText(QRectF(11, subtitleY, width() - 34, layout.bodyLineHeight),
                        Qt::AlignLeft | Qt::AlignTop, line);
+      subtitleY += layout.bodyLineHeight;
     }
 
     paintIcon(painter, QStringLiteral("arrow-right"), QRectF(width() - 19, 9, 10, 10),
