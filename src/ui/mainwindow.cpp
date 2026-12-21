@@ -3355,9 +3355,23 @@ void MainWindow::buildUi()
     if (sidebar_) sidebar_->setTeamModeActive(true);
     pages_->setCurrentWidget(teamPage_);
   });
-  // Clicking a team workspace folder in Projects opens that team's board
-  // (ticket status + master prompt).
-  connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &root) {
+   connect(sidebar_, &Sidebar::projectSelected, this, [this](const QString &root) {
+     if (root.isEmpty() || root == workspace_.root()) return;
+     setWorkspace(root, true);
+     QString latestId;
+     qint64 latestTime = 0;
+     for (Session *session : store_->ordered()) {
+       if (session->workspace == root && session->updatedAt > latestTime) {
+         latestTime = session->updatedAt;
+         latestId = session->id;
+       }
+     }
+     if (!latestId.isEmpty()) openTask(latestId);
+     else newTask();
+   });
+   // Clicking a team workspace folder in Projects opens that team's board
+   // (ticket status + master prompt).
+   connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &root) {
     if (!teamRunner_ || !teamPage_) return;
     QString projectId;
     for (const TeamProject &project : teamRunner_->projects())
@@ -6278,10 +6292,13 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
     // Parent to the application, not this window: at quit, ~QProcess emits
     // errorOccurred while MainWindow members are already destroyed, and the
     // lambdas below touch detectedCache_ through a stale `this`.
+    const QString providerId = spec.id;
     auto *process = new QProcess(qApp);
     process->setProgram(executable);
-    process->setArguments({QStringLiteral("models")});
-    const QString providerId = spec.id;
+    if (providerId == QStringLiteral("opencode"))
+      process->setArguments({QStringLiteral("--standalone"), QStringLiteral("models")});
+    else
+      process->setArguments({QStringLiteral("models")});
     const qint64 ttl = spec.ttlMs;
     const QPointer<MainWindow> alive(this);
     const auto settled = std::make_shared<bool>(false);
@@ -8237,7 +8254,12 @@ void MainWindow::openFile(const QString &relativePath)
 {
   const QString absolute = workspace_.resolve(relativePath);
   if (absolute.isEmpty()) return;
+  if (!QFileInfo(absolute).isFile()) return;
+  // Ensure the context panel is visible and sized before showing the file,
+  // mirroring viginity's openFilePath which always lands in a visible pane.
+  if (context_ && !context_->isVisible()) context_->show();
   context_->showFile(absolute);
+  if (context_) applyPanelWidths();
   const QString relative = QDir(workspace_.root()).relativeFilePath(absolute);
   recentFiles_.removeAll(relative);
   recentFiles_.prepend(relative);
