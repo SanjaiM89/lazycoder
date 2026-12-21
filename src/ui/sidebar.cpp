@@ -1810,13 +1810,13 @@ void Sidebar::populateFiles(const QString &relative, FileTree *tree, FileTreeRow
   const WorkspaceService workspace(workspace_);
   for (const QString &entry : workspace.tree(relative, 800)) {
     const bool isDir = entry.endsWith(QLatin1Char('/'));
-    const QString path = isDir ? entry.left(entry.size() - 1) : entry;
+    const QString name = isDir ? entry.left(entry.size() - 1) : entry;
+    const QString path = relative.isEmpty() ? name : relative + QLatin1Char('/') + name;
     FileTreeRow *child = nullptr;
     if (isDir) {
       child = tree->addFolder(row, QFileInfo(path).fileName(), path, true,
                               changedFiles_.contains(path));
       child->setIconColor(theme().accent);
-      // Folders only expand/collapse; never launch the external file manager.
     } else {
       child = tree->addFile(row, QFileInfo(path).fileName(), path);
       child->setIconColor(theme().textTertiary);
