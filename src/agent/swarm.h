@@ -56,11 +56,14 @@ struct AgentRole {
   QString description;
   QString systemPrompt;
   QStringList allowedTools; // empty = inherit the parent's set (still read-only unless canWrite)
-  QString model;            // optional model override, else inherit the parent
-  int maxTurns = 20;
+  QStringList disallowedTools; // removed after allowedTools narrowing
+  QString model;            // optional model override ("inherit" or empty = parent model)
+  QString permissionMode;   // "", default, plan, acceptEdits (never wider than the parent)
+  int maxTurns = 0;         // 0 = use the harness default (settings.subagentMaxTurns)
   int maxTokens = 60000;
   bool canWrite = false;
   bool canSpawn = false;
+  bool background = false;  // default run_in_background when the model omits it
 };
 
 // Roles come from built-ins overridden by user files
@@ -69,8 +72,9 @@ struct AgentRole {
 class RoleRegistry {
 public:
   RoleRegistry();
-  static RoleRegistry load(const QString &workspaceRoot);
+  static RoleRegistry load(const QString &workspaceRoot, const QVector<AgentRole> &sessionDefinitions = {});
   void add(const AgentRole &role);
+  QStringList warnings() const { return warnings_; }
   bool contains(const QString &name) const;
   AgentRole role(const QString &name) const; // unknown -> "general"
   QVector<AgentRole> roles() const;
@@ -78,12 +82,23 @@ public:
 
 private:
   QMap<QString, AgentRole> roles_;
+  QStringList warnings_;
 };
 
 // Markdown with optional YAML-ish frontmatter: name, description, tools,
-// model, max_turns, max_tokens, can_write, can_spawn. The body is the role's
-// system prompt.
+// disallowedTools, model, permissionMode, max_turns, max_tokens, can_write,
+// can_spawn, background. The body is the role's system prompt.
 AgentRole parseAgentRoleMarkdown(const QString &text, const QString &fallbackName = QString());
+// Strict variant used by the loader: requires name and description and
+// returns false with a readable reason when the definition is invalid.
+bool parseAgentRoleDefinition(const QString &text, const QString &fallbackName,
+                              AgentRole *out, QString *error);
+// Parse a session-only definitions JSON file: either an array of objects
+// [{name, description, prompt|systemPrompt, tools, disallowedTools, model,
+// permissionMode, maxTurns, background}] or an object keyed by agent name.
+// Invalid entries are skipped and reported in the returned warnings.
+QStringList parseAgentDefinitionsJson(const QString &text, const QString &source,
+                                      QVector<AgentRole> *out);
 
 // Effective policy stamped on a worker's child session. Non-worker sessions
 // have worker=false and allow everything (the normal permission layer still
@@ -95,6 +110,7 @@ struct SwarmWorkerPolicy {
   QString role;
   QString label;
   QStringList allowedTools;
+  QStringList disallowedTools;
 
   static SwarmWorkerPolicy forSession(const Session &session);
   bool allowsTool(const QString &toolName) const;

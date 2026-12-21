@@ -98,6 +98,10 @@ CliOptions parseCliOptions(const QStringList &args)
       if (!takeValue(args, i, &out.baseUrl, &out, arg)) return out;
     } else if (arg.startsWith(QStringLiteral("--base-url="))) {
       out.baseUrl = arg.mid(QStringLiteral("--base-url=").size());
+    } else if (arg == QStringLiteral("--agents")) {
+      if (!takeValue(args, i, &out.agentsFile, &out, arg)) return out;
+    } else if (arg.startsWith(QStringLiteral("--agents="))) {
+      out.agentsFile = arg.mid(QStringLiteral("--agents=").size());
     } else if (arg.startsWith(QStringLiteral("-")) && arg.size() > 1) {
       out.error = QStringLiteral("unknown option: %1").arg(arg);
       return out;
@@ -157,6 +161,7 @@ QString cliHelpText()
       "      --effort <level>     auto | minimal | low | medium | high | xhigh | max\n"
       "      --base-url <url>     Model endpoint (default: LazyCode proxy)\n"
       "      --api-key <key>      API key for a custom endpoint (stored in vault)\n"
+      "      --agents <file.json>  Session-only agent definitions for the Agent tool\n"
       "  -p, --print <prompt>     Run one prompt, print the reply, exit\n"
       "  -c, --continue           Resume the last session in this workspace\n"
       "      --resume [id]        Resume a session (picker when id omitted)\n"

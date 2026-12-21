@@ -161,6 +161,9 @@ bool CliApp::init(QString *error)
 
   agent_ = new AgentLoop(store_, &settings_, this);
   agent_->setModelProvider([this] { return modelConfig(); });
+  if (!opts_.agentsFile.isEmpty()) {
+    definitionWarnings_ = agent_->setSessionAgentDefinitionsFile(opts_.agentsFile);
+  }
   agent_->restoreGoalWakeups();
   if (SwarmManager *swarm = agent_->swarm()) {
     connect(swarm, &SwarmManager::agentSpawned, this, [this](const QString &) { emit stateChanged(); });
@@ -363,6 +366,8 @@ bool CliApp::init(QString *error)
 
 void CliApp::startDeferred()
 {
+  for (const QString &warning : definitionWarnings_) emit toast(warning, true);
+  definitionWarnings_.clear();
   if (mcp_) mcp_->start();
   catalog_->refresh(settings_.baseUrl, endpointApiKey(), settings_.opencodePath,
                     settings_.antigravityPath);
@@ -724,10 +729,25 @@ QVector<SubagentRow> CliApp::activeSubagents() const
     row.role = candidate.extra.value(QStringLiteral("swarmRole")).toString(QStringLiteral("task"));
     const bool running = agent_ && agent_->isRunning(candidate.id);
     const bool failed = !candidate.messages.isEmpty() && !candidate.messages.last().error.isEmpty();
+    QString state = candidate.extra.value(QStringLiteral("subagentStatus")).toString();
+    if (running) state = QStringLiteral("running");
+    else if (state.isEmpty()) state = failed ? QStringLiteral("failed") : QStringLiteral("completed");
     row.active = running;
-    row.state = running ? QStringLiteral("running") : (failed ? QStringLiteral("failed") : QStringLiteral("completed"));
-    row.action = failed ? candidate.messages.last().error.simplified().left(80)
-        : (!candidate.messages.isEmpty() ? candidate.messages.last().content.simplified().left(80) : QString());
+    row.state = state;
+    const QString doing = candidate.extra.value(QStringLiteral("subagentCurrentTool")).toString();
+    if (!doing.isEmpty()) {
+      row.action = doing;
+    } else if (failed) {
+      row.action = candidate.messages.last().error.simplified().left(80);
+    } else {
+      row.action = !candidate.messages.isEmpty()
+          ? candidate.messages.last().content.simplified().left(80) : QString();
+    }
+    TokenUsage usage;
+    for (const Message &message : candidate.messages) {
+      if (message.isAssistant()) usage += tokenUsageFromJson(message.usage);
+    }
+    row.tokens = usage.total();
     row.elapsedMs = candidate.updatedAt > candidate.createdAt ? candidate.updatedAt - candidate.createdAt : 0;
     row.isSwarm = false;
     rows.append(row);
@@ -1571,7 +1591,7 @@ QStringList CliApp::slashCommands()
       QStringLiteral("/resume-at-reset"), QStringLiteral("/snooze-until-reset"),
       QStringLiteral("/pin"),
       QStringLiteral("/rename"), QStringLiteral("/skill"), QStringLiteral("/agents"),
-      QStringLiteral("/swarm"), QStringLiteral("/subagents"), QStringLiteral("/back"),
+      QStringLiteral("/tasks"), QStringLiteral("/swarm"), QStringLiteral("/subagents"), QStringLiteral("/back"),
       QStringLiteral("/exit"), QStringLiteral("/quit"), QStringLiteral("/btw"), QStringLiteral("/close"),
   };
 }
@@ -1656,9 +1676,10 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/snooze-until-reset"), QStringLiteral("Dismiss the usage-limit reminder")},
       {QStringLiteral("/pin"), QStringLiteral("Pin/unpin this task")},
       {QStringLiteral("/rename"), QStringLiteral("Rename this task")},
-      {QStringLiteral("/agents"), QStringLiteral("List/inspect subagents and swarm workers")},
-      {QStringLiteral("/swarm"), QStringLiteral("Alias for /agents")},
-      {QStringLiteral("/subagents"), QStringLiteral("Alias for /agents")},
+      {QStringLiteral("/agents"), QStringLiteral("List agent definitions (built-in, user, project)")},
+      {QStringLiteral("/tasks"), QStringLiteral("List/inspect running and finished child agents")},
+      {QStringLiteral("/swarm"), QStringLiteral("Alias for /tasks")},
+      {QStringLiteral("/subagents"), QStringLiteral("Alias for /tasks")},
       {QStringLiteral("/back"), QStringLiteral("Return to parent task from a subagent")},
       {QStringLiteral("/exit"), QStringLiteral("Leave LazyCode CLI")},
       {QStringLiteral("/quit"), QStringLiteral("Leave LazyCode CLI")},
@@ -2104,7 +2125,29 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
     return out;
   }
 
-  if (command == QStringLiteral("/agents") || command == QStringLiteral("/swarm")
+  if (command == QStringLiteral("/agents")) {
+    const RoleRegistry roles = agent_->agentDefinitions(workspaceRoot_);
+    QStringList lines{QStringLiteral("Agent definitions (highest priority wins: session > project .lazycoder/agents > user ~/.lazycoder/agents > built-ins):")};
+    for (const AgentRole &role : roles.roles()) {
+      const QString tools = role.allowedTools.isEmpty()
+          ? (role.canWrite ? QStringLiteral("all allowed tools") : QStringLiteral("inherited read-only tools"))
+          : role.allowedTools.join(QStringLiteral(", "));
+      lines.append(QStringLiteral("- %1: %2\n    tools: %3 · model: %4%5%6")
+                       .arg(role.name, role.description, tools,
+                            role.model.isEmpty() || role.model == QStringLiteral("inherit")
+                                ? QStringLiteral("inherit") : role.model,
+                            role.permissionMode.isEmpty() ? QString()
+                                                          : QStringLiteral(" · mode: ") + role.permissionMode,
+                            role.background ? QStringLiteral(" · background") : QString()));
+    }
+    for (const QString &warning : roles.warnings()) {
+      lines.append(QStringLiteral("warning: %1").arg(warning));
+    }
+    out.handled = true;
+    out.payloadText = lines.join(QLatin1Char('\n'));
+    return out;
+  }
+  if (command == QStringLiteral("/tasks") || command == QStringLiteral("/swarm")
       || command == QStringLiteral("/subagents")) {
     out.picker = SlashOutcome::Picker::Agents;
     return out;

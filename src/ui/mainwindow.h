@@ -10,9 +10,11 @@
 #include "platform/usageservice.h"
 #include "platform/workspace.h"
 #include "ui/threadview.h"
+#include "ui/modelcatalog.h"
 
 #include <QFutureWatcher>
 #include <QHash>
+#include <QSet>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -21,8 +23,12 @@
 #include <QPointer>
 
 class QLabel;
+class QPushButton;
 class QStackedWidget;
 class QSystemTrayIcon;
+
+class TeamPage;
+class TeamRunner;
 
 namespace lazycoder {
 
@@ -60,6 +66,10 @@ public:
 
   explicit MainWindow(const QString &workspaceOverride = QString(), QWidget *parent = nullptr);
   ~MainWindow() override;
+  // Composer backing the chat picker, so Team Mode can host an independent
+  // model picker fed from the same app data without touching chat selection.
+  Composer *modelComposer() const;
+  ModelCatalog *modelCatalog() { return &catalog_; }
   void openSettingsTab(const QString &tab) { showSettingsTab(tab); }
   void openTask(const QString &id) { openSession(id); }
   void openUsage() { showUsage(); }
@@ -102,6 +112,7 @@ private:
   void saveProjects();
   void newTask();
   void openSession(const QString &id);
+  void leaveTeamModeForNavigation();
 
   void refreshSidebar();
   void drainEvictedSessions();
@@ -268,11 +279,16 @@ private:
   QStringList recentFiles_;
 
   TitleBar *titleBar_ = nullptr;
+  ModelCatalog catalog_;
   Dock *dock_ = nullptr;
   Sidebar *sidebar_ = nullptr;
   HomeView *home_ = nullptr;
   QStackedWidget *pages_ = nullptr;
   QWidget *taskView_ = nullptr;
+  TeamPage *teamPage_ = nullptr;
+  TeamRunner *teamRunner_ = nullptr;
+  QHash<QString, QString> teamProjectTitles_; // folder -> workspace name (sidebar)
+  QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;
   QLabel *taskSub_ = nullptr;
   PillButton *projectChip_ = nullptr;
@@ -303,6 +319,7 @@ private:
   QWidget *goalBar_ = nullptr;
   QWidget *subagentBanner_ = nullptr;
   QLabel *subagentBannerText_ = nullptr;
+  QPushButton *subagentStop_ = nullptr;
   QString subagentParentId_;
   QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
   QWidget *todoPanel_ = nullptr;     // TodoPanel (same anonymous namespace)
@@ -417,6 +434,7 @@ private:
   int confirmCloseWhileRunning();
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
+  QSet<QString> detectedInFlight_; // providers with a `<cli> models` spawn running
   qint64 endpointModelsFetchedMs_ = 0; // picker-open /models fetch TTL anchor
   QHash<QString, int> agentPreviewTabs_;
   QHash<QString, QHash<QString, QString>> agentPreviewRefs_;
