@@ -1,49 +1,91 @@
-# Plan: Fix project tree clicks and open files in the inbuilt editor
+# Plan: Make project-tree file clicks open in the inbuilt editor (all file types)
+
+## Prerequisite (do this first, before any other work)
+0. **Push the current code to GitHub before starting.**
+   - Run `git status --short` and `git diff --stat` to confirm the working tree state.
+   - Stage all intended changes: `git add -A` (exclude generated logs `agy-stderr.txt`, `stderr.txt`).
+   - Commit with a descriptive message covering the current state (file-tree UI integration + open-inbuilt-editor fixes).
+   - Push: `git push origin developement`.
+   - Verify with `git status -sb` (should show `## developement...origin/developement` with no modified files) and `git rev-list --left-right --count origin/developement...HEAD` (should be `0 0`).
+   - Do not begin implementation tasks until the push succeeds and the tree is clean.
 
 ## Goal
-- Clicking a folder in the Project Tree must only expand/collapse it; it must not launch the external file manager.
-- Clicking a file must open it in the inbuilt editor/preview on the right-hand context panel.
-- Every file type the app classifies (text, markdown, image, pdf, media, csv, spreadsheet, document, binary) must result in a visible, usable tab — no silent failures or "Could not open" dead ends.
+- Clicking any file in the Project Tree opens it in the inbuilt editor/preview on the right-hand context panel.
+- Clicking a folder only expands/collapses; it never launches the external file manager.
+- Every file type the app classifies (text incl. markdown, image, pdf, media, csv, spreadsheet, document, binary) produces a visible tab.
+- Reuse the proven editor from the user's Qt VS Code clone at `/home/sanjaim/Desktop/Projects/viginity` (`viginity-qt`), which has robust `openFilePath`/`load` with large-file streaming, encoding handling, and language detection.
 
-## Current state (verified)
-- `Sidebar::populateFiles` wires `child->clicked` for both files and folders:
-  - files -> `fileOpenRequested`
-  - folders -> `fileOpenFolderRequested` -> `MainWindow` calls `QDesktopServices::openUrl(folder)` (external file manager). This is the "opens in file manager" bug.
-- `MainWindow::openFile` -> `context_->showFile(absolute)` already routes to the inbuilt context panel (text -> `CodeEditor`, else preview). Markdown is classified as `FileKind::Text` and `editorLanguageLabel` returns `"markdown"`, so it already targets the editor.
-- `ContextPanel::showFile` removes the tab and toasts "Could not open" when `ensureEditor` fails (huge/binary-null files), and may leave an empty body when `makeFilePreview` returns null for a kind.
+## viginity findings (inspected locally)
+- `viginity-qt/src/MainWindow.cpp::openFilePath(path)`:
+  - Guards `QFileInfo(path).isFile()`.
+  - Normalizes to absolute path.
+  - Dedupes: if the file is already open in a pane, activates it (or opens a second view in another group).
+  - Creates `new CodeEditor(path, pane)`, calls `ed->load(path)`; on failure `delete ed; return;`.
+  - Adds tab, sets current, tracks LSP (skips large files), wires save/auto-save.
+- `viginity-qt/src/ui/CodeEditor.h/.cpp`:
+  - `load(path)` handles large files (>8MB) by materializing only the head (4MB) and streaming the rest on scroll; strips BOM; preserves EOL; detects language via `LanguageRegistry`; supports language overrides via QSettings.
+  - `filePath()`, `isDirty()`, `isLargeFile()`, `save()`.
+- lazycoder's `CodeEditor::loadFile` (src/ui/codeeditor.cpp) already loads text up to 5MB and rejects null bytes; `editorLanguageLabel` already maps `.md -> "markdown"`.
+- lazycoder opens files via `ContextPanel::showFile` (tabbed, text->editor, else preview) rather than direct pane tabs. This indirection is where "files not opening" can silently fail.
+
+## Current state (verified by reading code)
+- `Sidebar::populateFiles` (new FileTree integration) relies on `FileTree::onFileActivated` to emit `fileOpenRequested`. Manual `clicked` connect was removed, so if `onFileActivated` does not fire (e.g. row not wired, or folder toggle swallowing), nothing opens.
+- `MainWindow::openFile` -> `context_->showFile(absolute)` -> `ContextPanel::showFile` -> `activateTab` (calls `show()`). Text -> `ensureEditor`/`loadFile`; else preview.
+- `fileOpenFolderRequested` -> `QDesktopServices::openUrl(folder)` (external file manager) — this is the "opens in file manager" path.
+- `ContextPanel::isOpen()` == `isVisible()`; `applyPanelWidths` sizes only when open.
 
 ## Affected files
-- `src/ui/sidebar.cpp` — `populateFiles`, `setFlatEntries`/search entries, `onFileActivated` wiring.
-- `src/ui/sidebar.h` — (no new members needed; possibly a helper).
-- `src/ui/mainwindow.cpp` — `openFile`, `fileOpenFolderRequested` handler (keep folder opening available via context menu only).
-- `src/ui/contextpanel.cpp` — `showFile`, `ensureEditor`, `buildFileBody`.
-- `src/ui/filepreview.cpp` — `makeFilePreview` (ensure non-null for every `FileKind`).
+- `src/ui/filetree.h/.cpp` — `FileTree`, `FileTreeRow`, `onFileActivated`.
+- `src/ui/sidebar.cpp/.h` — `populateFiles`, `setFlatEntries`, `refreshFiles`, `setActiveFile`, creation wiring.
+- `src/ui/mainwindow.cpp/.h` — `openFile`, `fileOpenFolderRequested` handler, `context_`.
+- `src/ui/contextpanel.cpp/.h` — `showFile`, `buildFileBody`, `ensureEditor`, `activateTab`.
+- `src/ui/filepreview.cpp/.h` — `makeFilePreview` (non-null for all kinds).
+- `src/ui/codeeditor.cpp/.h` — `loadFile`, `editorLanguageLabel`; candidate for porting viginity's `load` large-file handling.
+- `src/ui/filetree.cpp` — context menu wiring.
 
 ## Tasks
-1. In `Sidebar::populateFiles`, remove the `fileOpenFolderRequested` emission from folder clicks. Folders are toggled by `FileTreeRow`'s checkable state; only files emit `fileOpenRequested`.
-   - Keep the context menu's "Open folder" action (right-click) emitting `fileOpenFolderRequested` so users can still open a folder externally if wanted.
-2. In search results (`setFlatEntries`/flat entries), do not emit `fileOpenFolderRequested` on click; for a folder entry, either no-op or expand. For a file entry, emit `fileOpenRequested`. Ensure `onFileActivated` (sidebar lambda) fires exactly once (avoid double emission from both `FileTree` and the manual `clicked` connect).
-3. `ContextPanel::showFile`: when `ensureEditor` fails for a text file, fall back to the generic preview (`makeFilePreview`) instead of removing the tab and toasting, so the file still opens in the panel. Only remove the tab if no preview can be built.
-4. `makeFilePreview`: guarantee a non-null widget for every `FileKind` (Text-without-editor, Image, Pdf, Media, Csv, Spreadsheet, Document, Binary) — return a generic "cannot preview" card for truly unsupported cases instead of nullptr, so `showFile` never leaves an empty tab.
-5. Ensure the context panel becomes visible on open: `activateTab` already calls `show()`; verify `MainWindow::openFile` does not hide it. If the panel is collapsed, call the existing show/toggle path.
-6. (Optional) Add markdown-aware highlighting mode in `CodeEditor`/`SyntaxHighlighter` for the `"markdown"` language label; not required for "supported" but improves the inbuilt editor experience. Out of scope for the minimal fix if time-boxed.
+1. Diagnose the click path (temporary `qDebug`, remove before finish):
+   - Add logging in `FileTree::addNode` (file branch click), `Sidebar` `onFileActivated` lambda, `MainWindow::openFile`, `ContextPanel::showFile`, `activateTab`.
+   - Run app, click a file, capture which step fires. This distinguishes "row click swallowed" from "openFile not called" from "showFile fails".
+2. Fix click wiring (likely root cause):
+   - Do not rely solely on `onFileActivated`. In `Sidebar::populateFiles`, wire `child->clicked` directly to `emit fileOpenRequested(path)` for files (single emission). For folders, wire nothing on click (toggle handled by checkable state).
+   - In `setFlatEntries` (search results), wire file entries to `fileOpenRequested`; folder entries to no-op.
+   - Guard against double emission: remove the `onFileActivated` lambda or make it a no-op fallback. Keep exactly one emission per click.
+3. Folder clicks must never open the file manager:
+   - Remove `fileOpenFolderRequested` emission from folder clicks (keep it only in the right-click context menu "Open folder").
+4. Context panel must become visible and sized on open:
+   - Verify `activateTab` -> `show()` + `becameVisible` -> `applyPanelWidths()`. If `context_` stays zero-width, call `applyPanelWidths()` explicitly in `openFile` after `showFile`.
+   - If the panel is collapsed, call the existing toggle/show path.
+5. Adopt viginity's robust open-file flow (port, don't rewrite):
+   - Port `viginity-qt/src/MainWindow.cpp::openFilePath` pattern into `MainWindow::openFile`: guard `isFile()`, normalize absolute path, dedupe already-open tabs, create editor, `load()`, on failure delete and return (no crash/dead tab).
+   - Reuse lazycoder's `ContextPanel` tab model, but route text files through a single `openFile` path with the viginity dedupe/load guards.
+6. Port large-file handling from viginity's `CodeEditor::load` into lazycoder's `CodeEditor::loadFile` (or add a `load(path)` overload): head-only materialization above 8MB, BOM strip, EOL preserve, language detection via `LanguageRegistry` (or keep `editorLanguageLabel`). Guard LSP/auto-save for large files.
+   - Scope: text files only; non-text still use `makeFilePreview`.
+7. All file types supported (no dead tabs):
+   - `buildFileBody` routes Text->editor, others->preview. On `ensureEditor` failure, fall back to `makeFilePreview` (already done) — verify non-null for every kind.
+   - `makeFilePreview`: Text kind returns `makeExternalCard` (done); Csv/Spreadsheet/Document fall through to final `makeExternalCard`.
+   - Files >5MB or containing `\0`: show generic card, not "Could not open".
+8. Markdown in the inbuilt editor:
+   - `editorLanguageLabel` already maps `.md -> "markdown"`. Ensure highlighter handles unknown modes without error (it does). Optional: add markdown highlighting mode (out of scope for minimal fix).
 
 ## Edge cases
-- Empty/whitespace files: `loadFile` succeeds (no null bytes), opens as empty editor.
-- Files > 5 MB or containing `\0`: currently rejected by `loadFile`; with task 3 they fall back to a preview card rather than failing.
-- Folders in search results: must not trigger the external file manager.
-- Re-clicking an already-open file: `showFile` activates the existing tab (no duplicate).
-- Binary files: classified as `Binary`, previewed, never sent to the editor.
+- Clicking a folder: expands/collapses only, no external app.
+- Clicking a file twice: `showFile` activates existing tab (no duplicate).
+- Empty / huge / binary files: preview card, no crash, no dead tab.
+- Files in search results: clicking a file opens it; clicking a folder is a no-op.
+- Context panel hidden/collapsed: opening a file shows it and applies widths.
+- Large files (>5MB): load head, stream rest (from viginity).
 
 ## Validation
-- Build: `cd build-dbg && ninja lazycoder`.
-- Run app; open a workspace; click a folder in Project Tree -> expands/collapses, no file manager opens.
-- Click a `.md`, `.cpp`, `.json`, image, pdf -> opens in the right-hand context panel (editor for text, preview for others).
-- `test_sidebar` still passes (7/7).
+- Build: `cd build-dbg && ninja lazycoder` (no errors).
+- Run app; open a workspace; click a folder -> expands/collapses, no file manager. Click `.md`, `.cpp`, `.json`, image, pdf -> opens in right-hand panel.
+- `test_sidebar` passes (7/7).
 - Offscreen smoke: exit 124.
+- Remove temporary `qDebug` lines before finalizing.
 
-## Out of scope
-- Changing the file manager reveal action itself (keep it in the right-click context menu).
-- Syntax highlighting quality beyond ensuring the file opens.
+## Open questions
+- Should the context panel auto-open on file click even when the user has explicitly closed it, or respect the closed state?
+- Should folder clicks in search results expand the folder in the tree, or be a no-op?
+- How much of viginity's editor (LSP, autocomplete, minimap, multi-pane splits) should be ported vs. just the robust open/load flow? Recommend: open/load flow + large-file handling only; LSP/autocomplete stays lazycoder's existing (or none) to limit risk.
 EOF
 echo written
