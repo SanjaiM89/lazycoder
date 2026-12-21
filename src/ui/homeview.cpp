@@ -1,8 +1,11 @@
 #include "ui/homeview.h"
 
 #include <QFontInfo>
+#include <QFontMetricsF>
+#include <QtMath>
 
 
+#include "core/theme.h"
 #include "ui/composer.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
@@ -93,6 +96,86 @@ private:
   QString workspace_;
 };
 
+struct CardLayout {
+  int titleY = 0;
+  int titleHeight = 0;
+  int subtitleY = 0;
+  int bodyHeight = 0;
+  int totalHeight = 0;
+  int titleLineHeight = 0;
+  int bodyLineHeight = 0;
+  QStringList titleLines;
+  QStringList bodyLines;
+};
+
+static int lineHeight(const QFont &font)
+{
+  return qMax(1, qCeil(QFontMetricsF(font).height()));
+}
+
+// Word wrap matching the painting: breaks on spaces and overflows long words.
+static QStringList wrapText(const QString &text, const QFont &font, int maxWidth)
+{
+  const QFontMetricsF metrics(font);
+  QStringList lines;
+  for (const QString &paragraph : text.split(QLatin1Char('\n'))) {
+    QString current;
+    const auto flush = [&] {
+      lines.append(current);
+      current.clear();
+    };
+    for (QString word : paragraph.split(QLatin1Char(' '), Qt::KeepEmptyParts)) {
+      while (metrics.horizontalAdvance(word) > maxWidth && !word.isEmpty()) {
+        if (!current.isEmpty()) {
+          flush();
+          continue;
+        }
+        int take = 1;
+        while (take < word.size()
+               && metrics.horizontalAdvance(word.left(take + 1)) <= maxWidth)
+          ++take;
+        lines.append(word.left(take));
+        word = word.mid(take);
+      }
+      if (word.isEmpty() && current.isEmpty()) continue;
+      const QString candidate = current.isEmpty() ? word : current + QLatin1Char(' ') + word;
+      if (metrics.horizontalAdvance(candidate) <= maxWidth || current.isEmpty()) {
+        current = candidate;
+      } else {
+        flush();
+        current = word;
+      }
+    }
+    flush();
+  }
+  if (lines.isEmpty()) lines.append(QString());
+  return lines;
+}
+
+static CardLayout measureCard(int width, const QString &title, const QString &subtitle)
+{
+  constexpr int kTop = 11;
+  constexpr int kIcon = 25;
+  constexpr int kGap = 6;
+  constexpr int kTitleGap = 2;
+  constexpr int kBottom = 11;
+
+  CardLayout layout;
+  layout.titleY = kTop + kIcon + kGap;
+  const QFont titleFont = uiFont(11.5, QFont::DemiBold);
+  const QFont bodyFont = uiFont(10);
+  layout.titleLineHeight = lineHeight(titleFont);
+  layout.bodyLineHeight = lineHeight(bodyFont);
+
+  layout.titleLines = wrapText(title, titleFont, qMax(1, width - 30));
+  layout.titleHeight = qMax(1, layout.titleLines.size()) * layout.titleLineHeight;
+  layout.subtitleY = layout.titleY + layout.titleHeight + kTitleGap;
+  layout.bodyLines = wrapText(subtitle, bodyFont, qMax(1, width - 34));
+  layout.bodyHeight = qMax(1, layout.bodyLines.size()) * layout.bodyLineHeight;
+  layout.totalHeight = layout.subtitleY + layout.bodyHeight + kBottom;
+  return layout;
+}
+
 class SuggestionCard : public QAbstractButton {
 public:
   SuggestionCard(const QString &iconName, const QString &title, const QString &subtitle,
@@ -101,15 +184,24 @@ public:
   {
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
-    setMinimumHeight(79);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     setToolTip(prompt);
     repaintOnThemeChange(this);
   }
   QString prompt() const { return prompt_; }
-  void setCompact(bool compact) { compact_ = compact; updateGeometry(); update(); }
+  void setCompact(bool) { updateGeometry(); update(); }
 
-  QSize sizeHint() const override { return QSize(180, 79); }
+  QSize sizeHint() const override
+  {
+    return QSize(180, measureCard(180, title_, subtitle_).totalHeight);
+  }
+
+  bool hasHeightForWidth() const override { return true; }
+
+  int heightForWidth(int w) const override
+  {
+    return w > 0 ? measureCard(w, title_, subtitle_).totalHeight : 0;
+  }
 
 protected:
   void enterEvent(QEnterEvent *) override { animateTo(1.0); }
@@ -139,17 +231,21 @@ protected:
     painter.drawRoundedRect(QRectF(11, 11, 25, 25), 6, 6);
     paintIcon(painter, icon_, QRectF(16.5, 16.5, 14, 14), t.primary);
 
+    const CardLayout layout = measureCard(width(), title_, subtitle_);
+
     painter.setFont(uiFont(11.5, QFont::DemiBold));
     painter.setPen(t.textPrimary);
-    const QFontMetrics titleMetrics(uiFont(11.5, QFont::DemiBold));
-    painter.drawText(QRectF(11, 42, width() - 30, 16), Qt::AlignVCenter | Qt::AlignLeft,
-                     titleMetrics.elidedText(title_, Qt::ElideRight, width() - 30));
+    for (const QString &line : layout.titleLines) {
+      painter.drawText(QRectF(11, layout.titleY, width() - 30, layout.titleLineHeight),
+                       Qt::AlignLeft | Qt::AlignTop, line);
+    }
 
     painter.setFont(uiFont(10));
     painter.setPen(t.textTertiary);
-    const QRectF subtitleRect(11, 57, width() - 34, compact_ ? 32 : 40);
-    painter.drawText(subtitleRect, Qt::AlignTop | Qt::AlignLeft | Qt::TextWordWrap,
-                     compact_ ? subtitle_.left(subtitle_.indexOf(QLatin1Char('.')) + 1) : subtitle_);
+    for (const QString &line : layout.bodyLines) {
+      painter.drawText(QRectF(11, layout.subtitleY, width() - 34, layout.bodyLineHeight),
+                       Qt::AlignLeft | Qt::AlignTop, line);
+    }
 
     paintIcon(painter, QStringLiteral("arrow-right"), QRectF(width() - 19, 9, 10, 10),
               t.alpha(t.textTertiary, 0.35));
@@ -177,7 +273,6 @@ private:
   QString title_;
   QString subtitle_;
   QString prompt_;
-  bool compact_ = false;
   qreal hover_ = 0;
   QVariantAnimation *animation_ = nullptr;
 };
@@ -266,6 +361,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   column->addSpacing(15);
 
   auto *gridHost = new QWidget(inner_);
+  suggestionsHost_ = gridHost;
   auto *grid = new QGridLayout(gridHost);
   grid->setContentsMargins(0, 0, 0, 0);
   grid->setSpacing(8);
@@ -295,6 +391,14 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
     suggestions_.append(card);
     grid->addWidget(card, 0, i);
   }
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+    for (QWidget *widget : suggestions_) {
+      auto *card = static_cast<SuggestionCard *>(widget);
+      card->updateGeometry();
+    }
+    if (suggestionsHost_ && suggestionsHost_->layout())
+      suggestionsHost_->layout()->activate();
+  });
   column->addWidget(gridHost);
   column->addSpacing(15);
 
@@ -350,6 +454,8 @@ void HomeView::setCompact(bool compact)
   compact_ = compact;
   inner_->setMaximumWidth(compact ? 592 : 941);
   for (QWidget *widget : suggestions_) static_cast<SuggestionCard *>(widget)->setCompact(compact);
+  if (suggestionsHost_ && suggestionsHost_->layout())
+    suggestionsHost_->layout()->activate();
   if (hintLabel_) {
     // composer.js: the kbd send hint hides in the compact (task) composer.
     hintLabel_->setText(compact
