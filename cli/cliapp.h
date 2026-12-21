@@ -332,6 +332,7 @@ private:
   QString updatedVersion_;
   QString pendingSkillName_;
   QString pendingSkillBody_;
+  QStringList definitionWarnings_;
   QHash<QString, PendingApprovalUi> approvals_; // by toolCallId
   QHash<QString, PendingQuestionUi> questions_; // by toolCallId
   QHash<QString, PendingPlanUi> plans_; // by toolCallId
