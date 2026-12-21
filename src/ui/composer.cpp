@@ -932,6 +932,10 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   inputPalette.setColor(QPalette::Base, Qt::transparent);
   inputPalette.setColor(QPalette::Text, theme().textPrimary);
   inputPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
+  // Pin selection colors so selected text is blue with a contrasting
+  // foreground and never falls back to a charcoal/dark highlight.
+  inputPalette.setColor(QPalette::Highlight, theme().selection);
+  inputPalette.setColor(QPalette::HighlightedText, theme().textPrimary);
   input->setPalette(inputPalette);
   input->setMinimumHeight(compact ? 32 : 38);
   input->setMaximumHeight(210);
@@ -2779,16 +2783,19 @@ void Composer::paintEvent(QPaintEvent *)
   const Theme &t = theme();
   const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
   const bool focused = input_ && input_->hasFocus();
+  const QColor focus = themeFocusRing(t);
 
   // Soft focus ring, then the card itself. The composer sits on the
   // layout background, so it uses the elevated fill + stronger border to
-  // read as a raised surface rather than a flat textbox.
+  // read as a raised surface rather than a flat textbox. The focus colour
+  // is the theme's focusRing override (charcoal: neutral grey) so focus
+  // never renders as a stark white border.
   if (focused) {
     painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.primary, 0.09));
+    painter.setBrush(t.alpha(focus, 0.10));
     painter.drawRoundedRect(bounds.adjusted(-3, -3, 3, 3), 19, 19);
   }
-  painter.setPen(QPen(focused ? t.alpha(t.primary, 0.55) : t.borderStrong, 1));
+  painter.setPen(QPen(focused ? t.alpha(focus, 0.85) : t.borderStrong, 1));
   painter.setBrush(t.bgElevated);
   painter.drawRoundedRect(bounds, 16, 16);
 }
