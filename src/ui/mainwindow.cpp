@@ -3364,6 +3364,54 @@ void MainWindow::buildUi()
       if (swarm->swarmIdForAgent(agentId) == activeSwarmId_) showSwarmPanel();
     });
   }
+  if (swarmPanel_) {
+    // Agent-tool children (task sessions) appear beside swarm workers so the
+    // side panel lists every running and finished child with a stop button.
+    swarmPanel_->setTaskChildrenProvider([this]() -> QVector<TaskChildRow> {
+      QVector<TaskChildRow> rows;
+      if (!store_ || activeSessionId_.isEmpty()) return rows;
+      for (const Session &s : store_->sessions()) {
+        if (s.extra.value(QStringLiteral("subagentParent")).toString() != activeSessionId_) continue;
+        if (s.extra.contains(QStringLiteral("btwParent"))) continue;
+        TaskChildRow row;
+        row.sessionId = s.id;
+        row.label = s.extra.value(QStringLiteral("subagentDescription")).toString(s.title);
+        if (row.label.isEmpty()) row.label = s.title;
+        row.role = s.extra.value(QStringLiteral("swarmRole")).toString(QStringLiteral("general-purpose"));
+        const bool running = agent_ && agent_->isRunning(s.id);
+        QString state = s.extra.value(QStringLiteral("subagentStatus")).toString();
+        if (running) state = QStringLiteral("running");
+        else if (state.isEmpty()) state = QStringLiteral("completed");
+        row.state = state;
+        row.active = running;
+        row.currentAction = s.extra.value(QStringLiteral("subagentCurrentTool")).toString();
+        for (const Message &m : s.messages) {
+          if (m.isAssistant()) row.tokens += tokenUsageFromJson(m.usage).total();
+        }
+        row.elapsedMs = s.updatedAt > s.createdAt ? s.updatedAt - s.createdAt : 0;
+        rows.append(row);
+      }
+      return rows;
+    });
+    connect(swarmPanel_, &SwarmPanel::cancelTaskChildRequested, this,
+            [this](const QString &sessionId) {
+              if (agent_ && !sessionId.isEmpty()) agent_->cancelSession(sessionId);
+            });
+    if (agent_) {
+      connect(agent_, &AgentLoop::sessionChanged, this,
+              [this](const QString &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::toolStarted, this,
+              [this](const QString &, const ToolCall &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::toolFinished, this,
+              [this](const QString &, const ToolCall &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::turnFinished, this,
+              [this](const QString &, const QString &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::turnFailed, this,
+              [this](const QString &, const QString &, const QString &, bool) {
+                if (swarmPanel_) swarmPanel_->scheduleRefresh();
+              });
+    }
+  }
 
   contextHandle_ = new PanelResizeHandle(central);
   contextHandle_->hide();
@@ -3696,6 +3744,13 @@ void MainWindow::buildTaskView()
     if (!subagentParentId_.isEmpty()) openSession(subagentParentId_);
   });
   bannerLayout->addWidget(openParent);
+  auto *stopSub = new QPushButton(QStringLiteral("Stop subagent"), subagentBanner_);
+  stopSub->setFlat(true);
+  connect(stopSub, &QAbstractButton::clicked, this, [this] {
+    if (agent_ && !activeSessionId_.isEmpty()) agent_->cancelSession(activeSessionId_);
+  });
+  subagentStop_ = stopSub;
+  bannerLayout->addWidget(stopSub);
   subagentBanner_->hide();
   layout->addWidget(subagentBanner_);
 
@@ -4486,15 +4541,25 @@ void MainWindow::updateSubagentBanner()
   subagentParentId_ = parentId;
   const Session *parent = store_->find(parentId);
   const QString parentTitle = parent ? parent->title : parentId.left(8);
-  subagentBannerText_->setText(
-      QStringLiteral("Subagent of %1 · %2")
-          .arg(parentTitle, agent_->isRunning(session->id) ? QStringLiteral("Running")
-                                                            : QStringLiteral("Finished")));
+  const bool running = agent_->isRunning(session->id);
+  QString status = session->extra.value(QStringLiteral("subagentStatus")).toString();
+  if (running) status = QStringLiteral("Running");
+  else if (status == QStringLiteral("partial")) status = QStringLiteral("Partial");
+  else if (status == QStringLiteral("failed")) status = QStringLiteral("Failed");
+  else if (status == QStringLiteral("cancelled") || status == QStringLiteral("interrupted")) {
+    status = QStringLiteral("Cancelled");
+  } else status = QStringLiteral("Finished");
+  subagentBannerText_->setText(QStringLiteral("Subagent of %1 · %2").arg(parentTitle, status));
+  if (subagentStop_) {
+    subagentStop_->setVisible(running);
+    subagentStop_->setEnabled(running);
+  }
   subagentBanner_->show();
 }
 
 void MainWindow::refreshTask()
 {
+  if (swarmPanel_) swarmPanel_->scheduleRefresh();
   refreshSlashSkills();
   if (!thread_ || activeSessionId_.isEmpty()) return;
   const Session *session = store_->find(activeSessionId_);

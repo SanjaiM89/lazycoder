@@ -9,6 +9,8 @@
 #include <QHash>
 #include <QWidget>
 
+#include <functional>
+
 class QLabel;
 class QProgressBar;
 class QPushButton;
@@ -18,6 +20,18 @@ class QTreeView;
 
 namespace lazycoder {
 
+// One Agent-tool child listed beside swarm workers in the side panel.
+struct TaskChildRow {
+  QString sessionId;
+  QString label;
+  QString role;
+  QString state; // running | completed | partial | failed | cancelled | interrupted
+  QString currentAction;
+  qint64 tokens = 0;
+  qint64 elapsedMs = 0;
+  bool active = false;
+};
+
 class SwarmPanel : public QWidget {
   Q_OBJECT
 public:
@@ -26,20 +40,24 @@ public:
   void setManager(SwarmManager *manager);
   void setSwarmId(const QString &swarmId);
   QString swarmId() const { return swarmId_; }
+  void setTaskChildrenProvider(std::function<QVector<TaskChildRow>()> provider);
   void refresh();
+  void scheduleRefresh();
 
 signals:
   void closeRequested();
   void openAgentRequested(const QString &sessionId);
+  void cancelTaskChildRequested(const QString &sessionId);
 
 private:
-  void scheduleRefresh();
   void updateHeader(const SwarmSnapshot &snapshot);
   QString selectedAgentId() const;
   QString selectedSessionId() const;
+  QString selectedKind() const;
   void updateActions();
 
   SwarmManager *manager_ = nullptr;
+  std::function<QVector<TaskChildRow>()> taskProvider_;
   QString swarmId_;
   QString lastSnapshotSignature_;
   QLabel *title_ = nullptr;
