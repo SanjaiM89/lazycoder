@@ -23,6 +23,14 @@ enum class TicketStatus { Waiting = 0, Working = 1, Review = 2, Done = 3 };
 struct Ticket {
     QString id, title, owner, activity, diff;
     TicketStatus status;
+    // Execution state (filled by TeamRunner; owner is the display label
+    // derived from roleId + the role's model).
+    QString roleId;
+    QString goal;
+    QString check;
+    QString feedback; // latest senior change-requests for a rework round
+    QString summary;  // owner's final message for the current/last round
+    int attempts = 0;
 };
 
 class TicketCard : public QWidget {

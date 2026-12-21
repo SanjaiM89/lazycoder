@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <QSet>
 #include <QVector>
 #include <QWidget>
 #include "TeamWidgets.h"
@@ -8,35 +9,49 @@
 class QFrame;
 class QGridLayout;
 class QLabel;
-namespace lazycoder { class ModelCatalog; }
-using lazycoder::ModelCatalog;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
+class QHBoxLayout;
+namespace lazycoder { class ModelCatalog; class Composer; class ThreadView; }
+using lazycoder::ModelCatalog;
+class TeamRunner;
 
 class TeamPage : public QWidget {
 public:
     explicit TeamPage(QWidget* parent = nullptr, ModelCatalog* catalog = nullptr,
-                      std::function<void()> pickerOpened = nullptr);
+                      std::function<void()> pickerOpened = nullptr, TeamRunner* runner = nullptr);
 
     std::function<void()> onPickerOpened;
 
-private:
-    enum class Stage { Planned, NeedsAnswer, Running };
+    // External navigation (sidebar): show the board / a role's chat.
+    void showBoard();
+    void showRoleChat(const QString& roleId);
 
+private:
     QWidget* buildSetup();
     QWidget* buildBoard();
-    void loadSampleTickets();
-    void approve();
+    QWidget* buildRoleChat();
     void refresh();
-    void showDetail(int index);
+    void refreshProjectsList();
     void rebuildRoles();
     void openEditor(const Role& role, bool isNew);
+    void openRoleChat(const QString& roleId);
+    void refreshChat();
+    void wireRoleLoop(const QString& roleId);
+    void appendSynthetic(const QString& line);
+    void refreshComposerForRole(const Role& role);
+    void showDetail(int index);
+
+    TeamRunner* runner_ = nullptr;
 
     QStackedWidget* stack_ = nullptr;
     QVBoxLayout* columns_[4] = {};
     QLabel* columnTitles_[4] = {};
+    QLabel* boardTitle_ = nullptr;
+    QLabel* masterPrompt_ = nullptr;
     QLabel* progress_ = nullptr;
     QLabel* bannerText_ = nullptr;
     QLabel* detailTitle_ = nullptr;
@@ -47,15 +62,28 @@ private:
     QFrame* detail_ = nullptr;
     QPushButton* bannerMain_ = nullptr;
     QPushButton* bannerAlt_ = nullptr;
-
-    QVector<Ticket> tickets_;
-    Stage stage_ = Stage::Planned;
-    int selected_ = -1;
+    QPushButton* pauseBtn_ = nullptr;
+    QHBoxLayout* rolesStrip_ = nullptr;
+    QLineEdit* boardPrompt_ = nullptr;
 
     QVector<Role> roles_;
     QGridLayout* roleGrid_ = nullptr;
     QLabel* setupError_ = nullptr;
+    QLineEdit* workspaceName_ = nullptr;
+    QLineEdit* workspaceFolder_ = nullptr;
+    QVBoxLayout* projectsList_ = nullptr;
     RoleEditorPage* editor_ = nullptr;
     ModelCatalog* catalog_ = nullptr;
-    QString seniorOwner_;
+    int selected_ = -1;
+
+    // Role chat page (same ThreadView + Composer as ordinary chats).
+    QString chatRoleId_;
+    QLabel* chatTitle_ = nullptr;
+    QLabel* chatActivity_ = nullptr;
+    lazycoder::ThreadView* thread_ = nullptr;
+    lazycoder::Composer* composer_ = nullptr;
+    QString renderedSig_;
+    int renderedExtra_ = 0;
+    int synthCounter_ = 0;
+    QSet<QString> wiredRoles_;
 };

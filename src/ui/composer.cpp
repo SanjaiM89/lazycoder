@@ -1816,6 +1816,16 @@ void Composer::setDetectedModels(const QString &provider, const QStringList &mod
   if (picker_) picker_->refresh();
 }
 
+void Composer::setDetectedNote(const QString &provider, const QString &note)
+{
+  if (note.isEmpty())
+    detectedNotes_.remove(provider);
+  else
+    detectedNotes_.insert(provider, note);
+  if (catalog_) catalog_->setDetectedNote(provider, note);
+  if (picker_) picker_->refresh();
+}
+
 void Composer::setProviderEfforts(const QHash<QString, QStringList> &efforts)
 {
   providerEfforts_ = efforts;
@@ -1854,6 +1864,7 @@ ModelPickerData Composer::pickerData() const
   }
   d.hasClaudeKey = hasClaudeKey_;
   d.detectedModels = detectedModels_;
+  d.detectedNotes = detectedNotes_;
   d.providerEfforts = providerEfforts_;
   d.endpointEfforts = endpointEfforts_;
   d.effortsCatalogLoaded = effortsCatalogLoaded_;
@@ -2571,13 +2582,18 @@ void ModelPicker::open(QWidget *anchor)
                    QString(),
                    claudeModels_});
     const QStringList opencodeModels = detectedModels_.value(QStringLiteral("opencode"));
-    groups.append({QStringLiteral("opencode"), QStringLiteral("OpenCode"), QString(), opencodeModels});
+    groups.append({QStringLiteral("opencode"), QStringLiteral("OpenCode"),
+                   opencodeModels.isEmpty() ? detectedNotes_.value(QStringLiteral("opencode")) : QString(),
+                   opencodeModels});
     const QStringList antigravityModels = detectedModels_.value(QStringLiteral("antigravity"));
+    // The fetcher reports why the list is empty (missing CLI, signed out,
+    // ...); fall back to the not-detected text for catalogs that never set
+    // a note, so the group never renders as a bare "No matching models".
+    QString antigravityNote = detectedNotes_.value(QStringLiteral("antigravity"));
+    if (antigravityModels.isEmpty() && antigravityNote.isEmpty())
+      antigravityNote = QStringLiteral("The Antigravity CLI was not detected on this machine.");
     groups.append({QStringLiteral("antigravity"), QStringLiteral("Antigravity"),
-                   antigravityModels.isEmpty()
-                       ? QStringLiteral("The Antigravity CLI was not detected on this machine.")
-                       : QString(),
-                   antigravityModels});
+                   antigravityModels.isEmpty() ? antigravityNote : QString(), antigravityModels});
     return groups;
   };
 
@@ -2906,6 +2922,7 @@ void ModelPicker::syncData()
   endpointModels_ = d.endpointModels;
   hasClaudeKey_ = d.hasClaudeKey;
   detectedModels_ = d.detectedModels;
+  detectedNotes_ = d.detectedNotes;
   providerEfforts_ = d.providerEfforts;
   endpointEfforts_ = d.endpointEfforts;
   effortsCatalogLoaded_ = d.effortsCatalogLoaded;
