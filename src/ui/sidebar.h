@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QVector>
 #include <QWidget>
+#include "filetree.h"
 
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -137,7 +138,7 @@ protected:
 private:
   void rebuildTasks();
   void rebuildAutomations();
-  void populateFiles(QTreeWidgetItem *item, const QString &relative);
+  void populateFiles(const QString &relative, FileTree *tree, FileTreeRow *row);
   void activateView(const QString &view);
   void filterFiles(const QString &query);
   QString taskQuery() const;
@@ -145,7 +146,7 @@ private:
   QWidget *tasksPanel_ = nullptr;
   QWidget *filesPanel_ = nullptr;
   QWidget *automationsPanel_ = nullptr;
-  QTreeWidget *fileTree_ = nullptr;
+  lazycoder::FileTree *fileTree_ = nullptr;
   QLineEdit *taskSearch_ = nullptr;
   QLineEdit *fileSearch_ = nullptr;
   QLabel *tasksNoResults_ = nullptr;
