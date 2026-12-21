@@ -50,6 +50,7 @@
 #include "ui/usageoverlay.h"
 #include "ui/widgets.h"
 #include "team/TeamPage.h"
+#include "team/TeamRoles.h"
 
 #include <memory>
 
@@ -2888,6 +2889,7 @@ MainWindow::~MainWindow()
 MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMainWindow(parent)
 {
   settings_ = AppSettings::load(paths::settingsFile());
+  RoleStore::setSettings(&settings_);
   settings_.applyDefaultHouseModel();
   saveSettings();
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
@@ -3283,6 +3285,7 @@ void MainWindow::buildUi()
   connect(home_, &HomeView::projectRequested, this, &MainWindow::showProjectSwitcher);
   connect(home_, &HomeView::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   if (Composer *composer = home_->composer()) {
+    composer->setModelCatalog(&catalog_);
     attachAttachmentResolver(composer);
     composer->setPermissions(settings_.permissionRead, settings_.permissionWrite,
                              settings_.permissionCommands);
@@ -3303,7 +3306,7 @@ void MainWindow::buildUi()
   pages_->addWidget(home_);
   buildTaskView();
   pages_->addWidget(taskView_);
-  teamPage_ = new TeamPage(pages_);
+  teamPage_ = new TeamPage(pages_, &catalog_, [this] { fetchPickerModels(); });
   pages_->addWidget(teamPage_);
   connect(sidebar_, &Sidebar::teamRequested, this, [this] {
     if (pages_->currentWidget() != teamPage_)
@@ -3844,6 +3847,7 @@ void MainWindow::buildTaskView()
   sideLayout->addWidget(sideThread_, 1);
 
   sideComposer_ = new Composer(sidePane_, true);
+  sideComposer_->setModelCatalog(&catalog_);
   attachAttachmentResolver(sideComposer_);
   sideComposer_->setPlaceholder(QStringLiteral("Ask a follow-up about this task…"));
   sideComposer_->setSendKey(settings_.sendKey);
@@ -4012,6 +4016,7 @@ void MainWindow::buildTaskView()
   shellLayout->addWidget(backgroundBar_, 0, Qt::AlignHCenter);
 
   taskComposer_ = new Composer(shell, true);
+  taskComposer_->setModelCatalog(&catalog_);
   attachAttachmentResolver(taskComposer_);
   taskComposer_->setPlaceholder(
       QStringLiteral("Reply, refine the task, or ask a question…  (/btw: side question)"));
@@ -5887,6 +5892,8 @@ void MainWindow::deleteQueued(int index)
 }
 
 // ------------------------------------------------------------- agent events
+Composer *MainWindow::modelComposer() const { return home_ ? home_->composer() : nullptr; }
+
 void MainWindow::pushModelData()
 {
   const auto push = [this](Composer *composer) {
@@ -6156,10 +6163,19 @@ void MainWindow::fetchProviderEfforts()
 void MainWindow::fetchPickerModels()
 {
   fetchProviderEfforts();
-  const auto pushDetected = [this](const QString &provider, const QStringList &models) {
+const auto pushDetected = [this](const QString &provider, const QStringList &models) {
+    // A timed-out/failed refetch must not wipe models that are already known.
+    // The picker (chat and Team) reads this same catalog, so preserving it
+    // keeps the Opencode tab populated when the CLI returns nothing.
+    if (models.isEmpty()) {
+      const auto *composer = home_ ? home_->composer() : nullptr;
+      const auto existing = composer ? composer->pickerData().detectedModels.value(provider)
+                                    : QStringList{};
+      if (!existing.isEmpty()) return;
+    }
     if (home_ && home_->composer()) home_->composer()->setDetectedModels(provider, models);
     if (taskComposer_) taskComposer_->setDetectedModels(provider, models);
-  };
+};
 
   const struct ProviderSpec {
     QString id;

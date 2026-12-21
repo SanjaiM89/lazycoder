@@ -10,6 +10,7 @@
 #include "platform/usageservice.h"
 #include "platform/workspace.h"
 #include "ui/threadview.h"
+#include "ui/modelcatalog.h"
 
 #include <QFutureWatcher>
 #include <QHash>
@@ -63,6 +64,10 @@ public:
 
   explicit MainWindow(const QString &workspaceOverride = QString(), QWidget *parent = nullptr);
   ~MainWindow() override;
+  // Composer backing the chat picker, so Team Mode can host an independent
+  // model picker fed from the same app data without touching chat selection.
+  Composer *modelComposer() const;
+  ModelCatalog *modelCatalog() { return &catalog_; }
   void openSettingsTab(const QString &tab) { showSettingsTab(tab); }
   void openTask(const QString &id) { openSession(id); }
   void openUsage() { showUsage(); }
@@ -272,6 +277,7 @@ private:
   QStringList recentFiles_;
 
   TitleBar *titleBar_ = nullptr;
+  ModelCatalog catalog_;
   Dock *dock_ = nullptr;
   Sidebar *sidebar_ = nullptr;
   HomeView *home_ = nullptr;

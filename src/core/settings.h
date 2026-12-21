@@ -48,6 +48,8 @@ public:
   QStringList diagnoseCommands;
   QString reasoningEffort = QStringLiteral("auto");
   QStringList recentModels;
+  // Team Mode custom roles (UI/saving only); persisted alongside the rest.
+  QJsonArray teamRoles;
 
   // Agent
   bool enableTools = true;
