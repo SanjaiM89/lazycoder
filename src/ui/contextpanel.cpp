@@ -591,7 +591,22 @@ void ContextPanel::buildFileBody(Tab &tab)
   }
 
   CodeEditor *editor = ensureEditor(tab);
-  if (!editor) return;
+  if (!editor) {
+    // Text file that could not be loaded as editable text: fall back to a
+    // preview card so the file still opens in the panel.
+    if (!tab.viewer) tab.viewer = makeFilePreview(tab.path, this);
+    if (tab.viewer) {
+      body_->insertWidget(body_->count() - 1, tab.viewer, 20);
+      tab.viewer->show();
+      activePane_ = tab.viewer;
+      if (footerLeft_) footerLeft_->setText(QFileInfo(tab.path).fileName());
+      if (footerRight_) {
+        footerRight_->setText(fileKindLabel(FileKind::Binary) + QStringLiteral(" · ")
+                              + humanFileSize(QFileInfo(tab.path).size()));
+      }
+    }
+    return;
+  }
   body_->insertWidget(body_->count() - 1, editor, 20);
   editor->show();
   activePane_ = editor;
@@ -1273,7 +1288,6 @@ void ContextPanel::showFile(const QString &path)
   tab.name = QFileInfo(path).fileName();
   tab.path = path;
   pruneTabs(), tabs_.append(tab);
-  Tab *created = &tabs_.last();
   // Non-text kinds (image/pdf/media/office) open as previews via
   // buildFileBody; only text files go through the editor load check.
   // (Previously every file hit ensureEditor first, so PNG/SVG/PDF all
@@ -1284,11 +1298,9 @@ void ContextPanel::showFile(const QString &path)
     if (probe.open(QIODevice::ReadOnly) && probe.read(8192).contains('\0'))
       kind = FileKind::Binary;
   }
-  if (kind == FileKind::Text && !ensureEditor(*created)) {
-    tabs_.removeLast();
-    renderTabs();
-    return;
-  }
+  // Text files that cannot be loaded as editable text (huge/binary sniff)
+  // still open: buildFileBody falls back to a preview card instead of
+  // dropping the tab.
   activateTab(key);
 }
 
