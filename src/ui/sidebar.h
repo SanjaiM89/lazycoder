@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QVector>
 #include <QWidget>
+#include "filetree.h"
 
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -30,6 +31,9 @@ struct TaskSummary {
   // Lower-cased haystack for the sidebar chat search: title plus recent
   // message text, built by the owner (empty means title-only matches).
   QString searchText;
+  // Display title for the workspace group this task belongs to (team
+  // workspaces carry the name given at creation, not the folder basename).
+  QString projectTitle;
 };
 
 struct AutomationSummary {
@@ -88,6 +92,7 @@ public:
   void setProfilePhoto(const QPixmap &pixmap);
   void setView(const QString &view);
   QString view() const { return view_; }
+  void setTeamModeActive(bool active);
   void setCollapsed(bool collapsed);
   bool isCollapsed() const { return collapsed_; }
   void setWidth(int width);
@@ -95,6 +100,7 @@ public:
 
 signals:
   void newTaskRequested();
+  void teamRequested();
   void automationsRequested();
   void searchRequested();
   void projectSwitchRequested();
@@ -106,6 +112,8 @@ signals:
   void taskMenuRequested(const QString &id, const QPoint &globalPosition);
   void projectNewRequested(const QString &root);
   void projectMenuRequested(const QString &root, const QPoint &globalPosition);
+  // A Team Mode workspace folder was clicked: owner opens that team's board.
+  void teamProjectClicked(const QString &root);
   void taskAction(const QString &id, const QString &action);
   void automationNewRequested();
   void automationRunRequested(const QString &id);
@@ -130,7 +138,7 @@ protected:
 private:
   void rebuildTasks();
   void rebuildAutomations();
-  void populateFiles(QTreeWidgetItem *item, const QString &relative);
+  void populateFiles(const QString &relative, FileTree *tree, FileTreeRow *row);
   void activateView(const QString &view);
   void filterFiles(const QString &query);
   QString taskQuery() const;
@@ -138,7 +146,7 @@ private:
   QWidget *tasksPanel_ = nullptr;
   QWidget *filesPanel_ = nullptr;
   QWidget *automationsPanel_ = nullptr;
-  QTreeWidget *fileTree_ = nullptr;
+  lazycoder::FileTree *fileTree_ = nullptr;
   QLineEdit *taskSearch_ = nullptr;
   QLineEdit *fileSearch_ = nullptr;
   QLabel *tasksNoResults_ = nullptr;
@@ -155,6 +163,7 @@ private:
   QWidget *profileRow_ = nullptr;
   QWidget *automationList_ = nullptr;
   QWidget *automationsEmpty_ = nullptr;
+  QWidget *teamMode_ = nullptr;
   QVector<TaskSummary> tasks_;
   QVector<AutomationSummary> automations_;
   QString activeTask_;

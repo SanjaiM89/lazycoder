@@ -43,6 +43,7 @@ private:
   QLabel *hintLabel_ = nullptr;
   QWidget *metaModel_ = nullptr;
   QVector<QWidget *> suggestions_;
+  QWidget *suggestionsHost_ = nullptr;
   QImage maskedArt_;
   QString workspace_;
   bool compact_ = false;

@@ -8,6 +8,7 @@
 #include "agent/hooks.h"
 #include "agent/instructions.h"
 #include "agent/skills.h"
+#include "agent/swarm.h"
 #include "agent/tools.h"
 #include "core/conversationstore.h"
 #include "core/settings.h"
@@ -68,6 +69,13 @@ public:
 
   // Swarm registry/limits for UI adapters (lifetime: this loop).
   SwarmManager *swarm() const { return swarm_.get(); }
+  // Session-only agent definitions (CLI --agents <file.json> or app setting).
+  // Loaded on top of project/user/built-in definitions for this process.
+  QStringList setSessionAgentDefinitionsFile(const QString &jsonPath);
+  void setSessionAgentDefinitions(const QVector<AgentRole> &roles) { sessionAgentDefs_ = roles; }
+  QVector<AgentRole> sessionAgentDefinitions() const { return sessionAgentDefs_; }
+  // Effective agent definitions for a workspace (built-ins < user < project < session).
+  RoleRegistry agentDefinitions(const QString &workspaceRoot) const;
 
   struct Request {
     QString sessionId;
@@ -200,7 +208,17 @@ private:
   // cannot see). Sets turn->textLoopDetected when it cuts anything.
   void sanitizeTurnText(const std::shared_ptr<Turn> &turn);
   bool sessionTurnIsGoalRound(const QString &sessionId) const;
-  void handleTaskTool(const std::shared_ptr<Turn> &turn, int index);
+  // Agent tool: launches a child turn without blocking the scheduler so
+  // several calls in one model turn run concurrently. Completion settles
+  // the parent tool call with a status report (completed | partial |
+  // failed | cancelled) and only the final report.
+  void launchTaskTool(const std::shared_ptr<Turn> &turn, int index);
+  void launchTaskChild(const std::shared_ptr<Turn> &turn, int index, const QString &description,
+                       const QString &prompt, const AgentRole &role, const QString &resumeId,
+                       const QString &modelOverride, bool background);
+  void handleSendMessageTool(const std::shared_ptr<Turn> &turn, int index);
+  void settleTaskChild(const QString &childRequestId, bool ok, bool aborted, const QString &error);
+  void cancelTaskChildren(const std::shared_ptr<Turn> &turn);
   void finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text);
   // Agent swarm: spawn_agent launches a child turn without blocking the
   // scheduler (several in one model message run concurrently); wait/list/
@@ -216,7 +234,8 @@ private:
   void handleSwarmBoardTool(const std::shared_ptr<Turn> &turn, int index);
   void handleMessageAgentTool(const std::shared_ptr<Turn> &turn, int index);
   void settleSwarmCall(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text,
-                       const QString &agentId = QString(), const QString &childSessionId = QString());
+                       const QString &agentId = QString(), const QString &childSessionId = QString(),
+                       const QJsonObject &extra = QJsonObject());
   void onSwarmAgentFinished(const AgentResult &result);
   void deliverSwarmResult(const QString &agentId, const AgentResult &result);
   // Reports a child turn's terminal state to SwarmManager (no-op for ordinary
@@ -229,6 +248,7 @@ private:
   // a prefix naming the worker.
   QString swarmUiSessionFor(const QString &sessionId) const;
   QString swarmUiPrefixFor(const QString &sessionId) const;
+  void reportDefinitionWarnings(const QString &sessionId, const QString &workspaceRoot);
   void handleQuestionTool(const std::shared_ptr<Turn> &turn, int index);
   void handleExitPlanTool(const std::shared_ptr<Turn> &turn, int index);
   void handleSkillTool(const std::shared_ptr<Turn> &turn, int index);
@@ -308,10 +328,25 @@ private:
     QString description;
     ModelConfig model;
     int depth = 0;
+    qint64 startedAt = 0;
     QMetaObject::Connection finishedConn;
     QMetaObject::Connection failedConn;
   };
   QHash<QString, BackgroundTask> backgroundTasks_; // child request id -> task
+  // Foreground task children: child request id -> waiting parent tool call.
+  struct PendingTaskCall {
+    std::shared_ptr<Turn> turn;
+    int index = -1;
+    QString childSessionId;
+    QString description;
+    qint64 startedAt = 0;
+    QMetaObject::Connection finishedConn;
+    QMetaObject::Connection failedConn;
+    QMetaObject::Connection toolConn;
+  };
+  QHash<QString, PendingTaskCall> taskCalls_;
+  QVector<AgentRole> sessionAgentDefs_;
+  QSet<QString> reportedWarnings_;
   struct PendingSwarmSpawn {
     std::shared_ptr<Turn> turn;
     int index = -1;

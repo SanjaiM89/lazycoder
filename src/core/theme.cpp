@@ -621,6 +621,139 @@ Theme Theme::quantumLight()
   return t;
 }
 
+// Charcoal black & white: near-black charcoal surfaces, white text, subtle
+// mono borders. No brand hue - primary is pure white/black.
+Theme Theme::charcoalDark()
+{
+  Theme t;
+  t.name = QStringLiteral("charcoal-dark");
+  t.dark = true;
+  t.bgLayout = QColor(QStringLiteral("#161616"));
+  t.bgContainer = QColor(QStringLiteral("#1a1a1a"));
+  t.bgBase = QColor(QStringLiteral("#161616"));
+  t.bgElevated = QColor(QStringLiteral("#232323"));
+  t.bgSubtle = QColor(QStringLiteral("#1a1a1a"));
+  t.bgMuted = QColor(QStringLiteral("#262626"));
+  t.bgInset = QColor(QStringLiteral("#101010"));
+  t.bgHover = QColor(255, 255, 255, 11);
+  t.bgActive = QColor(QStringLiteral("#2a2a2a"));
+
+  t.textPrimary = QColor(QStringLiteral("#ffffff"));
+  t.textSecondary = QColor(QStringLiteral("#b3b3b3"));
+  t.textTertiary = QColor(QStringLiteral("#8a8a8a"));
+  t.textMuted = QColor(QStringLiteral("#666666"));
+  t.textInverse = QColor(QStringLiteral("#000000"));
+
+  t.border = QColor(255, 255, 255, 26);
+  t.borderSecondary = QColor(255, 255, 255, 15);
+  t.borderTertiary = QColor(255, 255, 255, 10);
+  t.borderStrong = QColor(255, 255, 255, 46);
+
+  t.primary = QColor(QStringLiteral("#ffffff"));
+  t.primaryHover = QColor(QStringLiteral("#e6e6e6"));
+  t.primaryActive = QColor(QStringLiteral("#cccccc"));
+  t.primarySoft = QColor(255, 255, 255, 20);
+  t.primarySofter = QColor(255, 255, 255, 10);
+  t.primaryFg = QColor(QStringLiteral("#000000"));
+
+  t.accent = QColor(QStringLiteral("#ffffff"));
+  t.danger = QColor(QStringLiteral("#ff4d4f"));
+  t.dangerSoft = QColor(255, 77, 79, 31);
+  t.warning = QColor(QStringLiteral("#faad14"));
+  t.warningSoft = QColor(250, 173, 20, 26);
+  t.success = QColor(QStringLiteral("#52c41a"));
+  t.successSoft = QColor(82, 196, 26, 26);
+  t.info = QColor(QStringLiteral("#1890ff"));
+  t.infoSoft = QColor(24, 144, 255, 26);
+
+  t.codeBg = QColor(QStringLiteral("#1f1f1f"));
+  // Blue text selection with white foreground (pinned HighlightedText in the
+  // text widgets so selected text never falls back to charcoal).
+  t.selection = QColor(QStringLiteral("#1f6feb"));
+  t.scrollbar = QColor(255, 255, 255, 20);
+  t.heroTint = QColor(QStringLiteral("#161616"));
+  t.statusBg = QColor(QStringLiteral("#161616"));
+  t.fillSecondary = QColor(QStringLiteral("#2a2a2a"));
+  t.fillTertiary = QColor(QStringLiteral("#232323"));
+  t.shadowSm = QColor(0, 0, 0, 61);
+  t.shadowMd = QColor(0, 0, 0, 26);
+  t.shadowLg = QColor(0, 0, 0, 102);
+  // Charcoal borders/focus/rim: no white or light-grey edge.
+  t.border = QColor(QStringLiteral("#262626"));
+  t.borderSecondary = QColor(QStringLiteral("#2b2b2b"));
+  t.borderTertiary = QColor(QStringLiteral("#242424"));
+  t.borderStrong = QColor(QStringLiteral("#333333"));
+  // Neutral greys: focus ring and glass rim stay soft instead of stark white.
+  t.focusRing = QColor(QStringLiteral("#2e2e2e"));
+  t.glassRim = QColor(42, 42, 42, 90);
+  // Subtle hover lift so hovered glass items aren't a solid white.
+  t.hoverTint = QColor(QStringLiteral("#2c2c2c"));
+  return t;
+}
+
+Theme Theme::charcoalLight()
+{
+  Theme t;
+  t.name = QStringLiteral("charcoal-light");
+  t.dark = false;
+  t.bgLayout = QColor(QStringLiteral("#f8f8f8"));
+  t.bgContainer = QColor(QStringLiteral("#ffffff"));
+  t.bgBase = QColor(QStringLiteral("#f8f8f8"));
+  t.bgElevated = QColor(QStringLiteral("#f0f0f0"));
+  t.bgSubtle = QColor(QStringLiteral("#f2f2f2"));
+  t.bgMuted = QColor(QStringLiteral("#e6e6e6"));
+  t.bgInset = QColor(QStringLiteral("#f4f4f4"));
+  t.bgHover = QColor(0, 0, 0, 8);
+  t.bgActive = QColor(QStringLiteral("#e5e5e5"));
+
+  t.textPrimary = QColor(QStringLiteral("#000000"));
+  t.textSecondary = QColor(QStringLiteral("#666666"));
+  t.textTertiary = QColor(QStringLiteral("#999999"));
+  t.textMuted = QColor(QStringLiteral("#b3b3b3"));
+  t.textInverse = QColor(QStringLiteral("#ffffff"));
+
+  t.border = QColor(0, 0, 0, 20);
+  t.borderSecondary = QColor(0, 0, 0, 13);
+  t.borderTertiary = QColor(0, 0, 0, 8);
+  t.borderStrong = QColor(0, 0, 0, 31);
+
+  t.primary = QColor(QStringLiteral("#000000"));
+  t.primaryHover = QColor(QStringLiteral("#1a1a1a"));
+  t.primaryActive = QColor(QStringLiteral("#333333"));
+  t.primarySoft = QColor(0, 0, 0, 15);
+  t.primarySofter = QColor(0, 0, 0, 8);
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+
+  t.accent = QColor(QStringLiteral("#000000"));
+  t.danger = QColor(QStringLiteral("#cf1322"));
+  t.dangerSoft = QColor(207, 19, 34, 26);
+  t.warning = QColor(QStringLiteral("#d48806"));
+  t.warningSoft = QColor(212, 136, 6, 26);
+  t.success = QColor(QStringLiteral("#389e0d"));
+  t.successSoft = QColor(56, 158, 13, 26);
+  t.info = QColor(QStringLiteral("#096dd9"));
+  t.infoSoft = QColor(9, 109, 217, 26);
+
+  t.codeBg = QColor(QStringLiteral("#f0f0f0"));
+  // Light-blue text selection; selected text uses near-black foreground
+  // (pinned HighlightedText in the text widgets).
+  t.selection = QColor(QStringLiteral("#9cc3f0"));
+  t.scrollbar = QColor(0, 0, 0, 15);
+  t.heroTint = QColor(QStringLiteral("#f8f8f8"));
+  t.statusBg = QColor(QStringLiteral("#f8f8f8"));
+  t.fillSecondary = QColor(QStringLiteral("#e5e5e5"));
+  t.fillTertiary = QColor(QStringLiteral("#f0f0f0"));
+  t.shadowSm = QColor(0, 0, 0, 61);
+  t.shadowMd = QColor(0, 0, 0, 26);
+  t.shadowLg = QColor(0, 0, 0, 102);
+  // Neutral greys: focus ring and glass rim stay soft instead of stark white.
+  t.focusRing = QColor(QStringLiteral("#4a4a4a"));
+  t.glassRim = QColor(0, 0, 0, 70);
+  // Subtle hover lift so hovered glass items aren't a solid white.
+  t.hoverTint = QColor(QStringLiteral("#dcdcdc"));
+  return t;
+}
+
 // Warm charcoal + ember, sampled from the Anderson editor colorscheme:
 // #363432 editor background, cream foreground, burnt-orange keywords.
 Theme Theme::andersonDark()
@@ -845,6 +978,8 @@ Theme Theme::byName(const QString &name)
   if (name == QStringLiteral("bee-dark")) return makeBeeDark();
   if (name == QStringLiteral("mint-dark")) return makeMintDark();
   if (name == QStringLiteral("parchment-dark")) return makeParchmentDark();
+  if (name == QStringLiteral("charcoal-light")) return charcoalLight();
+  if (name == QStringLiteral("charcoal-dark")) return charcoalDark();
   if (name.isEmpty() || name == QStringLiteral("system")) {
     // Follow the desktop colour scheme. When the platform does not report
     // one, the light theme is the default.
@@ -867,7 +1002,8 @@ QStringList Theme::names()
           QStringLiteral("blue-dark"), QStringLiteral("blue-light"),
           QStringLiteral("forest-dark"), QStringLiteral("forest-light"),
           QStringLiteral("bee-light"), QStringLiteral("mint-light"), QStringLiteral("light-parchment"),
-          QStringLiteral("bee-dark"), QStringLiteral("mint-dark"), QStringLiteral("parchment-dark")};
+          QStringLiteral("bee-dark"), QStringLiteral("mint-dark"), QStringLiteral("parchment-dark"),
+          QStringLiteral("charcoal-light"), QStringLiteral("charcoal-dark")};
 }
 
 QColor Theme::alpha(const QColor &color, qreal opacity) const
@@ -875,6 +1011,29 @@ QColor Theme::alpha(const QColor &color, qreal opacity) const
   QColor out = color;
   out.setAlphaF(qBound(0.0, opacity, 1.0));
   return out;
+}
+
+// Focus ring/border colour: the theme's explicit override when set (charcoal
+// uses a neutral grey so focus doesn't read as a stark white border), else the
+// primary accent.
+QColor themeFocusRing(const Theme &t)
+{
+  return t.focusRing.isValid() ? t.focusRing : t.primary;
+}
+
+// Glass rim/sheen base colour: the theme's explicit override when set
+// (charcoal uses a soft neutral grey), else pure white as before.
+QColor themeGlassRim(const Theme &t)
+{
+  return t.glassRim.isValid() ? t.glassRim : QColor(255, 255, 255);
+}
+
+// Hover tint for glass components (menu hover pill, glass button fill):
+// the theme's hoverTint override when set (charcoal uses a subtle charcoal
+// lift so hovered items aren't a solid white), else the accent as before.
+QColor themeHoverTint(const Theme &t)
+{
+  return t.hoverTint.isValid() ? t.hoverTint : t.accent;
 }
 
 static QString pickFamily(const QStringList &candidates)

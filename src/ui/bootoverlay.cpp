@@ -13,11 +13,13 @@
 namespace lazycoder {
 
 namespace {
-// The boot screen is intentionally always dark, exactly like the Electron one.
-const QColor kBackground(QStringLiteral("#212629"));
-const QColor kMark(QStringLiteral("#a4bc7d")); // muted sage green
-const QColor kWord(QStringLiteral("#7e8987"));
-const QColor kTrack(255, 255, 255, 20); // #ffffff14
+// Boot colours follow the active theme so the loader matches the app
+// (charcoal default: near-black background, white mark/word). The mark is
+// the white-silhouette loading-mark.svg tinted to the primary/fg colour.
+QColor bootBackground(const Theme &t) { return t.bgLayout; }
+QColor bootMark(const Theme &t) { return t.textPrimary; }
+QColor bootWord(const Theme &t) { return t.textTertiary; }
+QColor bootTrack(const Theme &t) { return t.alpha(t.textPrimary, 0.10); }
 } // namespace
 
 BootOverlay::BootOverlay(QWidget *parent) : QWidget(parent)
@@ -27,14 +29,16 @@ BootOverlay::BootOverlay(QWidget *parent) : QWidget(parent)
   opacity_->setOpacity(1.0);
   setGraphicsEffect(opacity_);
 
-  // The mark is the original masked loading-line artwork, loaded through the
-  // SVG image plugin and tinted to the boot colour.
+  // The mark is the white-silhouette loading-line artwork, tinted to the
+  // theme's foreground (white on charcoal, black on light) so the loader
+  // matches the active theme. The theme is applied before this widget is
+  // constructed (MainWindow sets it before creating the boot overlay).
   QImage source(QStringLiteral(":/resources/loading-mark.svg"));
   if (!source.isNull()) {
     source = source.scaled(184, 184, Qt::KeepAspectRatio, Qt::SmoothTransformation)
                      .convertToFormat(QImage::Format_ARGB32_Premultiplied);
     QImage tinted(source.size(), QImage::Format_ARGB32_Premultiplied);
-    tinted.fill(kMark);
+    tinted.fill(bootMark(theme()));
     QPainter painter(&tinted);
     painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
     painter.drawImage(0, 0, source);
@@ -108,15 +112,16 @@ void BootOverlay::finish(int delayMs)
 
 void BootOverlay::paintEvent(QPaintEvent *)
 {
+  const Theme &thm = theme();
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
-  painter.fillRect(rect(), kBackground);
+  painter.fillRect(rect(), bootBackground(thm));
 
   // Same breathing curve as boot-breathe: .94 -> 1 -> .94 scale, .62 -> 1 -> .62
   // opacity, with the peak at 52% of the 2.1s cycle.
   const qreal phase = breathePhase_;
-  const qreal t = phase <= 0.52 ? phase / 0.52 : (1.0 - phase) / 0.48;
-  const qreal smooth = t * t * (3 - 2 * t);
+  const qreal tri = phase <= 0.52 ? phase / 0.52 : (1.0 - phase) / 0.48;
+  const qreal smooth = tri * tri * (3 - 2 * tri);
   const qreal scale = 0.94 + 0.06 * smooth;
   const qreal markOpacity = 0.62 + 0.38 * smooth;
 
@@ -133,7 +138,7 @@ void BootOverlay::paintEvent(QPaintEvent *)
     painter.drawImage(QRectF(-46, -46, 92, 92), mark_);
   } else {
     // Fallback when the SVG plugin is unavailable: a simple rounded stroke.
-    painter.setPen(QPen(kMark, 9, Qt::SolidLine, Qt::RoundCap));
+    painter.setPen(QPen(bootMark(thm), 9, Qt::SolidLine, Qt::RoundCap));
     painter.drawArc(QRectF(-30, -30, 60, 60), 30 * 16, 270 * 16);
   }
   painter.restore();
@@ -144,7 +149,7 @@ void BootOverlay::paintEvent(QPaintEvent *)
   wordFont.setLetterSpacing(QFont::AbsoluteSpacing, 2.4); // .16em
   painter.setFont(wordFont);
   painter.setOpacity(0.8);
-  painter.setPen(kWord);
+  painter.setPen(bootWord(thm));
   painter.drawText(QRectF(0, y, width(), 20), Qt::AlignCenter, QStringLiteral("LAZYCODER"));
   painter.setOpacity(1.0);
   y += 20 + 18;
@@ -152,12 +157,12 @@ void BootOverlay::paintEvent(QPaintEvent *)
   // Sweeping loading line.
   const QRectF track(centerX - 55, y, 110, 2);
   painter.setPen(Qt::NoPen);
-  painter.setBrush(kTrack);
+  painter.setBrush(bootTrack(thm));
   painter.drawRoundedRect(track, 1, 1);
 
   painter.save();
   painter.setClipRect(track);
-  painter.setBrush(kWord);
+  painter.setBrush(bootWord(thm));
   const qreal span = track.width() * 0.45;
   // boot-sweep: translateX(-110%) -> translateX(250%) of the span's own width.
   const qreal x = track.left() + span * (-1.1 + 3.6 * sweepPhase_);
