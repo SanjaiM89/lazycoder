@@ -14,6 +14,7 @@
 
 #include <QFutureWatcher>
 #include <QHash>
+#include <QSet>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -27,6 +28,7 @@ class QStackedWidget;
 class QSystemTrayIcon;
 
 class TeamPage;
+class TeamRunner;
 
 namespace lazycoder {
 
@@ -284,6 +286,8 @@ private:
   QStackedWidget *pages_ = nullptr;
   QWidget *taskView_ = nullptr;
   TeamPage *teamPage_ = nullptr;
+  TeamRunner *teamRunner_ = nullptr;
+  QHash<QString, QString> teamProjectTitles_; // folder -> workspace name (sidebar)
   QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;
   QLabel *taskSub_ = nullptr;
@@ -430,6 +434,7 @@ private:
   int confirmCloseWhileRunning();
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
+  QSet<QString> detectedInFlight_; // providers with a `<cli> models` spawn running
   qint64 endpointModelsFetchedMs_ = 0; // picker-open /models fetch TTL anchor
   QHash<QString, int> agentPreviewTabs_;
   QHash<QString, QHash<QString, QString>> agentPreviewRefs_;

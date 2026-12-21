@@ -30,6 +30,9 @@ struct TaskSummary {
   // Lower-cased haystack for the sidebar chat search: title plus recent
   // message text, built by the owner (empty means title-only matches).
   QString searchText;
+  // Display title for the workspace group this task belongs to (team
+  // workspaces carry the name given at creation, not the folder basename).
+  QString projectTitle;
 };
 
 struct AutomationSummary {
@@ -108,6 +111,8 @@ signals:
   void taskMenuRequested(const QString &id, const QPoint &globalPosition);
   void projectNewRequested(const QString &root);
   void projectMenuRequested(const QString &root, const QPoint &globalPosition);
+  // A Team Mode workspace folder was clicked: owner opens that team's board.
+  void teamProjectClicked(const QString &root);
   void taskAction(const QString &id, const QString &action);
   void automationNewRequested();
   void automationRunRequested(const QString &id);

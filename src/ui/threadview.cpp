@@ -3361,8 +3361,18 @@ void ThreadView::clearMessages()
   }
 }
 
-void ThreadView::addUserMessage(const Message &message)
+QString ThreadView::stripUserPrefixFrom(const QString &content) const
 {
+  if (stripUserPrefix_.isEmpty() || !content.startsWith(stripUserPrefix_)) return content;
+  const int sep = content.indexOf(QStringLiteral("\n---\n"), stripUserPrefix_.size());
+  return sep >= 0 ? content.mid(sep + 5) : content;
+}
+
+void ThreadView::addUserMessage(const Message &inputMessage)
+{
+  Message shownMessage = inputMessage;
+  shownMessage.content = stripUserPrefixFrom(inputMessage.content);
+  const Message &message = shownMessage;
   if (message.extra.contains(QStringLiteral("compaction"))) {
     auto *card = new CompactionCard(message, content_);
     auto *row = new QWidget(content_);
