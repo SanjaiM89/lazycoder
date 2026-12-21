@@ -46,6 +46,10 @@ public:
   void finishAssistant(const QString &requestId);
   void failAssistant(const QString &requestId, const QString &message);
   void appendUserMessage(const Message &message);
+  // Render-only: hide a known injected prefix (e.g. a role system prompt
+  // prepended to CLI-engine turns) from user bubbles. Stored messages are
+  // untouched; the prefix ends at the first "\n---\n" separator.
+  void setStripUserPrefix(const QString &prefix) { stripUserPrefix_ = prefix.trimmed(); }
   void scrollToBottom();
   bool scrollToToolCall(const QString &toolCallId);
   // User-driven expansion/collapse: stop auto-sticking to the bottom so the
@@ -86,6 +90,7 @@ signals:
 private:
   class AssistantMessage;
   AssistantMessage *liveMessage(const QString &requestId);
+  QString stripUserPrefixFrom(const QString &content) const;
   void clearMessages();
   void addUserMessage(const Message &message);
   void addAssistantMessage(const Message &message);
@@ -99,6 +104,7 @@ private:
   QHash<QString, AssistantMessage *> live_;
   QString lastSessionSignature_;
   bool stickToBottom_ = true;
+  QString stripUserPrefix_;
   bool layoutSyncPending_ = false;
   class IconButton *jump_ = nullptr;
   QWidget *leftHandle_ = nullptr;

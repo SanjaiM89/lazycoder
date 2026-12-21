@@ -78,18 +78,27 @@ inline void paintGlass(QPainter &p, const QRectF &body, qreal radius, const QPix
   tint.setAlpha(fillAlpha > 0 ? fillAlpha : (hasBackdrop ? 165 : (dark ? 235 : 240)));
   p.fillPath(path, tint);
 
+  // Rim/sheen base: the theme's glassRim override when set (charcoal uses a
+  // soft neutral grey) so the edge never reads as a stark white border.
+  const QColor rimBase = themeGlassRim(t);
+  auto tintAlpha = [&rimBase](qreal a) {
+    QColor c = rimBase;
+    c.setAlphaF(a);
+    return c;
+  };
+
   QLinearGradient sheen(0, body.top(), 0, body.bottom());
-  sheen.setColorAt(0.0, QColor(255, 255, 255, dark ? 30 : 110));
-  sheen.setColorAt(0.45, QColor(255, 255, 255, 0));
-  sheen.setColorAt(1.0, QColor(255, 255, 255, dark ? 8 : 30));
+  sheen.setColorAt(0.0, tintAlpha(dark ? 0.12 : 0.43));
+  sheen.setColorAt(0.45, tintAlpha(0.0));
+  sheen.setColorAt(1.0, tintAlpha(dark ? 0.03 : 0.12));
   p.fillRect(body, sheen);
   p.restore();
 
   // rim: bright top-left, dim middle, soft bottom-right
   QLinearGradient rim(body.topLeft(), body.bottomRight());
-  rim.setColorAt(0.0, QColor(255, 255, 255, dark ? 120 : 220));
-  rim.setColorAt(0.5, QColor(255, 255, 255, dark ? 24 : 60));
-  rim.setColorAt(1.0, QColor(255, 255, 255, dark ? 80 : 170));
+  rim.setColorAt(0.0, tintAlpha(dark ? 0.47 : 0.85));
+  rim.setColorAt(0.5, tintAlpha(dark ? 0.09 : 0.23));
+  rim.setColorAt(1.0, tintAlpha(dark ? 0.31 : 0.65));
   p.setBrush(Qt::NoBrush);
   p.setPen(QPen(QBrush(rim), 1.0));
   p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), radius - 0.5, radius - 0.5);

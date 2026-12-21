@@ -11,22 +11,11 @@
 #include <QSet>
 #include <QStringList>
 
+#include "core/modelpresets.h"
+
 class QNetworkAccessManager;
 
 namespace lazycoder {
-
-struct HouseModel {
-  QString displayName;
-  QString upstreamId; // OpenCode engine id, e.g. opencode/muse-ember-1.1-free
-};
-
-QVector<HouseModel> houseModels();
-QStringList claudePresetModels();
-QString houseDisplayForModel(const QString &rawModel);
-QString houseUpstreamForDisplay(const QString &displayName);
-
-// Sentinel: the current selection is one of the unlimited house models.
-bool isHouseModel(const QString &engine, const QString &engineModel);
 
 QStringList effortValuesFromOptionsCli(const QJsonArray &reasoningOptions);
 QStringList effortValuesFromModelObjectCli(const QJsonObject &model);

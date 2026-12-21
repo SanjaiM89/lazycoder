@@ -23,6 +23,7 @@ struct CliOptions {
   bool showVersion = false;
   QString apiKey; // --api-key (stored in the secret store for custom endpoints)
   QString baseUrl; // --base-url (persisted endpoint override)
+  QString agentsFile; // --agents <file.json>: session-only agent definitions
   QString error; // non-empty = parse failure, message for the user
 
   bool valid() const { return error.isEmpty(); }

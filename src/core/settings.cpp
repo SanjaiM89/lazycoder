@@ -113,6 +113,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.subagents = boolean(raw, "subagents", settings.subagents);
   settings.subagentDepth = integer(raw, "subagentDepth", settings.subagentDepth);
   settings.maxLiveSubagents = integer(raw, "maxLiveSubagents", settings.maxLiveSubagents);
+  settings.subagentMaxTurns = integer(raw, "subagentMaxTurns", settings.subagentMaxTurns);
   settings.swarmEnabled = boolean(raw, "swarmEnabled", settings.swarmEnabled);
   settings.swarmMaxConcurrent = integer(raw, "swarmMaxConcurrent", settings.swarmMaxConcurrent);
   settings.swarmMaxDepth = integer(raw, "swarmMaxDepth", settings.swarmMaxDepth);
@@ -181,6 +182,7 @@ AppSettings AppSettings::load(const QString &file)
     settings.theme = QStringLiteral("quantum-light");
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
+  settings.teamRoles = raw.value(QStringLiteral("teamRoles")).toArray();
   settings.extra_ = raw;
   settings.sanitize();
   return settings;
@@ -210,7 +212,7 @@ void AppSettings::sanitize()
 {
   // settings.js update() validation, applied defensively on load instead of
   // throwing: unknown enums fall back, numbers clamp, strings truncate.
-  if (!Theme::names().contains(theme)) theme = QStringLiteral("quantum-dark");
+  if (!Theme::names().contains(theme)) theme = QStringLiteral("charcoal-dark");
   while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
   model = model.trimmed().left(120);
   temperature = qBound(0.0, temperature, 2.0);
@@ -247,6 +249,7 @@ void AppSettings::sanitize()
   maxToolRounds = qBound(1, maxToolRounds, 5000);
   subagentDepth = qBound(0, subagentDepth, 5);
   maxLiveSubagents = qBound(1, maxLiveSubagents, 64);
+  subagentMaxTurns = qBound(1, subagentMaxTurns, 500);
   swarmMaxConcurrent = qBound(1, swarmMaxConcurrent, 16);
   swarmMaxDepth = qBound(0, swarmMaxDepth, 3);
   swarmMaxTotalAgents = qBound(1, swarmMaxTotalAgents, 200);
@@ -371,6 +374,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("subagents")] = subagents;
   raw[QStringLiteral("subagentDepth")] = subagentDepth;
   raw[QStringLiteral("maxLiveSubagents")] = maxLiveSubagents;
+  raw[QStringLiteral("subagentMaxTurns")] = subagentMaxTurns;
   raw[QStringLiteral("swarmEnabled")] = swarmEnabled;
   raw[QStringLiteral("swarmMaxConcurrent")] = swarmMaxConcurrent;
   raw[QStringLiteral("swarmMaxDepth")] = swarmMaxDepth;
@@ -421,6 +425,7 @@ bool AppSettings::save(const QString &file) const
   profile[QStringLiteral("color")] = profileColor;
   raw[QStringLiteral("profile")] = profile;
   if (!mcpServers.isEmpty()) raw[QStringLiteral("mcpServers")] = mcpServers;
+  raw[QStringLiteral("teamRoles")] = teamRoles;
 
   QDir().mkpath(QFileInfo(file).absolutePath());
   QSaveFile out(file);

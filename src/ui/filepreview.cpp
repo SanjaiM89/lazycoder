@@ -633,7 +633,9 @@ QWidget *makeFilePreview(const QString &path, QWidget *parent)
   const QString meta = QStringLiteral("%1 · %2").arg(fileKindLabel(kind), humanFileSize(info.size()));
   switch (kind) {
   case FileKind::Text:
-    return nullptr;
+    return makeExternalCard(path, parent, QStringLiteral("file"), name,
+                            meta + QStringLiteral("\n\nThis text file could not be opened in the "
+                                                  "editor. Open it in its default application."));
   case FileKind::Image:
     return makeImagePreview(path, parent);
   case FileKind::Pdf:

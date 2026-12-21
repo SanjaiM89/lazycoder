@@ -156,6 +156,47 @@ private slots:
     add->click();
     QCOMPARE(spy.count(), 1);
   }
+
+  void teamFolderClickEmitsTeamProjectClicked()
+  {
+    Sidebar sidebar;
+    sidebar.resize(300, 600);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+
+    TaskSummary teamTask;
+    teamTask.id = QStringLiteral("role-session");
+    teamTask.title = QStringLiteral("Junior A");
+    teamTask.workspace = QStringLiteral("/tmp/team-ws");
+    teamTask.projectTitle = QStringLiteral("test");
+    TaskSummary plainTask;
+    plainTask.id = QStringLiteral("plain-session");
+    plainTask.title = QStringLiteral("Chat");
+    plainTask.workspace = QStringLiteral("/tmp/plain-ws");
+    sidebar.setTasks({teamTask, plainTask});
+
+    QSignalSpy spy(&sidebar, &Sidebar::teamProjectClicked);
+
+    const auto clickGroupLabel = [&sidebar](const QString &text) {
+      for (QLabel *label : sidebar.findChildren<QLabel *>()) {
+        if (label->text() == text) {
+          QTest::mouseClick(label, Qt::LeftButton);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Team workspace folder (its group title is the workspace name):
+    // clicking it asks the owner to open the team board.
+    QVERIFY(clickGroupLabel(QStringLiteral("test")));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().at(0).toString(), QStringLiteral("/tmp/team-ws"));
+
+    // Ordinary project folders keep toggle-only behavior (no signal).
+    QVERIFY(clickGroupLabel(QStringLiteral("plain-ws")));
+    QCOMPARE(spy.count(), 1);
+  }
 };
 
 QTEST_MAIN(TestSidebar)

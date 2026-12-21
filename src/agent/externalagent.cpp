@@ -387,9 +387,11 @@ QString ExternalAgent::resolveExecutable(Kind kind, const QString &explicitPath)
                << home + QStringLiteral("/.local/bin/claude")
                << QStringLiteral("/usr/local/bin/claude") << QStringLiteral("/usr/bin/claude");
   } else if (kind == OpenCode) {
-    candidates << qEnvironmentVariable("OPENCODE_BIN") << home + QStringLiteral("/.opencode/bin/opencode");
+    candidates << qEnvironmentVariable("OPENCODE_BIN") << home + QStringLiteral("/.opencode/bin/opencode")
+               << home + QStringLiteral("/.local/bin/opencode");
   } else {
-    candidates << qEnvironmentVariable("AGY_BIN") << home + QStringLiteral("/.gemini/bin/agy");
+    candidates << qEnvironmentVariable("AGY_BIN") << home + QStringLiteral("/.gemini/bin/agy")
+               << home + QStringLiteral("/.local/bin/agy");
   }
   for (const QString &candidate : candidates) {
     if (candidate.isEmpty()) continue;

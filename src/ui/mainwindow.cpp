@@ -49,6 +49,10 @@
 #include "ui/usagelimitbar.h"
 #include "ui/usageoverlay.h"
 #include "ui/widgets.h"
+#include "team/TeamPage.h"
+#include "team/TeamProjects.h"
+#include "team/TeamRunner.h"
+#include "team/TeamRoles.h"
 
 #include <memory>
 
@@ -2887,6 +2891,7 @@ MainWindow::~MainWindow()
 MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMainWindow(parent)
 {
   settings_ = AppSettings::load(paths::settingsFile());
+  RoleStore::setSettings(&settings_);
   settings_.applyDefaultHouseModel();
   saveSettings();
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
@@ -3181,6 +3186,7 @@ void MainWindow::buildUi()
   connect(sidebar_, &Sidebar::newTaskRequested, this, &MainWindow::newTask);
   connect(sidebar_, &Sidebar::automationsRequested, this, [this] {
     if (sidebar_) sidebar_->setView(QStringLiteral("automations"));
+    leaveTeamModeForNavigation();
   });
   connect(sidebar_, &Sidebar::automationNewRequested, this, &MainWindow::newAutomation);
   connect(sidebar_, &Sidebar::automationRunRequested, this, &MainWindow::runAutomation);
@@ -3242,7 +3248,27 @@ void MainWindow::buildUi()
     // Build message-text haystacks for the first active search, then filter.
     if (active) refreshSidebar();
   });
-  connect(sidebar_, &Sidebar::taskActivated, this, &MainWindow::openSession);
+  connect(sidebar_, &Sidebar::taskActivated, this, [this](const QString &id) {
+    // Role chats under a team workspace open in Team Mode's role chat view,
+    // not as ordinary chat tasks.
+    if (teamRunner_ && teamPage_) {
+      if (Session *session = store_->find(id)) {
+        const QString roleId = session->extra.value(QStringLiteral("teamRoleId")).toString();
+        const QString projectId = session->extra.value(QStringLiteral("teamProjectId")).toString();
+        if (!roleId.isEmpty() && !projectId.isEmpty()) {
+          if (teamRunner_->project().id != projectId) teamRunner_->openProject(projectId);
+          if (teamRunner_->project().id == projectId) {
+            if (pages_->currentWidget() != teamPage_) teamReturnPage_ = pages_->currentWidget();
+            if (sidebar_) sidebar_->setTeamModeActive(true);
+            pages_->setCurrentWidget(teamPage_);
+            teamPage_->showRoleChat(roleId);
+            return;
+          }
+        }
+      }
+    }
+    openSession(id);
+  });
   connect(sidebar_, &Sidebar::taskMenuRequested, this,
           [this](const QString &id, const QPoint &position) { showTaskMenuFor(id, position); });
   connect(sidebar_, &Sidebar::projectNewRequested, this, [this](const QString &root) {
@@ -3281,6 +3307,7 @@ void MainWindow::buildUi()
   connect(home_, &HomeView::projectRequested, this, &MainWindow::showProjectSwitcher);
   connect(home_, &HomeView::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   if (Composer *composer = home_->composer()) {
+    composer->setModelCatalog(&catalog_);
     attachAttachmentResolver(composer);
     composer->setPermissions(settings_.permissionRead, settings_.permissionWrite,
                              settings_.permissionCommands);
@@ -3301,7 +3328,54 @@ void MainWindow::buildUi()
   pages_->addWidget(home_);
   buildTaskView();
   pages_->addWidget(taskView_);
+  teamRunner_ = new TeamRunner(store_, &settings_, &catalog_, this);
+  teamRunner_->setMcpManager(mcp_);
+  teamRunner_->setEndpointApiKey([this] { return endpointApiKey(); });
+  teamRunner_->setContextLimit([this](const QString &model) { return contextLimitForModel(model); });
+  teamRunner_->setPreviewHandler(
+      [this](const QString &name, const QJsonObject &args) { return previewTool(name, args); });
+  const auto refreshTeamTitles = [this] {
+    teamProjectTitles_.clear();
+    for (const TeamProject &project : TeamProjectStore::load())
+      teamProjectTitles_.insert(project.folder, project.name);
+  };
+  refreshTeamTitles();
+  connect(teamRunner_, &TeamRunner::projectSaved, this, [this, refreshTeamTitles] {
+    refreshTeamTitles();
+    refreshSidebar();
+  });
+  connect(teamRunner_, &TeamRunner::notifyUser, this, [this](const QString &text) { toast(text, false); });
+  // A team left Running when the app last closed resumes in the background.
+  teamRunner_->resumeRunningProjects();
+  teamPage_ = new TeamPage(pages_, &catalog_, [this] { fetchPickerModels(); }, teamRunner_);
+  pages_->addWidget(teamPage_);
+  connect(sidebar_, &Sidebar::teamRequested, this, [this] {
+    if (pages_->currentWidget() != teamPage_)
+      teamReturnPage_ = pages_->currentWidget();
+    if (sidebar_) sidebar_->setTeamModeActive(true);
+    pages_->setCurrentWidget(teamPage_);
+  });
+  // Clicking a team workspace folder in Projects opens that team's board
+  // (ticket status + master prompt).
+  connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &root) {
+    if (!teamRunner_ || !teamPage_) return;
+    QString projectId;
+    for (const TeamProject &project : teamRunner_->projects())
+      if (project.folder == root) projectId = project.id;
+    if (projectId.isEmpty()) return;
+    if (teamRunner_->project().id != projectId) teamRunner_->openProject(projectId);
+    if (teamRunner_->project().id != projectId) return;
+    if (!root.isEmpty() && root != workspace_.root()) setWorkspace(root, true);
+    if (pages_->currentWidget() != teamPage_) teamReturnPage_ = pages_->currentWidget();
+    if (sidebar_) sidebar_->setTeamModeActive(true);
+    pages_->setCurrentWidget(teamPage_);
+    teamPage_->showBoard();
+  });
   pages_->setCurrentWidget(home_);
+  // Warm the OpenCode/Antigravity model lists now (async spawn, TTL-cached):
+  // the first picker open then shows them immediately instead of racing the
+  // `<cli> models` processes and flashing a blank tab.
+  fetchPickerModels();
   cardLayout->addWidget(pages_);
   body->addWidget(card, 1);
 
@@ -3363,6 +3437,54 @@ void MainWindow::buildUi()
     connect(swarm, &SwarmManager::agentSpawned, this, [this, swarm](const QString &agentId) {
       if (swarm->swarmIdForAgent(agentId) == activeSwarmId_) showSwarmPanel();
     });
+  }
+  if (swarmPanel_) {
+    // Agent-tool children (task sessions) appear beside swarm workers so the
+    // side panel lists every running and finished child with a stop button.
+    swarmPanel_->setTaskChildrenProvider([this]() -> QVector<TaskChildRow> {
+      QVector<TaskChildRow> rows;
+      if (!store_ || activeSessionId_.isEmpty()) return rows;
+      for (const Session &s : store_->sessions()) {
+        if (s.extra.value(QStringLiteral("subagentParent")).toString() != activeSessionId_) continue;
+        if (s.extra.contains(QStringLiteral("btwParent"))) continue;
+        TaskChildRow row;
+        row.sessionId = s.id;
+        row.label = s.extra.value(QStringLiteral("subagentDescription")).toString(s.title);
+        if (row.label.isEmpty()) row.label = s.title;
+        row.role = s.extra.value(QStringLiteral("swarmRole")).toString(QStringLiteral("general-purpose"));
+        const bool running = agent_ && agent_->isRunning(s.id);
+        QString state = s.extra.value(QStringLiteral("subagentStatus")).toString();
+        if (running) state = QStringLiteral("running");
+        else if (state.isEmpty()) state = QStringLiteral("completed");
+        row.state = state;
+        row.active = running;
+        row.currentAction = s.extra.value(QStringLiteral("subagentCurrentTool")).toString();
+        for (const Message &m : s.messages) {
+          if (m.isAssistant()) row.tokens += tokenUsageFromJson(m.usage).total();
+        }
+        row.elapsedMs = s.updatedAt > s.createdAt ? s.updatedAt - s.createdAt : 0;
+        rows.append(row);
+      }
+      return rows;
+    });
+    connect(swarmPanel_, &SwarmPanel::cancelTaskChildRequested, this,
+            [this](const QString &sessionId) {
+              if (agent_ && !sessionId.isEmpty()) agent_->cancelSession(sessionId);
+            });
+    if (agent_) {
+      connect(agent_, &AgentLoop::sessionChanged, this,
+              [this](const QString &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::toolStarted, this,
+              [this](const QString &, const ToolCall &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::toolFinished, this,
+              [this](const QString &, const ToolCall &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::turnFinished, this,
+              [this](const QString &, const QString &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::turnFailed, this,
+              [this](const QString &, const QString &, const QString &, bool) {
+                if (swarmPanel_) swarmPanel_->scheduleRefresh();
+              });
+    }
   }
 
   contextHandle_ = new PanelResizeHandle(central);
@@ -3696,6 +3818,13 @@ void MainWindow::buildTaskView()
     if (!subagentParentId_.isEmpty()) openSession(subagentParentId_);
   });
   bannerLayout->addWidget(openParent);
+  auto *stopSub = new QPushButton(QStringLiteral("Stop subagent"), subagentBanner_);
+  stopSub->setFlat(true);
+  connect(stopSub, &QAbstractButton::clicked, this, [this] {
+    if (agent_ && !activeSessionId_.isEmpty()) agent_->cancelSession(activeSessionId_);
+  });
+  subagentStop_ = stopSub;
+  bannerLayout->addWidget(stopSub);
   subagentBanner_->hide();
   layout->addWidget(subagentBanner_);
 
@@ -3779,6 +3908,7 @@ void MainWindow::buildTaskView()
   sideLayout->addWidget(sideThread_, 1);
 
   sideComposer_ = new Composer(sidePane_, true);
+  sideComposer_->setModelCatalog(&catalog_);
   attachAttachmentResolver(sideComposer_);
   sideComposer_->setPlaceholder(QStringLiteral("Ask a follow-up about this task…"));
   sideComposer_->setSendKey(settings_.sendKey);
@@ -3947,6 +4077,7 @@ void MainWindow::buildTaskView()
   shellLayout->addWidget(backgroundBar_, 0, Qt::AlignHCenter);
 
   taskComposer_ = new Composer(shell, true);
+  taskComposer_->setModelCatalog(&catalog_);
   attachAttachmentResolver(taskComposer_);
   taskComposer_->setPlaceholder(
       QStringLiteral("Reply, refine the task, or ask a question…  (/btw: side question)"));
@@ -4194,10 +4325,12 @@ void MainWindow::showProjectSwitcher()
   if (result != QDialog::Accepted) return;
   if (switcher.wantsAddWorkspace()) {
     addWorkspace();
+    leaveTeamModeForNavigation();
     return;
   }
   const QString chosen = switcher.chosen();
   if (!chosen.isEmpty() && chosen != workspace_.root()) setWorkspace(chosen);
+  leaveTeamModeForNavigation();
 }
 
 void MainWindow::openProject()
@@ -4222,8 +4355,18 @@ void MainWindow::addWorkspace()
   setWorkspace(root);
 }
 
+void MainWindow::leaveTeamModeForNavigation()
+{
+  if (sidebar_) sidebar_->setTeamModeActive(false);
+  if (!teamPage_ || pages_->currentWidget() != teamPage_) return;
+  QWidget *target = teamReturnPage_;
+  if (!target || target == teamPage_) target = home_;
+  pages_->setCurrentWidget(target);
+}
+
 void MainWindow::newTask()
 {
+  leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(QString());
   closeBtwPane();
   activeSessionId_.clear();
@@ -4244,6 +4387,7 @@ void MainWindow::openSession(const QString &id)
 {
   const Session *session = store_->find(id);
   if (!session) return;
+  leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(id);
   closeBtwPane(); // a side pane belongs to the previous task's context
   activeSessionId_ = id;
@@ -4436,8 +4580,8 @@ void MainWindow::refreshSidebar()
     }
     tasks.append(TaskSummary{session->id, session->title, session->mode, session->workspace,
                              session->updatedAt, session->pinned, agent_->isRunning(session->id),
-                             session->extra.value(QStringLiteral("subagentParent")).toString(),
-                             searchText});
+                             session->extra.value(QStringLiteral("subagentParent")).toString(), searchText,
+                             teamProjectTitles_.value(session->workspace)});
   }
   sidebar_->setTasks(tasks);
   sidebar_->setWorkspace(workspace_.root());
@@ -4486,15 +4630,25 @@ void MainWindow::updateSubagentBanner()
   subagentParentId_ = parentId;
   const Session *parent = store_->find(parentId);
   const QString parentTitle = parent ? parent->title : parentId.left(8);
-  subagentBannerText_->setText(
-      QStringLiteral("Subagent of %1 · %2")
-          .arg(parentTitle, agent_->isRunning(session->id) ? QStringLiteral("Running")
-                                                            : QStringLiteral("Finished")));
+  const bool running = agent_->isRunning(session->id);
+  QString status = session->extra.value(QStringLiteral("subagentStatus")).toString();
+  if (running) status = QStringLiteral("Running");
+  else if (status == QStringLiteral("partial")) status = QStringLiteral("Partial");
+  else if (status == QStringLiteral("failed")) status = QStringLiteral("Failed");
+  else if (status == QStringLiteral("cancelled") || status == QStringLiteral("interrupted")) {
+    status = QStringLiteral("Cancelled");
+  } else status = QStringLiteral("Finished");
+  subagentBannerText_->setText(QStringLiteral("Subagent of %1 · %2").arg(parentTitle, status));
+  if (subagentStop_) {
+    subagentStop_->setVisible(running);
+    subagentStop_->setEnabled(running);
+  }
   subagentBanner_->show();
 }
 
 void MainWindow::refreshTask()
 {
+  if (swarmPanel_) swarmPanel_->scheduleRefresh();
   refreshSlashSkills();
   if (!thread_ || activeSessionId_.isEmpty()) return;
   const Session *session = store_->find(activeSessionId_);
@@ -5799,6 +5953,8 @@ void MainWindow::deleteQueued(int index)
 }
 
 // ------------------------------------------------------------- agent events
+Composer *MainWindow::modelComposer() const { return home_ ? home_->composer() : nullptr; }
+
 void MainWindow::pushModelData()
 {
   const auto push = [this](Composer *composer) {
@@ -6068,10 +6224,24 @@ void MainWindow::fetchProviderEfforts()
 void MainWindow::fetchPickerModels()
 {
   fetchProviderEfforts();
-  const auto pushDetected = [this](const QString &provider, const QStringList &models) {
+const auto pushDetected = [this](const QString &provider, const QStringList &models, const QString &note) {
+    // A timed-out/failed refetch must not wipe models that are already known.
+    // The picker (chat and Team) reads this same catalog, so preserving it
+    // keeps the Opencode tab populated when the CLI returns nothing.
+    if (models.isEmpty()) {
+      const auto *composer = home_ ? home_->composer() : nullptr;
+      const auto existing = composer ? composer->pickerData().detectedModels.value(provider)
+                                    : QStringList{};
+      if (!existing.isEmpty()) return;
+    }
     if (home_ && home_->composer()) home_->composer()->setDetectedModels(provider, models);
     if (taskComposer_) taskComposer_->setDetectedModels(provider, models);
-  };
+    // Empty lists carry the reason (CLI missing / signed out / no models) so
+    // the picker tab explains itself instead of a blank "No matching models".
+    const QString text = models.isEmpty() ? note : QString();
+    if (home_ && home_->composer()) home_->composer()->setDetectedNote(provider, text);
+    if (taskComposer_) taskComposer_->setDetectedNote(provider, text);
+};
 
   const struct ProviderSpec {
     QString id;
@@ -6088,12 +6258,23 @@ void MainWindow::fetchPickerModels()
     if (cached != detectedCache_.constEnd()) {
       const qint64 ttl = cached->second.isEmpty() ? 10000 : spec.ttlMs;
       if (nowMs() - cached->first < ttl) {
-        pushDetected(spec.id, cached->second);
+        // Non-empty results re-push (a composer/picker created since may not
+        // have seen them); empty results already left their note in the
+        // catalog when they settled, so leave it untouched.
+        if (!cached->second.isEmpty()) pushDetected(spec.id, cached->second, QString());
         continue;
       }
     }
+    if (detectedInFlight_.contains(spec.id)) continue; // a spawn is already running
     const QString executable = ExternalAgent::resolveExecutable(spec.kind, spec.pathSetting);
-    if (executable.isEmpty()) continue;
+    if (executable.isEmpty()) {
+      pushDetected(spec.id, {},
+                   spec.id == QStringLiteral("antigravity")
+                       ? QStringLiteral("The Antigravity CLI was not detected on this machine.")
+                       : QStringLiteral("The OpenCode CLI was not detected on this machine."));
+      continue;
+    }
+    detectedInFlight_.insert(spec.id);
     // Parent to the application, not this window: at quit, ~QProcess emits
     // errorOccurred while MainWindow members are already destroyed, and the
     // lambdas below touch detectedCache_ through a stale `this`.
@@ -6103,10 +6284,23 @@ void MainWindow::fetchPickerModels()
     const QString providerId = spec.id;
     const qint64 ttl = spec.ttlMs;
     const QPointer<MainWindow> alive(this);
-    connect(process, &QProcess::finished, this, [alive, process, providerId, ttl, pushDetected] {
-      if (!alive) return;
+    const auto settled = std::make_shared<bool>(false);
+    connect(process, &QProcess::finished, this,
+            [alive, process, providerId, ttl, pushDetected, settled](int, QProcess::ExitStatus status) {
+      if (*settled) return;
+      *settled = true;
+      if (!alive) {
+        process->deleteLater();
+        return;
+      }
+      alive->detectedInFlight_.remove(providerId);
       QStringList models;
-      if (process->exitStatus() == QProcess::NormalExit) {
+      QString note;
+      const QString noModelsNote =
+          providerId == QStringLiteral("antigravity")
+              ? QStringLiteral("The Antigravity CLI returned no models.")
+              : QStringLiteral("The OpenCode CLI returned no models.");
+      if (status == QProcess::NormalExit) {
         const QString out = QString::fromUtf8(process->readAllStandardOutput());
         for (const QString &rawLine : out.split(QLatin1Char('\n'))) {
           const QString line = rawLine.trimmed();
@@ -6121,17 +6315,37 @@ void MainWindow::fetchPickerModels()
           }
           if (models.size() >= 80) break;
         }
+        if (models.isEmpty()) {
+          // `agy models` exits 1 with the sign-in prompt on stderr when the
+          // CLI is not authenticated; say so instead of showing a blank tab.
+          const QString err = QString::fromUtf8(process->readAllStandardError());
+          note = (providerId == QStringLiteral("antigravity") &&
+                  err.contains(QStringLiteral("sign in"), Qt::CaseInsensitive))
+                     ? QStringLiteral("Antigravity CLI is not signed in. Run `agy` in a terminal to sign in, then reopen this picker.")
+                     : noModelsNote;
+        }
+      } else {
+        note = noModelsNote;
       }
       alive->detectedCache_.insert(providerId, {nowMs(), models});
       Q_UNUSED(ttl);
-      pushDetected(providerId, models);
+      pushDetected(providerId, models, note);
       process->deleteLater();
     });
-    connect(process, &QProcess::errorOccurred, this, [alive, process, providerId, pushDetected](QProcess::ProcessError) {
-      if (!alive) return;
-      alive->detectedCache_.insert(providerId, {nowMs(), {}});
-      pushDetected(providerId, {});
+    connect(process, &QProcess::errorOccurred, this,
+            [alive, process, providerId, pushDetected, settled](QProcess::ProcessError error) {
+      // Only FailedToStart is terminal here: a crash/timeout kill is
+      // reported through finished() above (settled guards double pushes).
+      if (error != QProcess::FailedToStart || *settled) return;
+      *settled = true;
       process->deleteLater();
+      if (!alive) return;
+      alive->detectedInFlight_.remove(providerId);
+      alive->detectedCache_.insert(providerId, {nowMs(), {}});
+      pushDetected(providerId, {},
+                   providerId == QStringLiteral("antigravity")
+                       ? QStringLiteral("The Antigravity CLI was not detected on this machine.")
+                       : QStringLiteral("The OpenCode CLI was not detected on this machine."));
     });
     connect(qApp, &QApplication::aboutToQuit, process, [process] {
       if (process->state() != QProcess::NotRunning) process->kill();
