@@ -64,6 +64,14 @@ struct Theme {
   QColor shadowMd;
   QColor shadowLg;
 
+  // Optional overrides. When valid they take precedence over the primary
+  // (focus ring/border) and pure white (glass rim/sheen) so monochrome
+  // themes like charcoal don't render a stark white focus border or glass
+  // edge. Leave invalid to inherit the previous behaviour.
+  QColor focusRing;
+  QColor glassRim;
+  QColor hoverTint;
+
   static Theme forestLight();
   static Theme forestDark();
   static Theme blueLight();
@@ -82,6 +90,13 @@ struct Theme {
   // Alpha-composited helper used for hover washes and glows.
   QColor alpha(const QColor &color, qreal opacity) const;
 };
+
+// Focus ring/border colour: explicit override when set (charcoal neutral grey),
+// else the primary accent. Glass rim/sheen base: explicit override when set
+// (charcoal soft neutral grey), else pure white.
+QColor themeFocusRing(const Theme &t);
+QColor themeGlassRim(const Theme &t);
+QColor themeHoverTint(const Theme &t);
 
 // Fonts: Inter is the design font when present, with the same fallback order
 // the original stylesheet uses.
