@@ -899,8 +899,9 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   {
     const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
     for (const char *brand : {"lazycoder", "claude", "opencode", "antigravity"}) {
-      (void)brandIconPixmap(QString::fromLatin1(brand), 13, dpr,
-                            theme().textSecondary);
+      const QColor tint = QString::fromLatin1(brand) == QLatin1String("lazycoder")
+          ? theme().textPrimary : theme().textSecondary;
+      (void)brandIconPixmap(QString::fromLatin1(brand), 13, dpr, tint);
     }
   }
 
@@ -2639,7 +2640,7 @@ void Composer::showModelPopover()
         auto *icon = new QLabel(row);
         if (group.id == QStringLiteral("website")) {
           icon->setPixmap(brandIconPixmap(QStringLiteral("lazycoder"), 13, devicePixelRatioF(),
-                                          theme().textSecondary));
+                                          theme().textPrimary));
         } else if (iconName == QStringLiteral("claude") || iconName == QStringLiteral("opencode")
                    || iconName == QStringLiteral("antigravity")) {
           icon->setPixmap(brandIconPixmap(iconName, 13, devicePixelRatioF(), theme().textSecondary));
