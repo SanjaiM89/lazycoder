@@ -52,6 +52,18 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp
 )
+list(APPEND LAZYCODER_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamWidgets.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamPage.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamPage.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamModelField.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamModelField.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamRoles.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/RoleWidgets.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamProjects.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamRunner.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamRunner.cpp
+)
 
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})
 target_include_directories(lazycoder_core PUBLIC src)

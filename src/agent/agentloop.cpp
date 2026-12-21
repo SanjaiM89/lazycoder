@@ -134,26 +134,12 @@ struct AgentLoop::Turn {
   int lastToolCount = 0;
   QString pendingReminder; // repeat-tool reminder for the next model round
   QStringList steeredMessageIds; // user messages steered in, not yet sent to the model
-  QString childRequestId; // running `task` delegation, if any
   int parallelInFlight = 0; // prepared tools currently executing (cap 8)
   QSet<int> launchedTools; // tool indices launched but not yet settled
   QHash<int, QString> inFlightWritePaths; // tool index -> canonical write target
   int inFlightCommands = 0; // run_command tools currently executing
   QHash<int, HookDecision> hookAskCache; // deferred PreToolUse "ask" decisions by tool index
-  QString childSessionId;
-  // Watchers for the running child turn. Stored so they can be
-  // disconnected on match/finalize - otherwise every task call would
-  // retain this Turn (and its lambdas) for the app's lifetime.
-  QMetaObject::Connection childFinishedConn;
-  QMetaObject::Connection childFailedConn;
   QTimer *engineStallTimer = nullptr; // external-engine watchdog, owned by AgentLoop
-  void disconnectChildWatchers()
-  {
-    if (childFinishedConn) QObject::disconnect(childFinishedConn);
-    if (childFailedConn) QObject::disconnect(childFailedConn);
-    childFinishedConn = {};
-    childFailedConn = {};
-  }
   std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
   ChatClient *client = nullptr;
   std::unique_ptr<GoalMarkerGate> gate;
@@ -283,6 +269,20 @@ AgentLoop::AgentLoop(ConversationStore *store, AppSettings *settings, QObject *p
   swarm_ = std::make_unique<SwarmManager>(store_, settings_);
   connect(swarm_.get(), &SwarmManager::agentFinished, this,
           [this](const AgentResult &result) { onSwarmAgentFinished(result); });
+  // Children left unfinished by an earlier process are marked interrupted;
+  // nothing restarts them automatically.
+  bool markedInterrupted = false;
+  for (Session &session : store_->sessions()) {
+    if (session.extra.value(QStringLiteral("subagentParent")).toString().isEmpty()) continue;
+    const QString status = session.extra.value(QStringLiteral("subagentStatus")).toString();
+    if (status == QStringLiteral("running") || session.extra.value(QStringLiteral("subagentRunning")).toBool()) {
+      session.extra[QStringLiteral("subagentStatus")] = QStringLiteral("interrupted");
+      session.extra[QStringLiteral("subagentInterrupted")] = true;
+      session.extra.remove(QStringLiteral("subagentRunning"));
+      markedInterrupted = true;
+    }
+  }
+  if (markedInterrupted) store_->saveSoon();
   // Engine stall watchdog feed: every outbound activity signal restarts
   // the per-turn timer (see armEngineStallWatchdog).
   connect(this, &AgentLoop::textDelta, this, [this](const QString &requestId, const QString &) { noteEngineActivity(requestId); });
@@ -346,7 +346,9 @@ bool AgentLoop::hasLiveChildWork(const std::shared_ptr<Turn> &turn) const
 {
   if (!turn) return false;
   // Foreground `task` delegation: the parent turn is blocked on the child.
-  if (!turn->childRequestId.isEmpty()) return true;
+  for (auto it = taskCalls_.constBegin(); it != taskCalls_.constEnd(); ++it) {
+    if (it.value().turn.get() == turn.get()) return true;
+  }
   if (swarm_) {
     for (const QString &agentId : turn->swarmAgentIds) {
       if (!swarm_->isFinished(agentId)) return true;
@@ -765,8 +767,12 @@ AgentLoop::~AgentLoop()
     ids.append(it.key());
   for (const QString &id : ids)
     cancel(id);
-  for (auto &turn : turns_)
-    turn->disconnectChildWatchers();
+  for (const PendingTaskCall &pending : taskCalls_) {
+    disconnect(pending.finishedConn);
+    disconnect(pending.failedConn);
+    disconnect(pending.toolConn);
+  }
+  taskCalls_.clear();
   turns_.clear();
   compactions_.clear();
   backgroundTasks_.clear();
@@ -776,6 +782,48 @@ AgentLoop::~AgentLoop()
   swarmWaits_.clear();
   swarmAgentByRequest_.clear();
   swarm_.reset(); // stops worker timers; child turns were cancelled above
+}
+
+RoleRegistry AgentLoop::agentDefinitions(const QString &workspaceRoot) const
+{
+  return RoleRegistry::load(workspaceRoot, sessionAgentDefs_);
+}
+
+QStringList AgentLoop::setSessionAgentDefinitionsFile(const QString &jsonPath)
+{
+  QFile file(jsonPath);
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    return {QStringLiteral("Invalid agents file %1: cannot open the file").arg(jsonPath)};
+  }
+  const QString text = QString::fromUtf8(file.readAll());
+  QVector<AgentRole> parsed;
+  QStringList warnings = parseAgentDefinitionsJson(text, jsonPath, &parsed);
+  for (const AgentRole &role : parsed) {
+    bool replaced = false;
+    for (AgentRole &existing : sessionAgentDefs_) {
+      if (existing.name == role.name) {
+        existing = role;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) sessionAgentDefs_.append(role);
+  }
+  return warnings;
+}
+
+void AgentLoop::reportDefinitionWarnings(const QString &sessionId, const QString &workspaceRoot)
+{
+  const QString marker = QStringLiteral("defs:%1").arg(sessionId);
+  if (reportedWarnings_.contains(marker)) return;
+  reportedWarnings_.insert(marker);
+  const RoleRegistry roles = agentDefinitions(workspaceRoot);
+  for (const QString &warning : roles.warnings()) {
+    const QString key = marker + QLatin1Char('|') + warning;
+    if (reportedWarnings_.contains(key)) continue;
+    reportedWarnings_.insert(key);
+    emit systemNote(sessionId, QStringLiteral("Agent definitions: %1").arg(warning));
+  }
 }
 
 bool AgentLoop::isRunning(const QString &sessionId) const
@@ -1406,8 +1454,8 @@ void AgentLoop::cancel(const QString &requestId)
   if (turn->cli) turn->cli->abort();
   if (turn->external) turn->external->abort();
   if (turn->acp) turn->acp->abort();
-  // Stopping a parent turn stops its running subagent too.
-  if (!turn->childRequestId.isEmpty()) cancel(turn->childRequestId);
+  // Stopping a parent turn stops every running foreground child too.
+  cancelTaskChildren(turn);
   if (swarm_) {
     const QSet<QString> agentIds = turn->swarmAgentIds;
     for (const QString &agentId : agentIds) backgroundSwarms_.remove(agentId);
@@ -1486,6 +1534,9 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     failTurn(turn, QStringLiteral("Task was removed"), true);
     return;
   }
+  reportDefinitionWarnings(turn->sessionId,
+                           session->workspace.isEmpty() ? paths::defaultWorkspace()
+                                                        : session->workspace);
   if (turn->round >= qMax(1, turn->maxToolRounds) && !turn->summaryRound) {
     if (beginSummaryRound(turn)) {
       // Fall through: one final text-only round (tools cleared below).
@@ -1684,7 +1735,27 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   // below the depth cap; the loop executes it as a child turn.
   if (settings_->enableTools && settings_->subagents && turn->depth < settings_->subagentDepth
       && swarmPolicy.allowsTool(QStringLiteral("task"))) {
-    tools.append(ToolRegistry::taskSchema());
+    const QString ws = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
+    const RoleRegistry roles = agentDefinitions(ws);
+    QVector<ToolRegistry::TaskAgentInfo> agents;
+    for (const AgentRole &role : roles.roles()) {
+      QStringList listed = role.allowedTools;
+      for (const QString &denied : role.disallowedTools) {
+        listed.removeAll(denied);
+      }
+      ToolRegistry::TaskAgentInfo info;
+      info.name = role.name;
+      info.description = role.description;
+      info.tools = listed.isEmpty()
+          ? (role.canWrite ? QStringLiteral("all allowed tools")
+                           : QStringLiteral("inherited read-only tools"))
+          : listed.join(QStringLiteral(", "));
+      agents.append(info);
+    }
+    tools.append(ToolRegistry::taskSchema(agents));
+    if (swarmPolicy.allowsTool(QStringLiteral("send_message"))) {
+      tools.append(ToolRegistry::sendMessageSchema());
+    }
   }
   // Swarm fan-out tools. Workers only receive them when their role can spawn
   // and the depth cap still allows another level.
@@ -1692,9 +1763,14 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     const QString ws = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
     tools.append(ToolRegistry::spawnAgentSchema(swarm_->roleNames(ws)));
     tools.append(ToolRegistry::waitAgentsSchema());
+    tools.append(ToolRegistry::reviewAgentSchema());
+  }
+  // list_agents / cancel_agent also manage plain Agent-tool children, so they
+  // stay available whenever subagents are enabled (not only with swarm on).
+  if (settings_->enableTools && (settings_->subagents || settings_->swarmEnabled)
+      && swarmPolicy.allowsTool(QStringLiteral("list_agents"))) {
     tools.append(ToolRegistry::listAgentsSchema());
     tools.append(ToolRegistry::cancelAgentSchema());
-    tools.append(ToolRegistry::reviewAgentSchema());
   }
   if (settings_->enableTools && settings_->swarmEnabled) {
     // Coordination tools are useful at every depth (a worker at the depth cap
@@ -2849,7 +2925,7 @@ namespace {
 // alone, after every in-flight tool drains (barriers).
 bool isPauseBarrierTool(const QString &name)
 {
-  return name == QStringLiteral("task") || name == QStringLiteral("question")
+  return name == QStringLiteral("question")
       || name == QStringLiteral("exit_plan") || name == QStringLiteral("skill")
       || name == QStringLiteral("wait_agents") || name == QStringLiteral("list_agents")
       || name == QStringLiteral("cancel_agent") || name == QStringLiteral("swarm_board")
@@ -2940,7 +3016,12 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
 
   while (true) {
     const int index = firstUnlaunched();
-    if (index < 0) return; // in-flight completions re-enter the scheduler
+    if (index < 0) {
+      // A synchronous settle (background launch, role-blocked call) left no
+      // unlaunched work: continue the turn instead of returning idle.
+      executeNextTool(turn);
+      return;
+    }
     const QString name = turn->message.toolCalls[index].name;
     const QJsonObject input = turn->message.toolCalls[index].input;
     const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
@@ -2969,12 +3050,20 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       continue;
     }
 
+    // Agent tool calls are long-running parallel work: start the child and
+    // leave the call running so several children in one model turn overlap.
+    if (name == QStringLiteral("task") || name == QStringLiteral("send_message")) {
+      if (turn->parallelInFlight >= kMaxParallelInFlight) return;
+      turn->launchedTools.insert(index);
+      if (name == QStringLiteral("task")) launchTaskTool(turn, index);
+      else handleSendMessageTool(turn, index);
+      continue;
+    }
+
     // Pause-type barriers run alone after the in-flight batch drains.
     if (isPauseBarrierTool(name)) {
       if (turn->parallelInFlight > 0) return;
-      if (name == QStringLiteral("task")) {
-        handleTaskTool(turn, index);
-      } else if (name == QStringLiteral("question")) {
+      if (name == QStringLiteral("question")) {
         handleQuestionTool(turn, index);
       } else if (name == QStringLiteral("exit_plan")) {
         handleExitPlanTool(turn, index);
@@ -3416,9 +3505,6 @@ void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, boo
     call.status = ok ? QStringLiteral("done") : QStringLiteral("failed");
     call.output = text;
     call.finishedAt = nowMs();
-    if (!turn->childSessionId.isEmpty()) {
-      call.extra[QStringLiteral("subagentSessionId")] = turn->childSessionId;
-    }
     if (ok) turn->successfulTools += 1;
     noteToolCallRepeat(turn, call);
     emit toolFinished(turn->requestId, call);
@@ -3427,106 +3513,228 @@ void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, boo
   executeNextTool(turn);
 }
 
-void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
+namespace {
+QString taskJson(const QJsonObject &object)
 {
+  return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+QString taskFailure(const QString &error)
+{
+  return taskJson(QJsonObject{{QStringLiteral("status"), QStringLiteral("failed")},
+                               {QStringLiteral("error"), error}});
+}
+
+QString lastAssistantReport(const Session *session)
+{
+  if (!session) return {};
+  for (int i = session->messages.size() - 1; i >= 0; --i) {
+    if (session->messages[i].isAssistant() && !session->messages[i].content.trimmed().isEmpty()) {
+      return session->messages[i].content;
+    }
+  }
+  return {};
+}
+
+TokenUsage sessionUsage(const Session *session)
+{
+  TokenUsage usage;
+  if (!session) return usage;
+  for (const Message &message : session->messages) {
+    if (message.isAssistant()) usage += tokenUsageFromJson(message.usage);
+  }
+  return usage;
+}
+} // namespace
+
+void AgentLoop::launchTaskTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, false, message);
+  };
   const QJsonObject input = turn->message.toolCalls[index].input;
   const QString prompt = input.value(QStringLiteral("prompt")).toString().trimmed();
   const QString description = input.value(QStringLiteral("description")).toString().trimmed();
-  const QString type = input.value(QStringLiteral("subagent_type")).toString(QStringLiteral("general"));
-  const QString resumeId = input.value(QStringLiteral("task_id")).toString();
-  const auto fail = [this, turn, index](const QString &message) { finishTaskTool(turn, index, false, message); };
+  QString type = input.value(QStringLiteral("subagent_type")).toString().trimmed();
+  const QString agentIdInput = input.value(QStringLiteral("agent_id")).toString().trimmed();
+  const QString resumeId = agentIdInput.isEmpty()
+      ? input.value(QStringLiteral("task_id")).toString().trimmed() : agentIdInput;
+  const bool background = input.value(QStringLiteral("run_in_background"))
+      .toBool(input.value(QStringLiteral("background")).toBool(false));
+  const QString modelOverride = input.value(QStringLiteral("model")).toString().trimmed();
 
-  if (!settings_->subagents) return fail(QStringLiteral("Subagents are disabled in Settings."));
+  if (!settings_->subagents) return fail(taskFailure(QStringLiteral("Subagents are disabled in Settings.")));
   if (turn->depth >= settings_->subagentDepth) {
-    return fail(QStringLiteral("Subagent depth limit reached (%1). This subagent cannot delegate further.")
-                    .arg(settings_->subagentDepth));
+    return fail(taskFailure(QStringLiteral("Subagent depth limit reached (%1). This subagent cannot delegate further.")
+                                .arg(settings_->subagentDepth)));
   }
-  {
-    // Per-tree live-child cap (DSH ActivationPool): bound simultaneous
-    // delegations under one root task so a fan-out cannot run away.
-    // Resuming the already-running child itself consumes no new slot.
-    const auto rootOf = [this](QString sid) {
-      QSet<QString> seen;
-      while (true) {
-        const Session *s = store_->find(sid);
-        if (!s) return sid;
-        const QString parent = s->extra.value(QStringLiteral("subagentParent")).toString();
-        if (parent.isEmpty() || seen.contains(sid)) return sid;
-        seen.insert(sid);
-        sid = parent;
-      }
-    };
-    const QString root = rootOf(turn->sessionId);
-    int live = 0;
-    for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
-      const auto &other = it.value();
-      if (other->finalized || other->depth == 0) continue;
-      if (!resumeId.isEmpty() && other->sessionId == resumeId) continue;
-      if (rootOf(other->sessionId) == root) ++live;
-    }
-    if (live >= settings_->maxLiveSubagents) {
-      return fail(QStringLiteral("Live subagent limit reached (%1 running in this task tree). "
-                                 "Wait for one to finish before delegating more.")
-                      .arg(settings_->maxLiveSubagents));
-    }
-  }
-  const bool background = input.value(QStringLiteral("background")).toBool(false);
-  if (prompt.isEmpty()) return fail(QStringLiteral("task requires a non-empty prompt."));
-
+  if (prompt.isEmpty()) return fail(taskFailure(QStringLiteral("task requires a non-empty prompt.")));
   Session *parent = store_->find(turn->sessionId);
-  if (!parent) return fail(QStringLiteral("Parent task not found."));
+  if (!parent) return fail(taskFailure(QStringLiteral("Parent task not found.")));
+  const QString wsRoot =
+      parent->workspace.isEmpty() ? paths::defaultWorkspace() : parent->workspace;
+  const RoleRegistry roles = agentDefinitions(wsRoot);
+  // Resuming without an explicit type keeps the child's original role.
+  if (type.isEmpty() && !resumeId.isEmpty()) {
+    if (const Session *existing = store_->find(resumeId)) {
+      type = existing->extra.value(QStringLiteral("swarmRole")).toString();
+    }
+  }
+  if (type.isEmpty() || type == QStringLiteral("general")) type = QStringLiteral("general-purpose");
+  else if (type == QStringLiteral("explorer")) type = QStringLiteral("explore");
+  if (!roles.contains(type)) {
+    return fail(taskFailure(QStringLiteral("Unknown agent '%1'. Available agents: %2")
+                                .arg(type, roles.names().join(QStringLiteral(", ")))));
+  }
+
+  // Per-tree live-child cap (DSH ActivationPool): bound simultaneous
+  // delegations under one root task so a fan-out cannot run away.
+  const auto rootOf = [this](QString sid) {
+    QSet<QString> seen;
+    while (true) {
+      const Session *s = store_->find(sid);
+      if (!s) return sid;
+      const QString par = s->extra.value(QStringLiteral("subagentParent")).toString();
+      if (par.isEmpty() || seen.contains(sid)) return sid;
+      seen.insert(sid);
+      sid = par;
+    }
+  };
+  const QString root = rootOf(turn->sessionId);
+  int live = 0;
+  for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
+    const auto &other = it.value();
+    if (other->finalized || other->depth == 0) continue;
+    if (!resumeId.isEmpty() && other->sessionId == resumeId) continue;
+    if (rootOf(other->sessionId) == root) ++live;
+  }
+  if (live >= settings_->maxLiveSubagents) {
+    return fail(taskFailure(QStringLiteral("Live subagent limit reached (%1 running in this task tree). "
+                                           "Wait for one to finish before delegating more.")
+                                .arg(settings_->maxLiveSubagents)));
+  }
+  launchTaskChild(turn, index, description, prompt, roles.role(type), resumeId, modelOverride,
+                  background);
+}
+
+void AgentLoop::launchTaskChild(const std::shared_ptr<Turn> &turn, int index,
+                                const QString &descriptionIn, const QString &promptIn,
+                                const AgentRole &role, const QString &resumeId,
+                                const QString &modelOverride, bool background)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, false, message);
+  };
+  const QString prompt = promptIn.trimmed();
+  const QString description = descriptionIn.trimmed();
+  if (prompt.isEmpty()) return fail(taskFailure(QStringLiteral("task requires a non-empty prompt.")));
+  Session *parent = store_->find(turn->sessionId);
+  if (!parent) return fail(taskFailure(QStringLiteral("Parent task not found.")));
+  const QString parentWorkspace = parent->workspace;
+  const QString parentMode = turn->mode;
+  const SwarmWorkerPolicy parentPolicy = SwarmWorkerPolicy::forSession(*parent);
 
   QString childSessionId;
+  QString childMode;
   if (!resumeId.isEmpty()) {
     Session *child = store_->find(resumeId);
     if (!child || child->extra.value(QStringLiteral("subagentParent")).toString() != turn->sessionId) {
-      return fail(QStringLiteral("Cannot resume subagent %1: not a child of this task.").arg(resumeId));
+      return fail(taskFailure(QStringLiteral("Cannot resume agent %1: not a child of this task.").arg(resumeId)));
     }
     childSessionId = resumeId;
+    childMode = child->mode;
+    child->extra[QStringLiteral("subagentStatus")] = QStringLiteral("running");
+    child->extra.remove(QStringLiteral("subagentInterrupted"));
+    child->extra.remove(QStringLiteral("subagentCurrentTool"));
   } else {
-    Session &child = store_->create(description.isEmpty() ? QStringLiteral("Subagent") : description.left(60),
-                                    parent->workspace,
-                                    (type == QStringLiteral("explore") || turn->mode == QStringLiteral("plan"))
-                                        ? QStringLiteral("ask")
-                                        : QStringLiteral("agent"));
-    child.extra[QStringLiteral("subagentParent")] = turn->sessionId;
-    child.archived = true; // hidden from the sidebar; result returns via the tool call
+    const bool readOnlyRole = !role.canWrite;
+    childMode = parentMode == QStringLiteral("plan")
+        ? QStringLiteral("plan")
+        : (parentMode == QStringLiteral("ask") || readOnlyRole
+           || role.permissionMode.compare(QStringLiteral("plan"), Qt::CaseInsensitive) == 0)
+          ? QStringLiteral("ask") : QStringLiteral("agent");
+    const QString title = description.isEmpty()
+        ? (role.name.isEmpty() ? QStringLiteral("Subagent") : role.name)
+        : description.left(60);
+    Session &created = store_->create(title, parentWorkspace, childMode);
+    created.extra[QStringLiteral("subagentParent")] = turn->sessionId;
+    created.extra[QStringLiteral("subagentToolCallId")] = turn->message.toolCalls[index].id;
+    created.extra[QStringLiteral("subagentStatus")] = QStringLiteral("running");
+    created.extra[QStringLiteral("subagentDescription")] = description.isEmpty() ? title : description;
+    created.extra[QStringLiteral("swarmRole")] = role.name;
+    created.extra[QStringLiteral("swarmLabel")] = description.isEmpty() ? title : description;
+    created.extra[QStringLiteral("swarmRolePrompt")] = role.systemPrompt;
+    created.extra[QStringLiteral("swarmCanWrite")] = role.canWrite;
+    created.extra[QStringLiteral("swarmCanSpawn")] =
+        role.canSpawn && (turn->depth + 1 < settings_->subagentDepth);
+    // Effective tools = role allow-list narrowed by the parent's policy (a
+    // child is never more permissive than its parent), then minus
+    // disallowedTools. SwarmWorkerPolicy enforces it on every call.
+    QStringList allowed = role.allowedTools;
+    if (parentPolicy.worker && !parentPolicy.allowedTools.isEmpty()) {
+      if (allowed.isEmpty()) {
+        allowed = parentPolicy.allowedTools;
+      } else {
+        QStringList narrowed;
+        for (const QString &tool : allowed) {
+          if (parentPolicy.allowedTools.contains(tool)) narrowed.append(tool);
+        }
+        allowed = narrowed;
+      }
+    }
+    for (const QString &denied : parentPolicy.disallowedTools) allowed.removeAll(denied);
+    QJsonArray allowedArr;
+    for (const QString &tool : allowed) allowedArr.append(tool);
+    created.extra[QStringLiteral("swarmAllowedTools")] = allowedArr;
+    QJsonArray disallowedArr;
+    for (const QString &tool : role.disallowedTools) disallowedArr.append(tool);
+    created.extra[QStringLiteral("swarmDisallowedTools")] = disallowedArr;
+    created.extra[QStringLiteral("swarmMaxTurns")] =
+        role.maxTurns > 0 ? role.maxTurns : qMax(1, settings_->subagentMaxTurns);
+    created.archived = true; // hidden from the sidebar; result returns via the tool call
     store_->save();
-    childSessionId = child.id;
+    childSessionId = created.id;
   }
 
-  Request child;
-  child.sessionId = childSessionId;
-  child.requestId = uuid();
-  child.content = prompt;
-  child.mode = (type == QStringLiteral("explore") || turn->mode == QStringLiteral("plan"))
-      ? QStringLiteral("ask")
-      : QStringLiteral("agent");
-  child.model = turn->model;
-  child.depth = turn->depth + 1;
-  turn->childRequestId = child.requestId;
-  turn->childSessionId = childSessionId;
-  // Stamp the child session on the call now so the row can open the
-  // subagent thread even while it is still running.
-  turn->message.toolCalls[index].extra[QStringLiteral("subagentSessionId")] = childSessionId;
-  turn->message.toolCalls[index].extra[QStringLiteral("subagentDescription")] = description;
+  ModelConfig childModel = turn->model;
+  QString override = modelOverride;
+  if (override.isEmpty() && role.model.compare(QStringLiteral("inherit"), Qt::CaseInsensitive) != 0) {
+    override = role.model.trimmed();
+  }
+  if (!override.isEmpty() && override.compare(QStringLiteral("inherit"), Qt::CaseInsensitive) != 0) {
+    childModel.model = override;
+  }
 
-  const QString childRequestId = child.requestId;
-  const auto startChild = [this, &child, childSessionId]() {
-    // Resuming a still-running subagent queues the new prompt behind its
-    // current turn instead of failing (Kilo send-to-running-task).
-    return isRunning(childSessionId) ? queueStart(child) : start(child);
-  };
+  Request childReq;
+  childReq.sessionId = childSessionId;
+  childReq.requestId = uuid();
+  childReq.content = prompt;
+  childReq.mode = childMode;
+  childReq.model = childModel;
+  childReq.depth = turn->depth + 1;
 
+  if (index >= 0 && index < turn->message.toolCalls.size()) {
+    ToolCall &call = turn->message.toolCalls[index];
+    call.extra[QStringLiteral("subagentSessionId")] = childSessionId;
+    call.extra[QStringLiteral("subagentDescription")] =
+        description.isEmpty() ? (store_->find(childSessionId) ? store_->find(childSessionId)->title : QString())
+                              : description;
+    call.extra[QStringLiteral("subagentRole")] = role.name;
+    call.extra[QStringLiteral("subagentStatus")] = QStringLiteral("running");
+    emit toolUpdated(turn->requestId, call);
+  }
+
+  const QString childRequestId = childReq.requestId;
   if (background) {
-    // Async delegation: the parent continues now; completion is delivered
-    // as a follow-up turn in the parent session (Kilo background tasks).
     BackgroundTask task;
     task.parentSessionId = turn->sessionId;
     task.childSessionId = childSessionId;
     task.description = description;
-    task.model = turn->model;
+    task.model = childModel;
     task.depth = turn->depth;
+    task.startedAt = nowMs();
     backgroundTasks_.insert(childRequestId, task);
     BackgroundTask &stored = backgroundTasks_[childRequestId];
     stored.finishedConn = connect(this, &AgentLoop::turnFinished, this,
@@ -3539,55 +3747,178 @@ void AgentLoop::handleTaskTool(const std::shared_ptr<Turn> &turn, int index)
                                   if (requestId == childRequestId)
                                     deliverBackgroundResult(childRequestId, false, message);
                                 });
-    if (!startChild()) {
+    const bool started = isRunning(childSessionId) ? queueStart(childReq) : start(childReq);
+    if (!started) {
       const BackgroundTask failed = backgroundTasks_.take(childRequestId);
       disconnect(failed.finishedConn);
       disconnect(failed.failedConn);
-      turn->childRequestId.clear();
-      return fail(QStringLiteral("Could not start the subagent turn."));
+      if (Session *c = store_->find(childSessionId)) c->extra[QStringLiteral("subagentStatus")] = QStringLiteral("failed");
+      return fail(taskFailure(QStringLiteral("Could not start the subagent turn.")));
     }
-    finishTaskTool(turn, index, true,
-                   QStringLiteral("Subagent started in the background [task_id: %1]. Do not poll or duplicate "
-                                  "its work; its result is delivered automatically when it finishes.")
-                       .arg(childSessionId));
+    turn->launchedTools.remove(index);
+    const QJsonObject launched{{QStringLiteral("status"), QStringLiteral("launched")},
+                               {QStringLiteral("agent_id"), childSessionId}};
+    QJsonObject extra{{QStringLiteral("subagentStatus"), QStringLiteral("launched")},
+                      {QStringLiteral("subagentSessionId"), childSessionId}};
+    settleSwarmCall(turn, index, true, taskJson(launched), QString(), childSessionId, extra);
     return;
   }
-  turn->childFinishedConn = connect(this, &AgentLoop::turnFinished, this, [this, turn, index, childRequestId](const QString &, const QString &requestId) {
-    if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
-    turn->disconnectChildWatchers();
-    turn->childRequestId.clear();
-    if (turn->finalized) return;
-    Session *childSession = store_->find(turn->childSessionId);
-    QString text;
-    if (childSession) {
-      for (int i = childSession->messages.size() - 1; i >= 0; --i) {
-        if (childSession->messages[i].isAssistant() && !childSession->messages[i].content.isEmpty()) {
-          text = childSession->messages[i].content;
-          break;
-        }
-      }
-    }
-    if (text.isEmpty()) text = QStringLiteral("(subagent finished without a final text answer)");
-    finishTaskTool(turn, index, true,
-                   text.left(12000) + QStringLiteral("\n[task_id: %1 - pass it as task_id to continue this subagent]")
-                       .arg(turn->childSessionId));
-  });
-  turn->childFailedConn = connect(this, &AgentLoop::turnFailed, this,
-          [this, turn, index, childRequestId](const QString &, const QString &requestId, const QString &message, bool) {
-            if (requestId != childRequestId || turn->childRequestId != childRequestId) return;
-            turn->disconnectChildWatchers();
-            turn->childRequestId.clear();
-            if (turn->finalized) return;
-            finishTaskTool(turn, index, false,
-                           QStringLiteral("Subagent failed: %1\n[task_id: %2 - pass it as task_id to resume this subagent]")
-                               .arg(message, turn->childSessionId));
-          });
 
-  if (!startChild()) {
-    turn->disconnectChildWatchers();
-    turn->childRequestId.clear();
-    fail(QStringLiteral("Could not start the subagent turn."));
+  PendingTaskCall pending;
+  pending.turn = turn;
+  pending.index = index;
+  pending.childSessionId = childSessionId;
+  pending.description = description;
+  pending.startedAt = nowMs();
+  pending.finishedConn = connect(this, &AgentLoop::turnFinished, this,
+                                 [this, childRequestId](const QString &, const QString &requestId) {
+                                   if (requestId == childRequestId)
+                                     settleTaskChild(childRequestId, true, false, QString());
+                                 });
+  pending.failedConn = connect(this, &AgentLoop::turnFailed, this,
+                               [this, childRequestId](const QString &, const QString &requestId,
+                                                      const QString &message, bool aborted) {
+                                 if (requestId == childRequestId)
+                                   settleTaskChild(childRequestId, false, aborted, message);
+                               });
+  pending.toolConn = connect(this, &AgentLoop::toolStarted, this,
+                             [this, childRequestId](const QString &requestId, const ToolCall &tool) {
+                               if (requestId != childRequestId) return;
+                               const auto it = taskCalls_.find(childRequestId);
+                               if (it == taskCalls_.end()) return;
+                               const PendingTaskCall &entry = it.value();
+                               if (!entry.turn || entry.turn->finalized) return;
+                               if (entry.index < 0 || entry.index >= entry.turn->message.toolCalls.size()) return;
+                               ToolCall &call = entry.turn->message.toolCalls[entry.index];
+                               QString detail = tool.input.value(QStringLiteral("command")).toString();
+                               if (detail.isEmpty()) detail = tool.input.value(QStringLiteral("path")).toString();
+                               if (detail.isEmpty()) detail = tool.input.value(QStringLiteral("query")).toString();
+                               call.extra[QStringLiteral("subagentCurrentTool")] =
+                                   tool.name + (detail.isEmpty() ? QString() : QStringLiteral(": ") + detail.left(80));
+                               call.extra[QStringLiteral("subagentStatus")] = QStringLiteral("running");
+                               emit toolUpdated(entry.turn->requestId, call);
+                             });
+  taskCalls_.insert(childRequestId, pending);
+  ++turn->parallelInFlight;
+  const bool started = isRunning(childSessionId) ? queueStart(childReq) : start(childReq);
+  if (!started) {
+    // Detach from this call stack: settleTaskChild re-enters the scheduler.
+    QTimer::singleShot(0, this, [this, childRequestId] {
+      settleTaskChild(childRequestId, false, false, QStringLiteral("Could not start the subagent turn."));
+    });
   }
+}
+
+void AgentLoop::handleSendMessageTool(const std::shared_ptr<Turn> &turn, int index)
+{
+  const auto fail = [this, turn, index](const QString &message) {
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, false, message);
+  };
+  const QJsonObject input = turn->message.toolCalls[index].input;
+  QString to = input.value(QStringLiteral("to")).toString().trimmed();
+  if (to.isEmpty()) to = input.value(QStringLiteral("agent_id")).toString().trimmed();
+  const QString message = input.value(QStringLiteral("message")).toString().trimmed();
+  if (to.isEmpty()) return fail(taskFailure(QStringLiteral("send_message requires a target agent id in 'to'.")));
+  if (message.isEmpty()) return fail(taskFailure(QStringLiteral("send_message requires a message.")));
+  Session *child = store_->find(to);
+  if (!child || child->extra.value(QStringLiteral("subagentParent")).toString() != turn->sessionId) {
+    return fail(taskFailure(QStringLiteral("Unknown agent %1: not a child of this task.").arg(to)));
+  }
+  if (!settings_->subagents) return fail(taskFailure(QStringLiteral("Subagents are disabled in Settings.")));
+  if (isRunning(to)) {
+    const bool delivered = steer(to, QStringLiteral("[Message from parent agent] ") + message, {});
+    const QJsonObject out{{QStringLiteral("status"), delivered ? QStringLiteral("delivered")
+                                                               : QStringLiteral("queued")},
+                          {QStringLiteral("agent_id"), to}};
+    turn->launchedTools.remove(index);
+    settleSwarmCall(turn, index, true, taskJson(out), QString(), to);
+    return;
+  }
+  if (turn->depth >= settings_->subagentDepth) {
+    return fail(taskFailure(QStringLiteral("Subagent depth limit reached (%1).")
+                                .arg(settings_->subagentDepth)));
+  }
+  Session *parent = store_->find(turn->sessionId);
+  if (!parent) return fail(taskFailure(QStringLiteral("Parent task not found.")));
+  const QString wsRoot =
+      parent->workspace.isEmpty() ? paths::defaultWorkspace() : parent->workspace;
+  const RoleRegistry roles = agentDefinitions(wsRoot);
+  QString roleName = child->extra.value(QStringLiteral("swarmRole")).toString();
+  if (roleName.isEmpty() || !roles.contains(roleName)) roleName = QStringLiteral("general-purpose");
+  launchTaskChild(turn, index, child->title, message, roles.role(roleName), to, QString(), false);
+}
+
+void AgentLoop::settleTaskChild(const QString &childRequestId, bool ok, bool aborted,
+                                const QString &error)
+{
+  auto it = taskCalls_.find(childRequestId);
+  if (it == taskCalls_.end()) return;
+  const PendingTaskCall pending = it.value();
+  taskCalls_.erase(it);
+  disconnect(pending.finishedConn);
+  disconnect(pending.failedConn);
+  disconnect(pending.toolConn);
+  Session *child = store_->find(pending.childSessionId);
+  QString report = lastAssistantReport(child);
+  const TokenUsage usage = sessionUsage(child);
+  const bool partialFlag = child && child->extra.value(QStringLiteral("subagentPartial")).toBool();
+  QString status;
+  if (aborted) status = QStringLiteral("cancelled");
+  else if (!ok) status = QStringLiteral("failed");
+  else if (partialFlag) status = QStringLiteral("partial");
+  else status = QStringLiteral("completed");
+  if (ok && report.trimmed().isEmpty()) {
+    report = QStringLiteral("(subagent finished without a final text answer)");
+  }
+  const qint64 duration = qMax<qint64>(0, nowMs() - pending.startedAt);
+  QJsonObject result{
+      {QStringLiteral("status"), status},
+      {QStringLiteral("agent_id"), pending.childSessionId},
+      {QStringLiteral("description"),
+       pending.description.isEmpty() ? (child ? child->title : QString()) : pending.description},
+      {QStringLiteral("duration_ms"), double(duration)},
+      {QStringLiteral("usage"),
+       QJsonObject{{QStringLiteral("input_tokens"), double(usage.input)},
+                   {QStringLiteral("output_tokens"), double(usage.output)}}}};
+  if (status == QStringLiteral("completed") || status == QStringLiteral("partial")) {
+    result[QStringLiteral("report")] = report.left(12000);
+  } else {
+    result[QStringLiteral("error")] = aborted
+        ? QStringLiteral("Cancelled by the user")
+        : (error.isEmpty() ? QStringLiteral("Subagent failed") : error);
+    if (!report.trimmed().isEmpty()
+        && report != QStringLiteral("(subagent finished without a final text answer)")) {
+      result[QStringLiteral("partial_report")] = report.left(12000);
+    }
+  }
+  if (child) {
+    child->extra[QStringLiteral("subagentStatus")] = status;
+    child->extra.remove(QStringLiteral("subagentCurrentTool"));
+    child->extra.remove(QStringLiteral("subagentRunning"));
+    child->extra[QStringLiteral("subagentPartial")] = false;
+  }
+  store_->saveSoon();
+  if (pending.turn && !pending.turn->finalized) {
+    pending.turn->launchedTools.remove(pending.index);
+    pending.turn->parallelInFlight = qMax(0, pending.turn->parallelInFlight - 1);
+    QJsonObject extra{{QStringLiteral("subagentStatus"), status},
+                      {QStringLiteral("subagentTokens"), double(usage.total())},
+                      {QStringLiteral("subagentDurationMs"), double(duration)}};
+    const bool callOk = status == QStringLiteral("completed") || status == QStringLiteral("partial");
+    settleSwarmCall(pending.turn, pending.index, callOk, taskJson(result), QString(),
+                    pending.childSessionId, extra);
+    executeNextTool(pending.turn);
+  }
+}
+
+void AgentLoop::cancelTaskChildren(const std::shared_ptr<Turn> &turn)
+{
+  QStringList childRequestIds;
+  for (auto it = taskCalls_.constBegin(); it != taskCalls_.constEnd(); ++it) {
+    if (it.value().turn.get() == turn.get()) childRequestIds.append(it.key());
+  }
+  for (const QString &id : childRequestIds) cancel(id);
 }
 
 void AgentLoop::deliverBackgroundResult(const QString &childRequestId, bool ok, const QString &text)
@@ -3602,17 +3933,39 @@ void AgentLoop::deliverBackgroundResult(const QString &childRequestId, bool ok, 
   Session *parent = store_->find(task.parentSessionId);
   if (!parent) return;
 
-  QString result = text;
+  Session *child = store_->find(task.childSessionId);
+  QString report = lastAssistantReport(child);
+  const TokenUsage usage = sessionUsage(child);
+  const bool partialFlag = child && child->extra.value(QStringLiteral("subagentPartial")).toBool();
+  const QString status = !ok ? QStringLiteral("failed")
+      : (partialFlag ? QStringLiteral("partial") : QStringLiteral("completed"));
+  if (ok && report.trimmed().isEmpty()) {
+    report = QStringLiteral("(subagent finished without a final text answer)");
+  }
+  const qint64 duration = task.startedAt > 0 ? qMax<qint64>(0, nowMs() - task.startedAt) : 0;
+  QJsonObject resultObj{
+      {QStringLiteral("status"), status},
+      {QStringLiteral("agent_id"), task.childSessionId},
+      {QStringLiteral("description"), task.description},
+      {QStringLiteral("duration_ms"), double(duration)},
+      {QStringLiteral("usage"),
+       QJsonObject{{QStringLiteral("input_tokens"), double(usage.input)},
+                   {QStringLiteral("output_tokens"), double(usage.output)}}}};
   if (ok) {
-    result = QStringLiteral("(subagent finished without a final text answer)");
-    if (Session *child = store_->find(task.childSessionId)) {
-      for (int i = child->messages.size() - 1; i >= 0; --i) {
-        if (child->messages[i].isAssistant() && !child->messages[i].content.isEmpty()) {
-          result = child->messages[i].content;
-          break;
-        }
-      }
+    resultObj[QStringLiteral("report")] = report.left(12000);
+  } else {
+    resultObj[QStringLiteral("error")] = text.isEmpty() ? QStringLiteral("Subagent failed") : text;
+    if (!report.trimmed().isEmpty()
+        && report != QStringLiteral("(subagent finished without a final text answer)")) {
+      resultObj[QStringLiteral("partial_report")] = report.left(12000);
     }
+  }
+  if (child) {
+    child->extra[QStringLiteral("subagentStatus")] = status;
+    child->extra.remove(QStringLiteral("subagentCurrentTool"));
+    child->extra.remove(QStringLiteral("subagentRunning"));
+    child->extra[QStringLiteral("subagentPartial")] = false;
+    store_->saveSoon();
   }
   Request delivery;
   delivery.sessionId = task.parentSessionId;
@@ -3625,15 +3978,15 @@ void AgentLoop::deliverBackgroundResult(const QString &childRequestId, bool ok, 
   delivery.content = QStringLiteral("[Background task %1]%2\n%3\n\nIncorporate this result into your work. "
                                     "Do not claim the overall task is done until every required background "
                                     "result has arrived; if all are in, give your final answer now.")
-                         .arg(ok ? QStringLiteral("completed") : QStringLiteral("failed"))
+                         .arg(status)
                          .arg(task.description.isEmpty() ? QString() : QStringLiteral(" - ") + task.description)
-                         .arg(result.left(12000));
+                         .arg(taskJson(resultObj));
   queueStart(delivery);
 }
 
 void AgentLoop::settleSwarmCall(const std::shared_ptr<Turn> &turn, int index, bool ok,
                                 const QString &text, const QString &agentId,
-                                const QString &childSessionId)
+                                const QString &childSessionId, const QJsonObject &extra)
 {
   if (!turn || turn->finalized) return;
   if (index < 0 || index >= turn->message.toolCalls.size()) return;
@@ -3643,6 +3996,7 @@ void AgentLoop::settleSwarmCall(const std::shared_ptr<Turn> &turn, int index, bo
   call.finishedAt = nowMs();
   if (!agentId.isEmpty()) call.extra[QStringLiteral("swarmAgentId")] = agentId;
   if (!childSessionId.isEmpty()) call.extra[QStringLiteral("subagentSessionId")] = childSessionId;
+  for (auto it = extra.constBegin(); it != extra.constEnd(); ++it) call.extra.insert(it.key(), it.value());
   if (ok) turn->successfulTools += 1;
   noteToolCallRepeat(turn, call);
   emit toolFinished(turn->requestId, call);
@@ -3867,56 +4221,88 @@ void AgentLoop::handleWaitAgentsTool(const std::shared_ptr<Turn> &turn, int inde
 
 void AgentLoop::handleListAgentsTool(const std::shared_ptr<Turn> &turn, int index)
 {
-  if (!swarm_) {
-    settleSwarmCall(turn, index, false, QStringLiteral("The agent swarm is unavailable."));
-    executeNextTool(turn);
-    return;
-  }
-  const QString swarmId = SwarmManager::swarmIdFor(store_, turn->sessionId);
-  const SwarmSnapshot snapshot = swarm_->snapshot(swarmId);
   QStringList lines;
-  lines.append(QStringLiteral("Swarm %1: %2 agents, %3 running, %4 queued, %5 completed, "
-                              "%6 failed, %7 cancelled; %8/%9 tokens")
-                   .arg(swarmId.left(8))
-                   .arg(snapshot.total)
-                   .arg(snapshot.running)
-                   .arg(snapshot.queued)
-                   .arg(snapshot.completed)
-                   .arg(snapshot.failed)
-                   .arg(snapshot.cancelled)
-                   .arg(snapshot.usage.total())
-                   .arg(snapshot.tokenBudget));
-  for (const AgentSnapshot &agent : snapshot.agents) {
-    lines.append(QStringLiteral("- %1 [%2] %3: %4s, %5 tokens%6")
-                     .arg(agent.id, agent.role, agentStateName(agent.state))
-                     .arg(agent.elapsedMs / 1000)
-                     .arg(agent.usage.total())
-                     .arg(agent.currentAction.isEmpty() ? QString()
-                                                        : QStringLiteral(", ") + agent.currentAction));
+  // Agent-tool children (running and finished) linked to this task.
+  for (const Session &child : store_->sessions()) {
+    if (child.extra.value(QStringLiteral("subagentParent")).toString() != turn->sessionId) continue;
+    if (child.extra.contains(QStringLiteral("btwParent"))) continue;
+    const bool running = isRunning(child.id);
+    QString status = child.extra.value(QStringLiteral("subagentStatus")).toString();
+    if (status.isEmpty()) status = running ? QStringLiteral("running") : QStringLiteral("completed");
+    const TokenUsage usage = sessionUsage(&child);
+    const qint64 elapsed = child.updatedAt > child.createdAt ? child.updatedAt - child.createdAt : 0;
+    const QString doing = child.extra.value(QStringLiteral("subagentCurrentTool")).toString();
+    lines.append(QStringLiteral("- %1 [%2] %3: %4s, %5 tokens%6%7")
+                     .arg(child.id, child.extra.value(QStringLiteral("swarmRole")).toString(QStringLiteral("general-purpose")),
+                          status)
+                     .arg(elapsed / 1000)
+                     .arg(usage.total())
+                     .arg(doing.isEmpty() ? QString() : QStringLiteral(", ") + doing)
+                     .arg(child.title.isEmpty() ? QString() : QStringLiteral(" — ") + child.title));
   }
+  if (swarm_) {
+    const QString swarmId = SwarmManager::swarmIdFor(store_, turn->sessionId);
+    const SwarmSnapshot snapshot = swarm_->snapshot(swarmId);
+    if (snapshot.total > 0 || lines.isEmpty()) {
+      lines.append(QStringLiteral("Swarm %1: %2 agents, %3 running, %4 queued, %5 completed, "
+                                  "%6 failed, %7 cancelled; %8/%9 tokens")
+                       .arg(swarmId.left(8))
+                       .arg(snapshot.total)
+                       .arg(snapshot.running)
+                       .arg(snapshot.queued)
+                       .arg(snapshot.completed)
+                       .arg(snapshot.failed)
+                       .arg(snapshot.cancelled)
+                       .arg(snapshot.usage.total())
+                       .arg(snapshot.tokenBudget));
+      for (const AgentSnapshot &agent : snapshot.agents) {
+        lines.append(QStringLiteral("- %1 [%2] %3: %4s, %5 tokens%6")
+                         .arg(agent.id, agent.role, agentStateName(agent.state))
+                         .arg(agent.elapsedMs / 1000)
+                         .arg(agent.usage.total())
+                         .arg(agent.currentAction.isEmpty() ? QString()
+                                                            : QStringLiteral(", ") + agent.currentAction));
+      }
+    }
+  }
+  if (lines.isEmpty()) lines.append(QStringLiteral("No child agents for this task."));
   settleSwarmCall(turn, index, true, lines.join(QLatin1Char('\n')));
   executeNextTool(turn);
 }
 
 void AgentLoop::handleCancelAgentTool(const std::shared_ptr<Turn> &turn, int index)
 {
-  if (!swarm_) {
-    settleSwarmCall(turn, index, false, QStringLiteral("The agent swarm is unavailable."));
-    executeNextTool(turn);
-    return;
-  }
   const QString agentId = turn->message.toolCalls[index].input
-                              .value(QStringLiteral("agent_id")).toString();
+                              .value(QStringLiteral("agent_id")).toString().trimmed();
   if (agentId.isEmpty()) {
     settleSwarmCall(turn, index, false, QStringLiteral("cancel_agent requires an agent_id."));
     executeNextTool(turn);
     return;
   }
-  // Deferred: SwarmManager::cancel emits agentFinished synchronously, which
-  // can re-enter this turn's scheduler through a pending spawn call.
-  QTimer::singleShot(0, swarm_.get(), [swarm = swarm_.get(), agentId] {
-    if (swarm) swarm->cancel(agentId);
-  });
+  if (swarm_ && !swarm_->childSessionIdForAgent(agentId).isEmpty()) {
+    // Deferred: SwarmManager::cancel emits agentFinished synchronously, which
+    // can re-enter this turn's scheduler through a pending spawn call.
+    QTimer::singleShot(0, swarm_.get(), [swarm = swarm_.get(), agentId] {
+      if (swarm) swarm->cancel(agentId);
+    });
+    settleSwarmCall(turn, index, true,
+                    QStringLiteral("Cancellation requested for agent %1.").arg(agentId));
+    executeNextTool(turn);
+    return;
+  }
+  const Session *child = store_->find(agentId);
+  if (!child || child->extra.value(QStringLiteral("subagentParent")).toString().isEmpty()) {
+    settleSwarmCall(turn, index, false, QStringLiteral("Unknown agent %1.").arg(agentId));
+    executeNextTool(turn);
+    return;
+  }
+  if (!isRunning(agentId)) {
+    settleSwarmCall(turn, index, true,
+                    QStringLiteral("Agent %1 is not running.").arg(agentId));
+    executeNextTool(turn);
+    return;
+  }
+  QTimer::singleShot(0, this, [this, agentId] { cancelSession(agentId); });
   settleSwarmCall(turn, index, true,
                   QStringLiteral("Cancellation requested for agent %1.").arg(agentId));
   executeNextTool(turn);
@@ -4096,22 +4482,25 @@ QString AgentLoop::swarmAgentIdForSession(const QString &sessionId) const
 QString AgentLoop::swarmUiSessionFor(const QString &sessionId) const
 {
   const Session *session = store_->find(sessionId);
-  if (!session || session->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()) {
-    return sessionId;
-  }
+  if (!session) return sessionId;
+  const bool isWorker = !session->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty();
   const QString parent = session->extra.value(QStringLiteral("subagentParent")).toString();
+  if (!isWorker && parent.isEmpty()) return sessionId;
   return parent.isEmpty() ? sessionId : parent;
 }
 
 QString AgentLoop::swarmUiPrefixFor(const QString &sessionId) const
 {
   const Session *session = store_->find(sessionId);
-  if (!session || session->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()) {
-    return QString();
-  }
+  if (!session) return QString();
+  const bool isWorker = !session->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty();
+  const bool isChild = !session->extra.value(QStringLiteral("subagentParent")).toString().isEmpty();
+  if (!isWorker && !isChild) return QString();
   QString label = session->extra.value(QStringLiteral("swarmLabel")).toString();
+  if (label.isEmpty()) label = session->extra.value(QStringLiteral("subagentDescription")).toString();
   if (label.isEmpty()) label = session->extra.value(QStringLiteral("swarmRole")).toString();
-  if (label.isEmpty()) label = QStringLiteral("worker");
+  if (label.isEmpty()) label = session->title;
+  if (label.isEmpty()) label = QStringLiteral("subagent");
   return QStringLiteral("[%1] ").arg(label);
 }
 
@@ -4560,11 +4949,20 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
     acp->deleteLater();
     turn->acp = nullptr;
   }
-  turn->disconnectChildWatchers();
   if (turn->engineStallTimer) {
     turn->engineStallTimer->stop();
     turn->engineStallTimer->deleteLater();
     turn->engineStallTimer = nullptr;
+  }
+  if (Session *own = store_->find(turn->sessionId);
+      own && !own->extra.value(QStringLiteral("subagentParent")).toString().isEmpty()) {
+    const bool partial = turn->toolRoundsExhausted || turn->appendDoomNote || turn->textLoopDetected;
+    own->extra[QStringLiteral("subagentStatus")] =
+        partial ? QStringLiteral("partial") : QStringLiteral("completed");
+    own->extra[QStringLiteral("subagentPartial")] = partial;
+    own->extra.remove(QStringLiteral("subagentCurrentTool"));
+    own->extra.remove(QStringLiteral("subagentRunning"));
+    store_->saveSoon();
   }
   turns_.remove(turn->requestId);
   emit turnFinished(turn->sessionId, turn->requestId);
@@ -4598,7 +4996,15 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
   // DSH: an agent error disarms automatic continuation (phase stays active;
   // the user rearms by speaking again or via /goal resume).
   armedGoals_.remove(turn->sessionId);
-  turn->disconnectChildWatchers();
+  cancelTaskChildren(turn);
+  if (Session *own = store_->find(turn->sessionId);
+      own && !own->extra.value(QStringLiteral("subagentParent")).toString().isEmpty()) {
+    own->extra[QStringLiteral("subagentStatus")] =
+        aborted ? QStringLiteral("cancelled") : QStringLiteral("failed");
+    own->extra.remove(QStringLiteral("subagentCurrentTool"));
+    own->extra.remove(QStringLiteral("subagentRunning"));
+    store_->saveSoon();
+  }
   dismissPendingQuestions(turn->sessionId);
   dismissPendingApprovals(turn->sessionId);
   dismissPendingPlans(turn->sessionId);

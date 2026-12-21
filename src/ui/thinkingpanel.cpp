@@ -680,6 +680,10 @@ QString labelTarget(const ToolCall &call)
       return firstPresent(call.input, {"url", "title", "tabId"});
     case ToolAction::Subagent: {
       const QString desc = call.extra.value(QStringLiteral("subagentDescription")).toString();
+      const QString current = call.extra.value(QStringLiteral("subagentCurrentTool")).toString();
+      if (!current.isEmpty()) {
+        return (desc.isEmpty() ? QString() : desc.left(48) + QStringLiteral(" · ")) + current.left(64);
+      }
       if (!desc.isEmpty()) return desc.left(80);
       return firstPresent(call.input, {"label", "description", "role", "agent_id", "objective"});
     }
@@ -1714,7 +1718,9 @@ public:
     refreshHead();
     const QString signature = call.status + QLatin1Char('|') + QString::number(call.output.size())
         + QLatin1Char('|') + QString::number(QJsonDocument(call.input).toJson().size())
-        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentSessionId")).toString();
+        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentSessionId")).toString()
+        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentCurrentTool")).toString()
+        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentStatus")).toString();
     if (signature == signature_) return;
     signature_ = signature;
     rebuildBody();
