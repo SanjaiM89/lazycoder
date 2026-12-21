@@ -112,6 +112,7 @@ signals:
   void taskMenuRequested(const QString &id, const QPoint &globalPosition);
   void projectNewRequested(const QString &root);
   void projectMenuRequested(const QString &root, const QPoint &globalPosition);
+  void projectSelected(const QString &root);
   // A Team Mode workspace folder was clicked: owner opens that team's board.
   void teamProjectClicked(const QString &root);
   void taskAction(const QString &id, const QString &action);

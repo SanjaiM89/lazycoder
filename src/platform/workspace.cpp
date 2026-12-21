@@ -108,9 +108,17 @@ QStringList WorkspaceService::tree(const QString &relative, int limit) const
   QDir dir(base);
   if (!dir.exists()) return entries;
   const QFileInfoList list = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
-                                              QDir::DirsFirst | QDir::Name);
+                                               QDir::DirsFirst | QDir::Name);
   for (const QFileInfo &entry : list) {
     if (entry.fileName() == QStringLiteral(".git")) continue;
+    if (entry.isDir()) {
+      static const QSet<QString> heavy = {QStringLiteral("node_modules"), QStringLiteral(".git"),
+                                         QStringLiteral("build"), QStringLiteral("build-dbg"),
+                                         QStringLiteral("build-asan"), QStringLiteral("dist"),
+                                         QStringLiteral("__pycache__"), QStringLiteral(".venv"),
+                                         QStringLiteral("target"), QStringLiteral(".next")};
+      if (heavy.contains(entry.fileName())) continue;
+    }
     entries << dir.relativeFilePath(entry.absoluteFilePath()) + (entry.isDir() ? QStringLiteral("/") : QString());
     if (entries.size() >= limit) break;
   }
