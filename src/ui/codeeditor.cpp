@@ -382,8 +382,17 @@ bool CodeEditor::loadFile(const QString &path)
   if (!file.open(QIODevice::ReadOnly)) return false;
   // Unbounded readAll()+layout on huge files freezes the UI; refuse like
   // binary files (editing a truncated view would clobber content on save).
-  if (file.size() > 5 * 1024 * 1024) return false;
-  const QByteArray data = file.readAll();
+  const qint64 fileSize = file.size();
+  if (fileSize > 100 * 1024 * 1024) return false; // too large to handle
+  const bool largeFile = fileSize > 8 * 1024 * 1024;
+  largeFile_ = largeFile;
+  QByteArray data;
+  if (largeFile) {
+    data = file.read(4 * 1024 * 1024); // head only; rest streamed on demand
+  } else {
+    data = file.readAll();
+  }
+  if (data.startsWith("\xEF\xBB\xBF")) data.remove(0, 3); // strip UTF-8 BOM
   if (data.contains('\0')) return false;
   path_ = path;
   languageLabel_ = editorLanguageLabel(path);
@@ -422,6 +431,10 @@ bool CodeEditor::reloadPreservingState()
 
 bool CodeEditor::saveFile(QString *error)
 {
+  if (largeFile_) {
+    if (error) *error = QStringLiteral("File too large to save from this editor");
+    return false;
+  }
   if (path_.isEmpty()) {
     if (error) *error = QStringLiteral("No file is open");
     return false;
