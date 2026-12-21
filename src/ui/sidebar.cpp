@@ -1009,7 +1009,7 @@ Dock::Dock(QWidget *parent) : QWidget(parent)
   struct Item { QString view; QString icon; QString tip; };
   const QVector<Item> items{
       {QStringLiteral("tasks"), QStringLiteral("chat"), QStringLiteral("Tasks")},
-      {QStringLiteral("files"), QStringLiteral("files"), QStringLiteral("Project")},
+      {QStringLiteral("files"), QStringLiteral("files"), QStringLiteral("Project Tree")},
       {QStringLiteral("automations"), QStringLiteral("bolt"), QStringLiteral("Automations")},
   };
   for (const Item &item : items) {
@@ -1329,100 +1329,35 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   });
   filesLayout->addWidget(fileSearch_);
 
-  fileTree_ = new QTreeWidget(filesPanel_);
-  fileTree_->setHeaderHidden(true);
-  fileTree_->setColumnCount(2); // column 1: changed-file dot (explorer.js tree-dot)
-  fileTree_->setColumnWidth(1, 10);
-  fileTree_->setFrameShape(QFrame::NoFrame);
-  fileTree_->setIndentation(11);
-  // Middle-elide long names so both ends (and the extension) stay visible
-  // in the narrow sidebar; full path is in the item tooltip.
-  fileTree_->setItemDelegate(new ElideMiddleDelegate(fileTree_));
-  fileTree_->setIconSize(QSize(14, 14));
-  fileTree_->setFont(uiFont(11));
-  fileTree_->setUniformRowHeights(true);
-  fileTree_->setAnimated(true);
-  fileTree_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
-  QPalette treePalette = fileTree_->palette();
-  treePalette.setColor(QPalette::Base, Qt::transparent);
-  treePalette.setColor(QPalette::Text, theme().textSecondary);
-  treePalette.setColor(QPalette::Highlight, theme().fillTertiary);
-  treePalette.setColor(QPalette::HighlightedText, theme().textPrimary);
-  fileTree_->setPalette(treePalette);
-  const auto applyTreeStyle = [this] {
-    // rgba() not QColor::name(): theme hover/active colors carry alpha
-    // (e.g. white @10) and name() would make the selection opaque white.
-    const QColor sel = theme().bgActive;
-    const QColor hov = theme().bgHover;
-    const QColor selFg = theme().dark ? theme().accent : theme().primary;
-    fileTree_->setStyleSheet(
-        QStringLiteral("QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
-                       "QTreeWidget::item:hover { background: rgba(%1,%2,%3,%4); }"
-                       "QTreeWidget::item:selected { background: rgba(%5,%6,%7,%8); color: %9; }"
-                       "QTreeWidget::branch { background: transparent; }")
-            .arg(hov.red())
-            .arg(hov.green())
-            .arg(hov.blue())
-            .arg(hov.alpha())
-            .arg(sel.red())
-            .arg(sel.green())
-            .arg(sel.blue())
-            .arg(sel.alpha())
-            .arg(selFg.name()));
+  fileTree_ = new FileTree(filesPanel_);
+  fileTree_->onFileActivated = [this](const QString &path) {
+    emit fileOpenRequested(path);
   };
-  applyTreeStyle();
-  connect(&ThemeManager::instance(), &ThemeManager::changed, this, applyTreeStyle);
-  connect(fileTree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
-    if (item->data(0, Qt::UserRole + 2).toBool()) {
-      item->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder-open"), 13, theme().accent,
-                                        devicePixelRatioF())));
-    }
-    if (item->data(0, Qt::UserRole + 1).toBool()) return;
-    populateFiles(item, item->data(0, Qt::UserRole).toString());
-  });
-  connect(fileTree_, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) {
-    if (item->data(0, Qt::UserRole + 2).toBool()) {
-      item->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder"), 13, theme().accent,
-                                        devicePixelRatioF())));
-    }
-  });
-  connect(fileTree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
-    if (item->data(0, Qt::UserRole + 2).toBool()) return;
-    emit fileOpenRequested(item->data(0, Qt::UserRole).toString());
-  });
-  connect(fileTree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
-    if (item->data(0, Qt::UserRole + 2).toBool()) return;
-    emit fileOpenRequested(item->data(0, Qt::UserRole).toString());
-  });
-  connect(fileTree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
-    if (item->data(0, Qt::UserRole + 2).toBool()) return;
-    emit fileOpenRequested(item->data(0, Qt::UserRole).toString());
-  });
-  fileTree_->setContextMenuPolicy(Qt::CustomContextMenu);
-  connect(fileTree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &position) {
-    QTreeWidgetItem *item = fileTree_->itemAt(position);
-    if (!item) return;
-    const QString relative = item->data(0, Qt::UserRole).toString();
-    const bool isDir = item->data(0, Qt::UserRole + 2).toBool();
-    // explorer.js menu: open, reveal, rename, move to trash.
+  fileTree_->onFolderToggled = [this](const QString &path) {
+    Q_UNUSED(path);
+  };
+  fileTree_->onFolderExpand = [this](const QString &path, FileTree *tree, FileTreeRow *row) {
+    populateFiles(path, tree, row);
+  };
+  fileTree_->onContextMenu = [this](const QString &path, bool isDir, const QPoint &globalPos) {
     QMenu menu;
     QAction *open = menu.addAction(isDir ? QStringLiteral("Open folder") : QStringLiteral("Open file"));
     QAction *reveal = menu.addAction(QStringLiteral("Reveal in file manager"));
     menu.addSeparator();
     QAction *rename = menu.addAction(QStringLiteral("Rename\u2026"));
     QAction *remove = menu.addAction(QStringLiteral("Move to trash"));
-    QAction *chosen = menu.exec(fileTree_->viewport()->mapToGlobal(position));
+    QAction *chosen = menu.exec(globalPos);
     if (!chosen) return;
     if (chosen == open) {
-      if (isDir) emit fileOpenFolderRequested(relative);
-      else emit fileOpenRequested(relative);
+      if (isDir) emit fileOpenFolderRequested(path);
+      else emit fileOpenRequested(path);
       return;
     }
     const QString action = chosen == reveal ? QStringLiteral("reveal")
         : chosen == rename ? QStringLiteral("rename")
         : chosen == remove ? QStringLiteral("delete") : QString();
-    if (!action.isEmpty()) emit fileActionRequested(action, relative, isDir);
-  });
+    if (!action.isEmpty()) emit fileActionRequested(action, path, isDir);
+  };
   filesLayout->addWidget(fileTree_, 1);
 
   filesEmpty_ = new QWidget(filesPanel_);
@@ -1534,7 +1469,7 @@ void Sidebar::setWorkspace(const QString &path)
   if (searching && !path.isEmpty()) {
     fileSearchActive_ = false;
     filterFiles(fileSearch_->text());
-  } else if (changed || !fileTree_ || fileTree_->topLevelItemCount() == 0) {
+  } else if (changed || !fileTree_ || fileTree_->isEmpty()) {
     refreshFiles();
   }
 }
@@ -1816,16 +1751,9 @@ void Sidebar::refreshFiles()
   fileSearchActive_ = false;
   fileTree_->clear();
   if (workspace_.isEmpty() || !QFileInfo(workspace_).isDir()) return;
-  auto *root = new QTreeWidgetItem(fileTree_);
-  root->setText(0, QFileInfo(workspace_).fileName());
-  root->setToolTip(0, workspace_);
-  root->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder-open"), 13, theme().accent,
-                                    devicePixelRatioF())));
-  root->setData(0, Qt::UserRole, QString());
-  root->setData(0, Qt::UserRole + 1, false);
-  root->setData(0, Qt::UserRole + 2, true);
-  new QTreeWidgetItem(root); // placeholder so it is expandable
-  root->setExpanded(true);
+  auto *root = fileTree_->addFolder(nullptr, QFileInfo(workspace_).fileName(), QString(), true);
+  root->setIconColor(theme().accent);
+  root->setChecked(true);
 }
 
 // Workspace search: flat, matching relative paths while the field holds text.
@@ -1844,23 +1772,20 @@ void Sidebar::filterFiles(const QString &query)
   fileSearchActive_ = true;
   fileTree_->clear();
   const QStringList matches = WorkspaceService(workspace_).searchFiles(trimmed, 400);
+  std::vector<FileNode> entries;
   for (const QString &entry : matches) {
     const bool isDir = entry.endsWith(QLatin1Char('/'));
     const QString path = isDir ? entry.left(entry.size() - 1) : entry;
-    auto *item = new QTreeWidgetItem(fileTree_);
-    item->setText(0, path);
-    item->setToolTip(0, path);
-    item->setIcon(0, QIcon(iconPixmap(fileTypeIcon(path, isDir), 13,
-                                     isDir ? theme().accent : theme().textTertiary,
-                                     devicePixelRatioF())));
-    item->setData(0, Qt::UserRole, path);
-    item->setData(0, Qt::UserRole + 1, true);
-    item->setData(0, Qt::UserRole + 2, isDir);
+    FileNode n;
+    n.type = isDir ? FileNode::Type::Folder : FileNode::Type::File;
+    n.name = QFileInfo(path).fileName();
+    n.path = path;
+    n.loaded = true;
+    entries.push_back(n);
   }
+  fileTree_->setFlatEntries(entries);
   if (matches.isEmpty()) {
-    auto *empty = new QTreeWidgetItem(fileTree_);
-    empty->setText(0, QStringLiteral("No matching files"));
-    empty->setFlags(Qt::NoItemFlags);
+    // leave empty state implicit
   }
 }
 
@@ -1879,53 +1804,41 @@ QIcon treeDotIcon()
 }
 } // namespace
 
-void Sidebar::populateFiles(QTreeWidgetItem *item, const QString &relative)
+void Sidebar::populateFiles(const QString &relative, FileTree *tree, FileTreeRow *row)
 {
-  if (!item) return;
-  // takeChildren() transfers ownership to the caller — deleting the taken
-  // items is required, otherwise the placeholder (and, on re-populate, the
-  // previous subtree) leaks on every expansion. Found by LeakSanitizer.
-  for (QTreeWidgetItem *child : item->takeChildren()) delete child;
+  if (!tree || !row) return;
   const WorkspaceService workspace(workspace_);
   for (const QString &entry : workspace.tree(relative, 800)) {
     const bool isDir = entry.endsWith(QLatin1Char('/'));
     const QString path = isDir ? entry.left(entry.size() - 1) : entry;
-    auto *child = new QTreeWidgetItem(item);
-    child->setText(0, QFileInfo(path).fileName());
-    child->setToolTip(0, path);
-    child->setIcon(0, QIcon(iconPixmap(fileTypeIcon(path, isDir), 13,
-                                       isDir ? theme().accent : theme().textTertiary,
-                                       devicePixelRatioF())));
-    child->setData(0, Qt::UserRole, path);
-    child->setData(0, Qt::UserRole + 1, false);
-    child->setData(0, Qt::UserRole + 2, isDir);
-    if (changedFiles_.contains(path)) child->setIcon(1, treeDotIcon());
-    if (isDir) new QTreeWidgetItem(child); // placeholder
+    FileTreeRow *child = nullptr;
+    if (isDir) {
+      child = tree->addFolder(row, QFileInfo(path).fileName(), path, true,
+                              changedFiles_.contains(path));
+      child->setIconColor(theme().accent);
+    } else {
+      child = tree->addFile(row, QFileInfo(path).fileName(), path);
+      child->setIconColor(theme().textTertiary);
+      if (changedFiles_.contains(path)) child->setChanged(true);
+    }
+    if (child) {
+      connect(child, &QAbstractButton::clicked, this, [this, path, isDir] {
+        if (isDir) emit fileOpenFolderRequested(path);
+        else emit fileOpenRequested(path);
+      });
+    }
   }
-  item->setData(0, Qt::UserRole + 1, true);
 }
 
 // explorer.js setActive: highlight the file open in the editor tab.
 void Sidebar::setActiveFile(const QString &relativePath)
 {
   if (!fileTree_) return;
-  QTreeWidgetItem *found = nullptr;
-  const std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
-    if (found || !item) return;
-    if (!relativePath.isEmpty() && item->data(0, Qt::UserRole).toString() == relativePath
-        && !item->data(0, Qt::UserRole + 2).toBool()) {
-      found = item;
-      return;
-    }
-    for (int i = 0; i < item->childCount(); ++i) walk(item->child(i));
-  };
-  for (int i = 0; i < fileTree_->topLevelItemCount(); ++i) walk(fileTree_->topLevelItem(i));
-  if (found) {
-    fileTree_->setCurrentItem(found);
-    fileTree_->scrollToItem(found);
-  } else if (relativePath.isEmpty()) {
-    fileTree_->setCurrentItem(nullptr);
+  if (relativePath.isEmpty()) {
+    fileTree_->select(QString());
+    return;
   }
+  fileTree_->select(relativePath);
 }
 
 // explorer.js setChanged: dot files the agent modified in the tree.
@@ -1933,13 +1846,11 @@ void Sidebar::setChangedFiles(const QStringList &relativePaths)
 {
   changedFiles_ = QSet<QString>(relativePaths.begin(), relativePaths.end());
   if (!fileTree_) return;
-  const std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
-    if (!item) return;
-    const QString path = item->data(0, Qt::UserRole).toString();
-    item->setIcon(1, changedFiles_.contains(path) ? treeDotIcon() : QIcon());
-    for (int i = 0; i < item->childCount(); ++i) walk(item->child(i));
-  };
-  for (int i = 0; i < fileTree_->topLevelItemCount(); ++i) walk(fileTree_->topLevelItem(i));
+  for (auto it = fileTree_->rows().constBegin(); it != fileTree_->rows().constEnd(); ++it) {
+    FileTreeRow *r = it.value();
+    if (!r) continue;
+    r->setChanged(changedFiles_.contains(it.key()));
+  }
 }
 
 void Sidebar::setProfilePhoto(const QPixmap &pixmap)
