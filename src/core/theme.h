@@ -74,6 +74,8 @@ struct Theme {
   static Theme quantumDark();
   static Theme acidLight();
   static Theme acidDark();
+  static Theme charcoalLight();
+  static Theme charcoalDark();
   static Theme byName(const QString &name);
   static QStringList names();
 
