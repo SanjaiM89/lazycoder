@@ -50,6 +50,15 @@ void ModelCatalog::setDetectedModels(const QString &provider, const QStringList 
   notifyChanged();
 }
 
+void ModelCatalog::setDetectedNote(const QString &provider, const QString &note)
+{
+  if (note.isEmpty())
+    data_.detectedNotes.remove(provider);
+  else
+    data_.detectedNotes.insert(provider, note);
+  notifyChanged();
+}
+
 void ModelCatalog::addEndpointModels(const QStringList &models)
 {
   for (const QString &model : models) {

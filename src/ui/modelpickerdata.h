@@ -20,6 +20,9 @@ struct ModelPickerData {
   QStringList endpointModels;
   bool hasClaudeKey = false;
   QHash<QString, QStringList> detectedModels;
+  // Why a detected provider's list is empty (CLI missing, signed out, ...),
+  // shown in place of a blank group. Empty when models are available.
+  QHash<QString, QString> detectedNotes;
   QHash<QString, QStringList> providerEfforts;
   QHash<QString, QStringList> endpointEfforts;
   bool effortsCatalogLoaded = false;

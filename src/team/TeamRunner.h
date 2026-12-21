@@ -1,0 +1,185 @@
+#pragma once
+#include <QHash>
+#include <QObject>
+#include <QStringList>
+#include <functional>
+
+#include "TeamProjects.h"
+#include "agent/agentloop.h"
+#include "core/settings.h"
+
+namespace lazycoder {
+class ConversationStore;
+class McpManager;
+class ModelCatalog;
+struct ModelPickerData;
+} // namespace lazycoder
+
+// Which engine/model a role runs on, resolved from its picker choice.
+struct TeamRoleEngine {
+    QString engine; // local | claude | opencode | antigravity
+    QString model;
+};
+
+// Map a saved role model (bare id or house display name) to an engine using
+// the shared catalog snapshot (free OpenCode ids, detected Antigravity ids,
+// Claude presets). Pure: unit-testable without any loop.
+TeamRoleEngine resolveTeamRoleEngine(const Role& role, const lazycoder::ModelPickerData& catalog);
+
+// Parse the lead's plan reply into tickets. Expected lines:
+//   TICKET: <title> | OWNER: <role name> | CHECK: <command>
+// Falls back to tagging the title only; empty when no TICKET: lines exist.
+QVector<Ticket> parsePlanTickets(const QString& reply, const QVector<Role>& roles);
+
+// Keyword-overlap score of a user instruction against a ticket (title and
+// goal weigh most). Used to hand a request to the role working on it.
+int teamTicketMatchScore(const QString& message, const Ticket& ticket);
+
+// Senior review verdict: explicit rejection markers lose, APPROVE wins,
+// anything else with text approves, empty reply does not.
+bool teamSeniorApproves(const QString& reply);
+
+// Executes team projects: one code-controlled schedule (lead plans, juniors
+// work tickets sequentially, senior reviews) driving one AgentLoop per role
+// with a settings clone carrying that role's engine/model/system prompt.
+// Role sessions live in the shared ConversationStore, so they also appear
+// as ordinary chats in the sidebar under the project folder.
+class TeamRunner : public QObject {
+    Q_OBJECT
+public:
+    TeamRunner(lazycoder::ConversationStore* store, lazycoder::AppSettings* liveSettings,
+               lazycoder::ModelCatalog* catalog, QObject* parent = nullptr);
+
+    void setEndpointApiKey(std::function<QString()> fn) { endpointApiKey_ = std::move(fn); }
+    void setContextLimit(std::function<int(const QString&)> fn) { contextLimit_ = std::move(fn); }
+    void setMcpManager(lazycoder::McpManager* manager);
+    void setPreviewHandler(std::function<lazycoder::ToolResult(const QString&, const QJsonObject&)> fn)
+    {
+        previewHandler_ = std::move(fn);
+    }
+
+    // (Re)register roles from the editor; creates per-role runtime state.
+    void syncRoles(const QVector<Role>& roles);
+    QVector<Role> roles() const;
+    const Role* roleById(const QString& id) const;
+
+    QVector<TeamProject> projects() const { return projects_; }
+    const TeamProject& project() const { return project_; }
+    bool hasProject() const { return hasProject_; }
+    const QVector<Ticket>& tickets() const { return project_.tickets; }
+    int stage() const { return stage_; } // mirrors TeamProject::stage
+    bool paused() const { return paused_; }
+
+    // Create + persist a workspace (name/folder/prompt), open a chat session
+    // per role, and start the lead's planning turn. Returns false with
+    // `error` set when the folder/name are unusable.
+    bool createProject(const QString& name, const QString& folder, const QString& prompt, QString* error);
+    // Load a saved project (sessions re-bound, missing ones recreated).
+    // A project left Running (app closed / switched away mid-work) resumes
+    // automatically; Planned projects wait for approval as before.
+    bool openProject(const QString& projectId);
+    // Startup: resume the first persisted Running project in the background.
+    void resumeRunningProjects();
+
+    bool planning() const { return phase_ == Phase::LeadPlan; }
+    // (Re)run the lead's planning turn for the open project. Used at create
+    // time and to recover a project that was closed mid-plan.
+    void makePlan();
+    void approveAndStart(); // Planned -> Running: kick the executor.
+    void setPaused(bool paused);
+    void interruptRole(const QString& roleId);
+    void reassignTicket(const QString& ticketId, const QString& roleId);
+
+    // Board prompt bar: route to the matching ticket's owner, or queue a
+    // new ticket for the best-matching junior and start it when running.
+    void submitProjectPrompt(const QString& text);
+
+    // Role chat: status questions are answered from board state in code;
+    // instructions matching another role's ticket are handed to that role
+    // (and noted there + on the ticket); anything else goes to this role.
+    // Returns the routing reply line shown in the clicked chat.
+    QString submitToRole(const QString& roleId, const QString& text, const QString& mode = QString());
+
+    bool roleRunning(const QString& roleId) const;
+    QString roleActivity(const QString& roleId) const;
+    QString roleSessionId(const QString& roleId) const;
+    QString transcriptFor(const QString& roleId) const;
+
+    // Live-view accessors for the role chat page (ThreadView wiring).
+    lazycoder::AgentLoop* loopFor(const QString& roleId);
+    const lazycoder::Session* roleSession(const QString& roleId) const;
+    QStringList extraLog(const QString& roleId) const;
+    QString streamingText(const QString& roleId) const;
+    QString currentRequestId(const QString& roleId) const;
+    lazycoder::AppSettings* liveSettings() const { return live_; }
+
+signals:
+    void boardChanged();
+    void chatChanged(const QString& roleId);
+    void notifyUser(const QString& text);
+    void projectSaved();
+
+private:
+    struct RoleAgent {
+        Role role;
+        lazycoder::AppSettings settings; // clone, refreshed per turn
+        lazycoder::AgentLoop* loop = nullptr;
+        QString sessionId;
+        QString activity = QStringLiteral("Idle");
+        QStringList extraLog;     // routing/status lines not in the store
+        QStringList pendingNotes; // user instructions awaiting delivery
+        QString streaming;        // live assistant tail for the chat view
+        QString currentRequestId;
+        int changesBeforeTurn = 0;
+    };
+    enum class Phase { None, LeadPlan, OwnerWork, SeniorReview, DirectChat };
+
+    lazycoder::AgentLoop* ensureLoop(const QString& roleId);
+    RoleAgent* agent(const QString& roleId);
+    const RoleAgent* agent(const QString& roleId) const;
+    void applyRoleSettings(RoleAgent& agent);
+    lazycoder::ModelConfig modelConfigFor(const RoleAgent& agent) const;
+    QString sessionModeFor(const Role& role) const;
+    QString ensureRoleSession(RoleAgent& agent);
+    bool startTurn(const QString& roleId, const QString& content, const QString& mode, Phase phase);
+    void drainNotes(RoleAgent& agent, QString* prefix);
+    void kickContinue();
+    void runOwnerTurn(int index);
+    void runSeniorTurn(int index);
+    void fallbackPlan();
+    int nextWaitingIndex() const;
+    int ticketIndex(const QString& ticketId) const;
+    // Ticket owner role id, falling back to matching the owner display name
+    // (covers a role deleted and re-created with the same name).
+    QString effectiveRoleId(const Ticket& ticket) const;
+    QString lastAssistantText(const QString& sessionId) const;
+    QString collectDiff(const QString& sessionId, int changesBefore) const;
+    QString composeStatusReport() const;
+    int bestTicketForMessage(const QString& text) const;
+    void deliverNote(const QString& targetRoleId, const QString& text, const QString& fromRoleName);
+    void finishPhase(const QString& roleId, bool ok, bool aborted, const QString& error);
+    void persist();
+    void setTicketActivity(int index, const QString& text);
+
+    lazycoder::ConversationStore* store_ = nullptr;
+    lazycoder::AppSettings* live_ = nullptr;
+    lazycoder::ModelCatalog* catalog_ = nullptr;
+    lazycoder::McpManager* mcp_ = nullptr;
+    std::function<QString()> endpointApiKey_;
+    std::function<int(const QString&)> contextLimit_;
+    std::function<lazycoder::ToolResult(const QString&, const QJsonObject&)> previewHandler_;
+
+    QHash<QString, RoleAgent> agents_;
+    QStringList roleOrder_;
+    QVector<TeamProject> projects_;
+    TeamProject project_;
+    bool hasProject_ = false;
+    int stage_ = 0; // 0 planned, 1 running, 2 paused (mirrors paused_), 3 finished
+    bool paused_ = false;
+    int seniorRetries_ = 0;
+    int planRetries_ = 0;
+    Phase phase_ = Phase::None;
+    QString phaseRoleId_;
+    QString activeTicketId_;
+    bool interruptRequested_ = false;
+};
