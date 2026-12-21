@@ -120,7 +120,11 @@ void GlassButton::paintEvent(QPaintEvent *)
     fill = t.danger;
     fill.setAlphaF(0.16 + 0.10 * hover_ + 0.10 * press);
   } else {
-    fill = dark ? QColor(255, 255, 255) : QColor(0, 0, 0);
+    // Hover/press fill: charcoal hoverTint when the theme defines one
+    // (charcoal: subtle lift, not solid white); else white/black as before.
+    const QColor base = t.hoverTint.isValid() ? t.hoverTint
+                                             : (dark ? QColor(255, 255, 255) : QColor(0, 0, 0));
+    fill = base;
     fill.setAlphaF(dark ? 0.14 + 0.08 * hover_ + 0.08 * press
                         : 0.06 + 0.05 * hover_ + 0.06 * press);
   }
@@ -129,10 +133,16 @@ void GlassButton::paintEvent(QPaintEvent *)
   p.drawRoundedRect(r, radius, radius);
 
   // glass rim
+  const QColor rimBase = themeGlassRim(t);
+  auto rimAlpha = [&rimBase](int a) {
+    QColor c = rimBase;
+    c.setAlpha(a);
+    return c;
+  };
   QLinearGradient rim(r.topLeft(), r.bottomRight());
-  rim.setColorAt(0.0, QColor(255, 255, 255, dark ? 90 : 220));
-  rim.setColorAt(0.5, QColor(255, 255, 255, dark ? 18 : 50));
-  rim.setColorAt(1.0, QColor(255, 255, 255, dark ? 60 : 170));
+  rim.setColorAt(0.0, rimAlpha(dark ? 90 : 220));
+  rim.setColorAt(0.5, rimAlpha(dark ? 18 : 50));
+  rim.setColorAt(1.0, rimAlpha(dark ? 60 : 170));
   p.setBrush(Qt::NoBrush);
   p.setPen(QPen(QBrush(rim), 1.0));
   p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
