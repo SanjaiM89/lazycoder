@@ -306,6 +306,12 @@ public:
     setToolTip(text);
   }
 
+  void setActive(bool active)
+  {
+    active_ = active;
+    update();
+  }
+
 protected:
   void paintEvent(QPaintEvent *) override
   {
@@ -313,15 +319,17 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     const bool hot = underMouse() || isDown();
-    if (hot) {
+    const bool selected = active_;
+    if (hot || selected) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.dark ? t.fillSecondary : t.bgActive);
+      painter.setBrush(hot ? (t.dark ? t.fillSecondary : t.bgActive)
+                          : t.alpha(t.accent, t.dark ? 0.18 : 0.12));
       painter.drawRoundedRect(rect(), 6, 6);
     }
     paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),
-              hot ? t.textSecondary : t.textTertiary);
+              hot ? t.textSecondary : (selected ? t.textPrimary : t.textTertiary));
     paintText(painter, QRectF(24, 0, width() - 80, height()), text_, uiFont(12.5),
-              hot ? t.textPrimary : t.textSecondary);
+              hot ? t.textPrimary : (selected ? t.textPrimary : t.textSecondary));
     if (!trailing_.isEmpty()) {
       paintText(painter, QRectF(width() - 62, 0, 54, height()), trailing_, uiFont(10), t.textMuted,
                 Qt::AlignVCenter | Qt::AlignRight);
@@ -332,6 +340,7 @@ private:
   QString icon_;
   QString text_;
   QString trailing_;
+  bool active_ = false;
 };
 
 class WorkspaceRow : public QAbstractButton {
@@ -1114,13 +1123,18 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   // .sidebar-head { padding: 11px 10px 8px; gap: 7px; }
   headLayout->setContentsMargins(10, 11, 10, 8);
   headLayout->setSpacing(7);
+  auto *teamMode = new NavRow(QStringLiteral("user"), QStringLiteral("Team Mode"),
+                             QString(), head);
+  teamMode_ = teamMode;
   auto *newTask = new NavRow(QStringLiteral("plus"), QStringLiteral("New Task"),
                              QString(), head);
   auto *automations = new NavRow(QStringLiteral("bolt"), QStringLiteral("Automations"), {}, head);
   auto *search = new NavRow(QStringLiteral("search"), QStringLiteral("Search"), QStringLiteral("Ctrl K"), head);
+  connect(teamMode, &QAbstractButton::clicked, this, &Sidebar::teamRequested);
   connect(newTask, &QAbstractButton::clicked, this, &Sidebar::newTaskRequested);
   connect(automations, &QAbstractButton::clicked, this, &Sidebar::automationsRequested);
   connect(search, &QAbstractButton::clicked, this, &Sidebar::searchRequested);
+  headLayout->addWidget(teamMode);
   headLayout->addWidget(newTask);
   headLayout->addWidget(automations);
   headLayout->addWidget(search);
@@ -1721,6 +1735,12 @@ void Sidebar::rebuildTasks()
 QString Sidebar::taskQuery() const
 {
   return taskSearch_ ? taskSearch_->text().trimmed().toLower() : QString();
+}
+
+void Sidebar::setTeamModeActive(bool active)
+{
+  if (auto *row = dynamic_cast<NavRow *>(teamMode_))
+    row->setActive(active);
 }
 
 void Sidebar::setActiveTask(const QString &id)
