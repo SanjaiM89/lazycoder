@@ -135,7 +135,8 @@ private slots:
     QVERIFY(search);
     search->setText(QStringLiteral("needle"));
     QTest::qWait(300); // 160ms debounce + walk
-    auto *tree = sidebar.findChild<FileTree *>();
+    FileTree *tree = nullptr;
+    for (QWidget *w : sidebar.findChildren<QWidget *>()) if (auto *t = dynamic_cast<FileTree *>(w)) { tree = t; break; }
     QVERIFY(tree);
     QCOMPARE(tree->rows().size(), 1);
     bool foundNeedle = false;
