@@ -1,5 +1,6 @@
 #include "TeamPage.h"
 
+#include <QGridLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -7,6 +8,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QStringList>
 #include <QVBoxLayout>
 
 namespace {
@@ -25,19 +27,6 @@ QPushButton* makeButton(const QString& text, bool primary = false) {
     return b;
 }
 
-QFrame* makeRoleCard(const QString& role, const QString& model, const QString& job) {
-    auto* card = new QFrame;
-    card->setObjectName("panel");
-    auto* v = new QVBoxLayout(card);
-    v->setContentsMargins(14, 12, 14, 12);
-    v->setSpacing(4);
-    v->addWidget(makeLabel(role, QStringLiteral("strong")));
-    v->addWidget(makeLabel(model));
-    v->addWidget(makeLabel(job, QStringLiteral("muted")));
-    v->addStretch();
-    return card;
-}
-
 const char* kStyle = R"(
 #teamPage { background: #181818; }
 #teamPage QLabel { color: #ececec; background: transparent; }
@@ -53,11 +42,18 @@ const char* kStyle = R"(
 #teamPage QPushButton#primary { background: #ececec; color: #181818; border: none; font-weight: 600; }
 #teamPage QPushButton#primary:hover { background: #ffffff; }
 #teamPage QScrollArea, #teamPage QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+#teamPage QLineEdit, #teamPage QComboBox { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 8px; padding: 8px 10px; }
+#teamPage QLineEdit:focus, #teamPage QComboBox:focus { border-color: #7c8cff; }
+#teamPage QComboBox QAbstractItemView { background: #222222; color: #ececec; selection-background-color: #333333; }
+#teamPage QLabel#error { color: #f87171; }
+#teamPage QPushButton#modelField { text-align: left; }
 )";
 
 } // namespace
 
-TeamPage::TeamPage(QWidget* parent) : QWidget(parent) {
+TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
+                       std::function<void()> pickerOpened)
+    : QWidget(parent), onPickerOpened(pickerOpened), catalog_(catalog) {
     setObjectName("teamPage");
     setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(QString::fromUtf8(kStyle));
@@ -65,6 +61,30 @@ TeamPage::TeamPage(QWidget* parent) : QWidget(parent) {
     stack_ = new QStackedWidget;
     stack_->addWidget(buildSetup());
     stack_->addWidget(buildBoard());
+
+    editor_ = new RoleEditorPage(nullptr, catalog_, pickerOpened);
+    stack_->addWidget(editor_);   // index 2
+
+    editor_->onCancel = [this] { stack_->setCurrentIndex(0); };
+    editor_->onSave = [this](const Role& role) {
+        bool found = false;
+        for (Role& r : roles_)
+            if (r.id == role.id) { r = role; found = true; }
+        if (!found) roles_.append(role);
+        RoleStore::save(roles_);
+        rebuildRoles();
+        stack_->setCurrentIndex(0);
+    };
+    editor_->onDelete = [this](const QString& id) {
+        for (int i = roles_.size() - 1; i >= 0; --i)
+            if (roles_[i].id == id) roles_.removeAt(i);
+        RoleStore::save(roles_);
+        rebuildRoles();
+        stack_->setCurrentIndex(0);
+    };
+
+    roles_ = RoleStore::load();
+    rebuildRoles();
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(24, 20, 24, 20);
@@ -89,18 +109,22 @@ QWidget* TeamPage::buildSetup() {
     input->setFixedHeight(120);
     v->addWidget(input);
 
-    auto* roles = new QHBoxLayout;
-    roles->setSpacing(10);
-    roles->addWidget(makeRoleCard(QStringLiteral("Tech lead"), QStringLiteral("Claude Opus 5.5"), QStringLiteral("Plans and does final check")), 1);
-    roles->addWidget(makeRoleCard(QStringLiteral("Senior"), QStringLiteral("Claude Sonnet 5.5"), QStringLiteral("Reviews and unblocks")), 1);
-    roles->addWidget(makeRoleCard(QStringLiteral("Juniors x 2"), QStringLiteral("Solar Mini 4.5"), QStringLiteral("Build small tickets")), 1);
-    v->addLayout(roles);
+    roleGrid_ = new QGridLayout;
+    roleGrid_->setSpacing(10);
+    v->addLayout(roleGrid_);
+    setupError_ = makeLabel(QString(), QStringLiteral("error"));
+    setupError_->hide();
+    v->addWidget(setupError_);
 
     auto* make = makeButton(QStringLiteral("Make plan"), true);
     v->addWidget(make, 0, Qt::AlignRight);
     v->addStretch();
 
     QObject::connect(make, &QPushButton::clicked, this, [this, input] {
+        const QString problem = teamProblem(roles_);
+        setupError_->setText(problem);
+        setupError_->setVisible(!problem.isEmpty());
+        if (!problem.isEmpty()) return;
         if (input->toPlainText().trimmed().isEmpty()) {
             input->setFocus();
             return;
@@ -117,7 +141,11 @@ QWidget* TeamPage::buildSetup() {
     h->addStretch(1);
     h->addWidget(inner, 8);
     h->addStretch(1);
-    return page;
+
+    auto* area = new QScrollArea;
+    area->setWidgetResizable(true);
+    area->setWidget(page);
+    return area;
 }
 
 QWidget* TeamPage::buildBoard() {
@@ -211,19 +239,62 @@ QWidget* TeamPage::buildBoard() {
     QObject::connect(close, &QPushButton::clicked, this, [this] { detail_->hide(); });
     QObject::connect(escalate, &QPushButton::clicked, this, [this] {
         if (selected_ < 0 || selected_ >= tickets_.size()) return;
-        tickets_[selected_].owner = QStringLiteral("Senior - Claude Sonnet 5.5");
+        tickets_[selected_].owner = seniorOwner_;
         refresh();
         showDetail(selected_);
     });
     return page;
 }
 
+void TeamPage::rebuildRoles() {
+    while (QLayoutItem* item = roleGrid_->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+    for (int c = 0; c < 3; ++c) roleGrid_->setColumnStretch(c, 1);
+
+    int n = 0;
+    for (const Role& role : roles_) {
+        auto* card = new RoleCard(role, false);
+        QObject::connect(card, &QAbstractButton::clicked, this,
+                         [this, role] { openEditor(role, false); });
+        roleGrid_->addWidget(card, n / 3, n % 3);
+        ++n;
+    }
+    auto* add = new RoleCard(Role(), true);
+    QObject::connect(add, &QAbstractButton::clicked, this, [this] {
+        openEditor(makeRole(QString(), RoleKind::Junior, QString()), true);
+    });
+    roleGrid_->addWidget(add, n / 3, n % 3);
+    setupError_->hide();
+}
+
+void TeamPage::openEditor(const Role& role, bool isNew) {
+    editor_->edit(role, isNew);
+    stack_->setCurrentIndex(2);
+}
+
 void TeamPage::loadSampleTickets() {
+    QStringList juniors;
+    QString lead, senior;
+    for (const Role& r : roles_) {
+        const QString owner = r.name + QStringLiteral(" - ") + r.modelLabel;
+        if (r.kind == RoleKind::Junior) juniors << owner;
+        else if (r.kind == RoleKind::Lead) lead = owner;
+        else if (senior.isEmpty()) senior = owner;
+    }
+    seniorOwner_ = senior.isEmpty() ? lead : senior;
+    const QString a = juniors.value(0);
+    const QString b = juniors.size() > 1 ? juniors.at(1) : a;
+
     tickets_ = {
-        {QStringLiteral("T1"), QStringLiteral("Create user model"), QStringLiteral("Junior A - Solar Mini 4.5"), QStringLiteral("Waiting to start"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-        {QStringLiteral("T2"), QStringLiteral("Add login endpoint"), QStringLiteral("Junior B - Solar Mini 4.5"), QStringLiteral("Waiting for T1"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-        {QStringLiteral("T3"), QStringLiteral("Session security"), QStringLiteral("Senior - Claude Sonnet 5.5"), QStringLiteral("Waiting for T2"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
-        {QStringLiteral("T4"), QStringLiteral("Write login tests"), QStringLiteral("Junior A - Solar Mini 4.5"), QStringLiteral("Waiting for T3"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
+        {QStringLiteral("T1"), QStringLiteral("Create user model"), a, QStringLiteral("Waiting to start"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
+        {QStringLiteral("T2"), QStringLiteral("Add login endpoint"), b, QStringLiteral("Waiting for T1"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
+        {QStringLiteral("T3"), QStringLiteral("Session security"), seniorOwner_, QStringLiteral("Waiting for T2"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
+        {QStringLiteral("T4"), QStringLiteral("Write login tests"), a, QStringLiteral("Waiting for T3"), QStringLiteral("No changes yet"), TicketStatus::Waiting},
     };
 }
 
