@@ -48,6 +48,21 @@ QString stateLabel(const AgentSnapshot &agent)
            seconds > 0 ? QStringLiteral(" · %1s").arg(seconds) : QString());
 }
 
+AgentState agentStateFromName(const QString &name)
+{
+  if (name == QStringLiteral("running")) return AgentState::Running;
+  if (name == QStringLiteral("queued")) return AgentState::Queued;
+  if (name == QStringLiteral("waiting") || name == QStringLiteral("waiting-permission")) {
+    return AgentState::WaitingPermission;
+  }
+  if (name == QStringLiteral("failed")) return AgentState::Failed;
+  if (name == QStringLiteral("cancelled") || name == QStringLiteral("interrupted")) {
+    return AgentState::Cancelled;
+  }
+  if (name == QStringLiteral("timed-out")) return AgentState::TimedOut;
+  return AgentState::Completed;
+}
+
 } // namespace
 
 SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
@@ -142,7 +157,11 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
     if (!sessionId.isEmpty()) emit openAgentRequested(sessionId);
   });
   connect(cancel_, &QPushButton::clicked, this, [this] {
-    if (manager_) manager_->cancel(selectedAgentId());
+    if (selectedKind() == QStringLiteral("task")) {
+      emit cancelTaskChildRequested(selectedSessionId());
+    } else if (manager_) {
+      manager_->cancel(selectedAgentId());
+    }
     scheduleRefresh();
   });
   connect(merge_, &QPushButton::clicked, this, [this] {
@@ -177,10 +196,16 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
     scheduleRefresh();
   });
   connect(cancelAll_, &QPushButton::clicked, this, [this] {
-    if (!manager_) return;
-    const SwarmSnapshot snapshot = manager_->snapshot(swarmId_);
-    for (const AgentSnapshot &agent : snapshot.agents) {
-      if (!agentStateIsTerminal(agent.state)) manager_->cancel(agent.id);
+    if (manager_) {
+      const SwarmSnapshot snapshot = manager_->snapshot(swarmId_);
+      for (const AgentSnapshot &agent : snapshot.agents) {
+        if (!agentStateIsTerminal(agent.state)) manager_->cancel(agent.id);
+      }
+    }
+    if (taskProvider_) {
+      for (const TaskChildRow &row : taskProvider_()) {
+        if (row.active) emit cancelTaskChildRequested(row.sessionId);
+      }
     }
     scheduleRefresh();
   });
@@ -226,6 +251,12 @@ void SwarmPanel::setSwarmId(const QString &swarmId)
   refresh();
 }
 
+void SwarmPanel::setTaskChildrenProvider(std::function<QVector<TaskChildRow>()> provider)
+{
+  taskProvider_ = std::move(provider);
+  refresh();
+}
+
 void SwarmPanel::scheduleRefresh()
 {
   if (!refreshTimer_->isActive()) refreshTimer_->start();
@@ -257,8 +288,9 @@ void SwarmPanel::updateHeader(const SwarmSnapshot &snapshot)
 
 void SwarmPanel::refresh()
 {
-  if (!manager_) {
-    lastSnapshotSignature_.clear();
+  const SwarmSnapshot snapshot = manager_ ? manager_->snapshot(swarmId_) : SwarmSnapshot{};
+  const QVector<TaskChildRow> tasks = taskProvider_ ? taskProvider_() : QVector<TaskChildRow>{};
+  if (!manager_ && tasks.isEmpty() && lastSnapshotSignature_.isEmpty()) {
     model_->clear();
     model_->setHorizontalHeaderLabels({QStringLiteral("Worker"), QStringLiteral("State"),
                                        QStringLiteral("Tokens"), QStringLiteral("Doing")});
@@ -266,31 +298,51 @@ void SwarmPanel::refresh()
     updateActions();
     return;
   }
-  const SwarmSnapshot snapshot = manager_->snapshot(swarmId_);
   updateHeader(snapshot);
+  if (!tasks.isEmpty()) {
+    int running = 0;
+    for (const TaskChildRow &row : tasks) {
+      if (row.active) ++running;
+    }
+    stats_->setText(stats_->text()
+                    + QStringLiteral(" · %1 task child%2 (%3 running)")
+                          .arg(tasks.size())
+                          .arg(tasks.size() == 1 ? QString() : QStringLiteral("ren"))
+                          .arg(running));
+  }
   const Theme &theme = ThemeManager::instance().theme();
-  QString sig = theme.name + QLatin1Char('|') + QString::number(snapshot.agents.size());
+  QString sig = theme.name + QLatin1Char('|') + QString::number(snapshot.agents.size())
+      + QLatin1Char('#') + QString::number(tasks.size());
   for (const AgentSnapshot &agent : snapshot.agents) {
     sig += QLatin1Char('|') + agent.id + QLatin1Char(',') + agent.label + QLatin1Char(',')
         + agent.role + QLatin1Char(',') + QString::number(int(agent.state)) + QLatin1Char(',')
         + QString::number(agent.usage.total()) + QLatin1Char(',') + agent.currentAction
         + QLatin1Char(',') + agent.sessionId + QLatin1Char(',') + (agent.isolated ? QLatin1Char('1') : QLatin1Char('0'));
   }
-  if (sig == lastSnapshotSignature_) return;
+  for (const TaskChildRow &row : tasks) {
+    sig += QLatin1Char('|') + row.sessionId + QLatin1Char(',') + row.label + QLatin1Char(',')
+        + row.role + QLatin1Char(',') + row.state + QLatin1Char(',') + QString::number(row.tokens)
+        + QLatin1Char(',') + row.currentAction + QLatin1Char(',') + QString::number(row.elapsedMs)
+        + QLatin1Char(',') + (row.active ? QLatin1Char('1') : QLatin1Char('0'));
+  }
+  if (sig == lastSnapshotSignature_) {
+    updateActions();
+    return;
+  }
   lastSnapshotSignature_ = sig;
   const QString selected = selectedAgentId();
   model_->clear();
   model_->setHorizontalHeaderLabels({QStringLiteral("Worker"), QStringLiteral("State"),
                                      QStringLiteral("Tokens"), QStringLiteral("Doing")});
   int selectRow = -1;
-  for (int row = 0; row < snapshot.agents.size(); ++row) {
-    const AgentSnapshot &agent = snapshot.agents.at(row);
+  for (const AgentSnapshot &agent : snapshot.agents) {
     auto *worker = new QStandardItem(
         QStringLiteral("%1 [%2]").arg(agent.label.isEmpty() ? agent.id : agent.label, agent.role));
     worker->setData(agent.id, Qt::UserRole);
     worker->setData(agent.sessionId, Qt::UserRole + 1);
     worker->setData(int(agent.state), Qt::UserRole + 2);
     worker->setData(agent.isolated, Qt::UserRole + 3);
+    worker->setData(QStringLiteral("swarm"), Qt::UserRole + 4);
     worker->setToolTip(QStringLiteral("%1 · %2 · depth %3").arg(agent.id, agent.sessionId).arg(agent.depth));
     auto *state = new QStandardItem(stateLabel(agent));
     state->setForeground(stateColor(agent.state, theme));
@@ -299,7 +351,35 @@ void SwarmPanel::refresh()
     auto *doing = new QStandardItem(agent.currentAction);
     doing->setToolTip(agent.currentAction);
     model_->appendRow({worker, state, tokens, doing});
-    if (!selected.isEmpty() && agent.id == selected) selectRow = row;
+    if (!selected.isEmpty() && agent.id == selected) selectRow = model_->rowCount() - 1;
+  }
+  for (const TaskChildRow &row : tasks) {
+    const AgentState state = agentStateFromName(row.state);
+    AgentSnapshot visual;
+    visual.state = state;
+    visual.elapsedMs = row.elapsedMs;
+    auto *worker = new QStandardItem(
+        QStringLiteral("%1 [%2]").arg(row.label.isEmpty() ? row.sessionId : row.label, row.role));
+    worker->setData(row.sessionId, Qt::UserRole);
+    worker->setData(row.sessionId, Qt::UserRole + 1);
+    worker->setData(int(state), Qt::UserRole + 2);
+    worker->setData(false, Qt::UserRole + 3);
+    worker->setData(QStringLiteral("task"), Qt::UserRole + 4);
+    worker->setToolTip(QStringLiteral("%1 · %2").arg(row.sessionId, row.role));
+    auto *stateItem = new QStandardItem(
+        row.state.isEmpty() ? stateLabel(visual)
+                            : QStringLiteral("%1 %2%3")
+                                  .arg(row.active ? QStringLiteral("●") : QStringLiteral("○"), row.state,
+                                       row.elapsedMs > 0
+                                           ? QStringLiteral(" · %1s").arg(row.elapsedMs / 1000)
+                                           : QString()));
+    stateItem->setForeground(stateColor(state, theme));
+    auto *tokens = new QStandardItem(shortTokens(row.tokens));
+    tokens->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    auto *doing = new QStandardItem(row.currentAction);
+    doing->setToolTip(row.currentAction);
+    model_->appendRow({worker, stateItem, tokens, doing});
+    if (!selected.isEmpty() && row.sessionId == selected) selectRow = model_->rowCount() - 1;
   }
   if (selectRow >= 0) {
     const QModelIndex index = model_->index(selectRow, 0);
@@ -326,6 +406,14 @@ QString SwarmPanel::selectedSessionId() const
   return item ? item->data(Qt::UserRole + 1).toString() : QString();
 }
 
+QString SwarmPanel::selectedKind() const
+{
+  const QModelIndexList rows = tree_->selectionModel()->selectedRows();
+  if (rows.isEmpty()) return QString();
+  QStandardItem *item = model_->item(rows.first().row(), 0);
+  return item ? item->data(Qt::UserRole + 4).toString() : QString();
+}
+
 void SwarmPanel::updateActions()
 {
   const QModelIndexList rows = tree_->selectionModel()->selectedRows();
@@ -340,7 +428,7 @@ void SwarmPanel::updateActions()
   cancel_->setEnabled(selected && !terminal);
   merge_->setEnabled(terminal && isolated);
   discard_->setEnabled(terminal && isolated);
-  cancelAll_->setEnabled(manager_ != nullptr);
+  cancelAll_->setEnabled(manager_ != nullptr || taskProvider_ != nullptr);
 }
 
 } // namespace lazycoder

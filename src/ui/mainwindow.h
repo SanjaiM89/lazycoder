@@ -21,6 +21,7 @@
 #include <QPointer>
 
 class QLabel;
+class QPushButton;
 class QStackedWidget;
 class QSystemTrayIcon;
 
@@ -303,6 +304,7 @@ private:
   QWidget *goalBar_ = nullptr;
   QWidget *subagentBanner_ = nullptr;
   QLabel *subagentBannerText_ = nullptr;
+  QPushButton *subagentStop_ = nullptr;
   QString subagentParentId_;
   QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
   QWidget *todoPanel_ = nullptr;     // TodoPanel (same anonymous namespace)

@@ -147,6 +147,8 @@ private:
   QSpinBox *maxToolRounds_ = nullptr;
   QSpinBox *maxGoalRounds_ = nullptr;
   QSpinBox *subagentDepth_ = nullptr;
+  QSpinBox *subagentMaxLive_ = nullptr;
+  QSpinBox *subagentMaxTurns_ = nullptr;
   QSpinBox *swarmConcurrent_ = nullptr;
   QSpinBox *swarmDepth_ = nullptr;
   QSpinBox *swarmBudget_ = nullptr;

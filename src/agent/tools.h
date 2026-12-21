@@ -156,10 +156,20 @@ public:
   // The goal_complete schema is only offered while a goal is active
   // (chat.js runAgent appends GOAL_TOOL conditionally).
   static ToolSchema goalCompleteSchema();
-  // Foreground subagent delegation (AgentLoop executes it as a child turn;
-  // the registry only holds the safety-net stub). Offered by the loop only
-  // when subagents are enabled and depth allows.
-  static ToolSchema taskSchema();
+  // Agent tool (AgentLoop executes it as a child turn; the registry only
+  // holds the safety-net stub). The description is generated at runtime from
+  // the loaded definitions, so the model sees each agent's name, description
+  // and tools. Offered by the loop only when subagents are enabled and depth
+  // allows.
+  struct TaskAgentInfo {
+    QString name;
+    QString description;
+    QString tools;
+  };
+  static ToolSchema taskSchema(const QVector<TaskAgentInfo> &agents = {});
+  // Resume a finished child with its full history (alias of task with an
+  // agent id), or steer a running child.
+  static ToolSchema sendMessageSchema();
   // Agent-swarm delegation (Phase 1): spawn_agent fans work out to role-based
   // workers; wait/list/cancel manage their lifecycle. AgentLoop intercepts
   // them and SwarmManager owns the queue, limits and results.

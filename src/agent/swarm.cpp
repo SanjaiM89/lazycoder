@@ -510,7 +510,53 @@ RoleRegistry::RoleRegistry()
                      "(3) open questions. Keep the final message under 400 words.");
   explorer.allowedTools = {QStringLiteral("list_files"), QStringLiteral("read_file"),
                            QStringLiteral("search_files"), QStringLiteral("glob_files")};
+  explorer.maxTurns = 20;
   add(explorer);
+
+  // Spec built-ins: general-purpose, explore, plan (kept beside the swarm
+  // roles above so both the Agent tool and spawn_agent see one registry).
+  AgentRole generalPurpose;
+  generalPurpose.name = QStringLiteral("general-purpose");
+  generalPurpose.description =
+      QStringLiteral("General-purpose child with all allowed tools (inherits the parent's set minus "
+                     "delegation). Use for multi-step work that needs reads, edits and commands.");
+  generalPurpose.systemPrompt =
+      QStringLiteral("You are a general-purpose subagent working in your own context. Complete the "
+                     "delegated task using the available tools, keep changes scoped, and finish with "
+                     "a compact report: results, file paths with line numbers, actions taken, and "
+                     "open questions. Do not ask the user questions.");
+  generalPurpose.maxTurns = 30;
+  generalPurpose.canWrite = true;
+  add(generalPurpose);
+
+  AgentRole explore;
+  explore.name = QStringLiteral("explore");
+  explore.description =
+      QStringLiteral("Read-and-search-only agent. Use for broad codebase searches and reading many "
+                     "files without putting them in the parent context.");
+  explore.systemPrompt =
+      QStringLiteral("You are a read-only code exploration agent. Search and read the workspace, "
+                     "then return the direct answer, file paths with line numbers as evidence, and "
+                     "open questions. Keep the final report under 400 words. You cannot modify files.");
+  explore.allowedTools = {QStringLiteral("list_files"), QStringLiteral("read_file"),
+                          QStringLiteral("search_files"), QStringLiteral("glob_files")};
+  explore.maxTurns = 20;
+  add(explore);
+
+  AgentRole plan;
+  plan.name = QStringLiteral("plan");
+  plan.description =
+      QStringLiteral("Read-only planning agent. Use to inspect the code and return an implementation "
+                     "plan with concrete steps and file paths.");
+  plan.systemPrompt =
+      QStringLiteral("You are a planning agent. Inspect the workspace read-only and return a concrete "
+                     "implementation plan: ordered steps, exact files and functions to change, risks "
+                     "and a validation command. Do not edit files.");
+  plan.allowedTools = {QStringLiteral("list_files"), QStringLiteral("read_file"),
+                       QStringLiteral("search_files"), QStringLiteral("glob_files")};
+  plan.maxTurns = 20;
+  plan.permissionMode = QStringLiteral("plan");
+  add(plan);
 
   AgentRole researcher = explorer;
   researcher.name = QStringLiteral("researcher");
@@ -521,6 +567,7 @@ RoleRegistry::RoleRegistry()
       QStringLiteral("You are a research specialist. Gather only the evidence needed to answer the "
                      "question, cite every source as a path or URL, separate facts from inferences, "
                      "and return a compact summary with open questions.");
+  researcher.maxTurns = 20;
   add(researcher);
 
   AgentRole implementer;
@@ -539,6 +586,7 @@ RoleRegistry::RoleRegistry()
                               QStringLiteral("run_command"), QStringLiteral("todo_write"),
                               QStringLiteral("swarm_board"), QStringLiteral("message_agent")};
   implementer.canWrite = true;
+  implementer.maxTurns = 20;
   add(implementer);
 
   AgentRole reviewer;
@@ -554,6 +602,7 @@ RoleRegistry::RoleRegistry()
   reviewer.allowedTools = {QStringLiteral("list_files"), QStringLiteral("read_file"),
                            QStringLiteral("search_files"), QStringLiteral("glob_files"),
                            QStringLiteral("swarm_board"), QStringLiteral("message_agent")};
+  reviewer.maxTurns = 20;
   add(reviewer);
 
   AgentRole general;
@@ -565,16 +614,21 @@ RoleRegistry::RoleRegistry()
       QStringLiteral("You are a general-purpose worker. Complete the delegated task in your own "
                      "context, use the available tools, and return a compact result: findings, "
                      "file paths, actions taken, and open questions. Do not ask the user questions.");
+  general.maxTurns = 20;
   add(general);
 }
 
-RoleRegistry RoleRegistry::load(const QString &workspaceRoot)
+RoleRegistry RoleRegistry::load(const QString &workspaceRoot, const QVector<AgentRole> &sessionDefinitions)
 {
   RoleRegistry registry;
   QStringList directories;
   // Lowest priority first; later files override earlier ones.
+  // Built-ins < user legacy .harness < user ~/.lazycoder < user data agents
+  // < project .harness < project .lazycoder < session-only definitions.
   const QString homeHarness = QDir::homePath() + QStringLiteral("/.harness/agents");
   if (QDir(homeHarness).exists()) directories.append(homeHarness);
+  const QString homeLazy = QDir::homePath() + QStringLiteral("/.lazycoder/agents");
+  if (QDir(homeLazy).exists()) directories.append(homeLazy);
   const QString userAgents = QDir(paths::userDataDir()).filePath(QStringLiteral("agents"));
   if (QDir(userAgents).exists()) directories.append(userAgents);
   if (!workspaceRoot.isEmpty()) {
@@ -588,12 +642,23 @@ RoleRegistry RoleRegistry::load(const QString &workspaceRoot)
         QDir(directory).entryInfoList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
     for (const QFileInfo &info : files) {
       QFile file(info.absoluteFilePath());
-      if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+      if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        registry.warnings_.append(QStringLiteral("Skipped agents file %1: cannot open the file")
+                                      .arg(info.absoluteFilePath()));
+        continue;
+      }
       const QString text = QString::fromUtf8(file.readAll());
-      AgentRole role = parseAgentRoleMarkdown(text, info.completeBaseName());
-      if (!role.name.isEmpty()) registry.add(role);
+      AgentRole role;
+      QString error;
+      if (!parseAgentRoleDefinition(text, info.completeBaseName(), &role, &error)) {
+        registry.warnings_.append(QStringLiteral("Skipped agents file %1: %2")
+                                      .arg(info.absoluteFilePath(), error));
+        continue;
+      }
+      registry.add(role);
     }
   }
+  for (const AgentRole &role : sessionDefinitions) registry.add(role);
   return registry;
 }
 
@@ -637,7 +702,7 @@ QStringList RoleRegistry::names() const
 AgentRole parseAgentRoleMarkdown(const QString &text, const QString &fallbackName)
 {
   AgentRole role;
-  role.name = fallbackName;
+  role.name = fallbackName; // permissive legacy parser: filename is the fallback name
   QString body = text;
   if (body.startsWith(QChar(0xfeff))) body.remove(0, 1);
   QString frontMatter;
@@ -679,10 +744,22 @@ AgentRole parseAgentRoleMarkdown(const QString &text, const QString &fallbackNam
     else if (key == QStringLiteral("can_write")) role.canWrite = jsonBool(value);
     else if (key == QStringLiteral("can_spawn")) role.canSpawn = jsonBool(value);
     else if (key == QStringLiteral("tools")) role.allowedTools = parseList(value);
+    else if (key == QStringLiteral("disallowed_tools") || key == QStringLiteral("disallowedtools")) {
+      role.disallowedTools = parseList(value);
+    } else if (key == QStringLiteral("permission_mode") || key == QStringLiteral("permissionmode")) {
+      role.permissionMode = unquote(value).toLower();
+    } else if (key == QStringLiteral("background")) {
+      role.background = jsonBool(value);
+    }
   }
   if (lists.contains(QStringLiteral("tools"))) role.allowedTools = lists.value(QStringLiteral("tools"));
+  if (lists.contains(QStringLiteral("disallowed_tools"))) {
+    role.disallowedTools = lists.value(QStringLiteral("disallowed_tools"));
+  }
+  if (lists.contains(QStringLiteral("disallowedtools"))) {
+    role.disallowedTools = lists.value(QStringLiteral("disallowedtools"));
+  }
   if (role.name.trimmed().isEmpty()) role.name = QStringLiteral("custom");
-  if (role.maxTurns <= 0) role.maxTurns = 20;
   if (role.maxTokens <= 0) role.maxTokens = 60000;
   role.systemPrompt = body.trimmed();
   if (role.description.isEmpty()) role.description = role.name;
@@ -692,26 +769,205 @@ AgentRole parseAgentRoleMarkdown(const QString &text, const QString &fallbackNam
   return role;
 }
 
+namespace {
+bool hasFrontMatterKey(const QString &text, const QString &key)
+{
+  QString body = text;
+  if (body.startsWith(QChar(0xfeff))) body.remove(0, 1);
+  if (!body.startsWith(QStringLiteral("---"))) return false;
+  const int firstLine = body.indexOf(QLatin1Char('\n'));
+  const int end = firstLine < 0 ? -1 : body.indexOf(QStringLiteral("\n---"), firstLine);
+  if (firstLine < 0 || end < 0) return false;
+  const QStringList lines = body.mid(firstLine + 1, end - firstLine - 1).split(QLatin1Char('\n'));
+  for (const QString &raw : lines) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.startsWith(QLatin1Char('#'))) continue;
+    const int colon = trimmed.indexOf(QLatin1Char(':'));
+    if (colon <= 0) continue;
+    const QString found = trimmed.left(colon).trimmed().toLower().replace(QLatin1Char('-'), QLatin1Char('_'));
+    if (found == key) return true;
+  }
+  return false;
+}
+} // namespace
+
+bool parseAgentRoleDefinition(const QString &text, const QString &fallbackName,
+                              AgentRole *out, QString *error)
+{
+  const QString body = text.startsWith(QChar(0xfeff)) ? text.mid(1) : text;
+  if (!hasFrontMatterKey(body, QStringLiteral("name"))) {
+    if (error) *error = QStringLiteral("missing required frontmatter field: name");
+    return false;
+  }
+  if (!hasFrontMatterKey(body, QStringLiteral("description"))) {
+    if (error) *error = QStringLiteral("missing required frontmatter field: description");
+    return false;
+  }
+  AgentRole role = parseAgentRoleMarkdown(body, fallbackName);
+  if (role.name.trimmed().isEmpty()) {
+    if (error) *error = QStringLiteral("name is empty");
+    return false;
+  }
+  if (role.description.trimmed().isEmpty()) {
+    if (error) *error = QStringLiteral("description is empty");
+    return false;
+  }
+  const QString mode = role.permissionMode.trimmed().toLower();
+  if (!mode.isEmpty() && mode != QStringLiteral("default") && mode != QStringLiteral("plan")
+      && mode != QStringLiteral("acceptedits") && mode != QStringLiteral("accept_edits")
+      && mode != QStringLiteral("bypasspermissions") && mode != QStringLiteral("bypass_permissions")) {
+    if (error) {
+      *error = QStringLiteral("unknown permissionMode '%1' (use default, plan, acceptEdits or bypassPermissions)")
+                   .arg(role.permissionMode);
+    }
+    return false;
+  }
+  if (role.permissionMode == QStringLiteral("accept_edits")) role.permissionMode = QStringLiteral("acceptEdits");
+  if (role.permissionMode == QStringLiteral("bypass_permissions")) role.permissionMode = QStringLiteral("bypassPermissions");
+  if (out) *out = role;
+  return true;
+}
+
+QStringList parseAgentDefinitionsJson(const QString &text, const QString &source,
+                                      QVector<AgentRole> *out)
+{
+  QStringList warnings;
+  QJsonParseError parseError;
+  const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &parseError);
+  if (parseError.error != QJsonParseError::NoError) {
+    warnings.append(QStringLiteral("Invalid agents file %1: %2").arg(source, parseError.errorString()));
+    return warnings;
+  }
+  QVector<QPair<QString, QJsonObject>> entries;
+  if (doc.isArray()) {
+    const QJsonArray array = doc.array();
+    for (int i = 0; i < array.size(); ++i) {
+      entries.append({QString(), array.at(i).toObject()});
+    }
+  } else if (doc.isObject()) {
+    const QJsonObject object = doc.object();
+    if (object.contains(QStringLiteral("name")) && object.contains(QStringLiteral("description"))) {
+      entries.append({QString(), object});
+    } else {
+      for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+        if (it.value().isObject()) entries.append({it.key(), it.value().toObject()});
+      }
+    }
+  } else {
+    warnings.append(QStringLiteral("Invalid agents file %1: expected a JSON array or object").arg(source));
+    return warnings;
+  }
+  int index = 0;
+  for (const auto &entry : entries) {
+    ++index;
+    const QJsonObject object = entry.second;
+    const QString label = entry.first.isEmpty() ? QStringLiteral("entry %1").arg(index) : entry.first;
+    AgentRole role;
+    role.name = object.value(QStringLiteral("name")).toString(entry.first).trimmed();
+    role.description = object.value(QStringLiteral("description")).toString().trimmed();
+    if (role.name.isEmpty() || role.description.isEmpty()) {
+      warnings.append(QStringLiteral("Skipped agents file %1 (%2): missing required name or description")
+                          .arg(source, label));
+      continue;
+    }
+    for (const char *key : {"prompt", "systemPrompt", "system_prompt", "body"}) {
+      const QString prompt = object.value(QLatin1String(key)).toString();
+      if (!prompt.trimmed().isEmpty()) {
+        role.systemPrompt = prompt.trimmed();
+        break;
+      }
+    }
+    const auto readTools = [&object](const char *key, QStringList *target) {
+      const QJsonValue value = object.value(QLatin1String(key));
+      if (value.isArray()) {
+        for (const QJsonValue &tool : value.toArray()) {
+          if (tool.isString()) target->append(tool.toString());
+        }
+      } else if (value.isString()) {
+        for (const QString &tool : value.toString().split(QLatin1Char(','))) {
+          if (!tool.trimmed().isEmpty()) target->append(tool.trimmed());
+        }
+      }
+    };
+    readTools("tools", &role.allowedTools);
+    readTools("disallowedTools", &role.disallowedTools);
+    readTools("disallowed_tools", &role.disallowedTools);
+    role.model = object.value(QStringLiteral("model")).toString().trimmed();
+    role.permissionMode = object.value(QStringLiteral("permissionMode")).toString().trimmed();
+    if (role.permissionMode.isEmpty()) {
+      role.permissionMode = object.value(QStringLiteral("permission_mode")).toString().trimmed();
+    }
+    role.maxTurns = object.value(QStringLiteral("maxTurns")).toInt(
+        object.value(QStringLiteral("max_turns")).toInt(0));
+    role.background = object.value(QStringLiteral("background")).toBool(false);
+    role.canWrite = object.value(QStringLiteral("canWrite")).toBool(
+        object.value(QStringLiteral("can_write")).toBool(role.allowedTools.contains(QStringLiteral("write_file"))
+                                                         || role.allowedTools.contains(QStringLiteral("edit_file"))
+                                                         || role.allowedTools.contains(QStringLiteral("run_command"))));
+    role.canSpawn = object.value(QStringLiteral("canSpawn")).toBool(
+        object.value(QStringLiteral("can_spawn")).toBool(false));
+    if (role.systemPrompt.isEmpty()) {
+      role.systemPrompt = QStringLiteral("Complete the delegated task and return a compact result.");
+    }
+    if (out) out->append(role);
+  }
+  return warnings;
+}
+
 SwarmWorkerPolicy SwarmWorkerPolicy::forSession(const Session &session)
 {
   SwarmWorkerPolicy policy;
   policy.role = session.extra.value(QStringLiteral("swarmRole")).toString();
   policy.label = session.extra.value(QStringLiteral("swarmLabel")).toString();
-  policy.worker = !session.extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty();
+  // A child session is either a swarm worker (swarmAgentId) or a task child
+  // (subagentParent); both get the role tool policy.
+  policy.worker = !session.extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()
+      || !session.extra.value(QStringLiteral("subagentParent")).toString().isEmpty();
   policy.canWrite = session.extra.value(QStringLiteral("swarmCanWrite")).toBool(false);
   policy.canSpawn = session.extra.value(QStringLiteral("swarmCanSpawn")).toBool(false);
   for (const QJsonValue &value : session.extra.value(QStringLiteral("swarmAllowedTools")).toArray()) {
     if (value.isString()) policy.allowedTools.append(value.toString());
   }
+  for (const QJsonValue &value : session.extra.value(QStringLiteral("swarmDisallowedTools")).toArray()) {
+    if (value.isString()) policy.disallowedTools.append(value.toString());
+  }
   return policy;
 }
+
+namespace {
+// Agent definitions written for other harnesses use capitalized tool names
+// (Read, Grep, Glob, Edit, Write, Bash); map them onto this harness's names.
+QStringList toolPolicyNames(const QString &toolName)
+{
+  static const QHash<QString, QStringList> aliases{
+      {QStringLiteral("read_file"), {QStringLiteral("Read")}},
+      {QStringLiteral("search_files"), {QStringLiteral("Grep")}},
+      {QStringLiteral("glob_files"), {QStringLiteral("Glob")}},
+      {QStringLiteral("list_files"), {QStringLiteral("LS")}},
+      {QStringLiteral("write_file"), {QStringLiteral("Write")}},
+      {QStringLiteral("edit_file"), {QStringLiteral("Edit")}},
+      {QStringLiteral("run_command"), {QStringLiteral("Bash")}}};
+  QStringList names{toolName};
+  names.append(aliases.value(toolName));
+  return names;
+}
+
+bool toolListAllows(const QStringList &list, const QString &toolName)
+{
+  for (const QString &name : toolPolicyNames(toolName)) {
+    if (list.contains(name)) return true;
+  }
+  return false;
+}
+} // namespace
 
 bool SwarmWorkerPolicy::allowsTool(const QString &toolName) const
 {
   if (!worker) return true;
+  if (!disallowedTools.isEmpty() && toolListAllows(disallowedTools, toolName)) return false;
   if (isSwarmSpawnToolName(toolName) && !canSpawn) return false;
   if (isWriteOrExecToolName(toolName) && !canWrite) return false;
-  if (!allowedTools.isEmpty() && !allowedTools.contains(toolName)) return false;
+  if (!allowedTools.isEmpty() && !toolListAllows(allowedTools, toolName)) return false;
   return true;
 }
 
@@ -1332,7 +1588,8 @@ SpawnReply SwarmManager::spawn(const SpawnRequest &request, const SpawnContext &
   record.allowedTools = role.allowedTools;
   record.createdAt = nowMs();
   record.depth = context.parentDepth + 1;
-  record.maxTurns = qMax(1, role.maxTurns);
+  record.maxTurns = role.maxTurns > 0 ? role.maxTurns
+                                     : qMax(1, settings_ ? settings_->subagentMaxTurns : 30);
   record.maxTokens = qMax(1, role.maxTokens);
   record.canWrite = role.canWrite;
   record.canSpawn = role.canSpawn;

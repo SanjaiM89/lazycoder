@@ -19,9 +19,9 @@ public:
   void sanitize(); // settings.js update() rules, applied on load
 
   // Appearance
-  // Charcoal + void violet (quantum) is the default theme family; acid,
+  // Charcoal black & white is the default theme family; quantum, acid,
   // anderson, blue and forest themes remain selectable by name.
-  QString theme = QStringLiteral("quantum-dark");
+  QString theme = QStringLiteral("charcoal-dark");
   int fontSize = 13;
   QString uiDensity = QStringLiteral("comfortable");
   bool animations = true;
@@ -57,7 +57,8 @@ public:
   QJsonObject projectScripts; // Electron projectScripts: root -> [{name, command}]
   bool subagents = true;
   int subagentDepth = 1; // max delegation depth (0 = subagents cannot delegate; DSH/Kilo default)
-  int maxLiveSubagents = 8; // per-tree cap on simultaneously running children (DSH pool)
+  int maxLiveSubagents = 5; // per-tree cap on simultaneously running children (DSH pool)
+  int subagentMaxTurns = 30; // default tool-round cap per child when the definition sets none
   // Agent swarm (orchestrator fan-out). Off until enabled: every worker
   // multiplies token cost. Limits are hard caps enforced by SwarmManager.
   bool swarmEnabled = false;
