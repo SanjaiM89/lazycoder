@@ -28,6 +28,7 @@ inline QJsonObject teamTicketToJson(const Ticket& t) {
     o[QStringLiteral("title")] = t.title;
     o[QStringLiteral("owner")] = t.owner;
     o[QStringLiteral("roleId")] = t.roleId;
+    o[QStringLiteral("reviewerRoleId")] = t.reviewerRoleId;
     o[QStringLiteral("goal")] = t.goal;
     o[QStringLiteral("check")] = t.check;
     o[QStringLiteral("activity")] = t.activity;
@@ -35,6 +36,7 @@ inline QJsonObject teamTicketToJson(const Ticket& t) {
     o[QStringLiteral("feedback")] = t.feedback;
     o[QStringLiteral("summary")] = t.summary;
     o[QStringLiteral("attempts")] = t.attempts;
+    o[QStringLiteral("waitingOn")] = t.waitingOn;
     o[QStringLiteral("status")] = static_cast<int>(t.status);
     return o;
 }
@@ -45,6 +47,7 @@ inline Ticket teamTicketFromJson(const QJsonObject& o) {
     t.title = o.value(QStringLiteral("title")).toString();
     t.owner = o.value(QStringLiteral("owner")).toString();
     t.roleId = o.value(QStringLiteral("roleId")).toString();
+    t.reviewerRoleId = o.value(QStringLiteral("reviewerRoleId")).toString();
     t.goal = o.value(QStringLiteral("goal")).toString();
     t.check = o.value(QStringLiteral("check")).toString();
     t.activity = o.value(QStringLiteral("activity")).toString();
@@ -52,6 +55,7 @@ inline Ticket teamTicketFromJson(const QJsonObject& o) {
     t.feedback = o.value(QStringLiteral("feedback")).toString();
     t.summary = o.value(QStringLiteral("summary")).toString();
     t.attempts = o.value(QStringLiteral("attempts")).toInt();
+    t.waitingOn = o.value(QStringLiteral("waitingOn")).toString();
     t.status = static_cast<TicketStatus>(o.value(QStringLiteral("status")).toInt());
     return t;
 }
@@ -83,8 +87,11 @@ inline TeamProject teamProjectFromJson(const QJsonObject& o) {
     const QJsonObject sessions = o.value(QStringLiteral("roleSessions")).toObject();
     for (auto it = sessions.constBegin(); it != sessions.constEnd(); ++it)
         p.roleSessions.insert(it.key(), it.value().toString());
-    for (const QJsonValue& v : o.value(QStringLiteral("tickets")).toArray())
-        p.tickets.append(teamTicketFromJson(v.toObject()));
+    for (const QJsonValue& v : o.value(QStringLiteral("tickets")).toArray()) {
+        Ticket t = teamTicketFromJson(v.toObject());
+        if (t.waitingOn == t.roleId) t.waitingOn.clear();
+        p.tickets.append(t);
+    }
     return p;
 }
 

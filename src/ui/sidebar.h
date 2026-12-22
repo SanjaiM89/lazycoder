@@ -97,6 +97,7 @@ public:
   bool isCollapsed() const { return collapsed_; }
   void setWidth(int width);
   void refreshFiles();
+  void saveProjectOrder() const;
 
 signals:
   void newTaskRequested();
@@ -159,7 +160,12 @@ private:
   QWidget *filesEmpty_ = nullptr;
   bool showAllTasks_ = false;
   QSet<QString> expandedProjects_;
+  QStringList projectOrder_;
+  QWidget *dropIndicator_ = nullptr;
+  QString draggingProject_;
+  int dropInsertIndex_ = -1;
   QWidget *tasksEmpty_ = nullptr;
+  QWidget *taskHost_ = nullptr;
   QWidget *workspaceRow_ = nullptr;
   QWidget *profileRow_ = nullptr;
   QWidget *automationList_ = nullptr;

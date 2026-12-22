@@ -26,6 +26,11 @@
 #include <QPainterPath>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QSettings>
+#include <QDrag>
+#include <QMimeData>
+#include <QApplication>
+#include <climits>
 
 namespace lazycoder {
 
@@ -277,16 +282,17 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    if (!expanded_) return;
+    if (!current_) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    const QColor wash = current_
-        ? t.alpha(t.accent, t.dark ? 0.05 : 0.06)
-        : (t.dark ? QColor(255, 255, 255, 7) : QColor(0, 0, 0, 6));
+    const QColor wash = t.alpha(t.accent, t.dark ? 0.08 : 0.10);
     p.setPen(Qt::NoPen);
     p.setBrush(wash);
     p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5), 8.0, 8.0);
+    // 2px accent bar on the left.
+    p.setBrush(t.accent);
+    p.drawRoundedRect(QRectF(0, 4, 2, height() - 8), 1, 1);
   }
 
 private:
@@ -680,7 +686,7 @@ class GroupHead : public QWidget {
 public:
   GroupHead(const QString &root, const QString &name, int count, bool collapsed, bool current,
             QWidget *parent = nullptr)
-      : QWidget(parent)
+       : QWidget(parent), root_(root)
   {
     setFixedHeight(30);
     setCursor(Qt::PointingHandCursor);
@@ -699,11 +705,12 @@ public:
     leadLayout->setContentsMargins(0, 0, 0, 0);
     leadLayout->setSpacing(0);
     auto *caret = new DisclosureChevron(!collapsed, current, lead);
-    caret->hide();
+    caret->show();
     caret_ = caret;
     leadLayout->addWidget(caret, 0, Qt::AlignCenter);
     auto *folder = new MacFolderIconWidget(!collapsed, current, lead);
     folder_ = folder;
+    folder_->hide();
     leadLayout->addWidget(folder, 0, Qt::AlignCenter);
     layout->addWidget(lead);
 
@@ -758,10 +765,6 @@ protected:
 
   void enterEvent(QEnterEvent *) override
   {
-    // DSH project row: the folder glyph gives way to the disclosure chevron
-    // while the pointer is on the row.
-    if (caret_) caret_->show();
-    if (folder_) folder_->hide();
     if (countBadge_) countBadge_->hide();
     if (plusButton_) plusButton_->show();
     if (moreButton_) moreButton_->show();
@@ -769,8 +772,6 @@ protected:
   }
   void leaveEvent(QEvent *) override
   {
-    if (caret_) caret_->hide();
-    if (folder_) folder_->show();
     if (plusButton_) plusButton_->hide();
     if (moreButton_) moreButton_->hide();
     if (countBadge_) countBadge_->show();
@@ -779,8 +780,34 @@ protected:
 
   void mousePressEvent(QMouseEvent *event) override
   {
-    if (event->button() == Qt::LeftButton && onToggle) onToggle();
+    if (event->button() == Qt::LeftButton) {
+      dragStart_ = event->pos();
+      dragged_ = false;
+    }
     QWidget::mousePressEvent(event);
+  }
+
+  void mouseMoveEvent(QMouseEvent *event) override
+  {
+    if ((event->buttons() & Qt::LeftButton) && !dragged_
+        && (event->pos() - dragStart_).manhattanLength() >= QApplication::startDragDistance()) {
+      dragged_ = true;
+      dragging_ = true;
+      QDrag *drag = new QDrag(this);
+      QMimeData *mime = new QMimeData;
+      mime->setText(root_);
+      drag->setMimeData(mime);
+      drag->exec(Qt::MoveAction);
+      dragging_ = false;
+    }
+    QWidget::mouseMoveEvent(event);
+  }
+
+  void mouseReleaseEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && !dragged_ && onToggle) onToggle();
+    dragged_ = false;
+    QWidget::mouseReleaseEvent(event);
   }
 
   void contextMenuEvent(QContextMenuEvent *event) override
@@ -792,6 +819,10 @@ private:
   CountLabel *countBadge_ = nullptr;
   FolderPlusButton *plusButton_ = nullptr;
   FolderPlusButton *moreButton_ = nullptr;
+  QString root_;
+  QPoint dragStart_;
+  bool dragging_ = false;
+  bool dragged_ = false;
   QWidget *caret_ = nullptr;
   QWidget *folder_ = nullptr;
 };
@@ -1237,11 +1268,14 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   recentLayout->addWidget(allTasks, 0, Qt::AlignRight | Qt::AlignVCenter);
   tasksLayout->addWidget(recentHead);
 
-  auto *taskHost = new QWidget(tasksPanel_);
+  taskHost_ = new QWidget(tasksPanel_);
+  auto *taskHost = taskHost_;
   auto *taskLayout = new QVBoxLayout(taskHost);
   taskLayout->setContentsMargins(0, 2, 0, 2);
   taskLayout->setSpacing(2);
   taskHost->setObjectName(QStringLiteral("taskHost"));
+  taskHost->setAcceptDrops(true);
+  taskHost->installEventFilter(this);
   tasksLayout->addWidget(taskHost);
 
   tasksNoResults_ = new QLabel(QStringLiteral("No matching chats"), tasksPanel_);
@@ -1442,6 +1476,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   automationNew->installEventFilter(this);
   connect(newTask, &QAbstractButton::clicked, this, [this] { activateView(QStringLiteral("tasks")); });
 
+  projectOrder_ = QSettings().value(QStringLiteral("sidebar/projectOrder")).toStringList();
   setWorkspace({});
   setTasks({});
   activateView(view_);
@@ -1454,6 +1489,11 @@ void Sidebar::setWorkspace(const QString &path)
   const bool changed = path != workspace_;
   workspace_ = path;
   static_cast<WorkspaceRow *>(workspaceRow_)->setWorkspace(path);
+  if (taskSearch_) {
+    const QString name = path.isEmpty() ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
+    taskSearch_->setPlaceholderText(name.isEmpty() ? QStringLiteral("Search all chats…")
+                                                  : QStringLiteral("Search chats in %1…").arg(name));
+  }
   if (filesTitle_) {
     filesTitle_->setText(path.isEmpty() ? QStringLiteral("PROJECT FILES")
                                         : QFileInfo(path).fileName().toUpper());
@@ -1571,16 +1611,20 @@ void Sidebar::rebuildTasks()
     groups[workspace_] = {};
     groupOrder.append(workspace_);
   }
-  std::sort(groupOrder.begin(), groupOrder.end(), [this, &groups](const QString &a, const QString &b) {
-    const bool aCurrent = !a.isEmpty() && a == workspace_;
-    const bool bCurrent = !b.isEmpty() && b == workspace_;
-    if (aCurrent != bCurrent) return aCurrent;
-    const auto maxAt = [&groups](const QString &key) {
-      qint64 best = 0;
-      for (const TaskSummary &task : groups[key]) best = qMax(best, task.updatedAt);
-      return best;
-    };
-    return maxAt(a) > maxAt(b);
+  // Keep a stable project order: new projects are appended at the end, and an
+  // open/select never reorders the list.
+  for (const QString &root : groupOrder) {
+    if (!projectOrder_.contains(root)) projectOrder_.append(root);
+  }
+  for (int i = projectOrder_.size() - 1; i >= 0; --i) {
+    if (!groupOrder.contains(projectOrder_.at(i))) projectOrder_.removeAt(i);
+  }
+  std::stable_sort(groupOrder.begin(), groupOrder.end(), [this](const QString &a, const QString &b) {
+    int ia = projectOrder_.indexOf(a);
+    int ib = projectOrder_.indexOf(b);
+    if (ia < 0) ia = INT_MAX;
+    if (ib < 0) ib = INT_MAX;
+    return ia < ib;
   });
 
   // Per-group cap, not a global one: a shared budget let the current
@@ -1954,6 +1998,77 @@ void Sidebar::paintEvent(QPaintEvent *)
 
 bool Sidebar::eventFilter(QObject *watched, QEvent *event)
 {
+  if (watched == taskHost_) {
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
+      auto *de = static_cast<QDragMoveEvent *>(event);
+      if (de->mimeData()->hasText()) {
+        draggingProject_ = de->mimeData()->text();
+        // compute insertion index
+        QPoint pos = (event->type() == QEvent::DragMove)
+                         ? (de->position().toPoint())
+                         : QPoint(0, 0);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        if (event->type() == QEvent::DragMove) pos = static_cast<QDragMoveEvent *>(event)->pos();
+#endif
+        int idx = taskHost_->layout()->count();
+        // iterate children
+        QList<QWidget *> cards;
+        for (int i = 0; i < taskHost_->layout()->count(); ++i) {
+          if (QWidget *w = taskHost_->layout()->itemAt(i)->widget()) cards.append(w);
+        }
+        // find GroupHeads
+        int insertion = cards.size();
+        for (int i = 0; i < cards.size(); ++i) {
+          QWidget *w = cards[i];
+          QRect r = w->geometry();
+          if (pos.y() < r.center().y()) { insertion = i; break; }
+        }
+        dropInsertIndex_ = insertion;
+        if (!dropIndicator_) {
+          dropIndicator_ = new QWidget(taskHost_);
+          dropIndicator_->setFixedHeight(2);
+          dropIndicator_->setStyleSheet(QStringLiteral("background:#4a9eff;"));
+        }
+        dropIndicator_->setParent(taskHost_);
+        int y = 0;
+        if (insertion < cards.size()) y = cards[insertion]->geometry().top();
+        else if (!cards.isEmpty()) y = cards.last()->geometry().bottom();
+        dropIndicator_->setGeometry(0, y - 1, taskHost_->width(), 2);
+        dropIndicator_->show();
+        dropIndicator_->raise();
+        de->setDropAction(Qt::MoveAction);
+        de->accept();
+        return true;
+      }
+    }
+    if (event->type() == QEvent::DragLeave) {
+      dropInsertIndex_ = -1;
+      if (dropIndicator_) dropIndicator_->hide();
+      return true;
+    }
+    if (event->type() == QEvent::Drop) {
+      auto *de = static_cast<QDropEvent *>(event);
+      if (de->mimeData()->hasText()) {
+        const QString root = de->mimeData()->text();
+        int from = projectOrder_.indexOf(root);
+        if (from >= 0 && dropInsertIndex_ >= 0) {
+          int to = dropInsertIndex_;
+          if (to > from) to--;
+          if (to >= 0 && to <= projectOrder_.size() && to != from) {
+            projectOrder_.move(from, to);
+            saveProjectOrder();
+            rebuildTasks();
+          }
+        }
+        dropInsertIndex_ = -1;
+        draggingProject_.clear();
+        if (dropIndicator_) dropIndicator_->hide();
+        de->setDropAction(Qt::IgnoreAction);
+        de->accept();
+        return true;
+      }
+    }
+  }
   // "New" in the automations header is a plain label; treat a click as a button.
   if (event->type() == QEvent::MouseButtonRelease && watched->inherits("QLabel")) {
     auto *label = static_cast<QLabel *>(watched);
@@ -1963,6 +2078,11 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
     }
   }
   return QWidget::eventFilter(watched, event);
+}
+
+void Sidebar::saveProjectOrder() const
+{
+  QSettings().setValue(QStringLiteral("sidebar/projectOrder"), projectOrder_);
 }
 
 } // namespace lazycoder
