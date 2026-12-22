@@ -8,17 +8,23 @@
 
 #include "core/paths.h"
 #include "core/settings.h"
+#include "team/PromptLoader.h"
 
-enum class RoleKind { Lead = 0, Senior = 1, Junior = 2 };
+enum class RoleKind { Lead = 0, Senior = 1, Junior = 2, Manager = 3 };
 
 struct Role {
     QString id, name, prompt, modelId, modelLabel, effort;
     RoleKind kind = RoleKind::Junior;
+    QString createdBy = QStringLiteral("user");
+    int iterationCreated = 0;
+    bool active = true;
+    QString permissions = QStringLiteral("project");
 };
 
 inline QString roleKindName(RoleKind k) {
     if (k == RoleKind::Lead) return QStringLiteral("Tech lead");
     if (k == RoleKind::Senior) return QStringLiteral("Senior");
+    if (k == RoleKind::Manager) return QStringLiteral("Project Manager");
     return QStringLiteral("Junior");
 }
 
@@ -53,6 +59,10 @@ inline QJsonArray toJson(const QVector<Role>& roles) {
         o[QStringLiteral("modelId")] = r.modelId;
         o[QStringLiteral("modelLabel")] = r.modelLabel;
         o[QStringLiteral("effort")] = r.effort;
+        o[QStringLiteral("createdBy")] = r.createdBy;
+        o[QStringLiteral("iterationCreated")] = r.iterationCreated;
+        o[QStringLiteral("active")] = r.active;
+        o[QStringLiteral("permissions")] = r.permissions;
         arr.append(o);
     }
     return arr;
@@ -70,6 +80,10 @@ inline QVector<Role> fromJson(const QJsonArray& arr) {
         r.modelId = o.value(QStringLiteral("modelId")).toString();
         r.modelLabel = o.value(QStringLiteral("modelLabel")).toString();
         r.effort = o.value(QStringLiteral("effort")).toString();
+        r.createdBy = o.value(QStringLiteral("createdBy")).toString(QStringLiteral("user"));
+        r.iterationCreated = o.value(QStringLiteral("iterationCreated")).toInt();
+        r.active = o.value(QStringLiteral("active")).toBool(true);
+        r.permissions = o.value(QStringLiteral("permissions")).toString(QStringLiteral("project"));
         roles.append(r);
     }
     return roles;
@@ -92,6 +106,15 @@ inline QVector<Role> defaults() {
     };
 }
 
+inline void ensurePm(QVector<Role>& roles) {
+    for (const Role& r : roles)
+        if (r.id == QStringLiteral("pm")) return;
+    Role pm = makeRole(QStringLiteral("Project Manager"), RoleKind::Manager, lazycoder::team::loadPrompt(QStringLiteral("P1.md")));
+    pm.id = QStringLiteral("pm");
+    pm.modelId = QString();
+    roles.prepend(pm);
+}
+
 inline void save(const QVector<Role>& roles) {
     if (lazycoder::AppSettings* settings = settingsSlot()) {
         settings->teamRoles = toJson(roles);
@@ -106,8 +129,12 @@ inline void save(const QVector<Role>& roles) {
 inline QVector<Role> load() {
     const lazycoder::AppSettings settings =
         settingsSlot() ? *settingsSlot() : lazycoder::AppSettings::load(lazycoder::paths::settingsFile());
-    const QVector<Role> roles = fromJson(settings.teamRoles);
-    return roles.isEmpty() ? defaults() : roles;
+    QVector<Role> roles = fromJson(settings.teamRoles);
+    if (roles.isEmpty()) roles = defaults();
+    const int before = roles.size();
+    ensurePm(roles);
+    if (roles.size() != before) save(roles);
+    return roles;
 }
 
 } // namespace RoleStore
@@ -118,7 +145,7 @@ inline QString teamProblem(const QVector<Role>& roles) {
     for (const Role& r : roles) {
         if (r.kind == RoleKind::Lead) ++leads;
         if (r.kind == RoleKind::Junior) ++juniors;
-        if (r.modelId.isEmpty()) return QStringLiteral("Select a model for ") + r.name + QStringLiteral(".");
+        if (r.id != QStringLiteral("pm") && r.kind != RoleKind::Manager && r.modelId.isEmpty()) return QStringLiteral("Select a model for ") + r.name + QStringLiteral(".");
     }
     if (leads != 1) return QStringLiteral("The team needs exactly one Tech lead.");
     if (juniors < 1) return QStringLiteral("Add at least one Junior.");

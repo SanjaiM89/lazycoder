@@ -115,6 +115,13 @@ qt_add_resources(lazycoder_core "assets"
     resources/brand-claude.svg
     resources/brand-opencode.svg
     resources/brand-antigravity.svg
+    resources/prompts/P1.md
+    resources/prompts/P2.md
+    resources/prompts/P3.md
+    resources/prompts/P4.md
+    resources/prompts/P5.md
+    resources/prompts/P6.md
+    resources/prompts/P7.md
 )
 
 qt_add_executable(lazycoder src/main.cpp)
