@@ -1,5 +1,5 @@
 #pragma once
-#include <QHash>
+#include <QTimer>
 #include <QObject>
 #include <QStringList>
 #include <functional>
@@ -152,6 +152,7 @@ private:
     // Ticket owner role id, falling back to matching the owner display name
     // (covers a role deleted and re-created with the same name).
     QString effectiveRoleId(const Ticket& ticket) const;
+    QString pickReviewer(const Ticket& ticket) const;
     QString lastAssistantText(const QString& sessionId) const;
     QString collectDiff(const QString& sessionId, int changesBefore) const;
     QString composeStatusReport() const;
@@ -159,6 +160,7 @@ private:
     void deliverNote(const QString& targetRoleId, const QString& text, const QString& fromRoleName);
     void finishPhase(const QString& roleId, bool ok, bool aborted, const QString& error);
     void persist();
+    void postPmSystemCard(const QString& text);
     void setTicketActivity(int index, const QString& text);
 
     lazycoder::ConversationStore* store_ = nullptr;
@@ -176,6 +178,8 @@ private:
     bool hasProject_ = false;
     int stage_ = 0; // 0 planned, 1 running, 2 paused (mirrors paused_), 3 finished
     bool paused_ = false;
+    QTimer* watchdog_ = nullptr;
+    void watchdogTick();
     int seniorRetries_ = 0;
     int planRetries_ = 0;
     Phase phase_ = Phase::None;

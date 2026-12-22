@@ -4592,8 +4592,9 @@ void MainWindow::refreshSidebar()
       }
       searchText = searchText.toLower();
     }
+    const bool isPm = session->extra.value(QStringLiteral("teamRoleId")).toString() == QStringLiteral("pm");
     tasks.append(TaskSummary{session->id, session->title, session->mode, session->workspace,
-                             session->updatedAt, session->pinned, agent_->isRunning(session->id),
+                             session->updatedAt, session->pinned || isPm, agent_->isRunning(session->id),
                              session->extra.value(QStringLiteral("subagentParent")).toString(), searchText,
                              teamProjectTitles_.value(session->workspace)});
   }
