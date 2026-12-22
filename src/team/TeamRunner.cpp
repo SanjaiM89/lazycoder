@@ -1,5 +1,8 @@
 #include "TeamRunner.h"
+#include "Actions.h"
+#include "Interfaces.h"
 #include "Memory.h"
+#include "PromptLoader.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -249,6 +252,8 @@ TeamRunner::TeamRunner(ConversationStore* store, AppSettings* liveSettings, Mode
   // Roles must exist before resumeRunningProjects() runs at startup (the
   // TeamPage syncs again later, which only updates these entries).
   syncRoles(RoleStore::load());
+  if (const Role* pm = roleById(QStringLiteral("pm"))) qInfo() << "[PM-PROMPT] P1 bytes=" << pm->prompt.toUtf8().size();
+  qInfo() << "[PM-ROUTER] PM runner = AgentLoop (opencode)";
   watchdog_ = new QTimer(this);
   watchdog_->setInterval(5000);
   connect(watchdog_, &QTimer::timeout, this, &TeamRunner::watchdogTick);
@@ -267,13 +272,23 @@ void TeamRunner::syncRoles(const QVector<Role>& roles)
   roleOrder_.clear();
   for (const Role& role : roles) {
     roleOrder_.append(role.id);
+    Role r = role;
+    if (r.id == QStringLiteral("pm") && (r.modelId.isEmpty() || r.modelId == QStringLiteral("inherit"))) {
+      if (live_ && !live_->opencodeModel.isEmpty()) {
+        r.modelId = live_->opencodeModel;
+        r.modelLabel = live_->opencodeModel;
+      } else if (live_ && !live_->model.isEmpty()) {
+        r.modelId = live_->model;
+        r.modelLabel = live_->model;
+      }
+    }
     auto it = agents_.find(role.id);
     if (it == agents_.end()) {
       RoleAgent fresh;
-      fresh.role = role;
+      fresh.role = r;
       agents_.insert(role.id, fresh);
     } else {
-      it->role = role;
+      it->role = r;
     }
   }
   // Agents for deleted roles are kept (a loop may be mid-turn) but ignored:
@@ -397,6 +412,13 @@ bool TeamRunner::openProject(const QString& projectId)
   planRetries_ = 0;
   paused_ = project_.stage == 2;
   stage_ = project_.stage == 2 ? 1 : project_.stage;
+  // Migration: choose a reviewer for Review tickets and clear self-waits.
+  for (Ticket& ticket : project_.tickets) {
+    if (ticket.status == TicketStatus::Review) {
+      if (ticket.reviewerRoleId.isEmpty()) ticket.reviewerRoleId = pickReviewer(ticket);
+      if (ticket.waitingOn == ticket.roleId) ticket.waitingOn.clear();
+    }
+  }
   // Re-bind role sessions (recreate any the store has since evicted).
   for (const QString& roleId : roleOrder_) {
     RoleAgent* a = agent(roleId);
@@ -1079,6 +1101,26 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     return;
   }
   case Phase::DirectChat:
+    if (roleId == QStringLiteral("pm") && !ok) {
+      postPmSystemCard(QStringLiteral("PM did not answer: %1").arg(error.isEmpty() ? QStringLiteral("unknown error") : error));
+      emit notifyUser(QStringLiteral("PM did not answer: %1").arg(error.isEmpty() ? QStringLiteral("unknown error") : error.left(120)));
+    }
+    if (roleId == QStringLiteral("pm") && ok) {
+      const QString reply = lastAssistantText(a->sessionId);
+      QVector<lazycoder::team::PmAction> actions;
+      QString err;
+      if (lazycoder::team::parseActions(reply, &actions, &err)) {
+        QHash<QString, QString> notes;
+        bool finished = false;
+        for (const lazycoder::team::PmAction& action : actions) {
+          QString verr;
+          if (!lazycoder::team::validatePmAction(action, &verr)) continue;
+          lazycoder::team::executePmAction(action, &project_.tickets, nullptr, &notes, nullptr, &finished, false, &verr);
+        }
+        persist();
+        emit boardChanged();
+      }
+    }
     a->activity = aborted ? QStringLiteral("Interrupted")
                           : ok ? QStringLiteral("Idle")
                                : QStringLiteral("Last turn failed");
@@ -1219,36 +1261,23 @@ QString TeamRunner::submitToRole(const QString& roleId, const QString& rawText, 
 
 void TeamRunner::submitProjectPrompt(const QString& rawText)
 {
+  qInfo() << "[PM-ROUTE] submitProjectPrompt text=" << rawText;
   const QString text = rawText.trimmed();
   if (!hasProject_ || text.isEmpty()) return;
-  const int match = bestTicketForMessage(text);
-  if (match >= 0) {
-    Ticket& ticket = project_.tickets[match];
-    const QString targetRoleId = effectiveRoleId(ticket);
-    if (!targetRoleId.isEmpty() && roleById(targetRoleId)) {
-      deliverNote(targetRoleId, text, QString());
-      ticket.activity = QStringLiteral("Board prompt → %1: %2")
-                            .arg(roleById(targetRoleId)->name, text.left(110));
-      emit notifyUser(QStringLiteral("Routed to %1 (%2).").arg(roleById(targetRoleId)->name, ticket.id));
-    }
-  } else {
-    const QVector<Role> allRoles = roles();
-    if (const Role* junior = firstJunior(allRoles)) {
-      Ticket ticket;
-      ticket.id = QStringLiteral("T%1").arg(project_.tickets.size() + 1);
-      ticket.title = text.simplified().left(70);
-      ticket.goal = text;
-      ticket.roleId = junior->id;
-      ticket.owner = ownerLabel(*junior);
-      ticket.status = TicketStatus::Waiting;
-      ticket.activity = QStringLiteral("Added from the board prompt");
-      project_.tickets.append(ticket);
-      emit notifyUser(QStringLiteral("Added %1 for %2.").arg(ticket.id, junior->name));
-    }
+  submitPmMessage(text);
+}
+
+void TeamRunner::submitPmMessage(const QString& text)
+{
+  if (!hasProject_ || text.trimmed().isEmpty()) return;
+  if (!agent(QStringLiteral("pm"))) syncRoles(RoleStore::load());
+  if (const Role* pm = roleById(QStringLiteral("pm")); pm && pm->prompt.trimmed().isEmpty()) {
+    emit notifyUser(QStringLiteral("PM system prompt is missing; cannot run PM."));
+    return;
   }
-  persist();
-  emit boardChanged();
-  if (stage_ == 1 && !paused_ && phase_ == Phase::None) kickContinue();
+  if (!startTurn(QStringLiteral("pm"), text.trimmed(), QStringLiteral("ask"), Phase::DirectChat)) {
+    emit notifyUser(QStringLiteral("PM did not answer: could not start PM run."));
+  }
 }
 
 bool TeamRunner::roleRunning(const QString& roleId) const
@@ -1268,9 +1297,8 @@ QString TeamRunner::roleActivity(const QString& roleId) const
   }
   if (a->role.kind == RoleKind::Senior || a->role.kind == RoleKind::Lead) {
     for (const Ticket& ticket : project_.tickets)
-      if (ticket.status == TicketStatus::Review &&
-          ticket.activity.contains(QStringLiteral("review"), Qt::CaseInsensitive))
-        return ticket.activity;
+      if (ticket.status == TicketStatus::Review && ticket.reviewerRoleId == roleId)
+        return QStringLiteral("Reviewing %1").arg(ticket.id);
   }
   return QStringLiteral("Idle");
 }
@@ -1347,16 +1375,41 @@ QString TeamRunner::transcriptFor(const QString& roleId) const
 
 void TeamRunner::watchdogTick()
 {
+  // Wait-for cycle detection.
+  QHash<QString, QString> waits;
+  for (const Ticket& t : project_.tickets) {
+    if (t.status == TicketStatus::Review && !t.roleId.isEmpty() && !t.reviewerRoleId.isEmpty())
+      waits.insert(t.roleId, t.reviewerRoleId);
+  }
+  if (lazycoder::detectWaitCycle(waits)) {
+    QStringList roles;
+    for (auto it = waits.begin(); it != waits.end(); ++it) roles << it.key();
+    handlePmEvent(QStringLiteral("deadlock"), QStringLiteral("wait cycle"), roles.join(QStringLiteral(", ")));
+  }
   for (int i = 0; i < project_.tickets.size(); ++i) {
     Ticket& t = project_.tickets[i];
     if (t.status == TicketStatus::Review) {
-      // NO_REVIEWER: if review started > 60s ago, notify
       if (!t.reviewStartedAt.isValid()) t.reviewStartedAt = QDateTime::currentDateTime();
       if (t.reviewStartedAt.secsTo(QDateTime::currentDateTime()) > 60) {
         emit notifyUser(QStringLiteral("No reviewer for %1").arg(t.id));
+        handlePmEvent(QStringLiteral("no_reviewer"), QStringLiteral("no reviewer for %1").arg(t.id), t.id);
       }
     }
   }
+}
+
+void TeamRunner::handlePmEvent(const QString& type, const QString& details, const QString& affected)
+{
+  const QString key = type + QLatin1Char('|') + affected;
+  const QDateTime now = QDateTime::currentDateTime();
+  if (pmEventLastRun_.contains(key) && pmEventLastRun_.value(key).secsTo(now) < 60) return;
+  pmEventLastRun_.insert(key, now);
+  QHash<QString, QString> vars;
+  vars.insert(QStringLiteral("deadlock|no_reviewer|no_output|rate_limited|plateau"), type);
+  vars.insert(QStringLiteral("details"), details);
+  vars.insert(QStringLiteral("tasks_and_roles"), affected);
+  const QString prompt = lazycoder::team::loadPrompt(QStringLiteral("P6.md"), vars);
+  submitPmMessage(prompt.isEmpty() ? QStringLiteral("STALL REPORT: type=%1\nDetails: %2\nAffected: %3").arg(type, details, affected) : prompt);
 }
 
 void TeamRunner::postPmSystemCard(const QString& text)
