@@ -282,16 +282,17 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    if (!expanded_) return;
+    if (!current_) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    const QColor wash = current_
-        ? t.alpha(t.accent, t.dark ? 0.05 : 0.06)
-        : (t.dark ? QColor(255, 255, 255, 7) : QColor(0, 0, 0, 6));
+    const QColor wash = t.alpha(t.accent, t.dark ? 0.08 : 0.10);
     p.setPen(Qt::NoPen);
     p.setBrush(wash);
     p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5), 8.0, 8.0);
+    // 2px accent bar on the left.
+    p.setBrush(t.accent);
+    p.drawRoundedRect(QRectF(0, 4, 2, height() - 8), 1, 1);
   }
 
 private:
@@ -704,11 +705,12 @@ public:
     leadLayout->setContentsMargins(0, 0, 0, 0);
     leadLayout->setSpacing(0);
     auto *caret = new DisclosureChevron(!collapsed, current, lead);
-    caret->hide();
+    caret->show();
     caret_ = caret;
     leadLayout->addWidget(caret, 0, Qt::AlignCenter);
     auto *folder = new MacFolderIconWidget(!collapsed, current, lead);
     folder_ = folder;
+    folder_->hide();
     leadLayout->addWidget(folder, 0, Qt::AlignCenter);
     layout->addWidget(lead);
 
@@ -763,10 +765,6 @@ protected:
 
   void enterEvent(QEnterEvent *) override
   {
-    // DSH project row: the folder glyph gives way to the disclosure chevron
-    // while the pointer is on the row.
-    if (caret_) caret_->show();
-    if (folder_) folder_->hide();
     if (countBadge_) countBadge_->hide();
     if (plusButton_) plusButton_->show();
     if (moreButton_) moreButton_->show();
@@ -774,8 +772,6 @@ protected:
   }
   void leaveEvent(QEvent *) override
   {
-    if (caret_) caret_->hide();
-    if (folder_) folder_->show();
     if (plusButton_) plusButton_->hide();
     if (moreButton_) moreButton_->hide();
     if (countBadge_) countBadge_->show();
@@ -1493,6 +1489,11 @@ void Sidebar::setWorkspace(const QString &path)
   const bool changed = path != workspace_;
   workspace_ = path;
   static_cast<WorkspaceRow *>(workspaceRow_)->setWorkspace(path);
+  if (taskSearch_) {
+    const QString name = path.isEmpty() ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
+    taskSearch_->setPlaceholderText(name.isEmpty() ? QStringLiteral("Search all chats…")
+                                                  : QStringLiteral("Search chats in %1…").arg(name));
+  }
   if (filesTitle_) {
     filesTitle_->setText(path.isEmpty() ? QStringLiteral("PROJECT FILES")
                                         : QFileInfo(path).fileName().toUpper());
