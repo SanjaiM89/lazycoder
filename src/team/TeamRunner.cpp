@@ -1,4 +1,5 @@
 #include "TeamRunner.h"
+#include "Memory.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -248,6 +249,10 @@ TeamRunner::TeamRunner(ConversationStore* store, AppSettings* liveSettings, Mode
   // Roles must exist before resumeRunningProjects() runs at startup (the
   // TeamPage syncs again later, which only updates these entries).
   syncRoles(RoleStore::load());
+  watchdog_ = new QTimer(this);
+  watchdog_->setInterval(5000);
+  connect(watchdog_, &QTimer::timeout, this, &TeamRunner::watchdogTick);
+  watchdog_->start();
 }
 
 void TeamRunner::setMcpManager(McpManager* manager)
@@ -628,6 +633,15 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
   if (engine.engine != QStringLiteral("local") && !a->role.prompt.trimmed().isEmpty())
     finalContent = a->role.prompt.trimmed() + QStringLiteral("\n\n---\n") + finalContent;
   if (!notes.isEmpty()) finalContent = notes + finalContent;
+  // Shared memory pack (best-effort local).
+  if (hasProject_) {
+    const QString notesPath = project_.folder + QStringLiteral("/.lazycoder/team/notes.jsonl");
+    lazycoder::team::LocalBackend backend(notesPath);
+    const QVector<lazycoder::team::Note> all = backend.allNotes();
+    if (!all.isEmpty()) {
+      finalContent += QStringLiteral("\n\nTEAM NOTES:\n") + lazycoder::team::buildContextPack(all, 6000);
+    }
+  }
 
   const QStringList drained = a->pendingNotes;
   a->pendingNotes.clear();
@@ -806,6 +820,17 @@ void TeamRunner::runOwnerTurn(int index)
   content += QStringLiteral("\nImplement this ticket in the workspace. Run the check command if given. "
                             "When done, summarize what changed.");
   persist(); // Working + attempt count survive an app restart mid-turn
+  // Divider in the role transcript for this task run.
+  if (RoleAgent* a = agent(roleId)) {
+    const QString sid = ensureRoleSession(*a);
+    if (!sid.isEmpty()) {
+      Message divider;
+      divider.role = QStringLiteral("system");
+      divider.content = QStringLiteral("T%1: %2").arg(ticket.id, ticket.title);
+      divider.createdAt = QDateTime::currentMSecsSinceEpoch();
+      store_->append(sid, divider);
+    }
+  }
   emit boardChanged();
   if (!startTurn(roleId, content, QStringLiteral("agent"), Phase::OwnerWork)) {
     ticket.status = TicketStatus::Review;
@@ -817,22 +842,38 @@ void TeamRunner::runOwnerTurn(int index)
   }
 }
 
+QString TeamRunner::pickReviewer(const Ticket& ticket) const
+{
+  const QString assignee = effectiveRoleId(ticket);
+  const QVector<Role> allRoles = roles();
+  for (const Role& r : allRoles) {
+    if (r.kind != RoleKind::Senior && r.kind != RoleKind::Lead) continue;
+    if (r.id == assignee) continue;
+    if (!r.name.isEmpty() && r.name == ticket.owner) continue;
+    return r.id;
+  }
+  return QString();
+}
+
 void TeamRunner::runSeniorTurn(int index)
 {
   Ticket& ticket = project_.tickets[index];
-  const QVector<Role> allRoles = roles();
-  const Role* senior = firstSenior(allRoles);
-  if (!senior) {
-    ticket.status = TicketStatus::Done;
-    ticket.activity = QStringLiteral("Done (no senior role to review)");
+  const QString reviewerId = pickReviewer(ticket);
+  if (reviewerId.isEmpty()) {
+    ticket.status = TicketStatus::Review;
+    ticket.activity = QStringLiteral("Needs reviewer");
     persist();
     emit boardChanged();
+    emit notifyUser(QStringLiteral("No reviewer available for %1").arg(ticket.id));
     phase_ = Phase::None;
     kickContinue();
     return;
   }
+  QString reviewerName;
+  for (const Role& r : roles()) if (r.id == reviewerId) { reviewerName = r.name; break; }
   ticket.status = TicketStatus::Review;
-  ticket.activity = QStringLiteral("%1 is reviewing").arg(senior->name);
+  ticket.reviewStartedAt = QDateTime::currentDateTime();
+  ticket.activity = QStringLiteral("%1 is reviewing").arg(reviewerName.isEmpty() ? reviewerId : reviewerName);
   const QString content = QStringLiteral("Review ticket %1 (%2) implemented by %3.\nGoal: %4\nCheck: %5\n\n"
                                          "Owner summary:\n%6\n\nChanges:\n%7\n\nReply with APPROVE if it "
                                          "meets the goal, or REQUEST CHANGES followed by specific fixes.")
@@ -843,7 +884,7 @@ void TeamRunner::runSeniorTurn(int index)
                                    ticket.diff.isEmpty() ? QStringLiteral("(no recorded changes)") : ticket.diff);
   persist();
   emit boardChanged();
-  if (!startTurn(senior->id, content, QStringLiteral("ask"), Phase::SeniorReview)) {
+  if (!startTurn(reviewerId, content, QStringLiteral("ask"), Phase::SeniorReview)) {
     ticket.activity = QStringLiteral("Senior unavailable — review pending");
     persist();
     emit boardChanged();
@@ -981,7 +1022,7 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
       return;
     }
     ticket.status = TicketStatus::Review;
-    ticket.activity = QStringLiteral("Waiting for senior review");
+    ticket.activity = QStringLiteral("Waiting for review");
     persist();
     emit boardChanged();
     emit chatChanged(roleId);
@@ -1014,6 +1055,7 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
       ticket.status = TicketStatus::Done;
       ticket.activity = QStringLiteral("Approved by ") + a->role.name;
       persist();
+      postPmSystemCard(QStringLiteral("%1 done by %2").arg(ticket.id, a->role.name));
       emit boardChanged();
       emit chatChanged(roleId);
       kickContinue();
@@ -1301,6 +1343,36 @@ QString TeamRunner::transcriptFor(const QString& roleId) const
   const int cap = 96 * 1024;
   if (text.size() > cap) text = QStringLiteral("… earlier messages omitted …\n") + text.mid(text.size() - cap);
   return text;
+}
+
+void TeamRunner::watchdogTick()
+{
+  for (int i = 0; i < project_.tickets.size(); ++i) {
+    Ticket& t = project_.tickets[i];
+    if (t.status == TicketStatus::Review) {
+      // NO_REVIEWER: if review started > 60s ago, notify
+      if (!t.reviewStartedAt.isValid()) t.reviewStartedAt = QDateTime::currentDateTime();
+      if (t.reviewStartedAt.secsTo(QDateTime::currentDateTime()) > 60) {
+        emit notifyUser(QStringLiteral("No reviewer for %1").arg(t.id));
+      }
+    }
+  }
+}
+
+void TeamRunner::postPmSystemCard(const QString& text)
+{
+  if (!hasProject_) return;
+  RoleAgent* pm = agent(QStringLiteral("pm"));
+  if (!pm) return;
+  const QString sessionId = ensureRoleSession(*pm);
+  if (sessionId.isEmpty()) return;
+  Message msg;
+  msg.role = QStringLiteral("system");
+  msg.content = text;
+  msg.createdAt = QDateTime::currentMSecsSinceEpoch();
+  if (store_->append(sessionId, msg)) {
+    emit chatChanged(QStringLiteral("pm"));
+  }
 }
 
 void TeamRunner::persist()

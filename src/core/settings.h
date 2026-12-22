@@ -50,6 +50,10 @@ public:
   QStringList recentModels;
   // Team Mode custom roles (UI/saving only); persisted alongside the rest.
   QJsonArray teamRoles;
+  bool teamAskBeforeCreatingRole = false;
+  QString teamMemoryProvider = QStringLiteral("off");
+  QString teamMemoryBaseUrl = QStringLiteral("https://api.supermemory.ai");
+  QString teamMemoryApiKey;
 
   // Agent
   bool enableTools = true;

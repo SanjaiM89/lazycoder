@@ -6,6 +6,7 @@
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+#include <QDateTime>
 #include <cmath>
 #include <functional>
 
@@ -26,11 +27,14 @@ struct Ticket {
     // Execution state (filled by TeamRunner; owner is the display label
     // derived from roleId + the role's model).
     QString roleId;
+    QString reviewerRoleId;
     QString goal;
     QString check;
     QString feedback; // latest senior change-requests for a rework round
     QString summary;  // owner's final message for the current/last round
     int attempts = 0;
+    QString waitingOn;
+    QDateTime reviewStartedAt;
 };
 
 class TicketCard : public QWidget {
