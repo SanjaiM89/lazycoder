@@ -2918,6 +2918,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   if (root.isEmpty()) root = settings_.lastWorkspace;
   if (root.isEmpty() || !QFileInfo(root).isDir()) root = paths::defaultWorkspace();
   workspace_.setRoot(root);
+  setWorkspace(root, false);
 
   connect(agent_, &AgentLoop::userMessageAdded, this, [this](const QString &sessionId, const Message &message) {
     if (ThreadView *view = viewForSession(sessionId)) view->appendUserMessage(message);
@@ -3578,6 +3579,14 @@ void MainWindow::buildUi()
   setCentralWidget(central);
 
   toasts_ = new ToastHost(central);
+  connect(toasts_, &ToastHost::toastClicked, this, [this](const QString &) {
+    if (teamPage_) {
+      if (pages_->currentWidget() != teamPage_) teamReturnPage_ = pages_->currentWidget();
+      if (sidebar_) sidebar_->setTeamModeActive(true);
+      pages_->setCurrentWidget(teamPage_);
+      if (teamRunner_ && teamRunner_->roleById(QStringLiteral("pm"))) teamPage_->showRoleChat(QStringLiteral("pm"));
+    }
+  });
   // Startup splash, faded out once the shell is laid out.
   auto *boot = new BootOverlay(central);
   boot->setAnimationsEnabled(settings_.animations);
@@ -8866,7 +8875,7 @@ void MainWindow::showShortcuts()
 
 void MainWindow::toast(const QString &message, bool error)
 {
-  if (toasts_) toasts_->showToast(message, error ? ToastKind::Error : ToastKind::Info);
+  if (toasts_) toasts_->showToast(message, error ? ToastKind::Error : ToastKind::Info, 6000);
 }
 
 void MainWindow::updateNotificationBell()
