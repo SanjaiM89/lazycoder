@@ -721,6 +721,9 @@ class ToastHost::Toast : public QWidget {
   Q_OBJECT
 signals:
   void closeRequested();
+  void activated();
+protected:
+  void mousePressEvent(QMouseEvent*) override { emit activated(); }
 public:
   Toast(QWidget *parent, const QString &message, ToastKind kind, const QString &title)
       : QWidget(parent), kind_(kind), title_(title)
@@ -894,7 +897,6 @@ ToastHost::ToastHost(QWidget *parent) : QWidget(parent)
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(8);
-  layout->addStretch();
   setLayout(layout);
 }
 
@@ -902,14 +904,18 @@ void ToastHost::showToast(const QString &message, ToastKind kind, int timeoutMs,
 {
   auto *layout = qobject_cast<QVBoxLayout *>(this->layout());
   if (!layout) return;
+  if (activeToasts_.contains(message)) return;
+  activeToasts_.insert(message);
   auto *toast = new Toast(this, message, kind, title);
   layout->addWidget(toast, 0, Qt::AlignRight);
   toast->showAnimated();
-  connect(toast, &Toast::closeRequested, this, [this] {
+  connect(toast, &Toast::closeRequested, this, [this, message] {
+    activeToasts_.remove(message);
     QTimer::singleShot(210, this, [this] { reposition(); });
   });
+  connect(toast, &Toast::activated, this, [this, message] { emit toastClicked(message); });
   if (timeoutMs > 0) QTimer::singleShot(timeoutMs, toast, [toast] { toast->fadeOut(); });
-  QTimer::singleShot(timeoutMs + 260, this, [this] { reposition(); });
+  QTimer::singleShot(timeoutMs + 260, this, [this, message] { activeToasts_.remove(message); reposition(); });
   reposition();
 }
 
@@ -918,7 +924,7 @@ void ToastHost::reposition()
   if (!parentWidget()) return;
   const QSize hint = sizeHint();
   setGeometry(parentWidget()->width() - hint.width() - margin_,
-              parentWidget()->height() - hint.height() - margin_, hint.width(), hint.height());
+              margin_, hint.width(), hint.height());
   raise();
 }
 
