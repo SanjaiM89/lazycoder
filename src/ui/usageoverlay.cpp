@@ -103,7 +103,7 @@ QLabel *makeLabel(const QString &text, double size, const QColor &color, QWidget
 QLabel *makeDot(const QString &kind, QWidget *parent)
 {
   auto *dot = new QLabel(QStringLiteral("\u25CF"), parent);
-  dot->setFont(uiFont(9));
+  dot->setFont(uiFont(10));
   QPalette palette;
   palette.setColor(QPalette::WindowText, providerInfo(kind).color);
   dot->setPalette(palette);
@@ -177,7 +177,7 @@ void UsageChart::paintEvent(QPaintEvent *)
   };
   auto yAt = [&](double value) { return top + (1 - value / max) * innerH; };
 
-  painter.setFont(uiFont(8.5));
+  painter.setFont(uiFont(10));
   for (double fraction : {0.0, 0.5, 1.0}) {
     const double value = max * fraction;
     const qreal y = yAt(value);
@@ -704,7 +704,7 @@ void UsageOverlay::rebuild()
       cellLayout->setContentsMargins(0, 0, 0, 0);
       cellLayout->setSpacing(5);
       auto *dot = new QLabel(QStringLiteral("\u25CF"), cell);
-      dot->setFont(uiFont(8));
+      dot->setFont(uiFont(10));
       QPalette dotPalette;
       dotPalette.setColor(QPalette::WindowText, key.second.first);
       dot->setPalette(dotPalette);

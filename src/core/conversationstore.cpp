@@ -277,8 +277,12 @@ Session Session::fromJson(const QJsonObject &obj)
   session.title = obj.value(QStringLiteral("title")).toString(QStringLiteral("New task")).left(kMaxTitle);
   if (session.title.isEmpty()) session.title = QStringLiteral("New task");
   session.workspace = obj.value(QStringLiteral("workspace")).toString();
-  session.mode = obj.value(QStringLiteral("mode")).toString() == QStringLiteral("ask")
-      ? QStringLiteral("ask") : QStringLiteral("agent");
+  {
+    const QString mode = obj.value(QStringLiteral("mode")).toString();
+    session.mode = (mode == QStringLiteral("plan") || mode == QStringLiteral("ask")
+                    || mode == QStringLiteral("debug"))
+        ? mode : QStringLiteral("agent");
+  }
   session.model = obj.value(QStringLiteral("model")).toString();
   session.createdAt = qint64(obj.value(QStringLiteral("createdAt")).toDouble());
   session.updatedAt = qint64(obj.value(QStringLiteral("updatedAt")).toDouble());
@@ -592,7 +596,9 @@ Session &ConversationStore::create(const QString &title, const QString &workspac
   session.id = uuid();
   session.title = title.isEmpty() ? QStringLiteral("New task") : title.left(kMaxTitle);
   session.workspace = workspace;
-  session.mode = mode == QStringLiteral("ask") ? QStringLiteral("ask") : QStringLiteral("agent");
+  session.mode = (mode == QStringLiteral("plan") || mode == QStringLiteral("ask")
+                  || mode == QStringLiteral("debug"))
+      ? mode : QStringLiteral("agent");
   session.model = model;
   session.createdAt = now;
   session.updatedAt = now;

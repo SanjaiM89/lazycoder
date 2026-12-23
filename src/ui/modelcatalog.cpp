@@ -88,6 +88,13 @@ void ModelCatalog::setReasoningEffort(const QString &effort)
   notifyChanged();
 }
 
+void ModelCatalog::setFavorites(const QStringList &favorites)
+{
+  if (data_.favorites == favorites) return;
+  data_.favorites = favorites;
+  notifyChanged();
+}
+
 void ModelCatalog::attach(ModelPicker *picker)
 {
   if (picker && std::find(pickers_.begin(), pickers_.end(), picker) == pickers_.end())

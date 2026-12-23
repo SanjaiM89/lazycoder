@@ -16,6 +16,7 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
+#include <QFocusEvent>
 #include <QFrame>
 #include <QFileInfo>
 #include <QGraphicsDropShadowEffect>
@@ -33,11 +34,13 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QTextDocument>
+#include <QToolTip>
 #include <QAbstractTextDocumentLayout>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -76,88 +79,233 @@ protected:
   }
 };
 
-class ModelChip : public QWidget {
+int chipAdvance(const QFont &font, const QString &text)
+{
+  return QFontMetrics(font).horizontalAdvance(text) + 1;
+}
+
+// Shared 28px toolbar chip: 16px icon (or 14px provider brand), 13px label,
+// optional muted suffix and chevron. Hover and open states use bgActive.
+class ComposerChip : public QAbstractButton {
 public:
-  explicit ModelChip(QWidget *parent = nullptr) : QWidget(parent)
+  enum class Tint { Text, Violet, Plan, Ask, Debug, Danger, Muted };
+
+  explicit ComposerChip(QWidget *parent = nullptr) : QAbstractButton(parent)
   {
-    setFixedHeight(24);
+    setFixedHeight(28);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    repaintOnThemeChange(this);
+  }
+
+  void setChip(const QString &iconName, const QString &brandName, Tint tint,
+               const QString &label, const QString &suffix = QString(),
+               bool medium = false)
+  {
+    icon_ = iconName;
+    brand_ = brandName;
+    tint_ = tint;
+    label_ = label;
+    suffix_ = suffix;
+    medium_ = medium;
+    updateGeometry();
+    update();
+  }
+
+  void setCompact(bool compact)
+  {
+    if (compact_ == compact) return;
+    compact_ = compact;
+    updateGeometry();
+    update();
+  }
+
+  void setOpen(bool open)
+  {
+    if (open_ == open) return;
+    open_ = open;
+    update();
+  }
+
+  bool isOpen() const { return open_; }
+
+  QSize sizeHint() const override
+  {
+    const int iconSize = brand_.isEmpty() ? 16 : 14;
+    int w = 9 + iconSize + 6 + 16 + 9;
+    if (!compact_) {
+      if (!label_.isEmpty())
+        w += chipAdvance(uiFont(13, medium_ ? QFont::Medium : QFont::Normal), label_) + 6;
+      if (!suffix_.isEmpty()) w += chipAdvance(uiFont(13), suffix_) + 8;
+    }
+    return QSize(w, 28);
+  }
+
+  QSize minimumSizeHint() const override
+  {
+    const int iconSize = brand_.isEmpty() ? 16 : 14;
+    return QSize(9 + iconSize + 6 + 16 + 9, 28);
+  }
+
+protected:
+  QColor tintColor(const Theme &t) const
+  {
+    switch (tint_) {
+    case Tint::Violet: return t.violetHover;
+    case Tint::Plan: return t.modePlan;
+    case Tint::Ask: return t.modeAsk;
+    case Tint::Debug: return t.modeDebug;
+    case Tint::Danger: return t.danger;
+    case Tint::Muted: return t.textMuted;
+    case Tint::Text: break;
+    }
+    return brand_ == QStringLiteral("lazycoder") ? t.textPrimary : t.textSecondary;
+  }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (open_ || underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgActive);
+      painter.drawRoundedRect(QRectF(rect()), 8, 8);
+    }
+    const int iconSize = brand_.isEmpty() ? 16 : 14;
+    const qreal ix = 9;
+    const qreal iy = (height() - iconSize) / 2.0;
+    const QColor tint = tintColor(t);
+    if (brand_.isEmpty()) {
+      paintIcon(painter, icon_, QRectF(ix, iy, iconSize, iconSize), tint, 1.5);
+    } else {
+      const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+      const QPixmap pix = brandIconPixmap(brand_, iconSize, dpr, tint);
+      if (!pix.isNull())
+        painter.drawPixmap(QRectF(ix, iy, iconSize, iconSize), pix, QRectF(pix.rect()));
+    }
+    qreal x = ix + iconSize + 6;
+    if (!compact_) {
+      const QFont labelFont = uiFont(13, medium_ ? QFont::Medium : QFont::Normal);
+      const qreal suffixW = !suffix_.isEmpty() ? chipAdvance(uiFont(13), suffix_) + 8 : 0;
+      const qreal labelAvail = width() - x - suffixW - 31;
+      if (!label_.isEmpty()) {
+        const qreal lw = qMin<qreal>(chipAdvance(labelFont, label_), qMax<qreal>(0, labelAvail));
+        if (lw > 0) {
+          painter.setFont(labelFont);
+          painter.setPen(t.textPrimary);
+          painter.drawText(QRectF(x, 0, lw, height()), Qt::AlignVCenter | Qt::AlignLeft,
+                           QFontMetrics(labelFont).elidedText(label_, Qt::ElideRight, int(lw)));
+        }
+        x += qMax<qreal>(0, lw);
+        if (!suffix_.isEmpty()) {
+          painter.setFont(uiFont(13));
+          painter.setPen(t.textMuted);
+          painter.drawText(QRectF(x + 8, 0, qMax<qreal>(0, suffixW - 8), height()),
+                           Qt::AlignVCenter | Qt::AlignLeft,
+                           QFontMetrics(uiFont(13)).elidedText(suffix_, Qt::ElideRight,
+                                                               int(qMax<qreal>(0, suffixW - 8))));
+          x += suffixW;
+        }
+        x += 6;
+      }
+    }
+    const qreal chevX = qBound<qreal>(x, 9, qMax<qreal>(9, width() - 25));
+    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(chevX, 6, 16, 16), t.textMuted, 1.5);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 8, 8);
+    }
+  }
+
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  QString icon_;
+  QString brand_;
+  QString label_;
+  QString suffix_;
+  Tint tint_ = Tint::Text;
+  bool medium_ = false;
+  bool compact_ = false;
+  bool open_ = false;
+  bool keyboardFocus_ = false;
+};
+
+QString brandForModelLabel(const QString &label)
+{
+  const QString lower = label.toLower();
+  if (lower.contains(QStringLiteral("claude"))) return QStringLiteral("claude");
+  if (lower.contains(QStringLiteral("antigravity"))) return QStringLiteral("antigravity");
+  if (lower.contains(QStringLiteral("opencode")) || lower.contains(QStringLiteral("muse"))
+      || lower.contains(QStringLiteral("subq")))
+    return QStringLiteral("opencode");
+  if (lower.contains(QStringLiteral("gpt")) || lower.startsWith(QStringLiteral("o1"))
+      || lower.startsWith(QStringLiteral("o3")) || lower.startsWith(QStringLiteral("o4")))
+    return QStringLiteral("openai");
+  return QStringLiteral("lazycoder");
+}
+
+class ModelChip : public ComposerChip {
+public:
+  explicit ModelChip(QWidget *parent = nullptr) : ComposerChip(parent)
+  {
+    setAccessibleDescription(QStringLiteral("Opens the model picker"));
+    connect(this, &QAbstractButton::clicked, this, [this] { if (onPressed) onPressed(); });
+    refreshContent();
   }
   std::function<void()> onPressed;
   QString label = QStringLiteral("Configure a model");
+  QString effort;
   bool connected = true;
 
   void setLabel(const QString &text, bool isConnected)
   {
     label = text;
     connected = isConnected;
-    setToolTip(label);
-    updateGeometry();
-    update();
+    refreshContent();
   }
 
-  bool compactIcon = false;
-
-  void setCompact(bool compact)
+  void setEffort(const QString &text)
   {
-    if (compactIcon == compact) return;
-    compactIcon = compact;
-    updateGeometry();
-    update();
+    if (effort == text) return;
+    effort = text;
+    refreshContent();
   }
 
-  QSize sizeHint() const override
+  void refreshContent()
   {
-    if (compactIcon) return QSize(30, 24);
-    return QSize(qMin(190, QFontMetrics(uiFont(10.5)).horizontalAdvance(label) + 34), 24);
-  }
-
-  QSize minimumSizeHint() const override
-  {
-    return compactIcon ? QSize(30, 24) : QSize(56, 24);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 6, 6);
-    }
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(connected ? t.accent : t.textMuted);
-    painter.drawEllipse(QPointF(8, height() / 2.0), 3, 3);
-    if (!compactIcon && width() > 38) {
-      painter.setFont(uiFont(10.5));
-      painter.setPen(t.textTertiary);
-      const QRectF textRect(16, 0, qMax(0, width() - 32), height());
-      painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-                       QFontMetrics(uiFont(10.5)).elidedText(label, Qt::ElideRight, int(textRect.width())));
-    }
-    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 14, (height() - 9) / 2.0, 9, 9),
-              t.textMuted);
-  }
-
-  void mousePressEvent(QMouseEvent *) override
-  {
-    if (onPressed) onPressed();
+    setChip(QString(), brandForModelLabel(label), connected ? Tint::Text : Tint::Muted,
+            label, effort, true);
+    setToolTip(effort.isEmpty() ? label : QStringLiteral("%1 · %2").arg(label, effort));
+    setAccessibleName(QStringLiteral("Model: %1").arg(label));
   }
 };
 
-// composer.js "data-act=access": shield, level label and caret. The level is
-// the strongest permission currently granted.
-class AccessChip : public QWidget {
+// Composer approval chip: Manual / Edits / Auto / Custom with the matching
+// mode glyph (hand, edit, fast-forward, shield).
+class AccessChip : public ComposerChip {
 public:
-  explicit AccessChip(QWidget *parent = nullptr) : QWidget(parent)
+  explicit AccessChip(QWidget *parent = nullptr) : ComposerChip(parent)
   {
-    setFixedHeight(24);
-    setCursor(Qt::PointingHandCursor);
-    setAttribute(Qt::WA_Hover);
+    setAccessibleDescription(QStringLiteral("Opens the permission picker"));
+    connect(this, &QAbstractButton::clicked, this, [this] { if (onPressed) onPressed(); });
+    refreshContent();
   }
 
   std::function<void()> onPressed;
@@ -169,38 +317,103 @@ public:
 
   QString label() const
   {
-    // DSH names the permission mode, not a count: the chip reads
-    // "Read only" / "Workspace write" / "Full access", and Custom keeps the
-    // honest "2 of 3" form because no preset describes it.
     const PermissionPreset preset = presetForAccess(read, write, commands);
-    if (preset == PermissionPreset::Custom) {
-      const int n = count();
-      if (n == 0) return QStringLiteral("No access");
-      return QStringLiteral("%1 of 3").arg(n);
+    switch (preset) {
+    case PermissionPreset::ReadOnly: return QStringLiteral("Manual");
+    case PermissionPreset::WorkspaceWrite: return QStringLiteral("Edits");
+    case PermissionPreset::FullAccess: return QStringLiteral("Auto");
+    case PermissionPreset::Custom: break;
     }
-    return presetLabel(preset);
+    return QStringLiteral("Custom");
   }
 
-  bool compactIcon = false;
-
-  void setCompact(bool compact)
+  void refreshContent()
   {
-    if (compactIcon == compact) return;
-    compactIcon = compact;
-    setToolTip(label());
+    const PermissionPreset preset = presetForAccess(read, write, commands);
+    QString icon = QStringLiteral("shield");
+    Tint tint = Tint::Text;
+    if (preset == PermissionPreset::ReadOnly) {
+      icon = QStringLiteral("hand");
+    } else if (preset == PermissionPreset::WorkspaceWrite) {
+      icon = QStringLiteral("edit");
+    } else if (preset == PermissionPreset::FullAccess) {
+      icon = QStringLiteral("fast-forward");
+      tint = Tint::Danger;
+    }
+    setChip(icon, QString(), tint, label());
+    setToolTip(preset == PermissionPreset::Custom
+                   ? QStringLiteral("Custom mix · %1 of 3 gates granted").arg(count())
+                   : presetDescription(preset));
+    setAccessibleName(QStringLiteral("Permissions: %1").arg(label()));
     updateGeometry();
     update();
   }
 
-  QSize sizeHint() const override
+  void setCompact(bool compact)
   {
-    if (compactIcon) return QSize(28, 24);
-    return QSize(QFontMetrics(uiFont(10.5, QFont::Medium)).horizontalAdvance(label()) + 38, 24);
+    ComposerChip::setCompact(compact);
+    refreshContent();
   }
+};
 
-  QSize minimumSizeHint() const override
+// Mode chip: Code (stored id "agent"), Plan, Ask, Debug.
+class ModeChip : public ComposerChip {
+public:
+  explicit ModeChip(QWidget *parent = nullptr) : ComposerChip(parent)
   {
-    return compactIcon ? QSize(28, 24) : sizeHint();
+    setAccessibleDescription(QStringLiteral("Choose the mode"));
+    connect(this, &QAbstractButton::clicked, this, [this] { if (onPressed) onPressed(); });
+    setMode(QStringLiteral("agent"));
+  }
+  std::function<void()> onPressed;
+  QString mode = QStringLiteral("agent");
+
+  void setMode(const QString &next)
+  {
+    mode = (next == QStringLiteral("plan") || next == QStringLiteral("ask")
+            || next == QStringLiteral("debug"))
+        ? next
+        : QStringLiteral("agent");
+    QString label = QStringLiteral("Code");
+    QString icon = QStringLiteral("hammer");
+    Tint tint = Tint::Violet;
+    if (mode == QStringLiteral("plan")) {
+      label = QStringLiteral("Plan");
+      icon = QStringLiteral("plan");
+      tint = Tint::Plan;
+    } else if (mode == QStringLiteral("ask")) {
+      label = QStringLiteral("Ask");
+      icon = QStringLiteral("ask");
+      tint = Tint::Ask;
+    } else if (mode == QStringLiteral("debug")) {
+      label = QStringLiteral("Debug");
+      icon = QStringLiteral("bug");
+      tint = Tint::Debug;
+    }
+    setChip(icon, QString(), tint, label);
+    setToolTip(QStringLiteral("Mode: %1").arg(label));
+    setAccessibleName(QStringLiteral("Mode: %1").arg(label));
+    updateGeometry();
+    update();
+  }
+};
+
+// One row of the composer mode menu: 32px, 16px icon, label and violet check.
+class ModeMenuRow : public QAbstractButton {
+public:
+  ModeMenuRow(const QString &iconName, QColor tint, const QString &label, bool checked,
+              QWidget *parent = nullptr)
+      : QAbstractButton(parent), icon_(iconName), tint_(tint), label_(label)
+  {
+    setCheckable(true);
+    setChecked(checked);
+    setFixedHeight(32);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setText(label);
+    setAccessibleName(label);
+    repaintOnThemeChange(this);
   }
 
 protected:
@@ -212,50 +425,56 @@ protected:
     if (underMouse()) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 6, 6);
+      painter.drawRoundedRect(QRectF(rect()), 7, 7);
     }
-    // Glyph per mode, following DSH's permission glyph set: eye for read
-    // only, pencil for workspace write, warning for full access, shield for
-    // a custom mix.
-    const PermissionPreset preset = presetForAccess(read, write, commands);
-    QString icon = QStringLiteral("shield");
-    QColor tint = t.textTertiary;
-    if (preset == PermissionPreset::ReadOnly) {
-      icon = QStringLiteral("eye");
-    } else if (preset == PermissionPreset::WorkspaceWrite) {
-      icon = QStringLiteral("edit");
-    } else if (preset == PermissionPreset::FullAccess) {
-      icon = QStringLiteral("alert");
-      tint = t.danger;
+    paintIcon(painter, icon_, QRectF(8, 8, 16, 16), tint_, 1.5);
+    painter.setFont(uiFont(13, QFont::Medium));
+    painter.setPen(t.textPrimary);
+    painter.drawText(QRectF(31, 0, width() - 58, height()), Qt::AlignVCenter | Qt::AlignLeft, label_);
+    if (isChecked()) paintIcon(painter, QStringLiteral("check"), QRectF(width() - 24, 8, 16, 16),
+                               t.violetHover, 1.7);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
     }
-    paintIcon(painter, icon, QRectF(5, 6, 12, 12), tint, 1.5);
-    if (!compactIcon) {
-      painter.setFont(uiFont(10.5, QFont::Medium));
-      painter.setPen(t.textSecondary);
-      painter.drawText(QRectF(21, 0, qMax(0, width() - 34), height()), Qt::AlignVCenter | Qt::AlignLeft, label());
-    }
-    paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 12, 8, 9, 9), t.textMuted);
   }
 
-  void mousePressEvent(QMouseEvent *) override
+  void focusInEvent(QFocusEvent *event) override
   {
-    if (onPressed) onPressed();
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
   }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  QString icon_;
+  QColor tint_;
+  QString label_;
+  bool keyboardFocus_ = false;
 };
 
-// Small floating card shared by the access and model popovers.
-
-// One permission mode in the composer popover (DSH PermissionSelect menu):
-// icon + label, a hover wash and a trailing check on the active mode.
+// One permission mode in the composer popover: icon + label, a hover wash
+// and a trailing violet check on the active mode. Labels here are the
+// composer's short mode names; presetLabel() stays untouched for Settings.
 class AccessPresetRow : public QAbstractButton {
 public:
   AccessPresetRow(PermissionPreset preset, bool active, QWidget *parent = nullptr)
       : QAbstractButton(parent), preset_(preset), active_(active)
   {
-    setFixedHeight(28);
+    setFixedHeight(32);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
     setToolTip(presetDescription(preset));
+    setText(composerLabel(preset));
+    setAccessibleName(composerLabel(preset));
     repaintOnThemeChange(this);
     connect(this, &QAbstractButton::clicked, this, [this] {
       if (onPick) onPick();
@@ -263,6 +482,28 @@ public:
   }
   std::function<void()> onPick;
 
+  static QString composerLabel(PermissionPreset preset)
+  {
+    switch (preset) {
+    case PermissionPreset::ReadOnly: return QStringLiteral("Manually approve");
+    case PermissionPreset::WorkspaceWrite: return QStringLiteral("Auto-approve edits");
+    case PermissionPreset::FullAccess: return QStringLiteral("Automatically approve");
+    case PermissionPreset::Custom: break;
+    }
+    return QStringLiteral("Custom");
+  }
+
+  static QString composerIcon(PermissionPreset preset)
+  {
+    switch (preset) {
+    case PermissionPreset::ReadOnly: return QStringLiteral("hand");
+    case PermissionPreset::WorkspaceWrite: return QStringLiteral("edit");
+    case PermissionPreset::FullAccess: return QStringLiteral("fast-forward");
+    case PermissionPreset::Custom: break;
+    }
+    return QStringLiteral("shield");
+  }
+
 protected:
   void paintEvent(QPaintEvent *) override
   {
@@ -271,26 +512,42 @@ protected:
     const Theme &t = theme();
     if (underMouse()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 6, 6);
+      painter.setBrush(t.bgActive);
+      painter.drawRoundedRect(rect(), 7, 7);
     }
     const bool risk = preset_ == PermissionPreset::FullAccess;
-    const QString icon = preset_ == PermissionPreset::ReadOnly ? QStringLiteral("eye")
-        : preset_ == PermissionPreset::WorkspaceWrite                 ? QStringLiteral("edit")
-                                                                     : QStringLiteral("alert");
-    paintIcon(painter, icon, QRectF(6, (height() - 13) / 2.0, 13, 13),
-              risk ? t.danger : (active_ ? t.primary : t.textTertiary));
-    painter.setFont(uiFont(11, active_ ? QFont::DemiBold : QFont::Medium));
+    paintIcon(painter, composerIcon(preset_), QRectF(8, (height() - 16) / 2.0, 16, 16),
+              risk ? t.danger : (active_ ? t.violetHover : t.textTertiary), 1.5);
+    painter.setFont(uiFont(13, active_ ? QFont::DemiBold : QFont::Medium));
     painter.setPen(active_ ? t.textPrimary : t.textSecondary);
-    painter.drawText(QRectF(25, 0, width() - 46, height()), Qt::AlignVCenter | Qt::AlignLeft,
-                     presetLabel(preset_));
-    if (active_) paintIcon(painter, QStringLiteral("check"), QRectF(width() - 19, (height() - 11) / 2.0, 11, 11),
-                           t.primary);
+    painter.drawText(QRectF(31, 0, width() - 58, height()), Qt::AlignVCenter | Qt::AlignLeft,
+                     composerLabel(preset_));
+    if (active_)
+      paintIcon(painter, QStringLiteral("check"), QRectF(width() - 26, (height() - 16) / 2.0, 16, 16),
+                t.violetHover, 1.7);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
+    }
+  }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
   }
 
 private:
   PermissionPreset preset_;
   bool active_;
+  bool keyboardFocus_ = false;
 };
 
 // .composer-stat pill (speed / token usage), painted like the usage pill.
@@ -306,7 +563,7 @@ public:
 
   QSize sizeHint() const override
   {
-    int w = QFontMetrics(uiFont(9.5)).horizontalAdvance(text_) + 14;
+    int w = QFontMetrics(uiFont(10)).horizontalAdvance(text_) + 14;
     if (liveDot_) w += 9;
     return QSize(w, 19);
   }
@@ -345,7 +602,7 @@ protected:
       painter.drawEllipse(QPointF(x + 3, height() / 2.0), 2.5, 2.5);
       x += 9;
     }
-    painter.setFont(uiFont(9.5));
+    painter.setFont(uiFont(10));
     painter.setPen(underMouse() ? t.textPrimary : t.textMuted);
     painter.drawText(QRectF(x, 0, width() - x - 4, height()), Qt::AlignLeft | Qt::AlignVCenter, text_);
   }
@@ -353,6 +610,262 @@ protected:
 private:
   QString text_;
   bool liveDot_ = false;
+};
+
+// Context ring in the status row: 12px track/arc plus percent text (or "--"
+// when the exact context count is unknown). Painted as a QAbstractButton so
+// the composer keeps its lazily created usagePill_ contract.
+class UsageRingButton : public QAbstractButton {
+public:
+  explicit UsageRingButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedSize(56, 20);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(QStringLiteral("Context and token usage"));
+    setToolTip(QStringLiteral("Context and token usage"));
+    repaintOnThemeChange(this);
+  }
+
+  void setPercent(int percent)
+  {
+    if (percent_ == percent) return;
+    percent_ = percent;
+    update();
+  }
+
+  void setKnown(bool known)
+  {
+    if (known_ == known) return;
+    known_ = known;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF ring(2, 4, 12, 12);
+    painter.setPen(QPen(t.alpha(t.textMuted, 0.35), 2));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(ring);
+    if (known_ && percent_ > 0) {
+      painter.setPen(QPen(t.violet, 2, Qt::SolidLine, Qt::RoundCap));
+      const int span = -qRound(qMin(100, percent_) * 360.0 * 16.0 / 100.0);
+      painter.drawArc(ring, 90 * 16, span);
+    }
+    painter.setFont(uiFont(13));
+    painter.setPen(underMouse() ? t.textPrimary : t.textMuted);
+    const QString text = known_ ? QString::number(percent_) + QLatin1Char('%') : QStringLiteral("--");
+    painter.drawText(QRectF(20, 0, width() - 20, height()), Qt::AlignVCenter | Qt::AlignLeft, text);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 4, 4);
+    }
+  }
+
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  int percent_ = 0;
+  bool known_ = false;
+  bool keyboardFocus_ = false;
+};
+
+QString formatUsd(double value)
+{
+  return QLatin1Char('$') + QString::number(value, 'f', 2);
+}
+
+// Painted usage panel body: Context, Token usage, Cost (only when known) and
+// Per model (only when real per-model data exists).
+class UsagePanelBody : public QWidget {
+public:
+  explicit UsagePanelBody(const ComposerStats &stats, QWidget *parent = nullptr)
+      : QWidget(parent), stats_(stats)
+  {
+    repaintOnThemeChange(this);
+    const bool hasCost = stats_.hasSessionCost || stats_.hasLastTurnCost;
+    const bool hasModels = !stats_.models.isEmpty();
+    // Exact vertical accounting matching paintEvent below.
+    int h = 12;
+    h += 76;                              // Context: title + pair + meter + rule
+    h += 202;                             // Token usage: title + 7 rows + rule
+    if (hasCost) h += 70;                 // Cost: title + pair + rule
+    if (hasModels) h += 40 + int(stats_.models.size()) * 22;
+    h += 12;
+    setFixedSize(318, qMax(140, h));
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QColor head = t.textPrimary;
+    const QColor dim = t.textSecondary;
+    const QColor rule = t.borderTertiary;
+    const qreal x = 12;
+    const qreal w = width() - 24;
+    qreal y = 12;
+    const int right = Qt::AlignVCenter | Qt::AlignRight;
+
+    const auto label = [&painter](const QRectF &rect, const QString &text, const QFont &font,
+                                  const QColor &color, int flags = Qt::AlignVCenter | Qt::AlignLeft) {
+      painter.setFont(font);
+      painter.setPen(color);
+      painter.drawText(rect, flags, text);
+    };
+    const auto elide = [&painter](const QRectF &rect, const QString &text, const QFont &font,
+                                  const QColor &color, int flags = Qt::AlignVCenter | Qt::AlignLeft) {
+      painter.setFont(font);
+      painter.setPen(color);
+      painter.drawText(rect, flags,
+                       QFontMetrics(font).elidedText(text, Qt::ElideRight, qMax(0, int(rect.width()))));
+    };
+    const auto title = [&](const QString &text) {
+      label(QRectF(x, y, w, 20), text, uiFont(13, QFont::Medium), head);
+      y += 20;
+    };
+    const auto pair = [&](const QString &a, const QString &b) {
+      elide(QRectF(x, y, w - 70, 22), a, uiFont(12), dim);
+      label(QRectF(x, y, w, 22), b, uiFont(12), dim, right);
+      y += 22;
+    };
+    const auto divider = [&] {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(rule);
+      painter.drawRect(QRectF(x, y + 11, w, 1));
+      y += 24;
+    };
+
+    // Context
+    const bool knownContext = stats_.hasContext && stats_.contextLimit > 0;
+    const int pct = knownContext
+        ? int(qBound<qint64>(qint64(0), stats_.contextUsed * 100 / qMax<qint64>(1, stats_.contextLimit), qint64(100)))
+        : -1;
+    title(QStringLiteral("Context"));
+    y += 4;
+    if (knownContext) {
+      pair(QStringLiteral("%1 / %2").arg(formatTokens(stats_.contextUsed),
+                                         formatTokens(stats_.contextLimit)),
+           QString::number(pct) + QLatin1Char('%'));
+    } else {
+      pair(QStringLiteral("--"), QStringLiteral("--"));
+    }
+    y += 2;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.fillTertiary);
+    painter.drawRoundedRect(QRectF(x, y, w, 4), 2, 2);
+    if (knownContext && pct > 0) {
+      painter.setBrush(t.violet);
+      painter.drawRoundedRect(QRectF(x, y, w * pct / 100.0, 4), 2, 2);
+    }
+    y += 4;
+    divider();
+
+    // Token usage
+    const QJsonObject &usage = stats_.sessionUsage;
+    const qint64 input = qint64(usage.value(QStringLiteral("inputTokens")).toDouble());
+    const qint64 output = qint64(usage.value(QStringLiteral("outputTokens")).toDouble());
+    const qint64 reasoning = qint64(usage.value(QStringLiteral("reasoningTokens")).toDouble());
+    const qint64 cacheRead = qint64(usage.value(QStringLiteral("cacheReadTokens")).toDouble());
+    const qint64 cacheWrite = qint64(usage.value(QStringLiteral("cacheWriteTokens")).toDouble());
+    const qint64 total = qint64(usage.value(QStringLiteral("totalTokens")).toDouble());
+    const qint64 billed = input + cacheRead + cacheWrite;
+    const int cacheHit = billed > 0
+        ? int(qMin<qint64>(100, qRound(double(cacheRead) / double(billed) * 100.0)))
+        : -1;
+    title(QStringLiteral("Token usage"));
+    y += 4;
+    pair(QStringLiteral("Input"), formatExactTokens(input));
+    pair(QStringLiteral("Output"), formatExactTokens(output));
+    pair(QStringLiteral("Reasoning"), formatExactTokens(reasoning));
+    pair(QStringLiteral("Cache read"), formatExactTokens(cacheRead));
+    pair(QStringLiteral("Cache write"), formatExactTokens(cacheWrite));
+    pair(QStringLiteral("Cache hit"),
+         cacheHit >= 0 ? QStringLiteral("%1%").arg(cacheHit) : QStringLiteral("--"));
+    pair(QStringLiteral("Total"), formatExactTokens(total > 0 ? total : stats_.sessionTokens));
+    divider();
+
+    // Cost (only real provider-reported values)
+    if (stats_.hasSessionCost || stats_.hasLastTurnCost) {
+      title(QStringLiteral("Cost"));
+      y += 4;
+      const QString sessionText = stats_.hasSessionCost
+          ? formatUsd(stats_.sessionCost) + QStringLiteral(" session") : QString();
+      const QString lastText = stats_.hasLastTurnCost
+          ? formatUsd(stats_.lastTurnCost) + QStringLiteral(" last turn") : QString();
+      label(QRectF(x, y, w, 22), sessionText, uiFont(12, QFont::Medium), head);
+      label(QRectF(x, y, w, 22), lastText, uiFont(12), dim, right);
+      y += 22;
+      divider();
+    }
+
+    // Per model
+    if (!stats_.models.isEmpty()) {
+      title(QStringLiteral("Per model"));
+      y += 4;
+      const QColor shades[] = {t.violetHover, t.violet, t.alpha(t.violet, 0.55), t.textMuted};
+      double totalCost = 0;
+      qint64 totalTokens = 0;
+      for (const ComposerModelUsage &m : stats_.models) {
+        if (m.hasCost) totalCost += m.cost;
+        totalTokens += m.input + m.output;
+      }
+      const bool byCost = totalCost > 0;
+      const double totalWeight = byCost ? totalCost : double(totalTokens);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.fillTertiary);
+      painter.drawRoundedRect(QRectF(x, y, w, 6), 3, 3);
+      qreal sx = x;
+      for (int i = 0; i < stats_.models.size(); ++i) {
+        const ComposerModelUsage &m = stats_.models[i];
+        const double weight = byCost ? (m.hasCost ? m.cost : 0.0) : double(m.input + m.output);
+        if (totalWeight <= 0 || weight <= 0) continue;
+        const qreal seg = w * weight / totalWeight;
+        painter.setBrush(shades[qMin(i, 3)]);
+        painter.drawRoundedRect(QRectF(sx, y, seg, 6), 1.5, 1.5);
+        sx += seg;
+      }
+      y += 6 + 10;
+      for (int i = 0; i < stats_.models.size(); ++i) {
+        const ComposerModelUsage &m = stats_.models[i];
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(shades[qMin(i, 3)]);
+        painter.drawEllipse(QRectF(x, y + 8, 6, 6));
+        QString numbers = QStringLiteral("%1 in · %2 out")
+                              .arg(formatTokens(m.input), formatTokens(m.output));
+        if (m.hasCost) numbers += QStringLiteral("   ") + formatUsd(m.cost);
+        const QFont numFont = uiFont(12);
+        const int nw = QFontMetrics(numFont).horizontalAdvance(numbers);
+        elide(QRectF(x + 16, y, qMax<qreal>(20, w - 26 - nw), 22), m.name, uiFont(12), head);
+        label(QRectF(x, y, w, 22), numbers, numFont, dim, right);
+        y += 22;
+      }
+    }
+  }
+
+private:
+  ComposerStats stats_;
 };
 
 QString formatStatsDuration(qint64 ms)
@@ -377,12 +890,18 @@ public:
     // is compositor-controlled on Wayland and ignores move().
     setAttribute(Qt::WA_StyledBackground, false);
     auto *shadow = new QGraphicsDropShadowEffect(this);
-    shadow->setBlurRadius(24);
-    shadow->setOffset(0, 6);
-    shadow->setColor(QColor(0, 0, 0, 110));
+    shadow->setBlurRadius(28);
+    shadow->setOffset(0, 10);
+    shadow->setColor(theme().shadowLg);
     setGraphicsEffect(shadow);
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this,
+            [shadow] { shadow->setColor(theme().shadowLg); });
     repaintOnThemeChange(this);
   }
+
+  // Optional inner decoration (picker rail/footer washes), clipped to the
+  // rounded card so children never paint square corners over the radius.
+  std::function<void(QPainter &, const QRectF &)> decorate;
 
 protected:
   void paintEvent(QPaintEvent *) override
@@ -390,9 +909,21 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    painter.setPen(Qt::NoPen);
     painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    painter.drawRoundedRect(r, 10, 10);
+    if (decorate) {
+      QPainterPath clip;
+      clip.addRoundedRect(r, 10, 10);
+      painter.save();
+      painter.setClipPath(clip);
+      decorate(painter, r);
+      painter.restore();
+    }
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(r, 10, 10);
   }
 };
 
@@ -412,7 +943,7 @@ QWidget *showStatPopover(QWidget *anchor, const QString &title,
   auto *titleLayout = new QHBoxLayout(titleHost);
   titleLayout->setContentsMargins(9, 0, 9, 0);
   auto *titleLabel = new QLabel(title.toUpper(), titleHost);
-  titleLabel->setFont(uiFont(9.5, QFont::DemiBold));
+  titleLabel->setFont(uiFont(10, QFont::DemiBold));
   QPalette titlePalette;
   titlePalette.setColor(QPalette::WindowText, theme().textTertiary);
   titleLabel->setPalette(titlePalette);
@@ -441,9 +972,10 @@ QWidget *showStatPopover(QWidget *anchor, const QString &title,
   pop->setFixedSize(qMax(214, pop->sizeHint().width()), pop->sizeHint().height());
   const QRect anchorRect = anchor->rect();
   const QPoint anchorPos = anchor->mapTo(host, anchorRect.topLeft());
-  int x = qBound(0, anchorPos.x(), qMax(0, host->width() - pop->width()));
-  int y = anchorPos.y() - pop->height() - 6;
-  if (y < 0) y = anchorPos.y() + anchorRect.height() + 6;
+  int x = qBound(4, anchorPos.x(), qMax(4, host->width() - pop->width() - 4));
+  int y = anchorPos.y() - pop->height() - 9;
+  if (y < 4) y = anchorPos.y() + anchorRect.height() + 9;
+  y = qBound(4, y, qMax(4, host->height() - pop->height() - 4));
   pop->move(x, y);
   pop->show();
   pop->raise();
@@ -473,10 +1005,12 @@ public:
     setFont(uiFont(11));
     setMouseTracking(true);
     auto *shadow = new QGraphicsDropShadowEffect(this);
-    shadow->setBlurRadius(24);
-    shadow->setOffset(0, 6);
-    shadow->setColor(QColor(0, 0, 0, 110));
+    shadow->setBlurRadius(28);
+    shadow->setOffset(0, 10);
+    shadow->setColor(theme().shadowLg);
     setGraphicsEffect(shadow);
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this,
+            [shadow] { shadow->setColor(theme().shadowLg); });
     repaintOnThemeChange(this);
   }
 
@@ -535,19 +1069,19 @@ protected:
         commandColumn = qMax(commandColumn, fm.horizontalAdvance(entries[first + v].command) + 24);
       }
     }
-    const QFontMetrics descFm(uiFont(10.5));
+    const QFontMetrics descFm(uiFont(11));
     for (int v = 0; v < visible; ++v) {
       const int i = first + v;
       const QRectF row(5, 5 + v * 28, width() - 10, 28);
       if (i == selected) {
         painter.setPen(Qt::NoPen);
-        painter.setBrush(t.bgHover);
+        painter.setBrush(t.violetSoft);
         painter.drawRoundedRect(row, 5, 5);
       }
       painter.setFont(codeFont(10.5));
-      painter.setPen(i == selected ? t.primary : t.textSecondary);
+      painter.setPen(i == selected ? t.violet : t.textSecondary);
       painter.drawText(row.adjusted(8, 0, -180, 0), Qt::AlignVCenter | Qt::AlignLeft, entries[i].command);
-      painter.setFont(uiFont(10.5));
+      painter.setFont(uiFont(11));
       painter.setPen(t.textMuted);
       const QRectF descRect = row.adjusted(commandColumn, 0, -8, 0);
       painter.drawText(descRect, Qt::AlignVCenter | Qt::AlignLeft,
@@ -605,8 +1139,11 @@ class SendButton : public QAbstractButton {
 public:
   explicit SendButton(QWidget *parent = nullptr) : QAbstractButton(parent)
   {
-    setFixedSize(28, 28);
+    setFixedSize(26, 26);
     setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    repaintOnThemeChange(this);
   }
   void setState(bool busy, bool canSend)
   {
@@ -622,22 +1159,97 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     const bool stop = busy_ && !canSend_;
-    QColor background = stop ? t.textPrimary : t.primary;
-    if (!isEnabled()) background.setAlphaF(0.38);
-    if (underMouse() && isEnabled()) background = stop ? t.textSecondary : t.primaryHover;
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    QLinearGradient gradient(r.topLeft(), r.topRight());
+    if (underMouse() && isEnabled()) {
+      gradient.setColorAt(0, t.violetHover);
+      gradient.setColorAt(1, t.violet);
+    } else {
+      gradient.setColorAt(0, t.violetGradientStart);
+      gradient.setColorAt(1, t.violetGradientEnd);
+    }
     painter.setPen(Qt::NoPen);
-    painter.setBrush(background);
-    painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 8, 8);
-    paintIcon(painter, stop ? QStringLiteral("stop") : QStringLiteral("send"),
-              QRectF(7, 7, 14, 14), stop ? t.bgContainer : t.primaryFg, 1.7);
+    painter.setBrush(gradient);
+    if (!isEnabled()) painter.setOpacity(0.38);
+    painter.drawEllipse(r);
+    painter.setOpacity(1.0);
+    paintIcon(painter, stop ? QStringLiteral("stop") : QStringLiteral("arrow-up"),
+              QRectF(5, 5, 16, 16), t.violetFg, 1.7);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.4));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawEllipse(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75));
+    }
   }
 
   void enterEvent(QEnterEvent *) override { update(); }
   void leaveEvent(QEvent *) override { update(); }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
 
 private:
   bool busy_ = false;
   bool canSend_ = false;
+  bool keyboardFocus_ = false;
+};
+
+class PlusButton : public QAbstractButton {
+public:
+  explicit PlusButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedSize(28, 28);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(QStringLiteral("Add attachment"));
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    painter.setPen(QPen(t.borderStrong, 1));
+    painter.setBrush(underMouse() ? t.bgHover : t.bgElevated);
+    painter.drawEllipse(r);
+    paintIcon(painter, QStringLiteral("plus"), QRectF(6, 6, 16, 16), t.textPrimary, 1.7);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.4));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawEllipse(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75));
+    }
+  }
+
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  bool keyboardFocus_ = false;
 };
 
 // Decode at (near) display size instead of full resolution: building a
@@ -665,6 +1277,10 @@ public:
   {
     setFixedHeight(26);
     setToolTip(name);
+    // Reachable with Tab; the ring then shows Delete/Backspace removes it.
+    setFocusPolicy(Qt::TabFocus);
+    setAccessibleName(name);
+    setAccessibleDescription(QStringLiteral("Attachment. Press Delete to remove."));
     const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
     if (dataUrl.startsWith(QStringLiteral("data:")) && comma > 0) {
       const QImage image =
@@ -678,7 +1294,7 @@ public:
   std::function<void()> onRemove;
   QSize sizeHint() const override
   {
-    return QSize(qMin(200, QFontMetrics(uiFont(10.5)).horizontalAdvance(name_) + 40), 26);
+    return QSize(qMin(200, QFontMetrics(uiFont(11)).horizontalAdvance(name_) + 40), 26);
   }
 
 protected:
@@ -700,12 +1316,22 @@ protected:
     } else {
       paintIcon(painter, QStringLiteral("file"), QRectF(7, 7, 12, 12), t.textTertiary);
     }
-    painter.setFont(uiFont(10.5));
+    painter.setFont(uiFont(11));
     painter.setPen(t.textSecondary);
     const QRectF textRect(24, 0, width() - 44, height());
     painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-                     QFontMetrics(uiFont(10.5)).elidedText(name_, Qt::ElideMiddle, int(textRect.width())));
+                     QFontMetrics(uiFont(11)).elidedText(name_, Qt::ElideMiddle, int(textRect.width())));
     paintIcon(painter, QStringLiteral("close"), QRectF(width() - 17, 8, 9, 9), t.textMuted);
+    if (hasFocus()) paintHIGFocusRing(painter, QRectF(rect()).adjusted(1, 1, -1, -1), 7);
+  }
+
+  void keyPressEvent(QKeyEvent *event) override
+  {
+    if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && onRemove) {
+      onRemove();
+      return;
+    }
+    QWidget::keyPressEvent(event);
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -739,11 +1365,11 @@ public:
     setAttribute(Qt::WA_Hover);
     repaintOnThemeChange(this);
     close_ = new IconButton(QStringLiteral("close"), 10, this);
-    close_->setFixedSize(18, 18);
-    close_->setRadius(9);
+    close_->setFixedSize(24, 24);
+    close_->setRadius(12);
     close_->setActive(true);
     close_->setToolTip(QStringLiteral("Remove attachment"));
-    close_->move(6 + thumbW_ - 9, 1);
+    close_->move(thumbW_ - 8, 0);
     connect(close_, &QAbstractButton::clicked, this, [this] { if (onRemove) onRemove(); });
   }
 
@@ -908,16 +1534,21 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   }
 
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(compact ? 12 : 13, compact ? 6 : 10, compact ? 10 : 13, compact ? 6 : 9);
-  layout->setSpacing(4);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *cardLayout = new QVBoxLayout;
+  cardLayout->setContentsMargins(1, 1, 1, 1);
+  cardLayout->setSpacing(10);
+  layout->addLayout(cardLayout);
 
   attachmentHost_ = new QWidget(this);
   auto *attachmentLayout = new QGridLayout(attachmentHost_);
-  attachmentLayout->setContentsMargins(0, 0, 0, 2);
+  attachmentLayout->setContentsMargins(10, 8, 10, 0);
   attachmentLayout->setSpacing(6);
   attachmentLayout->setColumnStretch(3, 1);
   attachmentHost_->hide();
-  layout->addWidget(attachmentHost_);
+  cardLayout->addWidget(attachmentHost_);
 
   auto *slash = new SlashMenu(this);
   slash_ = slash;
@@ -930,29 +1561,68 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   input_ = input;
   fullPlaceholder_ = QStringLiteral("Describe what you want to build, fix, or understand…  (/btw: side question)");
   input->setPlaceholderText(fullPlaceholder_);
-  input->setFont(uiFont(compact ? 13 : 14));
-  QPalette inputPalette = input->palette();
-  inputPalette.setColor(QPalette::Base, Qt::transparent);
-  inputPalette.setColor(QPalette::Text, theme().textPrimary);
-  inputPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
-  // Pin selection colors so selected text is blue with a contrasting
-  // foreground and never falls back to a charcoal/dark highlight.
-  inputPalette.setColor(QPalette::Highlight, theme().selection);
-  inputPalette.setColor(QPalette::HighlightedText, theme().textPrimary);
-  input->setPalette(inputPalette);
-  input->setMinimumHeight(compact ? 32 : 38);
+  input->setFont(uiFont(14));
+  input->document()->setDocumentMargin(0);
+  input->setStyleSheet(QStringLiteral(
+      "QPlainTextEdit{background:transparent;border:0;padding:8px 11px 0 11px;}"));
+  updateInputPalette();
+  input->setMinimumHeight(46);
   input->setMaximumHeight(210);
-  layout->addWidget(input);
+  input->installEventFilter(this);
+  cardLayout->addWidget(input);
 
-  // .composer-stats line: speed pill, token pill, session total.
-  statsHost_ = new QWidget(this);
-  statsHost_->setFixedHeight(22);
+  // 40px status row under the card: location/branch on the left, speed,
+  // token totals, cost and the context ring on the right.
+  statusRow_ = new QWidget(this);
+  statusRow_->setObjectName(QStringLiteral("statusRow"));
+  statusRow_->setFixedHeight(40);
+  auto *statusLayout = new QHBoxLayout(statusRow_);
+  statusLayout->setContentsMargins(10, 0, 8, 0);
+  statusLayout->setSpacing(8);
+
+  statusLeft_ = new QWidget(statusRow_);
+  auto *leftLayout = new QHBoxLayout(statusLeft_);
+  leftLayout->setContentsMargins(0, 0, 0, 0);
+  leftLayout->setSpacing(6);
+  auto *folderIcon = new QLabel(statusLeft_);
+  statusFolderIcon_ = folderIcon;
+  folderIcon->setPixmap(iconPixmap(QStringLiteral("folder"), 14, theme().textMuted, devicePixelRatioF()));
+  folderIcon->setFixedSize(16, 16);
+  leftLayout->addWidget(folderIcon);
+  statusLocationLabel_ = new QLabel(QStringLiteral("Local"), statusLeft_);
+  statusLocationLabel_->setFont(uiFont(13));
+  leftLayout->addWidget(statusLocationLabel_);
+  leftLayout->addSpacing(10);
+  auto *branchIcon = new QLabel(statusLeft_);
+  branchIcon->setPixmap(iconPixmap(QStringLiteral("git-branch"), 14, theme().textMuted, devicePixelRatioF()));
+  branchIcon->setFixedSize(16, 16);
+  statusBranchIcon_ = branchIcon;
+  leftLayout->addWidget(branchIcon);
+  statusBranchLabel_ = new QLabel(QString(), statusLeft_);
+  statusBranchLabel_->setFont(uiFont(13));
+  leftLayout->addWidget(statusBranchLabel_);
+  statusLayout->addWidget(statusLeft_);
+  statusLayout->addStretch(1);
+
+  statsHost_ = new QWidget(statusRow_);
   auto *statsLayout = new QHBoxLayout(statsHost_);
-  statsLayout->setContentsMargins(4, 1, 4, 2);
-  statsLayout->setSpacing(4);
-  statsLayout->addStretch(1);
-  statsHost_->hide();
-  layout->addWidget(statsHost_);
+  statsLayout->setContentsMargins(0, 0, 0, 0);
+  statsLayout->setSpacing(10);
+  statusInputLabel_ = new QLabel(QString(), statsHost_);
+  statusInputLabel_->setFont(uiFont(13));
+  statusOutputLabel_ = new QLabel(QString(), statsHost_);
+  statusOutputLabel_->setFont(uiFont(13));
+  statusCostLabel_ = new QLabel(QString(), statsHost_);
+  statusCostLabel_->setFont(uiFont(13));
+  statsLayout->addWidget(statusInputLabel_);
+  statsLayout->addWidget(statusOutputLabel_);
+  statsLayout->addWidget(statusCostLabel_);
+  sessionStatsLabel_ = new QLabel(QString(), statsHost_);
+  sessionStatsLabel_->setFont(uiFont(10));
+  sessionStatsLabel_->hide();
+  statsLayout->addWidget(sessionStatsLabel_);
+  statusLayout->addWidget(statsHost_);
+  updateStatusRow();
 
   input->onKey = [this](QKeyEvent *event) {
     // OR with the live keyboard state: some Wayland text-input paths deliver
@@ -992,7 +1662,12 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
 
   input->onPasteData = [this](const QMimeData *data) { return addPasted(data); };
   connect(input_, &QPlainTextEdit::textChanged, this, [this] { refreshTokenSelections(); });
-  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { refreshTokenSelections(); });
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+    refreshTokenSelections();
+    updateInputPalette();
+    updateStatusRow();
+    update();
+  });
 
   connect(input->document(), &QTextDocument::contentsChanged, this, [this] {
     grow();
@@ -1003,14 +1678,35 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
           this, [this] { grow(); });
 
   auto *bar = new QHBoxLayout;
-  bar->setContentsMargins(0, 2, 0, 0);
-  bar->setSpacing(4);
+  bar->setContentsMargins(8, 0, 9, 7);
+  bar->setSpacing(0);
 
-  attach_ = new IconButton(QStringLiteral("paperclip"), 14, this);
-  attach_->setFixedSize(26, 26);
-  attach_->setToolTip(QStringLiteral("Add files"));
-  connect(attach_, &QAbstractButton::clicked, this, &Composer::openAttachDialog);
-  bar->addWidget(attach_, 0);
+  auto *plus = new PlusButton(this);
+  attach_ = plus;
+  plus->setToolTip(QStringLiteral("Add files"));
+  connect(plus, &QAbstractButton::clicked, this, &Composer::openAttachDialog);
+  bar->addWidget(plus, 0);
+  bar->addSpacing(4);
+
+  auto *mode = new ModeChip(this);
+  modeSwitchWidget_ = mode;
+  mode->setObjectName(QStringLiteral("modeChip"));
+  mode->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  mode->onPressed = [this] {
+    if (auto *chip = static_cast<ModeChip *>(modeSwitchWidget_); !chip || !chip->isEnabled()) return;
+    showModeMenu();
+  };
+  bar->addWidget(mode, 0);
+
+  auto *model = new ModelChip(this);
+  modelChip_ = model;
+  model->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  model->setMaximumWidth(210);
+  model->setMinimumWidth(56);
+  model->onPressed = [this] { showModelPopover(); };
+  bar->addWidget(model, 1);
+
+  bar->addStretch(1);
 
   auto *access = new AccessChip(this);
   accessChip_ = access;
@@ -1018,27 +1714,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   access->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   access->onPressed = [this] { showAccessPopover(); };
   bar->addWidget(access, 0);
-
-  auto *mode = new GlassSegmentedControl(
-      {QStringLiteral("Agent"), QStringLiteral("Plan"), QStringLiteral("Ask")}, 26, this);
-  mode->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-  modeSwitchWidget_ = mode;
-  connect(mode, &GlassSegmentedControl::currentIndexChanged, this, [this](int index) {
-    mode_ = index == 1 ? QStringLiteral("plan")
-            : index == 2 ? QStringLiteral("ask")
-                         : QStringLiteral("agent");
-    emit modeChanged(mode_);
-  });
-  bar->addWidget(mode, 0);
-
-  auto *model = new ModelChip(this);
-  modelChip_ = model;
-  model->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  model->setMaximumWidth(190);
-  model->onPressed = [this] { showModelPopover(); };
-  bar->addWidget(model, 1);
-
-  bar->addStretch(1);
+  bar->addSpacing(7);
 
   setAcceptDrops(true);
 
@@ -1050,18 +1726,19 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   });
   bar->addWidget(send, 0);
 
-  layout->addLayout(bar);
+  cardLayout->addLayout(bar);
+  layout->addWidget(statusRow_);
   grow();
   updateSend();
+  updateStatusRow();
   updateResponsiveLayout();
 }
 
 void Composer::grow()
 {
   if (!input_) return;
-  const QFontMetricsF fmMin(input_->font());
-  const int lineFloor = qCeil(fmMin.lineSpacing() + 2.0 * input_->document()->documentMargin());
-  const int minimum = qMax(compact_ ? 30 : 34, lineFloor);
+  const int lineFloor = qCeil(QFontMetricsF(input_->font()).lineSpacing() + 14.0);
+  const int minimum = qMax(46, lineFloor);
   const int viewportWidth = input_->viewport()->width();
   if (viewportWidth <= 0) {
     growWidth_ = -1;
@@ -1123,7 +1800,7 @@ void Composer::grow()
   const int explicitLines = int(input_->toPlainText().count(QLatin1Char('\n'))) + 1;
   if (explicitLines > countedLines)
     content += (explicitLines - countedLines) * metrics.lineSpacing();
-  int wanted = qBound(minimum, int(content) + int(2.0 * input_->document()->documentMargin()), 210);
+  int wanted = qBound(minimum, int(content) + 14, 210);
   // Layout-driven height (T3-style): once the width is stable, the
   // document's own layout height is authoritative — it accounts for
   // trailing newlines and wraps the custom counter can miss. On the
@@ -1132,7 +1809,7 @@ void Composer::grow()
   // pass at the same width (documentSizeChanged re-runs grow()).
   const qreal docHeight = input_->document()->size().height();
   if (viewportWidth == growWidth_ && docHeight > 0)
-    wanted = qMax(wanted, qBound(minimum, int(docHeight), 210));
+    wanted = qMax(wanted, qBound(minimum, int(docHeight) + 14, 210));
   growWidth_ = viewportWidth;
   if (wanted == input_->height()) return;
   input_->setFixedHeight(wanted);
@@ -1184,9 +1861,10 @@ void Composer::submit()
       return;
     }
     if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
-        || command == QStringLiteral("/plan")) {
+        || command == QStringLiteral("/plan") || command == QStringLiteral("/debug")) {
       clear();
       setMode(command.mid(1));
+      emit modeChanged(mode_);
       return;
     }
     clear();
@@ -1310,6 +1988,91 @@ void Composer::refreshPlaceholder()
   }
 }
 
+void Composer::updateInputPalette()
+{
+  if (!input_) return;
+  const Theme &t = theme();
+  QPalette palette = input_->palette();
+  palette.setColor(QPalette::Base, Qt::transparent);
+  palette.setColor(QPalette::Text, t.textPrimary);
+  palette.setColor(QPalette::PlaceholderText, t.textMuted);
+  // Violet selection with white text, per the composer design.
+  palette.setColor(QPalette::Highlight, t.violet);
+  palette.setColor(QPalette::HighlightedText, t.selectionFg);
+  input_->setPalette(palette);
+}
+
+void Composer::updateStatusRow()
+{
+  if (!statusRow_) return;
+  const Theme &t = theme();
+  const bool visible = statusRowVisible_;
+  statusRow_->setVisible(visible);
+  if (!visible) return;
+  const int w = width();
+  const bool wide = w <= 0 || w >= 560;
+
+  const auto setColor = [](QLabel *label, const QColor &color) {
+    if (!label) return;
+    QPalette palette = label->palette();
+    palette.setColor(QPalette::WindowText, color);
+    label->setPalette(palette);
+  };
+  if (statusLeft_) {
+    statusLeft_->setVisible(wide);
+    const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+    if (statusFolderIcon_)
+      statusFolderIcon_->setPixmap(iconPixmap(QStringLiteral("folder"), 14, t.textMuted, dpr));
+    if (statusBranchIcon_)
+      statusBranchIcon_->setPixmap(iconPixmap(QStringLiteral("git-branch"), 14, t.textMuted, dpr));
+    if (statusLocationLabel_) {
+      statusLocationLabel_->setText(workspaceLocation_.isEmpty() ? QStringLiteral("Local")
+                                                                 : workspaceLocation_);
+      setColor(statusLocationLabel_, t.textMuted);
+    }
+    if (statusBranchLabel_) {
+      statusBranchLabel_->setText(workspaceBranch_);
+      statusBranchLabel_->setVisible(!workspaceBranch_.isEmpty());
+      setColor(statusBranchLabel_, t.textMuted);
+    }
+    if (statusBranchIcon_) statusBranchIcon_->setVisible(!workspaceBranch_.isEmpty());
+  }
+  if (statusInputLabel_) {
+    statusInputLabel_->setVisible(wide && !statusInputLabel_->text().isEmpty());
+    setColor(statusInputLabel_, t.textMuted);
+  }
+  if (statusOutputLabel_) {
+    statusOutputLabel_->setVisible(wide && !statusOutputLabel_->text().isEmpty());
+    setColor(statusOutputLabel_, t.textMuted);
+  }
+  if (statusCostLabel_) {
+    statusCostLabel_->setVisible(wide && !statusCostLabel_->text().isEmpty());
+    setColor(statusCostLabel_, t.textMuted);
+  }
+  if (sessionStatsLabel_) {
+    sessionStatsLabel_->setVisible(wide && !sessionStatsLabel_->text().isEmpty());
+    setColor(sessionStatsLabel_, t.textMuted);
+  }
+  if (speedPill_) {
+    const double speed = lastStats_.liveSpeed > 0 ? lastStats_.liveSpeed : lastStats_.tokensPerSecond;
+    speedPill_->setVisible(speed > 0 && w >= 380);
+  }
+  if (usagePill_) usagePill_->setVisible(true);
+}
+
+void Composer::placePopover(QWidget *card, QWidget *anchor, bool alignRight)
+{
+  if (!card || !anchor) return;
+  QWidget *host = window() ? window() : this;
+  const QPoint at = anchor->mapTo(host, QPoint(0, 0));
+  int x = alignRight ? at.x() + anchor->width() - card->width() : at.x();
+  x = qBound(4, x, qMax(4, host->width() - card->width() - 4));
+  int y = at.y() - card->height() - 9;
+  if (y < 4) y = at.y() + anchor->height() + 9;
+  y = qBound(4, y, qMax(4, host->height() - card->height() - 4));
+  card->move(x, y);
+}
+
 void Composer::updateResponsiveLayout()
 {
   const int w = width();
@@ -1322,51 +2085,17 @@ void Composer::updateResponsiveLayout()
   if (auto *model = static_cast<ModelChip *>(modelChip_)) {
     model->setCompact(compactModel);
   }
-  // Hide secondary stats pills on very narrow panes so nothing clips/overlaps.
-  if (statsHost_) {
-    const bool hideSpeed = w < 380;
-    const bool hasAny = speedPill_ || usagePill_ || sessionStatsLabel_;
-    if (speedPill_ && lastStats_.tokensPerSecond <= 0 && lastStats_.liveSpeed <= 0)
-      speedPill_->hide();
-    else if (speedPill_)
-      speedPill_->setVisible(!hideSpeed && (lastStats_.liveSpeed > 0 || lastStats_.tokensPerSecond > 0));
-    if (sessionStatsLabel_ && w < 480)
-      sessionStatsLabel_->hide();
-    if (usagePill_) {
-      const qint64 total = qint64(lastStats_.sessionUsage.value(QStringLiteral("totalTokens")).toDouble());
-      const qint64 usageTotal = (lastStats_.live && lastStats_.liveTokens > 0) ? lastStats_.liveTokens : total;
-      if (usageTotal > 0) {
-        if (w < 430) {
-          static_cast<StatPillButton *>(usagePill_)->setText(
-              QStringLiteral("%1 tok").arg(formatTokens(usageTotal)));
-        } else {
-          const qint64 billed = qint64(lastStats_.sessionUsage.value(QStringLiteral("inputTokens")).toDouble())
-              + qint64(lastStats_.sessionUsage.value(QStringLiteral("cacheReadTokens")).toDouble())
-              + qint64(lastStats_.sessionUsage.value(QStringLiteral("cacheWriteTokens")).toDouble());
-          const bool hit = billed > 0;
-          const int pct = hit ? int(qMin<qint64>(100, qRound(
-              double(lastStats_.sessionUsage.value(QStringLiteral("cacheReadTokens")).toDouble())
-              / double(billed) * 100.0))) : 0;
-          static_cast<StatPillButton *>(usagePill_)->setText(
-              QStringLiteral("%1 tokens%2").arg(formatTokens(usageTotal))
-                  .arg(hit ? QStringLiteral(" · %1% cache").arg(pct) : QString()));
-        }
-      }
-    }
-    if (!hasAny) statsHost_->hide();
-  }
+  updateStatusRow();
   refreshPlaceholder();
 }
 
 void Composer::setMode(const QString &mode)
 {
-  mode_ = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")) ? mode : QStringLiteral("agent");
-  if (auto *seg = static_cast<GlassSegmentedControl *>(modeSwitchWidget_)) {
-    const int idx = mode_ == QStringLiteral("plan") ? 1
-                    : mode_ == QStringLiteral("ask") ? 2
-                                                     : 0;
-    seg->setCurrentIndex(idx, true);
-  }
+  mode_ = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")
+           || mode == QStringLiteral("debug"))
+      ? mode
+      : QStringLiteral("agent");
+  if (auto *chip = static_cast<ModeChip *>(modeSwitchWidget_)) chip->setMode(mode_);
 }
 
 void Composer::setModelLabel(const QString &label, bool connected)
@@ -1379,15 +2108,14 @@ void Composer::setModelLabel(const QString &label, bool connected)
 void Composer::refreshModelChip()
 {
   if (!modelChip_) return;
-  // Show the active reasoning level next to the model name ("· High"),
-  // hidden while the effort is Auto.
-  QString display = modelLabel_;
+  auto *chip = static_cast<ModelChip *>(modelChip_);
+  chip->setLabel(modelLabel_, modelConnected_);
+  QString effort;
   if (!reasoningEffort_.isEmpty() && reasoningEffort_ != QStringLiteral("auto")) {
-    QString effort = reasoningEffort_;
+    effort = reasoningEffort_;
     effort[0] = effort[0].toUpper();
-    display += QStringLiteral(" · ") + effort;
   }
-  static_cast<ModelChip *>(modelChip_)->setLabel(display, modelConnected_);
+  chip->setEffort(effort);
 }
 
 QString Composer::addRecord(const QJsonObject &record, bool insertToken)
@@ -1688,14 +2416,25 @@ void Composer::addFiles(const QList<QUrl> &urls)
 void Composer::dragEnterEvent(QDragEnterEvent *event)
 {
   if (event->mimeData()->hasUrls()) {
+    dragOver_ = true;
     event->acceptProposedAction();
+    update();
     return;
   }
   QWidget::dragEnterEvent(event);
 }
 
+void Composer::dragLeaveEvent(QDragLeaveEvent *event)
+{
+  dragOver_ = false;
+  update();
+  QWidget::dragLeaveEvent(event);
+}
+
 void Composer::dropEvent(QDropEvent *event)
 {
+  dragOver_ = false;
+  update();
   if (!event->mimeData()->hasUrls()) {
     QWidget::dropEvent(event);
     return;
@@ -1719,13 +2458,38 @@ void Composer::updateAccessLabel()
   access->read = permissionRead_;
   access->write = permissionWrite_;
   access->commands = permissionCommands_;
-  access->updateGeometry();
-  access->update();
+  access->refreshContent();
 }
 
 void Composer::setModelOptions(const QStringList &models)
 {
   modelOptions_ = models;
+}
+
+void Composer::setFavourites(const QStringList &favourites)
+{
+  if (favourites_ == favourites) return;
+  favourites_ = favourites;
+  if (catalog_) catalog_->setFavorites(favourites);
+  if (picker_) picker_->setFavourites(favourites);
+}
+
+void Composer::setWorkspaceInfo(const QString &location, const QString &branch)
+{
+  workspaceLocation_ = location.isEmpty() ? QStringLiteral("Local") : location;
+  workspaceBranch_ = branch;
+  updateStatusRow();
+}
+
+void Composer::setStatusRowVisible(bool visible)
+{
+  statusRowVisible_ = visible;
+  if (statusRow_) {
+    statusRow_->setVisible(visible);
+    updateGeometry();
+  }
+  updateStatusRow();
+  update();
 }
 
 void Composer::setModelCatalog(ModelCatalog *catalog) { catalog_ = catalog; }
@@ -1869,6 +2633,7 @@ ModelPickerData Composer::pickerData() const
   d.endpointEfforts = endpointEfforts_;
   d.effortsCatalogLoaded = effortsCatalogLoaded_;
   d.reasoningEffort = reasoningEffort_;
+  d.favorites = favourites_;
   return d;
 }
 
@@ -1913,7 +2678,8 @@ void Composer::addEndpointModels(const QStringList &models)
   if (picker_) picker_->refresh();
 }
 
-// composer.js updateStats: speed pill, usage pill, session total.
+// composer.js updateStats: speed pill, token totals, cost, context ring and
+// session total in the 40px status row.
 void Composer::updateStats(const ComposerStats &stats)
 {
   if (!statsHost_) return;
@@ -1925,23 +2691,10 @@ void Composer::updateStats(const ComposerStats &stats)
 
   const QJsonObject &totals = stats.sessionUsage;
   const qint64 total = qint64(totals.value(QStringLiteral("totalTokens")).toDouble());
-  const qint64 billedInput = qint64(totals.value(QStringLiteral("inputTokens")).toDouble())
-      + qint64(totals.value(QStringLiteral("cacheReadTokens")).toDouble())
-      + qint64(totals.value(QStringLiteral("cacheWriteTokens")).toDouble());
-  const bool hasCacheHit = billedInput > 0;
-  const int cacheHit = hasCacheHit
-      ? int(qMin<qint64>(100, qRound(double(totals.value(QStringLiteral("cacheReadTokens")).toDouble())
-                                         / double(billedInput) * 100.0)))
-      : 0;
+  const qint64 input = qint64(totals.value(QStringLiteral("inputTokens")).toDouble());
+  const qint64 output = qint64(totals.value(QStringLiteral("outputTokens")).toDouble());
   const double speed = stats.liveSpeed > 0 ? stats.liveSpeed : stats.tokensPerSecond;
   const qint64 usageTotal = (stats.live && stats.liveTokens > 0) ? stats.liveTokens : total;
-
-  if (!usageTotal && !stats.sessionTokens && speed <= 0) {
-    if (sessionStatsLabel_) sessionStatsLabel_->setText(QString());
-    statsHost_->hide();
-    return;
-  }
-  statsHost_->show();
 
   if (!speedPill_) {
     speedPill_ = new StatPillButton(QString(), false, statsHost_);
@@ -1973,7 +2726,7 @@ void Composer::updateStats(const ComposerStats &stats)
       statPopover_ = showStatPopover(speedPill_, QStringLiteral("Speed"), rows);
       trackPopover(statPopover_);
     });
-    layout->addWidget(speedPill_);
+    layout->insertWidget(0, speedPill_);
   }
   speedPill_->setVisible(speed > 0);
   if (speed > 0) {
@@ -1981,55 +2734,60 @@ void Composer::updateStats(const ComposerStats &stats)
     pill->setText(QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1));
     pill->setLiveDot(stats.live);
   }
+
   if (!usagePill_) {
-    usagePill_ = new StatPillButton(QString(), false, statsHost_);
-    usagePill_->setToolTip(QStringLiteral("Token usage"));
-    connect(usagePill_, &QAbstractButton::clicked, this, [this] {
-      const QJsonObject &t = lastStats_.sessionUsage;
-      const qint64 billed = qint64(t.value(QStringLiteral("inputTokens")).toDouble())
-          + qint64(t.value(QStringLiteral("cacheReadTokens")).toDouble())
-          + qint64(t.value(QStringLiteral("cacheWriteTokens")).toDouble());
-      const bool hit = billed > 0;
-      const int pct = hit ? int(qMin<qint64>(100, qRound(double(t.value(QStringLiteral("cacheReadTokens")).toDouble())
-                                                              / double(billed) * 100.0)))
-                          : 0;
-      const qint64 totalNow = (lastStats_.live && lastStats_.liveTokens > 0)
-          ? lastStats_.liveTokens
-          : qint64(t.value(QStringLiteral("totalTokens")).toDouble());
-      QVector<QPair<QString, QString>> rows{
-          {QStringLiteral("Cache hit"), hit ? QStringLiteral("%1%").arg(pct) : QStringLiteral("n/a")},
-          {QStringLiteral("Input"), formatExactTokens(qint64(t.value(QStringLiteral("inputTokens")).toDouble()))},
-          {QStringLiteral("Cache read"), formatExactTokens(qint64(t.value(QStringLiteral("cacheReadTokens")).toDouble()))},
-          {QStringLiteral("Cache write"), formatExactTokens(qint64(t.value(QStringLiteral("cacheWriteTokens")).toDouble()))},
-          {QStringLiteral("Output"), formatExactTokens(qint64(t.value(QStringLiteral("outputTokens")).toDouble()))},
-          {QStringLiteral("Total"), formatExactTokens(totalNow)},
-      };
-      if (statPopover_) { statPopover_->deleteLater(); statPopover_ = nullptr; }
-      statPopover_ = showStatPopover(usagePill_, QStringLiteral("Token usage"), rows);
-      trackPopover(statPopover_);
-    });
+    usagePill_ = new UsageRingButton(statsHost_);
+    connect(usagePill_, &QAbstractButton::clicked, this, [this] { showUsagePanel(); });
     layout->addWidget(usagePill_);
   }
-  usagePill_->setVisible(usageTotal > 0);
-  if (usageTotal > 0) {
-    static_cast<StatPillButton *>(usagePill_)->setText(QStringLiteral("%1 tokens%2")
-                            .arg(formatTokens(usageTotal))
-                            .arg(hasCacheHit ? QStringLiteral(" · %1% cache").arg(cacheHit) : QString()));
-  }
-  if (!sessionStatsLabel_) {
-    sessionStatsLabel_ = new QLabel(QString(), statsHost_);
-    sessionStatsLabel_->setFont(uiFont(9.5));
-    QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().textMuted);
-    sessionStatsLabel_->setPalette(palette);
-    layout->addWidget(sessionStatsLabel_);
-  }
+  auto *ring = static_cast<UsageRingButton *>(usagePill_);
+  const bool knownContext = stats.hasContext && stats.contextLimit > 0;
+  const int percent = knownContext
+      ? int(qBound<qint64>(qint64(0), stats.contextUsed * 100 / qMax<qint64>(1, stats.contextLimit), qint64(100)))
+      : 0;
+  ring->setKnown(knownContext);
+  ring->setPercent(percent);
+  usagePill_->setVisible(true);
+
+  if (statusInputLabel_)
+    statusInputLabel_->setText((input > 0 || output > 0)
+                                   ? QStringLiteral("↑ %1").arg(formatTokens(input)) : QString());
+  if (statusOutputLabel_)
+    statusOutputLabel_->setText((input > 0 || output > 0)
+                                    ? QStringLiteral("↓ %1").arg(formatTokens(output)) : QString());
+  if (statusCostLabel_)
+    statusCostLabel_->setText(stats.hasSessionCost ? formatUsd(stats.sessionCost) : QString());
+
   const bool showSession = stats.sessionTokens > 0 && stats.sessionTokens != usageTotal;
-  sessionStatsLabel_->setVisible(showSession);
-  sessionStatsLabel_->setText(showSession
-                                  ? QStringLiteral("%1 this session").arg(formatTokens(stats.sessionTokens))
-                                  : QString());
+  if (sessionStatsLabel_) {
+    sessionStatsLabel_->setText(showSession
+                                    ? QStringLiteral("%1 this session").arg(formatTokens(stats.sessionTokens))
+                                    : QString());
+    sessionStatsLabel_->setVisible(showSession);
+  }
   updateResponsiveLayout();
+}
+
+void Composer::showUsagePanel()
+{
+  if (!usagePill_) return;
+  if (statPopover_) {
+    hidePopovers();
+    return;
+  }
+  auto *card = new PopoverCard(window() ? window() : this);
+  card->setObjectName(QStringLiteral("usagePopover"));
+  statPopover_ = card;
+  card->setFixedWidth(320);
+  auto *layout = new QVBoxLayout(card);
+  layout->setContentsMargins(1, 1, 1, 1);
+  layout->setSpacing(0);
+  auto *body = new UsagePanelBody(lastStats_, card);
+  layout->addWidget(body);
+  card->setFixedSize(320, body->height() + 2);
+  placePopover(card, usagePill_, true);
+  card->show();
+  card->raise();
 }
 
 void Composer::trackPopover(QWidget *card)
@@ -2041,6 +2799,9 @@ void Composer::trackPopover(QWidget *card)
 void Composer::hidePopovers()
 {
   if (picker_) picker_->close();
+  if (auto *chip = static_cast<ModelChip *>(modelChip_)) chip->setOpen(false);
+  if (auto *chip = static_cast<AccessChip *>(accessChip_)) chip->setOpen(false);
+  if (auto *chip = static_cast<ModeChip *>(modeSwitchWidget_)) chip->setOpen(false);
   pickerRenderList_.reset();
   pickerRenderReasoning_.reset();
   pickerSearch_ = nullptr;
@@ -2061,6 +2822,7 @@ void Composer::hidePopovers()
       top->update(geo.adjusted(-32, -32, 32, 32));
   };
   dismiss(accessPopover_);
+  dismiss(modePopover_);
   dismiss(modelPopover_);
   dismiss(statPopover_);
   if (QWidget *top = window()) top->removeEventFilter(this);
@@ -2078,7 +2840,13 @@ void Composer::hideSlashMenu()
 
 bool Composer::eventFilter(QObject *watched, QEvent *event)
 {
-  QWidget *open = accessPopover_ ? accessPopover_ : statPopover_;
+  if (watched == input_) {
+    if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut) update();
+    return QWidget::eventFilter(watched, event);
+  }
+  QWidget *open = accessPopover_ ? accessPopover_
+      : modePopover_              ? modePopover_
+                                  : statPopover_;
   if (open && watched == window()) {
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
       hidePopovers();
@@ -2090,12 +2858,60 @@ bool Composer::eventFilter(QObject *watched, QEvent *event)
       const QPoint globalPress = mouse->globalPosition().toPoint();
       const QRect popRect(open->mapToGlobal(QPoint(0, 0)), open->size());
       // The chip that opened the popover toggles it itself; let its handler run.
-      const bool onChip = (accessChip_ && QRect(accessChip_->mapToGlobal(QPoint(0, 0)), accessChip_->size()).contains(globalPress))
-          || (modelChip_ && QRect(modelChip_->mapToGlobal(QPoint(0, 0)), modelChip_->size()).contains(globalPress));
+      const bool onChip =
+          (accessChip_ && QRect(accessChip_->mapToGlobal(QPoint(0, 0)), accessChip_->size()).contains(globalPress))
+          || (modelChip_ && QRect(modelChip_->mapToGlobal(QPoint(0, 0)), modelChip_->size()).contains(globalPress))
+          || (modeSwitchWidget_
+              && QRect(modeSwitchWidget_->mapToGlobal(QPoint(0, 0)), modeSwitchWidget_->size()).contains(globalPress));
       if (!popRect.contains(globalPress) && !onChip) hidePopovers();
     }
   }
   return QWidget::eventFilter(watched, event);
+}
+
+void Composer::showModeMenu()
+{
+  if (!modeSwitchWidget_) return;
+  if (modePopover_) {
+    hidePopovers();
+    return;
+  }
+  auto *card = new PopoverCard(window() ? window() : this);
+  card->setObjectName(QStringLiteral("modePopover"));
+  modePopover_ = card;
+  trackPopover(card);
+  card->setFixedWidth(176);
+  auto *layout = new QVBoxLayout(card);
+  layout->setContentsMargins(4, 4, 4, 4);
+  layout->setSpacing(0);
+  const Theme &t = theme();
+  struct ModeRowDef {
+    QString id;
+    QString label;
+    QString icon;
+    QColor tint;
+  };
+  const QVector<ModeRowDef> rows{
+      {QStringLiteral("agent"), QStringLiteral("Code"), QStringLiteral("hammer"), t.violetHover},
+      {QStringLiteral("plan"), QStringLiteral("Plan"), QStringLiteral("plan"), t.modePlan},
+      {QStringLiteral("ask"), QStringLiteral("Ask"), QStringLiteral("ask"), t.modeAsk},
+      {QStringLiteral("debug"), QStringLiteral("Debug"), QStringLiteral("bug"), t.modeDebug},
+  };
+  for (const ModeRowDef &rowDef : rows) {
+    auto *row = new ModeMenuRow(rowDef.icon, rowDef.tint, rowDef.label, mode_ == rowDef.id, card);
+    row->setObjectName(QStringLiteral("modeRow_") + rowDef.id);
+    connect(row, &QAbstractButton::clicked, this, [this, id = rowDef.id] {
+      setMode(id);
+      emit modeChanged(mode_);
+      hidePopovers();
+    });
+    layout->addWidget(row);
+  }
+  if (auto *chip = static_cast<ModeChip *>(modeSwitchWidget_)) chip->setOpen(true);
+  card->adjustSize();
+  placePopover(card, modeSwitchWidget_, false);
+  card->show();
+  card->raise();
 }
 
 void Composer::showAccessPopover()
@@ -2108,6 +2924,7 @@ void Composer::showAccessPopover()
   auto *card = new PopoverCard(window() ? window() : this);
   card->setObjectName(QStringLiteral("accessPopover"));
   accessPopover_ = card;
+  if (auto *chip = static_cast<AccessChip *>(accessChip_)) chip->setOpen(true);
   trackPopover(card);
   card->setFixedWidth(248);
   auto *layout = new QVBoxLayout(card);
@@ -2169,7 +2986,7 @@ void Composer::showAccessPopover()
         QStringLiteral("Custom mix · %1 of 3 gates granted").arg(
             int(permissionRead_) + int(permissionWrite_) + int(permissionCommands_)),
         card);
-    custom->setFont(uiFont(9.5));
+    custom->setFont(uiFont(10));
     custom->setContentsMargins(25, 0, 0, 2);
     QPalette customPalette;
     customPalette.setColor(QPalette::WindowText, theme().textMuted);
@@ -2201,7 +3018,7 @@ void Composer::showAccessPopover()
     namePalette.setColor(QPalette::WindowText, theme().textPrimary);
     name->setPalette(namePalette);
     auto *detail = new QLabel(hintText, copy);
-    detail->setFont(uiFont(9.5));
+    detail->setFont(uiFont(10));
     QPalette detailPalette;
     detailPalette.setColor(QPalette::WindowText, theme().textMuted);
     detail->setPalette(detailPalette);
@@ -2247,17 +3064,13 @@ void Composer::showAccessPopover()
   manage->setFont(uiFont(11));
   connect(manage, &QPushButton::clicked, this, [this] {
     if (accessPopover_) { accessPopover_->deleteLater(); accessPopover_ = nullptr; }
+    if (auto *chip = static_cast<AccessChip *>(accessChip_)) chip->setOpen(false);
     emit settingsRequested();
   });
   layout->addWidget(manage);
 
   card->adjustSize();
-  QWidget *host = window() ? window() : this;
-  const QPoint anchor = accessChip_->mapTo(host, QPoint(0, 0));
-  const int x = qBound(4, anchor.x(), qMax(4, host->width() - card->width() - 4));
-  int y = anchor.y() - card->height() - 6;
-  if (y < 4) y = anchor.y() + accessChip_->height() + 6;
-  card->move(x, y);
+  placePopover(card, accessChip_, true);
   card->show();
   card->raise();
 }
@@ -2309,10 +3122,360 @@ QLabel *pickerLabel(const QString &text, double size, const QColor &color, QWidg
   return label;
 }
 
+// Single-line label that elides with an ellipsis instead of clipping.
+class ElidedPickerLabel : public QLabel {
+public:
+  ElidedPickerLabel(const QString &text, QWidget *parent = nullptr) : QLabel(text, parent)
+  {
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setFont(font());
+    painter.setPen(palette().color(QPalette::WindowText));
+    const QString shown = fontMetrics().elidedText(text(), Qt::ElideRight, width());
+    painter.drawText(rect(), Qt::AlignVCenter | Qt::AlignLeft, shown);
+  }
+};
+
+// 44px picker rail tab: 36px hit area, violetSoft active wash, violet icon.
+class PickerRailButton : public QAbstractButton {
+public:
+  PickerRailButton(const QString &iconName, const QString &brandName, const QString &label,
+                   QWidget *parent = nullptr)
+      : QAbstractButton(parent), icon_(iconName), brand_(brandName)
+  {
+    setCheckable(true);
+    setFixedSize(36, 36);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setToolTip(label);
+    setAccessibleName(label);
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (isChecked() || underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(isChecked() ? t.violetSoft : t.bgHover);
+      painter.drawRoundedRect(QRectF(rect()), 7, 7);
+    }
+    const QColor color = isChecked() ? t.violetHover
+                                     : (underMouse() ? t.textPrimary : t.textSecondary);
+    const QRectF iconRect(9, 9, 18, 18);
+    if (!brand_.isEmpty()) {
+      const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+      const QPixmap pix = brandIconPixmap(brand_, 18, dpr, color);
+      if (!pix.isNull())
+        painter.drawPixmap(iconRect, pix, QRectF(pix.rect()));
+    } else {
+      paintIcon(painter, icon_, iconRect, color, 1.5);
+    }
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
+    }
+  }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  QString icon_;
+  QString brand_;
+  bool keyboardFocus_ = false;
+};
+
+// Search row: fixed 43px with a 1px bottom rule inset from the edges.
+class PickerSearchRow : public QWidget {
+public:
+  explicit PickerSearchRow(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    repaintOnThemeChange(this);
+  }
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(theme().borderTertiary);
+    painter.drawRect(QRectF(7, height() - 1, width() - 14, 1));
+  }
+};
+
+// 24px star toggle on a model row: filled violet when favourited.
+class PickerStarButton : public QAbstractButton {
+public:
+  PickerStarButton(bool favorite, QWidget *parent = nullptr)
+      : QAbstractButton(parent), favorite_(favorite)
+  {
+    setFixedSize(24, 24);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(favorite ? QStringLiteral("Remove from favourites")
+                               : QStringLiteral("Add to favourites"));
+    setToolTip(favorite ? QStringLiteral("Remove from favourites")
+                        : QStringLiteral("Add to favourites"));
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(QRectF(rect()), 6, 6);
+    }
+    const QColor color = favorite_ ? t.violetHover
+                                   : (underMouse() ? t.textPrimary : t.textTertiary);
+    paintIcon(painter, favorite_ ? QStringLiteral("star-filled") : QStringLiteral("star"),
+              QRectF(5, 5, 14, 14), color, 1.3);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 6, 6);
+    }
+  }
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  bool favorite_ = false;
+  bool keyboardFocus_ = false;
+};
+
+// 50px model row: name (13.4px elided) over a muted provider line, with an
+// info button (full id tooltip) and a favourite star. Selected rows get
+// bgActive plus a violet left bar.
+class PickerModelRow : public QAbstractButton {
+public:
+  PickerModelRow(const QString &providerLabel, const QString &model, const QString &fullId,
+                 bool selected, bool favorite, bool current, bool house, QWidget *parent = nullptr)
+      : QAbstractButton(parent), selected_(selected)
+  {
+    setFixedHeight(50);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setToolTip(fullId);
+    setAccessibleName(model);
+    repaintOnThemeChange(this);
+
+    auto *outer = new QHBoxLayout(this);
+    outer->setContentsMargins(8, 5, 6, 5);
+    outer->setSpacing(3);
+    auto *textCol = new QVBoxLayout;
+    textCol->setContentsMargins(0, 0, 0, 0);
+    textCol->setSpacing(0);
+    const Theme &t = theme();
+    auto *name = new ElidedPickerLabel(model, this);
+    name->setFont(uiFont(13.4));
+    {
+      QPalette pal;
+      pal.setColor(QPalette::WindowText, selected ? t.textPrimary : t.textSecondary);
+      name->setPalette(pal);
+    }
+    name->setFixedHeight(21);
+    textCol->addWidget(name);
+    auto *provider = new ElidedPickerLabel(providerLabel, this);
+    provider->setFont(uiFont(12));
+    {
+      QPalette pal;
+      pal.setColor(QPalette::WindowText, t.textMuted);
+      provider->setPalette(pal);
+    }
+    provider->setFixedHeight(17);
+    textCol->addWidget(provider);
+    outer->addLayout(textCol, 1);
+
+    if (current) {
+      auto *currentLabel = pickerLabel(QStringLiteral("current"), 9, t.violetHover, this, QFont::Bold);
+      outer->addWidget(currentLabel, 0, Qt::AlignVCenter);
+    }
+    if (house) {
+      auto *infinity = pickerLabel(QStringLiteral("∞"), 12, t.violetHover, this, QFont::Bold);
+      outer->addWidget(infinity, 0, Qt::AlignVCenter);
+    }
+
+    auto *info = new IconButton(QStringLiteral("info"), 13, this);
+    info->setObjectName(QStringLiteral("modelInfoButton"));
+    info->setFixedSize(24, 24);
+    info->setRadius(6);
+    info->setToolTip(fullId);
+    info->setAccessibleName(QStringLiteral("Model info"));
+    connect(info, &QAbstractButton::clicked, this, [info, fullId] {
+      QToolTip::showText(info->mapToGlobal(QPoint(0, info->height())), fullId, info);
+    });
+    outer->addWidget(info, 0, Qt::AlignVCenter);
+
+    star_ = new PickerStarButton(favorite, this);
+    star_->setObjectName(QStringLiteral("modelFavouriteButton"));
+    star_->setProperty("modelKey", fullId);
+    outer->addWidget(star_, 0, Qt::AlignVCenter);
+  }
+
+  QAbstractButton *starButton() const { return star_; }
+
+  void connectStar(std::function<void()> handler)
+  {
+    connect(star_, &QAbstractButton::clicked, this, [handler = std::move(handler)] {
+      if (handler) handler();
+    });
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (selected_ || underMouse()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(selected_ ? t.bgActive : t.bgHover);
+      painter.drawRoundedRect(QRectF(rect()), 7, 7);
+    }
+    if (selected_) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.violet);
+      painter.drawRoundedRect(QRectF(0, 12, 3, height() - 24), 1.5, 1.5);
+    }
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
+    }
+  }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  bool selected_ = false;
+  bool keyboardFocus_ = false;
+  QAbstractButton *star_ = nullptr;
+};
+
+// Compact effort pill in the picker footer. Always a QAbstractButton with
+// a QLabel child carrying the level name (tests rely on both).
+class EffortPillButton : public QAbstractButton {
+public:
+  EffortPillButton(const QString &text, bool selected, QWidget *parent = nullptr)
+      : QAbstractButton(parent), text_(text), selected_(selected)
+  {
+    setFixedHeight(26);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    setAccessibleName(text);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(7, 0, 7, 0);
+    layout->setSpacing(0);
+    auto *label = new QLabel(text, this);
+    label->setFont(uiFont(12, selected ? QFont::Medium : QFont::Normal));
+    label->setAlignment(Qt::AlignCenter);
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    QPalette pal;
+    pal.setColor(QPalette::WindowText, selected ? theme().violetHover : theme().textSecondary);
+    label->setPalette(pal);
+    layout->addWidget(label);
+    repaintOnThemeChange(this);
+  }
+
+  QSize sizeHint() const override
+  {
+    return QSize(QFontMetrics(uiFont(12, selected_ ? QFont::Medium : QFont::Normal))
+                         .horizontalAdvance(text_) + 14,
+                 26);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    painter.setPen(QPen(selected_ ? t.violet : (underMouse() ? t.borderStrong : t.borderTertiary), 1));
+    painter.setBrush(selected_ ? t.violetSoft : (underMouse() ? t.bgActive : Qt::transparent));
+    painter.drawRoundedRect(r, 8, 8);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), 8, 8);
+    }
+  }
+  void enterEvent(QEnterEvent *) override { update(); }
+  void leaveEvent(QEvent *) override { update(); }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  QString text_;
+  bool selected_ = false;
+  bool keyboardFocus_ = false;
+};
+
 } // namespace
 
-// composer.js openModel: provider rail + searchable grouped models +
-// reasoning side panel + settings footer.
+// composer.js openModel: 44px rail (favourites / all / providers), 43px
+// search row, 50px model rows with info + favourite star, and an Effort
+// pill footer. Card is 416px wide; chat uses wantedHeight 333.
 void Composer::showModelPopover()
 {
   if (!modelChip_) return;
@@ -2322,13 +3485,16 @@ void Composer::showModelPopover()
       chat.shortcuts = true;
       chat.compact = false;
       chat.autoPosition = true;
+      chat.wantedHeight = 333;
       chat.showComposerFooterText = true;
       chat.showReasoningHelp = true;
       picker_ = createModelPicker(modelChip_, catalog_, chat);
     } else {
       picker_ = new ModelPicker(window() ? window() : this);
       picker_->setDataSource([this] { return pickerData(); });
-      picker_->setOptions(ModelPickerOptions{});
+      ModelPickerOptions chat;
+      chat.wantedHeight = 333;
+      picker_->setOptions(chat);
     }
     picker_->onModelSelected = [this](const QString &provider, const QString &model) {
       pickerSelected_ = provider + QLatin1Char(':') + model;
@@ -2341,17 +3507,34 @@ void Composer::showModelPopover()
       emit reasoningChanged(level);
       refreshModelChip();
     };
+    picker_->onFavouritesChanged = [this](const QStringList &favourites) {
+      favourites_ = favourites;
+      if (catalog_) catalog_->setFavorites(favourites);
+      // The picker already holds this list when it is the source of the
+      // change; refresh only when the picker is not the open editor.
+      if (picker_ && !picker_->isOpen()) picker_->setFavourites(favourites);
+      emit favouritesChanged(favourites);
+    };
     picker_->onModelSettingsRequested = [this] {
       hidePopovers();
       emit modelSettingsRequested();
     };
     picker_->onPickerOpened = [this] { emit modelPickerOpened(); };
+    picker_->onClosed = [this] {
+      if (auto *chip = static_cast<ModelChip *>(modelChip_)) chip->setOpen(false);
+    };
   }
-  if (picker_->isOpen())
+  if (picker_->isOpen()) {
     picker_->close();
-  else
+  } else {
+    auto *chip = static_cast<ModelChip *>(modelChip_);
+    if (chip) chip->setOpen(true);
+    picker_->setFavourites(favourites_);
     picker_->open(modelChip_);
+    if (chip && !picker_->isOpen()) chip->setOpen(false);
+  }
 }
+
 void ModelPicker::open(QWidget *anchor)
 {
   if (!anchor) return;
@@ -2368,198 +3551,152 @@ void ModelPicker::open(QWidget *anchor)
   auto *card = new PopoverCard(window() ? window() : this);
   card_ = card;
   if (QWidget *top = window()) top->installEventFilter(this);
-  card->setFixedWidth(520);
+
+  constexpr int footerHeight = 44;
+  card->setFixedWidth(416);
+  card->setFixedHeight(options_.wantedHeight > 0 ? options_.wantedHeight : 333);
+  card->decorate = [](QPainter &painter, const QRectF &r) {
+    const Theme &t = theme();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.bgInset);
+    painter.drawRect(QRectF(r.left(), r.top(), 44, r.height() - footerHeight));
+    painter.setBrush(t.bgSubtle);
+    painter.drawRect(QRectF(r.left(), r.bottom() - footerHeight, r.width(), footerHeight));
+    painter.setBrush(t.borderTertiary);
+    painter.drawRect(QRectF(r.left(), r.bottom() - footerHeight, r.width(), 1));
+  };
+
   auto *root = new QVBoxLayout(card);
-  root->setContentsMargins(0, 0, 0, 0);
+  root->setContentsMargins(1, 1, 1, 1);
   root->setSpacing(0);
 
   auto *bodyRow = new QWidget(card);
   auto *bodyLayout = new QHBoxLayout(bodyRow);
   bodyLayout->setContentsMargins(0, 0, 0, 0);
   bodyLayout->setSpacing(0);
-  root->addWidget(bodyRow);
+  root->addWidget(bodyRow, 1);
 
-  // Provider rail.
+  // 44px rail: favourites, all, then the provider filters.
   auto *rail = new QWidget(bodyRow);
-  rail->setFixedWidth(38);
+  rail->setFixedWidth(44);
+  rail->setAttribute(Qt::WA_TranslucentBackground);
   auto *railLayout = new QVBoxLayout(rail);
-  railLayout->setContentsMargins(0, 8, 0, 8);
-  railLayout->setSpacing(2);
-  railLayout->addStretch(1);
-  struct RailEntry { QString id; QString icon; QString label; };
+  railLayout->setContentsMargins(4, 4, 4, 0);
+  railLayout->setSpacing(6);
+  struct RailEntry { QString id; QString icon; QString brand; QString label; };
   const QVector<RailEntry> railEntries{
-      {QStringLiteral("all"), QStringLiteral("grid"), QStringLiteral("All providers")},
-      {QStringLiteral("endpoint"), QStringLiteral("code"), QStringLiteral("Custom Endpoint")},
-      {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent")},
-      {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode")},
-      {QStringLiteral("antigravity"), QStringLiteral("antigravity"), QStringLiteral("Antigravity")},
+      {QStringLiteral("favourites"), QStringLiteral("star"), QString(), QStringLiteral("Favourites")},
+      {QStringLiteral("all"), QStringLiteral("grid"), QString(), QStringLiteral("All models")},
+      {QStringLiteral("endpoint"), QStringLiteral("server"), QString(), QStringLiteral("Custom Endpoint")},
+      {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent")},
+      {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode")},
+      {QStringLiteral("antigravity"), QStringLiteral("antigravity"), QStringLiteral("antigravity"), QStringLiteral("Antigravity")},
   };
-  QHash<QString, IconButton *> railButtons;
-  for (const auto &entry : railEntries) {
-    auto *button = new IconButton(entry.icon, 13, rail);
-    if (entry.icon == QStringLiteral("claude") || entry.icon == QStringLiteral("opencode")
-        || entry.icon == QStringLiteral("antigravity")) {
-      button->setCustomPixmap(
-          brandIconPixmap(entry.icon, 13, devicePixelRatioF(), theme().textSecondary));
-    }
-    button->setFixedSize(26, 26);
-    button->setRadius(13);
-    button->setToolTip(entry.label);
-    button->setActive(entry.id == QStringLiteral("all"));
+  QHash<QString, PickerRailButton *> railButtons;
+  for (const RailEntry &entry : railEntries) {
+    auto *button = new PickerRailButton(entry.icon, entry.brand, entry.label, rail);
+    button->setObjectName(QStringLiteral("pickerRail_") + entry.id);
+    button->setChecked(entry.id == pickerFilter_);
     railButtons.insert(entry.id, button);
     railLayout->addWidget(button, 0, Qt::AlignHCenter);
   }
   railLayout->addStretch(1);
   bodyLayout->addWidget(rail);
 
-  // Main column: search + list.
+  // Main column: 43px search row with bottom line, then the scrolling list.
   auto *mainCol = new QWidget(bodyRow);
   auto *mainLayout = new QVBoxLayout(mainCol);
   mainLayout->setContentsMargins(0, 0, 0, 0);
   mainLayout->setSpacing(0);
-  auto *searchRow = new QWidget(mainCol);
+  auto *searchRow = new PickerSearchRow(mainCol);
+  searchRow->setFixedHeight(43);
   auto *searchLayout = new QHBoxLayout(searchRow);
-  searchLayout->setContentsMargins(10, 8, 10, 8);
-  searchLayout->setSpacing(6);
+  searchLayout->setContentsMargins(12, 0, 12, 1);
+  searchLayout->setSpacing(8);
   auto *searchIcon = new QLabel(searchRow);
-  searchIcon->setPixmap(iconPixmap(QStringLiteral("search"), 12, theme().textTertiary, devicePixelRatioF()));
+  searchIcon->setPixmap(iconPixmap(QStringLiteral("search"), 14, theme().textTertiary, devicePixelRatioF()));
+  searchIcon->setFixedSize(16, 16);
   searchLayout->addWidget(searchIcon);
   auto *search = new QLineEdit(searchRow);
   pickerSearch_ = search;
   search->setFrame(false);
-  search->setFont(uiFont(12));
-  search->setPlaceholderText(QStringLiteral("Search models..."));
+  search->setFont(uiFont(13.5));
+  search->setPlaceholderText(QStringLiteral("Search models"));
   search->installEventFilter(this);
   {
     QPalette searchPalette = search->palette();
     searchPalette.setColor(QPalette::Base, Qt::transparent);
+    searchPalette.setColor(QPalette::Window, Qt::transparent);
     searchPalette.setColor(QPalette::Text, theme().textPrimary);
     searchPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
-    searchPalette.setColor(QPalette::Highlight, theme().selection);
-    searchPalette.setColor(QPalette::HighlightedText, theme().textPrimary);
+    searchPalette.setColor(QPalette::Highlight, theme().violet);
+    searchPalette.setColor(QPalette::HighlightedText, theme().selectionFg);
     search->setPalette(searchPalette);
   }
   searchLayout->addWidget(search, 1);
+  auto *filterIcon = new QLabel(searchRow);
+  filterIcon->setPixmap(iconPixmap(QStringLiteral("filter"), 16, theme().textTertiary, devicePixelRatioF()));
+  filterIcon->setFixedSize(18, 18);
+  searchLayout->addWidget(filterIcon);
   mainLayout->addWidget(searchRow);
-  auto *searchDivider = new QFrame(mainCol);
-  searchDivider->setFrameShape(QFrame::HLine);
-  searchDivider->setFixedHeight(1);
-  searchDivider->setAutoFillBackground(true);
-  searchDivider->setPalette(paletteWithColor(QColor(0x2e, 0x2e, 0x2e)));
-  mainLayout->addWidget(searchDivider);
 
   auto *listScroll = new QScrollArea(mainCol);
   listScroll->setFrameShape(QFrame::NoFrame);
   listScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   listScroll->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   listScroll->setWidgetResizable(true);
-  listScroll->setMaximumHeight(300);
-  listScroll->setBackgroundRole(QPalette::Window);
+  {
+    QPalette scrollPalette = listScroll->palette();
+    scrollPalette.setColor(QPalette::Window, Qt::transparent);
+    scrollPalette.setColor(QPalette::Base, Qt::transparent);
+    listScroll->setPalette(scrollPalette);
+    listScroll->viewport()->setAutoFillBackground(false);
+  }
   auto *listHost = new QWidget;
+  listHost->setAutoFillBackground(false);
   auto *listLayout = new QVBoxLayout(listHost);
-  listLayout->setContentsMargins(4, 4, 4, 4);
-  listLayout->setSpacing(1);
+  listLayout->setContentsMargins(3, 8, 2, 0);
+  listLayout->setSpacing(0);
   listLayout->addStretch(1);
   listScroll->setWidget(listHost);
-  mainLayout->addWidget(listScroll);
+  mainLayout->addWidget(listScroll, 1);
   bodyLayout->addWidget(mainCol, 1);
 
-  // Reasoning side.
-  auto *side = new QWidget(bodyRow);
-  side->setFixedWidth(195);
-  auto *sideLayout = new QVBoxLayout(side);
-  sideLayout->setContentsMargins(10, 10, 10, 10);
-  sideLayout->setSpacing(6);
-  auto *sideTitle = pickerLabel(QStringLiteral("REASONING"), 10, theme().textTertiary, side, QFont::DemiBold);
-  auto *sideModel = pickerLabel(QString(), 11, theme().textPrimary, side, QFont::Medium);
-  sideModel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  sideLayout->addWidget(sideTitle);
-  sideLayout->addWidget(sideModel);
-  auto *levelsHost = new QWidget(side);
-  auto *levelsLayout = new QVBoxLayout(levelsHost);
-  levelsLayout->setContentsMargins(0, 0, 0, 0);
-  levelsLayout->setSpacing(2);
-  sideLayout->addWidget(levelsHost);
-  sideLayout->addStretch(1);
-  if (options_.showReasoningHelp) {
-    auto *sideHint = new QLabel(
-        QStringLiteral("Sent as <span style='font-family:monospace'>reasoning_effort</span> when the model supports it."),
-        side);
-    sideHint->setFont(uiFont(10));
-    sideHint->setWordWrap(true);
-    {
-      QPalette hintPalette;
-      hintPalette.setColor(QPalette::WindowText, theme().textMuted);
-      sideHint->setPalette(hintPalette);
-    }
-    sideLayout->addWidget(sideHint);
-    auto *sideNoteLine = new QFrame(side);
-    sideNoteLine->setFrameShape(QFrame::HLine);
-    sideNoteLine->setFixedHeight(1);
-    sideNoteLine->setAutoFillBackground(true);
-    sideNoteLine->setPalette(paletteWithColor(QColor(0x2e, 0x2e, 0x2e)));
-    sideLayout->addWidget(sideNoteLine);
-    auto *sideNote = pickerLabel(
-        QStringLiteral("Endpoint, Claude Agent, OpenCode and Antigravity are all available as agent engines."),
-        9.5, theme().textMuted, side);
-    sideNote->setWordWrap(true);
-    sideLayout->addWidget(sideNote);
-  }
-  bodyLayout->addWidget(side);
-
-  // Footer.
+  // Footer: "Effort" + provider-reported pills + model settings.
   auto *foot = new QWidget(card);
+  foot->setFixedHeight(footerHeight);
+  foot->setAttribute(Qt::WA_TranslucentBackground);
   auto *footLayout = new QHBoxLayout(foot);
-  footLayout->setContentsMargins(8, 6, 8, 6);
-  footLayout->setSpacing(10);
-  auto *footDivider = new QFrame(card);
-  footDivider->setFrameShape(QFrame::HLine);
-  footDivider->setFixedHeight(1);
-  footDivider->setAutoFillBackground(true);
-  footDivider->setPalette(paletteWithColor(QColor(0x2e, 0x2e, 0x2e)));
-  root->addWidget(footDivider);
-  if (options_.showComposerFooterText) {
-    auto *accessHost = new QWidget(foot);
-    auto *accessLayout = new QHBoxLayout(accessHost);
-    accessLayout->setContentsMargins(0, 0, 0, 0);
-    accessLayout->setSpacing(5);
-    auto *shield = new QLabel(accessHost);
-    shield->setPixmap(iconPixmap(QStringLiteral("shield"), 11, theme().textTertiary, devicePixelRatioF()));
-    accessLayout->addWidget(shield);
-    accessLayout->addWidget(pickerLabel(QStringLiteral("Access from the composer"), 10, theme().textTertiary, accessHost));
-    footLayout->addWidget(accessHost);
+  footLayout->setContentsMargins(11, 8, 11, 8);
+  footLayout->setSpacing(6);
+  auto *effortLabel = new QLabel(QStringLiteral("Effort"), foot);
+  effortLabel->setFont(uiFont(12));
+  effortLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+  effortLabel->setFixedHeight(26);
+  {
+    QPalette effortPalette;
+    effortPalette.setColor(QPalette::WindowText, theme().textMuted);
+    effortLabel->setPalette(effortPalette);
   }
+  footLayout->addWidget(effortLabel);
+  auto *effortsHost = new QWidget(foot);
+  auto *effortsLayout = new QHBoxLayout(effortsHost);
+  effortsLayout->setContentsMargins(0, 0, 0, 0);
+  effortsLayout->setSpacing(3);
+  footLayout->addWidget(effortsHost);
   footLayout->addStretch(1);
-  auto *manage = new QPushButton(foot);
-  manage->setFlat(true);
-  manage->setCursor(Qt::PointingHandCursor);
-  manage->setFixedHeight(24);
-  manage->setMinimumHeight(24);
-  manage->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-  auto *manageLayout = new QHBoxLayout(manage);
-  manageLayout->setContentsMargins(7, 0, 7, 0);
-  manageLayout->setSpacing(5);
-  auto *manageIcon = new QLabel(manage);
-  manageIcon->setPixmap(iconPixmap(QStringLiteral("sliders"), 12, theme().textTertiary, devicePixelRatioF()));
-  manageLayout->addWidget(manageIcon);
-  manageLayout->addWidget(pickerLabel(QStringLiteral("Model settings"), 10.5, theme().textTertiary, manage));
-  manage->setMinimumWidth(qMax(manage->sizeHint().width(), 150));
-  connect(manage, &QPushButton::clicked, this, [this] {
+  auto *manage = new IconButton(QStringLiteral("sliders"), 14, foot);
+  manage->setObjectName(QStringLiteral("modelSettingsButton"));
+  manage->setFixedSize(24, 24);
+  manage->setRadius(6);
+  manage->setToolTip(QStringLiteral("Model settings"));
+  manage->setAccessibleName(QStringLiteral("Model settings"));
+  connect(manage, &QAbstractButton::clicked, this, [this] {
     close();
     if (onModelSettingsRequested) onModelSettingsRequested();
   });
-  footLayout->addWidget(manage);
+  footLayout->addWidget(manage, 0, Qt::AlignVCenter);
   root->addWidget(foot);
-  root->addWidget(bodyRow);
-  // Move the foot below the body row (it was appended after bodyRow logically
-  // by construction order; enforce visual order).
-  root->removeWidget(foot);
-  root->removeWidget(footDivider);
-  root->addWidget(footDivider);
-  root->addWidget(foot);
-
-  pickerSelected_ = currentKey();
-  pickerFilter_ = QStringLiteral("all");
 
   struct Group {
     QString id;
@@ -2572,8 +3709,6 @@ void ModelPicker::open(QWidget *anchor)
     // No hardcoded endpoint presets: this section shows only the user's
     // configured model, recently used models, and models fetched from
     // (or added for) their own endpoint.
-    // House LazyCode models: unlimited, executed through the OpenCode
-    // engine loop (official client), listed ahead of the fold.
     groups.append({QStringLiteral("website"), QStringLiteral("LazyCode Models"), QStringLiteral("Unlimited"),
                    websiteModels_});
     groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels_});
@@ -2586,9 +3721,6 @@ void ModelPicker::open(QWidget *anchor)
                    opencodeModels.isEmpty() ? detectedNotes_.value(QStringLiteral("opencode")) : QString(),
                    opencodeModels});
     const QStringList antigravityModels = detectedModels_.value(QStringLiteral("antigravity"));
-    // The fetcher reports why the list is empty (missing CLI, signed out,
-    // ...); fall back to the not-detected text for catalogs that never set
-    // a note, so the group never renders as a bare "No matching models".
     QString antigravityNote = detectedNotes_.value(QStringLiteral("antigravity"));
     if (antigravityModels.isEmpty() && antigravityNote.isEmpty())
       antigravityNote = QStringLiteral("The Antigravity CLI was not detected on this machine.");
@@ -2597,24 +3729,19 @@ void ModelPicker::open(QWidget *anchor)
     return groups;
   };
 
-  // Shared holders: model rows re-render the list and the reasoning pane,
-  // and reasoning buttons re-render themselves, so both std::functions must
-  // exist before either is defined.
   auto renderList = std::make_shared<std::function<void()>>();
   auto renderReasoning = std::make_shared<std::function<void()>>();
-  // Weak self/mutual captures: shared copies here formed a reference
-  // cycle (function -> itself) that leaked every popover's closures.
-  *renderList = [this, listLayout, listHost, search, buildGroups,
+
+  *renderList = [this, card, listLayout, listHost, search, buildGroups,
                  renderListW = std::weak_ptr<std::function<void()>>(renderList),
                  renderReasoningW = std::weak_ptr<std::function<void()>>(renderReasoning)]() mutable {
     auto renderList = renderListW.lock();
     auto renderReasoning = renderReasoningW.lock();
-    if (!renderList || !renderReasoning)
-      return;
+    if (!renderList || !renderReasoning) return;
     // Bulk rebuild: with up to ~300 model rows, per-insert layout
-    // activation + painting dominated picker-open time. Disable the
-    // layout and painting for the whole rebuild; re-enabling the layout
-    // performs a single activation (and shows the new rows).
+    // activation + painting dominated picker-open time. Disable the layout
+    // and painting for the whole rebuild; re-enabling the layout performs a
+    // single activation (and shows the new rows).
     listHost->setUpdatesEnabled(false);
     listLayout->setEnabled(false);
     while (listLayout->count() > 1) {
@@ -2651,18 +3778,23 @@ void ModelPicker::open(QWidget *anchor)
     }
     const QString &selected = pickerSelected_;
     const QString chosen = selected.contains(QLatin1Char(':')) ? selected : QStringLiteral("endpoint:") + selected;
+    const bool favouritesOnly = pickerFilter_ == QStringLiteral("favourites");
     int index = 0;
     bool anyVisible = false;
     for (const Group &group : groups) {
-      if (pickerFilter_ != QStringLiteral("all") && group.id != pickerFilter_) continue;
+      if (!favouritesOnly && pickerFilter_ != QStringLiteral("all") && group.id != pickerFilter_)
+        continue;
       QStringList visible;
       for (const QString &model : group.models) {
+        if (favouritesOnly && !favourites_.contains(group.id + QLatin1Char('/') + model))
+          continue;
         if (term.isEmpty() || (group.id + QLatin1Char(':') + model).toLower().contains(term)
             || model.toLower().contains(term)) {
           visible.append(model);
         }
       }
       if (visible.isEmpty()) {
+        if (favouritesOnly) continue;
         if (!group.note.isEmpty()) {
           auto *host = new QWidget(listHost);
           auto *hostLayout = new QVBoxLayout(host);
@@ -2706,120 +3838,88 @@ void ModelPicker::open(QWidget *anchor)
       groupLabel->setContentsMargins(8, 4, 8, 3);
       listLayout->insertWidget(listLayout->count() - 1, groupLabel);
       for (const QString &model : visible) {
-        const QString key = group.id + QLatin1Char(':') + model;
-        auto *row = new PickerRowButton(listHost);
-        row->setFixedHeight(30);
-        row->activeRow = key == chosen;
-        auto *rowLayout = new QHBoxLayout(row);
-        rowLayout->setContentsMargins(8, 0, 8, 0);
-        rowLayout->setSpacing(8);
-        QString iconName = QStringLiteral("code");
-        if (group.id == QStringLiteral("claude")) iconName = QStringLiteral("claude");
-        else if (group.id == QStringLiteral("opencode")) iconName = QStringLiteral("opencode");
-        else if (group.id == QStringLiteral("antigravity")) iconName = QStringLiteral("antigravity");
-        else if (model.contains(QStringLiteral("claude"), Qt::CaseInsensitive)) iconName = QStringLiteral("claude");
-        else if (model.contains(QStringLiteral("gpt"), Qt::CaseInsensitive)
-                 || model.contains(QStringLiteral("reason"), Qt::CaseInsensitive)
-                 || (model.size() >= 2 && (model.at(0) == QLatin1Char('o') || model.at(0) == QLatin1Char('O'))
-                     && model.at(1) >= QLatin1Char('1') && model.at(1) <= QLatin1Char('9'))) iconName = QStringLiteral("openai");
-        auto *icon = new QLabel(row);
-        if (group.id == QStringLiteral("website")) {
-          icon->setPixmap(brandIconPixmap(QStringLiteral("lazycoder"), 13, devicePixelRatioF(),
-                                          theme().textPrimary));
-        } else if (iconName == QStringLiteral("claude") || iconName == QStringLiteral("opencode")
-                   || iconName == QStringLiteral("antigravity")) {
-          icon->setPixmap(brandIconPixmap(iconName, 13, devicePixelRatioF(), theme().textSecondary));
-        } else {
-          icon->setPixmap(iconPixmap(iconName, 13, theme().textTertiary, devicePixelRatioF()));
-        }
-        rowLayout->addWidget(icon);
-        const bool house = group.id == QStringLiteral("website");
-        auto *name = pickerLabel(model, 12,
-                                 key == chosen ? theme().textPrimary : theme().textSecondary, row);
-        name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        rowLayout->addWidget(name, 1);
-        if (key == current) {
-          rowLayout->addWidget(pickerLabel(QStringLiteral("current"), 9, theme().accent, row, QFont::Bold));
-        }
-        if (house) {
-          rowLayout->addWidget(pickerLabel(QStringLiteral("∞"), 12, theme().accent, row, QFont::Bold));
-        }
-        if (index < 9) {
-          rowLayout->addWidget(pickerLabel(QStringLiteral("Ctrl+%1").arg(index + 1), 9.5, theme().textMuted, row));
-        }
+        const QString selectKey = group.id + QLatin1Char(':') + model;
+        const QString favKey = group.id + QLatin1Char('/') + model;
+        auto *row = new PickerModelRow(group.label, model, favKey, selectKey == chosen,
+                                       favourites_.contains(favKey), selectKey == current,
+                                       group.id == QStringLiteral("website"), listHost);
         ++index;
         pickerRows_.append({group.id, model});
-        connect(row, &QAbstractButton::clicked, this, [this, group, model, renderList, renderReasoning] {
-          // Stay open: the reasoning effort pane beside the list is the
-          // next choice (T3's picker works the same way). Selecting an
-          // effort, Esc, or clicking away closes it.
-          pickerSelected_ = group.id + QLatin1Char(':') + model;
-          if (onModelSelected) onModelSelected(group.id, model);
-          if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
-              && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
-            reasoningEffort_ = QStringLiteral("auto");
-            if (onReasoningChanged) onReasoningChanged(reasoningEffort_);
-          }
-          (*renderList)();
-          (*renderReasoning)();
+        connect(row, &QAbstractButton::clicked, this,
+                [this, group, model, selectKey, renderList, renderReasoning] {
+                  // Stay open: the effort pills below the list are the next
+                  // choice. Selecting an effort, Esc, or clicking away closes.
+                  pickerSelected_ = selectKey;
+                  if (onModelSelected) onModelSelected(group.id, model);
+                  if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
+                      && !effortsFor(pickerSelected_).contains(reasoningEffort_)) {
+                    reasoningEffort_ = QStringLiteral("auto");
+                    if (onReasoningChanged) onReasoningChanged(reasoningEffort_);
+                  }
+                  (*renderList)();
+                  (*renderReasoning)();
+                });
+        const QPointer<QWidget> cardGuard(card);
+        const std::weak_ptr<std::function<void()>> weakList(renderList);
+        row->connectStar([this, favKey, cardGuard, weakList] {
+          if (favourites_.contains(favKey)) favourites_.removeAll(favKey);
+          else favourites_.append(favKey);
+          if (onFavouritesChanged) onFavouritesChanged(favourites_);
+          if (!cardGuard) return;
+          QMetaObject::invokeMethod(cardGuard.data(), [weakList] {
+            if (auto again = weakList.lock()) (*again)();
+          }, Qt::QueuedConnection);
         });
         listLayout->insertWidget(listLayout->count() - 1, row);
       }
     }
     if (!anyVisible) {
-      auto *empty = pickerLabel(QStringLiteral("No matching models"), 11, theme().textTertiary, listHost);
+      const bool favouritesOnly = pickerFilter_ == QStringLiteral("favourites");
+      const QString message = (favouritesOnly && favourites_.isEmpty() && term.isEmpty())
+          ? QStringLiteral("Star a model to see it here") : QStringLiteral("No models found");
+      auto *empty = pickerLabel(message, 13, theme().textMuted, listHost);
       empty->setAlignment(Qt::AlignCenter);
+      empty->setFixedHeight(60);
       listLayout->insertWidget(listLayout->count() - 1, empty);
     }
     listLayout->setEnabled(true);
     listHost->setUpdatesEnabled(true);
   };
 
-  *renderReasoning = [this, levelsLayout, levelsHost, sideModel,
+  *renderReasoning = [this, effortsHost, effortsLayout,
                       renderReasoningW = std::weak_ptr<std::function<void()>>(renderReasoning)]() mutable {
     auto renderReasoning = renderReasoningW.lock();
-    if (!renderReasoning)
-      return;
+    if (!renderReasoning) return;
     const QString &selected = pickerSelected_;
-    sideModel->setText(selected.mid(selected.indexOf(QLatin1Char(':')) + 1));
-    levelsHost->setUpdatesEnabled(false);
-    levelsLayout->setEnabled(false);
-    while (levelsLayout->count() > 0) {
-      QLayoutItem *item = levelsLayout->takeAt(0);
+    effortsHost->setUpdatesEnabled(false);
+    effortsLayout->setEnabled(false);
+    while (QLayoutItem *item = effortsLayout->takeAt(0)) {
       if (QWidget *widget = item->widget()) widget->deleteLater();
       delete item;
     }
     // Levels come from the provider catalog for this model (Auto = the
     // provider default, nothing sent). Models whose provider reports no
-    // effort values (thinking toggle/budget instead) show Auto only.
+    // effort values show Auto only; there is no hard-coded level list.
     QVector<QPair<QString, QString>> levels{{QStringLiteral("auto"), QStringLiteral("Auto")}};
     for (const QString &value : effortsFor(selected)) {
-      levels.append({value, value.left(1).toUpper() + value.mid(1)});
+      if (value == QStringLiteral("auto")) continue;
+      QString label = value;
+      if (!label.isEmpty()) label[0] = label[0].toUpper();
+      levels.append({value, label});
     }
     for (const auto &level : levels) {
-      auto *button = new PickerRowButton(levelsHost);
-      button->setFixedHeight(26);
-      button->activeRow = reasoningEffort_ == level.first;
-      auto *buttonLayout = new QHBoxLayout(button);
-      buttonLayout->setContentsMargins(7, 0, 7, 0);
-      buttonLayout->setSpacing(6);
-      buttonLayout->addWidget(pickerLabel(level.second, 12,
-                                           button->activeRow ? theme().textPrimary : theme().textSecondary, button));
-      buttonLayout->addStretch(1);
-      if (level.first == QStringLiteral("auto")) {
-        buttonLayout->addWidget(pickerLabel(QStringLiteral("Default"), 9.5, theme().textMuted, button));
-      }
-      connect(button, &QAbstractButton::clicked, this, [this, level, renderReasoning]() mutable {
-        reasoningEffort_ = level.first;
-        if (onReasoningChanged) onReasoningChanged(level.first);
-        (*renderReasoning)();
+      auto *pill = new EffortPillButton(level.second, reasoningEffort_ == level.first, effortsHost);
+      pill->setObjectName(QStringLiteral("effortPill_") + level.first);
+      pill->setProperty("effortLevel", level.first);
+      connect(pill, &QAbstractButton::clicked, this, [this, level] {
         close();
+        if (onReasoningChanged) onReasoningChanged(level.first);
       });
-      button->show(); // created after the popover showed: starts hidden otherwise
-      levelsLayout->addWidget(button);
+      pill->show();
+      effortsLayout->addWidget(pill);
     }
-    levelsLayout->setEnabled(true);
-    levelsHost->setUpdatesEnabled(true);
+    effortsLayout->setEnabled(true);
+    effortsHost->setUpdatesEnabled(true);
   };
 
   for (auto it = railButtons.constBegin(); it != railButtons.constEnd(); ++it) {
@@ -2827,7 +3927,7 @@ void ModelPicker::open(QWidget *anchor)
     connect(it.value(), &QAbstractButton::clicked, this, [this, id, railButtons, renderList]() mutable {
       pickerFilter_ = id;
       for (auto other = railButtons.constBegin(); other != railButtons.constEnd(); ++other) {
-        other.value()->setActive(other.key() == id);
+        other.value()->setChecked(other.key() == id);
       }
       (*renderList)();
     });
@@ -2839,15 +3939,15 @@ void ModelPicker::open(QWidget *anchor)
   (*renderList)();
   (*renderReasoning)();
 
-  card->adjustSize();
   if (options_.place) {
     options_.place(card_, anchor_);
   } else {
     QWidget *host = window() ? window() : this;
     const QPoint anchorPos = anchor_->mapTo(host, QPoint(0, 0));
-    const int x = qBound(4, anchorPos.x(), qMax(4, host->width() - card->width() - 4));
-    int y = anchorPos.y() - card->height() - 6;
-    if (y < 4) y = anchorPos.y() + anchor_->height() + 6;
+    int x = qBound(4, anchorPos.x(), qMax(4, host->width() - card->width() - 4));
+    int y = anchorPos.y() - card->height() - 9;
+    if (y < 4) y = anchorPos.y() + anchor_->height() + 9;
+    y = qBound(4, y, qMax(4, host->height() - card->height() - 4));
     card->move(x, y);
   }
   card->show();
@@ -2855,7 +3955,6 @@ void ModelPicker::open(QWidget *anchor)
   search->setFocus();
   open_ = true;
 }
-
 
 ModelPicker::ModelPicker(QWidget *parent) : QWidget(parent) {}
 
@@ -2932,6 +4031,7 @@ void ModelPicker::syncData()
   currentOverride_ = d.currentOverride;
   reasoningEffort_ = currentOverride_ ? (currentEffort_.isEmpty() ? d.reasoningEffort : currentEffort_)
                                      : d.reasoningEffort;
+  favourites_ = d.favorites;
 }
 
 QStringList ModelPicker::effortsFor(const QString &selectedKey) const
@@ -2977,6 +4077,7 @@ void ModelPicker::close()
     pickerSearch_ = nullptr;
   }
   if (QWidget *top = window()) top->removeEventFilter(this);
+  if (onClosed) onClosed();
 }
 
 bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
@@ -3032,21 +4133,21 @@ void Composer::paintEvent(QPaintEvent *)
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
-  const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+  const qreal statusH = (statusRow_ && statusRow_->isVisible()) ? statusRow_->height() : 0;
+  const QRectF bounds(0.5, 0.5, width() - 1.0, qMax<qreal>(0, height() - statusH - 1.0));
   const bool focused = input_ && input_->hasFocus();
-  const QColor focus = themeFocusRing(t);
-
-  // Soft focus ring, then the card itself. The composer sits on the
-  // layout background, so it uses the elevated fill + stronger border to
-  // read as a raised surface rather than a flat textbox. The focus colour
-  // is the theme's focusRing override (charcoal: neutral grey) so focus
-  // never renders as a stark white border.
-  if (focused) {
+  if (focused && !dragOver_) {
     painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(focus, 0.10));
-    painter.drawRoundedRect(bounds.adjusted(-3, -3, 3, 3), 19, 19);
+    painter.setBrush(t.alpha(t.violetFocus, 0.12));
+    painter.drawRoundedRect(bounds.adjusted(-2, -2, 2, 2), 18, 18);
   }
-  painter.setPen(QPen(focused ? t.alpha(focus, 0.85) : t.borderStrong, 1));
+  if (dragOver_) {
+    painter.setPen(QPen(t.violetFocus, 1.4, Qt::DashLine));
+  } else if (focused) {
+    painter.setPen(QPen(t.alpha(t.violetFocus, 0.6), 1));
+  } else {
+    painter.setPen(QPen(t.borderTertiary, 1));
+  }
   painter.setBrush(t.bgElevated);
   painter.drawRoundedRect(bounds, 16, 16);
 }
@@ -3092,6 +4193,7 @@ void Composer::updateSlashMenu()
       {QStringLiteral("/usage"), QStringLiteral("Open the usage dashboard")},
       {QStringLiteral("/help"), QStringLiteral("List the available commands")},
       {QStringLiteral("/review"), QStringLiteral("Review changes, read-only: /review [uncommitted|staged|branch]")},
+      {QStringLiteral("/debug"), QStringLiteral("Debug mode: reproduce, verify with evidence, fix the root cause")},
   };
   QVector<SlashMenu::Entry> all = kCommands;
   for (const auto &skill : slashSkills_) {
