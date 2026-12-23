@@ -1704,7 +1704,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   model->setMaximumWidth(210);
   model->setMinimumWidth(56);
   model->onPressed = [this] { showModelPopover(); };
-  bar->addWidget(model, 1);
+  bar->addWidget(model, 0);
 
   bar->addStretch(1);
 
@@ -3540,6 +3540,7 @@ void ModelPicker::open(QWidget *anchor)
   if (!anchor) return;
   anchor_ = anchor;
   syncData();
+  pickerSelected_ = currentKey();
   shortcutsEnabled_ = options_.shortcuts;
   pickerFilter_ = QStringLiteral("all");
   if (card_) {
