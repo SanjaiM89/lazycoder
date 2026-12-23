@@ -269,8 +269,11 @@ private:
   bool beginTurn(const Request &request);
   void runModel(const std::shared_ptr<Turn> &turn);
   void runCliEngine(const std::shared_ptr<Turn> &turn, const Session &session);
-  void runExternalEngine(const std::shared_ptr<Turn> &turn, const Session &session);
-  void runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session);
+  void runExternalEngine(const std::shared_ptr<Turn> &turn, const Session &session,
+                         const QString &engine);
+  void runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session,
+                    const QString &engine);
+  void runLangChainEngine(const std::shared_ptr<Turn> &turn, const Session &session);
   // External-engine stall watchdog: external processes (CLI/ACP) have no
   // token stream to bound like ChatClient's 180s stall timer, so a hung
   // engine would hold the turn (and its process) forever. Armed at engine

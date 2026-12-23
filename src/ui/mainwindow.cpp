@@ -152,6 +152,7 @@ QString sessionModelFor(const AppSettings &settings)
   const QString engineModel = settings.agentEngine == QStringLiteral("claude") ? settings.claudeModel
       : settings.agentEngine == QStringLiteral("opencode")                      ? settings.opencodeModel
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
+      : settings.agentEngine == QStringLiteral("langchain")                     ? settings.langchainModel
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
   // House LazyCode models display under their product names.
@@ -4624,7 +4625,8 @@ void MainWindow::refreshHome()
   const bool cli = settings_.agentEngine == QStringLiteral("cli");
   const bool externalEngine = cli || settings_.agentEngine == QStringLiteral("claude")
       || settings_.agentEngine == QStringLiteral("opencode")
-      || settings_.agentEngine == QStringLiteral("antigravity");
+      || settings_.agentEngine == QStringLiteral("antigravity")
+      || settings_.agentEngine == QStringLiteral("langchain");
   const QString modelName = sessionModelFor(settings_);
   const QString label = cli ? QStringLiteral("External agent CLI")
                             : (modelName.isEmpty() ? QStringLiteral("Configure a model") : modelName);
@@ -4843,6 +4845,9 @@ void MainWindow::refreshStatus()
   } else if (settings_.agentEngine == QStringLiteral("antigravity")) {
     connectionLabel = QStringLiteral("Antigravity");
     connected = true;
+  } else if (settings_.agentEngine == QStringLiteral("langchain")) {
+    connectionLabel = QStringLiteral("LazyHarness");
+    connected = !settings_.langchainApiKey.trimmed().isEmpty() || endpointReady();
   }
 
   const QString workspaceName = workspace_.root().isEmpty()
@@ -5568,6 +5573,7 @@ QString MainWindow::effectiveModelId() const
   return engine == QStringLiteral("claude") ? settings_.claudeModel
       : engine == QStringLiteral("opencode") ? settings_.opencodeModel
       : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
+      : engine == QStringLiteral("langchain") ? settings_.langchainModel
       : engine == QStringLiteral("cli") ? QString()
       : settings_.model;
 }
@@ -5647,6 +5653,19 @@ bool MainWindow::ensureModelReady()
   if (settings_.agentEngine == QStringLiteral("cli")) {
     if (!settings_.cliEngineCommand.trimmed().isEmpty()) return true;
     toast(QStringLiteral("Configure the agent CLI command in Settings → Engines"), true);
+    showSettingsTab(QStringLiteral("engines"));
+    return false;
+  }
+  if (settings_.agentEngine == QStringLiteral("langchain")) {
+    const QString baseUrl = settings_.langchainBaseUrl.isEmpty() ? settings_.baseUrl
+                                                                 : settings_.langchainBaseUrl;
+    const bool localEndpoint = baseUrl.contains(QStringLiteral("127.0.0.1"))
+        || baseUrl.contains(QStringLiteral("localhost"))
+        || baseUrl.contains(QStringLiteral("0.0.0.0"));
+    if (!settings_.langchainApiKey.trimmed().isEmpty() || endpointReady() || localEndpoint)
+      return true;
+    toast(QStringLiteral("Set a LazyHarness API key in Settings → Engines, or connect a model endpoint"),
+          true);
     showSettingsTab(QStringLiteral("engines"));
     return false;
   }
@@ -6109,7 +6128,10 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     settings_.agentEngine = QStringLiteral("antigravity");
     settings_.antigravityModel = model;
   } else {
-    settings_.agentEngine = QStringLiteral("local");
+    // Endpoint models run through LazyHarness: it is the primary engine for
+    // everything that is not a house (OpenCode) or Antigravity model.
+    settings_.agentEngine = QStringLiteral("langchain");
+    settings_.langchainModel = model;
     if (model != settings_.model) {
       settings_.model = model;
       settings_.recentModels.removeAll(model);
