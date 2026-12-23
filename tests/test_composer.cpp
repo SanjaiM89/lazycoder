@@ -756,6 +756,37 @@ private slots:
     QVERIFY(statusRow->isVisible());
   }
 
+  void toolbarChipsStaySeparatedAndModelNameVisible()
+  {
+    Composer composer;
+    composer.setModelLabel(QStringLiteral("claude-sonnet-4-5"), true);
+    composer.setWorkspaceInfo(QStringLiteral("Local"), QStringLiteral("main"));
+    composer.resize(420, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *mode = composer.findChild<QAbstractButton *>(QStringLiteral("modeChip"));
+    auto *access = composer.findChild<QAbstractButton *>(QStringLiteral("accessChip"));
+    QAbstractButton *model = nullptr;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      if (button->accessibleName().startsWith(QStringLiteral("Model: "))) model = button;
+    }
+    QVERIFY(mode);
+    QVERIFY(model);
+    QVERIFY(access);
+    for (int width : {420, 700, 1200}) {
+      composer.resize(width, 220);
+      QCoreApplication::processEvents();
+      QVERIFY2(mode->geometry().right() < model->geometry().left(), qPrintable(QString::number(width)));
+      QVERIFY2(model->geometry().right() < access->geometry().left(), qPrintable(QString::number(width)));
+      // The model chip keeps its elided name rather than collapsing to just
+      // its brand icon and effort label at the narrowest supported width.
+      QVERIFY2(model->width() >= 88, qPrintable(QStringLiteral("%1: %2").arg(width).arg(model->width())));
+      QVERIFY(model->geometry().right() < composer.width());
+      QVERIFY(access->geometry().right() < composer.width());
+    }
+  }
+
   void accessPopoverOffersPresets()
   {
     Composer composer;
