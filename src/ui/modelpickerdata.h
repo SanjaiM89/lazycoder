@@ -27,6 +27,7 @@ struct ModelPickerData {
   QHash<QString, QStringList> endpointEfforts;
   bool effortsCatalogLoaded = false;
   QString reasoningEffort = QStringLiteral("auto");
+  QStringList favorites;
   // Optional current-row override (used by role pickers); when empty the
   // picker derives the current row from the engine/model fields.
   QString currentProvider;

@@ -62,7 +62,7 @@ UsageLimitBar::UsageLimitBar(QWidget *parent) : QWidget(parent)
   layout->addWidget(snooze_, 0, Qt::AlignVCenter);
 
   dismiss_ = new IconButton(QStringLiteral("x"), 11, this);
-  dismiss_->setFixedSize(22, 22);
+  dismiss_->setFixedSize(24, 24);
   dismiss_->setRadius(6);
   dismiss_->setToolTip(QStringLiteral("Dismiss"));
   connect(dismiss_, &QAbstractButton::clicked, this, [this] {

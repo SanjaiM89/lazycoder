@@ -65,6 +65,10 @@ public:
 
   // Open programmatically at a global position.
   void openAt(const QPoint &globalPos);
+  // Open anchored to a widget's top-left. The menu dismisses itself if the
+  // anchor (or its window) moves, resizes or hides while it is open, so it can
+  // never be left floating away from the control it belongs to.
+  void openAt(QWidget *anchor);
 
 signals:
   // onOpenChange: called as the menu opens and closes

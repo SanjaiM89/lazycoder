@@ -7,6 +7,7 @@
 #include <QShowEvent>
 
 #include "core/logger.h"
+#include "core/hig.h"
 #include "core/paths.h"
 #include "core/permissions.h"
 #include "core/theme.h"
@@ -141,7 +142,7 @@ bool promptGlassFields(QWidget *parent, const QString &title, const QString &des
     auto *edit = new QLineEdit(content);
     edit->setEchoMode(QLineEdit::Password);
     edit->setPlaceholderText(placeholder);
-    edit->setFont(uiFont(12.5));
+    edit->setFont(uiFont(13));
     layout->addWidget(edit);
     edits.append(edit);
   }
@@ -192,7 +193,7 @@ QLabel *fieldLabel(const QString &text)
 QLabel *caption(const QString &text)
 {
   auto *label = new QLabel(text);
-  label->setFont(uiFont(9.5, QFont::DemiBold));
+  label->setFont(uiFont(10, QFont::DemiBold));
   QPalette palette;
   palette.setColor(QPalette::WindowText, theme().textTertiary);
   label->setPalette(palette);
@@ -223,7 +224,7 @@ QWidget *switchRow(const QString &title, const QString &desc, SwitchButton *togg
   copyLayout->setContentsMargins(0, 0, 0, 0);
   copyLayout->setSpacing(1);
   auto *strong = new QLabel(title, copy);
-  strong->setFont(uiFont(11.5, QFont::DemiBold));
+  strong->setFont(uiFont(12, QFont::DemiBold));
   QPalette strongPalette;
   strongPalette.setColor(QPalette::WindowText, theme().textPrimary);
   strong->setPalette(strongPalette);
@@ -376,7 +377,7 @@ public:
 
   QSize sizeHint() const override
   {
-    return QSize(QFontMetrics(uiFont(9.5)).horizontalAdvance(text_) + 16, 22);
+    return QSize(QFontMetrics(uiFont(10)).horizontalAdvance(text_) + 16, 22);
   }
 
 protected:
@@ -388,7 +389,7 @@ protected:
     painter.setPen(QPen(underMouse() ? t.primary : t.border, 1));
     painter.setBrush(underMouse() ? t.primarySoft : t.bgSubtle);
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
-    painter.setFont(uiFont(9.5));
+    painter.setFont(uiFont(10));
     painter.setPen(underMouse() ? t.primary : t.textSecondary);
     painter.drawText(rect(), Qt::AlignCenter, text_);
   }
@@ -423,7 +424,7 @@ public:
     strongPalette.setColor(QPalette::WindowText, theme().textPrimary);
     strong->setPalette(strongPalette);
     auto *small = new QLabel(desc, copy);
-    small->setFont(uiFont(10.5));
+    small->setFont(uiFont(11));
     small->setWordWrap(true);
     QPalette smallPalette;
     smallPalette.setColor(QPalette::WindowText, theme().textTertiary);
@@ -526,7 +527,7 @@ private:
 
 void styleField(QWidget *widget)
 {
-  widget->setFont(uiFont(12));
+  widget->setFont(hig::font(hig::TextStyle::Body));
   QPalette palette = widget->palette();
   palette.setColor(QPalette::Base, theme().bgSubtle);
   palette.setColor(QPalette::Text, theme().textPrimary);
@@ -595,7 +596,7 @@ QWidget *sectionHead(const QString &title, const QString &subtitle)
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(2);
   auto *head = new QLabel(title, widget);
-  head->setFont(uiFont(13, QFont::DemiBold));
+  head->setFont(hig::font(hig::TextStyle::Headline));
   QPalette headPalette;
   headPalette.setColor(QPalette::WindowText, theme().textPrimary);
   head->setPalette(headPalette);
@@ -620,7 +621,7 @@ public:
   {
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
-    setMinimumHeight(64);
+    setMinimumHeight(68);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     repaintOnThemeChange(this);
   }
@@ -646,13 +647,13 @@ protected:
                             swatch.width() * 0.38, swatch.height()), bg_);
     painter.fillRect(QRectF(swatch.left(), swatch.bottom() - 5, swatch.width(), 5), surface_);
     painter.restore();
-    painter.setFont(uiFont(10.5, QFont::DemiBold));
+    painter.setFont(uiFont(11, QFont::DemiBold));
     painter.setPen(t.textPrimary);
-    painter.drawText(QRectF(8, 36, width() - 16, 13), Qt::AlignVCenter | Qt::AlignLeft, name_);
-    painter.setFont(uiFont(9));
+    painter.drawText(QRectF(8, 36, width() - 16, 14), Qt::AlignVCenter | Qt::AlignLeft, name_);
+    painter.setFont(uiFont(10));
     painter.setPen(t.textTertiary);
-    painter.drawText(QRectF(8, 48, width() - 16, 12), Qt::AlignVCenter | Qt::AlignLeft,
-                     QFontMetrics(uiFont(9)).elidedText(hint_, Qt::ElideRight, width() - 18));
+    painter.drawText(QRectF(8, 50, width() - 16, 12), Qt::AlignVCenter | Qt::AlignLeft,
+                     QFontMetrics(uiFont(10)).elidedText(hint_, Qt::ElideRight, width() - 18));
   }
 
 private:
@@ -735,12 +736,12 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   headCopyLayout->setContentsMargins(0, 0, 0, 0);
   headCopyLayout->setSpacing(2);
   auto *title = new QLabel(QStringLiteral("Settings"), headCopy);
-  title->setFont(uiFont(14, QFont::DemiBold));
+  title->setFont(hig::font(hig::TextStyle::Headline));
   headCopyLayout->addWidget(title);
   auto *subtitle = new QLabel(
       QStringLiteral("Everything runs locally. Only your configured model endpoint receives prompts."),
       headCopy);
-  subtitle->setFont(uiFont(10.5));
+  subtitle->setFont(hig::font(hig::TextStyle::Subheadline));
   QPalette subtitlePalette;
   subtitlePalette.setColor(QPalette::WindowText, theme().textTertiary);
   subtitle->setPalette(subtitlePalette);
@@ -765,7 +766,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   search_ = new QLineEdit(navColumn);
   search_->setPlaceholderText(QStringLiteral("Search settings…"));
   search_->setClearButtonEnabled(true);
-  search_->setFont(uiFont(11));
+  search_->setFont(hig::font(hig::TextStyle::Subheadline));
   styleField(search_);
   {
     QPalette searchPalette = search_->palette();
@@ -789,7 +790,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   nav_->setCursor(Qt::PointingHandCursor);
   nav_->viewport()->setCursor(Qt::PointingHandCursor);
   nav_->setFrameShape(QFrame::NoFrame);
-  nav_->setFont(uiFont(11.5));
+  nav_->setFont(hig::font(hig::TextStyle::Body));
   nav_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   nav_->viewport()->setAutoFillBackground(false);
   QPalette navPalette = nav_->palette();
@@ -1316,10 +1317,13 @@ QWidget *SettingsDialog::buildModelsPage()
     eye->setFixedSize(26, 26);
     eye->setCursor(Qt::PointingHandCursor);
     eye->setToolTip(QStringLiteral("Show key"));
+    eye->setAccessibleName(QStringLiteral("Show key"));
     eye->setIcon(QIcon(iconPixmap(QStringLiteral("eye"), 13, theme().textTertiary, devicePixelRatioF())));
     connect(eye, &QPushButton::clicked, this, [eye, target] {
       const bool showing = target->echoMode() == QLineEdit::Password;
       target->setEchoMode(showing ? QLineEdit::Normal : QLineEdit::Password);
+      eye->setAccessibleName(showing ? QStringLiteral("Hide key") : QStringLiteral("Show key"));
+      eye->setToolTip(showing ? QStringLiteral("Hide key") : QStringLiteral("Show key"));
       eye->setIcon(QIcon(iconPixmap(QStringLiteral("eye"), 13,
                                     showing ? theme().primary : theme().textTertiary, eye->devicePixelRatioF())));
     });
@@ -1435,7 +1439,7 @@ QWidget *SettingsDialog::buildModelsPage()
     clearKeyButton_ = new QPushButton(QStringLiteral("Remove stored key"), keyRow);
     clearKeyButton_->setFlat(true);
     clearKeyButton_->setCursor(Qt::PointingHandCursor);
-    clearKeyButton_->setFont(uiFont(10.5));
+    clearKeyButton_->setFont(uiFont(11));
     QPalette clearPalette = clearKeyButton_->palette();
     clearPalette.setColor(QPalette::ButtonText, theme().danger);
     clearKeyButton_->setPalette(clearPalette);
@@ -1461,7 +1465,7 @@ QWidget *SettingsDialog::buildModelsPage()
     testButton_->setIcon(QIcon(iconPixmap(QStringLiteral("plug"), 13, theme().textSecondary,
                                           devicePixelRatioF())));
     testButton_->setText(QStringLiteral("Test connection"));
-    testButton_->setFont(uiFont(11.5));
+    testButton_->setFont(uiFont(12));
     connect(testButton_, &QPushButton::clicked, this, [this] {
       testButton_->setEnabled(false);
       testNoteLabel_->setText(QStringLiteral("Testing…"));
@@ -1476,7 +1480,7 @@ QWidget *SettingsDialog::buildModelsPage()
 
     testResultLabel_ = new QLabel(page);
     testResultLabel_->setWordWrap(true);
-    testResultLabel_->setFont(uiFont(10.5));
+    testResultLabel_->setFont(uiFont(11));
     testResultLabel_->setAutoFillBackground(true);
     testResultLabel_->hide();
     formLayout->addRow(testResultLabel_);
@@ -1486,7 +1490,7 @@ QWidget *SettingsDialog::buildModelsPage()
     chipsOuter->setContentsMargins(0, 10, 0, 0);
     chipsOuter->setSpacing(7);
     auto *eyebrow = new QLabel(QStringLiteral("AVAILABLE AT ENDPOINT"), chipsHost_);
-    eyebrow->setFont(uiFont(9.5, QFont::DemiBold));
+    eyebrow->setFont(uiFont(10, QFont::DemiBold));
     QPalette eyebrowPalette;
     eyebrowPalette.setColor(QPalette::WindowText, theme().textTertiary);
     eyebrow->setPalette(eyebrowPalette);
@@ -1957,7 +1961,7 @@ QWidget *SettingsDialog::buildPermissionsPage()
                        "actions directly, including file changes and external commands. Only use "
                        "it when you trust the tasks ahead."),
         permissionRiskCard_);
-    riskDesc->setFont(uiFont(10.5));
+    riskDesc->setFont(uiFont(11));
     riskDesc->setWordWrap(true);
     {
       QPalette palette = riskDesc->palette();
@@ -1969,7 +1973,7 @@ QWidget *SettingsDialog::buildPermissionsPage()
         new QCheckBox(QStringLiteral("I understand the risks and want to continue"),
                       permissionRiskCard_);
     permissionRiskAck_->setObjectName(QStringLiteral("permissionRiskAck"));
-    permissionRiskAck_->setFont(uiFont(10.5));
+    permissionRiskAck_->setFont(uiFont(11));
     riskLayout->addWidget(permissionRiskAck_);
     auto *riskButtons = new QHBoxLayout;
     riskButtons->addStretch(1);
@@ -2048,7 +2052,7 @@ QWidget *SettingsDialog::buildPermissionsPage()
       copyLayout->setContentsMargins(0, 0, 0, 0);
       copyLayout->setSpacing(2);
       auto *strong = new QLabel(row.title, copy);
-      strong->setFont(uiFont(11.5, QFont::DemiBold));
+      strong->setFont(uiFont(12, QFont::DemiBold));
       QPalette strongPalette;
       strongPalette.setColor(QPalette::WindowText, theme().textPrimary);
       strong->setPalette(strongPalette);
@@ -2095,7 +2099,7 @@ QWidget *SettingsDialog::buildPermissionsPage()
                        "filesystem access."),
         notice);
     noticeText->setTextFormat(Qt::RichText);
-    noticeText->setFont(uiFont(10.5));
+    noticeText->setFont(uiFont(11));
     noticeText->setWordWrap(true);
     QPalette noticePalette;
     noticePalette.setColor(QPalette::WindowText, theme().textTertiary);
@@ -2212,7 +2216,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     addButton->setIcon(QIcon(iconPixmap(QStringLiteral("plus"), 12, theme().textSecondary,
                                         devicePixelRatioF())));
     addButton->setText(QStringLiteral("Add secret"));
-    addButton->setFont(uiFont(11.5));
+    addButton->setFont(uiFont(12));
     connect(addButton, &QPushButton::clicked, this, [this] {
       QString name = secretNameEdit_->text().trimmed().toUpper();
       for (QChar &ch : name) {
@@ -2242,7 +2246,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     actionsLayout->addStretch(1);
     vaultButton_ = new QPushButton(card);
     vaultButton_->setCursor(Qt::PointingHandCursor);
-    vaultButton_->setFont(uiFont(11.5));
+    vaultButton_->setFont(uiFont(12));
     vaultButton_->setToolTip(QStringLiteral("Encrypt all stored secrets with a master password"));
     connect(vaultButton_, &QPushButton::clicked, this, [this] {
       const QString file = paths::secretsFile();
@@ -2261,7 +2265,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     actionsLayout->addWidget(vaultButton_);
     changePasswordButton_ = new QPushButton(QStringLiteral("Change master password"), card);
     changePasswordButton_->setCursor(Qt::PointingHandCursor);
-    changePasswordButton_->setFont(uiFont(11.5));
+    changePasswordButton_->setFont(uiFont(12));
     changePasswordButton_->setFlat(true);
     connect(changePasswordButton_, &QPushButton::clicked, this, [this] {
       bool ok = false;
@@ -2290,7 +2294,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     actionsLayout->addWidget(changePasswordButton_);
     forgetPasswordButton_ = new QPushButton(QStringLiteral("Forgot master password?"), card);
     forgetPasswordButton_->setCursor(Qt::PointingHandCursor);
-    forgetPasswordButton_->setFont(uiFont(11.5));
+    forgetPasswordButton_->setFont(uiFont(12));
     forgetPasswordButton_->setFlat(true);
     connect(forgetPasswordButton_, &QPushButton::clicked, this, [this] {
       const QString file = paths::secretsFile();
@@ -2363,7 +2367,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     secretsNotice_ = new QLabel(
         QStringLiteral("No app keychain yet — secrets are stored as individual owner-only files."),
         notice);
-    secretsNotice_->setFont(uiFont(10.5));
+    secretsNotice_->setFont(uiFont(11));
     secretsNotice_->setWordWrap(true);
     QPalette noticePalette;
     noticePalette.setColor(QPalette::WindowText, theme().textTertiary);
@@ -2416,7 +2420,7 @@ void SettingsDialog::refreshSecretsRows()
     tagLayout->setContentsMargins(6, 2, 6, 2);
     auto *tagLabel = new QLabel(unsaved ? QStringLiteral("UNSAVED") : QStringLiteral("STORED"), tag);
     {
-      QFont tagFont = uiFont(9, QFont::DemiBold);
+      QFont tagFont = uiFont(10, QFont::DemiBold);
       tagFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.36);
       tagLabel->setFont(tagFont);
     }
@@ -2438,7 +2442,7 @@ void SettingsDialog::refreshSecretsRows()
     auto *remove = new QPushButton(QStringLiteral("Remove"), row);
     remove->setFlat(true);
     remove->setCursor(Qt::PointingHandCursor);
-    remove->setFont(uiFont(10.5));
+    remove->setFont(uiFont(11));
     QPalette removePalette = remove->palette();
     removePalette.setColor(QPalette::ButtonText, theme().danger);
     remove->setPalette(removePalette);
@@ -2552,7 +2556,7 @@ QWidget *SettingsDialog::buildAgentsPage()
                        "roles, which override the built-ins. Changes apply to the next spawned worker."),
         card);
     description->setWordWrap(true);
-    description->setFont(uiFont(10.5));
+    description->setFont(uiFont(11));
     QPalette descriptionPalette = description->palette();
     descriptionPalette.setColor(QPalette::WindowText, theme().textTertiary);
     description->setPalette(descriptionPalette);
@@ -2842,7 +2846,7 @@ QWidget *SettingsDialog::buildAccountPage()
         draft_.signedIn ? QStringLiteral("Sign out") : QStringLiteral("Sign in with website…"), card);
     accountAuthButton_->setFlat(true);
     accountAuthButton_->setCursor(Qt::PointingHandCursor);
-    accountAuthButton_->setFont(uiFont(11.5));
+    accountAuthButton_->setFont(uiFont(12));
     {
       QPalette palette = accountAuthButton_->palette();
       palette.setColor(QPalette::ButtonText, draft_.signedIn ? theme().danger : theme().textSecondary);
@@ -2906,13 +2910,13 @@ QWidget *SettingsDialog::buildAccountPage()
       rowLayout->addWidget(fieldLabel(label));
       rowLayout->addStretch(1);
       auto *valueLabel = new QLabel(value, row);
-      valueLabel->setFont(uiFont(11.5, QFont::DemiBold));
+      valueLabel->setFont(uiFont(12, QFont::DemiBold));
       QPalette palette = valueLabel->palette();
       palette.setColor(QPalette::WindowText, theme().textSecondary);
       valueLabel->setPalette(palette);
       rowLayout->addWidget(valueLabel);
       auto *chip = new QLabel(QStringLiteral("Coming soon"), row);
-      chip->setFont(uiFont(9.5, QFont::DemiBold));
+      chip->setFont(uiFont(10, QFont::DemiBold));
       QPalette chipPalette = chip->palette();
       chipPalette.setColor(QPalette::WindowText, theme().accent);
       chip->setPalette(chipPalette);
@@ -2926,7 +2930,7 @@ QWidget *SettingsDialog::buildAccountPage()
                        "usage to show. Usage on your own endpoint is counted in the Usage "
                        "dashboard (account menu)."),
         usageCard);
-    note->setFont(uiFont(10.5));
+    note->setFont(uiFont(11));
     note->setWordWrap(true);
     {
       QPalette palette = note->palette();
@@ -2981,7 +2985,7 @@ QWidget *SettingsDialog::buildAboutPage()
         QStringLiteral("A local-first agentic coding workspace for building with AI — tasks, "
                        "agents, terminals and Docker in one native desktop app."),
         heroCopy);
-    copy->setFont(uiFont(10.5));
+    copy->setFont(uiFont(11));
     copy->setWordWrap(true);
     QPalette copyPalette;
     copyPalette.setColor(QPalette::WindowText, theme().textSecondary);
@@ -3049,7 +3053,7 @@ QWidget *SettingsDialog::buildAboutPage()
       button->setCursor(Qt::PointingHandCursor);
       button->setIcon(icon);
       button->setText(label);
-      button->setFont(uiFont(11.5));
+      button->setFont(uiFont(12));
       connect(button, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(QUrl(url)); });
       return button;
     };
@@ -3094,7 +3098,7 @@ QWidget *SettingsDialog::buildAboutPage()
       button->setCursor(Qt::PointingHandCursor);
       button->setIcon(icon);
       button->setText(label);
-      button->setFont(uiFont(11.5));
+      button->setFont(uiFont(12));
       connect(button, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(QUrl(url)); });
       return button;
     };
@@ -3120,7 +3124,7 @@ QWidget *SettingsDialog::buildAboutPage()
         QStringLiteral("Restore defaults, clear the stored key and mark onboarding incomplete.")));
     auto *resetButton = new QPushButton(QStringLiteral("Reset all settings"), card);
     resetButton->setCursor(Qt::PointingHandCursor);
-    resetButton->setFont(uiFont(11.5));
+    resetButton->setFont(uiFont(12));
     QPalette resetPalette = resetButton->palette();
     resetPalette.setColor(QPalette::ButtonText, theme().danger);
     resetButton->setPalette(resetPalette);

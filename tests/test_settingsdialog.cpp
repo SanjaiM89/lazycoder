@@ -110,6 +110,25 @@ private slots:
     QCOMPARE(loaded.screenLogicalHeight, 1016);
   }
 
+  void favouriteModelsPersist()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    AppSettings settings;
+    settings.favoriteModels = {QStringLiteral("claude/claude-sonnet-4-5"),
+                               QStringLiteral("opencode/muse-ember-1.1-free"),
+                               QStringLiteral("claude/claude-sonnet-4-5"),
+                               QStringLiteral("  ")};
+    settings.sanitize();
+    QCOMPARE(settings.favoriteModels,
+             (QStringList{QStringLiteral("claude/claude-sonnet-4-5"),
+                          QStringLiteral("opencode/muse-ember-1.1-free")}));
+    QVERIFY(settings.save(file));
+    const AppSettings loaded = AppSettings::load(file);
+    QCOMPARE(loaded.favoriteModels, settings.favoriteModels);
+  }
+
   void defaultHouseModelOnlyForNeverChosen()
   {
     // Never picked anything: default to the LangChain engine.
@@ -164,6 +183,27 @@ private slots:
     mixed.reasoningEffort = QStringLiteral(" Max ");
     mixed.sanitize();
     QCOMPARE(mixed.reasoningEffort, QStringLiteral("max"));
+  }
+
+  void favouriteModelsPersistAndNormalise()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    AppSettings settings;
+    settings.favoriteModels = {QStringLiteral("  openai/gpt-4o  "),
+                               QStringLiteral("openai/gpt-4o"),
+                               QString(),
+                               QStringLiteral("claude/claude-sonnet-4-5"),
+                               QString(300, QLatin1Char('x'))};
+    settings.sanitize();
+    QCOMPARE(settings.favoriteModels.size(), 3);
+    QCOMPARE(settings.favoriteModels.at(0), QStringLiteral("openai/gpt-4o"));
+    QCOMPARE(settings.favoriteModels.at(1), QStringLiteral("claude/claude-sonnet-4-5"));
+    QCOMPARE(settings.favoriteModels.at(2).size(), 240);
+    QVERIFY(settings.save(file));
+    const AppSettings loaded = AppSettings::load(file);
+    QCOMPARE(loaded.favoriteModels, settings.favoriteModels);
   }
 
   void loopbackCallbackParsesToken()

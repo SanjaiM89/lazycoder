@@ -1,7 +1,10 @@
 #include "ui/glasscontextmenu.h"
 
 #include <QPixmap>
+#include <QPushButton>
+#include <QScreen>
 #include <QSignalSpy>
+#include <QVBoxLayout>
 #include <QtTest>
 
 using namespace lazycoder;
@@ -145,6 +148,54 @@ private slots:
     QTest::keyClick(popup2, Qt::Key_Return);
     QTest::qWait(300);
     QVERIFY(itemSelected);
+  }
+
+  // The account popover is anchored to the sidebar footer: it must open flush
+  // above the control, and if the window is resized while it is open it must
+  // dismiss rather than float at a stale position with a gap above the row.
+  void staysAboveAnchorAndDismissesOnResize()
+  {
+    QWidget window;
+    auto *layout = new QVBoxLayout(&window);
+    layout->addStretch(1);
+    auto *anchor = new QPushButton(QStringLiteral("Account"), &window);
+    anchor->setFixedHeight(40);
+    layout->addWidget(anchor);
+    window.resize(500, 300);
+    // Sit at the bottom of the screen so the menu has to flip above.
+    const QRect av = window.screen()->availableGeometry();
+    window.move(av.left(), av.bottom() + 1 - window.height());
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    ContextMenu menu(&window);
+    QVector<GlassMenuItem> items;
+    for (int i = 0; i < 6; ++i) {
+      GlassMenuItem item;
+      item.label = QStringLiteral("Item %1").arg(i);
+      items.append(item);
+    }
+    menu.setItems(items);
+
+    QSignalSpy spy(&menu, &ContextMenu::openChanged);
+    menu.openAt(anchor);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().at(0).toBool(), true);
+    QWidget *popup = findPopup(menu);
+    QVERIFY(popup != nullptr);
+    QVERIFY(popup->isVisible());
+
+    // Flush above: the body's bottom edge meets the anchor's top edge
+    // (the window adds the 32px shadow margin around the body).
+    const int anchorTop = anchor->mapToGlobal(QPoint(0, 0)).y();
+    const int bodyBottom = popup->geometry().bottom() - 32;
+    QVERIFY(qAbs(bodyBottom - anchorTop) <= 1);
+
+    QTest::qWait(300); // open animation settles
+    window.resize(500, 200); // moves the bottom-anchored row up by 100px
+    QTRY_VERIFY_WITH_TIMEOUT(findPopup(menu) == nullptr, 1000);
+    QVERIFY(spy.count() >= 2);
+    QCOMPARE(spy.at(1).at(0).toBool(), false);
   }
 };
 

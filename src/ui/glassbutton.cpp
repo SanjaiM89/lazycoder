@@ -1,5 +1,6 @@
 #include "glassbutton.h"
 
+#include "core/hig.h"
 #include "glasspaint.h"
 
 #include <QEasingCurve>
@@ -22,7 +23,7 @@ constexpr int kRing = 2; // room around the pill for the focus ring
 GlassButton::GlassButton(const QString &text, QWidget *parent) : QAbstractButton(parent)
 {
   setText(text);
-  setFont(uiFont(12.5));
+  setFont(hig::font(hig::TextStyle::Body));
   setCursor(Qt::PointingHandCursor);
   setFocusPolicy(Qt::StrongFocus);
   setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);

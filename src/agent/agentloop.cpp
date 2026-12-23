@@ -63,6 +63,13 @@ bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &open
   return hostCliEngine(engine, acpHost, opencodeApiKey);
 }
 
+// Debug mode keeps every agent capability (goal, memory, MCP tools and the
+// normal write/command permissions); only the system prompt differs.
+static bool isAgentMode(const QString &mode)
+{
+  return mode == QStringLiteral("agent") || mode == QStringLiteral("debug");
+}
+
 QString repeatReminderText(int consecutiveCalls, const QString &toolName, const QString &argumentsPreview)
 {
   if (consecutiveCalls == 3) {
@@ -1083,6 +1090,7 @@ bool AgentLoop::beginTurn(const Request &request)
   turn->message.role = QStringLiteral("assistant");
   turn->message.createdAt = nowMs();
   turn->message.streaming = true;
+  turn->message.extra[QStringLiteral("model")] = turn->model.model;
   turn->startedAt = nowMs();
   // main.js: engines without goal tools declare their goal in the first
   // reply line; the gate swallows it. Local engine has goal tools, and
@@ -1791,7 +1799,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
       if (allow.isEmpty() || allow.contains(schema.name)) tools.append(schema);
     }
   }
-  if (settings_->enableTools && turn->mode == QStringLiteral("agent") && session && session->hasGoal
+  if (settings_->enableTools && isAgentMode(turn->mode) && session && session->hasGoal
       && session->goal.phase == QStringLiteral("active")) {
     tools.append(ToolRegistry::goalCompleteSchema());
   }
@@ -1846,11 +1854,11 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     tools.append(ToolRegistry::swarmBoardSchema());
     tools.append(ToolRegistry::messageAgentSchema());
   }
-  if (settings_->enableTools && settings_->memoryBank && turn->mode == QStringLiteral("agent")) {
+  if (settings_->enableTools && settings_->memoryBank && isAgentMode(turn->mode)) {
     tools.append(ToolRegistry::memoryRecallSchema());
     tools.append(ToolRegistry::memorySaveSchema());
   }
-  if (mcp_ && settings_->enableTools && turn->mode == QStringLiteral("agent")) {
+  if (mcp_ && settings_->enableTools && isAgentMode(turn->mode)) {
     for (const McpTool &tool : mcp_->tools()) {
       tools.append(ToolSchema{
           tool.qualifiedName(),
@@ -5610,6 +5618,10 @@ QString AgentLoop::systemPrompt(const Session &session) const
     lines.append(QStringLiteral(
         "You are in Plan mode: read-only exploration only. Use todo_write to record the plan steps, "
         "then exit_plan with the full markdown plan when ready. Do not edit files or run mutating commands."));
+  }
+  if (session.mode == QStringLiteral("debug")) {
+    lines.append(QStringLiteral(
+        "You are in Debug mode. Reproduce the problem first, form hypotheses, verify each with evidence (logs, tests, reading code), fix the root cause with the smallest change, then re-run to confirm."));
   }
   const QString btwContext = session.extra.value(QStringLiteral("btwContext")).toString();
   if (!btwContext.isEmpty()) {
