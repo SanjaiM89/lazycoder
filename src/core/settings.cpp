@@ -98,6 +98,10 @@ AppSettings AppSettings::load(const QString &file)
   for (const QJsonValue &value : stringArray(raw, "recentModels")) {
     if (value.isString()) settings.recentModels << value.toString();
   }
+  settings.favoriteModels.clear();
+  for (const QJsonValue &value : stringArray(raw, "favoriteModels")) {
+    if (value.isString()) settings.favoriteModels << value.toString();
+  }
   settings.enableTools = boolean(raw, "enableTools", settings.enableTools);
   {
     const QJsonArray toolNames = raw.value(QStringLiteral("tools")).toArray();
@@ -304,6 +308,15 @@ void AppSettings::sanitize()
   }
   if (recentModels.size() > 8) recentModels.resize(8);
   {
+    QStringList cleaned;
+    for (const QString &key : favoriteModels) {
+      const QString trimmed = key.trimmed().left(240);
+      if (!trimmed.isEmpty() && !cleaned.contains(trimmed) && cleaned.size() < 200)
+        cleaned.append(trimmed);
+    }
+    favoriteModels = cleaned;
+  }
+  {
     QJsonObject cleaned;
     int roots = 0;
     for (auto it = projectScripts.constBegin(); it != projectScripts.constEnd() && roots < 50; ++it) {
@@ -390,6 +403,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("diagnoseCommands")] = QJsonArray::fromStringList(diagnoseCommands);
   raw[QStringLiteral("reasoningEffort")] = reasoningEffort;
   raw[QStringLiteral("recentModels")] = QJsonArray::fromStringList(recentModels);
+  raw[QStringLiteral("favoriteModels")] = QJsonArray::fromStringList(favoriteModels);
   raw[QStringLiteral("enableTools")] = enableTools;
   {
     QJsonArray toolNames;
