@@ -24,6 +24,15 @@ namespace lazycoder {
 
 class IconButton;
 
+// Per-model token/cost totals shown in the usage panel.
+struct ComposerModelUsage {
+  QString name;
+  qint64 input = 0;
+  qint64 output = 0;
+  double cost = 0;
+  bool hasCost = false;
+};
+
 // composer.js updateStats input: session aggregates plus live extras.
 struct ComposerStats {
   bool live = false;
@@ -34,6 +43,16 @@ struct ComposerStats {
   QJsonObject lastUsage;
   QJsonObject timing;
   double tokensPerSecond = 0;
+  // Context occupancy (unknown until an exact prompt count exists).
+  bool hasContext = false;
+  qint64 contextUsed = 0;
+  int contextLimit = 0;
+  // Provider-reported cost only; flags distinguish "free" from "unknown".
+  bool hasSessionCost = false;
+  double sessionCost = 0;
+  bool hasLastTurnCost = false;
+  double lastTurnCost = 0;
+  QVector<ComposerModelUsage> models;
 };
 
 // Provider-reported reasoning effort levels. Levels vary per model (a
@@ -75,8 +94,13 @@ public:
     attachmentResolver_ = std::move(resolver);
   }
   void setModelOptions(const QStringList &models);
+  void setFavourites(const QStringList &favourites);
+  QStringList favourites() const { return favourites_; }
+  void setWorkspaceInfo(const QString &location, const QString &branch);
+  void setStatusRowVisible(bool visible);
   void showModelPopover();
   void showAccessPopover();
+  void showModeMenu();
   void updateStats(const ComposerStats &stats);
   // Full model-picker state (composer.js openModel groups).
   void setEngineState(const QString &engine, const QString &endpointModel,
@@ -114,6 +138,7 @@ signals:
   void modelSelected(const QString &model);
   void providerModelSelected(const QString &provider, const QString &model);
   void reasoningChanged(const QString &level);
+  void favouritesChanged(const QStringList &favourites);
   void modelSettingsRequested();
   void modelPickerOpened();
   void skillRequested(const QString &name, const QString &argument);
@@ -125,6 +150,7 @@ protected:
   void resizeEvent(QResizeEvent *event) override;
   void hideEvent(QHideEvent *event) override;
   void dragEnterEvent(QDragEnterEvent *event) override;
+  void dragLeaveEvent(QDragLeaveEvent *event) override;
   void dropEvent(QDropEvent *event) override;
 
 private:
@@ -150,10 +176,24 @@ private:
   // Returns the assigned display label (empty when rejected).
   QString addRecord(const QJsonObject &record, bool insertToken = true);
   void updateAccessLabel();
+  void updateInputPalette();
+  void updateStatusRow();
+  void showUsagePanel();
+  void placePopover(QWidget *card, QWidget *anchor, bool alignRight);
 
   QPlainTextEdit *input_ = nullptr;
-  IconButton *attach_ = nullptr;
+  QWidget *attach_ = nullptr;
   QWidget *send_ = nullptr;
+  QWidget *cardArea_ = nullptr;
+  QWidget *statusRow_ = nullptr;
+  QWidget *statusLeft_ = nullptr;
+  QLabel *statusBranchIcon_ = nullptr;
+  QLabel *statusFolderIcon_ = nullptr;
+  QLabel *statusLocationLabel_ = nullptr;
+  QLabel *statusBranchLabel_ = nullptr;
+  QLabel *statusInputLabel_ = nullptr;
+  QLabel *statusOutputLabel_ = nullptr;
+  QLabel *statusCostLabel_ = nullptr;
   QWidget *modelChip_ = nullptr;
   QWidget *accessChip_ = nullptr;
   QWidget *accessPopover_ = nullptr;
@@ -168,6 +208,7 @@ private:
   void hideSlashMenu();
   QStringList effortsFor(const QString &selectedKey) const;
   QWidget *modelPopover_ = nullptr;
+  QWidget *modePopover_ = nullptr;
   QWidget *attachmentHost_ = nullptr;
   QWidget *statsHost_ = nullptr;
   // Stat pills are created once and reused (text/visibility updated per
@@ -176,6 +217,11 @@ private:
   QAbstractButton *usagePill_ = nullptr;
   QLabel *sessionStatsLabel_ = nullptr;
   ComposerStats lastStats_;
+  QStringList favourites_;
+  QString workspaceLocation_ = QStringLiteral("Local");
+  QString workspaceBranch_;
+  bool statusRowVisible_ = true;
+  bool dragOver_ = false;
 
   // Model picker state.
   QString engineId_ = QStringLiteral("local");
@@ -252,12 +298,15 @@ public:
   void refresh();
   void open(QWidget *anchor);
   void close();
+  void setFavourites(const QStringList &favourites) { favourites_ = favourites; if (open_) refresh(); }
   bool isOpen() const { return open_; }
 
   std::function<void(const QString &provider, const QString &model)> onModelSelected;
   std::function<void(const QString &level)> onReasoningChanged;
+  std::function<void(const QStringList &favourites)> onFavouritesChanged;
   std::function<void()> onModelSettingsRequested;
   std::function<void()> onPickerOpened;
+  std::function<void()> onClosed;
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -287,6 +336,7 @@ private:
   QHash<QString, QStringList> providerEfforts_;
   QHash<QString, QStringList> endpointEfforts_;
   bool effortsCatalogLoaded_ = false;
+  QStringList favourites_;
   QString pickerSelected_;
   QString pickerFilter_ = QStringLiteral("all");
   QVector<QPair<QString, QString>> pickerRows_;

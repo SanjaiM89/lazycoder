@@ -618,7 +618,7 @@ QRectF AuthWindow::connectRect() const
 {
   const QRectF dialog = noticeRect();
   const QString text = LoginLabels::forLanguage({}).connectModel;
-  const qreal width = QFontMetrics(uiFont(12.5, QFont::Medium)).horizontalAdvance(text) + 26;
+  const qreal width = QFontMetrics(uiFont(13, QFont::Medium)).horizontalAdvance(text) + 26;
   return QRectF(dialog.right() - 24 - width, dialog.bottom() - 20 - 30, width, 30);
 }
 
@@ -626,7 +626,7 @@ QRectF AuthWindow::offlineRect() const
 {
   const QRectF connect = connectRect();
   const QString text = LoginLabels::forLanguage({}).signInWebsite;
-  const qreal width = QFontMetrics(uiFont(12.5, QFont::Medium)).horizontalAdvance(text) + 26;
+  const qreal width = QFontMetrics(uiFont(13, QFont::Medium)).horizontalAdvance(text) + 26;
   return QRectF(connect.left() - 8 - width, connect.top(), width, 30);
 }
 
@@ -750,7 +750,7 @@ void AuthWindow::paintEvent(QPaintEvent *)
   painter.setPen(Qt::NoPen);
   painter.setBrush(t.primary);
   painter.drawRoundedRect(connect, 8, 8);
-  painter.setFont(uiFont(12.5, QFont::Medium));
+  painter.setFont(uiFont(13, QFont::Medium));
   painter.setPen(t.primaryFg);
   painter.drawText(connect, Qt::AlignCenter, labels.connectModel);
 
@@ -760,7 +760,7 @@ void AuthWindow::paintEvent(QPaintEvent *)
     painter.setBrush(t.bgHover);
     painter.drawRoundedRect(offline, 8, 8);
   }
-  painter.setFont(uiFont(12.5, QFont::Medium));
+  painter.setFont(uiFont(13, QFont::Medium));
   painter.setPen(overOffline_ ? t.textPrimary : t.textSecondary);
   painter.drawText(offline, Qt::AlignCenter, labels.signInWebsite);
 }

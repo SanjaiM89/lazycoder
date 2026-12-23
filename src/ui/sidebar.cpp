@@ -213,7 +213,7 @@ public:
       : QWidget(parent), count_(count), current_(current)
   {
     setFixedHeight(18);
-    setFont(uiFont(10.5, QFont::Normal));
+    setFont(uiFont(11, QFont::Normal));
     const int tw = QFontMetrics(font()).horizontalAdvance(QString::number(count_));
     setFixedWidth(qMax(16, tw + 6));
     setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -244,7 +244,7 @@ public:
                             QWidget *parent = nullptr)
       : QAbstractButton(parent), icon_(iconName)
   {
-    setFixedSize(20, 20);
+    setFixedSize(24, 24);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     repaintOnThemeChange(this);
@@ -334,7 +334,7 @@ protected:
     }
     paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),
               hot ? t.textSecondary : (selected ? t.textPrimary : t.textTertiary));
-    paintText(painter, QRectF(24, 0, width() - 80, height()), text_, uiFont(12.5),
+    paintText(painter, QRectF(24, 0, width() - 80, height()), text_, uiFont(13),
               hot ? t.textPrimary : (selected ? t.textPrimary : t.textSecondary));
     if (!trailing_.isEmpty()) {
       paintText(painter, QRectF(width() - 62, 0, 54, height()), trailing_, uiFont(10), t.textMuted,
@@ -532,7 +532,7 @@ protected:
     const int timeW = showTime ? QFontMetrics(timeFont).horizontalAdvance(timeStr) : 0;
     // Guarantee clean horizontal gap between elided title and right-side slot.
     const qreal rightReserve = showTime ? (timeW + 16) : (showMenu || task_.running ? 26 : 9);
-    const QFont titleFont = uiFont(11.8, (active_ || hasChildren_) ? QFont::Medium : QFont::Normal);
+    const QFont titleFont = uiFont(12, (active_ || hasChildren_) ? QFont::Medium : QFont::Normal);
     const QColor titleColor = active_ ? t.textPrimary : (hot ? t.textPrimary : t.textSecondary);
     paintText(painter, QRectF(textLeft, 0, qMax(16.0, width() - textLeft - rightReserve), height()),
               task_.title, titleFont, titleColor);
@@ -859,11 +859,11 @@ protected:
     }
     paintIcon(painter, QStringLiteral("bolt"), QRectF(8, 12, 13, 13),
               automation_.enabled ? t.primary : t.textMuted);
-    paintText(painter, QRectF(28, 3, width() - 44, 18), automation_.title, uiFont(11.5),
+    paintText(painter, QRectF(28, 3, width() - 44, 18), automation_.title, uiFont(12),
               automation_.enabled ? t.textPrimary : t.textMuted);
     const QString meta = scheduleLabel(automation_.schedule) + QStringLiteral(" · ")
         + (automation_.lastRun > 0 ? relativeTime(automation_.lastRun) : QStringLiteral("never run"));
-    paintText(painter, QRectF(28, 20, width() - 60, 14), meta, uiFont(9), t.textMuted);
+    paintText(painter, QRectF(28, 20, width() - 60, 14), meta, uiFont(10), t.textMuted);
     if (automation_.enabled) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.success);
@@ -935,7 +935,7 @@ protected:
     }
 
     paintText(painter, QRectF(38, 5, width() - 60, 16), name_, uiFont(11, QFont::Medium), t.textPrimary);
-    paintText(painter, QRectF(38, 20, width() - 60, 14), plan_, uiFont(9), t.textMuted);
+    paintText(painter, QRectF(38, 20, width() - 60, 14), plan_, uiFont(10), t.textMuted);
     paintIcon(painter, QStringLiteral("more"), QRectF(width() - 22, 14, 12, 12), t.textMuted);
   }
 
@@ -950,7 +950,7 @@ QLabel *sectionLabel(const QString &text, QWidget *parent)
 {
   // Clean muted sentence-case header matching Antigravity's sidebar rhythm.
   auto *label = new QLabel(text, parent);
-  label->setFont(uiFont(10.5, QFont::Medium));
+  label->setFont(uiFont(11, QFont::Medium));
   QPalette palette;
   palette.setColor(QPalette::WindowText, theme().textTertiary);
   label->setPalette(palette);
@@ -964,7 +964,7 @@ QPushButton *makeSectionAction(const QString &text, QWidget *parent)
   button->setFlat(true);
   button->setCursor(Qt::PointingHandCursor);
   button->setFont(uiFont(10, QFont::Medium));
-  button->setFixedHeight(22);
+  button->setFixedHeight(24);
   button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   const auto applyStyle = [button] {
     const Theme &t = theme();
@@ -1190,13 +1190,13 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   workspaceHeadLayout->setContentsMargins(0, 8, 0, 2);
   workspaceHeadLayout->addWidget(sectionLabel(QStringLiteral("Workspaces"), workspaceHead), 1);
   auto *addWorkspace = new IconButton(QStringLiteral("plus"), 13, workspaceHead);
-  addWorkspace->setFixedSize(20, 20);
+  addWorkspace->setFixedSize(24, 24);
   addWorkspace->setRadius(4);
   addWorkspace->setToolTip(QStringLiteral("Add workspace folder"));
   connect(addWorkspace, &QAbstractButton::clicked, this, &Sidebar::projectAddRequested);
   workspaceHeadLayout->addWidget(addWorkspace);
   auto *collapse = new IconButton(QStringLiteral("sidebar"), 13, workspaceHead);
-  collapse->setFixedSize(20, 20);
+  collapse->setFixedSize(24, 24);
   collapse->setRadius(4);
   collapse->setToolTip(QStringLiteral("Collapse sidebar (Ctrl+B)"));
   connect(collapse, &QAbstractButton::clicked, this, &Sidebar::collapseRequested);
@@ -1280,7 +1280,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
 
   tasksNoResults_ = new QLabel(QStringLiteral("No matching chats"), tasksPanel_);
   tasksNoResults_->setAlignment(Qt::AlignCenter);
-  tasksNoResults_->setFont(uiFont(10.5));
+  tasksNoResults_->setFont(uiFont(11));
   {
     QPalette palette = tasksNoResults_->palette();
     palette.setColor(QPalette::WindowText, theme().textMuted);
@@ -1299,7 +1299,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   if (!art.isNull()) emptyArt->setPixmap(art.scaled(72, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
   auto *emptyText = new QLabel(QStringLiteral("No tasks yet.\nStart with an outcome."), empty);
   emptyText->setAlignment(Qt::AlignCenter);
-  emptyText->setFont(uiFont(10.5));
+  emptyText->setFont(uiFont(11));
   QPalette emptyPalette;
   emptyPalette.setColor(QPalette::WindowText, theme().textMuted);
   emptyText->setPalette(emptyPalette);
@@ -1401,7 +1401,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *filesEmptyText = new QLabel(QStringLiteral("Open a project folder to browse files."), filesEmpty_);
   filesEmptyText->setAlignment(Qt::AlignCenter);
   filesEmptyText->setWordWrap(true);
-  filesEmptyText->setFont(uiFont(11.5));
+  filesEmptyText->setFont(uiFont(12));
   QPalette filesEmptyPalette;
   filesEmptyPalette.setColor(QPalette::WindowText, theme().textTertiary);
   filesEmptyText->setPalette(filesEmptyPalette);
@@ -1423,7 +1423,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   automationsHeadLayout->setContentsMargins(8, 0, 4, 4);
   automationsHeadLayout->addWidget(sectionLabel(QStringLiteral("Automations"), automationsHead), 1);
   auto *automationNew = new QLabel(QStringLiteral("New"), automationsHead);
-  automationNew->setFont(uiFont(9.5));
+  automationNew->setFont(uiFont(10));
   automationNew->setCursor(Qt::PointingHandCursor);
   QPalette newPalette;
   newPalette.setColor(QPalette::WindowText, theme().textMuted);
@@ -1446,7 +1446,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *automationHint = new QLabel(QStringLiteral("Repeat a prompt on demand or on a schedule."), automationsEmpty);
   automationHint->setAlignment(Qt::AlignCenter);
   automationHint->setWordWrap(true);
-  automationHint->setFont(uiFont(10.5));
+  automationHint->setFont(uiFont(11));
   QPalette hintPalette;
   hintPalette.setColor(QPalette::WindowText, theme().textMuted);
   automationHint->setPalette(hintPalette);
@@ -1491,7 +1491,7 @@ void Sidebar::setWorkspace(const QString &path)
   static_cast<WorkspaceRow *>(workspaceRow_)->setWorkspace(path);
   if (taskSearch_) {
     const QString name = path.isEmpty() ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
-    taskSearch_->setPlaceholderText(name.isEmpty() ? QStringLiteral("Search all chats…")
+    taskSearch_->setPlaceholderText(name.isEmpty() ? QStringLiteral("Search chats…")
                                                   : QStringLiteral("Search chats in %1…").arg(name));
   }
   if (filesTitle_) {
@@ -1834,21 +1834,6 @@ void Sidebar::filterFiles(const QString &query)
   }
 }
 
-namespace {
-QIcon treeDotIcon()
-{
-  QPixmap pixmap(14, 14);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(theme().primary);
-  painter.drawEllipse(QPointF(7, 7), 2.5, 2.5);
-  painter.end();
-  return QIcon(pixmap);
-}
-} // namespace
-
 void Sidebar::populateFiles(const QString &relative, FileTree *tree, FileTreeRow *row)
 {
   if (!tree || !row) return;
@@ -2010,7 +1995,6 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         if (event->type() == QEvent::DragMove) pos = static_cast<QDragMoveEvent *>(event)->pos();
 #endif
-        int idx = taskHost_->layout()->count();
         // iterate children
         QList<QWidget *> cards;
         for (int i = 0; i < taskHost_->layout()->count(); ++i) {

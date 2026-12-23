@@ -1,6 +1,8 @@
 #include "glassdialog.h"
 
 #include "glassbutton.h"
+
+#include "core/hig.h"
 #include "glasspaint.h"
 
 #include <QApplication>
@@ -21,7 +23,9 @@ constexpr int kShadowMargin = 40; // transparent margin around the card for its 
 constexpr int kBlurMargin = 24;
 constexpr int kCardWidth = 320; // width of the glass itself
 constexpr qreal kRadius = 28;
-constexpr int kSide = 22, kTop = 24, kBottom = 20;
+constexpr int kSide = hig::spacing::xxl;   // 24: HIG grid
+constexpr int kTop = hig::spacing::xxl;    // 24
+constexpr int kBottom = hig::spacing::xl;  // 20
 }
 
 // Wrapped-text height at a fixed width (for the painted title/description).
@@ -56,10 +60,10 @@ public:
     layout_ = new QVBoxLayout(this);
     layout_->setContentsMargins(kShadowMargin + kSide, kShadowMargin + kTop,
                                 kShadowMargin + kSide, kShadowMargin + kBottom);
-    layout_->setSpacing(6);
+    layout_->setSpacing(hig::spacing::sm);
 
     actionsLayout_ = new QBoxLayout(QBoxLayout::LeftToRight);
-    actionsLayout_->setSpacing(6);                      // + the buttons' own 2px ring each side
+    actionsLayout_->setSpacing(hig::spacing::sm);        // + the buttons' own 2px ring each side
     actionsLayout_->setContentsMargins(-2, 12, -2, -2); // cancel the ring so pills align to the card
     layout_->addLayout(actionsLayout_);
   }
