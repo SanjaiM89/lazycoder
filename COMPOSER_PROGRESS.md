@@ -20,7 +20,10 @@
 - [x] 6. Model picker restyle, effort pills, favourites
 - [x] 7. Status row and usage panel
 - [x] 8. Tests, full build, ctest, fix everything (all 68 tests pass; sidebar placeholder lookup fixed)
-- [ ] 9. Screenshots at 420/700/1200 dark+light, fix clipping/overlap
+- [x] 9. Screenshots at 420/700/1200 dark+light, fix clipping/overlap (all four offered themes checked: charcoal/quantum dark+light; model chip no longer collapses its name, picker opens with the current row/effort selected, popovers fit when the window is tall enough)
 
 ## Decisions log
-- (record decisions made where the brief was unclear)
+- Model chip takes its own size hint (capped at 210px) instead of sharing the toolbar's stretch factor with the trailing spacer, so the elided model name stays visible at 420px.
+- Model picker initialises `pickerSelected_` from `currentKey()` on open, so the selected row and provider-reported effort pills are correct before the async catalog refresh lands.
+- Below 560px the status row hides location/branch and token/cost metadata but keeps the speed pill and context ring.
+- Side composer hides the whole status row on request (`setStatusRowVisible(false)`).
