@@ -14,6 +14,7 @@
 
 class QAbstractButton;
 class QComboBox;
+class QDoubleSpinBox;
 class QEvent;
 class QLabel;
 class QTextEdit;
@@ -190,6 +191,12 @@ private:
   QLineEdit *claudePath_ = nullptr;
   QLineEdit *opencodePath_ = nullptr;
   QLineEdit *antigravityPath_ = nullptr;
+  QComboBox *langchainProvider_ = nullptr;
+  QLineEdit *langchainModel_ = nullptr;
+  QSpinBox *langchainMaxTokens_ = nullptr;
+  QDoubleSpinBox *langchainTemperature_ = nullptr;
+  QLineEdit *langchainBaseUrl_ = nullptr;
+  QLineEdit *langchainKeyEdit_ = nullptr;
 };
 
 } // namespace lazycoder
