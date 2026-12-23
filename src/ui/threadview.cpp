@@ -465,7 +465,7 @@ public:
       layout->addWidget(body);
     } else {
       auto *empty = new QLabel(QStringLiteral("Earlier messages were removed to free context."), this);
-      empty->setFont(uiFont(10.5));
+      empty->setFont(uiFont(11));
       QPalette emptyPalette;
       emptyPalette.setColor(QPalette::WindowText, theme().textTertiary);
       empty->setPalette(emptyPalette);
@@ -1370,7 +1370,7 @@ public:
         headLayout->addWidget(makeStatChip(statusText, statusColor,
                                            theme().alpha(statusColor, 0.15), headRow), 0, Qt::AlignVCenter);
         auto *copyButton = new IconButton(QStringLiteral("copy"), 12, headRow);
-        copyButton->setFixedSize(22, 22);
+        copyButton->setFixedSize(24, 24);
         copyButton->setRadius(6);
         copyButton->setToolTip(QStringLiteral("Copy command and output"));
         connect(copyButton, &QAbstractButton::clicked, panel, [copyButton, promptText, outputText] {
@@ -2168,7 +2168,7 @@ private:
       setAttribute(Qt::WA_Hover);
       setFixedHeight(26);
       repaintOnThemeChange(this);
-      const QFontMetrics fm(uiFont(11.5, QFont::Medium));
+      const QFontMetrics fm(uiFont(12, QFont::Medium));
       setFixedWidth(fm.horizontalAdvance(label_) + 34);
     }
 
@@ -2189,7 +2189,7 @@ private:
       painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
       const QColor fg = hot ? t.textPrimary : (ghost_ ? t.textTertiary : t.textSecondary);
       paintIcon(painter, icon_, QRectF(8, (height() - 13) / 2.0, 13, 13), fg, 1.5);
-      painter.setFont(uiFont(11.5, QFont::Medium));
+      painter.setFont(uiFont(12, QFont::Medium));
       painter.setPen(fg);
       painter.drawText(QRectF(25, 0, width() - 31, height()), Qt::AlignVCenter | Qt::AlignLeft, label_);
     }
@@ -2623,7 +2623,7 @@ public:
     layout->addWidget(thumbDown_);
 
     label_ = new QLabel(this);
-    label_->setFont(uiFont(10.5));
+    label_->setFont(uiFont(11));
     label_->setContentsMargins(6, 0, 0, 0);
     QPalette palette;
     palette.setColor(QPalette::WindowText, theme().textMuted);
@@ -3239,7 +3239,7 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   auto *subtitle = new QLabel(QStringLiteral("Describe what you want to change. LazyCode will explore the project and propose a diff."), empty_);
   subtitle->setAlignment(Qt::AlignCenter);
   subtitle->setWordWrap(true);
-  subtitle->setFont(uiFont(11.5));
+  subtitle->setFont(uiFont(12));
   QPalette subtitlePalette;
   subtitlePalette.setColor(QPalette::WindowText, theme().textMuted);
   subtitle->setPalette(subtitlePalette);

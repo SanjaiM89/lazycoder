@@ -1,11 +1,13 @@
 #include "ui/widgets.h"
 
+#include "core/hig.h"
 #include "ui/glasspaint.h"
 
 #include "ui/icons.h"
 
 #include <QDateTime>
 #include <QEnterEvent>
+#include <QFocusEvent>
 #include <QGraphicsOpacityEffect>
 #include <QMouseEvent>
 #include <QPainter>
@@ -19,6 +21,22 @@
 namespace lazycoder {
 
 const Theme &theme() { return ThemeManager::instance().theme(); }
+
+
+void paintHIGFocusRing(QPainter &painter, const QRectF &bounds, qreal radius)
+{
+  painter.save();
+  painter.setBrush(Qt::NoBrush);
+  painter.setPen(QPen(themeFocusRing(theme()), 2));
+  painter.drawRoundedRect(bounds.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+  painter.restore();
+}
+
+bool isKeyboardFocusReason(Qt::FocusReason reason)
+{
+  return reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason
+      || reason == Qt::ShortcutFocusReason;
+}
 
 namespace metrics {
 int chatContentWidth(int viewportWidth, int preference)
@@ -165,8 +183,10 @@ IconButton::IconButton(const QString &iconName, int iconSize, QWidget *parent)
     : QAbstractButton(parent), icon_(iconName), iconSize_(iconSize)
 {
   setCursor(Qt::PointingHandCursor);
-  setFocusPolicy(Qt::NoFocus);
+  setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_Hover);
+  setAccessibleName(QString(iconName).replace(QLatin1Char('-'), QLatin1Char(' '))
+                        .replace(QLatin1Char('_'), QLatin1Char(' ')));
   repaintOnThemeChange(this);
 }
 
@@ -197,7 +217,9 @@ void IconButton::setActive(bool active)
 
 QSize IconButton::sizeHint() const
 {
-  return QSize(iconSize_ + 12, iconSize_ + 12);
+  // HIG: keep every clickable control at or above the pointer-target floor.
+  const int side = qMax(iconSize_ + 12, hig::control::comfortableTarget);
+  return QSize(side, side);
 }
 
 void IconButton::paintEvent(QPaintEvent *)
@@ -229,21 +251,38 @@ void IconButton::paintEvent(QPaintEvent *)
     painter.drawPixmap(QRectF((width() - logical) / 2, (height() - logical) / 2, logical, logical),
                        customPixmap_, QRectF(customPixmap_.rect()));
     painter.setOpacity(1.0);
+    if (keyboardFocus_ && isEnabled()) paintHIGFocusRing(painter, bounds, radius_);
     return;
   }
   paintIcon(painter, icon_, QRectF((width() - size) / 2, (height() - size) / 2, size, size), color);
+  if (keyboardFocus_ && isEnabled()) paintHIGFocusRing(painter, bounds, radius_);
 }
 
 void IconButton::enterEvent(QEnterEvent *) { hovered_ = true; update(); }
 void IconButton::leaveEvent(QEvent *) { hovered_ = false; update(); }
+
+void IconButton::focusInEvent(QFocusEvent *event)
+{
+  QAbstractButton::focusInEvent(event);
+  keyboardFocus_ = isKeyboardFocusReason(event->reason());
+  update();
+}
+
+void IconButton::focusOutEvent(QFocusEvent *event)
+{
+  QAbstractButton::focusOutEvent(event);
+  keyboardFocus_ = false;
+  update();
+}
 
 // ------------------------------------------------------------- PillButton
 PillButton::PillButton(const QString &text, const QString &iconName, QWidget *parent)
     : QAbstractButton(parent), text_(text), icon_(iconName)
 {
   setCursor(Qt::PointingHandCursor);
-  setFocusPolicy(Qt::NoFocus);
+  setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_Hover);
+  setAccessibleName(text);
   repaintOnThemeChange(this);
 }
 
@@ -271,7 +310,7 @@ QSize PillButton::sizeHint() const
   const QFontMetrics metrics(uiFont(11, QFont::Medium));
   int width = metrics.horizontalAdvance(text_) + 16;
   if (!icon_.isEmpty()) width += 16;
-  return QSize(width, 26);
+  return QSize(width, qMax(26, hig::control::minTarget));
 }
 
 void PillButton::paintEvent(QPaintEvent *)
@@ -293,10 +332,25 @@ void PillButton::paintEvent(QPaintEvent *)
   painter.setPen(color);
   painter.setFont(uiFont(11, QFont::Medium));
   painter.drawText(QRectF(x, 0, width() - x - 8, height()), Qt::AlignVCenter | Qt::AlignLeft, text_);
+  if (keyboardFocus_ && isEnabled()) paintHIGFocusRing(painter, bounds, 7);
 }
 
 void PillButton::enterEvent(QEnterEvent *) { hovered_ = true; update(); }
 void PillButton::leaveEvent(QEvent *) { hovered_ = false; update(); }
+
+void PillButton::focusInEvent(QFocusEvent *event)
+{
+  QAbstractButton::focusInEvent(event);
+  keyboardFocus_ = isKeyboardFocusReason(event->reason());
+  update();
+}
+
+void PillButton::focusOutEvent(QFocusEvent *event)
+{
+  QAbstractButton::focusOutEvent(event);
+  keyboardFocus_ = false;
+  update();
+}
 
 // ----------------------------------------------------------------- Avatar
 Avatar::Avatar(const QString &initial, int diameter, QWidget *parent)
@@ -633,7 +687,7 @@ void GlassSegmentedControl::paintEvent(QPaintEvent *)
                                            : t.textSecondary);
     painter.drawText(itemRect(i), Qt::AlignCenter, labels_[i]);
   }
-  if (hasFocus() && isEnabled()) {
+  if (keyboardFocus_ && isEnabled()) {
     painter.setPen(QPen(t.alpha(t.accent, 0.55), 1));
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(rect().adjusted(1.5, 1.5, -1.5, -1.5), radius, radius);
@@ -708,6 +762,20 @@ void GlassSegmentedControl::keyPressEvent(QKeyEvent *event)
   event->accept();
 }
 
+void GlassSegmentedControl::focusInEvent(QFocusEvent *event)
+{
+  QWidget::focusInEvent(event);
+  keyboardFocus_ = isKeyboardFocusReason(event->reason());
+  update();
+}
+
+void GlassSegmentedControl::focusOutEvent(QFocusEvent *event)
+{
+  QWidget::focusOutEvent(event);
+  keyboardFocus_ = false;
+  update();
+}
+
 void GlassSegmentedControl::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
@@ -734,15 +802,15 @@ public:
     const int fixedW = hostWidth > 0 ? qMin(340, qMax(160, hostWidth - 32)) : 340;
     setFixedWidth(fixedW);
     const int bodyWidth = fixedW - 65; // 10 pad + 18 disc + 8 gap + 20 close + 9 pad
-    messageLines_ = wrapText(message, uiFont(10.5), qMax(40, bodyWidth));
-    const QFontMetrics msgMetrics(uiFont(10.5));
+    messageLines_ = wrapText(message, uiFont(11), qMax(40, bodyWidth));
+    const QFontMetrics msgMetrics(uiFont(11));
     lineHeight_ = int(msgMetrics.height() * 1.17);
     const int titleHeight = title.isEmpty() ? 0 : QFontMetrics(uiFont(11, QFont::DemiBold)).height() + 1;
     const int bodyHeight = titleHeight + int(messageLines_.size()) * lineHeight_;
     setFixedHeight(18 + qMax(18, bodyHeight));
 
     auto *close = new IconButton(QStringLiteral("close"), 11, this);
-    close->setFixedSize(20, 20);
+    close->setFixedSize(24, 24);
     close->setRadius(5);
     close->setToolTip(QStringLiteral("Dismiss"));
     close->move(fixedW - 29, 9);
@@ -837,7 +905,7 @@ protected:
       painter.drawText(QRectF(36, y, width() - 65, lineHeight_), Qt::AlignLeft | Qt::AlignTop, title_);
       y += QFontMetrics(uiFont(11, QFont::DemiBold)).height() + 1;
     }
-    painter.setFont(uiFont(10.5));
+    painter.setFont(uiFont(11));
     painter.setPen(t.textSecondary);
     for (const QString &line : messageLines_) {
       painter.drawText(QRectF(36, y, width() - 65, lineHeight_), Qt::AlignLeft | Qt::AlignTop, line);

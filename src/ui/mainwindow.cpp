@@ -143,7 +143,8 @@ QString modeLabel(const QString &mode)
 {
   return mode == QStringLiteral("ask") ? QStringLiteral("Ask")
          : mode == QStringLiteral("plan") ? QStringLiteral("Plan")
-                                          : QStringLiteral("Agent");
+         : mode == QStringLiteral("debug") ? QStringLiteral("Debug")
+                                           : QStringLiteral("Code");
 }
 
 // The model a task records: the external engine's own model when one is set.
@@ -191,19 +192,19 @@ public:
     label_ = labelMetrics.elidedText(label, Qt::ElideRight, 320);
     labelWidth_ = labelMetrics.horizontalAdvance(label_);
     kind_ = kindText.toUpper();
-    QFont kindFont = uiFont(9, QFont::DemiBold);
+    QFont kindFont = uiFont(10, QFont::DemiBold);
     kindFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.36);
     kindFont_ = kindFont;
     kindWidth_ = QFontMetrics(kindFont).horizontalAdvance(kind_) + 12;
-    setFixedWidth(9 + 6 + 6 + labelWidth_ + 6 + kindWidth_ + 6 + 18 + 4);
+    setFixedWidth(9 + 6 + 6 + labelWidth_ + 6 + kindWidth_ + 6 + 24 + 4);
 
     action_ = new IconButton(killable ? QStringLiteral("stop") : QStringLiteral("close"),
                              killable ? 9 : 10, this);
-    action_->setFixedSize(18, 18);
-    action_->setRadius(9);
+    action_->setFixedSize(24, 24);
+    action_->setRadius(12);
     action_->setTone(killable ? Tone::Danger : Tone::Muted);
     action_->setToolTip(actionTip);
-    action_->move(width() - 22, 4);
+    action_->move(width() - 26, 1);
     connect(action_, &QAbstractButton::clicked, this, [this] {
       if (onAction) onAction();
     });
@@ -526,7 +527,7 @@ MenuRowButton *popupMenuItem(QVBoxLayout *layout, const QString &iconName, const
 QLabel *popupTitle(const QString &text, QWidget *parent)
 {
   auto *label = new QLabel(text.toUpper(), parent);
-  label->setFont(uiFont(9.5, QFont::DemiBold));
+  label->setFont(uiFont(10, QFont::DemiBold));
   QPalette palette;
   palette.setColor(QPalette::WindowText, theme().textTertiary);
   label->setPalette(palette);
@@ -671,7 +672,7 @@ protected:
     painter.drawLine(0, 0, width(), 0);
 
     const qreal midY = height() / 2.0;
-    const QFont font = uiFont(9.5);
+    const QFont font = uiFont(10);
     const QFontMetrics metrics(font);
     qreal x = 8;
 
@@ -759,7 +760,7 @@ protected:
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.alpha(t.fillSecondary, 0.55 + 0.2 * anim));
     painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74, barH), barH / 2, barH / 2);
-    painter.setBrush(percent >= 70 ? t.warning : t.accent);
+    painter.setBrush(percent >= 70 ? t.warning : t.violet);
     if (percent > 0) {
       painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74.0 * percent / 100.0, barH),
                               barH / 2, barH / 2);
@@ -873,17 +874,17 @@ public:
     layout->setSpacing(6);
     auto *glyph = new QLabel(this);
     glyph->setPixmap(iconPixmap(QStringLiteral("target"), 12, theme().primary));
-    phase = makeLabel(QStringLiteral("Active"), theme().primary, uiFont(9, QFont::DemiBold), this);
-    objective = makeLabel(QString(), theme().textSecondary, uiFont(10.5), this);
+    phase = makeLabel(QStringLiteral("Active"), theme().primary, uiFont(10, QFont::DemiBold), this);
+    objective = makeLabel(QString(), theme().textSecondary, uiFont(11), this);
     objective->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toggle = new IconButton(QStringLiteral("pause"), 11, this);
-    toggle->setFixedSize(22, 22);
+    toggle->setFixedSize(24, 24);
     toggle->setToolTip(QStringLiteral("Pause goal"));
     edit = new IconButton(QStringLiteral("edit"), 11, this);
-    edit->setFixedSize(22, 22);
+    edit->setFixedSize(24, 24);
     edit->setToolTip(QStringLiteral("Edit goal"));
     clear = new IconButton(QStringLiteral("trash"), 11, this);
-    clear->setFixedSize(22, 22);
+    clear->setFixedSize(24, 24);
     clear->setToolTip(QStringLiteral("Clear goal"));
     layout->addWidget(glyph);
     layout->addWidget(phase);
@@ -929,7 +930,7 @@ public:
     header_ = makeLabel(QString(), theme().textPrimary, uiFont(11, QFont::DemiBold), this);
     count_ = makeLabel(QString(), theme().textMuted, uiFont(10), this);
     collapseBtn_ = new IconButton(QStringLiteral("chevron-down"), 11, this);
-    collapseBtn_->setFixedSize(22, 22);
+    collapseBtn_->setFixedSize(24, 24);
     collapseBtn_->setToolTip(QStringLiteral("Hide the question and its options"));
     connect(collapseBtn_, &QAbstractButton::clicked, this, [this] {
       collapsed_ = !collapsed_;
@@ -939,7 +940,7 @@ public:
       applyCollapsed();
     });
     auto *dismiss = new IconButton(QStringLiteral("x"), 11, this);
-    dismiss->setFixedSize(22, 22);
+    dismiss->setFixedSize(24, 24);
     dismiss->setToolTip(QStringLiteral("Dismiss question without answering"));
     connect(dismiss, &QAbstractButton::clicked, this, [this] { finish(false, QJsonObject{}); });
     headRow->addWidget(header_);
@@ -964,14 +965,14 @@ public:
     optionsLayout_->setSpacing(2);
     root->addWidget(optionsHost_);
 
-    preview_ = makeLabel(QString(), theme().textMuted, uiFont(10.5), this);
+    preview_ = makeLabel(QString(), theme().textMuted, uiFont(11), this);
     preview_->setWordWrap(true);
     preview_->hide();
     root->addWidget(preview_);
 
     custom_ = new QLineEdit(this);
     custom_->setPlaceholderText(QStringLiteral("Type your own answer…"));
-    custom_->setFont(uiFont(11.5));
+    custom_->setFont(uiFont(12));
     connect(custom_, &QLineEdit::textChanged, this, [this](const QString &text) {
       if (questions_.isEmpty()) return;
       customs_[currentId()] = text;
@@ -1229,10 +1230,10 @@ private:
       button->setFont(uiFont(12, QFont::DemiBold));
       const QString description = option.value(QStringLiteral("description")).toString();
       if (!description.isEmpty() && description != label) {
-        texts->addWidget(makeLabel(description, theme().textMuted, uiFont(10.5), cell));
+        texts->addWidget(makeLabel(description, theme().textMuted, uiFont(11), cell));
       }
       row->addLayout(texts, 1);
-      if (i < 9) row->addWidget(makeLabel(QString::number(i + 1), theme().textMuted, uiFont(9), cell));
+      if (i < 9) row->addWidget(makeLabel(QString::number(i + 1), theme().textMuted, uiFont(10), cell));
       cellLayout->addLayout(row);
       optionsLayout_->addWidget(cell);
     }
@@ -1513,7 +1514,7 @@ public:
     root->setSpacing(6);
     title_ = makeLabel(QString(), theme().textPrimary, uiFont(12, QFont::DemiBold), this);
     root->addWidget(title_);
-    description_ = makeLabel(QString(), theme().textSecondary, uiFont(11.5), this);
+    description_ = makeLabel(QString(), theme().textSecondary, uiFont(12), this);
     description_->setWordWrap(true);
     root->addWidget(description_);
     auto *buttons = new QHBoxLayout;
@@ -1589,7 +1590,7 @@ public:
     root->addWidget(planView_);
     feedback_ = new QLineEdit(this);
     feedback_->setPlaceholderText(QStringLiteral("Optional feedback for the agent…"));
-    feedback_->setFont(uiFont(11.5));
+    feedback_->setFont(uiFont(12));
     root->addWidget(feedback_);
     auto *buttons = new QHBoxLayout;
     auto *reject = new QPushButton(QStringLiteral("Reject"), this);
@@ -1703,7 +1704,7 @@ public:
                              status == QStringLiteral("completed") ? theme().textMuted
                              : status == QStringLiteral("in_progress") ? theme().textPrimary
                                                                        : theme().textSecondary,
-                             uiFont(11.5), row);
+                             uiFont(12), row);
       if (status == QStringLiteral("completed")) {
         QFont font = text->font();
         font.setStrikeOut(true);
@@ -1773,7 +1774,7 @@ public:
     auto *sub = new QLabel(QStringLiteral("LazyCode %1 → %2")
                                .arg(QStringLiteral(LAZYCODER_VERSION), manifest_.version),
                            headCopy);
-    sub->setFont(uiFont(10.5));
+    sub->setFont(uiFont(11));
     QPalette subPalette;
     subPalette.setColor(QPalette::WindowText, theme().textTertiary);
     sub->setPalette(subPalette);
@@ -1781,7 +1782,7 @@ public:
     head->addWidget(headCopy, 1);
     const bool critical = decision_.severity == QStringLiteral("critical");
     auto *severity = new QLabel(critical ? QStringLiteral("Critical") : QStringLiteral("Normal"), this);
-    severity->setFont(uiFont(9.5, QFont::DemiBold));
+    severity->setFont(uiFont(10, QFont::DemiBold));
     severity->setAutoFillBackground(true);
     {
       QPalette severityPalette = severity->palette();
@@ -1814,12 +1815,12 @@ public:
     progress_->hide();
     layout->addWidget(progress_);
     status_ = new QLabel(this);
-    status_->setFont(uiFont(10.5));
+    status_->setFont(uiFont(11));
     status_->setPalette(subPalette);
     layout->addWidget(status_);
 
     hint_ = new QLabel(this);
-    hint_->setFont(uiFont(10.5));
+    hint_->setFont(uiFont(11));
     hint_->setPalette(subPalette);
     hint_->setWordWrap(true);
     layout->addWidget(hint_);
@@ -2010,7 +2011,7 @@ public:
     title->setFont(uiFont(15, QFont::DemiBold));
     layout->addWidget(title);
     auto *subtitle = new QLabel(QStringLiteral("Reuse a prompt as a repeatable task."), card_);
-    subtitle->setFont(uiFont(10.5));
+    subtitle->setFont(uiFont(11));
     QPalette subPalette;
     subPalette.setColor(QPalette::WindowText, theme().textTertiary);
     subtitle->setPalette(subPalette);
@@ -2018,7 +2019,7 @@ public:
 
     const auto fieldLabel = [this](const QString &text) {
       auto *label = new QLabel(text, card_);
-      label->setFont(uiFont(10.5, QFont::DemiBold));
+      label->setFont(uiFont(11, QFont::DemiBold));
       QPalette palette;
       palette.setColor(QPalette::WindowText, theme().textSecondary);
       label->setPalette(palette);
@@ -2049,7 +2050,7 @@ public:
     styleField(prompt_);
     layout->addWidget(prompt_);
     auto *promptHint = new QLabel(QStringLiteral("Runs in a new task with your current project and model."), card_);
-    promptHint->setFont(uiFont(9.5));
+    promptHint->setFont(uiFont(10));
     QPalette hintPalette;
     hintPalette.setColor(QPalette::WindowText, theme().textMuted);
     promptHint->setPalette(hintPalette);
@@ -2076,7 +2077,7 @@ public:
     auto *enabledTitle = new QLabel(QStringLiteral("Enabled"), enabledCopy);
     enabledTitle->setFont(uiFont(11, QFont::DemiBold));
     auto *enabledHint = new QLabel(QStringLiteral("Allow this automation to run"), enabledCopy);
-    enabledHint->setFont(uiFont(9.5));
+    enabledHint->setFont(uiFont(10));
     enabledHint->setPalette(hintPalette);
     enabledCopyLayout->addWidget(enabledTitle);
     enabledCopyLayout->addWidget(enabledHint);
@@ -2344,7 +2345,7 @@ public:
     setMouseTracking(true);
     input_ = new QLineEdit(this);
     input_->setFrame(false);
-    input_->setFont(uiFont(12.5));
+    input_->setFont(uiFont(13));
     input_->setPlaceholderText(QStringLiteral("Search commands, tasks, or files…"));
     QPalette palette = input_->palette();
     palette.setColor(QPalette::Base, Qt::transparent);
@@ -2463,7 +2464,7 @@ protected:
     for (const Entry &entry : entries) {
       const qreal y = resultsTop + 5 + entry.y - scrollOffset_;
       if (entry.header) {
-        QFont groupFont = uiFont(9, QFont::DemiBold);
+        QFont groupFont = uiFont(10, QFont::DemiBold);
         groupFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.6);
         painter.setFont(groupFont);
         painter.setPen(t.textTertiary);
@@ -2498,7 +2499,7 @@ protected:
       }
       const qreal copyH = command.hint.isEmpty() ? 15 : 29;
       const qreal labelY = row.top() + (entry.h - copyH) / 2.0;
-      const QFont labelFont = uiFont(11.5);
+      const QFont labelFont = uiFont(12);
       const QFontMetrics fm(labelFont);
       const QString elided = fm.elidedText(command.label, Qt::ElideRight, int(rightEdge - labelX));
       painter.setFont(labelFont);
@@ -2518,18 +2519,18 @@ protected:
           painter.drawText(QPointF(x, labelY + 12), before);
           x += fm.horizontalAdvance(before);
         }
-        painter.setFont(uiFont(11.5, QFont::DemiBold));
+        painter.setFont(uiFont(12, QFont::DemiBold));
         painter.drawText(QPointF(x, labelY + 12), hit);
-        x += QFontMetrics(uiFont(11.5, QFont::DemiBold)).horizontalAdvance(hit);
+        x += QFontMetrics(uiFont(12, QFont::DemiBold)).horizontalAdvance(hit);
         painter.setFont(labelFont);
         if (!after.isEmpty()) painter.drawText(QPointF(x, labelY + 12), after);
       }
       if (!command.hint.isEmpty()) {
-        painter.setFont(uiFont(9.5));
+        painter.setFont(uiFont(10));
         painter.setPen(t.textTertiary);
         painter.drawText(QRectF(labelX, labelY + 15, rightEdge - labelX, 13),
                          Qt::AlignLeft | Qt::AlignTop,
-                         QFontMetrics(uiFont(9.5)).elidedText(command.hint, Qt::ElideRight,
+                         QFontMetrics(uiFont(10)).elidedText(command.hint, Qt::ElideRight,
                                                              int(rightEdge - labelX)));
       }
       rowRects_.append(row);
@@ -2562,7 +2563,7 @@ protected:
     painter.setBrush(t.bgSubtle);
     painter.setPen(QPen(t.borderTertiary, 1));
     painter.drawLine(footer.topLeft(), footer.topRight());
-    painter.setFont(uiFont(9));
+    painter.setFont(uiFont(10));
     painter.setPen(t.textMuted);
     drawKbd(painter, QRectF(card.left() + 10, footer.top() + 6, 15, 15), QStringLiteral("↑"));
     drawKbd(painter, QRectF(card.left() + 27, footer.top() + 6, 15, 15), QStringLiteral("↓"));
@@ -3321,6 +3322,11 @@ void MainWindow::buildUi()
     connect(composer, &Composer::reasoningChanged, this, &MainWindow::onReasoningLevel);
     connect(composer, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
     connect(composer, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
+    connect(composer, &Composer::favouritesChanged, this, [this](const QStringList &favourites) {
+      settings_.favoriteModels = favourites;
+      catalog_.setFavorites(favourites);
+      saveSettings();
+    });
     connect(composer, &Composer::commandRequested, this, &MainWindow::handleCommand);
     connect(composer, &Composer::skillRequested, this,
             [this, composer](const QString &name, const QString &argument) {
@@ -3634,6 +3640,8 @@ void MainWindow::buildUi()
   connect(closeTabShortcut, &QShortcut::activated, this, [this] {
     if (context_ && context_->isOpen()) static_cast<ContextPanel *>(context_)->closePanel();
   });
+  auto *minimizeShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+M")), this);
+  connect(minimizeShortcut, &QShortcut::activated, this, [this] { showMinimized(); });
   // Ctrl+= / Ctrl+- / Ctrl+0: whole-UI zoom. Qt's global scale factor only
   // applies at startup, so the setting is saved for the next launch while the
   // text zoom gives immediate feedback in this run. Steps start from what is
@@ -3833,7 +3841,7 @@ void MainWindow::buildTaskView()
                                    devicePixelRatioF()));
   bannerLayout->addWidget(bannerIcon);
   subagentBannerText_ =
-      makeLabel(QString(), theme().textSecondary, uiFont(11.5, QFont::DemiBold), subagentBanner_);
+      makeLabel(QString(), theme().textSecondary, uiFont(12, QFont::DemiBold), subagentBanner_);
   bannerLayout->addWidget(subagentBannerText_);
   bannerLayout->addStretch(1);
   auto *openParent = new QPushButton(QStringLiteral("Open parent thread"), subagentBanner_);
@@ -3906,7 +3914,7 @@ void MainWindow::buildTaskView()
   auto *sideIcon = new QLabel(sideHead);
   sideIcon->setPixmap(iconPixmap(QStringLiteral("task"), 13, theme().textSecondary, devicePixelRatioF()));
   sideContextLabel_ =
-      makeLabel(QStringLiteral("Side question"), theme().textSecondary, uiFont(11.5, QFont::DemiBold), sideHead);
+      makeLabel(QStringLiteral("Side question"), theme().textSecondary, uiFont(12, QFont::DemiBold), sideHead);
   sideHeadLayout->addWidget(sideIcon);
   sideHeadLayout->addWidget(sideContextLabel_);
   sideHeadLayout->addStretch(1);
@@ -3932,6 +3940,7 @@ void MainWindow::buildTaskView()
   sideLayout->addWidget(sideThread_, 1);
 
   sideComposer_ = new Composer(sidePane_, true);
+  sideComposer_->setStatusRowVisible(false);
   sideComposer_->setModelCatalog(&catalog_);
   attachAttachmentResolver(sideComposer_);
   sideComposer_->setPlaceholder(QStringLiteral("Ask a follow-up about this task…"));
@@ -3967,6 +3976,11 @@ void MainWindow::buildTaskView()
   connect(sideComposer_, &Composer::reasoningChanged, this, &MainWindow::onReasoningLevel);
   connect(sideComposer_, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   connect(sideComposer_, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
+  connect(sideComposer_, &Composer::favouritesChanged, this, [this](const QStringList &favourites) {
+    settings_.favoriteModels = favourites;
+    catalog_.setFavorites(favourites);
+    saveSettings();
+  });
   sideLayout->addWidget(sideComposer_);
   sidePane_->hide();
 
@@ -4128,10 +4142,17 @@ void MainWindow::buildTaskView()
   connect(taskComposer_, &Composer::reasoningChanged, this, &MainWindow::onReasoningLevel);
   connect(taskComposer_, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   connect(taskComposer_, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
+  connect(taskComposer_, &Composer::favouritesChanged, this, [this](const QStringList &favourites) {
+    settings_.favoriteModels = favourites;
+    catalog_.setFavorites(favourites);
+    saveSettings();
+  });
   connect(taskComposer_, &Composer::modeChanged, this, [this](const QString &mode) {
     Session *session = store_->find(activeSessionId_);
     if (!session) return;
-    session->mode = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")) ? mode : QStringLiteral("agent");
+    session->mode = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")
+                     || mode == QStringLiteral("debug"))
+        ? mode : QStringLiteral("agent");
     store_->save();
     refreshTask();
   });
@@ -4458,7 +4479,7 @@ void MainWindow::openWorkerTranscript(const QString &sessionId)
                          + session->extra.value(QStringLiteral("swarmLabel")).toString()),
       dialog);
   banner->setContentsMargins(14, 8, 14, 8);
-  banner->setFont(uiFont(10.5, QFont::DemiBold));
+  banner->setFont(uiFont(11, QFont::DemiBold));
   banner->setAutoFillBackground(true);
   QPalette bannerPalette = banner->palette();
   bannerPalette.setColor(QPalette::Window, theme().bgSubtle);
@@ -4873,6 +4894,13 @@ void MainWindow::refreshStatus()
   }
   strip->setData(connectionLabel, connected, workspaceName, branchText, changes, used, displayLimit);
 
+  const QString composerBranch =
+      (!workspace_.root().isEmpty() && info.gitAvailable && !info.branch.isEmpty()) ? info.branch
+                                                                                    : QString();
+  if (taskComposer_) taskComposer_->setWorkspaceInfo(QStringLiteral("Local"), composerBranch);
+  if (home_ && home_->composer())
+    home_->composer()->setWorkspaceInfo(QStringLiteral("Local"), composerBranch);
+
   if (contextRail_) {
     const int percent = used > 0
         ? int(qBound<qint64>(qint64(0), used * 100 / qMax(1, displayLimit), qint64(100)))
@@ -5227,7 +5255,7 @@ void MainWindow::showProfileMenu(QWidget *anchor)
   menu->setItems(items);
   menu->setMenuLabel(QStringLiteral("Account"));
   // Glass flips upward at the bottom edge, matching the old above-anchor popup.
-  menu->openAt(anchor->mapToGlobal(anchor->rect().topLeft()));
+  menu->openAt(anchor);
 }
 
 void MainWindow::showBranchInfo(QWidget *anchorWidget)
@@ -5245,8 +5273,8 @@ void MainWindow::showBranchInfo(QWidget *anchorWidget)
     auto *headLayout = new QVBoxLayout(head);
     headLayout->setContentsMargins(8, 7, 8, 8);
     headLayout->setSpacing(1);
-    headLayout->addWidget(makeLabel(branch, theme().textPrimary, uiFont(12.5, QFont::DemiBold), head));
-    auto *root = makeLabel(workspace_.root(), theme().textTertiary, uiFont(10.5), head);
+    headLayout->addWidget(makeLabel(branch, theme().textPrimary, uiFont(13, QFont::DemiBold), head));
+    auto *root = makeLabel(workspace_.root(), theme().textTertiary, uiFont(11), head);
     headLayout->addWidget(root);
     layout->addWidget(head);
     const QStringList files = WorkspaceService::gitStatusFiles(workspace_.root());
@@ -5308,9 +5336,9 @@ void MainWindow::showChangesPopover()
     headLayout->setContentsMargins(9, 6, 9, 5);
     headLayout->setSpacing(8);
     headLayout->addWidget(makeLabel(QStringLiteral("Changed files"), theme().textPrimary,
-                                    uiFont(11.5, QFont::DemiBold), head));
+                                    uiFont(12, QFont::DemiBold), head));
     headLayout->addStretch(1);
-    auto *count = makeLabel(QString::number(changes.size()), theme().textTertiary, uiFont(10.5), head);
+    auto *count = makeLabel(QString::number(changes.size()), theme().textTertiary, uiFont(11), head);
     headLayout->addWidget(count);
     layout->addWidget(head);
     for (const Change &change : changes) {
@@ -5328,7 +5356,7 @@ void MainWindow::showChangesPopover()
       copyLayout->setContentsMargins(0, 0, 0, 0);
       copyLayout->setSpacing(0);
       copyLayout->addWidget(makeLabel(QFileInfo(change.path).fileName(), theme().textPrimary,
-                                      uiFont(11.5, QFont::DemiBold), copy));
+                                      uiFont(12, QFont::DemiBold), copy));
       const QString dir = QFileInfo(change.path).path();
       copyLayout->addWidget(makeLabel(dir == QStringLiteral(".") ? QStringLiteral(".") : dir,
                                       theme().textTertiary, uiFont(10), copy));
@@ -5405,7 +5433,7 @@ void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
     auto *note = makeLabel(
         QStringLiteral("Shows how much context this task uses. Compression summarizes earlier "
                        "messages, takes a moment and uses a small number of tokens."),
-        theme().textTertiary, uiFont(10.5), titleHost);
+        theme().textTertiary, uiFont(11), titleHost);
     note->setWordWrap(true);
     note->setContentsMargins(8, 4, 8, 8);
     layout->addWidget(note);
@@ -5414,7 +5442,7 @@ void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
     compress->setIcon(QIcon(iconPixmap(QStringLiteral("refresh"), 12, theme().textSecondary,
                                        compress->devicePixelRatioF())));
     compress->setText(QStringLiteral("Compress context"));
-    compress->setFont(uiFont(11.5));
+    compress->setFont(uiFont(12));
     connect(compress, &QPushButton::clicked, this, [this, popup] {
       popup->close();
       if (activeSessionId_.isEmpty()) return;
@@ -6005,6 +6033,7 @@ void MainWindow::pushModelData()
     composer->setEngineState(settings_.agentEngine, settings_.model, settings_.recentModels,
                              settings_.claudeModel, settings_.opencodeModel, settings_.antigravityModel,
                              !settings_.claudeApiKey.isEmpty(), settings_.reasoningEffort);
+    composer->setFavourites(settings_.favoriteModels);
   };
   if (home_) push(home_->composer());
   push(taskComposer_);
@@ -6015,6 +6044,8 @@ void MainWindow::pushModelData()
 void MainWindow::updateComposerStats()
 {
   ComposerStats stats;
+  const int contextLimit = displayContextLimit();
+  stats.contextLimit = contextLimit;
   const Session *session = activeSessionId_.isEmpty() ? nullptr : store_->find(activeSessionId_);
   if (session) {
     const QVector<Message> &messages = session->messages;
@@ -6022,6 +6053,14 @@ void MainWindow::updateComposerStats()
     QJsonObject sessionUsage{{QStringLiteral("inputTokens"), 0.0}, {QStringLiteral("cacheReadTokens"), 0.0},
                              {QStringLiteral("cacheWriteTokens"), 0.0}, {QStringLiteral("outputTokens"), 0.0},
                              {QStringLiteral("reasoningTokens"), 0.0}, {QStringLiteral("totalTokens"), 0.0}};
+    struct ModelAgg {
+      QString name;
+      qint64 input = 0;
+      qint64 output = 0;
+      double cost = 0;
+      bool hasCost = false;
+    };
+    QVector<ModelAgg> modelAggs;
     for (const Message &message : messages) {
       sessionTokens += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
       for (const char *key : {"inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
@@ -6030,6 +6069,43 @@ void MainWindow::updateComposerStats()
             sessionUsage.value(QLatin1String(key)).toDouble()
             + message.usage.value(QLatin1String(key)).toDouble();
       }
+      if (message.usage.contains(QStringLiteral("costUsd"))) {
+        stats.hasSessionCost = true;
+        stats.sessionCost += message.usage.value(QStringLiteral("costUsd")).toDouble();
+      }
+      if (message.isAssistant()) {
+        const qint64 in = qint64(message.usage.value(QStringLiteral("inputTokens")).toDouble());
+        const qint64 out = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+        const bool hasCost = message.usage.contains(QStringLiteral("costUsd"));
+        if (in > 0 || out > 0 || hasCost) {
+          QString name = message.extra.value(QStringLiteral("model")).toString().trimmed();
+          if (name.isEmpty()) name = QStringLiteral("Earlier messages");
+          int index = -1;
+          for (int i = 0; i < modelAggs.size(); ++i) {
+            if (modelAggs[i].name == name) { index = i; break; }
+          }
+          if (index < 0) {
+            modelAggs.append(ModelAgg{name, 0, 0, 0.0, false});
+            index = modelAggs.size() - 1;
+          }
+          ModelAgg &agg = modelAggs[index];
+          agg.input += in;
+          agg.output += out;
+          if (hasCost) {
+            agg.hasCost = true;
+            agg.cost += message.usage.value(QStringLiteral("costUsd")).toDouble();
+          }
+        }
+      }
+    }
+    std::sort(modelAggs.begin(), modelAggs.end(), [](const ModelAgg &a, const ModelAgg &b) {
+      const bool aEarlier = a.name == QStringLiteral("Earlier messages");
+      const bool bEarlier = b.name == QStringLiteral("Earlier messages");
+      if (aEarlier != bEarlier) return !aEarlier;
+      return (a.input + a.output) > (b.input + b.output);
+    });
+    for (const ModelAgg &agg : modelAggs) {
+      stats.models.append(ComposerModelUsage{agg.name, agg.input, agg.output, agg.cost, agg.hasCost});
     }
     stats.sessionUsage = sessionUsage;
     stats.sessionTokens = sessionTokens;
@@ -6055,6 +6131,15 @@ void MainWindow::updateComposerStats()
     if (lastAssistant) {
       stats.lastUsage = lastAssistant->usage;
       stats.timing = lastAssistant->extra.value(QStringLiteral("timing")).toObject();
+      if (lastAssistant->usage.contains(QStringLiteral("costUsd"))) {
+        stats.hasLastTurnCost = true;
+        stats.lastTurnCost = lastAssistant->usage.value(QStringLiteral("costUsd")).toDouble();
+      }
+    }
+    const int exact = contextPromptTokens(messages, contextLimit);
+    if (exact > 0) {
+      stats.hasContext = true;
+      stats.contextUsed = exact;
     }
     stats.tokensPerSecond = decodeMsTotal > 0
         ? double(qRound((double(decodeTokens) / (double(decodeMsTotal) / 1000.0)) * 10.0) / 10.0)
@@ -7785,7 +7870,7 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   Session *session = store_->find(activeSessionId_);
   if (!session) return;
   if (command == QStringLiteral("/agent") || command == QStringLiteral("/ask")
-      || command == QStringLiteral("/plan")) {
+      || command == QStringLiteral("/plan") || command == QStringLiteral("/debug")) {
     session->mode = command.mid(1);
     store_->save();
     refreshTask();
@@ -8811,7 +8896,8 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
 {
   // app.js menuItems: File / Edit / View / Help with the same entries,
   // rendered as the glass context menu (same theme/animation as the task
-  // menu). Accelerators shown are display text only — every one of them
+  // menu). A Window menu (Minimize / Zoom / Close) follows the HIG menu
+  // order. Accelerators shown are display text only — every one of them
   // already has an independent QShortcut on this window.
   if (glassBarMenu_) glassBarMenu_->deleteLater();
   auto *menu = new ContextMenu(this);
@@ -8875,11 +8961,26 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
             showNotifications(strip->mapToGlobal(QPoint(strip->width() - 20, -4)));
           }
         });
+  } else if (name == QStringLiteral("Window")) {
+    add(QStringLiteral("Minimize"), QStringLiteral("window-minimize"), QStringLiteral("Ctrl+M"),
+        [this] { showMinimized(); });
+    add(QStringLiteral("Zoom"), QStringLiteral("window-restore"), QString(),
+        [this] { isMaximized() ? showNormal() : showMaximized(); });
+    separator();
+    add(QStringLiteral("Close window"), QString(), QString(), [this] { close(); });
   } else {
     add(QStringLiteral("About this build"), QStringLiteral("info"), QString(),
         [this] { showSettingsTab(QStringLiteral("about")); });
     add(QStringLiteral("Keyboard shortcuts"), QStringLiteral("command"), QString(),
         [this] { showShortcuts(); });
+    separator();
+    // HIG: a Help menu also points at documentation and a way to report issues.
+    add(QStringLiteral("LazyCoder website"), QStringLiteral("globe"), QString(), [] {
+      QDesktopServices::openUrl(QUrl(QStringLiteral("https://lazycode.lazyconverter.space/")));
+    });
+    add(QStringLiteral("Report an issue"), QStringLiteral("circle-alert"), QString(), [] {
+      QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/SanjaiM89/lazycoder/issues")));
+    });
   }
   menu->setItems(items);
   menu->setMenuLabel(name);
@@ -8938,7 +9039,7 @@ void MainWindow::showNotifications(const QPoint &anchor)
     auto *headLayout = new QHBoxLayout(head);
     headLayout->setContentsMargins(8, 6, 8, 5);
     headLayout->addWidget(makeLabel(QStringLiteral("Notifications"), t.textPrimary,
-                                    uiFont(11.5, QFont::DemiBold), head));
+                                    uiFont(12, QFont::DemiBold), head));
     headLayout->addStretch(1);
     auto *pill = new QFrame(head);
     pill->setFrameShape(QFrame::NoFrame);
@@ -8952,14 +9053,14 @@ void MainWindow::showNotifications(const QPoint &anchor)
     auto *pillLayout = new QHBoxLayout(pill);
     pillLayout->setContentsMargins(6, 1, 6, 1);
     pillLayout->addWidget(makeLabel(QString::number(notifications_.size()), t.textSecondary,
-                                    uiFont(9.5, QFont::Medium), pill));
+                                    uiFont(10, QFont::Medium), pill));
     headLayout->addWidget(pill);
     layout->addWidget(head);
 
     if (notifications_.isEmpty()) {
       auto *empty = makeLabel(QStringLiteral("Nothing yet. Completed tasks and errors "
                                              "will show up here."),
-                              t.textTertiary, uiFont(10.5), layout->parentWidget());
+                              t.textTertiary, uiFont(11), layout->parentWidget());
       empty->setWordWrap(true);
       empty->setFixedWidth(272);
       empty->setContentsMargins(8, 14, 8, 14);
@@ -8995,15 +9096,15 @@ void MainWindow::showNotifications(const QPoint &anchor)
       copyLayout->setContentsMargins(0, 0, 0, 0);
       copyLayout->setSpacing(1);
       copyLayout->addWidget(makeLabel(notification.title, t.textPrimary,
-                                      uiFont(11.5, QFont::Medium), copy));
+                                      uiFont(12, QFont::Medium), copy));
       if (!notification.detail.isEmpty()) {
-        auto *detail = makeLabel(notification.detail, t.textSecondary, uiFont(10.5), copy);
+        auto *detail = makeLabel(notification.detail, t.textSecondary, uiFont(11), copy);
         detail->setWordWrap(true);
         detail->setFixedWidth(262);
         copyLayout->addWidget(detail);
       }
       copyLayout->addWidget(makeLabel(relativeTime(notification.at), t.textMuted,
-                                      uiFont(9.5), copy));
+                                      uiFont(10), copy));
       rowLayout->addWidget(copy, 1);
       layout->addWidget(row);
     }

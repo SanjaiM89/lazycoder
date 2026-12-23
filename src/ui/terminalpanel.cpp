@@ -124,7 +124,7 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   headLayout->setContentsMargins(10, 0, 6, 0);
   headLayout->setSpacing(6);
   statusDot_ = new QLabel(QStringLiteral("●"), head);
-  statusDot_->setFont(uiFont(8));
+  statusDot_->setFont(uiFont(10));
   statusDot_->setFixedSize(12, 12);
   statusDot_->setAlignment(Qt::AlignCenter);
   setStatusRunning(false);
@@ -133,7 +133,7 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   glyph->setPixmap(iconPixmap(QStringLiteral("terminal"), 13, theme().textSecondary));
   headLayout->addWidget(glyph);
   auto *title = new QLabel(QStringLiteral("Terminal"), head);
-  title->setFont(uiFont(10.5, QFont::DemiBold));
+  title->setFont(uiFont(11, QFont::DemiBold));
   QPalette titlePalette;
   titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
   title->setPalette(titlePalette);

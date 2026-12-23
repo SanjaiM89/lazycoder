@@ -87,8 +87,9 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
   header->addStretch(1);
   auto *close = new QPushButton(QStringLiteral("×"), this);
   close->setFlat(true);
-  close->setFixedSize(22, 22);
+  close->setFixedSize(24, 24);
   close->setToolTip(QStringLiteral("Close swarm panel"));
+  close->setAccessibleName(QStringLiteral("Close swarm panel"));
   close->setCursor(Qt::PointingHandCursor);
   connect(close, &QPushButton::clicked, this, &SwarmPanel::closeRequested);
   header->addWidget(close);
@@ -103,7 +104,7 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
   budgetRow->setContentsMargins(0, 0, 0, 0);
   budgetLabel_ = new QLabel(this);
   budgetLabel_->setObjectName(QStringLiteral("swarmBudgetLabel"));
-  budgetLabel_->setFont(uiFont(10.5));
+  budgetLabel_->setFont(uiFont(11));
   budgetRow->addWidget(budgetLabel_);
   budgetRow->addStretch(1);
   layout->addLayout(budgetRow);
@@ -138,7 +139,7 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
   buttons->setSpacing(4);
   const auto makeButton = [this, buttons](const QString &text, const QString &tip) {
     auto *button = new QPushButton(text, this);
-    button->setFont(uiFont(10.5));
+    button->setFont(uiFont(11));
     button->setToolTip(tip);
     button->setCursor(Qt::PointingHandCursor);
     buttons->addWidget(button);
