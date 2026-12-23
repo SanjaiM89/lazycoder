@@ -214,7 +214,7 @@ public:
     auto *cancel = new QPushButton(QStringLiteral("Cancel"), this);
     cancel->setFlat(true);
     cancel->setCursor(Qt::PointingHandCursor);
-    cancel->setFont(uiFont(11.5, QFont::Medium));
+    cancel->setFont(uiFont(12, QFont::Medium));
     cancel->setStyleSheet(QStringLiteral("QPushButton { color: %1; border: none; padding: 4px 10px; border-radius: 6px; }"
                                          "QPushButton:hover { background: %2; color: %3; }")
                               .arg(t.textSecondary.name(), t.bgHover.name(QColor::HexArgb), t.textPrimary.name()));
@@ -224,7 +224,7 @@ public:
 
     auto *submit = new QPushButton(QStringLiteral("Add Comment"), this);
     submit->setCursor(Qt::PointingHandCursor);
-    submit->setFont(uiFont(11.5, QFont::DemiBold));
+    submit->setFont(uiFont(12, QFont::DemiBold));
     submit->setFixedHeight(28);
     submit->setStyleSheet(
         QStringLiteral("QPushButton { background: %1; color: %2; border: none; padding: 0 14px; border-radius: 7px; }"
@@ -277,7 +277,7 @@ public:
 
     auto *body = new QLabel(comment.text, this);
     body->setWordWrap(true);
-    body->setFont(uiFont(11.5));
+    body->setFont(uiFont(12));
     QPalette bp;
     bp.setColor(QPalette::WindowText, t.textPrimary);
     body->setPalette(bp);
@@ -285,8 +285,8 @@ public:
 
     auto *sendBtn = new QPushButton(QStringLiteral("Ask agent"), this);
     sendBtn->setCursor(Qt::PointingHandCursor);
-    sendBtn->setFont(uiFont(10.5, QFont::Medium));
-    sendBtn->setFixedHeight(22);
+    sendBtn->setFont(uiFont(11, QFont::Medium));
+    sendBtn->setFixedHeight(24);
     sendBtn->setStyleSheet(
         QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 0 8px; }"
                        "QPushButton:hover { background: %4; }")
@@ -295,7 +295,7 @@ public:
     root->addWidget(sendBtn, 0, Qt::AlignTop);
 
     auto *delBtn = new IconButton(QStringLiteral("trash"), 12, this);
-    delBtn->setFixedSize(22, 22);
+    delBtn->setFixedSize(24, 24);
     delBtn->setRadius(5);
     delBtn->setToolTip(QStringLiteral("Delete comment"));
     connect(delBtn, &QAbstractButton::clicked, this, [this] { if (onDelete) onDelete(); });
@@ -340,8 +340,8 @@ public:
         QStringLiteral("+%1 more line%2").arg(hiddenCount).arg(hiddenCount == 1 ? QString() : QStringLiteral("s")),
         this);
     allBtn->setCursor(Qt::PointingHandCursor);
-    allBtn->setFont(uiFont(10.5, QFont::Medium));
-    allBtn->setFixedHeight(22);
+    allBtn->setFont(uiFont(11, QFont::Medium));
+    allBtn->setFixedHeight(24);
     allBtn->setStyleSheet(pillCss);
     connect(allBtn, &QPushButton::clicked, this, [this] { if (onExpandAll) onExpandAll(); });
     layout->addWidget(allBtn);
@@ -350,7 +350,7 @@ public:
       auto *topTen = new QPushButton(QStringLiteral("↑ +10"), this);
       topTen->setCursor(Qt::PointingHandCursor);
       topTen->setFont(uiFont(10));
-      topTen->setFixedHeight(20);
+      topTen->setFixedHeight(24);
       topTen->setToolTip(QStringLiteral("Show 10 more lines above"));
       topTen->setStyleSheet(pillCss);
       connect(topTen, &QPushButton::clicked, this, [this] { if (onExpandTop) onExpandTop(10); });
@@ -359,7 +359,7 @@ public:
       auto *botTen = new QPushButton(QStringLiteral("↓ +10"), this);
       botTen->setCursor(Qt::PointingHandCursor);
       botTen->setFont(uiFont(10));
-      botTen->setFixedHeight(20);
+      botTen->setFixedHeight(24);
       botTen->setToolTip(QStringLiteral("Show 10 more lines below"));
       botTen->setStyleSheet(pillCss);
       connect(botTen, &QPushButton::clicked, this, [this] { if (onExpandBottom) onExpandBottom(10); });
@@ -764,7 +764,7 @@ private:
     if (diff_.truncated) {
       auto *note = new QLabel(QStringLiteral("  Diff truncated for a very large file."), bodyHost_);
       note->setFixedHeight(26);
-      note->setFont(uiFont(10.5));
+      note->setFont(uiFont(11));
       QPalette np;
       np.setColor(QPalette::WindowText, theme().textTertiary);
       note->setPalette(np);
@@ -812,15 +812,15 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
   tpl->setContentsMargins(8, 0, 4, 0);
   tpl->setSpacing(6);
   turnTag_ = new QLabel(QStringLiteral("For Turn"), turnPill_);
-  turnTag_->setFont(uiFont(10.5, QFont::DemiBold));
+  turnTag_->setFont(uiFont(11, QFont::DemiBold));
   tpl->addWidget(turnTag_);
   turnText_ = new QLabel(turnPill_);
-  turnText_->setFont(uiFont(10.5));
+  turnText_->setFont(uiFont(11));
   turnText_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   turnText_->setMaximumWidth(280);
   tpl->addWidget(turnText_, 1);
   turnClose_ = new IconButton(QStringLiteral("close"), 10, turnPill_);
-  turnClose_->setFixedSize(18, 18);
+  turnClose_->setFixedSize(24, 24);
   turnClose_->setRadius(4);
   turnClose_->setToolTip(QStringLiteral("Show all session changes"));
   connect(turnClose_, &QAbstractButton::clicked, this, [this] { applyForTurnFilter(!filterTurnOnly_); });
@@ -841,8 +841,9 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
   commitDropBtn_ = new QPushButton(QStringLiteral("⌄"), commitGroup_);
   commitDropBtn_->setCursor(Qt::PointingHandCursor);
   commitDropBtn_->setFont(uiFont(11));
-  commitDropBtn_->setFixedSize(22, 26);
+  commitDropBtn_->setFixedSize(24, 26);
   commitDropBtn_->setToolTip(QStringLiteral("Amend / Push"));
+  commitDropBtn_->setAccessibleName(QStringLiteral("Commit options"));
   connect(commitDropBtn_, &QPushButton::clicked, this, [this] { showCommitMenu(); });
   cgl->addWidget(commitBtn_);
   cgl->addWidget(commitDropBtn_);
@@ -881,7 +882,7 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
 
   findEdit_ = new QLineEdit(findBar_);
   findEdit_->setPlaceholderText(QStringLiteral("Find"));
-  findEdit_->setFont(uiFont(11.5));
+  findEdit_->setFont(uiFont(12));
   findEdit_->setFixedHeight(26);
   connect(findEdit_, &QLineEdit::textChanged, this, [this] { runSearch(); });
   connect(findEdit_, &QLineEdit::returnPressed, this, [this] { jumpSearch(1); });
@@ -894,6 +895,7 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
     b->setFont(codeFont(10));
     b->setFixedSize(24, 24);
     b->setToolTip(tip);
+    b->setAccessibleName(tip);
     connect(b, &QPushButton::toggled, this, [this, &flag](bool on) {
       flag = on;
       runSearch();
@@ -908,22 +910,28 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
   fl->addWidget(regexBtn_);
 
   findCount_ = new QLabel(QStringLiteral("No Results"), findBar_);
-  findCount_->setFont(uiFont(10.5));
+  findCount_->setFont(uiFont(11));
   findCount_->setMinimumWidth(62);
   findCount_->setAlignment(Qt::AlignCenter);
   fl->addWidget(findCount_);
 
   auto *prevBtn = new IconButton(QStringLiteral("chevron-up"), 12, findBar_);
-  prevBtn->setFixedSize(22, 22);
+  prevBtn->setFixedSize(24, 24);
   prevBtn->setRadius(5);
+  prevBtn->setToolTip(QStringLiteral("Previous match"));
+  prevBtn->setAccessibleName(QStringLiteral("Previous match"));
   connect(prevBtn, &QAbstractButton::clicked, this, [this] { jumpSearch(-1); });
   auto *nextBtn = new IconButton(QStringLiteral("chevron-down"), 12, findBar_);
-  nextBtn->setFixedSize(22, 22);
+  nextBtn->setFixedSize(24, 24);
   nextBtn->setRadius(5);
+  nextBtn->setToolTip(QStringLiteral("Next match"));
+  nextBtn->setAccessibleName(QStringLiteral("Next match"));
   connect(nextBtn, &QAbstractButton::clicked, this, [this] { jumpSearch(1); });
   auto *closeFind = new IconButton(QStringLiteral("close"), 11, findBar_);
-  closeFind->setFixedSize(22, 22);
+  closeFind->setFixedSize(24, 24);
   closeFind->setRadius(5);
+  closeFind->setToolTip(QStringLiteral("Close find bar"));
+  closeFind->setAccessibleName(QStringLiteral("Close find bar"));
   connect(closeFind, &QAbstractButton::clicked, this, [this] { toggleSearch(false); });
   fl->addWidget(prevBtn);
   fl->addWidget(nextBtn);

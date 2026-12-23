@@ -693,6 +693,99 @@ void drawGlyph(QPainter &p, const QString &name)
     rect(-1.6, -1, 3.2, 11, 1.2);
     rect(-6, -10.5, 12, 7, 1.5);
     p.restore();
+  } else if (name == QStringLiteral("bug")) {
+    rect(7.5, 7.5, 9, 13.5, 4.5);
+    p.drawArc(QRectF(9, 4.5, 6, 6), 0, 180 * 16);
+    line(12, 12, 12, 21);
+    line(7.5, 13.5, 2.25, 13.5);
+    line(16.5, 13.5, 21.75, 13.5);
+    line(7.8, 10.5, 3.75, 6.75);
+    line(16.2, 10.5, 20.25, 6.75);
+    line(7.8, 17.25, 3.75, 21);
+    line(16.2, 17.25, 20.25, 21);
+  } else if (name == QStringLiteral("hand")) {
+    QPainterPath hand;
+    hand.moveTo(7.5, 12.75);
+    hand.lineTo(7.5, 5.7);
+    hand.quadTo(7.5, 4.2, 9, 4.2);
+    hand.quadTo(10.5, 4.2, 10.5, 5.7);
+    hand.lineTo(10.5, 11.25);
+    hand.lineTo(10.5, 4.2);
+    hand.quadTo(10.5, 2.7, 12, 2.7);
+    hand.quadTo(13.5, 2.7, 13.5, 4.2);
+    hand.lineTo(13.5, 11.25);
+    hand.lineTo(13.5, 5.25);
+    hand.quadTo(13.5, 4.0, 15, 4.0);
+    hand.quadTo(16.5, 4.0, 16.5, 5.25);
+    hand.lineTo(16.5, 12);
+    hand.lineTo(16.5, 7.8);
+    hand.quadTo(16.5, 6.5, 18, 6.5);
+    hand.quadTo(19.5, 6.5, 19.5, 7.8);
+    hand.lineTo(19.5, 15);
+    hand.quadTo(19.5, 19.2, 15.6, 19.2);
+    hand.quadTo(12.6, 19.2, 10.5, 15.5);
+    hand.lineTo(3.75, 13.95);
+    hand.quadTo(3.0, 12.5, 4.2, 12.8);
+    hand.closeSubpath();
+    p.drawPath(hand);
+  } else if (name == QStringLiteral("fast-forward") || name == QStringLiteral("ff")) {
+    QPainterPath ff;
+    ff.moveTo(3, 5.25);
+    ff.lineTo(11.25, 12);
+    ff.lineTo(3, 18.75);
+    ff.closeSubpath();
+    p.drawPath(ff);
+    QPainterPath ff2;
+    ff2.moveTo(12.75, 5.25);
+    ff2.lineTo(21, 12);
+    ff2.lineTo(12.75, 18.75);
+    ff2.closeSubpath();
+    p.drawPath(ff2);
+  } else if (name == QStringLiteral("star") || name == QStringLiteral("star-filled")) {
+    QPainterPath star;
+    star.moveTo(12, 2.7);
+    star.lineTo(14.85, 8.55);
+    star.lineTo(21.3, 9.45);
+    star.lineTo(16.65, 13.95);
+    star.lineTo(17.7, 20.4);
+    star.lineTo(12, 17.4);
+    star.lineTo(6.3, 20.4);
+    star.lineTo(7.35, 13.95);
+    star.lineTo(2.7, 9.45);
+    star.lineTo(9.15, 8.55);
+    star.closeSubpath();
+    if (name == QStringLiteral("star-filled")) {
+      p.save();
+      p.setBrush(p.pen().color());
+      p.setPen(Qt::NoPen);
+      p.drawPath(star);
+      p.restore();
+    } else {
+      p.drawPath(star);
+    }
+  } else if (name == QStringLiteral("server")) {
+    rect(2.25, 3, 19.5, 7.5, 2.25);
+    rect(2.25, 13.5, 19.5, 7.5, 2.25);
+    dot(6, 6.75, 0.9);
+    dot(6, 17.25, 0.9);
+  } else if (name == QStringLiteral("plan") || name == QStringLiteral("list-checks")) {
+    p.drawPolyline(QPolygonF{QPointF(3, 6), QPointF(4.8, 7.8), QPointF(8.25, 4.5)});
+    p.drawPolyline(QPolygonF{QPointF(3, 16.5), QPointF(4.8, 18.3), QPointF(8.25, 15)});
+    line(12, 6, 21, 6);
+    line(12, 12, 21, 12);
+    line(12, 18, 21, 18);
+  } else if (name == QStringLiteral("ask") || name == QStringLiteral("ask-bubble")) {
+    p.drawEllipse(QPointF(12, 11), 8.4, 8.4);
+    line(6.5, 18.0, 4.2, 21.3);
+    line(4.2, 21.3, 5.0, 16.8);
+    QPainterPath question;
+    question.moveTo(9.45, 9.3);
+    question.quadTo(9.45, 6.6, 12, 6.6);
+    question.quadTo(14.55, 6.6, 14.55, 9.15);
+    question.quadTo(14.55, 11.1, 12, 11.85);
+    question.lineTo(12, 13.5);
+    p.drawPath(question);
+    dot(12, 15.9, 1.0);
   } else if (name == QStringLiteral("circle-alert")) {
     circle(12, 12, 9);
     line(12, 7.5, 12, 13.5);

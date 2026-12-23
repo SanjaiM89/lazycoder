@@ -48,6 +48,8 @@ public:
   QStringList diagnoseCommands;
   QString reasoningEffort = QStringLiteral("auto");
   QStringList recentModels;
+  // Composer model picker favourites: "provider/model" keys.
+  QStringList favoriteModels;
   // Team Mode custom roles (UI/saving only); persisted alongside the rest.
   QJsonArray teamRoles;
   bool teamAskBeforeCreatingRole = false;

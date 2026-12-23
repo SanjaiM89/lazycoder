@@ -154,7 +154,7 @@ public:
   StatePill(const QString &text, const QColor &color, QWidget *parent = nullptr)
       : QWidget(parent), text_(text), color_(color)
   {
-    const int w = QFontMetrics(uiFont(9, QFont::DemiBold)).horizontalAdvance(text_) + 14;
+    const int w = QFontMetrics(uiFont(10, QFont::DemiBold)).horizontalAdvance(text_) + 14;
     setFixedSize(w, 18);
     repaintOnThemeChange(this);
   }
@@ -167,7 +167,7 @@ protected:
     painter.setPen(QPen(theme().alpha(color_, 0.45), 1));
     painter.setBrush(theme().alpha(color_, 0.15));
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
-    painter.setFont(uiFont(9, QFont::DemiBold));
+    painter.setFont(uiFont(10, QFont::DemiBold));
     painter.setPen(color_);
     painter.drawText(rect(), Qt::AlignCenter, text_);
   }
@@ -208,7 +208,7 @@ QWidget *makeEmptyState(QWidget *parent, const QString &icon, ChipTone tone, con
   layout->setSpacing(8);
   auto *chip = new IconChip(icon, tone, 40, card);
   layout->addWidget(chip, 0, Qt::AlignHCenter);
-  auto *titleLabel = makeLabel(title, theme().textPrimary, uiFont(12.5, QFont::DemiBold), card);
+  auto *titleLabel = makeLabel(title, theme().textPrimary, uiFont(13, QFont::DemiBold), card);
   titleLabel->setAlignment(Qt::AlignCenter);
   layout->addWidget(titleLabel);
   auto *descLabel = makeLabel(desc, theme().textMuted, uiFont(11), card);
@@ -233,9 +233,9 @@ QWidget *makeStatCard(QWidget *parent, const QString &icon, ChipTone tone, const
   textLayout->setContentsMargins(0, 0, 0, 0);
   textLayout->setSpacing(1);
   textLayout->addWidget(makeLabel(value, theme().textPrimary, uiFont(15, QFont::DemiBold), texts));
-  textLayout->addWidget(makeLabel(label.toUpper(), theme().textMuted, uiFont(9, QFont::DemiBold), texts));
+  textLayout->addWidget(makeLabel(label.toUpper(), theme().textMuted, uiFont(10, QFont::DemiBold), texts));
   if (!sub.isEmpty())
-    textLayout->addWidget(makeLabel(sub, theme().textTertiary, uiFont(9.5), texts));
+    textLayout->addWidget(makeLabel(sub, theme().textTertiary, uiFont(10), texts));
   layout->addWidget(texts, 1);
   return card;
 }
@@ -279,14 +279,14 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
   headLayout->addWidget(dockerIcon, 0, Qt::AlignVCenter);
   headLayout->addWidget(makeLabel(QStringLiteral("Docker"), theme().textPrimary,
                                   uiFont(12, QFont::DemiBold), head), 0, Qt::AlignVCenter);
-  auto *rootLabel = makeLabel(service_.workspaceRoot(), theme().textMuted, uiFont(10.5), head);
+  auto *rootLabel = makeLabel(service_.workspaceRoot(), theme().textMuted, uiFont(11), head);
   rootLabel->setObjectName(QStringLiteral("dockerRootLabel"));
   headLayout->addWidget(rootLabel, 0, Qt::AlignVCenter);
   statusDot_ = new QLabel(head);
   statusDot_->setFixedSize(12, 12);
   statusDot_->setPixmap(dotPixmap(theme().textTertiary, false, devicePixelRatioF()));
   headLayout->addWidget(statusDot_, 0, Qt::AlignVCenter);
-  statusLabel_ = makeLabel(QStringLiteral("—"), theme().textMuted, uiFont(10.5), head);
+  statusLabel_ = makeLabel(QStringLiteral("—"), theme().textMuted, uiFont(11), head);
   headLayout->addWidget(statusLabel_, 0, Qt::AlignVCenter);
   headLayout->addStretch(1);
   auto *refreshButton = new IconButton(QStringLiteral("refresh"), 13, head);
@@ -322,7 +322,7 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
     palette.setColor(QPalette::Highlight, theme().bgActive);
     palette.setColor(QPalette::HighlightedText, theme().textPrimary);
     tree_->setPalette(palette);
-    tree_->setFont(uiFont(11.5));
+    tree_->setFont(uiFont(12));
   }
   // Tree/tab stylesheets are applied by applyStyles() at the end of the
   // ctor and re-applied on theme change (they bake theme colors).
@@ -345,7 +345,7 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
     palette.setColor(QPalette::Base, theme().bgContainer);
     palette.setColor(QPalette::WindowText, theme().textSecondary);
     tabs_->setPalette(palette);
-    tabs_->setFont(uiFont(11.5));
+    tabs_->setFont(uiFont(12));
   }
 
   // Dashboard tab: rebuilt scroll content.
@@ -377,11 +377,11 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
                                      devicePixelRatioF()));
   consoleBarLayout->addWidget(consoleIcon, 0, Qt::AlignVCenter);
   consoleTarget_ = makeLabel(QStringLiteral("Logs · all containers"), theme().textMuted,
-                             uiFont(10.5, QFont::DemiBold), consoleBar);
+                             uiFont(11, QFont::DemiBold), consoleBar);
   consoleBarLayout->addWidget(consoleTarget_, 0, Qt::AlignVCenter);
   consoleBarLayout->addStretch(1);
   consoleBarLayout->addWidget(makeLabel(QStringLiteral("Last 200 lines"),
-                                        theme().textTertiary, uiFont(9.5), consoleBar),
+                                        theme().textTertiary, uiFont(10), consoleBar),
                               0, Qt::AlignVCenter);
   consoleLayout->addWidget(consoleBar);
   console_ = new QTextEdit(consoleHost);
@@ -468,7 +468,7 @@ void DockerPanel::setWorkspace(const QString &root)
 {
   service_.setWorkspaceRoot(root);
   if (auto *label = findChild<QLabel *>(QStringLiteral("dockerRootLabel"))) {
-    label->setText(QFontMetrics(uiFont(10.5)).elidedText(root, Qt::ElideMiddle, 520));
+    label->setText(QFontMetrics(uiFont(11)).elidedText(root, Qt::ElideMiddle, 520));
     label->setToolTip(root);
   }
   lastSignature_.clear();
@@ -605,7 +605,7 @@ void DockerPanel::rebuildTree()
   tree_->clear();
 
   auto *root = treeItem(tree_, nullptr, QStringLiteral("Docker"), QStringLiteral("root"), QString());
-  root->setFont(0, uiFont(11.5, QFont::DemiBold));
+  root->setFont(0, uiFont(12, QFont::DemiBold));
   root->setIcon(0, QIcon(iconPixmap(QStringLiteral("docker"), 16, theme().accent, devicePixelRatioF())));
   root->setExpanded(true);
 
@@ -631,7 +631,7 @@ void DockerPanel::rebuildTree()
     auto *node = treeItem(tree_, root,
                           QStringLiteral("Docker-compose: %1  (%2/%3)").arg(project).arg(running).arg(total),
                           QStringLiteral("project"), project);
-    node->setFont(0, uiFont(11.5, QFont::DemiBold));
+    node->setFont(0, uiFont(12, QFont::DemiBold));
     node->setForeground(0, theme().textPrimary);
     node->setIcon(0, QIcon(iconPixmap(QStringLiteral("folder-open"), 15, theme().accent,
                                      devicePixelRatioF())));
@@ -651,7 +651,7 @@ void DockerPanel::rebuildTree()
   const auto section = [this, root](const QString &name, const QString &key, int count) {
     auto *item = treeItem(tree_, root, QStringLiteral("%1  ·  %2").arg(name).arg(count),
                           QStringLiteral("section"), key);
-    item->setFont(0, uiFont(11.5, QFont::DemiBold));
+    item->setFont(0, uiFont(12, QFont::DemiBold));
     item->setForeground(0, theme().textSecondary);
     const QString icon = key == QStringLiteral("images")     ? QStringLiteral("image")
         : key == QStringLiteral("networks")                  ? QStringLiteral("globe")
@@ -738,7 +738,7 @@ QWidget *DockerPanel::makeComposeHeader(const QString &project, int running, int
                           uiFont(13, QFont::DemiBold), card);
   layout->addWidget(title);
   layout->addWidget(makeLabel(QStringLiteral("Running: (%1/%2)").arg(running).arg(total),
-                              theme().textSecondary, uiFont(11.5), card));
+                              theme().textSecondary, uiFont(12), card));
   layout->addStretch(1);
   const auto addButton = [this, card, layout, project](const QString &text, const QString &action) {
     auto *button = new PillButton(text, QString(), card);
@@ -772,7 +772,7 @@ QWidget *DockerPanel::makeContainerCard(const DockerContainer &container)
   textLayout->setContentsMargins(0, 0, 0, 0);
   textLayout->setSpacing(2);
   const QString displayName = container.service.isEmpty() ? container.name : container.service;
-  auto *nameLabel = makeLabel(displayName, theme().textPrimary, uiFont(12.5, QFont::DemiBold), texts);
+  auto *nameLabel = makeLabel(displayName, theme().textPrimary, uiFont(13, QFont::DemiBold), texts);
   textLayout->addWidget(nameLabel);
   QString sub = container.image;
   if (!container.ports.isEmpty()) sub += QStringLiteral(" · ") + container.ports.join(QStringLiteral("  "));

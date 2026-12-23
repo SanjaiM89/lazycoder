@@ -10,8 +10,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QElapsedTimer>
+#include <QCheckBox>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
+#include <QTimer>
 #include <QVBoxLayout>
 
 using namespace lazycoder;
@@ -546,6 +549,213 @@ private slots:
     QCOMPARE(thumbs, 1);
   }
 
+  void modeMenuOffersAllModesIncludingDebug()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *chip = composer.findChild<QWidget *>(QStringLiteral("modeChip"));
+    QVERIFY(chip);
+    QSignalSpy modeChanged(&composer, &Composer::modeChanged);
+    QTest::mouseClick(chip, Qt::LeftButton);
+    QTRY_VERIFY(composer.findChild<QWidget *>(QStringLiteral("modePopover")) != nullptr);
+    QWidget *popover = composer.findChild<QWidget *>(QStringLiteral("modePopover"));
+    for (const char *id : {"agent", "plan", "ask", "debug"}) {
+      QVERIFY2(popover->findChild<QAbstractButton *>(
+                   QStringLiteral("modeRow_") + QString::fromLatin1(id)) != nullptr, id);
+    }
+    auto *debugRow = popover->findChild<QAbstractButton *>(QStringLiteral("modeRow_debug"));
+    QVERIFY(debugRow);
+    debugRow->click();
+    QCOMPARE(composer.mode(), QStringLiteral("debug"));
+    QCOMPARE(modeChanged.count(), 1);
+    QCOMPARE(modeChanged.first().at(0).toString(), QStringLiteral("debug"));
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Mode: Debug"));
+    QTRY_VERIFY(composer.findChild<QWidget *>(QStringLiteral("modePopover")) == nullptr);
+
+    // Programmatic mode changes round-trip and unknown ids fall back to Code.
+    composer.setMode(QStringLiteral("plan"));
+    QCOMPARE(composer.mode(), QStringLiteral("plan"));
+    composer.setMode(QStringLiteral("ask"));
+    QCOMPARE(composer.mode(), QStringLiteral("ask"));
+    composer.setMode(QStringLiteral("agent"));
+    QCOMPARE(composer.mode(), QStringLiteral("agent"));
+    composer.setMode(QStringLiteral("not-a-mode"));
+    QCOMPARE(composer.mode(), QStringLiteral("agent"));
+  }
+
+  void slashDebugSetsDebugMode()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input != nullptr);
+    input->setFocus();
+    QCOMPARE(composer.mode(), QStringLiteral("agent"));
+
+    QSignalSpy modeChanged(&composer, &Composer::modeChanged);
+    composer.setText(QStringLiteral("/debug"));
+    // First Return fills the command, second submits it and switches mode.
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(input->toPlainText().trimmed(), QStringLiteral("/debug"));
+    QCOMPARE(composer.mode(), QStringLiteral("agent"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(composer.mode(), QStringLiteral("debug"));
+    QVERIFY(input->toPlainText().trimmed().isEmpty());
+    QCOMPARE(modeChanged.count(), 1);
+    QCOMPARE(modeChanged.first().at(0).toString(), QStringLiteral("debug"));
+    auto *chip = composer.findChild<QWidget *>(QStringLiteral("modeChip"));
+    QVERIFY(chip);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Mode: Debug"));
+  }
+
+  void modelFavouritesToggleAndRoundTrip()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setEngineState(QStringLiteral("local"), QStringLiteral("gpt-4o-mini"),
+                            {QStringLiteral("gpt-4o")}, QString(), QString(), QString(), false,
+                            QStringLiteral("auto"));
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    composer.showModelPopover();
+    auto *search = composer.findChild<QLineEdit *>();
+    QVERIFY(search);
+    search->setText(QStringLiteral("claude-sonnet-4-5"));
+    const auto findStar = [&composer]() -> QAbstractButton * {
+      for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+        if (button->objectName() == QStringLiteral("modelFavouriteButton")
+            && button->property("modelKey").toString() == QStringLiteral("claude/claude-sonnet-4-5"))
+          return button;
+      }
+      return nullptr;
+    };
+    QTRY_VERIFY(findStar() != nullptr);
+    QAbstractButton *star = findStar();
+    QCOMPARE(star->accessibleName(), QStringLiteral("Add to favourites"));
+
+    QSignalSpy favouritesChanged(&composer, &Composer::favouritesChanged);
+    star->click();
+    QTRY_VERIFY(favouritesChanged.count() >= 1);
+    QCOMPARE(favouritesChanged.first().at(0).toStringList(),
+             QStringList{QStringLiteral("claude/claude-sonnet-4-5")});
+    QCOMPARE(composer.favourites(), QStringList{QStringLiteral("claude/claude-sonnet-4-5")});
+    QTRY_COMPARE(findStar() ? findStar()->accessibleName() : QString(),
+                 QStringLiteral("Remove from favourites"));
+
+    // Toggling again removes it; setFavourites() seeds the state without
+    // emitting (the owner supplies the persisted list on open).
+    findStar()->click();
+    QTRY_VERIFY(favouritesChanged.count() >= 2);
+    QVERIFY(favouritesChanged.at(1).at(0).toStringList().isEmpty());
+    QVERIFY(composer.favourites().isEmpty());
+    const int before = favouritesChanged.count();
+    composer.setFavourites({QStringLiteral("local/gpt-4o")});
+    QCOMPARE(composer.favourites(), QStringList{QStringLiteral("local/gpt-4o")});
+    QCOMPARE(favouritesChanged.count(), before);
+  }
+
+  void modelFavouritesFilterShowsOnlyStarredAndEmptyState()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setEngineState(QStringLiteral("local"), QStringLiteral("gpt-4o-mini"),
+                            {QStringLiteral("gpt-4o")}, QString(), QString(), QString(), false,
+                            QStringLiteral("auto"));
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    const auto visibleLabel = [&composer](const QString &text) {
+      for (const QLabel *label : composer.findChildren<QLabel *>()) {
+        if (label->text() == text && label->isVisible()) return true;
+      }
+      return false;
+    };
+    composer.showModelPopover();
+    auto *favouritesTab =
+        composer.findChild<QAbstractButton *>(QStringLiteral("pickerRail_favourites"));
+    QVERIFY(favouritesTab);
+    favouritesTab->click();
+    QTRY_VERIFY(visibleLabel(QStringLiteral("Star a model to see it here")));
+
+    composer.setFavourites({QStringLiteral("endpoint/gpt-4o")});
+    QTRY_VERIFY(visibleLabel(QStringLiteral("gpt-4o")));
+    QTRY_VERIFY(!visibleLabel(QStringLiteral("gpt-4o-mini")));
+
+    composer.setFavourites({});
+    QTRY_VERIFY(visibleLabel(QStringLiteral("Star a model to see it here")));
+  }
+
+  void statusRowShowsWorkspaceAndRealUsage()
+  {
+    Composer composer;
+    composer.resize(900, 220);
+    composer.setWorkspaceInfo(QStringLiteral("Local"), QStringLiteral("feature-x"));
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    const auto hasLabel = [&composer](const QString &text) {
+      for (const QLabel *label : composer.findChildren<QLabel *>()) {
+        if (label->isVisible() && label->text() == text) return true;
+      }
+      return false;
+    };
+    QVERIFY(hasLabel(QStringLiteral("Local")));
+    QVERIFY(hasLabel(QStringLiteral("feature-x")));
+    QVERIFY(!hasLabel(QStringLiteral("$1.50"))); // no invented cost before data arrives
+
+    ComposerStats stats;
+    stats.sessionUsage = QJsonObject{{QStringLiteral("inputTokens"), 1500.0},
+                                     {QStringLiteral("outputTokens"), 300.0},
+                                     {QStringLiteral("totalTokens"), 1800.0}};
+    stats.sessionTokens = 5000;
+    stats.hasContext = true;
+    stats.contextUsed = 50000;
+    stats.contextLimit = 200000;
+    stats.hasSessionCost = true;
+    stats.sessionCost = 1.5;
+    stats.models.append(ComposerModelUsage{QStringLiteral("gpt-4o-mini"), 1500, 300, 1.5, true});
+    composer.updateStats(stats);
+
+    QVERIFY(hasLabel(QStringLiteral("↑ 1.5k")));
+    QVERIFY(hasLabel(QStringLiteral("↓ 300")));
+    QVERIFY(hasLabel(QStringLiteral("$1.50")));
+    QVERIFY(hasLabel(QStringLiteral("5k this session")));
+
+    QAbstractButton *ring = nullptr;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Context and token usage")) ring = button;
+    }
+    QVERIFY(ring);
+    QTest::mouseClick(ring, Qt::LeftButton);
+    QTRY_VERIFY(composer.findChild<QWidget *>(QStringLiteral("usagePopover")) != nullptr);
+    QWidget *panel = composer.findChild<QWidget *>(QStringLiteral("usagePopover"));
+    QVERIFY(panel);
+    QVERIFY(!panel->grab().isNull());
+
+    // Narrow layouts keep the context ring but drop the secondary metadata.
+    composer.resize(420, 220);
+    QCoreApplication::processEvents();
+    QVERIFY(!hasLabel(QStringLiteral("feature-x")));
+    QVERIFY(ring->isVisible());
+
+    // The side composer hides the whole status row on request.
+    auto *statusRow = composer.findChild<QWidget *>(QStringLiteral("statusRow"));
+    QVERIFY(statusRow);
+    QVERIFY(statusRow->isVisible());
+    composer.setStatusRowVisible(false);
+    QVERIFY(!statusRow->isVisible());
+    QVERIFY(!ring->isVisible());
+    composer.setStatusRowVisible(true);
+    QVERIFY(statusRow->isVisible());
+  }
+
   void accessPopoverOffersPresets()
   {
     Composer composer;
@@ -582,6 +792,78 @@ private slots:
     // Choosing a mode closes the popover.
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(!composer.findChild<QWidget *>(QStringLiteral("accessPopover")));
+  }
+
+  void approvalRowsEmitGatesAndFullAccessStillConfirms()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setPermissions(true, false, false);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    auto *chip = composer.findChild<QWidget *>(QStringLiteral("accessChip"));
+    QVERIFY(chip);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Manual"));
+    QSignalSpy changed(&composer, &Composer::permissionsChanged);
+
+    const auto openAndPick = [&composer](const QString &id) {
+      auto *c = composer.findChild<QWidget *>(QStringLiteral("accessChip"));
+      QVERIFY(c);
+      QTest::mouseClick(c, Qt::LeftButton);
+      QWidget *popover = nullptr;
+      QTRY_VERIFY((popover = composer.findChild<QWidget *>(
+                       QStringLiteral("accessPopover"))) != nullptr);
+      auto *row = popover->findChild<QAbstractButton *>(
+          QStringLiteral("accessPreset_") + id);
+      QVERIFY2(row, qPrintable(id));
+      row->click();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+    const auto respondToConfirm = [](bool accept) {
+      QTimer::singleShot(0, [accept] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box) return;
+        if (!accept) {
+          box->reject();
+          return;
+        }
+        if (QCheckBox *ack = box->checkBox()) ack->setChecked(true);
+        if (QAbstractButton *ok = box->button(QMessageBox::Ok)) ok->click();
+      });
+    };
+
+    openAndPick(QStringLiteral("workspace-write"));
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.at(0).at(0).toBool(), true);
+    QCOMPARE(changed.at(0).at(1).toBool(), true);
+    QCOMPARE(changed.at(0).at(2).toBool(), false);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Edits"));
+
+    openAndPick(QStringLiteral("read-only"));
+    QCOMPARE(changed.count(), 2);
+    QCOMPARE(changed.at(1).at(0).toBool(), true);
+    QCOMPARE(changed.at(1).at(1).toBool(), false);
+    QCOMPARE(changed.at(1).at(2).toBool(), false);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Manual"));
+
+    // Full access still requires the acknowledgement dialog; cancelling it
+    // leaves the gates and emits nothing.
+    respondToConfirm(false);
+    openAndPick(QStringLiteral("danger-full-access"));
+    QCOMPARE(changed.count(), 2);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Manual"));
+
+    respondToConfirm(true);
+    openAndPick(QStringLiteral("danger-full-access"));
+    QCOMPARE(changed.count(), 3);
+    QCOMPARE(changed.at(2).at(0).toBool(), true);
+    QCOMPARE(changed.at(2).at(1).toBool(), true);
+    QCOMPARE(changed.at(2).at(2).toBool(), true);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Auto"));
+
+    composer.setPermissions(true, false, true);
+    QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Custom"));
   }
 };
 

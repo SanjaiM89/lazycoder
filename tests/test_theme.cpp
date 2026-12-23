@@ -59,6 +59,44 @@ private slots:
     QVERIFY(Theme::names().contains(QStringLiteral("blue-dark")));
   }
 
+  void composerVioletTokensAcrossOfferedThemes()
+  {
+    // Section 3: dark tokens are the in-class defaults used by both dark
+    // themes; the two light themes override them with the deep violet set.
+    const QStringList darkThemes{QStringLiteral("charcoal-dark"), QStringLiteral("quantum-dark")};
+    const QStringList lightThemes{QStringLiteral("charcoal-light"), QStringLiteral("quantum-light")};
+    for (const QString &name : darkThemes) {
+      const Theme t = Theme::byName(name);
+      QVERIFY2(t.dark, qPrintable(name));
+      QCOMPARE(t.violet.name(), QStringLiteral("#9a73f8"));
+      QCOMPARE(t.violetHover.name(), QStringLiteral("#b197fb"));
+      QCOMPARE(t.violetFocus.name(), QStringLiteral("#a585f9"));
+      QCOMPARE(t.violetSoft.alpha(), 38);
+      QCOMPARE(t.violetFg.name(), QStringLiteral("#1c1c1c"));
+      QCOMPARE(t.violetGradientStart.name(), QStringLiteral("#b197fb"));
+      QCOMPARE(t.violetGradientEnd.name(), QStringLiteral("#9a73f8"));
+      QCOMPARE(t.modePlan.name(), QStringLiteral("#f08a3c"));
+      QCOMPARE(t.modeAsk.name(), QStringLiteral("#2fc46b"));
+      QCOMPARE(t.modeDebug.name(), QStringLiteral("#ef4a4a"));
+      QVERIFY(t.selectionFg.isValid());
+    }
+    for (const QString &name : lightThemes) {
+      const Theme t = Theme::byName(name);
+      QVERIFY2(!t.dark, qPrintable(name));
+      QCOMPARE(t.violet.name(), QStringLiteral("#6d3fe0"));
+      QCOMPARE(t.violetHover.name(), QStringLiteral("#5b2fc9"));
+      QCOMPARE(t.violetFocus.name(), QStringLiteral("#6d3fe0"));
+      QCOMPARE(t.violetSoft.alpha(), 28);
+      QCOMPARE(t.violetFg.name(), QStringLiteral("#ffffff"));
+      QCOMPARE(t.violetGradientStart.name(), QStringLiteral("#8558ee"));
+      QCOMPARE(t.violetGradientEnd.name(), QStringLiteral("#6d3fe0"));
+      QCOMPARE(t.modePlan.name(), QStringLiteral("#f08a3c"));
+      QCOMPARE(t.modeAsk.name(), QStringLiteral("#2fc46b"));
+      QCOMPARE(t.modeDebug.name(), QStringLiteral("#ef4a4a"));
+      QCOMPARE(t.selectionFg.name(), QStringLiteral("#ffffff"));
+    }
+  }
+
   void measuredLightTokens()
   {
     // [data-theme="forest-light"] custom properties of styles.css.
@@ -82,6 +120,59 @@ private slots:
     QVERIFY(!manager.isDark());
     manager.setTheme(QStringLiteral("forest-dark"));
     QVERIFY(manager.isDark());
+  }
+
+  void macosThemesUseSystemAppearance()
+  {
+    const Theme light = Theme::macosLight();
+    QCOMPARE(light.name, QStringLiteral("macos-light"));
+    QVERIFY(!light.dark);
+    QCOMPARE(light.primary.name(), QStringLiteral("#007aff"));
+    QCOMPARE(light.bgBase.name(), QStringLiteral("#ffffff"));
+    QCOMPARE(light.danger.name(), QStringLiteral("#ff3b30"));
+    const Theme dark = Theme::macosDark();
+    QCOMPARE(dark.name, QStringLiteral("macos-dark"));
+    QVERIFY(dark.dark);
+    QCOMPARE(dark.primary.name(), QStringLiteral("#0a84ff"));
+    QCOMPARE(Theme::byName(QStringLiteral("macos-dark")).name, QStringLiteral("macos-dark"));
+    QCOMPARE(Theme::byName(QStringLiteral("macos-light")).name, QStringLiteral("macos-light"));
+    QVERIFY(Theme::names().contains(QStringLiteral("macos-light")));
+  }
+
+  void everyThemeIsCompleteAndLegible()
+  {
+    // HIG accessibility: text must stay readable on its surface. WCAG AA asks
+    // 4.5:1 for body text and 3:1 for large text and UI components.
+    const auto luminance = [](const QColor &c) {
+      const auto channel = [](qreal v) {
+        v /= 255.0;
+        return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * channel(c.red()) + 0.7152 * channel(c.green()) + 0.0722 * channel(c.blue());
+    };
+    const auto contrast = [&luminance](const QColor &a, const QColor &b) {
+      const qreal la = luminance(a);
+      const qreal lb = luminance(b);
+      return (qMax(la, lb) + 0.05) / (qMin(la, lb) + 0.05);
+    };
+    for (const QString &name : Theme::names()) {
+      if (name == QStringLiteral("system")) continue;
+      const Theme t = Theme::byName(name);
+      QVERIFY2(t.bgBase.isValid() && t.textPrimary.isValid() && t.primary.isValid(),
+               qPrintable(name));
+      QVERIFY2(contrast(t.textPrimary, t.bgBase) >= 4.5,
+               qPrintable(QStringLiteral("%1: primary text %2").arg(name).arg(contrast(t.textPrimary, t.bgBase))));
+      QVERIFY2(contrast(t.textPrimary, t.bgContainer) >= 4.5,
+               qPrintable(QStringLiteral("%1: text on container %2").arg(name).arg(contrast(t.textPrimary, t.bgContainer))));
+      QVERIFY2(contrast(t.primaryFg, t.primary) >= 3.0,
+               qPrintable(QStringLiteral("%1: primary button %2").arg(name).arg(contrast(t.primaryFg, t.primary))));
+      QVERIFY2(contrast(t.danger, t.bgBase) >= 3.0,
+               qPrintable(QStringLiteral("%1: danger %2").arg(name).arg(contrast(t.danger, t.bgBase))));
+      // Secondary text is used for metadata and section subtitles (large-ish
+      // UI text), so the 3:1 component threshold applies.
+      QVERIFY2(contrast(t.textSecondary, t.bgBase) >= 3.0,
+               qPrintable(QStringLiteral("%1: secondary text %2").arg(name).arg(contrast(t.textSecondary, t.bgBase))));
+    }
   }
 
   void alphaHelperClamps()
