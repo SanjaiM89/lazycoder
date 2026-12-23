@@ -59,9 +59,12 @@ jobs:
           target: desktop
           arch: linux_gcc_64
           cache: true
+      - name: Prepare bundled LangChain runtime (Python + packages)
+        run: python3 scripts/prepare-langchain-runtime.py --output "$PWD/langchain-runtime"
       - name: Configure & build (hardened lean)
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON \
+            -DLAZYCODER_LANGCHAIN_RUNTIME_DIR="$PWD/langchain-runtime"
           cmake --build build -j"$(nproc)"
       - name: Linuxdeploy (bundle Qt libs/plugins + AppImage)
         run: |
@@ -88,6 +91,12 @@ jobs:
             --executable "$PWD/AppDir/usr/bin/lazycoder" \
             --desktop-file "$PWD/packaging/lazycoder.desktop" \
             --plugin qt
+          # Bundle the LangChain wrapper + Python runtime into the AppImage and
+          # the tarball (the deb gets them through the CMake install rules).
+          mkdir -p AppDir/usr/share/lazycoder
+          cp scripts/langchain_wrapper.py scripts/langchain-requirements.txt \
+             scripts/langchain-runtime.json AppDir/usr/share/lazycoder/
+          cp -r langchain-runtime AppDir/usr/share/lazycoder/langchain-runtime
           # Double-check Wayland plugins made it in; copy explicitly if missed.
           for sub in platforms wayland-shell-integration wayland-graphics-integration-client wayland-decoration-client; do
             if [ -d "$QT_ROOT_DIR/plugins/$sub" ]; then
@@ -155,6 +164,9 @@ jobs:
           cache: true
       - name: Install NSIS
         run: choco install nsis -y --no-progress
+      - name: Prepare bundled LangChain runtime (Python + packages)
+        shell: pwsh
+        run: python scripts/prepare-langchain-runtime.py --output "$env:GITHUB_WORKSPACE\langchain-runtime"
       - name: Configure & build (lean)
         shell: pwsh
         run: |
@@ -171,6 +183,13 @@ jobs:
             & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations build\Release\lazycoder.exe
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Bundle LangChain wrapper + runtime next to the exe
+        shell: pwsh
+        run: |
+          Copy-Item scripts\langchain_wrapper.py build\Release\
+          Copy-Item scripts\langchain-requirements.txt build\Release\
+          Copy-Item scripts\langchain-runtime.json build\Release\
+          Copy-Item -Recurse langchain-runtime build\Release\langchain-runtime
       - name: Build branded installer (custom NSIS UI + terms gate)
         shell: pwsh
         run: |

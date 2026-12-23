@@ -142,7 +142,8 @@ TeamRoleEngine resolveTeamRoleEngine(const Role& role, const ModelPickerData& ca
     return {QStringLiteral("antigravity"), model};
   if (catalog.claudeModels.contains(model) || model.startsWith(QStringLiteral("claude-")))
     return {QStringLiteral("claude"), model};
-  return {QStringLiteral("local"), model};
+  // Any other endpoint model runs through LazyHarness (the primary engine).
+  return {QStringLiteral("langchain"), model};
 }
 
 QVector<Ticket> parsePlanTickets(const QString& reply, const QVector<Role>& roles)
@@ -549,8 +550,10 @@ void TeamRunner::applyRoleSettings(RoleAgent& a)
     clone.claudeModel = engine.model;
   else if (engine.engine == QStringLiteral("antigravity"))
     clone.antigravityModel = engine.model;
-  else
+  else {
     clone.model = engine.model.isEmpty() ? clone.model : engine.model;
+    if (engine.engine == QStringLiteral("langchain")) clone.langchainModel = clone.model;
+  }
   clone.systemPrompt = a.role.prompt.trimmed().isEmpty()
                            ? clone.systemPrompt
                            : (clone.systemPrompt.trimmed().isEmpty()
@@ -568,7 +571,9 @@ ModelConfig TeamRunner::modelConfigFor(const RoleAgent& a) const
   config.apiKey = endpointApiKey_ ? endpointApiKey_() : QString();
   const TeamRoleEngine engine =
       resolveTeamRoleEngine(a.role, catalog_ ? catalog_->snapshot() : ModelPickerData{});
-  config.model = engine.engine == QStringLiteral("local") && !engine.model.isEmpty()
+  config.model = (engine.engine == QStringLiteral("local")
+                  || engine.engine == QStringLiteral("langchain"))
+                     && !engine.model.isEmpty()
                      ? engine.model
                      : base.model;
   config.providerHint = engine.engine == QStringLiteral("claude") || base.baseUrl.contains(QStringLiteral("anthropic"))
