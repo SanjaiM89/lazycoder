@@ -1,5 +1,6 @@
 #include "ui/titlebar.h"
 
+#include "core/hig.h"
 #include "ui/glasspaint.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
@@ -103,7 +104,8 @@ public:
     layout->setContentsMargins(2, 2, 2, 2);
     layout->setSpacing(0);
     for (const QString &name : {QStringLiteral("File"), QStringLiteral("Edit"),
-                                 QStringLiteral("View"), QStringLiteral("Help")}) {
+                                QStringLiteral("View"), QStringLiteral("Window"),
+                                QStringLiteral("Help")}) {
       auto *button = new MenuButton(name, this);
       button->installEventFilter(this);
       buttons_.append(button);
@@ -292,7 +294,7 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   repaintOnThemeChange(this);
 
   auto *layout = new QHBoxLayout(this);
-  layout->setContentsMargins(4, 0, 4, 0);
+  layout->setContentsMargins(hig::spacing::sm, 0, hig::spacing::sm, 0);
   layout->setSpacing(1);
 
   auto *logo = new QLabel(this);
@@ -308,7 +310,7 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   layout->addWidget(menuBar_, 0, Qt::AlignVCenter);
 
   layout->addStretch(1);
-  layout->addSpacing(6);
+  layout->addSpacing(hig::spacing::sm);
   layout->addWidget(new WindowButton(WindowButton::Minimize, this));
   layout->addWidget(new WindowButton(WindowButton::Maximize, this));
   layout->addWidget(new WindowButton(WindowButton::Close, this));

@@ -36,6 +36,34 @@ private slots:
     QCOMPARE(session.messages.first().role, QStringLiteral("user"));
   }
 
+  void persistsAllComposerModes()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    {
+      ConversationStore store(dir.path());
+      for (const char *mode : {"agent", "plan", "ask", "debug"}) {
+        store.create(QStringLiteral("Task %1").arg(QString::fromLatin1(mode)), dir.path(),
+                     QString::fromLatin1(mode));
+      }
+      store.save();
+    }
+    ConversationStore reloaded(dir.path());
+    QStringList modes;
+    for (const Session &session : reloaded.sessions()) modes << session.mode;
+    modes.sort();
+    QCOMPARE(modes, (QStringList{QStringLiteral("agent"), QStringLiteral("ask"),
+                                 QStringLiteral("debug"), QStringLiteral("plan")}));
+
+    // Unknown persisted values never leak into the composer.
+    QJsonObject raw;
+    raw[QStringLiteral("id")] = QStringLiteral("s1");
+    raw[QStringLiteral("mode")] = QStringLiteral("turbo");
+    QCOMPARE(Session::fromJson(raw).mode, QStringLiteral("agent"));
+    raw[QStringLiteral("mode")] = QStringLiteral("debug");
+    QCOMPARE(Session::fromJson(raw).mode, QStringLiteral("debug"));
+  }
+
   void titleComesFromFirstUserMessage()
   {
     QTemporaryDir dir;

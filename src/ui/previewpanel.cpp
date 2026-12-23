@@ -281,7 +281,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   title->setPalette(titlePalette);
   headLayout->addWidget(title, 1);
   auto *external = new IconButton(QStringLiteral("external"), 12, head);
-  external->setFixedSize(22, 22);
+  external->setFixedSize(24, 24);
   external->setToolTip(QStringLiteral("Open the current target in the default browser"));
   connect(external, &QAbstractButton::clicked, this, [this] {
     if (tabs_.isEmpty()) return;
@@ -293,7 +293,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   });
   headLayout->addWidget(external);
   auto *close = new IconButton(QStringLiteral("close"), 12, head);
-  close->setFixedSize(22, 22);
+  close->setFixedSize(24, 24);
   close->setToolTip(QStringLiteral("Close preview"));
   connect(close, &QAbstractButton::clicked, this, &PreviewPanel::closeRequested);
   headLayout->addWidget(close);
@@ -309,7 +309,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   tabBar_->setExpanding(false);
   tabBar_->setTabsClosable(true);
   tabBar_->setMovable(true);
-  tabBar_->setFont(uiFont(10.5));
+  tabBar_->setFont(uiFont(11));
   QPalette tabPalette = tabBar_->palette();
   tabPalette.setColor(QPalette::Window, theme().bgLayout);
   tabPalette.setColor(QPalette::Base, theme().bgSubtle);
@@ -324,7 +324,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   });
   tabRowLayout->addWidget(tabBar_, 1);
   auto *newTab = new IconButton(QStringLiteral("plus"), 12, tabRow);
-  newTab->setFixedSize(22, 22);
+  newTab->setFixedSize(24, 24);
   newTab->setToolTip(QStringLiteral("New preview tab"));
   connect(newTab, &QAbstractButton::clicked, this, [this] { addTab(); });
   tabRowLayout->addWidget(newTab);
@@ -336,17 +336,17 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   barLayout->setContentsMargins(6, 4, 6, 6);
   barLayout->setSpacing(3);
   back_ = new IconButton(QStringLiteral("arrow-left"), 12, bar);
-  back_->setFixedSize(22, 22);
+  back_->setFixedSize(24, 24);
   back_->setToolTip(QStringLiteral("Back"));
   connect(back_, &QAbstractButton::clicked, this, &PreviewPanel::goBack);
   barLayout->addWidget(back_);
   forward_ = new IconButton(QStringLiteral("arrow-right"), 12, bar);
-  forward_->setFixedSize(22, 22);
+  forward_->setFixedSize(24, 24);
   forward_->setToolTip(QStringLiteral("Forward"));
   connect(forward_, &QAbstractButton::clicked, this, &PreviewPanel::goForward);
   barLayout->addWidget(forward_);
   auto *reload = new IconButton(QStringLiteral("refresh"), 12, bar);
-  reload->setFixedSize(22, 22);
+  reload->setFixedSize(24, 24);
   reload->setToolTip(QStringLiteral("Reload"));
   connect(reload, &QAbstractButton::clicked, this, [this] {
     if (!tabs_.isEmpty()) renderTarget(tabs_[activeTab_].target);
@@ -718,7 +718,7 @@ void PreviewPanel::showEmpty()
 
 void PreviewPanel::showText(const QString &text, bool mono)
 {
-  textView_->setFont(mono ? codeFont(11) : uiFont(11.5));
+  textView_->setFont(mono ? codeFont(11) : uiFont(12));
   textView_->setPlainText(text);
   body_->setCurrentWidget(textView_);
 }
