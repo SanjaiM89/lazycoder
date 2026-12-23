@@ -209,6 +209,22 @@ install(TARGETS lazycoder RUNTIME DESTINATION bin)
 if(LAZYCODER_BUILD_CLI)
   install(TARGETS lazycoder-cli RUNTIME DESTINATION bin)
 endif()
+# LangChain engine: the JSON-RPC wrapper plus an optional bundled Python
+# runtime. Prepare it with scripts/prepare-langchain-runtime.py and point
+# LAZYCODER_LANGCHAIN_RUNTIME_DIR at the result to ship Python + packages.
+install(FILES scripts/langchain_wrapper.py scripts/langchain-requirements.txt
+              scripts/langchain-runtime.json
+        DESTINATION share/lazycoder)
+set(LAZYCODER_LANGCHAIN_RUNTIME_DIR "" CACHE PATH
+    "Prepared LangChain Python runtime to bundle (scripts/prepare-langchain-runtime.py)")
+if(LAZYCODER_LANGCHAIN_RUNTIME_DIR AND IS_DIRECTORY "${LAZYCODER_LANGCHAIN_RUNTIME_DIR}")
+  install(DIRECTORY "${LAZYCODER_LANGCHAIN_RUNTIME_DIR}/"
+          DESTINATION share/lazycoder/langchain-runtime
+          USE_SOURCE_PERMISSIONS)
+  message(STATUS "BUNDLE LangChain runtime: ${LAZYCODER_LANGCHAIN_RUNTIME_DIR}")
+else()
+  message(STATUS "BUNDLE-MISSING LangChain runtime (system Python will be used)")
+endif()
 install(FILES resources/app.png DESTINATION share/icons/hicolor/512x512/apps RENAME lazycoder.png)
 install(FILES resources/app-icon.svg DESTINATION share/icons/hicolor/scalable/apps RENAME lazycoder.svg)
 install(FILES packaging/lazycoder.desktop DESTINATION share/applications)
