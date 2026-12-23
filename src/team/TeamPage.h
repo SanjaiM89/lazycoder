@@ -3,7 +3,6 @@
 #include <QSet>
 #include <QVector>
 #include <QWidget>
-#include <QTableWidget>
 #include "TeamWidgets.h"
 #include "RoleWidgets.h"
 
@@ -54,7 +53,7 @@ private:
     QLabel* boardTitle_ = nullptr;
     QLabel* masterPrompt_ = nullptr;
     QLabel* progress_ = nullptr;
-    QTableWidget* resultsTable_ = nullptr;
+    QLabel* pmChip_ = nullptr;
     QLabel* bannerText_ = nullptr;
     QLabel* detailTitle_ = nullptr;
     QLabel* detailMeta_ = nullptr;

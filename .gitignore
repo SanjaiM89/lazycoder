@@ -9,3 +9,5 @@
 /build-dbg/
 /CMakeFiles/
 /.lazycoder/
+/langchain-runtime/
+__pycache__/

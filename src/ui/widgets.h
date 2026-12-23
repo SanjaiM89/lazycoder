@@ -252,6 +252,8 @@ private:
 
 class ToastHost : public QWidget {
   Q_OBJECT
+signals:
+  void toastClicked(const QString &message);
 public:
   explicit ToastHost(QWidget *parent = nullptr);
   void showToast(const QString &message, ToastKind kind = ToastKind::Info, int timeoutMs = 3600,
@@ -262,6 +264,7 @@ public:
 private:
   class Toast;
   int margin_ = 16;
+  QSet<QString> activeToasts_;
 };
 
 // Slim themed scrollbar (8px, rounded handle) used by every scroll area.
