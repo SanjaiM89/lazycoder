@@ -85,7 +85,7 @@ public:
 
   QSize sizeHint() const override
   {
-    const QFontMetrics fm(uiFont(10.5));
+    const QFontMetrics fm(uiFont(11));
     const int dirtyW = dirty_ ? 11 : 0;
     const int wanted = 8 + dirtyW + fm.horizontalAdvance(label_) + 6 + kCloseSize + 6;
     return QSize(qBound(72, wanted, 200), 28);
@@ -121,7 +121,7 @@ protected:
       x += 11;
     }
     const int closeX = width() - 6 - kCloseSize;
-    const QFont font = uiFont(10.5);
+    const QFont font = uiFont(11);
     painter.setFont(font);
     painter.setPen(active_ ? t.textPrimary : t.textTertiary);
     const QString shown = QFontMetrics(font).elidedText(
@@ -199,7 +199,7 @@ public:
     };
     for (const Action &action : actions) {
       auto *button = new IconButton(action.icon, 11, this);
-      button->setFixedSize(22, 22);
+      button->setFixedSize(24, 24);
       button->setRadius(6);
       button->setTone(action.danger ? Tone::Danger : Tone::Muted);
       button->setToolTip(action.tip);
@@ -260,7 +260,7 @@ protected:
 
     // State pill tinted by status: green running, amber created/paused,
     // neutral stopped.
-    const QFont pillFont = uiFont(8.5, QFont::DemiBold);
+    const QFont pillFont = uiFont(10, QFont::DemiBold);
     const QString state = container_.state.toUpper();
     const int pillWidth = QFontMetrics(pillFont).horizontalAdvance(state) + 12;
     const QRectF pill(width() - actionsWidth - pillWidth - 8, 10, pillWidth, 15);
@@ -331,10 +331,10 @@ protected:
     painter.setPen(t.textPrimary);
     painter.drawText(QRectF(28, 4, width() - 36, 16), Qt::AlignVCenter | Qt::AlignLeft,
                      QFontMetrics(uiFont(11)).elidedText(volume_.name, Qt::ElideMiddle, width() - 36));
-    painter.setFont(uiFont(9));
+    painter.setFont(uiFont(10));
     painter.setPen(t.textMuted);
     painter.drawText(QRectF(28, 20, width() - 36, 13), Qt::AlignVCenter | Qt::AlignLeft,
-                     QFontMetrics(uiFont(9)).elidedText(volume_.driver + QStringLiteral(" · ") + volume_.mountpoint,
+                     QFontMetrics(uiFont(10)).elidedText(volume_.driver + QStringLiteral(" · ") + volume_.mountpoint,
                                                        Qt::ElideMiddle, width() - 36));
   }
 
@@ -411,8 +411,8 @@ ContextPanel::ContextPanel(QWidget *parent) : QWidget(parent)
   }
   auto *footLayout = new QHBoxLayout(foot);
   footLayout->setContentsMargins(10, 0, 10, 0);
-  footerLeft_ = makeLabel(QStringLiteral("Ln 1, Col 1"), theme().textTertiary, uiFont(9.5));
-  footerRight_ = makeLabel(QString(), theme().textTertiary, uiFont(9.5));
+  footerLeft_ = makeLabel(QStringLiteral("Ln 1, Col 1"), theme().textTertiary, uiFont(10));
+  footerRight_ = makeLabel(QString(), theme().textTertiary, uiFont(10));
   footLayout->addWidget(footerLeft_);
   footLayout->addStretch(1);
   footLayout->addWidget(footerRight_);
@@ -741,7 +741,7 @@ void ContextPanel::buildDiffBody(Tab &tab)
       auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
       note->setForeground(t.textTertiary);
       note->setBackground(t.bgSubtle);
-      note->setFont(uiFont(10.5));
+      note->setFont(uiFont(11));
       table->setItem(r, 0, note);
       table->setSpan(r, 0, 1, 2);
       table->setRowHeight(r, 26);
@@ -879,7 +879,7 @@ void ContextPanel::buildDiffBody(Tab &tab)
     auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
     note->setForeground(t.textTertiary);
     note->setBackground(gapBg);
-    note->setFont(uiFont(10.5));
+    note->setFont(uiFont(11));
     table->setItem(r, 0, note);
     table->setSpan(r, 0, 1, 4);
     table->setRowHeight(r, 26);
@@ -920,7 +920,7 @@ void ContextPanel::buildDockerBody(Tab &tab)
   auto *logsLayout = new QVBoxLayout(logsHost_);
   logsLayout->setContentsMargins(0, 8, 0, 0);
   logsLayout->setSpacing(4);
-  logsTitle_ = makeLabel(QStringLiteral("Logs"), theme().textTertiary, uiFont(9.5, QFont::DemiBold));
+  logsTitle_ = makeLabel(QStringLiteral("Logs"), theme().textTertiary, uiFont(10, QFont::DemiBold));
   logsView_ = new QPlainTextEdit(logsHost_);
   logsView_->setReadOnly(true);
   logsView_->setFont(codeFont(10));
@@ -1154,7 +1154,7 @@ void ContextPanel::closeForPath(const QString &filePath)
 
 QLabel *ContextPanel::addSectionTitle(const QString &text)
 {
-  auto *label = makeLabel(text.toUpper(), theme().textTertiary, uiFont(9.5, QFont::DemiBold));
+  auto *label = makeLabel(text.toUpper(), theme().textTertiary, uiFont(10, QFont::DemiBold));
   label->setContentsMargins(4, 10, 0, 3);
   body_->insertWidget(body_->count() - 1, label);
   return label;

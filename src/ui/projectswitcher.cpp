@@ -58,7 +58,7 @@ public:
                       QFontMetrics(painter->font()).elidedText(title, Qt::ElideRight,
                                                               int(textRect.width())));
     const QRectF pathRect(row.left() + 34, row.top() + 24, row.width() - 50, 15);
-    painter->setFont(uiFont(9.5));
+    painter->setFont(uiFont(10));
     painter->setPen(t.textMuted);
     painter->drawText(pathRect, Qt::AlignVCenter | Qt::AlignLeft,
                       QFontMetrics(painter->font()).elidedText(path, Qt::ElideMiddle,
@@ -100,7 +100,7 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
   search_ = new QLineEdit(this);
   search_->setPlaceholderText(QStringLiteral("Search workspaces…"));
   search_->setClearButtonEnabled(true);
-  search_->setFont(uiFont(11.5));
+  search_->setFont(uiFont(12));
   search_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 12, theme().textMuted,
                                      devicePixelRatioF())),
                      QLineEdit::LeadingPosition);
@@ -114,7 +114,7 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
 
   list_ = new QListWidget(this);
   list_->setFrameShape(QFrame::NoFrame);
-  list_->setFont(uiFont(11.5));
+  list_->setFont(uiFont(12));
   list_->setMouseTracking(true);
   list_->setItemDelegate(new WorkspaceItemDelegate(list_));
   list_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
@@ -135,7 +135,7 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
 
   noResults_ = new QLabel(QStringLiteral("No matching workspaces"), this);
   noResults_->setAlignment(Qt::AlignCenter);
-  noResults_->setFont(uiFont(10.5));
+  noResults_->setFont(uiFont(11));
   {
     QPalette palette = noResults_->palette();
     palette.setColor(QPalette::WindowText, theme().textMuted);

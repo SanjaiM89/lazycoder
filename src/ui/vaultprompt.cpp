@@ -110,18 +110,18 @@ VaultPromptPopup::VaultPromptPopup(bool create, bool mandatory, const QString &t
   passwordEdit_ = new QLineEdit(this);
   passwordEdit_->setEchoMode(QLineEdit::Password);
   passwordEdit_->setPlaceholderText(passwordPlaceholder);
-  passwordEdit_->setFont(uiFont(12.5));
+  passwordEdit_->setFont(uiFont(13));
   layout->addWidget(passwordEdit_);
   passwordEdit_->setVisible(!verifying);
   confirmEdit_ = new QLineEdit(this);
   confirmEdit_->setEchoMode(QLineEdit::Password);
   confirmEdit_->setPlaceholderText(QStringLiteral("Confirm master password"));
-  confirmEdit_->setFont(uiFont(12.5));
+  confirmEdit_->setFont(uiFont(13));
   layout->addWidget(confirmEdit_);
   confirmEdit_->setVisible(create_ && !verifying);
   errorLabel_ = new QLabel(this);
   errorLabel_->setAutoFillBackground(false);
-  errorLabel_->setFont(uiFont(10.5));
+  errorLabel_->setFont(uiFont(11));
   errorLabel_->setWordWrap(true);
   errorLabel_->hide();
   {
@@ -159,7 +159,7 @@ VaultPromptPopup::VaultPromptPopup(bool create, bool mandatory, const QString &t
     auto *openSignIn = new QPushButton(QStringLiteral("Open sign-in page"), this);
     openSignIn->setFlat(true);
     openSignIn->setCursor(Qt::PointingHandCursor);
-    openSignIn->setFont(uiFont(10.5));
+    openSignIn->setFont(uiFont(11));
     layout->addWidget(openSignIn, 0, Qt::AlignLeft);
     connect(openSignIn, &QPushButton::clicked, this, [this] { emit verifyRetryRequested(); });
   }
@@ -168,7 +168,7 @@ VaultPromptPopup::VaultPromptPopup(bool create, bool mandatory, const QString &t
     auto *forgot = new QPushButton(QStringLiteral("Forgot your master password?"), this);
     forgot->setFlat(true);
     forgot->setCursor(Qt::PointingHandCursor);
-    forgot->setFont(uiFont(10.5));
+    forgot->setFont(uiFont(11));
     layout->addWidget(forgot, 0, Qt::AlignLeft);
     connect(forgot, &QPushButton::clicked, this, [this] { emit forgotRequested(); });
   }

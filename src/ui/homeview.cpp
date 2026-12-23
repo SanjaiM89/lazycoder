@@ -162,7 +162,7 @@ static CardLayout measureCard(int width, const QString &title, const QString &su
 
   CardLayout layout;
   layout.titleY = kTop + kIcon + kGap;
-  const QFont titleFont = uiFont(11.5, QFont::DemiBold);
+  const QFont titleFont = uiFont(12, QFont::DemiBold);
   const QFont bodyFont = uiFont(10);
   layout.titleLineHeight = lineHeight(titleFont);
   layout.bodyLineHeight = lineHeight(bodyFont);
@@ -242,7 +242,7 @@ protected:
 
     const CardLayout layout = measureCard(width(), title_, subtitle_);
 
-    painter.setFont(uiFont(11.5, QFont::DemiBold));
+    painter.setFont(uiFont(12, QFont::DemiBold));
     painter.setPen(t.textPrimary);
     qreal titleY = layout.titleY;
     for (const QString &line : layout.titleLines) {
@@ -301,7 +301,7 @@ public:
   void setLabel(const QString &text)
   {
     label_ = text;
-    const QFontMetrics metrics(uiFont(10.5));
+    const QFontMetrics metrics(uiFont(11));
     setFixedWidth(qMin(280, metrics.horizontalAdvance(text) + 28));
     update();
   }
@@ -318,11 +318,11 @@ protected:
       painter.drawRoundedRect(rect(), 5, 5);
     }
     paintIcon(painter, icon_, QRectF(6, 7, 10, 10), t.textTertiary);
-    painter.setFont(uiFont(10.5));
+    painter.setFont(uiFont(11));
     painter.setPen(t.textTertiary);
     const QRectF textRect(21, 0, width() - 26, height());
     painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-                     QFontMetrics(uiFont(10.5)).elidedText(label_, Qt::ElideMiddle, int(textRect.width())));
+                     QFontMetrics(uiFont(11)).elidedText(label_, Qt::ElideMiddle, int(textRect.width())));
   }
 
 private:
@@ -365,7 +365,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
       QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"),
       inner_);
   hintLabel_->setAlignment(Qt::AlignCenter);
-  hintLabel_->setFont(uiFont(10.5));
+  hintLabel_->setFont(uiFont(11));
   QPalette hintPalette;
   hintPalette.setColor(QPalette::WindowText, theme().textMuted);
   hintLabel_->setPalette(hintPalette);

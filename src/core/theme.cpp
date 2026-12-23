@@ -618,6 +618,13 @@ Theme Theme::quantumLight()
   t.shadowSm = QColor(QStringLiteral("#18211a0a"));
   t.shadowMd = QColor(QStringLiteral("#18211a12"));
   t.shadowLg = QColor(QStringLiteral("#18211a20"));
+  t.violet = QColor(QStringLiteral("#6d3fe0"));
+  t.violetHover = QColor(QStringLiteral("#5b2fc9"));
+  t.violetFocus = QColor(QStringLiteral("#6d3fe0"));
+  t.violetSoft = QColor(109, 63, 224, 28);
+  t.violetFg = QColor(QStringLiteral("#ffffff"));
+  t.violetGradientStart = QColor(QStringLiteral("#8558ee"));
+  t.violetGradientEnd = QColor(QStringLiteral("#6d3fe0"));
   return t;
 }
 
@@ -751,6 +758,13 @@ Theme Theme::charcoalLight()
   t.glassRim = QColor(0, 0, 0, 70);
   // Subtle hover lift so hovered glass items aren't a solid white.
   t.hoverTint = QColor(QStringLiteral("#dcdcdc"));
+  t.violet = QColor(QStringLiteral("#6d3fe0"));
+  t.violetHover = QColor(QStringLiteral("#5b2fc9"));
+  t.violetFocus = QColor(QStringLiteral("#6d3fe0"));
+  t.violetSoft = QColor(109, 63, 224, 28);
+  t.violetFg = QColor(QStringLiteral("#ffffff"));
+  t.violetGradientStart = QColor(QStringLiteral("#8558ee"));
+  t.violetGradientEnd = QColor(QStringLiteral("#6d3fe0"));
   return t;
 }
 
@@ -886,7 +900,7 @@ Theme Theme::blueDark()
   t.primaryActive = QColor(QStringLiteral("#1f8ef5"));
   t.primarySoft = QColor(QStringLiteral("#153a63"));
   t.primarySofter = QColor(QStringLiteral("#102c4d"));
-  t.primaryFg = QColor(QStringLiteral("#f2f9ff"));
+  t.primaryFg = QColor(QStringLiteral("#06121f")); // dark label on the bright blue fill (6.5:1)
   t.accent = QColor(QStringLiteral("#5cc8ff"));
   t.danger = QColor(QStringLiteral("#ff6b6f"));
   t.dangerSoft = QColor(QStringLiteral("#3d1820"));
@@ -960,10 +974,121 @@ Theme Theme::blueLight()
   return t;
 }
 
+// macOS system appearance: Apple's system colours on the standard window /
+// control backgrounds (systemBlue accent, systemRed/Orange/Green statuses).
+// This is the HIG-native palette; the other themes remain the app's own.
+Theme Theme::macosLight()
+{
+  Theme t;
+  t.name = QStringLiteral("macos-light");
+  t.dark = false;
+  t.bgLayout = QColor(QStringLiteral("#ececec"));   // window background
+  t.bgContainer = QColor(QStringLiteral("#f5f5f5")); // sidebar material
+  t.bgBase = QColor(QStringLiteral("#ffffff"));
+  t.bgElevated = QColor(QStringLiteral("#ffffff"));
+  t.bgSubtle = QColor(QStringLiteral("#f2f2f7"));
+  t.bgMuted = QColor(QStringLiteral("#e8e8ed"));
+  t.bgInset = QColor(QStringLiteral("#f7f7fa"));
+  t.bgHover = QColor(0, 0, 0, 15);
+  t.bgActive = QColor(QStringLiteral("#e5e5ea"));
+  t.textPrimary = QColor(QStringLiteral("#000000"));
+  t.textSecondary = QColor(QStringLiteral("#6e6e73"));
+  t.textTertiary = QColor(QStringLiteral("#8e8e93"));
+  t.textMuted = QColor(QStringLiteral("#aeaeb2"));
+  t.textInverse = QColor(QStringLiteral("#ffffff"));
+  t.border = QColor(QStringLiteral("#d1d1d6"));
+  t.borderSecondary = QColor(QStringLiteral("#e5e5ea"));
+  t.borderTertiary = QColor(QStringLiteral("#f2f2f7"));
+  t.borderStrong = QColor(QStringLiteral("#c7c7cc"));
+  t.primary = QColor(QStringLiteral("#007aff")); // systemBlue
+  t.primaryHover = QColor(QStringLiteral("#0069d9"));
+  t.primaryActive = QColor(QStringLiteral("#0051a8"));
+  t.primarySoft = QColor(QStringLiteral("#e5f1ff"));
+  t.primarySofter = QColor(QStringLiteral("#f2f8ff"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#5856d6")); // systemIndigo
+  t.danger = QColor(QStringLiteral("#ff3b30"));  // systemRed
+  t.dangerSoft = QColor(QStringLiteral("#ffe8e6"));
+  t.warning = QColor(QStringLiteral("#ff9500")); // systemOrange
+  t.warningSoft = QColor(QStringLiteral("#fff1de"));
+  t.success = QColor(QStringLiteral("#34c759")); // systemGreen
+  t.successSoft = QColor(QStringLiteral("#e6f9ea"));
+  t.info = QColor(QStringLiteral("#5ac8fa"));     // systemTeal
+  t.infoSoft = QColor(QStringLiteral("#e8f7fe"));
+  t.codeBg = QColor(QStringLiteral("#f2f2f7"));
+  t.selection = QColor(QStringLiteral("#b3d7ff"));
+  t.scrollbar = QColor(QStringLiteral("#c7c7cc"));
+  t.heroTint = QColor(QStringLiteral("#f2f2f7"));
+  t.statusBg = QColor(QStringLiteral("#f5f5f5"));
+  t.fillSecondary = QColor(QStringLiteral("#d1d1d6"));
+  t.fillTertiary = QColor(QStringLiteral("#e5e5ea"));
+  t.shadowSm = QColor(QStringLiteral("#0000000a"));
+  t.shadowMd = QColor(QStringLiteral("#00000014"));
+  t.shadowLg = QColor(QStringLiteral("#00000026"));
+  t.focusRing = QColor(QStringLiteral("#007aff"));
+  t.hoverTint = QColor(QStringLiteral("#007aff"));
+  return t;
+}
+
+Theme Theme::macosDark()
+{
+  Theme t;
+  t.name = QStringLiteral("macos-dark");
+  t.dark = true;
+  t.bgLayout = QColor(QStringLiteral("#1e1e1e"));    // window background
+  t.bgContainer = QColor(QStringLiteral("#252525")); // sidebar material
+  t.bgBase = QColor(QStringLiteral("#2c2c2e"));
+  t.bgElevated = QColor(QStringLiteral("#3a3a3c"));
+  t.bgSubtle = QColor(QStringLiteral("#242426"));
+  t.bgMuted = QColor(QStringLiteral("#3a3a3c"));
+  t.bgInset = QColor(QStringLiteral("#1c1c1e"));
+  t.bgHover = QColor(255, 255, 255, 20);
+  t.bgActive = QColor(QStringLiteral("#48484a"));
+  t.textPrimary = QColor(QStringLiteral("#ffffff"));
+  t.textSecondary = QColor(QStringLiteral("#aeaeb2"));
+  t.textTertiary = QColor(QStringLiteral("#8e8e93"));
+  t.textMuted = QColor(QStringLiteral("#636366"));
+  t.textInverse = QColor(QStringLiteral("#000000"));
+  t.border = QColor(QStringLiteral("#38383a"));
+  t.borderSecondary = QColor(QStringLiteral("#2c2c2e"));
+  t.borderTertiary = QColor(QStringLiteral("#242426"));
+  t.borderStrong = QColor(QStringLiteral("#48484a"));
+  t.primary = QColor(QStringLiteral("#0a84ff")); // systemBlue (dark)
+  t.primaryHover = QColor(QStringLiteral("#409cff"));
+  t.primaryActive = QColor(QStringLiteral("#0060df"));
+  t.primarySoft = QColor(QStringLiteral("#1a3350"));
+  t.primarySofter = QColor(QStringLiteral("#12263c"));
+  t.primaryFg = QColor(QStringLiteral("#ffffff"));
+  t.accent = QColor(QStringLiteral("#5e5ce6")); // systemIndigo (dark)
+  t.danger = QColor(QStringLiteral("#ff453a"));  // systemRed (dark)
+  t.dangerSoft = QColor(QStringLiteral("#3b1f1e"));
+  t.warning = QColor(QStringLiteral("#ff9f0a")); // systemOrange (dark)
+  t.warningSoft = QColor(QStringLiteral("#3a2c14"));
+  t.success = QColor(QStringLiteral("#30d158")); // systemGreen (dark)
+  t.successSoft = QColor(QStringLiteral("#17301e"));
+  t.info = QColor(QStringLiteral("#64d2ff"));     // systemTeal (dark)
+  t.infoSoft = QColor(QStringLiteral("#14303a"));
+  t.codeBg = QColor(QStringLiteral("#1c1c1e"));
+  t.selection = QColor(QStringLiteral("#3f638b"));
+  t.scrollbar = QColor(QStringLiteral("#48484a"));
+  t.heroTint = QColor(QStringLiteral("#2c2c2e"));
+  t.statusBg = QColor(QStringLiteral("#252525"));
+  t.fillSecondary = QColor(QStringLiteral("#3a3a3c"));
+  t.fillTertiary = QColor(QStringLiteral("#48484a"));
+  t.shadowSm = QColor(QStringLiteral("#00000026"));
+  t.shadowMd = QColor(QStringLiteral("#00000040"));
+  t.shadowLg = QColor(QStringLiteral("#00000059"));
+  t.focusRing = QColor(QStringLiteral("#0a84ff"));
+  t.hoverTint = QColor(QStringLiteral("#0a84ff"));
+  return t;
+}
+
 Theme Theme::byName(const QString &name)
 {
   if (name == QStringLiteral("quantum-light") || name == QStringLiteral("light")) return quantumLight();
   if (name == QStringLiteral("quantum-dark") || name == QStringLiteral("dark")) return quantumDark();
+  if (name == QStringLiteral("macos-light")) return macosLight();
+  if (name == QStringLiteral("macos-dark")) return macosDark();
   if (name == QStringLiteral("acid-light")) return acidLight();
   if (name == QStringLiteral("acid-dark")) return acidDark();
   if (name == QStringLiteral("anderson-light")) return andersonLight();
@@ -998,6 +1123,7 @@ QStringList Theme::names()
 {
   return {QStringLiteral("system"), QStringLiteral("acid-dark"), QStringLiteral("acid-light"),
           QStringLiteral("quantum-dark"), QStringLiteral("quantum-light"),
+          QStringLiteral("macos-dark"), QStringLiteral("macos-light"),
           QStringLiteral("anderson-dark"), QStringLiteral("anderson-light"),
           QStringLiteral("blue-dark"), QStringLiteral("blue-light"),
           QStringLiteral("forest-dark"), QStringLiteral("forest-light"),
@@ -1048,9 +1174,28 @@ static QString pickFamily(const QStringList &candidates)
 static QString sansFamily()
 {
   static const QString family = [] {
-    const QString picked = pickFamily({QStringLiteral("Inter"), QStringLiteral("SF Pro Text"),
-                                       QStringLiteral("Segoe UI"), QStringLiteral("Ubuntu"),
-                                       QStringLiteral("Cantarell"), QStringLiteral("Noto Sans")});
+    // HIG: use the system font. Apple platforms resolve to San Francisco
+    // (the .AppleSystemUIFont alias also handles Text/Display optical sizing);
+    // Windows prefers Segoe UI Variable. Other platforms keep the Inter-first
+    // stack of the original design.
+#if defined(Q_OS_MACOS)
+    const QStringList stack = {QStringLiteral(".AppleSystemUIFont"),
+                               QStringLiteral("SF Pro Text"),
+                               QStringLiteral("SF Pro Display"),
+                               QStringLiteral("Helvetica Neue"),
+                               QStringLiteral("Inter"),
+                               QStringLiteral("Noto Sans")};
+#elif defined(Q_OS_WIN)
+    const QStringList stack = {QStringLiteral("Segoe UI Variable Text"),
+                               QStringLiteral("Segoe UI"),
+                               QStringLiteral("Inter"),
+                               QStringLiteral("Noto Sans")};
+#else
+    const QStringList stack = {QStringLiteral("Inter"), QStringLiteral("SF Pro Text"),
+                               QStringLiteral("Segoe UI"), QStringLiteral("Ubuntu"),
+                               QStringLiteral("Cantarell"), QStringLiteral("Noto Sans")};
+#endif
+    const QString picked = pickFamily(stack);
     return picked.isEmpty() ? QStringLiteral("Sans Serif") : picked;
   }();
   return family;

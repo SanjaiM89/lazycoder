@@ -40,6 +40,28 @@ private slots:
     QVERIFY(filled.tools > 0);
   }
 
+  void debugModeGetsItsOwnInstructionPrompt()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    AgentLoop loop(&store, &settings);
+
+    const QString agentId = store.create(QStringLiteral("Agent"), dir.path(),
+                                        QStringLiteral("agent")).id;
+    const QString debugId = store.create(QStringLiteral("Debug"), dir.path(),
+                                         QStringLiteral("debug")).id;
+    const AgentLoop::ContextBreakdown agent =
+        loop.contextBreakdown(*store.find(agentId));
+    const AgentLoop::ContextBreakdown debug =
+        loop.contextBreakdown(*store.find(debugId));
+    // Debug mode keeps the agent capabilities and adds the evidence-first
+    // Debug instruction to the system prompt.
+    QVERIFY(debug.tools == agent.tools);
+    QVERIFY(debug.system > agent.system);
+  }
+
   void memoryIndexInjectedIntoSystemPrompt()
   {
     QTemporaryDir dir;
