@@ -50,7 +50,7 @@ private slots:
              QStringLiteral("opencode/subq-savant-1.4-free"));
     QCOMPARE(engineFor(QStringLiteral("gemini-3-pro")).engine, QStringLiteral("antigravity"));
     QCOMPARE(engineFor(QStringLiteral("claude-sonnet-4-5")).engine, QStringLiteral("claude"));
-    QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).engine, QStringLiteral("local"));
+    QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).engine, QStringLiteral("langchain"));
     QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).model, QStringLiteral("my-endpoint-model"));
   }
 

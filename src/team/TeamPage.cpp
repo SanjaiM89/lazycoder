@@ -343,10 +343,6 @@ QWidget* TeamPage::buildBoard() {
     d->addWidget(close);
     detail_->hide();
     body->addWidget(detail_);
-    resultsTable_ = new QTableWidget(0, 4);
-    resultsTable_->setHorizontalHeaderLabels({QStringLiteral("Task"), QStringLiteral("Assignee"), QStringLiteral("Status"), QStringLiteral("Attempts")});
-    resultsTable_->setMaximumHeight(160);
-    v->addWidget(resultsTable_);
     v->addLayout(body, 1);
 
     QObject::connect(close, &QPushButton::clicked, this, [this] { detail_->hide(); });
@@ -374,14 +370,18 @@ QWidget* TeamPage::buildBoard() {
     boardPrompt_->setPlaceholderText(
         QStringLiteral("Tell the Project Manager what to do..."));
     auto* sendPrompt = makeButton(QStringLiteral("Send to PM"), true);
+    pmChip_ = makeLabel(QStringLiteral("PM is thinking..."));
+    pmChip_->hide();
     auto* promptRow = new QHBoxLayout;
     promptRow->addWidget(boardPrompt_, 1);
     promptRow->addWidget(sendPrompt);
+    promptRow->addWidget(pmChip_);
     v->addLayout(promptRow);
     const auto sendBoardPrompt = [this] {
         if (!runner_ || boardPrompt_->text().trimmed().isEmpty()) return;
         runner_->submitProjectPrompt(boardPrompt_->text());
         boardPrompt_->clear();
+        if (pmChip_) pmChip_->show();
     };
     QObject::connect(sendPrompt, &QPushButton::clicked, this, sendBoardPrompt);
     QObject::connect(boardPrompt_, &QLineEdit::returnPressed, this, sendBoardPrompt);
@@ -693,7 +693,10 @@ void TeamPage::refreshComposerForRole(const Role& role) {
     const lazycoder::ModelPickerData snapshot = catalog_ ? catalog_->snapshot() : lazycoder::ModelPickerData{};
     const TeamRoleEngine engine = resolveTeamRoleEngine(role, snapshot);
     composer_->setEngineState(engine.engine,
-                              engine.engine == QStringLiteral("local") ? engine.model : QString(), {},
+                              engine.engine == QStringLiteral("local")
+                                      || engine.engine == QStringLiteral("langchain")
+                                  ? engine.model
+                                  : QString(), {},
                               engine.engine == QStringLiteral("claude") ? engine.model : QString(),
                               engine.engine == QStringLiteral("opencode") ? engine.model : QString(),
                               engine.engine == QStringLiteral("antigravity") ? engine.model : QString(), false,
@@ -725,9 +728,10 @@ void TeamPage::refresh() {
         const QVector<Role> allRoles = runner_ ? runner_->roles() : roles_;
         for (const Role& role : allRoles) {
             const QString activity = runner_ ? runner_->roleActivity(role.id) : QStringLiteral("Idle");
+            QString modelText = role.modelLabel.isEmpty() ? role.modelId : role.modelLabel;
+            if (role.id == QStringLiteral("pm") && modelText.isEmpty()) modelText = QStringLiteral("No model");
             auto* chip = makeButton(QStringLiteral("%1\n%2 · %3")
-                                        .arg(role.name,
-                                             role.modelLabel.isEmpty() ? role.modelId : role.modelLabel, activity));
+                                        .arg(role.name, modelText, activity));
             chip->setObjectName(QStringLiteral("roleChip"));
             chip->setToolTip(QStringLiteral("Open %1 chat").arg(role.name));
             rolesStrip_->addWidget(chip, 1);
@@ -783,15 +787,7 @@ void TeamPage::refresh() {
         columnTitles_[c]->setText(QStringLiteral("%1  %2").arg(names[c]).arg(counts[c]));
     }
 
-    if (resultsTable_) {
-        resultsTable_->setRowCount(tickets.size());
-        for (int i=0;i<tickets.size();++i) {
-            resultsTable_->setItem(i,0,new QTableWidgetItem(tickets.at(i).id));
-            resultsTable_->setItem(i,1,new QTableWidgetItem(tickets.at(i).roleId));
-            resultsTable_->setItem(i,2,new QTableWidgetItem(QString::number(static_cast<int>(tickets.at(i).status))));
-            resultsTable_->setItem(i,3,new QTableWidgetItem(QString::number(tickets.at(i).attempts)));
-        }
-    }
+    if (pmChip_ && runner_) pmChip_->setVisible(runner_->roleRunning(QStringLiteral("pm")));
     if (progress_)
         progress_->setText(runner_->planning() && tickets.isEmpty()
                                ? QStringLiteral("Planning…")

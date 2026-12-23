@@ -208,6 +208,10 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     // trail behind it; code always goes at the end of the document.
     cursor.movePosition(QTextCursor::End);
     QTextBlockFormat head = blockFormat(8, 0, 14);
+    // Qt paints a block background only over the glyph box, so any line
+    // height above 100% leaves dark gaps between per-line code blocks and
+    // the fence reads as separate striped rows instead of one block.
+    head.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
     head.setRightMargin(14);
     head.setBackground(theme_.codeBg);
     const qreal contentWidth = document->textWidth() > 40 ? qMax<qreal>(140, document->textWidth() - 34) : 600;
@@ -237,16 +241,19 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     code.setFont(codeFont(12));
     code.setForeground(theme_.textSecondary);
     for (int line = 0; line < body.size(); ++line) {
-      QTextBlockFormat format = blockFormat(line == 0 ? 4 : 0, line == body.size() - 1 ? 8 : 0, 14);
+      // No top margin on the first line: the gap would show the document
+      // background as a dark rule between header and body bands.
+      QTextBlockFormat format = blockFormat(0, line == body.size() - 1 ? 8 : 0, 14);
       format.setRightMargin(14);
       format.setBackground(theme_.codeBg);
-      format.setLineHeight(160, QTextBlockFormat::ProportionalHeight);
+      format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
       startBlock(format);
       cursor.setCharFormat(code);
       cursor.insertText(body[line].isEmpty() ? QStringLiteral(" ") : body[line]);
     }
     if (body.isEmpty()) {
-      QTextBlockFormat format = blockFormat(4, 8, 14);
+      QTextBlockFormat format = blockFormat(0, 8, 14);
+      format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
       format.setRightMargin(14);
       format.setBackground(theme_.codeBg);
       startBlock(format);
