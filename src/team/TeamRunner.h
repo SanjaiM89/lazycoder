@@ -93,6 +93,8 @@ public:
     // Board prompt bar: route to the matching ticket's owner, or queue a
     // new ticket for the best-matching junior and start it when running.
     void submitProjectPrompt(const QString& text);
+    void submitPmMessage(const QString& text);
+    void handlePmEvent(const QString& type, const QString& details, const QString& affected);
 
     // Role chat: status questions are answered from board state in code;
     // instructions matching another role's ticket are handed to that role
@@ -172,6 +174,7 @@ private:
     std::function<lazycoder::ToolResult(const QString&, const QJsonObject&)> previewHandler_;
 
     QHash<QString, RoleAgent> agents_;
+    QHash<QString, QDateTime> pmEventLastRun_;
     QStringList roleOrder_;
     QVector<TeamProject> projects_;
     TeamProject project_;
