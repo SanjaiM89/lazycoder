@@ -86,10 +86,16 @@ public:
   QString claudeModel;
   QString opencodeModel;
   QString antigravityModel;
+  // LazyHarness
+  QString langchainProvider;
+  QString langchainModel;
+  QString langchainBaseUrl;
+  double langchainTemperature = 0.7;
+  int langchainMaxTokens = 4096;
   // True once the user has explicitly picked a model/engine. Until then
-  // the default house model (LazyCoder Muse Ember 1.1) applies — see
-  // applyDefaultHouseModel(). Legacy settings without the flag are
-  // detected via their non-default engine/model fields.
+  // the default engine (LazyHarness) applies — see applyDefaultHouseModel().
+  // Legacy settings without the flag are detected via their non-default
+  // engine/model fields.
   bool modelChosen = false;
   void applyDefaultHouseModel();
   // Version of the Terms & Privacy the user last accepted (installer /
@@ -98,6 +104,7 @@ public:
   // Engine credentials live in secrets.json beside apiKey (never settings.json).
   QString claudeApiKey;
   QString opencodeApiKey;
+  QString langchainApiKey;
   QString sendKey = QStringLiteral("enter");
 
   // Permissions

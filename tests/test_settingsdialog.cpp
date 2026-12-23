@@ -63,6 +63,24 @@ private slots:
     QCOMPARE(settings.uiScale, 80);
   }
 
+  void langchainEngineSurvivesSanitize()
+  {
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("langchain");
+    settings.langchainProvider = QStringLiteral("openai-compatible");
+    settings.langchainModel = QStringLiteral("gpt-4o-mini");
+    settings.langchainTemperature = 5.0;
+    settings.langchainMaxTokens = 1;
+    settings.sanitize();
+    QCOMPARE(settings.agentEngine, QStringLiteral("langchain"));
+    QCOMPARE(settings.langchainTemperature, 2.0);
+    QCOMPARE(settings.langchainMaxTokens, 128);
+
+    settings.agentEngine = QStringLiteral("not-an-engine");
+    settings.sanitize();
+    QCOMPARE(settings.agentEngine, QStringLiteral("local"));
+  }
+
   void automaticUiScaleFitsTheScreen()
   {
     // Logical pixels already include the system scale: the extra zoom only
@@ -94,11 +112,11 @@ private slots:
 
   void defaultHouseModelOnlyForNeverChosen()
   {
-    // Never picked anything: default to LazyCoder Muse Ember 1.1.
+    // Never picked anything: default to the LangChain engine.
     AppSettings fresh;
     fresh.applyDefaultHouseModel();
-    QCOMPARE(fresh.agentEngine, QStringLiteral("opencode"));
-    QCOMPARE(fresh.opencodeModel, QStringLiteral("opencode/muse-ember-1.1-free"));
+    QCOMPARE(fresh.agentEngine, QStringLiteral("langchain"));
+    QCOMPARE(fresh.langchainProvider, QStringLiteral("openai-compatible"));
     QVERIFY(fresh.modelChosen);
 
     // Legacy settings with a previous selection are preserved as-is.
@@ -113,7 +131,8 @@ private slots:
     AppSettings endpoint;
     endpoint.model = QStringLiteral("my-endpoint-model");
     endpoint.applyDefaultHouseModel();
-    QCOMPARE(endpoint.agentEngine, QStringLiteral("local"));
+    QCOMPARE(endpoint.agentEngine, QStringLiteral("langchain"));
+    QCOMPARE(endpoint.langchainModel, QStringLiteral("my-endpoint-model"));
     QCOMPARE(endpoint.model, QStringLiteral("my-endpoint-model"));
 
     // An explicit house-model choice (SubQ) is never overridden.

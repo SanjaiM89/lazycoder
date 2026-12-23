@@ -199,7 +199,10 @@ public:
     const QString suffix = incremental ? text.mid(text_.size()) : QString();
     text_ = text;
     renderedWidth_ = viewport()->width();
-    if (incremental && appendSuffix(suffix)) {
+    // Plain appends cannot format a fenced code block (header, background,
+    // per-line blocks), so once a fence appears the stream renders in full
+    // until it settles instead of snapping into shape only at finalize.
+    if (incremental && !hasFence_ && !containsFenceLine(suffix) && appendSuffix(suffix)) {
       syncHeight();
       return;
     }
@@ -327,8 +330,20 @@ private:
     cachedKey_ = 0;
   }
 
+  static bool containsFenceLine(const QString &text)
+  {
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+      const QString trimmed = line.trimmed();
+      if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~")))
+        return true;
+    }
+    return false;
+  }
+
   void renderMarkdown()
   {
+    hasFence_ = containsFenceLine(text_);
     const int w = qMax(80, viewport()->width());
     const bool cacheable = text_.size() > 512;
     quint64 key = 0;
@@ -384,6 +399,7 @@ private:
     if (height != minimumHeight()) setFixedHeight(height);
   }
   QString text_;
+  bool hasFence_ = false;
   int renderedWidth_ = 0;
   QTextDocument *cachedDoc_ = nullptr;
   quint64 cachedKey_ = 0;
