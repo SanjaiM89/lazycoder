@@ -34,7 +34,17 @@ QStringList kindsOf(const QVector<KeyEvent> &events)
 
 class TestCli : public QObject {
   Q_OBJECT
+private:
+  QTemporaryDir userData_;
+
 private slots:
+  void initTestCase()
+  {
+    // Keep every CliApp test off the real profile.
+    QVERIFY(userData_.isValid());
+    qputenv("LAZYCODER_USER_DATA", userData_.path().toUtf8());
+  }
+
   // ---------------------------------------------------------- option parsing
   void parsesDefaults()
   {
@@ -458,11 +468,12 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY2(app.init(&error), qPrintable(error));
-    // Fresh profile: never-chosen users land on the unlimited house model
-    // through the OpenCode engine, with the LazyCoder endpoint configured.
-    QCOMPARE(app.settings().agentEngine, QStringLiteral("opencode"));
-    QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/muse-ember-1.1-free"));
-    QCOMPARE(app.effectiveModelDisplay(), QStringLiteral("Muse Ember 1.1"));
+    // Fresh profile: defaults to the LangChain engine (OpenAI-compatible),
+    // with the LazyCoder endpoint configured.
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("langchain"));
+    QCOMPARE(app.settings().langchainProvider, QStringLiteral("openai-compatible"));
+    QCOMPARE(app.settings().langchainModel, QStringLiteral("gpt-4o-mini"));
+    QCOMPARE(app.effectiveModelDisplay(), QStringLiteral("gpt-4o-mini"));
     QCOMPARE(app.settings().baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
   }
 
@@ -630,7 +641,8 @@ private slots:
     QCOMPARE(app.settings().claudeModel, QStringLiteral("claude-opus-4-5"));
 
     app.selectProviderModel(QStringLiteral("local"), QStringLiteral("my-model"));
-    QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("langchain"));
+    QCOMPARE(app.settings().langchainModel, QStringLiteral("my-model"));
     QCOMPARE(app.settings().model, QStringLiteral("my-model"));
     QVERIFY(app.settings().recentModels.contains(QStringLiteral("my-model")));
 

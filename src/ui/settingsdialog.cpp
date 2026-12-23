@@ -1517,8 +1517,8 @@ QWidget *SettingsDialog::buildModelsPage()
     engineLayout->setVerticalSpacing(8);
     struct EngineCard { QString id; QString icon; QString title; QString desc; };
     const QVector<EngineCard> engineCards{
-        {QStringLiteral("local"), QStringLiteral("code"), QStringLiteral("Local"),
-         QStringLiteral("OpenAI-compatible endpoint with built-in tools")},
+        {QStringLiteral("langchain"), QStringLiteral("code"), QStringLiteral("LazyHarness"),
+         QStringLiteral("LazyHarness agent runtime with tools, memory, and multi-provider support")},
         {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent"),
          QStringLiteral("Claude Agent SDK with subagents and sandboxing")},
         {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode"),
@@ -1610,6 +1610,53 @@ QWidget *SettingsDialog::buildModelsPage()
     antigravityPath_->setPlaceholderText(QStringLiteral("~/.gemini/bin/agy"));
     styleField(antigravityPath_);
     extrasForm->addRow(fieldLabel(QStringLiteral("Antigravity CLI path")), antigravityPath_);
+
+    langchainProvider_ = new QComboBox(page);
+    langchainProvider_->addItems({QStringLiteral("openai-compatible"), QStringLiteral("openai"),
+                                  QStringLiteral("anthropic"), QStringLiteral("google")});
+    int providerIdx = langchainProvider_->findText(draft_.langchainProvider);
+    if (providerIdx >= 0) langchainProvider_->setCurrentIndex(providerIdx);
+    styleField(langchainProvider_);
+    extrasForm->addRow(fieldLabel(QStringLiteral("LazyHarness Provider")), langchainProvider_);
+
+    langchainModel_ = new QLineEdit(draft_.langchainModel, page);
+    langchainModel_->setPlaceholderText(QStringLiteral("gpt-4o-mini"));
+    langchainModel_->setFont(codeFont(12));
+    styleField(langchainModel_);
+    langchainModel_->setFont(codeFont(12));
+    extrasForm->addRow(fieldLabel(QStringLiteral("LazyHarness Model")), langchainModel_);
+
+    langchainMaxTokens_ = new QSpinBox(page);
+    langchainMaxTokens_->setRange(128, 128000);
+    langchainMaxTokens_->setSingleStep(1024);
+    langchainMaxTokens_->setValue(draft_.langchainMaxTokens);
+    styleField(langchainMaxTokens_);
+    extrasForm->addRow(fieldLabel(QStringLiteral("LazyHarness Max Tokens")), langchainMaxTokens_);
+
+    langchainTemperature_ = new QDoubleSpinBox(page);
+    langchainTemperature_->setRange(0.0, 2.0);
+    langchainTemperature_->setSingleStep(0.1);
+    langchainTemperature_->setDecimals(1);
+    langchainTemperature_->setValue(draft_.langchainTemperature);
+    styleField(langchainTemperature_);
+    extrasForm->addRow(fieldLabel(QStringLiteral("LazyHarness Temperature")), langchainTemperature_);
+
+    langchainBaseUrl_ = new QLineEdit(draft_.langchainBaseUrl, page);
+    langchainBaseUrl_->setPlaceholderText(QStringLiteral("https://api.openai.com/v1"));
+    langchainBaseUrl_->setFont(codeFont(12));
+    styleField(langchainBaseUrl_);
+    langchainBaseUrl_->setFont(codeFont(12));
+    extrasForm->addRow(fieldLabel(QStringLiteral("LazyHarness Base URL (optional)")), langchainBaseUrl_);
+
+    langchainKeyEdit_ = new QLineEdit(page);
+    langchainKeyEdit_->setEchoMode(QLineEdit::Password);
+    langchainKeyEdit_->setFont(codeFont(12));
+    langchainKeyEdit_->setPlaceholderText(draft_.langchainApiKey.isEmpty()
+                                        ? QStringLiteral("API key for provider")
+                                        : QStringLiteral("•••••••••••• (stored)"));
+    styleField(langchainKeyEdit_);
+    langchainKeyEdit_->setFont(codeFont(12));
+    extrasForm->addRow(fieldLabel(QStringLiteral("LazyHarness API key")), keyFieldRow(langchainKeyEdit_));
 
     cliCommand_ = new QLineEdit(draft_.cliEngineCommand, page);
     cliCommand_->setPlaceholderText(QStringLiteral("opencode run {prompt}"));
@@ -3140,6 +3187,11 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (claudePath_) settings->claudePath = claudePath_->text().trimmed();
   if (opencodePath_) settings->opencodePath = opencodePath_->text().trimmed();
   if (antigravityPath_) settings->antigravityPath = antigravityPath_->text().trimmed();
+  if (langchainProvider_) settings->langchainProvider = langchainProvider_->currentText();
+  if (langchainModel_) settings->langchainModel = langchainModel_->text().trimmed();
+  if (langchainMaxTokens_) settings->langchainMaxTokens = langchainMaxTokens_->value();
+  if (langchainTemperature_) settings->langchainTemperature = langchainTemperature_->value();
+  if (langchainBaseUrl_) settings->langchainBaseUrl = langchainBaseUrl_->text().trimmed();
   {
     QJsonObject named = settings->namedSecrets;
     for (const QString &name : secretRemoved_) named.remove(name);
@@ -3153,6 +3205,9 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   }
   if (opencodeKeyEdit_ && !opencodeKeyEdit_->text().trimmed().isEmpty()) {
     settings->opencodeApiKey = opencodeKeyEdit_->text().trimmed();
+  }
+  if (langchainKeyEdit_ && !langchainKeyEdit_->text().trimmed().isEmpty()) {
+    settings->langchainApiKey = langchainKeyEdit_->text().trimmed();
   }
   if (acpHost_) settings->acpHost = acpHost_->isChecked();
   if (subagents_) settings->subagents = subagents_->isChecked();
