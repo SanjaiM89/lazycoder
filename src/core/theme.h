@@ -53,8 +53,24 @@ struct Theme {
   QColor info;
   QColor infoSoft;
 
+  // Composer violet accent (dark defaults; light themes override).
+  QColor violet = QColor(QStringLiteral("#9a73f8"));
+  QColor violetHover = QColor(QStringLiteral("#b197fb"));
+  QColor violetFocus = QColor(QStringLiteral("#a585f9"));
+  QColor violetSoft = QColor(154, 115, 248, 38);
+  QColor violetFg = QColor(QStringLiteral("#1c1c1c"));
+  QColor violetGradientStart = QColor(QStringLiteral("#b197fb"));
+  QColor violetGradientEnd = QColor(QStringLiteral("#9a73f8"));
+
+  // Mode identity colours (composer mode menu).
+  QColor modePlan = QColor(QStringLiteral("#f08a3c"));
+  QColor modeAsk = QColor(QStringLiteral("#2fc46b"));
+  QColor modeDebug = QColor(QStringLiteral("#ef4a4a"));
+
   QColor codeBg;
   QColor selection;
+  // Foreground on violet selection (always white per the composer design).
+  QColor selectionFg = QColor(QStringLiteral("#ffffff"));
   QColor scrollbar;
   QColor heroTint;
   QColor statusBg;
@@ -76,6 +92,8 @@ struct Theme {
   static Theme forestDark();
   static Theme blueLight();
   static Theme blueDark();
+  static Theme macosLight();
+  static Theme macosDark();
   static Theme andersonLight();
   static Theme andersonDark();
   static Theme quantumLight();
