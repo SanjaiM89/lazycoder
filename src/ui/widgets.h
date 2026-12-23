@@ -14,6 +14,8 @@
 
 #include <functional>
 
+class QFocusEvent;
+class QPainter;
 class QScreen;
 
 namespace lazycoder {
@@ -66,6 +68,14 @@ enum class ChipTone { Muted, Primary, Success, Warning, Danger, Info };
 
 void applyHoverWash(QWidget *widget, int radius);
 
+// HIG focus ring: a 2px accent outline drawn inside the control bounds, for
+// keyboard focus only. Shared by the custom-painted controls.
+void paintHIGFocusRing(QPainter &painter, const QRectF &bounds, qreal radius);
+
+// True when a focus event came from the keyboard (Tab/Backtab/shortcut)
+// rather than a mouse click, matching the HIG's focus-ring behaviour.
+bool isKeyboardFocusReason(Qt::FocusReason reason);
+
 // Small rounded tile with a centred icon - the modern replacement for the
 // bare 16px glyphs that made tool/reasoning rows read as a flat log.
 class IconChip : public QWidget {
@@ -107,6 +117,8 @@ protected:
   void paintEvent(QPaintEvent *event) override;
   void enterEvent(QEnterEvent *event) override;
   void leaveEvent(QEvent *event) override;
+  void focusInEvent(QFocusEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
 
 private:
   QString icon_;
@@ -116,6 +128,7 @@ private:
   Tone tone_ = Tone::Normal;
   bool active_ = false;
   bool hovered_ = false;
+  bool keyboardFocus_ = false; // HIG: show the focus ring for keyboard focus only
 };
 
 class PillButton : public QAbstractButton {
@@ -132,12 +145,15 @@ protected:
   void paintEvent(QPaintEvent *event) override;
   void enterEvent(QEnterEvent *event) override;
   void leaveEvent(QEvent *event) override;
+  void focusInEvent(QFocusEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
 
 private:
   QString text_;
   QString icon_;
   bool checkedLook_ = false;
   bool hovered_ = false;
+  bool keyboardFocus_ = false;
 };
 
 class Avatar : public QWidget {
@@ -224,6 +240,8 @@ protected:
   void mouseReleaseEvent(QMouseEvent *event) override;
   void leaveEvent(QEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
+  void focusInEvent(QFocusEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
 
 private:
@@ -242,6 +260,7 @@ private:
   int preview_ = -1;
   bool pressed_ = false;
   bool hovering_ = false;
+  bool keyboardFocus_ = false;
   QRectF thumbFrom_;
   QRectF thumbTo_;
   qreal thumbT_ = 1;

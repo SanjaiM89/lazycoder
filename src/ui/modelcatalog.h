@@ -30,6 +30,7 @@ public:
   void setProviderEfforts(const QHash<QString, QStringList> &efforts);
   void setEndpointEfforts(const QHash<QString, QStringList> &efforts);
   void setReasoningEffort(const QString &effort);
+  void setFavorites(const QStringList &favorites);
 
   void attach(ModelPicker *picker);
   void detach(ModelPicker *picker);

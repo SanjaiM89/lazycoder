@@ -143,8 +143,17 @@ public:
       x = globalPos.x() - w;
     if (flipY)
       y = globalPos.y() - h;
-    x = qBound(av.left(), x, qMax(av.left(), av.right() + 1 - w));
-    y = qBound(av.top(), y, qMax(av.top(), av.bottom() + 1 - h));
+    // Keep the menu on screen without ever detaching it from the anchor: only
+    // the edge away from the anchor may be clamped. (Clamping both edges, as
+    // qBound did, could shove the menu far above the control it belongs to.)
+    if (flipX)
+      x = qMax(av.left(), x);
+    else
+      x = qMin(x, qMax(av.left(), av.right() + 1 - w));
+    if (flipY)
+      y = qMax(av.top(), y);
+    else
+      y = qMin(y, qMax(av.top(), av.bottom() + 1 - h));
 
     // the animation grows out of the corner nearest the cursor
     origin_ = QPointF(flipX ? w : 0, flipY ? h : 0);
@@ -192,6 +201,19 @@ public:
     anim_->setStartValue(progress_);
     anim_->setEndValue(0.0);
     anim_->start();
+  }
+
+  // Keep the menu tied to the control it opened from: if that control or its
+  // window moves, resizes or hides while the menu is open, dismiss instead of
+  // leaving the menu floating at a stale position (native menus do the same).
+  void followAnchor(QWidget *anchor)
+  {
+    anchor_ = anchor;
+    if (!anchor_)
+      return;
+    anchor_->installEventFilter(this);
+    if (QWidget *win = anchor_->window())
+      win->installEventFilter(this);
   }
 
 signals:
@@ -429,6 +451,23 @@ protected:
     }
   }
 
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (!closing_) {
+      switch (event->type()) {
+      case QEvent::Move:
+      case QEvent::Resize:
+      case QEvent::Hide:
+      case QEvent::Destroy:
+        dismiss();
+        break;
+      default:
+        break;
+      }
+    }
+    return QWidget::eventFilter(watched, event);
+  }
+
 private:
   qreal scaleNow() const { return 0.9 + 0.1 * qMax(0.0, progress_); }
   bool hasIcons() const
@@ -601,6 +640,8 @@ private:
   QRectF hoverRect_;
   qreal hoverOpacity_ = 0;
   QColor pillColor_;
+
+  QPointer<QWidget> anchor_;
 };
 
 // ---------------------------------------------------------------------------
@@ -634,6 +675,15 @@ void ContextMenu::openAt(const QPoint &globalPos)
   connect(popup, &GlassMenuPopup::closed, this, [this] { emit openChanged(false); });
   emit openChanged(true);
   popup->popup(globalPos);
+}
+
+void ContextMenu::openAt(QWidget *anchor)
+{
+  if (!anchor)
+    return;
+  openAt(anchor->mapToGlobal(anchor->rect().topLeft()));
+  if (popup_)
+    popup_->followAnchor(anchor);
 }
 
 void ContextMenu::contextMenuEvent(QContextMenuEvent *e)

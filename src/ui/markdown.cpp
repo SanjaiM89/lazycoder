@@ -366,7 +366,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
         charFormat.setFont(uiFont(11, QFont::DemiBold));
         charFormat.setForeground(theme_.textTertiary);
       } else {
-        charFormat.setFont(uiFont(12.5, (col == 0 || numeric) ? QFont::Medium : QFont::Normal));
+        charFormat.setFont(uiFont(13, (col == 0 || numeric) ? QFont::Medium : QFont::Normal));
         charFormat.setForeground((col == 0 || numeric) ? theme_.textPrimary : theme_.textSecondary);
       }
       cell.setFormat(charFormat);
@@ -515,7 +515,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
         cursor.setCharFormat(bar);
         cursor.insertText(QStringLiteral("│ "));
         QTextCharFormat titleFormat;
-        QFont titleFont = uiFont(10.5, QFont::Bold);
+        QFont titleFont = uiFont(11, QFont::Bold);
         titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.42); // .04em
         titleFormat.setFont(titleFont);
         titleFormat.setForeground(theme_.textSecondary);

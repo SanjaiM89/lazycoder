@@ -94,7 +94,7 @@ QWidget *makeExternalCard(const QString &path, QWidget *parent, const QString &i
   layout->addWidget(descLabel);
   auto *open = new QPushButton(QStringLiteral("Open externally"), card);
   open->setCursor(Qt::PointingHandCursor);
-  open->setFont(uiFont(11.5));
+  open->setFont(uiFont(12));
   QObject::connect(open, &QPushButton::clicked, card, [path] {
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
   });
@@ -522,7 +522,7 @@ QWidget *makeTextPreview(const QString &html, QWidget *parent)
   auto *edit = new QTextEdit(parent);
   edit->setReadOnly(true);
   edit->setFrameShape(QFrame::NoFrame);
-  edit->setFont(uiFont(12.5));
+  edit->setFont(uiFont(13));
   edit->setWordWrapMode(QTextOption::WordWrap);
   edit->document()->setDocumentMargin(16);
   {
