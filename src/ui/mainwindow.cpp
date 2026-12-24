@@ -2863,16 +2863,19 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
           [this](const QString &sessionId, const QString &toolCallId, const QString &kind, const QString &description) {
             approvalQueue_[sessionId].append(PendingApprovalUi{toolCallId, kind, description});
             if (sessionId == activeSessionId_) presentNextApproval();
+            refreshSidebar();
           });
   connect(agent_, &AgentLoop::questionAsked, this,
           [this](const QString &sessionId, const QString &toolCallId, const QJsonArray &questions) {
             questionQueue_[sessionId].append(PendingQuestionUi{toolCallId, questions});
             if (sessionId == activeSessionId_) presentNextQuestion();
+            refreshSidebar();
           });
   connect(agent_, &AgentLoop::planProposed, this,
           [this](const QString &sessionId, const QString &toolCallId, const QString &planMarkdown) {
             planQueue_[sessionId].append(PendingPlanUi{toolCallId, planMarkdown});
             if (sessionId == activeSessionId_) presentNextPlan();
+            refreshSidebar();
           });
 
   setWindowTitle(QStringLiteral("LazyCode"));
@@ -3064,6 +3067,17 @@ void MainWindow::buildUi()
   });
   connect(sidebar_, &Sidebar::taskMenuRequested, this,
           [this](const QString &id, const QPoint &position) { showTaskMenuFor(id, position); });
+  connect(sidebar_, &Sidebar::taskRenamed, this,
+          [this](const QString &id, const QString &title) {
+            Session *session = store_->find(id);
+            if (!session) return;
+            const QString next = title.trimmed().left(60);
+            if (next.isEmpty() || next == session->title) return;
+            session->title = next;
+            store_->save();
+            if (id == activeSessionId_) refreshTask();
+            refreshSidebar();
+          });
   connect(sidebar_, &Sidebar::projectNewRequested, this, [this](const QString &root) {
     if (!root.isEmpty() && root != workspace_.root()) setWorkspace(root, true);
     newTask();
@@ -3874,6 +3888,7 @@ void MainWindow::buildTaskView()
       }
     }
     presentNextApproval();
+    refreshSidebar();
   };
   shellLayout->addWidget(approvalPanel);
 
@@ -3888,6 +3903,7 @@ void MainWindow::buildTaskView()
       }
     }
     presentNextQuestion();
+    refreshSidebar();
   };
   shellLayout->addWidget(questionPanel);
 
@@ -3902,6 +3918,7 @@ void MainWindow::buildTaskView()
       }
     }
     presentNextPlan();
+    refreshSidebar();
   };
   shellLayout->addWidget(planPanel);
 
@@ -4271,7 +4288,13 @@ void MainWindow::openSession(const QString &id)
     setWorkspace(session->workspace, false);
   }
   pages_->setCurrentWidget(taskView_);
+  if (Session *mutableSession = store_->find(id);
+      mutableSession && mutableSession->extra.value(QStringLiteral("unread")).toBool()) {
+    mutableSession->extra[QStringLiteral("unread")] = false;
+    store_->saveSoon();
+  }
   if (sidebar_) sidebar_->setActiveTask(id);
+  refreshSidebar();
   refreshTask();
   updateComposerState();
   updateQueuedPanel();
@@ -4449,6 +4472,23 @@ void MainWindow::refreshSidebar()
       }
       searchText = searchText.toLower();
     }
+    QString preview;
+    for (int i = session->messages.size() - 1; i >= 0; --i) {
+      const Message &message = session->messages.at(i);
+      if (!message.isAssistant()) continue;
+      preview = message.content.simplified();
+      if (preview.size() > 140) preview = preview.left(139) + QChar(0x2026);
+      break;
+    }
+    bool failed = false;
+    for (int i = session->messages.size() - 1; i >= 0; --i) {
+      const Message &message = session->messages.at(i);
+      if (!message.isAssistant()) continue;
+      if (!message.streaming && !message.error.isEmpty()
+          && message.error != QStringLiteral("Stopped"))
+        failed = true;
+      break;
+    }
     TaskSummary summary;
     summary.id = session->id;
     summary.title = session->title;
@@ -4457,6 +4497,12 @@ void MainWindow::refreshSidebar()
     summary.updatedAt = session->updatedAt;
     summary.pinned = session->pinned;
     summary.running = agent_->isRunning(session->id);
+    summary.needsApproval = !approvalQueue_.value(session->id).isEmpty();
+    summary.needsAnswer = !questionQueue_.value(session->id).isEmpty()
+        || !planQueue_.value(session->id).isEmpty();
+    summary.failed = failed && !summary.running;
+    summary.unread = session->extra.value(QStringLiteral("unread")).toBool();
+    summary.preview = preview;
     summary.parentId = session->extra.value(QStringLiteral("subagentParent")).toString();
     summary.searchText = searchText;
     summary.teamProjectId = session->extra.value(QStringLiteral("teamProjectId")).toString();
@@ -5538,6 +5584,11 @@ void MainWindow::startTurn(const QString &sessionId, const QString &content, con
   // so any live entry left for it is an orphan from a dropped request -
   // finalize it instead of letting a second "Working for" panel stack up.
   dropLiveForSession(sessionId, QStringLiteral("Stopped"));
+  if (Session *session = store_->find(sessionId);
+      session && session->extra.value(QStringLiteral("unread")).toBool()) {
+    session->extra[QStringLiteral("unread")] = false;
+    store_->saveSoon();
+  }
   const QString requestId = uuid();
   LiveStream live;
   live.sessionId = sessionId;
@@ -7240,6 +7291,15 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
     for (const Change &change : session->changes) allPaths.append(change.path);
     sidebar_->setChangedFiles(allPaths);
   }
+  approvalQueue_.remove(sessionId);
+  questionQueue_.remove(sessionId);
+  planQueue_.remove(sessionId);
+  if (sessionId != activeSessionId_ && sessionId != sideSessionId_) {
+    if (Session *doneSession = store_->find(sessionId)) {
+      doneSession->extra[QStringLiteral("unread")] = true;
+      store_->saveSoon();
+    }
+  }
   if (sessionId == activeSessionId_) updateComposerStats();
   refreshSidebar();
   if (sessionId == activeSessionId_) refreshTask();
@@ -7272,6 +7332,15 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   }
   live_.remove(requestId);
   requestSession_.remove(requestId);
+  approvalQueue_.remove(sessionId);
+  questionQueue_.remove(sessionId);
+  planQueue_.remove(sessionId);
+  if (sessionId != activeSessionId_ && sessionId != sideSessionId_) {
+    if (Session *failedSession = store_->find(sessionId)) {
+      failedSession->extra[QStringLiteral("unread")] = true;
+      store_->saveSoon();
+    }
+  }
   if (!aborted) noteUsageLimitFailure(sessionId, message);
   closeAgentPreviewTabs();
   if (sessionId == activeSessionId_) {
