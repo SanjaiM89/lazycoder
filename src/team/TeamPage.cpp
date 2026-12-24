@@ -1,12 +1,17 @@
 #include "TeamPage.h"
 #include "TeamRunner.h"
 
+#include <algorithm>
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
+#include <QPointer>
+#include <QPropertyAnimation>
+#include <QTimer>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,6 +25,8 @@
 #include "agent/agentloop.h"
 #include "core/conversationstore.h"
 #include "core/modelpresets.h"
+#include "core/theme.h"
+#include "core/tokens.h"
 #include "ui/composer.h"
 #include "ui/modelcatalog.h"
 #include "ui/modelpickerdata.h"
@@ -66,7 +73,16 @@ const char* kStyle = R"(
 #teamPage QPushButton:hover { background: #303030; }
 #teamPage QPushButton#primary { background: #ececec; color: #181818; border: none; font-weight: 600; }
 #teamPage QPushButton#primary:hover { background: #ffffff; }
-#teamPage QPushButton#roleChip { text-align: left; }
+#teamPage QPushButton#roleChip { text-align: left; padding: 7px 10px; font-size: 11px; }
+#teamPage QLabel#teamFolder { color: #8a8a8a; font-size: 12px; }
+#teamPage QLabel#teamState { background: #2a2440; color: #b7a6ff; border-radius: 8px; padding: 3px 8px; font-weight: 600; }
+#teamPage QLabel#teamProgress { color: #8a8a8a; }
+#teamPage QLabel#teamGoal { color: #b8b8b8; }
+#teamPage QLabel#emptyLine { font-size: 15px; color: #b8b8b8; }
+#teamPage QLabel#detailTitle { font-weight: 600; font-size: 14px; }
+#teamPage QLabel#detailMeta, #teamPage QLabel#detailActivity, #teamPage QLabel#detailGoal,
+#teamPage QLabel#detailCheck, #teamPage QLabel#detailFeedback { color: #b8b8b8; font-size: 12px; }
+#teamPage QPlainTextEdit#activityFeed { background: #1c1c1c; color: #b8b8b8; border: 1px solid #2e2e2e; border-radius: 8px; padding: 6px; font-size: 11px; }
 #teamPage QScrollArea, #teamPage QScrollArea > QWidget > QWidget { background: transparent; border: none; }
 #teamPage QLineEdit, #teamPage QComboBox { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 8px; padding: 8px 10px; }
 #teamPage QLineEdit:focus, #teamPage QComboBox:focus { border-color: #7c8cff; }
@@ -245,19 +261,57 @@ QWidget* TeamPage::buildSetup() {
 
 QWidget* TeamPage::buildBoard() {
     auto* page = new QWidget;
-    auto* v = new QVBoxLayout(page);
+    auto* pageLayout = new QVBoxLayout(page);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(12);
+
+    emptyState_ = new QWidget(page);
+    emptyState_->setObjectName(QStringLiteral("teamEmptyState"));
+    auto* emptyLayout = new QVBoxLayout(emptyState_);
+    emptyLayout->setContentsMargins(0, 0, 0, 0);
+    emptyLayout->setSpacing(12);
+    emptyLayout->addStretch();
+    auto* emptyLabel = makeLabel(
+        QStringLiteral("No team project open — create one to let a tech lead plan tickets and the team work them."),
+        QStringLiteral("emptyLine"));
+    emptyLabel->setAlignment(Qt::AlignCenter);
+    emptyLabel->setObjectName(QStringLiteral("emptyStateLabel"));
+    auto* emptyNew = makeButton(QStringLiteral("New project"), true);
+    emptyNew->setObjectName(QStringLiteral("emptyNewProjectButton"));
+    QObject::connect(emptyNew, &QPushButton::clicked, this, [this] {
+        refreshProjectsList();
+        stack_->setCurrentIndex(0);
+    });
+    emptyLayout->addWidget(emptyLabel, 0, Qt::AlignHCenter);
+    emptyLayout->addWidget(emptyNew, 0, Qt::AlignHCenter);
+    emptyLayout->addStretch();
+    pageLayout->addWidget(emptyState_, 1);
+    emptyState_->hide();
+
+    boardContent_ = new QWidget(page);
+    auto* v = new QVBoxLayout(boardContent_);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(12);
+    pageLayout->addWidget(boardContent_, 1);
 
     auto* header = new QHBoxLayout;
     boardTitle_ = makeLabel(QStringLiteral("Team board"), QStringLiteral("h1"));
+    boardTitle_->setObjectName(QStringLiteral("teamName"));
     header->addWidget(boardTitle_);
+    headerFolder_ = new QLabel;
+    headerFolder_->setObjectName(QStringLiteral("teamFolder"));
+    header->addWidget(headerFolder_);
     header->addStretch();
+    headerState_ = new QLabel;
+    headerState_->setObjectName(QStringLiteral("teamState"));
+    header->addWidget(headerState_);
     progress_ = new QLabel;
-    progress_->setObjectName(QStringLiteral("muted"));
+    progress_->setObjectName(QStringLiteral("teamProgress"));
     header->addWidget(progress_);
-    pauseBtn_ = makeButton(QStringLiteral("Pause all"));
+    pauseBtn_ = makeButton(QStringLiteral("Pause"));
+    pauseBtn_->setObjectName(QStringLiteral("teamPauseButton"));
     auto* back = makeButton(QStringLiteral("New project"));
+    back->setObjectName(QStringLiteral("teamNewProjectButton"));
     header->addWidget(pauseBtn_);
     header->addWidget(back);
     v->addLayout(header);
@@ -271,7 +325,7 @@ QWidget* TeamPage::buildBoard() {
     });
 
     // The master prompt this workspace was created from.
-    masterPrompt_ = makeLabel(QString(), QStringLiteral("muted"));
+    masterPrompt_ = makeLabel(QString(), QStringLiteral("teamGoal"));
     masterPrompt_->setWordWrap(true);
     v->addWidget(masterPrompt_);
 
@@ -304,7 +358,11 @@ QWidget* TeamPage::buildBoard() {
     for (int i = 0; i < 4; ++i) {
         auto* col = new QVBoxLayout;
         columnTitles_[i] = new QLabel;
-        columnTitles_[i]->setObjectName(QStringLiteral("muted"));
+        columnTitles_[i]->setObjectName(i == 0 ? QStringLiteral("columnWaiting")
+                                               : i == 1 ? QStringLiteral("columnWorking")
+                                                : i == 2 ? QStringLiteral("columnReview")
+                                                         : QStringLiteral("columnDone"));
+        columnTitles_[i]->setStyleSheet(QStringLiteral("color:#8a8a8a;"));
         col->addWidget(columnTitles_[i]);
 
         auto* scroll = new QScrollArea;
@@ -324,28 +382,67 @@ QWidget* TeamPage::buildBoard() {
     detail_->setFixedWidth(300);
     auto* d = new QVBoxLayout(detail_);
     d->setContentsMargins(14, 14, 14, 14);
-    d->setSpacing(10);
-    detailTitle_ = makeLabel(QString(), QStringLiteral("strong"));
-    detailMeta_ = makeLabel(QString(), QStringLiteral("muted"));
-    detailActivity_ = makeLabel(QString());
+    d->setSpacing(8);
+    detailTitle_ = makeLabel(QString(), QStringLiteral("detailTitle"));
+    detailMeta_ = makeLabel(QString(), QStringLiteral("detailMeta"));
+    detailGoal_ = makeLabel(QString(), QStringLiteral("detailGoal"));
+    detailCheck_ = makeLabel(QString(), QStringLiteral("detailCheck"));
+    detailActivity_ = makeLabel(QString(), QStringLiteral("detailActivity"));
+    detailFeedback_ = makeLabel(QString(), QStringLiteral("detailFeedback"));
     detailDiff_ = new QPlainTextEdit;
     detailDiff_->setObjectName(QStringLiteral("diff"));
     detailDiff_->setReadOnly(true);
+    detailDiff_->setMinimumHeight(80);
     auto* openChat = makeButton(QStringLiteral("Open role chat"));
     auto* escalate = makeButton(QStringLiteral("Send to senior"));
+    detailRetry_ = makeButton(QStringLiteral("Retry"), true);
+    detailRetry_->setObjectName(QStringLiteral("retryDetailButton"));
     auto* close = makeButton(QStringLiteral("Close"));
     d->addWidget(detailTitle_);
     d->addWidget(detailMeta_);
+    d->addWidget(detailGoal_);
+    d->addWidget(detailCheck_);
     d->addWidget(detailActivity_);
+    d->addWidget(detailFeedback_);
     d->addWidget(detailDiff_, 1);
+    d->addWidget(detailRetry_);
     d->addWidget(openChat);
     d->addWidget(escalate);
     d->addWidget(close);
     detail_->hide();
-    body->addWidget(detail_);
+
+    auto* rightHolder = new QWidget;
+    rightHolder->setFixedWidth(300);
+    auto* rightLayout = new QVBoxLayout(rightHolder);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(10);
+    rightLayout->addWidget(detail_);
+    auto* activityPanel = new QFrame;
+    activityPanel->setObjectName(QStringLiteral("panel"));
+    activityPanel->setFixedWidth(300);
+    auto* activityLayout = new QVBoxLayout(activityPanel);
+    activityLayout->setContentsMargins(12, 10, 12, 10);
+    activityLayout->setSpacing(6);
+    auto* activityTitle = makeLabel(QStringLiteral("Activity"), QStringLiteral("strong"));
+    activityFeed_ = new QPlainTextEdit;
+    activityFeed_->setObjectName(QStringLiteral("activityFeed"));
+    activityFeed_->setReadOnly(true);
+    activityFeed_->setMinimumHeight(120);
+    activityLayout->addWidget(activityTitle);
+    activityLayout->addWidget(activityFeed_, 1);
+    rightLayout->addWidget(activityPanel, 1);
+    body->addWidget(rightHolder);
     v->addLayout(body, 1);
 
-    QObject::connect(close, &QPushButton::clicked, this, [this] { detail_->hide(); });
+    QObject::connect(close, &QPushButton::clicked, this, [this] {
+        detail_->hide();
+        selected_ = -1;
+        selectedTicketId_.clear();
+    });
+    QObject::connect(detailRetry_, &QPushButton::clicked, this, [this] {
+        if (!runner_ || selectedTicketId_.isEmpty()) return;
+        runner_->retryTicket(selectedTicketId_);
+    });
     QObject::connect(openChat, &QPushButton::clicked, this, [this] {
         if (selected_ < 0 || !runner_) return;
         const QVector<Ticket>& tickets = runner_->tickets();
@@ -398,6 +495,7 @@ QWidget* TeamPage::buildRoleChat() {
     auto* head = new QHBoxLayout;
     auto* back = makeButton(QStringLiteral("← Board"));
     chatTitle_ = makeLabel(QString(), QStringLiteral("h1"));
+    chatTitle_->setObjectName(QStringLiteral("roleChatTitle"));
     head->addWidget(back);
     head->addWidget(chatTitle_);
     head->addStretch();
@@ -721,41 +819,117 @@ void TeamPage::refreshComposerForRole(const Role& role) {
     if (thread_) thread_->setStripUserPrefix(role.prompt);
 }
 
+QString TeamPage::stateText() const
+{
+    if (!runner_ || !runner_->hasProject()) return QStringLiteral("No project");
+    if (runner_->planning()) return QStringLiteral("Planning");
+    if (runner_->paused()) return QStringLiteral("Paused");
+    switch (runner_->stage()) {
+    case 0: return QStringLiteral("Planned");
+    case 1: return QStringLiteral("Running");
+    case 2: return QStringLiteral("Paused");
+    case 3: return QStringLiteral("Finished");
+    default: return QStringLiteral("Planned");
+    }
+}
+
+void TeamPage::refreshActivityFeed()
+{
+    if (!activityFeed_) return;
+    const QStringList feed = runner_ ? runner_->activityFeed() : QStringList{};
+    if (feed.isEmpty()) {
+        activityFeed_->setPlainText(QStringLiteral("No hand-offs yet."));
+        return;
+    }
+    activityFeed_->setPlainText(feed.join(QLatin1Char('\n')));
+    activityFeed_->verticalScrollBar()->setValue(activityFeed_->verticalScrollBar()->maximum());
+}
+
+void TeamPage::selectTicket(const QString& ticketId)
+{
+    if (!runner_) return;
+    const QVector<Ticket>& tickets = runner_->tickets();
+    for (int i = 0; i < tickets.size(); ++i) {
+        if (tickets.at(i).id == ticketId) {
+            showDetail(i);
+            return;
+        }
+    }
+}
+
 void TeamPage::refresh() {
-    // Role strip (click a role to open its chat).
+    // Role strip (click a role to open its chat), ordered PM / Tech lead /
+    // Senior / Juniors with model, state, current ticket, tokens and cost.
     if (rolesStrip_) {
         clearLayout(rolesStrip_);
-        const QVector<Role> allRoles = runner_ ? runner_->roles() : roles_;
+        QVector<Role> allRoles = runner_ ? runner_->roles() : roles_;
+        const auto rank = [](const Role& role) {
+            if (role.id == QStringLiteral("pm") || role.kind == RoleKind::Manager) return 0;
+            if (role.kind == RoleKind::Lead) return 1;
+            if (role.kind == RoleKind::Senior) return 2;
+            return 3;
+        };
+        std::stable_sort(allRoles.begin(), allRoles.end(),
+                         [&rank](const Role& a, const Role& b) { return rank(a) < rank(b); });
         for (const Role& role : allRoles) {
-            const QString activity = runner_ ? runner_->roleActivity(role.id) : QStringLiteral("Idle");
             QString modelText = role.modelLabel.isEmpty() ? role.modelId : role.modelLabel;
-            if (role.id == QStringLiteral("pm") && modelText.isEmpty()) modelText = QStringLiteral("No model");
-            auto* chip = makeButton(QStringLiteral("%1\n%2 · %3")
-                                        .arg(role.name, modelText, activity));
+            if (role.id == QStringLiteral("pm") && modelText.isEmpty())
+                modelText = QStringLiteral("Inherit");
+            const QString state = runner_ ? runner_->roleState(role.id) : QStringLiteral("idle");
+            const QString stateDisplay = state.left(1).toUpper() + state.mid(1);
+            const QString ticket = runner_ ? runner_->roleCurrentTicket(role.id) : QString();
+            const TeamRoleUsage usage = runner_ ? runner_->roleUsage(role.id) : TeamRoleUsage{};
+            const QString costText = usage.hasCost ? lazycoder::formatUsd(usage.cost)
+                                                   : QStringLiteral("—");
+            const QString ticketText = ticket.isEmpty() ? QStringLiteral("No ticket")
+                                                        : QStringLiteral("Ticket ") + ticket;
+            const QString text =
+                QStringLiteral("%1\n%2 · %3\n%4\n%5 tok · %6")
+                    .arg(role.name, modelText, stateDisplay, ticketText,
+                         teamFormatTokensCompact(usage.totalTokens), costText);
+            auto* chip = makeButton(text);
             chip->setObjectName(QStringLiteral("roleChip"));
-            chip->setToolTip(QStringLiteral("Open %1 chat").arg(role.name));
+            chip->setProperty("roleId", role.id);
+            chip->setProperty("roleState", state);
+            chip->setProperty("roleModel", modelText);
+            chip->setProperty("currentTicket", ticket);
+            chip->setProperty("roleTokens", usage.totalTokens);
+            chip->setProperty("roleCost", usage.hasCost ? usage.cost : QVariant());
+            chip->setMinimumHeight(84);
+            chip->setToolTip(QStringLiteral("Open %1 chat · %2 · %3 · %4")
+                                 .arg(role.name, modelText, stateDisplay, ticketText));
             rolesStrip_->addWidget(chip, 1);
-            QObject::connect(chip, &QPushButton::clicked, this, [this, id = role.id] { openRoleChat(id); });
+            QObject::connect(chip, &QPushButton::clicked, this,
+                             [this, id = role.id] { openRoleChat(id); });
         }
         rolesStrip_->addStretch(1);
     }
 
-    if (!runner_ || !runner_->hasProject()) {
+    const bool noProject = !runner_ || !runner_->hasProject();
+    if (emptyState_) emptyState_->setVisible(noProject);
+    if (boardContent_) boardContent_->setVisible(!noProject);
+    if (noProject) {
         if (masterPrompt_) masterPrompt_->hide();
         if (boardTitle_) boardTitle_->setText(QStringLiteral("Team board"));
+        if (headerFolder_) headerFolder_->clear();
+        if (headerState_) headerState_->clear();
         if (progress_) progress_->setText(QString());
         if (banner_) banner_->hide();
-        if (pauseBtn_) pauseBtn_->setText(QStringLiteral("Pause all"));
+        if (pauseBtn_) pauseBtn_->setText(QStringLiteral("Pause"));
+        if (detail_) detail_->hide();
+        refreshActivityFeed();
         return;
     }
 
     const TeamProject& project = runner_->project();
     if (boardTitle_) boardTitle_->setText(project.name);
+    if (headerFolder_) headerFolder_->setText(project.folder);
+    if (headerState_) headerState_->setText(stateText());
     if (masterPrompt_) {
         masterPrompt_->setVisible(!project.prompt.isEmpty());
         masterPrompt_->setText(project.prompt.isEmpty()
                                    ? QString()
-                                   : QStringLiteral("Master prompt: ") + project.prompt);
+                                   : QStringLiteral("Goal: ") + project.prompt);
         masterPrompt_->setToolTip(project.prompt);
     }
 
@@ -763,28 +937,121 @@ void TeamPage::refresh() {
                                      QStringLiteral("Review"), QStringLiteral("Done")};
     int counts[4] = {0, 0, 0, 0};
 
+    // Collect and detach existing cards so they can be reused by ticket id
+    // and animated between columns instead of being destroyed/recreated.
+    QHash<QString, TicketCard*> oldCards;
+    QHash<QString, QPoint> oldCenters;
+    for (TicketCard* card : findChildren<TicketCard*>()) {
+        oldCards.insert(card->ticketId(), card);
+        if (card->isVisible())
+            oldCenters.insert(card->ticketId(), card->mapToGlobal(card->rect().center()));
+        card->hide();
+        card->setParent(nullptr);
+    }
     for (auto* column : columns_) {
         while (QLayoutItem* item = column->takeAt(0)) {
             if (QWidget* w = item->widget()) {
-                w->hide();
-                w->deleteLater();
+                if (!qobject_cast<TicketCard*>(w)) w->deleteLater();
             }
             delete item;
         }
     }
 
+    const auto roleNameFor = [this](const QString& id) {
+        if (id == QStringLiteral("review")) return QStringLiteral("Review");
+        if (runner_) {
+            if (const Role* role = runner_->roleById(id)) return role->name;
+        }
+        for (const Role& role : roles_) if (role.id == id) return role.name;
+        return id;
+    };
+    const auto columnFor = [](TicketStatus status) {
+        switch (status) {
+        case TicketStatus::Waiting: return 0;
+        case TicketStatus::Working:
+        case TicketStatus::Blocked:
+        case TicketStatus::Failed: return 1;
+        case TicketStatus::Review: return 2;
+        case TicketStatus::Done: return 3;
+        }
+        return 0;
+    };
+    const auto statusText = [](TicketStatus status) {
+        switch (status) {
+        case TicketStatus::Waiting: return QStringLiteral("Waiting");
+        case TicketStatus::Working: return QStringLiteral("Working");
+        case TicketStatus::Review: return QStringLiteral("Review");
+        case TicketStatus::Done: return QStringLiteral("Done");
+        case TicketStatus::Blocked: return QStringLiteral("Blocked");
+        case TicketStatus::Failed: return QStringLiteral("Failed");
+        }
+        return QStringLiteral("Waiting");
+    };
+
     const QVector<Ticket>& tickets = runner_->tickets();
-    for (int i = 0; i < tickets.size(); ++i) {
-        const int c = static_cast<int>(tickets.at(i).status);
+    QVector<QPointer<TicketCard>> pendingCards;
+    for (const Ticket& ticket : tickets) {
+        const int c = columnFor(ticket.status);
         ++counts[c];
-        auto* card = new TicketCard(tickets.at(i));
-        card->onClick = [this, i] { showDetail(i); };
+        Ticket display = ticket;
+        if (!display.waitingOn.isEmpty()) display.waitingOn = roleNameFor(display.waitingOn);
+        TicketCard* card = oldCards.take(ticket.id);
+        if (!card) {
+            card = new TicketCard(display);
+            card->setProperty("ticketStatusLabel", statusText(ticket.status));
+        } else {
+            card->setTicket(display);
+            card->setProperty("ticketStatusLabel", statusText(ticket.status));
+        }
+        card->onClick = [this, id = ticket.id] { selectTicket(id); };
+        card->onRetry = [this, id = ticket.id] {
+            if (runner_) runner_->retryTicket(id);
+        };
         columns_[c]->addWidget(card);
+        card->show();
+        pendingCards.append(card);
     }
+    for (TicketCard* stale : oldCards) stale->deleteLater();
 
     for (int c = 0; c < 4; ++c) {
         columns_[c]->addStretch();
         columnTitles_[c]->setText(QStringLiteral("%1  %2").arg(names[c]).arg(counts[c]));
+    }
+
+    // Slide + fade cards that moved columns (or appear for the first time):
+    // 200 ms OutCubic, skipped when UI animations are disabled.
+    if (!pendingCards.isEmpty()) {
+        QTimer::singleShot(0, this, [pendingCards, oldCenters]() {
+            if (!lazycoder::uiAnimationsEnabled()) return;
+            for (const QPointer<TicketCard>& ptr : pendingCards) {
+                TicketCard* card = ptr.data();
+                if (!card || !card->isVisible()) continue;
+                auto* effect = new QGraphicsOpacityEffect(card);
+                card->setGraphicsEffect(effect);
+                effect->setOpacity(0.0);
+                auto* fade = new QPropertyAnimation(effect, "opacity", card);
+                fade->setDuration(200);
+                fade->setStartValue(0.0);
+                fade->setEndValue(1.0);
+                fade->setEasingCurve(QEasingCurve::OutCubic);
+                fade->start(QAbstractAnimation::DeleteWhenStopped);
+                const QPoint targetGlobal = card->mapToGlobal(card->rect().center());
+                if (oldCenters.contains(card->ticketId())) {
+                    const QPoint oldCenter = oldCenters.value(card->ticketId());
+                    if ((oldCenter - targetGlobal).manhattanLength() > 4) {
+                        const QRect target = card->geometry();
+                        card->setGeometry(target.translated(oldCenter - targetGlobal));
+                        auto* slide = new QPropertyAnimation(card, "geometry", card);
+                        slide->setDuration(200);
+                        slide->setStartValue(target.translated(oldCenter - targetGlobal));
+                        slide->setEndValue(target);
+                        slide->setEasingCurve(QEasingCurve::OutCubic);
+                        slide->start(QAbstractAnimation::DeleteWhenStopped);
+                    }
+                }
+                card->setProperty("cardAnimated", true);
+            }
+        });
     }
 
     if (pmChip_ && runner_) pmChip_->setVisible(runner_->roleRunning(QStringLiteral("pm")));
@@ -792,7 +1059,8 @@ void TeamPage::refresh() {
         progress_->setText(runner_->planning() && tickets.isEmpty()
                                ? QStringLiteral("Planning…")
                                : QStringLiteral("%1 of %2 done").arg(counts[3]).arg(tickets.size()));
-    if (pauseBtn_) pauseBtn_->setText(runner_->paused() ? QStringLiteral("Resume all") : QStringLiteral("Pause all"));
+    if (pauseBtn_) pauseBtn_->setText(runner_->paused() ? QStringLiteral("Resume") : QStringLiteral("Pause"));
+    refreshActivityFeed();
 
     const bool planning = runner_->planning();
     const bool runningStage = runner_->stage() == 1 && !runner_->paused();
@@ -801,8 +1069,6 @@ void TeamPage::refresh() {
     if (showBanner) {
         bannerMain_->show();
         if (planning) {
-            // The lead's planning turn is still running: there is no plan
-            // to approve yet (stage is still 0, tickets still empty).
             bannerText_->setText(QStringLiteral("Tech lead is planning… tickets will appear here as soon as the plan lands."));
             bannerAlt_->hide();
             bannerMain_->show();
@@ -815,6 +1081,11 @@ void TeamPage::refresh() {
                     runningText = QStringLiteral("Running: %1 %2 — %3. Open a role chat to watch or interrupt.")
                                       .arg(ticket.id, ticket.title, ticket.owner);
                     break;
+                }
+                if (ticket.status == TicketStatus::Blocked || ticket.status == TicketStatus::Failed) {
+                    runningText = QStringLiteral("%1 %2 — %3 (retry when ready).")
+                                      .arg(ticket.id, ticket.title,
+                                           ticket.blockedReason.isEmpty() ? ticket.activity : ticket.blockedReason);
                 }
                 if (ticket.status == TicketStatus::Review && ticket.activity.contains(QStringLiteral("review"), Qt::CaseInsensitive)) {
                     runningText = QStringLiteral("Reviewing: %1 %2 — %3.").arg(ticket.id, ticket.title, ticket.activity);
@@ -844,17 +1115,54 @@ void TeamPage::refresh() {
         }
     }
 
-    if (detail_ && detail_->isVisible() && selected_ >= 0 && selected_ < tickets.size())
-        showDetail(selected_);
+    if (detail_ && detail_->isVisible()) {
+        if (!selectedTicketId_.isEmpty()) {
+            for (int i = 0; i < tickets.size(); ++i) {
+                if (tickets.at(i).id == selectedTicketId_) {
+                    showDetail(i);
+                    return;
+                }
+            }
+            detail_->hide();
+            selected_ = -1;
+            selectedTicketId_.clear();
+        } else if (selected_ >= 0 && selected_ < tickets.size()) {
+            showDetail(selected_);
+        }
+    }
 }
 
 void TeamPage::showDetail(int index) {
     if (!runner_ || index < 0 || index >= runner_->tickets().size()) return;
     selected_ = index;
     const Ticket& t = runner_->tickets().at(index);
+    selectedTicketId_ = t.id;
+    QString status = QStringLiteral("Waiting");
+    switch (t.status) {
+    case TicketStatus::Waiting: status = QStringLiteral("Waiting"); break;
+    case TicketStatus::Working: status = QStringLiteral("Working"); break;
+    case TicketStatus::Review: status = QStringLiteral("Review"); break;
+    case TicketStatus::Done: status = QStringLiteral("Done"); break;
+    case TicketStatus::Blocked: status = QStringLiteral("Blocked"); break;
+    case TicketStatus::Failed: status = QStringLiteral("Failed"); break;
+    }
     detailTitle_->setText(t.id + QStringLiteral("  ") + t.title);
-    detailMeta_->setText(t.owner);
-    detailActivity_->setText(t.activity);
+    detailMeta_->setText(QStringLiteral("%1 · %2 · Attempts: %3")
+                             .arg(t.owner, status).arg(qMax(0, t.attempts)));
+    detailGoal_->setText(QStringLiteral("Goal: ") + (t.goal.isEmpty() ? t.title : t.goal));
+    detailCheck_->setText(QStringLiteral("Check: ") + (t.check.isEmpty() ? QStringLiteral("none") : t.check));
+    detailActivity_->setText(QStringLiteral("Activity: ")
+                             + (t.activity.isEmpty() ? QStringLiteral("—") : t.activity)
+                             + (t.blockedReason.isEmpty() ? QString()
+                                                          : QStringLiteral(" — ") + t.blockedReason));
+    QString feedback = t.feedback.trimmed();
+    if (!t.blockedReason.isEmpty() && t.status == TicketStatus::Blocked)
+        feedback = feedback.isEmpty() ? t.blockedReason
+                                      : feedback + QStringLiteral("\n") + t.blockedReason;
+    detailFeedback_->setText(QStringLiteral("Review feedback: ")
+                             + (feedback.isEmpty() ? QStringLiteral("none") : feedback));
     detailDiff_->setPlainText(t.diff.isEmpty() ? QStringLiteral("No changes yet") : t.diff);
+    if (detailRetry_)
+        detailRetry_->setVisible(t.status == TicketStatus::Blocked || t.status == TicketStatus::Failed);
     detail_->show();
 }
