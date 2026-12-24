@@ -21,6 +21,15 @@ struct TeamRoleEngine {
     QString model;
 };
 
+// Per-role token/cost totals collected from that role's chat session.
+struct TeamRoleUsage {
+    qint64 inputTokens = 0;
+    qint64 outputTokens = 0;
+    qint64 totalTokens = 0;
+    bool hasCost = false;
+    double cost = 0;
+};
+
 // Map a saved role model (bare id or house display name) to an engine using
 // the shared catalog snapshot (free OpenCode ids, detected Antigravity ids,
 // Claude presets). Pure: unit-testable without any loop.
@@ -89,6 +98,7 @@ public:
     void setPaused(bool paused);
     void interruptRole(const QString& roleId);
     void reassignTicket(const QString& ticketId, const QString& roleId);
+    void retryTicket(const QString& ticketId); // Blocked/Failed -> Waiting, continue
 
     // Board prompt bar: route to the matching ticket's owner, or queue a
     // new ticket for the best-matching junior and start it when running.
@@ -104,6 +114,10 @@ public:
 
     bool roleRunning(const QString& roleId) const;
     QString roleActivity(const QString& roleId) const;
+    QString roleState(const QString& roleId) const; // idle | working | reviewing | blocked
+    QString roleCurrentTicket(const QString& roleId) const; // "T1 title" or empty
+    TeamRoleUsage roleUsage(const QString& roleId) const;
+    QStringList activityFeed() const { return hasProject_ ? project_.activityLog : QStringList{}; }
     QString roleSessionId(const QString& roleId) const;
     QString transcriptFor(const QString& roleId) const;
 
@@ -160,10 +174,13 @@ private:
     QString composeStatusReport() const;
     int bestTicketForMessage(const QString& text) const;
     void deliverNote(const QString& targetRoleId, const QString& text, const QString& fromRoleName);
-    void finishPhase(const QString& roleId, bool ok, bool aborted, const QString& error);
+    void finishPhase(const QString& roleId, const QString& requestId, bool ok, bool aborted,
+                     const QString& error);
+    void detachInFlightForNewProject();
     void persist();
     void postPmSystemCard(const QString& text);
     void setTicketActivity(int index, const QString& text);
+    void recordActivity(const QString& text);
 
     lazycoder::ConversationStore* store_ = nullptr;
     lazycoder::AppSettings* live_ = nullptr;
@@ -187,6 +204,12 @@ private:
     int planRetries_ = 0;
     Phase phase_ = Phase::None;
     QString phaseRoleId_;
+    // Every in-flight request is tagged with the project id + open generation
+    // that started it; late results from a previous team are ignored instead
+    // of being applied to the newly opened project.
+    QHash<QString, QString> requestProject_;
+    QHash<QString, quint64> requestGeneration_;
+    quint64 projectGeneration_ = 0;
     QString activeTicketId_;
     bool interruptRequested_ = false;
 };

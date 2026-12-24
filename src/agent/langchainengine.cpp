@@ -93,7 +93,7 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
     if (wrapperPath_.isEmpty()) wrapperPath_ = candidates.first();
   }
   if (!QFileInfo(wrapperPath_).isFile()) {
-    failOnce(QStringLiteral("LazyHarness engine script not found. Reinstall LazyCoder or run from the source tree."), false);
+    failOnce(QStringLiteral("LazyCode engine script not found. Reinstall LazyCode or run from the source tree."), false);
     return;
   }
 
@@ -118,7 +118,7 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
     sendRequest(QStringLiteral("initialize"), init, [this, prompt](const QJsonObject &result) {
       if (!running_) return;
       if (result.contains(QStringLiteral("error"))) {
-        failOnce(QStringLiteral("LazyHarness engine failed to start: ")
+        failOnce(QStringLiteral("LazyCode engine failed to start: ")
                      + result.value(QStringLiteral("error")).toString(),
                  false);
         return;
@@ -132,7 +132,7 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
       sendRequest(QStringLiteral("run"), runParams, [this](const QJsonObject &runResult) {
         if (!running_) return;
         if (runResult.contains(QStringLiteral("error"))) {
-          failOnce(QStringLiteral("LazyHarness engine failed: ")
+          failOnce(QStringLiteral("LazyCode engine failed: ")
                        + runResult.value(QStringLiteral("error")).toString(),
                    false);
           return;
@@ -158,7 +158,7 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
     while ((pos = stderrBuffer_.indexOf(QLatin1Char('\n'))) != -1) {
       const QString line = stderrBuffer_.left(pos).trimmed();
       stderrBuffer_.remove(0, pos + 1);
-      if (!line.isEmpty()) logWarn(QStringLiteral("LazyHarness: ") + line);
+      if (!line.isEmpty()) logWarn(QStringLiteral("LazyCode: ") + line);
     }
   });
 
@@ -174,7 +174,7 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
             running_ = false;
             process->deleteLater();
             if (wasRunning) {
-              emit failed(QStringLiteral("LazyHarness engine exited unexpectedly (code %1)%2")
+              emit failed(QStringLiteral("LazyCode engine exited unexpectedly (code %1)%2")
                               .arg(exitCode)
                               .arg(detail.isEmpty() ? QString() : QStringLiteral(": ") + detail),
                           false);
@@ -184,11 +184,11 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
   connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
     if (!running_ || aborted_) return;
     if (error == QProcess::FailedToStart) {
-      failOnce(QStringLiteral("Failed to start Python for LazyHarness. Reinstall LazyCoder to "
+      failOnce(QStringLiteral("Failed to start Python for LazyCode. Reinstall LazyCode to "
                               "use the bundled runtime, or install Python 3.10+ and retry."),
                false);
     } else {
-      failOnce(QStringLiteral("LazyHarness engine process error (%1).").arg(int(error)), false);
+      failOnce(QStringLiteral("LazyCode engine process error (%1).").arg(int(error)), false);
     }
   });
 
@@ -197,8 +197,8 @@ void LangChainEngine::start(const Config &config, const QString &prompt)
   if (python.isEmpty()) python = QStandardPaths::findExecutable(QStringLiteral("python3"));
   if (python.isEmpty()) python = QStandardPaths::findExecutable(QStringLiteral("python"));
   if (python.isEmpty()) {
-    failOnce(QStringLiteral("Python 3.10+ was not found. Reinstall LazyCoder to use the "
-                            "bundled LazyHarness runtime, or install Python and retry."),
+    failOnce(QStringLiteral("Python 3.10+ was not found. Reinstall LazyCode to use the "
+                            "bundled LazyCode runtime, or install Python and retry."),
              false);
     return;
   }
@@ -263,7 +263,7 @@ void LangChainEngine::handleLine(const QString &line)
   QJsonParseError parseError;
   const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8(), &parseError);
   if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-    logWarn(QStringLiteral("LazyHarness: invalid JSON from engine: ") + parseError.errorString());
+    logWarn(QStringLiteral("LazyCode: invalid JSON from engine: ") + parseError.errorString());
     return;
   }
   const QJsonObject message = doc.object();
@@ -279,7 +279,7 @@ void LangChainEngine::handleResponse(const QJsonObject &message)
   const int id = message.value(QStringLiteral("id")).toInt();
   auto it = pending_.find(id);
   if (it == pending_.end()) {
-    logWarn(QStringLiteral("LazyHarness: response for unknown request id %1").arg(id));
+    logWarn(QStringLiteral("LazyCode: response for unknown request id %1").arg(id));
     return;
   }
   const auto callback = it.value();

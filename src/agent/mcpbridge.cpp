@@ -204,7 +204,7 @@ int runMcpBridgeClient()
       QString text;
       bool ok = false;
       if (port <= 0 || token.isEmpty()) {
-        text = QStringLiteral("The LazyCoder tool bridge is not configured.");
+        text = QStringLiteral("The LazyCode tool bridge is not configured.");
       } else {
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, quint16(port));

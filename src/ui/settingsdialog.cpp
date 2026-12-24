@@ -1482,7 +1482,7 @@ QWidget *SettingsDialog::buildGeneralPage()
   QWidget *page = pageShell(&layout);
   layout->addWidget(titleLabel(QStringLiteral("General")));
   layout->addSpacing(4);
-  layout->addWidget(subtitleLabel(QStringLiteral("How LazyCoder looks and behaves.")));
+  layout->addWidget(subtitleLabel(QStringLiteral("How LazyCode looks and behaves.")));
 
   auto sliderHost = [page](QSlider *slider, QLabel *value) {
     auto *host = new QWidget(page);
@@ -1552,10 +1552,10 @@ QWidget *SettingsDialog::buildGeneralPage()
   uiScale_->setCurrentIndex(qMax(0, uiScale_->findData(draft_.uiScale)));
   uiScale_->setToolTip(QStringLiteral(
       "Zooms the whole interface (text, icons, spacing). Automatic fits it to your screen size "
-      "and system scale. Applies after restarting LazyCoder."));
+      "and system scale. Applies after restarting LazyCode."));
   styleField(uiScale_);
   addSettingRow(appearance, 0, QStringLiteral("UI scale"),
-                QStringLiteral("Applies after restarting LazyCoder."), uiScale_);
+                QStringLiteral("Applies after restarting LazyCode."), uiScale_);
 
   density_ = new QComboBox(page);
   density_->addItem(QStringLiteral("Comfortable"), QStringLiteral("comfortable"));
@@ -1901,8 +1901,8 @@ QWidget *SettingsDialog::buildModelsPage()
   engineLayout->setColumnStretch(1, 1);
   struct EngineCard { QString id; QString icon; QString title; QString desc; };
   const QVector<EngineCard> engineCards{
-      {QStringLiteral("langchain"), QStringLiteral("code"), QStringLiteral("LazyHarness"),
-       QStringLiteral("LazyHarness agent runtime with tools, memory, and multi-provider support")},
+      {QStringLiteral("langchain"), QStringLiteral("code"), QStringLiteral("LazyCode"),
+       QStringLiteral("LazyCode agent runtime with tools, memory, and multi-provider support")},
       {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent"),
        QStringLiteral("Claude Agent SDK with subagents and sandboxing")},
       {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode"),
@@ -2006,7 +2006,7 @@ QWidget *SettingsDialog::buildModelsPage()
   const int providerIdx = langchainProvider_->findText(draft_.langchainProvider);
   if (providerIdx >= 0) langchainProvider_->setCurrentIndex(providerIdx);
   styleField(langchainProvider_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyHarness Provider"), QString(),
+  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Provider"), QString(),
                 langchainProvider_);
 
   langchainModel_ = new QLineEdit(draft_.langchainModel, page);
@@ -2014,14 +2014,14 @@ QWidget *SettingsDialog::buildModelsPage()
   langchainModel_->setFont(codeFont(12));
   styleField(langchainModel_);
   langchainModel_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyHarness Model"), QString(), langchainModel_);
+  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Model"), QString(), langchainModel_);
 
   langchainMaxTokens_ = new QSpinBox(page);
   langchainMaxTokens_->setRange(128, 128000);
   langchainMaxTokens_->setSingleStep(1024);
   langchainMaxTokens_->setValue(draft_.langchainMaxTokens);
   styleField(langchainMaxTokens_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyHarness Max Tokens"), QString(),
+  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Max Tokens"), QString(),
                 langchainMaxTokens_);
 
   langchainTemperature_ = new QDoubleSpinBox(page);
@@ -2030,7 +2030,7 @@ QWidget *SettingsDialog::buildModelsPage()
   langchainTemperature_->setDecimals(1);
   langchainTemperature_->setValue(draft_.langchainTemperature);
   styleField(langchainTemperature_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyHarness Temperature"), QString(),
+  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Temperature"), QString(),
                 langchainTemperature_);
 
   langchainBaseUrl_ = new QLineEdit(draft_.langchainBaseUrl, page);
@@ -2038,7 +2038,7 @@ QWidget *SettingsDialog::buildModelsPage()
   langchainBaseUrl_->setFont(codeFont(12));
   styleField(langchainBaseUrl_);
   langchainBaseUrl_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyHarness Base URL (optional)"), QString(),
+  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Base URL (optional)"), QString(),
                 langchainBaseUrl_);
 
   langchainKeyEdit_ = new QLineEdit(page);
@@ -2049,7 +2049,7 @@ QWidget *SettingsDialog::buildModelsPage()
                                             : QStringLiteral("•••••••••••• (stored)"));
   styleField(langchainKeyEdit_);
   langchainKeyEdit_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyHarness API key"), QString(),
+  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode API key"), QString(),
                 keyFieldRow(langchainKeyEdit_));
 
   cliCommand_ = new QLineEdit(draft_.cliEngineCommand, page);
@@ -3632,7 +3632,7 @@ QWidget *SettingsDialog::buildAboutPage()
   layout->addSpacing(4);
   layout->addWidget(subtitleLabel(QStringLiteral("Version, environment and links.")));
 
-  QVBoxLayout *about = addSection(layout, QStringLiteral("LazyCoder"));
+  QVBoxLayout *about = addSection(layout, QStringLiteral("LazyCode"));
   auto *heroHost = new QWidget(page);
   auto *heroHostLayout = new QVBoxLayout(heroHost);
   heroHostLayout->setContentsMargins(12, 6, 8, 12);
@@ -3648,7 +3648,7 @@ QWidget *SettingsDialog::buildAboutPage()
   auto *heroCopyLayout = new QVBoxLayout(heroCopy);
   heroCopyLayout->setContentsMargins(0, 0, 0, 0);
   heroCopyLayout->setSpacing(2);
-  auto *heroTitle = new QLabel(QStringLiteral("LazyCoder"), heroCopy);
+  auto *heroTitle = new QLabel(QStringLiteral("LazyCode"), heroCopy);
   heroTitle->setFont(uiFont(15, QFont::DemiBold));
   heroTitle->setProperty("role", QStringLiteral("body"));
   auto *version = new QLabel(QStringLiteral("Version %1").arg(QStringLiteral(LAZYCODER_VERSION)),
