@@ -472,6 +472,7 @@ bool AppSettings::save(const QString &file) const
   profile[QStringLiteral("color")] = profileColor;
   raw[QStringLiteral("profile")] = profile;
   if (!mcpServers.isEmpty()) raw[QStringLiteral("mcpServers")] = mcpServers;
+  else raw.remove(QStringLiteral("mcpServers"));
   raw[QStringLiteral("teamRoles")] = teamRoles;
   raw[QStringLiteral("teamAskBeforeCreatingRole")] = teamAskBeforeCreatingRole;
   raw[QStringLiteral("teamMemoryProvider")] = teamMemoryProvider;
