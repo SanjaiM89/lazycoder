@@ -131,6 +131,7 @@ private:
   void startTurn(const QString &sessionId, const QString &content, const QString &mode,
                  const QJsonArray &attachments, bool retry = false);
   void stopActive();
+  void compressContextFor(const QString &sessionId);
   void retryActive();
   void flushQueue(const QString &sessionId);
   void updateQueuedPanel();
@@ -207,6 +208,7 @@ private:
   void onReasoningDelta(const QString &requestId, const QString &delta);
   void onToolStarted(const QString &requestId, const ToolCall &call);
   void onToolUpdated(const QString &requestId, const ToolCall &call);
+  void onToolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
   void onContinueMessage(const Message &message);
   void updateComposerStats();
@@ -287,7 +289,7 @@ private:
   QWidget *taskView_ = nullptr;
   TeamPage *teamPage_ = nullptr;
   TeamRunner *teamRunner_ = nullptr;
-  QHash<QString, QString> teamProjectTitles_; // folder -> workspace name (sidebar)
+  QHash<QString, QString> teamProjectTitles_; // team project id -> workspace name (sidebar)
   QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;
   QLabel *taskSub_ = nullptr;
@@ -370,14 +372,11 @@ private:
   ToastHost *toasts_ = nullptr;
   QWidget *boot_ = nullptr;
   QWidget *statusBar_ = nullptr;
-  QWidget *contextRail_ = nullptr;
-  void positionContextRail();
-  void openContextPopover();
-  void openContextPopoverAt(const QRect &anchorGlobal, bool above);
-  void showBranchInfo(QWidget *anchorWidget = nullptr);
-  void showProjectMenu(QWidget *anchor);
-  void showProjectMenuAt(const QPoint &topLeft);
-  void showProjectMenuRect(const QRect &anchorRect);
+  void showBranchInfo(QWidget *anchorWidget = nullptr, const QString &root = QString());
+  void showProjectMenu(const QString &root, QWidget *anchor);
+  void showProjectMenuAt(const QString &rootOrKey, const QPoint &topLeft);
+  void showProjectMenuRect(const QString &rootOrKey, const QRect &anchorRect);
+  QString resolveProjectRoot(const QString &rootOrKey, QString *teamProjectId = nullptr) const;
   void showProfileMenu(QWidget *anchor);
   void showChangesPopover();
   void editGoalPrompt();

@@ -119,12 +119,13 @@ void fetchRemoteImage(const QString &url, QTextDocument *document)
 
 } // namespace
 
-MarkdownRenderer::MarkdownRenderer(const Theme &theme) : theme_(theme) {}
+MarkdownRenderer::MarkdownRenderer(const Theme &theme, int baseSize, int paragraphGap)
+    : theme_(theme), baseSize_(baseSize), paragraphGap_(paragraphGap) {}
 
 QTextCharFormat MarkdownRenderer::baseFormat() const
 {
   QTextCharFormat format;
-  format.setFont(uiFont(14));
+  format.setFont(uiFont(baseSize_));
   format.setForeground(theme_.textPrimary);
   return format;
 }
@@ -133,7 +134,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
 {
   document->clear();
   document->setDocumentMargin(0);
-  document->setDefaultFont(uiFont(14));
+  document->setDefaultFont(uiFont(baseSize_));
 
   QTextCursor cursor(document);
   cursor.movePosition(QTextCursor::Start);
@@ -491,7 +492,7 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
       --index;
 
       QTextCharFormat body;
-      body.setFont(uiFont(14));
+      body.setFont(uiFont(baseSize_));
       body.setForeground(theme_.textSecondary);
 
       // GitHub alert: > [!NOTE] … with the styles.css .md-alert colours.
@@ -616,7 +617,7 @@ void MarkdownRenderer::flushParagraph(QTextDocument *document, QStringList &para
   cursor.movePosition(QTextCursor::End);
   QTextBlockFormat format;
   format.setTopMargin(0);
-  format.setBottomMargin(7);
+  format.setBottomMargin(paragraphGap_);
   format.setLineHeight(170, QTextBlockFormat::ProportionalHeight);
   if (document->isEmpty() || document->firstBlock().text().isEmpty()) {
     cursor.setBlockFormat(format);
@@ -673,7 +674,7 @@ void MarkdownRenderer::addInline(QTextCursor &cursor, const QString &text,
 
   const auto linkFormatFor = [&](const QString &dest) {
     QTextCharFormat format = base;
-    format.setForeground(theme_.info);
+    format.setForeground(theme_.violet);
     format.setFontUnderline(true);
     format.setAnchor(true);
     format.setAnchorHref(dest);

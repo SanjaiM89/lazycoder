@@ -352,7 +352,11 @@ bool TeamRunner::createProject(const QString& name, const QString& folder, const
   planRetries_ = 0;
 
   for (const QString& roleId : roleOrder_) {
-    if (RoleAgent* a = agent(roleId)) ensureRoleSession(*a);
+    if (RoleAgent* a = agent(roleId)) {
+      // A new project must never reuse another project's role/PM chats.
+      a->sessionId.clear();
+      ensureRoleSession(*a);
+    }
   }
   persist();
   emit projectSaved();
@@ -592,13 +596,21 @@ QString TeamRunner::sessionModeFor(const Role& role) const
 
 QString TeamRunner::ensureRoleSession(RoleAgent& a)
 {
-  if (!a.sessionId.isEmpty() && store_->find(a.sessionId)) return a.sessionId;
+  // The open project's own role mapping wins; a cached session id that
+  // belongs to another team project must not leak across projects.
   if (hasProject_ && project_.roleSessions.contains(a.role.id)) {
     const QString saved = project_.roleSessions.value(a.role.id);
     if (store_->find(saved)) {
       a.sessionId = saved;
       return saved;
     }
+  }
+  if (!a.sessionId.isEmpty()) {
+    if (const Session* existing = store_->find(a.sessionId)) {
+      const QString owner = existing->extra.value(QStringLiteral("teamProjectId")).toString();
+      if (!hasProject_ || owner == project_.id) return a.sessionId;
+    }
+    a.sessionId.clear();
   }
   const TeamRoleEngine engine =
       resolveTeamRoleEngine(a.role, catalog_ ? catalog_->snapshot() : ModelPickerData{});
