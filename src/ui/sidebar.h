@@ -2,7 +2,7 @@
 // project files and automations - plus the usage card and profile row.
 #pragma once
 
-#include "core/conversationstore.h"
+#include "ui/sidebarmodel.h"
 
 #include <QSet>
 #include <QVector>
@@ -18,27 +18,6 @@ class QPixmap;
 class QTimer;
 
 namespace lazycoder {
-
-struct TaskSummary {
-  QString id;
-  QString title;
-  QString mode;
-  QString workspace;
-  qint64 updatedAt = 0;
-  bool pinned = false;
-  bool running = false;
-  QString parentId; // subagent parent task, empty for roots (sidebar tree nesting)
-  // Lower-cased haystack for the sidebar chat search: title plus recent
-  // message text, built by the owner (empty means title-only matches).
-  QString searchText;
-  // Display title for the workspace group this task belongs to (team
-  // workspaces carry the name given at creation, not the folder basename).
-  QString projectTitle;
-  // Team projects group by project id (not folder: two teams can share a
-  // folder); teamRoleId == "pm" drives the PM badge and first-row order.
-  QString teamProjectId;
-  QString teamRoleId;
-};
 
 struct AutomationSummary {
   QString id;
@@ -120,6 +99,7 @@ signals:
   void projectNewRequested(const QString &root);
   void projectMenuRequested(const QString &root, const QPoint &globalPosition);
   void projectSelected(const QString &root);
+  void taskRenamed(const QString &id, const QString &title);
   // A Team Mode workspace folder was clicked: owner opens that team's board.
   void teamProjectClicked(const QString &root);
   void taskAction(const QString &id, const QString &action);
@@ -142,10 +122,15 @@ protected:
   void mousePressEvent(QMouseEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
   void mouseReleaseEvent(QMouseEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
 
 private:
   void rebuildTasks();
   void rebuildAutomations();
+  bool isProjectExpanded(const QString &key) const;
+  void setProjectExpanded(const QString &key, bool expanded);
+  void ensureDefaultExpansion(const QString &key);
+  void saveProjectExpansion() const;
   void populateFiles(const QString &relative, FileTree *tree, FileTreeRow *row);
   void activateView(const QString &view);
   void filterFiles(const QString &query);
@@ -162,10 +147,13 @@ private:
   bool fileSearchActive_ = false;
   QSet<QString> changedFiles_;
   QWidget *pinnedHead_ = nullptr;
+  QWidget *needsYouHead_ = nullptr;
+  QWidget *runningHead_ = nullptr;
   QLabel *filesTitle_ = nullptr;
   QWidget *filesEmpty_ = nullptr;
   bool showAllTasks_ = false;
-  QSet<QString> expandedProjects_;
+  QHash<QString, bool> projectExpansion_;
+  QSet<QString> showAllProjects_;
   QStringList projectOrder_;
   QStringList pinnedProjects_;
   void savePinnedProjects() const;

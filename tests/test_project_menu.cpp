@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QPushButton>
 #include <QLabel>
 #include <QTest>
 #include <QTemporaryDir>
@@ -134,6 +135,23 @@ private slots:
     QVERIFY(clickGroup(QStringLiteral("Beta Team")));
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // Projects show five chats then "Show more"; expand any hidden chats in
+    // the two team groups before checking the stored PM/junior rows.
+    for (int pass = 0; pass < 10; ++pass) {
+      QPushButton *more = nullptr;
+      for (QPushButton *button :
+           sidebar->findChildren<QPushButton *>(QStringLiteral("showMoreChats"))) {
+        if (button->isVisibleTo(sidebar)) {
+          more = button;
+          break;
+        }
+      }
+      if (!more) break;
+      more->click();
+      QCoreApplication::processEvents();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
 
     QHash<QString, QWidget *> rows;
     for (QWidget *widget : sidebar->findChildren<QWidget *>()) {
