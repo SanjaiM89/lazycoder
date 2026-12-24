@@ -567,6 +567,13 @@ Theme Theme::quantumDark()
   t.shadowSm = QColor(0, 0, 0, 61);
   t.shadowMd = QColor(0, 0, 0, 26);
   t.shadowLg = QColor(0, 0, 0, 102);
+  t.violet = QColor(QStringLiteral("#9a73f8"));
+  t.violetHover = QColor(QStringLiteral("#b197fb"));
+  t.violetFocus = QColor(QStringLiteral("#a585f9"));
+  t.violetSoft = QColor(154, 115, 248, 38);
+  t.violetFg = QColor(QStringLiteral("#1c1c1c"));
+  t.violetGradientStart = QColor(QStringLiteral("#b197fb"));
+  t.violetGradientEnd = QColor(QStringLiteral("#9a73f8"));
   return t;
 }
 
@@ -695,6 +702,13 @@ Theme Theme::charcoalDark()
   t.glassRim = QColor(42, 42, 42, 90);
   // Subtle hover lift so hovered glass items aren't a solid white.
   t.hoverTint = QColor(QStringLiteral("#2c2c2c"));
+  t.violet = QColor(QStringLiteral("#9a73f8"));
+  t.violetHover = QColor(QStringLiteral("#b197fb"));
+  t.violetFocus = QColor(QStringLiteral("#a585f9"));
+  t.violetSoft = QColor(154, 115, 248, 38);
+  t.violetFg = QColor(QStringLiteral("#1c1c1c"));
+  t.violetGradientStart = QColor(QStringLiteral("#b197fb"));
+  t.violetGradientEnd = QColor(QStringLiteral("#9a73f8"));
   return t;
 }
 

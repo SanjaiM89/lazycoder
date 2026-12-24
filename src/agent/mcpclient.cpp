@@ -13,6 +13,7 @@ QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &server
   QVector<McpServerConfig> configs;
   for (auto it = servers.constBegin(); it != servers.constEnd(); ++it) {
     const QJsonObject entry = it.value().toObject();
+    if (entry.value(QStringLiteral("disabled")).toBool()) continue;
     McpServerConfig config;
     config.name = it.key();
     config.command = entry.value(QStringLiteral("command")).toString();
