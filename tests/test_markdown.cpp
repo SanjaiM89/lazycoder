@@ -16,7 +16,7 @@ private slots:
   void rendersParagraphsHeadingsAndCode()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document, QStringLiteral(
         "# Title\n\nHello **bold** and `code`.\n\n- one\n- two\n\n```cpp\nint x = 1;\n```\n"));
 
@@ -31,7 +31,7 @@ private slots:
   void appliesCharacterFormats()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document, QStringLiteral("Plain **strong** _soft_ [link](https://example.com) `mono`"));
 
     bool sawBold = false;
@@ -60,7 +60,7 @@ private slots:
   void headingIsLargerThanBody()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document, QStringLiteral("# Big\n\nsmall"));
     const qreal headingSize = document.firstBlock().begin().fragment().charFormat().font().pointSizeF();
     const qreal bodySize = document.lastBlock().begin().fragment().charFormat().font().pointSizeF();
@@ -70,7 +70,7 @@ private slots:
   void rendersAlertsTaskListsAndSetext()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document, QStringLiteral(
         "Title\n===\n\n> [!WARNING]\n> Careful here.\n\n- [ ] todo item\n- [x] done item\n"));
     const QString text = document.toPlainText();
@@ -93,7 +93,7 @@ private slots:
   void resolvesReferenceLinksAndAutolinks()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document, QStringLiteral(
         "See [the docs][docs] and https://example.com/path_(x), plus [shortcut].\n\n"
         "[docs]: https://example.com/docs\n[shortcut]: https://example.com/s\n"));
@@ -120,7 +120,7 @@ private slots:
   void remoteImageBecomesImageFragment()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document,
                     QStringLiteral("before ![cat](http://127.0.0.1:9/cat.png) after"));
     bool sawImage = false;
@@ -144,7 +144,7 @@ private slots:
   {
     QTextDocument document;
     document.setTextWidth(800);
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     renderer.render(&document, QStringLiteral(
         "| Entity | Amount |\n"
         "| --- | ---: |\n"
@@ -179,7 +179,7 @@ private slots:
   void partialStreamingInputDoesNotCrash()
   {
     QTextDocument document;
-    MarkdownRenderer renderer(Theme::forestDark());
+    MarkdownRenderer renderer(Theme::charcoalDark());
     const QVector<QString> prefixes{
         QStringLiteral("Hello"),
         QStringLiteral("Hello **wor"),

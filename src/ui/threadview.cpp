@@ -987,7 +987,8 @@ protected:
 };
 
 // thread.js renderUsagePill popover: "Turn usage" detail rows.
-void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObject &timing)
+void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObject &timing,
+                      const QString &model)
 {
   auto *pop = new UsageCard(nullptr);
   pop->setAttribute(Qt::WA_DeleteOnClose);
@@ -1015,6 +1016,7 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
             + clampedCount(usage.value(QStringLiteral("outputTokens")));
   struct Row { QString label; QString value; };
   QVector<Row> rows;
+  if (!model.trimmed().isEmpty()) rows.append({QStringLiteral("Model"), model.trimmed()});
   const auto addCount = [&rows, &clampedCount](const QString &label, const QJsonValue &value) {
     const qint64 n = clampedCount(value);
     if (n > 0) rows.append({label, formatExactTokens(n)});
@@ -1025,6 +1027,10 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
   addCount(QStringLiteral("Output"), usage.value(QStringLiteral("outputTokens")));
   addCount(QStringLiteral("Reasoning"), usage.value(QStringLiteral("reasoningTokens")));
   rows.append({QStringLiteral("Total"), formatExactTokens(total)});
+  rows.append({QStringLiteral("Cost"),
+               usage.contains(QStringLiteral("costUsd"))
+                   ? formatUsd(usage.value(QStringLiteral("costUsd")).toDouble())
+                   : QStringLiteral("\u2014")});
   if (!timing.isEmpty()) {
     if (timing.contains(QStringLiteral("durationMs"))) {
       rows.append({QStringLiteral("Duration"), formatDurationMs(qint64(timing.value(QStringLiteral("durationMs")).toDouble()))});
@@ -2079,8 +2085,9 @@ public:
       auto *pill = new UsagePillButton(total, speed, blocksHost_);
       const QJsonObject usage = message.usage;
       const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
-      connect(pill, &QAbstractButton::clicked, this, [pill, usage, timing] {
-        showUsagePopover(pill, usage, timing);
+      const QString model = message.extra.value(QStringLiteral("model")).toString();
+      connect(pill, &QAbstractButton::clicked, this, [pill, usage, timing, model] {
+        showUsagePopover(pill, usage, timing, model);
       });
       auto *host = new QWidget(blocksHost_);
       auto *hostLayout = new QHBoxLayout(host);

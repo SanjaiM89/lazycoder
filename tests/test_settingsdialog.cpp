@@ -12,6 +12,7 @@
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -307,6 +308,79 @@ private slots:
     const QPixmap shot3 = dialog.grab();
     QVERIFY(!shot3.isNull());
     shot3.save(QStringLiteral("/tmp/opencode/settings-permissions.png"));
+  }
+
+  void modelPricingPersistsAndApplies()
+  {
+    AppSettings settings;
+    settings.modelPricing = QJsonObject{
+        {QStringLiteral("gpt-4o-mini"),
+         QJsonObject{{QStringLiteral("input"), 1.5},
+                     {QStringLiteral("output"), 2.5},
+                     {QStringLiteral("cache"), 0.5}}}};
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("models"));
+    QCoreApplication::processEvents();
+
+    QWidget *rowsHost = dialog.findChild<QWidget *>(QStringLiteral("pricingRowsHost"));
+    QVERIFY(rowsHost);
+    bool sawExisting = false;
+    for (QLineEdit *edit : rowsHost->findChildren<QLineEdit *>(QStringLiteral("pricingModel"))) {
+      if (edit->text() == QStringLiteral("gpt-4o-mini")) sawExisting = true;
+    }
+    QVERIFY(sawExisting);
+
+    QPushButton *add = dialog.findChild<QPushButton *>(QStringLiteral("pricingAddButton"));
+    QVERIFY(add);
+    add->click();
+    QCoreApplication::processEvents();
+    QWidget *newRow = nullptr;
+    for (QWidget *row : rowsHost->findChildren<QWidget *>(QStringLiteral("pricingRow"))) {
+      auto *model = row->findChild<QLineEdit *>(QStringLiteral("pricingModel"));
+      if (model && model->text().isEmpty()) newRow = row;
+    }
+    QVERIFY(newRow);
+    auto *model = newRow->findChild<QLineEdit *>(QStringLiteral("pricingModel"));
+    auto *input = newRow->findChild<QDoubleSpinBox *>(QStringLiteral("pricingInput"));
+    auto *output = newRow->findChild<QDoubleSpinBox *>(QStringLiteral("pricingOutput"));
+    auto *cache = newRow->findChild<QDoubleSpinBox *>(QStringLiteral("pricingCache"));
+    QVERIFY(model && input && output && cache);
+    model->setText(QStringLiteral("claude-sonnet-4-5"));
+    input->setValue(3.0);
+    output->setValue(15.0);
+    cache->setValue(0.3);
+    QCoreApplication::processEvents();
+
+    AppSettings applied;
+    dialog.applyTo(&applied);
+    const QJsonObject added = applied.modelPricing.value(QStringLiteral("claude-sonnet-4-5")).toObject();
+    QCOMPARE(added.value(QStringLiteral("input")).toDouble(), 3.0);
+    QCOMPARE(added.value(QStringLiteral("output")).toDouble(), 15.0);
+    QCOMPARE(added.value(QStringLiteral("cache")).toDouble(), 0.3);
+    const QJsonObject existing = applied.modelPricing.value(QStringLiteral("gpt-4o-mini")).toObject();
+    QCOMPARE(existing.value(QStringLiteral("input")).toDouble(), 1.5);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    QVERIFY(applied.save(file));
+    const AppSettings loaded = AppSettings::load(file);
+    QCOMPARE(loaded.modelPricing.value(QStringLiteral("claude-sonnet-4-5")).toObject()
+                 .value(QStringLiteral("output")).toDouble(),
+             15.0);
+
+    // Remove hides the row; applied pricing drops it.
+    QPushButton *remove = newRow->findChild<QPushButton *>(QStringLiteral("pricingRemove"));
+    QVERIFY(remove);
+    remove->click();
+    QCoreApplication::processEvents();
+    AppSettings afterRemove;
+    dialog.applyTo(&afterRemove);
+    QVERIFY(!afterRemove.modelPricing.contains(QStringLiteral("claude-sonnet-4-5")));
+    QVERIFY(afterRemove.modelPricing.contains(QStringLiteral("gpt-4o-mini")));
   }
 
   void websiteTokenIdentityDecodes()
