@@ -21,7 +21,7 @@ constexpr int CodeBlockProperty = QTextFormat::UserProperty + 1;
 
 class MarkdownRenderer {
 public:
-  explicit MarkdownRenderer(const Theme &theme);
+  explicit MarkdownRenderer(const Theme &theme, int baseSize = 14, int paragraphGap = 7);
 
   void render(QTextDocument *document, const QString &markdown);
 
@@ -32,6 +32,8 @@ private:
   QTextCharFormat baseFormat() const;
 
   Theme theme_; // by value: binding a reference to a caller's temporary Theme dangles
+  int baseSize_ = 14;
+  int paragraphGap_ = 7;
   QHash<QString, QString> refs_;
 };
 

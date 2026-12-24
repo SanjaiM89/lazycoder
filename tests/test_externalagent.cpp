@@ -137,6 +137,61 @@ private slots:
     QCOMPARE(tools.first().at(1).toString(), QStringLiteral("read"));
   }
 
+  void opencodeZeroCostIsReportedAndAbsentCostIsUnknown()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString script = dir.path() + QStringLiteral("/fake-opencode-cost.sh");
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("#!/bin/sh\ncat <<'EOF'\n"
+               "{\"type\":\"text\",\"sessionID\":\"s1\",\"part\":{\"type\":\"text\",\"id\":\"p1\",\"text\":\"okay\"}}\n"
+               "{\"type\":\"step_finish\",\"sessionID\":\"s1\",\"part\":{\"tokens\":{\"input\":4904,\"output\":4,\"reasoning\":14,\"cache\":{\"read\":1792,\"write\":0}},\"cost\":0}}\n"
+               "EOF\n");
+    file.close();
+    QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+    ExternalAgent agent;
+    QSignalSpy usage(&agent, &ExternalAgent::usage);
+    QSignalSpy finished(&agent, &ExternalAgent::finished);
+    QSignalSpy failed(&agent, &ExternalAgent::failed);
+    ExternalAgent::Config config;
+    config.kind = ExternalAgent::OpenCode;
+    config.executable = script;
+    config.model = QStringLiteral("opencode/iceman-free");
+    config.prompt = QStringLiteral("hi");
+    config.workspace = dir.path();
+    agent.start(config, {});
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() + failed.count() > 0, 5000);
+    QVERIFY2(failed.isEmpty(), "the fake engine must not report an error");
+    QVERIFY(!usage.isEmpty());
+    const QJsonObject used = usage.last().at(0).toJsonObject();
+    QVERIFY(used.contains(QStringLiteral("costUsd")));
+    QCOMPARE(used.value(QStringLiteral("costUsd")).toDouble(), 0.0);
+    QCOMPARE(qint64(used.value(QStringLiteral("inputTokens")).toDouble()), 4904);
+    QCOMPARE(qint64(used.value(QStringLiteral("outputTokens")).toDouble()), 4);
+
+    // Step_finish without a cost field is unknown, not free.
+    const QString script2 = dir.path() + QStringLiteral("/fake-opencode-nocost.sh");
+    QFile file2(script2);
+    QVERIFY(file2.open(QIODevice::WriteOnly));
+    file2.write("#!/bin/sh\ncat <<'EOF'\n"
+                "{\"type\":\"step_finish\",\"sessionID\":\"s1\",\"part\":{\"tokens\":{\"input\":10,\"output\":5}}}\n"
+                "EOF\n");
+    file2.close();
+    QFile::setPermissions(script2, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    ExternalAgent agent2;
+    QSignalSpy usage2(&agent2, &ExternalAgent::usage);
+    QSignalSpy finished2(&agent2, &ExternalAgent::finished);
+    QSignalSpy failed2(&agent2, &ExternalAgent::failed);
+    config.executable = script2;
+    agent2.start(config, {});
+    QTRY_VERIFY_WITH_TIMEOUT(finished2.count() + failed2.count() > 0, 5000);
+    QVERIFY2(failed2.isEmpty(), "the fake engine must not report an error");
+    QVERIFY(!usage2.isEmpty());
+    QVERIFY(!usage2.last().at(0).toJsonObject().contains(QStringLiteral("costUsd")));
+  }
+
   void engineStdinIsAtEOF()
   {
     // Regression: real opencode drains stdin to EOF before its first event,

@@ -79,14 +79,16 @@ QString openCodeErrorMessage(const QJsonObject &event)
 // tokens.js normalizeUsage shape: cache/reasoning/cost only when present,
 // total = total_tokens || input + output (cache tokens never inflate it).
 QJsonObject usageFromCounts(qint64 input, qint64 output, qint64 reasoning, qint64 cacheRead,
-                            qint64 cacheWrite, double cost)
+                            qint64 cacheWrite, double cost, bool hasCost)
 {
   QJsonObject raw{{QStringLiteral("input_tokens"), double(qMax<qint64>(0, input))},
                   {QStringLiteral("output_tokens"), double(qMax<qint64>(0, output))}};
   if (reasoning > 0) raw[QStringLiteral("reasoning_tokens")] = double(reasoning);
   if (cacheRead > 0) raw[QStringLiteral("cache_read_input_tokens")] = double(cacheRead);
   if (cacheWrite > 0) raw[QStringLiteral("cache_creation_input_tokens")] = double(cacheWrite);
-  if (cost != 0.0) raw[QStringLiteral("cost_usd")] = cost;
+  // Keep a reported zero: it means "free", while an absent cost means
+  // "unknown" and must display as "—" rather than "$0.00".
+  if (hasCost) raw[QStringLiteral("cost_usd")] = cost;
   return lazycoder::normalizeUsage(raw);
 }
 
@@ -680,10 +682,10 @@ void ExternalAgent::handleLine(const QString &line)
 }
 
 void ExternalAgent::addUsage(qint64 input, qint64 output, qint64 reasoning, qint64 cacheRead,
-                             qint64 cacheWrite, double cost)
+                             qint64 cacheWrite, double cost, bool hasCost)
 {
   const QJsonObject addition =
-      usageFromCounts(input, output, reasoning, cacheRead, cacheWrite, cost);
+      usageFromCounts(input, output, reasoning, cacheRead, cacheWrite, cost, hasCost);
   if (addition.isEmpty()) return;
   usage_ = mergeUsage(usage_, addition);
   emit usage(usage_);
@@ -766,7 +768,8 @@ void ExternalAgent::parseClaude(const QJsonObject &object)
              raw.value(QStringLiteral("output_tokens")).toVariant().toLongLong(), 0,
              raw.value(QStringLiteral("cache_read_input_tokens")).toVariant().toLongLong(),
              raw.value(QStringLiteral("cache_creation_input_tokens")).toVariant().toLongLong(),
-             object.value(QStringLiteral("total_cost_usd")).toDouble());
+             object.value(QStringLiteral("total_cost_usd")).toDouble(),
+             object.value(QStringLiteral("total_cost_usd")).isDouble());
     const QString id = object.value(QStringLiteral("session_id")).toString();
     if (!id.isEmpty()) emit sessionId(id);
     const bool isError = object.value(QStringLiteral("is_error")).toBool()
@@ -913,7 +916,8 @@ void ExternalAgent::parseOpenCode(const QJsonObject &event)
              tokens.value(QStringLiteral("reasoning")).toVariant().toLongLong(),
              cache.value(QStringLiteral("read")).toVariant().toLongLong(),
              cache.value(QStringLiteral("write")).toVariant().toLongLong(),
-             part.value(QStringLiteral("cost")).toDouble());
+             part.value(QStringLiteral("cost")).toDouble(),
+             part.value(QStringLiteral("cost")).isDouble());
     return;
   }
 
@@ -1001,7 +1005,7 @@ void ExternalAgent::parseAntigravity(const QJsonObject &payload)
     addUsage(raw.value(QStringLiteral("input_tokens")).toVariant().toLongLong(),
              raw.value(QStringLiteral("output_tokens")).toVariant().toLongLong(),
              raw.value(QStringLiteral("thinking_tokens")).toVariant().toLongLong(),
-             raw.value(QStringLiteral("cache_read_tokens")).toVariant().toLongLong(), 0, 0.0);
+             raw.value(QStringLiteral("cache_read_tokens")).toVariant().toLongLong(), 0, 0.0, false);
     const QString status = result.value(QStringLiteral("status")).toString();
     if (!status.isEmpty() && status != QStringLiteral("SUCCESS")) {
       const QString message = result.value(QStringLiteral("error")).toString(status);
