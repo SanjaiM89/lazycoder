@@ -82,7 +82,7 @@ int main(int argc, char *argv[])
   }
   QApplication app(argc, argv);
   QApplication::setApplicationName(QStringLiteral("LazyCoder"));
-  QApplication::setApplicationDisplayName(QStringLiteral("LazyCoder"));
+  QApplication::setApplicationDisplayName(QStringLiteral("LazyCode"));
   QApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
   QApplication::setOrganizationName(QStringLiteral("LazyCoder"));
   // Keep the lowercase lazycoder desktop entry name as the stable app id.
@@ -150,7 +150,7 @@ int main(int argc, char *argv[])
   }
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("LazyCoder - agent workbench for human and AI software teams"));
+  parser.setApplicationDescription(QStringLiteral("LazyCode - agent workbench for human and AI software teams"));
   parser.addHelpOption();
   parser.addVersionOption();
   QCommandLineOption workspaceOption(

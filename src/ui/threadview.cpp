@@ -1919,6 +1919,7 @@ public:
 
   void setMessage(const Message &message)
   {
+    if (renderTimer_ && renderTimer_->isActive()) renderTimer_->stop();
     message_ = message;
     content_ = message.content;
     parts_ = message.parts;
@@ -2235,6 +2236,7 @@ protected:
 private:
   void clearBlocks()
   {
+    if (renderTimer_ && renderTimer_->isActive()) renderTimer_->stop();
     if (thinking_) thinking_->hide();
     if (body_) body_->hide();
     if (workingLine_) workingLine_->hide();

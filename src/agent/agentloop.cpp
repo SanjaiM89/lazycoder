@@ -1611,7 +1611,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
 
   // Resolve the engine for this turn. A provider-prefixed model id (house
   // models are "opencode/...") forces its engine; otherwise the selected
-  // engine wins. Endpoint models run through LazyHarness: the built-in
+  // engine wins. Endpoint models run through LazyCode: the built-in
   // ChatClient path is retired for product turns.
   QString engine = settings_->agentEngine;
   const QString engineModel = engine == QStringLiteral("opencode") ? settings_->opencodeModel
@@ -1639,7 +1639,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     return;
   }
   // Legacy "local" engine: kept for existing settings and the mock-endpoint
-  // test harness. New installs and endpoint model picks use LazyHarness.
+  // test harness. New installs and endpoint model picks use LazyCode.
   turn->round += 1;
 
   if (turn->client) turn->client->deleteLater();
@@ -2253,7 +2253,7 @@ void AgentLoop::runLangChainEngine(const std::shared_ptr<Turn> &turn, const Sess
   config.apiKey = settings_->langchainApiKey.trimmed();
   config.baseUrl = settings_->langchainBaseUrl.trimmed();
   // "openai" and "openai-compatible" both speak the OpenAI API, so when
-  // LazyHarness has no dedicated endpoint/key they reuse the configured one
+  // LazyCode has no dedicated endpoint/key they reuse the configured one
   // (Mistral, LazyCode proxy, Ollama, LM Studio, ...).
   if (config.provider == QStringLiteral("openai-compatible")
       || config.provider == QStringLiteral("openai")) {
@@ -2272,7 +2272,7 @@ void AgentLoop::runLangChainEngine(const std::shared_ptr<Turn> &turn, const Sess
       || config.baseUrl.contains(QStringLiteral("0.0.0.0"));
   if (config.apiKey.isEmpty() && !localEndpoint) {
     failTurn(turn,
-             QStringLiteral("LazyHarness API key required. Set it in Settings → Engines, or "
+             QStringLiteral("LazyCode API key required. Set it in Settings → Engines, or "
                             "connect a model endpoint."),
              false);
     return;
@@ -5643,7 +5643,7 @@ QString AgentLoop::systemPrompt(const Session &session) const
 {
   // chat.js systemPrompt(settings), line for line.
   QStringList lines{
-      QStringLiteral("You are LazyCoder, an agentic coding assistant inside a local desktop workspace."),
+      QStringLiteral("You are LazyCode, an agentic coding assistant inside a local desktop workspace."),
       QStringLiteral("Help the user understand, modify and validate their project. Be direct and concise."),
       QStringLiteral("Use Markdown. Put code in fenced blocks with a language tag."),
       QStringLiteral("Never invent file contents. If you need project facts, call the provided tools instead of guessing."),

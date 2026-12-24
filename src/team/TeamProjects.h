@@ -1,5 +1,6 @@
 #pragma once
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,6 +21,7 @@ struct TeamProject {
     int stage = 0; // 0 planned, 1 running, 2 paused, 3 finished
     QHash<QString, QString> roleSessions; // roleId -> sessionId
     QVector<Ticket> tickets;
+    QStringList activityLog; // hand-offs / state changes shown in the board feed
 };
 
 inline QJsonObject teamTicketToJson(const Ticket& t) {
@@ -37,6 +39,10 @@ inline QJsonObject teamTicketToJson(const Ticket& t) {
     o[QStringLiteral("summary")] = t.summary;
     o[QStringLiteral("attempts")] = t.attempts;
     o[QStringLiteral("waitingOn")] = t.waitingOn;
+    o[QStringLiteral("blockedReason")] = t.blockedReason;
+    o[QStringLiteral("createdAt")] = t.createdAt.isValid() ? t.createdAt.toString(Qt::ISODateWithMs) : QString();
+    o[QStringLiteral("updatedAt")] = t.updatedAt.isValid() ? t.updatedAt.toString(Qt::ISODateWithMs) : QString();
+    o[QStringLiteral("lastOutputAt")] = t.lastOutputAt.isValid() ? t.lastOutputAt.toString(Qt::ISODateWithMs) : QString();
     o[QStringLiteral("status")] = static_cast<int>(t.status);
     return o;
 }
@@ -56,6 +62,10 @@ inline Ticket teamTicketFromJson(const QJsonObject& o) {
     t.summary = o.value(QStringLiteral("summary")).toString();
     t.attempts = o.value(QStringLiteral("attempts")).toInt();
     t.waitingOn = o.value(QStringLiteral("waitingOn")).toString();
+    t.blockedReason = o.value(QStringLiteral("blockedReason")).toString();
+    t.createdAt = QDateTime::fromString(o.value(QStringLiteral("createdAt")).toString(), Qt::ISODateWithMs);
+    t.updatedAt = QDateTime::fromString(o.value(QStringLiteral("updatedAt")).toString(), Qt::ISODateWithMs);
+    t.lastOutputAt = QDateTime::fromString(o.value(QStringLiteral("lastOutputAt")).toString(), Qt::ISODateWithMs);
     t.status = static_cast<TicketStatus>(o.value(QStringLiteral("status")).toInt());
     return t;
 }
@@ -74,6 +84,9 @@ inline QJsonObject teamProjectToJson(const TeamProject& p) {
     QJsonArray tickets;
     for (const Ticket& t : p.tickets) tickets.append(teamTicketToJson(t));
     o[QStringLiteral("tickets")] = tickets;
+    QJsonArray activity;
+    for (const QString& line : p.activityLog) activity.append(line);
+    o[QStringLiteral("activityLog")] = activity;
     return o;
 }
 
@@ -92,6 +105,8 @@ inline TeamProject teamProjectFromJson(const QJsonObject& o) {
         if (t.waitingOn == t.roleId) t.waitingOn.clear();
         p.tickets.append(t);
     }
+    for (const QJsonValue& v : o.value(QStringLiteral("activityLog")).toArray())
+        p.activityLog.append(v.toString());
     return p;
 }
 

@@ -243,7 +243,7 @@ QStringList gitIdentityConfig(const QString &workspaceRoot)
                                       workspaceRoot);
   QStringList config;
   if (name.exitCode != 0 || name.stdoutText.trimmed().isEmpty()) {
-    config << QStringLiteral("-c") << QStringLiteral("user.name=LazyCoder Swarm");
+    config << QStringLiteral("-c") << QStringLiteral("user.name=LazyCode Swarm");
   }
   if (email.exitCode != 0 || email.stdoutText.trimmed().isEmpty()) {
     config << QStringLiteral("-c") << QStringLiteral("user.email=swarm@localhost");

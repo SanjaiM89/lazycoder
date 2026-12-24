@@ -1,4 +1,4 @@
-// JSON-RPC over stdio client for the LazyHarness Python wrapper.
+// JSON-RPC over stdio client for the LazyCode Python wrapper.
 // Spawns `python3 scripts/langchain_wrapper.py`, communicates via
 // newline-delimited JSON-RPC, and emits streaming signals for text,
 // reasoning and tool-call requests.
