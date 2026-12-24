@@ -83,6 +83,8 @@ struct ToolContext {
   int subagentDepth = 0; // delegation depth of the calling turn
   // Browser preview RPC (AgentLoop installs a handler bound to the panel).
   std::function<ToolResult(const QString &name, const QJsonObject &arguments)> previewHandler;
+  // Live output stream for long-running commands (runs on the worker thread).
+  std::function<void(const QString &)> onOutput;
   // Read-before-edit guard (DSH fs-observation-policy): per-session
   // observation store owned by AgentLoop; null disables the guard
   // (direct registry/embedder use).

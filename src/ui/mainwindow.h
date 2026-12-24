@@ -207,6 +207,7 @@ private:
   void onReasoningDelta(const QString &requestId, const QString &delta);
   void onToolStarted(const QString &requestId, const ToolCall &call);
   void onToolUpdated(const QString &requestId, const ToolCall &call);
+  void onToolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
   void onContinueMessage(const Message &message);
   void updateComposerStats();

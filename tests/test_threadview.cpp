@@ -105,11 +105,43 @@ bool hasLabelText(const QWidget &root, const QString &needle)
   return false;
 }
 
+QWidget *rowWithProperty(const QWidget *root, const char *name, const QString &value = QString())
+{
+  for (QWidget *widget : root->findChildren<QWidget *>()) {
+    const QVariant v = widget->property(name);
+    if (!v.isValid()) continue;
+    if (value.isEmpty() ? v.toBool() : v.toString() == value) return widget;
+  }
+  return nullptr;
+}
+
+QWidget *rowWithText(const QWidget *root, const char *name, const QString &needle)
+{
+  for (QWidget *widget : root->findChildren<QWidget *>()) {
+    const QVariant v = widget->property(name);
+    if (v.isValid() && v.toString().contains(needle)) return widget;
+  }
+  return nullptr;
+}
+
+QWidget *headOf(QWidget *row)
+{
+  if (!row) return nullptr;
+  for (QObject *child : row->children()) {
+    if (auto *w = qobject_cast<QWidget *>(child)) {
+      if (w->height() == 28 && w->width() > 0) return w;
+    }
+  }
+  return row;
+}
+
 } // namespace
 
 class TestThreadView : public QObject {
   Q_OBJECT
 private slots:
+  void init() { setTimelineDetailMode(QStringLiteral("detailed")); }
+
   void rendersFinalBlocks()
   {
     ThreadView view;
@@ -118,16 +150,27 @@ private slots:
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
 
-    // T3 flat rows: lone calls are plain rows ("Read <path>"), the finished
-    // reasoning row shows its flattened preview, plus changes card, retry
-    // note and error card.
-    QVERIFY(hasLabelText(view, QStringLiteral("Read src/lexer.cpp")));
-    QVERIFY(hasLabelText(view, QStringLiteral("Wrote src/lexer.cpp")));
-    QVERIFY(hasLabelText(view, QStringLiteral("Need to check the lexer first.")));
+    // New timeline rows: grouped exploring work (thought + read), standalone
+    // open edit row, changes card, retry note and error card.
+    QWidget *readRow = rowWithProperty(&view, "toolCallId", QStringLiteral("call_1"));
+    QVERIFY(readRow);
+    QCOMPARE(readRow->property("toolTitle").toString(), QStringLiteral("Read"));
+    QCOMPARE(readRow->property("toolSubtitle").toString(), QStringLiteral("src/lexer.cpp"));
+    QWidget *writeRow = rowWithProperty(&view, "toolCallId", QStringLiteral("call_2"));
+    QVERIFY(writeRow);
+    QCOMPARE(writeRow->property("toolTitle").toString(), QStringLiteral("Write"));
+    QVERIFY(writeRow->property("toolSubtitle").toString().contains(QStringLiteral("src/lexer.cpp")));
+    QWidget *group = rowWithProperty(&view, "rowKind", QStringLiteral("group"));
+    QVERIFY(group);
+    QCOMPARE(group->property("rowTitle").toString(), QStringLiteral("Explored"));
+    QVERIFY(group->property("groupSummary").toString().contains(QStringLiteral("1 read")));
+    QWidget *thoughtRow = rowWithProperty(&view, "rowKind", QStringLiteral("thought"));
+    QVERIFY(thoughtRow);
+    QCOMPARE(thoughtRow->property("rowDuration").toLongLong(), 4500LL);
     QVERIFY(hasLabelText(view, QStringLiteral("1 file changed")));
     QVERIFY(hasLabelText(view, QStringLiteral("Retrying (attempt 2)")));
     QVERIFY(hasLabelText(view, QStringLiteral("Network unreachable")));
-    QVERIFY(hasLabelText(view, QStringLiteral("src/lexer.cpp")));
+    QVERIFY(hasLabelText(view, QStringLiteral("lexer.cpp")));
 
     // Markdown bodies carry the interleaved text.
     bool sawText = false;
@@ -140,16 +183,17 @@ private slots:
     QVERIFY(sawText);
     QVERIFY(sawReasoning);
 
-    // Tool details carry arguments/output (built lazily on first expand).
-    for (QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text() == QStringLiteral("Read src/lexer.cpp")) {
-        QTest::mouseClick(label, Qt::LeftButton, Qt::NoModifier, label->rect().center());
-        break;
-      }
-    }
+    // Tool details carry output (expand the group, then the row).
+    QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, QPoint(10, 14));
+    QTest::qWait(40);
+    QVERIFY(readRow->isVisible());
+    ToolCall readExpand;
+    readExpand.id = QStringLiteral("call_1");
+    QTest::mouseClick(headOf(readRow), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(40);
     bool sawArgs = false;
-    for (const QPlainTextEdit *edit : view.findChildren<QPlainTextEdit *>()) {
-      if (edit->toPlainText().contains(QStringLiteral("src/lexer.cpp"))) sawArgs = true;
+    for (const QPlainTextEdit *edit : readRow->findChildren<QPlainTextEdit *>()) {
+      if (edit->isVisible() && edit->toPlainText().contains(QStringLiteral("line one"))) sawArgs = true;
     }
     QVERIFY(sawArgs);
 
@@ -194,10 +238,11 @@ private slots:
     }
     QVERIFY(head);
 
-    const QPoint probe(32, 4); // head background gap right of the icon chip
+    const QPoint probe(60, 4);
     const QColor before = head->grab().toImage().pixelColor(probe);
-    QTest::mouseMove(head, QPoint(head->width() / 2, head->height() / 2));
-    QTest::qWait(80);
+    QHoverEvent hover(QEvent::HoverEnter, QPointF(10, 12), QPointF(10, 12), QPointF(10, 12));
+    QCoreApplication::sendEvent(head, &hover);
+    QTest::qWait(40);
     const QColor after = head->grab().toImage().pixelColor(probe);
     const int gain = (after.red() - before.red()) + (after.green() - before.green())
         + (after.blue() - before.blue());
@@ -283,26 +328,25 @@ private slots:
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
 
-    QWidget *card = nullptr;
-    for (QWidget *widget : view.findChildren<QWidget *>()) {
-      if (widget->property("toolCallId").toString() == call.id) card = widget;
+    QWidget *row = rowWithProperty(&view, "toolCallId", call.id);
+    QVERIFY(row);
+    QCOMPARE(row->property("toolTitle").toString(), QStringLiteral("Shell"));
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(40);
+    QTextEdit *card = nullptr;
+    for (QTextEdit *edit : row->findChildren<QTextEdit *>()) {
+      if (edit->isVisible()) { card = edit; break; }
     }
-    QVERIFY(card);
-    QWidget *head = card;
-    for (QObject *child : card->children()) {
-      if (auto *childWidget = qobject_cast<QWidget *>(child)) {
-        if (childWidget->height() >= 20 && childWidget->height() <= 32 && childWidget->width() > 0) {
-          head = childWidget;
-          break;
-        }
-      }
-    }
-    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(head->width() / 2, head->height() / 2));
-    QTest::qWait(150);
-
+    QVERIFY(card); // opened by clicking the row head
+    QVERIFY(card->toPlainText().contains(QStringLiteral("$ ls src")));
+    QVERIFY(card->toPlainText().contains(QStringLiteral("main.cpp")));
+    QVERIFY(card->height() <= 240);
+    QHoverEvent hover(QEvent::HoverEnter, QPointF(10, 12), QPointF(10, 12), QPointF(10, 12));
+    QCoreApplication::sendEvent(card, &hover);
+    QTest::qWait(40);
     bool sawCopyButton = false;
-    for (const QAbstractButton *button : view.findChildren<QAbstractButton *>()) {
-      if (button->toolTip() == QStringLiteral("Copy command and output") && button->isVisible()) sawCopyButton = true;
+    for (const QAbstractButton *button : card->findChildren<QAbstractButton *>()) {
+      if (button->isVisible() && button->toolTip().startsWith(QStringLiteral("Copy "))) sawCopyButton = true;
     }
     QVERIFY(sawCopyButton);
     view.grab().save(QStringLiteral("/tmp/opencode/terminal-finished.png"));
@@ -321,10 +365,11 @@ private slots:
     QVERIFY(view.hasLiveAssistant(QStringLiteral("req-1")));
     view.beginAssistant(QStringLiteral("req-1"), QStringLiteral("msg-1"));
     view.appendText(QStringLiteral("req-1"), QStringLiteral("hello"));
+    QTest::qWait(20);
 
     int working = 0;
-    for (const QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text().contains(QStringLiteral("Working for"))) ++working;
+    for (QWidget *widget : view.findChildren<QWidget *>()) {
+      if (widget->objectName() == QStringLiteral("workingLine") && widget->isVisible()) ++working;
     }
     QCOMPARE(working, 1);
 
@@ -350,11 +395,10 @@ private slots:
     view.toolStarted(QStringLiteral("req-1"), call);
     view.failAssistant(QStringLiteral("req-1"), QStringLiteral("Network unreachable"));
 
-    bool sawRunning = false;
-    for (const QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text().startsWith(QStringLiteral("Running "))) sawRunning = true;
-    }
-    QVERIFY2(!sawRunning, "a settled tool must not keep its present-tense running label");
+    QWidget *row = rowWithProperty(&view, "toolCallId", QStringLiteral("call_1"));
+    QVERIFY(row);
+    QCOMPARE(row->property("toolTag").toString(), QStringLiteral("Stopped"));
+    QVERIFY(!row->property("toolRunning").toBool());
   }
 
   // A replayed tool part used to duplicate the row and inflate the group
@@ -386,14 +430,17 @@ private slots:
     view.setSession(session);
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
-    QVERIFY(hasLabelText(view, QStringLiteral("Read 1 file")));
-    QVERIFY(!hasLabelText(view, QStringLiteral("Read 2 files")));
+    QWidget *group = rowWithProperty(&view, "rowKind", QStringLiteral("group"));
+    QVERIFY(group);
+    QCOMPARE(group->property("groupSummary").toString(), QStringLiteral("1 read · 1 thought"));
+    QVERIFY(rowWithProperty(&view, "toolCallId", QStringLiteral("call_1")));
   }
 
   // Expanding the work-group head must only unfold the group; the rows
   // inside keep their own collapsed bodies.
   void expandingWorkGroupDoesNotExpandRows()
   {
+    setTimelineDetailMode(QStringLiteral("compact"));
     Session session;
     session.id = QStringLiteral("s1");
     Message assistant;
@@ -420,15 +467,17 @@ private slots:
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
 
-    QLabel *groupLabel = nullptr;
-    for (QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text().contains(QStringLiteral("Ran 3 commands"))) groupLabel = label;
-    }
-    QVERIFY(groupLabel);
-    QWidget *head = groupLabel->parentWidget();
-    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(6, head->height() / 2));
+    QWidget *group = rowWithProperty(&view, "rowKind", QStringLiteral("group"));
+    QVERIFY(group);
+    QCOMPARE(group->property("groupSummary").toString(), QStringLiteral("3 shells"));
+    QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, QPoint(6, group->height() / 2));
     QTest::qWait(150);
 
+    int visibleRows = 0;
+    for (QWidget *row : view.findChildren<QWidget *>()) {
+      if (row->property("toolCallId").isValid() && row->isVisible()) ++visibleRows;
+    }
+    QCOMPARE(visibleRows, 3);
     int visibleBodies = 0;
     for (const QPlainTextEdit *edit : view.findChildren<QPlainTextEdit *>()) {
       if (edit->isVisible()) ++visibleBodies;
@@ -440,6 +489,7 @@ private slots:
   // bottom of the newly grown content.
   void expandingGroupKeepsScrollPosition()
   {
+    setTimelineDetailMode(QStringLiteral("compact"));
     Session session;
     session.id = QStringLiteral("s1");
     Message assistant;
@@ -479,13 +529,10 @@ private slots:
     const int before = bar->value();
     QVERIFY(before > 0);
 
-    QLabel *groupLabel = nullptr;
-    for (QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text().contains(QStringLiteral("Ran 8 commands"))) groupLabel = label;
-    }
-    QVERIFY(groupLabel);
-    QWidget *head = groupLabel->parentWidget();
-    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(6, head->height() / 2));
+    QWidget *group = rowWithProperty(&view, "rowKind", QStringLiteral("group"));
+    QVERIFY(group);
+    QCOMPARE(group->property("groupSummary").toString(), QStringLiteral("8 shells"));
+    QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, QPoint(6, group->height() / 2));
     QTest::qWait(200);
     QCOMPARE(bar->value(), before);
   }
@@ -600,12 +647,17 @@ private slots:
     QVERIFY(note);
     QVERIFY2(note->height() < 100, qPrintable(QString::number(note->height())));
 
-    // No stale blank space after the last row at the bottom of the transcript.
+    // No stale blank space after the last widget at the bottom of the transcript.
     bar->setValue(bar->maximum());
     QTest::qWait(150);
-    const int panelBottom = livePanel->mapTo(content, QPoint(0, livePanel->height())).y();
-    QVERIFY2(content->height() - panelBottom <= 80,
-             qPrintable(QStringLiteral("content %1 panelBottom %2").arg(content->height()).arg(panelBottom)));
+    QWidget *working = nullptr;
+    for (QWidget *widget : view.findChildren<QWidget *>()) {
+      if (widget->objectName() == QStringLiteral("workingLine") && widget->isVisible()) working = widget;
+    }
+    QWidget *last = working ? working : livePanel;
+    const int bottom = last->mapTo(content, QPoint(0, last->height())).y();
+    QVERIFY2(content->height() - bottom <= 80,
+             qPrintable(QStringLiteral("content %1 bottom %2").arg(content->height()).arg(bottom)));
   }
 
   void shortUserMessageStaysOneLine()
@@ -733,13 +785,10 @@ void clickingAttachmentChipRequestsFileOpen()
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
 
-    QLabel *rowLabel = nullptr;
-    for (QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text().contains(QStringLiteral("Read src/lexer.cpp"))) rowLabel = label;
-    }
-    QVERIFY(rowLabel);
+    QWidget *row = rowWithProperty(&view, "toolCallId", QStringLiteral("c1"));
+    QVERIFY(row);
     QSignalSpy spy(&view, &ThreadView::fileOpenRequested);
-    QTest::mouseDClick(rowLabel->parentWidget(), Qt::LeftButton);
+    QTest::mouseDClick(headOf(row), Qt::LeftButton);
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.first().first().toString(), QStringLiteral("src/lexer.cpp"));
   }
