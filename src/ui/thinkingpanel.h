@@ -1,22 +1,23 @@
-// Activity panel of an assistant turn: reasoning runs and tool calls in the
-// order the model produced them. Steps are reconciled by key and updated in
-// place - a running tool keeps its spinner and never flashes when new events
-// arrive. Bodies (diffs, terminal output, file output) expand on click.
+// Activity timeline of an assistant turn: thoughts, tool rows and groups in
+// the order the model produced them. The same widgets render live streaming
+// turns and finished/reopened turns.
 #pragma once
 
 #include "core/conversationstore.h"
 
 #include <QHash>
 #include <QStringList>
+#include <QWidget>
 
 #include <functional>
 #include <QVBoxLayout>
-#include <QWidget>
 
 class QLabel;
 class QTimer;
 
 namespace lazycoder {
+
+class LogoOrb;
 
 struct ThinkingPart {
   enum Kind { Reasoning, Tool, Note, Retry };
@@ -26,51 +27,68 @@ struct ThinkingPart {
   int attempt = 0;       // for Retry parts
   QString message;       // for Retry parts
   qint64 delayMs = 0;    // for Retry parts
+  qint64 durationMs = 0; // measured/estimated thought duration (optional)
 };
 
-// thread.js TOOL_LABELS / TOOL_ICONS / toolArg / failed derivation, shared by
-// the live panel steps and the finished tool cards.
+// Process-wide timeline detail mode ("detailed" | "compact"), kept in sync
+// with AppSettings::timelineDetail.
+void setTimelineDetailMode(const QString &mode);
+QString timelineDetailMode();
+
+// Tool presentation helpers.
+bool toolCallFailed(const ToolCall &call);
+QString toolArgumentText(const QJsonObject &input);
+QString toolTargetPath(const ToolCall &call);
+QString toolRowTitle(const QString &name);
+QString toolRowSubtitle(const ToolCall &call);
+// Right-side status tag: "Exit N" (non-zero), "Timed out", "Stopped" or empty.
+QString toolRowTag(const ToolCall &call, bool turnEnded, bool *danger = nullptr);
+
+// Reasoning heading: last markdown heading or full bold line.
+QString reasoningHeading(const QString &src);
+
+// Legacy helpers retained for the tooltips/context menus of older callers.
 QString toolCardLabel(const QString &name);
 QString toolKindIcon(const QString &name);
-QString toolArgumentText(const QJsonObject &input);
-bool toolCallFailed(const ToolCall &call);
-
-// T3 WorkLog presentation (WorkLog.tsx / TimelineWorkEntryRow /
-// presentation.ts summarizeToolGroup), ported to this app's ToolCall model:
-// one flat row per step - 24px icon slot, single-line secondary label,
-// muted trailing chevron - instead of a card with a separate verb + mono arg.
-enum class ToolAction {
-  Read,
-  Edit,
-  Command,
-  CodeSearch,
-  WebSearch,
-  Browser,
-  Subagent,
-  Other,
-};
-
-ToolAction toolActionKind(const QString &name);
-
-// Single-line sentence label for one tool row, tense follows the call status:
-// running "Reading src/lexer.cpp", done "Read src/lexer.cpp",
-// failed "Failed to read src/lexer.cpp". Commands name the program only
-// ("Ran npm"); the full command lives in the expanded body.
 QString toolWorkLabel(const ToolCall &call);
-
-// File a read/edit tool call operated on (empty for tools that name none).
-QString toolTargetPath(const ToolCall &call);
-
-// T3 summarizeToolGroup: clause summary of a run of tool calls, e.g.
-// "Read 2 files and ran 1 command", at most two priority clauses plus
-// "performed N other actions". Present tense while any call is running.
+QString thoughtPreviewLine(const QString &markdown);
 QString toolGroupSummary(const QVector<ToolCall> &tools, bool *hasFailure = nullptr);
 QString toolGroupSummaryIcon(const QVector<ToolCall> &tools);
 
-// T3 liveThoughtLine: collapsed reasoning rows show the first line of a
-// **bold heading** when present, otherwise the first sentence, with markdown
-// flattened to plain label text.
-QString thoughtPreviewLine(const QString &markdown);
+// Live working line at the bottom of a running turn:
+// [LogoOrb] Working|Thinking  <latest heading>  · 12s
+class WorkingLine : public QWidget {
+public:
+  explicit WorkingLine(QWidget *parent = nullptr);
+  void setRunning(bool running);
+  void setElapsed(qint64 milliseconds);
+  void setHeading(const QString &heading);
+  void setStatus(const QString &status);
+  QString statusText() const { return displayedStatus_; }
+  QSize sizeHint() const override;
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void showEvent(QShowEvent *event) override;
+  void hideEvent(QHideEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
+
+private:
+  void scheduleStatusCheck();
+  void maybeApplyStatus();
+  void refreshTimers();
+  LogoOrb *orb_ = nullptr;
+  QString pendingStatus_;
+  QString displayedStatus_ = QStringLiteral("Thinking");
+  QString heading_;
+  qint64 pendingSince_ = 0;
+  qint64 shownAt_ = 0;
+  qint64 startedMs_ = 0;
+  qint64 elapsed_ = 0;
+  QTimer *elapsedTimer_ = nullptr;
+  QTimer *statusTimer_ = nullptr;
+  bool running_ = false;
+};
 
 class ThinkingPanel : public QWidget {
   Q_OBJECT
@@ -80,46 +98,47 @@ public:
   // Reconciles the whole activity list for a message.
   void setSteps(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools);
   void updateTool(const ToolCall &tool);
+  void appendToolOutput(const QString &callId, const QString &chunk);
   void setRunning(bool running);
   void setElapsed(qint64 milliseconds);
   void tick();
+  void setTimelineDetail(const QString &mode);
   QSize sizeHint() const override;
 
-  // Invoked when a subagent (task) step row is clicked: open that
-  // child session as its own thread (T3 subagent opening).
+  // Invoked when a subagent (task) step row is clicked: open that child
+  // session as its own thread.
   std::function<void(const QString &)> onOpenSubagent;
+  std::function<void(const QString &)> onOpenFile;
 
 protected:
-  void paintEvent(QPaintEvent *event) override;
+  void hideEvent(QHideEvent *event) override;
+  void showEvent(QShowEvent *event) override;
 
 private:
-  class Orb;
-  class ReasoningStep;
-  class ToolStep;
+  class ThoughtRow;
+  class ToolRow;
+  class GroupRow;
   class NoteStep;
   class RetryStep;
 
   void reconcile(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools);
-  void setToolsOpen(bool open);
+  QWidget *rowForItemKey(const QString &key) const;
 
-  Orb *orb_ = nullptr;
-  QLabel *title_ = nullptr;
-  QLabel *time_ = nullptr;
-  QWidget *waitingRow_ = nullptr; // T3 Thinking row while no step has arrived yet
-  QTimer *timer_ = nullptr;
   QWidget *stepsHost_ = nullptr;
   QVBoxLayout *stepsLayout_ = nullptr;
-  QHash<QString, ReasoningStep *> reasoningNodes_;
-  QHash<QString, ToolStep *> toolNodes_;
+  QHash<QString, ThoughtRow *> thoughtNodes_;
+  QHash<QString, ToolRow *> toolNodes_;
   QHash<QString, NoteStep *> noteNodes_;
   QHash<QString, RetryStep *> retryNodes_;
-  QStringList order_;
-  QWidget *toolsHead_ = nullptr;
-  bool toolsOpen_ = false; // completed history folded; only the live tail row shows
+  QHash<QString, GroupRow *> groupNodes_;
+  QHash<QString, ToolRow *> toolByCallId_;
+  QVector<ThinkingPart> lastParts_;
+  QVector<ToolCall> lastTools_;
+  QStringList rowOrder_;
+  QStringList groupOrder_;
   bool running_ = false;
   bool hasSteps_ = false;
   qint64 elapsed_ = 0;
-  qint64 startedMs_ = 0;
 };
 
 } // namespace lazycoder

@@ -3254,8 +3254,33 @@ void AgentLoop::launchRegistryTool(const std::shared_ptr<Turn> &turn, int index,
     turn->parallelInFlight = qMax(0, turn->parallelInFlight - 1);
     executeNextTool(turn);
   });
-  watcher->setFuture(QtConcurrent::run([registry, name, input] {
-    return registry.execute(name, input);
+  ToolRegistry workerRegistry = registry;
+  ToolContext ctx = workerRegistry.context();
+  QPointer<AgentLoop> self(this);
+  std::weak_ptr<Turn> weakTurn = turn;
+  const QString requestId = turn->requestId;
+  const QString callId = index < turn->message.toolCalls.size()
+      ? turn->message.toolCalls[index].id : QString();
+  ctx.onOutput = [self, weakTurn, requestId, callId](const QString &chunk) {
+    QMetaObject::invokeMethod(QCoreApplication::instance(),
+        [self, weakTurn, requestId, callId, chunk] {
+          if (!self) return;
+          auto turn = weakTurn.lock();
+          if (!turn || turn->finalized) return;
+          bool running = false;
+          for (const ToolCall &call : turn->message.toolCalls) {
+            if (call.id == callId) {
+              running = call.status == QStringLiteral("running");
+              break;
+            }
+          }
+          if (!running) return;
+          emit self->toolOutput(requestId, callId, chunk);
+        }, Qt::QueuedConnection);
+  };
+  workerRegistry.setContext(ctx);
+  watcher->setFuture(QtConcurrent::run([workerRegistry, name, input] {
+    return workerRegistry.execute(name, input);
   }));
 }
 

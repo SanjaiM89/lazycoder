@@ -40,6 +40,7 @@
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
 #include "ui/previewpanel.h"
+#include "ui/shimmer.h"
 #include "ui/projectswitcher.h"
 #include "ui/sidebar.h"
 #include "ui/swarmpanel.h"
@@ -2932,6 +2933,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::toolStarted, this, &MainWindow::onToolStarted);
   connect(agent_, &AgentLoop::toolFinished, this, &MainWindow::onToolFinished);
   connect(agent_, &AgentLoop::toolUpdated, this, &MainWindow::onToolUpdated);
+  connect(agent_, &AgentLoop::toolOutput, this, &MainWindow::onToolOutput);
   connect(agent_, &AgentLoop::retryStatus, this, &MainWindow::onRetryStatus);
   connect(agent_, &AgentLoop::turnFinished, this, &MainWindow::onTurnFinished);
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
@@ -3306,6 +3308,7 @@ void MainWindow::buildUi()
   home_ = new HomeView(pages_);
   home_->setAnimationsEnabled(settings_.animations);
   setUiAnimationsEnabled(settings_.animations);
+  setTimelineDetailMode(settings_.timelineDetail);
   connect(home_, &HomeView::submitted, this, &MainWindow::submitFromHome);
   connect(home_, &HomeView::projectRequested, this, &MainWindow::showProjectSwitcher);
   connect(home_, &HomeView::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
@@ -4277,6 +4280,7 @@ void MainWindow::applySettings()
 {
   if (home_) home_->setAnimationsEnabled(settings_.animations);
   setUiAnimationsEnabled(settings_.animations);
+  setTimelineDetailMode(settings_.timelineDetail);
   const bool themeChanged = ThemeManager::instance().theme().name != settings_.theme;
   ThemeManager::instance().setTheme(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
@@ -4296,6 +4300,24 @@ void MainWindow::applySettings()
   refreshHome();
   refreshSidebar();
   refreshTask();
+  refreshBtwPane();
+  for (auto it = workerTranscriptViews_.begin(); it != workerTranscriptViews_.end(); ++it) {
+    ThreadView *view = it.value();
+    const Session *session = store_->find(it.key());
+    if (!view || !session) continue;
+    LiveStream live;
+    bool hasLive = false;
+    for (auto liveIt = live_.constBegin(); liveIt != live_.constEnd(); ++liveIt) {
+      if (liveIt->sessionId == session->id) {
+        live = liveIt.value();
+        hasLive = true;
+        break;
+      }
+    }
+    if (hasLive) live.partsBuffer.flush(live.parts);
+    view->setSession(*session, hasLive ? &live : nullptr);
+  }
+  if (uiAnimationsEnabled()) shimmerClock().refresh();
   refreshStatus();
 }
 
@@ -7008,6 +7030,21 @@ void MainWindow::onToolUpdated(const QString &requestId, const ToolCall &call)
     if (tool.id == call.id) { tool = call; break; }
   }
   if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
+}
+
+void MainWindow::onToolOutput(const QString &requestId, const QString &callId, const QString &chunk)
+{
+  auto it = live_.find(requestId);
+  if (it == live_.end()) return;
+  bool running = false;
+  for (const ToolCall &tool : it->toolCalls) {
+    if (tool.id == callId) {
+      running = tool.status == QStringLiteral("running");
+      break;
+    }
+  }
+  if (!running) return;
+  if (ThreadView *view = viewForSession(it->sessionId)) view->toolOutput(requestId, callId, chunk);
 }
 
 void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)

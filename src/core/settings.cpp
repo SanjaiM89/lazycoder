@@ -67,6 +67,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.theme = str(raw, "theme", settings.theme);
   settings.fontSize = integer(raw, "fontSize", settings.fontSize);
   settings.uiDensity = str(raw, "uiDensity", settings.uiDensity);
+  settings.timelineDetail = str(raw, "timelineDetail", settings.timelineDetail);
   settings.animations = boolean(raw, "animations", settings.animations);
   settings.language = str(raw, "language", settings.language);
   settings.baseUrl = str(raw, "baseUrl", settings.baseUrl);
@@ -256,6 +257,9 @@ void AppSettings::sanitize()
   if (uiDensity != QStringLiteral("comfortable") && uiDensity != QStringLiteral("compact")) {
     uiDensity = QStringLiteral("comfortable");
   }
+  if (timelineDetail != QStringLiteral("detailed") && timelineDetail != QStringLiteral("compact")) {
+    timelineDetail = QStringLiteral("detailed");
+  }
   if (sendKey != QStringLiteral("enter") && sendKey != QStringLiteral("mod-enter")) {
     sendKey = QStringLiteral("enter");
   }
@@ -388,6 +392,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("theme")] = theme;
   raw[QStringLiteral("fontSize")] = fontSize;
   raw[QStringLiteral("uiDensity")] = uiDensity;
+  raw[QStringLiteral("timelineDetail")] = timelineDetail;
   raw[QStringLiteral("animations")] = animations;
   raw[QStringLiteral("language")] = language;
   raw[QStringLiteral("baseUrl")] = baseUrl;
