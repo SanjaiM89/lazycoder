@@ -51,6 +51,10 @@ QString redactSecrets(const QString &text);
 // Pass the model's context window so impossible cumulative counters can be
 // rejected instead of driving auto-compaction on every turn.
 int estimateContextTokens(const QVector<Message> &messages, int contextLimit = 0);
+// Same estimate over messages[0..count) without copying or scanning the tail;
+// the live composer caches it for the finished prefix.
+int estimateContextTokensUpTo(const QVector<Message> &messages, int count,
+                              int contextLimit = 0);
 
 // Prompt part of a stored usage object (input + cache, minus the cached
 // subset when the provider folds it into prompt_tokens).

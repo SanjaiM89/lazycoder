@@ -243,7 +243,7 @@ void AcpAgent::start(const Config &config)
                                                     {QStringLiteral("writeTextFile"), true}}},
                                        {QStringLiteral("terminal"), true}}},
                           {QStringLiteral("clientInfo"),
-                           QJsonObject{{QStringLiteral("name"), QStringLiteral("LazyCoder")},
+                           QJsonObject{{QStringLiteral("name"), QStringLiteral("LazyCode")},
                                        {QStringLiteral("version"), QStringLiteral("0.6.2")}}}},
               45000,
               [this](const QJsonObject &, const QString &error) {

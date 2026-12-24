@@ -3,6 +3,7 @@
 // them, senior approves, and a chat instruction for another role's ticket
 // is handed over instead of stalling the clicked role.
 #include <QFile>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -258,6 +259,192 @@ printf '%s
     for (const TeamProject &project : saved)
       pmSessions.append(project.roleSessions.value(QStringLiteral("pm")));
     QCOMPARE(QSet<QString>(pmSessions.begin(), pmSessions.end()).size(), 2);
+  }
+
+  void switchingTeamsMidRunIgnoresLateResult()
+  {
+    QTemporaryDir dataDir;
+    QTemporaryDir storeDir;
+    QTemporaryDir workspaceA;
+    QTemporaryDir workspaceB;
+    QVERIFY(dataDir.isValid() && storeDir.isValid() && workspaceA.isValid() && workspaceB.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+
+    const QString fake = dataDir.path() + QStringLiteral("/fake-opencode-teams");
+    {
+      QFile file(fake);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write(R"EOF(#!/bin/sh
+case "$*" in
+  *"Review ticket"*)
+    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"APPROVE"}}'
+    ;;
+  *"Alpha task"*)
+    sleep 2
+    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"Alpha work done"}}'
+    ;;
+  *"Beta task"*)
+    sleep 5
+    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"Beta work done"}}'
+    ;;
+  *"Build alpha"*)
+    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Alpha task | OWNER: Junior A | CHECK: none"}}'
+    ;;
+  *"Build beta"*)
+    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Beta task | OWNER: Junior A | CHECK: none"}}'
+    ;;
+esac
+printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+)EOF");
+    }
+    QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
+
+    ConversationStore store(storeDir.path());
+    store.load();
+    AppSettings live;
+    live.agentEngine = QStringLiteral("local");
+    live.acpHost = false;
+    live.sandbox = false;
+    live.opencodePath = fake;
+    live.permissionRead = true;
+    live.permissionWrite = true;
+    live.permissionCommands = true;
+
+    ModelCatalog catalog;
+    TeamRunner runner(&store, &live, &catalog, this);
+    const QVector<Role> roles = sampleRoles();
+    runner.syncRoles(roles);
+    const QString juniorAId = roles.at(2).id;
+
+    QString error;
+    QVERIFY2(runner.createProject(QStringLiteral("Alpha WS"), workspaceA.path(),
+                                  QStringLiteral("Build alpha"), &error),
+             qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(runner.tickets().size() == 1 && !runner.planning(), 10000);
+    QCOMPARE(runner.tickets().first().title, QStringLiteral("Alpha task"));
+    const QString alphaId = runner.project().id;
+
+    QVERIFY2(runner.createProject(QStringLiteral("Beta WS"), workspaceB.path(),
+                                  QStringLiteral("Build beta"), &error),
+             qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(runner.tickets().size() == 1 && !runner.planning(), 10000);
+    QCOMPARE(runner.tickets().first().title, QStringLiteral("Beta task"));
+    const QString betaId = runner.project().id;
+
+    // Start team Alpha; its Junior A request sleeps for 2s.
+    QVERIFY(runner.openProject(alphaId));
+    QCOMPARE(runner.tickets().first().status, TicketStatus::Waiting);
+    runner.approveAndStart();
+    QTRY_VERIFY_WITH_TIMEOUT(runner.roleRunning(juniorAId), 5000);
+    const QString alphaSession = runner.roleSessionId(juniorAId);
+    QVERIFY(!alphaSession.isEmpty());
+
+    // Switch to team Beta mid-run and start its own Junior A request (sleeps 5s).
+    QVERIFY(runner.openProject(betaId));
+    QCOMPARE(runner.project().id, betaId);
+    QCOMPARE(runner.tickets().first().status, TicketStatus::Waiting);
+    runner.approveAndStart();
+    QTRY_VERIFY_WITH_TIMEOUT(runner.roleRunning(juniorAId), 5000);
+    const QString betaSession = runner.roleSessionId(juniorAId);
+    QVERIFY(!betaSession.isEmpty());
+    QVERIFY(betaSession != alphaSession);
+
+    AgentLoop* loop = runner.loopFor(juniorAId);
+    QVERIFY(loop);
+    QSignalSpy finished(loop, &AgentLoop::turnFinished);
+    const auto alphaTurnFinished = [&finished, &alphaSession] {
+      for (const QList<QVariant>& args : finished) {
+        if (args.value(0).toString() == alphaSession) return true;
+      }
+      return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(alphaTurnFinished(), 6000);
+
+    // The late Alpha result must not land in Beta: Beta's ticket is still
+    // being worked on by its own request, and no Alpha text leaked.
+    QCOMPARE(runner.project().id, betaId);
+    QCOMPARE(runner.tickets().size(), 1);
+    QCOMPARE(runner.tickets().first().title, QStringLiteral("Beta task"));
+    QCOMPARE(runner.tickets().first().status, TicketStatus::Working);
+    QVERIFY(runner.roleRunning(juniorAId));
+    QVERIFY(!runner.transcriptFor(juniorAId).contains(QStringLiteral("Alpha work done")));
+
+    // Beta's own result still completes normally.
+    QTRY_COMPARE_WITH_TIMEOUT(runner.tickets().first().status, TicketStatus::Done, 15000);
+  }
+
+  void ownerFailureBecomesFailedAndRetryRequeues()
+  {
+    QTemporaryDir dataDir;
+    QTemporaryDir storeDir;
+    QTemporaryDir workspace;
+    QVERIFY(dataDir.isValid() && storeDir.isValid() && workspace.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+
+    const QString fake = dataDir.path() + QStringLiteral("/fake-opencode-fail");
+    {
+      QFile file(fake);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write(R"EOF(#!/bin/sh
+case "$*" in
+  *"Plan this project"*)
+    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Fragile task | OWNER: Junior A | CHECK: none"}}'
+    printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+    ;;
+  *)
+    echo "simulated failure" >&2
+    exit 1
+    ;;
+esac
+)EOF");
+    }
+    QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
+
+    ConversationStore store(storeDir.path());
+    store.load();
+    AppSettings live;
+    live.agentEngine = QStringLiteral("local");
+    live.acpHost = false;
+    live.sandbox = false;
+    live.opencodePath = fake;
+    live.permissionRead = true;
+    live.permissionWrite = true;
+    live.permissionCommands = true;
+
+    ModelCatalog catalog;
+    TeamRunner runner(&store, &live, &catalog, this);
+    const QVector<Role> roles = sampleRoles();
+    runner.syncRoles(roles);
+    const QString juniorAId = roles.at(2).id;
+
+    QString error;
+    QVERIFY2(runner.createProject(QStringLiteral("Fail WS"), workspace.path(),
+                                  QStringLiteral("Break things"), &error),
+             qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(runner.tickets().size() == 1 && !runner.planning(), 10000);
+    runner.approveAndStart();
+
+    const auto isFailed = [&runner] {
+      return runner.tickets().size() == 1
+          && runner.tickets().first().status == TicketStatus::Failed;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(isFailed(), 15000);
+    QCOMPARE(runner.tickets().first().attempts, 2);
+    QVERIFY(runner.tickets().first().blockedReason.startsWith(
+        QStringLiteral("Failed after 2 attempts")));
+    QVERIFY(runner.activityFeed().join(QLatin1Char('\n')).contains(QStringLiteral("failed")));
+    QCOMPARE(runner.roleState(juniorAId), QStringLiteral("blocked"));
+
+    // Retry while paused: Blocked/Failed -> Waiting with attempts reset and
+    // a feed entry, without immediately spawning another turn.
+    runner.setPaused(true);
+    runner.retryTicket(QStringLiteral("T1"));
+    QCOMPARE(runner.tickets().first().status, TicketStatus::Waiting);
+    QCOMPARE(runner.tickets().first().attempts, 0);
+    QVERIFY(runner.tickets().first().blockedReason.isEmpty());
+    QVERIFY(runner.activityFeed().join(QLatin1Char('\n')).contains(
+        QStringLiteral("Retry requested")));
+    QVERIFY(!runner.roleRunning(juniorAId));
   }
 
   void planningStateUntilTicketsLand()
