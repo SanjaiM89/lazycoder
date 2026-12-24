@@ -382,6 +382,40 @@ private slots:
     QVERIFY(result.output.contains(QStringLiteral("[exit 0]")));
   }
 
+  void liveOutputStreamsChunks()
+  {
+    QStringList chunks;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    qint64 firstAt = -1;
+    context.onOutput = [&](const QString &chunk) {
+      if (firstAt < 0) firstAt = elapsed.elapsed();
+      chunks.append(chunk);
+    };
+    const ToolResult result = call(
+        QStringLiteral("run_command"),
+        {{QStringLiteral("command"), QStringLiteral("for i in 1 2 3; do echo $i; sleep 0.3; done")}});
+    QVERIFY(result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("3")));
+    QVERIFY(!chunks.isEmpty());
+    QVERIFY(firstAt >= 0);
+    QVERIFY2(firstAt < 600, qPrintable(QString::number(firstAt)));
+    QVERIFY(chunks.join(QString()).contains(QStringLiteral("1")));
+  }
+
+  void liveOutputStreamsSplitUtf8()
+  {
+    QString streamed;
+    context.onOutput = [&](const QString &chunk) { streamed += chunk; };
+    const ToolResult result = call(
+        QStringLiteral("run_command"),
+        {{QStringLiteral("command"), QStringLiteral("printf '\\303'; sleep 0.2; printf '\\251\\n'")}});
+    QVERIFY(result.ok);
+    QVERIFY2(result.output.contains(QStringLiteral("é")), qPrintable(result.output));
+    QVERIFY2(streamed.contains(QStringLiteral("é")), qPrintable(streamed));
+    QVERIFY(!streamed.contains(QChar::ReplacementCharacter));
+  }
+
   void cancellationStopsTools()
   {
     auto flag = std::make_shared<std::atomic_bool>(true);

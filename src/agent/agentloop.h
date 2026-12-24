@@ -176,6 +176,7 @@ signals:
   void reasoningDelta(const QString &requestId, const QString &delta);
   void toolStarted(const QString &requestId, const ToolCall &call);
   void toolFinished(const QString &requestId, const ToolCall &call);
+  void toolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void turnFinished(const QString &sessionId, const QString &requestId);
   void turnFailed(const QString &sessionId, const QString &requestId, const QString &message, bool aborted);
   void sessionChanged(const QString &sessionId);

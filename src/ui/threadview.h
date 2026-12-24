@@ -42,6 +42,7 @@ public:
   void appendReasoning(const QString &requestId, const QString &delta);
   void toolStarted(const QString &requestId, const ToolCall &call);
   void toolFinished(const QString &requestId, const ToolCall &call);
+  void toolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
   void finishAssistant(const QString &requestId);
   void failAssistant(const QString &requestId, const QString &message);
