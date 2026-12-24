@@ -602,8 +602,7 @@ private slots:
 
   void themeScreenshots()
   {
-    const QStringList themes{QStringLiteral("quantum-dark"), QStringLiteral("quantum-light"),
-                             QStringLiteral("charcoal-dark")};
+    const QStringList themes{QStringLiteral("charcoal-dark"), QStringLiteral("charcoal-light")};
     for (const QString &themeName : themes) {
       ThemeManager::instance().setTheme(themeName);
       ThreadView view;

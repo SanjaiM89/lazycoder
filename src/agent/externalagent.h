@@ -96,7 +96,7 @@ private:
   void flush();
   void finish(int exitCode);
   void addUsage(qint64 input, qint64 output, qint64 reasoning, qint64 cacheRead, qint64 cacheWrite,
-                double cost);
+                double cost, bool hasCost);
 
   Kind kind_ = OpenCode;
   QProcess *process_ = nullptr;

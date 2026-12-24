@@ -201,10 +201,10 @@ private slots:
     QVERIFY(!shot.isNull());
     shot.save(QStringLiteral("/tmp/opencode/thread-fixture.png"));
 
-    // Light quantum theme: no dark fill spots (chips/pills/buttons that
+    // Light charcoal theme: no dark fill spots (chips/pills/buttons that
     // used the dark fillSecondary in light mode). Fresh view constructed
-    // under the light theme, like a launch with quantum-light saved.
-    ThemeManager::instance().setTheme(QStringLiteral("quantum-light"));
+    // under the light theme, like a launch with charcoal-light saved.
+    ThemeManager::instance().setTheme(QStringLiteral("charcoal-light"));
     {
       ThreadView lightView;
       lightView.resize(900, 1000);
@@ -215,7 +215,7 @@ private slots:
       QVERIFY(!lightShot.isNull());
       lightShot.save(QStringLiteral("/tmp/opencode/thread-light-fixture.png"));
     }
-    ThemeManager::instance().setTheme(QStringLiteral("quantum-dark"));
+    ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
   }
 
   // The stylesheet hover wash on finished-row heads must actually paint
@@ -279,6 +279,37 @@ private slots:
     // Card interior (away from text/shadow) must be fully opaque.
     QCOMPARE(image.pixelColor(12, 10).alpha(), 255);
     image.save(QStringLiteral("/tmp/opencode/usage-popover.png"));
+  }
+
+  void usagePopoverLabelsModelAndCost()
+  {
+    Session session = richSession();
+    session.messages[1].extra[QStringLiteral("model")] = QStringLiteral("opencode/iceman-free");
+    session.messages[1].usage[QStringLiteral("costUsd")] = 0.0123;
+    ThreadView view;
+    view.resize(900, 1000);
+    view.setSession(session);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    QAbstractButton *pill = nullptr;
+    for (QAbstractButton *button : view.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Token usage for this turn")) pill = button;
+    }
+    QVERIFY(pill);
+    QTest::mouseClick(pill, Qt::LeftButton);
+    QTest::qWait(150);
+    QWidget *pop = nullptr;
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+      if (top == &view || !top->isVisible()) continue;
+      if (hasLabelText(*top, QStringLiteral("TURN USAGE"))) pop = top;
+    }
+    QVERIFY(pop);
+    QVERIFY(hasLabelText(*pop, QStringLiteral("Model")));
+    QVERIFY(hasLabelText(*pop, QStringLiteral("opencode/iceman-free")));
+    QVERIFY(hasLabelText(*pop, QStringLiteral("Cost")));
+    QVERIFY(hasLabelText(*pop, QStringLiteral("$0.0123")));
+    pop->close();
   }
 
   // The entanglement brand mark: embedded SVG rasterizes (boot overlay

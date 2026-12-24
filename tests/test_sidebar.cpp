@@ -11,6 +11,9 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include <climits>
+#include <QSettings>
+#include <QCoreApplication>
 
 using namespace lazycoder;
 
@@ -161,6 +164,172 @@ private slots:
     QVERIFY(add);
     add->click();
     QCOMPARE(spy.count(), 1);
+  }
+
+  void teamProjectsGroupByIdWithPmFirst()
+  {
+    Sidebar sidebar;
+    sidebar.resize(300, 700);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+
+    const QString folder = QStringLiteral("/tmp/shared-team-folder");
+    const auto makeTask = [&folder](const QString &id, const QString &title,
+                                    const QString &projectId, const QString &projectTitle,
+                                    const QString &roleId) {
+      TaskSummary task;
+      task.id = id;
+      task.title = title;
+      task.workspace = folder;
+      task.teamProjectId = projectId;
+      task.projectTitle = projectTitle;
+      task.teamRoleId = roleId;
+      return task;
+    };
+    const TaskSummary alphaJunior = makeTask(QStringLiteral("a-j"), QStringLiteral("Alpha Junior"),
+                                             QStringLiteral("team-a"), QStringLiteral("Alpha Team"),
+                                             QStringLiteral("junior-a"));
+    const TaskSummary alphaPm = makeTask(QStringLiteral("a-pm"), QStringLiteral("Alpha PM"),
+                                         QStringLiteral("team-a"), QStringLiteral("Alpha Team"),
+                                         QStringLiteral("pm"));
+    const TaskSummary betaJunior = makeTask(QStringLiteral("b-j"), QStringLiteral("Beta Junior"),
+                                            QStringLiteral("team-b"), QStringLiteral("Beta Team"),
+                                            QStringLiteral("junior-b"));
+    const TaskSummary betaPm = makeTask(QStringLiteral("b-pm"), QStringLiteral("Beta PM"),
+                                        QStringLiteral("team-b"), QStringLiteral("Beta Team"),
+                                        QStringLiteral("pm"));
+    // Juniors come first in store order; the PM must still render first.
+    sidebar.setTasks({alphaJunior, alphaPm, betaJunior, betaPm});
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // Neither team PM is auto-pinned.
+    auto *pinnedHost = sidebar.findChild<QWidget *>(QStringLiteral("pinnedHost"));
+    QVERIFY(pinnedHost);
+    QVERIFY(pinnedHost->isHidden() || pinnedHost->layout()->count() == 0);
+
+    // Two teams in the same folder stay separate groups (by project id).
+    bool sawAlpha = false;
+    bool sawBeta = false;
+    for (QLabel *label : sidebar.findChildren<QLabel *>()) {
+      if (label->text() == QStringLiteral("Alpha Team")) sawAlpha = true;
+      if (label->text() == QStringLiteral("Beta Team")) sawBeta = true;
+    }
+    QVERIFY(sawAlpha);
+    QVERIFY(sawBeta);
+
+    QSignalSpy teamSpy(&sidebar, &Sidebar::teamProjectClicked);
+    const auto clickGroup = [&sidebar](const QString &title) {
+      for (QLabel *label : sidebar.findChildren<QLabel *>()) {
+        if (label->text() == title) {
+          QTest::mouseClick(label, Qt::LeftButton);
+          return true;
+        }
+      }
+      return false;
+    };
+    QVERIFY(clickGroup(QStringLiteral("Alpha Team")));
+    QCOMPARE(teamSpy.last().at(0).toString(), QStringLiteral("team-a"));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(clickGroup(QStringLiteral("Beta Team")));
+    QCOMPARE(teamSpy.last().at(0).toString(), QStringLiteral("team-b"));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    QHash<QString, QWidget *> rows;
+    for (QWidget *widget : sidebar.findChildren<QWidget *>()) {
+      const QVariant id = widget->property("sessionId");
+      if (id.isValid()) rows.insert(id.toString(), widget);
+    }
+    QVERIFY(rows.contains(QStringLiteral("a-pm")));
+    QVERIFY(rows.contains(QStringLiteral("a-j")));
+    QVERIFY(rows.contains(QStringLiteral("b-pm")));
+    QVERIFY(rows.contains(QStringLiteral("b-j")));
+    QVERIFY(rows.value(QStringLiteral("a-pm"))->property("isPm").toBool());
+    QVERIFY(rows.value(QStringLiteral("b-pm"))->property("isPm").toBool());
+    const int alphaPmY = rows.value(QStringLiteral("a-pm"))->mapTo(&sidebar, QPoint(0, 0)).y();
+    const int alphaJuniorY = rows.value(QStringLiteral("a-j"))->mapTo(&sidebar, QPoint(0, 0)).y();
+    const int betaPmY = rows.value(QStringLiteral("b-pm"))->mapTo(&sidebar, QPoint(0, 0)).y();
+    const int betaJuniorY = rows.value(QStringLiteral("b-j"))->mapTo(&sidebar, QPoint(0, 0)).y();
+    QVERIFY2(alphaPmY < alphaJuniorY, qPrintable(QStringLiteral("%1 >= %2").arg(alphaPmY).arg(alphaJuniorY)));
+    QVERIFY2(betaPmY < betaJuniorY, qPrintable(QStringLiteral("%1 >= %2").arg(betaPmY).arg(betaJuniorY)));
+
+    // A user-pinned PM chat still lands in Pinned (explicit pin only).
+    TaskSummary pinnedAlphaPm = alphaPm;
+    pinnedAlphaPm.pinned = true;
+    sidebar.setTasks({alphaJunior, pinnedAlphaPm, betaJunior, betaPm});
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    pinnedHost = sidebar.findChild<QWidget *>(QStringLiteral("pinnedHost"));
+    QVERIFY(pinnedHost);
+    QCOMPARE(pinnedHost->layout()->count(), 1);
+  }
+
+  void projectPinPersistsAndSortsFirst()
+  {
+    QSettings settings;
+    const QVariant oldOrder = settings.value(QStringLiteral("sidebar/projectOrder"));
+    const QVariant oldPinned = settings.value(QStringLiteral("sidebar/pinnedProjects"));
+    settings.setValue(QStringLiteral("sidebar/projectOrder"),
+                      QStringList{QStringLiteral("/tmp/p1"), QStringLiteral("/tmp/p2"),
+                                  QStringLiteral("/tmp/p3")});
+    settings.remove(QStringLiteral("sidebar/pinnedProjects"));
+    settings.sync();
+
+    const auto makeTask = [](const QString &id, const QString &workspace) {
+      TaskSummary t;
+      t.id = id;
+      t.title = id;
+      t.workspace = workspace;
+      return t;
+    };
+    const QVector<TaskSummary> tasks{makeTask(QStringLiteral("one"), QStringLiteral("/tmp/p1")),
+                                     makeTask(QStringLiteral("two"), QStringLiteral("/tmp/p2")),
+                                     makeTask(QStringLiteral("three"), QStringLiteral("/tmp/p3"))};
+    {
+      Sidebar sidebar;
+      sidebar.resize(300, 700);
+      sidebar.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+      sidebar.setTasks(tasks);
+      QCoreApplication::processEvents();
+      QVERIFY(!sidebar.isProjectPinned(QStringLiteral("/tmp/p2")));
+      sidebar.setProjectPinned(QStringLiteral("/tmp/p2"), true);
+      QVERIFY(sidebar.isProjectPinned(QStringLiteral("/tmp/p2")));
+      QCoreApplication::processEvents();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      int pinnedIcons = 0;
+      for (QWidget *w : sidebar.findChildren<QWidget *>()) {
+        if (w->objectName() == QStringLiteral("projectPinIcon") && w->isVisibleTo(&sidebar)) ++pinnedIcons;
+      }
+      QCOMPARE(pinnedIcons, 1);
+    }
+    // Fresh Sidebar restores the pin and keeps the pinned project on top.
+    {
+      Sidebar sidebar;
+      sidebar.resize(300, 700);
+      sidebar.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+      sidebar.setTasks(tasks);
+      QCoreApplication::processEvents();
+      QVERIFY(sidebar.isProjectPinned(QStringLiteral("/tmp/p2")));
+      const auto groupY = [&sidebar](const QString &title) {
+        for (QLabel *label : sidebar.findChildren<QLabel *>()) {
+          if (label->text() == title) return label->mapTo(&sidebar, QPoint(0, 0)).y();
+        }
+        return INT_MAX;
+      };
+      QVERIFY(groupY(QStringLiteral("p2")) < groupY(QStringLiteral("p1")));
+      sidebar.setProjectPinned(QStringLiteral("/tmp/p2"), false);
+      QVERIFY(!sidebar.isProjectPinned(QStringLiteral("/tmp/p2")));
+    }
+
+    if (oldOrder.isValid()) settings.setValue(QStringLiteral("sidebar/projectOrder"), oldOrder);
+    else settings.remove(QStringLiteral("sidebar/projectOrder"));
+    if (oldPinned.isValid()) settings.setValue(QStringLiteral("sidebar/pinnedProjects"), oldPinned);
+    else settings.remove(QStringLiteral("sidebar/pinnedProjects"));
+    settings.sync();
   }
 
   void teamFolderClickEmitsTeamProjectClicked()
