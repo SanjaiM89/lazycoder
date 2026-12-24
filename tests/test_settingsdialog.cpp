@@ -1,5 +1,6 @@
 #include "ui/settingsdialog.h"
 
+#include "agent/mcpclient.h"
 #include "core/paths.h"
 
 #include "ui/authwindow.h"
@@ -12,11 +13,17 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSlider>
+#include <QStackedWidget>
+#include <QTextEdit>
 
 using namespace lazycoder;
 
@@ -490,6 +497,414 @@ private slots:
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCoreApplication::processEvents();
   }
+
+
+  void setTabMcpShowsMcpPage()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *stack = dialog.findChild<QStackedWidget *>();
+    QVERIFY(stack);
+    QCOMPARE(stack->currentIndex(), 3);
+    QListWidget *nav = nullptr;
+    for (QListWidget *list : dialog.findChildren<QListWidget *>()) {
+      for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->text() == QStringLiteral("MCP servers")) nav = list;
+      }
+    }
+    QVERIFY(nav);
+    QCOMPARE(nav->currentRow(), 3);
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(add);
+    QVERIFY(add->isVisible());
+  }
+
+  void mcpAddServerWritesJsonAndEnablesSave()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    QPushButton *save = nullptr;
+    for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+      if (button->text().contains(QStringLiteral("Save changes"))) save = button;
+    }
+    QVERIFY(save);
+    QVERIFY(!save->isEnabled());
+
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(add);
+    add->click();
+    QCoreApplication::processEvents();
+
+    auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("addServerName"));
+    auto *command = dialog.findChild<QLineEdit *>(QStringLiteral("addServerCommand"));
+    auto *args = dialog.findChild<QPlainTextEdit *>(QStringLiteral("addServerArgs"));
+    auto *env = dialog.findChild<QPlainTextEdit *>(QStringLiteral("addServerEnv"));
+    auto *confirm = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerConfirm"));
+    QVERIFY(name && command && args && env && confirm);
+    name->setText(QStringLiteral("filesystem"));
+    command->setText(QStringLiteral("npx"));
+    args->setPlainText(QStringLiteral("-y\n@modelcontextprotocol/server-filesystem\n/tmp"));
+    env->setPlainText(QStringLiteral("DEBUG=1\nTOKEN=a=b"));
+    confirm->click();
+    QCoreApplication::processEvents();
+
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    QVERIFY(editor);
+    QJsonParseError parse;
+    const QJsonObject root = QJsonDocument::fromJson(editor->toPlainText().toUtf8(), &parse).object();
+    QCOMPARE(parse.error, QJsonParseError::NoError);
+    QVERIFY(root.contains(QStringLiteral("filesystem")));
+    const QJsonObject entry = root.value(QStringLiteral("filesystem")).toObject();
+    QCOMPARE(entry.value(QStringLiteral("command")).toString(), QStringLiteral("npx"));
+    const QJsonArray argArray = entry.value(QStringLiteral("args")).toArray();
+    QCOMPARE(argArray.size(), 3);
+    QCOMPARE(argArray.at(0).toString(), QStringLiteral("-y"));
+    QCOMPARE(argArray.at(1).toString(), QStringLiteral("@modelcontextprotocol/server-filesystem"));
+    QCOMPARE(argArray.at(2).toString(), QStringLiteral("/tmp"));
+    const QJsonObject envObject = entry.value(QStringLiteral("env")).toObject();
+    QCOMPARE(envObject.value(QStringLiteral("DEBUG")).toString(), QStringLiteral("1"));
+    QCOMPARE(envObject.value(QStringLiteral("TOKEN")).toString(), QStringLiteral("a=b"));
+    QVERIFY(save->isEnabled());
+  }
+
+  void mcpAddServerRejectsDuplicateAndInvalidForm()
+  {
+    AppSettings settings;
+    QJsonObject existing;
+    existing.insert(QStringLiteral("filesystem"),
+                    QJsonObject{{QStringLiteral("command"), QStringLiteral("npx")}});
+    settings.mcpServers = existing;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(add);
+    add->click();
+    QCoreApplication::processEvents();
+
+    auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("addServerName"));
+    auto *command = dialog.findChild<QLineEdit *>(QStringLiteral("addServerCommand"));
+    auto *env = dialog.findChild<QPlainTextEdit *>(QStringLiteral("addServerEnv"));
+    auto *confirm = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerConfirm"));
+    auto *problem = dialog.findChild<QLabel *>(QStringLiteral("addServerError"));
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    QVERIFY(name && command && env && confirm && problem && editor);
+
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("Enter a name."));
+
+    name->setText(QStringLiteral("filesystem"));
+    command->setText(QStringLiteral("npx"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("A server named \"filesystem\" already exists."));
+
+    name->setText(QStringLiteral("other"));
+    command->clear();
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("Enter a command."));
+
+    command->setText(QStringLiteral("node"));
+    env->setPlainText(QStringLiteral("NO_EQUALS"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("Write \"NO_EQUALS\" as KEY=value."));
+
+    // None of the rejected submissions changed the JSON.
+    const QJsonObject root =
+        QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object();
+    QCOMPARE(root.size(), 1);
+    QCOMPARE(root.value(QStringLiteral("filesystem")).toObject()
+                 .value(QStringLiteral("command")).toString(),
+             QStringLiteral("npx"));
+
+    auto *cancel = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerCancel"));
+    QVERIFY(cancel);
+    cancel->click();
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
+  }
+
+  void mcpAddServerJsonPrefillAndValidation()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(add);
+    add->click();
+    QCoreApplication::processEvents();
+
+    auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("addServerName"));
+    auto *command = dialog.findChild<QLineEdit *>(QStringLiteral("addServerCommand"));
+    auto *args = dialog.findChild<QPlainTextEdit *>(QStringLiteral("addServerArgs"));
+    auto *json = dialog.findChild<QPlainTextEdit *>(QStringLiteral("addServerJson"));
+    auto *confirm = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerConfirm"));
+    auto *problem = dialog.findChild<QLabel *>(QStringLiteral("addServerError"));
+    QVERIFY(name && command && args && json && confirm && problem);
+
+    name->setText(QStringLiteral("prefill"));
+    command->setText(QStringLiteral("node"));
+    args->setPlainText(QStringLiteral("server.js\n--port=0"));
+    QAbstractButton *jsonMode = nullptr;
+    for (QAbstractButton *button : dialog.findChildren<QAbstractButton *>()) {
+      if (button->text() == QStringLiteral("JSON")) jsonMode = button;
+    }
+    QVERIFY(jsonMode);
+    jsonMode->click();
+    const QJsonObject prefilled =
+        QJsonDocument::fromJson(json->toPlainText().toUtf8()).object();
+    QCOMPARE(prefilled.value(QStringLiteral("prefill")).toObject()
+                 .value(QStringLiteral("command")).toString(),
+             QStringLiteral("node"));
+
+    json->setPlainText(QStringLiteral("{not json"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("This is not a valid JSON object."));
+
+    json->setPlainText(QStringLiteral("{\"bad\": {\"command\": \"node\", \"args\": \"x\"}}"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("\"args\" must be a list."));
+
+    json->setPlainText(QStringLiteral("{\"bad\": {\"command\": \"node\", \"args\": [1]}}"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("\"args\" must contain only strings."));
+
+    json->setPlainText(QStringLiteral("{\"bad\": {\"command\": \"node\", \"env\": []}}"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("\"env\" must be an object."));
+
+    json->setPlainText(QStringLiteral("{\"bad\": {\"command\": \"node\", \"env\": {\"K\": 1}}}"));
+    confirm->click();
+    QCOMPARE(problem->text(), QStringLiteral("\"env\" values must be strings."));
+
+    json->setPlainText(QStringLiteral("{\"added\": {\"command\": \"node\", \"args\": [\"a\"], \"env\": {\"K\": \"v\"}}}"));
+    confirm->click();
+    QCoreApplication::processEvents();
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    QVERIFY(editor);
+    const QJsonObject root = QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object();
+    QVERIFY(root.contains(QStringLiteral("added")));
+    QCOMPARE(root.value(QStringLiteral("added")).toObject()
+                 .value(QStringLiteral("env")).toObject().value(QStringLiteral("K")).toString(),
+             QStringLiteral("v"));
+  }
+
+  void mcpEscapeWithAddServerOpenClosesOnlyThatDialog()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(add);
+    add->click();
+    QTest::qWait(350);
+    auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("addServerName"));
+    QVERIFY(name);
+    QVERIFY(name->isVisible());
+
+    QTest::keyClick(name, Qt::Key_Escape);
+    QTest::qWait(250);
+    QCoreApplication::processEvents();
+
+    QVERIFY(dialog.findChild<QLineEdit *>(QStringLiteral("addServerName")) == nullptr);
+    QVERIFY(dialog.isVisible());
+  }
+
+  void mcpToggleAndRemoveUpdateJson()
+  {
+    AppSettings settings;
+    QJsonObject servers;
+    servers.insert(QStringLiteral("alpha"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("node")},
+                               {QStringLiteral("args"), QJsonArray{QStringLiteral("a.js")}}});
+    servers.insert(QStringLiteral("beta"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("python")}});
+    settings.mcpServers = servers;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    auto *list = dialog.findChild<QWidget *>(QStringLiteral("mcpServerList"));
+    QVERIFY(editor && list);
+    auto findToggle = [&](const QString &name) -> QAbstractButton * {
+      for (QAbstractButton *button : list->findChildren<QAbstractButton *>()) {
+        if (button->property("mcpListSwitch").toBool()
+            && button->accessibleName() == name) return button;
+      }
+      return nullptr;
+    };
+    auto parse = [&] {
+      return QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object();
+    };
+
+    QAbstractButton *alpha = findToggle(QStringLiteral("alpha"));
+    QVERIFY(alpha);
+    alpha->click();
+    QCoreApplication::processEvents();
+    QVERIFY(parse().value(QStringLiteral("alpha")).toObject()
+                .value(QStringLiteral("disabled")).toBool());
+
+    // The rebuilt row reflects the disabled flag; toggling it back removes the key.
+    alpha = findToggle(QStringLiteral("alpha"));
+    QVERIFY(alpha);
+    QVERIFY(!alpha->isChecked());
+    alpha->click();
+    QCoreApplication::processEvents();
+    QVERIFY(!parse().value(QStringLiteral("alpha")).toObject().contains(QStringLiteral("disabled")));
+
+    // Remove both servers one at a time.
+    for (int i = 0; i < 2; ++i) {
+      QPushButton *remove = nullptr;
+      for (QPushButton *button : list->findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Remove") && button->isVisible()) {
+          remove = button;
+          break;
+        }
+      }
+      QVERIFY(remove);
+      remove->click();
+      QCoreApplication::processEvents();
+    }
+    QVERIFY(parse().isEmpty());
+  }
+
+  void mcpInvalidJsonDisablesActions()
+  {
+    AppSettings settings;
+    QJsonObject servers;
+    servers.insert(QStringLiteral("alpha"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("node")}});
+    settings.mcpServers = servers;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    auto *list = dialog.findChild<QWidget *>(QStringLiteral("mcpServerList"));
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    auto *error = dialog.findChild<QLabel *>(QStringLiteral("mcpJsonError"));
+    QVERIFY(editor && list && add && error);
+
+    editor->setPlainText(QStringLiteral("{broken"));
+    QCoreApplication::processEvents();
+    QVERIFY(error->isVisible());
+    QVERIFY(error->text().contains(QStringLiteral("Invalid JSON")));
+    QVERIFY(!add->isEnabled());
+    const QList<QAbstractButton *> actions = list->findChildren<QAbstractButton *>();
+    QVERIFY(!actions.isEmpty());
+    for (QAbstractButton *action : actions) QVERIFY(!action->isEnabled());
+
+    editor->setPlainText(QStringLiteral("[]"));
+    QCoreApplication::processEvents();
+    QVERIFY(error->text().contains(QStringLiteral("Expected a top-level JSON object")));
+    QVERIFY(!add->isEnabled());
+
+    editor->setPlainText(QStringLiteral("{\"ok\": {\"command\": \"node\"}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(!error->isVisible());
+    QVERIFY(add->isEnabled());
+    for (QAbstractButton *action : list->findChildren<QAbstractButton *>()) {
+      if (action->isVisible()) QVERIFY(action->isEnabled());
+    }
+  }
+
+  void mcpFromSettingsSkipsDisabled()
+  {
+    QJsonObject servers;
+    servers.insert(QStringLiteral("on"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("node")},
+                               {QStringLiteral("args"), QJsonArray{QStringLiteral("x.js")}},
+                               {QStringLiteral("env"), QJsonObject{{QStringLiteral("K"), QStringLiteral("v")}}}});
+    servers.insert(QStringLiteral("still-on"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("node")},
+                               {QStringLiteral("disabled"), false}});
+    servers.insert(QStringLiteral("off"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("node")},
+                               {QStringLiteral("disabled"), true}});
+    const QVector<McpServerConfig> configs = McpServerConfig::fromSettings(servers);
+    QCOMPARE(configs.size(), 2);
+    for (const McpServerConfig &config : configs) {
+      QVERIFY(config.name != QStringLiteral("off"));
+    }
+  }
+
+  void removingLastMcpServerPersistsThroughSaveAndLoad()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    AppSettings settings;
+    QJsonObject servers;
+    servers.insert(QStringLiteral("only"),
+                   QJsonObject{{QStringLiteral("command"), QStringLiteral("node")}});
+    settings.mcpServers = servers;
+
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *list = dialog.findChild<QWidget *>(QStringLiteral("mcpServerList"));
+    QVERIFY(list);
+    QPushButton *remove = nullptr;
+    for (QPushButton *button : list->findChildren<QPushButton *>()) {
+      if (button->text() == QStringLiteral("Remove") && button->isVisible()) {
+        remove = button;
+        break;
+      }
+    }
+    QVERIFY(remove);
+    remove->click();
+    QCoreApplication::processEvents();
+
+    AppSettings saved;
+    dialog.applyTo(&saved);
+    QVERIFY(saved.mcpServers.isEmpty());
+    QVERIFY(saved.save(file));
+
+    const AppSettings loaded = AppSettings::load(file);
+    QVERIFY(loaded.mcpServers.isEmpty());
+    QFile raw(file);
+    QVERIFY(raw.open(QIODevice::ReadOnly));
+    const QJsonObject root = QJsonDocument::fromJson(raw.readAll()).object();
+    QVERIFY(!root.contains(QStringLiteral("mcpServers")));
+  }
+
 
   void permissionPresetsDriveTheGates()
   {
