@@ -1,9 +1,17 @@
 #include "ui/thinkingpanel.h"
+#include "ui/logoorb.h"
 #include "ui/threadview.h"
+#include "ui/widgets.h"
 
 #include <QtTest>
+#include <QAbstractButton>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTextEdit>
 
 using namespace lazycoder;
 
@@ -26,8 +34,6 @@ ToolCall readCall(const QString &path, const QString &status = QStringLiteral("d
   return makeTool(QStringLiteral("read_file"), {{QStringLiteral("path"), path}}, status);
 }
 
-// Visible widgets (excluding ancestor/descendant pairs) whose global rects
-// intersect by more than a few pixels - the live-panel overlap regression.
 int countOverlappingWidgets(const QWidget &root)
 {
   const QList<QWidget *> widgets = root.findChildren<QWidget *>();
@@ -35,8 +41,6 @@ int countOverlappingWidgets(const QWidget &root)
   for (int i = 0; i < widgets.size(); ++i) {
     const QWidget *a = widgets[i];
     if (!a->isVisible() || a->width() <= 0 || a->height() <= 0) continue;
-    // Width handles are intentional overlays on the scroll area (the
-    // DeepSeek Harness drag affordance), not layout-managed rows.
     if (a->objectName() == QStringLiteral("conversationWidthHandle")) continue;
     const QRect ra = QRect(a->mapToGlobal(QPoint(0, 0)), a->size());
     for (int j = i + 1; j < widgets.size(); ++j) {
@@ -51,108 +55,106 @@ int countOverlappingWidgets(const QWidget &root)
   return overlaps;
 }
 
+QWidget *rowWithProperty(const QWidget *root, const char *name, const QString &value = QString())
+{
+  for (QWidget *widget : root->findChildren<QWidget *>()) {
+    if (!widget->property(name).isValid()) continue;
+    if (value.isEmpty() ? widget->property(name).toBool() : widget->property(name).toString() == value)
+      return widget;
+  }
+  return nullptr;
+}
+
+QWidget *rowWithText(const QWidget *root, const char *name, const QString &needle)
+{
+  for (QWidget *widget : root->findChildren<QWidget *>()) {
+    const QVariant v = widget->property(name);
+    if (v.isValid() && v.toString().contains(needle)) return widget;
+  }
+  return nullptr;
+}
+
+QWidget *headOf(QWidget *row)
+{
+  if (!row) return nullptr;
+  for (QObject *child : row->children()) {
+    if (auto *w = qobject_cast<QWidget *>(child)) {
+      if (w->height() == 28 && w->width() > 0) return w;
+    }
+  }
+  return row;
+}
+
 } // namespace
 
 class TestThinkingPanel : public QObject {
   Q_OBJECT
 private slots:
-  void workLabelsCarryTarget()
+  void init() { setTimelineDetailMode(QStringLiteral("detailed")); }
+
+  void toolRowTableTitlesAndSubtitles()
   {
-    QCOMPARE(toolWorkLabel(readCall(QStringLiteral("src/lexer.cpp"), QStringLiteral("running"))),
-             QStringLiteral("Reading src/lexer.cpp"));
-    QCOMPARE(toolWorkLabel(readCall(QStringLiteral("src/lexer.cpp"))),
-             QStringLiteral("Read src/lexer.cpp"));
-    QCOMPARE(toolWorkLabel(makeTool(QStringLiteral("read_file"), {}, QStringLiteral("failed"))),
-             QStringLiteral("Failed to read file"));
-    QCOMPARE(toolWorkLabel(makeTool(QStringLiteral("edit_file"),
-                                     {{QStringLiteral("path"), QStringLiteral("src/main.cpp")}})),
-             QStringLiteral("Edited src/main.cpp"));
-    QCOMPARE(toolWorkLabel(makeTool(QStringLiteral("grep"),
-                                     {{QStringLiteral("pattern"), QStringLiteral("TODO")}})),
-             QStringLiteral("Searched for TODO"));
-    QCOMPARE(toolWorkLabel(makeTool(QStringLiteral("web_search"),
-                                     {{QStringLiteral("query"), QStringLiteral("qt6 widgets")}})),
-             QStringLiteral("Searched the web for qt6 widgets"));
+    QCOMPARE(toolRowTitle(QStringLiteral("run_command")), QStringLiteral("Shell"));
+    QCOMPARE(toolRowTitle(QStringLiteral("read_file")), QStringLiteral("Read"));
+    QCOMPARE(toolRowTitle(QStringLiteral("list_files")), QStringLiteral("List"));
+    QCOMPARE(toolRowTitle(QStringLiteral("glob_files")), QStringLiteral("Glob"));
+    QCOMPARE(toolRowTitle(QStringLiteral("grep")), QStringLiteral("Grep"));
+    QCOMPARE(toolRowTitle(QStringLiteral("search_files")), QStringLiteral("Grep"));
+    QCOMPARE(toolRowTitle(QStringLiteral("edit_file")), QStringLiteral("Edit"));
+    QCOMPARE(toolRowTitle(QStringLiteral("write_file")), QStringLiteral("Write"));
+    QCOMPARE(toolRowTitle(QStringLiteral("patch")), QStringLiteral("Patch"));
+    QCOMPARE(toolRowTitle(QStringLiteral("web_fetch")), QStringLiteral("Webfetch"));
+    QCOMPARE(toolRowTitle(QStringLiteral("web_search")), QStringLiteral("Web Search"));
+
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("run_command"),
+                                      {{QStringLiteral("command"), QStringLiteral("for i in 1 2 3; do echo $i; done")}})),
+             QStringLiteral("for i in 1 2 3; do echo $i; done"));
+    QCOMPARE(toolRowSubtitle(readCall(QStringLiteral("src/lexer.cpp"))), QStringLiteral("src/lexer.cpp"));
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("list_files"), {{QStringLiteral("path"), QStringLiteral("src")}})),
+             QStringLiteral("src"));
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("glob_files"), {{QStringLiteral("pattern"), QStringLiteral("**/*.cpp")}})),
+             QStringLiteral("**/*.cpp"));
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("grep"), {{QStringLiteral("pattern"), QStringLiteral("TODO")}},
+                                      QStringLiteral("done"), QStringLiteral("a.cpp:1: TODO\nb.cpp:2: TODO"))),
+             QStringLiteral("TODO · 2 matches"));
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("edit_file"), {{QStringLiteral("path"), QStringLiteral("src/main.cpp")}})),
+             QStringLiteral("src/main.cpp, +0 -0"));
+    const ToolCall edited = makeTool(QStringLiteral("edit_file"),
+                                     {{QStringLiteral("path"), QStringLiteral("src/main.cpp")}});
+    QJsonObject d{{QStringLiteral("path"), QStringLiteral("src/main.cpp")}};
+    d[QStringLiteral("before")] = QStringLiteral("a\n");
+    d[QStringLiteral("after")] = QStringLiteral("a\nb\n");
+    ToolCall editedWithDiff = edited;
+    editedWithDiff.extra[QStringLiteral("diff")] = d;
+    QCOMPARE(toolRowSubtitle(editedWithDiff), QStringLiteral("src/main.cpp, +1 -0"));
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("web_fetch"), {{QStringLiteral("url"), QStringLiteral("https://example.test")}})),
+             QStringLiteral("https://example.test"));
+    QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("web_search"), {{QStringLiteral("query"), QStringLiteral("qt6 widgets")}})),
+             QStringLiteral("qt6 widgets"));
   }
 
-  void commandLabelsNameTheProgram()
+  void toolRowTagsAndHeading()
   {
-    const ToolCall running = makeTool(
-        QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("npm test --silent")}},
-        QStringLiteral("running"));
-    QCOMPARE(toolWorkLabel(running), QStringLiteral("Running npm"));
+    bool danger = false;
+    ToolCall nonzero = makeTool(QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("false")}},
+                                QStringLiteral("done"), QStringLiteral("boom\n[exit 2]"));
+    QCOMPARE(toolRowTag(nonzero, false, &danger), QStringLiteral("Exit 2"));
+    QVERIFY(danger);
+    ToolCall zero = makeTool(QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("true")}},
+                             QStringLiteral("done"), QStringLiteral("[exit 0]"));
+    QCOMPARE(toolRowTag(zero, false, &danger), QString());
+    QVERIFY(!danger);
+    ToolCall timedOut = makeTool(QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("sleep 99")}},
+                                 QStringLiteral("failed"), QStringLiteral("Command timed out after 20s.\n[exit signal]"));
+    QCOMPARE(toolRowTag(timedOut, false, &danger), QStringLiteral("Timed out"));
+    QVERIFY(danger);
+    ToolCall stuck = makeTool(QStringLiteral("run_command"), {}, QStringLiteral("running"));
+    QCOMPARE(toolRowTag(stuck, true, &danger), QStringLiteral("Stopped"));
+    QVERIFY(!danger);
 
-    const ToolCall done = makeTool(
-        QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("./scripts/build.sh -j8")}});
-    QCOMPARE(toolWorkLabel(done), QStringLiteral("Ran build.sh"));
-
-    const ToolCall noCommand = makeTool(QStringLiteral("run_command"), {});
-    QCOMPARE(toolWorkLabel(noCommand), QStringLiteral("Ran command"));
-  }
-
-  void groupSummaryMatchesT3Sentences()
-  {
-    bool failed = false;
-    QCOMPARE(toolGroupSummary({readCall(QStringLiteral("a.cpp"))}, &failed), QStringLiteral("Read 1 file"));
-    QVERIFY(!failed);
-    QCOMPARE(toolGroupSummary({readCall(QStringLiteral("a.cpp")), readCall(QStringLiteral("b.cpp"))}),
-             QStringLiteral("Read 2 files"));
-    // The same file twice still counts once; the entry without a path counts itself.
-    QCOMPARE(toolGroupSummary({readCall(QStringLiteral("a.cpp")), readCall(QStringLiteral("a.cpp")),
-                               makeTool(QStringLiteral("read_file"), {})}),
-             QStringLiteral("Read 2 files"));
-
-    const ToolCall command = makeTool(QStringLiteral("run_command"),
-                                      {{QStringLiteral("command"), QStringLiteral("make test")}});
-    QCOMPARE(toolGroupSummary({readCall(QStringLiteral("a.cpp")), command}),
-             QStringLiteral("Read 1 file and ran 1 command"));
-
-    const ToolCall edit = makeTool(QStringLiteral("edit_file"), {{QStringLiteral("path"), QStringLiteral("a.cpp")}});
-    // Edit outranks read/search for the two kept clauses; the rest collapses.
-    QCOMPARE(toolGroupSummary({readCall(QStringLiteral("a.cpp")), command, edit,
-                               makeTool(QStringLiteral("grep"), {{QStringLiteral("pattern"), QStringLiteral("x")}})}),
-             QStringLiteral("Ran 1 command, changed 1 file, and performed 2 other actions"));
-
-    const ToolCall running = readCall(QStringLiteral("a.cpp"), QStringLiteral("running"));
-    QCOMPARE(toolGroupSummary({running}), QStringLiteral("Reading 1 file"));
-
-    QCOMPARE(toolGroupSummary({makeTool(QStringLiteral("run_command"), {}, QStringLiteral("failed"),
-                                         QStringLiteral("Error: boom"))},
-                              &failed),
-             QStringLiteral("Ran 1 command"));
-    QVERIFY(failed);
-  }
-
-  void groupSummaryIcons()
-  {
-    QCOMPARE(toolGroupSummaryIcon({readCall(QStringLiteral("a.cpp"))}), QStringLiteral("eye"));
-    const ToolCall command = makeTool(QStringLiteral("run_command"), {});
-    QCOMPARE(toolGroupSummaryIcon({command}), QStringLiteral("terminal"));
-    QCOMPARE(toolGroupSummaryIcon({readCall(QStringLiteral("a.cpp")), command}), QStringLiteral("hammer"));
-    QCOMPARE(toolGroupSummaryIcon({}), QStringLiteral("wrench"));
-  }
-
-  void finishedIconsFollowT3()
-  {
-    QCOMPARE(toolKindIcon(QStringLiteral("read_file")), QStringLiteral("eye"));
-    QCOMPARE(toolKindIcon(QStringLiteral("write_file")), QStringLiteral("edit"));
-    QCOMPARE(toolKindIcon(QStringLiteral("run_command")), QStringLiteral("terminal"));
-    QCOMPARE(toolKindIcon(QStringLiteral("task")), QStringLiteral("bot"));
-    QCOMPARE(toolKindIcon(QStringLiteral("something_custom")), QStringLiteral("wrench"));
-    QCOMPARE(toolCardLabel(QStringLiteral("read_file")), QStringLiteral("Reading file"));
-    QCOMPARE(toolCardLabel({}), QStringLiteral("Tool"));
-  }
-
-  void thoughtPreviewFlattensMarkdown()
-  {
-    QCOMPARE(thoughtPreviewLine(QStringLiteral("**Plan**\nThen body text follows here.")),
-             QStringLiteral("Plan"));
-    QCOMPARE(thoughtPreviewLine(QStringLiteral("First sentence here. Second follows.")),
-             QStringLiteral("First sentence here."));
-    QCOMPARE(thoughtPreviewLine(QStringLiteral("See [the docs](https://example.test) and **bold** steps")),
-             QStringLiteral("See the docs and bold steps"));
-    QCOMPARE(thoughtPreviewLine(QStringLiteral("- item one\n- item two")), QStringLiteral("item one item two"));
-    QCOMPARE(thoughtPreviewLine({}), QString());
+    QCOMPARE(reasoningHeading(QStringLiteral("intro\n## Plan the fix\nmore\n**Bold heading**\nbody")),
+             QStringLiteral("Bold heading"));
+    QCOMPARE(reasoningHeading(QStringLiteral("no heading here")), QString());
   }
 
   void livePanelRendersSteps()
@@ -166,7 +168,7 @@ private slots:
     QVector<ThinkingPart> parts;
     ThinkingPart reasoning;
     reasoning.kind = ThinkingPart::Reasoning;
-    reasoning.text = QStringLiteral("Need to check the lexer first.");
+    reasoning.text = QStringLiteral("## Reading the lexer\nNeed to check the lexer first.");
     parts.append(reasoning);
     ThinkingPart tool;
     tool.kind = ThinkingPart::Tool;
@@ -178,7 +180,7 @@ private slots:
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     QVERIFY(panel.isVisible());
     QVERIFY(panel.sizeHint().height() >= 0);
-    QTest::qWait(250); // let the step fade-in finish before grabbing
+    QTest::qWait(120);
 
     const QPixmap shot = panel.grab();
     QVERIFY(!shot.isNull());
@@ -187,9 +189,6 @@ private slots:
 
   void streamingStepsDoNotOverlap()
   {
-    // Regression: step widgets must never stack on top of each other while
-    // a turn streams (the old slide-in animation set layout-managed
-    // geometry directly and left steps at stale positions).
     ThreadView view;
     view.resize(1100, 900);
     view.show();
@@ -215,46 +214,79 @@ private slots:
 
     QTest::qWait(400);
     QCOMPARE(countOverlappingWidgets(view), 0);
-
-    const QPixmap shot = view.grab();
-    QVERIFY(!shot.isNull());
-    shot.save(QStringLiteral("/tmp/opencode/thread-live-fixture.png"));
+    QVERIFY(view.grab().save(QStringLiteral("/tmp/opencode/thread-live-fixture.png")));
   }
 
-  // Regression: QPlainTextEdit::document()->size().height() is a line
-  // count, not pixels - bodies were sized to ~line-count pixels and a
-  // 54-line `ls` showed only ~6 lines in a nested scroll box. Command
-  // bodies must expand to their full content height in both the live
-  // panel and the finished thread rows.
-  // T3 subagent opening: clicking a task row (live or finished) opens the
-  // child session instead of expanding the result text.
-  void streamingReasoningStaysVisible()
+  void thoughtRowStreamingAndCloseOnEnd()
   {
-    // Regression: each streaming reconcile re-ran ReasoningStep::applyExpanded,
-    // which restarted fadeIn on the already-open body. The thought stayed near
-    // opacity 0 and never became readable while the model was thinking.
-    ThreadView view;
-    view.resize(1000, 700);
-    view.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&view));
-    view.beginAssistant(QStringLiteral("r1"), QStringLiteral("m1"));
-    for (int i = 0; i < 10; ++i) {
-      view.appendReasoning(QStringLiteral("r1"),
-                           QStringLiteral("Analyzing the streaming thought %1. ").arg(i));
-      QTest::qWait(50);
-    }
-    QTest::qWait(300);
-    QTextEdit *reasoningEdit = nullptr;
-    for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
-      if (edit->isVisible() && edit->toPlainText().contains(QStringLiteral("streaming thought"))) {
-        reasoningEdit = edit;
+    ThinkingPanel panel;
+    panel.resize(700, 400);
+    panel.setRunning(true);
+    ThinkingPart reasoning;
+    reasoning.kind = ThinkingPart::Reasoning;
+    reasoning.text = QStringLiteral("## Heading one\nStreaming thought body text.");
+    QVector<ThinkingPart> parts{reasoning};
+    panel.setSteps(parts, {});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QWidget *row = rowWithProperty(&panel, "rowKind", QStringLiteral("thought"));
+    QVERIFY(row);
+    QCOMPARE(row->property("rowTitle").toString(), QStringLiteral("Thinking"));
+    QCOMPARE(row->property("heading").toString(), QStringLiteral("Heading one"));
+
+    QTextEdit *body = nullptr;
+    for (QTextEdit *edit : panel.findChildren<QTextEdit *>()) {
+      if (edit->document()->toPlainText().contains(QStringLiteral("Streaming thought body"))
+          && edit->objectName() != QStringLiteral("workingLine")) {
+        body = edit;
         break;
       }
     }
-    QVERIFY(reasoningEdit);
-    QWidget *body = reasoningEdit->parentWidget();
     QVERIFY(body);
-    QVERIFY2(body->graphicsEffect() == nullptr, "live reasoning body is still stuck in a fade-in");
+    QVERIFY(!body->isVisible()); // collapsed by default
+
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(10, 14));
+    QTest::qWait(30);
+    QVERIFY(body->isVisible());
+
+    // A tool after the thought ends streaming: the Kimi rule closes it.
+    ToolCall tool = readCall(QStringLiteral("a.cpp"), QStringLiteral("running"));
+    tool.id = QStringLiteral("call_a");
+    ThinkingPart toolPart;
+    toolPart.kind = ThinkingPart::Tool;
+    toolPart.toolId = tool.id;
+    panel.setSteps({reasoning, toolPart}, {tool});
+    QTest::qWait(30);
+    QVERIFY(!body->isVisible());
+    QCOMPARE(row->property("rowTitle").toString(), QStringLiteral("Thought"));
+  }
+
+  void workingLineStatusHoldAndOrb()
+  {
+    WorkingLine line;
+    line.resize(520, 36);
+    line.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&line));
+    LogoOrb *orb = line.findChild<LogoOrb *>();
+    QVERIFY(orb);
+    QCOMPARE(orb->size(), QSize(20, 20));
+    line.setRunning(true);
+    line.setHeading(QStringLiteral("Reading files"));
+    QCOMPARE(line.height(), 36);
+
+    QTest::qWait(550);
+    line.setStatus(QStringLiteral("Working"));
+    QTest::qWait(120);
+    QCOMPARE(line.statusText(), QStringLiteral("Thinking")); // 250 ms hold
+    QTRY_COMPARE_WITH_TIMEOUT(line.statusText(), QStringLiteral("Working"), 800);
+    // Shown status holds for at least 500 ms.
+    line.setStatus(QStringLiteral("Thinking"));
+    QTest::qWait(200);
+    QCOMPARE(line.statusText(), QStringLiteral("Working"));
+    QTRY_COMPARE_WITH_TIMEOUT(line.statusText(), QStringLiteral("Thinking"), 900);
+    line.setRunning(false);
+    line.hide();
+    QVERIFY(!orb->isRunning());
   }
 
   void subagentRowOpensChild()
@@ -266,7 +298,6 @@ private slots:
     task.id = QStringLiteral("call_task");
     task.extra[QStringLiteral("subagentSessionId")] = QStringLiteral("child-1");
 
-    // Finished thread row.
     ThreadView view;
     QSignalSpy spy(&view, &ThreadView::openSubagentRequested);
     view.resize(900, 600);
@@ -279,12 +310,8 @@ private slots:
     view.setSession(session);
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
-    QWidget *card = nullptr;
-    for (QWidget *widget : view.findChildren<QWidget *>()) {
-      if (widget->property("toolCallId").toString() == task.id) card = widget;
-    }
+    QWidget *card = rowWithProperty(&view, "toolCallId", task.id);
     QVERIFY(card);
-    // Click the head row child directly (real clicks propagate label->head).
     QWidget *head = card;
     for (QObject *child : card->children()) {
       if (auto *childWidget = qobject_cast<QWidget *>(child)) {
@@ -299,7 +326,6 @@ private slots:
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("child-1"));
 
-    // Live panel row.
     ThinkingPanel panel;
     QString opened;
     panel.onOpenSubagent = [&opened](const QString &id) { opened = id; };
@@ -311,111 +337,314 @@ private slots:
     panel.setSteps({part}, {task});
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
-    QTest::qWait(100);
-    QWidget *step = nullptr;
-    for (QWidget *widget : panel.findChildren<QWidget *>()) {
-      if (widget->property("toolCallId").toString() == task.id) step = widget;
-    }
+    QTest::qWait(60);
+    QWidget *step = rowWithProperty(&panel, "toolCallId", task.id);
     QVERIFY(step);
-    QWidget *liveHead = step;
-    for (QObject *child : step->children()) {
-      if (auto *childWidget = qobject_cast<QWidget *>(child)) {
-        if (childWidget->height() >= 20 && childWidget->height() <= 32 && childWidget->width() > 0) {
-          liveHead = childWidget;
-          break;
-        }
-      }
-    }
-    QTest::mouseClick(liveHead, Qt::LeftButton, Qt::NoModifier,
-                      QPoint(liveHead->width() / 2, liveHead->height() / 2));
+    QTest::mouseClick(headOf(step), Qt::LeftButton, Qt::NoModifier,
+                      QPoint(step->width() / 2, 14));
     QCOMPARE(opened, QStringLiteral("child-1"));
   }
 
-  void commandBodyExpandsToFullHeight()
+  void shellCardStreamsAndCopies()
   {
-    QStringList lines;
-    for (int i = 0; i < 54; ++i) lines.append(QStringLiteral("entry%1").arg(i));
-    ToolCall call = makeTool(QStringLiteral("bash"),
-                             {{QStringLiteral("command"), QStringLiteral("ls src")}},
-                             QStringLiteral("done"), lines.join(QLatin1Char('\n')));
-    call.id = QStringLiteral("call_ls");
-
-    auto bodyOf = [](const QWidget *root) {
-      for (QPlainTextEdit *edit : root->findChildren<QPlainTextEdit *>()) {
-        if (edit->toPlainText().contains(QStringLiteral("entry53"))) return edit;
-      }
-      return static_cast<QPlainTextEdit *>(nullptr);
-    };
-    auto expandRow = [](QWidget *root, const QString &id) {
-      for (QWidget *widget : root->findChildren<QWidget *>()) {
-        if (widget->property("toolCallId").toString() == id) {
-          // Click the head row child (28px tall) directly - clicking the
-          // step at a guessed offset can land on a non-head child.
-          QWidget *target = widget;
-          for (QObject *child : widget->children()) {
-            if (auto *childWidget = qobject_cast<QWidget *>(child)) {
-              if (childWidget->height() >= 20 && childWidget->height() <= 32
-                  && childWidget->width() > 0) {
-                target = childWidget;
-                break;
-              }
-            }
-          }
-          QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier,
-                            QPoint(target->width() / 2, target->height() / 2));
-          return true;
-        }
-      }
-      return false;
-    };
+    ToolCall call = makeTool(QStringLiteral("run_command"),
+                             {{QStringLiteral("command"), QStringLiteral("echo one")}},
+                             QStringLiteral("running"));
+    call.id = QStringLiteral("call_shell");
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
 
     ThinkingPanel panel;
-    panel.resize(900, 700);
+    panel.resize(800, 500);
     panel.setRunning(true);
-    ThinkingPart tool;
-    tool.kind = ThinkingPart::Tool;
-    tool.toolId = call.id;
-    panel.setSteps({tool}, {call});
+    panel.setSteps({part}, {call});
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
-    QTest::qWait(100);
-    QVERIFY(expandRow(&panel, call.id));
-    QTest::qWait(500); // expand animation
-    QPlainTextEdit *liveBody = bodyOf(&panel);
-    QVERIFY(liveBody);
-    QVERIFY(liveBody->maximumHeight() > 400);
-    QVERIFY(liveBody->height() > 400);
-    // Terminal panel: the command itself shows as a prompt line.
-    bool livePrompt = false;
-    for (const QLabel *label : panel.findChildren<QLabel *>()) {
-      if (label->text() == QStringLiteral("$ ls src")) livePrompt = true;
-    }
-    QVERIFY(livePrompt);
+    QTest::qWait(80);
 
+    QWidget *row = rowWithProperty(&panel, "toolCallId", call.id);
+    QVERIFY(row);
+    QCOMPARE(row->property("toolTitle").toString(), QStringLiteral("Shell"));
+    QCOMPARE(row->property("toolSubtitle").toString(), QStringLiteral("echo one"));
+
+    QTextEdit *card = nullptr;
+    for (QTextEdit *edit : row->findChildren<QTextEdit *>()) {
+      if (edit->isVisible()) { card = edit; break; }
+    }
+    QVERIFY(!card); // shell rows start collapsed
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(30);
+    QCOMPARE(row->property("toolSubtitle").toString(), QString()); // expanded hides subtitle
+    for (QTextEdit *edit : row->findChildren<QTextEdit *>()) {
+      if (edit->isVisible()) { card = edit; break; }
+    }
+    QVERIFY(card);
+    QVERIFY2(card->toPlainText().contains(QStringLiteral("$ echo one")), qPrintable(card->toPlainText()));
+    QVERIFY(card->toPlainText().contains(QStringLiteral("Waiting for output…")));
+    QVERIFY(card->height() <= 240);
+
+    panel.appendToolOutput(call.id, QStringLiteral("one\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(card->toPlainText().contains(QStringLiteral("one")), 1000);
+    panel.appendToolOutput(call.id, QStringLiteral("two\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(card->toPlainText().contains(QStringLiteral("two")), 1000);
+
+    ToolCall done = call;
+    done.status = QStringLiteral("done");
+    done.output = QStringLiteral("one\ntwo\n[exit 0]");
+    panel.updateTool(done);
+    QTRY_VERIFY_WITH_TIMEOUT(card->toPlainText().contains(QStringLiteral("two")), 1000);
+    QVERIFY(!card->toPlainText().contains(QStringLiteral("[exit 0]")));
+    QVERIFY(card->height() <= 240);
+
+    // Hover reveals the per-section copy buttons.
+    QHoverEvent hover(QEvent::HoverEnter, QPointF(10, 12), QPointF(10, 12), QPointF(10, 12));
+    QCoreApplication::sendEvent(card, &hover);
+    QTest::qWait(30);
+    QAbstractButton *outCopy = nullptr;
+    QAbstractButton *cmdCopy = nullptr;
+    for (QAbstractButton *button : card->findChildren<QAbstractButton *>()) {
+      if (!button->isVisible()) continue;
+      if (button->toolTip() == QStringLiteral("Copy output")) outCopy = button;
+      if (button->toolTip() == QStringLiteral("Copy command")) cmdCopy = button;
+    }
+    QVERIFY(cmdCopy);
+    QVERIFY(outCopy);
+    QTest::mouseClick(outCopy, Qt::LeftButton);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("one\ntwo"));
+    QCOMPARE(outCopy->text(), QStringLiteral("Copied"));
+    QTest::mouseClick(cmdCopy, Qt::LeftButton);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("echo one"));
+
+    // Many lines stay capped at 240 px and scroll together.
+    QStringList many;
+    for (int i = 0; i < 60; ++i) many << QStringLiteral("line %1").arg(i);
+    panel.appendToolOutput(call.id, many.join(QLatin1Char('\n')) + QLatin1Char('\n'));
+    // finished call ignores late chunks
+    QTest::qWait(80);
+    QVERIFY(!card->toPlainText().contains(QStringLiteral("line 59")));
+  }
+
+  void shellCardNoOutputAndStopped()
+  {
+    ToolCall call = makeTool(QStringLiteral("bash"),
+                             {{QStringLiteral("command"), QStringLiteral("true")}},
+                             QStringLiteral("done"), QStringLiteral("[exit 0]"));
+    call.id = QStringLiteral("call_none");
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
+
+    ThinkingPanel panel;
+    panel.resize(700, 300);
+    panel.setRunning(false);
+    panel.setSteps({part}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QWidget *row = rowWithProperty(&panel, "toolCallId", call.id);
+    QVERIFY(row);
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(30);
+    QTextEdit *card = nullptr;
+    for (QTextEdit *edit : panel.findChildren<QTextEdit *>()) {
+      if (edit->isVisible()) { card = edit; break; }
+    }
+    QVERIFY(card);
+    QVERIFY(card->toPlainText().contains(QStringLiteral("(no output)")));
+    QCOMPARE(row->property("toolTag").toString(), QString());
+
+    ToolCall running = makeTool(QStringLiteral("bash"),
+                                {{QStringLiteral("command"), QStringLiteral("sleep 5")}},
+                                QStringLiteral("running"));
+    running.id = QStringLiteral("call_stop");
+    ThinkingPart stopPart;
+    stopPart.kind = ThinkingPart::Tool;
+    stopPart.toolId = running.id;
+    panel.setSteps({stopPart}, {running});
+    QWidget *stopped = rowWithProperty(&panel, "toolCallId", running.id);
+    QVERIFY(stopped);
+    QCOMPARE(stopped->property("toolTag").toString(), QStringLiteral("Stopped"));
+    QVERIFY(!stopped->property("toolRunning").toBool());
+  }
+
+  void groupingDetailedAndCompact()
+  {
+    auto callsAndParts = []() {
+      QVector<ToolCall> tools;
+      QVector<ThinkingPart> parts;
+      auto add = [&](ToolCall call) {
+        tools.append(call);
+        ThinkingPart p;
+        p.kind = ThinkingPart::Tool;
+        p.toolId = call.id;
+        parts.append(p);
+      };
+      ThinkingPart thought;
+      thought.kind = ThinkingPart::Reasoning;
+      thought.text = QStringLiteral("**Plan**\nCheck the files.");
+      parts.append(thought);
+      ToolCall r1 = readCall(QStringLiteral("a.cpp"));
+      r1.id = QStringLiteral("r1");
+      ToolCall r2 = readCall(QStringLiteral("b.cpp"));
+      r2.id = QStringLiteral("r2");
+      add(r1);
+      add(r2);
+      ToolCall grep = makeTool(QStringLiteral("grep"), {{QStringLiteral("pattern"), QStringLiteral("TODO")}},
+                               QStringLiteral("done"), QStringLiteral("a:1 TODO"));
+      grep.id = QStringLiteral("g1");
+      add(grep);
+      ToolCall shell = makeTool(QStringLiteral("run_command"), {{QStringLiteral("command"), QStringLiteral("echo hi")}},
+                                QStringLiteral("done"), QStringLiteral("hi\n[exit 0]"));
+      shell.id = QStringLiteral("s1");
+      add(shell);
+      ToolCall edit = makeTool(QStringLiteral("edit_file"), {{QStringLiteral("path"), QStringLiteral("a.cpp")}});
+      edit.id = QStringLiteral("e1");
+      add(edit);
+      return std::make_pair(parts, tools);
+    };
+
+    auto [parts, tools] = callsAndParts();
+    ThinkingPanel panel;
+    panel.resize(700, 500);
+    panel.setRunning(false);
+    panel.setSteps(parts, tools);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
+    QWidget *group = rowWithProperty(&panel, "rowKind", QStringLiteral("group"));
+    QVERIFY(group);
+    QCOMPARE(group->property("rowTitle").toString(), QStringLiteral("Explored"));
+    QCOMPARE(group->property("groupSummary").toString(),
+             QStringLiteral("2 reads · 1 search · 1 thought"));
+    QWidget *shellRow = rowWithProperty(&panel, "toolCallId", QStringLiteral("s1"));
+    QVERIFY(shellRow);
+    QVERIFY(shellRow->isVisible());
+    QWidget *readRow = rowWithProperty(&panel, "toolCallId", QStringLiteral("r1"));
+    QVERIFY(readRow);
+    QVERIFY(!readRow->isVisible()); // grouped, collapsed
+    QWidget *editRow = rowWithProperty(&panel, "toolCallId", QStringLiteral("e1"));
+    QVERIFY(editRow);
+    QVERIFY(editRow->isVisible());
+
+    // Click the group head to open, then user choice persists.
+    QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, QPoint(10, 14));
+    QTest::qWait(50);
+    QVERIFY(readRow->isVisible());
+    QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, QPoint(10, 14));
+    QTest::qWait(50);
+    QVERIFY(!readRow->isVisible());
+    panel.setSteps(parts, tools);
+    QTest::qWait(28);
+    QVERIFY(!readRow->isVisible()); // user choice was kept
+
+    // Compact groups everything and starts collapsed.
+    setTimelineDetailMode(QStringLiteral("compact"));
+    ThinkingPanel compactPanel;
+    compactPanel.resize(700, 500);
+    compactPanel.setRunning(false);
+    compactPanel.setSteps(parts, tools);
+    compactPanel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&compactPanel));
+    QWidget *cgroup = rowWithProperty(&compactPanel, "rowKind", QStringLiteral("group"));
+    QVERIFY(cgroup);
+    QCOMPARE(cgroup->property("groupOpen").toBool(), false);
+    QWidget *cshell = rowWithProperty(&compactPanel, "toolCallId", QStringLiteral("s1"));
+    QVERIFY(cshell);
+    QVERIFY(!cshell->isVisible());
+    QTest::mouseClick(cgroup, Qt::LeftButton, Qt::NoModifier, QPoint(10, 14));
+    QTest::qWait(50);
+    QVERIFY(cshell->isVisible());
+  }
+
+  void liveToolOutputRoutesThroughThreadView()
+  {
     ThreadView view;
-    view.resize(900, 900);
+    view.resize(900, 700);
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
-    ToolCall running = call;
-    running.status = QStringLiteral("running");
-    view.beginAssistant(QStringLiteral("r1"), QStringLiteral("m1"));
-    view.toolStarted(QStringLiteral("r1"), running);
-    view.toolFinished(QStringLiteral("r1"), call);
-    view.finishAssistant(QStringLiteral("r1"));
-    QTest::qWait(200);
-    QVERIFY(expandRow(&view, call.id));
-    QTest::qWait(200);
-    QPlainTextEdit *finalBody = bodyOf(&view);
-    QVERIFY(finalBody);
-    QVERIFY(finalBody->height() > 400);
-    bool finalPrompt = false;
-    for (const QLabel *label : view.findChildren<QLabel *>()) {
-      if (label->text() == QStringLiteral("$ ls src")) finalPrompt = true;
-    }
-    QVERIFY(finalPrompt);
+    view.beginAssistant(QStringLiteral("req-live"), QStringLiteral("msg-live"));
 
-    panel.grab().save(QStringLiteral("/tmp/opencode/terminal-live.png"));
-    view.grab().save(QStringLiteral("/tmp/opencode/terminal-final.png"));
+    ToolCall call = makeTool(QStringLiteral("run_command"),
+                             {{QStringLiteral("command"), QStringLiteral("echo alpha")}},
+                             QStringLiteral("running"));
+    call.id = QStringLiteral("call_live");
+    view.toolStarted(QStringLiteral("req-live"), call);
+    QTest::qWait(30);
+    QWidget *row = rowWithProperty(&view, "toolCallId", call.id);
+    QVERIFY(row);
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(30);
+    view.toolOutput(QStringLiteral("req-live"), call.id, QStringLiteral("alpha\n"));
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+      for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
+        if (edit->isVisible() && edit->toPlainText().contains(QStringLiteral("alpha"))) return true;
+      }
+      return false;
+    }(), 1000);
+
+    ToolCall done = call;
+    done.status = QStringLiteral("done");
+    done.output = QStringLiteral("alpha\nbeta\n[exit 0]");
+    view.toolFinished(QStringLiteral("req-live"), done);
+    QTest::qWait(80);
+    bool sawBeta = false;
+    for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
+      if (edit->isVisible() && edit->toPlainText().contains(QStringLiteral("beta"))) sawBeta = true;
+    }
+    QVERIFY(sawBeta);
+    // Late chunks after the call finished are ignored.
+    view.toolOutput(QStringLiteral("req-live"), call.id, QStringLiteral("late-chunk\n"));
+    QTest::qWait(80);
+    for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
+      QVERIFY(!edit->toPlainText().contains(QStringLiteral("late-chunk")));
+    }
+  }
+
+  void themeScreenshots()
+  {
+    const QStringList themes{QStringLiteral("charcoal-dark"), QStringLiteral("charcoal-light")};
+    for (const QString &themeName : themes) {
+      ThemeManager::instance().setTheme(themeName);
+      ThreadView view;
+      view.resize(900, 700);
+      Session session;
+      session.id = QStringLiteral("s1");
+      Message user;
+      user.id = QStringLiteral("u1");
+      user.role = QStringLiteral("user");
+      user.content = QStringLiteral("Run the tests and check the output.");
+      session.messages.append(user);
+      ToolCall shell;
+      shell.id = QStringLiteral("s1");
+      shell.name = QStringLiteral("run_command");
+      shell.input = QJsonObject{{QStringLiteral("command"), QStringLiteral("for i in 1 2 3; do echo $i; done")}};
+      shell.output = QStringLiteral("1\n2\n3\n[exit 0]");
+      shell.status = QStringLiteral("done");
+      ToolCall read = readCall(QStringLiteral("src/main.cpp"));
+      read.id = QStringLiteral("r1");
+      Message assistant;
+      assistant.id = QStringLiteral("a1");
+      assistant.role = QStringLiteral("assistant");
+      assistant.content = QStringLiteral("The tests pass.");
+      assistant.reasoning = QStringLiteral("## Plan\nRun the loop then verify.");
+      assistant.parts = QJsonArray{
+          QJsonObject{{QStringLiteral("type"), QStringLiteral("reasoning")},
+                      {QStringLiteral("text"), assistant.reasoning}},
+          QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")}, {QStringLiteral("id"), shell.id}},
+          QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")}, {QStringLiteral("id"), read.id}},
+          QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                      {QStringLiteral("text"), assistant.content}}};
+      assistant.toolCalls = {shell, read};
+      session.messages.append(assistant);
+      view.setSession(session);
+      view.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&view));
+      QTest::qWait(120);
+      const QPixmap shot = view.grab();
+      QVERIFY(!shot.isNull());
+      shot.save(QStringLiteral("/tmp/opencode/lazycoder-theme-%1.png").arg(themeName));
+    }
+    ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
   }
 };
 

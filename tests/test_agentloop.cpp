@@ -10,6 +10,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QSignalSpy>
 
 using namespace lazycoder;
 
@@ -434,6 +435,58 @@ private slots:
     QVERIFY(sawCall);
     QVERIFY(sawPairedResult);
     for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(50);
+  }
+
+  void externalUsageSignalAndModelAttribution()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString script = dir.path() + QStringLiteral("/fake-opencode.sh");
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("#!/bin/sh\ncat <<'EOF'\n"
+               "{\"type\":\"text\",\"sessionID\":\"s1\",\"part\":{\"type\":\"text\",\"id\":\"p1\",\"text\":\"okay\"}}\n"
+               "{\"type\":\"step_finish\",\"sessionID\":\"s1\",\"part\":{\"tokens\":{\"input\":4904,\"output\":4,\"reasoning\":14,\"cache\":{\"read\":1792,\"write\":0}},\"cost\":0}}\n"
+               "EOF\n");
+    file.close();
+    QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("opencode");
+    settings.acpHost = false;
+    settings.opencodePath = script;
+    settings.opencodeModel = QStringLiteral("opencode/iceman-free");
+    settings.model = QStringLiteral("mistral-code-latest"); // stale endpoint id
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    QSignalSpy live(&loop, &AgentLoop::liveUsageUpdated);
+    QSignalSpy finished(&loop, &AgentLoop::turnFinished);
+    QSignalSpy failed(&loop, &AgentLoop::turnFailed);
+
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-attribution");
+    request.content = QStringLiteral("hi");
+    request.model.model = QStringLiteral("mistral-code-latest");
+    QVERIFY(loop.start(request));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() + failed.count() > 0, 5000);
+    QVERIFY(failed.isEmpty());
+    QVERIFY(!live.isEmpty());
+    const QJsonObject usage = live.last().at(1).toJsonObject();
+    QVERIFY(usage.contains(QStringLiteral("costUsd")));
+    QCOMPARE(usage.value(QStringLiteral("costUsd")).toDouble(), 0.0);
+    QCOMPARE(live.last().at(2).toLongLong(), 6696);
+    QCOMPARE(live.last().at(3).toString(), QStringLiteral("opencode/iceman-free"));
+
+    const Session *stored = store.find(id);
+    QVERIFY(stored && !stored->messages.isEmpty());
+    const Message &assistant = stored->messages.last();
+    QVERIFY(assistant.isAssistant());
+    // Usage is attributed to the engine model that actually ran, not the
+    // stale endpoint field passed in by the caller.
+    QCOMPARE(assistant.extra.value(QStringLiteral("model")).toString(),
+             QStringLiteral("opencode/iceman-free"));
   }
 
   void resumeMarkerLifecycle()

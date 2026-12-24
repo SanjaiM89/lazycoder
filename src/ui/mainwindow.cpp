@@ -40,6 +40,7 @@
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
 #include "ui/previewpanel.h"
+#include "ui/shimmer.h"
 #include "ui/projectswitcher.h"
 #include "ui/sidebar.h"
 #include "ui/swarmpanel.h"
@@ -113,6 +114,7 @@
 #include <QVBoxLayout>
 
 #include <functional>
+#include <cmath>
 
 namespace lazycoder {
 
@@ -120,6 +122,54 @@ namespace {
 
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+
+// Live token estimation: output chars are text + reasoning + tool arguments.
+qint64 liveToolArgumentChars(const QVector<ToolCall> &calls)
+{
+  qint64 chars = 0;
+  for (const ToolCall &call : calls) {
+    const QString argumentsText = call.extra.value(QStringLiteral("argumentsText")).toString();
+    if (!argumentsText.isEmpty()) {
+      chars += argumentsText.size();
+    } else if (!call.input.isEmpty()) {
+      chars += QJsonDocument(call.input).toJson(QJsonDocument::Compact).size();
+    }
+  }
+  return chars;
+}
+
+qint64 liveOutputCharCount(const LiveStream &live)
+{
+  return live.content.size() + live.reasoning.size()
+      + liveToolArgumentChars(live.toolCalls);
+}
+
+// Generation-active time excludes tool execution: the clock is closed while
+// any tool call is running and reopened when the last one finishes.
+qint64 liveGenerationElapsed(const LiveStream &live, qint64 now)
+{
+  qint64 total = live.generationMs;
+  if (live.generationResumedAt > 0 && live.runningToolCount() == 0)
+    total += qMax<qint64>(0, now - live.generationResumedAt);
+  return total;
+}
+
+void markLiveGenerationStarted(LiveStream &live, qint64 now)
+{
+  if (!live.firstDeltaAt) live.firstDeltaAt = now;
+  if (live.generationResumedAt == 0 && live.runningToolCount() == 0)
+    live.generationResumedAt = now;
+}
+
+void applyLiveToolTransition(LiveStream &live, int before, int after, qint64 now)
+{
+  if (before == 0 && after > 0 && live.generationResumedAt > 0) {
+    live.generationMs += qMax<qint64>(0, now - live.generationResumedAt);
+    live.generationResumedAt = 0;
+  } else if (before > 0 && after == 0 && live.firstDeltaAt > 0) {
+    live.generationResumedAt = now;
+  }
+}
 
 // Atomic JSON write for the small state files (projects/automations/
 // window state/model limits): in-place truncation loses the file on
@@ -324,101 +374,6 @@ protected:
   }
 };
 
-// True glass popover (account-menu look): tinted glass card with the
-// shared layered shadow/rim, used by the context-window popover.
-class GlassCardPopup : public QWidget {
-public:
-  explicit GlassCardPopup(QWidget *parent = nullptr)
-      : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint)
-  {
-    setAttribute(Qt::WA_DeleteOnClose);
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAttribute(Qt::WA_NoSystemBackground);
-    layout_ = new QVBoxLayout(this);
-    layout_->setContentsMargins(kMargin + 10, kMargin + 8, kMargin + 10, kMargin + 8);
-    layout_->setSpacing(0);
-    repaintOnThemeChange(this);
-  }
-
-  QVBoxLayout *contentLayout() { return layout_; }
-
-  void showAt(const QRect &anchorGlobal, bool above)
-  {
-    layout_->invalidate();
-    layout_->activate();
-    const QSize content = layout_->sizeHint();
-    setFixedSize(content.width() + 2 * kMargin, content.height() + 2 * kMargin);
-    const QScreen *screen = QGuiApplication::screenAt(anchorGlobal.topLeft());
-    const QRect available =
-        screen ? screen->availableGeometry() : QRect(anchorGlobal.topLeft(), size());
-    int x = anchorGlobal.right() - width();
-    x = qBound(available.left(), x, available.right() - width());
-    int y = above ? anchorGlobal.top() - height() - 6 : anchorGlobal.bottom() + 6;
-    if (y < available.top())
-      y = anchorGlobal.bottom() + 6;
-    if (y + height() > available.bottom())
-      y = anchorGlobal.top() - height() - 6;
-    move(x, y);
-    show();
-    setFocus();
-    fadeIn(this, 150);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF body(kMargin, kMargin, width() - 2 * kMargin, height() - 2 * kMargin);
-    glass::paintGlass(painter, body, 16, QPixmap(), QPointF(), theme().dark, 14);
-  }
-
-  void keyPressEvent(QKeyEvent *event) override
-  {
-    if (event->key() == Qt::Key_Escape) {
-      close();
-      event->accept();
-      return;
-    }
-    QWidget::keyPressEvent(event);
-  }
-
-private:
-  static constexpr int kMargin = 18;
-  QVBoxLayout *layout_ = nullptr;
-};
-
-// Context-usage bar for the popover: painted from the real percentage
-// at paint time (the old QFrame child sized itself once at build time
-// with a stale width and always rendered full).
-class ContextMeterBar : public QWidget {
-public:
-  explicit ContextMeterBar(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedHeight(4);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    repaintOnThemeChange(this);
-  }
-  int percent = 0;
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF track(0, 0, width(), height());
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(theme().fillSecondary);
-    painter.drawRoundedRect(track, 2, 2);
-    const int p = qBound(0, percent, 100);
-    if (p > 0) {
-      const qreal fillW = qMax<qreal>(4, width() * p / 100.0);
-      painter.setBrush(p >= 70 ? theme().warning : theme().primary);
-      painter.drawRoundedRect(QRectF(0, 0, qMin<qreal>(fillW, width()), height()), 2, 2);
-    }
-  }
-};
-
 QWidget *showAnchoredPopupRect(const QRect &anchorRect, bool above, bool alignRight,
                                const std::function<void(QVBoxLayout *)> &build)
 {
@@ -524,30 +479,10 @@ MenuRowButton *popupMenuItem(QVBoxLayout *layout, const QString &iconName, const
   return button;
 }
 
-QLabel *popupTitle(const QString &text, QWidget *parent)
-{
-  auto *label = new QLabel(text.toUpper(), parent);
-  label->setFont(uiFont(10, QFont::DemiBold));
-  QPalette palette;
-  palette.setColor(QPalette::WindowText, theme().textTertiary);
-  label->setPalette(palette);
-  return label;
-}
-
-void popupDetailRow(QVBoxLayout *layout, const QString &label, const QString &value, QWidget *parent)
-{
-  auto *host = new QWidget(parent);
-  auto *rowLayout = new QHBoxLayout(host);
-  rowLayout->setContentsMargins(9, 4, 9, 4);
-  rowLayout->setSpacing(20);
-  rowLayout->addWidget(makeLabel(label, theme().textSecondary, uiFont(11), host));
-  rowLayout->addStretch(1);
-  rowLayout->addWidget(makeLabel(value, theme().textPrimary, uiFont(11, QFont::Medium), host));
-  layout->addWidget(host);
-}
-
 // Painted bottom strip (.statusbar): clickable connection / workspace /
 // branch / changes items on the left, bell + context meter on the right.
+// Painted bottom strip (.statusbar): clickable connection / workspace /
+// branch / changes items on the left, notification bell on the right.
 class StatusStrip : public QWidget {
 public:
   explicit StatusStrip(QWidget *parent = nullptr) : QWidget(parent)
@@ -555,14 +490,6 @@ public:
     setFixedHeight(metrics::statusbarHeight);
     setMouseTracking(true);
     repaintOnThemeChange(this);
-    meterHoverAnim_ = new QVariantAnimation(this);
-    meterHoverAnim_->setDuration(160);
-    meterHoverAnim_->setEasingCurve(QEasingCurve::OutCubic);
-    connect(meterHoverAnim_, &QVariantAnimation::valueChanged, this,
-            [this](const QVariant &value) {
-              meterHover_ = value.toReal();
-              update();
-            });
   }
 
   bool unread_ = false;
@@ -571,7 +498,6 @@ public:
   std::function<void()> onWorkspace;
   std::function<void()> onBranch;
   std::function<void()> onChanges;
-  std::function<void()> onMeter;
 
   void setUnread(bool unread)
   {
@@ -581,21 +507,14 @@ public:
   }
 
   void setData(const QString &connection, bool connected, const QString &workspace,
-               const QString &branch, int changes, qint64 usedTokens, int contextLimit)
+               const QString &branch, int changes)
   {
     connection_ = connection;
     connected_ = connected;
     workspace_ = workspace;
     branch_ = branch;
     changes_ = changes;
-    used_ = usedTokens;
-    contextLimit_ = contextLimit;
     update();
-  }
-
-  QRect meterGlobalRect() const
-  {
-    return QRect(mapToGlobal(meterRect_.topLeft().toPoint()), meterRect_.size().toSize());
   }
 
 protected:
@@ -608,23 +527,12 @@ protected:
     else if (branchRect_.contains(pos)) hover = QStringLiteral("branch");
     else if (changesRect_.contains(pos)) hover = QStringLiteral("changes");
     else if (bellRect_.contains(pos)) hover = QStringLiteral("bell");
-    else if (meterRect_.contains(pos)) hover = QStringLiteral("meter");
     if (hover != hover_) {
       hover_ = hover;
       update();
     }
-    const bool meterHovered = hover == QStringLiteral("meter");
-    if (meterHovered != meterHovered_) {
-      meterHovered_ = meterHovered;
-      meterHoverAnim_->stop();
-      meterHoverAnim_->setStartValue(meterHover_);
-      meterHoverAnim_->setEndValue(meterHovered ? 1.0 : 0.0);
-      meterHoverAnim_->start();
-    }
     if (!hover.isEmpty()) setCursor(Qt::PointingHandCursor);
     else setCursor(Qt::ArrowCursor);
-    // No tooltip on the meter: the click popover carries the details,
-    // and the hover text was just noise at the screen edge.
     QToolTip::hideText();
     QWidget::mouseMoveEvent(event);
   }
@@ -632,13 +540,6 @@ protected:
   void leaveEvent(QEvent *event) override
   {
     hover_.clear();
-    if (meterHovered_) {
-      meterHovered_ = false;
-      meterHoverAnim_->stop();
-      meterHoverAnim_->setStartValue(meterHover_);
-      meterHoverAnim_->setEndValue(0.0);
-      meterHoverAnim_->start();
-    }
     QToolTip::hideText();
     update();
     QWidget::leaveEvent(event);
@@ -656,7 +557,7 @@ protected:
     };
     if (fire(connectionRect_, onConnection) || fire(workspaceRect_, onWorkspace)
         || fire(branchRect_, onBranch) || fire(changesRect_, onChanges)
-        || fire(bellRect_, onNotifications) || fire(meterRect_, onMeter)) {
+        || fire(bellRect_, onNotifications)) {
       return;
     }
     QWidget::mousePressEvent(event);
@@ -722,19 +623,13 @@ protected:
          QStringLiteral("%1 change%2").arg(changes_).arg(changes_ == 1 ? QString() : QStringLiteral("s")),
          QStringLiteral("changes"), &changesRect_);
 
-    // Right: bell, then the context meter (bar + mono token label;
-    // click opens the context window popover).
+    // Right: notification bell only (context usage lives in the composer).
     const qreal bellW = 26;
-    // used_ < 0: no accurate context number is known - show a dash instead
-    // of an approximation.
-    const QString meterText = used_ >= 0 ? formatTokens(used_) : QStringLiteral("--");
-    const qreal meterW = 74 + 6 + metrics.horizontalAdvance(meterText);
     const qreal rightX = width() - 8;
-    meterRect_ = QRectF(rightX - meterW - 12, midY - 9.5, meterW + 12, 19);
-    bellRect_ = QRectF(meterRect_.left() - bellW - 1, midY - 9.5, bellW, 19);
+    bellRect_ = QRectF(rightX - bellW, midY - 9.5, bellW, 19);
     itemHover(bellRect_, QStringLiteral("bell"));
-    paintIcon(painter, QStringLiteral("bell"), QRectF(bellRect_.center().x() - 5.5, midY - 5.5, 11, 11),
-              t.textTertiary, 1.4);
+    paintIcon(painter, QStringLiteral("bell"),
+              QRectF(bellRect_.center().x() - 5.5, midY - 5.5, 11, 11), t.textTertiary, 1.4);
     if (unread_) {
       const QPointF dot(bellRect_.right() - 6, bellRect_.top() + 5);
       painter.setPen(Qt::NoPen);
@@ -743,36 +638,6 @@ protected:
       painter.setBrush(t.danger);
       painter.drawEllipse(dot, 2.5, 2.5);
     }
-    itemHover(meterRect_, QStringLiteral("meter"));
-    const qreal anim = meterHover_;
-    if (anim > 0.01) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.bgHover, anim * 0.35));
-      painter.drawRoundedRect(meterRect_.adjusted(0, -2 - 1 * anim, -1, 2 + 1 * anim), 6, 6);
-    }
-    const qreal barX = meterRect_.left() + 6;
-    const qreal barH = 3 + 1 * anim;
-    const int percent = int(qBound<qint64>(qint64(0),
-                                           (contextLimit_ > 0 && used_ > 0)
-                                               ? used_ * 100 / contextLimit_
-                                               : 0,
-                                           qint64(100)));
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.fillSecondary, 0.55 + 0.2 * anim));
-    painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74, barH), barH / 2, barH / 2);
-    painter.setBrush(percent >= 70 ? t.warning : t.violet);
-    if (percent > 0) {
-      painter.drawRoundedRect(QRectF(barX, midY - barH / 2, 74.0 * percent / 100.0, barH),
-                              barH / 2, barH / 2);
-    }
-    painter.setFont(codeFont(9.5));
-    const qreal textBlend = anim * 0.45;
-    const QColor textCol(
-        int(t.textTertiary.red() + (t.textPrimary.red() - t.textTertiary.red()) * textBlend),
-        int(t.textTertiary.green() + (t.textPrimary.green() - t.textTertiary.green()) * textBlend),
-        int(t.textTertiary.blue() + (t.textPrimary.blue() - t.textTertiary.blue()) * textBlend));
-    painter.setPen(textCol);
-    painter.drawText(QPointF(barX + 74 + 6, midY + 3.5), meterText);
   }
 
 private:
@@ -781,87 +646,8 @@ private:
   QString workspace_;
   QString branch_;
   int changes_ = 0;
-  qint64 used_ = 0;
-  int contextLimit_ = 0;
   QString hover_;
-  QVariantAnimation *meterHoverAnim_ = nullptr;
-  qreal meterHover_ = 0;
-  bool meterHovered_ = false;
-  QRectF connectionRect_, workspaceRect_, branchRect_, changesRect_, bellRect_, meterRect_;
-};
-
-// .context-rail: vertical ticked track at the task edge; fill = session
-// context usage of the 200k window (2% sliver floor, warn >=70, danger >=90).
-class ContextRail : public QWidget {
-public:
-  explicit ContextRail(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedWidth(16);
-    setFocusPolicy(Qt::StrongFocus);
-    setCursor(Qt::PointingHandCursor);
-    repaintOnThemeChange(this);
-  }
-
-  std::function<void()> onActivate;
-
-  void setUsage(qint64 used, int percent, qint64 limit = 200000)
-  {
-    used_ = used;
-    percent_ = percent;
-    setToolTip(QStringLiteral("Context window %1% · %2 of %3 tokens")
-                   .arg(percent)
-                   .arg(formatExactTokens(used), formatExactTokens(limit)));
-    update();
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    if (underMouse() || hasFocus()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 8, 8);
-    }
-    const QRectF track(6.5, 6, 3, height() - 12);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.border, 0.9));
-    for (qreal y = track.top(); y + 3 <= track.bottom(); y += 8) {
-      painter.fillRect(QRectF(track.left(), y, 3, 3), t.border);
-    }
-    const qreal fillH = used_ > 0 ? qMax<qreal>(percent_ / 100.0, 0.02) * track.height() : 0;
-    if (fillH > 0) {
-      QPainterPath clip;
-      clip.addRoundedRect(track, 2, 2);
-      painter.save();
-      painter.setClipPath(clip);
-      painter.setBrush(percent_ >= 90 ? t.danger : (percent_ >= 70 ? t.warning : t.primary));
-      painter.fillRect(QRectF(track.left(), track.bottom() - fillH, 3, fillH), t.primary);
-      painter.restore();
-    }
-  }
-
-  void mousePressEvent(QMouseEvent *event) override
-  {
-    if (event->button() == Qt::LeftButton && onActivate) onActivate();
-    QWidget::mousePressEvent(event);
-  }
-
-  void keyPressEvent(QKeyEvent *event) override
-  {
-    if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)
-        && onActivate) {
-      onActivate();
-      return;
-    }
-    QWidget::keyPressEvent(event);
-  }
-
-private:
-  qint64 used_ = 0;
-  int percent_ = 0;
+  QRectF connectionRect_, workspaceRect_, branchRect_, changesRect_, bellRect_;
 };
 
 class GoalBar : public QWidget {
@@ -2929,9 +2715,20 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::assistantStarted, this, &MainWindow::onAssistantStarted);
   connect(agent_, &AgentLoop::textDelta, this, &MainWindow::onTextDelta);
   connect(agent_, &AgentLoop::reasoningDelta, this, &MainWindow::onReasoningDelta);
+  connect(agent_, &AgentLoop::liveUsageUpdated, this,
+          [this](const QString &requestId, const QJsonObject &usage, qint64 contextTokens,
+                 const QString &model) {
+            auto it = live_.find(requestId);
+            if (it == live_.end()) return;
+            if (!usage.isEmpty()) it->realUsage = usage;
+            if (contextTokens > 0) it->contextTokens = contextTokens;
+            if (!model.trimmed().isEmpty()) it->model = model.trimmed();
+            if (it->sessionId == activeSessionId_) updateComposerStats();
+          });
   connect(agent_, &AgentLoop::toolStarted, this, &MainWindow::onToolStarted);
   connect(agent_, &AgentLoop::toolFinished, this, &MainWindow::onToolFinished);
   connect(agent_, &AgentLoop::toolUpdated, this, &MainWindow::onToolUpdated);
+  connect(agent_, &AgentLoop::toolOutput, this, &MainWindow::onToolOutput);
   connect(agent_, &AgentLoop::retryStatus, this, &MainWindow::onRetryStatus);
   connect(agent_, &AgentLoop::turnFinished, this, &MainWindow::onTurnFinished);
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
@@ -3066,16 +2863,19 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
           [this](const QString &sessionId, const QString &toolCallId, const QString &kind, const QString &description) {
             approvalQueue_[sessionId].append(PendingApprovalUi{toolCallId, kind, description});
             if (sessionId == activeSessionId_) presentNextApproval();
+            refreshSidebar();
           });
   connect(agent_, &AgentLoop::questionAsked, this,
           [this](const QString &sessionId, const QString &toolCallId, const QJsonArray &questions) {
             questionQueue_[sessionId].append(PendingQuestionUi{toolCallId, questions});
             if (sessionId == activeSessionId_) presentNextQuestion();
+            refreshSidebar();
           });
   connect(agent_, &AgentLoop::planProposed, this,
           [this](const QString &sessionId, const QString &toolCallId, const QString &planMarkdown) {
             planQueue_[sessionId].append(PendingPlanUi{toolCallId, planMarkdown});
             if (sessionId == activeSessionId_) presentNextPlan();
+            refreshSidebar();
           });
 
   setWindowTitle(QStringLiteral("LazyCode"));
@@ -3107,14 +2907,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   automationTimer_->start();
   liveStatsTimer_ = new QTimer(this);
   liveStatsTimer_->setInterval(250);
-  connect(liveStatsTimer_, &QTimer::timeout, this, [this] {
-    bool anyLive = false;
-    for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
-      if (it->sessionId == activeSessionId_) anyLive = true;
-    }
-    if (!anyLive) liveStatsTimer_->stop();
-    updateComposerStats();
-  });
+  connect(liveStatsTimer_, &QTimer::timeout, this, [this] { updateComposerStats(); });
   restoreWindowState();
   refreshSidebar();
   refreshHome();
@@ -3274,12 +3067,25 @@ void MainWindow::buildUi()
   });
   connect(sidebar_, &Sidebar::taskMenuRequested, this,
           [this](const QString &id, const QPoint &position) { showTaskMenuFor(id, position); });
+  connect(sidebar_, &Sidebar::taskRenamed, this,
+          [this](const QString &id, const QString &title) {
+            Session *session = store_->find(id);
+            if (!session) return;
+            const QString next = title.trimmed().left(60);
+            if (next.isEmpty() || next == session->title) return;
+            session->title = next;
+            store_->save();
+            if (id == activeSessionId_) refreshTask();
+            refreshSidebar();
+          });
   connect(sidebar_, &Sidebar::projectNewRequested, this, [this](const QString &root) {
     if (!root.isEmpty() && root != workspace_.root()) setWorkspace(root, true);
     newTask();
   });
   connect(sidebar_, &Sidebar::projectMenuRequested, this,
-          [this](const QString &, const QPoint &position) { showProjectMenuAt(position); });
+          [this](const QString &rootOrKey, const QPoint &position) {
+            showProjectMenuAt(rootOrKey, position);
+          });
   connect(sidebar_, &Sidebar::taskAction, this, [this](const QString &id, const QString &action) {
     Session *session = store_->find(id);
     if (!session) return;
@@ -3306,6 +3112,7 @@ void MainWindow::buildUi()
   home_ = new HomeView(pages_);
   home_->setAnimationsEnabled(settings_.animations);
   setUiAnimationsEnabled(settings_.animations);
+  setTimelineDetailMode(settings_.timelineDetail);
   connect(home_, &HomeView::submitted, this, &MainWindow::submitFromHome);
   connect(home_, &HomeView::projectRequested, this, &MainWindow::showProjectSwitcher);
   connect(home_, &HomeView::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
@@ -3345,7 +3152,7 @@ void MainWindow::buildUi()
   const auto refreshTeamTitles = [this] {
     teamProjectTitles_.clear();
     for (const TeamProject &project : TeamProjectStore::load())
-      teamProjectTitles_.insert(project.folder, project.name);
+      teamProjectTitles_.insert(project.id, project.name);
   };
   refreshTeamTitles();
   connect(teamRunner_, &TeamRunner::projectSaved, this, [this, refreshTeamTitles] {
@@ -3379,11 +3186,26 @@ void MainWindow::buildUi()
    });
    // Clicking a team workspace folder in Projects opens that team's board
    // (ticket status + master prompt).
-   connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &root) {
+   connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &key) {
     if (!teamRunner_ || !teamPage_) return;
     QString projectId;
-    for (const TeamProject &project : teamRunner_->projects())
-      if (project.folder == root) projectId = project.id;
+    QString root;
+    for (const TeamProject &project : teamRunner_->projects()) {
+      if (project.id == key) {
+        projectId = project.id;
+        root = project.folder;
+        break;
+      }
+    }
+    if (projectId.isEmpty()) {
+      for (const TeamProject &project : teamRunner_->projects()) {
+        if (project.folder == key) {
+          projectId = project.id;
+          root = project.folder;
+          break;
+        }
+      }
+    }
     if (projectId.isEmpty()) return;
     if (teamRunner_->project().id != projectId) teamRunner_->openProject(projectId);
     if (teamRunner_->project().id != projectId) return;
@@ -3574,13 +3396,9 @@ void MainWindow::buildUi()
     showNotifications(status->mapToGlobal(QPoint(status->width() - 20, -4)));
   };
   status->onConnection = [this] { showSettingsTab(QStringLiteral("models")); };
-  status->onWorkspace = [this, status] { showProjectMenu(status); };
-  status->onBranch = [this, status] { showBranchInfo(); };
+  status->onWorkspace = [this, status] { showProjectMenu(workspace_.root(), status); };
+  status->onBranch = [this, status] { showBranchInfo(status); };
   status->onChanges = [this, status] { showChangesPopover(); };
-  status->onMeter = [this] {
-    if (auto *strip = static_cast<StatusStrip *>(statusBar_))
-      openContextPopoverAt(strip->meterGlobalRect(), true);
-  };
   outer->addWidget(status);
 
   setCentralWidget(central);
@@ -3700,9 +3518,9 @@ void MainWindow::buildUi()
 
 void MainWindow::toggleDarkTheme()
 {
-  // app.js toggleTheme: flip between the light and dark quantum themes.
-  settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("quantum-light")
-                                                      : QStringLiteral("quantum-dark");
+  // app.js toggleTheme: flip between the light and dark charcoal themes.
+  settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("charcoal-light")
+                                                      : QStringLiteral("charcoal-dark");
   saveSettings();
   applySettings();
 }
@@ -3764,7 +3582,9 @@ void MainWindow::buildTaskView()
   headLayout->addStretch(1);
 
   projectChip_ = new PillButton(QStringLiteral("No project"), QStringLiteral("folder"), header);
-  connect(projectChip_, &QAbstractButton::clicked, this, [this] { showProjectMenu(projectChip_); });
+  connect(projectChip_, &QAbstractButton::clicked, this, [this] {
+    showProjectMenu(workspace_.root(), projectChip_);
+  });
   headLayout->addWidget(projectChip_);
 
   auto *filesButton = new IconButton(QStringLiteral("files"), 14, header);
@@ -3965,6 +3785,8 @@ void MainWindow::buildTaskView()
           [this](const QString &name, const QString &argument) {
             handleSkillRequest(sideComposer_, name, argument);
           });
+  connect(sideComposer_, &Composer::compressRequested, this,
+          [this] { compressContextFor(sideSessionId_.isEmpty() ? activeSessionId_ : sideSessionId_); });
   connect(sideComposer_, &Composer::stopRequested, this, [this] {
     if (!sideSessionId_.isEmpty()) agent_->cancelSession(sideSessionId_);
   });
@@ -3992,11 +3814,8 @@ void MainWindow::buildTaskView()
 
   auto *shell = new QWidget(mainPane);
   auto *shellLayout = new QVBoxLayout(shell);
-  shellLayout->setContentsMargins(26, 2, 26, 14);
+  shellLayout->setContentsMargins(26, 2, 26, 2);
   shellLayout->setSpacing(6);
-
-  contextRail_ = new ContextRail(taskView_);
-  static_cast<ContextRail *>(contextRail_)->onActivate = [this] { openContextPopover(); };
 
   auto *goal = new GoalBar(shell);
   goalBar_ = goal;
@@ -4069,6 +3888,7 @@ void MainWindow::buildTaskView()
       }
     }
     presentNextApproval();
+    refreshSidebar();
   };
   shellLayout->addWidget(approvalPanel);
 
@@ -4083,6 +3903,7 @@ void MainWindow::buildTaskView()
       }
     }
     presentNextQuestion();
+    refreshSidebar();
   };
   shellLayout->addWidget(questionPanel);
 
@@ -4097,6 +3918,7 @@ void MainWindow::buildTaskView()
       }
     }
     presentNextPlan();
+    refreshSidebar();
   };
   shellLayout->addWidget(planPanel);
 
@@ -4134,6 +3956,8 @@ void MainWindow::buildTaskView()
             handleSkillRequest(taskComposer_, name, argument);
           });
   connect(taskComposer_, &Composer::stopRequested, this, &MainWindow::stopActive);
+  connect(taskComposer_, &Composer::compressRequested, this,
+          [this] { compressContextFor(activeSessionId_); });
   connect(taskComposer_, &Composer::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   connect(taskComposer_, &Composer::permissionsChanged, this, &MainWindow::updatePermissions);
   connect(taskComposer_, &Composer::settingsRequested, this, [this] { showSettingsTab(QStringLiteral("permissions")); });
@@ -4277,6 +4101,7 @@ void MainWindow::applySettings()
 {
   if (home_) home_->setAnimationsEnabled(settings_.animations);
   setUiAnimationsEnabled(settings_.animations);
+  setTimelineDetailMode(settings_.timelineDetail);
   const bool themeChanged = ThemeManager::instance().theme().name != settings_.theme;
   ThemeManager::instance().setTheme(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
@@ -4296,6 +4121,24 @@ void MainWindow::applySettings()
   refreshHome();
   refreshSidebar();
   refreshTask();
+  refreshBtwPane();
+  for (auto it = workerTranscriptViews_.begin(); it != workerTranscriptViews_.end(); ++it) {
+    ThreadView *view = it.value();
+    const Session *session = store_->find(it.key());
+    if (!view || !session) continue;
+    LiveStream live;
+    bool hasLive = false;
+    for (auto liveIt = live_.constBegin(); liveIt != live_.constEnd(); ++liveIt) {
+      if (liveIt->sessionId == session->id) {
+        live = liveIt.value();
+        hasLive = true;
+        break;
+      }
+    }
+    if (hasLive) live.partsBuffer.flush(live.parts);
+    view->setSession(*session, hasLive ? &live : nullptr);
+  }
+  if (uiAnimationsEnabled()) shimmerClock().refresh();
   refreshStatus();
 }
 
@@ -4445,7 +4288,13 @@ void MainWindow::openSession(const QString &id)
     setWorkspace(session->workspace, false);
   }
   pages_->setCurrentWidget(taskView_);
+  if (Session *mutableSession = store_->find(id);
+      mutableSession && mutableSession->extra.value(QStringLiteral("unread")).toBool()) {
+    mutableSession->extra[QStringLiteral("unread")] = false;
+    store_->saveSoon();
+  }
   if (sidebar_) sidebar_->setActiveTask(id);
+  refreshSidebar();
   refreshTask();
   updateComposerState();
   updateQueuedPanel();
@@ -4623,11 +4472,45 @@ void MainWindow::refreshSidebar()
       }
       searchText = searchText.toLower();
     }
-    const bool isPm = session->extra.value(QStringLiteral("teamRoleId")).toString() == QStringLiteral("pm");
-    tasks.append(TaskSummary{session->id, session->title, session->mode, session->workspace,
-                             session->updatedAt, session->pinned || isPm, agent_->isRunning(session->id),
-                             session->extra.value(QStringLiteral("subagentParent")).toString(), searchText,
-                             teamProjectTitles_.value(session->workspace)});
+    QString preview;
+    for (int i = session->messages.size() - 1; i >= 0; --i) {
+      const Message &message = session->messages.at(i);
+      if (!message.isAssistant()) continue;
+      preview = message.content.simplified();
+      if (preview.size() > 140) preview = preview.left(139) + QChar(0x2026);
+      break;
+    }
+    bool failed = false;
+    for (int i = session->messages.size() - 1; i >= 0; --i) {
+      const Message &message = session->messages.at(i);
+      if (!message.isAssistant()) continue;
+      if (!message.streaming && !message.error.isEmpty()
+          && message.error != QStringLiteral("Stopped"))
+        failed = true;
+      break;
+    }
+    TaskSummary summary;
+    summary.id = session->id;
+    summary.title = session->title;
+    summary.mode = session->mode;
+    summary.workspace = session->workspace;
+    summary.updatedAt = session->updatedAt;
+    summary.pinned = session->pinned;
+    summary.running = agent_->isRunning(session->id);
+    summary.needsApproval = !approvalQueue_.value(session->id).isEmpty();
+    summary.needsAnswer = !questionQueue_.value(session->id).isEmpty()
+        || !planQueue_.value(session->id).isEmpty();
+    summary.failed = failed && !summary.running;
+    summary.unread = session->extra.value(QStringLiteral("unread")).toBool();
+    summary.preview = preview;
+    summary.parentId = session->extra.value(QStringLiteral("subagentParent")).toString();
+    summary.searchText = searchText;
+    summary.teamProjectId = session->extra.value(QStringLiteral("teamProjectId")).toString();
+    summary.teamRoleId = session->extra.value(QStringLiteral("teamRoleId")).toString();
+    summary.projectTitle = summary.teamProjectId.isEmpty()
+        ? QString()
+        : teamProjectTitles_.value(summary.teamProjectId);
+    tasks.append(summary);
   }
   sidebar_->setTasks(tasks);
   sidebar_->setWorkspace(workspace_.root());
@@ -4892,7 +4775,9 @@ void MainWindow::refreshStatus()
     const int exact = contextPromptTokens(session->messages, displayLimit);
     if (exact > 0) used = exact;
   }
-  strip->setData(connectionLabel, connected, workspaceName, branchText, changes, used, displayLimit);
+  strip->setData(connectionLabel, connected, workspaceName, branchText, changes);
+  Q_UNUSED(used);
+  Q_UNUSED(displayLimit);
 
   const QString composerBranch =
       (!workspace_.root().isEmpty() && info.gitAvailable && !info.branch.isEmpty()) ? info.branch
@@ -4901,12 +4786,6 @@ void MainWindow::refreshStatus()
   if (home_ && home_->composer())
     home_->composer()->setWorkspaceInfo(QStringLiteral("Local"), composerBranch);
 
-  if (contextRail_) {
-    const int percent = used > 0
-        ? int(qBound<qint64>(qint64(0), used * 100 / qMax(1, displayLimit), qint64(100)))
-        : 0;
-    static_cast<ContextRail *>(contextRail_)->setUsage(qMax<qint64>(0, used), percent, displayLimit);
-  }
 }
 
 
@@ -4983,22 +4862,38 @@ QPixmap avatarPixmap(const QString &name, int size, const QPixmap &photo = QPixm
 
 } // namespace
 
-void MainWindow::showProjectMenu(QWidget *anchor)
+QString MainWindow::resolveProjectRoot(const QString &rootOrKey, QString *teamProjectId) const
 {
-  if (!anchor) return;
-  showProjectMenuRect(QRect(anchor->mapToGlobal(anchor->rect().topLeft()), anchor->size()));
+  if (teamProjectId) teamProjectId->clear();
+  if (!rootOrKey.startsWith(QStringLiteral("team:"))) return rootOrKey;
+  const QString id = rootOrKey.mid(5);
+  if (teamProjectId) *teamProjectId = id;
+  if (teamRunner_) {
+    for (const TeamProject &project : teamRunner_->projects())
+      if (project.id == id) return project.folder;
+  }
+  for (const TeamProject &project : TeamProjectStore::load())
+    if (project.id == id) return project.folder;
+  return {};
 }
 
-void MainWindow::showProjectMenuAt(const QPoint &topLeft)
+void MainWindow::showProjectMenu(const QString &root, QWidget *anchor)
 {
-  showProjectMenuRect(QRect(topLeft, QSize(180, 24)));
+  if (!anchor) return;
+  showProjectMenuRect(root, QRect(anchor->mapToGlobal(anchor->rect().topLeft()), anchor->size()));
+}
+
+void MainWindow::showProjectMenuAt(const QString &rootOrKey, const QPoint &topLeft)
+{
+  showProjectMenuRect(rootOrKey, QRect(topLeft, QSize(180, 24)));
 }
 
 // app.js openProjectMenu: host head, editor, scripts, branch/git-init, close.
 // Glass version: same entries/animation as the task glass menu.
-void MainWindow::showProjectMenuRect(const QRect &anchorRect)
+void MainWindow::showProjectMenuRect(const QString &rootOrKey, const QRect &anchorRect)
 {
-  const QString root = workspace_.root();
+  QString teamProjectId;
+  const QString root = resolveProjectRoot(rootOrKey, &teamProjectId);
 
   const std::function<void(QVector<GlassMenuItem>, QPoint, QString)> openGlass =
       [this](QVector<GlassMenuItem> items, const QPoint &pos, const QString &label) {
@@ -5037,7 +4932,7 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
   }
 
   const QVector<DetectedEditor> editors = detectEditors();
-  const WorkspaceInfo info = workspace_.info();
+  const WorkspaceInfo info = WorkspaceService(root).info();
   const bool isRepo = info.gitAvailable;
   const QJsonArray scripts = settings_.projectScripts.value(root).toArray();
 
@@ -5123,11 +5018,18 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
         QIcon(iconPixmap(QStringLiteral("terminal"), 16, theme().textSecondary, devicePixelRatioF()));
     scriptItem.shortcut =
         QFontMetrics(uiFont(12)).elidedText(command, Qt::ElideRight, 170);
-    scriptItem.onSelect = [this, command] {
+    scriptItem.onSelect = [this, command, root] {
       if (terminal_ && !terminal_->isVisible())
         toggleTerminal();
-      if (terminal_)
+      if (!terminal_) return;
+      if (!root.isEmpty() && root != workspace_.root()) {
+        QString quoted = root;
+        quoted.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+        static_cast<TerminalPanel *>(terminal_)->runCommand(
+            QStringLiteral("cd -- '%1' && %2").arg(quoted, command));
+      } else {
         static_cast<TerminalPanel *>(terminal_)->runCommand(command);
+      }
     };
     items.append(scriptItem);
   }
@@ -5136,7 +5038,7 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
 
   if (isRepo) {
     items.append(makeItem(info.branch.isEmpty() ? QStringLiteral("repository") : info.branch,
-                          QStringLiteral("git-branch"), [this] { showBranchInfo(nullptr); }));
+                          QStringLiteral("git-branch"), [this, root] { showBranchInfo(nullptr, root); }));
   } else {
     items.append(makeItem(QStringLiteral("Initialize Git"), QStringLiteral("git-branch"),
                           [this, root] {
@@ -5157,7 +5059,26 @@ void MainWindow::showProjectMenuRect(const QRect &anchorRect)
                           }));
   }
 
-  items.append(makeItem(QStringLiteral("Close project"), QStringLiteral("x"), [this] {
+  const bool projectPinned = sidebar_ && sidebar_->isProjectPinned(rootOrKey);
+  items.append(makeItem(projectPinned ? QStringLiteral("Unpin project") : QStringLiteral("Pin project"),
+                        QStringLiteral("pin"), [this, rootOrKey, projectPinned] {
+    if (sidebar_) sidebar_->setProjectPinned(rootOrKey, !projectPinned);
+  }));
+  items.append(GlassMenuItem::separator());
+
+  items.append(makeItem(QStringLiteral("Close project"), QStringLiteral("x"),
+                        [this, root, teamProjectId] {
+    if (root.isEmpty()) return;
+    if (root != workspace_.root()) {
+      // The clicked project is not the open workspace: never close the open
+      // one from another project's menu.
+      if (teamProjectId.isEmpty()) {
+        recentProjects_.removeAll(root);
+        saveProjects();
+        refreshSidebar();
+      }
+      return;
+    }
     if (!confirmGlassAction(QStringLiteral("Close project?"),
                             QStringLiteral("Open files and conversations stay available, but "
                                            "LazyCode will no longer read this folder."),
@@ -5258,26 +5179,27 @@ void MainWindow::showProfileMenu(QWidget *anchor)
   menu->openAt(anchor);
 }
 
-void MainWindow::showBranchInfo(QWidget *anchorWidget)
+void MainWindow::showBranchInfo(QWidget *anchorWidget, const QString &root)
 {
   QWidget *anchor = anchorWidget ? anchorWidget : statusBar_;
   if (!anchor) return;
-  if (workspace_.root().isEmpty()) {
+  const QString repoRoot = root.isEmpty() ? workspace_.root() : root;
+  if (repoRoot.isEmpty()) {
     toast(QStringLiteral("Open a project to see repository details"));
     return;
   }
-  const WorkspaceInfo info = workspace_.info();
+  const WorkspaceInfo info = WorkspaceService(repoRoot).info();
   const QString branch = info.gitAvailable ? info.branch : QStringLiteral("No git repository");
-  showAnchoredPopup(anchor, true, false, [this, branch, info](QVBoxLayout *layout) {
+  showAnchoredPopup(anchor, true, false, [this, branch, info, repoRoot](QVBoxLayout *layout) {
     auto *head = new QWidget;
     auto *headLayout = new QVBoxLayout(head);
     headLayout->setContentsMargins(8, 7, 8, 8);
     headLayout->setSpacing(1);
     headLayout->addWidget(makeLabel(branch, theme().textPrimary, uiFont(13, QFont::DemiBold), head));
-    auto *root = makeLabel(workspace_.root(), theme().textTertiary, uiFont(11), head);
+    auto *root = makeLabel(repoRoot, theme().textTertiary, uiFont(11), head);
     headLayout->addWidget(root);
     layout->addWidget(head);
-    const QStringList files = WorkspaceService::gitStatusFiles(workspace_.root());
+    const QStringList files = WorkspaceService::gitStatusFiles(repoRoot);
     for (int i = 0; i < qMin(files.size(), 12); ++i) {
       auto *row = makeLabel(files[i], theme().textSecondary, uiFont(11), head);
       row->setContentsMargins(8, 2, 8, 2);
@@ -5373,108 +5295,6 @@ void MainWindow::showChangesPopover()
       layout->addWidget(button);
     }
   });
-}
-
-void MainWindow::openContextPopover()
-{
-  if (!contextRail_) return;
-  openContextPopoverAt(QRect(contextRail_->mapToGlobal(contextRail_->rect().topLeft()),
-                             contextRail_->size()),
-                       false);
-}
-
-void MainWindow::openContextPopoverAt(const QRect &anchorGlobal, bool above)
-{
-  const Session *session = activeSession();
-  qint64 used = 0;
-  int messageCount = 0;
-  AgentLoop::ContextBreakdown breakdown;
-  const bool limitResolved = contextLimitResolved();
-  const qint64 limit = displayContextLimit();
-  if (session) {
-    messageCount = session->messages.size();
-    breakdown = agent_->contextBreakdown(*session);
-    // Accurate occupancy only (engine per-request prompt or a plausible
-    // provider prompt); raw merged counters once read 22M for a ~300k
-    // context, so nothing is shown when the number is not trustworthy.
-    used = contextPromptTokens(session->messages, int(qMin<qint64>(limit, INT_MAX)));
-  }
-  const int percent = int(qBound<qint64>(qint64(0), used * 100 / limit, qint64(100)));
-  auto *popup = new GlassCardPopup(this);
-  QVBoxLayout *layout = popup->contentLayout();
-  {
-    auto *titleHost = new QWidget;
-    auto *titleLayout = new QHBoxLayout(titleHost);
-    titleLayout->setContentsMargins(9, 5, 9, 4);
-    titleLayout->addWidget(popupTitle(QStringLiteral("Context window"), titleHost));
-    layout->addWidget(titleHost);
-    popupDetailRow(layout, QStringLiteral("Used"),
-                   used > 0 ? QStringLiteral("%1 tokens").arg(formatExactTokens(used))
-                            : QStringLiteral("unknown - no exact count yet"),
-                   titleHost);
-    popupDetailRow(layout, QStringLiteral("Limit"),
-                   QStringLiteral("%1 tokens%2")
-                       .arg(formatExactTokens(limit))
-                       .arg(limitResolved ? QString() : QStringLiteral(" (auto-compact threshold)")),
-                   titleHost);
-    popupDetailRow(layout, QStringLiteral("Messages"), QString::number(messageCount), titleHost);
-    // DSH token-meter breakdown (estimated, chars÷4): where the non-message
-    // context goes — system prompt and tool definitions are always-on costs.
-    popupDetailRow(layout, QStringLiteral("System prompt (est.)"),
-                   QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.system)), titleHost);
-    popupDetailRow(layout, QStringLiteral("Tool definitions (est.)"),
-                   QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.tools)), titleHost);
-    popupDetailRow(layout, QStringLiteral("Message content (est.)"),
-                   QStringLiteral("~%1 tokens").arg(formatExactTokens(breakdown.messages)), titleHost);
-    auto *meter = new ContextMeterBar(titleHost);
-    meter->percent = percent;
-    meter->setContentsMargins(8, 8, 8, 4);
-    layout->addWidget(meter);
-    auto *note = makeLabel(
-        QStringLiteral("Shows how much context this task uses. Compression summarizes earlier "
-                       "messages, takes a moment and uses a small number of tokens."),
-        theme().textTertiary, uiFont(11), titleHost);
-    note->setWordWrap(true);
-    note->setContentsMargins(8, 4, 8, 8);
-    layout->addWidget(note);
-    auto *compress = new QPushButton(titleHost);
-    compress->setCursor(Qt::PointingHandCursor);
-    compress->setIcon(QIcon(iconPixmap(QStringLiteral("refresh"), 12, theme().textSecondary,
-                                       compress->devicePixelRatioF())));
-    compress->setText(QStringLiteral("Compress context"));
-    compress->setFont(uiFont(12));
-    connect(compress, &QPushButton::clicked, this, [this, popup] {
-      popup->close();
-      if (activeSessionId_.isEmpty()) return;
-      if (agent_->isRunning(activeSessionId_)) {
-        toast(QStringLiteral("Stop the running response before compacting this task."), true);
-        return;
-      }
-      agent_->compactSession(activeSessionId_, modelConfig(), false);
-    });
-    auto *btnHost = new QWidget;
-    auto *btnLayout = new QHBoxLayout(btnHost);
-    btnLayout->setContentsMargins(8, 0, 8, 6);
-    btnLayout->addWidget(compress);
-    btnLayout->addStretch(1);
-    layout->addWidget(btnHost);
-  }
-  popup->showAt(anchorGlobal, above);
-}
-
-void MainWindow::positionContextRail()
-{
-  if (!contextRail_ || !taskView_) return;
-  const int w = taskView_->width();
-  const int h = taskView_->height();
-  const int composerH = taskComposer_ && taskComposer_->parentWidget()
-      ? taskComposer_->parentWidget()->height()
-      : 150;
-  const int railH = qMin(320, int(h * 0.46));
-  const int areaTop = metrics::taskHeadHeight;
-  const int areaH = qMax(0, h - areaTop - composerH);
-  contextRail_->setGeometry(w - 14 - 16, areaTop + qMax(0, (areaH - railH) / 2), 16, railH);
-  contextRail_->raise();
 }
 
 void MainWindow::requestUsageSummary(int days)
@@ -5665,7 +5485,11 @@ ModelConfig MainWindow::modelConfig() const
   ModelConfig config;
   config.baseUrl = settings_.baseUrl;
   config.apiKey = endpointApiKey();
-  config.model = settings_.model;
+  // The turn's model is the active engine's model, not the stale endpoint
+  // field: OpenCode runs opencodeModel while settings_.model may still hold
+  // an old LazyHarness id (which mislabelled usage as "mistral-code-latest").
+  const QString activeModel = effectiveModelId().trimmed();
+  config.model = activeModel.isEmpty() ? settings_.model : activeModel;
   config.providerHint = settings_.baseUrl.contains(QStringLiteral("anthropic"))
       ? QStringLiteral("anthropic") : QStringLiteral("openai");
   config.temperature = settings_.temperature;
@@ -5760,6 +5584,11 @@ void MainWindow::startTurn(const QString &sessionId, const QString &content, con
   // so any live entry left for it is an orphan from a dropped request -
   // finalize it instead of letting a second "Working for" panel stack up.
   dropLiveForSession(sessionId, QStringLiteral("Stopped"));
+  if (Session *session = store_->find(sessionId);
+      session && session->extra.value(QStringLiteral("unread")).toBool()) {
+    session->extra[QStringLiteral("unread")] = false;
+    store_->saveSoon();
+  }
   const QString requestId = uuid();
   LiveStream live;
   live.sessionId = sessionId;
@@ -5793,6 +5622,16 @@ void MainWindow::stopActive()
   if (activeSessionId_.isEmpty()) return;
   agent_->cancelSession(activeSessionId_);
   toast(QStringLiteral("Stopping…"), false);
+}
+
+void MainWindow::compressContextFor(const QString &sessionId)
+{
+  if (sessionId.isEmpty() || !agent_) return;
+  if (agent_->isRunning(sessionId)) {
+    toast(QStringLiteral("Stop the running response before compacting this task."), true);
+    return;
+  }
+  agent_->compactSession(sessionId, modelConfig(), false);
 }
 
 void MainWindow::retryActive()
@@ -6047,21 +5886,54 @@ void MainWindow::updateComposerStats()
   const int contextLimit = displayContextLimit();
   stats.contextLimit = contextLimit;
   const Session *session = activeSessionId_.isEmpty() ? nullptr : store_->find(activeSessionId_);
+  const LiveStream *live = nullptr;
+  for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
+    if (it->sessionId == activeSessionId_) {
+      live = &it.value();
+      break;
+    }
+  }
+  const qint64 now = nowMs();
+
+  auto addModelAgg = [](QVector<ComposerModelUsage> &models, const QString &name, qint64 in,
+                        qint64 out, bool hasCost, double cost, bool estimated) {
+    if (name.isEmpty()) return;
+    for (ComposerModelUsage &agg : models) {
+      if (agg.name != name) continue;
+      agg.input += in;
+      agg.output += out;
+      if (hasCost) {
+        agg.hasCost = true;
+        agg.cost += cost;
+      }
+      agg.estimated = agg.estimated || estimated;
+      return;
+    }
+    models.append(ComposerModelUsage{name, in, out, hasCost ? cost : 0.0, hasCost, estimated});
+  };
+
   if (session) {
     const QVector<Message> &messages = session->messages;
     qint64 sessionTokens = 0;
-    QJsonObject sessionUsage{{QStringLiteral("inputTokens"), 0.0}, {QStringLiteral("cacheReadTokens"), 0.0},
-                             {QStringLiteral("cacheWriteTokens"), 0.0}, {QStringLiteral("outputTokens"), 0.0},
-                             {QStringLiteral("reasoningTokens"), 0.0}, {QStringLiteral("totalTokens"), 0.0}};
-    struct ModelAgg {
-      QString name;
-      qint64 input = 0;
-      qint64 output = 0;
-      double cost = 0;
-      bool hasCost = false;
-    };
-    QVector<ModelAgg> modelAggs;
+    QJsonObject sessionUsage{{QStringLiteral("inputTokens"), 0.0},
+                             {QStringLiteral("cacheReadTokens"), 0.0},
+                             {QStringLiteral("cacheWriteTokens"), 0.0},
+                             {QStringLiteral("outputTokens"), 0.0},
+                             {QStringLiteral("reasoningTokens"), 0.0},
+                             {QStringLiteral("totalTokens"), 0.0}};
+    QVector<ComposerModelUsage> modelAggs;
+    QVector<Message> priorMessages;
+    const QString liveMessageId = live ? live->messageId : QString();
+    if (live) priorMessages.reserve(messages.size());
+    qint64 decodeMsTotal = 0;
+    qint64 decodeTokens = 0;
+    const Message *lastAssistant = nullptr;
+
     for (const Message &message : messages) {
+      // The live assistant stub is handled below with concrete usage (or the
+      // character estimate); skipping it here prevents double counting.
+      if (live && !liveMessageId.isEmpty() && message.id == liveMessageId) continue;
+      if (live) priorMessages.append(message);
       sessionTokens += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
       for (const char *key : {"inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
                               "reasoningTokens", "totalTokens"}) {
@@ -6069,57 +5941,30 @@ void MainWindow::updateComposerStats()
             sessionUsage.value(QLatin1String(key)).toDouble()
             + message.usage.value(QLatin1String(key)).toDouble();
       }
-      if (message.usage.contains(QStringLiteral("costUsd"))) {
+      const QString modelName = message.extra.value(QStringLiteral("model")).toString().trimmed();
+      const CostBreakdown cost = computeUsageCost(message.usage, settings_.modelPricing, modelName);
+      if (cost.known) {
         stats.hasSessionCost = true;
-        stats.sessionCost += message.usage.value(QStringLiteral("costUsd")).toDouble();
+        stats.sessionCost += cost.total;
+      }
+      if (cost.hasInputCost) {
+        stats.hasInputCost = true;
+        stats.inputCost += cost.inputCost;
+      }
+      if (cost.hasOutputCost) {
+        stats.hasOutputCost = true;
+        stats.outputCost += cost.outputCost;
       }
       if (message.isAssistant()) {
         const qint64 in = qint64(message.usage.value(QStringLiteral("inputTokens")).toDouble());
         const qint64 out = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
-        const bool hasCost = message.usage.contains(QStringLiteral("costUsd"));
-        if (in > 0 || out > 0 || hasCost) {
-          QString name = message.extra.value(QStringLiteral("model")).toString().trimmed();
+        if (in > 0 || out > 0 || cost.known) {
+          QString name = modelName;
           if (name.isEmpty()) name = QStringLiteral("Earlier messages");
-          int index = -1;
-          for (int i = 0; i < modelAggs.size(); ++i) {
-            if (modelAggs[i].name == name) { index = i; break; }
-          }
-          if (index < 0) {
-            modelAggs.append(ModelAgg{name, 0, 0, 0.0, false});
-            index = modelAggs.size() - 1;
-          }
-          ModelAgg &agg = modelAggs[index];
-          agg.input += in;
-          agg.output += out;
-          if (hasCost) {
-            agg.hasCost = true;
-            agg.cost += message.usage.value(QStringLiteral("costUsd")).toDouble();
-          }
+          addModelAgg(modelAggs, name, in, out, cost.known, cost.total, false);
         }
+        if (!message.usage.isEmpty()) lastAssistant = &message;
       }
-    }
-    std::sort(modelAggs.begin(), modelAggs.end(), [](const ModelAgg &a, const ModelAgg &b) {
-      const bool aEarlier = a.name == QStringLiteral("Earlier messages");
-      const bool bEarlier = b.name == QStringLiteral("Earlier messages");
-      if (aEarlier != bEarlier) return !aEarlier;
-      return (a.input + a.output) > (b.input + b.output);
-    });
-    for (const ModelAgg &agg : modelAggs) {
-      stats.models.append(ComposerModelUsage{agg.name, agg.input, agg.output, agg.cost, agg.hasCost});
-    }
-    stats.sessionUsage = sessionUsage;
-    stats.sessionTokens = sessionTokens;
-
-    const Message *lastAssistant = nullptr;
-    qint64 decodeMsTotal = 0;
-    qint64 decodeTokens = 0;
-    for (int i = int(messages.size()) - 1; i >= 0; --i) {
-      if (messages[i].isAssistant() && !messages[i].usage.isEmpty()) {
-        lastAssistant = &messages[i];
-        break;
-      }
-    }
-    for (const Message &message : messages) {
       const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
       const qint64 decode = qint64(timing.value(QStringLiteral("decodeMs")).toDouble());
       const qint64 output = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
@@ -6128,35 +5973,132 @@ void MainWindow::updateComposerStats()
         decodeTokens += output;
       }
     }
+
     if (lastAssistant) {
       stats.lastUsage = lastAssistant->usage;
       stats.timing = lastAssistant->extra.value(QStringLiteral("timing")).toObject();
-      if (lastAssistant->usage.contains(QStringLiteral("costUsd"))) {
+      const QString modelName = lastAssistant->extra.value(QStringLiteral("model")).toString().trimmed();
+      const CostBreakdown cb =
+          computeUsageCost(lastAssistant->usage, settings_.modelPricing, modelName);
+      if (cb.known) {
         stats.hasLastTurnCost = true;
-        stats.lastTurnCost = lastAssistant->usage.value(QStringLiteral("costUsd")).toDouble();
+        stats.lastTurnCost = cb.total;
       }
-    }
-    const int exact = contextPromptTokens(messages, contextLimit);
-    if (exact > 0) {
-      stats.hasContext = true;
-      stats.contextUsed = exact;
     }
     stats.tokensPerSecond = decodeMsTotal > 0
         ? double(qRound((double(decodeTokens) / (double(decodeMsTotal) / 1000.0)) * 10.0) / 10.0)
         : stats.timing.value(QStringLiteral("tokensPerSecond")).toDouble();
-  }
 
-  for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
-    if (it->sessionId != activeSessionId_) continue;
-    stats.live = true;
-    stats.liveTokens = qint64(std::round(double(it->outputChars) / 4.0));
-    // Generation-active time only: elapsed-since-first-delta diluted the
-    // live rate toward 0 during tool runs (0.9 tok/s while bursting).
-    const qint64 decodeMs = it->generationMs;
-    stats.liveSpeed = decodeMs > 250 && stats.liveTokens > 0
-        ? double(qRound((double(stats.liveTokens) / (double(decodeMs) / 1000.0)) * 10.0) / 10.0)
-        : 0.0;
-    break;
+    if (live) {
+      QString liveModel = live->model.trimmed();
+      if (liveModel.isEmpty() && !liveMessageId.isEmpty()) {
+        for (const Message &message : messages) {
+          if (message.id != liveMessageId) continue;
+          liveModel = message.extra.value(QStringLiteral("model")).toString().trimmed();
+          break;
+        }
+      }
+      if (liveModel.isEmpty()) liveModel = sessionModelFor(settings_);
+
+      const qint64 baseContext = estimateContextTokens(priorMessages, contextLimit);
+      const qint64 estOutput = qint64(std::llround(double(liveOutputCharCount(*live)) / 4.0));
+      const bool hasReal = !live->realUsage.isEmpty();
+      QJsonObject liveUsage;
+      qint64 liveOutputTokens = 0;
+      qint64 liveContextExact = 0;
+      bool estimated = false;
+      if (hasReal) {
+        liveUsage = live->realUsage;
+        liveOutputTokens = qint64(liveUsage.value(QStringLiteral("outputTokens")).toDouble());
+        liveContextExact = live->contextTokens;
+        if (liveContextExact <= 0) liveContextExact = promptTokensOf(liveUsage);
+      } else {
+        estimated = true;
+        liveOutputTokens = estOutput;
+        const qint64 inputEst = baseContext;
+        liveUsage = QJsonObject{{QStringLiteral("inputTokens"), double(inputEst)},
+                                {QStringLiteral("outputTokens"), double(estOutput)},
+                                {QStringLiteral("totalTokens"), double(inputEst + estOutput)}};
+        stats.inputEstimated = true;
+        stats.outputEstimated = true;
+        stats.contextEstimated = true;
+      }
+
+      sessionTokens += qint64(liveUsage.value(QStringLiteral("totalTokens")).toDouble());
+      for (const char *key : {"inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
+                              "reasoningTokens", "totalTokens"}) {
+        sessionUsage[QLatin1String(key)] =
+            sessionUsage.value(QLatin1String(key)).toDouble()
+            + liveUsage.value(QLatin1String(key)).toDouble();
+      }
+      const CostBreakdown liveCost =
+          computeUsageCost(liveUsage, settings_.modelPricing, liveModel);
+      if (liveCost.known) {
+        stats.hasSessionCost = true;
+        stats.sessionCost += liveCost.total;
+      }
+      if (liveCost.hasInputCost) {
+        stats.hasInputCost = true;
+        stats.inputCost += liveCost.inputCost;
+      }
+      if (liveCost.hasOutputCost) {
+        stats.hasOutputCost = true;
+        stats.outputCost += liveCost.outputCost;
+      }
+      addModelAgg(modelAggs, liveModel, qint64(liveUsage.value(QStringLiteral("inputTokens")).toDouble()),
+                  liveOutputTokens, liveCost.known, liveCost.total, estimated);
+
+      stats.lastUsage = liveUsage;
+      stats.hasLastTurnCost = liveCost.known;
+      stats.lastTurnCost = liveCost.known ? liveCost.total : 0.0;
+      const qint64 genMs = liveGenerationElapsed(*live, now);
+      QJsonObject timing{{QStringLiteral("durationMs"), double(qMax<qint64>(0, now - live->startedAt))},
+                         {QStringLiteral("decodeMs"), double(genMs)}};
+      if (live->firstDeltaAt > 0)
+        timing[QStringLiteral("ttftMs")] =
+            double(qMax<qint64>(0, live->firstDeltaAt - live->startedAt));
+      if (genMs > 0 && liveOutputTokens > 0)
+        timing[QStringLiteral("tokensPerSecond")] =
+            double(qRound((double(liveOutputTokens) / (double(genMs) / 1000.0)) * 10.0) / 10.0);
+      stats.timing = timing;
+
+      if (liveContextExact > 0) {
+        stats.hasContext = true;
+        stats.contextUsed = liveContextExact;
+        stats.contextEstimated = false;
+      } else {
+        const qint64 contextEst = baseContext + (hasReal ? liveOutputTokens : estOutput);
+        if (contextEst > 0) {
+          stats.hasContext = true;
+          stats.contextUsed = contextEst;
+          stats.contextEstimated = true;
+        }
+      }
+      stats.live = true;
+      stats.liveTokens = liveOutputTokens;
+      if (genMs >= 250 && liveOutputTokens > 0) {
+        stats.liveSpeed =
+            double(qRound((double(liveOutputTokens) / (double(genMs) / 1000.0)) * 10.0) / 10.0);
+        stats.liveSpeedEstimated = estimated;
+      }
+    } else {
+      const int exact = contextPromptTokens(messages, contextLimit);
+      if (exact > 0) {
+        stats.hasContext = true;
+        stats.contextUsed = exact;
+      }
+    }
+
+    std::sort(modelAggs.begin(), modelAggs.end(),
+              [](const ComposerModelUsage &a, const ComposerModelUsage &b) {
+                const bool aEarlier = a.name == QStringLiteral("Earlier messages");
+                const bool bEarlier = b.name == QStringLiteral("Earlier messages");
+                if (aEarlier != bEarlier) return !aEarlier;
+                return (a.input + a.output) > (b.input + b.output);
+              });
+    stats.models = modelAggs;
+    stats.sessionUsage = sessionUsage;
+    stats.sessionTokens = sessionTokens;
   }
 
   // Push only to the visible composer (the other keeps its last values);
@@ -6166,6 +6108,13 @@ void MainWindow::updateComposerStats()
   if (home_ && home_->composer() && (homeVisible || !taskVisible))
     home_->composer()->updateStats(stats);
   if (taskComposer_ && (taskVisible || !homeVisible)) taskComposer_->updateStats(stats);
+
+  // The 250 ms live timer exists only while the visible session is streaming.
+  if (liveStatsTimer_) {
+    const bool liveActive = live != nullptr;
+    if (liveActive && !liveStatsTimer_->isActive()) liveStatsTimer_->start();
+    else if (!liveActive && liveStatsTimer_->isActive()) liveStatsTimer_->stop();
+  }
 }
 
 // composer.js openModel row choice: switch engine + per-engine model.
@@ -6938,6 +6887,14 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
   } else {
     it->messageId = messageId;
   }
+  if (auto current = live_.find(requestId); current != live_.end()) {
+    current->messageId = messageId;
+    if (current->model.isEmpty()) {
+      if (const Message *stored = store_->findMessage(sessionId, messageId))
+        current->model = stored->extra.value(QStringLiteral("model")).toString().trimmed();
+    }
+    if (current->model.isEmpty()) current->model = sessionModelFor(settings_);
+  }
   if (ThreadView *view = viewForSession(sessionId)) {
     // A replayed assistantStarted for the same request must not spawn a
     // second live bubble (the first would be orphaned with a running timer).
@@ -6945,6 +6902,7 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
     if (view == thread_) taskComposer_->setBusy(true);
     else if (sideComposer_) sideComposer_->setBusy(true);
   }
+  if (sessionId == activeSessionId_) updateComposerStats();
   refreshSidebar();
 }
 
@@ -6953,61 +6911,84 @@ void MainWindow::onTextDelta(const QString &requestId, const QString &delta)
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
   it->content += delta;
-  it->outputChars += delta.size();
-  {
-    const qint64 now = nowMs();
-    if (!it->firstDeltaAt) it->firstDeltaAt = now;
-    if (it->lastDeltaAt > 0) it->generationMs += qMin(now - it->lastDeltaAt, qint64(1000));
-    it->lastDeltaAt = now;
-  }
+  markLiveGenerationStarted(*it, nowMs());
+  it->outputChars = liveOutputCharCount(*it);
   it->partsBuffer.append(it->parts, QStringLiteral("text"), delta);
-  if (ThreadView *view = viewForSession(it->sessionId)) {
-    view->appendText(requestId, delta);
-    if (liveStatsTimer_ && !liveStatsTimer_->isActive()) liveStatsTimer_->start();
-  }
+  if (ThreadView *view = viewForSession(it->sessionId)) view->appendText(requestId, delta);
+  if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
+    liveStatsTimer_->start();
 }
 
 void MainWindow::onReasoningDelta(const QString &requestId, const QString &delta)
 {
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
-  {
-    const qint64 now = nowMs();
-    if (it->lastDeltaAt > 0) it->generationMs += qMin(now - it->lastDeltaAt, qint64(1000));
-    it->lastDeltaAt = now;
-  }
+  markLiveGenerationStarted(*it, nowMs());
   it->reasoning += delta;
+  it->outputChars = liveOutputCharCount(*it);
   it->partsBuffer.append(it->parts, QStringLiteral("reasoning"), delta);
   if (ThreadView *view = viewForSession(it->sessionId)) view->appendReasoning(requestId, delta);
+  if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
+    liveStatsTimer_->start();
 }
 
 void MainWindow::onToolStarted(const QString &requestId, const ToolCall &call)
 {
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
+  const int before = it->runningToolCount();
   it->toolCalls.append(call);
+  applyLiveToolTransition(*it, before, it->runningToolCount(), nowMs());
+  it->outputChars = liveOutputCharCount(*it);
   it->partsBuffer.flush(it->parts); appendMessageToolPart(it->parts, call.id);
   if (ThreadView *view = viewForSession(it->sessionId)) view->toolStarted(requestId, call);
+  if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
+    liveStatsTimer_->start();
 }
 
 void MainWindow::onToolFinished(const QString &requestId, const ToolCall &call)
 {
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
+  const int before = it->runningToolCount();
   for (ToolCall &tool : it->toolCalls) {
     if (tool.id == call.id) { tool = call; break; }
   }
+  applyLiveToolTransition(*it, before, it->runningToolCount(), nowMs());
+  it->outputChars = liveOutputCharCount(*it);
   if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
+  if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
+    liveStatsTimer_->start();
 }
 
 void MainWindow::onToolUpdated(const QString &requestId, const ToolCall &call)
 {
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
+  const int before = it->runningToolCount();
   for (ToolCall &tool : it->toolCalls) {
     if (tool.id == call.id) { tool = call; break; }
   }
+  applyLiveToolTransition(*it, before, it->runningToolCount(), nowMs());
+  it->outputChars = liveOutputCharCount(*it);
   if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
+  if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
+    liveStatsTimer_->start();
+}
+
+void MainWindow::onToolOutput(const QString &requestId, const QString &callId, const QString &chunk)
+{
+  auto it = live_.find(requestId);
+  if (it == live_.end()) return;
+  bool running = false;
+  for (const ToolCall &tool : it->toolCalls) {
+    if (tool.id == callId) {
+      running = tool.status == QStringLiteral("running");
+      break;
+    }
+  }
+  if (!running) return;
+  if (ThreadView *view = viewForSession(it->sessionId)) view->toolOutput(requestId, callId, chunk);
 }
 
 void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)
@@ -7310,6 +7291,15 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
     for (const Change &change : session->changes) allPaths.append(change.path);
     sidebar_->setChangedFiles(allPaths);
   }
+  approvalQueue_.remove(sessionId);
+  questionQueue_.remove(sessionId);
+  planQueue_.remove(sessionId);
+  if (sessionId != activeSessionId_ && sessionId != sideSessionId_) {
+    if (Session *doneSession = store_->find(sessionId)) {
+      doneSession->extra[QStringLiteral("unread")] = true;
+      store_->saveSoon();
+    }
+  }
   if (sessionId == activeSessionId_) updateComposerStats();
   refreshSidebar();
   if (sessionId == activeSessionId_) refreshTask();
@@ -7342,6 +7332,15 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   }
   live_.remove(requestId);
   requestSession_.remove(requestId);
+  approvalQueue_.remove(sessionId);
+  questionQueue_.remove(sessionId);
+  planQueue_.remove(sessionId);
+  if (sessionId != activeSessionId_ && sessionId != sideSessionId_) {
+    if (Session *failedSession = store_->find(sessionId)) {
+      failedSession->extra[QStringLiteral("unread")] = true;
+      store_->saveSoon();
+    }
+  }
   if (!aborted) noteUsageLimitFailure(sessionId, message);
   closeAgentPreviewTabs();
   if (sessionId == activeSessionId_) {
@@ -7829,8 +7828,8 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     return;
   }
   if (command == QStringLiteral("/theme")) {
-    settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("quantum-light")
-                                                        : QStringLiteral("quantum-dark");
+    settings_.theme = ThemeManager::instance().isDark() ? QStringLiteral("charcoal-light")
+                                                        : QStringLiteral("charcoal-dark");
     saveSettings();
     applySettings();
     return;
@@ -9448,7 +9447,6 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     boot_->setGeometry(centralWidget()->rect());
     boot_->raise();
   }
-  positionContextRail();
   applyPanelWidths();
   applyConversationWidths();
   if (terminal_ && terminal_->isVisible() && centralWidget()) {

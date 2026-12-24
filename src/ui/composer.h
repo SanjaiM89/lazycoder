@@ -31,6 +31,7 @@ struct ComposerModelUsage {
   qint64 output = 0;
   double cost = 0;
   bool hasCost = false;
+  bool estimated = false;
 };
 
 // composer.js updateStats input: session aggregates plus live extras.
@@ -47,11 +48,22 @@ struct ComposerStats {
   bool hasContext = false;
   qint64 contextUsed = 0;
   int contextLimit = 0;
-  // Provider-reported cost only; flags distinguish "free" from "unknown".
+  bool contextEstimated = false;
+  // Character-based estimates shown before the engine reports real usage.
+  bool inputEstimated = false;
+  bool outputEstimated = false;
+  bool liveSpeedEstimated = false;
+  // Provider-reported or user-priced cost; flags distinguish "free" ($0.00)
+  // from "unknown" (—). Input/output breakdown exists only when prices are
+  // configured (or provider cost plus configured prices).
   bool hasSessionCost = false;
   double sessionCost = 0;
   bool hasLastTurnCost = false;
   double lastTurnCost = 0;
+  bool hasInputCost = false;
+  double inputCost = 0;
+  bool hasOutputCost = false;
+  double outputCost = 0;
   QVector<ComposerModelUsage> models;
 };
 
@@ -142,6 +154,7 @@ signals:
   void modelSettingsRequested();
   void modelPickerOpened();
   void skillRequested(const QString &name, const QString &argument);
+  void compressRequested();
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
