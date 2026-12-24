@@ -2662,6 +2662,134 @@ private:
 
 } // namespace
 
+// Aggregated finished-message totals for updateComposerStats. The live
+// assistant stub is excluded and handled separately, so the 250 ms tick only
+// incrementally extends this cache when a finished message appears.
+struct MainWindow::ComposerTotalsCache {
+  bool valid = false;
+  QString sessionId;
+  int finishedCount = 0;
+  QString firstId;
+  QString lastCoveredId;
+  qint64 lastUpdatedAt = 0;
+  QJsonObject sessionUsage;
+  qint64 sessionTokens = 0;
+  bool hasSessionCost = false;
+  double sessionCost = 0;
+  bool hasInputCost = false;
+  double inputCost = 0;
+  bool hasOutputCost = false;
+  double outputCost = 0;
+  QVector<ComposerModelUsage> models;
+  qint64 decodeMsTotal = 0;
+  qint64 decodeTokens = 0;
+  bool hasLastAssistant = false;
+  QJsonObject lastUsage;
+  QJsonObject lastTiming;
+  bool lastCostKnown = false;
+  double lastCost = 0;
+  int baseContextEstimate = 0;
+  int baseContextLimit = -1;
+};
+
+namespace {
+
+void addComposerModelAgg(QVector<ComposerModelUsage> &models, const QString &name, qint64 in,
+                         qint64 out, bool hasCost, double cost, bool estimated)
+{
+  if (name.isEmpty()) return;
+  for (ComposerModelUsage &agg : models) {
+    if (agg.name != name) continue;
+    agg.input += in;
+    agg.output += out;
+    if (hasCost) {
+      agg.hasCost = true;
+      agg.cost += cost;
+    }
+    agg.estimated = agg.estimated || estimated;
+    return;
+  }
+  models.append(ComposerModelUsage{name, in, out, hasCost ? cost : 0.0, hasCost, estimated});
+}
+
+void resetComposerTotals(MainWindow::ComposerTotalsCache &cache)
+{
+  cache.sessionUsage = QJsonObject{{QStringLiteral("inputTokens"), 0.0},
+                                   {QStringLiteral("cacheReadTokens"), 0.0},
+                                   {QStringLiteral("cacheWriteTokens"), 0.0},
+                                   {QStringLiteral("outputTokens"), 0.0},
+                                   {QStringLiteral("reasoningTokens"), 0.0},
+                                   {QStringLiteral("totalTokens"), 0.0}};
+  cache.sessionTokens = 0;
+  cache.hasSessionCost = false;
+  cache.sessionCost = 0;
+  cache.hasInputCost = false;
+  cache.inputCost = 0;
+  cache.hasOutputCost = false;
+  cache.outputCost = 0;
+  cache.models.clear();
+  cache.decodeMsTotal = 0;
+  cache.decodeTokens = 0;
+  cache.hasLastAssistant = false;
+  cache.lastUsage = QJsonObject();
+  cache.lastTiming = QJsonObject();
+  cache.lastCostKnown = false;
+  cache.lastCost = 0;
+  cache.baseContextEstimate = 0;
+  cache.baseContextLimit = -1;
+}
+
+void accumulateComposerMessage(MainWindow::ComposerTotalsCache &cache, const Message &message,
+                               const AppSettings &settings)
+{
+  cache.sessionTokens += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
+  for (const char *key : {"inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
+                          "reasoningTokens", "totalTokens"}) {
+    cache.sessionUsage[QLatin1String(key)] =
+        cache.sessionUsage.value(QLatin1String(key)).toDouble()
+        + message.usage.value(QLatin1String(key)).toDouble();
+  }
+  const QString modelName = message.extra.value(QStringLiteral("model")).toString().trimmed();
+  const CostBreakdown cost = computeUsageCost(message.usage, settings.modelPricing, modelName);
+  if (cost.known) {
+    cache.hasSessionCost = true;
+    cache.sessionCost += cost.total;
+  }
+  if (cost.hasInputCost) {
+    cache.hasInputCost = true;
+    cache.inputCost += cost.inputCost;
+  }
+  if (cost.hasOutputCost) {
+    cache.hasOutputCost = true;
+    cache.outputCost += cost.outputCost;
+  }
+  if (message.isAssistant()) {
+    const qint64 in = qint64(message.usage.value(QStringLiteral("inputTokens")).toDouble());
+    const qint64 out = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+    if (in > 0 || out > 0 || cost.known) {
+      QString name = modelName;
+      if (name.isEmpty()) name = QStringLiteral("Earlier messages");
+      addComposerModelAgg(cache.models, name, in, out, cost.known, cost.total, false);
+    }
+    if (!message.usage.isEmpty()) {
+      cache.hasLastAssistant = true;
+      cache.lastUsage = message.usage;
+      cache.lastTiming = message.extra.value(QStringLiteral("timing")).toObject();
+      cache.lastCostKnown = cost.known;
+      cache.lastCost = cost.known ? cost.total : 0.0;
+    }
+  }
+  const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
+  const qint64 decode = qint64(timing.value(QStringLiteral("decodeMs")).toDouble());
+  const qint64 output = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+  if (decode > 0 && output > 0) {
+    cache.decodeMsTotal += decode;
+    cache.decodeTokens += output;
+  }
+}
+
+} // namespace
+
 MainWindow::~MainWindow()
 {
   // Let any in-flight usage summary finish before deleting the service
@@ -3111,6 +3239,7 @@ void MainWindow::buildUi()
   pages_ = new QStackedWidget(card);
   home_ = new HomeView(pages_);
   home_->setAnimationsEnabled(settings_.animations);
+  home_->setSendKey(settings_.sendKey);
   setUiAnimationsEnabled(settings_.animations);
   setTimelineDetailMode(settings_.timelineDetail);
   connect(home_, &HomeView::submitted, this, &MainWindow::submitFromHome);
@@ -3484,7 +3613,7 @@ void MainWindow::buildUi()
       }
       settings_.uiScale = next;
       saveSettings();
-      toast(label + QStringLiteral(" - restart LazyCoder to apply"));
+      toast(label + QStringLiteral(" - restart LazyCode to apply"));
     });
   };
   zoomKey(QStringLiteral("Ctrl+="), 10);
@@ -4099,7 +4228,10 @@ void MainWindow::rebuildUi()
 
 void MainWindow::applySettings()
 {
-  if (home_) home_->setAnimationsEnabled(settings_.animations);
+  if (home_) {
+    home_->setAnimationsEnabled(settings_.animations);
+    home_->setSendKey(settings_.sendKey);
+  }
   setUiAnimationsEnabled(settings_.animations);
   setTimelineDetailMode(settings_.timelineDetail);
   const bool themeChanged = ThemeManager::instance().theme().name != settings_.theme;
@@ -4450,27 +4582,51 @@ void MainWindow::drainEvictedSessions()
 
 void MainWindow::refreshSidebar()
 {
+  // Coalesce the ~30 call sites into one rebuild per event-loop turn: bursts
+  // of store/session events still produce a single sidebar rebuild.
+  if (!sidebarRefreshTimer_) {
+    sidebarRefreshTimer_ = new QTimer(this);
+    sidebarRefreshTimer_->setSingleShot(true);
+    sidebarRefreshTimer_->setInterval(0);
+    connect(sidebarRefreshTimer_, &QTimer::timeout, this, &MainWindow::refreshSidebarNow);
+  }
+  if (!sidebarRefreshTimer_->isActive()) sidebarRefreshTimer_->start();
+}
+
+void MainWindow::refreshSidebarNow()
+{
   drainEvictedSessions();
   refreshProfilePhoto();
   if (dock_) dock_->setProfileName(accountDisplayName());
   if (!sidebar_) return;
   QVector<TaskSummary> tasks;
+  QSet<QString> seenSearchIds;
   for (Session *session : store_->ordered()) {
     // Lower-cased haystack for the sidebar chat search: the title plus recent
-    // message text, bounded so a long transcript does not cost every refresh.
-    // Built only while the inline search holds text.
+    // message text, bounded per chat. Cached until the chat changes so typing
+    // or live-screen refreshes do not rebuild 64 KB per chat every time.
     QString searchText;
     if (chatSearchActive_) {
-      searchText = session->title;
-      int budget = 64 * 1024;
-      for (int i = session->messages.size() - 1; i >= 0 && budget > 0; --i) {
-        const QString &content = session->messages.at(i).content;
-        if (content.isEmpty()) continue;
-        const QString part = content.left(budget);
-        searchText += QLatin1Char('\n') + part;
-        budget -= part.size();
+      const QString signature = QString::number(session->updatedAt) + QLatin1Char(':')
+          + QString::number(session->messages.size()) + QLatin1Char(':') + session->title;
+      auto cacheIt = sidebarSearchCache_.find(session->id);
+      if (cacheIt == sidebarSearchCache_.end() || cacheIt->signature != signature) {
+        SidebarSearchCacheEntry entry;
+        entry.signature = signature;
+        QString text = session->title;
+        int budget = 64 * 1024;
+        for (int i = session->messages.size() - 1; i >= 0 && budget > 0; --i) {
+          const QString &content = session->messages.at(i).content;
+          if (content.isEmpty()) continue;
+          const QString part = content.left(budget);
+          text += QLatin1Char('\n') + part;
+          budget -= part.size();
+        }
+        entry.text = text.toLower();
+        cacheIt = sidebarSearchCache_.insert(session->id, entry);
       }
-      searchText = searchText.toLower();
+      searchText = cacheIt->text;
+      seenSearchIds.insert(session->id);
     }
     QString preview;
     for (int i = session->messages.size() - 1; i >= 0; --i) {
@@ -4520,6 +4676,12 @@ void MainWindow::refreshSidebar()
                        settings_.signedIn ? QStringLiteral("lazycoder account")
                                           : QStringLiteral("Website sign-in required"),
                        settings_.profileColor);
+  if (chatSearchActive_ && !seenSearchIds.isEmpty()) {
+    for (auto it = sidebarSearchCache_.begin(); it != sidebarSearchCache_.end();) {
+      if (!seenSearchIds.contains(it.key())) it = sidebarSearchCache_.erase(it);
+      else ++it;
+    }
+  }
 }
 
 void MainWindow::refreshHome()
@@ -4750,7 +4912,7 @@ void MainWindow::refreshStatus()
     connectionLabel = QStringLiteral("Antigravity");
     connected = true;
   } else if (settings_.agentEngine == QStringLiteral("langchain")) {
-    connectionLabel = QStringLiteral("LazyHarness");
+    connectionLabel = QStringLiteral("LazyCode");
     connected = !settings_.langchainApiKey.trimmed().isEmpty() || endpointReady();
   }
 
@@ -5487,7 +5649,7 @@ ModelConfig MainWindow::modelConfig() const
   config.apiKey = endpointApiKey();
   // The turn's model is the active engine's model, not the stale endpoint
   // field: OpenCode runs opencodeModel while settings_.model may still hold
-  // an old LazyHarness id (which mislabelled usage as "mistral-code-latest").
+  // an old LazyCode id (which mislabelled usage as "mistral-code-latest").
   const QString activeModel = effectiveModelId().trimmed();
   config.model = activeModel.isEmpty() ? settings_.model : activeModel;
   config.providerHint = settings_.baseUrl.contains(QStringLiteral("anthropic"))
@@ -5516,7 +5678,7 @@ bool MainWindow::ensureModelReady()
         || baseUrl.contains(QStringLiteral("0.0.0.0"));
     if (!settings_.langchainApiKey.trimmed().isEmpty() || endpointReady() || localEndpoint)
       return true;
-    toast(QStringLiteral("Set a LazyHarness API key in Settings → Engines, or connect a model endpoint"),
+    toast(QStringLiteral("Set a LazyCode API key in Settings → Engines, or connect a model endpoint"),
           true);
     showSettingsTab(QStringLiteral("engines"));
     return false;
@@ -5879,6 +6041,11 @@ void MainWindow::pushModelData()
   push(sideComposer_);
 }
 
+void MainWindow::resetComposerTotalsCache()
+{
+  composerTotalsCache_.reset();
+}
+
 // app.js composerStats + updateLiveStats aggregation.
 void MainWindow::updateComposerStats()
 {
@@ -5895,112 +6062,78 @@ void MainWindow::updateComposerStats()
   }
   const qint64 now = nowMs();
 
-  auto addModelAgg = [](QVector<ComposerModelUsage> &models, const QString &name, qint64 in,
-                        qint64 out, bool hasCost, double cost, bool estimated) {
-    if (name.isEmpty()) return;
-    for (ComposerModelUsage &agg : models) {
-      if (agg.name != name) continue;
-      agg.input += in;
-      agg.output += out;
-      if (hasCost) {
-        agg.hasCost = true;
-        agg.cost += cost;
-      }
-      agg.estimated = agg.estimated || estimated;
-      return;
-    }
-    models.append(ComposerModelUsage{name, in, out, hasCost ? cost : 0.0, hasCost, estimated});
-  };
-
   if (session) {
+    if (!composerTotalsCache_) composerTotalsCache_ = std::make_unique<ComposerTotalsCache>();
+    ComposerTotalsCache &cache = *composerTotalsCache_;
     const QVector<Message> &messages = session->messages;
-    qint64 sessionTokens = 0;
-    QJsonObject sessionUsage{{QStringLiteral("inputTokens"), 0.0},
-                             {QStringLiteral("cacheReadTokens"), 0.0},
-                             {QStringLiteral("cacheWriteTokens"), 0.0},
-                             {QStringLiteral("outputTokens"), 0.0},
-                             {QStringLiteral("reasoningTokens"), 0.0},
-                             {QStringLiteral("totalTokens"), 0.0}};
-    QVector<ComposerModelUsage> modelAggs;
-    QVector<Message> priorMessages;
     const QString liveMessageId = live ? live->messageId : QString();
-    if (live) priorMessages.reserve(messages.size());
-    qint64 decodeMsTotal = 0;
-    qint64 decodeTokens = 0;
-    const Message *lastAssistant = nullptr;
-
-    for (const Message &message : messages) {
-      // The live assistant stub is handled below with concrete usage (or the
-      // character estimate); skipping it here prevents double counting.
-      if (live && !liveMessageId.isEmpty() && message.id == liveMessageId) continue;
-      if (live) priorMessages.append(message);
-      sessionTokens += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
-      for (const char *key : {"inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
-                              "reasoningTokens", "totalTokens"}) {
-        sessionUsage[QLatin1String(key)] =
-            sessionUsage.value(QLatin1String(key)).toDouble()
-            + message.usage.value(QLatin1String(key)).toDouble();
-      }
-      const QString modelName = message.extra.value(QStringLiteral("model")).toString().trimmed();
-      const CostBreakdown cost = computeUsageCost(message.usage, settings_.modelPricing, modelName);
-      if (cost.known) {
-        stats.hasSessionCost = true;
-        stats.sessionCost += cost.total;
-      }
-      if (cost.hasInputCost) {
-        stats.hasInputCost = true;
-        stats.inputCost += cost.inputCost;
-      }
-      if (cost.hasOutputCost) {
-        stats.hasOutputCost = true;
-        stats.outputCost += cost.outputCost;
-      }
-      if (message.isAssistant()) {
-        const qint64 in = qint64(message.usage.value(QStringLiteral("inputTokens")).toDouble());
-        const qint64 out = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
-        if (in > 0 || out > 0 || cost.known) {
-          QString name = modelName;
-          if (name.isEmpty()) name = QStringLiteral("Earlier messages");
-          addModelAgg(modelAggs, name, in, out, cost.known, cost.total, false);
-        }
-        if (!message.usage.isEmpty()) lastAssistant = &message;
-      }
-      const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
-      const qint64 decode = qint64(timing.value(QStringLiteral("decodeMs")).toDouble());
-      const qint64 output = qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
-      if (decode > 0 && output > 0) {
-        decodeMsTotal += decode;
-        decodeTokens += output;
-      }
+    bool liveStubLast = false;
+    int finishedCount = int(messages.size());
+    if (live && !liveMessageId.isEmpty() && !messages.isEmpty()
+        && messages.last().id == liveMessageId) {
+      liveStubLast = true;
+      finishedCount = int(messages.size()) - 1;
     }
-
-    if (lastAssistant) {
-      stats.lastUsage = lastAssistant->usage;
-      stats.timing = lastAssistant->extra.value(QStringLiteral("timing")).toObject();
-      const QString modelName = lastAssistant->extra.value(QStringLiteral("model")).toString().trimmed();
-      const CostBreakdown cb =
-          computeUsageCost(lastAssistant->usage, settings_.modelPricing, modelName);
-      if (cb.known) {
-        stats.hasLastTurnCost = true;
-        stats.lastTurnCost = cb.total;
-      }
+    const QString firstId = finishedCount > 0 ? messages.first().id : QString();
+    const QString lastCoveredId = finishedCount > 0 ? messages.at(finishedCount - 1).id : QString();
+    bool canExtend = cache.valid && cache.sessionId == session->id
+        && cache.finishedCount <= finishedCount && cache.firstId == firstId
+        && (cache.finishedCount == 0
+            || (cache.finishedCount <= messages.size()
+                && messages.at(cache.finishedCount - 1).id == cache.lastCoveredId));
+    if (canExtend && cache.finishedCount == finishedCount && !live
+        && cache.lastUpdatedAt != session->updatedAt) {
+      canExtend = false; // in-place edit of a finished message while idle
     }
-    stats.tokensPerSecond = decodeMsTotal > 0
-        ? double(qRound((double(decodeTokens) / (double(decodeMsTotal) / 1000.0)) * 10.0) / 10.0)
-        : stats.timing.value(QStringLiteral("tokensPerSecond")).toDouble();
+    if (!canExtend) {
+      resetComposerTotals(cache);
+      cache.valid = true;
+      cache.sessionId = session->id;
+      cache.firstId = firstId;
+      cache.finishedCount = 0;
+      cache.lastCoveredId = QString();
+    }
+    if (cache.finishedCount < finishedCount) {
+      for (int i = cache.finishedCount; i < finishedCount; ++i)
+        accumulateComposerMessage(cache, messages.at(i), settings_);
+      cache.finishedCount = finishedCount;
+      cache.lastCoveredId = lastCoveredId;
+      cache.baseContextEstimate = estimateContextTokensUpTo(messages, finishedCount, contextLimit);
+      cache.baseContextLimit = contextLimit;
+    } else if (cache.baseContextLimit != contextLimit) {
+      cache.baseContextEstimate = estimateContextTokensUpTo(messages, finishedCount, contextLimit);
+      cache.baseContextLimit = contextLimit;
+    }
+    cache.valid = true;
+    cache.firstId = firstId;
+    if (!live || !liveStubLast) cache.lastUpdatedAt = session->updatedAt;
+
+    QJsonObject sessionUsage = cache.sessionUsage;
+    qint64 sessionTokens = cache.sessionTokens;
+    QVector<ComposerModelUsage> modelAggs = cache.models;
+    stats.hasSessionCost = cache.hasSessionCost;
+    stats.sessionCost = cache.sessionCost;
+    stats.hasInputCost = cache.hasInputCost;
+    stats.inputCost = cache.inputCost;
+    stats.hasOutputCost = cache.hasOutputCost;
+    stats.outputCost = cache.outputCost;
+    if (cache.hasLastAssistant) {
+      stats.lastUsage = cache.lastUsage;
+      stats.timing = cache.lastTiming;
+      stats.hasLastTurnCost = cache.lastCostKnown;
+      stats.lastTurnCost = cache.lastCostKnown ? cache.lastCost : 0.0;
+    }
+    stats.tokensPerSecond = cache.decodeMsTotal > 0
+        ? double(qRound((double(cache.decodeTokens) / (double(cache.decodeMsTotal) / 1000.0)) * 10.0) / 10.0)
+        : cache.lastTiming.value(QStringLiteral("tokensPerSecond")).toDouble();
 
     if (live) {
       QString liveModel = live->model.trimmed();
-      if (liveModel.isEmpty() && !liveMessageId.isEmpty()) {
-        for (const Message &message : messages) {
-          if (message.id != liveMessageId) continue;
-          liveModel = message.extra.value(QStringLiteral("model")).toString().trimmed();
-          break;
-        }
-      }
+      if (liveModel.isEmpty() && liveStubLast && !messages.isEmpty())
+        liveModel = messages.last().extra.value(QStringLiteral("model")).toString().trimmed();
       if (liveModel.isEmpty()) liveModel = sessionModelFor(settings_);
 
-      const qint64 baseContext = estimateContextTokens(priorMessages, contextLimit);
+      const qint64 baseContext = cache.baseContextEstimate;
       const qint64 estOutput = qint64(std::llround(double(liveOutputCharCount(*live)) / 4.0));
       const bool hasReal = !live->realUsage.isEmpty();
       QJsonObject liveUsage;
@@ -6045,8 +6178,9 @@ void MainWindow::updateComposerStats()
         stats.hasOutputCost = true;
         stats.outputCost += liveCost.outputCost;
       }
-      addModelAgg(modelAggs, liveModel, qint64(liveUsage.value(QStringLiteral("inputTokens")).toDouble()),
-                  liveOutputTokens, liveCost.known, liveCost.total, estimated);
+      addComposerModelAgg(modelAggs, liveModel,
+                          qint64(liveUsage.value(QStringLiteral("inputTokens")).toDouble()),
+                          liveOutputTokens, liveCost.known, liveCost.total, estimated);
 
       stats.lastUsage = liveUsage;
       stats.hasLastTurnCost = liveCost.known;
@@ -6162,7 +6296,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     settings_.agentEngine = QStringLiteral("antigravity");
     settings_.antigravityModel = model;
   } else {
-    // Endpoint models run through LazyHarness: it is the primary engine for
+    // Endpoint models run through LazyCode: it is the primary engine for
     // everything that is not a house (OpenCode) or Antigravity model.
     settings_.agentEngine = QStringLiteral("langchain");
     settings_.langchainModel = model;
@@ -8629,7 +8763,7 @@ void MainWindow::showSettingsTab(const QString &tab)
     if (settings_.uiScale != previousScale) {
       toast((settings_.uiScale == 0 ? QStringLiteral("UI scale automatic")
                                     : QStringLiteral("UI scale %1%").arg(settings_.uiScale))
-            + QStringLiteral(" - restart LazyCoder to apply"));
+            + QStringLiteral(" - restart LazyCode to apply"));
     } else {
       toast(QStringLiteral("Settings saved"));
     }
@@ -8702,7 +8836,7 @@ void MainWindow::showSettings()
     if (settings_.uiScale != previousScale) {
       toast((settings_.uiScale == 0 ? QStringLiteral("UI scale automatic")
                                     : QStringLiteral("UI scale %1%").arg(settings_.uiScale))
-            + QStringLiteral(" - restart LazyCoder to apply"));
+            + QStringLiteral(" - restart LazyCode to apply"));
     } else {
       toast(QStringLiteral("Settings saved"));
     }
@@ -8974,7 +9108,7 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
         [this] { showShortcuts(); });
     separator();
     // HIG: a Help menu also points at documentation and a way to report issues.
-    add(QStringLiteral("LazyCoder website"), QStringLiteral("globe"), QString(), [] {
+    add(QStringLiteral("LazyCode website"), QStringLiteral("globe"), QString(), [] {
       QDesktopServices::openUrl(QUrl(QStringLiteral("https://lazycode.lazyconverter.space/")));
     });
     add(QStringLiteral("Report an issue"), QStringLiteral("circle-alert"), QString(), [] {

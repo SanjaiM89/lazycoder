@@ -1,5 +1,7 @@
 #pragma once
 #include <functional>
+#include <QHash>
+#include <QPoint>
 #include <QSet>
 #include <QVector>
 #include <QWidget>
@@ -44,13 +46,20 @@ private:
     void appendSynthetic(const QString& line);
     void refreshComposerForRole(const Role& role);
     void showDetail(int index);
+    void selectTicket(const QString& ticketId);
+    void refreshActivityFeed();
+    QString stateText() const;
 
     TeamRunner* runner_ = nullptr;
 
     QStackedWidget* stack_ = nullptr;
     QVBoxLayout* columns_[4] = {};
     QLabel* columnTitles_[4] = {};
+    QWidget* boardContent_ = nullptr;
+    QWidget* emptyState_ = nullptr;
     QLabel* boardTitle_ = nullptr;
+    QLabel* headerFolder_ = nullptr;
+    QLabel* headerState_ = nullptr;
     QLabel* masterPrompt_ = nullptr;
     QLabel* progress_ = nullptr;
     QLabel* pmChip_ = nullptr;
@@ -58,7 +67,13 @@ private:
     QLabel* detailTitle_ = nullptr;
     QLabel* detailMeta_ = nullptr;
     QLabel* detailActivity_ = nullptr;
+    QLabel* detailGoal_ = nullptr;
+    QLabel* detailCheck_ = nullptr;
+    QLabel* detailFeedback_ = nullptr;
     QPlainTextEdit* detailDiff_ = nullptr;
+    QPlainTextEdit* activityFeed_ = nullptr;
+    QPushButton* detailRetry_ = nullptr;
+    QString selectedTicketId_;
     QFrame* banner_ = nullptr;
     QFrame* detail_ = nullptr;
     QPushButton* bannerMain_ = nullptr;

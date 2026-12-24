@@ -14,6 +14,7 @@
 
 #include "agent/externalagent.h"
 #include "core/modelpresets.h"
+#include "core/tokens.h"
 #include "ui/modelcatalog.h"
 
 using namespace lazycoder;
@@ -180,6 +181,8 @@ QVector<Ticket> parsePlanTickets(const QString& reply, const QVector<Role>& role
     ticket.check = QStringLiteral("none");
     ticket.status = TicketStatus::Waiting;
     ticket.activity = QStringLiteral("Waiting to start");
+    ticket.createdAt = QDateTime::currentDateTime();
+    ticket.updatedAt = ticket.createdAt;
     QString ownerName;
     for (int i = 1; i < segments.size(); ++i) {
       const QString segment = segments.at(i).trimmed();
@@ -337,6 +340,8 @@ bool TeamRunner::createProject(const QString& name, const QString& folder, const
     if (error) *error = QStringLiteral("Choose an existing folder for this workspace.");
     return false;
   }
+  detachInFlightForNewProject();
+  ++projectGeneration_;
   project_ = TeamProject{};
   project_.id = uuid();
   project_.name = title;
@@ -358,6 +363,7 @@ bool TeamRunner::createProject(const QString& name, const QString& folder, const
       ensureRoleSession(*a);
     }
   }
+  recordActivity(QStringLiteral("Team workspace created — tech lead planning"));
   persist();
   emit projectSaved();
   emit boardChanged();
@@ -408,6 +414,8 @@ bool TeamRunner::openProject(const QString& projectId)
     return true;
   }
   if (hasProject_) persist(); // save the outgoing project's state as-is
+  detachInFlightForNewProject();
+  ++projectGeneration_;
   project_ = *found;
   hasProject_ = true;
   phase_ = Phase::None;
@@ -419,6 +427,8 @@ bool TeamRunner::openProject(const QString& projectId)
   stage_ = project_.stage == 2 ? 1 : project_.stage;
   // Migration: choose a reviewer for Review tickets and clear self-waits.
   for (Ticket& ticket : project_.tickets) {
+    if (!ticket.createdAt.isValid()) ticket.createdAt = QDateTime::currentDateTime();
+    if (!ticket.updatedAt.isValid()) ticket.updatedAt = ticket.createdAt;
     if (ticket.status == TicketStatus::Review) {
       if (ticket.reviewerRoleId.isEmpty()) ticket.reviewerRoleId = pickReviewer(ticket);
       if (ticket.waitingOn == ticket.roleId) ticket.waitingOn.clear();
@@ -441,10 +451,21 @@ bool TeamRunner::openProject(const QString& projectId)
     // interrupted ticket gets one fresh attempt (attempts reset to <=1).
     stage_ = 1;
     paused_ = false;
-    for (Ticket& ticket : project_.tickets)
-      if (ticket.status == TicketStatus::Working) ticket.attempts = qMin(ticket.attempts, 1);
-    persist();
-    emit boardChanged();
+    for (Ticket& ticket : project_.tickets) {
+      if (ticket.status == TicketStatus::Working) {
+        ticket.attempts = qMin(ticket.attempts, 1);
+        if (activeTicketId_.isEmpty()) activeTicketId_ = ticket.id;
+      }
+    }
+    if (activeTicketId_.isEmpty()) {
+      for (const Ticket& ticket : project_.tickets) {
+        if (ticket.status == TicketStatus::Review && !ticket.summary.isEmpty()
+            && ticket.activity.contains(QStringLiteral("review"), Qt::CaseInsensitive)) {
+          activeTicketId_ = ticket.id;
+          break;
+        }
+      }
+    }
     QString resumeWhat;
     for (const Ticket& ticket : project_.tickets) {
       if (ticket.status == TicketStatus::Working || ticket.status == TicketStatus::Waiting ||
@@ -453,6 +474,10 @@ bool TeamRunner::openProject(const QString& projectId)
         break;
       }
     }
+    recordActivity(QStringLiteral("Resumed — continuing with %1")
+                       .arg(resumeWhat.isEmpty() ? QStringLiteral("the next ticket") : resumeWhat));
+    persist();
+    emit boardChanged();
     emit notifyUser(QStringLiteral("Resumed team project “%1” — continuing with %2.")
                         .arg(project_.name,
                              resumeWhat.isEmpty() ? QStringLiteral("the next ticket") : resumeWhat));
@@ -487,10 +512,13 @@ void TeamRunner::fallbackPlan()
     ticket.owner = ownerLabel(*junior);
     ticket.status = TicketStatus::Waiting;
     ticket.activity = QStringLiteral("Planned from your prompt (the lead's reply could not be parsed)");
+    ticket.createdAt = QDateTime::currentDateTime();
+    ticket.updatedAt = ticket.createdAt;
     project_.tickets.append(ticket);
   }
   stage_ = 0;
   phase_ = Phase::None;
+  recordActivity(QStringLiteral("Plan fallback created %1 ticket(s)").arg(project_.tickets.size()));
   persist();
   emit boardChanged();
 }
@@ -510,12 +538,11 @@ AgentLoop* TeamRunner::ensureLoop(const QString& roleId)
   });
   const QPointer<TeamRunner> alive(this);
   connect(a->loop, &AgentLoop::turnFinished, this, [alive, roleId](const QString&, const QString& requestId) {
-    if (alive) alive->finishPhase(roleId, true, false, QString());
-    Q_UNUSED(requestId);
+    if (alive) alive->finishPhase(roleId, requestId, true, false, QString());
   });
   connect(a->loop, &AgentLoop::turnFailed, this,
-          [alive, roleId](const QString&, const QString&, const QString& message, bool aborted) {
-            if (alive) alive->finishPhase(roleId, false, aborted, message);
+          [alive, roleId](const QString&, const QString& requestId, const QString& message, bool aborted) {
+            if (alive) alive->finishPhase(roleId, requestId, false, aborted, message);
           });
   connect(a->loop, &AgentLoop::textDelta, this, [alive, roleId](const QString& requestId, const QString& delta) {
     if (!alive) return;
@@ -529,7 +556,7 @@ AgentLoop* TeamRunner::ensureLoop(const QString& roleId)
   const auto toolActivity = [alive, roleId](const QString& requestId, const ToolCall& call) {
     if (!alive) return;
     RoleAgent* a = alive->agent(roleId);
-    if (!a || (!a->currentRequestId.isEmpty() && a->currentRequestId != requestId)) return;
+    if (!a || a->currentRequestId != requestId) return;
     a->activity = call.name.isEmpty() ? QStringLiteral("Using a tool…")
                                       : QStringLiteral("Running ") + call.name + QStringLiteral("…");
     emit alive->chatChanged(roleId);
@@ -685,6 +712,8 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
   const QStringList drained = a->pendingNotes;
   a->pendingNotes.clear();
   a->currentRequestId = uuid();
+  requestProject_.insert(a->currentRequestId, project_.id);
+  requestGeneration_.insert(a->currentRequestId, projectGeneration_);
   a->streaming.clear();
   if (const Session* session = store_->find(sessionId)) a->changesBeforeTurn = session->changes.size();
 
@@ -704,6 +733,8 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
   if (!loop->start(request)) {
     phase_ = Phase::None;
     phaseRoleId_.clear();
+    requestProject_.remove(a->currentRequestId);
+    requestGeneration_.remove(a->currentRequestId);
     a->currentRequestId.clear();
     a->pendingNotes.clear();
     a->pendingNotes.append(drained);
@@ -718,6 +749,7 @@ void TeamRunner::approveAndStart()
   if (!hasProject_ || stage_ != 0) return;
   stage_ = 1;
   paused_ = false;
+  recordActivity(QStringLiteral("Team started"));
   persist();
   emit boardChanged();
   emit notifyUser(QStringLiteral("Team started on “%1”.").arg(project_.name));
@@ -733,6 +765,7 @@ void TeamRunner::setPaused(bool paused)
       a->loop->cancelSession(a->sessionId);
   }
   if (!paused) interruptRequested_ = false;
+  recordActivity(paused ? QStringLiteral("Team paused") : QStringLiteral("Team resumed"));
   persist();
   emit boardChanged();
   if (!paused) kickContinue();
@@ -769,6 +802,27 @@ void TeamRunner::reassignTicket(const QString& ticketId, const QString& roleId)
   emit boardChanged();
 }
 
+void TeamRunner::retryTicket(const QString& ticketId)
+{
+  const int index = ticketIndex(ticketId);
+  if (index < 0) return;
+  Ticket& ticket = project_.tickets[index];
+  if (ticket.status != TicketStatus::Blocked && ticket.status != TicketStatus::Failed) return;
+  ticket.status = TicketStatus::Waiting;
+  ticket.attempts = 0;
+  ticket.feedback.clear();
+  ticket.blockedReason.clear();
+  ticket.waitingOn.clear();
+  ticket.reviewerRoleId.clear();
+  ticket.activity = QStringLiteral("Retrying — queued");
+  ticket.updatedAt = QDateTime::currentDateTime();
+  if (stage_ == 3) stage_ = 1;
+  recordActivity(QStringLiteral("Retry requested for %1: %2").arg(ticket.id, ticket.title));
+  persist();
+  emit boardChanged();
+  if (!paused_ && stage_ == 1 && phase_ == Phase::None) kickContinue();
+}
+
 QString TeamRunner::effectiveRoleId(const Ticket& ticket) const
 {
   if (!ticket.roleId.isEmpty() && roleById(ticket.roleId)) return ticket.roleId;
@@ -800,6 +854,15 @@ int TeamRunner::nextWaitingIndex() const
 void TeamRunner::setTicketActivity(int index, const QString& text)
 {
   if (index >= 0 && index < project_.tickets.size()) project_.tickets[index].activity = text;
+}
+
+void TeamRunner::recordActivity(const QString& text)
+{
+  if (!hasProject_ || text.trimmed().isEmpty()) return;
+  const QString line = QDateTime::currentDateTime().time().toString(QStringLiteral("HH:mm:ss"))
+      + QStringLiteral("  ") + text.trimmed();
+  project_.activityLog.append(line);
+  while (project_.activityLog.size() > 200) project_.activityLog.removeFirst();
 }
 
 void TeamRunner::kickContinue()
@@ -837,9 +900,14 @@ void TeamRunner::runOwnerTurn(int index)
   Ticket& ticket = project_.tickets[index];
   const QString roleId = effectiveRoleId(ticket);
   ticket.roleId = roleId;
+  ticket.updatedAt = QDateTime::currentDateTime();
+  if (!ticket.createdAt.isValid()) ticket.createdAt = ticket.updatedAt;
   if (!roleById(roleId)) {
-    ticket.status = TicketStatus::Review;
-    ticket.activity = QStringLiteral("Owner role no longer exists");
+    ticket.status = TicketStatus::Blocked;
+    ticket.blockedReason = QStringLiteral("Owner role no longer exists");
+    ticket.activity = ticket.blockedReason;
+    ticket.waitingOn.clear();
+    recordActivity(QStringLiteral("%1 blocked — %2").arg(ticket.id, ticket.blockedReason));
     persist();
     emit boardChanged();
     kickContinue();
@@ -847,6 +915,8 @@ void TeamRunner::runOwnerTurn(int index)
   }
   ticket.attempts += 1;
   ticket.status = TicketStatus::Working;
+  ticket.blockedReason.clear();
+  ticket.waitingOn.clear();
   ticket.activity = ticket.attempts > 1 ? QStringLiteral("Reworking (attempt %1 of 2)…").arg(ticket.attempts)
                                        : QStringLiteral("Working…");
   activeTicketId_ = ticket.id;
@@ -858,6 +928,8 @@ void TeamRunner::runOwnerTurn(int index)
   ticket.feedback.clear();
   content += QStringLiteral("\nImplement this ticket in the workspace. Run the check command if given. "
                             "When done, summarize what changed.");
+  if (const Role* role = roleById(roleId))
+    recordActivity(QStringLiteral("%1 started %2: %3").arg(role->name, ticket.id, ticket.title));
   persist(); // Working + attempt count survive an app restart mid-turn
   // Divider in the role transcript for this task run.
   if (RoleAgent* a = agent(roleId)) {
@@ -872,8 +944,11 @@ void TeamRunner::runOwnerTurn(int index)
   }
   emit boardChanged();
   if (!startTurn(roleId, content, QStringLiteral("agent"), Phase::OwnerWork)) {
-    ticket.status = TicketStatus::Review;
-    ticket.activity = QStringLiteral("Could not start the owner agent");
+    ticket.status = TicketStatus::Failed;
+    ticket.blockedReason = QStringLiteral("Could not start the owner agent");
+    ticket.activity = ticket.blockedReason;
+    ticket.updatedAt = QDateTime::currentDateTime();
+    recordActivity(QStringLiteral("%1 failed — %2").arg(ticket.id, ticket.blockedReason));
     persist();
     emit boardChanged();
     phase_ = Phase::None;
@@ -897,10 +972,14 @@ QString TeamRunner::pickReviewer(const Ticket& ticket) const
 void TeamRunner::runSeniorTurn(int index)
 {
   Ticket& ticket = project_.tickets[index];
+  ticket.updatedAt = QDateTime::currentDateTime();
   const QString reviewerId = pickReviewer(ticket);
   if (reviewerId.isEmpty()) {
-    ticket.status = TicketStatus::Review;
+    ticket.status = TicketStatus::Blocked;
+    ticket.blockedReason = QStringLiteral("No reviewer available");
     ticket.activity = QStringLiteral("Needs reviewer");
+    ticket.waitingOn.clear();
+    recordActivity(QStringLiteral("%1 blocked — no reviewer available").arg(ticket.id));
     persist();
     emit boardChanged();
     emit notifyUser(QStringLiteral("No reviewer available for %1").arg(ticket.id));
@@ -911,7 +990,10 @@ void TeamRunner::runSeniorTurn(int index)
   QString reviewerName;
   for (const Role& r : roles()) if (r.id == reviewerId) { reviewerName = r.name; break; }
   ticket.status = TicketStatus::Review;
+  ticket.reviewerRoleId = reviewerId;
   ticket.reviewStartedAt = QDateTime::currentDateTime();
+  ticket.blockedReason.clear();
+  ticket.waitingOn = reviewerId;
   ticket.activity = QStringLiteral("%1 is reviewing").arg(reviewerName.isEmpty() ? reviewerId : reviewerName);
   const QString content = QStringLiteral("Review ticket %1 (%2) implemented by %3.\nGoal: %4\nCheck: %5\n\n"
                                          "Owner summary:\n%6\n\nChanges:\n%7\n\nReply with APPROVE if it "
@@ -921,10 +1003,17 @@ void TeamRunner::runSeniorTurn(int index)
                                    ticket.check.isEmpty() ? QStringLiteral("none") : ticket.check,
                                    ticket.summary.isEmpty() ? QStringLiteral("(no summary)") : ticket.summary,
                                    ticket.diff.isEmpty() ? QStringLiteral("(no recorded changes)") : ticket.diff);
+  recordActivity(QStringLiteral("%1 → %2: review of %3")
+                     .arg(ticket.owner.section(QStringLiteral(" - "), 0, 0),
+                          reviewerName.isEmpty() ? reviewerId : reviewerName, ticket.id));
   persist();
   emit boardChanged();
   if (!startTurn(reviewerId, content, QStringLiteral("ask"), Phase::SeniorReview)) {
-    ticket.activity = QStringLiteral("Senior unavailable — review pending");
+    ticket.status = TicketStatus::Blocked;
+    ticket.blockedReason = QStringLiteral("Reviewer unavailable — review pending");
+    ticket.activity = ticket.blockedReason;
+    ticket.updatedAt = QDateTime::currentDateTime();
+    recordActivity(QStringLiteral("%1 blocked — %2").arg(ticket.id, ticket.blockedReason));
     persist();
     emit boardChanged();
     phase_ = Phase::None;
@@ -960,10 +1049,33 @@ QString TeamRunner::collectDiff(const QString& sessionId, int changesBefore) con
   return parts.join(QLatin1Char('\n'));
 }
 
-void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const QString& error)
+void TeamRunner::detachInFlightForNewProject()
 {
+  // Do not cancel running loops (their processes finish in the background),
+  // but detach them from the RoleAgent state used by the newly opened team.
+  // Their late turnFinished/turnFailed signals are ignored by project tag.
+  for (auto it = agents_.begin(); it != agents_.end(); ++it) {
+    RoleAgent& a = it.value();
+    a.currentRequestId.clear();
+    a.streaming.clear();
+    a.pendingNotes.clear();
+    a.extraLog.clear();
+    a.activity = QStringLiteral("Idle");
+    a.changesBeforeTurn = 0;
+  }
+}
+
+void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bool ok, bool aborted,
+                             const QString& error)
+{
+  const QString requestProject = requestProject_.take(requestId);
+  const quint64 requestGeneration = requestGeneration_.take(requestId);
+  if (requestProject.isEmpty() || !hasProject_ || requestProject != project_.id
+      || requestGeneration != projectGeneration_)
+    return; // late result from a previously open team — never land it in this one
   RoleAgent* a = agent(roleId);
   if (!a) return;
+  if (a->currentRequestId != requestId) return; // superseded request for this role
   a->currentRequestId.clear();
   a->streaming.clear();
   // Strip any goal this turn's engine declared (GOAL: marker): role
@@ -1010,6 +1122,7 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     project_.tickets = parsed;
     stage_ = 0;
     a->activity = QStringLiteral("Idle");
+    recordActivity(QStringLiteral("%1 planned %2 ticket(s)").arg(a->role.name).arg(parsed.size()));
     emit notifyUser(QStringLiteral("Plan ready: %1 ticket(s). Approve to start the team.")
                         .arg(parsed.size()));
     persist();
@@ -1023,6 +1136,8 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     Ticket& ticket = project_.tickets[index];
     ticket.summary = lastAssistantText(a->sessionId);
     ticket.diff = collectDiff(a->sessionId, a->changesBeforeTurn);
+    ticket.updatedAt = QDateTime::currentDateTime();
+    ticket.lastOutputAt = ticket.updatedAt;
     if (aborted) {
       if (!paused_ && ticket.attempts < 2) {
         // Interrupted/stalled turn: retry the same ticket automatically.
@@ -1034,9 +1149,19 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
         runOwnerTurn(index);
         return;
       }
-      ticket.status = TicketStatus::Review;
-      ticket.activity = paused_ ? QStringLiteral("Paused while working")
-                                : QStringLiteral("Interrupted repeatedly — needs you (attempts exhausted)");
+      if (paused_) {
+        ticket.status = TicketStatus::Waiting;
+        ticket.activity = QStringLiteral("Paused while working");
+        ticket.blockedReason.clear();
+      } else {
+        ticket.status = TicketStatus::Failed;
+        ticket.blockedReason = QStringLiteral("Interrupted repeatedly — needs you");
+        ticket.activity = ticket.blockedReason;
+      }
+      ticket.waitingOn.clear();
+      recordActivity(QStringLiteral("%1 %2 — %3").arg(ticket.id,
+                                                       ticket.status == TicketStatus::Failed ? QStringLiteral("failed") : QStringLiteral("paused"),
+                                                       ticket.blockedReason.isEmpty() ? ticket.activity : ticket.blockedReason));
       persist();
       emit boardChanged();
       emit chatChanged(roleId);
@@ -1051,9 +1176,12 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
         runOwnerTurn(index);
         return;
       }
-      ticket.status = TicketStatus::Review;
-      ticket.activity = QStringLiteral("Failed after 2 attempts: %1")
-                            .arg(error.isEmpty() ? QStringLiteral("turn failed") : error.left(140));
+      ticket.status = TicketStatus::Failed;
+      ticket.blockedReason = QStringLiteral("Failed after 2 attempts: %1")
+                                 .arg(error.isEmpty() ? QStringLiteral("turn failed") : error.left(140));
+      ticket.activity = ticket.blockedReason;
+      ticket.waitingOn.clear();
+      recordActivity(QStringLiteral("%1 failed — %2").arg(ticket.id, ticket.blockedReason));
       persist();
       emit boardChanged();
       emit chatChanged(roleId);
@@ -1062,6 +1190,8 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     }
     ticket.status = TicketStatus::Review;
     ticket.activity = QStringLiteral("Waiting for review");
+    ticket.waitingOn = QStringLiteral("review");
+    recordActivity(QStringLiteral("%1 finished %2 — waiting for review").arg(a->role.name, ticket.id));
     persist();
     emit boardChanged();
     emit chatChanged(roleId);
@@ -1072,6 +1202,7 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     const int index = ticketIndex(activeTicketId_);
     if (index < 0) break;
     Ticket& ticket = project_.tickets[index];
+    ticket.updatedAt = QDateTime::currentDateTime();
     if (aborted) {
       if (!paused_ && seniorRetries_ < 2) {
         seniorRetries_ += 1;
@@ -1081,8 +1212,18 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
         runSeniorTurn(index);
         return;
       }
-      ticket.activity = paused_ ? QStringLiteral("Review paused")
-                                : QStringLiteral("Review interrupted repeatedly — needs you");
+      if (paused_) {
+        ticket.status = TicketStatus::Review;
+        ticket.activity = QStringLiteral("Review paused");
+        ticket.blockedReason.clear();
+      } else {
+        ticket.status = TicketStatus::Blocked;
+        ticket.blockedReason = QStringLiteral("Review interrupted repeatedly — needs you");
+        ticket.activity = ticket.blockedReason;
+        ticket.waitingOn.clear();
+      }
+      recordActivity(QStringLiteral("%1 review %2 — %3").arg(ticket.id, paused_ ? QStringLiteral("paused") : QStringLiteral("blocked"),
+                                                             ticket.blockedReason.isEmpty() ? ticket.activity : ticket.blockedReason));
       persist();
       emit boardChanged();
       emit chatChanged(roleId);
@@ -1093,6 +1234,9 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     if (ok && teamSeniorApproves(reply)) {
       ticket.status = TicketStatus::Done;
       ticket.activity = QStringLiteral("Approved by ") + a->role.name;
+      ticket.waitingOn.clear();
+      ticket.blockedReason.clear();
+      recordActivity(QStringLiteral("%1 approved %2").arg(a->role.name, ticket.id));
       persist();
       postPmSystemCard(QStringLiteral("%1 done by %2").arg(ticket.id, a->role.name));
       emit boardChanged();
@@ -1103,14 +1247,20 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
     if (ticket.attempts < 2) {
       ticket.feedback = reply.isEmpty() ? QStringLiteral("Senior requested changes (no detail).") : reply;
       ticket.status = TicketStatus::Working;
+      ticket.waitingOn.clear();
+      ticket.blockedReason.clear();
+      recordActivity(QStringLiteral("%1 requested changes on %2 → rework").arg(a->role.name, ticket.id));
       persist();
       emit boardChanged();
       emit chatChanged(roleId);
       runOwnerTurn(index);
       return;
     }
-    ticket.status = TicketStatus::Review;
-    ticket.activity = QStringLiteral("Senior requested changes twice — needs you");
+    ticket.status = TicketStatus::Blocked;
+    ticket.blockedReason = QStringLiteral("Senior requested changes twice — needs you");
+    ticket.activity = ticket.blockedReason;
+    ticket.waitingOn.clear();
+    recordActivity(QStringLiteral("%1 blocked — %2").arg(ticket.id, ticket.blockedReason));
     persist();
     emit boardChanged();
     emit chatChanged(roleId);
@@ -1134,6 +1284,7 @@ void TeamRunner::finishPhase(const QString& roleId, bool ok, bool aborted, const
           if (!lazycoder::team::validatePmAction(action, &verr)) continue;
           lazycoder::team::executePmAction(action, &project_.tickets, nullptr, &notes, nullptr, &finished, false, &verr);
         }
+        recordActivity(QStringLiteral("PM updated the board"));
         persist();
         emit boardChanged();
       }
@@ -1232,6 +1383,8 @@ QString TeamRunner::submitToRole(const QString& roleId, const QString& rawText, 
                                            "the instruction is queued for %5's next step.")
                                 .arg(target->name, ticket.id, ticket.title, a->role.name, target->name);
       a->extraLog.append(QStringLiteral("→ ") + reply);
+      recordActivity(QStringLiteral("%1 → %2: handed %3 — %4")
+                         .arg(a->role.name, target->name, ticket.id, text.left(80)));
       persist();
       emit boardChanged();
       emit chatChanged(roleId);
@@ -1318,6 +1471,76 @@ QString TeamRunner::roleActivity(const QString& roleId) const
         return QStringLiteral("Reviewing %1").arg(ticket.id);
   }
   return QStringLiteral("Idle");
+}
+
+QString TeamRunner::roleState(const QString& roleId) const
+{
+  bool blocked = false;
+  for (const Ticket& ticket : project_.tickets) {
+    if ((ticket.status == TicketStatus::Blocked || ticket.status == TicketStatus::Failed)
+        && (ticket.roleId == roleId || ticket.reviewerRoleId == roleId))
+      blocked = true;
+  }
+  if (roleRunning(roleId)) {
+    const RoleAgent* a = agent(roleId);
+    const QString activity = a ? a->activity.toLower() : QString();
+    if (activity.contains(QStringLiteral("review"))) return QStringLiteral("reviewing");
+    return QStringLiteral("working");
+  }
+  if (blocked) return QStringLiteral("blocked");
+  for (const Ticket& ticket : project_.tickets) {
+    if (ticket.status == TicketStatus::Review && ticket.reviewerRoleId == roleId)
+      return QStringLiteral("reviewing");
+  }
+  for (const Ticket& ticket : project_.tickets) {
+    if (ticket.status == TicketStatus::Working && ticket.roleId == roleId)
+      return QStringLiteral("working");
+  }
+  return QStringLiteral("idle");
+}
+
+QString TeamRunner::roleCurrentTicket(const QString& roleId) const
+{
+  for (const Ticket& ticket : project_.tickets) {
+    if ((ticket.status == TicketStatus::Working || ticket.status == TicketStatus::Blocked
+         || ticket.status == TicketStatus::Failed)
+        && ticket.roleId == roleId)
+      return ticket.id + QStringLiteral(" ") + ticket.title;
+  }
+  for (const Ticket& ticket : project_.tickets) {
+    if (ticket.status == TicketStatus::Review && ticket.reviewerRoleId == roleId)
+      return ticket.id + QStringLiteral(" ") + ticket.title;
+  }
+  for (const Ticket& ticket : project_.tickets) {
+    if (ticket.status == TicketStatus::Waiting && ticket.roleId == roleId)
+      return ticket.id + QStringLiteral(" ") + ticket.title;
+  }
+  return QString();
+}
+
+TeamRoleUsage TeamRunner::roleUsage(const QString& roleId) const
+{
+  TeamRoleUsage out;
+  const RoleAgent* a = agent(roleId);
+  if (!a || !store_) return out;
+  const Session* session = store_->find(a->sessionId);
+  if (!session) return out;
+  const QString fallbackModel = a->role.modelId;
+  const QJsonObject pricing = live_ ? live_->modelPricing : QJsonObject();
+  for (const Message& message : session->messages) {
+    if (message.usage.isEmpty()) continue;
+    out.inputTokens += qint64(message.usage.value(QStringLiteral("inputTokens")).toDouble());
+    out.outputTokens += qint64(message.usage.value(QStringLiteral("outputTokens")).toDouble());
+    out.totalTokens += qint64(message.usage.value(QStringLiteral("totalTokens")).toDouble());
+    const QString model = message.extra.value(QStringLiteral("model")).toString().trimmed();
+    const CostBreakdown cb =
+        computeUsageCost(message.usage, pricing, model.isEmpty() ? fallbackModel : model);
+    if (cb.known) {
+      out.hasCost = true;
+      out.cost += cb.total;
+    }
+  }
+  return out;
 }
 
 QString TeamRunner::roleSessionId(const QString& roleId) const

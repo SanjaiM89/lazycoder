@@ -73,7 +73,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.animations = boolean(raw, "animations", settings.animations);
   settings.language = str(raw, "language", settings.language);
   settings.baseUrl = str(raw, "baseUrl", settings.baseUrl);
-  // The shipped default endpoint is the LazyCoder proxy (sign-in token
+  // The shipped default endpoint is the LazyCode proxy (sign-in token
   // auth). Migrate installs still carrying the old untouched OpenAI
   // default; any customized endpoint is left alone.
   if (settings.baseUrl == QStringLiteral("https://api.openai.com/v1")
@@ -207,7 +207,7 @@ void AppSettings::applyDefaultHouseModel()
       || !recentModels.isEmpty();
   if (legacyChosen) {
     modelChosen = true; // settle the flag; preserve the user's selection
-    // The built-in Local engine is retired: migrate it to LazyHarness while
+    // The built-in Local engine is retired: migrate it to LazyCode while
     // keeping the endpoint model (its base URL/key are reused at runtime).
     if (agentEngine == QStringLiteral("local")) {
       agentEngine = QStringLiteral("langchain");
@@ -216,7 +216,7 @@ void AppSettings::applyDefaultHouseModel()
     }
     return;
   }
-  // Never picked anything: default to the LazyHarness engine with an
+  // Never picked anything: default to the LazyCode engine with an
   // OpenAI-compatible provider (endpoint settings are reused at runtime).
   agentEngine = QStringLiteral("langchain");
   langchainProvider = QStringLiteral("openai-compatible");

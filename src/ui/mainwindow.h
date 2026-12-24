@@ -22,6 +22,8 @@
 #include <QPixmap>
 #include <QPointer>
 
+#include <memory>
+
 class QLabel;
 class QPushButton;
 class QStackedWidget;
@@ -49,9 +51,13 @@ class UsageService;
 class Updater;
 class McpManager;
 
+struct MainWindowPerfProbe;
+
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
+  friend struct MainWindowPerfProbe;
+  struct ComposerTotalsCache;
   struct BackgroundEntry {
     QString key;
     QString kind; // shell | terminal
@@ -115,6 +121,7 @@ private:
   void leaveTeamModeForNavigation();
 
   void refreshSidebar();
+  void refreshSidebarNow();
   void drainEvictedSessions();
   void refreshHome();
   void refreshTask();
@@ -212,6 +219,7 @@ private:
   void onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
   void onContinueMessage(const Message &message);
   void updateComposerStats();
+  void resetComposerTotalsCache();
   void pushModelData();
   void selectProviderModel(const QString &provider, const QString &model);
   void onReasoningLevel(const QString &level);
@@ -273,6 +281,15 @@ private:
   // Inline sidebar chat search is active: refreshSidebar builds message-text
   // haystacks for TaskSummary::searchText only while true.
   bool chatSearchActive_ = false;
+  struct SidebarSearchCacheEntry {
+    QString signature;
+    QString text;
+  };
+  QHash<QString, SidebarSearchCacheEntry> sidebarSearchCache_;
+  QTimer *sidebarRefreshTimer_ = nullptr;
+  // Cached finished-message totals for updateComposerStats (the live
+  // assistant stub is handled separately each tick).
+  std::unique_ptr<ComposerTotalsCache> composerTotalsCache_;
   QJsonArray automations_;
   class QTimer *automationTimer_ = nullptr;
   class QTimer *updateTimer_ = nullptr;

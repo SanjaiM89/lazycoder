@@ -93,14 +93,14 @@ public:
   QString claudeModel;
   QString opencodeModel;
   QString antigravityModel;
-  // LazyHarness
+  // LazyCode
   QString langchainProvider;
   QString langchainModel;
   QString langchainBaseUrl;
   double langchainTemperature = 0.7;
   int langchainMaxTokens = 4096;
   // True once the user has explicitly picked a model/engine. Until then
-  // the default engine (LazyHarness) applies — see applyDefaultHouseModel().
+  // the default engine (LazyCode) applies — see applyDefaultHouseModel().
   // Legacy settings without the flag are detected via their non-default
   // engine/model fields.
   bool modelChosen = false;
@@ -145,7 +145,7 @@ public:
   QString updateUrl = QStringLiteral("https://lazychatapp.lazyconverter.space/updates/manifest.json");
 
   // Profile (empty = no display name set; identity comes from the
-  // LazyCoder website sign-in, never a synthetic local user)
+  // LazyCode website sign-in, never a synthetic local user)
   QString profileName;
   QString profileEmail;
   QString profilePhotoUrl; // Google profile picture from the sign-in token
