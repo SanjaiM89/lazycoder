@@ -556,6 +556,8 @@ public:
   StatPillButton(const QString &text, bool liveDot, QWidget *parent = nullptr)
       : QAbstractButton(parent), text_(text), liveDot_(liveDot)
   {
+    QAbstractButton::setText(text);
+    setAccessibleName(text);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     repaintOnThemeChange(this);
@@ -572,6 +574,8 @@ public:
   {
     if (text_ == text) return;
     text_ = text;
+    QAbstractButton::setText(text);
+    setAccessibleName(text);
     updateGeometry();
     update();
   }
@@ -598,7 +602,7 @@ protected:
     qreal x = 6;
     if (liveDot_) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.primary);
+      painter.setBrush(t.violet);
       painter.drawEllipse(QPointF(x + 3, height() / 2.0), 2.5, 2.5);
       x += 9;
     }
@@ -619,7 +623,7 @@ class UsageRingButton : public QAbstractButton {
 public:
   explicit UsageRingButton(QWidget *parent = nullptr) : QAbstractButton(parent)
   {
-    setFixedSize(56, 20);
+    setFixedSize(60, 20);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setFocusPolicy(Qt::StrongFocus);
@@ -642,6 +646,13 @@ public:
     update();
   }
 
+  void setEstimated(bool estimated)
+  {
+    if (estimated_ == estimated) return;
+    estimated_ = estimated;
+    update();
+  }
+
 protected:
   void paintEvent(QPaintEvent *) override
   {
@@ -659,7 +670,10 @@ protected:
     }
     painter.setFont(uiFont(13));
     painter.setPen(underMouse() ? t.textPrimary : t.textMuted);
-    const QString text = known_ ? QString::number(percent_) + QLatin1Char('%') : QStringLiteral("--");
+    const QString text = known_
+        ? QString(estimated_ ? QStringLiteral("~") : QString()) + QString::number(percent_)
+              + QLatin1Char('%')
+        : QStringLiteral("--");
     painter.drawText(QRectF(20, 0, width() - 20, height()), Qt::AlignVCenter | Qt::AlignLeft, text);
     if (keyboardFocus_) {
       painter.setPen(QPen(t.violetFocus, 1.25));
@@ -686,32 +700,50 @@ protected:
 private:
   int percent_ = 0;
   bool known_ = false;
+  bool estimated_ = false;
   bool keyboardFocus_ = false;
 };
-
-QString formatUsd(double value)
-{
-  return QLatin1Char('$') + QString::number(value, 'f', 2);
-}
 
 // Painted usage panel body: Context, Token usage, Cost (only when known) and
 // Per model (only when real per-model data exists).
 class UsagePanelBody : public QWidget {
 public:
-  explicit UsagePanelBody(const ComposerStats &stats, QWidget *parent = nullptr)
+  explicit UsagePanelBody(const ComposerStats &stats, std::function<void()> onCompress,
+                          QWidget *parent = nullptr)
       : QWidget(parent), stats_(stats)
   {
     repaintOnThemeChange(this);
-    const bool hasCost = stats_.hasSessionCost || stats_.hasLastTurnCost;
+    const QJsonObject &usage = stats_.sessionUsage;
+    const bool hasTokens = usage.value(QStringLiteral("inputTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("outputTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("cacheReadTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("cacheWriteTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("reasoningTokens")).toDouble() > 0;
+    const bool showCost = hasTokens || stats_.hasSessionCost || stats_.hasLastTurnCost
+        || stats_.hasInputCost || stats_.hasOutputCost;
+    const int costRows = 2 + (stats_.hasInputCost ? 1 : 0) + (stats_.hasOutputCost ? 1 : 0);
     const bool hasModels = !stats_.models.isEmpty();
     // Exact vertical accounting matching paintEvent below.
     int h = 12;
     h += 76;                              // Context: title + pair + meter + rule
     h += 202;                             // Token usage: title + 7 rows + rule
-    if (hasCost) h += 70;                 // Cost: title + pair + rule
+    if (showCost) h += 20 + 4 + costRows * 22 + 24; // Cost: title + rows + rule
     if (hasModels) h += 40 + int(stats_.models.size()) * 22;
+    h += 44;                              // Compress context action
     h += 12;
     setFixedSize(318, qMax(140, h));
+    auto *compress = new QPushButton(QStringLiteral("Compress context"), this);
+    compress->setObjectName(QStringLiteral("compressContextButton"));
+    compress->setCursor(Qt::PointingHandCursor);
+    compress->setFlat(true);
+    compress->setAutoDefault(false);
+    compress->setFont(uiFont(12));
+    compress->setIcon(QIcon(iconPixmap(QStringLiteral("refresh"), 12, theme().textSecondary,
+                                       compress->devicePixelRatioF())));
+    compress->setGeometry(10, height() - 38, width() - 20, 28);
+    connect(compress, &QPushButton::clicked, this, [onCompress] {
+      if (onCompress) onCompress();
+    });
   }
 
 protected:
@@ -733,6 +765,9 @@ protected:
       painter.setFont(font);
       painter.setPen(color);
       painter.drawText(rect, flags, text);
+    };
+    const auto estimate = [](bool estimated, const QString &text) {
+      return estimated ? QStringLiteral("~") + text : text;
     };
     const auto elide = [&painter](const QRectF &rect, const QString &text, const QFont &font,
                                   const QColor &color, int flags = Qt::AlignVCenter | Qt::AlignLeft) {
@@ -756,6 +791,14 @@ protected:
       painter.drawRect(QRectF(x, y + 11, w, 1));
       y += 24;
     };
+    const QJsonObject &usage = stats_.sessionUsage;
+    const bool hasTokens = usage.value(QStringLiteral("inputTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("outputTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("cacheReadTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("cacheWriteTokens")).toDouble() > 0
+        || usage.value(QStringLiteral("reasoningTokens")).toDouble() > 0;
+    const bool showCost = hasTokens || stats_.hasSessionCost || stats_.hasLastTurnCost
+        || stats_.hasInputCost || stats_.hasOutputCost;
 
     // Context
     const bool knownContext = stats_.hasContext && stats_.contextLimit > 0;
@@ -765,9 +808,10 @@ protected:
     title(QStringLiteral("Context"));
     y += 4;
     if (knownContext) {
-      pair(QStringLiteral("%1 / %2").arg(formatTokens(stats_.contextUsed),
-                                         formatTokens(stats_.contextLimit)),
-           QString::number(pct) + QLatin1Char('%'));
+      pair(estimate(stats_.contextEstimated,
+                    QStringLiteral("%1 / %2").arg(formatTokens(stats_.contextUsed),
+                                                  formatTokens(stats_.contextLimit))),
+           estimate(stats_.contextEstimated, QString::number(pct) + QLatin1Char('%')));
     } else {
       pair(QStringLiteral("--"), QStringLiteral("--"));
     }
@@ -783,7 +827,6 @@ protected:
     divider();
 
     // Token usage
-    const QJsonObject &usage = stats_.sessionUsage;
     const qint64 input = qint64(usage.value(QStringLiteral("inputTokens")).toDouble());
     const qint64 output = qint64(usage.value(QStringLiteral("outputTokens")).toDouble());
     const qint64 reasoning = qint64(usage.value(QStringLiteral("reasoningTokens")).toDouble());
@@ -796,27 +839,30 @@ protected:
         : -1;
     title(QStringLiteral("Token usage"));
     y += 4;
-    pair(QStringLiteral("Input"), formatExactTokens(input));
-    pair(QStringLiteral("Output"), formatExactTokens(output));
+    pair(QStringLiteral("Input"), estimate(stats_.inputEstimated, formatExactTokens(input)));
+    pair(QStringLiteral("Output"), estimate(stats_.outputEstimated, formatExactTokens(output)));
     pair(QStringLiteral("Reasoning"), formatExactTokens(reasoning));
     pair(QStringLiteral("Cache read"), formatExactTokens(cacheRead));
     pair(QStringLiteral("Cache write"), formatExactTokens(cacheWrite));
     pair(QStringLiteral("Cache hit"),
          cacheHit >= 0 ? QStringLiteral("%1%").arg(cacheHit) : QStringLiteral("--"));
-    pair(QStringLiteral("Total"), formatExactTokens(total > 0 ? total : stats_.sessionTokens));
+    pair(QStringLiteral("Total"),
+         estimate(stats_.inputEstimated || stats_.outputEstimated,
+                  formatExactTokens(total > 0 ? total : stats_.sessionTokens)));
     divider();
 
-    // Cost (only real provider-reported values)
-    if (stats_.hasSessionCost || stats_.hasLastTurnCost) {
+    // Cost: provider-reported or user-priced; free is $0.00, unknown is —.
+    if (showCost) {
       title(QStringLiteral("Cost"));
       y += 4;
-      const QString sessionText = stats_.hasSessionCost
-          ? formatUsd(stats_.sessionCost) + QStringLiteral(" session") : QString();
-      const QString lastText = stats_.hasLastTurnCost
-          ? formatUsd(stats_.lastTurnCost) + QStringLiteral(" last turn") : QString();
-      label(QRectF(x, y, w, 22), sessionText, uiFont(12, QFont::Medium), head);
-      label(QRectF(x, y, w, 22), lastText, uiFont(12), dim, right);
-      y += 22;
+      pair(QStringLiteral("Session"),
+           stats_.hasSessionCost ? formatUsd(stats_.sessionCost) : QStringLiteral("\u2014"));
+      pair(QStringLiteral("Last turn"),
+           stats_.hasLastTurnCost ? formatUsd(stats_.lastTurnCost) : QStringLiteral("\u2014"));
+      if (stats_.hasInputCost)
+        pair(QStringLiteral("Input cost"), formatUsd(stats_.inputCost));
+      if (stats_.hasOutputCost)
+        pair(QStringLiteral("Output cost"), formatUsd(stats_.outputCost));
       divider();
     }
 
@@ -852,8 +898,9 @@ protected:
         painter.setPen(Qt::NoPen);
         painter.setBrush(shades[qMin(i, 3)]);
         painter.drawEllipse(QRectF(x, y + 8, 6, 6));
-        QString numbers = QStringLiteral("%1 in · %2 out")
-                              .arg(formatTokens(m.input), formatTokens(m.output));
+        const QString prefix = m.estimated ? QStringLiteral("~") : QString();
+        QString numbers = QStringLiteral("%1%2 in · %3%4 out")
+                              .arg(prefix, formatTokens(m.input), prefix, formatTokens(m.output));
         if (m.hasCost) numbers += QStringLiteral("   ") + formatUsd(m.cost);
         const QFont numFont = uiFont(12);
         const int nw = QFontMetrics(numFont).horizontalAdvance(numbers);
@@ -1575,7 +1622,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   // token totals, cost and the context ring on the right.
   statusRow_ = new QWidget(this);
   statusRow_->setObjectName(QStringLiteral("statusRow"));
-  statusRow_->setFixedHeight(40);
+  statusRow_->setFixedHeight(26);
   auto *statusLayout = new QHBoxLayout(statusRow_);
   statusLayout->setContentsMargins(10, 0, 8, 0);
   statusLayout->setSpacing(8);
@@ -2054,8 +2101,8 @@ void Composer::updateStatusRow()
     setColor(sessionStatsLabel_, t.textMuted);
   }
   if (speedPill_) {
-    const double speed = lastStats_.liveSpeed > 0 ? lastStats_.liveSpeed : lastStats_.tokensPerSecond;
-    speedPill_->setVisible(speed > 0 && w >= 380);
+    // tok/s is a live-generation metric: hidden when the turn is idle.
+    speedPill_->setVisible(lastStats_.live && lastStats_.liveSpeed > 0 && w >= 380);
   }
   if (usagePill_) usagePill_->setVisible(true);
 }
@@ -2696,7 +2743,7 @@ void Composer::updateStats(const ComposerStats &stats)
   const qint64 total = qint64(totals.value(QStringLiteral("totalTokens")).toDouble());
   const qint64 input = qint64(totals.value(QStringLiteral("inputTokens")).toDouble());
   const qint64 output = qint64(totals.value(QStringLiteral("outputTokens")).toDouble());
-  const double speed = stats.liveSpeed > 0 ? stats.liveSpeed : stats.tokensPerSecond;
+  const double speed = stats.live ? stats.liveSpeed : 0.0;
   const qint64 usageTotal = (stats.live && stats.liveTokens > 0) ? stats.liveTokens : total;
 
   if (!speedPill_) {
@@ -2731,10 +2778,11 @@ void Composer::updateStats(const ComposerStats &stats)
     });
     layout->insertWidget(0, speedPill_);
   }
-  speedPill_->setVisible(speed > 0);
+  speedPill_->setVisible(stats.live && speed > 0);
   if (speed > 0) {
     auto *pill = static_cast<StatPillButton *>(speedPill_);
-    pill->setText(QStringLiteral("%1 tok/s").arg(speed, 0, 'f', 1));
+    pill->setText((stats.liveSpeedEstimated ? QStringLiteral("~") : QString())
+                  + QString::number(speed, 'f', 1) + QStringLiteral(" tok/s"));
     pill->setLiveDot(stats.live);
   }
 
@@ -2750,16 +2798,30 @@ void Composer::updateStats(const ComposerStats &stats)
       : 0;
   ring->setKnown(knownContext);
   ring->setPercent(percent);
+  ring->setEstimated(stats.contextEstimated);
   usagePill_->setVisible(true);
 
-  if (statusInputLabel_)
-    statusInputLabel_->setText((input > 0 || output > 0)
-                                   ? QStringLiteral("↑ %1").arg(formatTokens(input)) : QString());
-  if (statusOutputLabel_)
-    statusOutputLabel_->setText((input > 0 || output > 0)
-                                    ? QStringLiteral("↓ %1").arg(formatTokens(output)) : QString());
-  if (statusCostLabel_)
-    statusCostLabel_->setText(stats.hasSessionCost ? formatUsd(stats.sessionCost) : QString());
+  const bool showTokens = input > 0 || output > 0 || stats.live;
+  if (statusInputLabel_) {
+    statusInputLabel_->setText(showTokens
+                                   ? QStringLiteral("↑ ")
+                                         + (stats.inputEstimated ? QStringLiteral("~") : QString())
+                                         + formatTokens(input)
+                                   : QString());
+  }
+  if (statusOutputLabel_) {
+    statusOutputLabel_->setText(showTokens
+                                    ? QStringLiteral("↓ ")
+                                          + (stats.outputEstimated ? QStringLiteral("~") : QString())
+                                          + formatTokens(output)
+                                    : QString());
+  }
+  if (statusCostLabel_) {
+    statusCostLabel_->setText(showTokens
+                                  ? (stats.hasSessionCost ? formatUsd(stats.sessionCost)
+                                                          : QStringLiteral("\u2014"))
+                                  : QString());
+  }
 
   const bool showSession = stats.sessionTokens > 0 && stats.sessionTokens != usageTotal;
   if (sessionStatsLabel_) {
@@ -2785,7 +2847,10 @@ void Composer::showUsagePanel()
   auto *layout = new QVBoxLayout(card);
   layout->setContentsMargins(1, 1, 1, 1);
   layout->setSpacing(0);
-  auto *body = new UsagePanelBody(lastStats_, card);
+  auto *body = new UsagePanelBody(lastStats_, [this] {
+    hidePopovers();
+    emit compressRequested();
+  }, card);
   layout->addWidget(body);
   card->setFixedSize(320, body->height() + 2);
   placePopover(card, usagePill_, true);

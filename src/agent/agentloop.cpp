@@ -206,6 +206,15 @@ namespace {
 // dilute the measured decode rate. (The old first-token-to-turn-end
 // window did exactly that — live speeds collapsed toward 0 tok/s while
 // tools ran — and a late-anchored first token could inflate the rate.)
+// The model that actually produced a turn: effort variants ("#high") are
+// CLI selection syntax, not part of the model id shown in usage breakdowns.
+QString usageModelName(QString model)
+{
+  const int variant = model.indexOf(QLatin1Char('#'));
+  if (variant > 0) model = model.left(variant);
+  return model.trimmed();
+}
+
 constexpr qint64 kGenerationGapCapMs = 1000;
 void noteGenerationDelta(qint64 &lastDeltaAt, qint64 &generationMs)
 {
@@ -1730,9 +1739,10 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     turn->usageRound = usage;
     turn->message.usage = mergeUsage(turn->usageBase, usage);
     // Each round reports its own prompt; the last round is the context size.
-    if (const qint64 prompt = promptTokensOf(usage); prompt > 0) {
-      turn->message.extra[QStringLiteral("contextTokens")] = double(prompt);
-    }
+    const qint64 prompt = promptTokensOf(usage);
+    if (prompt > 0) turn->message.extra[QStringLiteral("contextTokens")] = double(prompt);
+    emit liveUsageUpdated(turn->requestId, turn->message.usage, prompt,
+                          turn->message.extra.value(QStringLiteral("model")).toString());
     noteSwarmUsage(turn, usage);
   });
   connect(client, &ChatClient::retrying, this,
@@ -2239,6 +2249,7 @@ void AgentLoop::runLangChainEngine(const std::shared_ptr<Turn> &turn, const Sess
   if (config.provider.isEmpty()) config.provider = QStringLiteral("openai-compatible");
   config.model = settings_->langchainModel.trimmed();
   if (config.model.isEmpty()) config.model = turn->model.model;
+  turn->message.extra[QStringLiteral("model")] = usageModelName(config.model);
   config.apiKey = settings_->langchainApiKey.trimmed();
   config.baseUrl = settings_->langchainBaseUrl.trimmed();
   // "openai" and "openai-compatible" both speak the OpenAI API, so when
@@ -2653,6 +2664,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     config.model = QStringLiteral("opencode/muse-ember-1.1-free");
   else if (config.model == QStringLiteral("subq-savant-1.4-free"))
     config.model = QStringLiteral("opencode/subq-savant-1.4-free");
+  turn->message.extra[QStringLiteral("model")] = usageModelName(config.model);
   if (engine == QStringLiteral("opencode") && !config.model.isEmpty()
       && !settings_->reasoningEffort.isEmpty() && settings_->reasoningEffort != QStringLiteral("auto")) {
     config.model += QLatin1Char('#') + settings_->reasoningEffort;
@@ -2756,6 +2768,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     config.model = QStringLiteral("opencode/muse-ember-1.1-free");
   else if (config.model == QStringLiteral("subq-savant-1.4-free"))
     config.model = QStringLiteral("opencode/subq-savant-1.4-free");
+  turn->message.extra[QStringLiteral("model")] = usageModelName(config.model);
   config.effort = settings_->reasoningEffort;
   // OpenCode selects effort as a model variant: provider/model#variant.
   if (engine == QStringLiteral("opencode") && !config.model.isEmpty()
@@ -2937,6 +2950,8 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     // Last request wins: this is the exact context occupancy for the status
     // meter, while message.usage below stays the cumulative billed total.
     turn->message.extra[QStringLiteral("contextTokens")] = double(promptTokens);
+    emit liveUsageUpdated(turn->requestId, turn->message.usage, promptTokens,
+                          turn->message.extra.value(QStringLiteral("model")).toString());
   });
   connect(agent, &ExternalAgent::usage, this, [this, turn](const QJsonObject &usage) {
     if (turn->finalized) return;
@@ -2944,6 +2959,9 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
     // to SwarmManager so token budgets don't grow quadratically.
     const QJsonObject prev = turn->message.usage;
     turn->message.usage = usage;
+    emit liveUsageUpdated(turn->requestId, usage,
+                          qint64(turn->message.extra.value(QStringLiteral("contextTokens")).toDouble()),
+                          turn->message.extra.value(QStringLiteral("model")).toString());
     const auto numDelta = [&usage, &prev](const char *key) -> double {
       const QString k = QLatin1String(key);
       return qMax(0.0, usage.value(k).toDouble() - prev.value(k).toDouble());
@@ -3254,8 +3272,33 @@ void AgentLoop::launchRegistryTool(const std::shared_ptr<Turn> &turn, int index,
     turn->parallelInFlight = qMax(0, turn->parallelInFlight - 1);
     executeNextTool(turn);
   });
-  watcher->setFuture(QtConcurrent::run([registry, name, input] {
-    return registry.execute(name, input);
+  ToolRegistry workerRegistry = registry;
+  ToolContext ctx = workerRegistry.context();
+  QPointer<AgentLoop> self(this);
+  std::weak_ptr<Turn> weakTurn = turn;
+  const QString requestId = turn->requestId;
+  const QString callId = index < turn->message.toolCalls.size()
+      ? turn->message.toolCalls[index].id : QString();
+  ctx.onOutput = [self, weakTurn, requestId, callId](const QString &chunk) {
+    QMetaObject::invokeMethod(QCoreApplication::instance(),
+        [self, weakTurn, requestId, callId, chunk] {
+          if (!self) return;
+          auto turn = weakTurn.lock();
+          if (!turn || turn->finalized) return;
+          bool running = false;
+          for (const ToolCall &call : turn->message.toolCalls) {
+            if (call.id == callId) {
+              running = call.status == QStringLiteral("running");
+              break;
+            }
+          }
+          if (!running) return;
+          emit self->toolOutput(requestId, callId, chunk);
+        }, Qt::QueuedConnection);
+  };
+  workerRegistry.setContext(ctx);
+  watcher->setFuture(QtConcurrent::run([workerRegistry, name, input] {
+    return workerRegistry.execute(name, input);
   }));
 }
 

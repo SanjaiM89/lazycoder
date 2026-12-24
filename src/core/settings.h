@@ -19,11 +19,13 @@ public:
   void sanitize(); // settings.js update() rules, applied on load
 
   // Appearance
-  // Charcoal black & white is the default theme family; quantum, acid,
-  // anderson, blue and forest themes remain selectable by name.
+  // Two themes only: charcoal-dark (default) and charcoal-light.
   QString theme = QStringLiteral("charcoal-dark");
   int fontSize = 13;
   QString uiDensity = QStringLiteral("comfortable");
+  // Activity timeline grouping: "detailed" (shell/edit stand alone, reads/
+  // searches/thoughts group) or "compact" (everything groups, collapsed).
+  QString timelineDetail = QStringLiteral("detailed");
   bool animations = true;
   QString language = QStringLiteral("en");
 
@@ -63,6 +65,9 @@ public:
   bool sandbox = true;
   QStringList sandboxMasks;
   QJsonObject projectScripts; // Electron projectScripts: root -> [{name, command}]
+  // User-entered price per 1M tokens: model -> {input, output, cache} USD.
+  // Used only when a provider does not report cost; never invented.
+  QJsonObject modelPricing;
   bool subagents = true;
   int subagentDepth = 1; // max delegation depth (0 = subagents cannot delegate; DSH/Kilo default)
   int maxLiveSubagents = 5; // per-tree cap on simultaneously running children (DSH pool)

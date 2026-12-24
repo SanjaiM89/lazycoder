@@ -1,28 +1,43 @@
 #include "ui/thinkingpanel.h"
 
 #include "agent/tools.h"
-#include "ui/icons.h"
 #include "core/diff.h"
+#include "ui/icons.h"
+#include "ui/logoorb.h"
 #include "ui/markdown.h"
+#include "ui/shimmer.h"
+#include "ui/terminalbuffer.h"
 #include "ui/threadview.h"
 #include "ui/widgets.h"
 
+#include <QAbstractTextDocumentLayout>
+#include <QClipboard>
+#include <QCursor>
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QFontMetricsF>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QResizeEvent>
-#include <QTextBlock>
-#include <QTextEdit>
-#include <QPropertyAnimation>
+#include <QScrollBar>
 #include <QSet>
+#include <QShowEvent>
 #include <QSyntaxHighlighter>
+#include <QTextBlock>
+#include <QTextBlockFormat>
+#include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTextDocument>
+#include <QTextEdit>
 #include <QTimer>
 
 #include <algorithm>
@@ -32,9 +47,12 @@ namespace lazycoder {
 
 namespace {
 
-// A row expanded by the reader must not keep the transcript pinned to the
-// bottom: the range change from the growing live panel would otherwise
-// scroll far past the row that was clicked (blank thread).
+QString &timelineDetailStorage()
+{
+  static QString mode = QStringLiteral("detailed");
+  return mode;
+}
+
 void holdThreadScroll(QWidget *from)
 {
   for (QWidget *ancestor = from->parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
@@ -45,130 +63,135 @@ void holdThreadScroll(QWidget *from)
   }
 }
 
-struct ToolMeta {
-  QString icon;
-  QString doing;      // present-tense verb phrase, no target
-  QString did;        // past-tense verb phrase, no target
-  QString doingTarget; // present tense with "{t}" = target, empty = no target in label
-  QString didTarget;   // past tense with "{t}", empty = no target in label
-  QString infinitive;  // base verb for "Failed to ..." (replaces the doing phrase's first word)
-};
-
-// T3 tool presentation (presentation.ts / TimelineWorkEntryRow.logic.ts):
-// icons read->eye, edit->square-pen, command->terminal, code-search->search,
-// web->globe, subagent->bot, other->wrench; labels are one sentence carrying
-// the target ("Read src/lexer.cpp"), with the full detail in the expanded body.
-// Native tool names are aliased to their Electron counterparts
-// (edit_file -> edit, list_directory -> list_files, ...).
-ToolMeta toolMetaFor(const QString &name)
+QString collapsedWhitespace(const QString &value)
 {
-  const auto S = [](const char *text) { return QString::fromLatin1(text); };
-  static const QHash<QString, ToolMeta> meta{
-      {S("list_files"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
-      {S("list_directory"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
-      {S("list"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
-      {S("ls"), {S("eye"), S("Listing files"), S("Listed files"), S("Listing {t}"), S("Listed {t}"), S("list")}},
-      {S("search_files"), {S("search"), S("Searching code"), S("Searched code"), S("Searching for {t}"), S("Searched for {t}"), S("search")}},
-      {S("read_file"), {S("eye"), S("Reading file"), S("Read file"), S("Reading {t}"), S("Read {t}"), S("read")}},
-      {S("read"), {S("eye"), S("Reading file"), S("Read file"), S("Reading {t}"), S("Read {t}"), S("read")}},
-      {S("write_file"), {S("edit"), S("Writing file"), S("Wrote file"), S("Writing {t}"), S("Wrote {t}"), S("write")}},
-      {S("write_to_file"), {S("edit"), S("Writing file"), S("Wrote file"), S("Writing {t}"), S("Wrote {t}"), S("write")}},
-      {S("write"), {S("edit"), S("Writing file"), S("Wrote file"), S("Writing {t}"), S("Wrote {t}"), S("write")}},
-      {S("edit_file"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
-      {S("replace_file_content"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
-      {S("multi_replace_file_content"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
-      {S("edit"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
-      {S("multiedit"), {S("edit"), S("Editing file"), S("Edited file"), S("Editing {t}"), S("Edited {t}"), S("edit")}},
-      {S("patch"), {S("edit"), S("Patching file"), S("Patched file"), S("Patching {t}"), S("Patched {t}"), S("patch")}},
-      {S("apply_patch"), {S("edit"), S("Patching file"), S("Patched file"), S("Patching {t}"), S("Patched {t}"), S("patch")}},
-      {S("glob_files"), {S("search"), S("Searching files"), S("Searched files"), S("Searching for {t}"), S("Searched for {t}"), S("search")}},
-      {S("glob"), {S("search"), S("Searching files"), S("Searched files"), S("Searching for {t}"), S("Searched for {t}"), S("search")}},
-      {S("grep"), {S("search"), S("Searching code"), S("Searched code"), S("Searching for {t}"), S("Searched for {t}"), S("search")}},
-      {S("run_command"), {S("terminal"), S("Running command"), S("Ran command"), {}, {}, S("run")}},
-      {S("shell"), {S("terminal"), S("Running command"), S("Ran command"), {}, {}, S("run")}},
-      {S("bash"), {S("terminal"), S("Running command"), S("Ran command"), {}, {}, S("run")}},
-      {S("background_process"), {S("terminal"), S("Managing process"), S("Managed process"), S("Managing {t}"), S("Managed {t}"), S("run")}},
-      {S("webfetch"), {S("globe"), S("Fetching page"), S("Fetched page"), S("Fetching {t}"), S("Fetched {t}"), S("fetch")}},
-      {S("web_fetch"), {S("globe"), S("Fetching page"), S("Fetched page"), S("Fetching {t}"), S("Fetched {t}"), S("fetch")}},
-      {S("web_search"), {S("globe"), S("Searching the web"), S("Searched the web"), S("Searching the web for {t}"), S("Searched the web for {t}"), S("search")}},
-      {S("websearch"), {S("globe"), S("Searching the web"), S("Searched the web"), S("Searching the web for {t}"), S("Searched the web for {t}"), S("search")}},
-      {S("task"), {S("bot"), S("Running subagent"), S("Ran subagent"), S("Subagent: {t}"), S("Subagent: {t}"), S("run")}},
-      {S("subagent"), {S("bot"), S("Running subagent"), S("Ran subagent"), S("Subagent: {t}"), S("Subagent: {t}"), S("run")}},
-      {S("spawn_agent"), {S("bot"), S("Spawning subagent"), S("Spawned subagent"), S("Subagent: {t}"), S("Subagent: {t}"), S("run")}},
-      {S("wait_agents"), {S("bot"), S("Waiting on subagents"), S("Waited on subagents"), {}, {}, S("wait")}},
-      {S("list_agents"), {S("bot"), S("Listing subagents"), S("Listed subagents"), {}, {}, S("list")}},
-      {S("cancel_agent"), {S("bot"), S("Stopping subagent"), S("Stopped subagent"), S("Stopping {t}"), S("Stopped {t}"), S("cancel")}},
-      {S("swarm_board"), {S("list"), S("Updating swarm board"), S("Updated swarm board"), {}, {}, S("update")}},
-      {S("message_agent"), {S("message"), S("Messaging worker"), S("Messaged worker"), S("Messaging {t}"), S("Messaged {t}"), S("send")}},
-      {S("review_agent"), {S("bot"), S("Reviewing worker"), S("Reviewed worker"), S("Reviewing {t}"), S("Reviewed {t}"), S("review")}},
-      {S("todo_write"), {S("list"), S("Updating tasks"), S("Updated tasks"), {}, {}, S("update")}},
-      {S("todowrite"), {S("list"), S("Updating tasks"), S("Updated tasks"), {}, {}, S("update")}},
-      {S("question"), {S("message"), S("Asking question"), S("Asked question"), {}, {}, S("ask")}},
-      {S("AskUserQuestion"), {S("message"), S("Asking question"), S("Asked question"), {}, {}, S("ask")}},
-      {S("exit_plan"), {S("target"), S("Proposing plan"), S("Proposed plan"), {}, {}, S("plan")}},
-      {S("skill"), {S("zap"), S("Loading skill"), S("Loaded skill"), S("Loading {t}"), S("Loaded {t}"), S("load")}},
-      {S("memory_recall"), {S("brain"), S("Recalling memory"), S("Recalled memory"), S("Recalling {t}"), S("Recalled {t}"), S("recall")}},
-      {S("memory_save"), {S("brain"), S("Saving memory"), S("Saved memory"), S("Saving {t}"), S("Saved {t}"), S("save")}},
-      {S("schedule_wakeup"), {S("clock"), S("Scheduling wakeup"), S("Scheduled wakeup"), {}, {}, S("schedule")}},
-      {S("cancel_wakeup"), {S("clock"), S("Cancelling wakeup"), S("Cancelled wakeup"), {}, {}, S("cancel")}},
-      {S("get_goal"), {S("target"), S("Checking goal"), S("Checked goal"), {}, {}, S("check")}},
-      {S("set_goal"), {S("target"), S("Setting goal"), S("Set goal"), {}, {}, S("set")}},
-      {S("create_goal"), {S("target"), S("Setting goal"), S("Set goal"), {}, {}, S("set")}},
-      {S("update_goal"), {S("target"), S("Updating goal"), S("Updated goal"), {}, {}, S("update")}},
-      {S("goal_complete"), {S("target"), S("Completing goal"), S("Completed goal"), {}, {}, S("complete")}},
-      {S("preview_open"), {S("monitor"), S("Opening browser tab"), S("Opened browser tab"), S("Opening {t}"), S("Opened {t}"), S("open")}},
-      {S("preview_list"), {S("monitor"), S("Listing browser tabs"), S("Listed browser tabs"), {}, {}, S("list")}},
-      {S("preview_navigate"), {S("globe"), S("Navigating browser"), S("Navigated browser"), S("Navigating to {t}"), S("Navigated to {t}"), S("navigate")}},
-      {S("preview_snapshot"), {S("search"), S("Inspecting page"), S("Inspected page"), S("Inspecting {t}"), S("Inspected {t}"), S("inspect")}},
-      {S("preview_act"), {S("command"), S("Acting on page"), S("Acted on page"), {}, {}, S("act")}},
-      {S("preview_evaluate"), {S("terminal"), S("Evaluating in browser"), S("Evaluated in browser"), {}, {}, S("evaluate")}},
-      {S("preview_close"), {S("monitor"), S("Closing browser tab"), S("Closed browser tab"), S("Closing {t}"), S("Closed {t}"), S("close")}},
-  };
-  const auto it = meta.constFind(name);
-  if (it != meta.constEnd()) return it.value();
-  if (name.startsWith(S("docker_"))) {
-    return {S("docker"), S("Docker"), S("Docker"), S("{t}"), S("{t}"), S("use")};
+  return QString(value).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
+}
+
+QString firstPresent(const QJsonObject &input, const std::initializer_list<const char *> &keys)
+{
+  for (const char *key : keys) {
+    const QString value = input.value(QLatin1String(key)).toString();
+    if (!value.trimmed().isEmpty()) return collapsedWhitespace(value);
   }
-  return {S("wrench"), name.isEmpty() ? S("Using tool") : name,
-          name.isEmpty() ? S("Tool") : name + S(" finished"), {}, {}, {}};
+  return {};
+}
+
+QString localeString(const char *text) { return QString::fromLatin1(text); }
+
+const QSet<QString> &readToolNames()
+{
+  static const QSet<QString> names{QStringLiteral("read_file"), QStringLiteral("read"),
+                                    QStringLiteral("list_files"), QStringLiteral("list_directory"),
+                                    QStringLiteral("list"), QStringLiteral("ls")};
+  return names;
 }
 
 const QSet<QString> &editToolNames()
 {
   static const QSet<QString> names{QStringLiteral("write_file"), QStringLiteral("write"),
-                                   QStringLiteral("edit_file"), QStringLiteral("edit"),
-                                   QStringLiteral("multiedit"), QStringLiteral("patch"),
-                                   QStringLiteral("apply_patch")};
+                                    QStringLiteral("write_to_file"), QStringLiteral("edit_file"),
+                                    QStringLiteral("edit"), QStringLiteral("multiedit"),
+                                    QStringLiteral("patch"), QStringLiteral("apply_patch"),
+                                    QStringLiteral("replace_file_content"),
+                                    QStringLiteral("multi_replace_file_content")};
   return names;
 }
 
 const QSet<QString> &shellToolNames()
 {
   static const QSet<QString> names{QStringLiteral("run_command"), QStringLiteral("shell"),
-                                   QStringLiteral("bash")};
+                                    QStringLiteral("bash")};
   return names;
 }
 
-ToolMeta toolMeta(const ToolCall &call)
+bool isReadFileTool(const QString &name)
 {
-  return toolMetaFor(call.name);
+  return name == QStringLiteral("read_file") || name == QStringLiteral("read");
 }
 
-QString toolArgument(const ToolCall &call)
+bool isSearchTool(const QString &name)
 {
-  if (call.name.startsWith(QStringLiteral("docker_"))) {
-    const QString action = call.input.value(QStringLiteral("action")).toString();
-    const QString id = call.input.value(QStringLiteral("id")).toString();
-    return action.isEmpty() ? id : action + QLatin1Char(' ') + id;
+  return name == QStringLiteral("grep") || name == QStringLiteral("search_files")
+      || name == QStringLiteral("glob_files") || name == QStringLiteral("glob")
+      || name == QStringLiteral("web_search") || name == QStringLiteral("websearch")
+      || name == QStringLiteral("webfetch") || name == QStringLiteral("web_fetch");
+}
+
+bool isEditToolName(const QString &name) { return editToolNames().contains(name); }
+bool isShellToolName(const QString &name) { return shellToolNames().contains(name); }
+
+bool isGroupableDetailed(const QString &name)
+{
+  if (isShellToolName(name) || isEditToolName(name)) return false;
+  return readToolNames().contains(name) || isSearchTool(name);
+}
+
+bool isToolRunning(const ToolCall &call)
+{
+  return call.status == QStringLiteral("running");
+}
+
+bool isTimedOut(const ToolCall &call)
+{
+  return call.extra.value(QStringLiteral("timedOut")).toBool(false)
+      || call.output.contains(QStringLiteral("Command timed out after"))
+      || call.output.contains(QStringLiteral("timed out after"));
+}
+
+int exitCodeOf(const ToolCall &call, bool *hasCode)
+{
+  if (call.extra.contains(QStringLiteral("exitCode"))) {
+    const QJsonValue value = call.extra.value(QStringLiteral("exitCode"));
+    if (value.isDouble()) {
+      if (hasCode) *hasCode = true;
+      return value.toInt();
+    }
   }
-  return toolArgumentText(call.input);
+  static const QRegularExpression exitRe(QStringLiteral("\\[exit\\s+([^\\]]+)\\]"));
+  auto exitMatch = exitRe.globalMatch(call.output);
+  QRegularExpressionMatch last;
+  while (exitMatch.hasNext()) last = exitMatch.next();
+  if (last.hasMatch()) {
+    bool ok = false;
+    const int code = last.captured(1).trimmed().toInt(&ok);
+    if (ok) {
+      if (hasCode) *hasCode = true;
+      return code;
+    }
+    if (hasCode) *hasCode = true;
+    return -1;
+  }
+  if (hasCode) *hasCode = false;
+  return 0;
 }
 
-// Terminal prompt lines for a command call: optional `cd` line plus the
-// `$ command` line. Empty when the call is not a shell tool.
-QString commandPromptText(const ToolCall &call)
+QString formatDurationShort(qint64 milliseconds)
 {
-  if (!shellToolNames().contains(call.name)) return {};
+  const qint64 total = (qMax<qint64>(0, milliseconds) + 500) / 1000;
+  if (total >= 60) {
+    const qint64 minutes = total / 60;
+    const qint64 seconds = total % 60;
+    return QStringLiteral("%1m %2s").arg(minutes).arg(seconds);
+  }
+  return QStringLiteral("%1s").arg(total);
+}
+
+QString plural(int count, const QString &one, const QString &many)
+{
+  return QStringLiteral("%1 %2").arg(count).arg(count == 1 ? one : many);
+}
+
+QString stripExitTrailer(const QString &output)
+{
+  QString text = output;
+  static const QRegularExpression re(QStringLiteral("\\n?\\[exit\\s+[^\\]]*\\]\\s*$"));
+  text.remove(re);
+  return text;
+}
+
+QString shellCommandDisplay(const ToolCall &call)
+{
   const QString command = call.input.value(QStringLiteral("command")).toString().trimmed();
   if (command.isEmpty()) return {};
   QString cwd = call.input.value(QStringLiteral("workdir")).toString().trimmed();
@@ -179,11 +202,21 @@ QString commandPromptText(const ToolCall &call)
   return text;
 }
 
-QString toolBodyText(const ToolCall &call)
+QString toolBodyText(const ToolCall &call, bool *diffOut)
 {
+  if (diffOut) *diffOut = false;
   QString path = call.input.value(QStringLiteral("path")).toString();
   if (path.isEmpty()) path = call.input.value(QStringLiteral("filePath")).toString();
   if (path.isEmpty()) path = call.input.value(QStringLiteral("file_path")).toString();
+  const QJsonObject diff = call.extra.value(QStringLiteral("diff")).toObject();
+  const QString before = diff.value(QStringLiteral("before")).toString();
+  const QString after = diff.value(QStringLiteral("after")).toString();
+  if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) {
+    QStringList lines = unifiedDiff(before, after, 2);
+    if (lines.size() > 400) lines = lines.mid(0, 400) + QStringList{QStringLiteral("…")};
+    if (diffOut) *diffOut = true;
+    return lines.join(QLatin1Char('\n'));
+  }
   if (call.name == QStringLiteral("edit_file") || call.name == QStringLiteral("edit")
       || call.name == QStringLiteral("replace_file_content")) {
     const QString oldText = call.input.value(QStringLiteral("old_string")).toString(
@@ -197,6 +230,7 @@ QString toolBodyText(const ToolCall &call)
       lines << QStringLiteral("@@ %1 @@").arg(path);
       for (const QString &line : oldText.split(QLatin1Char('\n'))) lines << QLatin1Char('-') + line;
       for (const QString &line : newText.split(QLatin1Char('\n'))) lines << QLatin1Char('+') + line;
+      if (diffOut) *diffOut = true;
       return lines.join(QLatin1Char('\n'));
     }
   }
@@ -208,32 +242,512 @@ QString toolBodyText(const ToolCall &call)
       lines << QStringLiteral("@@ %1 @@").arg(path);
       for (const QString &line : content.split(QLatin1Char('\n'))) lines << QLatin1Char('+') + line;
       if (lines.size() > 400) lines = lines.mid(0, 400) + QStringList{QStringLiteral("…")};
+      if (diffOut) *diffOut = true;
       return lines.join(QLatin1Char('\n'));
     }
-  }
-  if (shellToolNames().contains(call.name)) {
-    // The command itself is rendered as the terminal panel's prompt line;
-    // the body carries output only.
-    return call.output;
   }
   if (call.name == QStringLiteral("AskUserQuestion") || call.name == QStringLiteral("question")) {
     return formatUserQuestions(call.input, call.output);
   }
   if (!call.output.isEmpty()) return call.output;
-  return QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Indented));
+  if (!call.input.isEmpty()) return QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Indented));
+  return {};
 }
 
+QPair<int, int> editStatsForCall(const ToolCall &call)
+{
+  const QJsonObject diff = call.extra.value(QStringLiteral("diff")).toObject();
+  const QString before = diff.value(QStringLiteral("before")).toString();
+  const QString after = diff.value(QStringLiteral("after")).toString();
+  if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) return diffStats(before, after);
+  const QString oldText = call.input.value(QStringLiteral("old_string")).toString(
+      call.input.value(QStringLiteral("oldString")).toString(
+          call.input.value(QStringLiteral("oldText")).toString()));
+  const QString newText = call.input.value(QStringLiteral("new_string")).toString(
+      call.input.value(QStringLiteral("newString")).toString(
+          call.input.value(QStringLiteral("newText")).toString()));
+  if (!oldText.isEmpty() || !newText.isEmpty()) {
+    const int add = newText.isEmpty() ? 0 : int(newText.count(QLatin1Char('\n'))) + 1;
+    const int del = oldText.isEmpty() ? 0 : int(oldText.count(QLatin1Char('\n'))) + 1;
+    return {add, del};
+  }
+  return {0, 0};
+}
+
+QString diffPathOfCall(const ToolCall &call)
+{
+  return firstPresent(call.input, {"path", "filePath", "file_path", "file"});
+}
+
+int matchCountOf(const ToolCall &call)
+{
+  if (call.output.isEmpty() || isToolRunning(call)) return -1;
+  if (call.output.startsWith(QStringLiteral("No matches"))) return 0;
+  int count = 0;
+  const QStringList lines = call.output.split(QLatin1Char('\n'));
+  for (const QString &line : lines) {
+    if (line.trimmed().isEmpty()) continue;
+    if (line.startsWith(QStringLiteral("…[")) || line.startsWith(QStringLiteral("[diagnostics"))) continue;
+    if (line.contains(QStringLiteral("chars. Full output saved"))) continue;
+    ++count;
+  }
+  return count;
+}
+
+QString toolSubtitleFor(const ToolCall &call)
+{
+  if (isShellToolName(call.name)) {
+    return collapsedWhitespace(call.input.value(QStringLiteral("command")).toString());
+  }
+  if (isReadFileTool(call.name)) {
+    return diffPathOfCall(call);
+  }
+  if (call.name == QStringLiteral("write_file") || call.name == QStringLiteral("write")
+      || call.name == QStringLiteral("write_to_file")) {
+    return diffPathOfCall(call);
+  }
+  if (call.name == QStringLiteral("patch") || call.name == QStringLiteral("apply_patch")) {
+    return diffPathOfCall(call);
+  }
+  if (isEditToolName(call.name)) {
+    const QString path = diffPathOfCall(call);
+    const QPair<int, int> stats = editStatsForCall(call);
+    if (path.isEmpty()) return QStringLiteral("+%1 -%2").arg(stats.first).arg(stats.second);
+    return QStringLiteral("%1, +%2 -%3").arg(path).arg(stats.first).arg(stats.second);
+  }
+  if (call.name == QStringLiteral("list_files") || call.name == QStringLiteral("list_directory")
+      || call.name == QStringLiteral("list") || call.name == QStringLiteral("ls")) {
+    const QString path = diffPathOfCall(call);
+    return path.isEmpty() ? QStringLiteral(".") : path;
+  }
+  if (call.name == QStringLiteral("glob_files") || call.name == QStringLiteral("glob")) {
+    return firstPresent(call.input, {"pattern"});
+  }
+  if (call.name == QStringLiteral("grep") || call.name == QStringLiteral("search_files")) {
+    const QString pattern = firstPresent(call.input, {"pattern", "query"});
+    const int count = matchCountOf(call);
+    if (count < 0) return pattern;
+    return pattern + QStringLiteral(" · ") + plural(count, QStringLiteral("match"), QStringLiteral("matches"));
+  }
+  if (call.name == QStringLiteral("webfetch") || call.name == QStringLiteral("web_fetch")) {
+    return firstPresent(call.input, {"url"});
+  }
+  if (call.name == QStringLiteral("web_search") || call.name == QStringLiteral("websearch")) {
+    return firstPresent(call.input, {"query"});
+  }
+  QString arg = toolArgumentText(call.input);
+  if (!arg.isEmpty()) return arg;
+  const QString path = diffPathOfCall(call);
+  return path;
+}
+
+} // namespace
+
+void setTimelineDetailMode(const QString &mode)
+{
+  timelineDetailStorage() = mode == QStringLiteral("compact") ? QStringLiteral("compact")
+                                                               : QStringLiteral("detailed");
+}
+
+QString timelineDetailMode()
+{
+  return timelineDetailStorage();
+}
+
+bool toolCallFailed(const ToolCall &call)
+{
+  if (call.status == QStringLiteral("running")) return false;
+  if (call.status == QStringLiteral("failed")) return true;
+  if (call.status == QStringLiteral("done")) return false;
+  static const QRegularExpression failedText(QStringLiteral("\"error\"|Error:|failed"),
+                                             QRegularExpression::CaseInsensitiveOption);
+  return failedText.match(call.output).hasMatch();
+}
+
+QString toolArgumentText(const QJsonObject &input)
+{
+  for (const char *key : {"url", "query", "path", "filePath", "file_path", "file", "command",
+                          "pattern", "label", "description", "role", "objective", "tabId", "title"}) {
+    const QString value = input.value(QLatin1String(key)).toString();
+    if (!value.isEmpty()) return collapsedWhitespace(value).left(200);
+  }
+  return {};
+}
+
+QString toolTargetPath(const ToolCall &call)
+{
+  if (!readToolNames().contains(call.name) && !isEditToolName(call.name)) return {};
+  return diffPathOfCall(call);
+}
+
+QString toolRowTitle(const QString &name)
+{
+  if (isShellToolName(name)) return QStringLiteral("Shell");
+  if (name == QStringLiteral("read_file") || name == QStringLiteral("read")) return QStringLiteral("Read");
+  if (name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")
+      || name == QStringLiteral("list") || name == QStringLiteral("ls")) return QStringLiteral("List");
+  if (name == QStringLiteral("glob_files") || name == QStringLiteral("glob")) return QStringLiteral("Glob");
+  if (name == QStringLiteral("grep") || name == QStringLiteral("search_files")) return QStringLiteral("Grep");
+  if (name == QStringLiteral("edit_file") || name == QStringLiteral("edit")
+      || name == QStringLiteral("replace_file_content")
+      || name == QStringLiteral("multi_replace_file_content")) return QStringLiteral("Edit");
+  if (name == QStringLiteral("write_file") || name == QStringLiteral("write")
+      || name == QStringLiteral("write_to_file")) return QStringLiteral("Write");
+  if (name == QStringLiteral("patch") || name == QStringLiteral("apply_patch")) return QStringLiteral("Patch");
+  if (name == QStringLiteral("task")) return QStringLiteral("Task");
+  if (name == QStringLiteral("webfetch") || name == QStringLiteral("web_fetch")) return QStringLiteral("Webfetch");
+  if (name == QStringLiteral("web_search") || name == QStringLiteral("websearch")) return QStringLiteral("Web Search");
+  return name.isEmpty() ? QStringLiteral("Tool") : name;
+}
+
+QString toolRowSubtitle(const ToolCall &call)
+{
+  return toolSubtitleFor(call);
+}
+
+QString toolRowTag(const ToolCall &call, bool turnEnded, bool *danger)
+{
+  if (danger) *danger = false;
+  if (call.status == QStringLiteral("running") && turnEnded) {
+    return QStringLiteral("Stopped");
+  }
+  if (call.status == QStringLiteral("stopped") || call.output.trimmed() == QStringLiteral("Cancelled")) {
+    if (!isTimedOut(call)) return QStringLiteral("Stopped");
+  }
+  if (isTimedOut(call)) {
+    if (danger) *danger = true;
+    return QStringLiteral("Timed out");
+  }
+  bool hasCode = false;
+  const int code = exitCodeOf(call, &hasCode);
+  if (hasCode && code != 0) {
+    if (danger) *danger = true;
+    return QStringLiteral("Exit %1").arg(code);
+  }
+  return {};
+}
+
+QString reasoningHeading(const QString &src)
+{
+  static const QRegularExpression re(QStringLiteral(
+      "(?m)^[ \\t]*(?:#{1,6}[ \\t]+(.+?)[ \\t#]*|\\*\\*([^*\\n]+)\\*\\*)[ \\t]*\\r?$"));
+  QString last;
+  for (auto it = re.globalMatch(src); it.hasNext();) {
+    const auto m = it.next();
+    last = m.captured(1).isEmpty() ? m.captured(2) : m.captured(1);
+  }
+  return last.trimmed();
+}
+
+QString toolCardLabel(const QString &name)
+{
+  return toolRowTitle(name);
+}
+
+QString toolKindIcon(const QString &name)
+{
+  if (readToolNames().contains(name)) return QStringLiteral("eye");
+  if (editToolNames().contains(name)) return QStringLiteral("edit");
+  if (isShellToolName(name)) return QStringLiteral("terminal");
+  if (isSearchTool(name)) return QStringLiteral("search");
+  return QStringLiteral("wrench");
+}
+
+QString toolWorkLabel(const ToolCall &call)
+{
+  const QString title = toolRowTitle(call.name);
+  const QString subtitle = toolRowSubtitle(call);
+  return subtitle.isEmpty() ? title : title + QLatin1Char(' ') + subtitle;
+}
+
+QString thoughtPreviewLine(const QString &markdown)
+{
+  QString text = markdown.left(8192);
+  static const QRegularExpression headingRe(QStringLiteral("^\\s*\\*\\*([^\\*\\r\\n]+)\\*\\*[ \\t]*(?:\\r?\\n|$)"));
+  const QRegularExpressionMatch headingMatch = headingRe.match(text);
+  const bool headingOnly = headingMatch.hasMatch();
+  if (headingOnly) text = headingMatch.captured(1);
+  text = text.replace(QRegularExpression(QStringLiteral("!?\\[([^\\]]*)\\]\\([^)]*\\)")), QStringLiteral("\\1"));
+  text = text.replace(QRegularExpression(QStringLiteral("(?m)^[ \\t]*(?:#{1,6}|[-*+]|\\d+\\.)[ \\t]+")), QString());
+  static const QRegularExpression boldRe(QStringLiteral("\\*\\*([^*\\n]+)\\*\\*"));
+  text = text.replace(boldRe, QStringLiteral("\\1"));
+  static const QRegularExpression italicRe(QStringLiteral("(^|[^\\w*])\\*([^\\s*][^*\\n]*[^\\s*])\\*(?![\\w*])"));
+  text = text.replace(italicRe, QStringLiteral("\\1\\2"));
+  text = text.replace(QRegularExpression(QStringLiteral("`+|~~")), QString());
+  text = collapsedWhitespace(text);
+  if (headingOnly) return text.left(2048);
+  static const QRegularExpression sentenceEnd(QStringLiteral("[.?!][\"'\u201D\u2019)]?(?=\\s)|[\u3002\uFF01\uFF1F][\"'\u201D\u2019)\uFF09\u300D\u300F]?"));
+  const QRegularExpressionMatch end = sentenceEnd.match(text);
+  if (end.hasMatch()) text = text.left(end.capturedEnd());
+  return text.left(2048);
+}
+
+QString toolGroupSummary(const QVector<ToolCall> &tools, bool *hasFailure)
+{
+  if (hasFailure) *hasFailure = false;
+  if (tools.isEmpty()) return {};
+  int reads = 0, searches = 0, edits = 0, shells = 0, others = 0;
+  for (const ToolCall &call : tools) {
+    if (hasFailure && toolCallFailed(call)) *hasFailure = true;
+    if (readToolNames().contains(call.name)) ++reads;
+    else if (isSearchTool(call.name)) ++searches;
+    else if (isEditToolName(call.name)) ++edits;
+    else if (isShellToolName(call.name)) ++shells;
+    else ++others;
+  }
+  QStringList parts;
+  if (reads) parts << plural(reads, QStringLiteral("read"), QStringLiteral("reads"));
+  if (searches) parts << plural(searches, QStringLiteral("search"), QStringLiteral("searches"));
+  if (edits) parts << plural(edits, QStringLiteral("edit"), QStringLiteral("edits"));
+  if (shells) parts << plural(shells, QStringLiteral("shell"), QStringLiteral("shells"));
+  if (others) parts << plural(others, QStringLiteral("tool"), QStringLiteral("tools"));
+  return parts.join(QStringLiteral(" · "));
+}
+
+QString toolGroupSummaryIcon(const QVector<ToolCall> &tools)
+{
+  if (tools.isEmpty()) return QStringLiteral("wrench");
+  return toolKindIcon(tools.first().name);
+}
+
+// ---------------------------------------------------------------- RowHead
+// ---- helpers / row widgets
+
+class RowHead : public QWidget {
+public:
+  explicit RowHead(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setFixedHeight(28);
+    setAttribute(Qt::WA_Hover);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setProperty("hoverWash", true);
+    repaintOnThemeChange(this);
+    chevTimer_.setInterval(16);
+    connect(&chevTimer_, &QTimer::timeout, this, [this] {
+      const qreal t = chevElapsed_.elapsed() / 160.0;
+      const qreal clamped = qBound<qreal>(0.0, t, 1.0);
+      const qreal ease = 1.0 - std::pow(1.0 - clamped, 3.0);
+      chevAngle_ = chevFrom_ + (chevTo_ - chevFrom_) * ease;
+      if (clamped >= 1.0) {
+        chevAngle_ = chevTo_;
+        chevTimer_.stop();
+      }
+      update();
+    });
+    connect(&shimmerClock(), &ShimmerClock::tick, this, [this] {
+      if (shimmer_) update();
+    });
+  }
+
+  std::function<void()> onClick;
+  std::function<void()> onDoubleClick;
+
+  void setOpen(bool open)
+  {
+    if (open_ == open) return;
+    open_ = open;
+    const qreal target = open ? 90.0 : 0.0;
+    if (!uiAnimationsEnabled() || !isVisible()) {
+      chevTimer_.stop();
+      chevAngle_ = target;
+      update();
+      return;
+    }
+    chevFrom_ = chevAngle_;
+    chevTo_ = target;
+    chevElapsed_.restart();
+    chevTimer_.start();
+  }
+  bool isOpen() const { return open_; }
+
+  void setChevronVisible(bool visible)
+  {
+    if (chevronVisible_ == visible) return;
+    chevronVisible_ = visible;
+    update();
+  }
+  void setChevronHoverOnly(bool hoverOnly) { chevronHoverOnly_ = hoverOnly; update(); }
+
+  void setShimmer(bool shimmer)
+  {
+    if (shimmer_ == shimmer) return;
+    shimmer_ = shimmer;
+    shimmerClock().setActive(this, shimmer_ && isVisible());
+    update();
+  }
+  bool isShimmering() const { return shimmer_; }
+
+  int chevronReserve() const { return chevronVisible_ ? 20 : 0; }
+
+protected:
+  virtual void paintHead(QPainter &p) = 0;
+
+  bool event(QEvent *e) override
+  {
+    if (e->type() == QEvent::HoverEnter || e->type() == QEvent::HoverMove) {
+      hovered_ = true;
+      update();
+    } else if (e->type() == QEvent::HoverLeave) {
+      hovered_ = false;
+      update();
+    }
+    return QWidget::event(e);
+  }
+
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (hovered_) p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05));
+    paintHead(p);
+    const bool showChevron = chevronVisible_ && (!chevronHoverOnly_ || open_ || hovered_ || underMouse());
+    if (showChevron) {
+      const QColor color = theme().textMuted;
+      p.save();
+      p.translate(width() - 10.0, height() / 2.0);
+      p.rotate(chevAngle_);
+      paintIcon(p, QStringLiteral("chevron-right"), QRectF(-6, -6, 12, 12), color, 1.9);
+      p.restore();
+    }
+  }
+
+  void setOpenAngleImmediate(bool open)
+  {
+    open_ = open;
+    chevAngle_ = open ? 90.0 : 0.0;
+  }
+
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton) {
+      if (onClick) onClick();
+      event->accept();
+      return;
+    }
+    QWidget::mousePressEvent(event);
+  }
+
+  void mouseDoubleClickEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onDoubleClick) {
+      onDoubleClick();
+      event->accept();
+      return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+  }
+
+  void enterEvent(QEnterEvent *event) override
+  {
+    QWidget::enterEvent(event);
+    hovered_ = true;
+    update();
+  }
+  void leaveEvent(QEvent *event) override
+  {
+    QWidget::leaveEvent(event);
+    hovered_ = false;
+    update();
+  }
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    shimmerClock().setActive(this, shimmer_ && isVisible());
+    update();
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    chevTimer_.stop();
+    shimmerClock().setActive(this, false);
+    QWidget::hideEvent(event);
+  }
+
+  bool chevronVisible_ = false;
+  bool chevronHoverOnly_ = false;
+  bool hovered_ = false;
+  bool open_ = false;
+  bool shimmer_ = false;
+  qreal chevAngle_ = 0.0;
+  qreal chevFrom_ = 0.0;
+  qreal chevTo_ = 0.0;
+  QTimer chevTimer_;
+  QElapsedTimer chevElapsed_;
+};
+
+// ---------------------------------------------------------------- CopyChip
+class CopyChip : public QAbstractButton {
+public:
+  explicit CopyChip(const QString &text, QWidget *parent = nullptr)
+      : QAbstractButton(parent), label_(text)
+  {
+    setText(text);
+    setToolTip(text == QStringLiteral("Copy") ? QStringLiteral("Copy command") : text);
+    setCursor(Qt::PointingHandCursor);
+    setFixedHeight(20);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+    revertTimer_.setSingleShot(true);
+    revertTimer_.setInterval(1500);
+    connect(&revertTimer_, &QTimer::timeout, this, [this] {
+      label_ = QStringLiteral("Copy");
+      setText(label_);
+      updateGeometry();
+      update();
+    });
+    connect(this, &QAbstractButton::clicked, this, [this] {
+      label_ = QStringLiteral("Copied");
+      setText(label_);
+      updateGeometry();
+      update();
+      revertTimer_.start();
+    });
+  }
+  QSize sizeHint() const override
+  {
+    const QFontMetricsF fm(uiFont(11, QFont::Medium));
+    const qreal widest = qMax(fm.horizontalAdvance(label_),
+                              qMax(fm.horizontalAdvance(QStringLiteral("Copy")),
+                                   fm.horizontalAdvance(QStringLiteral("Copied"))));
+    return QSize(int(std::ceil(widest)) + 14, 20);
+  }
+  void setLabel(const QString &text) { label_ = text; setText(text); updateGeometry(); update(); }
+  QString label() const { return label_; }
+
+protected:
+  void hideEvent(QHideEvent *event) override
+  {
+    if (revertTimer_.isActive()) {
+      revertTimer_.stop();
+      label_ = QStringLiteral("Copy");
+      setText(label_);
+      updateGeometry();
+      update();
+    }
+    QAbstractButton::hideEvent(event);
+  }
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    p.setPen(QPen(t.borderTertiary, 1));
+    p.setBrush(underMouse() ? t.bgHover : t.bgElevated);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+    p.setFont(uiFont(11, QFont::Medium));
+    p.setPen(t.textSecondary);
+    p.drawText(rect(), Qt::AlignCenter, label_);
+  }
+
+private:
+  QString label_;
+  QTimer revertTimer_;
+};
+
+// ---------------------------------------------------------------- CodeBody
 class DiffHighlighter : public QSyntaxHighlighter {
 public:
   explicit DiffHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {}
-
-  // Only actual diffs get +/- colouring. Plain command output must stay
-  // uncoloured - `ls -la` lines start with '-' and rendered as deletions.
-  void setDiffMode(bool on)
-  {
-    diffMode_ = on;
-    rehighlight();
-  }
+  void setDiffMode(bool on) { diffMode_ = on; rehighlight(); }
 
 protected:
   void highlightBlock(const QString &text) override
@@ -254,8 +768,6 @@ protected:
       format.setBackground(t.alpha(t.danger, 0.10));
     } else if (text.startsWith(QStringLiteral("@@"))) {
       format.setForeground(t.info);
-    } else if (text.startsWith(QLatin1Char('$'))) {
-      format.setForeground(t.warning);
     } else {
       format.setForeground(t.textSecondary);
     }
@@ -266,877 +778,87 @@ private:
   bool diffMode_ = true;
 };
 
-// ZCode WorkLogRow + QueuedSummaryContent + ToolCallProgressIndicator:
-// - 60fps ZCode `gradient-flow` sweep across running labels (4s cycle).
-// - Rolling text swap (300ms ease-out): old label slides up & fades while new
-//   label slides in from below whenever the label changes.
-// - Indeterminate 2px progress bar (1.2s ease-in-out) along the bottom edge
-//   while the tool call (read, write, edit, command, search) is running.
-// - Smooth 200ms chevron rotation (0 -> 90deg) and opacity fade on hover.
-class WorkLogHeadWidget : public QWidget {
+int plainTextContentHeight(const QPlainTextEdit *edit)
+{
+  const QFontMetricsF metrics(edit->font());
+  const qreal lineH = qMax<qreal>(20.0, metrics.lineSpacing());
+  const int width = qMax(1, edit->viewport()->width());
+  int visualLines = 0;
+  for (QTextBlock block = edit->document()->begin(); block.isValid(); block = block.next()) {
+    const qreal blockW = metrics.horizontalAdvance(block.text());
+    visualLines += qMax(1, int(std::ceil(blockW / width)));
+  }
+  return int(std::ceil(visualLines * lineH));
+}
+
+class CodeBodyView : public QPlainTextEdit {
 public:
-  explicit WorkLogHeadWidget(QWidget *parent = nullptr) : QWidget(parent)
+  explicit CodeBodyView(QWidget *parent = nullptr) : QPlainTextEdit(parent)
   {
-    setFixedHeight(28);
-    setFocusPolicy(Qt::StrongFocus);
-    setAttribute(Qt::WA_Hover);
-    repaintOnThemeChange(this);
+    setReadOnly(true);
+    setFrameShape(QFrame::NoFrame);
+    setFont(codeFont(13));
+    setWordWrapMode(QTextOption::WrapAnywhere);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+    setTextInteractionFlags(Qt::TextSelectableByMouse);
+    viewport()->setAutoFillBackground(false);
+    document()->setDocumentMargin(0);
+    highlighter_ = new DiffHighlighter(document());
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+      QPalette pal = palette();
+      pal.setColor(QPalette::Base, Qt::transparent);
+      pal.setColor(QPalette::Text, theme().textSecondary);
+      setPalette(pal);
+      if (highlighter_) highlighter_->rehighlight();
+      updateHeight();
+    });
+    QPalette pal = palette();
+    pal.setColor(QPalette::Base, Qt::transparent);
+    pal.setColor(QPalette::Text, theme().textSecondary);
+    setPalette(pal);
   }
 
-  void setIcon(const QString &icon)
+  void setContent(const QString &text, bool diffMode)
   {
-    if (icon_ == icon) return;
-    icon_ = icon;
-    update();
+    if (highlighter_) highlighter_->setDiffMode(diffMode);
+    if (toPlainText() != text) setPlainText(text);
+    QTextCursor cursor(document());
+    cursor.select(QTextCursor::Document);
+    QTextBlockFormat format;
+    format.setLineHeight(int(std::ceil(qMax<qreal>(20.0, QFontMetricsF(font()).lineSpacing()))),
+                         QTextBlockFormat::FixedHeight);
+    cursor.mergeBlockFormat(format);
+    updateHeight();
   }
-  void setLabel(const QString &label)
-  {
-    if (label_ == label) return;
-    // ZCode QueuedSummaryContent rolling swap when transitioning text in place.
-    if (!label_.isEmpty() && uiAnimationsEnabled() && isVisible()) {
-      prevLabel_ = label_;
-      rollT_ = 0.0;
-      if (!rollTimer_) {
-        rollTimer_ = new QTimer(this);
-        rollTimer_->setInterval(16);
-        connect(rollTimer_, &QTimer::timeout, this, [this] {
-          const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - rollStartMs_;
-          rollT_ = qBound<qreal>(0.0, elapsed / 300.0, 1.0);
-          if (rollT_ >= 1.0) {
-            rollTimer_->stop();
-            prevLabel_.clear();
-          }
-          update();
-        });
-      }
-      rollStartMs_ = QDateTime::currentMSecsSinceEpoch();
-      rollTimer_->start();
-    } else {
-      prevLabel_.clear();
-      rollT_ = 1.0;
-    }
-    label_ = label;
-    update();
-  }
-  void setFailed(bool failed)
-  {
-    if (failed_ == failed) return;
-    failed_ = failed;
-    update();
-  }
-  void setChevronVisible(bool visible)
-  {
-    chevronVisible_ = visible;
-    setCursor(visible ? Qt::PointingHandCursor : Qt::ArrowCursor);
-    update();
-  }
-  void setClickable(bool clickable)
-  {
-    setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
-    update();
-  }
-  void setShimmer(bool shimmer)
-  {
-    if (shimmer_ == shimmer) return;
-    shimmer_ = shimmer;
-    if (shimmer && uiAnimationsEnabled()) {
-      if (!shineTimer_) {
-        shineTimer_ = new QTimer(this);
-        shineTimer_->setInterval(16); // smooth 60fps ZCode gradient-flow + progress bar
-        connect(shineTimer_, &QTimer::timeout, this, [this] {
-          update();
-        });
-      }
-      if (isVisible() && !shineTimer_->isActive()) shineTimer_->start();
-    } else if (shineTimer_) {
-      shineTimer_->stop();
-    }
-    update();
-  }
-  void setExpanded(bool expanded)
-  {
-    expanded_ = expanded;
-    chevTarget_ = expanded ? 90 : 0;
-    if (!uiAnimationsEnabled()) {
-      chevAngle_ = chevTarget_;
-      update();
-      return;
-    }
-    if (!chevTimer_) {
-      chevTimer_ = new QTimer(this);
-      chevTimer_->setInterval(16);
-      connect(chevTimer_, &QTimer::timeout, this, [this] {
-        const qreal diff = chevTarget_ - chevAngle_;
-        if (qAbs(diff) <= 1.2) {
-          chevAngle_ = chevTarget_;
-          chevTimer_->stop();
-        } else {
-          // Ease-out curve matching ZCode duration-200 ease-out chevron rotation.
-          chevAngle_ += diff * 0.24;
-        }
-        update();
-      });
-    }
-    chevTimer_->start();
-  }
-
-  std::function<void()> onClick;
 
 protected:
-  void showEvent(QShowEvent *event) override
-  {
-    QWidget::showEvent(event);
-    if (shimmer_ && shineTimer_ && uiAnimationsEnabled() && !shineTimer_->isActive())
-      shineTimer_->start();
-  }
-
-  void hideEvent(QHideEvent *event) override
-  {
-    if (shineTimer_) shineTimer_->stop();
-    QWidget::hideEvent(event);
-  }
-
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-
-    // Focus-visible ring only on keyboard navigation.
-    if (hasFocus() && keyboardFocus_) {
-      painter.setPen(QPen(t.alpha(t.primary, 0.7), 1.5));
-      painter.setBrush(Qt::NoBrush);
-      painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
-    }
-
-    // Hover wash behind expandable rows.
-    if (underMouse() && chevronVisible_) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
-    }
-
-    // Flat ZCode-style leading icon (no boxed tile background behind the glyph).
-    QColor iconColor = t.textTertiary;
-    if (failed_) {
-      iconColor = t.danger;
-    } else if (shimmer_) {
-      iconColor = t.accent;
-    } else if (icon_ == QStringLiteral("edit") || icon_ == QStringLiteral("brain")
-               || icon_ == QStringLiteral("bot")) {
-      iconColor = t.accent;
-    } else if (icon_ == QStringLiteral("terminal") || icon_ == QStringLiteral("globe")
-               || icon_ == QStringLiteral("monitor")) {
-      iconColor = t.info;
-    }
-    const QRectF chip(2, (height() - 24) / 2.0, 24, 24);
-    paintIcon(painter, icon_, QRectF(chip.center().x() - 7.5, chip.center().y() - 7.5, 15, 15),
-              iconColor, 1.75);
-
-    int trailingW = 0;
-    if (chevronVisible_) trailingW += 16;
-    if (failed_) trailingW += 16;
-    const int textX = 34;
-    const int textAvail = qMax(0, width() - textX - trailingW - 4);
-    const QFont font = uiFont(13, QFont::Medium);
-    const QString shown = QFontMetrics(font).elidedText(label_, Qt::ElideRight, textAvail);
-    const QRectF textRect(textX, 0, textAvail, height());
-    painter.setFont(font);
-
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const auto drawLabelWithShimmer = [&](const QRectF &r, const QString &text, qreal opacity) {
-      painter.save();
-      painter.setOpacity(opacity);
-      painter.setPen(shimmer_ ? t.textSecondary : t.textSecondary);
-      painter.drawText(r, Qt::AlignVCenter | Qt::AlignLeft, text);
-      if (shimmer_ && uiAnimationsEnabled()) {
-        // ZCode `gradient-flow` (4s linear, sweeps 0..50%, holds 50..100%).
-        const qreal phase = std::fmod(now / 4000.0, 1.0);
-        const qreal sweep = phase < 0.5 ? (phase / 0.5) : 1.0;
-        const qreal textW = qMax<qreal>(80.0, QFontMetricsF(font).horizontalAdvance(text));
-        const qreal gradW = textW * 2.4;
-        const qreal startX = r.left() - gradW * 0.6 + (textW + gradW * 0.8) * sweep;
-        QLinearGradient grad(startX, 0, startX + gradW * 0.55, 0);
-        grad.setColorAt(0.0, t.alpha(t.textPrimary, 0.0));
-        grad.setColorAt(0.32, t.alpha(t.textPrimary, 0.20));
-        grad.setColorAt(0.50, t.alpha(t.textPrimary, 0.96));
-        grad.setColorAt(0.68, t.alpha(t.textPrimary, 0.20));
-        grad.setColorAt(1.0, t.alpha(t.textPrimary, 0.0));
-        painter.setClipRect(r);
-        painter.setPen(QPen(QBrush(grad), 1));
-        painter.drawText(r, Qt::AlignVCenter | Qt::AlignLeft, text);
-      }
-      painter.restore();
-    };
-
-    if (!prevLabel_.isEmpty() && rollT_ < 1.0) {
-      // ZCode cubic-bezier(0.4, 0, 0.2, 1) approximated by smooth cubic ease-out.
-      const qreal ease = 1.0 - std::pow(1.0 - rollT_, 3.0);
-      const qreal shift = 10.0; // ~0.8em roll
-      painter.save();
-      painter.setClipRect(textRect);
-      const QString prevShown = QFontMetrics(font).elidedText(prevLabel_, Qt::ElideRight, textAvail);
-      drawLabelWithShimmer(textRect.translated(0, -shift * ease), prevShown, 1.0 - ease);
-      drawLabelWithShimmer(textRect.translated(0, shift * (1.0 - ease)), shown, ease);
-      painter.restore();
-    } else {
-      drawLabelWithShimmer(textRect, shown, 1.0);
-    }
-
-    // ZCode `tool-call-progress-indeterminate` (1.2s ease-in-out infinite):
-    // thin 2px sliding highlight along the bottom edge under the label while running.
-    if (shimmer_ && uiAnimationsEnabled() && textAvail > 24) {
-      const qreal p = std::fmod(now / 1200.0, 1.0);
-      // ease-in-out
-      const qreal ep = p < 0.5 ? 2.0 * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 2.0) / 2.0;
-      const qreal trackX = textX;
-      const qreal trackW = textAvail;
-      const qreal barW = trackW * 0.33;
-      const qreal barX = trackX - barW + (trackW + barW) * ep;
-      const qreal barY = height() - 2.0;
-      painter.save();
-      painter.setClipRect(QRectF(trackX, barY, trackW, 2.0));
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.accent, 0.14));
-      painter.drawRoundedRect(QRectF(trackX, barY, trackW, 1.6), 0.8, 0.8);
-      QLinearGradient barGrad(barX, 0, barX + barW, 0);
-      barGrad.setColorAt(0.0, t.alpha(t.accent, 0.0));
-      barGrad.setColorAt(0.5, t.alpha(t.accent, 0.85));
-      barGrad.setColorAt(1.0, t.alpha(t.accent, 0.0));
-      painter.setBrush(barGrad);
-      painter.drawRoundedRect(QRectF(barX, barY, barW, 1.8), 0.9, 0.9);
-      painter.restore();
-    }
-
-    int right = width() - 2;
-    if (chevronVisible_) {
-      const qreal chevAlpha = (expanded_ || underMouse()) ? 0.95 : 0.35;
-      painter.save();
-      painter.translate(right - 8, height() / 2.0);
-      painter.rotate(chevAngle_);
-      paintIcon(painter, QStringLiteral("chevron-right"), QRectF(-6, -6, 12, 12),
-                t.alpha(t.textMuted, chevAlpha), 1.9);
-      painter.restore();
-      right -= 16;
-    }
-    if (failed_) {
-      paintIcon(painter, QStringLiteral("close"), QRectF(right - 14, (height() - 12) / 2.0, 12, 12),
-                t.alpha(t.danger, 0.55), 1.9);
-    }
-  }
-
   void resizeEvent(QResizeEvent *event) override
   {
-    QWidget::resizeEvent(event);
-  }
-
-  void mousePressEvent(QMouseEvent *event) override
-  {
-    if (event->button() == Qt::LeftButton) {
-      setFocus();
-      if (onClick) onClick();
-    }
-  }
-
-  void focusInEvent(QFocusEvent *event) override
-  {
-    keyboardFocus_ = event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason
-        || event->reason() == Qt::ShortcutFocusReason;
-    QWidget::focusInEvent(event);
-    update();
-  }
-
-  void focusOutEvent(QFocusEvent *event) override
-  {
-    keyboardFocus_ = false;
-    QWidget::focusOutEvent(event);
-    update();
-  }
-
-  void keyPressEvent(QKeyEvent *event) override
-  {
-    if ((event->key() == Qt::Key_Space || event->key() == Qt::Key_Return
-         || event->key() == Qt::Key_Enter) && onClick) {
-      onClick();
-      event->accept();
-      return;
-    }
-    QWidget::keyPressEvent(event);
-  }
-
-private:
-  QString icon_ = QStringLiteral("wrench");
-  QString label_;
-  QString prevLabel_;
-  QTimer *shineTimer_ = nullptr;
-  QTimer *chevTimer_ = nullptr;
-  QTimer *rollTimer_ = nullptr;
-  qint64 rollStartMs_ = 0;
-  qreal rollT_ = 1.0;
-  qreal chevAngle_ = 0.0;
-  qreal chevTarget_ = 0.0;
-  bool expanded_ = false;
-  bool chevronVisible_ = false;
-  bool failed_ = false;
-  bool shimmer_ = false;
-  bool keyboardFocus_ = false;
-};
-
-
-} // namespace
-
-QString toolCardLabel(const QString &name)
-{
-  // Present-tense verb phrase without a target (kept for callers that only
-  // have the tool name; rows use toolWorkLabel for the full sentence).
-  if (name.isEmpty()) return QStringLiteral("Tool");
-  return toolMetaFor(name).doing;
-}
-
-QString toolKindIcon(const QString &name)
-{
-  // T3 toolActivity icons: read->eye, edit->square-pen, subagent->bot,
-  // other/dynamic -> wrench (see toolMetaFor).
-  return toolMetaFor(name).icon;
-}
-
-// thread.js toolArg: first present of url/query/path/filePath/command/
-// pattern/objective/tabId/title, whitespace-collapsed.
-QString toolArgumentText(const QJsonObject &input)
-{
-  for (const char *key : {"url", "query", "path", "filePath", "file_path", "file", "command",
-                          "pattern", "label", "description", "role", "objective", "tabId", "title"}) {
-    const QString value = input.value(QLatin1String(key)).toString();
-    if (!value.isEmpty()) return QString(value).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).left(140);
-  }
-  return {};
-}
-
-// thread.js renderTool failed derivation.
-bool toolCallFailed(const ToolCall &call)
-{
-  if (call.status == QStringLiteral("running")) return false;
-  if (call.status == QStringLiteral("failed")) return true;
-  if (call.status == QStringLiteral("done")) return false;
-  static const QRegularExpression failedText(QStringLiteral("\"error\"|Error:|failed"),
-                                             QRegularExpression::CaseInsensitiveOption);
-  return failedText.match(call.output).hasMatch();
-}
-
-namespace {
-
-QString collapsedWhitespace(const QString &value)
-{
-  return QString(value).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
-}
-
-QString firstPresent(const QJsonObject &input, const std::initializer_list<const char *> &keys)
-{
-  for (const char *key : keys) {
-    const QString value = input.value(QLatin1String(key)).toString();
-    if (!value.trimmed().isEmpty()) return collapsedWhitespace(value).left(140);
-  }
-  return {};
-}
-
-// "Reading {t}" + infinitive "read" -> "read {t}".
-QString withInfinitive(const QString &phrase, const QString &infinitive)
-{
-  const int space = phrase.indexOf(QLatin1Char(' '));
-  if (space < 0) return infinitive;
-  return infinitive + phrase.mid(space);
-}
-
-// T3 liveWorkEntryLabel for commands: only the program is named
-// ("Running npm"); the full command is in the expanded body.
-QString commandProgram(const QString &command)
-{
-  const QStringList tokens = command.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-  for (QString token : tokens) {
-    if (token.contains(QLatin1Char('='))) continue; // VAR=value prefix
-    token = token.remove(QLatin1Char('"')).remove(QLatin1Char('\''));
-    const int slash = token.lastIndexOf(QLatin1Char('/'));
-    if (slash >= 0) token = token.mid(slash + 1);
-    const int backslash = token.lastIndexOf(QLatin1Char('\\'));
-    if (backslash >= 0) token = token.mid(backslash + 1);
-    return token;
-  }
-  return {};
-}
-
-QString labelTarget(const ToolCall &call)
-{
-  switch (toolActionKind(call.name)) {
-    case ToolAction::Read:
-    case ToolAction::Edit:
-      return firstPresent(call.input, {"path", "filePath", "file_path", "file"});
-    case ToolAction::CodeSearch:
-      return firstPresent(call.input, {"pattern", "query", "path", "filePath", "file_path"});
-    case ToolAction::WebSearch:
-      return (call.name == QStringLiteral("webfetch") || call.name == QStringLiteral("web_fetch"))
-          ? firstPresent(call.input, {"url"})
-          : firstPresent(call.input, {"query"});
-    case ToolAction::Browser:
-      return firstPresent(call.input, {"url", "title", "tabId"});
-    case ToolAction::Subagent: {
-      const QString desc = call.extra.value(QStringLiteral("subagentDescription")).toString();
-      const QString current = call.extra.value(QStringLiteral("subagentCurrentTool")).toString();
-      if (!current.isEmpty()) {
-        return (desc.isEmpty() ? QString() : desc.left(48) + QStringLiteral(" · ")) + current.left(64);
-      }
-      if (!desc.isEmpty()) return desc.left(80);
-      return firstPresent(call.input, {"label", "description", "role", "agent_id", "objective"});
-    }
-    case ToolAction::Command:
-    case ToolAction::Other:
-      break;
-  }
-  if (call.name.startsWith(QStringLiteral("docker_"))) return toolArgument(call);
-  return {};
-}
-
-} // namespace
-
-ToolAction toolActionKind(const QString &name)
-{
-  if (name == QStringLiteral("read_file") || name == QStringLiteral("read")
-      || name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")
-      || name == QStringLiteral("list") || name == QStringLiteral("ls")) {
-    return ToolAction::Read;
-  }
-  if (editToolNames().contains(name) || name == QStringLiteral("replace_file_content")
-      || name == QStringLiteral("multi_replace_file_content")
-      || name == QStringLiteral("write_to_file")) {
-    return ToolAction::Edit;
-  }
-  if (shellToolNames().contains(name)) return ToolAction::Command;
-  if (name == QStringLiteral("grep") || name == QStringLiteral("search_files")
-      || name == QStringLiteral("glob") || name == QStringLiteral("glob_files")) {
-    return ToolAction::CodeSearch;
-  }
-  if (name == QStringLiteral("web_search") || name == QStringLiteral("websearch")
-      || name == QStringLiteral("webfetch") || name == QStringLiteral("web_fetch")) {
-    return ToolAction::WebSearch;
-  }
-  if (name.startsWith(QStringLiteral("preview_"))) return ToolAction::Browser;
-  if (name == QStringLiteral("task") || name == QStringLiteral("subagent")
-      || name == QStringLiteral("spawn_agent") || name == QStringLiteral("wait_agents")
-      || name == QStringLiteral("list_agents") || name == QStringLiteral("cancel_agent")
-      || name == QStringLiteral("review_agent") || name == QStringLiteral("swarm_board")
-      || name == QStringLiteral("message_agent")) {
-    return ToolAction::Subagent;
-  }
-  return ToolAction::Other;
-}
-
-QString toolWorkLabel(const ToolCall &call)
-{
-  const ToolMeta meta = toolMeta(call);
-  const bool running = call.status == QStringLiteral("running");
-  const bool failed = toolCallFailed(call);
-
-  if (toolActionKind(call.name) == ToolAction::Command) {
-    const QString program = commandProgram(call.input.value(QStringLiteral("command")).toString());
-    const QString verb = failed ? QStringLiteral("Failed") : (running ? QStringLiteral("Running") : QStringLiteral("Ran"));
-    return program.isEmpty() ? verb + QStringLiteral(" command") : verb + QLatin1Char(' ') + program;
-  }
-
-  const QString target = labelTarget(call);
-  const QString &present = meta.doingTarget;
-  const QString &past = meta.didTarget;
-  if (!target.isEmpty() && !present.isEmpty()) {
-    if (failed) {
-      return QStringLiteral("Failed to ") + withInfinitive(present, meta.infinitive).replace(QStringLiteral("{t}"), target);
-    }
-    QString text = running ? present : past;
-    return text.replace(QStringLiteral("{t}"), target);
-  }
-  if (failed) {
-    if (!meta.infinitive.isEmpty()) {
-      return QStringLiteral("Failed to ") + withInfinitive(meta.doing, meta.infinitive);
-    }
-    return meta.did + QStringLiteral(" failed");
-  }
-  return running ? meta.doing : meta.did;
-}
-
-QString toolTargetPath(const ToolCall &call)
-{
-  switch (toolActionKind(call.name)) {
-    case ToolAction::Read:
-    case ToolAction::Edit:
-      return firstPresent(call.input, {"path", "filePath", "file_path", "file"});
-    default:
-      return {};
-  }
-}
-
-namespace {
-
-// T3 toolGroupActionCount for read/edit: distinct files, with file-less
-// entries counted individually.
-int distinctFileCount(ToolAction action, const QVector<ToolCall> &entries)
-{
-  QSet<QString> files;
-  int withoutFiles = 0;
-  for (const ToolCall &entry : entries) {
-    const QString path = firstPresent(entry.input, {"path", "filePath", "file_path", "file"});
-    if (path.isEmpty()) {
-      withoutFiles++;
-    } else {
-      files.insert(path);
-    }
-    Q_UNUSED(action);
-  }
-  return files.size() + withoutFiles;
-}
-
-int actionPriority(ToolAction action)
-{
-  // T3 summaryActionPriority: command/edit first, other/update last.
-  switch (action) {
-    case ToolAction::Command:
-    case ToolAction::Edit:
-      return 0;
-    case ToolAction::Other:
-      return 2;
-    default:
-      return 1;
-  }
-}
-
-QString actionClause(ToolAction action, const QVector<ToolCall> &entries, bool presentTense)
-{
-  const int count = int(entries.size());
-  switch (action) {
-    case ToolAction::Read: {
-      const int files = distinctFileCount(action, entries);
-      return presentTense
-          ? (files == 1 ? QStringLiteral("Reading 1 file") : QStringLiteral("Reading %1 files").arg(files))
-          : (files == 1 ? QStringLiteral("Read 1 file") : QStringLiteral("Read %1 files").arg(files));
-    }
-    case ToolAction::Edit: {
-      const int files = distinctFileCount(action, entries);
-      return presentTense
-          ? (files == 1 ? QStringLiteral("Changing 1 file") : QStringLiteral("Changing %1 files").arg(files))
-          : (files == 1 ? QStringLiteral("Changed 1 file") : QStringLiteral("Changed %1 files").arg(files));
-    }
-    case ToolAction::Command:
-      return presentTense
-          ? (count == 1 ? QStringLiteral("Running 1 command") : QStringLiteral("Running %1 commands").arg(count))
-          : (count == 1 ? QStringLiteral("Ran 1 command") : QStringLiteral("Ran %1 commands").arg(count));
-    case ToolAction::CodeSearch: {
-      const bool globOnly = std::all_of(entries.begin(), entries.end(), [](const ToolCall &tool) {
-        return tool.name == QStringLiteral("glob") || tool.name == QStringLiteral("glob_files");
-      });
-      if (globOnly) return presentTense ? QStringLiteral("Searching files") : QStringLiteral("Searched files");
-      return presentTense
-          ? QStringLiteral("Searching code %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
-          : QStringLiteral("Searched code %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"));
-    }
-    case ToolAction::WebSearch:
-      return presentTense
-          ? QStringLiteral("Searching the web %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
-          : QStringLiteral("Searched the web %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"));
-    case ToolAction::Browser:
-      return presentTense
-          ? QStringLiteral("Using browser %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
-          : QStringLiteral("Used browser %1 time%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s"));
-    case ToolAction::Subagent:
-      return presentTense
-          ? (count == 1 ? QStringLiteral("Running 1 subagent") : QStringLiteral("Running %1 subagents").arg(count))
-          : (count == 1 ? QStringLiteral("Ran 1 subagent") : QStringLiteral("Ran %1 subagents").arg(count));
-    case ToolAction::Other:
-      return presentTense
-          ? (count == 1 ? QStringLiteral("Using 1 tool") : QStringLiteral("Using %1 tools").arg(count))
-          : (count == 1 ? QStringLiteral("Used 1 tool") : QStringLiteral("Used %1 tools").arg(count));
-  }
-  return {};
-}
-
-QString joinClauses(QStringList items)
-{
-  if (items.isEmpty()) return {};
-  if (items.size() == 1) return items.first();
-  if (items.size() == 2) return items[0] + QStringLiteral(" and ") + items[1];
-  QString out = items.mid(0, items.size() - 1).join(QStringLiteral(", "));
-  return out + QStringLiteral(", and ") + items.last();
-}
-
-} // namespace
-
-QString toolGroupSummary(const QVector<ToolCall> &tools, bool *hasFailure)
-{
-  if (hasFailure) *hasFailure = false;
-  if (tools.isEmpty()) return {};
-
-  bool presentTense = false;
-  QVector<ToolAction> order;
-  QHash<int, QVector<ToolCall>> groups;
-  for (const ToolCall &tool : tools) {
-    if (hasFailure && toolCallFailed(tool)) *hasFailure = true;
-    if (tool.status == QStringLiteral("running")) presentTense = true;
-    const ToolAction action = toolActionKind(tool.name);
-    const int key = int(action);
-    if (!groups.contains(key)) order.append(action);
-    groups[key].append(tool);
-  }
-
-  struct Clause {
-    int index;
-    int priority;
-    int count;
-    QString label;
-  };
-  QVector<Clause> clauses;
-  for (int i = 0; i < order.size(); ++i) {
-    const ToolAction action = order[i];
-    clauses.append({i, actionPriority(action), int(groups[int(action)].size()),
-                    actionClause(action, groups[int(action)], presentTense)});
-  }
-  QVector<Clause> selected = clauses;
-  std::sort(selected.begin(), selected.end(), [](const Clause &a, const Clause &b) {
-    return a.priority != b.priority ? a.priority < b.priority : a.index < b.index;
-  });
-  // T3 keeps at most two clauses; the rest collapse into one remainder clause.
-  selected = selected.mid(0, qMin(2, int(selected.size())));
-  std::sort(selected.begin(), selected.end(), [](const Clause &a, const Clause &b) { return a.index < b.index; });
-
-  QStringList labels;
-  int summarized = 0;
-  for (const Clause &clause : selected) {
-    labels.append(clause.label);
-    summarized += clause.count;
-  }
-  const int remaining = int(tools.size()) - summarized;
-  if (remaining > 0) {
-    labels.append(presentTense
-        ? (remaining == 1 ? QStringLiteral("performing 1 other action")
-                          : QStringLiteral("performing %1 other actions").arg(remaining))
-        : (remaining == 1 ? QStringLiteral("performed 1 other action")
-                          : QStringLiteral("performed %1 other actions").arg(remaining)));
-  }
-  for (int i = 1; i < labels.size(); ++i) {
-    labels[i] = labels[i].left(1).toLower() + labels[i].mid(1);
-  }
-  return joinClauses(labels);
-}
-
-QString toolGroupSummaryIcon(const QVector<ToolCall> &tools)
-{
-  if (tools.isEmpty()) return QStringLiteral("wrench");
-  const ToolAction first = toolActionKind(tools.first().name);
-  const bool uniform = std::all_of(tools.begin(), tools.end(), [first](const ToolCall &tool) {
-    return toolActionKind(tool.name) == first;
-  });
-  if (!uniform) return QStringLiteral("hammer");
-  switch (first) {
-    case ToolAction::Read:
-      return QStringLiteral("eye");
-    case ToolAction::Edit:
-      return QStringLiteral("edit");
-    case ToolAction::Command:
-      return QStringLiteral("terminal");
-    case ToolAction::CodeSearch:
-      return QStringLiteral("search");
-    case ToolAction::WebSearch:
-      return QStringLiteral("globe");
-    case ToolAction::Browser:
-      return QStringLiteral("monitor");
-    case ToolAction::Subagent:
-      return QStringLiteral("bot");
-    case ToolAction::Other:
-      return QStringLiteral("wrench");
-  }
-  return QStringLiteral("wrench");
-}
-
-QString thoughtPreviewLine(const QString &markdown)
-{
-  // Bounded lookahead: the collapsed row only ever shows a short preview.
-  QString text = markdown.left(8192);
-
-  // A lone **bold heading** on the first line is the whole preview.
-  static const QRegularExpression headingRe(QStringLiteral("^\\s*\\*\\*([^\\*\\r\\n]+)\\*\\*[ \\t]*(?:\\r?\\n|$)"));
-  const QRegularExpressionMatch headingMatch = headingRe.match(text);
-  const bool headingOnly = headingMatch.hasMatch();
-  if (headingOnly) text = headingMatch.captured(1);
-
-  text = text.replace(QRegularExpression(QStringLiteral("!?\\[([^\\]]*)\\]\\([^)]*\\)")), QStringLiteral("\\1"));
-  text = text.replace(QRegularExpression(QStringLiteral("(?m)^[ \\t]*(?:#{1,6}|[-*+]|\\d+\\.)[ \\t]+")), QString());
-  // Strip paired emphasis markers; path globs (src/**) have no closing pair
-  // inside one word and keep their asterisks via the guard on stray pairs.
-  static const QRegularExpression boldRe(QStringLiteral("\\*\\*([^*\\n]+)\\*\\*"));
-  text = text.replace(boldRe, QStringLiteral("\\1"));
-  static const QRegularExpression italicRe(QStringLiteral("(^|[^\\w*])\\*([^\\s*][^*\\n]*[^\\s*])\\*(?![\\w*])"));
-  text = text.replace(italicRe, QStringLiteral("\\1\\2"));
-  text = text.replace(QRegularExpression(QStringLiteral("`+|~~")), QString());
-  text = collapsedWhitespace(text);
-
-  if (headingOnly) return text.left(2048);
-  static const QRegularExpression sentenceEnd(QStringLiteral("[.?!][\"'\u201D\u2019)]?(?=\\s)|[\u3002\uFF01\uFF1F][\"'\u201D\u2019)\uFF09\u300D\u300F]?"));
-  const QRegularExpressionMatch end = sentenceEnd.match(text);
-  if (end.hasMatch()) text = text.left(end.capturedEnd());
-  return text.left(2048);
-}
-
-
-// ---------------------------------------------------------------------- Orb
-// Port of ZCode's ChatLoadingOrbs (chat-loading.tsx), morphed into our own
-// LazyCode logo (two entangled crescents sampled from resources/brand/logo.svg)
-// instead of ZCode's "Z" dot matrix. 105-dot 3D Fibonacci sphere rotating at
-// 60fps over an 8240ms cycle (5000ms sphere -> 1296ms morph -> 864ms hold
-// -> 792ms morph back).
-class ThinkingPanel::Orb : public QWidget {
-public:
-  explicit Orb(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedSize(20, 20);
-    initGeometry();
-    startedMs_ = QDateTime::currentMSecsSinceEpoch();
-    timer_.setInterval(16); // smooth 60fps
-    connect(&timer_, &QTimer::timeout, this, [this] { update(); });
-    repaintOnThemeChange(this);
-  }
-
-  void setRunning(bool running)
-  {
-    if (running_ == running) return;
-    running_ = running;
-    if (running) startedMs_ = QDateTime::currentMSecsSinceEpoch();
-    if (running && isVisible() && uiAnimationsEnabled()) timer_.start();
-    else timer_.stop();
-    update();
-  }
-
-protected:
-  void showEvent(QShowEvent *event) override
-  {
-    QWidget::showEvent(event);
-    if (running_ && uiAnimationsEnabled()) timer_.start();
-  }
-
-  void hideEvent(QHideEvent *event) override
-  {
-    timer_.stop();
-    QWidget::hideEvent(event);
-  }
-
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    const Theme &t = theme();
-    const QColor dotColor = running_ ? t.accent : t.textTertiary;
-
-    if (!running_ || !uiAnimationsEnabled()) {
-      // Static settled dot-matrix glyph.
-      for (const QPointF &pt : zPoints_) {
-        painter.setOpacity(0.9);
-        painter.setBrush(dotColor);
-        painter.drawEllipse(pt, 0.72, 0.72);
-      }
-      return;
-    }
-
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qreal elapsed = std::fmod(qreal(now - startedMs_), 8240.0);
-    const auto easeMorph = [](qreal x) {
-      return x < 0.5 ? 4.0 * x * x * x : 1.0 - std::pow(-2.0 * x + 2.0, 3.0) / 2.0;
-    };
-    qreal morph = 0.0;
-    if (elapsed < 5000.0) morph = 0.0;
-    else if (elapsed < 6296.0) morph = easeMorph((elapsed - 5000.0) / 1296.0);
-    else if (elapsed < 7160.0) morph = 1.0;
-    else if (elapsed < 7952.0) morph = 1.0 - easeMorph((elapsed - 7160.0) / 792.0);
-    else morph = 0.0;
-
-    const qreal angle = (now / 2500.0) * 2.0 * 3.14159265358979323846;
-    const qreal cosA = std::cos(angle);
-    const qreal sinA = std::sin(angle);
-    const qreal count = qreal(kDotCount);
-
-    painter.setBrush(dotColor);
-    for (int i = 0; i < kDotCount; ++i) {
-      const Vec3 &sp = sphere_[i];
-      const qreal orbX = 10.0 + 8.5 * (sp.x * cosA + sp.z * sinA);
-      const qreal orbY = 10.0 - 8.5 * sp.y;
-      const qreal depth = (-sp.x * sinA + sp.z * cosA + 1.0) * 0.5;
-      const qreal orbOpacity = (i % 3 == 0) ? (0.35 + 0.60 * depth) : 0.0;
-
-      const qreal stagger = (morph == 0.0 || morph == 1.0)
-          ? morph
-          : qBound<qreal>(0.0, morph + (i / count - 0.5) * 0.06, 1.0);
-      const bool isTarget = targetIndex_[i] >= 0;
-      const QPointF tgt = isTarget ? zPoints_[targetIndex_[i]] : QPointF(orbX, orbY);
-      const qreal dx = tgt.x() - orbX;
-      const qreal dy = tgt.y() - orbY;
-      const qreal len = std::hypot(dx, dy);
-      const qreal invLen = len > 1e-6 ? 1.0 / len : 1.0;
-      const qreal arc = std::sin(3.14159265358979323846 * stagger) * 0.45 * ((i % 2) ? 1.0 : -1.0);
-      const qreal px = orbX + dx * stagger - dy * invLen * arc;
-      const qreal py = orbY + dy * stagger + dx * invLen * arc;
-      const qreal alpha = orbOpacity + ((isTarget ? 1.0 : 0.0) - orbOpacity) * stagger;
-      if (alpha <= 0.02) continue;
-      painter.setOpacity(alpha);
-      painter.drawEllipse(QPointF(px, py), 0.65, 0.65);
+    QPlainTextEdit::resizeEvent(event);
+    if (event->size().width() != lastWidth_) {
+      lastWidth_ = event->size().width();
+      updateHeight();
     }
   }
 
 private:
-  struct Vec3 { qreal x, y, z; };
-  static constexpr int kDotCount = 105;
-
-  void initGeometry()
+  void updateHeight()
   {
-    // Sampled centerline of both entangled photon-arc crescents from
-    // resources/brand/logo.svg, mapped cleanly into the 20x20 orb viewport.
-    static const qreal kLogoCoords[][2] = {
-      // Upper-left crescent
-      {12.21, 3.36}, {11.12, 3.09}, {10.00, 3.00}, {9.10, 3.06}, {8.02, 3.29},
-      {6.96, 3.69},  {6.00, 4.25},  {5.14, 4.96},  {4.53, 5.63}, {3.91, 6.55},
-      {3.44, 7.57},  {3.13, 8.64},  {3.00, 9.75},  {3.03, 10.65}, {3.22, 11.75},
-      // Lower-right crescent (180-degree symmetric partner)
-      {7.79, 16.64}, {8.88, 16.91}, {10.00, 17.00}, {10.90, 16.94}, {11.98, 16.71},
-      {13.04, 16.31},{14.00, 15.75},{14.86, 15.04}, {15.47, 14.37}, {16.09, 13.45},
-      {16.56, 12.43},{16.87, 11.36},{17.00, 10.25}, {16.97, 9.35},  {16.78, 8.25},
-    };
-    constexpr int kLogoCount = int(sizeof(kLogoCoords) / sizeof(kLogoCoords[0]));
-    zPoints_.clear();
-    zPoints_.reserve(kLogoCount);
-    for (int i = 0; i < kLogoCount; ++i)
-      zPoints_.append(QPointF(kLogoCoords[i][0], kLogoCoords[i][1]));
-
-    sphere_.resize(kDotCount);
-    targetIndex_.fill(-1, kDotCount);
-    const qreal golden = 3.14159265358979323846 * (3.0 - std::sqrt(5.0));
-    for (int i = 0; i < kDotCount; ++i) {
-      const qreal y = 1.0 - (qreal(i) / (kDotCount - 1)) * 2.0;
-      const qreal r = std::sqrt(qMax<qreal>(0.0, 1.0 - y * y));
-      const qreal theta = golden * i;
-      sphere_[i] = {std::cos(theta) * r, y, std::sin(theta) * r};
-    }
-    for (int j = 0; j < kLogoCount; ++j) {
-      const int idx = (j * kDotCount) / kLogoCount;
-      if (idx >= 0 && idx < kDotCount) targetIndex_[idx] = j;
-    }
+    const int content = plainTextContentHeight(this) + 14;
+    const int target = qBound(24, content, 240);
+    if (height() != target) setFixedHeight(target);
   }
-
-  QTimer timer_;
-  QVector<Vec3> sphere_;
-  QVector<QPointF> zPoints_;
-  QVector<int> targetIndex_;
-  qint64 startedMs_ = 0;
-  bool running_ = false;
+  DiffHighlighter *highlighter_ = nullptr;
+  int lastWidth_ = -1;
 };
 
-// Markdown body for reasoning/note steps. T3 WorkLogDetails kind="text":
-// indented under the icon slot, capped at max-h-96 (384px) with its own
-// scroll, and following live output while the reader is at the bottom edge.
+// ---------------------------------------------------------------- MarkdownStepView
 class MarkdownStepView : public QTextEdit {
 public:
-  explicit MarkdownStepView(QWidget *parent = nullptr) : QTextEdit(parent)
+  explicit MarkdownStepView(bool muted, int paragraphGap = 7, QWidget *parent = nullptr)
+      : QTextEdit(parent), muted_(muted), paragraphGap_(paragraphGap)
   {
     setReadOnly(true);
     setFrameShape(QFrame::NoFrame);
@@ -1149,11 +871,15 @@ public:
     viewport()->setAutoFillBackground(false);
     QPalette palette = this->palette();
     palette.setColor(QPalette::Base, Qt::transparent);
-    palette.setColor(QPalette::Text, theme().textSecondary);
+    palette.setColor(QPalette::Text, muted_ ? theme().textMuted : theme().textSecondary);
     palette.setColor(QPalette::Highlight, theme().selection);
     setPalette(palette);
     connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
-      if (!text_.isEmpty()) setMarkdown(text_);
+      if (!text_.isEmpty()) {
+        const QString keep = text_;
+        text_.clear();
+        setMarkdown(keep);
+      }
     });
     resizeTimer_.setSingleShot(true);
     resizeTimer_.setInterval(100);
@@ -1169,18 +895,12 @@ public:
   {
     if (text_ == text) return;
     const bool follow = atBottom();
-    // Streaming fast path (see MarkdownView): append-only growth inserts
-    // the suffix; finalizeStreaming() forces the exact render at the end.
     const bool incremental = !pendingRender_ && !text_.isEmpty()
         && text.size() > text_.size() && text.startsWith(text_);
     const QString suffix = incremental ? text.mid(text_.size()) : QString();
     text_ = text;
-    // A row built while hidden (e.g. a completed step folded behind the
-    // work-group toggle) has a tiny fallback viewport width. Rendering there
-    // wraps the text into many lines and caches a huge fixed height (up to
-    // the 384px cap), which leaves a blank gap under the transcript once the
-    // row is revealed. Defer until the first real layout width arrives.
     if (!isVisible() || viewport()->width() < 120) {
+      renderHidden();
       pendingRender_ = true;
       return;
     }
@@ -1196,7 +916,6 @@ public:
     }
   }
 
-  // Force the exact full render after incremental streaming updates.
   void finalizeStreaming()
   {
     if (text_.isEmpty()) return;
@@ -1223,24 +942,44 @@ protected:
     const int w = viewport()->width();
     if (pendingRender_ || qAbs(renderedWidth_ - w) > 16) {
       if (pendingRender_ || renderedWidth_ < 120) {
-        // First real layout: render now so the row reports its true height
-        // before the surrounding layout settles.
         if (w >= 120) renderNow();
         else pendingRender_ = true;
       } else {
         renderedWidth_ = w;
-        resizeTimer_.start(); // debounced; see ctor
+        resizeTimer_.start();
       }
     }
   }
 
 private:
+  void renderHidden()
+  {
+    if (text_.isEmpty()) return;
+    document()->setTextWidth(600);
+    Theme t = theme();
+    if (muted_) {
+      t.textPrimary = t.textMuted;
+      t.textSecondary = t.textMuted;
+      t.textTertiary = t.textMuted;
+    }
+    MarkdownRenderer renderer(t, 13, paragraphGap_);
+    renderer.render(document(), text_);
+    renderedWidth_ = 0;
+    pendingRender_ = true;
+  }
+
   void renderNow()
   {
     if (text_.isEmpty()) return;
     const bool follow = atBottom();
     document()->setTextWidth(qMax(80, viewport()->width()));
-    MarkdownRenderer renderer(theme());
+    Theme t = theme();
+    if (muted_) {
+      t.textPrimary = t.textMuted;
+      t.textSecondary = t.textMuted;
+      t.textTertiary = t.textMuted;
+    }
+    MarkdownRenderer renderer(t, 13, paragraphGap_);
     renderer.render(document(), text_);
     renderedWidth_ = viewport()->width();
     pendingRender_ = false;
@@ -1264,164 +1003,936 @@ private:
   QString text_;
   int renderedWidth_ = 0;
   bool pendingRender_ = false;
+  bool muted_ = false;
+  int paragraphGap_ = 7;
   QTimer resizeTimer_;
 };
 
-// 24px icon tile for note/retry steps: chip-toned background (success for
-// notes, warning for retries) instead of a bare tinted glyph.
-class StepIcon : public QWidget {
+// ---------------------------------------------------------------- ShellCard
+class ShellCard : public QTextEdit {
 public:
-  StepIcon(const QString &icon, int tone, QWidget *parent = nullptr)
-      : QWidget(parent), icon_(icon), tone_(tone)
+  explicit ShellCard(QWidget *parent = nullptr) : QTextEdit(parent)
   {
-    setFixedSize(24, 24);
+    setReadOnly(true);
+    setFrameShape(QFrame::NoFrame);
+    setAcceptRichText(false);
+    setFont(codeFont(13));
+    setWordWrapMode(QTextOption::WrapAnywhere);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
+    setTextInteractionFlags(Qt::TextSelectableByMouse);
+    viewport()->setAutoFillBackground(false);
+    document()->setDocumentMargin(0);
+    QPalette pal = palette();
+    pal.setColor(QPalette::Base, Qt::transparent);
+    pal.setColor(QPalette::Text, theme().textSecondary);
+    pal.setColor(QPalette::Highlight, theme().selection);
+    setPalette(pal);
+    setAttribute(Qt::WA_Hover);
+    setMouseTracking(true);
+    viewport()->setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_Hover);
+    viewport()->installEventFilter(this);
+    renderTimer_ = new QTimer(this);
+    renderTimer_->setSingleShot(true);
+    renderTimer_->setInterval(50);
+    connect(renderTimer_, &QTimer::timeout, this, [this] {
+      if (dirty_) renderNow();
+    });
+    cmdCopy_ = new CopyChip(QStringLiteral("Copy"), viewport());
+    outCopy_ = new CopyChip(QStringLiteral("Copy"), viewport());
+    outCopy_->setToolTip(QStringLiteral("Copy output"));
+    cmdCopy_->setToolTip(QStringLiteral("Copy command"));
+    cmdCopy_->hide();
+    outCopy_->hide();
+    cmdCopy_->installEventFilter(this);
+    outCopy_->installEventFilter(this);
+    connect(cmdCopy_, &QAbstractButton::clicked, this, [this] {
+      QGuiApplication::clipboard()->setText(rawCommand_);
+    });
+    connect(outCopy_, &QAbstractButton::clicked, this, [this] {
+      QGuiApplication::clipboard()->setText(displayedOutput_);
+    });
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { updateButtons(); });
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { dirty_ = true; scheduleRender(); });
+    setFixedHeight(64);
+    repaintOnThemeChange(this);
+  }
+
+  void setCall(const ToolCall &call, bool turnEnded)
+  {
+    const bool runningNow = call.status == QStringLiteral("running") && !turnEnded;
+    const QString newCommand = shellCommandDisplay(call);
+    if (newCommand != commandText_) {
+      commandText_ = newCommand;
+      rawCommand_ = call.input.value(QStringLiteral("command")).toString().trimmed();
+      dirty_ = true;
+    }
+    if (runningNow) {
+      running_ = true;
+      if (!wasStreaming_) {
+        buffer_.clear();
+        hasStream_ = false;
+        wasStreaming_ = true;
+      }
+      finished_ = false;
+      if (!call.output.isEmpty() && !hasStream_) {
+        // Seed from existing partial output (e.g. a rebuilt live view).
+        buffer_.feed(call.output);
+        hasStream_ = true;
+      }
+    } else {
+      if (running_) {
+        running_ = false;
+      }
+      wasStreaming_ = false;
+      finished_ = true;
+      // The persisted output is authoritative once the command is done:
+      // replace any streamed buffer with call.output minus its [exit N]
+      // trailer (empty means the "(no output)" placeholder).
+      finishedOutput_ = stripExitTrailer(call.output);
+    }
+    dirty_ = true;
+    // Streaming updates are coalesced to at most one re-render per 50 ms;
+    // the final render and the first render of a card happen immediately.
+    if (!runningNow || !isVisible() || !hasRendered_) renderNow();
+    else scheduleRender();
+  }
+
+  void appendOutput(const QString &chunk)
+  {
+    if (!running_ || chunk.isEmpty()) return;
+    hasStream_ = true;
+    buffer_.feed(chunk);
+    dirty_ = true;
+    if (!isVisible()) return;
+    if (!renderTimer_->isActive()) renderTimer_->start();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *event) override
+  {
+    const Theme &t = theme();
+    QPainter p(viewport());
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF r = QRectF(viewport()->rect());
+    QPainterPath clip;
+    clip.addRoundedRect(r, 6, 6);
+    p.setClipPath(clip);
+    p.fillRect(r, t.codeBg);
+    const int scroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+    const qreal ruleY = ruleYDoc_ - scroll;
+    if (ruleY > 0.0) {
+      p.fillRect(QRectF(0, 0, r.width(), qMin(ruleY, r.height())), t.bgBase);
+      if (ruleY < r.height()) {
+        p.setPen(QPen(t.borderTertiary, 1));
+        p.drawLine(QPointF(0, ruleY), QPointF(r.width(), ruleY));
+      }
+    }
+    p.setClipping(false);
+    p.setPen(QPen(t.borderTertiary, 1));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    p.end();
+    QTextEdit::paintEvent(event);
+  }
+
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QTextEdit::resizeEvent(event);
+    if (isVisible()) {
+      dirty_ = true;
+      scheduleRender();
+    }
+  }
+
+  void showEvent(QShowEvent *event) override
+  {
+    QTextEdit::showEvent(event);
+    if (dirty_) scheduleRender();
+    updateButtons();
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    if (renderTimer_) renderTimer_->stop();
+    setHovered(false);
+    QTextEdit::hideEvent(event);
+  }
+  void enterEvent(QEnterEvent *event) override
+  {
+    QTextEdit::enterEvent(event);
+    setHovered(true);
+  }
+  void mouseMoveEvent(QMouseEvent *event) override
+  {
+    setHovered(true);
+    QTextEdit::mouseMoveEvent(event);
+  }
+  bool event(QEvent *e) override
+  {
+    if (e->type() == QEvent::HoverEnter || e->type() == QEvent::HoverMove)
+      setHovered(true);
+    else if (e->type() == QEvent::HoverLeave) {
+      setHovered(false);
+    }
+    return QTextEdit::event(e);
+  }
+  void leaveEvent(QEvent *event) override
+  {
+    QTextEdit::leaveEvent(event);
+    refreshHoverFromCursor();
+  }
+
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (watched == viewport() || watched == cmdCopy_ || watched == outCopy_) {
+      if (event->type() == QEvent::Enter || event->type() == QEvent::MouseMove
+          || event->type() == QEvent::HoverEnter || event->type() == QEvent::HoverMove) {
+        setHovered(true);
+      } else if (event->type() == QEvent::Leave || event->type() == QEvent::HoverLeave) {
+        refreshHoverFromCursor();
+      }
+    }
+    return QTextEdit::eventFilter(watched, event);
+  }
+
+private:
+  // Mouse may move between the viewport and the Copy chips that live inside
+  // it; only hide the hover controls once the cursor really leaves the card.
+  void refreshHoverFromCursor()
+  {
+    const QPoint local = mapFromGlobal(QCursor::pos());
+    setHovered(rect().contains(local));
+  }
+
+  void setHovered(bool hovered)
+  {
+    if (hovered_ == hovered) return;
+    hovered_ = hovered;
+    updateButtons();
+  }
+
+  void updateButtons()
+  {
+    const int scroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+    const qreal ruleY = ruleYDoc_ - scroll;
+    const int vw = viewport()->width();
+    const int vh = viewport()->height();
+    const int cmdW = cmdCopy_->sizeHint().width();
+    const int outW = outCopy_->sizeHint().width();
+    cmdCopy_->move(vw - cmdW - 8, 8);
+    const int outY = ruleY > 0 ? int(ruleY) + 8 : 8;
+    outCopy_->move(vw - outW - 8, outY);
+    const bool cmdVisible = hovered_ && ruleY > 26;
+    const bool outVisible = hovered_ && outY + 20 <= vh - 4;
+    cmdCopy_->setVisible(cmdVisible);
+    outCopy_->setVisible(outVisible);
+    if (cmdVisible) cmdCopy_->raise();
+    if (outVisible) outCopy_->raise();
+  }
+
+  void scheduleRender()
+  {
+    if (!isVisible()) return;
+    if (!renderTimer_->isActive()) renderTimer_->start();
+  }
+
+  void renderNow()
+  {
+    renderTimer_->stop();
+    dirty_ = false;
+    hasRendered_ = true;
+    const bool follow = atBottom();
+    const int oldScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+    const Theme &t = theme();
+    const QString outputBody = running_
+        ? buffer_.text()
+        : (finishedOutput_.isEmpty() ? QString() : finishedOutput_);
+    const bool emptyOutput = outputBody.trimmed().isEmpty();
+    QString shownOutput;
+    if (running_) {
+      if (emptyOutput) shownOutput = QStringLiteral("Waiting for output…");
+      else shownOutput = lastLines(outputBody, 500);
+    } else {
+      if (emptyOutput) shownOutput = QStringLiteral("(no output)");
+      else shownOutput = outputBody;
+    }
+    if (running_ && emptyOutput) displayedOutput_ = QString();
+    else displayedOutput_ = shownOutput;
+
+    document()->clear();
+    QTextCursor cursor(document());
+    cursor.beginEditBlock();
+    QTextBlockFormat cmdFmt;
+    cmdFmt.setLeftMargin(12);
+    cmdFmt.setRightMargin(12);
+    cmdFmt.setTopMargin(10);
+    cmdFmt.setBottomMargin(0);
+    cmdFmt.setLineHeight(20, QTextBlockFormat::FixedHeight);
+    QTextCharFormat cmdChar;
+    cmdChar.setFont(codeFont(13));
+    cmdChar.setForeground(t.textPrimary);
+    const QStringList cmdLines = (commandText_.isEmpty() ? QStringLiteral("$")
+                                                        : commandText_).split(QLatin1Char('\n'));
+    for (int i = 0; i < cmdLines.size(); ++i) {
+      QTextBlockFormat fmt = cmdFmt;
+      if (i > 0) fmt.setTopMargin(0);
+      if (i > 0) cursor.insertBlock(fmt, cmdChar);
+      else {
+        cursor.setBlockFormat(fmt);
+        cursor.setCharFormat(cmdChar);
+      }
+      cursor.insertText(cmdLines[i]);
+    }
+    QTextBlockFormat spacerFmt;
+    spacerFmt.setLeftMargin(0);
+    spacerFmt.setRightMargin(0);
+    spacerFmt.setTopMargin(0);
+    spacerFmt.setBottomMargin(0);
+    spacerFmt.setLineHeight(21, QTextBlockFormat::FixedHeight);
+    cursor.insertBlock(spacerFmt);
+    const int spacerPos = cursor.position();
+
+    QTextBlockFormat outFmt;
+    outFmt.setLeftMargin(12);
+    outFmt.setRightMargin(12);
+    outFmt.setTopMargin(0);
+    outFmt.setBottomMargin(0);
+    outFmt.setLineHeight(20, QTextBlockFormat::FixedHeight);
+    QTextCharFormat outChar;
+    outChar.setFont(codeFont(13));
+    outChar.setForeground((running_ && emptyOutput) ? t.textMuted : t.textSecondary);
+    if (running_ && emptyOutput) outChar.setFontItalic(true);
+    QStringList outLines = shownOutput.split(QLatin1Char('\n'));
+    if (outLines.size() > 1 && outLines.last().isEmpty()) outLines.removeLast();
+    for (int i = 0; i < outLines.size(); ++i) {
+      QTextBlockFormat fmt = outFmt;
+      if (i == outLines.size() - 1) fmt.setBottomMargin(10);
+      cursor.insertBlock(fmt, outChar);
+      cursor.insertText(outLines[i]);
+    }
+    cursor.endEditBlock();
+    document()->setDefaultFont(codeFont(13));
+    document()->setTextWidth(qMax(80, viewport()->width()));
+    QAbstractTextDocumentLayout *layout = document()->documentLayout();
+    QTextBlock spacerBlock = document()->findBlock(spacerPos);
+    if (spacerBlock.isValid()) {
+      const QRectF sr = layout->blockBoundingRect(spacerBlock);
+      ruleYDoc_ = sr.center().y();
+    } else {
+      ruleYDoc_ = 40.0;
+    }
+    const qreal docH = document()->size().height();
+    const int targetH = qMin(240, qMax(1, int(std::ceil(docH))));
+    if (height() != targetH) setFixedHeight(targetH);
+    updateButtons();
+    if (follow) {
+      QTimer::singleShot(0, this, [this] {
+        if (auto *bar = verticalScrollBar()) bar->setValue(bar->maximum());
+      });
+    } else {
+      QTimer::singleShot(0, this, [this, oldScroll] {
+        if (auto *bar = verticalScrollBar()) bar->setValue(qMin(oldScroll, bar->maximum()));
+      });
+    }
+    update();
+  }
+
+  bool atBottom() const
+  {
+    const auto *bar = verticalScrollBar();
+    return !bar || bar->maximum() == 0 || bar->value() >= bar->maximum() - 1;
+  }
+
+  static QString lastLines(const QString &text, int maxLines)
+  {
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    if (lines.size() <= maxLines) return text;
+    return lines.mid(lines.size() - maxLines).join(QLatin1Char('\n'));
+  }
+
+  bool running_ = false;
+  bool finished_ = false;
+  bool wasStreaming_ = false;
+  bool hasStream_ = false;
+  bool hasRendered_ = false;
+  bool dirty_ = false;
+  bool hovered_ = false;
+  QString commandText_;
+  QString rawCommand_;
+  QString finishedOutput_;
+  QString displayedOutput_;
+  TerminalBuffer buffer_;
+  qreal ruleYDoc_ = 40.0;
+  QTimer *renderTimer_ = nullptr;
+  CopyChip *cmdCopy_ = nullptr;
+  CopyChip *outCopy_ = nullptr;
+};
+
+// ---------------------------------------------------------------- ToolRow
+class ToolHead : public RowHead {
+public:
+  explicit ToolHead(QWidget *parent = nullptr) : RowHead(parent) {}
+  void setData(const QString &title, const QString &subtitle, const QString &tag, bool tagDanger,
+               bool failed, bool running)
+  {
+    title_ = title;
+    subtitle_ = subtitle;
+    tag_ = tag;
+    tagDanger_ = tagDanger;
+    failed_ = failed;
+    setShimmer(running);
+    update();
+  }
+
+protected:
+  void paintHead(QPainter &p) override
+  {
+    const Theme &t = theme();
+    const QFont titleFont = uiFont(13, QFont::Medium);
+    const QFont subFont = uiFont(13);
+    const QFontMetricsF titleFm(titleFont);
+    const QFontMetricsF subFm(subFont);
+    int right = width() - chevronReserve();
+    if (!tag_.isEmpty()) {
+      const QFont tagFont = uiFont(11, QFont::Medium);
+      const QFontMetricsF tagFm(tagFont);
+      const int tagW = int(std::ceil(tagFm.horizontalAdvance(tag_))) + 10;
+      const QRectF tagRect(right - tagW, (height() - 20) / 2.0, tagW, 20);
+      const QColor tagColor = tagDanger_ ? t.danger : t.textSecondary;
+      p.setPen(Qt::NoPen);
+      p.setBrush(t.alpha(tagDanger_ ? t.danger : t.textMuted, tagDanger_ ? 0.14 : 0.10));
+      p.drawRoundedRect(tagRect, 4, 4);
+      p.setFont(tagFont);
+      p.setPen(tagColor);
+      p.drawText(tagRect, Qt::AlignCenter, tag_);
+      right -= tagW + 8;
+    }
+    const QString shownTitle = title_;
+    const qreal titleW = titleFm.horizontalAdvance(shownTitle);
+    const QRectF titleRect(0, 0, qMin<qreal>(titleW + 2, qMax(0, right)), height());
+    p.setFont(titleFont);
+    const QColor titleColor = failed_ ? t.danger : t.textSecondary;
+    if (shimmer_) {
+      paintShimmer(p, titleRect, shownTitle, titleColor, t.textPrimary,
+                   QDateTime::currentMSecsSinceEpoch());
+    } else {
+      p.setPen(titleColor);
+      p.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, shownTitle);
+    }
+    const qreal subX = titleW + 8;
+    const qreal avail = right - 8 - subX;
+    if (!subtitle_.isEmpty() && avail > 8) {
+      const QString shownSub = subFm.elidedText(subtitle_, Qt::ElideRight, avail);
+      p.setFont(subFont);
+      p.setPen(failed_ ? t.danger : t.textPrimary);
+      p.drawText(QRectF(subX, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shownSub);
+    }
+  }
+
+private:
+  QString title_;
+  QString subtitle_;
+  QString tag_;
+  bool tagDanger_ = false;
+  bool failed_ = false;
+};
+
+class ThinkingPanel::ToolRow : public QWidget {
+public:
+  explicit ToolRow(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    head_ = new ToolHead(this);
+    head_->onClick = [this] {
+      const QString subId = calls_.isEmpty() ? QString()
+          : calls_.first().extra.value(QStringLiteral("subagentSessionId")).toString();
+      if (!subId.isEmpty() && onOpenSubagent) {
+        onOpenSubagent(subId);
+        return;
+      }
+      toggle();
+    };
+    head_->onDoubleClick = [this] {
+      if (!calls_.isEmpty() && onOpenFile) {
+        const QString path = toolTargetPath(calls_.first());
+        if (!path.isEmpty()) onOpenFile(path);
+      }
+    };
+    layout->addWidget(head_);
+    bodyHost_ = new QWidget(this);
+    auto *bodyLayout = new QVBoxLayout(bodyHost_);
+    bodyLayout->setContentsMargins(20, 6, 0, 0);
+    bodyLayout->setSpacing(0);
+    bodyWidget_ = nullptr;
+    bodyHost_->hide();
+    layout->addWidget(bodyHost_);
+    repaintOnThemeChange(this);
+  }
+
+  std::function<void(const QString &)> onOpenSubagent;
+  std::function<void(const QString &)> onOpenFile;
+
+  bool hasCall(const QString &id) const
+  {
+    for (const ToolCall &call : calls_) if (call.id == id) return true;
+    return false;
+  }
+
+  bool anyRunning() const
+  {
+    for (const ToolCall &call : calls_) if (call.status == QStringLiteral("running")) return true;
+    return false;
+  }
+
+  void setCalls(const QVector<ToolCall> &calls, bool turnEnded, bool defaultOpen, bool compact)
+  {
+    if (calls.isEmpty()) return;
+    const bool newShell = isShellToolName(calls.first().name);
+    if (bodyWidget_ == nullptr || newShell != isShell_) {
+      if (auto *old = bodyWidget_) {
+        old->deleteLater();
+        bodyWidget_ = nullptr;
+      }
+      isShell_ = newShell;
+      if (isShell_) {
+        auto *card = new ShellCard(bodyHost_);
+        bodyWidget_ = card;
+      } else {
+        auto *view = new CodeBodyView(bodyHost_);
+        bodyWidget_ = view;
+      }
+      if (auto *bodyLayout = qobject_cast<QVBoxLayout *>(bodyHost_->layout()))
+        bodyLayout->addWidget(bodyWidget_);
+    }
+    setProperty("toolCallId", calls.first().id);
+    calls_ = calls;
+    turnEnded_ = turnEnded;
+    compact_ = compact;
+    if (!initialized_) {
+      initialized_ = true;
+      defaultOpen_ = defaultOpen;
+      setExpanded(defaultOpen);
+    } else if (!userToggled_ && defaultOpen_ != defaultOpen) {
+      defaultOpen_ = defaultOpen;
+      setExpanded(defaultOpen);
+    }
+    refreshBody();
+    refreshHead();
+  }
+
+  void updateSingleCall(const ToolCall &call)
+  {
+    for (ToolCall &existing : calls_) {
+      if (existing.id == call.id) {
+        existing = call;
+        refreshBody();
+        refreshHead();
+        return;
+      }
+    }
+  }
+
+  void appendOutput(const QString &chunk)
+  {
+    if (!isShell_ || turnEnded_) return;
+    if (auto *card = static_cast<ShellCard *>(bodyWidget_)) card->appendOutput(chunk);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+  }
+
+private:
+  void setExpanded(bool expanded)
+  {
+    expanded_ = expanded;
+    if (head_) head_->setOpen(expanded_);
+    if (bodyHost_) bodyHost_->setVisible(expanded_ && hasBody_);
+    if (expanded_ && isShell_ && bodyWidget_ && bodyWidget_->isVisible()) update();
+  }
+
+  void toggle()
+  {
+    if (!hasBody_) return;
+    holdThreadScroll(this);
+    userToggled_ = true;
+    setExpanded(!expanded_);
+    refreshHead();
+  }
+
+  void refreshHead()
+  {
+    if (calls_.isEmpty()) return;
+    const ToolCall &first = calls_.first();
+    const bool stopped = turnEnded_ && first.status == QStringLiteral("running");
+    const bool failed = !stopped && toolCallFailed(first);
+    const bool running = first.status == QStringLiteral("running") && !turnEnded_;
+    QString subtitle;
+    if (isShell_) {
+      subtitle = expanded_ ? QString() : toolSubtitleFor(first);
+    } else if (calls_.size() > 1) {
+      QStringList names;
+      for (const ToolCall &call : calls_) {
+        const QString path = diffPathOfCall(call);
+        if (!path.isEmpty()) names << path;
+      }
+      subtitle = names.join(QStringLiteral(", "));
+    } else {
+      subtitle = toolSubtitleFor(first);
+    }
+    bool tagDanger = false;
+    const QString tag = toolRowTag(first, turnEnded_, &tagDanger);
+    setProperty("toolTitle", toolRowTitle(first.name));
+    setProperty("toolSubtitle", subtitle);
+    setProperty("toolTag", tag);
+    setProperty("toolFailed", failed);
+    setProperty("toolRunning", running);
+    head_->setData(toolRowTitle(first.name), subtitle, tag, tagDanger, failed, running);
+    head_->setChevronVisible(hasBody_);
+    head_->setOpen(expanded_);
+  }
+
+  void refreshBody()
+  {
+    if (calls_.isEmpty() || !bodyWidget_) return;
+    QString text;
+    bool diffMode = false;
+    if (isShell_) {
+      if (auto *card = static_cast<ShellCard *>(bodyWidget_)) card->setCall(calls_.first(), turnEnded_);
+      hasBody_ = true;
+    } else {
+      if (calls_.size() == 1) {
+        text = toolBodyText(calls_.first(), &diffMode);
+      } else {
+        QStringList parts;
+        for (const ToolCall &call : calls_) {
+          const QString path = diffPathOfCall(call);
+          QString body = call.output;
+          if (!path.isEmpty()) body = QStringLiteral("── %1 ──\n%2").arg(path, body);
+          parts.append(body);
+        }
+        text = parts.join(QStringLiteral("\n\n"));
+      }
+      hasBody_ = !text.trimmed().isEmpty();
+      if (auto *view = static_cast<CodeBodyView *>(bodyWidget_)) view->setContent(text, diffMode);
+      if (!hasBody_ && expanded_) setExpanded(false);
+    }
+    bodyHost_->setVisible(expanded_ && hasBody_);
+    if (head_) head_->setChevronVisible(hasBody_);
+  }
+
+  ToolHead *head_ = nullptr;
+  QWidget *bodyHost_ = nullptr;
+  QWidget *bodyWidget_ = nullptr;
+  QVector<ToolCall> calls_;
+  bool turnEnded_ = false;
+  bool compact_ = false;
+  bool isShell_ = false;
+  bool expanded_ = false;
+  bool defaultOpen_ = false;
+  bool userToggled_ = false;
+  bool initialized_ = false;
+  bool hasBody_ = false;
+};
+
+// ---------------------------------------------------------------- ThoughtRow
+class DashRailBody : public QWidget {
+public:
+  explicit DashRailBody(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     repaintOnThemeChange(this);
   }
 
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(theme().borderTertiary, 1.0);
+    pen.setCapStyle(Qt::FlatCap);
+    QVector<qreal> pattern;
+    pattern << 2.0 << 2.0;
+    pen.setDashPattern(pattern);
+    p.setPen(pen);
+    p.drawLine(QPointF(1.0, 0.0), QPointF(1.0, height()));
+  }
+};
+
+class ThoughtHead : public RowHead {
+public:
+  explicit ThoughtHead(QWidget *parent = nullptr) : RowHead(parent)
+  {
+    setChevronHoverOnly(true);
+  }
+  void setTitle(const QString &title) { title_ = title; update(); }
+  void setHeading(const QString &heading) { heading_ = heading; update(); }
+  void setDuration(qint64 ms)
+  {
+    duration_ = ms;
+    update();
+  }
+  void setStreaming(bool streaming)
+  {
+    streaming_ = streaming;
+    setShimmer(streaming);
+    update();
+  }
+
+protected:
+  void paintHead(QPainter &p) override
+  {
     const Theme &t = theme();
-    QColor fg = t.textTertiary;
-    QColor bg = t.dark ? t.alpha(t.fillSecondary, 0.55) : t.bgMuted;
-    QColor border = t.borderTertiary;
-    if (tone_ == 1) {
-      fg = t.warning; bg = t.alpha(t.warning, 0.15); border = t.alpha(t.warning, 0.35);
-    } else if (tone_ == 2) {
-      fg = t.success; bg = t.alpha(t.success, 0.15); border = t.alpha(t.success, 0.30);
+    const QFont titleFont = uiFont(13, QFont::Medium);
+    const QFontMetricsF titleFm(titleFont);
+    int right = width() - chevronReserve();
+    const qreal titleW = titleFm.horizontalAdvance(title_);
+    p.setFont(titleFont);
+    if (streaming_) {
+      paintShimmer(p, QRectF(0, 0, titleW + 2, height()), title_, t.textSecondary, t.textPrimary,
+                   QDateTime::currentMSecsSinceEpoch());
+    } else {
+      p.setPen(t.textSecondary);
+      p.drawText(QRectF(0, 0, titleW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, title_);
     }
-    painter.setPen(QPen(border, 1));
-    painter.setBrush(bg);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
-    paintIcon(painter, icon_, QRectF(4.5, 4.5, 15, 15), fg, 1.9);
+    qreal x = titleW;
+    if (!streaming_ && duration_ > 0) {
+      const QFont hintFont = uiFont(12);
+      const QFontMetricsF hintFm(hintFont);
+      const QString hint = QStringLiteral(" · ") + formatDurationShort(duration_);
+      p.setFont(hintFont);
+      p.setPen(t.textMuted);
+      p.drawText(QRectF(x, 0, hintFm.horizontalAdvance(hint) + 2, height()),
+                 Qt::AlignVCenter | Qt::AlignLeft, hint);
+      x += hintFm.horizontalAdvance(hint);
+    } else if (streaming_ && !heading_.isEmpty()) {
+      x += 10;
+      const qreal avail = qMax<qreal>(0, right - 8 - x);
+      if (avail > 16) {
+        const QFont headFont = uiFont(13);
+        const QFontMetricsF headFm(headFont);
+        const QString shown = headFm.elidedText(heading_, Qt::ElideRight, avail);
+        p.setFont(headFont);
+        p.setPen(t.textSecondary);
+        p.drawText(QRectF(x, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shown);
+      }
+    }
   }
 
 private:
-  QString icon_;
-  int tone_ = 0; // 0 muted, 1 warning, 2 success
+  QString title_ = QStringLiteral("Thought");
+  QString heading_;
+  qint64 duration_ = 0;
+  bool streaming_ = false;
 };
 
-// ------------------------------------------------------------ ReasoningStep
-// T3 reasoning row: brain icon, and either the flattened first-sentence
-// preview (collapsed) or "Thinking"/"Thought" over the full trace
-// (expanded, indented 28px, capped and following live output). The trace
-// being streamed stays open on its own; once the user folds it that choice
-// sticks instead of being overridden by the next event.
-class ThinkingPanel::ReasoningStep : public QWidget
-{
+class ThinkingPanel::ThoughtRow : public QWidget {
 public:
-  explicit ReasoningStep(QWidget *parent = nullptr) : QWidget(parent)
+  explicit ThoughtRow(QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-
-    head_ = new WorkLogHeadWidget(this);
-    head_->setIcon(QStringLiteral("brain"));
-    head_->setLabel(QStringLiteral("Thought"));
+    head_ = new ThoughtHead(this);
     head_->onClick = [this] {
       holdThreadScroll(this);
-      userSet_ = true;
-      applyExpanded(!expanded_);
+      setExpanded(!expanded_, true);
     };
     layout->addWidget(head_);
-
-    body_ = new QWidget(this);
+    body_ = new DashRailBody(this);
     auto *bodyLayout = new QHBoxLayout(body_);
-    bodyLayout->setContentsMargins(34, 2, 2, 6);
-    label_ = new MarkdownStepView(body_);
-    bodyLayout->addWidget(label_, 1);
+    bodyLayout->setContentsMargins(20, 4, 0, 2);
+    bodyLayout->setSpacing(0);
+    view_ = new MarkdownStepView(true, 12, body_);
+    bodyLayout->addWidget(view_, 1);
     body_->hide();
     layout->addWidget(body_);
   }
 
-  void setText(const QString &text)
-  {
-    text_ = text;
-    label_->setMarkdown(text);
-    refreshHead();
-  }
+  bool isStreaming() const { return streaming_; }
 
-  void setRunning(bool running)
+  void setContent(const QString &text, bool streaming, qint64 durationMs)
   {
-    running_ = running;
-    head_->setShimmer(streaming_ && running_);
-    if (!running) label_->finalizeStreaming();
-    refreshHead();
-  }
-
-  void setStreaming(bool streaming)
-  {
-    streaming_ = streaming;
-    head_->setShimmer(streaming_ && running_);
-    if (!userSet_) applyExpanded(streaming_);
-    refreshHead();
+    if (text != text_) {
+      text_ = text;
+      view_->setMarkdown(text_);
+      const QString heading = reasoningHeading(text_);
+      head_->setHeading(heading);
+      head_->setChevronVisible(!text_.trimmed().isEmpty());
+    }
+    if (durationMs > 0) passedDuration_ = durationMs;
+    if (streaming_ != streaming) {
+      streaming_ = streaming;
+      head_->setStreaming(streaming_);
+      if (streaming_) {
+        startedMs_ = QDateTime::currentMSecsSinceEpoch();
+        measured_ = 0;
+      } else {
+        if (startedMs_ > 0) measured_ = QDateTime::currentMSecsSinceEpoch() - startedMs_;
+        startedMs_ = 0;
+        view_->finalizeStreaming();
+        if (openedWhileStreaming_) {
+          openedWhileStreaming_ = false;
+          setExpanded(false, false);
+        }
+      }
+    }
+    if (streaming_) {
+      setProperty("rowKind", QStringLiteral("thought"));
+      setProperty("rowTitle", QStringLiteral("Thinking"));
+      setProperty("heading", reasoningHeading(text_));
+      head_->setTitle(QStringLiteral("Thinking"));
+    } else {
+      const qint64 duration = passedDuration_ > 0 ? passedDuration_ : measured_;
+      setProperty("rowKind", QStringLiteral("thought"));
+      setProperty("rowTitle", QStringLiteral("Thought"));
+      setProperty("rowDuration", duration);
+      setProperty("heading", QString());
+      head_->setTitle(QStringLiteral("Thought"));
+      head_->setDuration(duration);
+      head_->setHeading(QString());
+    }
   }
 
 private:
-  void applyExpanded(bool expanded)
+  void setExpanded(bool expanded, bool fromUser)
   {
-    // Streaming refreshes call setStreaming(true) on every reconcile. Only
-    // animate on an actual hidden->visible transition; restarting fadeIn each
-    // time kept the live thought near opacity 0 so it never became readable.
-    if (expanded_ == expanded) return;
+    if (fromUser && streaming_ && expanded) openedWhileStreaming_ = true;
+    if (!expanded) openedWhileStreaming_ = false;
     expanded_ = expanded;
-    head_->setExpanded(expanded_);
+    head_->setOpen(expanded_);
     body_->setVisible(expanded_);
-    if (expanded_ && uiAnimationsEnabled()) fadeIn(body_, 220);
-    refreshHead();
+    if (expanded_ && view_) view_->setVisible(true);
   }
 
-  void refreshHead()
-  {
-    head_->setChevronVisible(!text_.trimmed().isEmpty());
-    if (expanded_) {
-      head_->setLabel((running_ || streaming_) ? QStringLiteral("Thinking") : QStringLiteral("Thought"));
-      return;
-    }
-    const QString preview = thoughtPreviewLine(text_);
-    head_->setLabel(preview.isEmpty()
-                        ? (streaming_ ? QStringLiteral("Thinking") : QStringLiteral("Thought"))
-                        : preview);
-  }
-
-  WorkLogHeadWidget *head_ = nullptr;
-  QWidget *body_ = nullptr;
-  MarkdownStepView *label_ = nullptr;
+  ThoughtHead *head_ = nullptr;
+  DashRailBody *body_ = nullptr;
+  MarkdownStepView *view_ = nullptr;
   QString text_;
-  bool expanded_ = false;
-  bool userSet_ = false;
-  bool running_ = false;
+  qint64 passedDuration_ = 0;
+  qint64 measured_ = 0;
+  qint64 startedMs_ = 0;
   bool streaming_ = false;
+  bool expanded_ = false;
+  bool openedWhileStreaming_ = false;
 };
 
+// ---------------------------------------------------------------- GroupRow
+class ThinkingPanel::GroupRow : public RowHead {
+public:
+  explicit GroupRow(QWidget *parent = nullptr) : RowHead(parent)
+  {
+    setChevronVisible(true);
+  }
 
-// thread.js noteStepNode: intermediate narration as a markdown step.
+  std::function<void()> onToggled;
+
+  void updateGroup(bool running, const QString &summary)
+  {
+    title_ = running ? QStringLiteral("Exploring") : QStringLiteral("Explored");
+    summary_ = summary;
+    if (!userToggled_) {
+      const bool nextOpen = running;
+      if (open_ != nextOpen) {
+        open_ = nextOpen;
+        const qreal target = open_ ? 90.0 : 0.0;
+        if (uiAnimationsEnabled() && isVisible()) {
+          chevFrom_ = chevAngle_;
+          chevTo_ = target;
+          chevElapsed_.restart();
+          chevTimer_.start();
+        } else {
+          chevAngle_ = target;
+        }
+      }
+    }
+    setProperty("rowKind", QStringLiteral("group"));
+    setProperty("rowTitle", title_);
+    setProperty("groupSummary", summary_);
+    setProperty("groupOpen", open_);
+    update();
+  }
+
+  void toggleFromUser()
+  {
+    userToggled_ = true;
+    userOpen_ = !open_;
+    open_ = userOpen_;
+    const qreal target = open_ ? 90.0 : 0.0;
+    if (uiAnimationsEnabled() && isVisible()) {
+      chevFrom_ = chevAngle_;
+      chevTo_ = target;
+      chevElapsed_.restart();
+      chevTimer_.start();
+    } else {
+      chevAngle_ = target;
+    }
+    setProperty("groupOpen", open_);
+    update();
+    if (onToggled) onToggled();
+  }
+
+  bool isOpen() const { return open_; }
+
+protected:
+  void paintHead(QPainter &p) override
+  {
+    const Theme &t = theme();
+    const QFont titleFont = uiFont(13, QFont::Medium);
+    const QFont subFont = uiFont(13);
+    const QFontMetricsF titleFm(titleFont);
+    const QFontMetricsF subFm(subFont);
+    int right = width() - chevronReserve();
+    const qreal titleW = titleFm.horizontalAdvance(title_);
+    p.setFont(titleFont);
+    p.setPen(t.textSecondary);
+    p.drawText(QRectF(0, 0, qMin<qreal>(titleW + 2, qMax(0, right)), height()),
+               Qt::AlignVCenter | Qt::AlignLeft, title_);
+    const qreal subX = titleW + 8;
+    const qreal avail = right - 8 - subX;
+    if (!summary_.isEmpty() && avail > 8) {
+      const QString shown = subFm.elidedText(summary_, Qt::ElideRight, avail);
+      p.setFont(subFont);
+      p.setPen(t.textMuted);
+      p.drawText(QRectF(subX, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shown);
+    }
+  }
+
+private:
+  QString title_ = QStringLiteral("Explored");
+  QString summary_;
+  bool userToggled_ = false;
+  bool userOpen_ = false;
+};
+
+// ---------------------------------------------------------------- Note / Retry
 class ThinkingPanel::NoteStep : public QWidget {
 public:
   explicit NoteStep(QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(2, 2, 2, 2);
-    layout->setSpacing(6);
-    layout->addWidget(new StepIcon(QStringLiteral("check"), 2, this), 0, Qt::AlignTop);
-    body_ = new MarkdownStepView(this);
-    layout->addWidget(body_, 1);
+    auto *layout = new QVBoxLayout(this);
+    // 4px outer margin plus the panel's 16px row gap gives the 20px
+    // text/activity separation from the layout rules.
+    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setSpacing(0);
+    view_ = new MarkdownStepView(false, 7, this);
+    layout->addWidget(view_);
   }
-
-  void setText(const QString &text) { body_->setMarkdown(text); }
+  void setText(const QString &text) { view_->setMarkdown(text); }
 
 private:
-  MarkdownStepView *body_ = nullptr;
+  MarkdownStepView *view_ = nullptr;
 };
 
-// thread.js retryStepNode: "Retrying (attempt N) (delay): message".
-// Rendered as a tinted warning container (was a plain text row) so a
-// transient provider failure reads as a notice, not an error log line.
 class ThinkingPanel::RetryStep : public QWidget {
 public:
   explicit RetryStep(QWidget *parent = nullptr) : QWidget(parent)
@@ -1429,9 +1940,8 @@ public:
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(9, 7, 9, 7);
+    layout->setContentsMargins(10, 8, 10, 8);
     layout->setSpacing(8);
-    layout->addWidget(new StepIcon(QStringLiteral("circle-alert"), 1, this), 0, Qt::AlignTop);
     label_ = new QLabel(this);
     label_->setTextFormat(Qt::RichText);
     label_->setWordWrap(true);
@@ -1440,6 +1950,17 @@ public:
     palette.setColor(QPalette::WindowText, theme().textPrimary);
     label_->setPalette(palette);
     layout->addWidget(label_, 1);
+  }
+
+  void setRetry(int attempt, const QString &message, qint64 delayMs)
+  {
+    const QString delay = delayMs > 0
+        ? (delayMs >= 1000 ? QStringLiteral(" (%1s)").arg(delayMs / 1000.0, 0, 'f', 1)
+                           : QStringLiteral(" (%1ms)").arg(delayMs))
+        : QString();
+    QString html = QStringLiteral("<strong>Retrying (attempt %1)%2</strong>").arg(attempt).arg(delay.toHtmlEscaped());
+    if (!message.isEmpty()) html += QLatin1Char(' ') + message.toHtmlEscaped();
+    label_->setText(html);
   }
 
 protected:
@@ -1453,594 +1974,212 @@ protected:
     painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
   }
 
-public:
-  void setRetry(int attempt, const QString &message, qint64 delayMs)
-  {
-    const QString delay = delayMs > 0
-        ? (delayMs >= 1000 ? QStringLiteral(" (%1s)").arg(delayMs / 1000.0, 0, 'f', 1)
-                           : QStringLiteral(" (%1ms)").arg(delayMs))
-        : QString();
-    QString html = QStringLiteral("<strong>Retrying (attempt %1)%2</strong>").arg(attempt).arg(delay.toHtmlEscaped());
-    if (!message.isEmpty()) html += QLatin1Char(' ') + message.toHtmlEscaped();
-    label_->setText(html);
-  }
-
 private:
   QLabel *label_ = nullptr;
 };
 
-// Pixel height of a QPlainTextEdit's content. document()->size().height()
-// cannot be used here: QPlainTextDocumentLayout reports the *line count*
-// as the height, which sized every body to a few dozen pixels.
-int plainTextContentHeight(const QPlainTextEdit *edit)
+// ---- end helpers
+
+// ---------------------------------------------------------------- WorkingLine
+WorkingLine::WorkingLine(QWidget *parent) : QWidget(parent)
 {
-  const QFontMetricsF metrics(edit->font());
-  const qreal lineH = qMax<qreal>(1, metrics.lineSpacing());
-  const int width = qMax(1, edit->viewport()->width());
-  int visualLines = 0;
-  for (QTextBlock block = edit->document()->begin(); block.isValid(); block = block.next()) {
-    const qreal blockW = metrics.horizontalAdvance(block.text());
-    visualLines += qMax(1, int(std::ceil(blockW / width)));
-  }
-  return int(std::ceil(visualLines * lineH));
+  setObjectName(QStringLiteral("workingLine"));
+  setFixedHeight(36);
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  orb_ = new LogoOrb(this);
+  orb_->move(0, 8);
+  repaintOnThemeChange(this);
+  elapsedTimer_ = new QTimer(this);
+  elapsedTimer_->setInterval(1000);
+  connect(elapsedTimer_, &QTimer::timeout, this, [this] {
+    if (!running_) return;
+    if (startedMs_ <= 0) startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
+    elapsed_ = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startedMs_);
+    update();
+  });
+  statusTimer_ = new QTimer(this);
+  statusTimer_->setSingleShot(true);
+  connect(statusTimer_, &QTimer::timeout, this, [this] { maybeApplyStatus(); });
+  connect(&shimmerClock(), &ShimmerClock::tick, this, [this] {
+    if (running_) update();
+  });
+  shownAt_ = QDateTime::currentMSecsSinceEpoch();
+  setProperty("status", displayedStatus_);
 }
 
-// Terminal window dots (red/yellow/green) for the live panel header.
-class TrafficDots : public QWidget {
-public:
-  explicit TrafficDots(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedSize(36, 10);
-    setAttribute(Qt::WA_TransparentForMouseEvents);
-    repaintOnThemeChange(this);
+QSize WorkingLine::sizeHint() const
+{
+  return QSize(200, 36);
+}
+
+void WorkingLine::setRunning(bool running)
+{
+  if (running_ == running) return;
+  running_ = running;
+  if (running) {
+    startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
+    orb_->setRunning(true);
+    shimmerClock().setActive(this, isVisible());
+  } else {
+    orb_->setRunning(false);
+    shimmerClock().setActive(this, false);
   }
+  refreshTimers();
+  update();
+}
 
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QColor colors[3] = {t.alpha(t.danger, 0.85), t.alpha(t.warning, 0.85),
-                              t.alpha(t.success, 0.85)};
-    for (int i = 0; i < 3; ++i) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(colors[i]);
-      painter.drawEllipse(QRectF(2 + i * 12, 2, 6, 6));
-    }
+void WorkingLine::setElapsed(qint64 milliseconds)
+{
+  elapsed_ = qMax<qint64>(0, milliseconds);
+  if (running_) startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
+  update();
+}
+
+void WorkingLine::setHeading(const QString &heading)
+{
+  if (heading_ == heading) return;
+  heading_ = heading;
+  update();
+}
+
+void WorkingLine::setStatus(const QString &status)
+{
+  const QString candidate = status.isEmpty() ? QStringLiteral("Thinking") : status;
+  if (candidate == displayedStatus_) {
+    pendingStatus_.clear();
+    if (statusTimer_) statusTimer_->stop();
+    return;
   }
-};
+  if (candidate == pendingStatus_) return;
+  pendingStatus_ = candidate;
+  pendingSince_ = QDateTime::currentMSecsSinceEpoch();
+  if (isVisible()) maybeApplyStatus();
+}
 
-// Terminal-style panel hosting a command's prompt + output. Unframed
-// (transparent) for every other tool kind, keeping the flat T3 body.
-// Framed: dark inset with chrome header and a status accent bar (violet
-// while running, green done, red failed).
-class TerminalBodyHost : public QWidget {
-public:
-  explicit TerminalBodyHost(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    animTimer_.setInterval(16);
-    connect(&animTimer_, &QTimer::timeout, this, [this] { update(); });
+void WorkingLine::scheduleStatusCheck()
+{
+  if (pendingStatus_.isEmpty() || !statusTimer_) return;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const qint64 waitShown = qMax<qint64>(0, 500 - (now - shownAt_));
+  const qint64 waitPending = qMax<qint64>(0, 250 - (now - pendingSince_));
+  const qint64 delay = qMax(waitShown, waitPending);
+  if (delay > 0) statusTimer_->start(int(delay));
+  else maybeApplyStatus();
+}
+
+void WorkingLine::maybeApplyStatus()
+{
+  if (pendingStatus_.isEmpty() || pendingStatus_ == displayedStatus_) return;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const qint64 waitShown = 500 - (now - shownAt_);
+  const qint64 waitPending = 250 - (now - pendingSince_);
+  if (waitShown > 0 || waitPending > 0) {
+    statusTimer_->start(int(qMax(waitShown, waitPending)));
+    return;
   }
-  bool framed = false;
-  bool failed = false;
-  bool running = false;
-  QColor accent;
+  displayedStatus_ = pendingStatus_;
+  pendingStatus_.clear();
+  shownAt_ = now;
+  setProperty("status", displayedStatus_);
+  update();
+}
 
-  void setRunning(bool on)
-  {
-    if (running == on) return;
-    running = on;
-    if (running && isVisible() && uiAnimationsEnabled()) animTimer_.start();
-    else animTimer_.stop();
-    update();
+void WorkingLine::refreshTimers()
+{
+  if (!elapsedTimer_) return;
+  if (running_ && isVisible()) {
+    if (!elapsedTimer_->isActive()) elapsedTimer_->start();
+  } else {
+    elapsedTimer_->stop();
   }
-
-protected:
-  void showEvent(QShowEvent *event) override
-  {
-    QWidget::showEvent(event);
-    if (running && uiAnimationsEnabled()) animTimer_.start();
+  if (!running_ || !isVisible()) {
+    if (statusTimer_ && statusTimer_->isActive()) statusTimer_->stop();
+  } else if (!pendingStatus_.isEmpty()) {
+    scheduleStatusCheck();
   }
+}
 
-  void hideEvent(QHideEvent *event) override
-  {
-    animTimer_.stop();
-    QWidget::hideEvent(event);
+void WorkingLine::showEvent(QShowEvent *event)
+{
+  QWidget::showEvent(event);
+  shownAt_ = QDateTime::currentMSecsSinceEpoch();
+  if (running_) shimmerClock().setActive(this, true);
+  refreshTimers();
+}
+
+void WorkingLine::hideEvent(QHideEvent *event)
+{
+  if (elapsedTimer_) elapsedTimer_->stop();
+  if (statusTimer_) statusTimer_->stop();
+  shimmerClock().setActive(this, false);
+  QWidget::hideEvent(event);
+}
+
+void WorkingLine::resizeEvent(QResizeEvent *event)
+{
+  QWidget::resizeEvent(event);
+  if (orb_) orb_->move(0, (height() - 20) / 2);
+}
+
+void WorkingLine::paintEvent(QPaintEvent *)
+{
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  const QFont wordFont = uiFont(13, QFont::Medium);
+  const QFont headingFont = uiFont(13);
+  const QFont timeFont = uiFont(12);
+  const QFontMetricsF wordFm(wordFont);
+  const QFontMetricsF headingFm(headingFont);
+  const QFontMetricsF timeFm(timeFont);
+  const qreal wordW = wordFm.horizontalAdvance(displayedStatus_);
+  const QString timeText = elapsed_ < 60000
+      ? QStringLiteral("%1s").arg(elapsed_ / 1000)
+      : QStringLiteral("%1m %2s").arg(elapsed_ / 60000).arg((elapsed_ / 1000) % 60);
+  const QString timeSuffix = QStringLiteral("· ") + timeText;
+  const qreal timeW = timeFm.horizontalAdvance(timeSuffix);
+
+  qreal x = 28.0;
+  p.setFont(wordFont);
+  if (running_) {
+    paintShimmer(p, QRectF(x, 0, wordW + 2, height()), displayedStatus_, t.textSecondary,
+                 t.textPrimary, QDateTime::currentMSecsSinceEpoch());
+  } else {
+    p.setPen(t.textSecondary);
+    p.drawText(QRectF(x, 0, wordW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, displayedStatus_);
   }
-
-  void paintEvent(QPaintEvent *) override
-  {
-    if (!framed) return;
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    painter.setBrush(t.codeBg);
-    painter.setPen(QPen(failed ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
-    painter.drawRoundedRect(bounds, 9, 9);
-
-    QPainterPath clip;
-    clip.addRoundedRect(QRectF(rect()), 9, 9);
-    painter.save();
-    painter.setClipPath(clip);
-    if (accent.isValid()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(accent);
-      painter.drawRoundedRect(QRectF(0, 6, 3, height() - 12), 1.5, 1.5);
-    }
-    // ZCode-style indeterminate execution bar sweeping across the top edge
-    // while a terminal command is actively running.
-    if (running && uiAnimationsEnabled()) {
-      const qint64 now = QDateTime::currentMSecsSinceEpoch();
-      const qreal p = std::fmod(now / 1200.0, 1.0);
-      const qreal ep = p < 0.5 ? 2.0 * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 2.0) / 2.0;
-      const qreal barW = width() * 0.33;
-      const qreal barX = -barW + (width() + barW) * ep;
-      QLinearGradient barGrad(barX, 0, barX + barW, 0);
-      barGrad.setColorAt(0.0, t.alpha(t.accent, 0.0));
-      barGrad.setColorAt(0.5, t.alpha(t.accent, 0.90));
-      barGrad.setColorAt(1.0, t.alpha(t.accent, 0.0));
-      painter.fillRect(QRectF(barX, 0, barW, 2.0), barGrad);
-    }
-    painter.restore();
+  x += wordW;
+  const qreal avail = qMax<qreal>(0.0, width() - x - timeW - 16);
+  if (!heading_.isEmpty() && avail > 20) {
+    x += 10;
+    const QFontMetricsF hf(headingFont);
+    const QString shown = hf.elidedText(heading_, Qt::ElideRight, avail);
+    p.setFont(headingFont);
+    p.setPen(t.textSecondary);
+    p.drawText(QRectF(x, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shown);
+    x += hf.horizontalAdvance(shown) + 8;
+  } else {
+    x += 8;
   }
+  p.setFont(timeFont);
+  p.setPen(t.textMuted);
+  p.drawText(QRectF(x, 0, timeW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, timeSuffix);
+  Q_UNUSED(timeW);
+}
 
-private:
-  QTimer animTimer_;
-};
-
-// ----------------------------------------------------------------- ToolStep
-// One flat WorkLog row per call (icon + sentence label + trailing marks);
-// expanding reveals the plain mono body (diff/output) indented 28px,
-// capped at max-h-64 (256px), with no card fill behind it.
-class ThinkingPanel::ToolStep : public QWidget {
-public:
-  std::function<void(const QString &)> onOpenSubagent;
-
-  explicit ToolStep(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(2, 0, 0, 0);
-    layout->setSpacing(0);
-
-    head_ = new WorkLogHeadWidget(this);
-    head_->onClick = [this] {
-      // Subagent / swarm spawn rows open the child thread (T3) instead of expanding.
-      const QString subId = call_.extra.value(QStringLiteral("subagentSessionId")).toString();
-      if (toolActionKind(call_.name) == ToolAction::Subagent && !subId.isEmpty() && onOpenSubagent) {
-        onOpenSubagent(subId);
-        return;
-      }
-      toggle();
-    };
-    layout->addWidget(head_);
-
-    body_ = new QPlainTextEdit(this);
-    body_->setReadOnly(true);
-    body_->setFrameShape(QFrame::NoFrame);
-    body_->setFont(codeFont(11));
-    body_->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    body_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    body_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    body_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
-    body_->viewport()->setAutoFillBackground(false);
-    QPalette palette = body_->palette();
-    palette.setColor(QPalette::Base, Qt::transparent);
-    palette.setColor(QPalette::Text, theme().textSecondary);
-    body_->setPalette(palette);
-    body_->setMaximumHeight(0);
-    body_->setVisible(false);
-    highlighter_ = new DiffHighlighter(body_->document());
-    // Details indent aligns under the head label text (2px row padding +
-    // 32px here = 34px, matching WorkLogHeadWidget's textX).
-    auto *bodyHost = new QWidget(this);
-    auto *bodyHostLayout = new QHBoxLayout(bodyHost);
-    bodyHostLayout->setContentsMargins(32, 0, 0, 0);
-    bodyHostLayout->setSpacing(0);
-    layout->addWidget(bodyHost);
-    bodyHost_ = bodyHost;
-    // Terminal panel for command calls: prompt line over the output body
-    // inside a framed inset, so output reads as a terminal session
-    // instead of loose text on the row background. For other tools the
-    // panel is unframed and the prompt hidden - the flat body unchanged.
-    terminalPanel_ = new TerminalBodyHost(bodyHost);
-    terminalPanel_->setAutoFillBackground(false);
-    auto *panelLayout = new QVBoxLayout(terminalPanel_);
-    panelLayout->setContentsMargins(0, 0, 0, 0);
-    panelLayout->setSpacing(4);
-    // Chrome header (visible only when framed): dots, title, status.
-    headerRow_ = new QWidget(terminalPanel_);
-    auto *headLayout = new QHBoxLayout(headerRow_);
-    headLayout->setContentsMargins(0, 0, 0, 0);
-    headLayout->setSpacing(8);
-    headLayout->addWidget(new TrafficDots(headerRow_), 0, Qt::AlignVCenter);
-    auto *termTitle = new QLabel(QStringLiteral("Terminal"), headerRow_);
-    termTitle->setFont(uiFont(10, QFont::DemiBold));
-    {
-      QPalette titlePalette = termTitle->palette();
-      titlePalette.setColor(QPalette::WindowText, theme().textTertiary);
-      termTitle->setPalette(titlePalette);
-    }
-    headLayout->addWidget(termTitle, 0, Qt::AlignVCenter);
-    headLayout->addStretch(1);
-    termStatus_ = new QLabel(headerRow_);
-    termStatus_->setFont(codeFont(10));
-    headLayout->addWidget(termStatus_, 0, Qt::AlignVCenter);
-    headerRow_->hide();
-    panelLayout->addWidget(headerRow_);
-    prompt_ = new QLabel(terminalPanel_);
-    prompt_->setFont(codeFont(11));
-    {
-      QPalette promptPalette = prompt_->palette();
-      promptPalette.setColor(QPalette::WindowText, theme().textPrimary);
-      prompt_->setPalette(promptPalette);
-    }
-    prompt_->setWordWrap(true);
-    prompt_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    prompt_->hide();
-    panelLayout->addWidget(prompt_);
-    panelLayout->addWidget(body_);
-    bodyHostLayout->addWidget(terminalPanel_, 1);
-    terminalLayout_ = panelLayout;
-  }
-
-  // T3 work-live row: the latest step of a running turn reads present-tense
-  // with the shine sweep even after the call itself finished, until the
-  // next step replaces it as the tail.
-  void setActive(bool active)
-  {
-    if (active_ == active) return;
-    active_ = active;
-    refreshHead();
-  }
-
-  // The turn is over: a call that never reported back must stop reading as
-  // still running (spinner + shimmer + present-tense label), matching the
-  // failure state the agent loop persists for interrupted calls.
-  void settle()
-  {
-    if (settled_) return;
-    settled_ = true;
-    refreshHead();
-    if (call_.status == QStringLiteral("running")) {
-      signature_.clear();
-      rebuildBody();
-    }
-  }
-
-  void update(const ToolCall &call)
-  {
-    setProperty("toolCallId", call.id); // background bar openBackground target
-    call_ = call;
-    head_->setIcon(toolKindIcon(call.name));
-    refreshHead();
-    const QString signature = call.status + QLatin1Char('|') + QString::number(call.output.size())
-        + QLatin1Char('|') + QString::number(QJsonDocument(call.input).toJson().size())
-        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentSessionId")).toString()
-        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentCurrentTool")).toString()
-        + QLatin1Char('|') + call.extra.value(QStringLiteral("subagentStatus")).toString();
-    if (signature == signature_) return;
-    signature_ = signature;
-    rebuildBody();
-  }
-
-private:
-  QString displayStatus() const
-  {
-    return settled_ && call_.status == QStringLiteral("running") ? QStringLiteral("failed")
-                                                                  : call_.status;
-  }
-
-  void refreshHead()
-  {
-    if (call_.name.isEmpty() && call_.id.isEmpty()) return;
-    const bool failed = toolCallFailed(call_) || displayStatus() == QStringLiteral("failed");
-    ToolCall labelCall = call_;
-    if (active_ && !failed) labelCall.status = QStringLiteral("running");
-    else if (settled_) labelCall.status = displayStatus();
-    head_->setLabel(toolWorkLabel(labelCall));
-    head_->setFailed(failed);
-    head_->setShimmer(!settled_ && (active_ || call_.status == QStringLiteral("running")));
-  }
-
-  void rebuildBody()
-  {
-    QString text;
-    const QJsonObject diff = call_.extra.value(QStringLiteral("diff")).toObject();
-    const QString before = diff.value(QStringLiteral("before")).toString();
-    const QString after = diff.value(QStringLiteral("after")).toString();
-    if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) {
-      text = unifiedDiff(before, after, 1).mid(0, 50).join(QLatin1Char('\n'));
-    } else if (!call_.output.isEmpty()) {
-      text = toolBodyText(call_).left(8000);
-    }
-    const bool diffCase = !diff.isEmpty() && (!before.isEmpty() || !after.isEmpty());
-    if (highlighter_) highlighter_->setDiffMode(diffCase);
-    if (!diffCase && !lastBodyText_.isEmpty() && text.startsWith(lastBodyText_)
-        && text.size() > lastBodyText_.size()) {
-      const bool atBottom = body_->verticalScrollBar()->value()
-          >= body_->verticalScrollBar()->maximum() - 1;
-      QTextCursor cursor(body_->document());
-      cursor.movePosition(QTextCursor::End);
-      cursor.insertText(text.mid(lastBodyText_.size()));
-      if (atBottom) body_->verticalScrollBar()->setValue(body_->verticalScrollBar()->maximum());
-    } else {
-      body_->setPlainText(text);
-    }
-    lastBodyText_ = text;
-    // Terminal framing for shell tools: prompt line + inset panel.
-    const QString promptText = commandPromptText(call_);
-    const bool framed = !promptText.isEmpty();
-    if (framed != terminalFramed_) {
-      terminalFramed_ = framed;
-      terminalPanel_->framed = framed;
-      terminalLayout_->setContentsMargins(framed ? 14 : 0, framed ? 10 : 0,
-                                          framed ? 12 : 0, framed ? 10 : 0);
-      terminalPanel_->update();
-    }
-    terminalPanel_->failed = toolCallFailed(call_) || displayStatus() == QStringLiteral("failed");
-    if (framed) {
-      const Theme &t = theme();
-      const bool termRunning = displayStatus() == QStringLiteral("running");
-      const bool termFailed = toolCallFailed(call_);
-      terminalPanel_->accent = termRunning ? t.primary : (termFailed ? t.danger : t.success);
-      terminalPanel_->setRunning(termRunning && !settled_);
-      if (termStatus_) {
-        QString statusText = termRunning ? QStringLiteral("Running") : QStringLiteral("Done");
-        QColor statusColor = termRunning ? t.primary : t.success;
-        if (termFailed) {
-          statusText = QStringLiteral("Failed");
-          statusColor = t.danger;
-        }
-        bool hasExitCode = false;
-        int code = 0;
-        if (call_.extra.contains(QStringLiteral("exitCode"))) {
-          code = call_.extra.value(QStringLiteral("exitCode")).toInt();
-          hasExitCode = true;
-        } else {
-          static const QRegularExpression exitRe(QStringLiteral("(?:\\[exit\\s+|exit=)(\\d+)"));
-          auto exitMatch = exitRe.globalMatch(call_.output);
-          QRegularExpressionMatch lastExit;
-          while (exitMatch.hasNext()) lastExit = exitMatch.next();
-          if (lastExit.hasMatch()) {
-            code = lastExit.captured(1).toInt();
-            hasExitCode = true;
-          }
-        }
-        if (!termRunning && hasExitCode) {
-          statusText = QStringLiteral("Exit %1").arg(code);
-          statusColor = code == 0 ? t.success : t.danger;
-          terminalPanel_->accent = statusColor;
-        }
-        if (termStatus_->text() != statusText) {
-          termStatus_->setText(statusText);
-          QPalette statusPalette = termStatus_->palette();
-          statusPalette.setColor(QPalette::WindowText, statusColor);
-          termStatus_->setPalette(statusPalette);
-        }
-      }
-      if (headerRow_) headerRow_->show();
-      if (prompt_->text() != promptText) prompt_->setText(promptText);
-      prompt_->setToolTip(promptText);
-      prompt_->show();
-      terminalPanel_->update();
-    } else {
-      terminalPanel_->setRunning(false);
-      if (headerRow_) headerRow_->hide();
-      prompt_->hide();
-    }
-    hasBody_ = !text.trimmed().isEmpty() || framed;
-    head_->setChevronVisible(hasBody_);
-    // The cap is a plain maximum; the *minimum* drives the laid-out
-    // height (a QPlainTextEdit's sizeHint height is its line count, so
-    // maximumHeight alone never grows the widget in layout).
-    body_->setMaximumHeight(bodyCap());
-    if (expanded_) {
-      body_->setMinimumHeight(expandedHeight());
-    }
-  }
-
-  int expandedHeight() const
-  {
-    int height = plainTextContentHeight(body_) + 12;
-    if (terminalFramed_) {
-      const int promptW = qMax(1, body_->viewport()->width() - 26);
-      height += prompt_->heightForWidth(promptW) + 22 /* header row */ + 8 /* spacing */ + 20 /* panel padding */;
-    }
-    return qMin(height, bodyCap());
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QWidget::resizeEvent(event);
-    // Wrapped-line count depends on width; keep the expanded body sized
-    // to its content after a window resize. Width guard keeps this from
-    // fighting the expand animation (which resizes us vertically only).
-    if (expanded_ && event->size().width() != lastWidth_) {
-      body_->setMinimumHeight(expandedHeight());
-    }
-    lastWidth_ = event->size().width();
-  }
-
-  // Command output shows in full (the thread scrolls, not a nested box);
-  // other bodies keep the 256px cap. Command text is already truncated
-  // to 8000 chars upstream, so the uncapped height stays bounded.
-  int bodyCap() const
-  {
-    return toolActionKind(call_.name) == ToolAction::Command ? 100000 : 256;
-  }
-
-  void toggle()
-  {
-    if (!hasBody_) return;
-    holdThreadScroll(this);
-    expanded_ = !expanded_;
-    head_->setExpanded(expanded_);
-    if (expanded_) body_->setVisible(true);
-    body_->setMaximumHeight(bodyCap());
-    auto *animation = new QPropertyAnimation(body_, "minimumHeight", this);
-    animation->setDuration(uiAnimationsEnabled() ? 260 : 0);
-    animation->setEasingCurve(QEasingCurve::OutCubic);
-    const int target = expanded_ ? expandedHeight() : 0;
-    animation->setStartValue(body_->minimumHeight());
-    animation->setEndValue(target);
-    connect(animation, &QPropertyAnimation::finished, this, [this] {
-      if (!expanded_) body_->setVisible(false);
-    });
-    animation->start(QAbstractAnimation::DeleteWhenStopped);
-  }
-
-  ToolCall call_;
-  QString lastBodyText_;
-  WorkLogHeadWidget *head_ = nullptr;
-  QPlainTextEdit *body_ = nullptr;
-  QWidget *bodyHost_ = nullptr;
-  TerminalBodyHost *terminalPanel_ = nullptr;
-  QVBoxLayout *terminalLayout_ = nullptr;
-  QLabel *prompt_ = nullptr;
-  QWidget *headerRow_ = nullptr;
-  QLabel *termStatus_ = nullptr;
-  bool terminalFramed_ = false;
-  DiffHighlighter *highlighter_ = nullptr;
-  QString signature_;
-  bool expanded_ = false;
-  bool hasBody_ = false;
-  bool active_ = false;
-  bool settled_ = false;
-  int lastWidth_ = -1;
-};
-
-namespace {
-// ZCode `animated-gradient-text` label for ThinkingPanel's "Working for" header.
-class GradientTitleLabel : public QLabel {
-public:
-  explicit GradientTitleLabel(const QString &text, QWidget *parent = nullptr) : QLabel(text, parent)
-  {
-    timer_.setInterval(16);
-    connect(&timer_, &QTimer::timeout, this, [this] { update(); });
-  }
-
-  void setAnimating(bool on)
-  {
-    if (animating_ == on) return;
-    animating_ = on;
-    if (on && isVisible() && uiAnimationsEnabled()) timer_.start();
-    else timer_.stop();
-    update();
-  }
-
-protected:
-  void showEvent(QShowEvent *event) override
-  {
-    QLabel::showEvent(event);
-    if (animating_ && uiAnimationsEnabled()) timer_.start();
-  }
-
-  void hideEvent(QHideEvent *event) override
-  {
-    timer_.stop();
-    QLabel::hideEvent(event);
-  }
-
-  void paintEvent(QPaintEvent *event) override
-  {
-    if (!animating_ || !uiAnimationsEnabled()) {
-      QLabel::paintEvent(event);
-      return;
-    }
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    painter.setFont(font());
-    const QRectF r = rect();
-    painter.setPen(t.textSecondary);
-    painter.drawText(r, alignment() | Qt::AlignVCenter, text());
-
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qreal phase = std::fmod(now / 4000.0, 1.0);
-    const qreal sweep = phase < 0.5 ? (phase / 0.5) : 1.0;
-    const qreal textW = qMax<qreal>(80.0, QFontMetricsF(font()).horizontalAdvance(text()));
-    const qreal gradW = textW * 2.4;
-    const qreal startX = r.left() - gradW * 0.6 + (textW + gradW * 0.8) * sweep;
-    QLinearGradient grad(startX, 0, startX + gradW * 0.55, 0);
-    grad.setColorAt(0.0, t.alpha(t.textPrimary, 0.0));
-    grad.setColorAt(0.32, t.alpha(t.textPrimary, 0.22));
-    grad.setColorAt(0.50, t.alpha(t.textPrimary, 0.98));
-    grad.setColorAt(0.68, t.alpha(t.textPrimary, 0.22));
-    grad.setColorAt(1.0, t.alpha(t.textPrimary, 0.0));
-    painter.setClipRect(r);
-    painter.setPen(QPen(QBrush(grad), 1));
-    painter.drawText(r, alignment() | Qt::AlignVCenter, text());
-  }
-
-private:
-  QTimer timer_;
-  bool animating_ = false;
-};
-} // namespace
-
-// -------------------------------------------------------------- ThinkingPanel
+// ---------------------------------------------------------------- ThinkingPanel
 ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
 {
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   repaintOnThemeChange(this);
-
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 2, 0, 2);
-  layout->setSpacing(4);
-
-  // Flat ZCode-style header: morphing logo orb + gradient-flow title + timer,
-  // sitting directly on the chat canvas with no card background or border.
-  auto *header = new QHBoxLayout;
-  header->setContentsMargins(0, 0, 0, 4);
-  header->setSpacing(8);
-  orb_ = new Orb(this);
-  title_ = new GradientTitleLabel(QStringLiteral("Thinking"), this);
-  title_->setFont(uiFont(13, QFont::DemiBold));
-  QPalette titlePalette;
-  titlePalette.setColor(QPalette::WindowText, theme().textSecondary);
-  title_->setPalette(titlePalette);
-  time_ = new QLabel(QStringLiteral("0s"), this);
-  time_->setFont(uiFont(12));
-  QPalette timePalette;
-  timePalette.setColor(QPalette::WindowText, theme().textMuted);
-  time_->setPalette(timePalette);
-  header->addWidget(orb_);
-  header->addWidget(title_);
-  header->addWidget(time_);
-  header->addStretch(1);
-  layout->addLayout(header);
-
-  // T3 ThinkingTimelineRow: while the turn runs but no step has arrived
-  // yet, a brain row shines under the header instead of a bare timer (a
-  // slow first token must not look like a dead hang).
-  waitingRow_ = new WorkLogHeadWidget(this);
-  static_cast<WorkLogHeadWidget *>(waitingRow_)->setIcon(QStringLiteral("brain"));
-  static_cast<WorkLogHeadWidget *>(waitingRow_)->setLabel(QStringLiteral("Thinking"));
-  waitingRow_->hide();
-  layout->addWidget(waitingRow_);
-
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
-  stepsLayout_->setSpacing(3);
-  stepsLayout_->addStretch(1);
+  stepsLayout_->setSpacing(16);
   layout->addWidget(stepsHost_);
-
-  timer_ = new QTimer(this);
-  timer_->setInterval(1000);
-  connect(timer_, &QTimer::timeout, this, &ThinkingPanel::tick);
-
-  setRunning(true);
-}
-
-void ThinkingPanel::paintEvent(QPaintEvent *)
-{
-  // Intentionally transparent — matches ZCode's flat inline thinking/working
-  // rows sitting directly on the conversation background with no card box.
 }
 
 QSize ThinkingPanel::sizeHint() const
@@ -2048,274 +2187,379 @@ QSize ThinkingPanel::sizeHint() const
   return QWidget::sizeHint();
 }
 
+void ThinkingPanel::setElapsed(qint64 milliseconds) { elapsed_ = milliseconds; }
+void ThinkingPanel::tick() {}
+
+void ThinkingPanel::setTimelineDetail(const QString &mode)
+{
+  setTimelineDetailMode(mode);
+  reconcile(lastParts_, lastTools_);
+}
+
+void ThinkingPanel::hideEvent(QHideEvent *event)
+{
+  QWidget::hideEvent(event);
+}
+
+void ThinkingPanel::showEvent(QShowEvent *event)
+{
+  QWidget::showEvent(event);
+}
+
 void ThinkingPanel::setRunning(bool running)
 {
+  if (running_ == running) return;
   running_ = running;
-  // Rows keep the expansion the reader chose; only their Thinking/Thought
-  // labels and shimmer follow the panel state.
-  for (auto it = reasoningNodes_.begin(); it != reasoningNodes_.end(); ++it) {
-    it.value()->setRunning(running);
-  }
-  // A turn ends with calls still marked running (abort, crash, quota) -
-  // settle them so no row keeps its spinner above a finished turn.
-  if (!running) {
-    for (auto it = toolNodes_.begin(); it != toolNodes_.end(); ++it) it.value()->settle();
-  }
-  title_->setText(running ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
-  if (auto *gt = static_cast<GradientTitleLabel *>(title_)) gt->setAnimating(running);
-  if (waitingRow_) {
-    static_cast<WorkLogHeadWidget *>(waitingRow_)->setShimmer(running);
-    waitingRow_->setVisible(running && !hasSteps_);
-  }
-  orb_->setRunning(running);
-  if (!timer_) return;
-  if (running) {
-    if (startedMs_ <= 0) startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
-    timer_->start();
-  } else {
-    timer_->stop();
-  }
-}
-
-void ThinkingPanel::tick()
-{
-  if (!running_) return;
-  if (startedMs_ <= 0) startedMs_ = QDateTime::currentMSecsSinceEpoch() - elapsed_;
-  setElapsed(qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startedMs_));
-}
-
-void ThinkingPanel::setElapsed(qint64 milliseconds)
-{
-  elapsed_ = milliseconds;
-  time_->setText(milliseconds < 60000
-      ? QStringLiteral("%1s").arg(milliseconds / 1000)
-      : QStringLiteral("%1m %2s").arg(milliseconds / 60000).arg((milliseconds / 1000) % 60));
-}
-
-void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)
-{
-  QHash<QString, ToolCall> toolMap;
-  for (const ToolCall &tool : tools) toolMap.insert(tool.id, tool);
-
-  // thread.js thinkingSteps keys: reason:N / note:N / retry:N counters in
-  // stream order, tool:<id> for calls.
-  QStringList nextOrder;
-  int reasoningIndex = 0;
-  int noteIndex = 0;
-  int retryIndex = 0;
-  for (int i = 0; i < parts.size(); ++i) {
-    const ThinkingPart &part = parts[i];
-    if (part.kind == ThinkingPart::Reasoning) {
-      const QString key = QStringLiteral("reason:") + QString::number(reasoningIndex++);
-      auto node = reasoningNodes_.find(key);
-      if (node == reasoningNodes_.end()) {
-        auto *step = new ReasoningStep(stepsHost_);
-        fadeIn(step, 260);
-        reasoningNodes_.insert(key, step);
-        stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
-        node = reasoningNodes_.find(key);
-      }
-      node.value()->setText(part.text);
-      node.value()->setRunning(running_);
-      // The in-progress thought streams expanded (following live output)
-      // until the reader folds it; finished thoughts show their preview.
-      node.value()->setStreaming(running_ && i == parts.size() - 1);
-      nextOrder << key;
-    } else if (part.kind == ThinkingPart::Note) {
-      const QString key = QStringLiteral("note:") + QString::number(noteIndex++);
-      auto node = noteNodes_.find(key);
-      if (node == noteNodes_.end()) {
-        auto *step = new NoteStep(stepsHost_);
-        fadeIn(step, 260);
-        noteNodes_.insert(key, step);
-        stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
-        node = noteNodes_.find(key);
-      }
-      node.value()->setText(part.text);
-      nextOrder << key;
-    } else if (part.kind == ThinkingPart::Retry) {
-      const QString key = QStringLiteral("retry:") + QString::number(retryIndex++);
-      auto node = retryNodes_.find(key);
-      if (node == retryNodes_.end()) {
-        auto *step = new RetryStep(stepsHost_);
-        fadeIn(step, 260);
-        retryNodes_.insert(key, step);
-        stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
-        node = retryNodes_.find(key);
-      }
-      node.value()->setRetry(part.attempt, part.message, part.delayMs);
-      nextOrder << key;
-    } else {
-      const QString key = QStringLiteral("tool:") + part.toolId;
-      auto node = toolNodes_.find(key);
-      if (node == toolNodes_.end()) {
-        auto *step = new ToolStep(stepsHost_);
-        step->onOpenSubagent = [this](const QString &childId) {
-          if (onOpenSubagent) onOpenSubagent(childId);
-        };
-        fadeIn(step, 260);
-        toolNodes_.insert(key, step);
-        stepsLayout_->insertWidget(stepsLayout_->count() - 1, step);
-        node = toolNodes_.find(key);
-      }
-      const auto tool = toolMap.constFind(part.toolId);
-      if (tool != toolMap.constEnd()) node.value()->update(tool.value());
-      nextOrder << key;
-    }
-  }
-
-  // T3 live structure (MessagesTimeline work-live / work-toggle rows):
-  // the latest step is the live row; every completed step before it folds
-  // behind one summary toggle, collapsed by default. The head must refresh
-  // even when the order is unchanged (a call finishing changes tense,
-  // failure state and which step is the tail without moving any row).
-  const auto nodeFor = [this](const QString &key) -> QWidget * {
-    if (key.startsWith(QStringLiteral("reason:"))) return reasoningNodes_.value(key);
-    if (key.startsWith(QStringLiteral("note:"))) return noteNodes_.value(key);
-    if (key.startsWith(QStringLiteral("retry:"))) return retryNodes_.value(key);
-    return toolNodes_.value(key);
-  };
-  const QString tailKey = nextOrder.isEmpty() ? QString() : nextOrder.last();
-  const QStringList completedKeys = nextOrder.mid(0, qMax(0, nextOrder.size() - 1));
-  {
-    QVector<ToolCall> completedTools;
-    int completedReasoning = 0;
-    for (const QString &key : completedKeys) {
-      if (key.startsWith(QStringLiteral("reason:"))) {
-        ++completedReasoning;
-      } else if (key.startsWith(QStringLiteral("tool:"))) {
-        const auto tool = toolMap.constFind(key.mid(5));
-        if (tool != toolMap.constEnd()) completedTools.append(tool.value());
-      }
-    }
-    if (!completedKeys.isEmpty() && !toolsHead_) {
-      auto *head = new WorkLogHeadWidget(stepsHost_);
-      head->setChevronVisible(true);
-      head->onClick = [this] {
-        holdThreadScroll(this);
-        setToolsOpen(!toolsOpen_);
-      };
-      toolsHead_ = head;
-    }
-    if (toolsHead_) {
-      bool hasFailure = false;
-      QString summary;
-      QString icon;
-      if (!completedTools.isEmpty()) {
-        summary = toolGroupSummary(completedTools, &hasFailure);
-        icon = toolGroupSummaryIcon(completedTools);
-      } else {
-        summary = completedReasoning == 1
-            ? QStringLiteral("Thought")
-            : QStringLiteral("Thought (\u00D7%1)").arg(completedReasoning);
-        icon = QStringLiteral("brain");
-      }
-      auto *head = static_cast<WorkLogHeadWidget *>(toolsHead_);
-      head->setIcon(icon);
-      head->setLabel(summary);
-      head->setFailed(hasFailure);
-      head->setExpanded(toolsOpen_);
-      toolsHead_->setVisible(!completedKeys.isEmpty());
-    }
-    for (const QString &key : nextOrder) {
-      QWidget *node = nodeFor(key);
-      if (!node) continue;
-      const bool isTail = key == tailKey;
-      node->setVisible(isTail || toolsOpen_);
-      if (key.startsWith(QStringLiteral("tool:"))) {
-        if (auto *step = toolNodes_.value(key)) step->setActive(isTail && running_);
-      }
-    }
-  }
-
-  if (nextOrder == order_) return;
-  // Detach everything, drop stale nodes, re-add in the new order.
-  QSet<QString> wanted;
-  for (const QString &key : nextOrder) wanted.insert(key);
-  for (auto it = reasoningNodes_.begin(); it != reasoningNodes_.end();) {
-    if (!wanted.contains(it.key())) { it.value()->deleteLater(); it = reasoningNodes_.erase(it); }
-    else ++it;
-  }
-  for (auto it = noteNodes_.begin(); it != noteNodes_.end();) {
-    if (!wanted.contains(it.key())) { it.value()->deleteLater(); it = noteNodes_.erase(it); }
-    else ++it;
-  }
-  for (auto it = retryNodes_.begin(); it != retryNodes_.end();) {
-    if (!wanted.contains(it.key())) { it.value()->deleteLater(); it = retryNodes_.erase(it); }
-    else ++it;
-  }
-  for (auto it = toolNodes_.begin(); it != toolNodes_.end();) {
-    if (!wanted.contains(it.key())) { it.value()->deleteLater(); it = toolNodes_.erase(it); }
-    else ++it;
-  }
-  // Layout order: summary head, completed steps, then the live tail row.
-  // Move only misplaced widgets (detach-all + re-add thrashed the layout on
-  // every new step, making the whole tool list flicker and jump).
-  {
-    QVector<QWidget *> desired;
-    if (!completedKeys.isEmpty() && toolsHead_) desired.append(toolsHead_);
-    for (const QString &key : completedKeys) {
-      if (QWidget *node = nodeFor(key)) desired.append(node);
-    }
-    if (!tailKey.isEmpty()) {
-      if (QWidget *node = nodeFor(tailKey)) desired.append(node);
-    }
-    for (int i = 0; i < desired.size(); ++i) {
-      QWidget *widget = desired[i];
-      const int current = stepsLayout_->indexOf(widget);
-      if (current == i) continue;
-      if (current >= 0) {
-        QLayoutItem *item = stepsLayout_->takeAt(current);
-        delete item;
-      }
-      stepsLayout_->insertWidget(i, widget);
-    }
-  }
-  order_ = nextOrder;
-}
-
-void ThinkingPanel::setToolsOpen(bool open)
-{
-  toolsOpen_ = open;
-  if (toolsHead_) static_cast<WorkLogHeadWidget *>(toolsHead_)->setExpanded(open);
-  const QString tailKey = order_.isEmpty() ? QString() : order_.last();
-  const auto nodeFor = [this](const QString &key) -> QWidget * {
-    if (key.startsWith(QStringLiteral("reason:"))) return reasoningNodes_.value(key);
-    if (key.startsWith(QStringLiteral("note:"))) return noteNodes_.value(key);
-    if (key.startsWith(QStringLiteral("retry:"))) return retryNodes_.value(key);
-    return toolNodes_.value(key);
-  };
-  for (const QString &key : order_) {
-    if (QWidget *node = nodeFor(key)) node->setVisible(open || key == tailKey);
-  }
+  reconcile(lastParts_, lastTools_);
 }
 
 void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)
 {
+  lastParts_ = parts;
+  lastTools_ = tools;
   reconcile(parts, tools);
   hasSteps_ = !parts.isEmpty();
-  if (waitingRow_) waitingRow_->setVisible(running_ && !hasSteps_);
   setVisible(!parts.isEmpty() || running_);
-  if (!parts.isEmpty()) {
-    int runningSubagents = 0;
-    for (const ToolCall &tool : tools) {
-      if (tool.status == QStringLiteral("running") && toolActionKind(tool.name) == ToolAction::Subagent) {
-        ++runningSubagents;
-      }
-    }
-    if (running_ && runningSubagents > 0) {
-      title_->setText(runningSubagents == 1
-                          ? QStringLiteral("Waiting on a subagent ·")
-                          : QStringLiteral("Waiting on %1 subagents ·").arg(runningSubagents));
-    } else {
-      title_->setText(running_ ? QStringLiteral("Working for") : QStringLiteral("Thinking"));
-    }
-  }
 }
 
 void ThinkingPanel::updateTool(const ToolCall &tool)
 {
-  if (auto *node = toolNodes_.value(QStringLiteral("tool:") + tool.id)) node->update(tool);
+  for (ToolCall &existing : lastTools_) {
+    if (existing.id == tool.id) { existing = tool; break; }
+  }
+  if (auto *row = toolByCallId_.value(tool.id)) row->updateSingleCall(tool);
+}
+
+void ThinkingPanel::appendToolOutput(const QString &callId, const QString &chunk)
+{
+  if (auto *row = toolByCallId_.value(callId)) row->appendOutput(chunk);
+}
+
+QWidget *ThinkingPanel::rowForItemKey(const QString &key) const
+{
+  if (key.startsWith(QStringLiteral("thought:"))) return thoughtNodes_.value(key);
+  if (key.startsWith(QStringLiteral("tool:"))) return toolNodes_.value(key);
+  if (key.startsWith(QStringLiteral("note:"))) return noteNodes_.value(key);
+  if (key.startsWith(QStringLiteral("retry:"))) return retryNodes_.value(key);
+  return nullptr;
+}
+
+void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)
+{
+  struct Item {
+    enum Kind { Thought, Tool, Note, Retry };
+    Kind kind = Thought;
+    QString key;
+    QString text;
+    QVector<ToolCall> calls;
+    int attempt = 1;
+    QString message;
+    qint64 delayMs = 0;
+    qint64 durationMs = 0;
+  };
+
+  QHash<QString, ToolCall> toolMap;
+  for (const ToolCall &tool : tools) toolMap.insert(tool.id, tool);
+
+  QVector<Item> items;
+  QSet<QString> seenToolIds;
+  int reasoningIndex = 0, noteIndex = 0, retryIndex = 0;
+  for (const ThinkingPart &part : parts) {
+    if (part.kind == ThinkingPart::Reasoning) {
+      if (!items.isEmpty() && items.last().kind == Item::Thought) {
+        Item &last = items.last();
+        if (!part.text.isEmpty()) {
+          if (!last.text.isEmpty() && !last.text.endsWith(QStringLiteral("\n\n")))
+            last.text += QStringLiteral("\n\n");
+          last.text += part.text;
+        }
+        if (part.durationMs > last.durationMs) last.durationMs = part.durationMs;
+      } else {
+        Item item;
+        item.kind = Item::Thought;
+        item.key = QStringLiteral("thought:") + QString::number(reasoningIndex++);
+        item.text = part.text;
+        item.durationMs = part.durationMs;
+        items.append(item);
+      }
+    } else if (part.kind == ThinkingPart::Note) {
+      if (!items.isEmpty() && items.last().kind == Item::Note) {
+        Item &last = items.last();
+        if (!last.text.isEmpty() && !last.text.endsWith(QStringLiteral("\n\n")))
+          last.text += QStringLiteral("\n\n");
+        last.text += part.text;
+      } else {
+        Item item;
+        item.kind = Item::Note;
+        item.key = QStringLiteral("note:") + QString::number(noteIndex++);
+        item.text = part.text;
+        items.append(item);
+      }
+    } else if (part.kind == ThinkingPart::Retry) {
+      Item item;
+      item.kind = Item::Retry;
+      item.key = QStringLiteral("retry:") + QString::number(retryIndex++);
+      item.attempt = part.attempt;
+      item.message = part.message;
+      item.delayMs = part.delayMs;
+      items.append(item);
+    } else {
+      const auto it = toolMap.constFind(part.toolId);
+      if (it == toolMap.constEnd()) continue;
+      const ToolCall &tool = it.value();
+      if (seenToolIds.contains(tool.id)) continue;
+      seenToolIds.insert(tool.id);
+      if (isReadFileTool(tool.name) && !items.isEmpty() && items.last().kind == Item::Tool
+          && items.last().key.startsWith(QStringLiteral("tool:"))
+          && isReadFileTool(items.last().calls.first().name)) {
+        items.last().calls.append(tool);
+      } else {
+        Item item;
+        item.kind = Item::Tool;
+        item.key = QStringLiteral("tool:") + tool.id;
+        item.calls.append(tool);
+        items.append(item);
+      }
+    }
+  }
+  // Merge consecutive read rows after another read row if they are adjacent
+  // in the processed list (handles multiple read parts in a row).
+  {
+    QVector<Item> merged;
+    for (const Item &item : items) {
+      if (item.kind == Item::Tool && item.calls.size() == 1
+          && isReadFileTool(item.calls.first().name) && !merged.isEmpty()
+          && merged.last().kind == Item::Tool && merged.last().key.startsWith(QStringLiteral("tool:"))
+          && isReadFileTool(merged.last().calls.first().name)) {
+        merged.last().calls.append(item.calls.first());
+      } else {
+        merged.append(item);
+      }
+    }
+    items = merged;
+  }
+
+  const bool compact = timelineDetailMode() == QStringLiteral("compact");
+  QSet<QString> wantedThought, wantedTool, wantedNote, wantedRetry;
+  QVector<QWidget *> itemWidgets;
+  itemWidgets.reserve(items.size());
+  toolByCallId_.clear();
+
+  const bool lastThoughtStreaming = running_ && !items.isEmpty()
+      && items.last().kind == Item::Thought;
+
+  for (int i = 0; i < items.size(); ++i) {
+    const Item &item = items[i];
+    QWidget *widget = nullptr;
+    if (item.kind == Item::Thought) {
+      wantedThought.insert(item.key);
+      ThoughtRow *row = thoughtNodes_.value(item.key, nullptr);
+      if (!row) {
+        row = new ThoughtRow(stepsHost_);
+        thoughtNodes_.insert(item.key, row);
+      }
+      const bool streaming = lastThoughtStreaming && i == items.size() - 1;
+      row->setContent(item.text, streaming, item.durationMs);
+      widget = row;
+    } else if (item.kind == Item::Note) {
+      wantedNote.insert(item.key);
+      NoteStep *row = noteNodes_.value(item.key, nullptr);
+      if (!row) {
+        row = new NoteStep(stepsHost_);
+        noteNodes_.insert(item.key, row);
+      }
+      row->setText(item.text);
+      widget = row;
+    } else if (item.kind == Item::Retry) {
+      wantedRetry.insert(item.key);
+      RetryStep *row = retryNodes_.value(item.key, nullptr);
+      if (!row) {
+        row = new RetryStep(stepsHost_);
+        retryNodes_.insert(item.key, row);
+      }
+      row->setRetry(item.attempt, item.message, item.delayMs);
+      widget = row;
+    } else {
+      wantedTool.insert(item.key);
+      ToolRow *row = toolNodes_.value(item.key, nullptr);
+      if (!row) {
+        row = new ToolRow(stepsHost_);
+        row->onOpenSubagent = [this](const QString &childId) {
+          if (onOpenSubagent) onOpenSubagent(childId);
+        };
+        row->onOpenFile = [this](const QString &path) {
+          if (onOpenFile) onOpenFile(path);
+        };
+        toolNodes_.insert(item.key, row);
+      }
+      // Shell rows stay collapsed by default; edit rows still open in
+      // detailed mode (compact groups start collapsed).
+      const bool defaultOpen = !compact && isEditToolName(item.calls.first().name);
+      row->setCalls(item.calls, !running_, defaultOpen, compact);
+      for (const ToolCall &call : item.calls) toolByCallId_.insert(call.id, row);
+      widget = row;
+    }
+    itemWidgets.append(widget);
+  }
+
+  // Delete stale rows.
+  const auto prune = [](auto &map, const QSet<QString> &wanted) {
+    for (auto it = map.begin(); it != map.end();) {
+      if (!wanted.contains(it.key())) {
+        it.value()->hide();
+        it.value()->deleteLater();
+        it = map.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  };
+  prune(thoughtNodes_, wantedThought);
+  prune(toolNodes_, wantedTool);
+  prune(noteNodes_, wantedNote);
+  prune(retryNodes_, wantedRetry);
+
+  // Grouping.
+  struct Entry {
+    QWidget *widget = nullptr;
+    int itemIndex = -1;
+    QString groupKey;
+    bool groupHead = false;
+  };
+  QVector<Entry> entries;
+  QSet<QString> wantedGroups;
+  QHash<QString, bool> groupOpen;
+  QHash<QString, QStringList> groupMembers; // groupKey -> item keys? we use itemIndex->widget
+
+  const auto canGroup = [compact](const Item &item) {
+    if (item.kind == Item::Note || item.kind == Item::Retry) return false;
+    if (item.kind == Item::Thought) return true;
+    if (item.calls.isEmpty()) return false;
+    if (compact) return true;
+    return isGroupableDetailed(item.calls.first().name);
+  };
+  const auto groupSummary = [](const QVector<Item> &all, int start, int end) {
+    int reads = 0, searches = 0, edits = 0, shells = 0, others = 0, thoughts = 0;
+    for (int k = start; k < end; ++k) {
+      const Item &it = all[k];
+      if (it.kind == Item::Thought) { ++thoughts; continue; }
+      for (const ToolCall &call : it.calls) {
+        if (readToolNames().contains(call.name)) ++reads;
+        else if (isSearchTool(call.name)) ++searches;
+        else if (isEditToolName(call.name)) ++edits;
+        else if (isShellToolName(call.name)) ++shells;
+        else ++others;
+      }
+    }
+    QStringList parts;
+    if (reads) parts << plural(reads, QStringLiteral("read"), QStringLiteral("reads"));
+    if (searches) parts << plural(searches, QStringLiteral("search"), QStringLiteral("searches"));
+    if (edits) parts << plural(edits, QStringLiteral("edit"), QStringLiteral("edits"));
+    if (shells) parts << plural(shells, QStringLiteral("shell"), QStringLiteral("shells"));
+    if (others) parts << plural(others, QStringLiteral("tool"), QStringLiteral("tools"));
+    if (thoughts) parts << plural(thoughts, QStringLiteral("thought"), QStringLiteral("thoughts"));
+    return parts.join(QStringLiteral(" · "));
+  };
+
+  int i = 0;
+  while (i < items.size()) {
+    if (!canGroup(items[i])) {
+      entries.append({itemWidgets[i], i, QString(), false});
+      ++i;
+      continue;
+    }
+    const int start = i;
+    while (i < items.size() && canGroup(items[i])) ++i;
+    const int end = i;
+    const bool makeGroup = compact || (end - start) > 1;
+    if (!makeGroup) {
+      entries.append({itemWidgets[start], start, QString(), false});
+      continue;
+    }
+    const QString key = QStringLiteral("group:") + (compact ? QStringLiteral("c:") : QStringLiteral("d:"))
+        + items[start].key;
+    wantedGroups.insert(key);
+    GroupRow *group = groupNodes_.value(key, nullptr);
+    const bool isNew = group == nullptr;
+    if (isNew) {
+      group = new GroupRow(stepsHost_);
+      group->onClick = [this, key] {
+        if (auto *g = groupNodes_.value(key)) {
+          holdThreadScroll(g);
+          g->toggleFromUser();
+          reconcile(lastParts_, lastTools_);
+        }
+      };
+      groupNodes_.insert(key, group);
+    }
+    bool runningGroup = false;
+    for (int k = start; k < end; ++k) {
+      if (items[k].kind == Item::Thought) {
+        if (lastThoughtStreaming && k == end - 1) runningGroup = true;
+      } else {
+        for (const ToolCall &call : items[k].calls) {
+          if (call.status == QStringLiteral("running")) runningGroup = true;
+        }
+      }
+    }
+    if (!running_) runningGroup = false;
+    group->updateGroup(runningGroup, groupSummary(items, start, end));
+    groupOpen.insert(key, group->isOpen());
+    entries.append({group, start, key, true});
+    for (int k = start; k < end; ++k) {
+      entries.append({itemWidgets[k], k, key, false});
+    }
+  }
+  // Remove stale groups.
+  for (auto it = groupNodes_.begin(); it != groupNodes_.end();) {
+    if (!wantedGroups.contains(it.key())) {
+      it.value()->hide();
+      it.value()->deleteLater();
+      it = groupNodes_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  // Visibility and layout order.
+  QVector<QWidget *> desired;
+  desired.reserve(entries.size());
+  for (const Entry &entry : entries) {
+    if (!entry.widget) continue;
+    if (entry.groupHead) {
+      entry.widget->setVisible(true);
+    } else if (!entry.groupKey.isEmpty()) {
+      const bool open = groupOpen.value(entry.groupKey, false);
+      entry.widget->setVisible(open);
+    } else {
+      entry.widget->setVisible(true);
+    }
+    desired.append(entry.widget);
+  }
+  QSet<QWidget *> desiredSet;
+  for (QWidget *w : desired) desiredSet.insert(w);
+  for (int idx = stepsLayout_->count() - 1; idx >= 0; --idx) {
+    QWidget *w = stepsLayout_->itemAt(idx)->widget();
+    if (!w || !desiredSet.contains(w)) {
+      QLayoutItem *taken = stepsLayout_->takeAt(idx);
+      delete taken;
+    }
+  }
+  for (int idx = 0; idx < desired.size(); ++idx) {
+    QWidget *w = desired[idx];
+    const int current = stepsLayout_->indexOf(w);
+    if (current == idx) continue;
+    if (current >= 0) {
+      QLayoutItem *taken = stepsLayout_->takeAt(current);
+      delete taken;
+    }
+    stepsLayout_->insertWidget(idx, w);
+  }
+  rowOrder_.clear();
+  for (const Item &item : items) rowOrder_.append(item.key);
+  groupOrder_.clear();
+  for (const QString &key : wantedGroups) groupOrder_.append(key);
+  updateGeometry();
 }
 
 } // namespace lazycoder

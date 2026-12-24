@@ -60,59 +60,6 @@ void holdScrollAnchor(QWidget *from)
   }
 }
 
-QString formatDuration(qint64 milliseconds)
-{
-  const qint64 total = (qMax<qint64>(0, milliseconds) + 500) / 1000;
-  const qint64 hours = total / 3600;
-  const qint64 minutes = (total % 3600) / 60;
-  const qint64 seconds = total % 60;
-  if (hours) return QStringLiteral("%1h %2m").arg(hours).arg(minutes);
-  if (minutes) return QStringLiteral("%1m %2s").arg(minutes).arg(seconds);
-  return QStringLiteral("%1s").arg(seconds);
-}
-
-// thread.js workedLine: a check glyph then "Worked for 4s" above the content.
-class WorkedLine : public QWidget {
-public:
-  explicit WorkedLine(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedHeight(20);
-    label_ = new QLabel(this);
-    label_->setFont(uiFont(12, QFont::Medium));
-    QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().textTertiary);
-    label_->setPalette(palette);
-    label_->move(24, 0);
-    label_->setFixedHeight(20);
-    hide();
-  }
-
-  void setElapsed(qint64 milliseconds)
-  {
-    label_->setText(QStringLiteral("Worked for ") + formatDuration(milliseconds));
-    label_->adjustSize();
-    setVisible(milliseconds >= 1000);
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QWidget::resizeEvent(event);
-    label_->setFixedWidth(width() - 24);
-  }
-
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    paintIcon(painter, QStringLiteral("check"), QRectF(3, 3, 14, 14),
-              theme().accent, 2.0);
-  }
-
-private:
-  QLabel *label_ = nullptr;
-};
-
 // Read-only markdown body that sizes itself to its document.
 // Rendered-document cache for MarkdownView: re-rendering a long chat's
 // markdown on every session switch cost hundreds of ms; documents are
@@ -760,23 +707,6 @@ QLabel *makeTextLabel(const QString &text, double size, const QColor &color, QWi
   return label;
 }
 
-// Chip tone per tool family for finished-row icon tiles: edits and
-// subagents read primary, commands/web read info, failures danger.
-ChipTone chipToneForTool(const ToolCall &call, bool failed)
-{
-  if (failed) return ChipTone::Danger;
-  switch (toolActionKind(call.name)) {
-    case ToolAction::Edit:
-    case ToolAction::Subagent:
-      return ChipTone::Primary;
-    case ToolAction::Command:
-    case ToolAction::WebSearch:
-    case ToolAction::Browser:
-      return ChipTone::Info;
-    default:
-      return ChipTone::Muted;
-  }
-}
 
 // .msg-action: icon + label text button (Copy / Retry).
 class TextActionButton : public QAbstractButton {
@@ -956,844 +886,6 @@ QWidget *makeStatChip(const QString &text, const QColor &fg, const QColor &bg, Q
   return chip;
 }
 
-class ToolDiffHighlighter : public QSyntaxHighlighter {
-public:
-  explicit ToolDiffHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {}
-
-protected:
-  void highlightBlock(const QString &text) override
-  {
-    const Theme &t = theme();
-    QTextCharFormat format;
-    if (text.startsWith(QStringLiteral("+++")) || text.startsWith(QStringLiteral("---"))
-        || text.startsWith(QLatin1Char('@'))) {
-      format.setForeground(t.textTertiary);
-    } else if (text.startsWith(QLatin1Char('+'))) {
-      format.setForeground(t.textPrimary);
-      format.setBackground(t.alpha(t.success, 0.12));
-    } else if (text.startsWith(QLatin1Char('-'))) {
-      format.setForeground(t.textPrimary);
-      format.setBackground(t.alpha(t.danger, 0.12));
-    } else {
-      format.setForeground(t.textSecondary);
-    }
-    setFormat(0, int(text.size()), format);
-  }
-};
-
-// Pixel height of a QPlainTextEdit's content. document()->size().height()
-// cannot be used here: QPlainTextDocumentLayout reports the *line count*
-// as the height, which sized every body to a few dozen pixels.
-int plainTextContentHeight(const QPlainTextEdit *edit)
-{
-  const QFontMetricsF metrics(edit->font());
-  const qreal lineH = qMax<qreal>(1, metrics.lineSpacing());
-  const int width = qMax(1, edit->viewport()->width());
-  int visualLines = 0;
-  for (QTextBlock block = edit->document()->begin(); block.isValid(); block = block.next()) {
-    const qreal blockW = metrics.horizontalAdvance(block.text());
-    visualLines += qMax(1, int(qCeil(blockW / width)));
-  }
-  return int(qCeil(visualLines * lineH));
-}
-
-// JSON syntax tint for the Arguments body: keys violet, strings green,
-// numbers amber, punctuation muted.
-class JsonHighlighter : public QSyntaxHighlighter {
-public:
-  explicit JsonHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {}
-
-protected:
-  void highlightBlock(const QString &text) override
-  {
-    const Theme &t = theme();
-    static const QRegularExpression token(
-        QStringLiteral("\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\\s*:|\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|\\b(?:true|false|null)\\b|[{}\\[\\]:,]"));
-    for (auto it = token.globalMatch(text); it.hasNext();) {
-      const QRegularExpressionMatch match = it.next();
-      const QString tokenText = match.captured();
-      QTextCharFormat format;
-      if (tokenText.endsWith(QLatin1Char(':'))) {
-        format.setForeground(t.accent);
-        format.setFontWeight(QFont::DemiBold);
-      } else if (tokenText.startsWith(QLatin1Char('"'))) {
-        format.setForeground(t.success);
-      } else if (tokenText.startsWith(QLatin1Char('t')) || tokenText.startsWith(QLatin1Char('f'))
-                 || tokenText.startsWith(QLatin1Char('n'))) {
-        format.setForeground(t.warning);
-      } else if ((!tokenText.isEmpty() && tokenText.at(0).isDigit()) || tokenText.startsWith(QLatin1Char('-'))) {
-        format.setForeground(t.warning);
-      } else {
-        format.setForeground(t.textTertiary);
-      }
-      setFormat(int(match.capturedStart()), int(match.capturedLength()), format);
-    }
-  }
-};
-
-// Read-only mono view for diff/details bodies, capped height.
-class ToolBodyView : public QPlainTextEdit {
-public:
-  // mode: 0 plain, 1 diff tinting, 2 JSON tinting.
-  explicit ToolBodyView(int mode, QWidget *parent = nullptr) : QPlainTextEdit(parent)
-  {
-    setReadOnly(true);
-    setFrameShape(QFrame::NoFrame);
-    setFont(codeFont(11));
-    setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
-    viewport()->setAutoFillBackground(false);
-    QPalette palette = this->palette();
-    palette.setColor(QPalette::Base, Qt::transparent);
-    palette.setColor(QPalette::Text, theme().textSecondary);
-    palette.setColor(QPalette::Highlight, theme().selection);
-    palette.setColor(QPalette::HighlightedText, theme().textPrimary);
-    setPalette(palette);
-    if (mode == 1) new ToolDiffHighlighter(document());
-    else if (mode == 2) new JsonHighlighter(document());
-  }
-
-  void setMaxHeight(int maxHeight) { maxHeight_ = maxHeight; }
-
-  void setLines(const QStringList &lines)
-  {
-    setPlainText(lines.join(QLatin1Char('\n')));
-    applyContentHeight();
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QPlainTextEdit::resizeEvent(event);
-    // Wrapped-line count depends on width; recompute once width settles.
-    if (event->size().width() != lastWidth_) applyContentHeight();
-  }
-
-private:
-  void applyContentHeight()
-  {
-    lastWidth_ = width();
-    const int docH = plainTextContentHeight(this) + 10;
-    const int target = qBound(24, docH, maxHeight_); // T3 expanded body max-h-64 unless uncapped
-    if (target != height()) setFixedHeight(target);
-  }
-
-  int maxHeight_ = 256;
-  int lastWidth_ = -1;
-};
-
-// Terminal prompt lines for a command call: optional `cd` line plus the
-// `$ command` line. Empty when the call is not a shell tool.
-QString commandPromptText(const ToolCall &call)
-{
-  if (toolActionKind(call.name) != ToolAction::Command) return {};
-  const QString command = call.input.value(QStringLiteral("command")).toString().trimmed();
-  if (command.isEmpty()) return {};
-  QString cwd = call.input.value(QStringLiteral("workdir")).toString().trimmed();
-  if (cwd.isEmpty()) cwd = call.input.value(QStringLiteral("cwd")).toString().trimmed();
-  QString text;
-  if (!cwd.isEmpty()) text = QStringLiteral("$ cd ") + cwd + QLatin1Char('\n');
-  text += QStringLiteral("$ ") + command;
-  return text;
-}
-
-// Terminal window dots (red/yellow/green) for the command panel header.
-class TrafficDots : public QWidget {
-public:
-  explicit TrafficDots(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedSize(36, 10);
-    setAttribute(Qt::WA_TransparentForMouseEvents);
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QColor colors[3] = {t.alpha(t.danger, 0.85), t.alpha(t.warning, 0.85),
-                              t.alpha(t.success, 0.85)};
-    for (int i = 0; i < 3; ++i) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(colors[i]);
-      painter.drawEllipse(QRectF(2 + i * 12, 2, 6, 6));
-    }
-  }
-};
-
-// Terminal-style inset panel for command output: chrome header (dots,
-// status, copy), prompt line over the output body on a dark inset, with a
-// status accent bar on the left edge (violet running, green done, red failed).
-class TerminalPanel : public QWidget {
-public:
-  explicit TerminalPanel(bool failed, QWidget *parent = nullptr)
-      : QWidget(parent), failed_(failed)
-  {
-    setAutoFillBackground(false);
-    repaintOnThemeChange(this);
-  }
-
-  void setAccent(const QColor &color)
-  {
-    accent_ = color;
-    update();
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    painter.setBrush(t.codeBg);
-    painter.setPen(QPen(failed_ ? t.alpha(t.danger, 0.55) : t.borderTertiary, 1));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
-    if (accent_.isValid()) {
-      painter.save();
-      QPainterPath clip;
-      clip.addRoundedRect(QRectF(rect()), 9, 9);
-      painter.setClipPath(clip);
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(accent_);
-      painter.drawRoundedRect(QRectF(0, 6, 3, height() - 12), 1.5, 1.5);
-      painter.restore();
-    }
-  }
-
-private:
-  bool failed_ = false;
-  QColor accent_;
-};
-
-// Plain inset card behind Arguments/Output detail bodies.
-class DetailPanel : public QWidget {
-public:
-  explicit DetailPanel(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setAutoFillBackground(false);
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    painter.setBrush(t.codeBg);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
-  }
-};
-
-
-
-
-// ---------------------------------------------------------------- final rows
-// T3 finished work rows (TimelineWorkEntryRow): one flat 24px row per tool -
-// a single muted icon slot (no status check/spinner slot), one sentence
-// label, trailing failed X and chevron - with the diff / details bodies
-// flattened underneath at the 28px details indent. No card fills.
-class ToolCardFinal : public QWidget {
-public:
-  ToolCardFinal(const ToolCall &call, QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setProperty("toolCallId", call.id); // background bar openBackground target
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    const bool failed = toolCallFailed(call);
-    subagentSessionId_ = isSwarmSpawnToolName(call.name)
-                             ? call.extra.value(QStringLiteral("subagentSessionId")).toString()
-                             : QString();
-    openPath_ = toolTargetPath(call);
-
-    head_ = new QWidget(this);
-    head_->installEventFilter(this);
-    auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(4, 3, 4, 3);
-    headLayout->setSpacing(8);
-
-    auto *kindChip = new IconChip(toolKindIcon(call.name), chipToneForTool(call, failed), 24, head_);
-    headLayout->addWidget(kindChip, 0, Qt::AlignVCenter);
-
-    labelFull_ = toolWorkLabel(call);
-    label_ = makeTextLabel(labelFull_, 13, theme().textPrimary, head_, QFont::Medium);
-    label_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label_->setToolTip(labelFull_);
-    label_->installEventFilter(this);
-    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
-
-    if (failed) {
-      auto *x = new QLabel(head_);
-      x->setPixmap(iconPixmap(QStringLiteral("close"), 12, theme().alpha(theme().danger, 0.4),
-                              devicePixelRatioF(), 1.9));
-      x->setFixedSize(16, 16);
-      x->setAlignment(Qt::AlignCenter);
-      headLayout->addWidget(x, 0, Qt::AlignVCenter);
-    }
-    chevron_ = new QLabel(head_);
-    chevron_->setPixmap(iconPixmap(QStringLiteral("chevron-right"), 12,
-                                   theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-    chevron_->setFixedSize(16, 16);
-    chevron_->setAlignment(Qt::AlignCenter);
-    chevron_->hide();
-    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
-    layout->addWidget(head_);
-
-    // Diff panel (flat: summary row + mono body, no card box).
-    const QJsonObject diff = call.extra.value(QStringLiteral("diff")).toObject();
-    const QString before = diff.value(QStringLiteral("before")).toString();
-    const QString after = diff.value(QStringLiteral("after")).toString();
-    if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) {
-      auto *section = new QWidget(this);
-      auto *sectionLayout = new QVBoxLayout(section);
-      sectionLayout->setContentsMargins(36, 2, 0, 0);
-      sectionLayout->setSpacing(0);
-      const QPair<int, int> stats = diffStats(before, after);
-      auto *summary = new QPushButton(section);
-      summary->setFlat(true);
-      summary->setCursor(Qt::PointingHandCursor);
-      summary->setLayoutDirection(Qt::LeftToRight);
-      auto *summaryLayout = new QHBoxLayout(summary);
-      summaryLayout->setContentsMargins(0, 4, 4, 4);
-      summaryLayout->setSpacing(6);
-      auto *diffIcon = new QLabel(summary);
-      diffIcon->setPixmap(iconPixmap(QStringLiteral("diff"), 11, theme().textTertiary, devicePixelRatioF()));
-      summaryLayout->addWidget(diffIcon);
-      auto *pathLabel = makeTextLabel(diff.value(QStringLiteral("path")).toString(QStringLiteral("file")),
-                                      10.5, theme().textSecondary, summary);
-      pathLabel->setFont(codeFont(10.5));
-      pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      summaryLayout->addWidget(pathLabel, 1);
-      summaryLayout->addWidget(makeStatChip(QStringLiteral("+%1").arg(stats.first),
-                                            theme().success, theme().alpha(theme().success, 0.14), summary));
-      summaryLayout->addWidget(makeStatChip(QStringLiteral("-%1").arg(stats.second),
-                                            theme().danger, theme().alpha(theme().danger, 0.14), summary));
-      sectionLayout->addWidget(summary);
-      // Lazy: the unified diff + body view are built on first expand
-      // (togglePanels) — most cards are never expanded, and computing
-      // diffs for every edit card dominated session-switch time.
-      layout->addWidget(section);
-      diffSection_ = section;
-      diffBefore_ = before;
-      diffAfter_ = after;
-      connect(summary, &QPushButton::clicked, this, [this] { togglePanels(); });
-    }
-
-    // Details body (Arguments + Output) at the same indent, toggled by the
-    // head row itself - no separate "Details" sub-toggle row (T3 expands
-    // the row straight into its body).
-    const QString argsText = call.input.isEmpty()
-        ? QString()
-        : QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Indented)).left(4000);
-    const QString outputText =
-        (call.name == QStringLiteral("AskUserQuestion") || call.name == QStringLiteral("question"))
-            ? formatUserQuestions(call.input, call.output).left(5000)
-            : call.output.left(5000);
-    if (!argsText.isEmpty() || !outputText.isEmpty()) {
-      auto *section = new QWidget(this);
-      auto *sectionLayout = new QVBoxLayout(section);
-      sectionLayout->setContentsMargins(36, 0, 0, 0);
-      sectionLayout->setSpacing(0);
-      auto *bodyHost = new QWidget(section);
-      auto *bodyLayout = new QVBoxLayout(bodyHost);
-      bodyLayout->setContentsMargins(0, 0, 0, 0);
-      bodyLayout->setSpacing(2);
-      // Lazy details: panels/bodies are built on first expand (see
-      // togglePanels); only the empty containers exist until then.
-      buildDetails_ = [this, bodyLayout, bodyHost, argsText, outputText, call, failed] {
-      const auto addDetail = [&bodyLayout, bodyHost, &call](const QString &label, const QString &text, int mode) {
-        bodyLayout->addWidget(makeTextLabel(label.toUpper(), 10, theme().textTertiary, bodyHost, QFont::DemiBold));
-        auto *panel = new DetailPanel(bodyHost);
-        auto *panelLayout = new QVBoxLayout(panel);
-        panelLayout->setContentsMargins(8, 6, 8, 6);
-        panelLayout->setSpacing(0);
-        auto *view = new ToolBodyView(mode, panel);
-        // Command output shows in full; other bodies keep the 256px cap.
-        if (toolActionKind(call.name) == ToolAction::Command) view->setMaxHeight(100000);
-        view->setLines(text.split(QLatin1Char('\n')));
-        panelLayout->addWidget(view);
-        bodyLayout->addWidget(panel);
-      };
-      const QString promptText = commandPromptText(call);
-      if (!promptText.isEmpty()) {
-        // Command calls render as a terminal panel (prompt + output)
-        // instead of Arguments/Output dumps.
-        auto *panel = new TerminalPanel(failed, bodyHost);
-        const bool running = call.status == QStringLiteral("running");
-        panel->setAccent(running ? theme().primary : (failed ? theme().danger : theme().success));
-        auto *panelLayout = new QVBoxLayout(panel);
-        panelLayout->setContentsMargins(14, 10, 12, 10);
-        panelLayout->setSpacing(6);
-
-        // Chrome header: window dots, title, status chip, copy action.
-        auto *headRow = new QWidget(panel);
-        auto *headLayout = new QHBoxLayout(headRow);
-        headLayout->setContentsMargins(0, 0, 0, 0);
-        headLayout->setSpacing(8);
-        headLayout->addWidget(new TrafficDots(headRow), 0, Qt::AlignVCenter);
-        headLayout->addWidget(makeTextLabel(QStringLiteral("Terminal"), 10, theme().textTertiary,
-                                            headRow, QFont::DemiBold), 0, Qt::AlignVCenter);
-        headLayout->addStretch(1);
-        QString statusText = running ? QStringLiteral("Running") : QStringLiteral("Done");
-        QColor statusColor = running ? theme().primary : theme().success;
-        if (failed) {
-          statusText = QStringLiteral("Failed");
-          statusColor = theme().danger;
-        }
-        bool hasExitCode = false;
-        int code = 0;
-        if (call.extra.contains(QStringLiteral("exitCode"))) {
-          code = call.extra.value(QStringLiteral("exitCode")).toInt();
-          hasExitCode = true;
-        } else {
-          static const QRegularExpression exitRe(QStringLiteral("(?:\\[exit\\s+|exit=)(\\d+)"));
-          auto exitMatch = exitRe.globalMatch(outputText);
-          QRegularExpressionMatch lastExit;
-          while (exitMatch.hasNext()) lastExit = exitMatch.next();
-          if (lastExit.hasMatch()) {
-            code = lastExit.captured(1).toInt();
-            hasExitCode = true;
-          }
-        }
-        if (!running && hasExitCode) {
-          statusText = QStringLiteral("Exit %1").arg(code);
-          statusColor = code == 0 ? theme().success : theme().danger;
-        }
-        headLayout->addWidget(makeStatChip(statusText, statusColor,
-                                           theme().alpha(statusColor, 0.15), headRow), 0, Qt::AlignVCenter);
-        auto *copyButton = new IconButton(QStringLiteral("copy"), 12, headRow);
-        copyButton->setFixedSize(24, 24);
-        copyButton->setRadius(6);
-        copyButton->setToolTip(QStringLiteral("Copy command and output"));
-        connect(copyButton, &QAbstractButton::clicked, panel, [copyButton, promptText, outputText] {
-          const QString text = outputText.isEmpty() ? promptText : promptText + QLatin1Char('\n') + outputText;
-          QGuiApplication::clipboard()->setText(text);
-          copyButton->setIconName(QStringLiteral("check"));
-          QTimer::singleShot(1200, copyButton, [copyButton] {
-            copyButton->setIconName(QStringLiteral("copy"));
-          });
-        });
-        headLayout->addWidget(copyButton, 0, Qt::AlignVCenter);
-        panelLayout->addWidget(headRow);
-
-        // Prompt lines: optional muted `cd` line, then the command itself.
-        const QStringList promptLines = promptText.split(QLatin1Char('\n'));
-        QString commandText = promptText;
-        if (promptLines.size() > 1 && promptLines.first().startsWith(QStringLiteral("$ cd"))) {
-          auto *cdLine = makeTextLabel(promptLines.first(), 11, theme().textTertiary, panel);
-          cdLine->setFont(codeFont(11));
-          cdLine->setTextInteractionFlags(Qt::TextSelectableByMouse);
-          panelLayout->addWidget(cdLine);
-          commandText = promptLines.mid(1).join(QLatin1Char('\n'));
-        }
-        auto *prompt = makeTextLabel(commandText, 11.5, theme().textPrimary, panel, QFont::DemiBold);
-        prompt->setFont(codeFont(11.5));
-        prompt->setWordWrap(true);
-        prompt->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        prompt->setToolTip(promptText);
-        panelLayout->addWidget(prompt);
-
-        auto *view = new ToolBodyView(0, panel);
-        view->setMaxHeight(100000); // command output shows in full
-        view->setLines(outputText.split(QLatin1Char('\n')));
-        panelLayout->addWidget(view);
-        bodyLayout->addWidget(panel);
-      } else {
-        if (!argsText.isEmpty()) addDetail(QStringLiteral("Arguments"), argsText, 2);
-        if (!outputText.isEmpty()) addDetail(QStringLiteral("Output"), outputText, 0);
-      }
-      };
-      bodyHost->hide();
-      sectionLayout->addWidget(bodyHost);
-      layout->addWidget(section);
-      detailsBody_ = bodyHost;
-    }
-
-    // Subagent rows open the child thread (T3) instead of expanding.
-    const bool expandable =
-        subagentSessionId_.isEmpty() && (diffSection_ || detailsBody_);
-    if (expandable || !subagentSessionId_.isEmpty()) applyHoverWash(head_, 8);
-    chevron_->setVisible(expandable);
-    head_->setCursor(expandable || !subagentSessionId_.isEmpty() ? Qt::PointingHandCursor
-                                                                 : Qt::ArrowCursor);
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QWidget::resizeEvent(event);
-    if (label_ && label_->width() > 0) {
-      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
-    }
-  }
-
-  bool eventFilter(QObject *watched, QEvent *event) override
-  {
-    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
-      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
-    }
-    if (watched == head_ && event->type() == QEvent::MouseButtonDblClick && !openPath_.isEmpty()) {
-      for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
-        if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
-          emit threadView->fileOpenRequested(openPath_);
-          return true;
-        }
-      }
-    }
-    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
-      if (!subagentSessionId_.isEmpty()) {
-        for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
-          if (auto *threadView = qobject_cast<ThreadView *>(ancestor)) {
-            emit threadView->openSubagentRequested(subagentSessionId_);
-            break;
-          }
-        }
-        return true;
-      }
-      togglePanels();
-      return true;
-    }
-    return QWidget::eventFilter(watched, event);
-  }
-
-private:
-  void ensureDiffBuilt()
-  {
-    if (diffBody_ || !diffSection_)
-      return;
-    auto *body = new ToolBodyView(1, diffSection_);
-    QStringList lines = unifiedDiff(diffBefore_, diffAfter_, 2);
-    if (lines.size() > 60)
-      lines = lines.mid(0, 60);
-    body->setLines(lines);
-    body->hide();
-    if (auto *sectionLayout = qobject_cast<QVBoxLayout *>(diffSection_->layout()))
-      sectionLayout->addWidget(body);
-    diffBody_ = body;
-  }
-
-  void ensureDetailsBuilt()
-  {
-    if (!buildDetails_)
-      return;
-    auto build = std::move(buildDetails_);
-    buildDetails_ = nullptr;
-    build();
-  }
-
-  void togglePanels()
-  {
-    if (!diffSection_ && !detailsBody_) return;
-    holdScrollAnchor(this);
-    const bool anyClosed = (diffSection_ && (!diffBody_ || diffBody_->isHidden()))
-        || (detailsBody_ && detailsBody_->isHidden());
-    const bool next = anyClosed;
-    if (next) {
-      ensureDiffBuilt();
-      ensureDetailsBuilt();
-    }
-    if (diffBody_) diffBody_->setVisible(next);
-    if (detailsBody_) detailsBody_->setVisible(next);
-    chevron_->setPixmap(iconPixmap(next ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-                                   12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-    updateGeometry();
-  }
-
-  QWidget *head_ = nullptr;
-  QLabel *label_ = nullptr;
-  QLabel *chevron_ = nullptr;
-  QString labelFull_;
-  QString subagentSessionId_;
-  QString openPath_;
-  QWidget *diffSection_ = nullptr;
-  ToolBodyView *diffBody_ = nullptr;
-  QString diffBefore_;
-  QString diffAfter_;
-  QWidget *detailsBody_ = nullptr;
-  std::function<void()> buildDetails_;
-};
-
-// T3 reasoning entry row: brain icon + flattened preview line when
-// collapsed; expanding swaps the label to "Thought" and shows the full
-// markdown trace indented 28px (no border rail, no italic restyle).
-class ReasoningBlockFinal : public QWidget {
-public:
-  ReasoningBlockFinal(const QString &text, QWidget *parent = nullptr) : QWidget(parent), text_(text)
-  {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    head_ = new QWidget(this);
-    head_->installEventFilter(this);
-    applyHoverWash(head_, 8);
-    auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(4, 3, 4, 3);
-    headLayout->setSpacing(8);
-    auto *kindChip = new IconChip(QStringLiteral("brain"), ChipTone::Primary, 24, head_);
-    headLayout->addWidget(kindChip, 0, Qt::AlignVCenter);
-    label_ = makeTextLabel(previewText(), 13, theme().textSecondary, head_, QFont::Medium);
-    label_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label_->installEventFilter(this);
-    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
-    chevron_ = new QLabel(head_);
-    chevron_->setPixmap(iconPixmap(QStringLiteral("chevron-right"), 12,
-                                   theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-    chevron_->setFixedSize(16, 16);
-    chevron_->setAlignment(Qt::AlignCenter);
-    chevron_->setVisible(!text_.trimmed().isEmpty());
-    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
-    head_->setCursor(text_.trimmed().isEmpty() ? Qt::ArrowCursor : Qt::PointingHandCursor);
-    layout->addWidget(head_);
-
-    body_ = new QWidget(this);
-    auto *bodyLayout = new QHBoxLayout(body_);
-    bodyLayout->setContentsMargins(36, 2, 2, 6);
-    bodyLayout->setSpacing(0);
-    view_ = new MarkdownView(body_);
-    view_->setPalette(paletteWithText(theme().textSecondary));
-    view_->setMarkdown(text_);
-    bodyLayout->addWidget(view_, 1);
-    body_->hide();
-    layout->addWidget(body_);
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QWidget::resizeEvent(event);
-    refreshLabel();
-  }
-
-  bool eventFilter(QObject *watched, QEvent *event) override
-  {
-    if (watched == label_ && event->type() == QEvent::Resize) {
-      refreshLabel();
-    }
-    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
-      if (text_.trimmed().isEmpty()) return true;
-      holdScrollAnchor(this);
-      open_ = !open_;
-      body_->setVisible(open_);
-      chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-                                     12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-      refreshLabel();
-      updateGeometry();
-      return true;
-    }
-    return QWidget::eventFilter(watched, event);
-  }
-
-private:
-  QString previewText() const
-  {
-    const QString preview = thoughtPreviewLine(text_);
-    return preview.isEmpty() ? QStringLiteral("Thought") : preview;
-  }
-
-  void refreshLabel()
-  {
-    if (!label_) return;
-    const QString full = open_ ? QStringLiteral("Thought") : previewText();
-    const int w = label_->width();
-    label_->setText(w > 0 ? QFontMetrics(label_->font()).elidedText(full, Qt::ElideRight, w) : full);
-  }
-
-  static QPalette paletteWithText(const QColor &color)
-  {
-    QPalette palette;
-    palette.setColor(QPalette::Text, color);
-    palette.setColor(QPalette::WindowText, color);
-    return palette;
-  }
-
-  QWidget *head_ = nullptr;
-  QWidget *body_ = nullptr;
-  MarkdownView *view_ = nullptr;
-  QLabel *label_ = nullptr;
-  QLabel *chevron_ = nullptr;
-  QString text_;
-  bool open_ = false;
-};
-
-// One entry of a finished work run: a reasoning trace or a single tool call.
-struct WorkRowFinal {
-  bool reasoning = false;
-  QString text;
-  ToolCall tool;
-};
-
-// T3 finished work group (work-toggle row): consecutive reasoning/tool
-// entries with no assistant text between them fold behind one summary
-// toggle - summary icon + sentence ("Read 2 files and ran 1 command",
-// "Thought (\u00D7N)" for reasoning-only) - collapsed by default, open when
-// a call failed so the failure stays visible. Expanding reveals the
-// individual flat rows, each expandable as usual. A run of one entry
-// renders as a plain row with no head (see AssistantMessage::setMessage).
-class WorkGroupFinal : public QWidget {
-public:
-  WorkGroupFinal(const QVector<WorkRowFinal> &rows, QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    QVector<ToolCall> tools;
-    int reasoningCount = 0;
-    bool hasFailure = false;
-    for (const WorkRowFinal &row : rows) {
-      if (row.reasoning) {
-        ++reasoningCount;
-      } else {
-        tools.append(row.tool);
-        hasFailure = hasFailure || toolCallFailed(row.tool);
-      }
-    }
-    open_ = hasFailure;
-
-    QString summary;
-    QString icon;
-    if (!tools.isEmpty()) {
-      summary = toolGroupSummary(tools, &hasFailure);
-      icon = toolGroupSummaryIcon(tools);
-    } else {
-      summary = reasoningCount == 1
-          ? QStringLiteral("Thought")
-          : QStringLiteral("Thought (\u00D7%1)").arg(reasoningCount);
-      icon = QStringLiteral("brain");
-    }
-
-    head_ = new QWidget(this);
-    head_->setCursor(Qt::PointingHandCursor);
-    head_->installEventFilter(this);
-    applyHoverWash(head_, 8);
-    auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(4, 3, 4, 3);
-    headLayout->setSpacing(8);
-    const ChipTone tone = hasFailure ? ChipTone::Danger
-                                     : (!tools.isEmpty() ? chipToneForTool(tools.first(), false)
-                                                         : ChipTone::Primary);
-    auto *kindChip = new IconChip(icon, tone, 24, head_);
-    headLayout->addWidget(kindChip, 0, Qt::AlignVCenter);
-    labelFull_ = summary;
-    label_ = makeTextLabel(summary, 13, theme().textPrimary, head_, QFont::Medium);
-    label_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label_->setToolTip(summary);
-    label_->installEventFilter(this);
-    headLayout->addWidget(label_, 1, Qt::AlignVCenter);
-    if (hasFailure) {
-      auto *x = new QLabel(head_);
-      x->setPixmap(iconPixmap(QStringLiteral("close"), 12, theme().alpha(theme().danger, 0.4),
-                              devicePixelRatioF(), 1.9));
-      x->setFixedSize(16, 16);
-      x->setAlignment(Qt::AlignCenter);
-      headLayout->addWidget(x, 0, Qt::AlignVCenter);
-    }
-    chevron_ = new QLabel(head_);
-    chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-                                   12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-    chevron_->setFixedSize(16, 16);
-    chevron_->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(chevron_, 0, Qt::AlignVCenter);
-    layout->addWidget(head_);
-
-    body_ = new QWidget(this);
-    auto *bodyLayout = new QVBoxLayout(body_);
-    bodyLayout->setContentsMargins(0, 0, 0, 0);
-    bodyLayout->setSpacing(0);
-    for (const WorkRowFinal &row : rows) {
-      bodyLayout->addWidget(row.reasoning
-                                ? static_cast<QWidget *>(new ReasoningBlockFinal(row.text, body_))
-                                : static_cast<QWidget *>(new ToolCardFinal(row.tool, body_)));
-    }
-    body_->setVisible(open_);
-    layout->addWidget(body_);
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override
-  {
-    QWidget::resizeEvent(event);
-    if (label_ && label_->width() > 0) {
-      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
-    }
-  }
-
-  bool eventFilter(QObject *watched, QEvent *event) override
-  {
-    if (watched == label_ && event->type() == QEvent::Resize && label_->width() > 0) {
-      label_->setText(QFontMetrics(label_->font()).elidedText(labelFull_, Qt::ElideRight, label_->width()));
-    }
-    if (watched == head_ && event->type() == QEvent::MouseButtonPress) {
-      holdScrollAnchor(this);
-      open_ = !open_;
-      body_->setVisible(open_);
-      chevron_->setPixmap(iconPixmap(open_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-                                     12, theme().alpha(theme().textMuted, 0.7), devicePixelRatioF(), 1.9));
-      updateGeometry();
-      return true;
-    }
-    return QWidget::eventFilter(watched, event);
-  }
-
-private:
-  QWidget *head_ = nullptr;
-  QWidget *body_ = nullptr;
-  QLabel *label_ = nullptr;
-  QLabel *chevron_ = nullptr;
-  QString labelFull_;
-  bool open_ = false;
-};
-
-class RetryNoteFinal : public QWidget {
-public:
-  RetryNoteFinal(int attempt, const QString &message, qint64 delayMs, QWidget *parent = nullptr)
-      : QWidget(parent)
-  {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    repaintOnThemeChange(this);
-    auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(10, 8, 10, 8);
-    layout->setSpacing(9);
-    layout->addWidget(new IconChip(QStringLiteral("circle-alert"), ChipTone::Warning, 24, this),
-                      0, Qt::AlignTop);
-    const QString delay = delayMs > 0
-        ? (delayMs >= 1000 ? QStringLiteral(" (%1s)").arg(delayMs / 1000.0, 0, 'f', 1)
-                           : QStringLiteral(" (%1ms)").arg(delayMs))
-        : QString();
-    const QString text = QStringLiteral("Retrying (attempt %1)%2%3")
-                             .arg(attempt)
-                             .arg(delay)
-                             .arg(message.isEmpty() ? QString() : QStringLiteral(": ") + message);
-    auto *label = makeTextLabel(text, 13, theme().textPrimary, this, QFont::Medium);
-    label->setWordWrap(true);
-    layout->addWidget(label, 1);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
-    painter.setBrush(t.alpha(t.warning, 0.10));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
-  }
-};
-
 // T3 error row (TimelineWorkEntryRow error case): circle-alert icon plus
 // medium destructive label inline - no filled banner behind it.
 class ErrorCardFinal : public QWidget {
@@ -1895,7 +987,8 @@ protected:
 };
 
 // thread.js renderUsagePill popover: "Turn usage" detail rows.
-void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObject &timing)
+void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObject &timing,
+                      const QString &model)
 {
   auto *pop = new UsageCard(nullptr);
   pop->setAttribute(Qt::WA_DeleteOnClose);
@@ -1923,6 +1016,7 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
             + clampedCount(usage.value(QStringLiteral("outputTokens")));
   struct Row { QString label; QString value; };
   QVector<Row> rows;
+  if (!model.trimmed().isEmpty()) rows.append({QStringLiteral("Model"), model.trimmed()});
   const auto addCount = [&rows, &clampedCount](const QString &label, const QJsonValue &value) {
     const qint64 n = clampedCount(value);
     if (n > 0) rows.append({label, formatExactTokens(n)});
@@ -1933,6 +1027,10 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
   addCount(QStringLiteral("Output"), usage.value(QStringLiteral("outputTokens")));
   addCount(QStringLiteral("Reasoning"), usage.value(QStringLiteral("reasoningTokens")));
   rows.append({QStringLiteral("Total"), formatExactTokens(total)});
+  rows.append({QStringLiteral("Cost"),
+               usage.contains(QStringLiteral("costUsd"))
+                   ? formatUsd(usage.value(QStringLiteral("costUsd")).toDouble())
+                   : QStringLiteral("\u2014")});
   if (!timing.isEmpty()) {
     if (timing.contains(QStringLiteral("durationMs"))) {
       rows.append({QStringLiteral("Duration"), formatDurationMs(qint64(timing.value(QStringLiteral("durationMs")).toDouble()))});
@@ -2775,14 +1873,12 @@ public:
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
 
-    worked_ = new WorkedLine(this);
     blocksHost_ = new QWidget(this);
     blocksLayout_ = new QVBoxLayout(blocksHost_);
     blocksLayout_->setContentsMargins(0, 0, 0, 0);
-    blocksLayout_->setSpacing(10);
+    blocksLayout_->setSpacing(20);
     blocksLayout_->addStretch(1);
     footer_ = new MessageFooter(this);
-    layout->addWidget(worked_);
     layout->addWidget(blocksHost_);
     layout->addWidget(footer_);
     footer_->onCopy = [this] { if (onCopy) onCopy(content_); };
@@ -2792,9 +1888,14 @@ public:
     thinking_->onOpenSubagent = [this](const QString &childId) {
       if (onOpenSubagent) onOpenSubagent(childId);
     };
+    thinking_->onOpenFile = [this](const QString &path) {
+      if (onOpenFile) onOpenFile(path);
+    };
     thinking_->hide();
     body_ = new MarkdownView(this);
     body_->hide();
+    workingLine_ = new WorkingLine(blocksHost_);
+    workingLine_->hide();
 
     renderTimer_ = new QTimer(this);
     renderTimer_->setSingleShot(true);
@@ -2814,6 +1915,7 @@ public:
   std::function<void()> onUndo;
   std::function<void(const QString &)> onReview;
   std::function<void(const QString &)> onOpenSubagent;
+  std::function<void(const QString &)> onOpenFile;
 
   void setMessage(const Message &message)
   {
@@ -2824,63 +1926,106 @@ public:
     running_ = false;
 
     clearBlocks();
-    qint64 worked = qint64(message.extra.value(QStringLiteral("timing")).toObject()
-                               .value(QStringLiteral("durationMs")).toDouble());
-    if (worked <= 0) worked = qint64(message.extra.value(QStringLiteral("workedMs")).toDouble());
-    worked_->setElapsed(worked);
 
-    const QVector<MsgBlock> blocks = messageBlocksOf(message);
-    const bool timing = qEnvironmentVariableIsSet("LAZYCODER_DEBUG_TIMING");
-    QElapsedTimer blockTimer;
-    qint64 msTools = 0, msText = 0, msOther = 0;
-    for (int bi = 0; bi < blocks.size();) {
-      if (timing) blockTimer.restart();
-      const MsgBlock &block = blocks[bi];
-      QWidget *node = nullptr;
-      if (block.type == QStringLiteral("reasoning") || block.type == QStringLiteral("tools")) {
-        // T3 finished timeline: consecutive reasoning/tool entries with no
-        // assistant text between them form one work run. A run of one
-        // entry is a plain row; longer runs fold behind the summary
-        // toggle (WorkGroupFinal).
-        QVector<WorkRowFinal> run;
-        while (bi < blocks.size()
-               && (blocks[bi].type == QStringLiteral("reasoning") || blocks[bi].type == QStringLiteral("tools"))) {
-          if (blocks[bi].type == QStringLiteral("reasoning")) {
-            run.append({true, blocks[bi].text, ToolCall()});
-          } else {
-            for (const ToolCall &tool : blocks[bi].tools) run.append({false, {}, tool});
-          }
-          ++bi;
-        }
-        node = run.size() == 1
-            ? (run.first().reasoning
-                   ? static_cast<QWidget *>(new ReasoningBlockFinal(run.first().text, blocksHost_))
-                   : static_cast<QWidget *>(new ToolCardFinal(run.first().tool, blocksHost_)))
-            : static_cast<QWidget *>(new WorkGroupFinal(run, blocksHost_));
-      } else if (block.type == QStringLiteral("text")) {
-        auto *view = new MarkdownView(blocksHost_);
-        view->setMarkdown(block.text);
-        node = view;
-        ++bi;
-      } else if (block.type == QStringLiteral("retry")) {
-        node = new RetryNoteFinal(block.attempt, block.message, block.delayMs, blocksHost_);
-        ++bi;
-      } else {
-        ++bi;
+    QJsonArray timelineParts = message.parts;
+    if (timelineParts.isEmpty()) {
+      // Legacy message without a parts mirror: derive the same timeline the
+      // live loop records (reasoning, text, tools).
+      if (!message.reasoning.isEmpty()) {
+        timelineParts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("reasoning")},
+                                         {QStringLiteral("text"), message.reasoning}});
       }
-      if (node) blocksLayout_->insertWidget(blocksLayout_->count() - 1, node);
-      if (timing) {
-        if (block.type == QStringLiteral("text"))
-          msText += blockTimer.elapsed();
-        else if (block.type == QStringLiteral("tools") || block.type == QStringLiteral("reasoning"))
-          msTools += blockTimer.elapsed();
-        else
-          msOther += blockTimer.elapsed();
+      if (!message.content.isEmpty()) {
+        timelineParts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                         {QStringLiteral("text"), message.content}});
+      }
+      for (const ToolCall &tool : message.toolCalls) {
+        timelineParts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("tool")},
+                                         {QStringLiteral("id"), tool.id}});
       }
     }
-    if (timing)
-      qWarning() << "setMessage blocks=" << blocks.size() << "toolsRuns=" << msTools
-                 << "ms text=" << msText << "ms other=" << msOther << "ms";
+    QHash<QString, ToolCall> toolsById;
+    for (const ToolCall &tool : message.toolCalls) toolsById.insert(tool.id, tool);
+    const QVector<MsgPart> parsed = parseMsgParts(timelineParts);
+    const QVector<MsgStep> steps = thinkingStepsOf(parsed, toolsById);
+    const QString trailing = trailingTextOf(parsed);
+
+    if (!steps.isEmpty()) {
+      QVector<ThinkingPart> thinkingParts = toThinkingParts(steps);
+      // Assign durations using the serialized tool timestamps: a thought lasts
+      // from the previous tool's finish (or message creation) to the next
+      // tool's start, capped at a minute. Tool-less turns (and a trailing
+      // thought after the last tool) fall back to the turn timing.
+      {
+        const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
+        const qint64 workedMs = qint64(message.extra.value(QStringLiteral("workedMs")).toDouble());
+        const qint64 timingDuration = qint64(timing.value(QStringLiteral("durationMs")).toDouble());
+        qint64 turnEnd = message.createdAt;
+        if (message.createdAt > 0) {
+          const qint64 finishedAt = qint64(timing.value(QStringLiteral("finishedAt")).toDouble());
+          if (finishedAt > 0) turnEnd = finishedAt;
+          else if (workedMs > 0) turnEnd = message.createdAt + workedMs;
+          else if (timingDuration > 0) turnEnd = message.createdAt + timingDuration;
+        }
+        // Fixtures without absolute timestamps can still carry a duration.
+        qint64 totalFallback = 0;
+        if (message.createdAt <= 0) {
+          const qint64 startedAt = qint64(timing.value(QStringLiteral("startedAt")).toDouble());
+          const qint64 finishedAt = qint64(timing.value(QStringLiteral("finishedAt")).toDouble());
+          if (workedMs > 0) totalFallback = workedMs;
+          else if (timingDuration > 0) totalFallback = timingDuration;
+          else if (startedAt > 0 && finishedAt > startedAt) totalFallback = finishedAt - startedAt;
+        }
+        bool hasToolTimestamps = false;
+        for (const ToolCall &call : message.toolCalls) {
+          if (call.startedAt > 0) { hasToolTimestamps = true; break; }
+        }
+        qint64 prev = message.createdAt;
+        for (int i = 0; i < thinkingParts.size(); ++i) {
+          ThinkingPart &tp = thinkingParts[i];
+          if (tp.kind == ThinkingPart::Tool) {
+            const auto it = toolsById.constFind(tp.toolId);
+            if (it != toolsById.constEnd() && it.value().startedAt > 0) {
+              const ToolCall &c = it.value();
+              prev = qMax(prev, c.finishedAt > 0 ? c.finishedAt : c.startedAt);
+            }
+            continue;
+          }
+          if (tp.kind != ThinkingPart::Reasoning) continue;
+          qint64 nextTs = 0;
+          for (int j = i + 1; j < thinkingParts.size(); ++j) {
+            if (thinkingParts[j].kind != ThinkingPart::Tool) continue;
+            const auto it = toolsById.constFind(thinkingParts[j].toolId);
+            if (it != toolsById.constEnd() && it.value().startedAt > 0) {
+              nextTs = it.value().startedAt;
+              break;
+            }
+          }
+          if (nextTs <= 0) nextTs = turnEnd;
+          if (prev > 0 && nextTs > prev) {
+            tp.durationMs = qMin<qint64>(nextTs - prev, 60000);
+          } else if (totalFallback > 0 && !hasToolTimestamps) {
+            tp.durationMs = qMin<qint64>(totalFallback, 60000);
+          }
+        }
+      }
+      auto *panel = new ThinkingPanel(blocksHost_);
+      panel->onOpenSubagent = [this](const QString &childId) {
+        if (onOpenSubagent) onOpenSubagent(childId);
+      };
+      panel->onOpenFile = [this](const QString &path) {
+        if (onOpenFile) onOpenFile(path);
+      };
+      panel->setRunning(false);
+      panel->setSteps(thinkingParts, message.toolCalls);
+      panel->setVisible(true);
+      blocksLayout_->insertWidget(blocksLayout_->count() - 1, panel);
+    }
+    if (!trailing.trimmed().isEmpty()) {
+      auto *view = new MarkdownView(blocksHost_);
+      view->setMarkdown(trailing);
+      blocksLayout_->insertWidget(blocksLayout_->count() - 1, view);
+    }
 
     // renderAssistantExtras: error card, continue, changes card; then pill.
     if (!message.error.isEmpty()) {
@@ -2940,8 +2085,9 @@ public:
       auto *pill = new UsagePillButton(total, speed, blocksHost_);
       const QJsonObject usage = message.usage;
       const QJsonObject timing = message.extra.value(QStringLiteral("timing")).toObject();
-      connect(pill, &QAbstractButton::clicked, this, [pill, usage, timing] {
-        showUsagePopover(pill, usage, timing);
+      const QString model = message.extra.value(QStringLiteral("model")).toString();
+      connect(pill, &QAbstractButton::clicked, this, [pill, usage, timing, model] {
+        showUsagePopover(pill, usage, timing, model);
       });
       auto *host = new QWidget(blocksHost_);
       auto *hostLayout = new QHBoxLayout(host);
@@ -2958,16 +2104,22 @@ public:
   void setStreaming(const LiveStream &live)
   {
     clearBlocks();
-    worked_->hide();
     content_ = live.content;
     message_.content = live.content;
     parts_ = live.parts;
     tools_ = live.toolCalls;
     startedAt_ = live.startedAt > 0 ? live.startedAt : nowMs();
+    reasoning_ = live.reasoning;
     running_ = true;
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, thinking_);
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, body_);
+    blocksLayout_->insertWidget(blocksLayout_->count() - 1, workingLine_);
     thinking_->setRunning(true);
+    workingLine_->setStatus(QStringLiteral("Thinking"));
+    workingLine_->setHeading(reasoningHeading(reasoning_));
+    workingLine_->setRunning(true);
+    workingLine_->setElapsed(qMax<qint64>(0, nowMs() - startedAt_));
+    workingLine_->show();
     refreshSteps();
     applyTrailing();
     footer_->setActions(false, false);
@@ -2976,18 +2128,24 @@ public:
   void begin()
   {
     clearBlocks();
-    worked_->hide();
     startedAt_ = nowMs();
     running_ = true;
     content_.clear();
     parts_ = QJsonArray();
     tools_.clear();
     bodyText_.clear();
+    reasoning_.clear();
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, thinking_);
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, body_);
+    blocksLayout_->insertWidget(blocksLayout_->count() - 1, workingLine_);
     thinking_->setRunning(true);
-    thinking_->setVisible(true); // live header (orb + elapsed) from turn start
+    thinking_->setVisible(true);
     if (uiAnimationsEnabled()) fadeIn(thinking_, 260);
+    workingLine_->setElapsed(0);
+    workingLine_->setStatus(QStringLiteral("Thinking"));
+    workingLine_->setHeading(QString());
+    workingLine_->setRunning(true);
+    workingLine_->show();
     body_->hide();
     footer_->setActions(false, false);
   }
@@ -3001,7 +2159,9 @@ public:
 
   void appendReasoning(const QString &delta)
   {
+    reasoning_ += delta;
     partsBuffer_.append(parts_, QStringLiteral("reasoning"), delta);
+    workingLine_->setHeading(reasoningHeading(reasoning_));
     // Same 50ms coalescing as text: a synchronous re-parse + markdown
     // re-render per delta is O(n^2) on reasoning-heavy streams.
     if (!renderTimer_->isActive()) renderTimer_->start();
@@ -3024,6 +2184,14 @@ public:
     refreshSteps();
   }
 
+  void toolOutput(const QString &callId, const QString &chunk)
+  {
+    for (const ToolCall &tool : tools_) {
+      if (tool.id == callId && tool.status != QStringLiteral("running")) return;
+    }
+    thinking_->appendToolOutput(callId, chunk);
+  }
+
   void retryStatus(int attempt, const QString &messageText, qint64 delayMs)
   {
     partsBuffer_.flush(parts_);
@@ -3038,11 +2206,12 @@ public:
     refreshSteps(); // flushes coalesced reasoning/text deltas (incl. applyTrailing)
     body_->finalizeStreaming(); // exact full render after incremental streaming
     thinking_->setRunning(false);
-    worked_->setElapsed(nowMs() - startedAt_);
+    workingLine_->setRunning(false);
+    workingLine_->hide();
     footer_->setTimestamp(nowMs());
     footer_->setActions(!content_.isEmpty(), true);
     // A round that produced nothing visible (e.g. marker-only goal reply)
-    // must not leave a bare "Worked for Ns" stub behind.
+    // must not leave a bare stub behind.
     if (content_.trimmed().isEmpty() && tools_.isEmpty()) hide();
   }
 
@@ -3053,6 +2222,8 @@ public:
     refreshSteps();
     body_->finalizeStreaming();
     thinking_->setRunning(false);
+    workingLine_->setRunning(false);
+    workingLine_->hide();
     footer_->setError(error.isEmpty() ? QStringLiteral("Stopped") : error);
     footer_->setActions(!content_.isEmpty(), true);
   }
@@ -3066,10 +2237,11 @@ private:
   {
     if (thinking_) thinking_->hide();
     if (body_) body_->hide();
+    if (workingLine_) workingLine_->hide();
     while (blocksLayout_->count() > 1) {
       QLayoutItem *item = blocksLayout_->takeAt(0);
       if (QWidget *widget = item->widget()) {
-        if (widget != thinking_ && widget != body_) widget->deleteLater();
+        if (widget != thinking_ && widget != body_ && widget != workingLine_) widget->deleteLater();
         else widget->hide();
       }
       delete item;
@@ -3084,6 +2256,35 @@ private:
     const QVector<MsgStep> steps = thinkingStepsOf(parseMsgParts(parts_), toolsById);
     thinking_->setSteps(toThinkingParts(steps), tools_);
     thinking_->setVisible(running_ || !steps.isEmpty());
+    if (workingLine_) {
+      QString heading = reasoningHeading(reasoning_);
+      if (heading.isEmpty()) {
+        const QVector<MsgPart> parsed = parseMsgParts(parts_);
+        for (int i = parsed.size() - 1; i >= 0; --i) {
+          if (parsed[i].type == QStringLiteral("reasoning")) {
+            heading = reasoningHeading(parsed[i].text);
+            break;
+          }
+        }
+      }
+      workingLine_->setHeading(heading);
+      QString status = QStringLiteral("Thinking");
+      for (const ToolCall &tool : tools_) {
+        if (tool.status == QStringLiteral("running")) { status = QStringLiteral("Working"); break; }
+      }
+      if (status == QStringLiteral("Thinking")) {
+        const QVector<MsgPart> parsed = parseMsgParts(parts_);
+        QString lastType;
+        for (int i = parsed.size() - 1; i >= 0; --i) {
+          if (!parsed[i].text.trimmed().isEmpty() || parsed[i].type != QStringLiteral("text")) {
+            lastType = parsed[i].type;
+            break;
+          }
+        }
+        if (!lastType.isEmpty() && lastType != QStringLiteral("reasoning")) status = QStringLiteral("Working");
+      }
+      workingLine_->setStatus(status);
+    }
     // Text that stopped being trailing becomes a note step; the body only
     // ever shows the current trailing text.
     applyTrailing();
@@ -3103,16 +2304,17 @@ private:
     }
   }
 
-  WorkedLine *worked_ = nullptr;
   QWidget *blocksHost_ = nullptr;
   QVBoxLayout *blocksLayout_ = nullptr;
   ThinkingPanel *thinking_ = nullptr;
   MarkdownView *body_ = nullptr;
+  WorkingLine *workingLine_ = nullptr;
   MessageFooter *footer_ = nullptr;
   QTimer *renderTimer_ = nullptr;
   Message message_;
   QString content_;
   QString bodyText_;
+  QString reasoning_;
   QJsonArray parts_;
   PartDeltaBuffer partsBuffer_;
   QVector<ToolCall> tools_;
@@ -3214,7 +2416,7 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   content_ = new QWidget;
   layout_ = new QVBoxLayout(content_);
   layout_->setContentsMargins(26, 22, 26, 32);
-  layout_->setSpacing(24);
+  layout_->setSpacing(16);
   layout_->addStretch(1);
   scroll_->setWidget(content_);
   content_->installEventFilter(this);
@@ -3431,7 +2633,7 @@ void ThreadView::addUserMessage(const Message &inputMessage)
   bubble->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
   auto *row = new QWidget(content_);
   auto *layout = new QHBoxLayout(row);
-  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setContentsMargins(0, 16, 0, 16);
   // T3 user rows: right-aligned bubble (items-end), max ~80% of the column.
   layout->addStretch(1);
   layout->addWidget(bubble, 0, Qt::AlignRight);
@@ -3457,6 +2659,7 @@ void ThreadView::addAssistantMessage(const Message &message)
   view->onReview = [this](const QString &path) { emit reviewRequested(path); };
   view->onUndo = [this] { emit undoRequested(); };
   view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
+  view->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
   view->setMessage(message);
   layout_->insertWidget(layout_->count() - 1, view);
 }
@@ -3492,6 +2695,7 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
     mix(quint64(live->parts.size()));
     mix(quint64(live->toolCalls.size()));
   }
+  mix(qHash(timelineDetailMode()));
   const QString signature = session.id + QLatin1Char('|') + QString::number(h, 16);
   if (signature == lastSessionSignature_) return;
   lastSessionSignature_ = signature;
@@ -3526,6 +2730,7 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   view->onReview = [this](const QString &path) { emit reviewRequested(path); };
   view->onUndo = [this] { emit undoRequested(); };
   view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
+  view->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
     view->setStreaming(*live);
     layout_->insertWidget(layout_->count() - 1, view);
     live_.insert(live->requestId, view);
@@ -3549,6 +2754,7 @@ void ThreadView::beginAssistant(const QString &requestId, const QString &)
   view->onReview = [this](const QString &path) { emit reviewRequested(path); };
   view->onUndo = [this] { emit undoRequested(); };
   view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
+  view->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
   view->begin();
   layout_->insertWidget(layout_->count() - 1, view);
   live_.insert(requestId, view);
@@ -3584,6 +2790,11 @@ void ThreadView::toolStarted(const QString &requestId, const ToolCall &call)
 void ThreadView::toolFinished(const QString &requestId, const ToolCall &call)
 {
   if (auto *view = liveMessage(requestId)) view->toolUpdated(call);
+}
+
+void ThreadView::toolOutput(const QString &requestId, const QString &callId, const QString &chunk)
+{
+  if (auto *view = liveMessage(requestId)) view->toolOutput(callId, chunk);
 }
 
 void ThreadView::retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)

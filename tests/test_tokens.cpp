@@ -57,6 +57,82 @@ private slots:
     QCOMPARE(mergeUsage(a, QJsonObject()), a);
   }
 
+  void zeroCostSurvivesNormalizeAndMerge()
+  {
+    const QJsonObject normalized = normalizeUsage(QJsonObject{
+        {QStringLiteral("input_tokens"), 10.0},
+        {QStringLiteral("output_tokens"), 2.0},
+        {QStringLiteral("cost_usd"), 0.0}});
+    QVERIFY(normalized.contains(QStringLiteral("costUsd")));
+    QCOMPARE(normalized.value(QStringLiteral("costUsd")).toDouble(), 0.0);
+
+    // A reported zero means free and survives merging; absent cost means unknown.
+    const QJsonObject merged = mergeUsage(normalized, normalized);
+    QVERIFY(merged.contains(QStringLiteral("costUsd")));
+    QCOMPARE(merged.value(QStringLiteral("costUsd")).toDouble(), 0.0);
+    const QJsonObject unknown = mergeUsage(
+        QJsonObject{{QStringLiteral("inputTokens"), 3.0}, {QStringLiteral("outputTokens"), 1.0}},
+        QJsonObject{{QStringLiteral("inputTokens"), 2.0}, {QStringLiteral("outputTokens"), 1.0}});
+    QVERIFY(!unknown.contains(QStringLiteral("costUsd")));
+  }
+
+  void formatsUsdWithSmallCosts()
+  {
+    QCOMPARE(formatUsd(0.0), QStringLiteral("$0.00"));
+    QCOMPARE(formatUsd(0.0123), QStringLiteral("$0.0123"));
+    QCOMPARE(formatUsd(0.25), QStringLiteral("$0.25"));
+    QCOMPARE(formatUsd(1.5), QStringLiteral("$1.50"));
+  }
+
+  void pricingComputesInputOutputAndCacheCosts()
+  {
+    const QJsonObject pricing{
+        {QStringLiteral("openai/gpt-4o-mini"),
+         QJsonObject{{QStringLiteral("input"), 2.0},
+                     {QStringLiteral("output"), 8.0},
+                     {QStringLiteral("cache"), 0.5}}}};
+    const QJsonObject usage{{QStringLiteral("inputTokens"), 500000.0},
+                            {QStringLiteral("outputTokens"), 100000.0},
+                            {QStringLiteral("cacheReadTokens"), 200000.0},
+                            {QStringLiteral("cacheWriteTokens"), 0.0},
+                            {QStringLiteral("totalTokens"), 600000.0}};
+    const CostBreakdown cost = computeUsageCost(usage, pricing, QStringLiteral("gpt-4o-mini#high"));
+    QVERIFY(cost.known);
+    QVERIFY(!cost.providerReported);
+    QVERIFY(cost.hasInputCost);
+    QVERIFY(cost.hasOutputCost);
+    QCOMPARE(cost.inputCost, 1.1);
+    QCOMPARE(cost.outputCost, 0.8);
+    QCOMPARE(cost.total, 1.9);
+
+    // Provider zero is kept as free even without prices; provider cost wins
+    // over the price calculation for the total.
+    const QJsonObject freeUsage{{QStringLiteral("inputTokens"), 10.0},
+                                {QStringLiteral("outputTokens"), 5.0},
+                                {QStringLiteral("totalTokens"), 15.0},
+                                {QStringLiteral("costUsd"), 0.0}};
+    const CostBreakdown free = computeUsageCost(freeUsage, QJsonObject(), QStringLiteral("m"));
+    QVERIFY(free.known);
+    QVERIFY(free.providerReported);
+    QCOMPARE(free.total, 0.0);
+    const CostBreakdown provider = computeUsageCost(
+        QJsonObject{{QStringLiteral("inputTokens"), 500000.0},
+                    {QStringLiteral("outputTokens"), 100000.0},
+                    {QStringLiteral("costUsd"), 0.42}},
+        pricing, QStringLiteral("openai/gpt-4o-mini"));
+    QVERIFY(provider.known);
+    QCOMPARE(provider.total, 0.42);
+    QVERIFY(provider.hasInputCost);
+    QCOMPARE(provider.inputCost, 1.0);
+    QCOMPARE(provider.outputCost, 0.8);
+
+    // Missing price and missing provider cost is unknown, never $0.00.
+    const CostBreakdown unknown = computeUsageCost(usage, pricing, QStringLiteral("other/model"));
+    QVERIFY(!unknown.known);
+    QVERIFY(!unknown.hasInputCost);
+    QCOMPARE(unknown.total, 0.0);
+  }
+
   void formatsLikeTheRenderer()
   {
     QCOMPARE(formatTokens(0), QStringLiteral("0"));
