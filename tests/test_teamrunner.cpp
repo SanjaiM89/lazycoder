@@ -182,6 +182,84 @@ printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":
     QVERIFY(!saved.first().roleSessions.isEmpty());
   }
 
+  void eachTeamProjectKeepsItsOwnPmSession()
+  {
+    QTemporaryDir dataDir;
+    QTemporaryDir storeDir;
+    QTemporaryDir workspace;
+    QVERIFY(dataDir.isValid() && storeDir.isValid() && workspace.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+
+    const QString fake = dataDir.path() + QStringLiteral("/fake-opencode");
+    {
+      QFile file(fake);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write(R"EOF(#!/bin/sh
+printf '%s
+' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: First task | OWNER: Junior A | CHECK: none"}}'
+printf '%s
+' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+)EOF");
+    }
+    QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
+
+    ConversationStore store(storeDir.path());
+    store.load();
+    AppSettings live;
+    live.agentEngine = QStringLiteral("local");
+    live.acpHost = false;
+    live.sandbox = false;
+    live.opencodePath = fake;
+    live.permissionRead = true;
+    live.permissionWrite = true;
+    live.permissionCommands = true;
+
+    ModelCatalog catalog;
+    TeamRunner runner(&store, &live, &catalog, this);
+    QVector<Role> roles = sampleRoles();
+    RoleStore::ensurePm(roles);
+    for (Role &role : roles) {
+      if (role.modelId.isEmpty()) {
+        role.modelId = QStringLiteral("opencode/fake-free");
+        role.modelLabel = QStringLiteral("opencode/fake-free");
+      }
+    }
+    runner.syncRoles(roles);
+
+    QString error;
+    QVERIFY2(runner.createProject(QStringLiteral("Alpha Team"), workspace.path(),
+                                  QStringLiteral("Build alpha"), &error),
+             qPrintable(error));
+    const QString alphaId = runner.project().id;
+    const QString alphaPm = runner.project().roleSessions.value(QStringLiteral("pm"));
+    QVERIFY(!alphaPm.isEmpty());
+    QVERIFY(store.find(alphaPm));
+    QCOMPARE(store.find(alphaPm)->extra.value(QStringLiteral("teamProjectId")).toString(), alphaId);
+
+    QVERIFY2(runner.createProject(QStringLiteral("Beta Team"), workspace.path(),
+                                  QStringLiteral("Build beta"), &error),
+             qPrintable(error));
+    const QString betaId = runner.project().id;
+    const QString betaPm = runner.project().roleSessions.value(QStringLiteral("pm"));
+    QVERIFY(!betaPm.isEmpty());
+    QVERIFY(betaPm != alphaPm);
+    QVERIFY(store.find(betaPm));
+    QCOMPARE(store.find(betaPm)->extra.value(QStringLiteral("teamProjectId")).toString(), betaId);
+
+    // Switching back and forth rebinds each team's own PM chat.
+    QVERIFY(runner.openProject(alphaId));
+    QCOMPARE(runner.roleSessionId(QStringLiteral("pm")), alphaPm);
+    QVERIFY(runner.openProject(betaId));
+    QCOMPARE(runner.roleSessionId(QStringLiteral("pm")), betaPm);
+
+    const QVector<TeamProject> saved = TeamProjectStore::load();
+    QCOMPARE(saved.size(), 2);
+    QStringList pmSessions;
+    for (const TeamProject &project : saved)
+      pmSessions.append(project.roleSessions.value(QStringLiteral("pm")));
+    QCOMPARE(QSet<QString>(pmSessions.begin(), pmSessions.end()).size(), 2);
+  }
+
   void planningStateUntilTicketsLand()
   {
     // Regression: the board banner said "Plan ready" with zero tickets
@@ -218,7 +296,15 @@ printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":
 
     ModelCatalog catalog;
     TeamRunner runner(&store, &live, &catalog, this);
-    runner.syncRoles(sampleRoles());
+    QVector<Role> roles = sampleRoles();
+    RoleStore::ensurePm(roles);
+    for (Role &role : roles) {
+      if (role.modelId.isEmpty()) {
+        role.modelId = QStringLiteral("opencode/fake-free");
+        role.modelLabel = QStringLiteral("opencode/fake-free");
+      }
+    }
+    runner.syncRoles(roles);
 
     QString error;
     QVERIFY2(runner.createProject(QStringLiteral("Slow WS"), workspace.path(),

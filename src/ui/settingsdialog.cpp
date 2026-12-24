@@ -905,12 +905,10 @@ public:
   {
     struct Entry { QString id; QString name; QString hint; QString bg; QString accent; QString surface; };
     const QVector<Entry> entries{
-        {QStringLiteral("quantum-light"), QStringLiteral("Sage light"), QStringLiteral("Parchment & muted sage"), QStringLiteral("#f3f4f0"), QStringLiteral("#567559"), QStringLiteral("#dce5dc")},
-        {QStringLiteral("quantum-dark"), QStringLiteral("Sage dark"), QStringLiteral("Slate & muted sage"), QStringLiteral("#22272a"), QStringLiteral("#a4bc7d"), QStringLiteral("#334037")},
-        {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("Charcoal & muted white"), QStringLiteral("#f8f8f8"), QStringLiteral("#000000"), QStringLiteral("#f0f0f0")},
-        {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & muted black"), QStringLiteral("#161616"), QStringLiteral("#ffffff"), QStringLiteral("#232323")},
+        {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & violet"), QStringLiteral("#161616"), QStringLiteral("#ffffff"), QStringLiteral("#232323")},
+        {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("White & violet"), QStringLiteral("#f8f8f8"), QStringLiteral("#000000"), QStringLiteral("#f0f0f0")},
     };
-    chosen_ = current.isEmpty() ? QStringLiteral("charcoal-dark") : current;
+    chosen_ = Theme::migrateName(current);
     auto *grid = new QGridLayout(this);
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(7);
@@ -920,7 +918,7 @@ public:
                                  QColor(entry.accent), QColor(entry.surface), this);
       card->setChosen(entry.id == chosen_);
       connect(card, &QAbstractButton::clicked, this, [this, id = entry.id] { choose(id); });
-      grid->addWidget(card, index / 4, index % 4);
+      grid->addWidget(card, index / 2, index % 2);
       cards_.append(card);
       ++index;
     }
@@ -1128,6 +1126,9 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       connect(slider, &QSlider::valueChanged, this, [this] { updateDirtyState(); });
     } else if (auto *spin = qobject_cast<QSpinBox *>(object)) {
       connect(spin, &QSpinBox::valueChanged, this, [this] { updateDirtyState(); });
+    } else if (auto *dspin = qobject_cast<QDoubleSpinBox *>(object)) {
+      connect(dspin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+              [this](double) { updateDirtyState(); });
     } else if (auto *plain = qobject_cast<QPlainTextEdit *>(object)) {
       if (plain == roleEditor_) return;
       connect(plain, &QPlainTextEdit::textChanged, this, [this] { updateDirtyState(); });
@@ -1403,6 +1404,7 @@ QString SettingsDialog::specialState() const
              draft_.profileEmail,
              drafts.join(QLatin1Char('\n')),
              removed.join(QLatin1Char('\n')),
+             pricingState(),
          }
       .join(QChar(0x1f));
 }
@@ -1448,7 +1450,7 @@ void SettingsDialog::updateDirtyState()
       ++counts[page];
     }
   }
-  static const int specialPages[] = {1, 0, 1, 6, 6, 6, 5, 5};
+  static const int specialPages[] = {1, 0, 1, 6, 6, 6, 5, 5, 1};
   const QStringList baseParts = baselineSpecial_.split(QChar(0x1f));
   const QStringList nowParts = specialState().split(QChar(0x1f));
   const int specialCount = qMin(baseParts.size(), nowParts.size());
@@ -1619,6 +1621,85 @@ QWidget *SettingsDialog::buildGeneralPage()
 
   layout->addStretch(1);
   return page;
+}
+
+void SettingsDialog::addPricingRow(const QString &model, double input, double output, double cache)
+{
+  if (!pricingLayout_ || !pricingHost_) return;
+  PricingRow row;
+  row.host = new QWidget(pricingHost_);
+  row.host->setObjectName(QStringLiteral("pricingRow"));
+  auto *layout = new QHBoxLayout(row.host);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(6);
+
+  row.model = new QLineEdit(model, row.host);
+  row.model->setObjectName(QStringLiteral("pricingModel"));
+  row.model->setPlaceholderText(QStringLiteral("provider/model"));
+  row.model->setFont(codeFont(11));
+  styleField(row.model);
+  row.model->setFont(codeFont(11));
+  layout->addWidget(row.model, 1);
+
+  const auto makeSpin = [&row, this](double value, const QString &objectName,
+                                     const QString &tip) -> QDoubleSpinBox * {
+    auto *spin = new QDoubleSpinBox(row.host);
+    spin->setObjectName(objectName);
+    spin->setRange(0.0, 10000.0);
+    spin->setDecimals(4);
+    spin->setSingleStep(0.01);
+    spin->setValue(qMax(0.0, value));
+    spin->setFixedWidth(88);
+    spin->setAlignment(Qt::AlignRight);
+    spin->setToolTip(tip);
+    spin->setAccessibleName(tip);
+    styleField(spin);
+    connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this](double) { updateDirtyState(); });
+    return spin;
+  };
+  row.input = makeSpin(input, QStringLiteral("pricingInput"), QStringLiteral("Input price per 1M tokens (USD)"));
+  row.output = makeSpin(output, QStringLiteral("pricingOutput"), QStringLiteral("Output price per 1M tokens (USD)"));
+  row.cache = makeSpin(cache, QStringLiteral("pricingCache"), QStringLiteral("Cache price per 1M tokens (USD)"));
+  layout->addWidget(row.input, 0);
+  layout->addWidget(row.output, 0);
+  layout->addWidget(row.cache, 0);
+
+  auto *remove = new QPushButton(QStringLiteral("Remove"), row.host);
+  remove->setObjectName(QStringLiteral("pricingRemove"));
+  remove->setFlat(true);
+  remove->setCursor(Qt::PointingHandCursor);
+  remove->setFont(uiFont(11));
+  remove->setProperty("role", QStringLiteral("danger"));
+  remove->setFixedWidth(70);
+  layout->addWidget(remove, 0);
+  QWidget *host = row.host;
+  connect(remove, &QPushButton::clicked, this, [this, host] {
+    for (PricingRow &entry : pricingRows_) {
+      if (entry.host != host) continue;
+      entry.removed = true;
+      entry.host->setVisible(false);
+      break;
+    }
+    updateDirtyState();
+  });
+  connect(row.model, &QLineEdit::textChanged, this, [this](const QString &) { updateDirtyState(); });
+  pricingLayout_->addWidget(row.host);
+  pricingRows_.append(row);
+}
+
+QString SettingsDialog::pricingState() const
+{
+  QStringList rows;
+  for (const PricingRow &row : pricingRows_) {
+    if (!row.host || row.removed || !row.model || !row.input || !row.output || !row.cache) continue;
+    rows << QStringLiteral("%1|%2|%3|%4")
+                .arg(row.model->text().trimmed(),
+                     QString::number(row.input->value(), 'f', 4),
+                     QString::number(row.output->value(), 'f', 4),
+                     QString::number(row.cache->value(), 'f', 4));
+  }
+  return rows.join(QLatin1Char('\n'));
 }
 
 QWidget *SettingsDialog::buildModelsPage()
@@ -2026,6 +2107,55 @@ QWidget *SettingsDialog::buildModelsPage()
   styleField(systemPrompt_);
   addSettingRow(generation, 1, QStringLiteral("Custom instructions"),
                 QStringLiteral("Appended to the built-in agent instructions."), systemPrompt_);
+
+  // Model pricing ----------------------------------------------------------
+  QVBoxLayout *pricing = addSection(
+      layout, QStringLiteral("Model pricing"),
+      QStringLiteral("USD per 1M tokens for models whose provider does not report cost. "
+                     "Leave a model out when its price is unknown."));
+  auto *pricingBox = new QWidget(page);
+  auto *pricingBoxLayout = new QVBoxLayout(pricingBox);
+  pricingBoxLayout->setContentsMargins(12, 4, 8, 8);
+  pricingBoxLayout->setSpacing(6);
+  auto *pricingHeader = new QWidget(pricingBox);
+  auto *pricingHeaderLayout = new QHBoxLayout(pricingHeader);
+  pricingHeaderLayout->setContentsMargins(0, 0, 0, 0);
+  pricingHeaderLayout->setSpacing(6);
+  const auto pricingHeaderLabel = [pricingHeader](const QString &text, int width) {
+    auto *label = new QLabel(text, pricingHeader);
+    label->setFont(uiFont(10, QFont::DemiBold));
+    label->setProperty("role", QStringLiteral("muted"));
+    if (width > 0) label->setFixedWidth(width);
+    return label;
+  };
+  pricingHeaderLayout->addWidget(pricingHeaderLabel(QStringLiteral("MODEL"), 0), 1);
+  pricingHeaderLayout->addWidget(pricingHeaderLabel(QStringLiteral("INPUT $/1M"), 88));
+  pricingHeaderLayout->addWidget(pricingHeaderLabel(QStringLiteral("OUTPUT $/1M"), 88));
+  pricingHeaderLayout->addWidget(pricingHeaderLabel(QStringLiteral("CACHE $/1M"), 88));
+  pricingHeaderLayout->addSpacing(70);
+  pricingBoxLayout->addWidget(pricingHeader);
+  pricingHost_ = new QWidget(pricingBox);
+  pricingHost_->setObjectName(QStringLiteral("pricingRowsHost"));
+  pricingLayout_ = new QVBoxLayout(pricingHost_);
+  pricingLayout_->setContentsMargins(0, 0, 0, 0);
+  pricingLayout_->setSpacing(6);
+  pricingBoxLayout->addWidget(pricingHost_);
+  auto *addPricing = new QPushButton(QStringLiteral("Add model price"), pricingBox);
+  addPricing->setObjectName(QStringLiteral("pricingAddButton"));
+  addPricing->setCursor(Qt::PointingHandCursor);
+  addPricing->setFont(uiFont(12));
+  connect(addPricing, &QPushButton::clicked, this, [this] {
+    addPricingRow(QString(), 0.0, 0.0, 0.0);
+    updateDirtyState();
+  });
+  pricingBoxLayout->addWidget(addPricing, 0, Qt::AlignLeft);
+  pricing->addWidget(pricingBox);
+  for (auto it = draft_.modelPricing.constBegin(); it != draft_.modelPricing.constEnd(); ++it) {
+    const QJsonObject entry = it.value().toObject();
+    addPricingRow(it.key(), entry.value(QStringLiteral("input")).toDouble(),
+                  entry.value(QStringLiteral("output")).toDouble(),
+                  entry.value(QStringLiteral("cache")).toDouble());
+  }
 
   // Limits -----------------------------------------------------------------
   QVBoxLayout *limits = addSection(layout, QStringLiteral("Limits"),
@@ -3688,6 +3818,18 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (langchainMaxTokens_) settings->langchainMaxTokens = langchainMaxTokens_->value();
   if (langchainTemperature_) settings->langchainTemperature = langchainTemperature_->value();
   if (langchainBaseUrl_) settings->langchainBaseUrl = langchainBaseUrl_->text().trimmed();
+  {
+    QJsonObject pricing;
+    for (const PricingRow &row : pricingRows_) {
+      if (!row.host || row.removed || !row.model || !row.input || !row.output || !row.cache) continue;
+      const QString model = row.model->text().trimmed();
+      if (model.isEmpty()) continue;
+      pricing[model] = QJsonObject{{QStringLiteral("input"), row.input->value()},
+                                   {QStringLiteral("output"), row.output->value()},
+                                   {QStringLiteral("cache"), row.cache->value()}};
+    }
+    settings->modelPricing = pricing;
+  }
   {
     QJsonObject named = settings->namedSecrets;
     for (const QString &name : secretRemoved_) named.remove(name);

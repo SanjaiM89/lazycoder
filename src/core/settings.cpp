@@ -23,6 +23,8 @@
 #include <QUuid>
 #include <QUrl>
 
+#include <cmath>
+
 namespace lazycoder {
 
 namespace {
@@ -136,6 +138,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.antigravityPath = str(raw, "antigravityPath", settings.antigravityPath);
   settings.claudeModel = str(raw, "claudeModel", settings.claudeModel);
   settings.projectScripts = raw.value(QStringLiteral("projectScripts")).toObject();
+  settings.modelPricing = raw.value(QStringLiteral("modelPricing")).toObject();
   const QJsonObject secretsObj = SecretStore::load(paths::secretsFile());
   settings.claudeApiKey = secretsObj.value(QStringLiteral("claudeApiKey")).toString();
   settings.namedSecrets = secretsObj.value(QStringLiteral("secrets")).toObject();
@@ -176,21 +179,9 @@ AppSettings AppSettings::load(const QString &file)
   settings.profilePhotoUrl = str(profile, "photoUrl", settings.profilePhotoUrl);
   settings.profileColor = str(profile, "color", settings.profileColor);
 
-  // Old aliases used by earlier builds.
-  if (settings.theme == QStringLiteral("dark")) settings.theme = QStringLiteral("quantum-dark");
-  if (settings.theme == QStringLiteral("light")) settings.theme = QStringLiteral("quantum-light");
-  // Charcoal + void violet (quantum) is the default theme family now; saved
-  // choices from the earlier defaults migrate to quantum.
-  if (settings.theme == QStringLiteral("forest-dark") || settings.theme == QStringLiteral("blue-dark")
-      || settings.theme == QStringLiteral("anderson-dark") || settings.theme == QStringLiteral("acid-dark")
-      || settings.theme == QStringLiteral("bee-dark") || settings.theme == QStringLiteral("mint-dark")
-      || settings.theme == QStringLiteral("parchment-dark") || settings.theme == QStringLiteral("system"))
-    settings.theme = QStringLiteral("quantum-dark");
-  if (settings.theme == QStringLiteral("forest-light") || settings.theme == QStringLiteral("blue-light")
-      || settings.theme == QStringLiteral("anderson-light") || settings.theme == QStringLiteral("acid-light")
-      || settings.theme == QStringLiteral("bee-light") || settings.theme == QStringLiteral("mint-light")
-      || settings.theme == QStringLiteral("light-parchment"))
-    settings.theme = QStringLiteral("quantum-light");
+  // Migrate removed theme names: old light themes -> charcoal-light,
+  // everything else (including system) -> charcoal-dark.
+  settings.theme = Theme::migrateName(settings.theme);
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
   settings.teamRoles = raw.value(QStringLiteral("teamRoles")).toArray();
@@ -239,7 +230,7 @@ void AppSettings::sanitize()
 {
   // settings.js update() validation, applied defensively on load instead of
   // throwing: unknown enums fall back, numbers clamp, strings truncate.
-  if (!Theme::names().contains(theme)) theme = QStringLiteral("charcoal-dark");
+  theme = Theme::migrateName(theme);
   while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
   model = model.trimmed().left(120);
   temperature = qBound(0.0, temperature, 2.0);
@@ -340,6 +331,29 @@ void AppSettings::sanitize()
     }
     projectScripts = cleaned;
   }
+  {
+    QJsonObject cleaned;
+    int entries = 0;
+    for (auto it = modelPricing.constBegin(); it != modelPricing.constEnd() && entries < 200; ++it) {
+      if (!it.value().isObject()) continue;
+      const QString model = it.key().trimmed().left(160);
+      if (model.isEmpty()) continue;
+      const QJsonObject entry = it.value().toObject();
+      const bool hasNumber = entry.value(QStringLiteral("input")).isDouble()
+          || entry.value(QStringLiteral("output")).isDouble()
+          || entry.value(QStringLiteral("cache")).isDouble();
+      if (!hasNumber) continue;
+      const auto price = [&entry](const char *name) {
+        const double value = entry.value(QLatin1String(name)).toDouble(0.0);
+        return std::isfinite(value) ? qBound(0.0, value, 1000000.0) : 0.0;
+      };
+      cleaned[model] = QJsonObject{{QStringLiteral("input"), price("input")},
+                                   {QStringLiteral("output"), price("output")},
+                                   {QStringLiteral("cache"), price("cache")}};
+      ++entries;
+    }
+    modelPricing = cleaned;
+  }
 }
 
 bool AppSettings::save(const QString &file) const
@@ -418,6 +432,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("sandbox")] = sandbox;
   raw[QStringLiteral("sandboxMasks")] = QJsonArray::fromStringList(sandboxMasks);
   raw[QStringLiteral("projectScripts")] = projectScripts;
+  raw[QStringLiteral("modelPricing")] = modelPricing;
   raw[QStringLiteral("subagents")] = subagents;
   raw[QStringLiteral("subagentDepth")] = subagentDepth;
   raw[QStringLiteral("maxLiveSubagents")] = maxLiveSubagents;

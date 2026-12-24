@@ -177,6 +177,11 @@ signals:
   void toolStarted(const QString &requestId, const ToolCall &call);
   void toolFinished(const QString &requestId, const ToolCall &call);
   void toolOutput(const QString &requestId, const QString &callId, const QString &chunk);
+  // Live concrete usage for the running turn (empty/zero until the engine
+  // reports it). Emitted at each step_finish / usage boundary so the UI can
+  // replace character-based estimates without waiting for turnFinished.
+  void liveUsageUpdated(const QString &requestId, const QJsonObject &usage, qint64 contextTokens,
+                        const QString &model);
   void turnFinished(const QString &sessionId, const QString &requestId);
   void turnFailed(const QString &sessionId, const QString &requestId, const QString &message, bool aborted);
   void sessionChanged(const QString &sessionId);

@@ -31,7 +31,7 @@ bool hasLabelContaining(QWidget &root, const QString &needle)
 class TestUsageLimitBar : public QObject {
   Q_OBJECT
 private slots:
-  void init() { ThemeManager::instance().setTheme(QStringLiteral("quantum-dark")); }
+  void init() { ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark")); }
 
   void showsResetAndActions()
   {

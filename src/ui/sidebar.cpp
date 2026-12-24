@@ -237,6 +237,30 @@ private:
   bool current_ = false;
 };
 
+// Small pin marker for pinned project folder headers.
+class PinGlyph : public QWidget {
+public:
+  explicit PinGlyph(bool current, QWidget *parent = nullptr) : QWidget(parent), current_(current)
+  {
+    setFixedSize(12, 12);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setToolTip(QStringLiteral("Pinned project"));
+    repaintOnThemeChange(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    paintIcon(p, QStringLiteral("pin"), QRectF(1, 1, 10, 10),
+              current_ ? theme().accent : theme().textSecondary);
+  }
+
+private:
+  bool current_ = false;
+};
+
 // Subtle hover action button revealed when hovering a project folder header.
 class FolderPlusButton : public QAbstractButton {
 public:
@@ -286,12 +310,12 @@ protected:
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    const QColor wash = t.alpha(t.accent, t.dark ? 0.08 : 0.10);
+    const QColor wash = t.alpha(t.violet, t.dark ? 0.14 : 0.08);
     p.setPen(Qt::NoPen);
     p.setBrush(wash);
     p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5), 8.0, 8.0);
-    // 2px accent bar on the left.
-    p.setBrush(t.accent);
+    // 2px violet bar on the left.
+    p.setBrush(t.violet);
     p.drawRoundedRect(QRectF(0, 4, 2, height() - 8), 1, 1);
   }
 
@@ -431,6 +455,13 @@ public:
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(task.title);
+    setProperty("sessionId", task.id);
+    setProperty("teamProjectId", task.teamProjectId);
+    setProperty("teamRoleId", task.teamRoleId);
+    setProperty("isPm", task.teamRoleId == QStringLiteral("pm"));
+    setAccessibleDescription(task.teamRoleId == QStringLiteral("pm")
+                                 ? QStringLiteral("Project manager chat")
+                                 : QString());
   }
   void setActive(bool active) { active_ = active; update(); }
   int depth() const { return depth_; }
@@ -477,11 +508,12 @@ protected:
     const bool dark = t.dark;
     const QRectF pillRect = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
     if (active_) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgActive);
+      painter.setPen(QPen(t.alpha(t.violet, 0.55), 1.0));
+      painter.setBrush(t.violetSoft);
       painter.drawRoundedRect(pillRect, 6.5, 6.5);
-      // Subtle sage accent bar on the leading edge of the active row.
-      painter.setBrush(t.alpha(t.accent, 0.85));
+      // Violet edge on the leading side of the selected chat.
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.violet);
       painter.drawRoundedRect(QRectF(pillRect.left() + 1.5, pillRect.center().y() - 6.0, 2.2, 12.0), 1.1, 1.1);
     } else if (underMouse()) {
       painter.setPen(Qt::NoPen);
@@ -517,14 +549,28 @@ protected:
     if (task_.pinned) {
       paintIcon(painter, QStringLiteral("pin"),
                 QRectF(iconX, (height() - 13) / 2.0, 13, 13),
-                active_ ? t.accent : t.textTertiary);
+                active_ ? t.violet : t.textTertiary);
     } else {
       paintIcon(painter, QStringLiteral("chat"),
                 QRectF(iconX, (height() - 13) / 2.0, 13, 13),
-                active_ ? t.accent : (hot ? t.textSecondary : t.textMuted));
+                active_ ? t.violet : (hot ? t.textSecondary : t.textMuted));
     }
 
-    const qreal textLeft = iconX + 19;
+    qreal textLeft = iconX + 19;
+    const bool isPm = task_.teamRoleId == QStringLiteral("pm");
+    if (isPm) {
+      const QFont badgeFont = uiFont(9, QFont::DemiBold);
+      const QString badge = QStringLiteral("PM");
+      const qreal badgeW = qMax<qreal>(20.0, QFontMetricsF(badgeFont).horizontalAdvance(badge) + 8.0);
+      const QRectF badgeRect(textLeft, (height() - 14) / 2.0, badgeW, 14);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.accent, active_ ? 0.24 : 0.14));
+      painter.drawRoundedRect(badgeRect, 3.0, 3.0);
+      painter.setFont(badgeFont);
+      painter.setPen(active_ ? t.accent : t.textSecondary);
+      painter.drawText(badgeRect, Qt::AlignCenter, badge);
+      textLeft += badgeW + 5.0;
+    }
     const bool showTime = !task_.running && !hot;
     const bool showMenu = !task_.running && hot;
     const QString timeStr = showTime ? compactRelativeTime(task_.updatedAt) : QString();
@@ -548,9 +594,9 @@ protected:
       // .task-live: 6px accent dot with soft pulsing halo.
       const qreal pulse = uiAnimationsEnabled() ? 0.5 + 0.5 * std::sin(angle_ * 3.14159265 / 180.0) : 0.5;
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.accent, 0.25 + 0.25 * pulse));
+      painter.setBrush(t.alpha(t.violet, 0.25 + 0.25 * pulse));
       painter.drawEllipse(QPointF(width() - 14, height() / 2.0), 5.5, 5.5);
-      painter.setBrush(t.accent);
+      painter.setBrush(t.violet);
       const qreal r = 2.8 + 0.5 * pulse;
       painter.drawEllipse(QPointF(width() - 14, height() / 2.0), r, r);
     } else if (showMenu) {
@@ -684,13 +730,15 @@ protected:
 // Clean macOS Finder-style project folder header: chevron + folder + name + quiet count (swaps to "+" on hover).
 class GroupHead : public QWidget {
 public:
-  GroupHead(const QString &root, const QString &name, int count, bool collapsed, bool current,
-            QWidget *parent = nullptr)
-       : QWidget(parent), root_(root)
+  GroupHead(const QString &root, const QString &groupKey, const QString &name, int count,
+            bool collapsed, bool current, bool pinned, QWidget *parent = nullptr)
+       : QWidget(parent), root_(root), groupKey_(groupKey)
   {
     setFixedHeight(30);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
+    setProperty("groupKey", groupKey);
+    setProperty("projectPinned", pinned);
     repaintOnThemeChange(this);
 
     auto *layout = new QHBoxLayout(this);
@@ -714,6 +762,12 @@ public:
     leadLayout->addWidget(folder, 0, Qt::AlignCenter);
     layout->addWidget(lead);
 
+    if (pinned) {
+      auto *pin = new PinGlyph(current, this);
+      pin->setObjectName(QStringLiteral("projectPinIcon"));
+      layout->addWidget(pin);
+    }
+
     auto *nameLabel = new QLabel(name, this);
     nameLabel->setFont(uiFont(12, current ? QFont::DemiBold : QFont::Medium));
     const auto syncNameColor = [nameLabel, current] {
@@ -732,8 +786,8 @@ public:
     plusButton_ = new FolderPlusButton(QStringLiteral("plus"), this);
     plusButton_->setToolTip(QStringLiteral("New chat in ") + name);
     plusButton_->hide();
-    connect(plusButton_, &QAbstractButton::clicked, this, [this, root] {
-      if (onNew) onNew(root);
+    connect(plusButton_, &QAbstractButton::clicked, this, [this] {
+      if (onNew) onNew(root_);
     });
     layout->addWidget(plusButton_);
 
@@ -747,6 +801,7 @@ public:
     setToolTip(root.isEmpty() ? QStringLiteral("Chats without a project") : root);
   }
 
+  QString projectKey() const { return groupKey_; }
   std::function<void()> onToggle;
   std::function<void(const QString &)> onNew;
   std::function<void(const QPoint &)> onMenu;
@@ -795,7 +850,7 @@ protected:
       dragging_ = true;
       QDrag *drag = new QDrag(this);
       QMimeData *mime = new QMimeData;
-      mime->setText(root_);
+      mime->setText(groupKey_);
       drag->setMimeData(mime);
       drag->exec(Qt::MoveAction);
       dragging_ = false;
@@ -825,6 +880,7 @@ private:
   bool dragged_ = false;
   QWidget *caret_ = nullptr;
   QWidget *folder_ = nullptr;
+  QString groupKey_;
 };
 
 QString scheduleLabel(const QString &schedule)
@@ -1049,6 +1105,7 @@ Dock::Dock(QWidget *parent) : QWidget(parent)
     button->setRadius(14);
     button->setProperty("view", item.view);
     button->setProperty("dockTip", item.tip);
+    button->setProperty("dockItem", true);
     button->installEventFilter(this);
     connect(button, &QAbstractButton::clicked, this, [this, view = item.view] {
       setActiveView(view);
@@ -1477,6 +1534,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   connect(newTask, &QAbstractButton::clicked, this, [this] { activateView(QStringLiteral("tasks")); });
 
   projectOrder_ = QSettings().value(QStringLiteral("sidebar/projectOrder")).toStringList();
+  pinnedProjects_ = QSettings().value(QStringLiteral("sidebar/pinnedProjects")).toStringList();
   setWorkspace({});
   setTasks({});
   activateView(view_);
@@ -1525,7 +1583,9 @@ void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
       const TaskSummary &a = tasks.at(i);
       const TaskSummary &b = tasks_.at(i);
       if (a.id != b.id || a.title != b.title || a.mode != b.mode || a.workspace != b.workspace
-          || a.pinned != b.pinned || a.running != b.running || a.parentId != b.parentId)
+          || a.pinned != b.pinned || a.running != b.running || a.parentId != b.parentId
+          || a.teamProjectId != b.teamProjectId || a.teamRoleId != b.teamRoleId
+          || a.projectTitle != b.projectTitle)
         return false;
       if (withTimes && a.updatedAt != b.updatedAt) return false;
     }
@@ -1596,30 +1656,55 @@ void Sidebar::rebuildTasks()
   }
   pinnedHead_->setVisible(pinnedCount > 0);
 
-  // Unpinned chats grouped under their project, current project first.
+  // Unpinned chats grouped under their project; team chats group by team
+  // project id (two teams can live in the same folder). Current project
+  // first, pinned projects pinned to the top of Projects.
   QStringList groupOrder;
   QHash<QString, QVector<TaskSummary>> groups;
+  QHash<QString, QString> groupRoots;
+  QHash<QString, QString> groupTitles;
+  QHash<QString, QString> groupTeamIds;
+  const auto groupKeyFor = [](const TaskSummary &task) {
+    if (!task.teamProjectId.isEmpty()) return QStringLiteral("team:") + task.teamProjectId;
+    return task.workspace;
+  };
   for (const TaskSummary &task : tasks_) {
     if (task.pinned || !matches(task)) continue;
-    if (!groups.contains(task.workspace)) groupOrder.append(task.workspace);
-    groups[task.workspace].append(task);
+    const QString key = groupKeyFor(task);
+    if (!groups.contains(key)) {
+      groupOrder.append(key);
+      groupRoots.insert(key, task.workspace);
+    }
+    groups[key].append(task);
+    if (!task.projectTitle.isEmpty()) groupTitles.insert(key, task.projectTitle);
+    if (!task.teamProjectId.isEmpty()) groupTeamIds.insert(key, task.teamProjectId);
   }
   // The open project always appears as a group (even with no chats yet) so
   // a new chat can be started in it from the hover + button. While searching,
-  // only groups with matching chats are drawn.
+  // only groups with matching chats are drawn. A folder already represented
+  // by team project groups is not duplicated as an empty folder group.
   if (!searching && !workspace_.isEmpty() && !groups.contains(workspace_)) {
-    groups[workspace_] = {};
-    groupOrder.append(workspace_);
+    bool folderCovered = false;
+    for (auto it = groupRoots.constBegin(); it != groupRoots.constEnd(); ++it) {
+      if (it.value() == workspace_) { folderCovered = true; break; }
+    }
+    if (!folderCovered) {
+      groups[workspace_] = {};
+      groupOrder.append(workspace_);
+    }
   }
   // Keep a stable project order: new projects are appended at the end, and an
   // open/select never reorders the list.
-  for (const QString &root : groupOrder) {
-    if (!projectOrder_.contains(root)) projectOrder_.append(root);
+  for (const QString &key : groupOrder) {
+    if (!projectOrder_.contains(key)) projectOrder_.append(key);
   }
   for (int i = projectOrder_.size() - 1; i >= 0; --i) {
     if (!groupOrder.contains(projectOrder_.at(i))) projectOrder_.removeAt(i);
   }
   std::stable_sort(groupOrder.begin(), groupOrder.end(), [this](const QString &a, const QString &b) {
+    const bool pinA = pinnedProjects_.contains(a);
+    const bool pinB = pinnedProjects_.contains(b);
+    if (pinA != pinB) return pinA;
     int ia = projectOrder_.indexOf(a);
     int ib = projectOrder_.indexOf(b);
     if (ia < 0) ia = INT_MAX;
@@ -1632,11 +1717,16 @@ void Sidebar::rebuildTasks()
   // even when expanded. Each expanded group shows up to `limit` chats.
   const int limit = showAllTasks_ ? 100 : 9;
   int shownGroups = 0;
-  for (const QString &root : groupOrder) {
-    const QVector<TaskSummary> &sessions = groups[root];
+  for (const QString &groupKey : groupOrder) {
+    const QVector<TaskSummary> &sessions = groups[groupKey];
+    const QString root = groupRoots.value(groupKey);
+    const QString teamId = groupTeamIds.value(groupKey);
+    const QString projectTitle = groupTitles.value(groupKey);
+    const bool isTeamGroup = !teamId.isEmpty() || !projectTitle.isEmpty();
     const int visibleCount = qMin(int(sessions.size()), limit);
-    const bool collapsed = !expandedProjects_.contains(root);
+    const bool collapsed = !expandedProjects_.contains(groupKey);
     const bool isCurrent = !root.isEmpty() && root == workspace_;
+    const bool pinned = pinnedProjects_.contains(groupKey);
     // Search results always expand: a match inside a collapsed folder must
     // stay visible, the way DSH's search results replace the grouped list.
     const bool showChildren = (searching || !collapsed) && visibleCount > 0;
@@ -1647,36 +1737,31 @@ void Sidebar::rebuildTasks()
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
 
-    QString groupTitle = root.isEmpty() ? QStringLiteral("No project") : QFileInfo(root).fileName();
-    bool isTeamGroup = false;
-    for (const TaskSummary &task : sessions) {
-      if (!task.projectTitle.isEmpty()) {
-        groupTitle = task.projectTitle;
-        isTeamGroup = true;
-        break;
-      }
-    }
-    auto *head = new GroupHead(root, groupTitle
-                                                     ,
-                               sessions.size(), collapsed, isCurrent, card);
+    QString groupTitle = projectTitle;
+    if (groupTitle.isEmpty())
+      groupTitle = root.isEmpty() ? QStringLiteral("No project") : QFileInfo(root).fileName();
+    auto *head = new GroupHead(root, groupKey, groupTitle, sessions.size(), collapsed, isCurrent,
+                               pinned, card);
     if (isTeamGroup)
       head->setToolTip(QStringLiteral("Open team board for ") + groupTitle);
-    head->onToggle = [this, root, isTeamGroup] {
+    head->onToggle = [this, groupKey, root, teamId, isTeamGroup] {
       if (!isTeamGroup) emit projectSelected(root);
       if (isTeamGroup) {
         // Team workspace folder: clicking it opens the team board (ticket
         // status + master prompt); keep the role chats listed under it.
-        expandedProjects_.insert(root);
-        emit teamProjectClicked(root);
-    } else if (expandedProjects_.contains(root)) {
-      expandedProjects_.remove(root);
-    } else {
-      expandedProjects_.insert(root);
-    }
+        expandedProjects_.insert(groupKey);
+        emit teamProjectClicked(teamId.isEmpty() ? root : teamId);
+      } else if (expandedProjects_.contains(groupKey)) {
+        expandedProjects_.remove(groupKey);
+      } else {
+        expandedProjects_.insert(groupKey);
+      }
       rebuildTasks();
     };
-    head->onNew = [this](const QString &newRoot) { emit projectNewRequested(newRoot); };
-    head->onMenu = [this, root](const QPoint &position) { emit projectMenuRequested(root, position); };
+    head->onNew = [this, root](const QString &) { emit projectNewRequested(root); };
+    head->onMenu = [this, groupKey](const QPoint &position) {
+      emit projectMenuRequested(groupKey, position);
+    };
     cardLayout->addWidget(head);
 
     if (showChildren) {
@@ -1696,6 +1781,13 @@ void Sidebar::rebuildTasks()
           childMap[task.parentId].append(task);
         else
           roots.append(task);
+      }
+      // The team PM chat is always the first row inside its project.
+      for (int i = 0; i < roots.size(); ++i) {
+        if (roots.at(i).teamRoleId == QStringLiteral("pm")) {
+          roots.move(i, 0);
+          break;
+        }
       }
       QSet<QString> emittedIds;
       int emitted = 0;
@@ -2034,15 +2126,25 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
       auto *de = static_cast<QDropEvent *>(event);
       if (de->mimeData()->hasText()) {
         const QString root = de->mimeData()->text();
+        QList<GroupHead *> heads;
+        for (int i = 0; i < taskHost_->layout()->count(); ++i) {
+          if (auto *head = dynamic_cast<GroupHead *>(taskHost_->layout()->itemAt(i)->widget()))
+            heads.append(head);
+        }
+        const QString targetKey =
+            (dropInsertIndex_ >= 0 && dropInsertIndex_ < heads.size())
+                ? heads.at(dropInsertIndex_)->projectKey()
+                : QString();
         int from = projectOrder_.indexOf(root);
         if (from >= 0 && dropInsertIndex_ >= 0) {
-          int to = dropInsertIndex_;
-          if (to > from) to--;
-          if (to >= 0 && to <= projectOrder_.size() && to != from) {
-            projectOrder_.move(from, to);
-            saveProjectOrder();
-            rebuildTasks();
-          }
+          QString moved = root;
+          projectOrder_.removeAt(from);
+          int insert = targetKey.isEmpty() ? projectOrder_.size()
+                                           : projectOrder_.indexOf(targetKey);
+          if (insert < 0) insert = projectOrder_.size();
+          projectOrder_.insert(insert, moved);
+          saveProjectOrder();
+          rebuildTasks();
         }
         dropInsertIndex_ = -1;
         draggingProject_.clear();
@@ -2067,6 +2169,28 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
 void Sidebar::saveProjectOrder() const
 {
   QSettings().setValue(QStringLiteral("sidebar/projectOrder"), projectOrder_);
+}
+
+bool Sidebar::isProjectPinned(const QString &projectKey) const
+{
+  return pinnedProjects_.contains(projectKey);
+}
+
+void Sidebar::setProjectPinned(const QString &projectKey, bool pinned)
+{
+  if (projectKey.isEmpty()) return;
+  if (pinned) {
+    if (!pinnedProjects_.contains(projectKey)) pinnedProjects_.append(projectKey);
+  } else {
+    pinnedProjects_.removeAll(projectKey);
+  }
+  savePinnedProjects();
+  rebuildTasks();
+}
+
+void Sidebar::savePinnedProjects() const
+{
+  QSettings().setValue(QStringLiteral("sidebar/pinnedProjects"), pinnedProjects_);
 }
 
 } // namespace lazycoder
