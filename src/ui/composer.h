@@ -346,6 +346,7 @@ private:
   QWidget *card_ = nullptr;
   QWidget *anchor_ = nullptr;
   bool open_ = false;
+  bool pendingEffortPick_ = false;
   ModelPickerOptions options_;
   ModelCatalog *catalog_ = nullptr;
   bool currentOverride_ = false;
