@@ -2660,10 +2660,13 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
   // Endpoint-reported efforts (proxy /models enrichment) keyed by the
   // upstream id — the authoritative list for house models when the
-  // models.dev catalog has no entry under the display name.
-  if (endpointEfforts_.contains(lookupModel)) return endpointEfforts_.value(lookupModel);
-  if (endpointEfforts_.contains(tail)) return endpointEfforts_.value(tail);
-  if (endpointEfforts_.contains(model)) return endpointEfforts_.value(model);
+  // models.dev catalog has no entry under the display name. Do not leak
+  // endpoint-reported efforts into other engines (e.g. opencode CLI).
+  if (engine == QStringLiteral("website")) {
+    if (endpointEfforts_.contains(lookupModel)) return endpointEfforts_.value(lookupModel);
+    if (endpointEfforts_.contains(tail)) return endpointEfforts_.value(tail);
+    if (endpointEfforts_.contains(model)) return endpointEfforts_.value(model);
+  }
   return {};
 }
 
@@ -3543,6 +3546,7 @@ void ModelPicker::open(QWidget *anchor)
   pickerSelected_ = currentKey();
   shortcutsEnabled_ = options_.shortcuts;
   pickerFilter_ = QStringLiteral("all");
+  pendingEffortPick_ = false;
   if (card_) {
     card_->hide();
     card_->deleteLater();
@@ -3733,7 +3737,7 @@ void ModelPicker::open(QWidget *anchor)
   auto renderList = std::make_shared<std::function<void()>>();
   auto renderReasoning = std::make_shared<std::function<void()>>();
 
-  *renderList = [this, card, listLayout, listHost, search, buildGroups,
+  *renderList = [this, card, listLayout, listHost, search, buildGroups, effortsHost,
                  renderListW = std::weak_ptr<std::function<void()>>(renderList),
                  renderReasoningW = std::weak_ptr<std::function<void()>>(renderReasoning)]() mutable {
     auto renderList = renderListW.lock();
@@ -3847,9 +3851,10 @@ void ModelPicker::open(QWidget *anchor)
         ++index;
         pickerRows_.append({group.id, model});
         connect(row, &QAbstractButton::clicked, this,
-                [this, group, model, selectKey, renderList, renderReasoning] {
+                [this, group, model, selectKey, renderList, renderReasoning, effortsHost] {
                   // Stay open: the effort pills below the list are the next
-                  // choice. Selecting an effort, Esc, or clicking away closes.
+                  // choice. When the model exposes effort options, require an
+                  // explicit pick (including Auto) before the picker closes.
                   pickerSelected_ = selectKey;
                   if (onModelSelected) onModelSelected(group.id, model);
                   if (reasoningEffort_ != QStringLiteral("auto") && effortsCatalogLoaded_
@@ -3857,8 +3862,20 @@ void ModelPicker::open(QWidget *anchor)
                     reasoningEffort_ = QStringLiteral("auto");
                     if (onReasoningChanged) onReasoningChanged(reasoningEffort_);
                   }
+                  pendingEffortPick_ = !effortsFor(pickerSelected_).isEmpty();
                   (*renderList)();
                   (*renderReasoning)();
+                  if (pendingEffortPick_) {
+                    if (auto *host = effortsHost) {
+                      for (QObject *child : host->children()) {
+                        auto *pill = qobject_cast<QAbstractButton *>(child);
+                        if (pill && pill->property("effortLevel").isValid()) {
+                          pill->setFocus(Qt::OtherFocusReason);
+                          break;
+                        }
+                      }
+                    }
+                  }
                 });
         const QPointer<QWidget> cardGuard(card);
         const std::weak_ptr<std::function<void()>> weakList(renderList);
@@ -4056,9 +4073,15 @@ QStringList ModelPicker::effortsFor(const QString &selectedKey) const
   if (providerEfforts_.contains(qualified)) return providerEfforts_.value(qualified);
   const QString tail = lookupModel.section(QLatin1Char('/'), -1);
   if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
-  if (endpointEfforts_.contains(lookupModel)) return endpointEfforts_.value(lookupModel);
-  if (endpointEfforts_.contains(tail)) return endpointEfforts_.value(tail);
-  if (endpointEfforts_.contains(model)) return endpointEfforts_.value(model);
+  // Endpoint-reported efforts (proxy /models enrichment) keyed by the
+  // upstream id — the authoritative list for house models when the
+  // models.dev catalog has no entry under the display name. Do not leak
+  // endpoint-reported efforts into other engines (e.g. opencode CLI).
+  if (engine == QStringLiteral("website")) {
+    if (endpointEfforts_.contains(lookupModel)) return endpointEfforts_.value(lookupModel);
+    if (endpointEfforts_.contains(tail)) return endpointEfforts_.value(tail);
+    if (endpointEfforts_.contains(model)) return endpointEfforts_.value(model);
+  }
   return {};
 }
 
@@ -4066,6 +4089,7 @@ void ModelPicker::close()
 {
   if (!open_) return;
   open_ = false;
+  pendingEffortPick_ = false;
   if (card_) {
     card_->hide();
     card_->deleteLater();
@@ -4097,14 +4121,25 @@ bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
           reasoningEffort_ = QStringLiteral("auto");
           if (onReasoningChanged) onReasoningChanged(reasoningEffort_);
         }
+        pendingEffortPick_ = !effortsFor(pickerSelected_).isEmpty();
         if (pickerRenderList_) (*pickerRenderList_)();
         if (pickerRenderReasoning_) (*pickerRenderReasoning_)();
+        if (pendingEffortPick_ && card_) {
+          const auto buttons = card_->findChildren<QAbstractButton *>();
+          for (auto *pill : buttons) {
+            if (pill && pill->property("effortLevel").isValid()) {
+              pill->setFocus(Qt::OtherFocusReason);
+              break;
+            }
+          }
+        }
         return true;
       }
     }
   }
   if (open_ && watched == window()) {
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+      if (pendingEffortPick_) return true;
       close();
       return true;
     }
@@ -4114,7 +4149,10 @@ bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
       const QPoint global = mouse->globalPosition().toPoint();
       const QRect pop = card_ ? QRect(card_->mapToGlobal(QPoint(0, 0)), card_->size()) : QRect();
       const bool onAnchor = anchor_ && QRect(anchor_->mapToGlobal(QPoint(0, 0)), anchor_->size()).contains(global);
-      if (!pop.contains(global) && !onAnchor) close();
+      if (!pop.contains(global) && !onAnchor) {
+        if (pendingEffortPick_) return true;
+        close();
+      }
     }
   }
   return QWidget::eventFilter(watched, event);
