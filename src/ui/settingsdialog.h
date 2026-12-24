@@ -97,6 +97,16 @@ private:
   void applyPermissionPreset(PermissionPreset preset);
   QHash<const QObject *, QVariant> snapshotValues() const;
   QString specialState() const;
+  struct PricingRow {
+    QWidget *host = nullptr;
+    QLineEdit *model = nullptr;
+    QDoubleSpinBox *input = nullptr;
+    QDoubleSpinBox *output = nullptr;
+    QDoubleSpinBox *cache = nullptr;
+    bool removed = false;
+  };
+  void addPricingRow(const QString &model, double input, double output, double cache);
+  QString pricingState() const;
 
   AppSettings draft_;
   QString apiKey_;
@@ -195,6 +205,9 @@ private:
   QWidget *chipsHost_ = nullptr;
   QLayout *chipsLayout_ = nullptr;
   QWidget *extrasHost_ = nullptr;
+  QWidget *pricingHost_ = nullptr;
+  QVBoxLayout *pricingLayout_ = nullptr;
+  QVector<PricingRow> pricingRows_;
   QLineEdit *claudeKeyEdit_ = nullptr;
   QLineEdit *opencodeKeyEdit_ = nullptr;
   QString activeEngine_;

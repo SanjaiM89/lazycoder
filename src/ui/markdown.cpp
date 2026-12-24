@@ -674,7 +674,7 @@ void MarkdownRenderer::addInline(QTextCursor &cursor, const QString &text,
 
   const auto linkFormatFor = [&](const QString &dest) {
     QTextCharFormat format = base;
-    format.setForeground(theme_.info);
+    format.setForeground(theme_.violet);
     format.setFontUnderline(true);
     format.setAnchor(true);
     format.setAnchorHref(dest);
