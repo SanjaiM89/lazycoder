@@ -228,16 +228,16 @@ void IconButton::paintEvent(QPaintEvent *)
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
   const QRectF bounds = rect().adjusted(1, 1, -1, -1);
+  const bool dockItem = property("dockItem").toBool();
   if (active_ || hovered_ || isDown()) {
     QColor wash = t.bgHover;
-    // .dock-item.active { color: text-primary; background: fill-secondary; }
-    if (active_) wash = t.dark ? t.fillSecondary : t.bgActive;
+    if (active_) wash = dockItem ? t.violetSoft : (t.dark ? t.fillSecondary : t.bgActive);
     else if (isDown()) wash = t.bgActive;
     painter.setPen(Qt::NoPen);
     painter.setBrush(wash);
     painter.drawRoundedRect(bounds, radius_, radius_);
   }
-  QColor color = active_ ? t.textPrimary : t.textTertiary;
+  QColor color = active_ ? (dockItem ? t.violetHover : t.textPrimary) : t.textTertiary;
   if (tone_ == Tone::Muted) color = t.textTertiary;
   else if (tone_ == Tone::Primary) color = t.primary;
   else if (tone_ == Tone::Danger) color = t.danger;

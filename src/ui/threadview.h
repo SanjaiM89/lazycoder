@@ -22,12 +22,27 @@ struct LiveStream {
   QVector<ToolCall> toolCalls;
   bool running = false;
   qint64 startedAt = 0;
+  // Text + reasoning + tool-argument characters (the live output estimate).
   qint64 outputChars = 0;
   qint64 firstDeltaAt = 0;
-  // Generation-active time for the live tok/s pill (delta gaps capped at
-  // 1s, mirroring AgentLoop's clock): tool pauses must not dilute it.
-  qint64 lastDeltaAt = 0;
+  // Generation-active time for the live tok/s pill: wall time while the
+  // model is producing output, paused while tools execute. generationMs
+  // holds completed spans; generationResumedAt is the open span start
+  // (0 while paused or before the first delta).
   qint64 generationMs = 0;
+  qint64 generationResumedAt = 0;
+  // Concrete usage reported by the engine for this turn (cumulative across
+  // steps); replaces the live character estimate as soon as it arrives.
+  QJsonObject realUsage;
+  qint64 contextTokens = 0;
+  QString model;
+  int runningToolCount() const
+  {
+    int count = 0;
+    for (const ToolCall &call : toolCalls)
+      if (call.status == QStringLiteral("running")) ++count;
+    return count;
+  }
 };
 
 class ThreadView : public QWidget {
@@ -42,6 +57,7 @@ public:
   void appendReasoning(const QString &requestId, const QString &delta);
   void toolStarted(const QString &requestId, const ToolCall &call);
   void toolFinished(const QString &requestId, const ToolCall &call);
+  void toolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
   void finishAssistant(const QString &requestId);
   void failAssistant(const QString &requestId, const QString &message);
