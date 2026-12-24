@@ -1563,6 +1563,16 @@ QWidget *SettingsDialog::buildGeneralPage()
   styleField(density_);
   addSettingRow(appearance, 0, QStringLiteral("Density"), QString(), density_);
 
+  timelineDetail_ = new QComboBox(page);
+  timelineDetail_->addItem(QStringLiteral("Detailed"), QStringLiteral("detailed"));
+  timelineDetail_->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
+  timelineDetail_->setCurrentIndex(
+      timelineDetail_->findData(draft_.timelineDetail) < 0 ? 0
+                                                          : timelineDetail_->findData(draft_.timelineDetail));
+  styleField(timelineDetail_);
+  addSettingRow(appearance, 0, QStringLiteral("Timeline detail"),
+                QStringLiteral("Group activity rows and collapse finished work."), timelineDetail_);
+
   sendKey_ = new QComboBox(page);
   sendKey_->addItems({QStringLiteral("Enter"), QStringLiteral("Ctrl / ⌘ + Enter")});
   sendKey_->setCurrentIndex(draft_.sendKey == QStringLiteral("mod-enter") ? 1 : 0);
@@ -3635,6 +3645,7 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   settings->profileEmail = draft_.profileEmail;
   settings->profilePhotoUrl = draft_.profilePhotoUrl;
   if (density_) settings->uiDensity = density_->currentData().toString();
+  if (timelineDetail_) settings->timelineDetail = timelineDetail_->currentData().toString();
   if (language_) settings->language = language_->currentData().toString();
   if (fontSize_) settings->fontSize = fontSize_->value();
   if (uiScale_) settings->uiScale = uiScale_->currentData().toInt();

@@ -24,6 +24,9 @@ public:
   QString theme = QStringLiteral("charcoal-dark");
   int fontSize = 13;
   QString uiDensity = QStringLiteral("comfortable");
+  // Activity timeline grouping: "detailed" (shell/edit stand alone, reads/
+  // searches/thoughts group) or "compact" (everything groups, collapsed).
+  QString timelineDetail = QStringLiteral("detailed");
   bool animations = true;
   QString language = QStringLiteral("en");
 

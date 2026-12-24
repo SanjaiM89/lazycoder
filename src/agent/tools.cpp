@@ -18,6 +18,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QStringConverter>
 #include <QUuid>
 
 #include <algorithm>
@@ -2114,7 +2115,7 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   process.setProgram(program);
   process.setArguments(shellArguments);
   process.setWorkingDirectory(root());
-  process.setProcessChannelMode(QProcess::SeparateChannels);
+  process.setProcessChannelMode(QProcess::MergedChannels);
   // Own process group so cancel/timeout can kill the whole tree, not just
   // the direct shell (backgrounded grandchildren otherwise survive).
 #ifdef Q_OS_UNIX
@@ -2139,11 +2140,23 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
 #endif
     process.kill();
   };
-  QString out;
-  QString err;
   bool killed = false;
   QElapsedTimer timer;
   timer.start();
+  QStringDecoder decode(QStringDecoder::Utf8); // safe across split characters
+  QString out, pending;
+  QElapsedTimer flush;
+  flush.start();
+  const auto pump = [&](bool force) {
+    const QString chunk = decode(process.readAllStandardOutput());
+    if (out.size() < 180000) out += chunk;
+    pending += chunk;
+    if (context_.onOutput && !pending.isEmpty() && (force || flush.elapsed() >= 50)) {
+      context_.onOutput(pending);
+      pending.clear();
+      flush.restart();
+    }
+  };
   while (process.state() != QProcess::NotRunning) {
     if (isCancelled()) {
       killTree();
@@ -2156,28 +2169,14 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
       process.waitForFinished(2000);
       break;
     }
-    if (process.waitForReadyRead(100)) {
-      const QString chunkOut = QString::fromUtf8(process.readAllStandardOutput());
-      const QString chunkErr = QString::fromUtf8(process.readAllStandardError());
-      if (out.size() < 180000) out += chunkOut;
-      if (err.size() < 180000) err += chunkErr;
-    }
+    process.waitForReadyRead(50);
+    pump(false);
   }
-  if (process.state() == QProcess::NotRunning) {
-    const QString tailOut = QString::fromUtf8(process.readAllStandardOutput());
-    const QString tailErr = QString::fromUtf8(process.readAllStandardError());
-    if (out.size() < 180000) out += tailOut;
-    if (err.size() < 180000) err += tailErr;
-  }
+  pump(true);
 
-  const QStringList parts = {out, err};
-  QStringList nonEmpty;
-  for (const QString &part : parts) {
-    if (!part.isEmpty()) nonEmpty.append(part);
-  }
   // Oversized output spills to a workspace file; the preview stays bounded
   // (Kilo truncate defaults: 2000 lines / 50 KiB).
-  const SpillOutcome spilled = spillToolOutput(nonEmpty.join(QLatin1Char('\n')), root());
+  const SpillOutcome spilled = spillToolOutput(out, root());
   const QString body = spilled.text;
   const bool normalExit = process.exitStatus() == QProcess::NormalExit;
   const int code = normalExit ? process.exitCode() : -1;

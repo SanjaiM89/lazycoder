@@ -130,6 +130,7 @@ private:
   QLabel *accountEmailLabel_ = nullptr;
   QPushButton *accountAuthButton_ = nullptr;
   QComboBox *density_ = nullptr;
+  QComboBox *timelineDetail_ = nullptr;
   QComboBox *language_ = nullptr;
   QSlider *fontSize_ = nullptr;
   QSlider *sidebarWidth_ = nullptr;
