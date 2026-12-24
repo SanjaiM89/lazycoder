@@ -425,7 +425,7 @@ bool runVaultPrompt(bool create, bool mandatory, const QString &title, QString *
   static QString presetEmail;
   if (!preset) {
     preset = true;
-    QString themeName = QStringLiteral("quantum-dark");
+    QString themeName = QStringLiteral("charcoal-dark");
     QFile settingsFile(paths::settingsFile());
     if (settingsFile.open(QIODevice::ReadOnly)) {
       const QJsonObject raw = QJsonDocument::fromJson(settingsFile.readAll()).object();

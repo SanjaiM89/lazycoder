@@ -34,6 +34,10 @@ struct TaskSummary {
   // Display title for the workspace group this task belongs to (team
   // workspaces carry the name given at creation, not the folder basename).
   QString projectTitle;
+  // Team projects group by project id (not folder: two teams can share a
+  // folder); teamRoleId == "pm" drives the PM badge and first-row order.
+  QString teamProjectId;
+  QString teamRoleId;
 };
 
 struct AutomationSummary {
@@ -98,6 +102,8 @@ public:
   void setWidth(int width);
   void refreshFiles();
   void saveProjectOrder() const;
+  bool isProjectPinned(const QString &projectKey) const;
+  void setProjectPinned(const QString &projectKey, bool pinned);
 
 signals:
   void newTaskRequested();
@@ -161,6 +167,8 @@ private:
   bool showAllTasks_ = false;
   QSet<QString> expandedProjects_;
   QStringList projectOrder_;
+  QStringList pinnedProjects_;
+  void savePinnedProjects() const;
   QWidget *dropIndicator_ = nullptr;
   QString draggingProject_;
   int dropInsertIndex_ = -1;

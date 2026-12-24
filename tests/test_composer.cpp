@@ -39,13 +39,33 @@ private slots:
     stats.tokensPerSecond = 66.7;
     composer.updateStats(stats);
 
-    // Speed + usage pills appear, plus the static session total.
-    QVERIFY(composer.findChildren<QAbstractButton *>().size() >= buttonsBefore + 2);
+    // Usage pill + static session total appear; speed is a live-only metric.
+    QVERIFY(composer.findChildren<QAbstractButton *>().size() >= buttonsBefore + 1);
+    QAbstractButton *speedPill = nullptr;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Output speed")) speedPill = button;
+    }
+    QVERIFY(speedPill);
+    QVERIFY(!speedPill->isVisible());
     bool sawSession = false;
     for (const QLabel *label : composer.findChildren<QLabel *>()) {
       if (label->text() == QStringLiteral("5k this session")) sawSession = true;
     }
     QVERIFY(sawSession);
+
+    // While streaming the live speed appears; unknown cost shows an em dash.
+    stats.live = true;
+    stats.liveSpeed = 66.7;
+    stats.liveSpeedEstimated = true;
+    stats.liveTokens = 200;
+    composer.updateStats(stats);
+    QTRY_VERIFY(speedPill->isVisible());
+    QVERIFY(speedPill->text().contains(QStringLiteral("~66.7")));
+    bool sawUnknownCost = false;
+    for (const QLabel *label : composer.findChildren<QLabel *>()) {
+      if (label->isVisible() && label->text() == QStringLiteral("—")) sawUnknownCost = true;
+    }
+    QVERIFY(sawUnknownCost);
 
     composer.updateStats(ComposerStats());
     const auto sessionLabelGone = [&composer] {
@@ -733,11 +753,17 @@ private slots:
       if (button->toolTip() == QStringLiteral("Context and token usage")) ring = button;
     }
     QVERIFY(ring);
+    QSignalSpy compressSpy(&composer, &Composer::compressRequested);
     QTest::mouseClick(ring, Qt::LeftButton);
     QTRY_VERIFY(composer.findChild<QWidget *>(QStringLiteral("usagePopover")) != nullptr);
     QWidget *panel = composer.findChild<QWidget *>(QStringLiteral("usagePopover"));
     QVERIFY(panel);
     QVERIFY(!panel->grab().isNull());
+    auto *compress = panel->findChild<QAbstractButton *>(QStringLiteral("compressContextButton"));
+    QVERIFY(compress);
+    QCOMPARE(compress->text(), QStringLiteral("Compress context"));
+    QTest::mouseClick(compress, Qt::LeftButton);
+    QCOMPARE(compressSpy.count(), 1);
 
     // Narrow layouts keep the context ring but drop the secondary metadata.
     composer.resize(420, 220);
@@ -754,6 +780,70 @@ private slots:
     QVERIFY(!ring->isVisible());
     composer.setStatusRowVisible(true);
     QVERIFY(statusRow->isVisible());
+  }
+
+  void estimatedStatsUseTildesAndFreeCostShowsZero()
+  {
+    Composer composer;
+    composer.resize(900, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    const auto hasLabel = [&composer](const QString &text) {
+      for (const QLabel *label : composer.findChildren<QLabel *>()) {
+        if (label->isVisible() && label->text() == text) return true;
+      }
+      return false;
+    };
+
+    ComposerStats stats;
+    stats.live = true;
+    stats.liveTokens = 200;
+    stats.liveSpeed = 42.0;
+    stats.liveSpeedEstimated = true;
+    stats.inputEstimated = true;
+    stats.outputEstimated = true;
+    stats.contextEstimated = true;
+    stats.hasContext = true;
+    stats.contextUsed = 1000;
+    stats.contextLimit = 200000;
+    stats.sessionUsage = QJsonObject{{QStringLiteral("inputTokens"), 1000.0},
+                                     {QStringLiteral("outputTokens"), 200.0},
+                                     {QStringLiteral("totalTokens"), 1200.0}};
+    stats.sessionTokens = 1200;
+    composer.updateStats(stats);
+
+    QVERIFY(hasLabel(QStringLiteral("↑ ~1k")));
+    QVERIFY(hasLabel(QStringLiteral("↓ ~200")));
+    QAbstractButton *speedPill = nullptr;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Output speed")) speedPill = button;
+    }
+    QVERIFY(speedPill);
+    QTRY_VERIFY(speedPill->isVisible());
+    QVERIFY(speedPill->text().contains(QStringLiteral("~42.0")));
+
+    // A reported free cost is $0.00, never treated as unknown.
+    stats.hasSessionCost = true;
+    stats.sessionCost = 0.0;
+    stats.hasLastTurnCost = true;
+    stats.lastTurnCost = 0.0;
+    stats.hasInputCost = true;
+    stats.inputCost = 0.5;
+    stats.hasOutputCost = true;
+    stats.outputCost = 0.25;
+    composer.updateStats(stats);
+    QVERIFY(hasLabel(QStringLiteral("$0.00")));
+
+    QAbstractButton *ring = nullptr;
+    for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
+      if (button->toolTip() == QStringLiteral("Context and token usage")) ring = button;
+    }
+    QVERIFY(ring);
+    QTest::mouseClick(ring, Qt::LeftButton);
+    QTRY_VERIFY(composer.findChild<QWidget *>(QStringLiteral("usagePopover")) != nullptr);
+    QWidget *panel = composer.findChild<QWidget *>(QStringLiteral("usagePopover"));
+    QVERIFY(panel);
+    QVERIFY(!panel->grab().isNull());
   }
 
   void toolbarChipsStaySeparatedAndModelNameVisible()

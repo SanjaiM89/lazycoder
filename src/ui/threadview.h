@@ -22,12 +22,27 @@ struct LiveStream {
   QVector<ToolCall> toolCalls;
   bool running = false;
   qint64 startedAt = 0;
+  // Text + reasoning + tool-argument characters (the live output estimate).
   qint64 outputChars = 0;
   qint64 firstDeltaAt = 0;
-  // Generation-active time for the live tok/s pill (delta gaps capped at
-  // 1s, mirroring AgentLoop's clock): tool pauses must not dilute it.
-  qint64 lastDeltaAt = 0;
+  // Generation-active time for the live tok/s pill: wall time while the
+  // model is producing output, paused while tools execute. generationMs
+  // holds completed spans; generationResumedAt is the open span start
+  // (0 while paused or before the first delta).
   qint64 generationMs = 0;
+  qint64 generationResumedAt = 0;
+  // Concrete usage reported by the engine for this turn (cumulative across
+  // steps); replaces the live character estimate as soon as it arrives.
+  QJsonObject realUsage;
+  qint64 contextTokens = 0;
+  QString model;
+  int runningToolCount() const
+  {
+    int count = 0;
+    for (const ToolCall &call : toolCalls)
+      if (call.status == QStringLiteral("running")) ++count;
+    return count;
+  }
 };
 
 class ThreadView : public QWidget {

@@ -12,7 +12,7 @@
 namespace lazycoder {
 
 struct Theme {
-  QString name = QStringLiteral("forest-dark");
+  QString name = QStringLiteral("charcoal-dark");
   bool dark = true;
 
   QColor bgLayout;
@@ -88,30 +88,20 @@ struct Theme {
   QColor glassRim;
   QColor hoverTint;
 
-  static Theme forestLight();
-  static Theme forestDark();
-  static Theme blueLight();
-  static Theme blueDark();
-  static Theme macosLight();
-  static Theme macosDark();
-  static Theme andersonLight();
-  static Theme andersonDark();
-  static Theme quantumLight();
-  static Theme quantumDark();
-  static Theme acidLight();
-  static Theme acidDark();
   static Theme charcoalLight();
   static Theme charcoalDark();
   static Theme byName(const QString &name);
   static QStringList names();
+  // Saved settings migration: old light theme names -> charcoal-light,
+  // everything else -> charcoal-dark.
+  static QString migrateName(const QString &name);
 
   // Alpha-composited helper used for hover washes and glows.
   QColor alpha(const QColor &color, qreal opacity) const;
 };
 
-// Focus ring/border colour: explicit override when set (charcoal neutral grey),
-// else the primary accent. Glass rim/sheen base: explicit override when set
-// (charcoal soft neutral grey), else pure white.
+// Focus ring/border colour: the theme's violet focus token. Glass rim/sheen
+// base: explicit override when set (charcoal soft neutral grey), else white.
 QColor themeFocusRing(const Theme &t);
 QColor themeGlassRim(const Theme &t);
 QColor themeHoverTint(const Theme &t);
@@ -149,7 +139,7 @@ signals:
 
 private:
   explicit ThemeManager(QObject *parent = nullptr);
-  Theme theme_ = Theme::quantumDark();
+  Theme theme_ = Theme::charcoalDark();
 };
 
 } // namespace lazycoder
