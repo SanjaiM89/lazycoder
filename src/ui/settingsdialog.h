@@ -17,6 +17,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QEvent;
 class QLabel;
+class QLayout;
 class QTextEdit;
 class QHBoxLayout;
 class QLineEdit;
@@ -27,6 +28,7 @@ class QSlider;
 class QSpinBox;
 class QStackedWidget;
 class QCheckBox;
+class QVBoxLayout;
 
 namespace lazycoder {
 
@@ -75,6 +77,15 @@ private:
   void refreshSecretsRows();
   void refreshRoles();
   void updateKeyState();
+  void rebuildMcpList();
+  void updateMcpValidation();
+  bool parseMcpObject(QJsonObject *out, QString *error) const;
+  void openAddServer();
+  void applyDialogStyle();
+  QWidget *addSettingRow(QVBoxLayout *layout, int pageIndex, const QString &title,
+                         const QString &hint, QWidget *control);
+  QVBoxLayout *addSection(QVBoxLayout *layout, const QString &title,
+                          const QString &subtitle = QString());
   void indexPageKeywords();
   void filterNav(const QString &query);
   void cycleTab(int step);
@@ -167,6 +178,12 @@ private:
   QLineEdit *secretNameEdit_ = nullptr;
   QLineEdit *secretValueEdit_ = nullptr;
   QTextEdit *mcp_ = nullptr;
+  QLabel *mcpError_ = nullptr;
+  QWidget *mcpListHost_ = nullptr;
+  QVBoxLayout *mcpListLayout_ = nullptr;
+  QPushButton *addServerButton_ = nullptr;
+  QWidget *mcpJsonContainer_ = nullptr;
+  QPushButton *mcpJsonToggle_ = nullptr;
   // Models tab state.
   QComboBox *preset_ = nullptr;
   QLabel *keyStateLabel_ = nullptr;
@@ -175,7 +192,7 @@ private:
   QLabel *testNoteLabel_ = nullptr;
   QLabel *testResultLabel_ = nullptr;
   QWidget *chipsHost_ = nullptr;
-  QHBoxLayout *chipsLayout_ = nullptr;
+  QLayout *chipsLayout_ = nullptr;
   QWidget *extrasHost_ = nullptr;
   QLineEdit *claudeKeyEdit_ = nullptr;
   QLineEdit *opencodeKeyEdit_ = nullptr;
