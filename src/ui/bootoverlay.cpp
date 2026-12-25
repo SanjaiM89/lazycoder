@@ -1,4 +1,5 @@
 #include "ui/bootoverlay.h"
+#include "ui/glass_surfaces.h"
 
 #include "ui/widgets.h"
 
@@ -115,7 +116,8 @@ void BootOverlay::paintEvent(QPaintEvent *)
   const Theme &thm = theme();
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
-  painter.fillRect(rect(), bootBackground(thm));
+  if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel))
+    painter.fillRect(rect(), bootBackground(thm));
 
   // Same breathing curve as boot-breathe: .94 -> 1 -> .94 scale, .62 -> 1 -> .62
   // opacity, with the peak at 52% of the 2.1s cycle.

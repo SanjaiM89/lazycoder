@@ -38,7 +38,6 @@ class Composer;
 class ContextPanel;
 class ContextMenu;
 class DockerPanel;
-class Dock;
 class HomeView;
 class IconButton;
 class PillButton;
@@ -108,6 +107,7 @@ private:
   void restoreWindowState();
   void saveWindowState();
   void applySettings();
+  void applyBackdropToUi();
   void saveSettings();
 
   void setWorkspace(const QString &root, bool persist = true);
@@ -299,7 +299,6 @@ private:
 
   TitleBar *titleBar_ = nullptr;
   ModelCatalog catalog_;
-  Dock *dock_ = nullptr;
   Sidebar *sidebar_ = nullptr;
   HomeView *home_ = nullptr;
   QStackedWidget *pages_ = nullptr;

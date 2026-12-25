@@ -83,6 +83,7 @@ public:
   void setWidthHandlesEnabled(bool enabled);
 
 protected:
+  void paintEvent(QPaintEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
   bool eventFilter(QObject *watched, QEvent *event) override;
 

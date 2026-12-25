@@ -301,6 +301,10 @@ class ScrollArea : public QScrollArea {
 public:
   explicit ScrollArea(QWidget *parent = nullptr);
   void setBackgroundRole(bool useSubtle);
+
+private:
+  void updateBackdrop();
+  bool useSubtle_ = true;
 };
 
 } // namespace lazycoder

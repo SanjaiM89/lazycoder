@@ -1,11 +1,24 @@
 #include "agent/tools.h"
 
 #include "agent/backgroundprocess.h"
+#include "core/backgroundstore.h"
+#include "core/paths.h"
 
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QtConcurrent>
+#include <QBuffer>
+#include <QColor>
 #include <QDir>
+#include <QHostAddress>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTcpServer>
+#include <QTcpSocket>
+
+#include <memory>
 
 using namespace lazycoder;
 
@@ -799,6 +812,216 @@ private slots:
     QVERIFY(stub.output.contains(QStringLiteral("unavailable in this runtime")));
     QVERIFY(ToolRegistry::known(QStringLiteral("task")));
     QCOMPARE(ToolRegistry::taskSchema().name, QStringLiteral("task"));
+  }
+
+  void backgroundGenerationPermissionIsOneShot()
+  {
+    QVERIFY(ToolRegistry::known(QStringLiteral("generate_background")));
+    QCOMPARE(permissionKindForToolCall(QStringLiteral("generate_background"),
+                                       {{QStringLiteral("prompt"), QStringLiteral("a lake")}}),
+             QStringLiteral("background image generation"));
+    QVERIFY(permissionKindForTool(QStringLiteral("generate_background")).isEmpty());
+    QVERIFY(permissionKindAlwaysRequiresApproval(backgroundGenerationPermissionKind()));
+    QVERIFY(permissionKindAlwaysRequiresApproval(QStringLiteral("background image generation")));
+    QVERIFY(!permissionKindAlwaysRequiresApproval(QStringLiteral("write")));
+    QVERIFY(!permissionKindAlwaysRequiresApproval(QStringLiteral("command")));
+    QVERIFY(!permissionKindAlwaysRequiresApproval(QString()));
+
+    bool hasSchema = false;
+    for (const ToolSchema &schema : ToolRegistry::schemas()) {
+      if (schema.name != QStringLiteral("generate_background")) continue;
+      hasSchema = true;
+      QCOMPARE(schema.parameters.value(QStringLiteral("type")).toString(),
+               QStringLiteral("object"));
+      QVERIFY(schema.parameters.value(QStringLiteral("required")).toArray().contains(
+          QStringLiteral("prompt")));
+    }
+    QVERIFY(hasSchema);
+  }
+
+  void generateBackgroundRejectsMissingConfigAndReference()
+  {
+    context.backgroundImageModel = QStringLiteral("gpt-image-1");
+    context.backgroundImageBaseUrl = QStringLiteral("http://127.0.0.1:1/v1");
+
+    ToolResult result = call(QStringLiteral("generate_background"),
+                             {{QStringLiteral("prompt"), QString()}});
+    QVERIFY(!result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("prompt")));
+
+    context.backgroundImageModel.clear();
+    result = call(QStringLiteral("generate_background"),
+                  {{QStringLiteral("prompt"), QStringLiteral("a lake")}});
+    QVERIFY(!result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("not configured")));
+
+    context.backgroundImageModel = QStringLiteral("gpt-image-1");
+    context.backgroundImageBaseUrl.clear();
+    result = call(QStringLiteral("generate_background"),
+                  {{QStringLiteral("prompt"), QStringLiteral("a lake")}});
+    QVERIFY(!result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("not configured")));
+
+    context.backgroundImageBaseUrl = QStringLiteral("http://127.0.0.1:1/v1");
+    context.activeBackgroundPath.clear();
+    result = call(QStringLiteral("generate_background"),
+                  {{QStringLiteral("prompt"), QStringLiteral("a lake")},
+                   {QStringLiteral("use_reference"), true}});
+    QVERIFY(!result.ok);
+    QVERIFY(result.output.contains(QStringLiteral("reference")));
+  }
+
+  void generateBackgroundStagesDraftWithoutReplacingSaved()
+  {
+    QImage image(96, 54, QImage::Format_RGB32);
+    image.fill(QColor(35, 120, 190));
+    QByteArray pngBytes;
+    QBuffer pngBuffer(&pngBytes);
+    QVERIFY(pngBuffer.open(QIODevice::WriteOnly));
+    QVERIFY(image.save(&pngBuffer, "PNG"));
+    pngBuffer.close();
+
+    QTcpServer imageServer;
+    QVERIFY(imageServer.listen(QHostAddress::LocalHost, 0));
+    QByteArray capturedHeaders;
+    QByteArray capturedBody;
+    QObject::connect(&imageServer, &QTcpServer::newConnection, &imageServer,
+                     [&imageServer, &capturedHeaders, &capturedBody, &pngBytes] {
+      while (QTcpSocket *socket = imageServer.nextPendingConnection()) {
+        auto buffer = std::make_shared<QByteArray>();
+        auto done = std::make_shared<bool>(false);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [socket, buffer, done, &capturedHeaders, &capturedBody, &pngBytes] {
+          if (*done) return;
+          buffer->append(socket->readAll());
+          const int headerEnd = int(buffer->indexOf("\r\n\r\n"));
+          if (headerEnd < 0) return;
+          const QByteArray headers = buffer->left(headerEnd);
+          int contentLength = 0;
+          for (const QByteArray &line : headers.split('\n')) {
+            if (line.toLower().startsWith("content-length:"))
+              contentLength = line.mid(15).trimmed().toInt();
+          }
+          if (buffer->size() < headerEnd + 4 + contentLength) return;
+          *done = true;
+          capturedHeaders = headers;
+          capturedBody = buffer->mid(headerEnd + 4, contentLength);
+          const QJsonObject body{
+              {QStringLiteral("data"),
+               QJsonArray{QJsonObject{{QStringLiteral("b64_json"),
+                                       QString::fromLatin1(pngBytes.toBase64())}}}}};
+          const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+          const QByteArray reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                   "Content-Length: "
+              + QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+          socket->write(reply);
+          socket->disconnectFromHost();
+        });
+      }
+    });
+
+    context.backgroundImageBaseUrl =
+        QStringLiteral("http://127.0.0.1:%1/v1").arg(imageServer.serverPort());
+    context.backgroundImageModel = QStringLiteral("gpt-image-1");
+    context.backgroundImageApiKey = QStringLiteral("sk-test");
+    ToolResult result = call(QStringLiteral("generate_background"),
+                             {{QStringLiteral("prompt"), QStringLiteral("a blue lake")}});
+    QVERIFY2(result.ok, qPrintable(result.output));
+    const QJsonObject draft = result.data.value(QStringLiteral("backgroundDraft")).toObject();
+    const QString stagedName = draft.value(QStringLiteral("stagedName")).toString();
+    QVERIFY(BackgroundStore::validStagedName(stagedName));
+    QVERIFY(QFileInfo(BackgroundStore::instance().resolve(stagedName)).isFile());
+    QCOMPARE(draft.value(QStringLiteral("prompt")).toString(), QStringLiteral("a blue lake"));
+    QVERIFY(!draft.value(QStringLiteral("usedReference")).toBool());
+    // The saved background is untouched: only a staged draft exists.
+    QVERIFY(BackgroundStore::instance().persistedManagedName().isEmpty());
+
+    QVERIFY(capturedHeaders.toLower().contains("authorization: bearer sk-test"));
+    const QJsonObject body = QJsonDocument::fromJson(capturedBody).object();
+    QCOMPARE(body.value(QStringLiteral("model")).toString(), QStringLiteral("gpt-image-1"));
+    QCOMPARE(body.value(QStringLiteral("prompt")).toString(), QStringLiteral("a blue lake"));
+    QVERIFY(!body.contains(QStringLiteral("response_format")));
+
+    BackgroundStore::instance().discardStaged(stagedName);
+    QVERIFY(BackgroundStore::instance().resolve(stagedName).isEmpty());
+    QDir(paths::backgroundsDir()).removeRecursively();
+  }
+
+  void generateBackgroundUsesReferenceOnlyWhenRequested()
+  {
+    QTemporaryDir sourceDir;
+    QVERIFY(sourceDir.isValid());
+    QImage image(64, 36, QImage::Format_RGB32);
+    image.fill(QColor(70, 90, 130));
+    const QString referencePath = sourceDir.filePath(QStringLiteral("current.png"));
+    QVERIFY(image.save(referencePath, "PNG"));
+
+    const QByteArray pngBytes = [&] {
+      QByteArray bytes;
+      QBuffer buffer(&bytes);
+      buffer.open(QIODevice::WriteOnly);
+      image.save(&buffer, "PNG");
+      return bytes;
+    }();
+
+    QTcpServer imageServer;
+    QVERIFY(imageServer.listen(QHostAddress::LocalHost, 0));
+    QByteArray capturedHeaders;
+    QByteArray capturedBody;
+    QObject::connect(&imageServer, &QTcpServer::newConnection, &imageServer,
+                     [&imageServer, &capturedHeaders, &capturedBody, &pngBytes] {
+      while (QTcpSocket *socket = imageServer.nextPendingConnection()) {
+        auto buffer = std::make_shared<QByteArray>();
+        auto done = std::make_shared<bool>(false);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [socket, buffer, done, &capturedHeaders, &capturedBody, &pngBytes] {
+          if (*done) return;
+          buffer->append(socket->readAll());
+          const int headerEnd = int(buffer->indexOf("\r\n\r\n"));
+          if (headerEnd < 0) return;
+          const QByteArray headers = buffer->left(headerEnd);
+          int contentLength = 0;
+          for (const QByteArray &line : headers.split('\n')) {
+            if (line.toLower().startsWith("content-length:"))
+              contentLength = line.mid(15).trimmed().toInt();
+          }
+          if (buffer->size() < headerEnd + 4 + contentLength) return;
+          *done = true;
+          capturedHeaders = headers;
+          capturedBody = buffer->mid(headerEnd + 4, contentLength);
+          const QJsonObject body{
+              {QStringLiteral("data"),
+               QJsonArray{QJsonObject{{QStringLiteral("b64_json"),
+                                       QString::fromLatin1(pngBytes.toBase64())}}}}};
+          const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+          const QByteArray reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                   "Content-Length: "
+              + QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+          socket->write(reply);
+          socket->disconnectFromHost();
+        });
+      }
+    });
+
+    context.backgroundImageBaseUrl =
+        QStringLiteral("http://127.0.0.1:%1/v1").arg(imageServer.serverPort());
+    context.backgroundImageModel = QStringLiteral("gpt-image-1");
+    context.activeBackgroundPath = referencePath;
+    ToolResult result = call(QStringLiteral("generate_background"),
+                             {{QStringLiteral("prompt"), QStringLiteral("make it dusk")},
+                              {QStringLiteral("use_reference"), true}});
+    QVERIFY2(result.ok, qPrintable(result.output));
+    const QJsonObject draft = result.data.value(QStringLiteral("backgroundDraft")).toObject();
+    QVERIFY(draft.value(QStringLiteral("usedReference")).toBool());
+    const QString stagedName = draft.value(QStringLiteral("stagedName")).toString();
+    QVERIFY(BackgroundStore::validStagedName(stagedName));
+    QVERIFY(capturedHeaders.toLower().contains("multipart/form-data"));
+    QVERIFY(capturedHeaders.toLower().contains("/v1/images/edits"));
+    QVERIFY(capturedBody.contains("name=\"image\"; filename=\"current.png\""));
+    QVERIFY(capturedBody.contains("make it dusk"));
+
+    BackgroundStore::instance().discardStaged(stagedName);
+    QDir(paths::backgroundsDir()).removeRecursively();
   }
 };
 

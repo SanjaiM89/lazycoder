@@ -3,10 +3,13 @@
 #include "platform/workspace.h"
 #include "core/diff.h"
 #include "ui/codeeditor.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/filepreview.h"
 #include "ui/icons.h"
 #include "ui/reviewpanel.h"
 #include "ui/widgets.h"
+#include "ui/glass_prompts.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -51,9 +54,12 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 4, 4);
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(rect(), 4, 4);
+      }
     }
     painter.setFont(codeFont(10));
     painter.setPen(change_.reverted ? t.textMuted : t.textSecondary);
@@ -104,14 +110,13 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (active_) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgContainer);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
-    } else if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+    if (active_ || underMouse()) {
+      const QRectF bounds = QRectF(rect()).adjusted(0.5, 1.5, -0.5, -1.5);
+      if (!backdrop::surface(this, painter, bounds, 6, backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(active_ ? t.bgContainer : t.bgHover);
+        painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+      }
     }
     int x = 8;
     if (dirty_) {
@@ -207,10 +212,11 @@ public:
       connect(button, &QAbstractButton::clicked, this, [this, name = action.name] {
         if (name == QStringLiteral("logs")) { if (onLogs) onLogs(container_.id); return; }
         if (name == QStringLiteral("remove")) {
-          const auto answer = QMessageBox::question(this, QStringLiteral("Remove container"),
-                                                   QStringLiteral("Remove container %1? Its volumes are kept.")
-                                                       .arg(container_.name));
-          if (answer != QMessageBox::Yes) return;
+          const bool confirmed = glassConfirm(this, QStringLiteral("Remove container"),
+                                              QStringLiteral("Remove container %1? Its volumes are kept.")
+                                                  .arg(container_.name),
+                                              QStringLiteral("Remove"), true);
+          if (!confirmed) return;
         }
         if (onAction) onAction(container_.id, name);
       });
@@ -236,9 +242,18 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     // Card surface: subtle at rest, hover wash + accent border on hover.
-    painter.setPen(QPen(underMouse() ? t.alpha(t.accent, 0.45) : t.borderTertiary, 1));
-    painter.setBrush(underMouse() ? t.bgHover : t.bgSubtle);
-    painter.drawRoundedRect(rect().adjusted(0.5, 1.5, -0.5, -1.5), 8, 8);
+    const QRectF rowBounds = QRectF(rect()).adjusted(0.5, 1.5, -0.5, -1.5);
+    if (backdrop::surface(this, painter, rowBounds, 8, backdrop::Level::Card)) {
+      if (underMouse()) {
+        painter.setPen(QPen(t.alpha(t.accent, 0.45), 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(rowBounds, 8, 8);
+      }
+    } else {
+      painter.setPen(QPen(underMouse() ? t.alpha(t.accent, 0.45) : t.borderTertiary, 1));
+      painter.setBrush(underMouse() ? t.bgHover : t.bgSubtle);
+      painter.drawRoundedRect(rowBounds, 8, 8);
+    }
 
     if (container_.running) {
       painter.setPen(Qt::NoPen);
@@ -358,11 +373,12 @@ ContextPanel::ContextPanel(QWidget *parent) : QWidget(parent)
   // .context-head: 39px, bg-subtle, tab strip + split/close actions.
   auto *head = new QWidget(this);
   head->setFixedHeight(39);
-  head->setAutoFillBackground(true);
+  head->setAutoFillBackground(!backdrop::active());
   {
     QPalette headPalette = head->palette();
-    headPalette.setColor(QPalette::Window, theme().bgSubtle);
-    headPalette.setColor(QPalette::Base, theme().bgSubtle);
+    const QColor headBg = backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle;
+    headPalette.setColor(QPalette::Window, headBg);
+    headPalette.setColor(QPalette::Base, headBg);
     head->setPalette(headPalette);
   }
   auto *headLayout = new QHBoxLayout(head);
@@ -397,16 +413,20 @@ ContextPanel::ContextPanel(QWidget *parent) : QWidget(parent)
   body_->setSpacing(2);
   body_->addStretch(1);
   scroll->setWidget(host);
+  // QScrollArea::setWidget() enables autoFillBackground on the host; keep it
+  // transparent so ContextPanel's frosted glass shows through.
+  host->setAutoFillBackground(false);
   outer->addWidget(scroll, 1);
 
   // .context-foot: 22px, bg-subtle.
   auto *foot = new QWidget(this);
   foot->setFixedHeight(22);
-  foot->setAutoFillBackground(true);
+  foot->setAutoFillBackground(!backdrop::active());
   {
     QPalette footPalette = foot->palette();
-    footPalette.setColor(QPalette::Window, theme().bgSubtle);
-    footPalette.setColor(QPalette::Base, theme().bgSubtle);
+    const QColor footBg = backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle;
+    footPalette.setColor(QPalette::Window, footBg);
+    footPalette.setColor(QPalette::Base, footBg);
     foot->setPalette(footPalette);
   }
   auto *footLayout = new QHBoxLayout(foot);
@@ -429,9 +449,11 @@ void ContextPanel::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   const Theme &t = theme();
-  painter.fillRect(rect(), t.bgContainer);
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.drawLine(0, 0, 0, height());
+  if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel)) {
+    painter.fillRect(rect(), t.bgContainer);
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.drawLine(0, 0, 0, height());
+  }
 }
 
 void ContextPanel::closePanel()
@@ -627,11 +649,12 @@ void ContextPanel::buildDiffBody(Tab &tab)
   // .diff-file-head + subtle bottom divider
   auto *head = new QWidget;
   head->setFixedHeight(36);
-  head->setAutoFillBackground(true);
+  head->setAutoFillBackground(!backdrop::active());
   {
     QPalette headPalette = head->palette();
-    headPalette.setColor(QPalette::Window, t.bgSubtle);
-    headPalette.setColor(QPalette::Base, t.bgSubtle);
+    const QColor headBg = backdrop::active() ? QColor(Qt::transparent) : t.bgSubtle;
+    headPalette.setColor(QPalette::Window, headBg);
+    headPalette.setColor(QPalette::Base, headBg);
     head->setPalette(headPalette);
   }
   auto *headLayout = new QHBoxLayout(head);
@@ -716,7 +739,7 @@ void ContextPanel::buildDiffBody(Tab &tab)
     table->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
     {
       QPalette tablePalette = table->palette();
-      tablePalette.setColor(QPalette::Base, t.bgBase);
+      tablePalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : t.bgBase);
       tablePalette.setColor(QPalette::Text, t.textSecondary);
       table->setPalette(tablePalette);
     }
@@ -740,7 +763,7 @@ void ContextPanel::buildDiffBody(Tab &tab)
       const int r = diff.rows.size();
       auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
       note->setForeground(t.textTertiary);
-      note->setBackground(t.bgSubtle);
+      if (!backdrop::active()) note->setBackground(t.bgSubtle);
       note->setFont(uiFont(11));
       table->setItem(r, 0, note);
       table->setSpan(r, 0, 1, 2);
@@ -823,17 +846,19 @@ void ContextPanel::buildDiffBody(Tab &tab)
   table->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   {
     QPalette tablePalette = table->palette();
-    tablePalette.setColor(QPalette::Base, t.bgBase);
+    tablePalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : t.bgBase);
     tablePalette.setColor(QPalette::Text, t.textSecondary);
     table->setPalette(tablePalette);
   }
+  const bool glassTable = backdrop::active();
   table->setStyleSheet(QStringLiteral(
       "QTableWidget { border: none; background: %1; gridline-color: transparent; }"
-      "QTableWidget::item { padding: 0 6px; border: none; }").arg(t.bgBase.name()));
+      "QTableWidget::item { padding: 0 6px; border: none; }")
+      .arg(glassTable ? QStringLiteral("transparent") : t.bgBase.name()));
   const QColor delBg = t.alpha(t.danger, 0.14);
   const QColor addBg = t.alpha(t.success, 0.14);
-  const QColor emptyBg = t.alpha(t.bgMuted, 0.35);
-  const QColor gapBg = t.bgSubtle;
+  const QColor emptyBg = glassTable ? QColor(Qt::transparent) : t.alpha(t.bgMuted, 0.35);
+  const QColor gapBg = glassTable ? QColor(Qt::transparent) : t.bgSubtle;
 
   for (int r = 0; r < split.size(); ++r) {
     const SplitRow &sr = split[r];
@@ -861,8 +886,10 @@ void ContextPanel::buildDiffBody(Tab &tab)
     auto *newCode = new QTableWidgetItem(sr.newText);
     newCode->setForeground(sr.isAdd ? t.textPrimary : t.textSecondary);
 
-    const QColor leftBg = sr.isDel ? delBg : (sr.oldNo == 0 ? emptyBg : t.bgBase);
-    const QColor rightBg = sr.isAdd ? addBg : (sr.newNo == 0 ? emptyBg : t.bgBase);
+    const QColor leftBg = sr.isDel ? delBg : (sr.oldNo == 0 ? emptyBg
+                                                           : (glassTable ? QColor(Qt::transparent) : t.bgBase));
+    const QColor rightBg = sr.isAdd ? addBg : (sr.newNo == 0 ? emptyBg
+                                                             : (glassTable ? QColor(Qt::transparent) : t.bgBase));
     oldNo->setBackground(leftBg);
     oldCode->setBackground(leftBg);
     newNo->setBackground(rightBg);
@@ -928,7 +955,7 @@ void ContextPanel::buildDockerBody(Tab &tab)
   logsView_->setMaximumHeight(260);
   logsView_->setFrameShape(QFrame::NoFrame);
   QPalette palette = logsView_->palette();
-  palette.setColor(QPalette::Base, theme().codeBg);
+  palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().codeBg);
   palette.setColor(QPalette::Text, theme().textSecondary);
   logsView_->setPalette(palette);
   logsLayout->addWidget(logsTitle_);
@@ -1064,14 +1091,9 @@ void ContextPanel::closeTab(const QString &key)
   Tab tab = tabs_.at(index);
   if (tab.kind == QStringLiteral("file") && tab.editor && tab.editor->isDirty()) {
     // editor.js closeTab: confirm before discarding unsaved changes.
-    auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Discard changes?"),
-                                QStringLiteral("“%1” has unsaved changes.").arg(tab.name),
-                                QMessageBox::NoButton, this);
-    box->setStandardButtons(QMessageBox::Cancel);
-    box->addButton(QStringLiteral("Discard"), QMessageBox::AcceptRole);
-    box->setDefaultButton(QMessageBox::Cancel);
-    const bool confirmed = box->exec() == QMessageBox::Accepted;
-    delete box;
+    const bool confirmed = glassConfirm(this, QStringLiteral("Discard changes?"),
+                                        QStringLiteral("“%1” has unsaved changes.").arg(tab.name),
+                                        QStringLiteral("Discard"), true);
     if (!confirmed) return;
   }
   tabs_.remove(index);
