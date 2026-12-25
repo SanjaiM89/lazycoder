@@ -6,7 +6,6 @@
 #include "agent/context.h"
 #include "agent/externalagent.h"
 #include "agent/goal.h"
-#include "agent/langchainengine.h"
 #include "agent/mcpbridge.h"
 #include "agent/mcpmanager.h"
 #include "agent/instructions.h"
@@ -20,6 +19,7 @@
 #include "core/paths.h"
 
 #include <QDate>
+#include <QEventLoop>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -53,13 +53,14 @@ bool hostCliEngine(const QString &engine, bool acpHost, const QString &opencodeA
 {
   if (!acpHost) return false;
   if (engine == QStringLiteral("antigravity")) return true;
-  if (engine == QStringLiteral("opencode")) return !opencodeApiKey.trimmed().isEmpty();
+  // OpenCode uses ACP with or without an API key when ACP hosting is enabled.
+  if (engine == QStringLiteral("opencode")) return acpHost;
   return false;
 }
 
 bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &opencodeApiKey)
 {
-  if (engine == QStringLiteral("local") || engine == QStringLiteral("langchain")) return true;
+  if (engine == QStringLiteral("local")) return true;
   return hostCliEngine(engine, acpHost, opencodeApiKey);
 }
 
@@ -160,8 +161,8 @@ struct AgentLoop::Turn {
   CliEngine *cli = nullptr;
   ExternalAgent *external = nullptr;
   AcpAgent *acp = nullptr;
-  LangChainEngine *langchain = nullptr;
   bool acpFallbackDone = false;
+  bool localFallback = false;
   bool btwContextSent = false; // parent snapshot delivered to an external engine
   // File content before an external write tool ran, by tool id.
   QHash<QString, QPair<QString, QString>> externalFiles;
@@ -353,7 +354,6 @@ void AgentLoop::armEngineStallWatchdog(const std::shared_ptr<Turn> &turn)
     if (turn->cli) turn->cli->abort();
     if (turn->external) turn->external->abort();
     if (turn->acp) turn->acp->abort();
-    if (turn->langchain) turn->langchain->abort();
     failTurn(turn, QStringLiteral("The engine stopped responding (no activity for 15 minutes). "
                                   "The turn was stopped; send a message to continue from here."),
               false);
@@ -368,8 +368,7 @@ bool AgentLoop::beginSummaryRound(const std::shared_ptr<Turn> &turn)
   // Local loop only: external engines run their own tool loop and turn.
   const QString engine = settings_->agentEngine;
   if (engine == QStringLiteral("cli") || engine == QStringLiteral("claude")
-      || engine == QStringLiteral("opencode") || engine == QStringLiteral("antigravity")
-      || engine == QStringLiteral("langchain")) {
+      || engine == QStringLiteral("opencode") || engine == QStringLiteral("antigravity")) {
     return false;
   }
   turn->summaryRound = true;
@@ -532,6 +531,9 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     }
   }
 
+  // Caller-owned bridge tools (Team Mode plan/submit/review tools).
+  if (bridgeToolHandler_ && bridgeToolHandler_(sessionId, name, args, done)) return;
+
   // External MCP server tools: the manager owns the transport, the bridge
   // only forwards the call and keeps the PostToolUse contract.
   if (mcp_ && mcp_->knows(name)) {
@@ -560,6 +562,8 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
   ToolContext context;
   context.workspaceRoot = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
   context.sessionId = sessionId;
+  for (const Skill &skill : discoverSkills(context.workspaceRoot, settings_->disabledSkills))
+    context.allowedReadPaths.append(skill.folderPath);
   context.bgProcesses = bgProcesses_;
   context.observations = observationsFor(sessionId);
   context.readBeforeEdit = settings_->readBeforeEdit;
@@ -955,7 +959,10 @@ bool AgentLoop::start(const Request &request)
   // and the kept turns are what the thread shows for this turn (main.js).
   // The threshold follows the effective model's provider-reported window,
   // whatever engine runs the turn (local loop, OpenCode, Antigravity, ...).
-  if (!request.isRetry && !request.skipAutoCompact
+  const bool opencodeOwnsCompaction =
+      settings_->agentEngine == QStringLiteral("opencode")
+      || request.model.model.startsWith(QStringLiteral("opencode/"));
+  if (!request.isRetry && !request.skipAutoCompact && !opencodeOwnsCompaction
       && shouldAutoCompact(session->messages, request.model.contextLimit)) {
     auto immediateFailed = std::make_shared<bool>(false);
     compactSession(request.sessionId, request.model, true, {},
@@ -999,7 +1006,7 @@ void AgentLoop::resetEngineSessions(Session *session)
   // conversations.js clear(): forget every per-engine session id.
   static const QStringList fields{QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
                                   QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
-                                  QStringLiteral("antigravityAcpSessionId"), QStringLiteral("langchainSessionId")};
+                                  QStringLiteral("antigravityAcpSessionId")};
   for (const QString &field : fields) session->extra.remove(field);
 }
 
@@ -1598,6 +1605,50 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
                                const std::function<void(const QString &)> &failed)
 {
   Session *session = store_->find(sessionId);
+  if (settings_ && (settings_->agentEngine == QStringLiteral("opencode")
+                    || model.model.startsWith(QStringLiteral("opencode/")))) {
+    const bool opencodeHosted = hostCliEngine(QStringLiteral("opencode"), settings_->acpHost,
+                                              settings_->opencodeApiKey);
+    if (opencodeHosted) {
+      if (!session) {
+        const QString error = QStringLiteral("Task was removed");
+        emit compactionFailed(sessionId, automatic, error, 0);
+        if (failed) failed(error);
+        if (done) done(false, 0, false);
+        return;
+      }
+      if (isRunning(sessionId)) {
+        const QString error = QStringLiteral("Stop the running response before compacting");
+        emit compactionFailed(sessionId, automatic, error, 0);
+        if (failed) failed(error);
+        if (done) done(false, 0, false);
+        return;
+      }
+      if (compactions_.contains(sessionId)) {
+        const QString error = QStringLiteral("A compaction is already running");
+        emit compactionFailed(sessionId, automatic, error, 0);
+        if (failed) failed(error);
+        if (done) done(false, 0, false);
+        return;
+      }
+      if (session->extra.value(QStringLiteral("opencodeAcpSessionId")).toString().isEmpty()) {
+        const QString error = QStringLiteral(
+            "Start an OpenCode conversation before compacting: the ACP session is created on the first turn.");
+        emit compactionFailed(sessionId, automatic, error, 0);
+        if (failed) failed(error);
+        if (done) done(false, 0, false);
+        return;
+      }
+      startAcpCompaction(session, automatic, done, failed);
+      return;
+    }
+    const QString error = QStringLiteral(
+        "OpenCode manages its own session compaction; enable ACP hosting to compact its live session.");
+    emit compactionFailed(sessionId, automatic, error, 0);
+    if (failed) failed(error);
+    if (done) done(false, 0, false);
+    return;
+  }
   if (!session || isRunning(sessionId) || compactions_.contains(sessionId)) {
     const QString error = !session ? QStringLiteral("Task was removed")
                                    : (isRunning(sessionId) ? QStringLiteral("Stop the running response before compacting")
@@ -1687,17 +1738,6 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
     c.model = settings_->claudeModel;
     addCandidate(c, QStringLiteral("anthropic"));
   }
-  if (!settings_->langchainApiKey.trimmed().isEmpty()
-      && !settings_->langchainModel.trimmed().isEmpty()
-      && !settings_->langchainBaseUrl.trimmed().isEmpty()) {
-    ModelConfig c;
-    c.baseUrl = settings_->langchainBaseUrl;
-    c.apiKey = settings_->langchainApiKey;
-    c.model = settings_->langchainModel;
-    c.providerHint = c.baseUrl.contains(QStringLiteral("anthropic")) ? QStringLiteral("anthropic")
-                                                                     : QStringLiteral("openai");
-    addCandidate(c, c.providerHint);
-  }
   if (pending->models.isEmpty()) {
     const QString error = QStringLiteral(
         "No summarization model is configured: set a matching endpoint, API key and model in Settings → Engines. Existing history was kept.");
@@ -1726,6 +1766,108 @@ void AgentLoop::compactSession(const QString &sessionId, const ModelConfig &mode
   advanceCompaction(pending);
 }
 
+void AgentLoop::startAcpCompaction(Session *session, bool automatic,
+                                   const std::function<void(bool, int, bool)> &done,
+                                   const std::function<void(const QString &)> &failed)
+{
+  const QString sessionId = session ? session->id : QString();
+  const ExternalAgent::Kind kind = ExternalAgent::OpenCode;
+  const QString executable = ExternalAgent::resolveExecutable(kind, settings_->opencodePath);
+  if (executable.isEmpty() || !session) {
+    const QString error = executable.isEmpty()
+        ? QStringLiteral("OpenCode CLI not found. Install it or set its path in Settings → Engines.")
+        : QStringLiteral("Task was removed");
+    emit compactionFailed(sessionId, automatic, error, 0);
+    if (failed) failed(error);
+    if (done) done(false, 0, false);
+    return;
+  }
+  const QString root = session->workspace.isEmpty() ? QDir::currentPath() : session->workspace;
+  const QString acpSessionId = session->extra.value(QStringLiteral("opencodeAcpSessionId")).toString();
+
+  auto pending = std::make_shared<PendingCompaction>();
+  pending->sessionId = sessionId;
+  pending->automatic = automatic;
+  pending->done = done;
+  pending->failed = failed;
+  compactions_.insert(sessionId, pending);
+  emit compactionStarted(sessionId, automatic);
+
+  auto *agent = new AcpAgent(this);
+  agent->readTextFileHandler = [](const QJsonObject &) -> QJsonObject {
+    throw std::runtime_error("Tool use is unavailable while compacting.");
+  };
+  agent->writeTextFileHandler = [](const QJsonObject &) -> QJsonObject {
+    throw std::runtime_error("Tool use is unavailable while compacting.");
+  };
+  agent->permissionHandler = [](const QJsonObject &) {
+    return QJsonObject{{QStringLiteral("outcome"),
+                        QJsonObject{{QStringLiteral("outcome"), QStringLiteral("cancelled")}}}};
+  };
+
+  const auto succeed = [this, sessionId, pending, agent] {
+    if (compactions_.value(sessionId) != pending) return;
+    compactions_.remove(sessionId);
+    const bool autoFlag = pending->automatic;
+    auto doneCb = pending->done;
+    auto waiters = pending->waiters;
+    pending->waiters.clear();
+    pending->failedWaiters.clear();
+    if (agent) agent->deleteLater();
+    emit compactionFinished(sessionId, autoFlag, 0, true);
+    if (doneCb) doneCb(true, 0, true);
+    for (const auto &waiter : waiters) if (waiter) waiter(false);
+  };
+  const auto reject = [this, sessionId, pending, agent](const QString &message) {
+    if (compactions_.value(sessionId) != pending) return;
+    compactions_.remove(sessionId);
+    const bool autoFlag = pending->automatic;
+    const QString text = message.trimmed().isEmpty() ? QStringLiteral("Context compaction failed")
+                                                     : message.trimmed();
+    auto doneCb = pending->done;
+    auto failedCb = pending->failed;
+    auto failedWaiters = pending->failedWaiters;
+    pending->waiters.clear();
+    pending->failedWaiters.clear();
+    if (agent) agent->deleteLater();
+    emit compactionFailed(sessionId, autoFlag, text, 0);
+    if (doneCb) doneCb(false, 0, false);
+    if (failedCb) failedCb(text);
+    for (const auto &waiter : failedWaiters) if (waiter) waiter(text);
+  };
+
+  connect(agent, &AcpAgent::finished, this, succeed);
+  connect(agent, &AcpAgent::failed, this, [reject](const QString &message, bool) { reject(message); });
+  connect(agent, &AcpAgent::unavailable, this, [reject](const QString &message) { reject(message); });
+
+  AcpAgent::Config config;
+  config.label = ExternalAgent::label(kind);
+  config.executable = executable;
+  config.model = settings_->opencodeModel;
+  if (config.model == QStringLiteral("muse-ember-1.1-free"))
+    config.model = QStringLiteral("opencode/muse-ember-1.1-free");
+  else if (config.model == QStringLiteral("subq-savant-1.4-free"))
+    config.model = QStringLiteral("opencode/subq-savant-1.4-free");
+  if (!config.model.isEmpty() && !settings_->reasoningEffort.isEmpty()
+      && settings_->reasoningEffort != QStringLiteral("auto")) {
+    config.model += QLatin1Char('#') + settings_->reasoningEffort;
+  }
+  config.sessionId = acpSessionId;
+  config.workspace = root;
+  config.prompt = QStringLiteral("/compact");
+  config.requireExistingSession = true;
+  config.sandboxEnabled = settings_->sandbox;
+  config.sandbox.workspaceRoot = root;
+  config.sandbox.maskPaths = settings_->sandboxMasks;
+  config.sandbox.writableRoots = Sandbox::engineWritableRoots(QStringLiteral("opencode"));
+  config.sandbox.privateTmp = true;
+  const QHash<QString, QString> env = openCodeEnvironment(root);
+  for (auto it = env.constBegin(); it != env.constEnd(); ++it)
+    config.environment.insert(it.key(), it.value());
+  logInfo(QStringLiteral("acp compact %1 (%2)").arg(sessionId.left(8), config.model));
+  agent->start(config);
+}
+
 void AgentLoop::cancel(const QString &requestId)
 {
   const std::shared_ptr<Turn> turn = turns_.value(requestId);
@@ -1735,7 +1877,6 @@ void AgentLoop::cancel(const QString &requestId)
   if (turn->cli) turn->cli->abort();
   if (turn->external) turn->external->abort();
   if (turn->acp) turn->acp->abort();
-  if (turn->langchain) turn->langchain->abort();
   // Stopping a parent turn stops every running foreground child too.
   cancelTaskChildren(turn);
   if (swarm_) {
@@ -1834,6 +1975,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   // engine wins. Endpoint models run through LazyCode: the built-in
   // ChatClient path is retired for product turns.
   QString engine = settings_->agentEngine;
+  if (turn->localFallback) engine = QStringLiteral("local");
   const QString engineModel = engine == QStringLiteral("opencode") ? settings_->opencodeModel
       : engine == QStringLiteral("antigravity")                     ? settings_->antigravityModel
       : engine == QStringLiteral("claude")                          ? settings_->claudeModel
@@ -1852,10 +1994,6 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   }
   if (engine == QStringLiteral("cli") && !settings_->cliEngineCommand.trimmed().isEmpty()) {
     runCliEngine(turn, *session);
-    return;
-  }
-  if (engine == QStringLiteral("langchain")) {
-    runLangChainEngine(turn, *session);
     return;
   }
   // Legacy "local" engine: kept for existing settings and the mock-endpoint
@@ -1900,8 +2038,7 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
         QPointer<CliEngine> cliGuard(turn->cli);
         QPointer<AcpAgent> acpGuard(turn->acp);
         QPointer<ExternalAgent> externalGuard(turn->external);
-        QPointer<LangChainEngine> langchainGuard(turn->langchain);
-        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard, langchainGuard] {
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
           if (clientGuard)
             clientGuard->abort();
           else if (cliGuard)
@@ -1910,8 +2047,6 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
             acpGuard->abort();
           else if (externalGuard)
             externalGuard->abort();
-          else if (langchainGuard)
-            langchainGuard->abort();
         });
       }
     }
@@ -2300,8 +2435,7 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
         QPointer<CliEngine> cliGuard(turn->cli);
         QPointer<AcpAgent> acpGuard(turn->acp);
         QPointer<ExternalAgent> externalGuard(turn->external);
-        QPointer<LangChainEngine> langchainGuard(turn->langchain);
-        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard, langchainGuard] {
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
           if (clientGuard)
             clientGuard->abort();
           else if (cliGuard)
@@ -2310,8 +2444,6 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
             acpGuard->abort();
           else if (externalGuard)
             externalGuard->abort();
-          else if (langchainGuard)
-            langchainGuard->abort();
         });
       }
     }
@@ -2333,243 +2465,48 @@ void AgentLoop::runCliEngine(const std::shared_ptr<Turn> &turn, const Session &s
   engine->start(settings_->cliEngineCommand, prompt, workspace, turn->model.model);
 }
 
-void AgentLoop::runLangChainEngine(const std::shared_ptr<Turn> &turn, const Session &session)
+QHash<QString, QString> AgentLoop::openCodeEnvironment(const QString &root) const
 {
-  turn->round += 1;
-  const QString root = session.workspace.isEmpty() ? QDir::currentPath() : session.workspace;
+  QHash<QString, QString> env;
+  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+    if (it.value().isString()) env.insert(it.key(), it.value().toString());
+  }
+  if (!settings_->opencodeApiKey.trimmed().isEmpty())
+    env.insert(QStringLiteral("OPENCODE_API_KEY"), settings_->opencodeApiKey);
 
-  // Stable LangGraph checkpoint thread per conversation: memory survives
-  // turns, and resetEngineSessions() starts a fresh thread after an
-  // interrupted/restarted turn or compaction.
-  Session *mutableSession = store_->find(turn->sessionId);
-  QString checkpointId = mutableSession
-      ? mutableSession->extra.value(QStringLiteral("langchainSessionId")).toString()
-      : QString();
-  const bool newCheckpoint = checkpointId.isEmpty();
-  if (newCheckpoint) {
-    checkpointId = uuid();
-    if (mutableSession) {
-      mutableSession->extra[QStringLiteral("langchainSessionId")] = checkpointId;
-      store_->saveSoon();
-    }
+  const QVector<Skill> skills = discoverSkills(root, settings_->disabledSkills);
+  const QString skillDir = syncOpencodeSkillsDir(skills);
+  QJsonObject existing;
+  const QString previous = env.value(QStringLiteral("OPENCODE_CONFIG_CONTENT"));
+  if (!previous.isEmpty()) existing = QJsonDocument::fromJson(previous.toUtf8()).object();
+
+  QJsonArray skillPaths = existing.value(QStringLiteral("skills")).toArray();
+  if (!skillDir.isEmpty()) {
+    bool found = false;
+    for (const QJsonValue &v : skillPaths) if (v.toString() == skillDir) found = true;
+    if (!found) skillPaths.append(skillDir);
   }
 
-  const Message *lastUser = nullptr;
-  for (const Message &message : session.messages) {
-    if (message.isUser() && !message.extra.value(QStringLiteral("goalRound")).toBool()) lastUser = &message;
+  QJsonObject ocConfig = existing;
+  ocConfig[QStringLiteral("skills")] = skillPaths;
+  // OpenCode 2.x's default agent allows every tool without emitting
+  // session/request_permission. Ask for edits and shell so the app's Access
+  // permissions and approval panel decide them (the permission handler still
+  // auto-allows when the matching toggle or session grant is on). Preserve
+  // any explicit user permission rules.
+  const QJsonValue existingPermission = existing.value(QStringLiteral("permission"));
+  if (existingPermission.isUndefined() || existingPermission.isObject()) {
+    QJsonObject permission = existingPermission.toObject();
+    if (!permission.contains(QStringLiteral("edit")))
+      permission.insert(QStringLiteral("edit"), QStringLiteral("ask"));
+    if (!permission.contains(QStringLiteral("shell")))
+      permission.insert(QStringLiteral("shell"), QStringLiteral("ask"));
+    ocConfig[QStringLiteral("permission")] = permission;
   }
-  ExternalAttachmentResult mat;
-  if (lastUser && !turn->goalRound) {
-    mat = materializeExternalAttachments(lastUser->attachments, root);
-  }
-  QString latest = turn->goalRound && !turn->goalPrompt.isEmpty()
-      ? turn->goalPrompt : (lastUser ? lastUser->content : QString());
-  // A fresh LangGraph checkpoint receives the complete compaction summary +
-  // retained conversation/tool results once; an existing checkpoint already
-  // has its memory and only needs the latest user message.
-  QString prompt = newCheckpoint
-      ? buildEngineContextPrompt(session, *turn)
-      : (latest.isEmpty() ? QString() : QStringLiteral("User: ") + latest);
-  if (!mat.lines.isEmpty())
-    prompt += QStringLiteral("\n\n") + mat.lines.join(QStringLiteral("\n\n"));
-  if (lastUser && !turn->goalRound)
-    prompt = resolveContextTokens(prompt, mat.tokenPaths);
-  if (prompt.trimmed().isEmpty()) {
-    finalizeTurn(turn);
-    return;
-  }
-  prompt = btwContextPreamble(session, turn->btwContextSent) + prompt;
-
-  // Tools the wrapper may call back into: everything the bridge executor can
-  // actually run. Mode restrictions are also enforced in executeBridgeTool.
-  QJsonArray toolSpecs;
-  if (settings_->enableTools) {
-    static const QSet<QString> bridgeExecutable{
-        QStringLiteral("list_files"), QStringLiteral("list_directory"), QStringLiteral("read_file"),
-        QStringLiteral("search_files"), QStringLiteral("write_file"), QStringLiteral("edit_file"),
-        QStringLiteral("glob_files"), QStringLiteral("run_command"), QStringLiteral("background_process"),
-        QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
-        QStringLiteral("create_goal"), QStringLiteral("get_goal"), QStringLiteral("update_goal"),
-        QStringLiteral("goal_complete"), QStringLiteral("set_goal"), QStringLiteral("schedule_wakeup"),
-        QStringLiteral("cancel_wakeup"), QStringLiteral("question"), QStringLiteral("todo_write"),
-        QStringLiteral("preview_open"), QStringLiteral("preview_list"), QStringLiteral("preview_navigate"),
-        QStringLiteral("preview_snapshot"), QStringLiteral("preview_act"), QStringLiteral("preview_evaluate"),
-        QStringLiteral("preview_close"), QStringLiteral("memory_recall"), QStringLiteral("memory_save")};
-    static const QSet<QString> readOnly{
-        QStringLiteral("list_files"), QStringLiteral("list_directory"), QStringLiteral("read_file"),
-        QStringLiteral("search_files"), QStringLiteral("glob_files"), QStringLiteral("todo_write"),
-        QStringLiteral("question")};
-    QStringList allow;
-    if (!settings_->tools.isEmpty()) {
-      static const QHash<QString, QString> aliases{
-          {QStringLiteral("list_files"), QStringLiteral("list_files")},
-          {QStringLiteral("read_file"), QStringLiteral("read_file")},
-          {QStringLiteral("write_file"), QStringLiteral("write_file")},
-          {QStringLiteral("edit_file"), QStringLiteral("edit_file")},
-          {QStringLiteral("search_files"), QStringLiteral("search_files")},
-          {QStringLiteral("run_command"), QStringLiteral("run_command")},
-          {QStringLiteral("glob_files"), QStringLiteral("glob_files")}};
-      for (const QString &name : settings_->tools) allow.append(aliases.value(name, name));
-    }
-    const bool readOnlyMode = turn->mode == QStringLiteral("ask") || turn->mode == QStringLiteral("plan");
-    for (const ToolSchema &schema : ToolRegistry::schemas()) {
-      if (!bridgeExecutable.contains(schema.name)) continue;
-      if (readOnlyMode && !readOnly.contains(schema.name)) continue;
-      if (!allow.isEmpty() && !allow.contains(schema.name)) continue;
-      if (schema.name.startsWith(QStringLiteral("preview_")) && !previewHandler_) continue;
-      if ((schema.name == QStringLiteral("memory_recall") || schema.name == QStringLiteral("memory_save"))
-          && !settings_->memoryBank) {
-        continue;
-      }
-      toolSpecs.append(QJsonObject{{QStringLiteral("name"), schema.name},
-                                   {QStringLiteral("description"), schema.description},
-                                   {QStringLiteral("parameters"), schema.parameters}});
-    }
-    // MCP server tools are proxied through the same bridge executor.
-    if (mcp_ && !readOnlyMode) {
-      for (const McpTool &tool : mcp_->tools()) {
-        toolSpecs.append(QJsonObject{
-            {QStringLiteral("name"), tool.qualifiedName()},
-            {QStringLiteral("description"),
-             tool.description.isEmpty()
-                 ? QStringLiteral("MCP tool from %1").arg(tool.server)
-                 : tool.description},
-            {QStringLiteral("parameters"),
-             tool.inputSchema.isEmpty()
-                 ? QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
-                               {QStringLiteral("properties"), QJsonObject{}}}
-                 : tool.inputSchema}});
-      }
-    }
-  }
-
-  QJsonArray history; // full context is folded into prompt for new checkpoints
-
-  LangChainEngine::Config config;
-  config.workspace = root;
-  config.sessionId = checkpointId;
-  config.provider = settings_->langchainProvider.trimmed();
-  if (config.provider.isEmpty()) config.provider = QStringLiteral("openai-compatible");
-  config.model = settings_->langchainModel.trimmed();
-  if (config.model.isEmpty()) config.model = turn->model.model;
-  turn->message.extra[QStringLiteral("model")] = usageModelName(config.model);
-  config.apiKey = settings_->langchainApiKey.trimmed();
-  config.baseUrl = settings_->langchainBaseUrl.trimmed();
-  // "openai" and "openai-compatible" both speak the OpenAI API, so when
-  // LazyCode has no dedicated endpoint/key they reuse the configured one
-  // (Mistral, LazyCode proxy, Ollama, LM Studio, ...).
-  if (config.provider == QStringLiteral("openai-compatible")
-      || config.provider == QStringLiteral("openai")) {
-    if (config.apiKey.isEmpty()) config.apiKey = turn->model.apiKey.trimmed();
-    if (config.baseUrl.isEmpty()) config.baseUrl = turn->model.baseUrl.trimmed();
-  }
-  config.temperature = settings_->langchainTemperature;
-  config.maxTokens = settings_->langchainMaxTokens;
-  config.reasoningEffort = settings_->reasoningEffort;
-  config.systemPrompt = systemPrompt(session);
-  config.tools = toolSpecs;
-  config.history = history;
-
-  const bool localEndpoint = config.baseUrl.contains(QStringLiteral("127.0.0.1"))
-      || config.baseUrl.contains(QStringLiteral("localhost"))
-      || config.baseUrl.contains(QStringLiteral("0.0.0.0"));
-  if (config.apiKey.isEmpty() && !localEndpoint) {
-    failTurn(turn,
-             QStringLiteral("LazyCode API key required. Set it in Settings → Engines, or "
-                            "connect a model endpoint."),
-             false);
-    return;
-  }
-
-  auto *engine = new LangChainEngine(this);
-  turn->langchain = engine;
-  armEngineStallWatchdog(turn);
-
-  connect(engine, &LangChainEngine::textDelta, this, [this, turn](const QString &delta) {
-    if (turn->finalized) return;
-    const QString gated = turn->gate ? turn->gate->push(delta) : delta;
-    if (gated.isEmpty()) return;
-    const QString visible = withToolSeparator(turn->message, turn->partsBuffer, gated);
-    if (!turn->firstTokenAt) turn->firstTokenAt = nowMs();
-    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
-    if (turn->message.content.size() < 1024 * 1024) {
-      turn->message.content += visible;
-      turn->partsBuffer.append(turn->message.parts, QStringLiteral("text"), visible);
-      emit textDelta(turn->requestId, visible);
-    }
-    if (!turn->textLoopDetected
-        && turn->message.content.size() - turn->lastLoopCheckSize >= 512) {
-      turn->lastLoopCheckSize = turn->message.content.size();
-      int loopStart = -1;
-      int period = 0;
-      if (findRepeatedTextLoop(turn->message.content, &loopStart, &period)) {
-        turn->textLoopDetected = true;
-        QPointer<LangChainEngine> langchainGuard(turn->langchain);
-        QTimer::singleShot(0, this, [langchainGuard] {
-          if (langchainGuard) langchainGuard->abort();
-        });
-      }
-    }
-  });
-  connect(engine, &LangChainEngine::reasoningDelta, this, [this, turn](const QString &delta) {
-    if (turn->finalized) return;
-    noteGenerationDelta(turn->lastDeltaAt, turn->generationMs);
-    if (turn->message.reasoning.size() < 1024 * 1024) {
-      turn->message.reasoning += delta;
-      turn->partsBuffer.append(turn->message.parts, QStringLiteral("reasoning"), delta);
-      emit reasoningDelta(turn->requestId, delta);
-    }
-  });
-  // The wrapper asks the app to run a tool: record it for the UI, execute it
-  // through the same bridge/guards as hosted engines, then answer the call.
-  connect(engine, &LangChainEngine::toolRequested, this,
-          [this, turn](const QString &id, const QString &name, const QJsonObject &input) {
-            if (turn->finalized) return;
-            ToolCall record;
-            record.id = id;
-            record.name = name;
-            record.input = input;
-            record.status = QStringLiteral("running");
-            record.startedAt = nowMs();
-            turn->message.toolCalls.append(record);
-            turn->partsBuffer.flush(turn->message.parts);
-            appendToolPart(turn->message, record.id);
-            emit toolStarted(turn->requestId, record);
-
-            QPointer<LangChainEngine> engineGuard(turn->langchain);
-            executeBridgeTool(turn->sessionId, name, input,
-                              [this, turn, engineGuard, id](const QString &result, bool ok) {
-                                if (engineGuard) engineGuard->sendToolResult(id, result, !ok);
-                                if (turn->finalized) return;
-                                for (ToolCall &call : turn->message.toolCalls) {
-                                  if (call.id != id) continue;
-                                  call.status = ok ? QStringLiteral("done")
-                                                   : QStringLiteral("failed");
-                                  call.output = result;
-                                  call.finishedAt = nowMs();
-                                  emit toolFinished(turn->requestId, call);
-                                  break;
-                                }
-                              });
-          });
-  connect(engine, &LangChainEngine::finished, this, [this, turn](const QString &finalResponse) {
-    if (turn->finalized) return;
-    settleRunningTools(turn);
-    // Deltas already streamed into content; only a response with no streamed
-    // text at all (e.g. a provider that buffers) is appended here.
-    if (!finalResponse.isEmpty() && turn->message.content.isEmpty()) {
-      turn->message.content += finalResponse;
-      emit textDelta(turn->requestId, finalResponse);
-    }
-    finalizeTurn(turn);
-  });
-  connect(engine, &LangChainEngine::failed, this, [this, turn](const QString &message, bool aborted) {
-    failTurn(turn, message, aborted);
-  });
-
-  logInfo(QStringLiteral("lazyharness turn %1: %2 (%3)")
-              .arg(turn->requestId.left(8), config.model, config.provider));
-  engine->start(config, prompt);
+  env.insert(QStringLiteral("OPENCODE_CONFIG_CONTENT"),
+             QString::fromUtf8(QJsonDocument(ocConfig).toJson(QJsonDocument::Compact)));
+  env.insert(QStringLiteral("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"), QStringLiteral("1"));
+  return env;
 }
 
 void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session,
@@ -2585,7 +2522,19 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
                                                                     : settings_->antigravityPath;
   const QString executable = ExternalAgent::resolveExecutable(kind, explicitPath);
   if (executable.isEmpty()) {
-    failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines.")
+    if (engine == QStringLiteral("opencode") && !turn->localFallback) {
+      // OpenCode is missing: keep working with the native C++ loop.
+      turn->localFallback = true;
+      turn->model.model = settings_->model;
+      turn->model.baseUrl = settings_->baseUrl;
+      turn->round = qMax(0, turn->round - 1);
+      emit systemNote(turn->sessionId,
+                      QStringLiteral("OpenCode was not found — falling back to the native local engine."));
+      runModel(turn);
+      return;
+    }
+    failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines. "
+                                 "OpenCode install: curl -fsSL https://opencode.ai/install | bash")
                       .arg(ExternalAgent::label(kind)), false);
     return;
   }
@@ -2681,12 +2630,38 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     }
     return QJsonObject();
   };
-  agent->permissionHandler = [this](const QJsonObject &params) {
+  agent->permissionHandler = [this, turn](const QJsonObject &params) {
+    const QJsonObject toolCall = params.value(QStringLiteral("toolCall")).toObject();
+    const QJsonArray options = params.value(QStringLiteral("options")).toArray();
+    const QString kindRaw = toolCall.value(QStringLiteral("kind")).toString(QStringLiteral("other"));
+    const QString kind = (kindRaw == QStringLiteral("edit") || kindRaw == QStringLiteral("delete")
+                          || kindRaw == QStringLiteral("move")) ? QStringLiteral("write")
+        : (kindRaw == QStringLiteral("execute") ? QStringLiteral("command") : QStringLiteral("read"));
+    const bool toggleOn = kind == QStringLiteral("read") ? settings_->permissionRead
+        : (kind == QStringLiteral("write") ? settings_->permissionWrite : settings_->permissionCommands);
+    const bool sessionAllowed = sessionApprovals_.value(turn->sessionId).contains(kind);
+    if (toggleOn || sessionAllowed) {
+      return QJsonObject{{QStringLiteral("outcome"),
+                          choosePermissionOption(true, true, true, toolCall, options)}};
+    }
+    QString id = toolCall.value(QStringLiteral("toolCallId")).toString();
+    if (id.isEmpty()) id = toolCall.value(QStringLiteral("id")).toString();
+    if (id.isEmpty()) id = QStringLiteral("acp-perm-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    PendingAcpApproval pending;
+    pending.decision = ApprovalDecision::Deny;
+    QEventLoop loop;
+    pending.loop = &loop;
+    pendingAcpApprovals_.insert(id, pending);
+    QString detail = toolCall.value(QStringLiteral("title")).toString();
+    if (detail.isEmpty()) detail = toolCall.value(QStringLiteral("rawInput")).toObject().value(QStringLiteral("command")).toString();
+    emit approvalRequested(turn->sessionId, id, kind, detail.isEmpty() ? kind : detail.left(200));
+    loop.exec();
+    const ApprovalDecision decision = pendingAcpApprovals_.take(id).decision;
+    if (decision == ApprovalDecision::AllowSession)
+      sessionApprovals_[turn->sessionId].insert(kind);
+    const bool allow = decision == ApprovalDecision::AllowOnce || decision == ApprovalDecision::AllowSession;
     return QJsonObject{{QStringLiteral("outcome"),
-                        choosePermissionOption(settings_->permissionRead, settings_->permissionWrite,
-                                               settings_->permissionCommands,
-                                               params.value(QStringLiteral("toolCall")).toObject(),
-                                               params.value(QStringLiteral("options")).toArray())}};
+                        choosePermissionOption(allow, allow, allow, toolCall, options)}};
   };
 
   connect(agent, &AcpAgent::textDelta, this, [this, turn](const QString &delta) {
@@ -2717,8 +2692,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
         QPointer<CliEngine> cliGuard(turn->cli);
         QPointer<AcpAgent> acpGuard(turn->acp);
         QPointer<ExternalAgent> externalGuard(turn->external);
-        QPointer<LangChainEngine> langchainGuard(turn->langchain);
-        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard, langchainGuard] {
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
           if (clientGuard)
             clientGuard->abort();
           else if (cliGuard)
@@ -2727,8 +2701,6 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
             acpGuard->abort();
           else if (externalGuard)
             externalGuard->abort();
-          else if (langchainGuard)
-            langchainGuard->abort();
         });
       }
     }
@@ -2819,10 +2791,25 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   connect(agent, &AcpAgent::unavailable, this, [this, turn, engine](const QString &message) {
     if (turn->finalized) return;
     const bool pristine = turn->message.content.isEmpty() && turn->message.toolCalls.isEmpty();
+    if (engine == QStringLiteral("opencode") && !turn->localFallback && pristine) {
+      // OpenCode missing/unavailable: keep working with the native C++ loop.
+      turn->localFallback = true;
+      turn->model.model = settings_->model;
+      turn->model.baseUrl = settings_->baseUrl;
+      if (turn->acp) {
+        turn->acp->disconnect(this);
+        turn->acp->deleteLater();
+        turn->acp = nullptr;
+      }
+      turn->round = qMax(0, turn->round - 1);
+      emit systemNote(turn->sessionId,
+                      QStringLiteral("OpenCode ACP unavailable — falling back to the native local engine."));
+      runModel(turn);
+      return;
+    }
     if (pristine && !turn->acpFallbackDone) {
-      // main.js runAcpRound fallback: the legacy adapter covers CLIs without acp.
       turn->acpFallbackDone = true;
-      turn->btwContextSent = false; // the fallback engine needs the preamble again
+      turn->btwContextSent = false;
       if (turn->acp) {
         turn->acp->disconnect(this);
         turn->acp->deleteLater();
@@ -2834,7 +2821,24 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     }
     failTurn(turn, message, false);
   });
-  connect(agent, &AcpAgent::failed, this, [this, turn](const QString &message, bool aborted) {
+  connect(agent, &AcpAgent::failed, this, [this, turn, engine](const QString &message, bool aborted) {
+    if (turn->finalized) return;
+    if (engine == QStringLiteral("opencode") && !aborted && !turn->localFallback
+        && turn->message.content.isEmpty() && turn->message.toolCalls.isEmpty()) {
+      turn->localFallback = true;
+      turn->model.model = settings_->model;
+      turn->model.baseUrl = settings_->baseUrl;
+      if (turn->acp) {
+        turn->acp->disconnect(this);
+        turn->acp->deleteLater();
+        turn->acp = nullptr;
+      }
+      turn->round = qMax(0, turn->round - 1);
+      emit systemNote(turn->sessionId,
+                      QStringLiteral("OpenCode failed (%1) — falling back to the native local engine.").arg(message));
+      runModel(turn);
+      return;
+    }
     failTurn(turn, message, aborted);
   });
   connect(agent, &AcpAgent::finished, this, [this, turn] {
@@ -2868,11 +2872,14 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   config.sandbox.maskPaths = settings_->sandboxMasks;
   config.sandbox.writableRoots = Sandbox::engineWritableRoots(engine);
   config.sandbox.privateTmp = true;
-  for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
-    if (it.value().isString()) config.environment.insert(it.key(), it.value().toString());
-  }
-  if (kind == ExternalAgent::OpenCode && !settings_->opencodeApiKey.trimmed().isEmpty()) {
-    config.environment.insert(QStringLiteral("OPENCODE_API_KEY"), settings_->opencodeApiKey);
+  if (kind == ExternalAgent::OpenCode) {
+    const QHash<QString, QString> env = openCodeEnvironment(root);
+    for (auto it = env.constBegin(); it != env.constEnd(); ++it)
+      config.environment.insert(it.key(), it.value());
+  } else {
+    for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
+      if (it.value().isString()) config.environment.insert(it.key(), it.value().toString());
+    }
   }
   logInfo(QStringLiteral("acp turn %1: %2 (%3)").arg(turn->requestId.left(8), config.label, config.model));
   agent->start(config);
@@ -2900,7 +2907,18 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
                                              : settings_->antigravityPath;
   const QString executable = ExternalAgent::resolveExecutable(kind, explicitPath);
   if (executable.isEmpty()) {
-    failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines.")
+    if (engine == QStringLiteral("opencode") && !turn->localFallback) {
+      turn->localFallback = true;
+      turn->model.model = settings_->model;
+      turn->model.baseUrl = settings_->baseUrl;
+      turn->round = qMax(0, turn->round - 1);
+      emit systemNote(turn->sessionId,
+                      QStringLiteral("OpenCode was not found — falling back to the native local engine."));
+      runModel(turn);
+      return;
+    }
+    failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines. "
+                                 "OpenCode install: curl -fsSL https://opencode.ai/install | bash")
                       .arg(ExternalAgent::label(kind)), false);
     return;
   }
@@ -3010,8 +3028,7 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
         QPointer<CliEngine> cliGuard(turn->cli);
         QPointer<AcpAgent> acpGuard(turn->acp);
         QPointer<ExternalAgent> externalGuard(turn->external);
-        QPointer<LangChainEngine> langchainGuard(turn->langchain);
-        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard, langchainGuard] {
+        QTimer::singleShot(0, this, [clientGuard, cliGuard, acpGuard, externalGuard] {
           if (clientGuard)
             clientGuard->abort();
           else if (cliGuard)
@@ -3020,8 +3037,6 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
             acpGuard->abort();
           else if (externalGuard)
             externalGuard->abort();
-          else if (langchainGuard)
-            langchainGuard->abort();
         });
       }
     }
@@ -3331,6 +3346,8 @@ ToolContext AgentLoop::buildToolContext(const Session &session, const Turn &turn
   ToolContext context;
   context.workspaceRoot = session.workspace;
   context.sessionId = turn.sessionId;
+  for (const Skill &skill : discoverSkills(context.workspaceRoot, settings_->disabledSkills))
+    context.allowedReadPaths.append(skill.folderPath);
   context.bgProcesses = bgProcesses_;
   context.observations = observationsFor(turn.sessionId);
   context.readBeforeEdit = settings_->readBeforeEdit;
@@ -3938,6 +3955,11 @@ void AgentLoop::dismissPendingQuestions(const QString &sessionId)
 
 void AgentLoop::answerApproval(const QString &toolCallId, ApprovalDecision decision)
 {
+  if (auto acp = pendingAcpApprovals_.find(toolCallId); acp != pendingAcpApprovals_.end()) {
+    acp->decision = decision;
+    if (acp->loop) acp->loop->quit();
+    return;
+  }
   auto it = pendingApprovals_.find(toolCallId);
   if (it == pendingApprovals_.end()) return;
   const PendingApproval pending = it.value();
@@ -4035,7 +4057,7 @@ void AgentLoop::handleSkillTool(const std::shared_ptr<Turn> &turn, int index)
   const QString requested = call.input.value(QStringLiteral("name")).toString().trimmed();
   Session *session = store_->find(turn->sessionId);
   const QString root = session && !session->workspace.isEmpty() ? session->workspace : paths::defaultWorkspace();
-  const QVector<Skill> skills = discoverSkills(root);
+  const QVector<Skill> skills = discoverSkills(root, settings_->disabledSkills);
   const Skill *match = nullptr;
   for (const Skill &skill : skills) {
     if (skill.name.compare(requested, Qt::CaseInsensitive) == 0) {
@@ -4053,8 +4075,10 @@ void AgentLoop::handleSkillTool(const std::shared_ptr<Turn> &turn, int index)
     return;
   }
   finishTaskTool(turn, index, true,
-                 QStringLiteral("Skill '%1' loaded. Follow these instructions:\n\n%2")
-                     .arg(match->name, loadSkillBody(*match)));
+                 QStringLiteral("Skill '%1' loaded.\nFolder: %2\nFiles: %3\n\n"
+                                "Follow these instructions and use read_file on files in the skill folder when needed:\n\n%4")
+                     .arg(match->name, match->folderPath,
+                          match->files.join(QStringLiteral(", ")), loadSkillBody(*match)));
 }
 
 void AgentLoop::finishTaskTool(const std::shared_ptr<Turn> &turn, int index, bool ok, const QString &text)
@@ -5516,12 +5540,6 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
     acp->deleteLater();
     turn->acp = nullptr;
   }
-  if (turn->langchain) {
-    turn->langchain->disconnect(this);
-    turn->langchain->abort();
-    turn->langchain->deleteLater();
-    turn->langchain = nullptr;
-  }
   if (turn->engineStallTimer) {
     turn->engineStallTimer->stop();
     turn->engineStallTimer->deleteLater();
@@ -5551,8 +5569,10 @@ void AgentLoop::finalizeTurn(const std::shared_ptr<Turn> &turn)
   // pre-step hook exists mid-turn (they compact internally too), so compact
   // proactively while idle to keep the persisted transcript bounded. The
   // local loop keeps its outbound cap instead of rewriting history here.
-  if (settings_->agentEngine != QStringLiteral("local") && !isRunning(turn->sessionId)
-      && !compactions_.contains(turn->sessionId)) {
+  if (settings_->agentEngine != QStringLiteral("local")
+      && settings_->agentEngine != QStringLiteral("opencode")
+      && !turn->model.model.startsWith(QStringLiteral("opencode/"))
+      && !isRunning(turn->sessionId) && !compactions_.contains(turn->sessionId)) {
     if (Session *session = store_->find(turn->sessionId);
         session && shouldAutoCompact(session->messages, turn->model.contextLimit)) {
       compactSession(turn->sessionId, turn->model, true);
@@ -5622,12 +5642,6 @@ void AgentLoop::failTurn(const std::shared_ptr<Turn> &turn, const QString &messa
     turn->acp->disconnect(this);
     turn->acp->deleteLater();
     turn->acp = nullptr;
-  }
-  if (turn->langchain) {
-    turn->langchain->disconnect(this);
-    turn->langchain->abort();
-    turn->langchain->deleteLater();
-    turn->langchain = nullptr;
   }
   if (turn->engineStallTimer) {
     turn->engineStallTimer->stop();
@@ -5899,7 +5913,7 @@ QString AgentLoop::systemPrompt(const Session &session) const
   {
     const QString fp = skillsFingerprint(wsRoot);
     if (!skillsCache_.contains(wsRoot) || skillsFps_.value(wsRoot) != fp) {
-      skillsCache_[wsRoot] = discoverSkills(wsRoot);
+      skillsCache_[wsRoot] = discoverSkills(wsRoot, settings_->disabledSkills);
       skillsFps_[wsRoot] = fp;
     }
     const QString skillsSection = skillsPromptSection(skillsCache_.value(wsRoot));

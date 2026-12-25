@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
@@ -147,8 +148,8 @@ TeamRoleEngine resolveTeamRoleEngine(const Role& role, const ModelPickerData& ca
     return {QStringLiteral("antigravity"), model};
   if (catalog.claudeModels.contains(model) || model.startsWith(QStringLiteral("claude-")))
     return {QStringLiteral("claude"), model};
-  // Any other endpoint model runs through LazyHarness (the primary engine).
-  return {QStringLiteral("langchain"), model};
+  // Any other endpoint model runs through the native local C++ loop.
+  return {QStringLiteral("local"), model};
 }
 
 namespace {
@@ -532,15 +533,17 @@ void TeamRunner::makePlan()
       QStringLiteral("Plan this project as structured tickets for your team.\n\nGoal: %1\n")
           .arg(project_.goal.isEmpty() ? project_.prompt : project_.goal);
   if (!project_.lockedChecks.isEmpty())
-    content += QStringLiteral("Locked acceptance checks (do NOT change):\\n- %1\\n")
-                   .arg(project_.lockedChecks.join(QStringLiteral("\\n- ")));
+    content += QStringLiteral("Locked acceptance checks (do NOT change):\n- %1\n")
+                   .arg(project_.lockedChecks.join(QStringLiteral("\n- ")));
   content += QStringLiteral(
-      "\\nRoles: %1\\n\\nReply with ONE fenced JSON block and nothing else:\\n"
-      "```json\\n"
+      "\nRoles: %1\n\n"
+      "If the MCP tool `plan_tickets` is available, call it once with the ticket list and then end "
+      "your turn. Otherwise reply with ONE fenced JSON block and nothing else:\n"
+      "```json\n"
       "{\"tool\":\"plan_tickets\",\"tickets\":[{\"id\":\"T1\",\"title\":\"...\","
       "\"goal\":\"...\",\"files\":[\"path\"],\"dependencies\":[],\"check\":\"command or none\","
-      "\"owner\":\"role name or id\"}]}\\n"
-      "```\\nTickets must cover the goal, have concrete owners and check commands where useful.\\n")
+      "\"owner\":\"role name or id\"}]}\n"
+      "```\nTickets must cover the goal, have concrete owners and check commands where useful.\n")
           .arg(roleNames.join(QStringLiteral(", ")));
   if (!startTurn(lead->id, content, QStringLiteral("ask"), Phase::LeadPlan)) {
     project_.stopReason = QStringLiteral("Could not start the tech lead planning turn");
@@ -671,6 +674,11 @@ AgentLoop* TeamRunner::ensureLoop(const QString& roleId)
   a->loop = new AgentLoop(store_, &a->settings, this);
   if (mcp_) a->loop->setMcpManager(mcp_);
   if (previewHandler_) a->loop->setPreviewHandler(previewHandler_);
+  a->loop->setBridgeToolHandler(
+      [this, roleId](const QString& sessionId, const QString& name, const QJsonObject& args,
+                     const std::function<void(const QString&, bool)>& done) {
+        return handleBridgeTool(roleId, sessionId, name, args, done);
+      });
   a->loop->setModelProvider([this, roleId] {
     RoleAgent* owner = agent(roleId);
     return owner ? modelConfigFor(*owner) : ModelConfig{};
@@ -729,7 +737,6 @@ void TeamRunner::applyRoleSettings(RoleAgent& a)
     clone.antigravityModel = engine.model;
   else {
     clone.model = engine.model.isEmpty() ? clone.model : engine.model;
-    if (engine.engine == QStringLiteral("langchain")) clone.langchainModel = clone.model;
   }
   clone.systemPrompt = a.role.prompt.trimmed().isEmpty()
                            ? clone.systemPrompt
@@ -748,9 +755,7 @@ ModelConfig TeamRunner::modelConfigFor(const RoleAgent& a) const
   config.apiKey = endpointApiKey_ ? endpointApiKey_() : QString();
   const TeamRoleEngine engine =
       resolveTeamRoleEngine(a.role, catalog_ ? catalog_->snapshot() : ModelPickerData{});
-  config.model = (engine.engine == QStringLiteral("local")
-                  || engine.engine == QStringLiteral("langchain"))
-                     && !engine.model.isEmpty()
+  config.model = engine.engine == QStringLiteral("local") && !engine.model.isEmpty()
                      ? engine.model
                      : base.model;
   config.providerHint = engine.engine == QStringLiteral("claude") || base.baseUrl.contains(QStringLiteral("anthropic"))
@@ -862,6 +867,7 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
   requestProject_.insert(a->currentRequestId, project_.id);
   requestGeneration_.insert(a->currentRequestId, projectGeneration_);
   a->streaming.clear();
+  bridgeToolResults_.remove(roleId);
   if (const Session* session = store_->find(sessionId)) a->changesBeforeTurn = session->changes.size();
 
   AgentLoop::Request request;
@@ -1469,7 +1475,8 @@ void TeamRunner::runOwnerTurn(int index)
   ticket.feedback.clear();
   content += QStringLiteral(
       "\nImplement this ticket in the workspace. Run the check command if given. "
-      "Finish with a fenced JSON block (the enforced completion protocol):\n"
+      "If the MCP tool `submit_result` is available, call it once with the result fields below, then end your turn. "
+      "Otherwise finish with a fenced JSON block (the enforced completion protocol):\n"
       "```json\n{\"tool\":\"submit_result\",\"status\":\"done\",\"summary\":\"...\",\"files\":[\"path\"],\"evidence\":\"diff/check details\"}\n```\n"
       "Use status 'no_change_needed' ONLY when a passing check proves no change was needed. "
       "The application verifies the actual diff and runs the check itself.");
@@ -1537,7 +1544,8 @@ void TeamRunner::runSeniorTurn(int index)
   const QString content = QStringLiteral(
       "Review ticket %1 (%2) implemented by %3.\nGoal: %4\nCheck: %5\n\n"
       "Owner summary:\n%6\n\nActual diff:\n%7\n\nCheck result / output:\n%8\n\n"
-      "Reply with ONE fenced JSON block and nothing else:\n"
+      "If the MCP tool `submit_review` is available, call it once with the verdict fields below, then end "
+      "your turn. Otherwise reply with ONE fenced JSON block and nothing else:\n"
       "```json\n{\"tool\":\"submit_review\",\"verdict\":\"approve\" or \"changes\","
       "\"reasons\":\"...\",\"evidence\":[\"...\"]}\n```\n"
       "Approve only if the diff and passing check prove the goal; otherwise verdict 'changes'.")
@@ -1629,6 +1637,90 @@ void TeamRunner::detachInFlightForNewProject()
   }
 }
 
+bool TeamRunner::handleBridgeTool(const QString& roleId, const QString& sessionId,
+                                  const QString& name, const QJsonObject& args,
+                                  const std::function<void(const QString&, bool)>& done)
+{
+  if (name != QStringLiteral("plan_tickets") && name != QStringLiteral("submit_result")
+      && name != QStringLiteral("submit_review"))
+    return false; // not ours: let AgentLoop route it normally
+
+  const auto reject = [&done](const QString& message) {
+    if (done) done(message, false);
+    return true;
+  };
+  RoleAgent* a = agent(roleId);
+  if (!a) return reject(QStringLiteral("Team role session not found."));
+  if (!a->sessionId.isEmpty() && !sessionId.isEmpty() && a->sessionId != sessionId)
+    return reject(QStringLiteral("This tool belongs to a different Team role session."));
+
+  const auto execIt = roleExec_.constFind(roleId);
+  if (execIt == roleExec_.constEnd())
+    return reject(QStringLiteral("No Team phase is active for this role."));
+  const Phase phase = execIt->phase;
+  QString expected;
+  switch (phase) {
+    case Phase::LeadPlan: expected = QStringLiteral("plan_tickets"); break;
+    case Phase::OwnerWork: expected = QStringLiteral("submit_result"); break;
+    case Phase::SeniorReview: expected = QStringLiteral("submit_review"); break;
+    default: break;
+  }
+  if (expected.isEmpty())
+    return reject(QStringLiteral("The %1 tool is not available during this Team phase.").arg(name));
+  if (name != expected)
+    return reject(QStringLiteral("The %1 tool cannot be used in this Team phase; use %2 instead.")
+                      .arg(name, expected));
+
+  QJsonObject payload = args;
+  payload[QStringLiteral("tool")] = name;
+  const QString fenced = QStringLiteral("```json\n")
+      + QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))
+      + QStringLiteral("\n```");
+
+  QString problem;
+  QString acknowledgement;
+  if (name == QStringLiteral("plan_tickets")) {
+    const QVector<Ticket> parsed = parsePlanTickets(fenced, roles(), &problem);
+    if (parsed.isEmpty()) {
+      if (problem.isEmpty()) problem = QStringLiteral("no tickets were provided");
+    } else {
+      acknowledgement = QStringLiteral("Plan accepted (%1 ticket(s) recorded by the application). "
+                                       "Do not call more tools; end your turn with a brief summary.")
+                            .arg(parsed.size());
+    }
+  } else if (name == QStringLiteral("submit_result")) {
+    const OwnerSubmission parsed = parseOwnerSubmission(fenced);
+    if (!parsed.parsed) problem = parsed.parseError;
+    else acknowledgement = QStringLiteral("Submission accepted for application verification. "
+                                         "Do not call more tools; end your turn now.");
+  } else {
+    const SeniorVerdict parsed = parseSeniorVerdict(fenced);
+    if (!parsed.parsed)
+      problem = QStringLiteral("submit_review requires verdict 'approve' or 'changes', non-empty "
+                               "reasons, and at least one evidence entry");
+    else acknowledgement = QStringLiteral("Review verdict accepted by the application. "
+                                          "Do not call more tools; end your turn now.");
+  }
+  if (!problem.isEmpty())
+    return reject(QStringLiteral("%1 rejected: %2. Fix the arguments and call %1 again.")
+                      .arg(name, problem));
+
+  bridgeToolResults_.insert(roleId, payload);
+  recordActivity(QStringLiteral("%1 submitted %2 through the Team tool").arg(a->role.name, name));
+  if (done) done(acknowledgement, true);
+  return true;
+}
+
+QString TeamRunner::structuredReplyFor(const QString& roleId, const QString& toolName,
+                                       const QString& fallback) const
+{
+  const auto it = bridgeToolResults_.constFind(roleId);
+  if (it == bridgeToolResults_.constEnd()) return fallback;
+  if (it->value(QStringLiteral("tool")).toString() != toolName) return fallback;
+  return QStringLiteral("```json\n")
+      + QString::fromUtf8(QJsonDocument(*it).toJson(QJsonDocument::Compact)) + QStringLiteral("\n```");
+}
+
 void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bool ok, bool aborted,
                              const QString& error)
 {
@@ -1717,7 +1809,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       }
       if (planRetries_ < 2) {
         planRetries_ += 1;
-        sendCorrection(QStringLiteral("Continue planning. Reply with ONE fenced JSON plan_tickets block."),
+        sendCorrection(QStringLiteral("Continue planning. Call the plan_tickets MCP tool if available, "
+                                      "otherwise reply with ONE fenced JSON plan_tickets block."),
                        Phase::LeadPlan, QString());
         emit chatChanged(roleId);
         return;
@@ -1732,7 +1825,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
     if (!ok) {
       if (planNudges_ < 3) {
         ++planNudges_;
-        const QString prompt = QStringLiteral("Planning failed: %1\nReply with ONLY one fenced JSON plan_tickets block.")
+        const QString prompt = QStringLiteral("Planning failed: %1\nCall the plan_tickets MCP tool if available; "
+                                              "otherwise reply with ONLY one fenced JSON plan_tickets block.")
                                    .arg(error.isEmpty() ? QStringLiteral("turn failed") : error);
         postPmSystemCard(QStringLiteral("Plan request failed: %1").arg(error));
         if (sendCorrection(prompt, Phase::LeadPlan, QString())) return;
@@ -1744,7 +1838,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       emit chatChanged(roleId);
       return;
     }
-    const QString reply = lastAssistantText(a->sessionId);
+    const QString reply = structuredReplyFor(roleId, QStringLiteral("plan_tickets"),
+                                             lastAssistantText(a->sessionId));
     QString parseError;
     QVector<Ticket> parsed = parsePlanTickets(reply, roles(), &parseError);
     if (parsed.isEmpty()) {
@@ -1752,7 +1847,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
         ++planNudges_;
         const QString prompt = QStringLiteral(
             "Your plan could not be parsed by the application: %1\n"
-            "Reply with ONLY one fenced JSON block in this exact shape:\n"
+            "Call the `plan_tickets` MCP tool if it is available; otherwise reply with ONLY one "
+            "fenced JSON block in this exact shape:\n"
             "```json\n{\"tool\":\"plan_tickets\",\"tickets\":[{\"id\":\"T1\",\"title\":\"...\","
             "\"goal\":\"...\",\"files\":[\"path\"],\"dependencies\":[],\"check\":\"command or none\","
             "\"owner\":\"role name or id\"}]}\n```").arg(parseError);
@@ -1795,8 +1891,9 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
     const int index = ticketIndex(ticketId);
     if (index < 0) { emit chatChanged(roleId); return; }
     Ticket& ticket = project_.tickets[index];
-    const QString reply = lastAssistantText(a->sessionId);
-    ticket.summary = reply.left(20000);
+    const QString assistantReply = lastAssistantText(a->sessionId);
+    const QString reply = structuredReplyFor(roleId, QStringLiteral("submit_result"), assistantReply);
+    ticket.summary = assistantReply.left(20000);
     ticket.diff = collectDiff(a->sessionId, a->changesBeforeTurn);
     ticket.updatedAt = QDateTime::currentDateTime();
     ticket.lastOutputAt = ticket.updatedAt;
@@ -1855,7 +1952,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
                                      .arg(ticket.nudges).arg(a->role.name, ticket.id, submission.parseError));
         const QString prompt = QStringLiteral(
             "Your previous reply was missing the required structured submission (%1).\n"
-            "Do not reply with prose or just 'done'. Finish with exactly one fenced JSON block:\n"
+            "Do not reply with prose or just 'done'. Call the `submit_result` MCP tool if it is "
+            "available; otherwise finish with exactly one fenced JSON block:\n"
             "```json\n{\"tool\":\"submit_result\",\"status\":\"done\",\"summary\":\"...\","
             "\"files\":[\"path\"],\"evidence\":\"diff/check details\"}\n```\n"
             "Then the application verifies your diff and runs the ticket check.").arg(submission.parseError);
@@ -1920,7 +2018,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
                                      .arg(ticket.nudges).arg(a->role.name, ticket.id, why));
         const QString prompt = QStringLiteral(
             "Completion rejected by the application: %1\n"
-            "Produce a real change (or prove no_change_needed with a passing check) and submit:\n"
+            "Produce a real change (or prove no_change_needed with a passing check) and call the "
+            "`submit_result` MCP tool if available, otherwise submit:\n"
             "```json\n{\"tool\":\"submit_result\",\"status\":\"done\",\"summary\":\"what changed\","
             "\"files\":[\"path\"],\"evidence\":\"diff/check details\"}\n```").arg(why);
         persist();
@@ -1951,7 +2050,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
     if (index < 0) { emit chatChanged(roleId); return; }
     Ticket& ticket = project_.tickets[index];
     ticket.updatedAt = QDateTime::currentDateTime();
-    const QString reply = lastAssistantText(a->sessionId);
+    const QString reply = structuredReplyFor(roleId, QStringLiteral("submit_review"),
+                                             lastAssistantText(a->sessionId));
     if (aborted) {
       if (paused_) {
         ticket.status = TicketStatus::Review;
@@ -1998,7 +2098,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
                                      .arg(ticket.nudges).arg(a->role.name, ticket.id));
         const QString prompt = QStringLiteral(
             "Your review response did not contain a valid structured verdict. Missing/invalid: %1\n"
-            "Reply with ONLY one fenced JSON block:\n"
+            "Call the `submit_review` MCP tool if it is available; otherwise reply with ONLY one "
+            "fenced JSON block:\n"
             "```json\n{\"tool\":\"submit_review\",\"verdict\":\"approve\" or \"changes\","
             "\"reasons\":\"...\",\"evidence\":[\"file/check evidence\"]}\n```").arg(QStringLiteral("required verdict/reasons/evidence fields"));
         persist();

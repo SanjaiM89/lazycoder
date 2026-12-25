@@ -217,6 +217,12 @@ private:
     void deliverNote(const QString& targetRoleId, const QString& text, const QString& fromRoleName);
     void finishPhase(const QString& roleId, const QString& requestId, bool ok, bool aborted,
                      const QString& error);
+    // MCP bridge tools for Team Mode (plan_tickets/submit_result/submit_review).
+    bool handleBridgeTool(const QString& roleId, const QString& sessionId, const QString& name,
+                          const QJsonObject& args,
+                          const std::function<void(const QString&, bool)>& done);
+    QString structuredReplyFor(const QString& roleId, const QString& toolName,
+                               const QString& fallback) const;
     void detachInFlightForNewProject();
     void persist();
     void postPmSystemCard(const QString& text);
@@ -246,6 +252,10 @@ private:
     int planNudges_ = 0;
     double countedCost_ = 0;
     QHash<QString, RoleExecution> roleExec_;
+    // Structured results submitted through the MCP bridge, keyed by role id.
+    // Cleared at each startTurn and preferred over fenced-JSON parsing when
+    // the role's turn finishes.
+    QHash<QString, QJsonObject> bridgeToolResults_;
     QSet<QString> watchdogNotified_;
     QStringList lastCheckOutputs_;
     // Every in-flight request is tagged with the project id + open generation

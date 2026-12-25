@@ -47,6 +47,7 @@ struct Fixture {
   {
     qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
     store.load();
+    settings.agentEngine = QStringLiteral("local");
     loop = std::make_unique<AgentLoop>(&store, &settings);
     sessionId = store.create(QStringLiteral("Compaction"), storeDir.path(),
                              QStringLiteral("agent")).id;
