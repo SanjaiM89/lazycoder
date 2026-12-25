@@ -1908,6 +1908,9 @@ public:
     thinking_->onOpenFile = [this](const QString &path) {
       if (onOpenFile) onOpenFile(path);
     };
+    thinking_->onStopBrowser = [this] {
+      if (onStopBrowser) onStopBrowser();
+    };
     thinking_->hide();
     body_ = new MarkdownView(this);
     body_->hide();
@@ -1933,6 +1936,7 @@ public:
   std::function<void(const QString &)> onReview;
   std::function<void(const QString &)> onOpenSubagent;
   std::function<void(const QString &)> onOpenFile;
+  std::function<void()> onStopBrowser;
 
   void setMessage(const Message &message)
   {
@@ -2679,6 +2683,7 @@ void ThreadView::addAssistantMessage(const Message &message)
   view->onUndo = [this] { emit undoRequested(); };
   view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
   view->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
+    view->onStopBrowser = [this] { emit stopRequested(); };
   view->setMessage(message);
   layout_->insertWidget(layout_->count() - 1, view);
 }
@@ -2750,6 +2755,7 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   view->onUndo = [this] { emit undoRequested(); };
   view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
   view->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
+    view->onStopBrowser = [this] { emit stopRequested(); };
     view->setStreaming(*live);
     layout_->insertWidget(layout_->count() - 1, view);
     live_.insert(live->requestId, view);
@@ -2774,6 +2780,7 @@ void ThreadView::beginAssistant(const QString &requestId, const QString &)
   view->onUndo = [this] { emit undoRequested(); };
   view->onOpenSubagent = [this](const QString &childId) { emit openSubagentRequested(childId); };
   view->onOpenFile = [this](const QString &path) { emit fileOpenRequested(path); };
+    view->onStopBrowser = [this] { emit stopRequested(); };
   view->begin();
   layout_->insertWidget(layout_->count() - 1, view);
   live_.insert(requestId, view);
