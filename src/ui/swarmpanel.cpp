@@ -1,6 +1,8 @@
 #include "ui/swarmpanel.h"
 
 #include "core/theme.h"
+#include "ui/glass_surfaces.h"
+#include "ui/glass_prompts.h"
 
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -12,6 +14,7 @@
 #include <QStandardItemModel>
 #include <QTimer>
 #include <QTreeView>
+#include <QPainter>
 #include <QVBoxLayout>
 
 namespace lazycoder {
@@ -68,9 +71,10 @@ AgentState agentStateFromName(const QString &name)
 SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
 {
   setObjectName(QStringLiteral("swarmPanel"));
-  setAutoFillBackground(true);
+  setAutoFillBackground(!backdrop::active());
   QPalette palette = this->palette();
-  palette.setColor(QPalette::Window, ThemeManager::instance().theme().bgContainer);
+  palette.setColor(QPalette::Window, backdrop::active() ? QColor(Qt::transparent)
+                                                        : ThemeManager::instance().theme().bgContainer);
   setPalette(palette);
   setMinimumWidth(280);
 
@@ -125,6 +129,21 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
   tree_->setSelectionBehavior(QAbstractItemView::SelectRows);
   tree_->setSelectionMode(QAbstractItemView::SingleSelection);
   tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  if (backdrop::active()) {
+    tree_->viewport()->setAutoFillBackground(false);
+    QPalette treePalette = tree_->palette();
+    treePalette.setColor(QPalette::Base, QColor(Qt::transparent));
+    treePalette.setColor(QPalette::Window, QColor(Qt::transparent));
+    treePalette.setColor(QPalette::Highlight, QColor(Qt::transparent));
+    tree_->setPalette(treePalette);
+    tree_->setStyleSheet(QStringLiteral(
+        "QTreeView { background: transparent; border: none; outline: none; }"
+        "QHeaderView { background: transparent; }"
+        "QTreeView::item { padding: 3px 4px; border-radius: 6px; }"
+        "QTreeView::item:selected { background: rgba(%1,%2,%3,56); }")
+        .arg(backdrop::accent().red()).arg(backdrop::accent().green())
+        .arg(backdrop::accent().blue()));
+  }
   tree_->header()->setStretchLastSection(true);
   connect(tree_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
           [this] { updateActions(); });
@@ -168,31 +187,28 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
   connect(merge_, &QPushButton::clicked, this, [this] {
     const QString id = selectedAgentId();
     if (!manager_ || id.isEmpty()) return;
-    if (QMessageBox::question(this, QStringLiteral("Merge worker"),
-                              QStringLiteral("Merge %1 into the task workspace? Conflicts are "
-                                             "reported and nothing is overwritten silently.").arg(id))
-        != QMessageBox::Yes) {
+    if (!glassConfirm(this, QStringLiteral("Merge worker"),
+                      QStringLiteral("Merge %1 into the task workspace? Conflicts are "
+                                     "reported and nothing is overwritten silently.").arg(id),
+                      QStringLiteral("Merge"))) {
       return;
     }
     const MergeResult result = manager_->mergeResult(id, true);
-    QMessageBox box(this);
-    box.setWindowTitle(QStringLiteral("Merge result"));
-    box.setIcon(result.ok ? QMessageBox::Information : QMessageBox::Warning);
-    box.setText(result.message.isEmpty() ? QStringLiteral("No result.") : result.message);
-    box.exec();
+    glassAlert(this, QStringLiteral("Merge result"),
+               result.message.isEmpty() ? QStringLiteral("No result.") : result.message);
     scheduleRefresh();
   });
   connect(discard_, &QPushButton::clicked, this, [this] {
     const QString id = selectedAgentId();
     if (!manager_ || id.isEmpty()) return;
-    if (QMessageBox::question(this, QStringLiteral("Discard worker"),
-                              QStringLiteral("Remove the isolated workspace for %1?").arg(id))
-        != QMessageBox::Yes) {
+    if (!glassConfirm(this, QStringLiteral("Discard worker"),
+                      QStringLiteral("Remove the isolated workspace for %1?").arg(id),
+                      QStringLiteral("Discard"), true)) {
       return;
     }
     if (!manager_->discardResult(id)) {
-      QMessageBox::warning(this, QStringLiteral("Discard failed"),
-                           QStringLiteral("The workspace could not be removed."));
+      glassAlert(this, QStringLiteral("Discard failed"),
+                 QStringLiteral("The workspace could not be removed."));
     }
     scheduleRefresh();
   });
@@ -222,6 +238,15 @@ SwarmPanel::SwarmPanel(QWidget *parent) : QWidget(parent)
   tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   tree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
   updateActions();
+}
+
+void SwarmPanel::paintEvent(QPaintEvent *event)
+{
+  QPainter painter(this);
+  if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10,
+                         backdrop::Level::Panel)) {
+    QWidget::paintEvent(event);
+  }
 }
 
 void SwarmPanel::setManager(SwarmManager *manager)

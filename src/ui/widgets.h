@@ -301,6 +301,19 @@ class ScrollArea : public QScrollArea {
 public:
   explicit ScrollArea(QWidget *parent = nullptr);
   void setBackgroundRole(bool useSubtle);
+  void stopSmoothScroll();
+
+protected:
+  void wheelEvent(QWheelEvent *event) override;
+
+private:
+  void updateBackdrop();
+  bool useSubtle_ = true;
+  QTimer *smoothTimer_ = nullptr;
+  qreal scrollTarget_ = 0.0;
+  qreal scrollPos_ = 0.0;
+  int lastWrittenValue_ = -1;
+  bool smoothActive_ = false;
 };
 
 } // namespace lazycoder

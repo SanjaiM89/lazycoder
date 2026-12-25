@@ -23,6 +23,7 @@ signals:
   void backRequested();
   void forwardRequested();
   void menuRequested(const QString &menu, const QPoint &globalPosition);
+  void sidebarToggleRequested();
 
 protected:
   void paintEvent(QPaintEvent *event) override;

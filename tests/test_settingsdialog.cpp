@@ -1,6 +1,7 @@
 #include "ui/settingsdialog.h"
 
 #include "agent/mcpclient.h"
+#include "core/backgroundstore.h"
 #include "core/paths.h"
 
 #include "ui/authwindow.h"
@@ -10,13 +11,18 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QAbstractButton>
+#include <QBuffer>
 #include <QCheckBox>
+#include <QColor>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QHostAddress>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -24,9 +30,85 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTextEdit>
 
+#include <memory>
+
 using namespace lazycoder;
+
+namespace {
+
+QByteArray settingsPngBytes()
+{
+  QImage image(32, 18, QImage::Format_RGB32);
+  image.fill(QColor(50, 120, 170));
+  QByteArray bytes;
+  QBuffer buffer(&bytes);
+  buffer.open(QIODevice::WriteOnly);
+  image.save(&buffer, "PNG");
+  return bytes;
+}
+
+// Minimal one-shot OpenAI-compatible Images API stub for the Settings
+// Generate button test.
+class ImageApiStub : public QObject {
+public:
+  explicit ImageApiStub(QObject *parent = nullptr) : QObject(parent)
+  {
+    connect(&server_, &QTcpServer::newConnection, this, [this] {
+      while (QTcpSocket *socket = server_.nextPendingConnection()) {
+        auto buffer = std::make_shared<QByteArray>();
+        auto done = std::make_shared<bool>(false);
+        connect(socket, &QTcpSocket::readyRead, socket,
+                [this, socket, buffer, done] {
+                  if (*done) return;
+                  buffer->append(socket->readAll());
+                  const int headerEnd = int(buffer->indexOf("\r\n\r\n"));
+                  if (headerEnd < 0) return;
+                  const QByteArray headers = buffer->left(headerEnd);
+                  int contentLength = 0;
+                  for (const QByteArray &line : headers.split('\n')) {
+                    if (line.toLower().startsWith("content-length:")) {
+                      contentLength = line.mid(15).trimmed().toInt();
+                    }
+                  }
+                  if (buffer->size() < headerEnd + 4 + contentLength) return;
+                  *done = true;
+                  headers_ = headers;
+                  body_ = buffer->mid(headerEnd + 4, contentLength);
+                  const QJsonObject response{
+                      {QStringLiteral("data"),
+                       QJsonArray{QJsonObject{{QStringLiteral("b64_json"),
+                                               QString::fromLatin1(png_.toBase64())}}}}};
+                  const QByteArray json =
+                      QJsonDocument(response).toJson(QJsonDocument::Compact);
+                  const QByteArray reply = "HTTP/1.1 200 OK\r\n"
+                                           "Content-Type: application/json\r\nContent-Length: "
+                      + QByteArray::number(json.size()) + "\r\nConnection: close\r\n\r\n" + json;
+                  socket->write(reply);
+                  socket->disconnectFromHost();
+                });
+      }
+    });
+  }
+
+  bool listen() { return server_.listen(QHostAddress::LocalHost, 0); }
+  QString baseUrl() const
+  {
+    return QStringLiteral("http://127.0.0.1:%1/v1").arg(server_.serverPort());
+  }
+
+  QByteArray png_ = settingsPngBytes();
+  QByteArray headers_;
+  QByteArray body_;
+
+private:
+  QTcpServer server_;
+};
+
+} // namespace
 
 class TestSettingsDialog : public QObject {
   Q_OBJECT
@@ -504,8 +586,8 @@ private slots:
       if (!nav->item(row)->isHidden()) ++visible;
     }
     QCOMPARE(visible, 1);
-    QVERIFY(!nav->item(1)->isHidden());
-    QCOMPARE(nav->currentRow(), 1);
+    QVERIFY(!nav->item(2)->isHidden());
+    QCOMPARE(nav->currentRow(), 2);
 
     // Clearing the query restores every section.
     search->clear();
@@ -569,16 +651,16 @@ private slots:
 
   void everyTabRendersAndDeletesCleanly()
   {
-    // All eight pages built, rendered and then destroyed through the event
+    // All nine pages built, rendered and then destroyed through the event
     // loop: under ASan/LSan this catches crashes and leaks in the pages no
-    // other test visits (General, MCP, Account, About).
+    // other test visits (General, Appearance, MCP, Account, About).
     AppSettings settings;
     auto *dialog = new SettingsDialog(&settings, QString());
     dialog->resize(900, 700);
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
-    for (const char *tab : {"general", "models", "permissions", "secrets", "mcp", "agents",
-                            "account", "about", "skills"}) {
+    for (const char *tab : {"general", "appearance", "models", "permissions", "secrets", "mcp",
+                            "agents", "account", "about", "skills"}) {
       dialog->setTab(QString::fromLatin1(tab));
       QCoreApplication::processEvents();
       const QPixmap shot = dialog->grab();
@@ -603,7 +685,7 @@ private slots:
 
     auto *stack = dialog.findChild<QStackedWidget *>();
     QVERIFY(stack);
-    QCOMPARE(stack->currentIndex(), 3);
+    QCOMPARE(stack->currentIndex(), 4);
     QListWidget *nav = nullptr;
     for (QListWidget *list : dialog.findChildren<QListWidget *>()) {
       for (int row = 0; row < list->count(); ++row) {
@@ -611,7 +693,7 @@ private slots:
       }
     }
     QVERIFY(nav);
-    QCOMPARE(nav->currentRow(), 3);
+    QCOMPARE(nav->currentRow(), 4);
     auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
     QVERIFY(add);
     QVERIFY(add->isVisible());
@@ -1148,6 +1230,201 @@ private slots:
     const QPixmap shot = dialog.grab();
     QVERIFY(!shot.isNull());
     shot.save(QStringLiteral("/tmp/opencode/settings-permissions-preset.png"));
+  }
+
+  void appearanceTabHasBackgroundControls()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+    QListWidget *nav = nullptr;
+    for (QListWidget *list : dialog.findChildren<QListWidget *>()) {
+      for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->text() == QStringLiteral("General")) nav = list;
+      }
+    }
+    QVERIFY(nav);
+    QCOMPARE(nav->item(1)->text(), QStringLiteral("Appearance"));
+
+    dialog.setTab(QStringLiteral("appearance"));
+    QCoreApplication::processEvents();
+    auto *stack = dialog.findChild<QStackedWidget *>();
+    QVERIFY(stack);
+    QCOMPARE(stack->currentIndex(), 1);
+    QCOMPARE(nav->currentRow(), 1);
+
+    bool upload = false;
+    bool builtIn = false;
+    for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+      if (button->text().startsWith(QStringLiteral("Upload image"))) upload = button->isVisible();
+      if (button->text() == QStringLiteral("Use built-in")) builtIn = button->isVisible();
+    }
+    QVERIFY(upload);
+    QVERIFY(builtIn);
+  }
+
+  void staleBackgroundNameFallsBackOnApply()
+  {
+    AppSettings settings;
+    settings.backgroundImage = QStringLiteral("bg-") + QString(24, QLatin1Char('f'))
+        + QStringLiteral(".webp");
+    SettingsDialog dialog(&settings, QString());
+    dialog.applyTo(&settings);
+    QVERIFY(dialog.backgroundError().isEmpty());
+    QVERIFY(settings.backgroundImage.isEmpty()); // missing file cleaned up on save
+  }
+
+  void existingManagedBackgroundSurvivesApply()
+  {
+    QTemporaryDir sourceDir;
+    QVERIFY(sourceDir.isValid());
+    QImage source(320, 180, QImage::Format_ARGB32_Premultiplied);
+    source.fill(QColor(70, 90, 180));
+    const QString sourcePath = sourceDir.filePath(QStringLiteral("home.png"));
+    QVERIFY(source.save(sourcePath));
+
+    QString error;
+    const QString staged = BackgroundStore::instance().stageImport(sourcePath, &error);
+    QVERIFY2(!staged.isEmpty(), qPrintable(error));
+    const QString managed = BackgroundStore::instance().commitSelection(staged, &error);
+    QVERIFY2(BackgroundStore::validManagedName(managed), qPrintable(error));
+
+    AppSettings settings;
+    settings.backgroundImage = managed;
+    settings.backgroundDim = 65;
+    settings.backgroundFocused = false;
+    SettingsDialog dialog(&settings, QString());
+    dialog.applyTo(&settings);
+    QVERIFY(dialog.backgroundError().isEmpty());
+    QCOMPARE(settings.backgroundImage, managed);
+    QCOMPARE(settings.backgroundDim, 65);
+    QVERIFY(!settings.backgroundFocused);
+    QVERIFY(QFileInfo(BackgroundStore::instance().resolve(managed)).isFile());
+
+    // Cleanup for the shared test data folder.
+    BackgroundStore::instance().setFromSettings(QString(), 50, true);
+    QDir(paths::backgroundsDir()).removeRecursively();
+  }
+
+  void appearanceGenerationControlsPersistAndAdoptDraft()
+  {
+    BackgroundStore::instance().setFromSettings(QString(), 50, true);
+    QDir(paths::backgroundsDir()).removeRecursively();
+
+    const QString staged =
+        BackgroundStore::instance().stageImage(settingsPngBytes());
+    QVERIFY(BackgroundStore::validStagedName(staged));
+
+    {
+      AppSettings settings;
+      SettingsDialog dialog(&settings, QString());
+      auto *model = dialog.findChild<QLineEdit *>(QStringLiteral("backgroundModel"));
+      auto *url = dialog.findChild<QLineEdit *>(QStringLiteral("backgroundBaseUrl"));
+      auto *prompt = dialog.findChild<QTextEdit *>(QStringLiteral("backgroundPrompt"));
+      auto *useRef = dialog.findChild<QCheckBox *>(QStringLiteral("backgroundUseReference"));
+      auto *generate = dialog.findChild<QPushButton *>(QStringLiteral("backgroundGenerate"));
+      auto *status = dialog.findChild<QLabel *>(QStringLiteral("backgroundStatus"));
+      QVERIFY(model);
+      QVERIFY(url);
+      QVERIFY(prompt);
+      QVERIFY(useRef);
+      QVERIFY(generate);
+      QVERIFY(status);
+      QCOMPARE(model->text(), QStringLiteral("gpt-image-1"));
+      QVERIFY(!useRef->isEnabled()); // built-in background has no reference image
+      QCOMPARE(generate->text(), QStringLiteral("Generate draft"));
+
+      // Empty prompt fails validation without starting a network request.
+      generate->click();
+      QVERIFY(status->text().contains(QStringLiteral("Describe")));
+      QCOMPARE(generate->text(), QStringLiteral("Generate draft"));
+
+      model->setText(QStringLiteral("dall-e-3"));
+      url->setText(QStringLiteral("https://images.example/v1"));
+      prompt->setPlainText(QStringLiteral("a quiet mountain lake"));
+      dialog.applyTo(&settings);
+      QCOMPARE(settings.backgroundImageModel, QStringLiteral("dall-e-3"));
+      QCOMPARE(settings.backgroundImageBaseUrl, QStringLiteral("https://images.example/v1"));
+      QCOMPARE(settings.backgroundImagePrompt, QStringLiteral("a quiet mountain lake"));
+    }
+    QVERIFY(QFileInfo(BackgroundStore::instance().resolve(staged)).isFile());
+
+    {
+      AppSettings settings;
+      SettingsDialog dialog(&settings, QString());
+      dialog.adoptBackgroundDraft(staged, QStringLiteral("Draft ready."));
+      auto *useRef = dialog.findChild<QCheckBox *>(QStringLiteral("backgroundUseReference"));
+      auto *status = dialog.findChild<QLabel *>(QStringLiteral("backgroundStatus"));
+      QVERIFY(useRef && useRef->isEnabled());
+      QVERIFY(status && status->text().contains(QStringLiteral("Draft ready")));
+      QCOMPARE(BackgroundStore::instance().activePath(),
+               BackgroundStore::instance().resolve(staged));
+      dialog.applyTo(&settings);
+      QVERIFY(BackgroundStore::validManagedName(settings.backgroundImage));
+      QVERIFY(BackgroundStore::instance().resolve(staged).isEmpty()); // promoted
+      QVERIFY(QFileInfo(BackgroundStore::instance().resolve(settings.backgroundImage)).isFile());
+    }
+
+    // An adopted draft that is never saved is discarded with the dialog.
+    const QString discarded =
+        BackgroundStore::instance().stageImage(settingsPngBytes());
+    QVERIFY(BackgroundStore::validStagedName(discarded));
+    {
+      AppSettings settings;
+      SettingsDialog dialog(&settings, QString());
+      dialog.adoptBackgroundDraft(discarded, QString());
+      QVERIFY(QFileInfo(BackgroundStore::instance().resolve(discarded)).isFile());
+    }
+    QVERIFY(BackgroundStore::instance().resolve(discarded).isEmpty());
+
+    BackgroundStore::instance().setFromSettings(QString(), 50, true);
+    QDir(paths::backgroundsDir()).removeRecursively();
+  }
+
+  void generateButtonStagesPreviewDraft()
+  {
+    BackgroundStore::instance().setFromSettings(QString(), 50, true);
+    QDir(paths::backgroundsDir()).removeRecursively();
+
+    ImageApiStub stub;
+    QVERIFY(stub.listen());
+    AppSettings settings;
+    settings.baseUrl = QStringLiteral("https://api.example/v1");
+    settings.backgroundImageBaseUrl = stub.baseUrl();
+    settings.backgroundImageModel = QStringLiteral("gpt-image-1");
+    settings.backgroundImagePrompt = QStringLiteral("a calm lake");
+
+    {
+      SettingsDialog dialog(&settings, QStringLiteral("sk-test"));
+      dialog.resize(900, 700);
+      dialog.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+      auto *generate = dialog.findChild<QPushButton *>(QStringLiteral("backgroundGenerate"));
+      auto *status = dialog.findChild<QLabel *>(QStringLiteral("backgroundStatus"));
+      QVERIFY(generate);
+      QVERIFY(status);
+      generate->click();
+      QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Draft generated")), 10000);
+      QCOMPARE(generate->text(), QStringLiteral("Generate draft"));
+      QVERIFY(!BackgroundStore::instance().activePath().isEmpty());
+      QVERIFY(QFileInfo(BackgroundStore::instance().activePath()).isFile());
+      QVERIFY(BackgroundStore::instance().persistedManagedName().isEmpty());
+      QVERIFY(stub.headers_.toLower().contains("authorization: bearer sk-test"));
+      const QJsonObject body = QJsonDocument::fromJson(stub.body_).object();
+      QCOMPARE(body.value(QStringLiteral("model")).toString(), QStringLiteral("gpt-image-1"));
+      QCOMPARE(body.value(QStringLiteral("prompt")).toString(), QStringLiteral("a calm lake"));
+      QVERIFY(!body.contains(QStringLiteral("response_format")));
+
+      dialog.applyTo(&settings);
+      QVERIFY(BackgroundStore::validManagedName(settings.backgroundImage));
+      QVERIFY(QFileInfo(BackgroundStore::instance().resolve(settings.backgroundImage)).isFile());
+    }
+
+    BackgroundStore::instance().setFromSettings(QString(), 50, true);
+    QDir(paths::backgroundsDir()).removeRecursively();
   }
 };
 
