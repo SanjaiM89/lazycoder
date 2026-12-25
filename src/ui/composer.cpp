@@ -4295,6 +4295,7 @@ void Composer::updateSlashMenu()
       {QStringLiteral("/settings"), QStringLiteral("Open settings")},
       {QStringLiteral("/theme"), QStringLiteral("Switch light or dark theme")},
       {QStringLiteral("/usage"), QStringLiteral("Open the usage dashboard")},
+      {QStringLiteral("/make-skill"), QStringLiteral("Draft a reusable skill from this chat")},
       {QStringLiteral("/help"), QStringLiteral("List the available commands")},
       {QStringLiteral("/review"), QStringLiteral("Review changes, read-only: /review [uncommitted|staged|branch]")},
       {QStringLiteral("/debug"), QStringLiteral("Debug mode: reproduce, verify with evidence, fix the root cause")},

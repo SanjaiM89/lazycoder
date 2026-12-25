@@ -1,17 +1,21 @@
-// Minimal MCP client over stdio (JSON-RPC 2.0, newline framed): initializes a
-// server, lists its tools and calls them. Used to bring external tool servers
-// into the native agent without any JavaScript runtime.
+// Minimal MCP client: JSON-RPC 2.0 over stdio (newline framed) or Streamable
+// HTTP. Initializes a server, lists its tools and calls them. Used to bring
+// external tool servers into the native agent without any JavaScript runtime.
 #pragma once
 
-#include "agent/chatclient.h"
+#include "agent/tools.h"
 
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QTimer>
 
 #include <functional>
+
+class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace lazycoder {
 
@@ -20,7 +24,11 @@ struct McpServerConfig {
   QString command;
   QStringList args;
   QJsonObject env;
+  // Streamable HTTP transport: when url is set the stdio process is not used.
+  QString url;
+  QJsonObject headers;
 
+  bool isHttp() const { return !url.trimmed().isEmpty(); }
   static QVector<McpServerConfig> fromSettings(const QJsonObject &servers);
 };
 
@@ -55,12 +63,16 @@ signals:
   // requestId correlates the result with one specific callTool invocation,
   // so concurrent calls to the same tool never cross-deliver.
   void toolResult(const QString &server, const QString &tool, const QString &output, bool ok,
-                  int requestId);
+                  int requestId, const QByteArray &imageData, const QString &imageMime);
   void failed(const QString &server, const QString &message);
   void readyChanged(const QString &server, bool ready);
 
 private:
   void send(const QJsonObject &message);
+  void sendHttp(const QJsonObject &message);
+  void handleHttpFinished(int requestId, QNetworkReply *reply);
+  void handleJsonPayload(const QByteArray &payload, const QByteArray &contentType);
+  void handleJsonValue(const QJsonValue &value);
   int request(const QString &method, const QJsonObject &params,
               std::function<void(const QJsonObject &)> callback, int timeoutMs = 120000);
   void settleRequestTimer(int id);
@@ -73,6 +85,11 @@ private:
 
   McpServerConfig config_;
   QProcess process_;
+  QNetworkAccessManager *network_ = nullptr;
+  QSet<QNetworkReply *> httpReplies_;
+  QString httpSessionId_;
+  bool httpStarted_ = false;
+  bool stopping_ = false;
   QByteArray buffer_;
   int nextId_ = 1;
   QHash<int, std::function<void(const QJsonObject &)>> pending_;

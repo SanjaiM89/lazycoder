@@ -4,9 +4,31 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcessEnvironment>
+#include <QUrl>
 
 namespace lazycoder {
+
+namespace {
+
+QJsonObject rpcErrorMessage(const QJsonValue &id, const QString &message)
+{
+  return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                     {QStringLiteral("id"), id},
+                     {QStringLiteral("error"),
+                      QJsonObject{{QStringLiteral("code"), -32000},
+                                  {QStringLiteral("message"), message}}}};
+}
+
+QJsonObject rpcErrorForId(int id, const QString &message)
+{
+  return rpcErrorMessage(QJsonValue(id), message);
+}
+
+} // namespace
 
 QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &servers)
 {
@@ -21,13 +43,16 @@ QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &server
       if (value.isString()) config.args << value.toString();
     }
     config.env = entry.value(QStringLiteral("env")).toObject();
-    if (!config.command.isEmpty()) configs.append(config);
+    config.url = entry.value(QStringLiteral("url")).toString().trimmed();
+    config.headers = entry.value(QStringLiteral("headers")).toObject();
+    if (!config.command.isEmpty() || !config.url.isEmpty()) configs.append(config);
   }
   return configs;
 }
 
 McpClient::McpClient(McpServerConfig config, QObject *parent) : QObject(parent), config_(std::move(config))
 {
+  if (config_.isHttp()) return;
   process_.setProcessChannelMode(QProcess::SeparateChannels);
   connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
     buffer_.append(process_.readAllStandardOutput());
@@ -73,6 +98,30 @@ McpClient::~McpClient()
 
 void McpClient::start()
 {
+  if (config_.isHttp()) {
+    if (httpStarted_) return;
+    httpStarted_ = true;
+    stopping_ = false;
+    ready_ = false;
+    initialized_ = false;
+    if (!network_) network_ = new QNetworkAccessManager(this);
+    request(QStringLiteral("initialize"),
+            QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2024-11-05")},
+                        {QStringLiteral("capabilities"), QJsonObject{}},
+                        {QStringLiteral("clientInfo"),
+                         QJsonObject{{QStringLiteral("name"), QStringLiteral("LazyCode")},
+                                     {QStringLiteral("version"), QStringLiteral(LAZYCODER_VERSION)}}}},
+            [this](const QJsonObject &) {
+              initialized_ = true;
+              ready_ = true;
+              emit readyChanged(config_.name, true);
+              send(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                               {QStringLiteral("method"), QStringLiteral("notifications/initialized")}});
+              requestTools();
+            },
+            30000);
+    return;
+  }
   if (process_.state() != QProcess::NotRunning) return;
   QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
   for (auto it = config_.env.constBegin(); it != config_.env.constEnd(); ++it) {
@@ -105,6 +154,25 @@ void McpClient::start()
 
 void McpClient::stop()
 {
+  stopping_ = true;
+  if (config_.isHttp()) {
+    const auto replies = httpReplies_;
+    httpReplies_.clear();
+    for (QNetworkReply *reply : replies) {
+      if (reply) {
+        reply->abort();
+        reply->deleteLater();
+      }
+    }
+    if (initialized_ || ready_ || !pending_.isEmpty()) {
+      ready_ = false;
+      initialized_ = false;
+      emit readyChanged(config_.name, false);
+      failAllPending(QStringLiteral("MCP server stopped"));
+    }
+    httpStarted_ = false;
+    return;
+  }
   if (process_.state() == QProcess::NotRunning) return;
   process_.terminate();
   if (!process_.waitForFinished(1500)) process_.kill();
@@ -132,21 +200,31 @@ void McpClient::requestTools()
 int McpClient::callTool(const QString &tool, const QJsonObject &arguments)
 {
   if (!initialized_) return -1;
-  if (process_.state() != QProcess::Running) return -2;
+  if (!config_.isHttp() && process_.state() != QProcess::Running) return -2;
+  if (config_.isHttp() && !network_) network_ = new QNetworkAccessManager(this);
   const auto holder = std::make_shared<int>(-1);
-  const int id = request(QStringLiteral("tools/call"),
-                         QJsonObject{{QStringLiteral("name"), tool}, {QStringLiteral("arguments"), arguments}},
-                         [this, tool, holder](const QJsonObject &result) {
-    QStringList text;
-    for (const QJsonValue &value : result.value(QStringLiteral("content")).toArray()) {
-      const QJsonObject block = value.toObject();
-      if (block.value(QStringLiteral("type")).toString() == QStringLiteral("text")) {
-        text << block.value(QStringLiteral("text")).toString();
-      }
-    }
-    const bool error = result.value(QStringLiteral("isError")).toBool(false);
-    emit toolResult(config_.name, tool, text.join(QLatin1Char('\n')), !error, *holder);
-                         });
+  const int id = request(
+      QStringLiteral("tools/call"),
+      QJsonObject{{QStringLiteral("name"), tool}, {QStringLiteral("arguments"), arguments}},
+      [this, tool, holder](const QJsonObject &result) {
+        QStringList text;
+        QByteArray imageData;
+        QString imageMime;
+        for (const QJsonValue &value : result.value(QStringLiteral("content")).toArray()) {
+          const QJsonObject block = value.toObject();
+          const QString type = block.value(QStringLiteral("type")).toString();
+          if (type == QStringLiteral("text")) {
+            text << block.value(QStringLiteral("text")).toString();
+          } else if (type == QStringLiteral("image") && imageData.isEmpty()) {
+            imageData = QByteArray::fromBase64(block.value(QStringLiteral("data")).toString().toLatin1());
+            imageMime = block.value(QStringLiteral("mimeType")).toString();
+            if (imageMime.isEmpty()) imageMime = QStringLiteral("image/png");
+          }
+        }
+        const bool error = result.value(QStringLiteral("isError")).toBool(false);
+        emit toolResult(config_.name, tool, text.join(QLatin1Char('\n')), !error, *holder,
+                        imageData, imageMime);
+      });
   *holder = id;
   if (id >= 0) pendingTools_.insert(id, tool);
   return id;
@@ -164,7 +242,7 @@ void McpClient::onRequestTimeout(int id)
   const QString tool = pendingTools_.take(id);
   if (!tool.isEmpty()) {
     emit toolResult(config_.name, tool, QStringLiteral("MCP server timed out waiting for a response"),
-                    false, id);
+                    false, id, QByteArray(), QString());
   } else {
     emit failed(config_.name, QStringLiteral("MCP request timed out"));
   }
@@ -172,8 +250,114 @@ void McpClient::onRequestTimeout(int id)
 
 void McpClient::send(const QJsonObject &message)
 {
+  if (config_.isHttp()) {
+    sendHttp(message);
+    return;
+  }
   if (process_.state() != QProcess::Running) return;
   process_.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void McpClient::sendHttp(const QJsonObject &message)
+{
+  if (!network_) return;
+  QNetworkRequest request(QUrl(config_.url));
+  request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+  request.setRawHeader("Accept", "application/json, text/event-stream");
+  request.setRawHeader("MCP-Protocol-Version", "2024-11-05");
+  if (!httpSessionId_.isEmpty()) request.setRawHeader("Mcp-Session-Id", httpSessionId_.toUtf8());
+  for (auto it = config_.headers.constBegin(); it != config_.headers.constEnd(); ++it) {
+    if (it.value().isString()) request.setRawHeader(it.key().toUtf8(), it.value().toString().toUtf8());
+  }
+  QNetworkReply *reply =
+      network_->post(request, QJsonDocument(message).toJson(QJsonDocument::Compact));
+  httpReplies_.insert(reply);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, message] {
+    httpReplies_.remove(reply);
+    const QByteArray session = reply->rawHeader("Mcp-Session-Id");
+    if (!session.isEmpty()) httpSessionId_ = QString::fromUtf8(session);
+    const bool hasId = message.contains(QStringLiteral("id"));
+    if (hasId && !stopping_) {
+      handleHttpFinished(message.value(QStringLiteral("id")).toInt(), reply);
+    } else {
+      reply->deleteLater();
+    }
+  });
+}
+
+void McpClient::handleHttpFinished(int requestId, QNetworkReply *reply)
+{
+  const QByteArray body = reply->readAll();
+  const QByteArray contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLatin1().toLower();
+  const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+  const QString networkError = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
+  reply->deleteLater();
+  if (status >= 400) {
+    QString detail = QString::fromUtf8(body).trimmed().left(300);
+    handleMessage(rpcErrorForId(requestId,
+                                detail.isEmpty()
+                                    ? QStringLiteral("MCP HTTP request failed (status %1)").arg(status)
+                                    : QStringLiteral("MCP HTTP request failed (status %1): %2").arg(status).arg(detail)));
+    return;
+  }
+  if (!networkError.isEmpty()) {
+    handleMessage(rpcErrorForId(requestId, QStringLiteral("MCP HTTP request failed: ") + networkError));
+    return;
+  }
+  const int before = pending_.size();
+  handleJsonPayload(body, contentType);
+  if (pending_.contains(requestId)) {
+    // A 202/empty response to a request that expected a result.
+    handleMessage(rpcErrorForId(requestId,
+                                body.trimmed().isEmpty()
+                                    ? QStringLiteral("MCP HTTP server returned an empty response")
+                                    : QStringLiteral("MCP HTTP response did not contain a JSON-RPC result")));
+  }
+  Q_UNUSED(before);
+}
+
+void McpClient::handleJsonValue(const QJsonValue &value)
+{
+  if (value.isObject()) {
+    handleMessage(value.toObject());
+  } else if (value.isArray()) {
+    for (const QJsonValue &entry : value.toArray()) handleJsonValue(entry);
+  }
+}
+
+void McpClient::handleJsonPayload(const QByteArray &payload, const QByteArray &contentType)
+{
+  const QByteArray trimmed = payload.trimmed();
+  if (trimmed.isEmpty()) return;
+  if (contentType.contains("text/event-stream") || trimmed.startsWith("data:")
+      || trimmed.contains("\ndata:")) {
+    QString data;
+    const auto flush = [this, &data] {
+      if (data.trimmed().isEmpty()) {
+        data.clear();
+        return;
+      }
+      const QJsonDocument doc = QJsonDocument::fromJson(data.trimmed().toUtf8());
+      data.clear();
+      if (doc.isObject()) handleMessage(doc.object());
+      else if (doc.isArray()) handleJsonValue(doc.array());
+    };
+    const QList<QByteArray> lines = trimmed.split('\n');
+    for (QByteArray line : lines) {
+      if (line.endsWith('\r')) line.chop(1);
+      if (line.isEmpty()) {
+        flush();
+      } else if (line.startsWith("data:")) {
+        if (!data.isEmpty()) data += QLatin1Char('\n');
+        data += QString::fromUtf8(line.mid(5)).trimmed();
+      }
+    }
+    flush();
+    return;
+  }
+  const QJsonDocument doc = QJsonDocument::fromJson(trimmed);
+  if (doc.isObject()) handleMessage(doc.object());
+  else if (doc.isArray()) handleJsonValue(doc.array());
 }
 
 void McpClient::failAllPending(const QString &reason)
@@ -186,14 +370,16 @@ void McpClient::failAllPending(const QString &reason)
   pendingTimers_.clear();
   buffer_.clear();
   for (auto it = tools.constBegin(); it != tools.constEnd(); ++it) {
-    emit toolResult(config_.name, it.value(), reason, false, it.key());
+    emit toolResult(config_.name, it.value(), reason, false, it.key(), QByteArray(), QString());
   }
 }
 
 int McpClient::request(const QString &method, const QJsonObject &params,
                        std::function<void(const QJsonObject &)> callback, int timeoutMs)
 {
-  if (process_.state() != QProcess::Running) {
+  if (config_.isHttp()) {
+    if (!network_) network_ = new QNetworkAccessManager(this);
+  } else if (process_.state() != QProcess::Running) {
     // Settle immediately instead of stranding the callback in pending_.
     QJsonObject block;
     block[QStringLiteral("type")] = QStringLiteral("text");
@@ -229,14 +415,15 @@ void McpClient::handleLine(const QByteArray &line)
 void McpClient::handleMessage(const QJsonObject &message)
 {
   if (!message.contains(QStringLiteral("id"))) return; // notification
-  const int id = message.value(QStringLiteral("id")).toInt();
+  const QJsonValue idValue = message.value(QStringLiteral("id"));
+  const int id = idValue.isString() ? idValue.toString().toInt() : idValue.toInt();
   const auto callback = pending_.take(id);
   settleRequestTimer(id);
   if (message.contains(QStringLiteral("error"))) {
     const QString error = message.value(QStringLiteral("error")).toObject()
                               .value(QStringLiteral("message")).toString();
     const QString tool = pendingTools_.take(id);
-    if (!tool.isEmpty()) emit toolResult(config_.name, tool, error, false, id);
+    if (!tool.isEmpty()) emit toolResult(config_.name, tool, error, false, id, QByteArray(), QString());
     else emit failed(config_.name, error);
     return;
   }

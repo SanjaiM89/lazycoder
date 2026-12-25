@@ -992,6 +992,8 @@ bool isWriteOrExecToolName(const QString &name)
       QStringLiteral("write_file"), QStringLiteral("edit_file"), QStringLiteral("run_command"),
       QStringLiteral("background_process"), QStringLiteral("docker_action"),
       QStringLiteral("preview_act"), QStringLiteral("preview_evaluate"),
+      QStringLiteral("preview_scroll"), QStringLiteral("preview_key"),
+      QStringLiteral("preview_select"), QStringLiteral("preview_viewport"),
       QStringLiteral("memory_save")};
   return names.contains(name);
 }

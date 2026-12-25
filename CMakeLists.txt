@@ -78,6 +78,24 @@ if(LAZYCODER_WEBENGINE_FOUND)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_WEBENGINE=1)
 endif()
 
+# Optional Qt PDF + Qt Multimedia for the shared file viewer. When absent the
+# build still works and the viewer shows an explanatory card / embedded
+# browser fallback.
+find_package(Qt6 COMPONENTS Pdf PdfWidgets QUIET)
+set(LAZYCODER_PDF_FOUND OFF)
+if(Qt6Pdf_FOUND AND Qt6PdfWidgets_FOUND)
+  set(LAZYCODER_PDF_FOUND ON)
+  target_link_libraries(lazycoder_core PUBLIC Qt6::Pdf Qt6::PdfWidgets)
+  target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_PDF=1)
+endif()
+find_package(Qt6 COMPONENTS Multimedia MultimediaWidgets QUIET)
+set(LAZYCODER_MULTIMEDIA_FOUND OFF)
+if(Qt6Multimedia_FOUND AND Qt6MultimediaWidgets_FOUND)
+  set(LAZYCODER_MULTIMEDIA_FOUND ON)
+  target_link_libraries(lazycoder_core PUBLIC Qt6::Multimedia Qt6::MultimediaWidgets)
+  target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_MULTIMEDIA=1)
+endif()
+
 # Optional zlib for Office (docx/xlsx/pptx) preview extraction. Absent ->
 # those kinds fall back to the generic preview card.
 find_package(ZLIB QUIET)

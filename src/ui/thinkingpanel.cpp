@@ -2,6 +2,8 @@
 
 #include "agent/tools.h"
 #include "core/diff.h"
+#include "ui/filepreview.h"
+#include "ui/fileviewer.h"
 #include "ui/icons.h"
 #include "ui/logoorb.h"
 #include "ui/markdown.h"
@@ -15,7 +17,9 @@
 #include <QClipboard>
 #include <QCursor>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -27,6 +31,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
+#include <QPixmap>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -381,9 +387,54 @@ QString toolTargetPath(const ToolCall &call)
   return diffPathOfCall(call);
 }
 
+QString screenshotPathForCall(const ToolCall &call)
+{
+  const QString fromExtra = call.extra.value(QStringLiteral("screenshotPath")).toString();
+  if (!fromExtra.isEmpty()) return fromExtra;
+  const QString trimmed = call.output.trimmed();
+  if (!trimmed.startsWith(QLatin1Char('{'))) return {};
+  // ACP tool results may append non-JSON content blocks (for example the
+  // screenshot image rendered as "[ACP image (image/png)]") after the text
+  // JSON. Try the whole string first, then the JSON object through its final
+  // closing brace so the thumbnail still finds screenshotPath.
+  QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8());
+  if (!doc.isObject()) {
+    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
+    if (end > 0) doc = QJsonDocument::fromJson(trimmed.left(end + 1).toUtf8());
+  }
+  if (!doc.isObject()) return {};
+  return doc.object().value(QStringLiteral("screenshotPath")).toString();
+}
+
 QString toolRowTitle(const QString &name)
 {
   if (isShellToolName(name)) return QStringLiteral("Shell");
+  if (name == QStringLiteral("preview_open")) return QStringLiteral("Browser open");
+  if (name == QStringLiteral("preview_list")) return QStringLiteral("Browser tabs");
+  if (name == QStringLiteral("preview_navigate")) return QStringLiteral("Browser navigate");
+  if (name == QStringLiteral("preview_snapshot")) return QStringLiteral("Browser snapshot");
+  if (name == QStringLiteral("preview_act")) return QStringLiteral("Browser action");
+  if (name == QStringLiteral("preview_evaluate")) return QStringLiteral("Browser script");
+  if (name == QStringLiteral("preview_screenshot")) return QStringLiteral("Browser screenshot");
+  if (name == QStringLiteral("preview_console")) return QStringLiteral("Browser console");
+  if (name == QStringLiteral("preview_network")) return QStringLiteral("Browser network");
+  if (name == QStringLiteral("preview_wait")) return QStringLiteral("Browser wait");
+  if (name == QStringLiteral("preview_scroll")) return QStringLiteral("Browser scroll");
+  if (name == QStringLiteral("preview_key")) return QStringLiteral("Browser key");
+  if (name == QStringLiteral("preview_select")) return QStringLiteral("Browser select");
+  if (name == QStringLiteral("preview_viewport")) return QStringLiteral("Browser viewport");
+  if (name == QStringLiteral("preview_close")) return QStringLiteral("Browser close");
+  if (name == QStringLiteral("app_launch")) return QStringLiteral("App launch");
+  if (name == QStringLiteral("app_list")) return QStringLiteral("App sessions");
+  if (name == QStringLiteral("app_screenshot")) return QStringLiteral("App screenshot");
+  if (name == QStringLiteral("app_tree")) return QStringLiteral("App tree");
+  if (name == QStringLiteral("app_click")) return QStringLiteral("App click");
+  if (name == QStringLiteral("app_type")) return QStringLiteral("App type");
+  if (name == QStringLiteral("app_key")) return QStringLiteral("App key");
+  if (name == QStringLiteral("app_scroll")) return QStringLiteral("App scroll");
+  if (name == QStringLiteral("app_wait")) return QStringLiteral("App wait");
+  if (name == QStringLiteral("app_logs")) return QStringLiteral("App logs");
+  if (name == QStringLiteral("app_close")) return QStringLiteral("App close");
   if (name == QStringLiteral("read_file") || name == QStringLiteral("read")) return QStringLiteral("Read");
   if (name == QStringLiteral("list_files") || name == QStringLiteral("list_directory")
       || name == QStringLiteral("list") || name == QStringLiteral("ls")) return QStringLiteral("List");
@@ -1785,6 +1836,58 @@ public:
       }
     };
     layout->addWidget(head_);
+    thumb_ = new QLabel(this);
+    thumb_->setObjectName(QStringLiteral("toolScreenshotThumb"));
+    thumb_->setContentsMargins(20, 6, 0, 0);
+    thumb_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    thumb_->hide();
+    layout->addWidget(thumb_);
+    fileCard_ = new QWidget(this);
+    fileCard_->setObjectName(QStringLiteral("threadFileCard"));
+    fileCard_->setProperty("fileCard", true);
+    auto *cardLayout = new QHBoxLayout(fileCard_);
+    cardLayout->setContentsMargins(20, 4, 0, 4);
+    cardLayout->setSpacing(8);
+    fileCardThumb_ = new QLabel(fileCard_);
+    fileCardThumb_->setObjectName(QStringLiteral("fileCardThumb"));
+    fileCardThumb_->setFixedSize(44, 44);
+    fileCardThumb_->setAlignment(Qt::AlignCenter);
+    cardLayout->addWidget(fileCardThumb_);
+    auto *cardText = new QVBoxLayout;
+    cardText->setContentsMargins(0, 0, 0, 0);
+    cardText->setSpacing(0);
+    fileCardName_ = new QLabel(fileCard_);
+    fileCardName_->setObjectName(QStringLiteral("fileCardName"));
+    fileCardName_->setFont(uiFont(11, QFont::DemiBold));
+    fileCardMeta_ = new QLabel(fileCard_);
+    fileCardMeta_->setObjectName(QStringLiteral("fileCardMeta"));
+    fileCardMeta_->setFont(uiFont(10));
+    {
+      QPalette metaPal = fileCardMeta_->palette();
+      metaPal.setColor(QPalette::WindowText, theme().textMuted);
+      fileCardMeta_->setPalette(metaPal);
+    }
+    cardText->addWidget(fileCardName_);
+    cardText->addWidget(fileCardMeta_);
+    cardLayout->addLayout(cardText, 1);
+    fileCardOpen_ = new QPushButton(QStringLiteral("Open"), fileCard_);
+    fileCardOpen_->setObjectName(QStringLiteral("fileCardOpen"));
+    fileCardOpen_->setCursor(Qt::PointingHandCursor);
+    fileCardOpen_->setFont(uiFont(11));
+    fileCardFolder_ = new QPushButton(QStringLiteral("Show in folder"), fileCard_);
+    fileCardFolder_->setObjectName(QStringLiteral("fileCardShowInFolder"));
+    fileCardFolder_->setCursor(Qt::PointingHandCursor);
+    fileCardFolder_->setFont(uiFont(11));
+    cardLayout->addWidget(fileCardOpen_);
+    cardLayout->addWidget(fileCardFolder_);
+    fileCard_->hide();
+    connect(fileCardOpen_, &QPushButton::clicked, this, [this] {
+      if (!fileCardPath_.isEmpty() && onOpenFile) onOpenFile(fileCardPath_);
+    });
+    connect(fileCardFolder_, &QPushButton::clicked, this, [this] {
+      if (!fileCardPath_.isEmpty()) revealInFolder(fileCardPath_);
+    });
+    layout->addWidget(fileCard_);
     bodyHost_ = new QWidget(this);
     auto *bodyLayout = new QVBoxLayout(bodyHost_);
     bodyLayout->setContentsMargins(20, 6, 0, 0);
@@ -1982,8 +2085,84 @@ private:
     setProperty("toolElapsedMs", elapsedMs_);
     head_->setData(toolRowTitle(first.name), subtitle, tag, tagDanger, failed, running, stopped,
                    elapsedMs_);
+    refreshThumb(first);
+    refreshFileCard(first);
     head_->setChevronVisible(hasBody_);
     head_->setOpen(expanded_);
+  }
+
+  void refreshThumb(const ToolCall &call)
+  {
+    if (!thumb_) return;
+    const QString path = screenshotPathForCall(call);
+    if (path == thumbPath_) {
+      if (path.isEmpty()) thumb_->hide();
+      return;
+    }
+    thumbPath_ = path;
+    setProperty("screenshotPath", path);
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+      thumb_->clear();
+      thumb_->hide();
+      return;
+    }
+    QPixmap pixmap(path);
+    if (pixmap.isNull()) {
+      thumb_->clear();
+      thumb_->hide();
+      return;
+    }
+    const QPixmap scaled = pixmap.width() > 280
+        ? pixmap.scaledToWidth(280, Qt::SmoothTransformation)
+        : pixmap;
+    thumb_->setPixmap(scaled);
+    thumb_->setToolTip(QStringLiteral("Agent browser screenshot"));
+    thumb_->show();
+  }
+
+  void refreshFileCard(const ToolCall &call)
+  {
+    if (!fileCard_) return;
+    const bool running = call.status == QStringLiteral("running") && !turnEnded_;
+    const bool failed = !running && toolCallFailed(call);
+    QString path = toolTargetPath(call);
+    if (running || failed || path.isEmpty() || !isEditToolName(call.name)) {
+      fileCard_->hide();
+      fileCardPath_.clear();
+      return;
+    }
+    if (!QFileInfo(path).isAbsolute()) {
+      const QString cwdPath = QDir::current().filePath(path);
+      if (QFileInfo::exists(cwdPath)) path = cwdPath;
+    }
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) {
+      fileCard_->hide();
+      fileCardPath_.clear();
+      return;
+    }
+    const FileKind kind = classifyFile(path);
+    // Cards cover documents, images, video/media and web pages created or
+    // changed by the agent (plain source text stays in the diff/editor).
+    if (kind == FileKind::Text || kind == FileKind::Json || kind == FileKind::Binary) {
+      fileCard_->hide();
+      fileCardPath_.clear();
+      return;
+    }
+    fileCardPath_ = info.absoluteFilePath();
+    fileCardName_->setText(info.fileName());
+    fileCardMeta_->setText(QStringLiteral("%1 \u00b7 %2").arg(fileKindLabel(kind), humanFileSize(info.size())));
+    if (kind == FileKind::Image) {
+      QPixmap pix(path);
+      if (!pix.isNull()) {
+        fileCardThumb_->setPixmap(pix.scaled(44, 44, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+      } else {
+        fileCardThumb_->setPixmap(iconPixmap(fileTypeIcon(path, false), 22, theme().primary));
+      }
+    } else {
+      fileCardThumb_->setPixmap(iconPixmap(fileTypeIcon(path, false), 22, theme().primary));
+    }
+    fileCard_->show();
   }
 
   void refreshBody()
@@ -2025,6 +2204,15 @@ private:
   }
 
   ToolHead *head_ = nullptr;
+  QLabel *thumb_ = nullptr;
+  QString thumbPath_;
+  QWidget *fileCard_ = nullptr;
+  QLabel *fileCardThumb_ = nullptr;
+  QLabel *fileCardName_ = nullptr;
+  QLabel *fileCardMeta_ = nullptr;
+  QPushButton *fileCardOpen_ = nullptr;
+  QPushButton *fileCardFolder_ = nullptr;
+  QString fileCardPath_;
   QWidget *bodyHost_ = nullptr;
   QWidget *bodyWidget_ = nullptr;
   QVector<ToolCall> calls_;
@@ -2575,11 +2763,48 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
+  browserBanner_ = new QWidget(this);
+  browserBanner_->setObjectName(QStringLiteral("browserUseMarker"));
+  auto *bannerLayout = new QHBoxLayout(browserBanner_);
+  bannerLayout->setContentsMargins(8, 5, 8, 5);
+  bannerLayout->setSpacing(8);
+  browserLabel_ = new QLabel(QStringLiteral("Agent is using the browser"), browserBanner_);
+  browserLabel_->setFont(uiFont(11, QFont::Medium));
+  bannerLayout->addWidget(browserLabel_, 1);
+  browserStop_ = new QPushButton(QStringLiteral("Stop"), browserBanner_);
+  browserStop_->setObjectName(QStringLiteral("browserStopButton"));
+  browserStop_->setCursor(Qt::PointingHandCursor);
+  connect(browserStop_, &QPushButton::clicked, this, [this] {
+    if (onStopBrowser) onStopBrowser();
+    browserBanner_->hide();
+  });
+  bannerLayout->addWidget(browserStop_);
+  browserBanner_->hide();
+  layout->addWidget(browserBanner_);
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
   stepsLayout_->setSpacing(16);
   layout->addWidget(stepsHost_);
+}
+
+void ThinkingPanel::updateBrowserBanner()
+{
+  if (!browserBanner_) return;
+  bool active = false;
+  if (running_) {
+    for (const ToolCall &tool : lastTools_) {
+      if (tool.status == QStringLiteral("running")
+          && (tool.name.startsWith(QStringLiteral("preview_"))
+              || (tool.name.startsWith(QStringLiteral("app_"))
+                  && tool.name != QStringLiteral("app_list") && tool.name != QStringLiteral("app_logs")))) {
+        active = true;
+        break;
+      }
+    }
+  }
+  browserBanner_->setVisible(active);
+  setProperty("browserActive", active);
 }
 
 QSize ThinkingPanel::sizeHint() const
@@ -2611,6 +2836,7 @@ void ThinkingPanel::setRunning(bool running)
   if (running_ == running) return;
   running_ = running;
   reconcile(lastParts_, lastTools_);
+  updateBrowserBanner();
 }
 
 void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)
@@ -2619,6 +2845,7 @@ void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<T
   lastTools_ = tools;
   reconcile(parts, tools);
   hasSteps_ = !parts.isEmpty();
+  updateBrowserBanner();
   setVisible(!parts.isEmpty() || running_);
 }
 
@@ -2628,6 +2855,7 @@ void ThinkingPanel::updateTool(const ToolCall &tool)
     if (existing.id == tool.id) { existing = tool; break; }
   }
   if (auto *row = toolByCallId_.value(tool.id)) row->updateSingleCall(tool);
+  updateBrowserBanner();
 }
 
 void ThinkingPanel::appendToolOutput(const QString &callId, const QString &chunk)

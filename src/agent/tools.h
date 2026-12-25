@@ -8,6 +8,7 @@
 
 #include "agent/chatclient.h"
 
+#include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
 #include <QMutex>
@@ -18,6 +19,8 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <type_traits>
+#include <utility>
 
 namespace lazycoder {
 
@@ -25,6 +28,40 @@ struct ToolResult {
   bool ok = true;
   QString output;
   QJsonObject data;
+  // Optional binary attachment (for example a browser screenshot). Kept at
+  // the end with defaults so existing aggregate initializers stay valid.
+  QString imageMime;
+  QByteArray imageData;
+};
+
+// Completion callback for tool execution. The optional image arguments let
+// browser screenshots and image-bearing MCP results survive every transport
+// (native loop, bridge, Team Mode) without changing two-argument call sites.
+struct ToolDone {
+  std::function<void(const QString &, bool, const QByteArray &, const QString &)> fn;
+  ToolDone() = default;
+  template <typename F, typename = std::enable_if_t<
+                            !std::is_same_v<std::decay_t<F>, ToolDone>>>
+  ToolDone(F &&callable)
+  {
+    auto f = std::forward<F>(callable);
+    if constexpr (std::is_invocable_v<F &, const QString &, bool, const QByteArray &,
+                                      const QString &>) {
+      fn = [f = std::move(f)](const QString &text, bool ok, const QByteArray &imageData,
+                              const QString &imageMime) mutable {
+        f(text, ok, imageData, imageMime);
+      };
+    } else {
+      fn = [f = std::move(f)](const QString &text, bool ok, const QByteArray &,
+                              const QString &) mutable { f(text, ok); };
+    }
+  }
+  explicit operator bool() const { return static_cast<bool>(fn); }
+  void operator()(const QString &text, bool ok, const QByteArray &imageData = {},
+                  const QString &imageMime = {}) const
+  {
+    if (fn) fn(text, ok, imageData, imageMime);
+  }
 };
 
 // Snapshot of the session goal handed to the registry so goal tools can
@@ -87,6 +124,9 @@ struct ToolContext {
   // Browser preview RPC (AgentLoop installs a handler bound to the panel).
   std::function<ToolResult(const QString &sessionId, const QString &workspaceRoot,
                            const QString &name, const QJsonObject &arguments)> previewHandler;
+  // Background app-control RPC (Part 5): app_launch/list/screenshot/tree/...
+  std::function<ToolResult(const QString &sessionId, const QString &workspaceRoot,
+                           const QString &name, const QJsonObject &arguments)> appHandler;
   // Live output stream for long-running commands (runs on the worker thread).
   std::function<void(const QString &)> onOutput;
   // Read-before-edit guard (DSH fs-observation-policy): per-session
@@ -101,7 +141,9 @@ struct ToolContext {
   // Explicit project memory (Kilo memory-bank subset): JSON fact store at
   // memoryPath (<workspace>/.lazycoder/memory.json); tools inert unless enabled.
   bool memoryEnabled = false;
-  QString memoryPath;
+  QString memoryPath;        // legacy JSON (migrated into memoryDbPath on use)
+  QString memoryDbPath;      // SQLite graph store; derived from memoryPath when empty
+  QString memoryScope;       // project root or "global"; derived when empty
 };
 
 // Structured user question (T3 OrchestrationV2UserInputQuestion shape,
@@ -198,6 +240,7 @@ public:
   // Explicit project memory (offered only when settings.memoryBank is on).
   static ToolSchema memoryRecallSchema();
   static ToolSchema memorySaveSchema();
+  static ToolSchema memoryForgetSchema();
   // Plan proposal (Plan mode only): AgentLoop intercepts it and pauses the
   // turn until the user approves or rejects in the panel above the composer.
   static ToolSchema exitPlanSchema();
