@@ -1,4 +1,5 @@
 #include "ui/filepreview.h"
+#include "ui/glass_surfaces.h"
 
 #include "ui/fileviewer.h"
 
