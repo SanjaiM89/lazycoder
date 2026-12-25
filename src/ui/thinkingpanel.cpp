@@ -947,8 +947,11 @@ protected:
     const qreal textX = pad_ + numW * 2 + signW + 6.0;
     const qreal textW = qMax<qreal>(20.0, width() - textX - pad_ - (scroll_ && scroll_->isVisible() ? 10.0 : 0.0));
     const int visible = qMax(1, (height() - pad_ * 2) / lineH);
-    backdrop::surface(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
-                      backdrop::Level::Card);
+    if (backdrop::active()) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(255, 255, 255, 14));
+      p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    }
     int y = pad_;
     const int rows = totalRows();
     for (int row = scrollLine_; row < rows && row < scrollLine_ + visible; ++row) {
@@ -1413,7 +1416,9 @@ protected:
       p.setCompositionMode(QPainter::CompositionMode_Source);
       p.fillRect(r, Qt::transparent);
       p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-      backdrop::surface(this, p, r, 6, backdrop::Level::Card);
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(255, 255, 255, 14));
+      p.drawRoundedRect(r, 6, 6);
     } else {
       p.fillRect(r, t.codeBg);
     }
@@ -2599,13 +2604,25 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   repaintOnThemeChange(this);
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
+  const auto syncMargins = [layout] {
+    if (backdrop::active()) layout->setContentsMargins(12, 10, 12, 10);
+    else layout->setContentsMargins(0, 0, 0, 0);
+  };
+  syncMargins();
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, syncMargins);
   layout->setSpacing(0);
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
   stepsLayout_->setSpacing(16);
   layout->addWidget(stepsHost_);
+}
+
+void ThinkingPanel::paintEvent(QPaintEvent *)
+{
+  if (!backdrop::active()) return;
+  QPainter p(this);
+  backdrop::paintGlass(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 95);
 }
 
 QSize ThinkingPanel::sizeHint() const

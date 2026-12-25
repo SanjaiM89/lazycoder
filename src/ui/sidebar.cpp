@@ -2291,14 +2291,36 @@ void Sidebar::setCollapsed(bool collapsed)
 
   const auto applyWidth = [this](int w) {
     setFixedWidth(w);
-    if (slideHost_)
-      slideHost_->setGeometry(w - targetWidth_, 0, targetWidth_, height());
+    if (slideAnimating_) update();
+    else if (slideHost_) slideHost_->setGeometry(w - targetWidth_, 0, targetWidth_, height());
   };
 
   if (!uiAnimationsEnabled() || startW == endW) {
+    slideAnimating_ = false;
+    slideSnapshot_ = QPixmap();
     applyWidth(endW);
+    if (slideHost_) {
+      slideHost_->setGeometry(0, 0, targetWidth_, height());
+      slideHost_->setVisible(!collapsed);
+    }
     setVisible(!collapsed);
     return;
+  }
+
+  // Snapshot slideHost_ into a single pixmap so the entire slide animates
+  // with ONE blit per frame instead of repainting 40+ child widgets.
+  if (slideHost_) {
+    slideHost_->setGeometry(0, 0, targetWidth_, height());
+    slideHost_->show();
+    const qreal dpr = devicePixelRatioF();
+    slideSnapshot_ = QPixmap(QSize(qMax(1, targetWidth_), qMax(1, height())) * dpr);
+    slideSnapshot_.setDevicePixelRatio(dpr);
+    slideSnapshot_.fill(Qt::transparent);
+    QPainter sp(&slideSnapshot_);
+    slideHost_->render(&sp, QPoint(), QRegion(), QWidget::DrawChildren);
+    sp.end();
+    slideHost_->hide();
+    slideAnimating_ = true;
   }
 
   if (!collapsed) {
@@ -2309,7 +2331,7 @@ void Sidebar::setCollapsed(bool collapsed)
   auto *animation = new QVariantAnimation(this);
   collapseAnim_ = animation;
   animation->setObjectName(QStringLiteral("sidebarCollapse"));
-  animation->setDuration(collapsed ? 200 : 240);
+  animation->setDuration(collapsed ? 180 : 210);
   animation->setEasingCurve(collapsed ? QEasingCurve::OutCubic : QEasingCurve::OutQuart);
   animation->setStartValue(startW);
   animation->setEndValue(endW);
@@ -2318,13 +2340,14 @@ void Sidebar::setCollapsed(bool collapsed)
   connect(animation, &QVariantAnimation::finished, this, [this, animation, collapsed, endW] {
     if (collapseAnim_ != animation) return;
     collapseAnim_ = nullptr;
+    slideAnimating_ = false;
+    slideSnapshot_ = QPixmap();
     setFixedWidth(endW);
-    if (collapsed) {
-      hide();
-      if (slideHost_) slideHost_->setGeometry(0, 0, targetWidth_, height());
-    } else if (slideHost_) {
+    if (slideHost_) {
       slideHost_->setGeometry(0, 0, targetWidth_, height());
+      slideHost_->setVisible(!collapsed);
     }
+    if (collapsed) hide();
   });
   animation->start(QAbstractAnimation::DeleteWhenStopped);
 }
@@ -2332,7 +2355,7 @@ void Sidebar::setCollapsed(bool collapsed)
 void Sidebar::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
-  if (slideHost_)
+  if (slideHost_ && !slideAnimating_)
     slideHost_->setGeometry(width() - targetWidth_, 0, targetWidth_, height());
 }
 
@@ -2402,6 +2425,9 @@ void Sidebar::paintEvent(QPaintEvent *)
     painter.fillRect(rect(), t.bgSubtle);
     painter.setPen(QPen(t.borderTertiary, 1));
     painter.drawLine(width() - 1, 0, width() - 1, height());
+  }
+  if (slideAnimating_ && !slideSnapshot_.isNull()) {
+    painter.drawPixmap(width() - targetWidth_, 0, slideSnapshot_);
   }
   if (resizing_) {
     painter.setPen(QPen(t.primary, 1));

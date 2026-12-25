@@ -80,6 +80,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QUrl>
+#include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <atomic>
@@ -1073,7 +1074,13 @@ protected:
                                         qMin(box.width(), scaled.width()),
                                         qMin(box.height(), scaled.height()));
         cached_ = blur_ > 0
-            ? glass::blurPixmap(QPixmap::fromImage(crop), blur_ * 0.16)
+            ? glass::blurPixmap(
+                  QPixmap::fromImage(crop.scaled(qMax(1, box.width() / 4),
+                                                 qMax(1, box.height() / 4),
+                                                 Qt::IgnoreAspectRatio,
+                                                 Qt::SmoothTransformation)),
+                  blur_ * 0.16)
+                  .scaled(box, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
             : QPixmap::fromImage(crop);
       }
       p.drawPixmap(bounds.toRect(), cached_);
@@ -1997,22 +2004,50 @@ QWidget *SettingsDialog::buildAppearancePage()
         this, QStringLiteral("Choose a background image"), QString(),
         QStringLiteral("Images (*.png *.jpg *.jpeg *.webp)"));
     if (file.isEmpty()) return;
-    QString error;
-    const QString staged = BackgroundStore::instance().stageImport(file, &error);
-    if (staged.isEmpty()) {
-      glassAlert(this, QStringLiteral("Background image"),
-                 error.isEmpty() ? QStringLiteral("That image could not be used.") : error);
-      return;
-    }
-    discardBackgroundDraft();
-    backgroundChoice_ = staged;
-    backgroundImageTouched_ = true;
-    const QString resolved = BackgroundStore::instance().resolve(staged);
-    draft_.customBackground = resolved;
-    applyBackgroundPreview();
-    emit customBackgroundChanged(resolved);
-    setBackgroundStatus(QString(), false);
-    updateDirtyState();
+    if (backgroundUpload_) backgroundUpload_->setEnabled(false);
+    if (customBackgroundFile_) customBackgroundFile_->setText(QStringLiteral("Loading image…"));
+    struct ImportResult {
+      QString staged;
+      QString resolved;
+      QString error;
+      QImage decoded;
+    };
+    auto *watcher = new QFutureWatcher<ImportResult>(this);
+    QPointer<SettingsDialog> self(this);
+    connect(watcher, &QFutureWatcher<ImportResult>::finished, this, [self, watcher] {
+      const ImportResult res = watcher->result();
+      watcher->deleteLater();
+      if (!self) return;
+      if (self->backgroundUpload_) self->backgroundUpload_->setEnabled(true);
+      if (res.staged.isEmpty()) {
+        self->applyBackgroundPreview();
+        glassAlert(self, QStringLiteral("Background image"),
+                   res.error.isEmpty() ? QStringLiteral("That image could not be used.") : res.error);
+        return;
+      }
+      self->discardBackgroundDraft();
+      self->backgroundChoice_ = res.staged;
+      self->backgroundImageTouched_ = true;
+      self->draft_.customBackground = res.resolved;
+      if (!res.decoded.isNull())
+        backdrop::loadImage(res.decoded, res.resolved);
+      self->applyBackgroundPreview();
+      emit self->customBackgroundChanged(res.resolved);
+      self->setBackgroundStatus(QString(), false);
+      self->updateDirtyState();
+    });
+    watcher->setFuture(QtConcurrent::run([file] {
+      ImportResult out;
+      out.staged = BackgroundStore::instance().stageImport(file, &out.error);
+      if (!out.staged.isEmpty()) {
+        out.resolved = BackgroundStore::instance().resolve(out.staged);
+        QImage img(file);
+        if (!img.isNull() && (img.width() > 2560 || img.height() > 2560))
+          img = img.scaled(2560, 2560, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        out.decoded = img;
+      }
+      return out;
+    }));
   });
   connect(backgroundRemove_, &QPushButton::clicked, this, [this] {
     discardBackgroundDraft();
