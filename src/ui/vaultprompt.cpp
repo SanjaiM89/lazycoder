@@ -1,4 +1,5 @@
 #include "ui/vaultprompt.h"
+#include "ui/glass_surfaces.h"
 
 #include "core/paths.h"
 #include "core/settings.h"
@@ -323,7 +324,8 @@ void VaultPromptPopup::paintEvent(QPaintEvent *)
   // Near-opaque fill + small shadow: over arbitrary bright backgrounds the
   // default translucent glass washed out ("faded") and the wide layered
   // shadow read as a ghost duplicate card around it.
-  glass::paintGlass(p, body, 22, QPixmap(), QPointF(), theme().dark, 0, 252);
+  if (!(backdrop::active() && backdrop::surface(this, p, body, 22, backdrop::Level::Popup)))
+    glass::paintGlass(p, body, 22, QPixmap(), QPointF(), theme().dark, 0, 252);
 }
 
 void VaultPromptPopup::mousePressEvent(QMouseEvent *event)
