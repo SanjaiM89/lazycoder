@@ -236,6 +236,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.swarmEnabled = true;
     settings.subagents = false;
     settings.swarmMaxConcurrent = 4;
@@ -341,6 +342,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.swarmEnabled = true;
     settings.subagents = false;
     settings.permissionWrite = false; // write must ask
@@ -430,6 +432,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.swarmEnabled = true;
     settings.subagents = false;
     settings.swarmTokenBudget = 1000000;
@@ -477,6 +480,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.swarmEnabled = false;
     AgentLoop loop(&store, &settings);
     const QString sessionId = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;

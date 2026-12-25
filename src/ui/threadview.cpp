@@ -357,7 +357,9 @@ private:
 // padding 8px 10px; head row with refresh icon chip, title and right meta.
 class CompactionCard : public QWidget {
 public:
-  CompactionCard(const Message &message, QWidget *parent) : QWidget(parent)
+  CompactionCard(const Message &message, std::function<void()> onUndo = {},
+                 QWidget *parent = nullptr)
+      : QWidget(parent)
   {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(10, 8, 10, 8);
@@ -380,15 +382,29 @@ public:
     titlePalette.setColor(QPalette::WindowText, theme().textPrimary);
     title->setPalette(titlePalette);
     headLayout->addWidget(title);
-    auto *metaLabel = new QLabel(
-        (removed > 0 ? QStringLiteral("%1 earlier messages").arg(removed)
-                     : QStringLiteral("Earlier messages"))
-        + (summarized ? QStringLiteral(" summarized") : QStringLiteral(" removed")), head);
+    const int tokensBefore = int(meta.value(QStringLiteral("tokensBefore")).toDouble(0));
+    const int tokensAfter = int(meta.value(QStringLiteral("tokensAfter")).toDouble(0));
+    QString metaText = (removed > 0 ? QStringLiteral("%1 earlier messages").arg(removed)
+                                    : QStringLiteral("Earlier messages"))
+        + (summarized ? QStringLiteral(" summarized") : QStringLiteral(" removed"));
+    if (tokensBefore > 0 || tokensAfter > 0)
+      metaText += QStringLiteral(" · %1 → %2 tokens")
+                      .arg(formatTokens(tokensBefore), formatTokens(tokensAfter));
+    auto *metaLabel = new QLabel(metaText, head);
+    metaLabel->setObjectName(QStringLiteral("compactionMeta"));
     metaLabel->setFont(uiFont(10));
     QPalette metaPalette;
     metaPalette.setColor(QPalette::WindowText, theme().textMuted);
     metaLabel->setPalette(metaPalette);
     headLayout->addWidget(metaLabel, 0, Qt::AlignRight);
+    if (!meta.value(QStringLiteral("archiveFile")).toString().isEmpty() && onUndo) {
+      auto *undo = new QPushButton(QStringLiteral("Undo"), head);
+      undo->setObjectName(QStringLiteral("compactionUndoButton"));
+      undo->setCursor(Qt::PointingHandCursor);
+      undo->setFont(uiFont(10, QFont::DemiBold));
+      QObject::connect(undo, &QPushButton::clicked, this, [onUndo] { if (onUndo) onUndo(); });
+      headLayout->addWidget(undo, 0, Qt::AlignRight);
+    }
     headLayout->addStretch(1);
     layout->addWidget(head);
 
@@ -410,6 +426,7 @@ public:
       toggle->setProperty("compactionBody", QVariant::fromValue<QWidget *>(body));
       layout->addWidget(toggle);
       layout->addWidget(body);
+      body->hide();
     } else {
       auto *empty = new QLabel(QStringLiteral("Earlier messages were removed to free context."), this);
       empty->setFont(uiFont(11));
@@ -1919,6 +1936,7 @@ public:
 
   void setMessage(const Message &message)
   {
+    if (renderTimer_ && renderTimer_->isActive()) renderTimer_->stop();
     message_ = message;
     content_ = message.content;
     parts_ = message.parts;
@@ -2235,6 +2253,7 @@ protected:
 private:
   void clearBlocks()
   {
+    if (renderTimer_ && renderTimer_->isActive()) renderTimer_->stop();
     if (thinking_) thinking_->hide();
     if (body_) body_->hide();
     if (workingLine_) workingLine_->hide();
@@ -2592,7 +2611,7 @@ void ThreadView::addUserMessage(const Message &inputMessage)
   shownMessage.content = stripUserPrefixFrom(inputMessage.content);
   const Message &message = shownMessage;
   if (message.extra.contains(QStringLiteral("compaction"))) {
-    auto *card = new CompactionCard(message, content_);
+    auto *card = new CompactionCard(message, [this] { emit uncompactRequested(); }, content_);
     auto *row = new QWidget(content_);
     auto *layout = new QHBoxLayout(row);
     layout->setContentsMargins(0, 10, 0, 10);

@@ -5,6 +5,8 @@
 
 #include "agent/backgroundprocess.h"
 #include "agent/chatclient.h"
+
+#include <QEventLoop>
 #include "agent/hooks.h"
 #include "agent/instructions.h"
 #include "agent/skills.h"
@@ -97,6 +99,12 @@ public:
   };
 
   void setMcpManager(McpManager *manager) { mcp_ = manager; }
+  // Extra bridge tools owned by a caller (Team Mode submit/review/plan).
+  // Returning true means the handler took ownership of `done`.
+  using BridgeToolHandler = std::function<bool(const QString &sessionId, const QString &name,
+                                               const QJsonObject &args,
+                                               const std::function<void(const QString &, bool)> &done)>;
+  void setBridgeToolHandler(BridgeToolHandler handler) { bridgeToolHandler_ = std::move(handler); }
   // Crash recovery: sessions whose last top-level turn never finalized
   // (the process died mid-turn), newest marker first. The marker is
   // cleared automatically when the turn finalizes.
@@ -105,7 +113,9 @@ public:
   // Forget every engine-side session id (retry/recovery starts fresh engines).
   static void resetEngineSessions(Session *session);
 
-  void setPreviewHandler(std::function<ToolResult(const QString &, const QJsonObject &)> handler)
+  using PreviewHandler = std::function<ToolResult(const QString &sessionId, const QString &workspaceRoot,
+                                                  const QString &name, const QJsonObject &arguments)>;
+  void setPreviewHandler(PreviewHandler handler)
   {
     previewHandler_ = std::move(handler);
   }
@@ -158,7 +168,8 @@ public:
   // key is configured) plus the verbatim important facts. `done` reports
   // (compacted, removed, summarized); compactionFinished carries the same.
   void compactSession(const QString &sessionId, const ModelConfig &model, bool automatic,
-                      const std::function<void(bool, int, bool)> &done = {});
+                      const std::function<void(bool, int, bool)> &done = {},
+                      const std::function<void(const QString &)> &failed = {});
   void cancel(const QString &requestId);
   void cancelSession(const QString &sessionId);
   bool isRunning(const QString &sessionId) const;
@@ -191,6 +202,8 @@ signals:
   void todosChanged(const QString &sessionId);
   void compactionStarted(const QString &sessionId, bool automatic);
   void compactionFinished(const QString &sessionId, bool automatic, int removed, bool summarized);
+  // Compaction failed before touching history; the active transcript is intact.
+  void compactionFailed(const QString &sessionId, bool automatic, const QString &error, int removed);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
   void toolUpdated(const QString &requestId, const ToolCall &call);
   // questions: normalized UserQuestion JSON array for the panel above the composer.
@@ -205,6 +218,13 @@ signals:
 private:
   struct Turn;
   struct PendingCompaction;
+  void requestCompactionSummary(const std::shared_ptr<PendingCompaction> &pending,
+                                const QString &prompt,
+                                std::function<void(bool, const QString &)> callback);
+  void advanceCompaction(const std::shared_ptr<PendingCompaction> &pending);
+  void failCompaction(const std::shared_ptr<PendingCompaction> &pending, const QString &error);
+  void finishCompaction(const std::shared_ptr<PendingCompaction> &pending, const QString &summary);
+  void cleanupCompactionClient(const std::shared_ptr<PendingCompaction> &pending);
   void recordEngineChanges(const std::shared_ptr<Turn> &turn);
   void applyGoalData(const QString &sessionId, const QJsonObject &data, bool directHuman = true);
   void applyTodoData(const QString &sessionId, const QJsonObject &data);
@@ -279,7 +299,14 @@ private:
                          const QString &engine);
   void runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &session,
                     const QString &engine);
-  void runLangChainEngine(const std::shared_ptr<Turn> &turn, const Session &session);
+  // OPENCODE_CONFIG_CONTENT (skills + permission asks) and API key/named
+  // secrets for OpenCode ACP processes.
+  QHash<QString, QString> openCodeEnvironment(const QString &root) const;
+  // OpenCode manages its own conversation state, so manual /compact is
+  // forwarded as the `/compact` prompt on the existing ACP session.
+  void startAcpCompaction(Session *session, bool automatic,
+                          const std::function<void(bool, int, bool)> &done,
+                          const std::function<void(const QString &)> &failed);
   // External-engine stall watchdog: external processes (CLI/ACP) have no
   // token stream to bound like ChatClient's 180s stall timer, so a hung
   // engine would hold the turn (and its process) forever. Armed at engine
@@ -309,6 +336,10 @@ private:
   void failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted);
   void maybeStartGoalRound(const std::shared_ptr<Turn> &turn);
   QVector<ChatTurnMessage> buildMessages(const Session &session, const Turn &turn) const;
+  // Shared complete-context prompt for CLI/ACP engines: complete
+  // compaction summary first, then retained messages + tool results within
+  // the model token budget, then the latest user message exactly once.
+  QString buildEngineContextPrompt(const Session &session, const Turn &turn) const;
   QString systemPrompt(const Session &session) const;
   // Nested workspace-instruction tracking: digest map per session plus
   // notices queued for the next built request (mutable: buildMessages
@@ -326,6 +357,7 @@ private:
 
   ConversationStore *store_;
   AppSettings *settings_;
+  BridgeToolHandler bridgeToolHandler_;
   QHash<QString, std::shared_ptr<Turn>> turns_; // by request id
   QHash<QString, std::shared_ptr<PendingCompaction>> compactions_;
   QSet<QString> armedGoals_; // session ids whose goal may auto-continue now
@@ -383,6 +415,11 @@ private:
     std::function<void(bool, const QJsonObject &)> reply; // answered=false when dismissed/cancelled
   };
   QHash<QString, PendingQuestion> pendingQuestions_; // tool call id -> pending question
+  struct PendingAcpApproval {
+    ApprovalDecision decision = ApprovalDecision::Deny;
+    QEventLoop *loop = nullptr;
+  };
+  QHash<QString, PendingAcpApproval> pendingAcpApprovals_;
   struct PendingApproval {
     QString sessionId;
     QString kind;
@@ -416,7 +453,7 @@ private:
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;
   BackgroundProcessManager *bgProcesses_ = nullptr;
-  std::function<ToolResult(const QString &, const QJsonObject &)> previewHandler_;
+  PreviewHandler previewHandler_;
 };
 
 } // namespace lazycoder

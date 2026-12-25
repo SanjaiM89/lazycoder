@@ -113,7 +113,7 @@ UsageSummary UsageService::computeSummary(int days, const OwnSnapshot &own) cons
 
   QVector<UsageRecord> records = own.records;
   QVector<SourceInfo> sources;
-  sources.append({QStringLiteral("lazycoder"), QStringLiteral("LazyCoder"), QStringLiteral("ok"),
+  sources.append({QStringLiteral("lazycoder"), QStringLiteral("LazyCode"), QStringLiteral("ok"),
                   own.sessions, QString()});
   sources.append(collectClaude(from, records));
   sources.append(collectOpenCode(windowDays, from, to, records));
