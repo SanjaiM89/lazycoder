@@ -1316,7 +1316,8 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
 
   slideHost_ = new QWidget(this);
   auto *outer = new QVBoxLayout(slideHost_);
-  outer->setContentsMargins(0, 0, 0, 0);
+  // Inset slightly inside the floating rounded sidebar card (16px radius).
+  outer->setContentsMargins(10, 6, 6, 10);
   outer->setSpacing(0);
 
   auto *head = new QWidget(slideHost_);
@@ -1352,6 +1353,14 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
     });
   }
   viewNavLayout->addStretch(1);
+  // Circular macOS-style sidebar collapse button (32x32, 15px sidebar glyph).
+  auto *collapseBtn = new IconButton(QStringLiteral("sidebar"), 15, viewNav);
+  collapseBtn->setFixedSize(32, 32);
+  collapseBtn->setRadius(16);
+  collapseBtn->setToolTip(QStringLiteral("Collapse sidebar (Ctrl+B)"));
+  collapseBtn->setAccessibleName(QStringLiteral("Collapse sidebar"));
+  connect(collapseBtn, &QAbstractButton::clicked, this, &Sidebar::collapseRequested);
+  viewNavLayout->addWidget(collapseBtn);
   headLayout->addWidget(viewNav);
   auto *teamMode = new NavRow(QStringLiteral("user"), QStringLiteral("Team Mode"),
                              QString(), head);
@@ -2277,28 +2286,78 @@ void Sidebar::setCollapsed(bool collapsed)
 {
   if (collapsed_ == collapsed) return;
   collapsed_ = collapsed;
-  const int endW = collapsed ? 0 : targetWidth_;
-  // Capture the exact current visual width so rapid toggles reverse
-  // smoothly from the current frame instead of snapping to 0/target.
-  int startW = isVisible() ? width() : (collapsed ? targetWidth_ : 0);
+
+  int startX = 0;
+  const int endX = collapsed ? -targetWidth_ : 0;
   if (collapseAnim_) {
     if (collapseAnim_->state() == QAbstractAnimation::Running)
-      startW = collapseAnim_->currentValue().toInt();
+      startX = collapseAnim_->currentValue().toInt();
     collapseAnim_->stop();
     collapseAnim_->deleteLater();
     collapseAnim_ = nullptr;
+  } else {
+    startX = collapsed ? 0 : -targetWidth_;
+  }
+  if (slideGhost_) {
+    slideGhost_->deleteLater();
+    slideGhost_ = nullptr;
   }
 
-  const auto applyWidth = [this](int w) {
-    setFixedWidth(w);
-    if (slideAnimating_) update();
-    else if (slideHost_) slideHost_->setGeometry(w - targetWidth_, 0, targetWidth_, height());
+  // RAM cache key for the rendered floating sidebar card (reused on repeated
+  // toggles so we skip expensive QWidget::render() completely).
+  const auto renderCardPixmap = [this, hostParent = parentWidget()] {
+    const qreal dpr = devicePixelRatioF();
+    const int h = height() > 40 ? height() : (hostParent ? hostParent->height() : 600);
+    const QSize logical(qMax(1, targetWidth_), qMax(1, h));
+    quint64 key = 1469598103934665603ULL;
+    const auto mix = [&key](quint64 v) { key ^= v + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2); };
+    mix(quint64(logical.width()));
+    mix(quint64(logical.height()));
+    mix(quint64(dpr * 100));
+    mix(qHash(theme().name));
+    mix(backdrop::active() ? 1 : 0);
+    mix(qHash(backdrop::currentPath()));
+    mix(quint64(backdrop::blurPercent()));
+    mix(qHash(view_));
+    mix(qHash(activeTask_));
+    mix(quint64(tasks_.size()));
+    mix(qHash(workspace_));
+    if (snapshotCache_.contains(key)) {
+      snapshotCacheOrder_.removeAll(key);
+      snapshotCacheOrder_.append(key);
+      return snapshotCache_.value(key);
+    }
+    QPixmap pm(logical * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF card(8.0, 4.0, logical.width() - 12.0, logical.height() - 12.0);
+    if (backdrop::active()) {
+      backdrop::paintGlass(this, p, card, 16, 75);
+    } else {
+      const Theme &t = theme();
+      p.setPen(QPen(t.border, 1));
+      p.setBrush(t.bgSubtle);
+      p.drawRoundedRect(card, 16, 16);
+    }
+    if (slideHost_) {
+      slideHost_->setGeometry(0, 0, logical.width(), logical.height());
+      slideHost_->render(&p, QPoint(), QRegion(), QWidget::DrawChildren);
+    }
+    p.end();
+    snapshotCache_.insert(key, pm);
+    snapshotCacheOrder_.append(key);
+    while (snapshotCacheOrder_.size() > 6)
+      snapshotCache_.remove(snapshotCacheOrder_.takeFirst());
+    return pm;
   };
 
-  if (!uiAnimationsEnabled() || startW == endW) {
+  QWidget *hostParent = parentWidget();
+  if (!uiAnimationsEnabled() || !hostParent || !hostParent->isVisible()) {
     slideAnimating_ = false;
     slideSnapshot_ = QPixmap();
-    applyWidth(endW);
+    setFixedWidth(collapsed ? 0 : targetWidth_);
     if (slideHost_) {
       slideHost_->setGeometry(0, 0, targetWidth_, height());
       slideHost_->setVisible(!collapsed);
@@ -2307,47 +2366,76 @@ void Sidebar::setCollapsed(bool collapsed)
     return;
   }
 
-  // Snapshot slideHost_ into a single pixmap so the entire slide animates
-  // with ONE blit per frame instead of repainting 40+ child widgets.
-  if (slideHost_) {
-    slideHost_->setGeometry(0, 0, targetWidth_, height());
-    slideHost_->show();
-    const qreal dpr = devicePixelRatioF();
-    slideSnapshot_ = QPixmap(QSize(qMax(1, targetWidth_), qMax(1, height())) * dpr);
-    slideSnapshot_.setDevicePixelRatio(dpr);
-    slideSnapshot_.fill(Qt::transparent);
-    QPainter sp(&slideSnapshot_);
-    slideHost_->render(&sp, QPoint(), QRegion(), QWidget::DrawChildren);
-    sp.end();
-    slideHost_->hide();
-    slideAnimating_ = true;
-  }
+  // Zero-relayout overlay slide: the cached QPixmap slides over the content
+  // pane as a lightweight sibling widget, so ThreadView resizes AT MOST ONCE
+  // instead of 60 times during the animation.
+  class GhostSheet : public QWidget {
+  public:
+    QPixmap pix;
+    explicit GhostSheet(QWidget *p) : QWidget(p)
+    {
+      setAttribute(Qt::WA_TransparentForMouseEvents);
+      setAttribute(Qt::WA_NoSystemBackground);
+    }
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+      QPainter p(this);
+      p.drawPixmap(0, 0, pix);
+    }
+  };
 
-  if (!collapsed) {
-    applyWidth(startW);
-    show();
+  slideSnapshot_ = renderCardPixmap();
+  const int cardH = qMax(1, height() > 40 ? height() : hostParent->height());
+  const QPoint basePos = mapTo(hostParent, QPoint(0, 0));
+
+  auto *ghost = new GhostSheet(hostParent);
+  ghost->pix = slideSnapshot_;
+  ghost->setGeometry(basePos.x() + startX, basePos.y(), targetWidth_, cardH);
+  ghost->raise();
+  ghost->show();
+  slideGhost_ = ghost;
+  slideAnimating_ = true;
+
+  // On close: hide immediately so the main pane expands once, while the
+  // cached ghost smoothly slides out off the left edge.
+  // On open: keep the main pane steady while the ghost slides smoothly in,
+  // then swap in the real Sidebar once landed.
+  if (collapsed) {
+    setFixedWidth(0);
+    hide();
+  } else {
+    setFixedWidth(0);
+    hide();
   }
 
   auto *animation = new QVariantAnimation(this);
   collapseAnim_ = animation;
   animation->setObjectName(QStringLiteral("sidebarCollapse"));
-  animation->setDuration(collapsed ? 180 : 210);
+  animation->setDuration(collapsed ? 200 : 240);
   animation->setEasingCurve(collapsed ? QEasingCurve::OutCubic : QEasingCurve::OutQuart);
-  animation->setStartValue(startW);
-  animation->setEndValue(endW);
-  connect(animation, &QVariantAnimation::valueChanged, this,
-          [applyWidth](const QVariant &v) { applyWidth(v.toInt()); });
-  connect(animation, &QVariantAnimation::finished, this, [this, animation, collapsed, endW] {
+  animation->setStartValue(startX);
+  animation->setEndValue(endX);
+  connect(animation, &QVariantAnimation::valueChanged, this, [this, basePos](const QVariant &v) {
+    if (slideGhost_) slideGhost_->move(basePos.x() + v.toInt(), basePos.y());
+  });
+  connect(animation, &QVariantAnimation::finished, this, [this, animation, collapsed] {
     if (collapseAnim_ != animation) return;
     collapseAnim_ = nullptr;
     slideAnimating_ = false;
-    slideSnapshot_ = QPixmap();
-    setFixedWidth(endW);
-    if (slideHost_) {
-      slideHost_->setGeometry(0, 0, targetWidth_, height());
-      slideHost_->setVisible(!collapsed);
+    if (slideGhost_) {
+      slideGhost_->hide();
+      slideGhost_->deleteLater();
+      slideGhost_ = nullptr;
     }
-    if (collapsed) hide();
+    if (!collapsed) {
+      setFixedWidth(targetWidth_);
+      if (slideHost_) {
+        slideHost_->setGeometry(0, 0, targetWidth_, height());
+        slideHost_->show();
+      }
+      show();
+    }
   });
   animation->start(QAbstractAnimation::DeleteWhenStopped);
 }
@@ -2420,18 +2508,19 @@ void Sidebar::keyPressEvent(QKeyEvent *event)
 void Sidebar::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
-  if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel)) {
-    painter.fillRect(rect(), t.bgSubtle);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.drawLine(width() - 1, 0, width() - 1, height());
-  }
-  if (slideAnimating_ && !slideSnapshot_.isNull()) {
-    painter.drawPixmap(width() - targetWidth_, 0, slideSnapshot_);
+  const QRectF card(8.0, 4.0, qMax<qreal>(0, width() - 12.0), qMax<qreal>(0, height() - 12.0));
+  if (backdrop::active()) {
+    backdrop::paintGlass(this, painter, card, 16, 75);
+  } else {
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgSubtle);
+    painter.drawRoundedRect(card, 16, 16);
   }
   if (resizing_) {
-    painter.setPen(QPen(t.primary, 1));
-    painter.drawLine(width() - 2, 0, width() - 2, height());
+    painter.setPen(QPen(t.primary, 1.5));
+    painter.drawLine(width() - 3, 18, width() - 3, height() - 18);
   }
 }
 

@@ -13,6 +13,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QWheelEvent>
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QScreen>
@@ -1068,8 +1069,66 @@ ScrollArea::ScrollArea(QWidget *parent) : QScrollArea(parent)
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   setBackgroundRole(true);
+  smoothTimer_ = new QTimer(this);
+  smoothTimer_->setInterval(16);
+  connect(smoothTimer_, &QTimer::timeout, this, [this] {
+    QScrollBar *bar = verticalScrollBar();
+    if (!bar) { stopSmoothScroll(); return; }
+    scrollTarget_ = qBound<qreal>(bar->minimum(), scrollTarget_, bar->maximum());
+    const qreal diff = scrollTarget_ - scrollPos_;
+    if (qAbs(diff) < 0.6) {
+      scrollPos_ = scrollTarget_;
+      lastWrittenValue_ = qRound(scrollPos_);
+      bar->setValue(lastWrittenValue_);
+      stopSmoothScroll();
+      return;
+    }
+    scrollPos_ += diff * 0.24;
+    lastWrittenValue_ = qRound(scrollPos_);
+    bar->setValue(lastWrittenValue_);
+  });
+  connect(verticalScrollBar(), &QScrollBar::sliderPressed, this, [this] { stopSmoothScroll(); });
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+    if (smoothActive_ && value != lastWrittenValue_) stopSmoothScroll();
+  });
   connect(&ThemeManager::instance(), &ThemeManager::changed, this,
           [this] { updateBackdrop(); });
+}
+
+void ScrollArea::stopSmoothScroll()
+{
+  smoothActive_ = false;
+  lastWrittenValue_ = -1;
+  if (smoothTimer_ && smoothTimer_->isActive()) smoothTimer_->stop();
+}
+
+void ScrollArea::wheelEvent(QWheelEvent *event)
+{
+  QScrollBar *bar = verticalScrollBar();
+  if (!bar || !uiAnimationsEnabled() || (event->modifiers() & Qt::ControlModifier)) {
+    QScrollArea::wheelEvent(event);
+    return;
+  }
+  // High-precision touchpad pixel deltas pass through directly for 1:1 feel.
+  if (event->pixelDelta().y() != 0 && event->source() != Qt::MouseEventNotSynthesized) {
+    stopSmoothScroll();
+    QScrollArea::wheelEvent(event);
+    return;
+  }
+  const int dy = event->angleDelta().y();
+  if (dy == 0) {
+    QScrollArea::wheelEvent(event);
+    return;
+  }
+  if (!smoothActive_) {
+    scrollPos_ = bar->value();
+    scrollTarget_ = bar->value();
+    smoothActive_ = true;
+  }
+  const qreal step = -(dy / 120.0) * 104.0;
+  scrollTarget_ = qBound<qreal>(bar->minimum(), scrollTarget_ + step, bar->maximum());
+  if (!smoothTimer_->isActive()) smoothTimer_->start();
+  event->accept();
 }
 
 void ScrollArea::setBackgroundRole(bool useSubtle)
