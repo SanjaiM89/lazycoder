@@ -222,6 +222,10 @@ signals:
   // "Used memory": facts recalled into the model context for a turn so the
   // UI can show them and the user can correct them.
   void memoryUsed(const QString &sessionId, const QJsonArray &facts);
+  // generate_background staged a draft. The saved background is untouched
+  // until the user reviews and saves it in Settings -> Appearance.
+  void backgroundDraftGenerated(const QString &stagedName, const QString &prompt,
+                                bool usedReference);
 
 private:
   struct Turn;

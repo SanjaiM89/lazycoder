@@ -144,6 +144,13 @@ struct ToolContext {
   QString memoryPath;        // legacy JSON (migrated into memoryDbPath on use)
   QString memoryDbPath;      // SQLite graph store; derived from memoryPath when empty
   QString memoryScope;       // project root or "global"; derived when empty
+  // Native generate_background tool: resolved Images API endpoint/key/model
+  // plus the active custom background path for reference-image edits. Empty
+  // endpoint/model makes the tool return a configuration error.
+  QString backgroundImageBaseUrl;
+  QString backgroundImageApiKey;
+  QString backgroundImageModel;
+  QString activeBackgroundPath;
 };
 
 // Structured user question (T3 OrchestrationV2UserInputQuestion shape,
@@ -173,6 +180,11 @@ QString formatUserQuestions(const QJsonObject &input, const QString &output);
 // Permission kind a tool needs ("read" | "write" | "command"), or empty
 // when the tool needs no gate (goal/todo/task/question/wakeup tools).
 QString permissionKindForTool(const QString &name);
+// Permission kind for generate_background. It is a one-shot kind: every call
+// asks for confirmation (Allow once), and Allow for this task is ignored and
+// never persisted as a session-wide grant.
+QString backgroundGenerationPermissionKind();
+bool permissionKindAlwaysRequiresApproval(const QString &kind);
 // Action-aware variant: multi-action tools (background_process) only gate
 // their mutating action; read-only actions (status/logs) stay ungated.
 QString permissionKindForToolCall(const QString &name, const QJsonObject &arguments);
@@ -272,6 +284,7 @@ private:
   ToolResult wakeupTool(const QString &name, const QJsonObject &arguments) const;
   ToolResult backgroundProcessTool(const QJsonObject &arguments) const;
   ToolResult memoryTool(const QString &name, const QJsonObject &arguments) const;
+  ToolResult generateBackgroundTool(const QJsonObject &arguments) const;
 
   bool isCancelled() const;
   ToolResult cancelled() const;
