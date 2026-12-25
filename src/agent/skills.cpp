@@ -59,6 +59,7 @@ void collectFiles(const QString &folder, QStringList *out, const QString &prefix
   const QFileInfoList entries = QDir(folder).entryInfoList(
       QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
   for (const QFileInfo &entry : entries) {
+    if (entry.fileName() == QStringLiteral(".retired")) continue;
     const QString rel = prefix.isEmpty() ? entry.fileName() : prefix + QLatin1Char('/') + entry.fileName();
     if (entry.isDir()) {
       collectFiles(entry.absoluteFilePath(), out, rel);
@@ -75,6 +76,7 @@ Skill parseSkillFile(const QString &dirName, const QString &path, const QString 
   skill.bodyPath = path;
   skill.folderPath = QFileInfo(path).absolutePath();
   skill.source = source;
+  skill.retired = QFileInfo(QDir(skill.folderPath).filePath(QStringLiteral(".retired"))).exists();
   collectFiles(skill.folderPath, &skill.files);
 
   QFile file(path);
@@ -169,7 +171,7 @@ QVector<Skill> discoverSkills(const QString &workspaceRoot, const QStringList &d
       const QString key = skill.name.toLower();
       if (seen.contains(key)) continue;
       seen.insert(key);
-      skill.enabled = !disabledSet.contains(key);
+      skill.enabled = !skill.retired && !disabledSet.contains(key);
       if (!skill.enabled && !includeDisabled) continue;
       result.append(skill);
     }
@@ -209,6 +211,10 @@ int installBundledSkills(bool forceReset)
       ++copied;
     }
   }
+  if (forceReset) {
+    for (const QString &name : kBundledNames)
+      QFile::remove(QDir(targetRoot).filePath(name + QStringLiteral("/.retired")));
+  }
   return copied;
 }
 
@@ -220,7 +226,7 @@ QString syncOpencodeSkillsDir(const QVector<Skill> &skills)
   QDir().mkpath(overlay);
   int count = 0;
   for (const Skill &skill : skills) {
-    if (!skill.enabled || skill.folderPath.isEmpty()) continue;
+    if (!skill.enabled || skill.retired || skill.folderPath.isEmpty()) continue;
     const QString link = QDir(overlay).filePath(skill.name);
     if (QFile::link(skill.folderPath, link)) { ++count; continue; }
     // Fallback: copy the folder tree when symlinks are unavailable.
@@ -252,10 +258,12 @@ QString skillsFingerprint(const QString &workspaceRoot)
     for (const QFileInfo &dir : dirs) {
       const QString body = QDir(dir.absoluteFilePath()).filePath(QStringLiteral("SKILL.md"));
       const QFileInfo info(body);
-      parts.append(QStringLiteral("%1|%2|%3")
+      const QFileInfo retired(QDir(dir.absoluteFilePath()).filePath(QStringLiteral(".retired")));
+      parts.append(QStringLiteral("%1|%2|%3|%4")
                        .arg(body)
                        .arg(info.exists() ? info.lastModified().toMSecsSinceEpoch() : -1)
-                       .arg(info.exists() ? info.size() : -1));
+                       .arg(info.exists() ? info.size() : -1)
+                       .arg(retired.exists() ? retired.lastModified().toMSecsSinceEpoch() : -1));
     }
     if (dirs.isEmpty()) parts.append(root + QStringLiteral("|-"));
   }

@@ -30,7 +30,8 @@ private slots:
     bool gotResult = false;
     bool resultOk = false;
     connect(&client, &McpClient::toolResult, this,
-            [&](const QString &, const QString &, const QString &text, bool ok, int) {
+            [&](const QString &, const QString &, const QString &text, bool ok, int,
+                const QByteArray &, const QString &) {
               output = text;
               resultOk = ok;
               gotResult = true;

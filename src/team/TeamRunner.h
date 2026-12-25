@@ -220,7 +220,7 @@ private:
     // MCP bridge tools for Team Mode (plan_tickets/submit_result/submit_review).
     bool handleBridgeTool(const QString& roleId, const QString& sessionId, const QString& name,
                           const QJsonObject& args,
-                          const std::function<void(const QString&, bool)>& done);
+                          const lazycoder::AgentLoop::BridgeDone& done);
     QString structuredReplyFor(const QString& roleId, const QString& toolName,
                                const QString& fallback) const;
     void detachInFlightForNewProject();

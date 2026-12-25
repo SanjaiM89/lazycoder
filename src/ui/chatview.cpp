@@ -240,6 +240,47 @@ void ChatView::build()
   subagentBanner_->hide();
   layout->addWidget(subagentBanner_);
 
+  skillOfferBanner_ = new QWidget(this);
+  skillOfferBanner_->setObjectName(QStringLiteral("skillOfferBanner"));
+  skillOfferBanner_->setFixedHeight(34);
+  skillOfferBanner_->setAutoFillBackground(true);
+  {
+    QPalette bannerPalette = skillOfferBanner_->palette();
+    bannerPalette.setColor(QPalette::Window, theme().primarySofter);
+    skillOfferBanner_->setPalette(bannerPalette);
+  }
+  auto *skillLayout = new QHBoxLayout(skillOfferBanner_);
+  skillLayout->setContentsMargins(14, 0, 14, 0);
+  skillLayout->setSpacing(8);
+  auto *skillIcon = new QLabel(skillOfferBanner_);
+  skillIcon->setPixmap(iconPixmap(QStringLiteral("bolt"), 14, theme().primary, devicePixelRatioF()));
+  skillLayout->addWidget(skillIcon);
+  skillOfferText_ = makeLabel(QString(), theme().textPrimary, uiFont(12, QFont::DemiBold),
+                              skillOfferBanner_);
+  skillOfferText_->setObjectName(QStringLiteral("skillOfferText"));
+  skillLayout->addWidget(skillOfferText_, 1);
+  skillOfferPrimary_ = new QPushButton(QStringLiteral("Save as skill"), skillOfferBanner_);
+  skillOfferPrimary_->setObjectName(QStringLiteral("skillOfferPrimaryButton"));
+  skillOfferPrimary_->setFlat(true);
+  connect(skillOfferPrimary_, &QAbstractButton::clicked, this,
+          [this] { emit skillOfferPrimaryRequested(); });
+  skillLayout->addWidget(skillOfferPrimary_);
+  skillOfferRetire_ = new QPushButton(QStringLiteral("Retire skill"), skillOfferBanner_);
+  skillOfferRetire_->setObjectName(QStringLiteral("skillOfferRetireButton"));
+  skillOfferRetire_->setFlat(true);
+  connect(skillOfferRetire_, &QAbstractButton::clicked, this,
+          [this] { emit skillOfferRetireRequested(); });
+  skillOfferRetire_->hide();
+  skillLayout->addWidget(skillOfferRetire_);
+  skillOfferDismiss_ = new QPushButton(QStringLiteral("Dismiss"), skillOfferBanner_);
+  skillOfferDismiss_->setObjectName(QStringLiteral("skillOfferDismissButton"));
+  skillOfferDismiss_->setFlat(true);
+  connect(skillOfferDismiss_, &QAbstractButton::clicked, this,
+          [this] { emit skillOfferDismissRequested(); });
+  skillLayout->addWidget(skillOfferDismiss_);
+  skillOfferBanner_->hide();
+  layout->addWidget(skillOfferBanner_);
+
   auto *splitter = new QSplitter(Qt::Horizontal, this);
   auto *mainPane = new QWidget(splitter);
   auto *mainLayout = new QVBoxLayout(mainPane);
@@ -613,6 +654,12 @@ void ChatView::connectThread(ThreadView *view, bool side)
       mw_->onContinueMessage(message);
     }
   });
+  connect(view, &ThreadView::stopRequested, this, [this, side] {
+    const QString id = side ? sideSessionId_ : sessionId_;
+    if (id.isEmpty()) return;
+    mw_->agent_->cancelSession(id);
+    mw_->toast(QStringLiteral("Stopping…"), false);
+  });
   if (side) return;
 
   connect(view, &ThreadView::contentWidthChanged, this, [this](int width) {
@@ -711,6 +758,25 @@ void ChatView::connectComposer(Composer *composer, bool side)
     updateHeaderForSelf();
     mw_->refreshTask();
   });
+}
+
+void ChatView::showSkillOffer(const QString &text, const QString &primaryLabel, bool showRetire)
+{
+  if (!skillOfferBanner_) return;
+  if (skillOfferText_) skillOfferText_->setText(text);
+  if (skillOfferPrimary_) {
+    const QString label = primaryLabel.trimmed().isEmpty()
+        ? QStringLiteral("Save as skill") : primaryLabel.trimmed();
+    skillOfferPrimary_->setText(label);
+    skillOfferPrimary_->show();
+  }
+  if (skillOfferRetire_) skillOfferRetire_->setVisible(showRetire);
+  skillOfferBanner_->show();
+}
+
+void ChatView::hideSkillOffer()
+{
+  if (skillOfferBanner_) skillOfferBanner_->hide();
 }
 
 void ChatView::setSession(const Session &session, const LiveStream *live)

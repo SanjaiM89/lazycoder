@@ -3,10 +3,16 @@
 #include "ui/threadview.h"
 #include "ui/widgets.h"
 
+#include "filetesthelpers.h"
+
 #include <QtTest>
 #include <QAbstractButton>
 #include <QClipboard>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
+#include <QPushButton>
+#include <QTemporaryDir>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QScrollArea>
@@ -85,6 +91,53 @@ QWidget *headOf(QWidget *row)
   return row;
 }
 
+struct CardSnapshot {
+  bool visible = false;
+  bool thumbOk = false;
+  QString name;
+  QString meta;
+  QString code;
+};
+
+CardSnapshot inspectFileCard(const QString &path, const QString &toolName,
+                             const QString &status = QStringLiteral("done"),
+                             const QString &output = QString(), bool turnRunning = false)
+{
+  CardSnapshot snapshot;
+  ThinkingPanel panel;
+  panel.resize(720, 320);
+  panel.setRunning(turnRunning);
+  ToolCall call = makeTool(toolName, {{QStringLiteral("path"), path}}, status, output);
+  call.id = QStringLiteral("call_card_") + toolName;
+  ThinkingPart part;
+  part.kind = ThinkingPart::Tool;
+  part.toolId = call.id;
+  panel.setSteps({part}, {call});
+  panel.show();
+  if (!QTest::qWaitForWindowExposed(&panel)) {
+    snapshot.code = QStringLiteral("not-exposed");
+    return snapshot;
+  }
+  QWidget *row = rowWithProperty(&panel, "toolCallId", call.id);
+  if (!row) {
+    snapshot.code = QStringLiteral("no-row");
+    return snapshot;
+  }
+  QWidget *card = row->findChild<QWidget *>(QStringLiteral("threadFileCard"));
+  if (!card) {
+    snapshot.code = QStringLiteral("no-card");
+    return snapshot;
+  }
+  snapshot.visible = card->isVisible();
+  auto *name = card->findChild<QLabel *>(QStringLiteral("fileCardName"));
+  auto *meta = card->findChild<QLabel *>(QStringLiteral("fileCardMeta"));
+  auto *thumb = card->findChild<QLabel *>(QStringLiteral("fileCardThumb"));
+  snapshot.name = name ? name->text() : QString();
+  snapshot.meta = meta ? meta->text() : QString();
+  snapshot.thumbOk = thumb && !thumb->pixmap().isNull();
+  return snapshot;
+}
+
 } // namespace
 
 class TestThinkingPanel : public QObject {
@@ -105,6 +158,10 @@ private slots:
     QCOMPARE(toolRowTitle(QStringLiteral("patch")), QStringLiteral("Patch"));
     QCOMPARE(toolRowTitle(QStringLiteral("web_fetch")), QStringLiteral("Webfetch"));
     QCOMPARE(toolRowTitle(QStringLiteral("web_search")), QStringLiteral("Web Search"));
+    QCOMPARE(toolRowTitle(QStringLiteral("preview_open")), QStringLiteral("Browser open"));
+    QCOMPARE(toolRowTitle(QStringLiteral("preview_screenshot")), QStringLiteral("Browser screenshot"));
+    QCOMPARE(toolRowTitle(QStringLiteral("preview_wait")), QStringLiteral("Browser wait"));
+    QCOMPARE(toolRowTitle(QStringLiteral("preview_viewport")), QStringLiteral("Browser viewport"));
 
     QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("run_command"),
                                       {{QStringLiteral("command"), QStringLiteral("for i in 1 2 3; do echo $i; done")}})),
@@ -131,6 +188,98 @@ private slots:
              QStringLiteral("https://example.test"));
     QCOMPARE(toolRowSubtitle(makeTool(QStringLiteral("web_search"), {{QStringLiteral("query"), QStringLiteral("qt6 widgets")}})),
              QStringLiteral("qt6 widgets"));
+  }
+
+  void screenshotThumbParsesAcpImageSuffix()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString shot = dir.filePath(QStringLiteral("shot.png"));
+    QImage image(320, 180, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(shot, "PNG"));
+
+    ThinkingPanel panel;
+    panel.resize(720, 300);
+    ToolCall call = makeTool(QStringLiteral("preview_screenshot"), QJsonObject(),
+                             QStringLiteral("done"),
+                             QStringLiteral("{\n  \"screenshotPath\": \"%1\"\n}\n[ACP image (image/png)]")
+                                 .arg(shot));
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
+    panel.setRunning(false);
+    panel.setSteps({part}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
+    QWidget *row = rowWithProperty(&panel, "screenshotPath", shot);
+    QVERIFY(row);
+    auto *thumb = panel.findChild<QLabel *>(QStringLiteral("toolScreenshotThumb"));
+    QVERIFY(thumb);
+    QVERIFY(!thumb->pixmap().isNull());
+  }
+
+  void browserMarkerThumbnailAndStop()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString shot = dir.filePath(QStringLiteral("shot.png"));
+    QImage image(320, 180, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(shot, "PNG"));
+
+    ThinkingPanel panel;
+    panel.resize(720, 500);
+    bool stopped = false;
+    panel.onStopBrowser = [&stopped] { stopped = true; };
+
+    ToolCall call = makeTool(QStringLiteral("preview_screenshot"), QJsonObject(),
+                             QStringLiteral("running"));
+    call.extra[QStringLiteral("screenshotPath")] = shot;
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
+    panel.setRunning(true);
+    panel.setSteps({part}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
+    auto *marker = panel.findChild<QWidget *>(QStringLiteral("browserUseMarker"));
+    QVERIFY(marker);
+    QVERIFY(marker->isVisible());
+    QVERIFY(panel.property("browserActive").toBool());
+    auto *stop = panel.findChild<QPushButton *>(QStringLiteral("browserStopButton"));
+    QVERIFY(stop);
+    QVERIFY(stop->isVisible());
+    QTest::mouseClick(stop, Qt::LeftButton);
+    QVERIFY(stopped);
+
+    QWidget *row = rowWithProperty(&panel, "screenshotPath", shot);
+    QVERIFY(row);
+    auto *thumb = panel.findChild<QLabel *>(QStringLiteral("toolScreenshotThumb"));
+    QVERIFY(thumb);
+    QVERIFY(thumb->isVisible());
+    QVERIFY(!thumb->pixmap().isNull());
+    QVERIFY(thumb->pixmap().width() <= 280);
+
+    ToolCall done = call;
+    done.status = QStringLiteral("done");
+    panel.setSteps({part}, {done});
+    QCoreApplication::processEvents();
+    QVERIFY(!marker->isVisible());
+    QVERIFY(!panel.property("browserActive").toBool());
+
+    // Non-browser tools never show the browser-use marker.
+    ToolCall shell = makeTool(QStringLiteral("run_command"),
+                              QJsonObject{{QStringLiteral("command"), QStringLiteral("sleep 1")}},
+                              QStringLiteral("running"));
+    ThinkingPart shellPart;
+    shellPart.kind = ThinkingPart::Tool;
+    shellPart.toolId = shell.id;
+    panel.setSteps({shellPart}, {shell});
+    QCoreApplication::processEvents();
+    QVERIFY(!marker->isVisible());
   }
 
   void toolRowTagsAndHeading()
@@ -597,6 +746,104 @@ private slots:
     for (QTextEdit *edit : view.findChildren<QTextEdit *>()) {
       QVERIFY(!edit->toPlainText().contains(QStringLiteral("late-chunk")));
     }
+  }
+
+  void threadFileCardCoversNonCodeEdits()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    const QString pngPath = dir.filePath(QStringLiteral("chart.png"));
+    QVERIFY(filetest::writeBytes(pngPath, filetest::makePngBytes(24, 24, Qt::red)));
+    const QString htmlPath = dir.filePath(QStringLiteral("page.html"));
+    QVERIFY(filetest::writeText(htmlPath, QStringLiteral("<h1>Hi</h1>")));
+    const QString mdPath = dir.filePath(QStringLiteral("notes.md"));
+    QVERIFY(filetest::writeText(mdPath, QStringLiteral("# Notes\n")));
+    const QString csvPath = dir.filePath(QStringLiteral("data.csv"));
+    QVERIFY(filetest::writeText(csvPath, QStringLiteral("a,b\n1,2\n")));
+    const QString zipPath = dir.filePath(QStringLiteral("bundle.zip"));
+    QVERIFY(filetest::writeBytes(
+        zipPath, filetest::makeZipStored({{QStringLiteral("a.txt"), QByteArray("x")}})));
+    const QString pdfPath = dir.filePath(QStringLiteral("doc.pdf"));
+    QVERIFY(filetest::writeBytes(pdfPath, filetest::minimalPdf()));
+    const QString xlsxPath = dir.filePath(QStringLiteral("sheet.xlsx"));
+    QVERIFY(filetest::writeBytes(xlsxPath, filetest::makeXlsx()));
+    const QString docxPath = dir.filePath(QStringLiteral("report.docx"));
+    QVERIFY(filetest::writeBytes(docxPath, filetest::makeDocx()));
+
+    struct Sample {
+      QString path;
+      QString tool;
+      QString label;
+    };
+    const QVector<Sample> samples{
+        {pngPath, QStringLiteral("write_file"), QStringLiteral("Image")},
+        {htmlPath, QStringLiteral("write_file"), QStringLiteral("HTML page")},
+        {mdPath, QStringLiteral("edit_file"), QStringLiteral("Markdown document")},
+        {csvPath, QStringLiteral("write_file"), QStringLiteral("CSV spreadsheet")},
+        {zipPath, QStringLiteral("write_file"), QStringLiteral("ZIP archive")},
+        {pdfPath, QStringLiteral("write_file"), QStringLiteral("PDF document")},
+        {xlsxPath, QStringLiteral("write_file"), QStringLiteral("Spreadsheet")},
+        {docxPath, QStringLiteral("edit_file"), QStringLiteral("Office document")},
+    };
+    for (const Sample &sample : samples) {
+      const CardSnapshot card = inspectFileCard(sample.path, sample.tool);
+      QVERIFY2(card.visible, qPrintable(sample.path + QStringLiteral(": ") + card.code));
+      QCOMPARE(card.name, QFileInfo(sample.path).fileName());
+      QVERIFY2(card.meta.contains(sample.label), qPrintable(card.meta));
+      QVERIFY2(card.thumbOk, qPrintable(sample.path + QStringLiteral(": missing thumbnail")));
+    }
+
+    // Plain source, JSON, binaries, reads, running and failed calls stay hidden.
+    const QString txtPath = dir.filePath(QStringLiteral("notes.txt"));
+    QVERIFY(filetest::writeText(txtPath, QStringLiteral("plain text\n")));
+    const QString jsonPath = dir.filePath(QStringLiteral("data.json"));
+    QVERIFY(filetest::writeText(jsonPath, QStringLiteral("{\"a\":1}\n")));
+    const QString exePath = dir.filePath(QStringLiteral("tool.exe"));
+    QVERIFY(filetest::writeBytes(exePath, QByteArray("MZ")));
+    QVERIFY(!inspectFileCard(txtPath, QStringLiteral("write_file")).visible);
+    QVERIFY(!inspectFileCard(jsonPath, QStringLiteral("write_file")).visible);
+    QVERIFY(!inspectFileCard(exePath, QStringLiteral("write_file")).visible);
+    QVERIFY(!inspectFileCard(pngPath, QStringLiteral("read_file")).visible);
+    QVERIFY(!inspectFileCard(dir.filePath(QStringLiteral("missing.png")),
+                             QStringLiteral("write_file"))
+                 .visible);
+    QVERIFY(!inspectFileCard(pngPath, QStringLiteral("write_file"), QStringLiteral("running"),
+                             QString(), true)
+                 .visible);
+    QVERIFY(!inspectFileCard(pngPath, QStringLiteral("edit_file"), QStringLiteral("failed"),
+                             QStringLiteral("Error: disk full"))
+                 .visible);
+  }
+
+  void threadFileCardOpenEmitsTarget()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString pngPath = dir.filePath(QStringLiteral("chart.png"));
+    QVERIFY(filetest::writeBytes(pngPath, filetest::makePngBytes(24, 24, Qt::red)));
+
+    ThinkingPanel panel;
+    panel.resize(720, 320);
+    QString opened;
+    panel.onOpenFile = [&opened](const QString &path) { opened = path; };
+    ToolCall call = makeTool(QStringLiteral("write_file"), {{QStringLiteral("path"), pngPath}});
+    call.id = QStringLiteral("call_card_open");
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
+    panel.setRunning(false);
+    panel.setSteps({part}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QWidget *row = rowWithProperty(&panel, "toolCallId", call.id);
+    QVERIFY(row);
+    auto *open = row->findChild<QPushButton *>(QStringLiteral("fileCardOpen"));
+    QVERIFY(open);
+    QVERIFY(open->isVisible());
+    QTest::mouseClick(open, Qt::LeftButton);
+    QCOMPARE(opened, pngPath);
+    QVERIFY(row->findChild<QPushButton *>(QStringLiteral("fileCardShowInFolder")) != nullptr);
   }
 
   void themeScreenshots()

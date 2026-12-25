@@ -4,6 +4,7 @@
 // otherwise they open in the system browser.
 #pragma once
 
+#include <QJsonArray>
 #include <QWidget>
 
 #ifdef LAZYCODER_WEBENGINE
@@ -20,12 +21,16 @@ class QVBoxLayout;
 
 namespace lazycoder {
 
+#ifdef LAZYCODER_WEBENGINE
+class RecordingInterceptor;
+#endif
 class IconButton;
 
 class PreviewPanel : public QWidget {
   Q_OBJECT
 public:
   explicit PreviewPanel(QWidget *parent = nullptr);
+  ~PreviewPanel() override;
 
   void setWorkspace(const QString &root);
   void openFile(const QString &path);
@@ -35,6 +40,9 @@ public:
   QWebEngineView *webViewAt(int index) const;
 #endif
   QStringList consoleLogAt(int index) const;
+  QJsonArray networkLogAt(int index) const;
+  bool isLoadingAt(int index) const;
+  void setViewportAt(int index, int width, int height);
   void openNewTab(const QString &target);
   int tabCount() const { return tabs_.size(); }
   QString tabTargetAt(int index) const;
@@ -63,6 +71,8 @@ private:
     QStringList history;
     int historyIndex = -1;
     QStringList consoleLog;
+    QJsonArray networkLog;
+    bool loading = false;
 #ifdef LAZYCODER_WEBENGINE
     QWebEngineView *web = nullptr;
 #endif
@@ -81,6 +91,7 @@ private:
   void showMarkdown(const QString &text);
   void showImage(const QString &path);
   void showPreviewWidget(QWidget *widget);
+  void clearPreview();
   void showExternal(const QString &url);
 #ifdef LAZYCODER_WEBENGINE
   bool showWeb(const QString &url);
@@ -108,6 +119,10 @@ private:
   QVBoxLayout *previewLayout_ = nullptr;
   IconButton *back_ = nullptr;
   IconButton *forward_ = nullptr;
+#ifdef LAZYCODER_WEBENGINE
+  RecordingInterceptor *interceptor_ = nullptr;
+  bool downloadHookInstalled_ = false;
+#endif
 };
 
 } // namespace lazycoder

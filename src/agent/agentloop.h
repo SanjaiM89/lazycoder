@@ -101,9 +101,10 @@ public:
   void setMcpManager(McpManager *manager) { mcp_ = manager; }
   // Extra bridge tools owned by a caller (Team Mode submit/review/plan).
   // Returning true means the handler took ownership of `done`.
+  using BridgeDone = ToolDone;
   using BridgeToolHandler = std::function<bool(const QString &sessionId, const QString &name,
                                                const QJsonObject &args,
-                                               const std::function<void(const QString &, bool)> &done)>;
+                                               const BridgeDone &done)>;
   void setBridgeToolHandler(BridgeToolHandler handler) { bridgeToolHandler_ = std::move(handler); }
   // Crash recovery: sessions whose last top-level turn never finalized
   // (the process died mid-turn), newest marker first. The marker is
@@ -119,6 +120,10 @@ public:
   {
     previewHandler_ = std::move(handler);
   }
+  void setAppHandler(PreviewHandler handler)
+  {
+    appHandler_ = std::move(handler);
+  }
   // Estimated context composition (DSH token-meter breakdown): system
   // prompt / tool definitions / visible messages, chars÷4 estimates.
   struct ContextBreakdown {
@@ -130,7 +135,7 @@ public:
 
   QJsonArray bridgeMcpServers(const QString &sessionId);
   void executeBridgeTool(const QString &sessionId, const QString &name, const QJsonObject &args,
-                         const std::function<void(const QString &text, bool ok)> &done);
+                         const BridgeDone &doneCb);
   void revokeBridgeSession(const QString &sessionId);
 
   bool start(const Request &request);
@@ -214,6 +219,9 @@ signals:
   // Plan mode: exit_plan paused the turn awaiting the user's verdict.
   void planProposed(const QString &sessionId, const QString &toolCallId, const QString &planMarkdown);
   void backgroundProcessesChanged(const QString &sessionId);
+  // "Used memory": facts recalled into the model context for a turn so the
+  // UI can show them and the user can correct them.
+  void memoryUsed(const QString &sessionId, const QJsonArray &facts);
   // generate_background staged a draft. The saved background is untouched
   // until the user reviews and saves it in Settings -> Appearance.
   void backgroundDraftGenerated(const QString &stagedName, const QString &prompt,
@@ -442,7 +450,8 @@ private:
   // is pure waste when nothing changed.
   mutable QHash<QString, QString> instructionFps_;
   mutable QHash<QString, QString> memoryFps_;
-  mutable QHash<QString, QString> memoryCache_; // workspace -> rendered index section
+  mutable QHash<QString, QString> memoryCache_; // workspace+query -> rendered recall section
+  void extractMemoriesForTurn(const std::shared_ptr<Turn> &turn);
   mutable QHash<QString, InstructionChain> instructionCache_;
   mutable QHash<QString, QString> skillsFps_;
   mutable QHash<QString, QVector<Skill>> skillsCache_;
@@ -458,6 +467,7 @@ private:
   McpBridge *bridge_ = nullptr;
   BackgroundProcessManager *bgProcesses_ = nullptr;
   PreviewHandler previewHandler_;
+  PreviewHandler appHandler_;
 };
 
 } // namespace lazycoder

@@ -23,8 +23,7 @@ public:
   QVector<McpTool> tools() const { return tools_; }
   bool knows(const QString &qualifiedName) const { return byName_.contains(qualifiedName); }
 
-  void callTool(const QString &qualifiedName, const QJsonObject &arguments,
-                std::function<void(const QString &output, bool ok)> callback);
+  void callTool(const QString &qualifiedName, const QJsonObject &arguments, ToolDone callback);
 
 signals:
   void toolsChanged();
@@ -33,12 +32,12 @@ signals:
 private:
   void onToolsListed(const QString &server, const QVector<McpTool> &tools);
   void onToolResult(const QString &server, const QString &tool, const QString &output, bool ok,
-                    int requestId);
+                    int requestId, const QByteArray &imageData, const QString &imageMime);
 
   QHash<QString, McpClient *> clients_;
   QVector<McpTool> tools_;
   QHash<QString, McpTool> byName_;
-  QHash<QString, std::function<void(const QString &, bool)>> callbacks_;
+  QHash<QString, ToolDone> callbacks_;
 };
 
 } // namespace lazycoder

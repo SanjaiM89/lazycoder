@@ -17,6 +17,8 @@ namespace lazycoder {
 namespace {
 
 constexpr int kMaxBridgeLine = 4 * 1024 * 1024;
+// Tool results can carry a base64 PNG screenshot; allow larger reply lines.
+constexpr int kMaxBridgeReply = 32 * 1024 * 1024;
 
 QJsonArray teamToolDefinitions()
 {
@@ -110,6 +112,11 @@ QJsonArray mcpToolDefinitions()
   QJsonArray out;
   QVector<ToolSchema> definitions = ToolRegistry::schemas();
   definitions.append(ToolRegistry::goalCompleteSchema());
+  // Memory tools are gated by the per-workspace memory setting at execution
+  // time; exposing them through the bridge lets OpenCode call them directly.
+  definitions.append(ToolRegistry::memoryRecallSchema());
+  definitions.append(ToolRegistry::memorySaveSchema());
+  definitions.append(ToolRegistry::memoryForgetSchema());
   for (const ToolSchema &definition : definitions) {
     out.append(QJsonObject{{QStringLiteral("name"), definition.name},
                            {QStringLiteral("description"), definition.description},
@@ -217,10 +224,19 @@ void McpBridge::onSocketData(QTcpSocket *socket)
     const QString name = request.value(QStringLiteral("name")).toString();
     const QJsonObject args = request.value(QStringLiteral("args")).toObject();
     QPointer<QTcpSocket> guard(socket);
-    execute_(sessionId, name, args, [guard](const QString &text, bool ok) {
+    execute_(sessionId, name, args, [guard](const QString &text, bool ok,
+                                            const QByteArray &imageData,
+                                            const QString &imageMime) {
       if (!guard) return;
-      const QJsonObject reply = ok ? QJsonObject{{QStringLiteral("text"), text}}
-                                   : QJsonObject{{QStringLiteral("error"), text}};
+      QJsonObject reply = ok ? QJsonObject{{QStringLiteral("text"), text}}
+                             : QJsonObject{{QStringLiteral("error"), text}};
+      if (ok && !imageData.isEmpty()) {
+        reply[QStringLiteral("image")] =
+            QJsonObject{{QStringLiteral("mime"), imageMime.isEmpty()
+                                                    ? QStringLiteral("image/png")
+                                                    : imageMime},
+                        {QStringLiteral("data"), QString::fromLatin1(imageData.toBase64())}};
+      }
       guard->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
       guard->disconnectFromHost();
     });
@@ -289,6 +305,8 @@ int runMcpBridgeClient()
       const QString name = params.value(QStringLiteral("name")).toString();
       const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
       QString text;
+      QByteArray imageData;
+      QString imageMime;
       bool ok = false;
       if (port <= 0 || token.isEmpty()) {
         text = QStringLiteral("The LazyCode tool bridge is not configured.");
@@ -309,7 +327,7 @@ int runMcpBridgeClient()
             const QByteArray chunk = socket.readAll();
             if (chunk.isEmpty()) break;
             replyText += QString::fromUtf8(chunk);
-            if (replyText.size() > kMaxBridgeLine) break;
+            if (replyText.size() > kMaxBridgeReply) break;
             if (replyText.contains(QLatin1Char('\n'))) break;
             if (!socket.waitForReadyRead(180000)) break;
           }
@@ -322,14 +340,28 @@ int runMcpBridgeClient()
           } else if (replyDoc.isObject()) {
             ok = true;
             text = reply.value(QStringLiteral("text")).toString();
+            const QJsonObject image = reply.value(QStringLiteral("image")).toObject();
+            if (!image.isEmpty()) {
+              imageMime = image.value(QStringLiteral("mime")).toString();
+              if (imageMime.isEmpty()) imageMime = QStringLiteral("image/png");
+              imageData = QByteArray::fromBase64(
+                  image.value(QStringLiteral("data")).toString().toLatin1());
+            }
           } else {
             text = QStringLiteral("Tool bridge timed out.");
           }
         }
       }
-      result = QJsonObject{{QStringLiteral("content"),
-                            QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
-                                                   {QStringLiteral("text"), text}}}},
+      QJsonArray content;
+      content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                 {QStringLiteral("text"), text}});
+      if (!imageData.isEmpty()) {
+        content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                   {QStringLiteral("data"),
+                                    QString::fromLatin1(imageData.toBase64())},
+                                   {QStringLiteral("mimeType"), imageMime}});
+      }
+      result = QJsonObject{{QStringLiteral("content"), content},
                            {QStringLiteral("isError"), !ok}};
     } else {
       errorMessage = QStringLiteral("Unsupported method: ") + method;
