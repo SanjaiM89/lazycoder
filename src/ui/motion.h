@@ -15,6 +15,7 @@ inline constexpr int BodyOpenMs = 200;
 inline constexpr int BodyCloseMs = 160;
 inline constexpr int RowInMs = 180;
 inline constexpr int RowRisePx = 4;
+inline constexpr int RowGrowMs = 320;
 inline constexpr int ChevronMs = 160;
 inline constexpr int HoverMs = 120;
 inline constexpr int SidebarMoveMs = 180;
@@ -28,6 +29,11 @@ void animateBodyClose(QWidget *body, int durationMs = BodyCloseMs);
 
 // Fade + 4 px rise for a newly inserted row (180 ms). Skips hidden widgets.
 void animateRowIn(QWidget *row, int durationMs = RowInMs, int risePx = RowRisePx);
+
+// opencode's row growth: a newly inserted row grows in from no height while
+// fading up, on a 0.32 s spring that settles without overshoot. Skips hidden
+// widgets.
+void animateRowGrowIn(QWidget *row, int durationMs = RowGrowMs);
 
 // Animated numeric hover state driver (120 ms OutCubic). Call setTarget on
 // enter/leave; apply() receives the interpolated 0..1 value.

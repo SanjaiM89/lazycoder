@@ -302,6 +302,349 @@ int matchCountOf(const ToolCall &call)
   return count;
 }
 
+QString firstCodeLine(const QString &code)
+{
+  for (const QString &raw : code.split(QLatin1Char('\n'))) {
+    const QString line = collapsedWhitespace(raw);
+    if (!line.isEmpty()) return line.left(160);
+  }
+  return {};
+}
+
+// ---- opencode-style flat execute (Code Mode) helpers ----
+
+// A nested call decoded from an `execute` script: `await tools.<name>(<arg>)`.
+struct FlatCallLine
+{
+  QString name;
+  QString arg;
+};
+
+// Index of the character that closes the JavaScript string literal opening at
+// `open` (a quote): its matching quote, the line break a plain literal cannot
+// pass, or the end of the script.
+int jsLiteralEnd(const QString &code, int open)
+{
+  const int n = code.size();
+  const QChar quote = code.at(open);
+  for (int i = open + 1; i < n; ++i) {
+    const QChar c = code.at(i);
+    if (c == QLatin1Char('\\')) {
+      ++i;
+      continue;
+    }
+    if (c == quote || c == QLatin1Char('\n')) return i;
+  }
+  return n;
+}
+
+constexpr int kFlatArgMax = 120;
+
+// A string literal's text with its escapes resolved, on one line.
+QString jsUnescape(const QString &literal)
+{
+  QString out;
+  for (int i = 0; i < literal.size(); ++i) {
+    const QChar c = literal.at(i);
+    if (c == QLatin1Char('\\') && i + 1 < literal.size()) {
+      ++i;
+      const QChar e = literal.at(i);
+      if (e == QLatin1Char('n')) out += QLatin1Char('\n');
+      else if (e == QLatin1Char('t')) out += QLatin1Char('\t');
+      else out += e;
+    } else {
+      out += c;
+    }
+    if (out.size() > kFlatArgMax) break;
+  }
+  out = collapsedWhitespace(out);
+  if (out.size() > kFlatArgMax) out = out.left(kFlatArgMax) + QStringLiteral("…");
+  return out;
+}
+
+// Index just past the bracket group (`{…}`, `[…]`, `(…)`) opening at `open`,
+// skipping the string literals inside it so their brackets do not count.
+int jsSpanEnd(const QString &code, int open, int limit)
+{
+  int depth = 0;
+  const int n = qMin(code.size(), limit);
+  for (int i = open; i < n; ++i) {
+    const QChar c = code.at(i);
+    if (c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('`')) {
+      i = qMax(i, jsLiteralEnd(code, i));
+      continue;
+    }
+    if (c == QLatin1Char('{') || c == QLatin1Char('[') || c == QLatin1Char('(')) ++depth;
+    else if (c == QLatin1Char('}') || c == QLatin1Char(']') || c == QLatin1Char(')')) {
+      --depth;
+      if (depth <= 0) return i + 1;
+    }
+  }
+  return n;
+}
+
+// The argument a nested call is known by: its own string literal, else the
+// first of a call object's telling values (its command, path or query).
+QString firstLiteralArg(const QString &code, int from)
+{
+  const int n = code.size();
+  int i = from;
+  while (i < n && code.at(i).isSpace()) ++i;
+  if (i >= n) return {};
+  const QChar open = code.at(i);
+  if (open == QLatin1Char('"') || open == QLatin1Char('\'') || open == QLatin1Char('`'))
+    return jsUnescape(code.mid(i + 1, jsLiteralEnd(code, i) - i - 1));
+  if (open != QLatin1Char('{')) return {};
+  const int bodyStart = i + 1;
+  const QString body = code.mid(bodyStart, jsSpanEnd(code, i, i + 4096) - bodyStart - 1);
+  static const QStringList keys = {
+      QStringLiteral("command"),   QStringLiteral("path"),     QStringLiteral("filePath"),
+      QStringLiteral("file_path"), QStringLiteral("pattern"), QStringLiteral("query"),
+      QStringLiteral("url"),       QStringLiteral("name"),     QStringLiteral("title"),
+      QStringLiteral("content"),   QStringLiteral("description"), QStringLiteral("label"),
+      QStringLiteral("action"),    QStringLiteral("text"),    QStringLiteral("message")};
+  for (const QString &key : keys) {
+    const QRegularExpression keyRe(QStringLiteral("(?<![\\w$])%1[\"']?\\s*:\\s*[\"'`]")
+                                      .arg(QRegularExpression::escape(key)));
+    auto it = keyRe.globalMatch(body);
+    while (it.hasNext()) {
+      const auto match = it.next();
+      const int at = match.capturedEnd() - 1; // the value's opening quote
+      const QString value = jsUnescape(body.mid(at + 1, jsLiteralEnd(body, at) - at - 1));
+      if (!value.isEmpty()) return value;
+    }
+  }
+  return {};
+}
+
+// Short name for a nested Code Mode call: the tail after its namespace
+// (`tools.lazycoder.todo_write` -> `todo_write`).
+QString flatCallName(const QString &raw)
+{
+  const int dot = raw.lastIndexOf(QLatin1Char('.'));
+  return dot >= 0 ? raw.mid(dot + 1) : raw;
+}
+
+// The nested calls of a Code Mode script, in source order.
+QVector<FlatCallLine> decodeExecuteCalls(const ToolCall &call)
+{
+  const QString code = call.input.value(QStringLiteral("code")).toString();
+  if (code.isEmpty()) return {};
+  struct Hit {
+    int at;
+    QString name;
+  };
+  QVector<Hit> hits;
+  auto addHits = [&hits](QRegularExpressionMatchIterator it, bool shortName) {
+    while (it.hasNext()) {
+      const auto match = it.next();
+      const QString name = shortName ? flatCallName(match.captured(1)) : match.captured(1);
+      hits.append(Hit{int(match.capturedStart()), name});
+    }
+  };
+  // `tools.<namespace>.<tool>(…)`: one of the session's tools. `await` is
+  // optional, as the calls inside a Promise.all have none.
+  static const QRegularExpression toolRe(QStringLiteral(
+      "\\btools\\.([A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*)\\s*\\("));
+  addHits(toolRe.globalMatch(code), true);
+  // Code Mode's own helpers: `search({ query })` reads the tool catalog and
+  // `llm(…)` calls a model.
+  static const QRegularExpression helperRe(QStringLiteral("(?<![\\w$.])(search|llm)\\s*\\("));
+  addHits(helperRe.globalMatch(code), false);
+  std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) { return a.at < b.at; });
+  QVector<FlatCallLine> out;
+  for (const Hit &hit : hits) {
+    FlatCallLine line;
+    line.name = hit.name;
+    line.arg = firstLiteralArg(code, code.indexOf(QLatin1Char('('), hit.at) + 1);
+    out.append(line);
+  }
+  return out;
+}
+
+// Collapse consecutive identical calls (same tool and argument) the way
+// opencode flattens Code Mode loops, counting repeats for the ×N badge.
+struct FlatRow
+{
+  QString name;
+  QString arg;
+  int count = 1;
+  bool operator==(const FlatRow &other) const
+  {
+    return name == other.name && arg == other.arg && count == other.count;
+  }
+};
+
+QVector<FlatRow> collapseFlatCalls(const QVector<FlatCallLine> &calls)
+{
+  QVector<FlatRow> out;
+  for (const FlatCallLine &call : calls) {
+    if (!out.isEmpty() && out.last().name == call.name && out.last().arg == call.arg) {
+      ++out.last().count;
+      continue;
+    }
+    out.append(FlatRow{call.name, call.arg, 1});
+  }
+  return out;
+}
+
+// 22pt squircle icon tile glyph per tool kind, as opencode's timeline icon
+// tiles: the terminal mark for shells and Code Mode executes.
+QString toolTileIcon(const QString &name)
+{
+  if (isShellToolName(name) || name == QStringLiteral("execute")) return QStringLiteral("terminal");
+  if (name.startsWith(QStringLiteral("preview_"))) return QStringLiteral("globe");
+  if (name.startsWith(QStringLiteral("app_"))) return QStringLiteral("monitor");
+  if (isEditToolName(name)) return QStringLiteral("edit");
+  if (name == QStringLiteral("task")) return QStringLiteral("bot");
+  if (name == QStringLiteral("todo_write") || name == QStringLiteral("todowrite")
+      || name == QStringLiteral("todo") || name == QStringLiteral("plan")
+      || name == QStringLiteral("background_process"))
+    return QStringLiteral("plan");
+  if (name == QStringLiteral("AskUserQuestion") || name == QStringLiteral("question"))
+    return QStringLiteral("ask");
+  if (name == QStringLiteral("skill")) return QStringLiteral("bolt");
+  if (isReadFileTool(name)) return QStringLiteral("eye");
+  if (isSearchTool(name))
+    return name.startsWith(QStringLiteral("web")) ? QStringLiteral("globe")
+                                                  : QStringLiteral("search");
+  return QStringLiteral("wrench");
+}
+
+// How a nested call is named on its line: Code Mode's catalog search and
+// model call, else the tool's own row title, else its short name.
+QString flatCallTitle(const QString &name)
+{
+  if (name == QStringLiteral("search")) return QStringLiteral("Search tools");
+  if (name == QStringLiteral("llm")) return QStringLiteral("Model");
+  const QString title = toolRowTitle(name);
+  return title == name ? name : title;
+}
+
+// What a Code Mode script mostly did, in opencode's order of precedence: an
+// edit outranks a command, which outranks every other kind of work.
+enum class ExecuteKind { Terminal, Edit, Task, Todo, Read, Search, Web, Script };
+
+bool isTerminalCall(const QString &name)
+{
+  static const QSet<QString> names{QStringLiteral("background_process"),
+                                   QStringLiteral("bash"),            QStringLiteral("shell"),
+                                   QStringLiteral("run_command"),     QStringLiteral("terminal"),
+                                   QStringLiteral("execute_command"), QStringLiteral("command"),
+                                   QStringLiteral("exec")};
+  return names.contains(name) || name.endsWith(QStringLiteral("_process"))
+      || name.startsWith(QStringLiteral("process_"));
+}
+
+ExecuteKind executeKind(const QVector<FlatRow> &rows)
+{
+  QSet<int> kinds;
+  for (const FlatRow &row : rows) {
+    const QString &name = row.name;
+    if (isEditToolName(name)) kinds.insert(int(ExecuteKind::Edit));
+    else if (isTerminalCall(name)) kinds.insert(int(ExecuteKind::Terminal));
+    else if (name == QStringLiteral("task") || name == QStringLiteral("subagent")
+             || name == QStringLiteral("spawn_agent"))
+      kinds.insert(int(ExecuteKind::Task));
+    else if (name.contains(QStringLiteral("todo"))) kinds.insert(int(ExecuteKind::Todo));
+    else if (isReadFileTool(name)) kinds.insert(int(ExecuteKind::Read));
+    else if (name.startsWith(QStringLiteral("web"))) kinds.insert(int(ExecuteKind::Web));
+    else if (isSearchTool(name) || name == QStringLiteral("search")
+             || name == QStringLiteral("list") || name == QStringLiteral("list_files")
+             || name == QStringLiteral("ls"))
+      kinds.insert(int(ExecuteKind::Search));
+  }
+  static const ExecuteKind order[] = {ExecuteKind::Edit,     ExecuteKind::Terminal, ExecuteKind::Task,
+                                      ExecuteKind::Todo,    ExecuteKind::Read,     ExecuteKind::Search,
+                                      ExecuteKind::Web};
+  for (ExecuteKind kind : order) {
+    if (kinds.contains(int(kind))) return kind;
+  }
+  return ExecuteKind::Script;
+}
+
+QString executeKindTitle(ExecuteKind kind)
+{
+  switch (kind) {
+    case ExecuteKind::Terminal: return QStringLiteral("Terminal");
+    case ExecuteKind::Edit: return QStringLiteral("Edit");
+    case ExecuteKind::Task: return QStringLiteral("Task");
+    case ExecuteKind::Todo: return QStringLiteral("Todo");
+    case ExecuteKind::Read: return QStringLiteral("Read");
+    case ExecuteKind::Search: return QStringLiteral("Search");
+    case ExecuteKind::Web: return QStringLiteral("Web");
+    case ExecuteKind::Script: return QStringLiteral("Script");
+  }
+  return QStringLiteral("Script");
+}
+
+QString executeKindIcon(ExecuteKind kind)
+{
+  switch (kind) {
+    case ExecuteKind::Terminal: return QStringLiteral("terminal");
+    case ExecuteKind::Edit: return QStringLiteral("edit");
+    case ExecuteKind::Task: return QStringLiteral("bot");
+    case ExecuteKind::Todo: return QStringLiteral("plan");
+    case ExecuteKind::Read: return QStringLiteral("eye");
+    case ExecuteKind::Search: return QStringLiteral("search");
+    case ExecuteKind::Web: return QStringLiteral("globe");
+    case ExecuteKind::Script: return QStringLiteral("bolt");
+  }
+  return QStringLiteral("bolt");
+}
+
+// A Code Mode script that returned an error object: a nested call failed.
+bool executeReportedError(const QString &output)
+{
+  return output.trimmed().startsWith(QStringLiteral("{\"error\""));
+}
+
+QColor mixColor(const QColor &from, const QColor &to, qreal t)
+{
+  if (t <= 0.0 || from == to) return from;
+  return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * t,
+                          from.greenF() + (to.greenF() - from.greenF()) * t,
+                          from.blueF() + (to.blueF() - from.blueF()) * t);
+}
+
+// opencode's arrival lift (`knobs::glow`): a landed row lights within 70 ms,
+// then decays in two half-lives and fades out between 0.7 s and 0.9 s.
+qreal arrivalGlow(int ms)
+{
+  const qreal t = ms / 1000.0;
+  const qreal rise = 0.07, fadeAt = 0.7, end = 0.9;
+  qreal g;
+  if (t < rise) {
+    const qreal remaining = 1.0 - qMax<qreal>(0.0, t) / rise;
+    g = 1.0 - remaining * remaining * remaining;
+  } else {
+    const qreal d = t - rise;
+    g = 0.78 * std::pow(0.5, d / 0.11) + 0.22 * std::pow(0.5, d / 0.2);
+  }
+  const qreal out = qBound<qreal>(0.0, (t - fadeAt) / (end - fadeAt), 1.0);
+  return g * (1.0 - out * out * (3.0 - 2.0 * out));
+}
+
+// ---- opencode's rhythm ----
+// How far inside its box a row keeps what it shows: a thought's 16pt line
+// sits 6pt inside its 28pt trigger, a tool's 22pt tile 3pt, a note's text 3pt.
+int rowEdgeInset(const QString &kind)
+{
+  if (kind == QStringLiteral("tile")) return 3;
+  if (kind == QStringLiteral("line")) return 6;
+  if (kind == QStringLiteral("prose")) return 3;
+  return 0;
+}
+
+// The room a row keeps over itself so opencode's 20pt (or, round a notice,
+// its 32pt) falls between what the reader sees on either side.
+int rowRoomOver(const QString &previous, const QString &kind)
+{
+  if (previous.isEmpty()) return 0;
+  const bool notice = kind == QStringLiteral("notice") || previous == QStringLiteral("notice");
+  return qMax(0, (notice ? 32 : 20) - rowEdgeInset(previous) - rowEdgeInset(kind));
+}
+
 QString toolSubtitleFor(const ToolCall &call)
 {
   if (isShellToolName(call.name)) {
@@ -448,6 +791,12 @@ QString toolRowTitle(const QString &name)
       || name == QStringLiteral("write_to_file")) return QStringLiteral("Write");
   if (name == QStringLiteral("patch") || name == QStringLiteral("apply_patch")) return QStringLiteral("Patch");
   if (name == QStringLiteral("task")) return QStringLiteral("Task");
+  if (name == QStringLiteral("todo_write") || name == QStringLiteral("todowrite")
+      || name == QStringLiteral("todo")) return QStringLiteral("Todo");
+  if (name == QStringLiteral("AskUserQuestion") || name == QStringLiteral("question"))
+    return QStringLiteral("Question");
+  if (name == QStringLiteral("skill")) return QStringLiteral("Skill");
+  if (name == QStringLiteral("background_process")) return QStringLiteral("Background");
   if (name == QStringLiteral("webfetch") || name == QStringLiteral("web_fetch")) return QStringLiteral("Webfetch");
   if (name == QStringLiteral("web_search") || name == QStringLiteral("websearch")) return QStringLiteral("Web Search");
   return name.isEmpty() ? QStringLiteral("Tool") : name;
@@ -594,6 +943,21 @@ public:
     connect(&shimmerClock(), &ShimmerClock::tick, this, [this] {
       if (shimmer_) update();
     });
+    arrivalTimer_.setInterval(33);
+    connect(&arrivalTimer_, &QTimer::timeout, this, [this] {
+      if (arrivalElapsed_.elapsed() >= kArrivalMs) arrivalTimer_.stop();
+      update();
+    });
+  }
+
+  // opencode's arrival lift: a row that just landed lights at once, then
+  // decays back to its resting ink over 0.9 s.
+  void playArrival()
+  {
+    if (!uiAnimationsEnabled() || !isVisible()) return;
+    arrivalElapsed_.restart();
+    arrivalTimer_.start();
+    update();
   }
 
   std::function<void()> onClick;
@@ -643,6 +1007,12 @@ public:
 protected:
   virtual void paintHead(QPainter &p) = 0;
 
+  // 0..1: how far the row's ink is lifted while its arrival glow runs.
+  qreal arrivalLift() const
+  {
+    return arrivalTimer_.isActive() ? arrivalGlow(arrivalElapsed_.elapsed()) : 0.0;
+  }
+
   bool event(QEvent *e) override
   {
     if (e->type() == QEvent::HoverEnter || e->type() == QEvent::HoverMove) {
@@ -667,13 +1037,16 @@ protected:
         p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05 * hoverT_));
     }
     paintHead(p);
-    const bool showChevron = chevronVisible_ && (!chevronHoverOnly_ || open_ || hovered_ || underMouse());
-    if (showChevron) {
-      const QColor color = theme().textMuted;
+    // opencode's arrow: always laid out, fading in with the hover group (or
+    // held lit while open), so the words never shift as it appears.
+    const qreal chevronAlpha = !chevronVisible_ ? 0.0
+        : (chevronHoverOnly_ ? qMax(hoverT_, open_ ? 1.0 : 0.0) : 1.0);
+    if (chevronAlpha > 0.01) {
       p.save();
+      p.setOpacity(chevronAlpha);
       p.translate(width() - 10.0, height() / 2.0);
       p.rotate(chevAngle_);
-      paintIcon(p, QStringLiteral("chevron-right"), QRectF(-6, -6, 12, 12), color, 1.9);
+      paintIcon(p, QStringLiteral("chevron-right"), QRectF(-6, -6, 12, 12), theme().textMuted, 1.9);
       p.restore();
     }
   }
@@ -727,6 +1100,7 @@ protected:
   void hideEvent(QHideEvent *event) override
   {
     chevTimer_.stop();
+    arrivalTimer_.stop();
     hoverTransition_.snap(0.0);
     hovered_ = false;
     shimmerClock().setActive(this, false);
@@ -745,6 +1119,9 @@ protected:
   qreal chevTo_ = 0.0;
   QTimer chevTimer_;
   QElapsedTimer chevElapsed_;
+  QTimer arrivalTimer_;
+  QElapsedTimer arrivalElapsed_;
+  static constexpr int kArrivalMs = 900;
 };
 
 // ---------------------------------------------------------------- CopyChip
@@ -1724,39 +2101,71 @@ private:
   CopyChip *outCopy_ = nullptr;
 };
 
+namespace {
+
+// opencode's `×N` repeat badge: a borderless 20pt whisper-tint chip in the
+// small mono face, for calls a Code Mode loop collapsed into one row.
+qreal repeatBadgeWidth(const QString &label)
+{
+  return QFontMetricsF(codeFont(11)).horizontalAdvance(label) + 10.0;
+}
+
+void paintRepeatBadge(QWidget *owner, QPainter &p, const QString &label, const QRectF &chip)
+{
+  if (!backdrop::surface(owner, p, chip, 4, backdrop::Level::Control)) {
+    p.setPen(Qt::NoPen);
+    p.setBrush(theme().alpha(theme().textPrimary, theme().dark ? 0.058 : 0.065));
+    p.drawRoundedRect(chip, 4, 4);
+  }
+  p.setFont(codeFont(11));
+  p.setPen(theme().textSecondary);
+  p.drawText(chip, Qt::AlignCenter, label);
+}
+
+} // namespace
+
 // ---------------------------------------------------------------- ToolRow
+// Tool trigger line, as opencode draws one: a 22pt squircle icon tile (the
+// terminal mark for shells and Code Mode executes) with a monochrome corner
+// spinner pip while the call runs, a muted verb, a bright target and a
+// trailing status tag. A running title shimmers; no per-row timer.
 class ToolHead : public RowHead {
 public:
-  explicit ToolHead(QWidget *parent = nullptr) : RowHead(parent) {}
-  void setData(const QString &title, const QString &subtitle, const QString &tag, bool tagDanger,
-               bool failed, bool running, bool stopped, qint64 elapsedMs)
+  explicit ToolHead(QWidget *parent = nullptr) : RowHead(parent)
   {
+    setChevronHoverOnly(true);
+  }
+  void setData(const QString &tileIcon, const QString &title, const QString &subtitle,
+               bool subtitleMono, bool compact, const QString &tag, bool tagDanger, bool failed,
+               bool running, bool stopped, int repeats)
+  {
+    tileIcon_ = tileIcon;
     title_ = title;
     subtitle_ = subtitle;
+    subtitleMono_ = subtitleMono;
+    compact_ = compact;
     tag_ = tag;
     tagDanger_ = tagDanger;
     failed_ = failed;
     running_ = running;
     stopped_ = stopped;
-    elapsedMs_ = elapsedMs;
+    repeats_ = repeats;
     setShimmer(running);
     update();
-  }
-  void setRunningElapsed(qint64 elapsedMs)
-  {
-    if (elapsedMs_ == elapsedMs) return;
-    elapsedMs_ = elapsedMs;
-    if (running_) update();
   }
 
 protected:
   void paintHead(QPainter &p) override
   {
     const Theme &t = theme();
-    const QFont titleFont = uiFont(13, QFont::Medium);
-    const QFont subFont = uiFont(13);
+    // opencode's compact tools (shell, execute) set a medium title 6 pt from
+    // their words; every other row uses the regular weight 8 pt away.
+    const QFont titleFont = compact_ ? uiFont(13, QFont::Medium) : uiFont(13);
+    const QFont subFont = subtitleMono_ ? codeFont(12) : uiFont(13);
     const QFontMetricsF titleFm(titleFont);
     const QFontMetricsF subFm(subFont);
+    const qreal gap = compact_ ? 6.0 : 8.0;
+    const qreal lift = arrivalLift();
     int right = width() - chevronReserve();
     if (!tag_.isEmpty()) {
       const QFont tagFont = uiFont(11, QFont::Medium);
@@ -1774,42 +2183,60 @@ protected:
       p.drawText(tagRect, Qt::AlignCenter, tag_);
       right -= tagW + 8;
     }
-    if (running_) {
-      const QFont timeFont = uiFont(11);
-      const QFontMetricsF timeFm(timeFont);
-      const QString elapsed = formatDurationShort(elapsedMs_);
-      const int timeW = int(std::ceil(timeFm.horizontalAdvance(elapsed))) + 2;
-      p.setFont(timeFont);
-      p.setPen(t.textMuted);
-      p.drawText(QRectF(right - timeW, 0, timeW, height()), Qt::AlignVCenter | Qt::AlignRight,
-                 elapsed);
-      right -= timeW + 8;
-    }
-    qreal left = 0;
+    const QString repeatLabel = repeats_ > 1 ? QStringLiteral("×%1").arg(repeats_) : QString();
+    const qreal badgeW = repeatLabel.isEmpty() ? 0.0 : repeatBadgeWidth(repeatLabel);
+
+    // opencode's 22pt icon tile: a whisper-tint squircle (radius 6.5) holding
+    // a 14pt glyph, its bottom-right corner notched clear around the status
+    // pip, which sits in the notch.
+    const QRectF tile(0, (height() - 22.0) / 2.0, 22.0, 22.0);
+    const QPointF pipCenter(tile.right() - 2.0, tile.bottom() - 2.0);
+    QPainterPath tilePath;
+    tilePath.addRoundedRect(tile, 6.5, 6.5);
     if (running_ || failed_ || stopped_) {
-      const QPointF center(6.0, height() / 2.0);
-      p.setPen(Qt::NoPen);
-      if (running_) {
-        const qreal phase = QDateTime::currentMSecsSinceEpoch() / 260.0;
-        const qreal pulse = 0.5 + 0.5 * std::sin(phase);
-        p.setBrush(t.alpha(t.violet, 0.18 + 0.22 * pulse));
-        p.drawEllipse(center, 5.4, 5.4);
-        p.setBrush(t.violet);
-        p.drawEllipse(center, 2.9 + 0.3 * pulse, 2.9 + 0.3 * pulse);
-      } else if (failed_) {
-        p.setBrush(t.danger);
-        p.drawEllipse(center, 3.4, 3.4);
-      } else {
-        p.setBrush(t.alpha(t.textMuted, 0.85));
-        p.drawRoundedRect(QRectF(center.x() - 3.2, center.y() - 3.2, 6.4, 6.4), 1.4, 1.4);
-      }
-      left = 15;
+      QPainterPath notch;
+      notch.addEllipse(pipCenter, 5.5, 5.5);
+      tilePath = tilePath.subtracted(notch);
     }
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(t.alpha(t.textPrimary, t.dark ? 0.075 : 0.06));
+    p.drawPath(tilePath);
+    QColor glyphInk = stopped_ ? t.textMuted : t.textSecondary;
+    if (running_) glyphInk = t.textPrimary;
+    paintIcon(p, tileIcon_, tile.adjusted(4, 4, -4, -4), glyphInk, 1.6);
+    // Corner pip: while running, a faint ring under a 120° arc turning once
+    // every 0.9 s (opencode's corner spinner); a danger dot when failed; a
+    // quiet square when the turn stopped before the call could finish.
+    if (running_) {
+      const QRectF pipRect(pipCenter.x() - 3.25, pipCenter.y() - 3.25, 6.5, 6.5);
+      QPen ring(t.alpha(t.textSecondary, 0.28), 1.5);
+      ring.setCapStyle(Qt::RoundCap);
+      p.setBrush(Qt::NoBrush);
+      p.setPen(ring);
+      p.drawEllipse(pipRect);
+      ring.setColor(t.textSecondary);
+      p.setPen(ring);
+      const qreal turn = (QDateTime::currentMSecsSinceEpoch() % 900) / 900.0;
+      p.drawArc(pipRect, int((90.0 - turn * 360.0) * 16.0), int(-120.0 * 16.0));
+    } else if (failed_) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(t.danger);
+      p.drawEllipse(pipCenter, 4.0, 4.0);
+    } else if (stopped_) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(t.textMuted);
+      p.drawRoundedRect(QRectF(pipCenter.x() - 2.5, pipCenter.y() - 2.5, 5.0, 5.0), 1.1, 1.1);
+    }
+
+    const qreal left = 22.0 + 8.0;
     const QString shownTitle = title_;
     const qreal titleW = titleFm.horizontalAdvance(shownTitle);
     const QRectF titleRect(left, 0, qMin<qreal>(titleW + 2, qMax<qreal>(0, right - left)), height());
     p.setFont(titleFont);
-    const QColor titleColor = failed_ ? t.danger : (stopped_ ? t.textMuted : t.textSecondary);
+    // A failure reads from its tag and pip: the words keep their usual ink,
+    // lit briefly as the row lands.
+    const QColor titleColor = mixColor(stopped_ ? t.textMuted : t.textSecondary, t.textPrimary, lift);
     if (shimmer_) {
       paintShimmer(p, titleRect, shownTitle, titleColor, t.textPrimary,
                    QDateTime::currentMSecsSinceEpoch());
@@ -1817,25 +2244,353 @@ protected:
       p.setPen(titleColor);
       p.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, shownTitle);
     }
-    const qreal subX = left + titleW + 8;
-    const qreal avail = right - 8 - subX;
+    const qreal subX = left + titleW + gap;
+    const qreal avail = right - subX - (badgeW > 0 ? badgeW + gap : 0);
     if (!subtitle_.isEmpty() && avail > 8) {
       const QString shownSub = subFm.elidedText(subtitle_, Qt::ElideRight, avail);
       p.setFont(subFont);
-      p.setPen(failed_ ? t.danger : (stopped_ ? t.textMuted : t.textPrimary));
+      p.setPen(mixColor(stopped_ ? t.textMuted : t.textPrimary, t.textPrimary, lift));
       p.drawText(QRectF(subX, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shownSub);
+    }
+    if (!repeatLabel.isEmpty()) {
+      paintRepeatBadge(this, p, repeatLabel,
+                       QRectF(right - badgeW, (height() - 20) / 2.0, badgeW, 20));
     }
   }
 
 private:
+  QString tileIcon_ = QStringLiteral("wrench");
   QString title_;
   QString subtitle_;
+  bool subtitleMono_ = false;
+  bool compact_ = false;
   QString tag_;
   bool tagDanger_ = false;
   bool failed_ = false;
   bool running_ = false;
   bool stopped_ = false;
-  qint64 elapsedMs_ = 0;
+  int repeats_ = 0;
+};
+
+// ---------------------------------------------------------------- ExecuteBody
+namespace {
+
+// opencode shows a script's latest calls and reveals the earlier ones 50 at a
+// time behind a "+N more" row.
+constexpr int kCallsShown = 10;
+constexpr int kCallsRevealed = 50;
+
+} // namespace
+
+// opencode's flat Code Mode `execute` block: flush-left nested call lines
+// (bright tool name, muted mono argument, ×N for repeated calls), a "+N more"
+// reveal, and an "Output · N lines" row that opens the script output.
+class ExecuteCallLine : public QWidget {
+public:
+  explicit ExecuteCallLine(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("executeCallLine"));
+    setFixedHeight(20);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  void setRow(const FlatRow &row)
+  {
+    const QString name = flatCallTitle(row.name);
+    if (name_ == name && arg_ == row.arg && repeats_ == row.count) return;
+    name_ = name;
+    arg_ = row.arg;
+    repeats_ = row.count;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QFont nameFont = uiFont(13);
+    const QFont argFont = codeFont(12);
+    // A call line reads like a group's label: its tool bright, its argument
+    // muted until the line is hovered.
+    p.setFont(nameFont);
+    p.setPen(t.textPrimary);
+    p.drawText(QRectF(0, 0, width(), height()), Qt::AlignVCenter | Qt::AlignLeft, name_);
+    qreal x = QFontMetricsF(nameFont).horizontalAdvance(name_) + 6.0;
+    if (repeats_ > 1) {
+      const QString label = QStringLiteral("×%1").arg(repeats_);
+      const QRectF chip(x, (height() - 20) / 2.0, repeatBadgeWidth(label), 20);
+      paintRepeatBadge(this, p, label, chip);
+      x += chip.width() + 6.0;
+    }
+    if (!arg_.isEmpty() && width() - x > 16) {
+      const qreal avail = width() - x;
+      p.setFont(argFont);
+      p.setPen(underMouse() ? t.textPrimary : t.textSecondary);
+      p.drawText(QRectF(x, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft,
+                 QFontMetricsF(argFont).elidedText(arg_, Qt::ElideRight, avail));
+    }
+  }
+
+private:
+  QString name_;
+  QString arg_;
+  int repeats_ = 1;
+};
+
+class ExecuteMoreRow : public QWidget {
+public:
+  explicit ExecuteMoreRow(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("executeMoreRow"));
+    setFixedHeight(20);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  std::function<void()> onClick;
+
+  void setHiddenCount(int hidden)
+  {
+    if (hidden_ == hidden) return;
+    hidden_ = hidden;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setFont(codeFont(12));
+    p.setPen(underMouse() ? theme().textPrimary : theme().textMuted);
+    p.drawText(QRectF(0, 0, width(), height()), Qt::AlignVCenter | Qt::AlignLeft,
+               QStringLiteral("+%1 more").arg(hidden_));
+  }
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onClick) {
+      onClick();
+      event->accept();
+      return;
+    }
+    QWidget::mousePressEvent(event);
+  }
+
+private:
+  int hidden_ = 0;
+};
+
+class ExecuteOutputRow : public QWidget {
+public:
+  explicit ExecuteOutputRow(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("executeOutputRow"));
+    setFixedHeight(20);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    repaintOnThemeChange(this);
+  }
+
+  std::function<void()> onClick;
+
+  void setState(int lines, bool open)
+  {
+    lines_ = lines;
+    open_ = open;
+    setProperty("outputOpen", open_);
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    const Theme &t = theme();
+    const QFont titleFont = uiFont(13);
+    const qreal titleW = QFontMetricsF(titleFont).horizontalAdvance(QStringLiteral("Output"));
+    const bool lit = underMouse();
+    p.setFont(titleFont);
+    p.setPen(lit ? t.textPrimary : t.textSecondary);
+    p.drawText(QRectF(0, 0, width(), height()), Qt::AlignVCenter | Qt::AlignLeft,
+               QStringLiteral("Output"));
+    p.setFont(codeFont(12));
+    p.setPen(lit ? t.textPrimary : t.textSecondary);
+    p.drawText(QRectF(titleW + 6.0, 0, width() - titleW - 6.0, height()),
+               Qt::AlignVCenter | Qt::AlignLeft,
+               QStringLiteral("%1 %2").arg(lines_).arg(lines_ == 1 ? QStringLiteral("line")
+                                                                 : QStringLiteral("lines")));
+  }
+  void mousePressEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && onClick) {
+      onClick();
+      event->accept();
+      return;
+    }
+    QWidget::mousePressEvent(event);
+  }
+
+private:
+  int lines_ = 0;
+  bool open_ = false;
+};
+
+class ExecuteBody : public QWidget {
+public:
+  explicit ExecuteBody(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("executeBody"));
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    layout_ = new QVBoxLayout(this);
+    layout_->setContentsMargins(0, 2, 0, 0);
+    layout_->setSpacing(6);
+    repaintOnThemeChange(this);
+  }
+
+  void setLines(const QVector<FlatRow> &rows)
+  {
+    if (rows == rows_) return;
+    rows_ = rows;
+    relayout();
+  }
+
+  // While the call runs the streamed chunks are the live text (seeded once
+  // from the call's own output); once it finishes the stored output wins.
+  void setOutput(const QString &output, bool running)
+  {
+    running_ = running;
+    if (running && hasStream_) return;
+    hasStream_ = false;
+    if (output == output_) return;
+    output_ = output;
+    syncOutput();
+  }
+
+  void appendChunk(const QString &chunk)
+  {
+    if (!running_ || chunk.isEmpty()) return;
+    hasStream_ = true;
+    output_ += chunk;
+    syncOutput();
+  }
+
+private:
+  static int countLines(const QString &text)
+  {
+    int lines = 0;
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+      if (!line.trimmed().isEmpty()) ++lines;
+    }
+    return lines;
+  }
+
+  void syncOutput()
+  {
+    const int lines = countLines(output_);
+    if (lines > 0 && lines == outputLines_ && outputView_) {
+      // Same shape: only the text moved on.
+      if (outputHost_->isVisible()) outputView_->setContent(output_, false);
+      return;
+    }
+    relayout();
+  }
+
+  // Rebuilds the column in order without remaking the call lines that stay,
+  // so a streaming script never flickers.
+  void relayout()
+  {
+    outputLines_ = countLines(output_);
+    while (QLayoutItem *item = layout_->takeAt(0)) delete item;
+    const int limit = kCallsShown + morePresses_ * kCallsRevealed;
+    const int hidden = qMax(0, int(rows_.size()) - limit);
+    const int shown = int(rows_.size()) - hidden;
+    if (hidden > 0) {
+      if (!moreRow_) {
+        moreRow_ = new ExecuteMoreRow(this);
+        moreRow_->onClick = [this] {
+          holdThreadScroll(this);
+          ++morePresses_;
+          relayout();
+        };
+      }
+      moreRow_->setHiddenCount(hidden);
+      layout_->addWidget(moreRow_);
+      moreRow_->show();
+    } else if (moreRow_) {
+      moreRow_->hide();
+      moreRow_->deleteLater();
+      moreRow_ = nullptr;
+    }
+    while (callLines_.size() > shown) {
+      QWidget *stale = callLines_.takeLast();
+      stale->hide();
+      stale->deleteLater();
+    }
+    for (int i = 0; i < shown; ++i) {
+      if (i >= callLines_.size()) callLines_.append(new ExecuteCallLine(this));
+      callLines_[i]->setRow(rows_.at(hidden + i));
+      callLines_[i]->show();
+      layout_->addWidget(callLines_[i]);
+    }
+    if (outputLines_ > 0) {
+      if (!outputRow_) {
+        outputRow_ = new ExecuteOutputRow(this);
+        outputRow_->onClick = [this] {
+          holdThreadScroll(this);
+          outputOpen_ = !outputOpen_;
+          relayout();
+        };
+      }
+      outputRow_->setState(outputLines_, outputOpen_);
+      layout_->addWidget(outputRow_);
+      outputRow_->show();
+      if (!outputHost_) {
+        outputHost_ = new QWidget(this);
+        auto *hostLayout = new QVBoxLayout(outputHost_);
+        hostLayout->setContentsMargins(0, 4, 0, 0);
+        hostLayout->setSpacing(0);
+        outputView_ = new CodeBodyView(outputHost_);
+        hostLayout->addWidget(outputView_);
+      }
+      outputView_->setContent(output_, false);
+      // What an output row opens mounts directly, with no reveal transition.
+      if (outputOpen_) {
+        layout_->addWidget(outputHost_);
+        outputHost_->show();
+      } else {
+        outputHost_->hide();
+      }
+    } else if (outputRow_) {
+      outputRow_->hide();
+      outputRow_->deleteLater();
+      outputRow_ = nullptr;
+      outputHost_->hide();
+      outputHost_->deleteLater();
+      outputHost_ = nullptr;
+      outputView_ = nullptr;
+    }
+    updateGeometry();
+  }
+
+  QVBoxLayout *layout_ = nullptr;
+  QVector<FlatRow> rows_;
+  QVector<ExecuteCallLine *> callLines_;
+  ExecuteMoreRow *moreRow_ = nullptr;
+  ExecuteOutputRow *outputRow_ = nullptr;
+  QWidget *outputHost_ = nullptr;
+  CodeBodyView *outputView_ = nullptr;
+  QString output_;
+  bool running_ = false;
+  bool hasStream_ = false;
+  bool outputOpen_ = false;
+  int outputLines_ = 0;
+  int morePresses_ = 0;
 };
 
 class ThinkingPanel::ToolRow : public QWidget {
@@ -1846,6 +2601,7 @@ public:
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    setProperty("spacingKind", QStringLiteral("tile"));
     head_ = new ToolHead(this);
     head_->onClick = [this] {
       const QString subId = calls_.isEmpty() ? QString()
@@ -1854,6 +2610,7 @@ public:
         onOpenSubagent(subId);
         return;
       }
+      if (lockedOpen()) return; // a script with several calls stays open, as opencode keeps it
       toggle();
     };
     head_->onDoubleClick = [this] {
@@ -1862,6 +2619,8 @@ public:
         if (!path.isEmpty()) onOpenFile(path);
       }
     };
+    // The panel reaches the head through this property for arrival motion.
+    setProperty("rowHead", QVariant::fromValue<QWidget *>(head_));
     layout->addWidget(head_);
     thumb_ = new QLabel(this);
     thumb_->setObjectName(QStringLiteral("toolScreenshotThumb"));
@@ -1922,14 +2681,6 @@ public:
     bodyWidget_ = nullptr;
     bodyHost_->hide();
     layout->addWidget(bodyHost_);
-    elapsedTimer_ = new QTimer(this);
-    elapsedTimer_->setInterval(500);
-    connect(elapsedTimer_, &QTimer::timeout, this, [this] {
-      if (!running_ || !isVisible()) return;
-      if (elapsedStartedMs_ <= 0) return;
-      elapsedMs_ = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - elapsedStartedMs_);
-      if (head_) head_->setRunningElapsed(elapsedMs_);
-    });
     repaintOnThemeChange(this);
   }
 
@@ -1954,6 +2705,8 @@ public:
     BodyMode desired = BodyMode::Code;
     if (isShellToolName(calls.first().name)) {
       desired = BodyMode::Shell;
+    } else if (calls.first().name == QStringLiteral("execute")) {
+      desired = BodyMode::Execute;
     } else if (calls.size() == 1) {
       QVector<DiffDisplayLine> tmp;
       bool truncated = false;
@@ -1970,16 +2723,30 @@ public:
         bodyWidget_ = new ShellCard(bodyHost_);
       } else if (bodyMode_ == BodyMode::Diff) {
         bodyWidget_ = new DiffBodyView(bodyHost_);
+      } else if (bodyMode_ == BodyMode::Execute) {
+        bodyWidget_ = new ExecuteBody(bodyHost_);
       } else {
         bodyWidget_ = new CodeBodyView(bodyHost_);
       }
-      if (auto *bodyLayout = qobject_cast<QVBoxLayout *>(bodyHost_->layout()))
+      // opencode's body insets: a shell's console, a script's calls and a
+      // file's diff run full width; other results sit on a 12pt rail.
+      if (auto *bodyLayout = qobject_cast<QVBoxLayout *>(bodyHost_->layout())) {
+        if (bodyMode_ == BodyMode::Shell || bodyMode_ == BodyMode::Diff)
+          bodyLayout->setContentsMargins(0, 4, 0, 0);
+        else if (bodyMode_ == BodyMode::Execute) bodyLayout->setContentsMargins(0, 2, 0, 0);
+        else bodyLayout->setContentsMargins(12, 4, 0, 0);
         bodyLayout->addWidget(bodyWidget_);
+      }
     }
     setProperty("toolCallId", calls.first().id);
     calls_ = calls;
     turnEnded_ = turnEnded;
     compact_ = compact;
+    if (bodyMode_ == BodyMode::Execute)
+      decodedRows_ = collapseFlatCalls(decodeExecuteCalls(calls.first()));
+    // A script that made one call reads as that call's own row and starts
+    // shut; one that made several opens on its calls.
+    if (bodyMode_ == BodyMode::Execute && decodedRows_.size() <= 1) defaultOpen = false;
     if (!initialized_) {
       initialized_ = true;
       defaultOpen_ = defaultOpen;
@@ -2006,28 +2773,22 @@ public:
 
   void appendOutput(const QString &chunk)
   {
-    if (!isShell_ || turnEnded_) return;
-    if (auto *card = static_cast<ShellCard *>(bodyWidget_)) card->appendOutput(chunk);
+    if (turnEnded_) return;
+    if (isShell_) {
+      if (auto *card = static_cast<ShellCard *>(bodyWidget_)) card->appendOutput(chunk);
+    } else if (bodyMode_ == BodyMode::Execute) {
+      if (auto *body = static_cast<ExecuteBody *>(bodyWidget_)) body->appendChunk(chunk);
+    }
   }
 
 protected:
-  void showEvent(QShowEvent *event) override
-  {
-    QWidget::showEvent(event);
-    if (running_ && elapsedTimer_ && !elapsedTimer_->isActive()) elapsedTimer_->start();
-  }
-  void hideEvent(QHideEvent *event) override
-  {
-    if (elapsedTimer_) elapsedTimer_->stop();
-    QWidget::hideEvent(event);
-  }
   void resizeEvent(QResizeEvent *event) override
   {
     QWidget::resizeEvent(event);
   }
 
 private:
-  enum class BodyMode { None, Shell, Diff, Code };
+  enum class BodyMode { None, Shell, Diff, Execute, Code };
 
   void setExpanded(bool expanded, bool animated = true)
   {
@@ -2070,51 +2831,80 @@ private:
     if (calls_.isEmpty()) return;
     const ToolCall &first = calls_.first();
     const bool stoppedByEnd = turnEnded_ && first.status == QStringLiteral("running");
-    const bool failed = !stoppedByEnd && toolCallFailed(first);
-    const bool running = first.status == QStringLiteral("running") && !turnEnded_;
+    const bool execute = bodyMode_ == BodyMode::Execute;
+    // A script's result is JSON: only a failure status or a returned error
+    // object means it failed, never the word "error" inside what it returned.
+    bool failed = !stoppedByEnd && toolCallFailed(first);
+    if (execute) {
+      failed = !stoppedByEnd && (first.status == QStringLiteral("failed")
+                                 || executeReportedError(first.output));
+    }
+    const bool running = isRunning();
     QString subtitle;
+    bool subtitleMono = false;
+    int repeats = 1;
+    // What a script did names its row: a terminal run, an edit, a search.
+    const ExecuteKind kind = executeKind(decodedRows_);
+    const QString title = execute ? executeKindTitle(kind) : toolRowTitle(first.name);
+    const QString tile = execute ? executeKindIcon(kind) : toolTileIcon(first.name);
     if (isShell_) {
       subtitle = expanded_ ? QString() : toolSubtitleFor(first);
-    } else if (calls_.size() > 1) {
-      QStringList names;
+      subtitleMono = !subtitle.isEmpty();
+    } else if (execute && decodedRows_.size() == 1) {
+      // One call: the row is that call, its argument in the command's face,
+      // counted when a loop made it several times over.
+      subtitle = decodedRows_.first().arg;
+      subtitleMono = !subtitle.isEmpty();
+      repeats = decodedRows_.first().count;
+    } else if (execute && decodedRows_.isEmpty()) {
+      // Plain JavaScript: its first line stands in for a command.
+      subtitle = firstCodeLine(first.input.value(QStringLiteral("code")).toString());
+      subtitleMono = !subtitle.isEmpty();
+    } else if (!execute && calls_.size() > 1) {
+      bool identical = true;
       for (const ToolCall &call : calls_) {
-        const QString path = diffPathOfCall(call);
-        if (!path.isEmpty()) names << path;
+        if (call.name != calls_.first().name
+            || toolSubtitleFor(call) != toolSubtitleFor(calls_.first())) {
+          identical = false;
+          break;
+        }
       }
-      subtitle = names.join(QStringLiteral(", "));
-    } else {
+      if (identical) {
+        subtitle = toolSubtitleFor(first);
+        repeats = calls_.size();
+      } else {
+        QStringList names;
+        for (const ToolCall &call : calls_) {
+          const QString path = diffPathOfCall(call);
+          if (!path.isEmpty()) names << path;
+        }
+        subtitle = names.join(QStringLiteral(", "));
+      }
+    } else if (!execute) {
       subtitle = toolSubtitleFor(first);
     }
     bool tagDanger = false;
-    const QString tag = toolRowTag(first, turnEnded_, &tagDanger);
+    QString tag = toolRowTag(first, turnEnded_, &tagDanger);
     const bool stopped = tag == QStringLiteral("Stopped");
-    if (running && !running_) {
-      elapsedStartedMs_ = first.startedAt > 0 ? first.startedAt
-                                              : QDateTime::currentMSecsSinceEpoch();
-      elapsedMs_ = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - elapsedStartedMs_);
-    } else if (!running && running_) {
-      elapsedStartedMs_ = 0;
+    if (failed && tag.isEmpty()) {
+      tag = QStringLiteral("Failed");
+      tagDanger = true;
     }
     running_ = running;
-    if (elapsedTimer_) {
-      if (running_ && isVisible()) {
-        if (!elapsedTimer_->isActive()) elapsedTimer_->start();
-      } else {
-        elapsedTimer_->stop();
-      }
-    }
-    setProperty("toolTitle", toolRowTitle(first.name));
+    setProperty("toolTitle", title);
     setProperty("toolSubtitle", subtitle);
+    setProperty("toolTile", tile);
+    setProperty("toolRepeats", repeats);
+    setProperty("toolLockedOpen", lockedOpen());
     setProperty("toolTag", tag);
     setProperty("toolFailed", failed);
     setProperty("toolRunning", running);
     setProperty("toolStopped", stopped);
-    setProperty("toolElapsedMs", elapsedMs_);
-    head_->setData(toolRowTitle(first.name), subtitle, tag, tagDanger, failed, running, stopped,
-                   elapsedMs_);
+    head_->setData(tile, title, subtitle, subtitleMono, isShell_ || execute, tag, tagDanger, failed,
+                   running, stopped, repeats);
     refreshThumb(first);
     refreshFileCard(first);
-    head_->setChevronVisible(hasBody_);
+    head_->setChevronVisible(hasBody_ && !lockedOpen());
     head_->setOpen(expanded_);
   }
 
@@ -2199,6 +2989,17 @@ private:
     if (bodyMode_ == BodyMode::Shell) {
       if (auto *card = static_cast<ShellCard *>(bodyWidget_)) card->setCall(calls_.first(), turnEnded_);
       hasBody = true;
+    } else if (bodyMode_ == BodyMode::Execute) {
+      decodedRows_ = collapseFlatCalls(decodeExecuteCalls(calls_.first()));
+      const QString out = stripExitTrailer(calls_.first().output).trimmed();
+      const bool single = decodedRows_.size() == 1;
+      if (auto *body = static_cast<ExecuteBody *>(bodyWidget_)) {
+        // A single call is already the row itself; only a script with several
+        // lists them beneath it.
+        body->setLines(single ? QVector<FlatRow>() : decodedRows_);
+        body->setOutput(out, isRunning());
+      }
+      hasBody = single ? !out.isEmpty() : (!decodedRows_.isEmpty() || !out.isEmpty());
     } else if (bodyMode_ == BodyMode::Diff) {
       QVector<DiffDisplayLine> lines;
       bool truncated = false;
@@ -2227,7 +3028,19 @@ private:
     setProperty("hasDiffBody", bodyMode_ == BodyMode::Diff && hasBody_);
     if (!hasBody_ && expanded_) setExpanded(false, false);
     if (bodyHost_) bodyHost_->setVisible(expanded_ && hasBody_);
-    if (head_) head_->setChevronVisible(hasBody_);
+    if (head_) head_->setChevronVisible(hasBody_ && !lockedOpen());
+  }
+
+  bool isRunning() const
+  {
+    return !calls_.isEmpty() && calls_.first().status == QStringLiteral("running") && !turnEnded_;
+  }
+
+  // A script with several calls opens on them and stays open, as opencode's
+  // flat execute block does; under compact detail the reader folds it.
+  bool lockedOpen() const
+  {
+    return bodyMode_ == BodyMode::Execute && defaultOpen_ && decodedRows_.size() != 1;
   }
 
   ToolHead *head_ = nullptr;
@@ -2243,9 +3056,7 @@ private:
   QWidget *bodyHost_ = nullptr;
   QWidget *bodyWidget_ = nullptr;
   QVector<ToolCall> calls_;
-  QTimer *elapsedTimer_ = nullptr;
-  qint64 elapsedStartedMs_ = 0;
-  qint64 elapsedMs_ = 0;
+  QVector<FlatRow> decodedRows_;
   bool turnEnded_ = false;
   bool compact_ = false;
   bool isShell_ = false;
@@ -2358,11 +3169,14 @@ public:
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    setProperty("spacingKind", QStringLiteral("line"));
     head_ = new ThoughtHead(this);
     head_->onClick = [this] {
       holdThreadScroll(this);
       setExpanded(!expanded_, true);
     };
+    // The panel reaches the head through this property for arrival motion.
+    setProperty("rowHead", QVariant::fromValue<QWidget *>(head_));
     layout->addWidget(head_);
     body_ = new DashRailBody(this);
     auto *bodyLayout = new QHBoxLayout(body_);
@@ -2535,10 +3349,10 @@ public:
   explicit NoteStep(QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setProperty("spacingKind", QStringLiteral("prose"));
     auto *layout = new QVBoxLayout(this);
-    // 4px outer margin plus the panel's 16px row gap gives the 20px
-    // text/activity separation from the layout rules.
-    layout->setContentsMargins(0, 4, 0, 4);
+    // The text sits 3px inside its box, as a line sits inside its trigger.
+    layout->setContentsMargins(0, 3, 0, 3);
     layout->setSpacing(0);
     view_ = new MarkdownStepView(false, 7, this);
     layout->addWidget(view_);
@@ -2556,7 +3370,10 @@ public:
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(10, 8, 10, 8);
+    setProperty("spacingKind", QStringLiteral("notice"));
+    // The card's edge is what the reader sees; the rhythm keeps it 32pt from
+    // the agent's activity.
+    layout->setContentsMargins(10, 0, 10, 0);
     layout->setSpacing(8);
     label_ = new QLabel(this);
     label_->setTextFormat(Qt::RichText);
@@ -2820,7 +3637,9 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   stepsHost_ = new QWidget(this);
   stepsLayout_ = new QVBoxLayout(stepsHost_);
   stepsLayout_->setContentsMargins(0, 0, 0, 0);
-  stepsLayout_->setSpacing(16);
+  // No shared gap: each row keeps its own room over itself (in reconcile),
+  // so opencode's 20pt falls between what the reader sees on either side.
+  stepsLayout_->setSpacing(0);
   layout->addWidget(stepsHost_);
 }
 
@@ -3063,9 +3882,11 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
         };
         toolNodes_.insert(item.key, row);
       }
-      // Shell rows stay collapsed by default; edit rows still open in
-      // detailed mode (compact groups start collapsed).
-      const bool defaultOpen = !compact && isEditToolName(item.calls.first().name);
+      // Shell rows stay collapsed by default; edit rows and flat Code Mode
+      // executes open in detailed mode (compact groups start collapsed).
+      const bool defaultOpen = !compact
+          && (isEditToolName(item.calls.first().name)
+              || item.calls.first().name == QStringLiteral("execute"));
       row->setCalls(item.calls, !running_, defaultOpen, compact);
       for (const ToolCall &call : item.calls) toolByCallId_.insert(call.id, row);
       widget = row;
@@ -3153,7 +3974,15 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     GroupRow *group = groupNodes_.value(key, nullptr);
     const bool isNew = group == nullptr;
     if (isNew) {
-      group = new GroupRow(stepsHost_);
+      // A header paints itself at a fixed 28pt, so it sits in a host that the
+      // rhythm can keep room over.
+      auto *host = new QWidget(stepsHost_);
+      host->setProperty("spacingKind", QStringLiteral("line"));
+      host->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      auto *hostLayout = new QVBoxLayout(host);
+      hostLayout->setContentsMargins(0, 0, 0, 0);
+      hostLayout->setSpacing(0);
+      group = new GroupRow(host);
       group->onClick = [this, key] {
         if (auto *g = groupNodes_.value(key)) {
           holdThreadScroll(g);
@@ -3161,6 +3990,9 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
           reconcile(lastParts_, lastTools_);
         }
       };
+      hostLayout->addWidget(group);
+      group->setProperty("rowHost", QVariant::fromValue<QWidget *>(host));
+      host->setProperty("rowHead", QVariant::fromValue<QWidget *>(group));
       groupNodes_.insert(key, group);
     }
     bool runningGroup = false;
@@ -3176,7 +4008,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     if (!running_) runningGroup = false;
     group->updateGroup(runningGroup, groupSummary(items, start, end));
     groupOpen.insert(key, group->isOpen());
-    entries.append({group, start, key, true});
+    entries.append({group->property("rowHost").value<QWidget *>(), start, key, true});
     for (int k = start; k < end; ++k) {
       entries.append({itemWidgets[k], k, key, false});
     }
@@ -3184,6 +4016,10 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
   // Remove stale groups.
   for (auto it = groupNodes_.begin(); it != groupNodes_.end();) {
     if (!wantedGroups.contains(it.key())) {
+      if (auto *host = it.value()->property("rowHost").value<QWidget *>()) {
+        host->hide();
+        host->deleteLater();
+      }
       it.value()->hide();
       it.value()->deleteLater();
       it = groupNodes_.erase(it);
@@ -3210,6 +4046,20 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     if (running_ && !wasVisible && entry.widget->isVisible()) appeared.append(entry.widget);
     desired.append(entry.widget);
   }
+  // opencode's rhythm: each row keeps the room over itself, less what it and
+  // the row above already inset their line or tile, so 20pt falls between
+  // what the reader sees. A thought's line sits closer than a tool's tile.
+  QString previousKind;
+  for (QWidget *row : desired) {
+    if (!row || row->isHidden()) continue;
+    const QString kind = row->property("spacingKind").toString();
+    if (QLayout *rowLayout = row->layout()) {
+      const QMargins margins = rowLayout->contentsMargins();
+      rowLayout->setContentsMargins(margins.left(), rowRoomOver(previousKind, kind),
+                                    margins.right(), margins.bottom());
+    }
+    previousKind = kind;
+  }
   QSet<QWidget *> desiredSet;
   for (QWidget *w : desired) desiredSet.insert(w);
   for (int idx = stepsLayout_->count() - 1; idx >= 0; --idx) {
@@ -3233,7 +4083,14 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
   for (const Item &item : items) rowOrder_.append(item.key);
   groupOrder_.clear();
   for (const QString &key : wantedGroups) groupOrder_.append(key);
-  for (QWidget *row : appeared) motion::animateRowIn(row);
+  // A row that lands while the turn runs grows in and its words light, then
+  // settle: opencode's row growth spring and arrival glow.
+  for (QWidget *row : appeared) {
+    motion::animateRowGrowIn(row);
+    QWidget *head = row->property("rowHead").value<QWidget *>();
+    if (!head && row->property("rowKind").toString() == QStringLiteral("group")) head = row;
+    if (head) static_cast<RowHead *>(head)->playArrival();
+  }
   updateGeometry();
 }
 
