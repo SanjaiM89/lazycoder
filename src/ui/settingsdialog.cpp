@@ -1,6 +1,8 @@
 #include "ui/settingsdialog.h"
 
 #include "agent/externalagent.h"
+#include "agent/memorystore.h"
+#include "agent/skilldraft.h"
 #include "agent/skills.h"
 #include "agent/swarm.h"
 #include "core/logger.h"
@@ -12,6 +14,7 @@
 #include "ui/glassbutton.h"
 #include "ui/glassdialog.h"
 #include "ui/icons.h"
+#include "ui/skilldialog.h"
 #include "ui/widgets.h"
 
 #include <QAbstractButton>
@@ -92,6 +95,67 @@ constexpr int kColumnMax = 700;
 constexpr int kFieldWidth = 260;
 constexpr int kHeaderHeight = 60;
 constexpr int kFooterHeight = 48;
+constexpr char kPlaywrightMcpVersion[] = "0.0.88";
+constexpr char kChromeDevtoolsMcpVersion[] = "1.17.0";
+
+bool validateMcpServerEntry(const QString &name, const QJsonValue &value, QString *error)
+{
+  auto fail = [error](const QString &text) {
+    if (error) *error = text;
+    return false;
+  };
+  if (name.trimmed().isEmpty()) return fail(QStringLiteral("Enter a name."));
+  if (!value.isObject()) return fail(QStringLiteral("Each server must be a JSON object."));
+  const QJsonObject entry = value.toObject();
+  const QString command = entry.value(QStringLiteral("command")).toString().trimmed();
+  const QString url = entry.value(QStringLiteral("url")).toString().trimmed();
+  if (entry.contains(QStringLiteral("command")) && !entry.value(QStringLiteral("command")).isString())
+    return fail(QStringLiteral("\"command\" must be a string."));
+  if (entry.contains(QStringLiteral("url")) && !entry.value(QStringLiteral("url")).isString())
+    return fail(QStringLiteral("\"url\" must be a string."));
+  if (command.isEmpty() && url.isEmpty()) return fail(QStringLiteral("Enter a command."));
+  if (!url.isEmpty() && !url.startsWith(QStringLiteral("http://"))
+      && !url.startsWith(QStringLiteral("https://")))
+    return fail(QStringLiteral("\"url\" must start with http:// or https://."));
+  if (entry.contains(QStringLiteral("transport"))) {
+    const QJsonValue transport = entry.value(QStringLiteral("transport"));
+    if (!transport.isString()) return fail(QStringLiteral("\"transport\" must be a string."));
+    const QString mode = transport.toString();
+    if (mode != QStringLiteral("stdio") && mode != QStringLiteral("http")
+        && mode != QStringLiteral("streamable-http"))
+      return fail(QStringLiteral("\"transport\" must be \"stdio\", \"http\" or \"streamable-http\"."));
+  }
+  if (entry.contains(QStringLiteral("args"))) {
+    const QJsonValue args = entry.value(QStringLiteral("args"));
+    if (!args.isArray()) return fail(QStringLiteral("\"args\" must be a list."));
+    for (const QJsonValue &arg : args.toArray())
+      if (!arg.isString()) return fail(QStringLiteral("\"args\" must contain only strings."));
+  }
+  if (entry.contains(QStringLiteral("env"))) {
+    const QJsonValue env = entry.value(QStringLiteral("env"));
+    if (!env.isObject()) return fail(QStringLiteral("\"env\" must be an object."));
+    const QJsonObject envObject = env.toObject();
+    for (auto envIt = envObject.constBegin(); envIt != envObject.constEnd(); ++envIt)
+      if (!envIt.value().isString()) return fail(QStringLiteral("\"env\" values must be strings."));
+  }
+  if (entry.contains(QStringLiteral("headers"))) {
+    const QJsonValue headers = entry.value(QStringLiteral("headers"));
+    if (!headers.isObject()) return fail(QStringLiteral("\"headers\" must be an object."));
+    const QJsonObject headerObject = headers.toObject();
+    for (auto it = headerObject.constBegin(); it != headerObject.constEnd(); ++it)
+      if (!it.value().isString()) return fail(QStringLiteral("\"headers\" values must be strings."));
+  }
+  return true;
+}
+
+bool validateMcpServerMap(const QJsonObject &root, QString *error)
+{
+  for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
+    if (!validateMcpServerEntry(it.key(), it.value(), error)) return false;
+  }
+  if (error) error->clear();
+  return true;
+}
 
 QString cssColor(const QColor &color)
 {
@@ -1027,11 +1091,13 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("user"), QStringLiteral("Account")},
       {QStringLiteral("info"), QStringLiteral("About")},
       {QStringLiteral("sparkles"), QStringLiteral("Skills")},
+      {QStringLiteral("brain"), QStringLiteral("Memory")},
   };
   const QStringList groups{
       QStringLiteral("App"),   QStringLiteral("Agent"),   QStringLiteral("Agent"),
       QStringLiteral("Agent"), QStringLiteral("Security"), QStringLiteral("Security"),
       QStringLiteral("Account"), QStringLiteral("Account"), QStringLiteral("Agent"),
+      QStringLiteral("Agent"),
   };
   for (int i = 0; i < tabs.size(); ++i) {
     auto *item = new QListWidgetItem(QIcon(iconPixmap(tabs.at(i).first, 14, theme().textTertiary)),
@@ -1078,6 +1144,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   addPage(buildAccountPage());
   addPage(buildAboutPage());
   addPage(buildSkillsPage());
+  addPage(buildMemoryPage());
   bodyLayout->addWidget(stack_, 1);
   connect(nav_, &QListWidget::currentRowChanged, stack_, &QStackedWidget::setCurrentIndex);
   nav_->setCurrentRow(0);
@@ -1440,7 +1507,7 @@ void SettingsDialog::updateDirtyState()
   const bool dirty = isDirty();
   saveButton_->setEnabled(dirty);
 
-  QVector<int> counts(9, 0);
+  QVector<int> counts(10, 0);
   const QHash<const QObject *, QVariant> current = snapshotValues();
   QSet<QWidget *> changedRows;
   for (auto it = baseline_.constBegin(); it != baseline_.constEnd(); ++it) {
@@ -2573,7 +2640,9 @@ QWidget *SettingsDialog::buildMcpPage()
   QVBoxLayout *section = addSection(
       layout, QStringLiteral("Servers"),
       QStringLiteral("JSON object of servers: {\"name\": {\"command\": \"npx\", "
-                     "\"args\": [...], \"env\": {...}}}. Restart the app after changing them."));
+                     "\"args\": [...], \"env\": {...}}} for stdio, or {\"name\": "
+                     "{\"url\": \"https://.../mcp\", \"headers\": {...}}} for Streamable HTTP. "
+                     "Restart the app after changing them."));
 
   mcpListHost_ = new QWidget(page);
   mcpListHost_->setObjectName(QStringLiteral("mcpServerList"));
@@ -2588,6 +2657,63 @@ QWidget *SettingsDialog::buildMcpPage()
   connect(addServerButton_, &QPushButton::clicked, this, [this] { openAddServer(); });
   addSettingRow(section, 3, QStringLiteral("Add a server"),
                 QStringLiteral("Restart the app after saving to connect."), addServerButton_);
+
+  auto *browserButtons = new QWidget(page);
+  auto *browserLayout = new QHBoxLayout(browserButtons);
+  browserLayout->setContentsMargins(0, 0, 0, 0);
+  browserLayout->setSpacing(8);
+  auto *playwrightButton = new QPushButton(QStringLiteral("Add Playwright MCP"), browserButtons);
+  playwrightButton->setObjectName(QStringLiteral("addPlaywrightMcp"));
+  playwrightButton->setCursor(Qt::PointingHandCursor);
+  auto *chromeButton = new QPushButton(QStringLiteral("Add Chrome DevTools MCP"), browserButtons);
+  chromeButton->setObjectName(QStringLiteral("addChromeDevtoolsMcp"));
+  chromeButton->setCursor(Qt::PointingHandCursor);
+  browserLayout->addWidget(playwrightButton);
+  browserLayout->addWidget(chromeButton);
+  addSettingRow(section, 3, QStringLiteral("External browser automation (opt-in)"),
+                QStringLiteral("Adds an npx-based MCP server with a pinned version. Requires Node.js "
+                               "and network access on first run. The external server launches its own "
+                               "browser and its own permission controls apply."),
+                browserButtons);
+  const auto addBrowserServer = [this](const QString &name, const QStringList &args) {
+    QJsonObject current;
+    QString problem;
+    if (!parseMcpObject(&current, &problem)) {
+      updateMcpValidation();
+      return;
+    }
+    if (current.contains(name)) {
+      if (mcpError_) {
+        mcpError_->setText(QStringLiteral("A server named \"%1\" already exists.").arg(name));
+        mcpError_->show();
+      }
+      return;
+    }
+    if (QStandardPaths::findExecutable(QStringLiteral("node")).isEmpty()
+        || QStandardPaths::findExecutable(QStringLiteral("npx")).isEmpty()) {
+      if (mcpError_) {
+        mcpError_->setText(QStringLiteral("Node.js (node and npx) is required for %1.").arg(name));
+        mcpError_->show();
+      }
+      return;
+    }
+    current.insert(name, QJsonObject{{QStringLiteral("command"), QStringLiteral("npx")},
+                                     {QStringLiteral("args"), QJsonArray::fromStringList(args)}});
+    if (mcp_) {
+      mcp_->setPlainText(QString::fromUtf8(
+          QJsonDocument(current).toJson(QJsonDocument::Indented)));
+    }
+  };
+  connect(playwrightButton, &QPushButton::clicked, this, [addBrowserServer] {
+    addBrowserServer(QStringLiteral("playwright"),
+                     {QStringLiteral("-y"),
+                      QStringLiteral("@playwright/mcp@%1").arg(QString::fromLatin1(kPlaywrightMcpVersion))});
+  });
+  connect(chromeButton, &QPushButton::clicked, this, [addBrowserServer] {
+    addBrowserServer(QStringLiteral("chrome-devtools"),
+                     {QStringLiteral("-y"),
+                      QStringLiteral("chrome-devtools-mcp@%1").arg(QString::fromLatin1(kChromeDevtoolsMcpVersion))});
+  });
 
   mcpJsonToggle_ = new QPushButton(QStringLiteral("Edit as JSON"), page);
   mcpJsonToggle_->setCheckable(true);
@@ -2669,6 +2795,18 @@ void SettingsDialog::updateMcpValidation()
     }
     return;
   }
+  QString invalid;
+  if (!validateMcpServerMap(root, &invalid)) {
+    mcpError_->setText(invalid);
+    mcpError_->show();
+    addServerButton_->setEnabled(false);
+    if (mcpListHost_) {
+      for (QAbstractButton *button : mcpListHost_->findChildren<QAbstractButton *>())
+        button->setEnabled(false);
+    }
+    rebuildMcpList();
+    return;
+  }
   mcpError_->hide();
   addServerButton_->setEnabled(true);
   rebuildMcpList();
@@ -2696,10 +2834,16 @@ void SettingsDialog::rebuildMcpList()
   for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
     const QString name = it.key();
     const QJsonObject entry = it.value().toObject();
-    QStringList command{entry.value(QStringLiteral("command")).toString()};
-    for (const QJsonValue &arg : entry.value(QStringLiteral("args")).toArray())
-      command << arg.toString();
-    const QString commandLine = command.join(QLatin1Char(' '));
+    QString commandLine;
+    const QString url = entry.value(QStringLiteral("url")).toString().trimmed();
+    if (!url.isEmpty()) {
+      commandLine = QStringLiteral("Streamable HTTP: ") + url;
+    } else {
+      QStringList command{entry.value(QStringLiteral("command")).toString()};
+      for (const QJsonValue &arg : entry.value(QStringLiteral("args")).toArray())
+        command << arg.toString();
+      commandLine = command.join(QLatin1Char(' '));
+    }
 
     auto *controls = new QWidget(mcpListHost_);
     controls->setFixedWidth(140);
@@ -2794,6 +2938,16 @@ void SettingsDialog::openAddServer()
   argsEdit->setFixedHeight(92);
   argsEdit->setTabChangesFocus(true);
   styleField(argsEdit);
+  auto *urlEdit = new QLineEdit(form);
+  urlEdit->setObjectName(QStringLiteral("addServerUrl"));
+  urlEdit->setPlaceholderText(QStringLiteral("https://example.com/mcp (alternative to command)"));
+  styleField(urlEdit);
+  auto *headersEdit = new QPlainTextEdit(form);
+  headersEdit->setObjectName(QStringLiteral("addServerHeaders"));
+  headersEdit->setPlaceholderText(QStringLiteral("Authorization: Bearer token"));
+  headersEdit->setFixedHeight(56);
+  headersEdit->setTabChangesFocus(true);
+  styleField(headersEdit);
   auto *envEdit = new QPlainTextEdit(form);
   envEdit->setObjectName(QStringLiteral("addServerEnv"));
   envEdit->setPlaceholderText(QStringLiteral("API_KEY=your-key"));
@@ -2816,8 +2970,13 @@ void SettingsDialog::openAddServer()
     formLayout->addWidget(field);
   };
   addField(QStringLiteral("Name"), QString(), nameEdit);
-  addField(QStringLiteral("Command"), QString(), commandEdit);
+  addField(QStringLiteral("Command"), QStringLiteral("For a local stdio server. Leave empty to use a URL."),
+           commandEdit);
   addField(QStringLiteral("Arguments"), QStringLiteral("One per line"), argsEdit);
+  addField(QStringLiteral("URL"), QStringLiteral("Streamable HTTP MCP endpoint (e.g. https://host/mcp)"),
+           urlEdit);
+  addField(QStringLiteral("Headers"), QStringLiteral("Optional. Header: value, one per line. Saved as plain text."),
+           headersEdit);
   addField(QStringLiteral("Environment variables"),
            QStringLiteral("Optional. KEY=value, one per line. Saved as plain text."), envEdit);
   stack->addWidget(form);
@@ -2855,20 +3014,40 @@ void SettingsDialog::openAddServer()
     return out;
   };
   const auto buildFromForm = [=](QJsonObject *out, QString *error) {
-    QJsonObject env;
-    for (const QString &line : lines(envEdit)) {
-      const int at = line.indexOf(QLatin1Char('='));
-      if (at < 1) {
-        if (error) *error = QStringLiteral("Write \"%1\" as KEY=value.").arg(line);
-        return false;
-      }
-      env.insert(line.left(at), line.mid(at + 1));
-    }
     const QString name = nameEdit->text().trimmed();
-    const QJsonObject entry{{QStringLiteral("command"), commandEdit->text().trimmed()},
-                            {QStringLiteral("args"),
-                             QJsonArray::fromStringList(lines(argsEdit))},
-                            {QStringLiteral("env"), env}};
+    const QString command = commandEdit->text().trimmed();
+    const QString url = urlEdit->text().trimmed();
+    if (command.isEmpty() && url.isEmpty()) {
+      if (error) *error = QStringLiteral("Enter a command.");
+      return false;
+    }
+    QJsonObject entry;
+    if (!url.isEmpty() && command.isEmpty()) {
+      QJsonObject headers;
+      for (const QString &line : lines(headersEdit)) {
+        const int at = line.indexOf(QLatin1Char(':'));
+        if (at < 1) {
+          if (error) *error = QStringLiteral("Write \"%1\" as Header: value.").arg(line);
+          return false;
+        }
+        headers.insert(line.left(at).trimmed(), line.mid(at + 1).trimmed());
+      }
+      entry.insert(QStringLiteral("url"), url);
+      if (!headers.isEmpty()) entry.insert(QStringLiteral("headers"), headers);
+    } else {
+      QJsonObject env;
+      for (const QString &line : lines(envEdit)) {
+        const int at = line.indexOf(QLatin1Char('='));
+        if (at < 1) {
+          if (error) *error = QStringLiteral("Write \"%1\" as KEY=value.").arg(line);
+          return false;
+        }
+        env.insert(line.left(at), line.mid(at + 1));
+      }
+      entry.insert(QStringLiteral("command"), command);
+      entry.insert(QStringLiteral("args"), QJsonArray::fromStringList(lines(argsEdit)));
+      if (!env.isEmpty()) entry.insert(QStringLiteral("env"), env);
+    }
     if (out) *out = QJsonObject{{name, entry}};
     return true;
   };
@@ -2892,37 +3071,22 @@ void SettingsDialog::openAddServer()
     problemLabel->setVisible(!problem.isEmpty());
   };
   const auto validate = [=](const QJsonObject &data, QString *problem) {
-    auto fail = [problem](const QString &text) {
-      if (problem) *problem = text;
+    if (data.isEmpty()) {
+      if (problem) *problem = QStringLiteral("Add at least one server.");
       return false;
-    };
-    if (data.isEmpty()) return fail(QStringLiteral("Add at least one server."));
+    }
     for (auto it = data.constBegin(); it != data.constEnd(); ++it) {
       const QString key = it.key();
-      if (key.trimmed().isEmpty()) return fail(QStringLiteral("Enter a name."));
-      if (existing.contains(key))
-        return fail(QStringLiteral("A server named \"%1\" already exists.").arg(key));
-      if (!it.value().isObject())
-        return fail(QStringLiteral("Each server must be a JSON object."));
-      const QJsonObject entry = it.value().toObject();
-      const QJsonValue command = entry.value(QStringLiteral("command"));
-      if (!command.isString() || command.toString().trimmed().isEmpty())
-        return fail(QStringLiteral("Enter a command."));
-      if (entry.contains(QStringLiteral("args"))) {
-        const QJsonValue args = entry.value(QStringLiteral("args"));
-        if (!args.isArray()) return fail(QStringLiteral("\"args\" must be a list."));
-        for (const QJsonValue &arg : args.toArray())
-          if (!arg.isString())
-            return fail(QStringLiteral("\"args\" must contain only strings."));
+      if (key.trimmed().isEmpty()) {
+        if (problem) *problem = QStringLiteral("Enter a name.");
+        return false;
       }
-      if (entry.contains(QStringLiteral("env"))) {
-        const QJsonValue env = entry.value(QStringLiteral("env"));
-        if (!env.isObject()) return fail(QStringLiteral("\"env\" must be an object."));
-        const QJsonObject envObject = env.toObject();
-        for (auto envIt = envObject.constBegin(); envIt != envObject.constEnd(); ++envIt)
-          if (!envIt.value().isString())
-            return fail(QStringLiteral("\"env\" values must be strings."));
+      if (existing.contains(key)) {
+        if (problem)
+          *problem = QStringLiteral("A server named \"%1\" already exists.").arg(key);
+        return false;
       }
+      if (!validateMcpServerEntry(key, it.value(), problem)) return false;
     }
     if (problem) problem->clear();
     return true;
@@ -2948,8 +3112,6 @@ void SettingsDialog::openAddServer()
         problem = QStringLiteral("Enter a name.");
       else if (existing.contains(name))
         problem = QStringLiteral("A server named \"%1\" already exists.").arg(name);
-      else if (commandEdit->text().trimmed().isEmpty())
-        problem = QStringLiteral("Enter a command.");
       else
         buildFromForm(&data, &problem);
     }
@@ -3838,6 +4000,9 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   }
   settings->disabledSkills = draft_.disabledSkills;
   settings->skillsInitialized = true;
+  if (memoryEnabled_) settings->memoryBank = memoryEnabled_->isChecked();
+  if (memoryPaused_) settings->memoryPaused = memoryPaused_->isChecked();
+  if (memoryProjectOff_) settings->memoryDisabledProjects = draft_.memoryDisabledProjects;
   if (acpHost_) settings->acpHost = acpHost_->isChecked();
   if (subagents_) settings->subagents = subagents_->isChecked();
   if (swarmEnabled_) settings->swarmEnabled = swarmEnabled_->isChecked();
@@ -3954,7 +4119,11 @@ void SettingsDialog::refreshSkillsPage()
 {
   if (!skillsLayout_) return;
   while (QLayoutItem *item = skillsLayout_->takeAt(0)) {
-    if (QWidget *w = item->widget()) w->deleteLater();
+    if (QWidget *w = item->widget()) {
+      w->hide();
+      w->setParent(nullptr);
+      w->deleteLater();
+    }
     delete item;
   }
   const QVector<Skill> skills = discoverSkills(workspaceRoot_, draft_.disabledSkills, true);
@@ -3965,10 +4134,19 @@ void SettingsDialog::refreshSkillsPage()
       ? QStringLiteral("System Python (python3) was not found — skills that run Python scripts need it installed.")
       : QStringLiteral("System Python: %1").arg(python));
   for (const Skill &skill : skills) {
+    const QString scope = skill.source == QStringLiteral("project")
+        ? QStringLiteral("project") : QStringLiteral("global");
+    const SkillUsage usage = skillUsage(skill.name, workspaceRoot_);
+    const QVector<SkillVersion> versions = skillVersions(skill.name, scope, workspaceRoot_);
+    int activeVersionIndex = -1;
+    for (int i = 0; i < versions.size(); ++i) {
+      if (versions.at(i).active) { activeVersionIndex = i; break; }
+    }
     auto *row = new QFrame(skillsHost_);
     row->setObjectName(QStringLiteral("skillRow"));
     row->setProperty("skillName", skill.name);
-    row->setProperty("searchText", skill.name + QLatin1Char(' ') + skill.description + QLatin1Char(' ') + skill.source);
+    row->setProperty("searchText", skill.name + QLatin1Char(' ') + skill.description + QLatin1Char(' ')
+                                     + skill.source + (skill.retired ? QStringLiteral(" retired") : QString()));
     row->setStyleSheet(QStringLiteral("QFrame{background:transparent;border:1px solid rgba(128,128,128,0.25);border-radius:8px;}"));
     auto *rowLayout = new QVBoxLayout(row);
     rowLayout->setContentsMargins(12, 8, 12, 8);
@@ -3977,7 +4155,9 @@ void SettingsDialog::refreshSkillsPage()
     auto *name = new QLabel(skill.name, row);
     name->setFont(uiFont(13, QFont::DemiBold));
     top->addWidget(name);
-    auto *source = new QLabel(skill.source, row);
+    auto *source = new QLabel(skill.source + (skill.retired ? QStringLiteral(" · retired") : QString()),
+                              row);
+    source->setObjectName(QStringLiteral("skillSourceLabel"));
     source->setStyleSheet(QStringLiteral("color:#8a8a8a;font-size:11px;"));
     top->addWidget(source);
     top->addStretch(1);
@@ -3988,6 +4168,7 @@ void SettingsDialog::refreshSkillsPage()
     // Disabled skills are compared through specialState() instead.
     toggle->setProperty("ignoreDirty", true);
     toggle->setChecked(skill.enabled);
+    toggle->setEnabled(!skill.retired);
     connect(toggle, &QCheckBox::toggled, this, [this, name = skill.name](bool on) {
       QStringList disabled = draft_.disabledSkills;
       const QString key = name.toLower();
@@ -4014,6 +4195,110 @@ void SettingsDialog::refreshSkillsPage()
       dialog.exec();
     });
     top->addWidget(view);
+    auto *edit = new QPushButton(QStringLiteral("Edit"), row);
+    edit->setObjectName(QStringLiteral("skillEditButton"));
+    connect(edit, &QPushButton::clicked, this, [this, skill] {
+      const QString body = loadSkillBody(skill);
+      SkillDraft draft;
+      draft.name = skill.name;
+      draft.title = skill.name;
+      draft.description = skill.description;
+      draft.body = body;
+      SkillDraftDialog dialog(this);
+      dialog.setDraft(draft, body, workspaceRoot_, draft_.disabledSkills,
+                      QStringLiteral("Edit skill: %1").arg(skill.name),
+                      QStringLiteral("Edited"));
+      connect(&dialog, &SkillDraftDialog::installed, this, [this](const QString &name) {
+        emit toastRequested(QStringLiteral("Skill saved: %1").arg(name), false);
+        emit skillsChanged();
+      });
+      dialog.exec();
+      refreshSkillsPage();
+    });
+    top->addWidget(edit);
+    if (activeVersionIndex > 0) {
+      auto *undo = new QPushButton(QStringLiteral("Undo version"), row);
+      undo->setObjectName(QStringLiteral("skillUndoVersionButton"));
+      connect(undo, &QPushButton::clicked, this, [this, name = skill.name, scope] {
+        QString error;
+        if (undoSkillVersion(name, scope, workspaceRoot_, draft_.disabledSkills, &error)) {
+          emit toastRequested(QStringLiteral("Restored the previous version of %1").arg(name), false);
+          emit skillsChanged();
+        } else {
+          emit toastRequested(error, true);
+        }
+        refreshSkillsPage();
+      });
+      top->addWidget(undo);
+    }
+    if (!versions.isEmpty()) {
+      auto *history = new QPushButton(QStringLiteral("Versions (%1)").arg(versions.size()), row);
+      history->setObjectName(QStringLiteral("skillHistoryButton"));
+      connect(history, &QPushButton::clicked, this, [this, versions, name = skill.name] {
+        QDialog dialog(this);
+        dialog.setWindowTitle(name + QStringLiteral(" — versions"));
+        dialog.resize(700, 480);
+        auto *dlgLayout = new QVBoxLayout(&dialog);
+        auto *viewer = new QPlainTextEdit(&dialog);
+        viewer->setObjectName(QStringLiteral("skillHistoryViewer"));
+        viewer->setReadOnly(true);
+        viewer->setFont(codeFont(11));
+        QStringList lines;
+        for (const SkillVersion &version : versions) {
+          const QString when = version.at > 0
+              ? QDateTime::fromMSecsSinceEpoch(version.at).toString(Qt::ISODate)
+              : QStringLiteral("unknown time");
+          lines << QStringLiteral("v%1%2 — %3 — %4")
+                       .arg(version.version)
+                       .arg(version.active ? QStringLiteral(" (active)") : QString())
+                       .arg(version.note.isEmpty() ? QStringLiteral("no note") : version.note, when);
+          lines << QStringLiteral("  %1 characters").arg(version.body.size());
+        }
+        viewer->setPlainText(lines.join(QLatin1Char('\n')));
+        dlgLayout->addWidget(viewer, 1);
+        auto *close = new QPushButton(QStringLiteral("Close"), &dialog);
+        close->setObjectName(QStringLiteral("skillHistoryCloseButton"));
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dlgLayout->addWidget(close, 0, Qt::AlignRight);
+        dialog.exec();
+      });
+      top->addWidget(history);
+    }
+    if (skill.retired) {
+      auto *restore = new QPushButton(QStringLiteral("Restore"), row);
+      restore->setObjectName(QStringLiteral("skillRestoreButton"));
+      connect(restore, &QPushButton::clicked, this, [this, name = skill.name, scope] {
+        QString error;
+        if (!retireSkill(name, scope, workspaceRoot_, false, draft_.disabledSkills, &error)) {
+          emit toastRequested(error, true);
+          return;
+        }
+        emit toastRequested(QStringLiteral("Restored skill: %1").arg(name), false);
+        emit skillsChanged();
+        refreshSkillsPage();
+      });
+      top->addWidget(restore);
+    } else {
+      auto *retire = new QPushButton(QStringLiteral("Retire"), row);
+      retire->setObjectName(QStringLiteral("skillRetireButton"));
+      connect(retire, &QPushButton::clicked, this, [this, name = skill.name, scope] {
+        if (QMessageBox::question(this, QStringLiteral("Retire skill"),
+                                  QStringLiteral("Retire \"%1\"? It will be hidden from agents "
+                                                 "and OpenCode; you can restore it here later.")
+                                      .arg(name))
+            != QMessageBox::Yes)
+          return;
+        QString error;
+        if (!retireSkill(name, scope, workspaceRoot_, true, draft_.disabledSkills, &error)) {
+          emit toastRequested(error, true);
+          return;
+        }
+        emit toastRequested(QStringLiteral("Retired skill: %1").arg(name), false);
+        emit skillsChanged();
+        refreshSkillsPage();
+      });
+      top->addWidget(retire);
+    }
     auto *openFolder = new QPushButton(QStringLiteral("Open folder"), row);
     openFolder->setObjectName(QStringLiteral("skillOpenFolder"));
     connect(openFolder, &QPushButton::clicked, this, [skill] {
@@ -4025,6 +4310,25 @@ void SettingsDialog::refreshSkillsPage()
     desc->setWordWrap(true);
     desc->setStyleSheet(QStringLiteral("color:#b8b8b8;font-size:12px;"));
     rowLayout->addWidget(desc);
+    if (usage.uses > 0 || usage.failures > 0) {
+      auto *usageLabel = new QLabel(
+          QStringLiteral("Used %1 time%2 · %3 failure%4")
+              .arg(usage.uses)
+              .arg(usage.uses == 1 ? QString() : QStringLiteral("s"))
+              .arg(usage.failures)
+              .arg(usage.failures == 1 ? QString() : QStringLiteral("s")),
+          row);
+      usageLabel->setObjectName(QStringLiteral("skillUsageLabel"));
+      usageLabel->setStyleSheet(QStringLiteral("color:#9a9a9a;font-size:11px;"));
+      rowLayout->addWidget(usageLabel);
+    }
+    if (skillNeedsAttention(usage)) {
+      auto *attention = new QLabel(skillAttentionOffer(usage), row);
+      attention->setObjectName(QStringLiteral("skillAttentionLabel"));
+      attention->setWordWrap(true);
+      attention->setStyleSheet(QStringLiteral("color:#fca5a5;font-size:11px;"));
+      rowLayout->addWidget(attention);
+    }
     QStringList missing;
     const QString text = loadSkillBody(skill);
     const QString low = text.toLower();
@@ -4060,6 +4364,350 @@ void SettingsDialog::refreshSkillsPage()
   }
 }
 
+QString SettingsDialog::memoryDbPath() const
+{
+  if (workspaceRoot_.trimmed().isEmpty())
+    return MemoryStore::databasePathFor(QString(), true);
+  return MemoryStore::databasePathFor(workspaceRoot_);
+}
+
+QString SettingsDialog::memoryScope() const
+{
+  if (workspaceRoot_.trimmed().isEmpty()) return QStringLiteral("global");
+  return MemoryStore::projectScope(workspaceRoot_);
+}
+
+QWidget *SettingsDialog::buildMemoryPage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+  layout->addWidget(titleLabel(QStringLiteral("Memory")));
+  layout->addWidget(subtitleLabel(
+      QStringLiteral("Facts live only on this computer in a local SQLite graph "
+                     "(.lazycoder/memory.sqlite for this project, or the app data folder for "
+                     "global facts). Keys, passwords and tokens are never stored. Recalled "
+                     "facts are sent to your configured model provider as context.")));
+
+  QVBoxLayout *behavior = addSection(
+      layout, QStringLiteral("Behavior"),
+      QStringLiteral("What LazyCoder remembers and recalls for this project."));
+  memoryEnabled_ = new SwitchButton(page);
+  memoryEnabled_->setObjectName(QStringLiteral("memoryEnabled"));
+  memoryEnabled_->setAccessibleName(QStringLiteral("Remember project facts"));
+  memoryEnabled_->initChecked(draft_.memoryBank);
+  addSettingRow(behavior, 9, QStringLiteral("Remember project facts"),
+                QStringLiteral("\"Remember ...\" statements and your corrections are saved, and "
+                               "relevant facts are recalled into later sessions."),
+                memoryEnabled_);
+
+  memoryPaused_ = new SwitchButton(page);
+  memoryPaused_->setObjectName(QStringLiteral("memoryPaused"));
+  memoryPaused_->setAccessibleName(QStringLiteral("Pause memory"));
+  memoryPaused_->initChecked(draft_.memoryPaused);
+  addSettingRow(behavior, 9, QStringLiteral("Pause memory"),
+                QStringLiteral("Stop recalling and learning facts without deleting anything."),
+                memoryPaused_);
+
+  memoryProjectOff_ = new SwitchButton(page);
+  memoryProjectOff_->setObjectName(QStringLiteral("memoryProjectOff"));
+  memoryProjectOff_->setAccessibleName(QStringLiteral("Turn off memory for this project"));
+  const QString projectRoot = QDir::cleanPath(workspaceRoot_.trimmed());
+  const bool projectOff = !projectRoot.isEmpty()
+      && draft_.memoryDisabledProjects.contains(projectRoot);
+  memoryProjectOff_->initChecked(projectOff);
+  if (projectRoot.isEmpty()) {
+    memoryProjectOff_->setEnabled(false);
+    memoryProjectOff_->setToolTip(QStringLiteral("Open a project to disable memory per project."));
+  }
+  connect(memoryProjectOff_, &QAbstractButton::toggled, this, [this, projectRoot](bool off) {
+    if (projectRoot.isEmpty()) return;
+    draft_.memoryDisabledProjects.removeAll(projectRoot);
+    if (off) draft_.memoryDisabledProjects.append(projectRoot);
+  });
+  addSettingRow(behavior, 9, QStringLiteral("Turn off for this project"),
+                projectRoot.isEmpty()
+                    ? QStringLiteral("Open a project to disable memory for it.")
+                    : QStringLiteral("Project: %1").arg(projectRoot),
+                memoryProjectOff_);
+
+  QVBoxLayout *facts = addSection(
+      layout, QStringLiteral("Stored facts"),
+      QStringLiteral("Search active and closed facts. Fact edits, deletes and exports apply "
+                     "immediately; the switches above are saved with Save changes."));
+  auto *toolbar = new QHBoxLayout;
+  toolbar->setContentsMargins(0, 8, 0, 8);
+  toolbar->setSpacing(8);
+  memorySearch_ = new QLineEdit(page);
+  memorySearch_->setObjectName(QStringLiteral("memorySearch"));
+  memorySearch_->setProperty("ignoreDirty", true);
+  memorySearch_->setPlaceholderText(QStringLiteral("Search facts by name, text or type…"));
+  memorySearch_->setClearButtonEnabled(true);
+  styleField(memorySearch_);
+  connect(memorySearch_, &QLineEdit::textChanged, this,
+          [this](const QString &) { refreshMemoryPage(); });
+  toolbar->addWidget(memorySearch_, 1);
+  memoryShowClosed_ = new QCheckBox(QStringLiteral("Show closed / history"), page);
+  memoryShowClosed_->setObjectName(QStringLiteral("memoryShowClosed"));
+  memoryShowClosed_->setProperty("ignoreDirty", true);
+  connect(memoryShowClosed_, &QCheckBox::toggled, this,
+          [this](bool) { refreshMemoryPage(); });
+  toolbar->addWidget(memoryShowClosed_);
+
+  auto *exportButton = new QPushButton(QStringLiteral("Export…"), page);
+  exportButton->setObjectName(QStringLiteral("memoryExport"));
+  connect(exportButton, &QPushButton::clicked, this, [this] {
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export memory"), QStringLiteral("memory-export.json"),
+        QStringLiteral("JSON (*.json)"));
+    if (path.isEmpty()) return;
+    MemoryStore store(memoryDbPath(), memoryScope());
+    QString error;
+    if (!store.open(&error)) {
+      QMessageBox::warning(this, QStringLiteral("Memory"),
+                           QStringLiteral("Could not open the memory store: %1").arg(error));
+      return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+      QMessageBox::warning(this, QStringLiteral("Memory"),
+                           QStringLiteral("Could not write %1: %2").arg(path, file.errorString()));
+      return;
+    }
+    file.write(store.exportJson(memoryScope(), true).toUtf8());
+    if (!file.commit()) {
+      QMessageBox::warning(this, QStringLiteral("Memory"),
+                           QStringLiteral("Could not save %1: %2").arg(path, file.errorString()));
+      return;
+    }
+    emit toastRequested(QStringLiteral("Exported memory to %1").arg(path), false);
+  });
+  toolbar->addWidget(exportButton);
+
+  auto *forgetAllButton = new QPushButton(QStringLiteral("Forget all…"), page);
+  forgetAllButton->setObjectName(QStringLiteral("memoryForgetAll"));
+  connect(forgetAllButton, &QPushButton::clicked, this, [this] {
+    const QString scopeLabel = workspaceRoot_.trimmed().isEmpty()
+        ? QStringLiteral("global memory") : QStringLiteral("this project's memory");
+    if (QMessageBox::question(this, QStringLiteral("Forget all memory"),
+                              QStringLiteral("Close every active fact in %1? History is "
+                                             "retained for export until deleted.").arg(scopeLabel),
+                              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+        != QMessageBox::Yes) {
+      return;
+    }
+    MemoryStore store(memoryDbPath(), memoryScope());
+    QString error;
+    if (!store.open(&error)) {
+      QMessageBox::warning(this, QStringLiteral("Memory"),
+                           QStringLiteral("Could not open the memory store: %1").arg(error));
+      return;
+    }
+    const int closed = store.forgetAll(memoryScope(), &error);
+    refreshMemoryPage();
+    emit toastRequested(QStringLiteral("Forgot %1 memory fact(s)").arg(closed), false);
+  });
+  toolbar->addWidget(forgetAllButton);
+  facts->addLayout(toolbar);
+
+  memoryStatus_ = mutedLabel(QString());
+  memoryStatus_->setObjectName(QStringLiteral("memoryStatus"));
+  facts->addWidget(memoryStatus_);
+  memoryListHost_ = new QWidget(page);
+  memoryListHost_->setObjectName(QStringLiteral("memoryList"));
+  memoryListLayout_ = new QVBoxLayout(memoryListHost_);
+  memoryListLayout_->setContentsMargins(0, 8, 0, 0);
+  memoryListLayout_->setSpacing(8);
+  facts->addWidget(memoryListHost_);
+  layout->addStretch(1);
+  refreshMemoryPage();
+  return page;
+}
+
+void SettingsDialog::refreshMemoryPage()
+{
+  if (!memoryListLayout_ || !memoryStatus_) return;
+  while (QLayoutItem *item = memoryListLayout_->takeAt(0)) {
+    if (QWidget *widget = item->widget()) {
+      widget->hide();
+      widget->setParent(nullptr);
+      widget->deleteLater();
+    }
+    delete item;
+  }
+  const QString dbPath = memoryDbPath();
+  const QString scope = memoryScope();
+  MemoryStore store(dbPath, scope);
+  QString error;
+  if (!store.open(&error)) {
+    memoryStatus_->setText(QStringLiteral("Could not open the memory store at %1: %2")
+                               .arg(QDir::toNativeSeparators(dbPath), error));
+    return;
+  }
+  const int activeCount = store.activeFacts(scope, 2000, true).size();
+  const QString query = memorySearch_ ? memorySearch_->text().trimmed() : QString();
+  const bool includeClosed = memoryShowClosed_ && memoryShowClosed_->isChecked();
+  const QVector<MemoryNode> nodes = store.search(query, scope, includeClosed, 200);
+  QStringList statusParts;
+  statusParts << QStringLiteral("%1 active fact(s) in this scope").arg(activeCount);
+  if (includeClosed) statusParts << QStringLiteral("showing closed history");
+  if (query.isEmpty()) statusParts << QStringLiteral("%1 shown").arg(nodes.size());
+  statusParts << QStringLiteral("stored locally at %1").arg(QDir::toNativeSeparators(dbPath));
+  memoryStatus_->setText(statusParts.join(QStringLiteral(" · ")));
+
+  if (nodes.isEmpty()) {
+    auto *empty = mutedLabel(query.isEmpty()
+                                 ? QStringLiteral("No memory facts yet.")
+                                 : QStringLiteral("No memory facts match this search."));
+    empty->setObjectName(QStringLiteral("memoryEmpty"));
+    memoryListLayout_->addWidget(empty);
+    return;
+  }
+
+  for (const MemoryNode &node : nodes) {
+    auto *row = new QFrame(memoryListHost_);
+    row->setObjectName(QStringLiteral("memoryRow"));
+    row->setProperty("memoryId", double(node.id));
+    row->setProperty("memoryName", node.name);
+    row->setProperty("memoryActive", node.active());
+    row->setProperty("searchText",
+                     node.name + QLatin1Char(' ') + node.data + QLatin1Char(' ') + node.type);
+    row->setStyleSheet(QStringLiteral(
+        "QFrame{background:transparent;border:1px solid rgba(128,128,128,0.25);border-radius:8px;}"));
+    auto *rowLayout = new QVBoxLayout(row);
+    rowLayout->setContentsMargins(12, 8, 12, 8);
+    rowLayout->setSpacing(4);
+    auto *top = new QHBoxLayout;
+    top->setSpacing(6);
+    auto *type = new QLabel(node.type, row);
+    type->setStyleSheet(QStringLiteral(
+        "color:#a78bfa;border:1px solid rgba(167,139,250,0.35);border-radius:4px;"
+        "padding:1px 5px;font-size:10px;"));
+    type->setTextFormat(Qt::PlainText);
+    top->addWidget(type);
+    auto *name = new QLabel(node.name, row);
+    name->setFont(uiFont(13, QFont::DemiBold));
+    name->setTextFormat(Qt::PlainText);
+    top->addWidget(name);
+    const bool globalFact = node.scope == QStringLiteral("global");
+    auto *scopeLabel = new QLabel(globalFact ? QStringLiteral("global")
+                                             : QStringLiteral("this project"), row);
+    scopeLabel->setStyleSheet(QStringLiteral("color:#8a8a8a;font-size:11px;"));
+    top->addWidget(scopeLabel);
+    auto *stateLabel = new QLabel(node.active() ? QStringLiteral("active") : QStringLiteral("closed"), row);
+    stateLabel->setStyleSheet(node.active() ? QStringLiteral("color:#86efac;font-size:11px;")
+                                            : QStringLiteral("color:#fca5a5;font-size:11px;"));
+    top->addWidget(stateLabel);
+    top->addStretch(1);
+
+    auto *why = new QPushButton(QStringLiteral("Why"), row);
+    why->setObjectName(QStringLiteral("memoryWhyButton"));
+    auto *whyLabel = new QLabel(row);
+    whyLabel->setObjectName(QStringLiteral("memoryWhy"));
+    whyLabel->setWordWrap(true);
+    whyLabel->setTextFormat(Qt::PlainText);
+    whyLabel->setStyleSheet(QStringLiteral("color:#b8b8b8;font-size:11px;"));
+    whyLabel->hide();
+    const qint64 whyId = node.id;
+    connect(why, &QPushButton::clicked, this, [whyLabel, whyId, this] {
+      MemoryStore lookup(memoryDbPath(), memoryScope());
+      if (lookup.open()) whyLabel->setText(lookup.explain(whyId));
+      whyLabel->setVisible(!whyLabel->isVisible());
+    });
+    top->addWidget(why);
+
+    auto *edit = new QPushButton(QStringLiteral("Edit"), row);
+    edit->setObjectName(QStringLiteral("memoryEditButton"));
+    connect(edit, &QPushButton::clicked, this, [this, node] {
+      bool ok = false;
+      const QString text = QInputDialog::getMultiLineText(
+          this, QStringLiteral("Edit memory fact"),
+          QStringLiteral("%1 (%2)").arg(node.name, node.type), node.data, &ok);
+      if (!ok) return;
+      const QString trimmed = text.trimmed();
+      if (trimmed.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Memory"),
+                             QStringLiteral("A memory fact cannot be empty. Delete it instead."));
+        return;
+      }
+      MemoryStore editStore(memoryDbPath(), memoryScope());
+      QString error;
+      if (!editStore.open(&error)) {
+        QMessageBox::warning(this, QStringLiteral("Memory"),
+                             QStringLiteral("Could not open the memory store: %1").arg(error));
+        return;
+      }
+      if (editStore.edit(node.id, trimmed, node.type, node.name,
+                         QStringLiteral("edited in Settings > Memory"), &error) < 0) {
+        QMessageBox::warning(this, QStringLiteral("Memory"),
+                             QStringLiteral("Could not update the fact: %1").arg(error));
+        return;
+      }
+      refreshMemoryPage();
+      emit toastRequested(QStringLiteral("Updated memory fact %1").arg(node.name), false);
+    });
+    top->addWidget(edit);
+
+    auto *remove = new QPushButton(QStringLiteral("Delete"), row);
+    remove->setObjectName(QStringLiteral("memoryDeleteButton"));
+    connect(remove, &QPushButton::clicked, this, [this, node] {
+      if (QMessageBox::question(this, QStringLiteral("Delete memory fact"),
+                                QStringLiteral("Permanently delete \"%1\" and its history?")
+                                    .arg(node.name),
+                                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+          != QMessageBox::Yes) {
+        return;
+      }
+      MemoryStore deleteStore(memoryDbPath(), memoryScope());
+      QString error;
+      if (!deleteStore.open(&error)) {
+        QMessageBox::warning(this, QStringLiteral("Memory"),
+                             QStringLiteral("Could not open the memory store: %1").arg(error));
+        return;
+      }
+      // "Delete" removes the fact and its version history so closed versions
+      // do not resurface under Show closed / history.
+      QVector<qint64> ids;
+      for (const MemoryNode &version : deleteStore.history(node.name, node.scope))
+        ids.append(version.id);
+      if (!ids.contains(node.id)) ids.append(node.id);
+      for (qint64 id : ids) {
+        if (!deleteStore.deleteNode(id, &error)) {
+          QMessageBox::warning(this, QStringLiteral("Memory"),
+                               QStringLiteral("Could not delete the fact: %1").arg(error));
+          return;
+        }
+      }
+      refreshMemoryPage();
+      emit toastRequested(QStringLiteral("Deleted memory fact %1").arg(node.name), false);
+    });
+    top->addWidget(remove);
+    rowLayout->addLayout(top);
+
+    auto *dataLabel = new QLabel(node.data, row);
+    dataLabel->setObjectName(QStringLiteral("memoryText"));
+    dataLabel->setWordWrap(true);
+    dataLabel->setTextFormat(Qt::PlainText);
+    dataLabel->setStyleSheet(QStringLiteral("color:#d4d4d4;font-size:12px;"));
+    rowLayout->addWidget(dataLabel);
+    rowLayout->addWidget(whyLabel);
+
+    QStringList meta;
+    meta << QStringLiteral("source: %1").arg(node.source.isEmpty() ? QStringLiteral("unknown")
+                                                                  : node.source);
+    meta << QStringLiteral("updated %1")
+                .arg(QDateTime::fromMSecsSinceEpoch(node.updated).toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+    if (!node.active() && node.validTo > 0) {
+      meta << QStringLiteral("closed %1")
+                  .arg(QDateTime::fromMSecsSinceEpoch(node.validTo).toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+    }
+    auto *metaLabel = new QLabel(meta.join(QStringLiteral(" · ")), row);
+    metaLabel->setStyleSheet(QStringLiteral("color:#8a8a8a;font-size:11px;"));
+    metaLabel->setTextFormat(Qt::PlainText);
+    rowLayout->addWidget(metaLabel);
+    memoryListLayout_->addWidget(row);
+  }
+}
+
 void SettingsDialog::setTab(const QString &tab)
 {
   static const QHash<QString, int> rows{
@@ -4067,13 +4715,15 @@ void SettingsDialog::setTab(const QString &tab)
       {QStringLiteral("engines"), 1},     {QStringLiteral("agents"), 2},
       {QStringLiteral("mcp"), 3},         {QStringLiteral("permissions"), 4},
       {QStringLiteral("secrets"), 5},     {QStringLiteral("account"), 6},
-      {QStringLiteral("about"), 7},        {QStringLiteral("skills"), 8}};
+      {QStringLiteral("about"), 7},        {QStringLiteral("skills"), 8},
+      {QStringLiteral("memory"), 9}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
     if (stack_) stack_->setCurrentIndex(row);
     if (row == 5) refreshSecretsRows(); // Secrets page: refresh keychain state
     if (row == 2) refreshRoles();       // Agents page: pick up external edits
+    if (row == 9) refreshMemoryPage();  // Memory page: reopen the SQLite store
   }
 }
 

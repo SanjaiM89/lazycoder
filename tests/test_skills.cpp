@@ -1,4 +1,5 @@
 #include "agent/skills.h"
+#include "core/paths.h"
 
 #include <QtTest>
 #include <QDir>
@@ -192,6 +193,61 @@ private slots:
     QVERIFY(!overlay.isEmpty());
     QVERIFY(QFileInfo::exists(QDir(overlay).filePath(QStringLiteral("pdf/SKILL.md"))));
     QVERIFY(!QFileInfo::exists(QDir(overlay).filePath(QStringLiteral("claude-api"))));
+  }
+
+  void retiredMarkerHidesSkillAndIsExcludedFromOverlay()
+  {
+    QTemporaryDir ws;
+    QVERIFY(ws.isValid());
+    const QString dir = ws.filePath(QStringLiteral(".lazycoder/skills/retired-demo"));
+    QVERIFY(QDir().mkpath(dir));
+    QVERIFY(writeFile(dir + QStringLiteral("/SKILL.md"),
+                      QStringLiteral("---\nname: retired-demo\ndescription: Retired demo\n---\nBody\n")));
+    QVERIFY(writeFile(dir + QStringLiteral("/.retired"), QStringLiteral("1")));
+
+    // Retired skills are hidden from discovery by default.
+    QVERIFY(discoverSkills(ws.path()).isEmpty());
+    const QVector<Skill> all = discoverSkills(ws.path(), {}, true);
+    QCOMPARE(all.size(), 1);
+    QVERIFY(all.first().retired);
+    QVERIFY(!all.first().enabled);
+    QVERIFY(!all.first().files.contains(QStringLiteral(".retired")));
+
+    // ...and never appear in the OpenCode overlay.
+    const QString overlay = syncOpencodeSkillsDir(all);
+    QVERIFY(overlay.isEmpty());
+    QVERIFY(!QFileInfo::exists(
+        QDir(paths::userDataDir()).filePath(QStringLiteral("opencode-skills/retired-demo"))));
+
+    // Removing the marker restores the skill.
+    QVERIFY(QFile::remove(dir + QStringLiteral("/.retired")));
+    const QVector<Skill> restored = discoverSkills(ws.path());
+    QCOMPARE(restored.size(), 1);
+    QVERIFY(!restored.first().retired);
+    QVERIFY(restored.first().enabled);
+    const QString restoredOverlay = syncOpencodeSkillsDir(restored);
+    QVERIFY(!restoredOverlay.isEmpty());
+    QVERIFY(QFileInfo::exists(
+        QDir(restoredOverlay).filePath(QStringLiteral("retired-demo/SKILL.md"))));
+  }
+
+  void bundledResetClearsRetiredMarker()
+  {
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    qputenv("LAZYCODER_USER_DATA", data.path().toUtf8());
+    installBundledSkills();
+    const QString marker = QDir(data.path()).filePath(QStringLiteral("skills/pdf/.retired"));
+    QVERIFY(writeFile(marker, QStringLiteral("1")));
+    QVERIFY(QFileInfo::exists(marker));
+    // A normal re-install keeps user state (including retirement)...
+    installBundledSkills(false);
+    QVERIFY(QFileInfo::exists(marker));
+    // ...while an explicit reset clears bundled retirement markers.
+    installBundledSkills(true);
+    QVERIFY(!QFileInfo::exists(marker));
+    QVERIFY(findSkill(discoverSkills(QString(), defaultDisabledSkills()),
+                      QStringLiteral("pdf"), nullptr));
   }
 
   void emptyWorkspaceDiscoversNothing()

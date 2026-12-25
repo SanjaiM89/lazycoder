@@ -4,6 +4,7 @@
 #pragma once
 
 #include "agent/agentloop.h"
+#include "agent/skilldraft.h"
 #include "core/conversationstore.h"
 #include "core/settings.h"
 #include "core/theme.h"
@@ -47,6 +48,7 @@ class SwarmPanel;
 class TitleBar;
 class ToastHost;
 class PreviewPanel;
+class AppController;
 class UsageService;
 class Updater;
 class McpManager;
@@ -183,6 +185,28 @@ private:
   void handleCommand(const QString &command, const QString &argument);
   void refreshSlashSkills();
   void handleSkillRequest(Composer *composer, const QString &name, const QString &argument);
+  void makeSkillFromChat();
+  void beginSkillDraft(const Workflow &workflow, const RoutineCandidate &routine,
+                       const QString &workspaceRoot, const QString &heading);
+  void openSkillEditor(const QString &skillName, const QString &workspaceRoot);
+  void maybeOfferRoutineSkill(const QString &sessionId);
+  void noteSkillUse(const QString &skillName, const QString &sessionId, const QString &workspaceRoot);
+  void showSkillAttentionOffers(const QString &sessionId, const QString &workspaceRoot,
+                                const QStringList &skillNames);
+  void handleSkillOfferPrimary(ChatView *view);
+  void handleSkillOfferRetire(ChatView *view);
+  void handleSkillOfferDismiss(ChatView *view);
+  struct SkillOfferState {
+    QString kind; // "routine" | "attention"
+    QString signature;
+    QString skillName;
+    QString workspaceRoot;
+    RoutineCandidate routine;
+    Workflow workflow;
+  };
+  QHash<ChatView *, SkillOfferState> skillOffers_;
+  QSet<QString> attentionOffered_;
+  SkillDraftClient *skillDraftClient_ = nullptr;
   void showTaskMenu(const QPoint &position);
   void showTaskMenuFor(const QString &sessionId, const QPoint &position);
   enum class TaskMenuAction { Pin, Rename, Fork, Copy, Subagents, Rewind, Clear, Delete, Export };
@@ -262,7 +286,18 @@ private:
   void resetAllSettings(class SettingsDialog *dialog);
   ToolResult previewTool(const QString &sessionId, const QString &workspaceRoot, const QString &name,
                          const QJsonObject &arguments);
-  ToolResult previewToolOnUi(const QString &workspaceRoot, const QString &name, const QJsonObject &arguments);
+  ToolResult previewToolOnUi(const QString &sessionId, const QString &workspaceRoot,
+                             const QString &name, const QJsonObject &arguments);
+  ToolResult appTool(const QString &sessionId, const QString &workspaceRoot, const QString &name,
+                     const QJsonObject &arguments);
+  ToolResult appToolOnUi(const QString &sessionId, const QString &workspaceRoot, const QString &name,
+                         const QJsonObject &arguments);
+  // Interactive browser safety prompt (non-local origin first visit, form
+  // submit, upload and evaluate). Returns true only on explicit consent.
+  bool approvePreviewAction(const QString &sessionId, const QString &key,
+                            const QString &title, const QString &detail);
+  bool approvePreviewOrigin(const QString &sessionId, const QString &url,
+                            const QString &workspaceRoot);
   void openChangePath(const QString &path);
   // Opens a path clicked in the transcript: workspace files go through the
   // usual file opener, attachments outside the workspace open directly.
@@ -437,6 +472,7 @@ private:
   void clearSession(const QString &sessionId);
   QWidget *terminal_ = nullptr;
   PreviewPanel *preview_ = nullptr;
+  AppController *appController_ = nullptr;
   QStringList viewHistory_;
   int viewHistoryIndex_ = -1;
   bool navigatingHistory_ = false;
@@ -491,6 +527,7 @@ private:
   qint64 endpointModelsFetchedMs_ = 0; // picker-open /models fetch TTL anchor
   QHash<QString, int> agentPreviewTabs_;
   QHash<QString, QHash<QString, QString>> agentPreviewRefs_;
+  QHash<QString, QSet<QString>> previewApprovedOrigins_;
   int agentPreviewCounter_ = 0;
   Updater *updater_ = nullptr;
   McpManager *mcp_ = nullptr;

@@ -46,7 +46,7 @@ void McpManager::onToolsListed(const QString &server, const QVector<McpTool> &to
 }
 
 void McpManager::callTool(const QString &qualifiedName, const QJsonObject &arguments,
-                          std::function<void(const QString &, bool)> callback)
+                          ToolDone callback)
 {
   const McpTool tool = byName_.value(qualifiedName);
   McpClient *client = clients_.value(tool.server);
@@ -69,12 +69,12 @@ void McpManager::callTool(const QString &qualifiedName, const QJsonObject &argum
 }
 
 void McpManager::onToolResult(const QString &server, const QString &tool, const QString &output, bool ok,
-                              int requestId)
+                              int requestId, const QByteArray &imageData, const QString &imageMime)
 {
   Q_UNUSED(tool);
   const QString key = server + QLatin1Char('#') + QString::number(requestId);
   const auto callback = callbacks_.take(key);
-  if (callback) callback(output, ok);
+  if (callback) callback(output, ok, imageData, imageMime);
 }
 
 } // namespace lazycoder

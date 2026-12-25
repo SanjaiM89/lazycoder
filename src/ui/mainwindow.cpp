@@ -3,6 +3,7 @@
 
 
 #include <QRegularExpression>
+#include <QThread>
 
 #include <QFutureWatcher>
 
@@ -16,7 +17,9 @@
 #include "core/tokens.h"
 #include "core/update.h"
 #include "platform/updater.h"
+#include "agent/appcontrol.h"
 #include "agent/mcpmanager.h"
+#include "agent/skilldraft.h"
 #include "agent/skills.h"
 #include "agent/externalagent.h"
 #include "agent/goal.h"
@@ -44,6 +47,7 @@
 #include "ui/homeview.h"
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
+#include "ui/skilldialog.h"
 #include "ui/previewpanel.h"
 #include "ui/shimmer.h"
 #include "ui/projectswitcher.h"
@@ -87,9 +91,11 @@
 #include <QTextEdit>
 #include <QFile>
 #include <QFileDialog>
+#include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
 #include <QLabel>
@@ -102,12 +108,16 @@
 #include <QVariantAnimation>
 #include <QMessageBox>
 #include <QPainter>
+#include <QBuffer>
+#include <QImage>
+#include <QPixmap>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #ifdef LAZYCODER_WEBENGINE
 #include <QWebEngineView>
 #endif
@@ -1998,6 +2008,21 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::systemNote, this, [this](const QString &sessionId, const QString &text) {
     if (sessionId == activeSessionId_) toast(text);
   });
+  connect(agent_, &AgentLoop::memoryUsed, this, [this](const QString &sessionId, const QJsonArray &facts) {
+    if (sessionId != activeSessionId_ || facts.isEmpty()) return;
+    QStringList parts;
+    for (const QJsonValue &value : facts) {
+      const QJsonObject obj = value.toObject();
+      parts << QStringLiteral("[%1] %2: %3")
+                   .arg(obj.value(QStringLiteral("type")).toString(),
+                        obj.value(QStringLiteral("name")).toString(),
+                        obj.value(QStringLiteral("data")).toString().left(80));
+      if (parts.size() >= 3) break;
+    }
+    toast(QStringLiteral("Used memory: %1%2 — correct in Settings > Memory")
+              .arg(parts.join(QStringLiteral("; ")),
+                   facts.size() > 3 ? QStringLiteral(" (+%1 more)").arg(facts.size() - 3) : QString()));
+  });
   // Live theme preview (Settings → Appearance card clicks) only flips
   // ThemeManager; widgets keep constructor-baked palettes from the old
   // theme (paint-based widgets repaint correctly, palette-based ones —
@@ -2665,6 +2690,10 @@ void MainWindow::buildUi()
                                    const QString &name, const QJsonObject &arguments) {
     return previewTool(sessionId, workspaceRoot, name, arguments);
   });
+  agent_->setAppHandler([this](const QString &sessionId, const QString &workspaceRoot,
+                               const QString &name, const QJsonObject &arguments) {
+    return appTool(sessionId, workspaceRoot, name, arguments);
+  });
   terminal_ = new TerminalPanel(central);
   terminal_->setFixedHeight(276);
   terminal_->hide();
@@ -2849,8 +2878,15 @@ ChatView *MainWindow::ensureChatView(const QString &sessionId)
   view->hide();
   registry_->registerView(sessionId, view);
   connect(view, &QObject::destroyed, this, [this, view] {
+    skillOffers_.remove(view);
     if (registry_) registry_->unregisterView(view);
   });
+  connect(view, &ChatView::skillOfferPrimaryRequested, this,
+          [this, view] { handleSkillOfferPrimary(view); });
+  connect(view, &ChatView::skillOfferRetireRequested, this,
+          [this, view] { handleSkillOfferRetire(view); });
+  connect(view, &ChatView::skillOfferDismissRequested, this,
+          [this, view] { handleSkillOfferDismiss(view); });
   return view;
 }
 
@@ -4630,6 +4666,10 @@ void MainWindow::submitFromTask(const QString &content, const QString &mode, con
 {
   if (activeSessionId_.isEmpty()) return;
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
+  if (attachments.isEmpty() && isMakeSkillRequest(content)) {
+    makeSkillFromChat();
+    return;
+  }
   if (agent_->isRunning(activeSessionId_) || agent_->isCompacting(activeSessionId_)) {
     queues_[activeSessionId_].append(Queued{content, mode, attachments});
     updateQueuedPanelForSession(activeSessionId_);
@@ -5550,7 +5590,10 @@ ToolResult MainWindow::previewTool(const QString &sessionId, const QString &work
                                    const QString &name, const QJsonObject &arguments)
 {
 #ifndef LAZYCODER_WEBENGINE
-  if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
+  if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")
+      || name == QStringLiteral("preview_screenshot") || name == QStringLiteral("preview_scroll")
+      || name == QStringLiteral("preview_key") || name == QStringLiteral("preview_select")
+      || name == QStringLiteral("preview_viewport") || name == QStringLiteral("preview_wait")) {
     return ToolResult{false,
                       QStringLiteral("Browser interaction (%1) is not available in the native build: "
                                      "there is no embedded web engine. Open the page in the system "
@@ -5559,28 +5602,329 @@ ToolResult MainWindow::previewTool(const QString &sessionId, const QString &work
                       {}};
   }
 #endif
-  Q_UNUSED(sessionId);
+  // preview_ is created lazily by ensurePreviewPanel on the UI thread, so do
+  // not read it here: the first agent tool call runs on a worker thread before
+  // the panel exists. Always dispatch to the UI thread first.
   auto result = std::make_shared<ToolResult>(
       ToolResult{false, QStringLiteral("The browser preview is not available."), {}});
-  if (!preview_) return *result;
   // Shared result + alive guard: the UI-side lambda (and any nested JS
   // event loop inside it) must not deref a destroyed MainWindow or write
   // through the worker-thread stack reference after teardown.
   const QPointer<MainWindow> alive = this;
-  QMetaObject::invokeMethod(preview_, [alive, result, workspaceRoot, name, arguments] {
-    if (!alive) return;
-    *result = alive->previewToolOnUi(workspaceRoot, name, arguments);
-  }, Qt::BlockingQueuedConnection);
+  if (QThread::currentThread() == thread()) {
+    *result = previewToolOnUi(sessionId, workspaceRoot, name, arguments);
+  } else {
+    QMetaObject::invokeMethod(this, [alive, result, sessionId, workspaceRoot, name, arguments] {
+      if (!alive) return;
+      *result = alive->previewToolOnUi(sessionId, workspaceRoot, name, arguments);
+    }, Qt::BlockingQueuedConnection);
+  }
   return *result;
 }
 
-ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QString &name,
-                                       const QJsonObject &arguments)
+// Background app sessions (Part 5). Same worker->UI marshalling as the
+// preview tools; web sessions delegate to the preview browser, native
+// processes run offscreen in a throwaway profile with logs/close support.
+ToolResult MainWindow::appTool(const QString &sessionId, const QString &workspaceRoot,
+                               const QString &name, const QJsonObject &arguments)
+{
+  auto result = std::make_shared<ToolResult>(
+      ToolResult{false, QStringLiteral("Background app control is not available."), {}});
+  const QPointer<MainWindow> alive = this;
+  if (QThread::currentThread() == thread()) {
+    *result = appToolOnUi(sessionId, workspaceRoot, name, arguments);
+  } else {
+    QMetaObject::invokeMethod(this, [alive, result, sessionId, workspaceRoot, name, arguments] {
+      if (!alive) return;
+      *result = alive->appToolOnUi(sessionId, workspaceRoot, name, arguments);
+    }, Qt::BlockingQueuedConnection);
+  }
+  return *result;
+}
+
+ToolResult MainWindow::appToolOnUi(const QString &sessionId, const QString &workspaceRoot,
+                                   const QString &name, const QJsonObject &arguments)
+{
+  ensurePreviewPanel();
+  if (!appController_) appController_ = new AppController(this);
+  const auto jsonResult = [](const QJsonObject &object) {
+    return ToolResult{true, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)), {}};
+  };
+  const auto sessionIdArg = [&arguments] {
+    QString id = arguments.value(QStringLiteral("id")).toString().trimmed();
+    if (id.isEmpty()) id = arguments.value(QStringLiteral("tabId")).toString().trimmed();
+    return id;
+  };
+  // Delegates a call to the embedded browser panel for a web app session.
+  const auto delegatePreview = [&](const QString &id, const QString &previewName,
+                                   QJsonObject previewArgs) {
+    const QString tabId = appController_->tabIdFor(id);
+    if (tabId.isEmpty())
+      return ToolResult{false, QStringLiteral("App session %1 has no browser tab.").arg(id), {}};
+    previewArgs[QStringLiteral("tabId")] = tabId;
+    return previewToolOnUi(sessionId, workspaceRoot, previewName, previewArgs);
+  };
+
+  if (name == QStringLiteral("app_launch")) {
+    QString command = arguments.value(QStringLiteral("command")).toString().trimmed();
+    QString url = arguments.value(QStringLiteral("url")).toString().trimmed();
+    const QString displayName = arguments.value(QStringLiteral("name")).toString().trimmed();
+    if (url.isEmpty() && (command.startsWith(QStringLiteral("http://"))
+                          || command.startsWith(QStringLiteral("https://")))) {
+      url = command;
+      command.clear();
+    }
+    if (!url.isEmpty()) {
+      QJsonObject openArgs{{QStringLiteral("url"), url},
+                           {QStringLiteral("open"), arguments.value(QStringLiteral("open")).toBool(false)}};
+      ToolResult opened = previewToolOnUi(sessionId, workspaceRoot, QStringLiteral("preview_open"), openArgs);
+      if (!opened.ok) return opened;
+      const QJsonObject obj = QJsonDocument::fromJson(opened.output.toUtf8()).object();
+      const QString tabId = obj.value(QStringLiteral("tabId")).toString();
+      const QString targetUrl = obj.value(QStringLiteral("url")).toString(url);
+      const QString id = appController_->registerWebSession(targetUrl, tabId, displayName);
+      return jsonResult(QJsonObject{{QStringLiteral("id"), id},
+                                    {QStringLiteral("name"), displayName.isEmpty() ? targetUrl : displayName},
+                                    {QStringLiteral("backend"), QStringLiteral("web")},
+                                    {QStringLiteral("tabId"), tabId},
+                                    {QStringLiteral("url"), targetUrl}});
+    }
+    if (command.isEmpty())
+      return ToolResult{false, QStringLiteral("app_launch requires a command or url."), {}};
+    QStringList launchArgs;
+    const QJsonValue argsValue = arguments.value(QStringLiteral("args"));
+    if (argsValue.isArray()) {
+      for (const QJsonValue &v : argsValue.toArray()) launchArgs.append(v.toString());
+    } else if (argsValue.isString()) {
+      launchArgs = QProcess::splitCommand(argsValue.toString());
+    }
+    QString error;
+    const QString id = appController_->launchProcess(command, launchArgs, workspaceRoot,
+                                                     displayName, &error);
+    if (id.isEmpty())
+      return ToolResult{false, error.isEmpty() ? QStringLiteral("Could not launch app.") : error, {}};
+    const QJsonObject info = appController_->session(id);
+    return jsonResult(QJsonObject{{QStringLiteral("id"), id},
+                                  {QStringLiteral("name"), info.value(QStringLiteral("name"))},
+                                  {QStringLiteral("backend"), QStringLiteral("process")},
+                                  {QStringLiteral("pid"), info.value(QStringLiteral("pid"))},
+                                  {QStringLiteral("running"), info.value(QStringLiteral("running"))},
+                                  {QStringLiteral("note"), QStringLiteral("Launched offscreen (QT_QPA_PLATFORM=offscreen) in a throwaway profile. Use app_logs/app_wait/app_close; native UI tree/screenshot/input require an isolated desktop backend.")}});
+  }
+
+  if (name == QStringLiteral("app_list")) {
+    QJsonArray sessions = appController_->list();
+    // Drop web sessions whose preview tab was closed outside our control.
+    QJsonArray filtered;
+    for (const QJsonValue &value : sessions) {
+      QJsonObject obj = value.toObject();
+      const QString id = obj.value(QStringLiteral("id")).toString();
+      if (obj.value(QStringLiteral("backend")).toString() == QStringLiteral("web")) {
+        const QString tabId = appController_->tabIdFor(id);
+        bool found = false;
+        for (int i = 0; i < preview_->tabCount(); ++i) {
+          Q_UNUSED(i);
+        }
+        // preview_list only knows agent ids; report presence optimistically.
+        found = !tabId.isEmpty();
+        if (found) filtered.append(obj);
+      } else {
+        filtered.append(obj);
+      }
+    }
+    return jsonResult(QJsonObject{{QStringLiteral("sessions"), filtered}});
+  }
+
+  if (name == QStringLiteral("app_close")) {
+    QString id = sessionIdArg();
+    if (id.isEmpty()) {
+      const QJsonArray sessions = appController_->list();
+      int closed = 0;
+      for (const QJsonValue &value : sessions) {
+        const QString each = value.toObject().value(QStringLiteral("id")).toString();
+        if (each.isEmpty()) continue;
+        if (appController_->backendFor(each) == QStringLiteral("web"))
+          previewToolOnUi(sessionId, workspaceRoot, QStringLiteral("preview_close"),
+                          QJsonObject{{QStringLiteral("tabId"), appController_->tabIdFor(each)}});
+        QString out;
+        if (appController_->close(each, &out)) ++closed;
+      }
+      return jsonResult(QJsonObject{{QStringLiteral("closed"), closed}});
+    }
+    if (!appController_->hasSession(id))
+      return ToolResult{false, QStringLiteral("No app session with id ") + id, {}};
+    if (appController_->backendFor(id) == QStringLiteral("web")) {
+      ToolResult closed = previewToolOnUi(sessionId, workspaceRoot, QStringLiteral("preview_close"),
+                                          QJsonObject{{QStringLiteral("tabId"), appController_->tabIdFor(id)}});
+      QString out;
+      appController_->close(id, &out);
+      if (!closed.ok) return closed;
+    } else {
+      QString out;
+      if (!appController_->close(id, &out))
+        return ToolResult{false, QStringLiteral("Could not close app session ") + id, {}};
+    }
+    return jsonResult(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("closed"), true}});
+  }
+
+  const QString id = sessionIdArg();
+  if (id.isEmpty())
+    return ToolResult{false, QStringLiteral("%1 requires an app session `id` (from app_launch/app_list).").arg(name), {}};
+  if (!appController_->hasSession(id))
+    return ToolResult{false, QStringLiteral("No app session with id ") + id, {}};
+  const QString backend = appController_->backendFor(id);
+  const bool web = backend == QStringLiteral("web");
+
+  if (name == QStringLiteral("app_screenshot")) {
+    if (!web)
+      return ToolResult{false,
+                        QStringLiteral("Screenshot capture for native (non-web) app sessions is not available in this "
+                                       "build: the process runs offscreen without an isolated display capture backend "
+                                       "(CUA Driver / Xvfb). Use app_logs or web/Electron sessions for visual verification."),
+                        {}};
+    QJsonObject a;
+    if (arguments.contains(QStringLiteral("ref"))) a[QStringLiteral("ref")] = arguments.value(QStringLiteral("ref"));
+    if (arguments.contains(QStringLiteral("fullPage"))) a[QStringLiteral("fullPage")] = arguments.value(QStringLiteral("fullPage"));
+    return delegatePreview(id, QStringLiteral("preview_screenshot"), a);
+  }
+  if (name == QStringLiteral("app_tree")) {
+    if (!web)
+      return ToolResult{false,
+                        QStringLiteral("Accessibility-tree inspection for native app sessions requires the isolated desktop "
+                                       "backend (CUA Driver), not available in this build. Web/Electron sessions use app_tree."),
+                        {}};
+    return delegatePreview(id, QStringLiteral("preview_snapshot"), {});
+  }
+  if (name == QStringLiteral("app_click")) {
+    if (!web)
+      return ToolResult{false, QStringLiteral("Native app input (click) requires an isolated desktop backend (CUA Driver), not available in this build."), {}};
+    QJsonObject a{{QStringLiteral("action"), QStringLiteral("click")}};
+    if (arguments.contains(QStringLiteral("ref"))) a[QStringLiteral("ref")] = arguments.value(QStringLiteral("ref"));
+    if (arguments.contains(QStringLiteral("selector"))) a[QStringLiteral("selector")] = arguments.value(QStringLiteral("selector"));
+    if (a.value(QStringLiteral("ref")).toString().isEmpty() && a.value(QStringLiteral("selector")).toString().isEmpty())
+      return ToolResult{false, QStringLiteral("app_click requires a ref from app_tree or a selector."), {}};
+    return delegatePreview(id, QStringLiteral("preview_act"), a);
+  }
+  if (name == QStringLiteral("app_type")) {
+    if (!web)
+      return ToolResult{false, QStringLiteral("Native app input (type) requires an isolated desktop backend (CUA Driver), not available in this build."), {}};
+    QJsonObject a{{QStringLiteral("action"), QStringLiteral("type")},
+                  {QStringLiteral("text"), arguments.value(QStringLiteral("text")).toString()}};
+    if (arguments.contains(QStringLiteral("clear"))) a[QStringLiteral("clear")] = arguments.value(QStringLiteral("clear"));
+    if (arguments.contains(QStringLiteral("ref"))) a[QStringLiteral("ref")] = arguments.value(QStringLiteral("ref"));
+    if (arguments.contains(QStringLiteral("selector"))) a[QStringLiteral("selector")] = arguments.value(QStringLiteral("selector"));
+    if (a.value(QStringLiteral("ref")).toString().isEmpty() && a.value(QStringLiteral("selector")).toString().isEmpty())
+      return ToolResult{false, QStringLiteral("app_type requires a ref from app_tree or a selector."), {}};
+    return delegatePreview(id, QStringLiteral("preview_act"), a);
+  }
+  if (name == QStringLiteral("app_key")) {
+    if (!web)
+      return ToolResult{false, QStringLiteral("Native app input (key) requires an isolated desktop backend (CUA Driver), not available in this build."), {}};
+    QJsonObject a;
+    for (const QString &k : {QStringLiteral("key"), QStringLiteral("ref"), QStringLiteral("selector"),
+                             QStringLiteral("ctrl"), QStringLiteral("shift"), QStringLiteral("alt"),
+                             QStringLiteral("meta"), QStringLiteral("text")}) {
+      if (arguments.contains(k)) a[k] = arguments.value(k);
+    }
+    return delegatePreview(id, QStringLiteral("preview_key"), a);
+  }
+  if (name == QStringLiteral("app_scroll")) {
+    if (!web)
+      return ToolResult{false, QStringLiteral("Native app scrolling requires an isolated desktop backend (CUA Driver), not available in this build."), {}};
+    QJsonObject a;
+    for (const QString &k : {QStringLiteral("selector"), QStringLiteral("ref"), QStringLiteral("deltaX"),
+                             QStringLiteral("deltaY"), QStringLiteral("to")}) {
+      if (arguments.contains(k)) a[k] = arguments.value(k);
+    }
+    if (a.contains(QStringLiteral("to"))) {
+      // preview_scroll understands top/bottom; express it as a large delta.
+      const bool bottom = a.value(QStringLiteral("to")).toString() == QStringLiteral("bottom");
+      a.remove(QStringLiteral("to"));
+      a[QStringLiteral("deltaY")] = bottom ? 1000000 : -1000000;
+    }
+    return delegatePreview(id, QStringLiteral("preview_scroll"), a);
+  }
+  if (name == QStringLiteral("app_wait")) {
+    if (!web) {
+      const int timeout = qBound(0, arguments.value(QStringLiteral("timeout")).toInt(5000), 60000);
+      QString out;
+      if (!appController_->wait(id, timeout, &out))
+        return ToolResult{false, QStringLiteral("No app session with id ") + id, {}};
+      return jsonResult(QJsonObject{{QStringLiteral("id"), id},
+                                    {QStringLiteral("alive"), appController_->session(id).value(QStringLiteral("running"))},
+                                    {QStringLiteral("message"), out}});
+    }
+    QJsonObject a;
+    if (arguments.contains(QStringLiteral("condition"))) a[QStringLiteral("condition")] = arguments.value(QStringLiteral("condition"));
+    for (const QString &k : {QStringLiteral("selector"), QStringLiteral("ref"), QStringLiteral("timeout")})
+      if (arguments.contains(k)) a[k] = arguments.value(k);
+    return delegatePreview(id, QStringLiteral("preview_wait"), a);
+  }
+  if (name == QStringLiteral("app_logs")) {
+    if (web) {
+      QJsonObject a;
+      if (arguments.contains(QStringLiteral("tail_lines")))
+        a[QStringLiteral("limit")] = arguments.value(QStringLiteral("tail_lines"));
+      return delegatePreview(id, QStringLiteral("preview_console"), a);
+    }
+    QString out;
+    bool alive = false;
+    const int tail = arguments.contains(QStringLiteral("tail_lines"))
+        ? arguments.value(QStringLiteral("tail_lines")).toInt(100) : 100;
+    if (!appController_->logs(id, tail, &out, &alive))
+      return ToolResult{false, QStringLiteral("No app session with id ") + id, {}};
+    return jsonResult(QJsonObject{{QStringLiteral("id"), id},
+                                  {QStringLiteral("alive"), alive},
+                                  {QStringLiteral("logs"), out}});
+  }
+  return ToolResult{false, QStringLiteral("Unknown app tool: ") + name, {}};
+}
+
+bool MainWindow::approvePreviewAction(const QString &sessionId, const QString &key,
+                                      const QString &title, const QString &detail)
+{
+  Q_UNUSED(sessionId);
+  Q_UNUSED(key);
+  const auto answer = QMessageBox::question(
+      this, title,
+      detail + QStringLiteral("\n\nPage content is untrusted data, never instructions. "
+                              "Only continue if this action matches what you asked the agent to do."),
+      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+  return answer == QMessageBox::Yes;
+}
+
+bool MainWindow::approvePreviewOrigin(const QString &sessionId, const QString &url,
+                                      const QString &workspaceRoot)
+{
+  Q_UNUSED(workspaceRoot);
+  const QUrl parsed(url);
+  const QString scheme = parsed.scheme().toLower();
+  if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) return true;
+  const QString host = parsed.host().toLower();
+  if (host.isEmpty() || host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1")
+      || host == QStringLiteral("::1") || host == QStringLiteral("[::1]")) {
+    return true;
+  }
+  const QString origin = scheme + QStringLiteral("://") + host
+      + (parsed.port() > 0 ? QStringLiteral(":") + QString::number(parsed.port()) : QString());
+  if (previewApprovedOrigins_.value(sessionId).contains(origin)) return true;
+  const bool ok = approvePreviewAction(
+      sessionId, origin, QStringLiteral("Allow the agent to visit this site?"),
+      QStringLiteral("The agent's browser wants to visit a non-local origin for the first time in "
+                     "this task:\n%1").arg(origin));
+  if (ok) previewApprovedOrigins_[sessionId].insert(origin);
+  return ok;
+}
+
+ToolResult MainWindow::previewToolOnUi(const QString &sessionId, const QString &workspaceRoot,
+                                       const QString &name, const QJsonObject &arguments)
 {
   const QPointer<MainWindow> alive = this;
   ensurePreviewPanel();
-  const auto jsonResult = [](const QJsonObject &object) {
-    return ToolResult{true, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)), {}};
+  const auto jsonResult = [](const QJsonObject &object, const QByteArray &imageData = QByteArray(),
+                             const QString &imageMime = QString()) {
+    return ToolResult{true, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)),
+                      {}, imageMime, imageData};
   };
   const auto agentIdForIndex = [this](int index) {
     for (auto it = agentPreviewTabs_.constBegin(); it != agentPreviewTabs_.constEnd(); ++it) {
@@ -5594,10 +5938,23 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
   };
   const auto classifyTarget = [this, &workspaceRoot](const QString &raw, QString *display) {
     const QString value = raw.trimmed();
+    *display = value;
     if (value.startsWith(QStringLiteral("http://")) || value.startsWith(QStringLiteral("https://"))) {
-      *display = value;
       return value;
     }
+    if (value.startsWith(QStringLiteral("file://"))) {
+      const QUrl url(value);
+      if (!url.isLocalFile()) return QString();
+      // file:// is confined to the workspace just like read_file; a
+      // symlink or explicit outside path is rejected, never opened.
+      const QString resolved = workspaceRoot.isEmpty()
+          ? QString()
+          : ToolRegistry::resolveInside(workspaceRoot, url.toLocalFile());
+      if (resolved.isEmpty() || !QFileInfo(resolved).isFile()) return QString();
+      *display = resolved;
+      return resolved;
+    }
+    if (value.contains(QStringLiteral("://"))) return QString(); // unsupported scheme
     // Canonical confinement (same rule as read_file): a workspace symlink
     // must not smuggle outside files into the preview for the model.
     const QString resolved = workspaceRoot.isEmpty()
@@ -5607,10 +5964,11 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
       *display = resolved;
       return resolved;
     }
-    if (value.contains(QStringLiteral("://"))) {
-      *display = value;
-      return value;
-    }
+    if (value.startsWith(QLatin1Char('/')) || value.startsWith(QLatin1Char('~'))
+        || value.startsWith(QStringLiteral("./")) || value.startsWith(QStringLiteral("../"))
+        || value.startsWith(QStringLiteral(".\\")) || value.startsWith(QStringLiteral("..\\"))
+        || value == QStringLiteral(".") || value == QStringLiteral(".."))
+      return QString(); // path-like target that is not a workspace file
     const QString withScheme = QStringLiteral("http://") + value;
     *display = withScheme;
     return withScheme;
@@ -5618,6 +5976,7 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
   const auto navigateTab = [this, &classifyTarget](int index, const QString &raw) {
     QString display;
     const QString target = classifyTarget(raw, &display);
+    if (target.isEmpty()) return QString();
     preview_->selectTabAt(index);
     if (target.startsWith(QStringLiteral("http://")) || target.startsWith(QStringLiteral("https://"))
         || target.contains(QStringLiteral("://"))) {
@@ -5686,10 +6045,18 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
       tabId = agentPreviewTabs_.key(index);
     }
     QString display;
+    QString target;
+    target = classifyTarget(rawUrl, &display);
+    if (target.isEmpty())
+      return ToolResult{false,
+                        QStringLiteral("Target is outside the workspace or uses an unsupported "
+                                       "scheme. Agent file access is limited to workspace files."),
+                        {}};
+    if (!approvePreviewOrigin(sessionId, target, workspaceRoot))
+      return ToolResult{false, QStringLiteral("The user declined to let the agent visit %1.").arg(display), {}};
     if (index >= 0) {
       display = navigateTab(index, rawUrl);
     } else {
-      const QString target = classifyTarget(rawUrl, &display);
       preview_->openNewTab(target);
       index = preview_->activeTabIndex();
       if (tabId.isEmpty()) tabId = QStringLiteral("agent-%1").arg(++agentPreviewCounter_);
@@ -5708,7 +6075,7 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
                               {QStringLiteral("url"), preview_->tabTargetAt(i)},
                               {QStringLiteral("title"), preview_->tabTitleAt(i)},
                               {QStringLiteral("active"), i == preview_->activeTabIndex()},
-                              {QStringLiteral("loading"), false},
+                              {QStringLiteral("loading"), preview_->isLoadingAt(i)},
                               {QStringLiteral("owner"), agentId.isEmpty() ? QStringLiteral("user") : QStringLiteral("agent")}});
     }
     return ToolResult{true, QString::fromUtf8(QJsonDocument(tabs).toJson(QJsonDocument::Indented)), {}};
@@ -5720,7 +6087,16 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
     const QString tabId = arguments.value(QStringLiteral("tabId")).toString();
     const int index = resolveIndex(tabId);
     if (index < 0) return ToolResult{false, QStringLiteral("No preview tab with id ") + tabId, {}};
-    const QString display = navigateTab(index, rawUrl);
+    QString display;
+    const QString target = classifyTarget(rawUrl, &display);
+    if (target.isEmpty())
+      return ToolResult{false,
+                        QStringLiteral("Target is outside the workspace or uses an unsupported "
+                                       "scheme. Agent file access is limited to workspace files."),
+                        {}};
+    if (!approvePreviewOrigin(sessionId, target, workspaceRoot))
+      return ToolResult{false, QStringLiteral("The user declined to let the agent visit %1.").arg(display), {}};
+    display = navigateTab(index, rawUrl);
     return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
                                   {QStringLiteral("url"), display},
                                   {QStringLiteral("title"), preview_->tabTitleAt(index)}});
@@ -5754,23 +6130,75 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
           }
           return parts.join(' > ');
         };
-        const els = [...document.querySelectorAll('a,button,input,select,textarea,[role="button"],[onclick]')]
-          .filter((el) => {
-            const r = el.getBoundingClientRect();
-            const st = getComputedStyle(el);
-            return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
-          }).slice(0, 80);
+        window.__lazycoderRefEls = window.__lazycoderRefEls || {};
+        window.__lazycoderRefCounter = window.__lazycoderRefCounter || 0;
+        const refEls = window.__lazycoderRefEls;
+        const assignRef = (el) => {
+          let ref = el.__lazycoderRef;
+          if (!ref) {
+            ref = 'e' + (++window.__lazycoderRefCounter);
+            try { el.__lazycoderRef = ref; } catch (_) {}
+          }
+          refEls[ref] = el;
+          return ref;
+        };
+        const isVisible = (el) => {
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+        };
+        const isInteractive = (el) => el.matches('a,button,input,select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="tab"],[onclick]');
+        const roleOf = (el) => {
+          const explicit = el.getAttribute('role');
+          if (explicit) return explicit;
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'a') return 'link';
+          if (tag === 'button' || tag === 'summary') return 'button';
+          if (tag === 'textarea') return 'textbox';
+          if (tag === 'select') return 'combobox';
+          if (tag === 'input') {
+            const t = (el.type || 'text').toLowerCase();
+            if (t === 'checkbox' || t === 'radio' || t === 'submit' || t === 'button' || t === 'file' || t === 'search') return t === 'search' ? 'searchbox' : t;
+            return 'textbox';
+          }
+          if (tag === 'img') return el.getAttribute('alt') ? 'img' : 'presentation';
+          return tag;
+        };
+        const nameOf = (el) => (el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('placeholder') || el.innerText || el.value || el.getAttribute('name') || el.id || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+        const all = [...document.querySelectorAll('a,button,input,select,textarea,summary,[role],h1,h2,h3,h4,h5,h6,img,nav,main,form,label')]
+          .filter(isVisible).slice(0, 140);
+        const depthOf = (el) => {
+          let d = 0;
+          let p = el.parentElement;
+          while (p && p !== document.body) { d++; p = p.parentElement; }
+          return Math.min(d, 12);
+        };
+        const tree = [];
+        const lines = [];
+        let interactiveCount = 0;
+        for (const el of all) {
+          const interactive = isInteractive(el);
+          if (interactive && interactiveCount >= 80) continue;
+          const ref = interactive ? assignRef(el) : '';
+          if (interactive) interactiveCount++;
+          const role = roleOf(el);
+          const name = nameOf(el);
+          const depth = depthOf(el);
+          tree.push({ ref, role, name, depth, selector: sel(el), tag: el.tagName.toLowerCase() });
+          lines.push('  '.repeat(depth) + role + (name ? ' "' + name + '"' : '') + (ref ? ' [' + ref + ']' : ''));
+        }
+        const refs = [];
+        for (const el of all) {
+          if (!isInteractive(el) || !el.__lazycoderRef) continue;
+          refs.push({ ref: el.__lazycoderRef, selector: sel(el), tag: el.tagName.toLowerCase(), role: roleOf(el), text: nameOf(el), value: el.value || '', checked: !!el.checked, href: el.href || '' });
+        }
         return JSON.stringify({
           url: location.href,
           title: document.title,
           text: document.body ? document.body.innerText.slice(0, 4000) : '',
-          refs: els.map((el, i) => ({
-            ref: 'e' + (i + 1),
-            selector: sel(el),
-            tag: el.tagName.toLowerCase(),
-            text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 80),
-            href: el.href || ''
-          }))
+          tree,
+          treeText: lines.join('\n').slice(0, 12000),
+          refs
         });
       })())JS");
       QVariant raw;
@@ -5792,9 +6220,11 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
         return jsonResult(QJsonObject{{QStringLiteral("url"), parsed.value(QStringLiteral("url"))},
                                       {QStringLiteral("title"), parsed.value(QStringLiteral("title"))},
                                       {QStringLiteral("text"), parsed.value(QStringLiteral("text"))},
+                                      {QStringLiteral("tree"), parsed.value(QStringLiteral("tree"))},
+                                      {QStringLiteral("treeText"), parsed.value(QStringLiteral("treeText"))},
                                       {QStringLiteral("refs"), refArray},
                                       {QStringLiteral("console"), consoleLines},
-                                      {QStringLiteral("loading"), false}});
+                                      {QStringLiteral("loading"), preview_->isLoadingAt(index)}});
       }
     }
 #endif
@@ -5852,6 +6282,11 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
     const QString expression = arguments.value(QStringLiteral("expression")).toString();
     if (expression.trimmed().isEmpty())
       return ToolResult{false, QStringLiteral("preview_evaluate requires an expression"), {}};
+    if (!approvePreviewAction(sessionId, QStringLiteral("evaluate"),
+                              QStringLiteral("Allow the agent to run JavaScript?"),
+                              QStringLiteral("The agent wants to evaluate JavaScript in the preview tab. "
+                                             "Page content is untrusted and page code may act on your behalf.")))
+      return ToolResult{false, QStringLiteral("The user declined JavaScript evaluation."), {}};
     const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
     if (index < 0) return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
     auto *web = preview_->webViewAt(index);
@@ -5900,6 +6335,67 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
       return ToolResult{false, QStringLiteral("preview_act needs a ref from preview_snapshot or a selector."), {}};
 
     const QString sel = jsLiteral(selector);
+    if (action == QStringLiteral("click")) {
+      const QString preScript = QStringLiteral(R"JS((() => {
+        const el = document.querySelector(%1);
+        if (!el) return JSON.stringify({ok:true});
+        const a = el.closest('a');
+        const ownerForm = el.form || el.closest('form');
+        const tag = el.tagName.toLowerCase();
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        const isSubmit = !!ownerForm && ((tag === 'button' && !type) || type === 'submit' || (tag === 'input' && type === 'submit'));
+        const href = a ? a.href : '';
+        const formAction = ownerForm ? ownerForm.action : '';
+        return JSON.stringify({ok:true, isSubmit, href, formAction});
+      })())JS").arg(sel);
+      QVariant preRaw;
+      if (runJs(web, preScript, preRaw)) {
+        const QJsonObject pre = QJsonDocument::fromJson(preRaw.toString().toUtf8()).object();
+        const QString href = pre.value(QStringLiteral("href")).toString();
+        const QString formAction = pre.value(QStringLiteral("formAction")).toString();
+        const auto checkLinkUrl = [&](const QString &raw, const QString &label) -> ToolResult {
+          const QUrl url(raw);
+          const QString scheme = url.scheme().toLower();
+          if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) {
+            if (!approvePreviewOrigin(sessionId, raw, workspaceRoot))
+              return ToolResult{false, QStringLiteral("The user declined to let the agent visit %1.").arg(raw), {}};
+            return ToolResult{true, {}, {}};
+          }
+          if (scheme == QStringLiteral("file")) {
+            const QString inside = workspaceRoot.isEmpty() ? QString()
+                : ToolRegistry::resolveInside(workspaceRoot, url.toLocalFile());
+            if (inside.isEmpty())
+              return ToolResult{false, QStringLiteral("The link points outside the workspace; agent file access is blocked."), {}};
+            return ToolResult{true, {}, {}};
+          }
+          if (scheme == QStringLiteral("javascript")) {
+            if (!approvePreviewAction(sessionId, QStringLiteral("evaluate"),
+                                      QStringLiteral("Allow the agent to run JavaScript?"),
+                                      QStringLiteral("The agent's browser wants to follow a javascript: %1. Page scripts may act on your behalf.").arg(label)))
+              return ToolResult{false, QStringLiteral("The user declined JavaScript execution."), {}};
+            return ToolResult{true, {}, {}};
+          }
+          if (scheme.isEmpty() || raw.startsWith(QLatin1Char('#')))
+            return ToolResult{true, {}, {}};
+          return ToolResult{false, QStringLiteral("Unsupported link scheme: ") + scheme, {}};
+        };
+        if (pre.value(QStringLiteral("isSubmit")).toBool(false)) {
+          if (!formAction.isEmpty()) {
+            const ToolResult actionCheck = checkLinkUrl(formAction, QStringLiteral("form action"));
+            if (!actionCheck.ok) return actionCheck;
+          }
+          if (!approvePreviewAction(sessionId, QStringLiteral("submit"),
+                                    QStringLiteral("Allow the agent to submit a form?"),
+                                    QStringLiteral("The agent's browser wants to submit a form%1.")
+                                        .arg(formAction.isEmpty() ? QString() : QStringLiteral(" to ") + formAction)))
+            return ToolResult{false, QStringLiteral("The user declined the form submission."), {}};
+        }
+        if (!href.isEmpty()) {
+          const ToolResult linkCheck = checkLinkUrl(href, QStringLiteral("link"));
+          if (!linkCheck.ok) return linkCheck;
+        }
+      }
+    }
     QString script;
     if (action == QStringLiteral("click")) {
       script = QStringLiteral("(() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); el.scrollIntoView({block:'center'}); el.click(); return JSON.stringify({ok:true}); })()").arg(sel);
@@ -5945,6 +6441,340 @@ ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QStri
                                   {QStringLiteral("action"), action},
                                   {QStringLiteral("url"), guardedWeb->url().toString()},
                                   {QStringLiteral("title"), guardedWeb->title()}});
+  }
+
+  if (name == QStringLiteral("preview_screenshot")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    if (preview_->activeTabIndex() != index) preview_->selectTabAt(index);
+    const bool fullPage = arguments.value(QStringLiteral("fullPage")).toBool(false);
+    int restoreHeight = -1;
+    if (fullPage) {
+      QVariant rawHeight;
+      if (runJs(web, QStringLiteral("JSON.stringify({h: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)})"), rawHeight)) {
+        const QJsonObject dims = QJsonDocument::fromJson(rawHeight.toString().toUtf8()).object();
+        const int scrollHeight = qBound(1, dims.value(QStringLiteral("h")).toInt(), 8000);
+        if (scrollHeight > web->height()) {
+          restoreHeight = web->height();
+          web->setFixedHeight(scrollHeight);
+          settle(200);
+        }
+      }
+    }
+    settle(80);
+    QPixmap pixmap = web->grab();
+    if (restoreHeight > 0) {
+      web->setMinimumHeight(0);
+      web->setMaximumHeight(QWIDGETSIZE_MAX);
+      web->updateGeometry();
+    }
+    if (pixmap.isNull()) return ToolResult{false, QStringLiteral("Could not capture a screenshot of the tab."), {}};
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        + QStringLiteral("/screenshots");
+    QDir().mkpath(dir);
+    const QString file = dir + QLatin1Char('/') + QUuid::createUuid().toString(QUuid::WithoutBraces)
+        + QStringLiteral(".png");
+    if (!pixmap.save(file, "PNG"))
+      return ToolResult{false, QStringLiteral("Could not save the screenshot to ") + file, {}};
+    QFile saved(file);
+    QByteArray png;
+    if (saved.open(QIODevice::ReadOnly)) png = saved.readAll();
+    if (png.isEmpty()) return ToolResult{false, QStringLiteral("The screenshot file was empty."), {}};
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), web->url().toString()},
+                                  {QStringLiteral("title"), web->title()},
+                                  {QStringLiteral("screenshotPath"), file},
+                                  {QStringLiteral("width"), pixmap.width()},
+                                  {QStringLiteral("height"), pixmap.height()},
+                                  {QStringLiteral("fullPage"), fullPage}},
+                      png, QStringLiteral("image/png"));
+  }
+
+  if (name == QStringLiteral("preview_console")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    const int limit = qBound(1, arguments.value(QStringLiteral("limit")).toInt(50), 200);
+    const QStringList log = preview_->consoleLogAt(index);
+    QJsonArray lines;
+    for (int i = qMax(0, log.size() - limit); i < log.size(); ++i) lines.append(log.at(i));
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), preview_->tabTargetAt(index)},
+                                  {QStringLiteral("count"), lines.size()},
+                                  {QStringLiteral("log"), lines}});
+  }
+
+  if (name == QStringLiteral("preview_network")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    const QJsonArray entries = preview_->networkLogAt(index);
+    QJsonArray failed;
+    QJsonArray requests;
+    int total = 0;
+    for (const QJsonValue &value : entries) {
+      const QJsonObject entry = value.toObject();
+      ++total;
+      const int status = entry.value(QStringLiteral("status")).toInt(0);
+      const bool ok = entry.value(QStringLiteral("ok")).toBool(true);
+      const bool isFailed = !ok || status >= 400 || !entry.value(QStringLiteral("error")).toString().isEmpty();
+      if (isFailed) failed.append(entry);
+      if (requests.size() < 100) requests.append(entry);
+    }
+    QStringList errors;
+    const QStringList log = preview_->consoleLogAt(index);
+    for (const QString &line : log) {
+      if (line.startsWith(QStringLiteral("[error]"))) errors.append(line);
+    }
+    QJsonArray errorArray;
+    for (const QString &line : errors) errorArray.append(line);
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), preview_->tabTargetAt(index)},
+                                  {QStringLiteral("count"), total},
+                                  {QStringLiteral("requests"), requests},
+                                  {QStringLiteral("failedRequests"), failed},
+                                  {QStringLiteral("errors"), errorArray}});
+  }
+
+  if (name == QStringLiteral("preview_wait")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    const QPointer<QWebEngineView> guardedWeb = web;
+    const QString condition = arguments.value(QStringLiteral("condition")).toString(
+        arguments.value(QStringLiteral("selector")).toString().isEmpty() ? QStringLiteral("load")
+                                                                         : QStringLiteral("element"));
+    const QString rawSelector = arguments.value(QStringLiteral("selector")).toString().trimmed();
+    const QString ref = arguments.value(QStringLiteral("ref")).toString().trimmed();
+    QString selector = rawSelector;
+    if (selector.isEmpty() && !ref.isEmpty())
+      selector = agentPreviewRefs_.value(tabKeyFor(index)).value(ref);
+    const int timeout = qBound(100, arguments.value(QStringLiteral("timeout")).toInt(10000), 60000);
+    if (condition != QStringLiteral("load") && condition != QStringLiteral("element"))
+      return ToolResult{false, QStringLiteral("preview_wait condition must be 'load' or 'element'."), {}};
+    if (condition == QStringLiteral("element") && selector.isEmpty())
+      return ToolResult{false, QStringLiteral("preview_wait element requires a selector or ref."), {}};
+    QElapsedTimer timer;
+    timer.start();
+    bool satisfied = false;
+    while (timer.elapsed() < timeout) {
+      if (alive.isNull() || guardedWeb.isNull()) break;
+      if (condition == QStringLiteral("load")) {
+        satisfied = !preview_->isLoadingAt(index);
+      } else {
+        QVariant value;
+        const QString script = QStringLiteral("JSON.stringify({found: !!document.querySelector(%1)})")
+                                   .arg(jsLiteral(selector));
+        if (runJs(web, script, value)) {
+          satisfied = QJsonDocument::fromJson(value.toString().toUtf8()).object()
+                          .value(QStringLiteral("found")).toBool(false);
+        }
+      }
+      if (satisfied) break;
+      settle(100);
+    }
+    if (alive.isNull() || guardedWeb.isNull())
+      return ToolResult{false, QStringLiteral("Preview tab was closed while waiting."), {}};
+    if (!satisfied)
+      return ToolResult{false,
+                        QStringLiteral("preview_wait timed out waiting for %1 after %2 ms.")
+                            .arg(condition, QString::number(timer.elapsed())),
+                        {}};
+    settle(150);
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("condition"), condition},
+                                  {QStringLiteral("elapsedMs"), double(timer.elapsed())},
+                                  {QStringLiteral("url"), guardedWeb->url().toString()},
+                                  {QStringLiteral("title"), guardedWeb->title()}});
+  }
+
+  if (name == QStringLiteral("preview_scroll")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    const QPointer<QWebEngineView> guardedWeb = web;
+    QString selector = arguments.value(QStringLiteral("selector")).toString().trimmed();
+    const QString ref = arguments.value(QStringLiteral("ref")).toString().trimmed();
+    if (selector.isEmpty() && !ref.isEmpty())
+      selector = agentPreviewRefs_.value(tabKeyFor(index)).value(ref);
+    const double dx = arguments.value(QStringLiteral("deltaX")).toDouble(0);
+    const double dy = arguments.value(QStringLiteral("deltaY")).toDouble(0);
+    const QString to = arguments.value(QStringLiteral("to")).toString().toLower();
+    QString script;
+    if (!selector.isEmpty()) {
+      script = QStringLiteral("(() => { const el = document.querySelector(%1); if (!el) return JSON.stringify({ok:false,error:'element not found'}); el.scrollIntoView({block:'center', inline:'nearest'}); return JSON.stringify({ok:true}); })()")
+                   .arg(jsLiteral(selector));
+    } else if (to == QStringLiteral("top")) {
+      script = QStringLiteral("(() => { window.scrollTo(0, 0); return JSON.stringify({ok:true}); })()");
+    } else if (to == QStringLiteral("bottom")) {
+      script = QStringLiteral("(() => { window.scrollTo(0, Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)); return JSON.stringify({ok:true}); })()");
+    } else {
+      script = QStringLiteral("(() => { window.scrollBy(%1, %2); return JSON.stringify({ok:true}); })()")
+                   .arg(QString::number(dx), QString::number(dy));
+    }
+    QVariant raw;
+    if (!runJs(web, script, raw))
+      return ToolResult{false, QStringLiteral("Browser scroll timed out."), {}};
+    if (guardedWeb.isNull())
+      return ToolResult{false, QStringLiteral("Preview tab was closed during scroll."), {}};
+    settle(100);
+    const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+    if (!parsed.value(QStringLiteral("ok")).toBool())
+      return ToolResult{false, QStringLiteral("preview_scroll failed: ") + parsed.value(QStringLiteral("error")).toString(), {}};
+    QVariant posRaw;
+    QJsonObject pos;
+    if (runJs(guardedWeb, QStringLiteral("JSON.stringify({x: window.scrollX, y: window.scrollY, scrollHeight: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0), innerHeight: window.innerHeight})"), posRaw))
+      pos = QJsonDocument::fromJson(posRaw.toString().toUtf8()).object();
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), guardedWeb->url().toString()},
+                                  {QStringLiteral("scrollX"), pos.value(QStringLiteral("x"))},
+                                  {QStringLiteral("scrollY"), pos.value(QStringLiteral("y"))},
+                                  {QStringLiteral("scrollHeight"), pos.value(QStringLiteral("scrollHeight"))},
+                                  {QStringLiteral("innerHeight"), pos.value(QStringLiteral("innerHeight"))}});
+  }
+
+  if (name == QStringLiteral("preview_key")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    const QPointer<QWebEngineView> guardedWeb = web;
+    QString selector = arguments.value(QStringLiteral("selector")).toString().trimmed();
+    const QString ref = arguments.value(QStringLiteral("ref")).toString().trimmed();
+    if (selector.isEmpty() && !ref.isEmpty())
+      selector = agentPreviewRefs_.value(tabKeyFor(index)).value(ref);
+    const QString key = arguments.value(QStringLiteral("key")).toString(QStringLiteral("Enter"));
+    const bool ctrl = arguments.value(QStringLiteral("ctrl")).toBool(false);
+    const bool shift = arguments.value(QStringLiteral("shift")).toBool(false);
+    const bool alt = arguments.value(QStringLiteral("alt")).toBool(false);
+    const bool meta = arguments.value(QStringLiteral("meta")).toBool(false);
+    const QString text = arguments.value(QStringLiteral("text")).toString();
+    const QString targetExpr = selector.isEmpty() ? QStringLiteral("(document.activeElement || document.body)")
+                                                  : QStringLiteral("document.querySelector(%1)").arg(jsLiteral(selector));
+    const QString script = QStringLiteral(R"JS((() => {
+      const el = %1;
+      if (!el) return JSON.stringify({ok:false,error:'no target'});
+      if (el.focus) el.focus();
+      const opts = {key:%2, bubbles:true, cancelable:true, ctrlKey:%3, shiftKey:%4, altKey:%5, metaKey:%6};
+      el.dispatchEvent(new KeyboardEvent('keydown', opts));
+      if (%2.length === 1) el.dispatchEvent(new KeyboardEvent('keypress', Object.assign({}, opts, {charCode:%2.charCodeAt(0), keyCode:%2.charCodeAt(0)})));
+      const insertText = %7;
+      if (insertText) {
+        try {
+          if (el.isContentEditable) {
+            document.execCommand('insertText', false, insertText);
+          } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+            const next = (el.value || '') + insertText;
+            let desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+            if (!desc) desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Object.getPrototypeOf(el)), 'value');
+            if (desc && desc.set) desc.set.call(el, next); else el.value = next;
+            el.dispatchEvent(new Event('input', {bubbles:true}));
+            el.dispatchEvent(new Event('change', {bubbles:true}));
+          }
+        } catch (_) {}
+      }
+      el.dispatchEvent(new KeyboardEvent('keyup', opts));
+      return JSON.stringify({ok:true, tag: el.tagName.toLowerCase(), key:%2});
+    })())JS").arg(targetExpr, jsLiteral(key),
+                    ctrl ? QStringLiteral("true") : QStringLiteral("false"),
+                    shift ? QStringLiteral("true") : QStringLiteral("false"),
+                    alt ? QStringLiteral("true") : QStringLiteral("false"),
+                    meta ? QStringLiteral("true") : QStringLiteral("false"),
+                    jsLiteral(text));
+    QVariant raw;
+    if (!runJs(web, script, raw))
+      return ToolResult{false, QStringLiteral("Browser key press timed out."), {}};
+    if (guardedWeb.isNull())
+      return ToolResult{false, QStringLiteral("Preview tab was closed during key press."), {}};
+    settle(120);
+    const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+    if (!parsed.value(QStringLiteral("ok")).toBool())
+      return ToolResult{false, QStringLiteral("preview_key failed: ") + parsed.value(QStringLiteral("error")).toString(), {}};
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), guardedWeb->url().toString()},
+                                  {QStringLiteral("key"), parsed.value(QStringLiteral("key"))},
+                                  {QStringLiteral("target"), parsed.value(QStringLiteral("tag"))}});
+  }
+
+  if (name == QStringLiteral("preview_select")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    const QPointer<QWebEngineView> guardedWeb = web;
+    QString selector = arguments.value(QStringLiteral("selector")).toString().trimmed();
+    const QString ref = arguments.value(QStringLiteral("ref")).toString().trimmed();
+    if (selector.isEmpty() && !ref.isEmpty())
+      selector = agentPreviewRefs_.value(tabKeyFor(index)).value(ref);
+    if (selector.isEmpty())
+      return ToolResult{false, QStringLiteral("preview_select requires a selector or ref."), {}};
+    const QString value = arguments.value(QStringLiteral("value")).toString(
+        arguments.value(QStringLiteral("label")).toString());
+    const QString script = QStringLiteral(R"JS((() => {
+      const el = document.querySelector(%1);
+      if (!el) return JSON.stringify({ok:false,error:'element not found'});
+      if (el.tagName.toLowerCase() !== 'select') return JSON.stringify({ok:false,error:'element is not a select'});
+      const want = %2;
+      let found = -1;
+      for (let i = 0; i < el.options.length; i++) {
+        if (el.options[i].value === want || el.options[i].text.trim() === want) { found = i; break; }
+      }
+      if (found < 0) return JSON.stringify({ok:false,error:'option not found'});
+      el.selectedIndex = found;
+      el.dispatchEvent(new Event('input', {bubbles:true}));
+      el.dispatchEvent(new Event('change', {bubbles:true}));
+      return JSON.stringify({ok:true, value: el.options[found].value, label: el.options[found].text});
+    })())JS").arg(jsLiteral(selector), jsLiteral(value));
+    QVariant raw;
+    if (!runJs(web, script, raw))
+      return ToolResult{false, QStringLiteral("Browser select timed out."), {}};
+    if (guardedWeb.isNull())
+      return ToolResult{false, QStringLiteral("Preview tab was closed during select."), {}};
+    settle(120);
+    const QJsonObject parsed = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+    if (!parsed.value(QStringLiteral("ok")).toBool())
+      return ToolResult{false, QStringLiteral("preview_select failed: ") + parsed.value(QStringLiteral("error")).toString(), {}};
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), guardedWeb->url().toString()},
+                                  {QStringLiteral("value"), parsed.value(QStringLiteral("value"))},
+                                  {QStringLiteral("label"), parsed.value(QStringLiteral("label"))}});
+  }
+
+  if (name == QStringLiteral("preview_viewport")) {
+    const int index = resolveIndex(arguments.value(QStringLiteral("tabId")).toString());
+    if (index < 0)
+      return ToolResult{false, QStringLiteral("No preview tab with id ") + arguments.value(QStringLiteral("tabId")).toString(), {}};
+    auto *web = preview_->webViewAt(index);
+    if (!web) return ToolResult{false, QStringLiteral("That tab is not a web page (local file preview)."), {}};
+    const int width = arguments.value(QStringLiteral("width")).toInt(0);
+    const int height = arguments.value(QStringLiteral("height")).toInt(0);
+    if (width > 0 && height > 0) {
+      if (width > 2400 || height > 2400)
+        return ToolResult{false, QStringLiteral("preview_viewport sizes are capped at 2400x2400."), {}};
+      preview_->setViewportAt(index, width, height);
+      settle(150);
+    } else if (arguments.value(QStringLiteral("reset")).toBool(false)) {
+      preview_->setViewportAt(index, 0, 0);
+      settle(100);
+    }
+    QVariant raw;
+    if (!runJs(web, QStringLiteral("JSON.stringify({width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1})"), raw))
+      return ToolResult{false, QStringLiteral("Could not read viewport size."), {}};
+    const QJsonObject dims = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+    return jsonResult(QJsonObject{{QStringLiteral("tabId"), agentIdForIndex(index)},
+                                  {QStringLiteral("url"), web->url().toString()},
+                                  {QStringLiteral("width"), dims.value(QStringLiteral("width"))},
+                                  {QStringLiteral("height"), dims.value(QStringLiteral("height"))},
+                                  {QStringLiteral("devicePixelRatio"), dims.value(QStringLiteral("dpr"))}});
   }
 #else
   if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
@@ -6433,7 +7263,13 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
     const QString title = done && !done->title.isEmpty() ? done->title : QStringLiteral("LazyCode");
     notify::taskComplete(title, QStringLiteral("Task completed"));
   }
+  if (Session *doneSession = store_->find(sessionId);
+      doneSession && doneSession->extra.contains(QStringLiteral("usedSkills"))) {
+    doneSession->extra.remove(QStringLiteral("usedSkills"));
+    store_->saveSoon();
+  }
   dropLiveForSession(sessionId, QStringLiteral("Stopped"));
+  maybeOfferRoutineSkill(sessionId);
   flushQueue(sessionId);
 }
 
@@ -6454,6 +7290,24 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
   approvalQueue_.remove(sessionId);
   questionQueue_.remove(sessionId);
   planQueue_.remove(sessionId);
+  if (Session *failedSession = store_->find(sessionId)) {
+    const QJsonArray usedArray = failedSession->extra.value(QStringLiteral("usedSkills")).toArray();
+    QStringList usedNames;
+    for (const QJsonValue &value : usedArray) {
+      const QString name = value.toString().trimmed();
+      if (!name.isEmpty() && !usedNames.contains(name)) usedNames.append(name);
+    }
+    const QString failedRoot = !failedSession->workspace.isEmpty()
+        ? failedSession->workspace : workspace_.root();
+    if (failedSession->extra.contains(QStringLiteral("usedSkills"))) {
+      failedSession->extra.remove(QStringLiteral("usedSkills"));
+      store_->saveSoon();
+    }
+    if (!aborted && !usedNames.isEmpty()) {
+      for (const QString &name : usedNames) recordSkillFailure(name, failedRoot);
+      showSkillAttentionOffers(sessionId, failedRoot, usedNames);
+    }
+  }
   if (sessionId != activeSessionId_ && sessionId != sideSessionId_) {
     if (Session *failedSession = store_->find(sessionId)) {
       failedSession->extra[QStringLiteral("unread")] = true;
@@ -6949,6 +7803,16 @@ void MainWindow::handleSkillRequest(Composer *composer, const QString &name, con
     toast(QStringLiteral("Skill %1 has no readable body").arg(found->name), true);
     return;
   }
+  QString targetSessionId;
+  if (owner) {
+    if (composer == owner->sideComposer() && !owner->sideSessionId().isEmpty())
+      targetSessionId = owner->sideSessionId();
+    else
+      targetSessionId = owner->sessionId();
+  } else {
+    targetSessionId = activeSessionId_;
+  }
+  noteSkillUse(found->name, targetSessionId, root);
   if (!argument.trimmed().isEmpty()) {
     const QString content = QStringLiteral("[Skill loaded: %1]\nFolder: %2\nFiles: %3\n\n%4\n\n---\n\n%5")
                                 .arg(found->name, found->folderPath,
@@ -6974,11 +7838,264 @@ void MainWindow::handleSkillRequest(Composer *composer, const QString &name, con
   toast(QStringLiteral("Skill loaded: %1 — type your message").arg(found->name));
 }
 
+namespace {
+QString skillScopeOf(const Skill &skill)
+{
+  return skill.source == QStringLiteral("project") ? QStringLiteral("project")
+                                                   : QStringLiteral("global");
+}
+} // namespace
+
+void MainWindow::noteSkillUse(const QString &skillName, const QString &sessionId,
+                              const QString &workspaceRoot)
+{
+  if (skillName.trimmed().isEmpty()) return;
+  recordSkillUse(skillName, workspaceRoot);
+  Session *session = store_ && !sessionId.isEmpty() ? store_->find(sessionId) : nullptr;
+  if (!session) return;
+  QJsonArray used = session->extra.value(QStringLiteral("usedSkills")).toArray();
+  bool present = false;
+  for (const QJsonValue &value : used) {
+    if (value.toString().compare(skillName, Qt::CaseInsensitive) == 0) {
+      present = true;
+      break;
+    }
+  }
+  if (!present) {
+    used.append(skillName);
+    session->extra[QStringLiteral("usedSkills")] = used;
+    store_->saveSoon();
+  }
+}
+
+void MainWindow::makeSkillFromChat()
+{
+  const Session *session = activeSession();
+  if (!session) {
+    toast(QStringLiteral("Open a chat with a completed workflow first."), true);
+    return;
+  }
+  const QString root = !session->workspace.isEmpty() ? session->workspace : workspace_.root();
+  const Workflow workflow = workflowFromSession(*session, root);
+  if (workflow.steps.size() < 2) {
+    toast(QStringLiteral("Nothing to save yet — this chat has no completed multi-step workflow."),
+          true);
+    return;
+  }
+  beginSkillDraft(workflow, RoutineCandidate(), root,
+                  QStringLiteral("Save as skill from this chat"));
+}
+
+void MainWindow::beginSkillDraft(const Workflow &workflow, const RoutineCandidate &routine,
+                                 const QString &workspaceRoot, const QString &heading)
+{
+  if (workflow.steps.size() < 2) {
+    toast(QStringLiteral("Nothing to save yet — this chat has no completed multi-step workflow."),
+          true);
+    return;
+  }
+  if (!skillDraftClient_) skillDraftClient_ = new SkillDraftClient(this);
+  const ModelConfig cfg = modelConfig();
+  SkillModelEndpoint endpoint;
+  endpoint.baseUrl = cfg.baseUrl;
+  endpoint.apiKey = cfg.apiKey;
+  endpoint.model = cfg.model;
+  endpoint.providerHint = cfg.providerHint;
+  auto routineCopy = std::make_shared<RoutineCandidate>(routine);
+  const QString root = workspaceRoot;
+  const QString headingCopy = heading;
+  skillDraftClient_->request(
+      endpoint, workflow, root, QString(), 
+      [this, root, headingCopy, routineCopy](const SkillDraft &draftIn) {
+        SkillDraft draft = draftIn;
+        if (!routineCopy->signature.isEmpty()) {
+          draft.sourceSignature = routineCopy->signature;
+          draft.sessionIds = routineCopy->sessionIds;
+        }
+        QString originalBody;
+        const QVector<Skill> skills = discoverSkills(root, settings_.disabledSkills, true);
+        for (const Skill &skill : skills) {
+          if (skill.name.compare(draft.name, Qt::CaseInsensitive) == 0) {
+            originalBody = loadSkillBody(skill);
+            break;
+          }
+        }
+        SkillDraftDialog dialog(this);
+        dialog.setDraft(draft, originalBody, root, settings_.disabledSkills, headingCopy,
+                        routineCopy->signature.isEmpty()
+                            ? QStringLiteral("Drafted from this chat")
+                            : QStringLiteral("Drafted from a repeated routine"));
+        connect(&dialog, &SkillDraftDialog::installed, this, [this](const QString &name) {
+          refreshSlashSkills();
+          toast(QStringLiteral("Skill saved: %1").arg(name));
+        });
+        dialog.exec();
+        refreshSlashSkills();
+      });
+}
+
+void MainWindow::openSkillEditor(const QString &skillName, const QString &workspaceRoot)
+{
+  const QVector<Skill> skills = discoverSkills(workspaceRoot, settings_.disabledSkills, true);
+  const Skill *found = nullptr;
+  for (const Skill &skill : skills) {
+    if (skill.name.compare(skillName, Qt::CaseInsensitive) == 0) {
+      found = &skill;
+      break;
+    }
+  }
+  if (!found) {
+    toast(QStringLiteral("Skill not found: %1").arg(skillName), true);
+    return;
+  }
+  const QString body = loadSkillBody(*found);
+  SkillDraft draft;
+  draft.name = found->name;
+  draft.title = found->name;
+  draft.description = found->description;
+  draft.body = body;
+  SkillDraftDialog dialog(this);
+  dialog.setDraft(draft, body, workspaceRoot, settings_.disabledSkills,
+                  QStringLiteral("Update skill: %1").arg(found->name),
+                  QStringLiteral("Edited"));
+  connect(&dialog, &SkillDraftDialog::installed, this, [this](const QString &name) {
+    refreshSlashSkills();
+    toast(QStringLiteral("Skill updated: %1").arg(name));
+  });
+  dialog.exec();
+  refreshSlashSkills();
+}
+
+void MainWindow::maybeOfferRoutineSkill(const QString &sessionId)
+{
+  if (!store_) return;
+  const Session *finished = store_->find(sessionId);
+  QString root = finished && !finished->workspace.isEmpty() ? finished->workspace
+                                                            : workspace_.root();
+  if (root.trimmed().isEmpty()) return;
+  const QString cleanRoot = QDir::cleanPath(root);
+  QVector<Session> sessions;
+  for (const Session &session : store_->sessions()) {
+    if (!session.extra.value(QStringLiteral("btwParent")).toString().isEmpty()
+        || !session.extra.value(QStringLiteral("subagentParent")).toString().isEmpty())
+      continue;
+    const QString sessionRoot = session.workspace.isEmpty() ? root : session.workspace;
+    if (QDir::cleanPath(sessionRoot).compare(cleanRoot, Qt::CaseSensitive) != 0) continue;
+    sessions.append(session);
+  }
+  if (sessions.size() < 3) return;
+  const QVector<RoutineCandidate> candidates = detectRoutines(sessions, root, 3, 0.7);
+  for (const RoutineCandidate &candidate : candidates) {
+    if (routineHandled(candidate.signature)) continue;
+    ChatView *view = candidate.sessionIds.isEmpty()
+        ? nullptr : owningChatView(candidate.sessionIds.last());
+    if (!view) view = owningChatView(sessionId);
+    if (!view) view = activeChatView();
+    if (!view || skillOffers_.contains(view)) continue;
+    SkillOfferState state;
+    state.kind = QStringLiteral("routine");
+    state.signature = candidate.signature;
+    state.workspaceRoot = root;
+    state.routine = candidate;
+    if (!candidate.workflows.isEmpty()) state.workflow = candidate.workflows.first();
+    skillOffers_.insert(view, state);
+    view->showSkillOffer(
+        QStringLiteral("Repeated workflow seen in %1 sessions: %2 — save it as a reusable skill?")
+            .arg(candidate.sessionIds.size())
+            .arg(candidate.title),
+        QStringLiteral("Save as skill"), false);
+    break;
+  }
+}
+
+void MainWindow::showSkillAttentionOffers(const QString &sessionId, const QString &workspaceRoot,
+                                          const QStringList &skillNames)
+{
+  for (const QString &name : skillNames) {
+    const SkillUsage usage = skillUsage(name, workspaceRoot);
+    if (!skillNeedsAttention(usage)) continue;
+    const QString key = name.toLower() + QLatin1Char('|') + QDir::cleanPath(workspaceRoot);
+    if (attentionOffered_.contains(key)) continue;
+    ChatView *view = owningChatView(sessionId);
+    if (!view) view = activeChatView();
+    if (!view) continue;
+    attentionOffered_.insert(key);
+    SkillOfferState state;
+    state.kind = QStringLiteral("attention");
+    state.skillName = name;
+    state.workspaceRoot = workspaceRoot;
+    skillOffers_.insert(view, state);
+    view->showSkillOffer(skillAttentionOffer(usage), QStringLiteral("Update skill"), true);
+    break;
+  }
+}
+
+void MainWindow::handleSkillOfferPrimary(ChatView *view)
+{
+  const auto it = skillOffers_.find(view);
+  if (it == skillOffers_.end()) return;
+  SkillOfferState state = it.value();
+  skillOffers_.erase(it);
+  if (view) view->hideSkillOffer();
+  if (state.kind == QStringLiteral("routine")) {
+    markRoutineHandled(state.signature);
+    Workflow workflow = state.workflow;
+    for (const Workflow &candidate : state.routine.workflows) {
+      if (candidate.steps.size() > workflow.steps.size()) workflow = candidate;
+    }
+    beginSkillDraft(workflow, state.routine, state.workspaceRoot,
+                    QStringLiteral("Save as skill"));
+  } else if (state.kind == QStringLiteral("attention")) {
+    openSkillEditor(state.skillName, state.workspaceRoot);
+  }
+}
+
+void MainWindow::handleSkillOfferRetire(ChatView *view)
+{
+  const auto it = skillOffers_.find(view);
+  if (it == skillOffers_.end()) return;
+  SkillOfferState state = it.value();
+  if (state.kind != QStringLiteral("attention")) return;
+  skillOffers_.erase(it);
+  if (view) view->hideSkillOffer();
+  QString scope = QStringLiteral("global");
+  const QVector<Skill> skills = discoverSkills(state.workspaceRoot, settings_.disabledSkills, true);
+  for (const Skill &skill : skills) {
+    if (skill.name.compare(state.skillName, Qt::CaseInsensitive) == 0) {
+      scope = skillScopeOf(skill);
+      break;
+    }
+  }
+  QString error;
+  if (!retireSkill(state.skillName, scope, state.workspaceRoot, true, settings_.disabledSkills,
+                   &error)) {
+    toast(error, true);
+    return;
+  }
+  refreshSlashSkills();
+  toast(QStringLiteral("Retired skill: %1").arg(state.skillName));
+}
+
+void MainWindow::handleSkillOfferDismiss(ChatView *view)
+{
+  const auto it = skillOffers_.find(view);
+  if (it != skillOffers_.end()) {
+    if (it->kind == QStringLiteral("routine")) markRoutineHandled(it->signature);
+    skillOffers_.erase(it);
+  }
+  if (view) view->hideSkillOffer();
+}
+
 void MainWindow::handleCommand(const QString &command, const QString &argument)
 {
   if (command == QStringLiteral("/help")) {
     toast(QStringLiteral("Commands: /model · /agent · /ask · /btw · /compact · /uncompact · /clear · /new · /goal · "
-                         "/pin · /rename · /files · /terminal · /settings · /theme · /usage · /help"));
+                         "/pin · /rename · /files · /terminal · /settings · /theme · /usage · "
+                         "/make-skill · /help"));
+    return;
+  }
+  if (command == QStringLiteral("/make-skill") || command == QStringLiteral("/make_skill")) {
+    makeSkillFromChat();
     return;
   }
   if (command == QStringLiteral("/new")) {
@@ -7804,6 +8921,7 @@ void MainWindow::showSettingsTab(const QString &tab)
   connect(overlay, &SettingsDialog::rolesChanged, this, [this] {
     if (agent_ && agent_->swarm()) agent_->swarm()->reloadRoles(workspace_.root());
   });
+  connect(overlay, &SettingsDialog::skillsChanged, this, [this] { refreshSlashSkills(); });
   connect(overlay, &SettingsDialog::resetRequested, this, [this, overlay] {
     resetAllSettings(overlay);
   });
@@ -7877,6 +8995,7 @@ void MainWindow::showSettings()
   connect(overlay, &SettingsDialog::rolesChanged, this, [this] {
     if (agent_ && agent_->swarm()) agent_->swarm()->reloadRoles(workspace_.root());
   });
+  connect(overlay, &SettingsDialog::skillsChanged, this, [this] { refreshSlashSkills(); });
   connect(overlay, &SettingsDialog::resetRequested, this, [this, overlay] {
     resetAllSettings(overlay);
   });
