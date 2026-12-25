@@ -140,6 +140,19 @@ def main():
                     "title": "Read file", "kind": "read", "status": "completed",
                     "rawInput": {"path": "hello.txt"},
                     "rawOutput": {"output": "hello from file\n"}})
+            if os.environ.get("MOCK_ACP_MCP_TOOL"):
+                notify({"sessionUpdate": "tool_call", "toolCallId": "call_lazycoder",
+                        "name": "lazycoder_preview_screenshot",
+                        "title": "lazycoder_preview_screenshot", "kind": "other",
+                        "status": "pending", "rawInput": {}})
+                notify({"sessionUpdate": "tool_call_update", "toolCallId": "call_lazycoder",
+                        "status": "completed", "content": [
+                            {"type": "content", "content": {
+                                "type": "text",
+                                "text": "{\"screenshotPath\": \"/tmp/shot.png\", \"width\": 10}"}},
+                            {"type": "content", "content": {
+                                "type": "image", "mimeType": "image/png", "data": ""}},
+                        ]})
             notify({"sessionUpdate": "retry", "attempt": 2, "message": "HTTP 429", "delayMs": 1200})
             notify({"sessionUpdate": "agent_message_chunk",
                     "content": {"type": "text", "text": "Hello "}})

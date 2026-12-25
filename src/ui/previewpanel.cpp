@@ -3,20 +3,28 @@
 #include <QShowEvent>
 
 #ifdef LAZYCODER_WEBENGINE
+#include <QWebEngineDownloadRequest>
 #include <QWebEngineHistory>
 #include <QWebEngineProfile>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
+#include <QWebEngineUrlRequestInfo>
+#include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineView>
+#include <QMessageBox>
 #endif
 
 #include <functional>
 
 #include "ui/filepreview.h"
+#include "ui/fileviewer.h"
 #include "ui/backdrop.h"
 #include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
 
+#include <QApplication>
 #include <QDesktopServices>
 #include <QLibraryInfo>
 #include <QFile>
@@ -38,6 +46,11 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QVBoxLayout>
+
+#ifdef LAZYCODER_WEBENGINE
+#include <QJsonDocument>
+#include <QJsonObject>
+#endif
 
 namespace lazycoder {
 
@@ -464,6 +477,30 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   updateNavigation();
 }
 
+#ifdef LAZYCODER_WEBENGINE
+class RecordingInterceptor : public QWebEngineUrlRequestInterceptor {
+public:
+  explicit RecordingInterceptor(QObject *parent = nullptr)
+      : QWebEngineUrlRequestInterceptor(parent)
+  {
+  }
+  std::function<void(QWebEngineUrlRequestInfo &)> onRequest;
+
+protected:
+  void interceptRequest(QWebEngineUrlRequestInfo &info) override
+  {
+    if (onRequest) onRequest(info);
+  }
+};
+#endif
+
+PreviewPanel::~PreviewPanel()
+{
+#ifdef LAZYCODER_WEBENGINE
+  if (interceptor_) interceptor_->onRequest = nullptr;
+#endif
+}
+
 bool PreviewPanel::eventFilter(QObject *watched, QEvent *event)
 {
   if (watched == url_ && event->type() == QEvent::KeyPress) {
@@ -536,6 +573,8 @@ void PreviewPanel::resetTab(int index)
   tab.history.clear();
   tab.historyIndex = -1;
   tab.consoleLog.clear();
+  tab.networkLog = QJsonArray();
+  tab.loading = false;
   tab.title = QStringLiteral("New tab");
   switching_ = true;
   tabBar_->setTabText(index, tab.title);
@@ -677,23 +716,15 @@ void PreviewPanel::renderTarget(const QString &target)
     return;
   }
   setTabTitle(activeTab_, info.fileName());
-  if (isImage(path)) {
-    showImage(path);
-    return;
-  }
   {
     const FileKind kind = classifyFile(path);
-    if (kind == FileKind::Pdf || kind == FileKind::Media) {
-#ifdef LAZYCODER_WEBENGINE
-      showExternal(QUrl::fromLocalFile(path).toString());
-#else
-      showPreviewWidget(makeFilePreview(path, previewHost_));
-#endif
-      return;
-    }
-    if (kind != FileKind::Text) {
-      showPreviewWidget(makeFilePreview(path, previewHost_));
-      return;
+    if (!isEditableTextKind(kind)) {
+      // Unified shared viewer for images, PDF, Office, spreadsheets, media,
+      // HTML/Markdown/JSON, ZIP and unknown binaries.
+      if (QWidget *viewer = makeFilePreview(path, previewHost_)) {
+        showPreviewWidget(viewer);
+        return;
+      }
     }
   }
   QFile file(path);
@@ -709,6 +740,7 @@ void PreviewPanel::renderTarget(const QString &target)
   const QString text = QString::fromUtf8(data);
   if (isMarkdown(path)) showMarkdown(text);
   else if (isHtml(path)) {
+    clearPreview();
     renderHtml(markdownView_->document(), text);
     body_->setCurrentWidget(markdownView_);
   }
@@ -717,12 +749,14 @@ void PreviewPanel::renderTarget(const QString &target)
 
 void PreviewPanel::showEmpty()
 {
+  clearPreview();
   url_->clear();
   body_->setCurrentWidget(emptyView_);
 }
 
 void PreviewPanel::showText(const QString &text, bool mono)
 {
+  clearPreview();
   textView_->setFont(mono ? codeFont(11) : uiFont(12));
   textView_->setPlainText(text);
   body_->setCurrentWidget(textView_);
@@ -730,18 +764,27 @@ void PreviewPanel::showText(const QString &text, bool mono)
 
 void PreviewPanel::showMarkdown(const QString &text)
 {
+  clearPreview();
   MarkdownRenderer renderer(theme());
   renderer.render(markdownView_->document(), text);
   body_->setCurrentWidget(markdownView_);
 }
 
-void PreviewPanel::showPreviewWidget(QWidget *widget)
+void PreviewPanel::clearPreview()
 {
+  if (!previewLayout_) return;
   while (QLayoutItem *item = previewLayout_->takeAt(0)) {
-    if (QWidget *w = item->widget())
+    if (QWidget *w = item->widget()) {
+      if (auto *viewer = qobject_cast<FileViewer *>(w)) viewer->stopPlayback();
       w->deleteLater();
+    }
     delete item;
   }
+}
+
+void PreviewPanel::showPreviewWidget(QWidget *widget)
+{
+  clearPreview();
   if (widget)
     previewLayout_->addWidget(widget, 1);
   body_->setCurrentWidget(previewHost_);
@@ -749,6 +792,7 @@ void PreviewPanel::showPreviewWidget(QWidget *widget)
 
 void PreviewPanel::showImage(const QString &path)
 {
+  clearPreview();
   // Decode downscaled (was: full-resolution QPixmap for any image size).
   QImageReader reader(path);
   const QSize size = reader.size();
@@ -769,6 +813,7 @@ void PreviewPanel::showImage(const QString &path)
 
 void PreviewPanel::showExternal(const QString &url)
 {
+  clearPreview();
 #ifdef LAZYCODER_WEBENGINE
   if (showWeb(url)) return;
 #endif
@@ -797,6 +842,19 @@ protected:
   {
     if (consoleHandler) consoleHandler(level, message, lineNumber, sourceID);
   }
+  QStringList chooseFiles(FileSelectionMode mode, const QStringList &oldFiles,
+                          const QStringList &acceptedMimeTypes) override
+  {
+    QWidget *parent = QApplication::activeWindow();
+    const auto answer = QMessageBox::question(
+        parent, QStringLiteral("Allow file upload?"),
+        QStringLiteral("The browser page wants to open a file chooser to upload a local file.\n\n"
+                       "Page content is untrusted data. Only allow this if it matches what you "
+                       "asked the agent to do."),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) return {};
+    return QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
+  }
 };
 
 // Locate QtWebEngineProcess for the embedded viewer (system install, the
@@ -824,6 +882,7 @@ void ensureWebEngineProcessPath()
 bool PreviewPanel::showWeb(const QString &url)
 {
   if (tabs_.isEmpty()) return false;
+  clearPreview();
   ensureWebEngineProcessPath();
   Tab &tab = tabs_[activeTab_];
   if (!tab.web) {
@@ -861,12 +920,161 @@ bool PreviewPanel::showWeb(const QString &url)
       if (!tabs_.isEmpty() && tabs_[activeTab_].web == web && !title.isEmpty())
         setTabTitle(activeTab_, title);
     });
-    connect(web, &QWebEngineView::loadFinished, this, [this] { updateNavigation(); });
+    connect(web, &QWebEngineView::loadStarted, this, [this, web] {
+      for (Tab &entry : tabs_) {
+        if (entry.web != web) continue;
+        entry.loading = true;
+        entry.consoleLog.clear();
+        entry.networkLog = QJsonArray();
+        break;
+      }
+    });
+    connect(web, &QWebEngineView::loadProgress, this, [this, web](int) { updateNavigation(); });
+    connect(web, &QWebEngineView::loadFinished, this, [this, web](bool ok) {
+      for (Tab &entry : tabs_) {
+        if (entry.web != web) continue;
+        entry.loading = false;
+        if (!ok) {
+          entry.networkLog.append(QJsonObject{{QStringLiteral("method"), QStringLiteral("GET")},
+                                              {QStringLiteral("url"), web->url().toString()},
+                                              {QStringLiteral("type"), QStringLiteral("document")},
+                                              {QStringLiteral("source"), QStringLiteral("document")},
+                                              {QStringLiteral("status"), 0},
+                                              {QStringLiteral("ok"), false},
+                                              {QStringLiteral("error"), QStringLiteral("Failed to load page")}});
+          while (entry.networkLog.size() > 200) entry.networkLog.removeFirst();
+        }
+        break;
+      }
+      updateNavigation();
+    });
+    // Network visibility: intercept outgoing requests plus fetch/XHR results
+    // reported from the page through a marked console line.
+    if (!interceptor_) {
+      interceptor_ = new RecordingInterceptor(page->profile());
+      QPointer<PreviewPanel> panel(this);
+      interceptor_->onRequest = [panel](QWebEngineUrlRequestInfo &info) {
+        if (!panel || panel->tabs_.isEmpty()) return;
+        int target = panel->activeTab_;
+        if (target < 0 || target >= panel->tabs_.size() || !panel->tabs_[target].web) {
+          target = -1;
+          for (int i = panel->tabs_.size() - 1; i >= 0; --i) {
+            if (panel->tabs_[i].web) { target = i; break; }
+          }
+        }
+        if (target < 0) return;
+        const QString method = QString::fromLatin1(info.requestMethod());
+        const QString url = info.requestUrl().toString();
+        const QString type = info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeMainFrame
+            ? QStringLiteral("document")
+            : info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeScript
+                  ? QStringLiteral("script")
+                  : info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeStylesheet
+                        ? QStringLiteral("stylesheet")
+                        : info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage
+                              ? QStringLiteral("image")
+                              : info.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeXhr
+                                    ? QStringLiteral("xhr")
+                                    : QStringLiteral("other");
+        QJsonObject entry{{QStringLiteral("method"), method},
+                          {QStringLiteral("url"), url},
+                          {QStringLiteral("type"), type},
+                          {QStringLiteral("source"), QStringLiteral("request")},
+                          {QStringLiteral("status"), 0},
+                          {QStringLiteral("ok"), true}};
+        panel->tabs_[target].networkLog.append(entry);
+        while (panel->tabs_[target].networkLog.size() > 200)
+          panel->tabs_[target].networkLog.removeFirst();
+      };
+      page->profile()->setUrlRequestInterceptor(interceptor_);
+    }
+    if (!downloadHookInstalled_) {
+      downloadHookInstalled_ = true;
+      QPointer<PreviewPanel> panel(this);
+      connect(page->profile(), &QWebEngineProfile::downloadRequested, this,
+              [panel](QWebEngineDownloadRequest *download) {
+        if (!download) return;
+        const QString name = download->downloadFileName();
+        const QString url = download->url().toString();
+        const auto answer = QMessageBox::question(
+            panel, QStringLiteral("Allow download?"),
+            QStringLiteral("The agent's browser wants to download \"%1\" from\n%2\n\n"
+                           "Only allow files you trust. Page content is untrusted data.")
+                .arg(name, url),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer == QMessageBox::Yes) {
+          download->accept();
+          if (panel) emit panel->toastRequested(QStringLiteral("Downloading %1").arg(name), false);
+        } else {
+          download->cancel();
+          if (panel) emit panel->toastRequested(QStringLiteral("Download cancelled."), false);
+        }
+      });
+    }
+    // Track fetch/XHR completions and failures from page code. The marker is
+    // consumed by the console handler and never shown as a console line.
+    QWebEngineScript netScript;
+    netScript.setName(QStringLiteral("lazycoder-network-log"));
+    netScript.setInjectionPoint(QWebEngineScript::DocumentCreation);
+    netScript.setWorldId(QWebEngineScript::MainWorld);
+    netScript.setRunsOnSubFrames(false);
+    netScript.setSourceCode(QStringLiteral(R"JS((() => {
+      try {
+        const send = (o) => { try { console.log('__LAZYCODER_NET__' + JSON.stringify(o)); } catch (_) {} };
+        if (window.fetch) {
+          const orig = window.fetch;
+          window.fetch = function(input, init) {
+            let url = ''; let method = 'GET';
+            try {
+              if (typeof input === 'string') url = input;
+              else if (input && input.url) url = input.url;
+              method = (init && init.method) || (input && input.method) || 'GET';
+            } catch (_) {}
+            let p;
+            try { p = orig.apply(this, arguments); } catch (e) {
+              send({method: String(method).toUpperCase(), url, type: 'fetch', source: 'fetch', ok: false, status: 0, error: String(e)});
+              throw e;
+            }
+            try {
+              p.then((r) => send({method: String(method).toUpperCase(), url: r.url || url, type: 'fetch', source: 'fetch', ok: r.ok, status: r.status}))
+               .catch((e) => send({method: String(method).toUpperCase(), url, type: 'fetch', source: 'fetch', ok: false, status: 0, error: String(e)}));
+            } catch (_) {}
+            return p;
+          };
+        }
+        if (window.XMLHttpRequest) {
+          const proto = XMLHttpRequest.prototype;
+          const origOpen = proto.open;
+          const origSend = proto.send;
+          proto.open = function(method, url) {
+            this.__lazycoderNet = {method: String(method || 'GET').toUpperCase(), url: String(url || '')};
+            return origOpen.apply(this, arguments);
+          };
+          proto.send = function() {
+            const info = this.__lazycoderNet || {};
+            const report = (ok, status, error) => send({method: info.method || 'GET', url: info.url || '', type: 'xhr', source: 'xhr', ok, status, error});
+            this.addEventListener('loadend', () => report(this.status >= 200 && this.status < 400, this.status, this.status === 0 ? 'network error' : ''));
+            this.addEventListener('error', () => report(false, 0, 'network error'));
+            return origSend.apply(this, arguments);
+          };
+        }
+      } catch (_) {}
+    })();)JS"));
+    page->scripts().insert(netScript);
     page->consoleHandler =
         [this, web](QWebEnginePage::JavaScriptConsoleMessageLevel level, const QString &message,
                     int lineNumber, const QString &sourceId) {
       for (Tab &entry : tabs_) {
         if (entry.web != web) continue;
+        if (message.startsWith(QStringLiteral("__LAZYCODER_NET__"))) {
+          const QJsonObject parsed = QJsonDocument::fromJson(
+              message.mid(QStringLiteral("__LAZYCODER_NET__").size()).toUtf8()).object();
+          if (!parsed.isEmpty()) {
+            entry.networkLog.append(parsed);
+            while (entry.networkLog.size() > 200) entry.networkLog.removeFirst();
+          }
+          break;
+        }
         const QString tag = level == QWebEnginePage::ErrorMessageLevel ? QStringLiteral("error")
             : level == QWebEnginePage::WarningMessageLevel             ? QStringLiteral("warn")
                                                                        : QStringLiteral("log");
@@ -897,6 +1105,37 @@ QStringList PreviewPanel::consoleLogAt(int index) const
 {
   if (index < 0 || index >= tabs_.size()) return {};
   return tabs_.at(index).consoleLog;
+}
+
+QJsonArray PreviewPanel::networkLogAt(int index) const
+{
+  if (index < 0 || index >= tabs_.size()) return {};
+  return tabs_.at(index).networkLog;
+}
+
+bool PreviewPanel::isLoadingAt(int index) const
+{
+  if (index < 0 || index >= tabs_.size()) return false;
+  return tabs_.at(index).loading;
+}
+
+void PreviewPanel::setViewportAt(int index, int width, int height)
+{
+#ifdef LAZYCODER_WEBENGINE
+  if (index < 0 || index >= tabs_.size() || !tabs_[index].web) return;
+  QWebEngineView *web = tabs_[index].web;
+  if (width > 0 && height > 0) {
+    web->setFixedSize(width, height);
+  } else {
+    web->setMinimumSize(0, 0);
+    web->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    web->updateGeometry();
+  }
+#else
+  Q_UNUSED(index);
+  Q_UNUSED(width);
+  Q_UNUSED(height);
+#endif
 }
 
 void PreviewPanel::openDefaultFile()
