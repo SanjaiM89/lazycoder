@@ -15,6 +15,7 @@ struct Skill {
   QStringList files; // relative paths inside the skill folder
   QString source;    // "bundled" | "user" | "project"
   bool enabled = true;
+  bool retired = false; // .retired marker: hidden from agents, shown in Settings
 };
 
 // Skills are discovered from the project (.lazycoder/skills), the user

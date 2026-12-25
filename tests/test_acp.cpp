@@ -108,6 +108,7 @@ private slots:
     config.workspace = dir.path();
     config.prompt = QStringLiteral("do the thing");
     config.environment.insert(QStringLiteral("MOCK_ACP_WORKSPACE"), dir.path());
+    config.environment.insert(QStringLiteral("MOCK_ACP_MCP_TOOL"), QStringLiteral("1"));
     agent.start(config);
 
     QTRY_VERIFY_WITH_TIMEOUT(finished || !failure.isEmpty(), 20000);
@@ -118,6 +119,12 @@ private slots:
     QVERIFY(reasoning.join(QString()).contains(QStringLiteral("thinking aloud")));
     QVERIFY(toolNames.contains(QStringLiteral("read")));
     QVERIFY(toolOutputs.value(QStringLiteral("call_1")).contains(QStringLiteral("hello from file")));
+    // OpenCode prefixes MCP tools with the bridge server name; the app strips
+    // `lazycoder_` so preview_* rows, thumbnails and the browser marker work.
+    QVERIFY(toolNames.contains(QStringLiteral("preview_screenshot")));
+    QVERIFY(!toolNames.contains(QStringLiteral("lazycoder_preview_screenshot")));
+    QVERIFY(toolOutputs.value(QStringLiteral("call_lazycoder"))
+                .contains(QStringLiteral("/tmp/shot.png")));
     QVERIFY(retryAttempts.contains(2));
     QVERIFY(permissionAsked);
     QVERIFY(wroteOk);
@@ -499,6 +506,9 @@ private slots:
     QCOMPARE(permission.value(QStringLiteral("edit")).toString(), QStringLiteral("ask"));
     QCOMPARE(permission.value(QStringLiteral("shell")).toString(), QStringLiteral("ask"));
     QCOMPARE(permission.value(QStringLiteral("bash")).toString(), QStringLiteral("allow"));
+    // Code Mode wraps every ACP MCP tool inside `execute`; denying it lists
+    // the bridge tools directly so each preview call gets its own thread row.
+    QCOMPARE(permission.value(QStringLiteral("execute")).toString(), QStringLiteral("deny"));
   }
 
   void acpCompactionThroughAgentLoop()

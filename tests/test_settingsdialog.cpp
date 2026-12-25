@@ -1,6 +1,8 @@
 #include "ui/settingsdialog.h"
 
 #include "agent/mcpclient.h"
+#include "agent/memorystore.h"
+#include "agent/skilldraft.h"
 #include "core/backgroundstore.h"
 #include "core/paths.h"
 
@@ -24,10 +26,13 @@
 #include <QJsonObject>
 #include <QHostAddress>
 #include <QLabel>
+#include <QInputDialog>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QStandardPaths>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QTcpServer>
@@ -1079,6 +1084,189 @@ private slots:
   }
 
 
+  void browserMcpOneClickEntriesArePinnedAndOptIn()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *playwright = dialog.findChild<QPushButton *>(QStringLiteral("addPlaywrightMcp"));
+    auto *chrome = dialog.findChild<QPushButton *>(QStringLiteral("addChromeDevtoolsMcp"));
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    auto *error = dialog.findChild<QLabel *>(QStringLiteral("mcpJsonError"));
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(playwright && chrome && editor && error && add);
+    QVERIFY(playwright->isVisible() && chrome->isVisible());
+    // Opt-in: opening the page never inserts servers by itself.
+    QVERIFY(editor->toPlainText().trimmed().isEmpty()
+            || QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object().isEmpty());
+
+    const bool haveNode = !QStandardPaths::findExecutable(QStringLiteral("node")).isEmpty()
+        && !QStandardPaths::findExecutable(QStringLiteral("npx")).isEmpty();
+    const QByteArray oldPath = qgetenv("PATH");
+    if (haveNode) {
+      playwright->click();
+      QCoreApplication::processEvents();
+      QJsonObject root = QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object();
+      const QJsonObject entry = root.value(QStringLiteral("playwright")).toObject();
+      QCOMPARE(entry.value(QStringLiteral("command")).toString(), QStringLiteral("npx"));
+      const QJsonArray args = entry.value(QStringLiteral("args")).toArray();
+      QCOMPARE(args.size(), 2);
+      QCOMPARE(args.at(0).toString(), QStringLiteral("-y"));
+      QCOMPARE(args.at(1).toString(), QStringLiteral("@playwright/mcp@0.0.88"));
+
+      chrome->click();
+      QCoreApplication::processEvents();
+      root = QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object();
+      const QJsonObject chromeEntry = root.value(QStringLiteral("chrome-devtools")).toObject();
+      QCOMPARE(chromeEntry.value(QStringLiteral("command")).toString(), QStringLiteral("npx"));
+      const QJsonArray chromeArgs = chromeEntry.value(QStringLiteral("args")).toArray();
+      QCOMPARE(chromeArgs.size(), 2);
+      QCOMPARE(chromeArgs.at(0).toString(), QStringLiteral("-y"));
+      QCOMPARE(chromeArgs.at(1).toString(),
+               QStringLiteral("chrome-devtools-mcp@1.17.0"));
+      QVERIFY(root.contains(QStringLiteral("playwright")));
+
+      // Duplicate click is rejected without corrupting the JSON.
+      playwright->click();
+      QCoreApplication::processEvents();
+      QVERIFY(error->isVisible());
+      QVERIFY(error->text().contains(QStringLiteral("already exists")));
+    }
+
+    // Missing Node.js surfaces an actionable error instead of a broken entry.
+    qputenv("PATH", QByteArrayLiteral("/nonexistent"));
+    if (QStandardPaths::findExecutable(QStringLiteral("node")).isEmpty()
+        || QStandardPaths::findExecutable(QStringLiteral("npx")).isEmpty()) {
+      AppSettings emptySettings;
+      SettingsDialog missing(&emptySettings, QString());
+      missing.resize(900, 700);
+      missing.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&missing));
+      missing.setTab(QStringLiteral("mcp"));
+      QCoreApplication::processEvents();
+      auto *missingButton =
+          missing.findChild<QPushButton *>(QStringLiteral("addPlaywrightMcp"));
+      auto *missingEditor = missing.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+      auto *missingError = missing.findChild<QLabel *>(QStringLiteral("mcpJsonError"));
+      QVERIFY(missingButton && missingEditor && missingError);
+      missingButton->click();
+      QCoreApplication::processEvents();
+      QVERIFY(missingError->isVisible());
+      QVERIFY(missingError->text().contains(QStringLiteral("Node.js")));
+      QVERIFY(QJsonDocument::fromJson(missingEditor->toPlainText().toUtf8()).object().isEmpty());
+    }
+    qputenv("PATH", oldPath);
+  }
+
+  void mcpStreamableHttpEntryValidationAndList()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    auto *error = dialog.findChild<QLabel *>(QStringLiteral("mcpJsonError"));
+    QVERIFY(add && editor && error);
+    add->click();
+    QCoreApplication::processEvents();
+    auto *name = dialog.findChild<QLineEdit *>(QStringLiteral("addServerName"));
+    auto *command = dialog.findChild<QLineEdit *>(QStringLiteral("addServerCommand"));
+    auto *url = dialog.findChild<QLineEdit *>(QStringLiteral("addServerUrl"));
+    auto *headers = dialog.findChild<QPlainTextEdit *>(QStringLiteral("addServerHeaders"));
+    auto *confirm = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerConfirm"));
+    QVERIFY(name && command && url && headers && confirm);
+    name->setText(QStringLiteral("remote"));
+    url->setText(QStringLiteral("https://example.test/mcp"));
+    headers->setPlainText(QStringLiteral("Authorization: Bearer token\nX-Key: value"));
+    confirm->click();
+    QCoreApplication::processEvents();
+
+    QJsonObject root = QJsonDocument::fromJson(editor->toPlainText().toUtf8()).object();
+    QJsonObject remote = root.value(QStringLiteral("remote")).toObject();
+    QCOMPARE(remote.value(QStringLiteral("url")).toString(), QStringLiteral("https://example.test/mcp"));
+    QVERIFY(!remote.contains(QStringLiteral("command")));
+    const QJsonObject headerObj = remote.value(QStringLiteral("headers")).toObject();
+    QCOMPARE(headerObj.value(QStringLiteral("Authorization")).toString(), QStringLiteral("Bearer token"));
+    QCOMPARE(headerObj.value(QStringLiteral("X-Key")).toString(), QStringLiteral("value"));
+    QVERIFY(!error->isVisible());
+    // Let the first add-server dialog finish closing and delete itself.
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
+
+    add->click();
+    QCoreApplication::processEvents();
+    name = dialog.findChild<QLineEdit *>(QStringLiteral("addServerName"));
+    url = dialog.findChild<QLineEdit *>(QStringLiteral("addServerUrl"));
+    command = dialog.findChild<QLineEdit *>(QStringLiteral("addServerCommand"));
+    confirm = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerConfirm"));
+    auto *problem = dialog.findChild<QLabel *>(QStringLiteral("addServerError"));
+    QVERIFY(name && url && command && confirm && problem);
+    name->setText(QStringLiteral("bad"));
+    url->setText(QStringLiteral("ftp://example.test/mcp"));
+    confirm->click();
+    QVERIFY(problem->text().contains(QStringLiteral("url")));
+
+    // JSON validation checks server entries, not just JSON syntax.
+    auto *cancelButton = dialog.findChild<QAbstractButton *>(QStringLiteral("addServerCancel"));
+    QVERIFY(cancelButton);
+    cancelButton->click();
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
+
+    editor->setPlainText(QStringLiteral("{\"broken\": {\"url\": \"ftp://x\"}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(error->isVisible());
+    QVERIFY(!add->isEnabled());
+    editor->setPlainText(QStringLiteral("{\"ok\": {\"url\": \"http://127.0.0.1:9/mcp\", \"headers\": {\"K\": 1}}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(error->text().contains(QStringLiteral("headers")));
+    QVERIFY(!add->isEnabled());
+    editor->setPlainText(QStringLiteral("{\"ok\": {\"url\": \"http://127.0.0.1:9/mcp\", \"headers\": {\"K\": \"v\"}}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(!error->isVisible());
+    QVERIFY(add->isEnabled());
+    QWidget *list = dialog.findChild<QWidget *>(QStringLiteral("mcpServerList"));
+    QVERIFY(list);
+    bool sawHttpCaption = false;
+    for (QLabel *label : list->findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Streamable HTTP"))
+          && label->text().contains(QStringLiteral("http://127.0.0.1:9/mcp"))) {
+        sawHttpCaption = true;
+        break;
+      }
+    }
+    QVERIFY(sawHttpCaption);
+  }
+
+  void mcpFromSettingsReadsHttpConfig()
+  {
+    QJsonObject servers;
+    servers.insert(QStringLiteral("remote"),
+                   QJsonObject{{QStringLiteral("url"), QStringLiteral("https://example.test/mcp")},
+                               {QStringLiteral("headers"),
+                                QJsonObject{{QStringLiteral("Authorization"), QStringLiteral("Bearer t")}}},
+                               {QStringLiteral("disabled"), false}});
+    servers.insert(QStringLiteral("off"),
+                   QJsonObject{{QStringLiteral("url"), QStringLiteral("https://off.test/mcp")},
+                               {QStringLiteral("disabled"), true}});
+    const QVector<McpServerConfig> configs = McpServerConfig::fromSettings(servers);
+    QCOMPARE(configs.size(), 1);
+    QVERIFY(configs.first().isHttp());
+    QCOMPARE(configs.first().url, QStringLiteral("https://example.test/mcp"));
+    QCOMPARE(configs.first().headers.value(QStringLiteral("Authorization")).toString(),
+             QStringLiteral("Bearer t"));
+  }
+
   void skillsTabTogglesSearchAndViewsBody()
   {
     QTemporaryDir userData;
@@ -1170,6 +1358,368 @@ private slots:
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("skillsResetBundled")));
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("skillsAddFromFolder")));
     qunsetenv("LAZYCODER_USER_DATA");
+  }
+
+
+  void skillsTabShowsUsageUndoRetire()
+  {
+    QTemporaryDir userData;
+    QTemporaryDir ws;
+    QVERIFY(userData.isValid() && ws.isValid());
+    qputenv("LAZYCODER_USER_DATA", userData.path().toUtf8());
+    const QString v1 = QStringLiteral(
+        "---\nname: live-demo\ndescription: Live demo skill v1\n---\n\n# Live Demo\n\n"
+        "## Steps\n\n1. V1_BODY_MARKER\n\n## Checks\n\n- Pass.\n\n## Parameters\n\n"
+        "- `${workspace}`: root.\n");
+    const QString v2 = QStringLiteral(
+        "---\nname: live-demo\ndescription: Live demo skill v2\n---\n\n# Live Demo\n\n"
+        "## Steps\n\n1. V2_BODY_MARKER\n\n## Checks\n\n- Pass.\n\n## Parameters\n\n"
+        "- `${workspace}`: root.\n");
+    SkillInstallResult first = installSkillDraft(v1, QStringLiteral("project"), ws.path(), {}, true,
+                                                 QStringLiteral("First"));
+    QVERIFY2(first.ok, qPrintable(first.error));
+    SkillInstallResult second = installSkillDraft(v2, QStringLiteral("project"), ws.path(), {}, true,
+                                                  QStringLiteral("Second"));
+    QVERIFY2(second.ok, qPrintable(second.error));
+    recordSkillUse(QStringLiteral("live-demo"), ws.path());
+    recordSkillUse(QStringLiteral("live-demo"), ws.path());
+    recordSkillFailure(QStringLiteral("live-demo"), ws.path());
+    recordSkillFailure(QStringLiteral("live-demo"), ws.path());
+
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString(), nullptr, ws.path());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("skills"));
+    QCoreApplication::processEvents();
+
+    auto findRow = [&dialog]() -> QWidget * {
+      QWidget *host = dialog.findChild<QWidget *>(QStringLiteral("skillsList"));
+      if (!host) return nullptr;
+      for (QWidget *row : host->findChildren<QWidget *>(QStringLiteral("skillRow"))) {
+        if (row->property("skillName").toString() == QStringLiteral("live-demo")) return row;
+      }
+      return nullptr;
+    };
+
+    QWidget *row = findRow();
+    QVERIFY(row);
+    auto *usageLabel = row->findChild<QLabel *>(QStringLiteral("skillUsageLabel"));
+    QVERIFY(usageLabel);
+    QVERIFY2(usageLabel->text().contains(QStringLiteral("Used 2 times")),
+             qPrintable(usageLabel->text()));
+    QVERIFY(usageLabel->text().contains(QStringLiteral("2 failures")));
+    auto *attentionLabel = row->findChild<QLabel *>(QStringLiteral("skillAttentionLabel"));
+    QVERIFY(attentionLabel);
+    QVERIFY(attentionLabel->text().contains(QStringLiteral("failed 2 of 2 uses")));
+    auto *history = row->findChild<QPushButton *>(QStringLiteral("skillHistoryButton"));
+    QVERIFY(history);
+    QVERIFY(history->text().contains(QStringLiteral("Versions (2)")));
+    QVERIFY(row->findChild<QPushButton *>(QStringLiteral("skillUndoVersionButton")));
+    QVERIFY(row->findChild<QPushButton *>(QStringLiteral("skillEditButton")));
+
+    // Version history modal lists both versions, v2 active before undo.
+    QString historyText;
+    QTimer::singleShot(100, [&historyText] {
+      auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!modal) return;
+      if (auto *viewer = modal->findChild<QPlainTextEdit *>(QStringLiteral("skillHistoryViewer")))
+        historyText = viewer->toPlainText();
+      modal->accept();
+    });
+    history->click();
+    QCoreApplication::processEvents();
+    QVERIFY2(historyText.contains(QStringLiteral("v2 (active)")), qPrintable(historyText));
+    QVERIFY(historyText.contains(QStringLiteral("v1")));
+
+    // Undo restores v1, emits skillsChanged, and removes the undo button.
+    QSignalSpy skillsSpy(&dialog, &SettingsDialog::skillsChanged);
+    row = findRow();
+    QVERIFY(row);
+    auto *undo = row->findChild<QPushButton *>(QStringLiteral("skillUndoVersionButton"));
+    QVERIFY(undo);
+    undo->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(skillsSpy.count(), 1);
+    const QVector<SkillVersion> afterUndo =
+        skillVersions(QStringLiteral("live-demo"), QStringLiteral("project"), ws.path());
+    QCOMPARE(afterUndo.size(), 2);
+    QVERIFY(afterUndo.at(0).active);
+    QVERIFY(!afterUndo.at(1).active);
+    {
+      QFile file(ws.filePath(QStringLiteral(".lazycoder/skills/live-demo/SKILL.md")));
+      QVERIFY(file.open(QIODevice::ReadOnly));
+      QVERIFY(QString::fromUtf8(file.readAll()).contains(QStringLiteral("V1_BODY_MARKER")));
+    }
+    row = findRow();
+    QVERIFY(row);
+    QVERIFY(!row->findChild<QPushButton *>(QStringLiteral("skillUndoVersionButton")));
+
+    // Retire asks for confirmation, adds the marker, disables the toggle and shows Restore.
+    auto *retire = row->findChild<QPushButton *>(QStringLiteral("skillRetireButton"));
+    QVERIFY(retire);
+    QTimer::singleShot(100, [] {
+      auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (!box) return;
+      if (QAbstractButton *yes = box->button(QMessageBox::Yes)) yes->click();
+      else box->accept();
+    });
+    retire->click();
+    QCoreApplication::processEvents();
+    QVERIFY(QFileInfo::exists(ws.filePath(QStringLiteral(".lazycoder/skills/live-demo/.retired"))));
+    QVERIFY(skillsSpy.count() >= 2);
+    row = findRow();
+    QVERIFY(row);
+    auto *source = row->findChild<QLabel *>(QStringLiteral("skillSourceLabel"));
+    QVERIFY(source);
+    QVERIFY(source->text().contains(QStringLiteral("retired")));
+    auto *toggle = row->findChild<QCheckBox *>(QStringLiteral("skillToggle"));
+    QVERIFY(toggle);
+    QVERIFY(!toggle->isEnabled());
+    QVERIFY(!toggle->isChecked());
+    QVERIFY(row->findChild<QPushButton *>(QStringLiteral("skillRestoreButton")));
+    QVERIFY(!row->findChild<QPushButton *>(QStringLiteral("skillRetireButton")));
+
+    // Restore removes the marker and brings the skill back.
+    row->findChild<QPushButton *>(QStringLiteral("skillRestoreButton"))->click();
+    QCoreApplication::processEvents();
+    QVERIFY(!QFileInfo::exists(ws.filePath(QStringLiteral(".lazycoder/skills/live-demo/.retired"))));
+    row = findRow();
+    QVERIFY(row);
+    QVERIFY(row->findChild<QPushButton *>(QStringLiteral("skillRetireButton")));
+    QVERIFY(!row->findChild<QPushButton *>(QStringLiteral("skillRestoreButton")));
+
+    // Edit opens the approval dialog prefilled with the current body; cancelling changes nothing.
+    auto *edit = row->findChild<QPushButton *>(QStringLiteral("skillEditButton"));
+    QVERIFY(edit);
+    QString editBody;
+    QTimer::singleShot(100, [&editBody] {
+      auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!modal) return;
+      if (auto *editor = modal->findChild<QPlainTextEdit *>(QStringLiteral("skillDraftEditor")))
+        editBody = editor->toPlainText();
+      if (auto *cancel = modal->findChild<QPushButton *>(QStringLiteral("skillCancelButton")))
+        cancel->click();
+      else
+        modal->reject();
+    });
+    edit->click();
+    QCoreApplication::processEvents();
+    QVERIFY2(editBody.contains(QStringLiteral("V1_BODY_MARKER")), qPrintable(editBody));
+    qunsetenv("LAZYCODER_USER_DATA");
+  }
+
+  void memorySettingsPersist()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    AppSettings settings;
+    settings.memoryBank = true;
+    settings.memoryPaused = true;
+    settings.memoryDisabledProjects = {dir.path(), dir.path()};
+    settings.sanitize();
+    QCOMPARE(settings.memoryDisabledProjects.size(), 1);
+    QVERIFY(settings.save(file));
+    const AppSettings loaded = AppSettings::load(file);
+    QVERIFY(loaded.memoryBank);
+    QVERIFY(loaded.memoryPaused);
+    QVERIFY(loaded.memoryDisabledProjects.contains(QDir::cleanPath(dir.path())));
+  }
+
+  void memoryTabManagesFactsAndPersistsSettings()
+  {
+    QTemporaryDir ws;
+    QVERIFY(ws.isValid());
+    const QString dbPath = MemoryStore::databasePathFor(ws.path());
+    {
+      MemoryStore store(dbPath, ws.path());
+      QString error;
+      QVERIFY2(store.open(&error), qPrintable(error));
+      MemoryNode active;
+      active.type = QStringLiteral("tool-command");
+      active.name = QStringLiteral("build-cmd");
+      active.data = QStringLiteral("Run ninja -C build before tests");
+      active.scope = ws.path();
+      active.source = QStringLiteral("user: remember this");
+      QVERIFY(store.remember(active, false, false, &error) > 0);
+      MemoryNode closed;
+      closed.type = QStringLiteral("decision");
+      closed.name = QStringLiteral("old-choice");
+      closed.data = QStringLiteral("Was going to use JSON");
+      closed.scope = ws.path();
+      closed.source = QStringLiteral("test");
+      QVERIFY(store.remember(closed, false, false, &error) > 0);
+      QCOMPARE(store.forget(QStringLiteral("old-choice"), ws.path()), 1);
+    }
+
+    AppSettings settings;
+    settings.memoryBank = true;
+    settings.memoryPaused = false;
+    SettingsDialog dialog(&settings, QString(), nullptr, ws.path());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("memory"));
+    QCoreApplication::processEvents();
+
+    auto saveEnabled = [&dialog]() -> bool {
+      for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text().contains(QStringLiteral("Save changes"))) return button->isEnabled();
+      }
+      return false;
+    };
+    auto rows = [&dialog]() -> QVector<QWidget *> {
+      QVector<QWidget *> out;
+      QWidget *host = dialog.findChild<QWidget *>(QStringLiteral("memoryList"));
+      if (!host) return out;
+      for (QWidget *row : host->findChildren<QWidget *>(QStringLiteral("memoryRow")))
+        out.append(row);
+      return out;
+    };
+    auto rowNamed = [&](const QString &name) -> QWidget * {
+      for (QWidget *row : rows()) {
+        if (row->property("memoryName").toString() == name) return row;
+      }
+      return nullptr;
+    };
+
+    auto *enabled = dialog.findChild<QAbstractButton *>(QStringLiteral("memoryEnabled"));
+    auto *paused = dialog.findChild<QAbstractButton *>(QStringLiteral("memoryPaused"));
+    auto *projectOff = dialog.findChild<QAbstractButton *>(QStringLiteral("memoryProjectOff"));
+    QVERIFY(enabled && paused && projectOff);
+    QVERIFY(enabled->isChecked());
+    QVERIFY(!paused->isChecked());
+    QVERIFY(!projectOff->isChecked());
+
+    // Local-only + provider note is shown.
+    bool sawProviderNote = false;
+    for (QLabel *label : dialog.findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("model provider"))
+          && label->text().contains(QStringLiteral("SQLite"))) sawProviderNote = true;
+    }
+    QVERIFY(sawProviderNote);
+
+    QVERIFY(!saveEnabled());
+    auto *search = dialog.findChild<QLineEdit *>(QStringLiteral("memorySearch"));
+    auto *showClosed = dialog.findChild<QCheckBox *>(QStringLiteral("memoryShowClosed"));
+    QVERIFY(search && showClosed);
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("memoryExport")));
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("memoryForgetAll")));
+
+    // Active fact is listed; closed history is hidden until requested.
+    QWidget *activeRow = rowNamed(QStringLiteral("build-cmd"));
+    QVERIFY(activeRow);
+    QVERIFY(activeRow->findChild<QLabel *>(QStringLiteral("memoryText"))->text().contains(QStringLiteral("ninja")));
+    QVERIFY(!rowNamed(QStringLiteral("old-choice")));
+    showClosed->click();
+    QCoreApplication::processEvents();
+    QVERIFY(rowNamed(QStringLiteral("old-choice")));
+
+    // Search filters live and does not mark settings dirty.
+    search->setText(QStringLiteral("ninja"));
+    QCoreApplication::processEvents();
+    QVERIFY(rowNamed(QStringLiteral("build-cmd")));
+    QVERIFY(!rowNamed(QStringLiteral("old-choice")));
+    QVERIFY(!saveEnabled());
+    search->setText(QStringLiteral("zzz-no-match"));
+    QCoreApplication::processEvents();
+    QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("memoryEmpty")));
+    search->clear();
+    QCoreApplication::processEvents();
+
+    // Why expands an explanation with source and budget metadata.
+    activeRow = rowNamed(QStringLiteral("build-cmd"));
+    QVERIFY(activeRow);
+    auto *why = activeRow->findChild<QPushButton *>(QStringLiteral("memoryWhyButton"));
+    QVERIFY(why);
+    why->click();
+    QCoreApplication::processEvents();
+    auto *whyLabel = activeRow->findChild<QLabel *>(QStringLiteral("memoryWhy"));
+    QVERIFY(whyLabel && whyLabel->isVisible());
+    QVERIFY(whyLabel->text().contains(QStringLiteral("Why:")));
+    QVERIFY(whyLabel->text().contains(QStringLiteral("remember")));
+
+    // Edit creates a new active version via the store.
+    QString edited;
+    QTimer::singleShot(100, [&edited] {
+      auto *modal = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+      if (!modal) return;
+      if (auto *plain = modal->findChild<QPlainTextEdit *>())
+        plain->setPlainText(QStringLiteral("Run meson compile before tests"));
+      else if (auto *line = modal->findChild<QLineEdit *>())
+        line->setText(QStringLiteral("Run meson compile before tests"));
+      edited = QStringLiteral("offered");
+      modal->accept();
+    });
+    activeRow->findChild<QPushButton *>(QStringLiteral("memoryEditButton"))->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(edited, QStringLiteral("offered"));
+    QCoreApplication::processEvents();
+    activeRow = rowNamed(QStringLiteral("build-cmd"));
+    QVERIFY(activeRow);
+    QVERIFY(activeRow->findChild<QLabel *>(QStringLiteral("memoryText"))->text().contains(QStringLiteral("meson")));
+    {
+      MemoryStore check(dbPath, ws.path());
+      QVERIFY(check.open());
+      const QVector<MemoryNode> history = check.history(QStringLiteral("build-cmd"));
+      QCOMPARE(history.size(), 2);
+    }
+
+    // Delete asks for confirmation and hard-deletes the row.
+    bool deletePromptSeen = false;
+    QTimer::singleShot(100, [&deletePromptSeen] {
+      QWidget *modal = QApplication::activeModalWidget();
+      if (!modal) return;
+      deletePromptSeen = true;
+      for (QAbstractButton *button : modal->findChildren<QAbstractButton *>()) {
+        if (button->text().remove(QLatin1Char('&')).compare(QStringLiteral("Yes"), Qt::CaseInsensitive) == 0) {
+          button->click();
+          return;
+        }
+      }
+      if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+        if (QAbstractButton *yes = box->button(QMessageBox::Yes)) yes->click();
+        else box->done(QMessageBox::Yes);
+      } else {
+        modal->close();
+      }
+    });
+    rowNamed(QStringLiteral("build-cmd"))
+        ->findChild<QPushButton *>(QStringLiteral("memoryDeleteButton"))
+        ->click();
+    QCoreApplication::processEvents();
+    QVERIFY(deletePromptSeen);
+    QVERIFY(!rowNamed(QStringLiteral("build-cmd")));
+    {
+      MemoryStore check(dbPath, ws.path());
+      QVERIFY(check.open());
+      QVERIFY(check.search(QStringLiteral("build-cmd"), ws.path(), true, 50).isEmpty());
+    }
+
+    // Switches persist into AppSettings; turning project memory off records the root.
+    paused->click();
+    projectOff->click();
+    QCoreApplication::processEvents();
+    QVERIFY(saveEnabled());
+    AppSettings applied;
+    dialog.applyTo(&applied);
+    QVERIFY(applied.memoryBank);
+    QVERIFY(applied.memoryPaused);
+    QVERIFY(applied.memoryDisabledProjects.contains(QDir::cleanPath(ws.path())));
+
+    projectOff->click();
+    enabled->click();
+    QCoreApplication::processEvents();
+    AppSettings applied2;
+    dialog.applyTo(&applied2);
+    QVERIFY(!applied2.memoryBank);
+    QVERIFY(!applied2.memoryDisabledProjects.contains(QDir::cleanPath(ws.path())));
+
+    const QPixmap shot = dialog.grab();
+    QVERIFY(!shot.isNull());
+    shot.save(QStringLiteral("/tmp/opencode/settings-memory.png"));
   }
 
   void permissionPresetsDriveTheGates()
