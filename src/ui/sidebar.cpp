@@ -28,7 +28,8 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QToolTip>
-#include <QPropertyAnimation>
+#include <QResizeEvent>
+#include <QVariantAnimation>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
@@ -1313,11 +1314,12 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   setFocusPolicy(Qt::StrongFocus);
   repaintOnThemeChange(this);
 
-  auto *outer = new QVBoxLayout(this);
+  slideHost_ = new QWidget(this);
+  auto *outer = new QVBoxLayout(slideHost_);
   outer->setContentsMargins(0, 0, 0, 0);
   outer->setSpacing(0);
 
-  auto *head = new QWidget(this);
+  auto *head = new QWidget(slideHost_);
   auto *headLayout = new QVBoxLayout(head);
   // .sidebar-head { padding: 11px 10px 8px; gap: 7px; }
   headLayout->setContentsMargins(10, 11, 10, 8);
@@ -1368,7 +1370,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   headLayout->addWidget(search);
   outer->addWidget(head);
 
-  auto *scroll = new ScrollArea(this);
+  auto *scroll = new ScrollArea(slideHost_);
   scroll->setBackgroundRole(true);
   auto *content = new QWidget;
   auto *contentLayout = new QVBoxLayout(content);
@@ -1701,7 +1703,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   content->setAutoFillBackground(false);
   outer->addWidget(scroll, 1);
 
-  auto *foot = new QWidget(this);
+  auto *foot = new QWidget(slideHost_);
   auto *footLayout = new QVBoxLayout(foot);
   footLayout->setContentsMargins(8, 8, 8, 8);
   footLayout->setSpacing(3);
@@ -2275,39 +2277,72 @@ void Sidebar::setCollapsed(bool collapsed)
 {
   if (collapsed_ == collapsed) return;
   collapsed_ = collapsed;
-  // Rapid toggles (title-bar button / Ctrl+B) must not leave two width
-  // animations fighting: stop the previous one before starting the next.
-  const auto previous = findChildren<QPropertyAnimation *>(QStringLiteral("sidebarCollapse"),
-                                                           Qt::FindDirectChildrenOnly);
-  for (QPropertyAnimation *old : previous)
-    if (old->state() == QAbstractAnimation::Running) old->stop();
-  auto *animation = new QPropertyAnimation(this, "maximumWidth", this);
-  animation->setObjectName(QStringLiteral("sidebarCollapse"));
-  animation->setDuration(uiAnimationsEnabled() ? 180 : 0);
-  animation->setEasingCurve(QEasingCurve::OutCubic);
-  if (collapsed) {
-    setMinimumWidth(0);
-    animation->setStartValue(width());
-    animation->setEndValue(0);
-    connect(animation, &QPropertyAnimation::finished, this, [this] {
-      if (collapsed_) hide();
-    });
-  } else {
-    show();
-    setMinimumWidth(0);
-    animation->setStartValue(0);
-    animation->setEndValue(targetWidth_);
-    connect(animation, &QPropertyAnimation::finished, this, [this] {
-      if (!collapsed_) setFixedWidth(targetWidth_);
-    });
+  const int endW = collapsed ? 0 : targetWidth_;
+  // Capture the exact current visual width so rapid toggles reverse
+  // smoothly from the current frame instead of snapping to 0/target.
+  int startW = isVisible() ? width() : (collapsed ? targetWidth_ : 0);
+  if (collapseAnim_) {
+    if (collapseAnim_->state() == QAbstractAnimation::Running)
+      startW = collapseAnim_->currentValue().toInt();
+    collapseAnim_->stop();
+    collapseAnim_->deleteLater();
+    collapseAnim_ = nullptr;
   }
+
+  const auto applyWidth = [this](int w) {
+    setFixedWidth(w);
+    if (slideHost_)
+      slideHost_->setGeometry(w - targetWidth_, 0, targetWidth_, height());
+  };
+
+  if (!uiAnimationsEnabled() || startW == endW) {
+    applyWidth(endW);
+    setVisible(!collapsed);
+    return;
+  }
+
+  if (!collapsed) {
+    applyWidth(startW);
+    show();
+  }
+
+  auto *animation = new QVariantAnimation(this);
+  collapseAnim_ = animation;
+  animation->setObjectName(QStringLiteral("sidebarCollapse"));
+  animation->setDuration(collapsed ? 200 : 240);
+  animation->setEasingCurve(collapsed ? QEasingCurve::OutCubic : QEasingCurve::OutQuart);
+  animation->setStartValue(startW);
+  animation->setEndValue(endW);
+  connect(animation, &QVariantAnimation::valueChanged, this,
+          [applyWidth](const QVariant &v) { applyWidth(v.toInt()); });
+  connect(animation, &QVariantAnimation::finished, this, [this, animation, collapsed, endW] {
+    if (collapseAnim_ != animation) return;
+    collapseAnim_ = nullptr;
+    setFixedWidth(endW);
+    if (collapsed) {
+      hide();
+      if (slideHost_) slideHost_->setGeometry(0, 0, targetWidth_, height());
+    } else if (slideHost_) {
+      slideHost_->setGeometry(0, 0, targetWidth_, height());
+    }
+  });
   animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void Sidebar::resizeEvent(QResizeEvent *event)
+{
+  QWidget::resizeEvent(event);
+  if (slideHost_)
+    slideHost_->setGeometry(width() - targetWidth_, 0, targetWidth_, height());
 }
 
 void Sidebar::setWidth(int width)
 {
   targetWidth_ = qBound(264, width, 420);
-  if (!collapsed_) setFixedWidth(targetWidth_);
+  if (!collapsed_) {
+    setFixedWidth(targetWidth_);
+    if (slideHost_) slideHost_->setGeometry(0, 0, targetWidth_, height());
+  }
 }
 
 void Sidebar::mousePressEvent(QMouseEvent *event)

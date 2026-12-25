@@ -38,15 +38,15 @@ protected:
         const bool active = underMouse() || hasFocus();
         const bool glass = lazycoder::backdrop::active();
         const lazycoder::Theme& th = lazycoder::ThemeManager::instance().theme();
-        const QColor ac = glass ? lazycoder::backdrop::accent() : QColor("#7c8cff");
+        const QColor ac = glass ? lazycoder::backdrop::accent() : th.violet;
         const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        QPen pen(active ? ac : (glass ? th.borderTertiary : QColor("#2e2e2e")), 1);
+        QPen pen(active ? ac : (glass ? th.borderTertiary : th.border), 1);
         if (add_) pen.setStyle(Qt::DashLine);
         if (glass) {
             lazycoder::backdrop::surface(this, p, bounds, 12, lazycoder::backdrop::Level::Card);
         } else {
             p.setPen(pen);
-            p.setBrush(QColor(active ? "#282828" : (add_ ? "#1c1c1c" : "#222222")));
+            p.setBrush(active ? th.bgElevated : (add_ ? th.bgSubtle : th.bgContainer));
             p.drawRoundedRect(bounds, 12, 12);
         }
         if (active && glass) {
@@ -54,8 +54,8 @@ protected:
             p.setBrush(th.alpha(ac, 0.10));
             p.drawRoundedRect(bounds, 12, 12);
         }
-        const QColor textPrimary = glass ? th.textPrimary : QColor("#ececec");
-        const QColor textMuted = glass ? th.textMuted : QColor("#8a8a8a");
+        const QColor textPrimary = th.textPrimary;
+        const QColor textMuted = th.textMuted;
 
         if (add_) {
             p.setPen(textPrimary);
@@ -78,7 +78,7 @@ protected:
         p.setFont(font());
         QString model = role_.modelId.isEmpty() ? QStringLiteral("Select model") : role_.modelLabel;
         if (!role_.modelId.isEmpty() && !role_.effort.isEmpty()) model += QStringLiteral(" - ") + role_.effort;
-        p.setPen(role_.modelId.isEmpty() ? (glass ? th.warning : QColor("#fbbf24")) : textPrimary);
+        p.setPen(role_.modelId.isEmpty() ? th.warning : textPrimary);
         p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                    fontMetrics().elidedText(model, Qt::ElideRight, w));
         y += lh + 8;

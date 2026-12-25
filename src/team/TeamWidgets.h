@@ -14,12 +14,12 @@
 #include "ui/glass_surfaces.h"
 
 namespace TeamTheme {
-inline QColor card()        { return QColor("#222222"); }
-inline QColor cardHover()   { return QColor("#282828"); }
-inline QColor border()      { return QColor("#2e2e2e"); }
-inline QColor borderHover() { return QColor("#7c8cff"); }
-inline QColor text()        { return QColor("#ececec"); }
-inline QColor muted()       { return QColor("#8a8a8a"); }
+inline QColor card()        { return lazycoder::ThemeManager::instance().theme().bgContainer; }
+inline QColor cardHover()   { return lazycoder::ThemeManager::instance().theme().bgElevated; }
+inline QColor border()      { return lazycoder::ThemeManager::instance().theme().border; }
+inline QColor borderHover() { return lazycoder::ThemeManager::instance().theme().violet; }
+inline QColor text()        { return lazycoder::ThemeManager::instance().theme().textPrimary; }
+inline QColor muted()       { return lazycoder::ThemeManager::instance().theme().textSecondary; }
 }
 
 enum class TicketStatus { Waiting = 0, Working = 1, Review = 2, Done = 3, Blocked = 4, Failed = 5 };
@@ -90,17 +90,19 @@ public:
         retryButton_->setObjectName(QStringLiteral("retryCardButton"));
         retryButton_->setCursor(Qt::PointingHandCursor);
         const bool glassRetry = lazycoder::backdrop::active();
-        const QColor danger = lazycoder::ThemeManager::instance().theme().danger;
-        const QColor dangerHover = danger.lighter(115);
+        const lazycoder::Theme& retryTheme = lazycoder::ThemeManager::instance().theme();
+        const QColor danger = retryTheme.danger;
+        const QColor fg = glassRetry ? QColor(255, 255, 255, 235) : danger;
         retryButton_->setStyleSheet(
-            glassRetry
-                ? QStringLiteral("QPushButton{background:rgba(%1,%2,%3,46);color:%4;border:1px solid rgba(%1,%2,%3,130);border-radius:6px;padding:3px 10px;font-size:11px;}"
-                                 "QPushButton:hover{background:rgba(%1,%2,%3,78);}")
-                      .arg(danger.red()).arg(danger.green()).arg(danger.blue())
-                      .arg(lazycoder::ThemeManager::instance().theme().textPrimary.name())
-                : QStringLiteral(
-                      "QPushButton{background:#3a1d1d;color:#fca5a5;border:1px solid #7f1d1d;border-radius:6px;padding:3px 10px;font-size:11px;}"
-                      "QPushButton:hover{background:#4a2222;}"));
+            QStringLiteral("QPushButton{background:rgba(%1,%2,%3,%4);color:%5;border:%6;border-radius:6px;padding:3px 10px;font-size:11px;}"
+                           "QPushButton:hover{background:rgba(%1,%2,%3,%7);}")
+                .arg(danger.red()).arg(danger.green()).arg(danger.blue())
+                .arg(glassRetry ? 46 : 26)
+                .arg(fg.name(QColor::HexArgb))
+                .arg(glassRetry ? QStringLiteral("none")
+                                : QStringLiteral("1px solid rgba(%1,%2,%3,110)")
+                                      .arg(danger.red()).arg(danger.green()).arg(danger.blue()))
+                .arg(glassRetry ? 78 : 44));
         QObject::connect(retryButton_, &QPushButton::clicked, this, [this] {
             if (onRetry) onRetry();
         });
@@ -168,7 +170,7 @@ protected:
         const qreal pulse = 0.5 + 0.5 * std::sin(phase_);
         const bool glass = lazycoder::backdrop::active();
         const lazycoder::Theme& th = lazycoder::ThemeManager::instance().theme();
-        const QColor ac = glass ? lazycoder::backdrop::accent() : QColor("#7c8cff");
+        const QColor ac = glass ? lazycoder::backdrop::accent() : th.violet;
         QColor border = glass ? th.borderTertiary : (hover ? TeamTheme::borderHover() : TeamTheme::border());
         if (glass && hover) border = th.alpha(ac, 0.80);
         if (blocked) border = th.danger;
@@ -189,13 +191,13 @@ protected:
         } else {
             p.setPen(QPen(border, working ? 1.5 : 1.0));
             QColor bg = hover ? TeamTheme::cardHover() : TeamTheme::card();
-            if (blocked) bg = QColor("#2a1717");
+            if (blocked) bg = th.dangerSoft;
             p.setBrush(bg);
             p.drawRoundedRect(cardBounds, 12, 12);
         }
         const QColor textPrimary = glass ? th.textPrimary : TeamTheme::text();
         const QColor textMuted = glass ? th.textMuted : TeamTheme::muted();
-        const QColor blockedText = glass ? th.textPrimary : QColor("#fca5a5");
+        const QColor blockedText = glass ? th.textPrimary : th.danger;
 
         const int pad = 12, gap = 5;
         const int lh = fontMetrics().height();
@@ -259,7 +261,7 @@ protected:
                                             Qt::ElideRight, w));
         y += lh + gap;
         if (blocked) {
-            p.setPen(glass ? th.danger : QColor("#f87171"));
+            p.setPen(th.danger);
             const QString reason = t_.blockedReason.isEmpty() ? t_.activity : t_.blockedReason;
             p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                        fontMetrics().elidedText(QStringLiteral("Reason: ") + reason, Qt::ElideRight, w));
@@ -295,13 +297,14 @@ private:
     QColor statusColor() const {
         if (lazycoder::backdrop::active() && t_.status == TicketStatus::Working)
             return lazycoder::backdrop::accent();
+        const lazycoder::Theme& th = lazycoder::ThemeManager::instance().theme();
         switch (t_.status) {
-        case TicketStatus::Working: return QColor("#7c8cff");
-        case TicketStatus::Review:  return QColor("#fbbf24");
-        case TicketStatus::Done:    return QColor("#4ade80");
+        case TicketStatus::Working: return th.violet;
+        case TicketStatus::Review:  return th.warning;
+        case TicketStatus::Done:    return th.success;
         case TicketStatus::Blocked:
-        case TicketStatus::Failed:  return QColor("#f87171");
-        default:                    return QColor("#6b6b6b");
+        case TicketStatus::Failed:  return th.danger;
+        default:                    return th.textMuted;
         }
     }
 
