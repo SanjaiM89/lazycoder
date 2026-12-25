@@ -22,9 +22,15 @@ void setRoot(QWidget *root);
 // turns custom mode off. Caches are invalidated.
 bool load(const QString &path);
 
+// Loads an already-decoded image (e.g. decoded on a worker thread) without
+// re-reading from disk.
+void loadImage(const QImage &image, const QString &path = QString());
+
+QString currentPath();
 bool active();
 bool imageIsLight();
 QColor accent();
+int blurPercent();
 
 // Blur and darkness percentages from Settings. Invalidates the cached
 // window layer so the next paint rebuilds it.

@@ -111,6 +111,7 @@ public:
   std::function<void(const QString &)> onOpenFile;
 
 protected:
+  void paintEvent(QPaintEvent *event) override;
   void hideEvent(QHideEvent *event) override;
   void showEvent(QShowEvent *event) override;
 

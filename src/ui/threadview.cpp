@@ -113,13 +113,18 @@ public:
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    document()->setDocumentMargin(0);
+    document()->setDocumentMargin(backdrop::active() ? 12 : 0);
     viewport()->setAutoFillBackground(false);
     QPalette palette = this->palette();
     palette.setColor(QPalette::Base, Qt::transparent);
     palette.setColor(QPalette::Text, theme().textPrimary);
     setPalette(palette);
     connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+      const qreal targetMargin = backdrop::active() ? 12 : 0;
+      if (document()->documentMargin() != targetMargin) {
+        document()->setDocumentMargin(targetMargin);
+        syncHeight();
+      }
       if (!text_.isEmpty()) setMarkdown(text_);
     });
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF &) { syncHeight(); });
@@ -165,6 +170,15 @@ public:
   }
 
 protected:
+  void paintEvent(QPaintEvent *event) override
+  {
+    if (backdrop::active()) {
+      QPainter bg(viewport());
+      backdrop::paintGlass(viewport(), bg, QRectF(viewport()->rect()), 8, 95);
+    }
+    QTextEdit::paintEvent(event);
+  }
+
   void resizeEvent(QResizeEvent *event) override
   {
     QTextEdit::resizeEvent(event);
@@ -294,10 +308,12 @@ private:
   {
     hasFence_ = containsFenceLine(text_);
     const int w = qMax(80, viewport()->width());
+    const bool frostedBox = backdrop::active();
     const bool cacheable = text_.size() > 512;
     quint64 key = 0;
     if (cacheable) {
-      key = qHash(text_) ^ (quint64(uint(w)) << 1) ^ qHash(theme().name);
+      key = qHash(text_) ^ (quint64(uint(w)) << 1) ^ qHash(theme().name)
+          ^ (frostedBox ? quint64(0x9e3779b9) : quint64(0));
       auto &cache = markdownDocumentCache();
       if (auto it = cache.entries.find(key); it != cache.entries.end()) {
         if (cachedDoc_ != it->doc) {
@@ -325,9 +341,11 @@ private:
     } else if (cacheable || hadShared) {
       doc = new QTextDocument(this);
     }
-    doc->setTextWidth(w);
+    doc->setTextWidth(frostedBox ? qMax(80, w - 24) : w);
     MarkdownRenderer renderer(theme());
     renderer.render(doc, text_);
+    doc->setDocumentMargin(frostedBox ? 12 : 0);
+    doc->setTextWidth(w);
     if (cacheable) {
       setDocument(doc);
       if (startCaching) {
@@ -2487,7 +2505,41 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
 
   scroll_ = new ScrollArea(this);
   scroll_->setBackgroundRole(false);
-  content_ = new QWidget;
+  // Prevent QScrollArea from inflating the content height using a narrow
+  // fallback minimumSizeHint() (which leaves thousands of blank pixels in the
+  // trailing stretch spacer below the last message on long wrapped chats).
+  class ThreadContentWidget : public QWidget {
+  public:
+    explicit ThreadContentWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+    int exactHeight() const
+    {
+      auto *lay = qobject_cast<QVBoxLayout *>(layout());
+      if (!lay) return QWidget::minimumSizeHint().height();
+      const QMargins m = lay->contentsMargins();
+      const int availW = qMax(0, width() - m.left() - m.right());
+      int total = m.top() + m.bottom();
+      int visibleCount = 0;
+      for (int i = 0; i < lay->count(); ++i) {
+        QLayoutItem *item = lay->itemAt(i);
+        QWidget *w = item ? item->widget() : nullptr;
+        if (!w || w->isHidden()) continue;
+        ++visibleCount;
+        int ih = (availW > 0 && w->hasHeightForWidth())
+            ? w->heightForWidth(availW)
+            : w->sizeHint().height();
+        ih = qMax(ih, w->minimumHeight());
+        total += ih;
+      }
+      if (visibleCount > 1) total += (visibleCount - 1) * lay->spacing();
+      return total;
+    }
+    QSize minimumSizeHint() const override { return QSize(0, exactHeight()); }
+    QSize sizeHint() const override
+    {
+      return QSize(layout() ? layout()->sizeHint().width() : 0, exactHeight());
+    }
+  };
+  content_ = new ThreadContentWidget;
   layout_ = new QVBoxLayout(content_);
   layout_->setContentsMargins(26, 22, 26, 32);
   layout_->setSpacing(16);
