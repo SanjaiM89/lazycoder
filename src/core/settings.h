@@ -84,7 +84,7 @@ public:
   int maxToolRounds = 100;
   int maxGoalRounds = 8;
   int goalBlockedAfterRounds = 3; // DSH blockedAfterConsecutiveRounds default
-  QString agentEngine = QStringLiteral("local");
+  QString agentEngine = QStringLiteral("opencode");
   QString cliEngineCommand;
   // Optional explicit CLI paths for the external agent engines.
   QString claudePath;
@@ -93,12 +93,6 @@ public:
   QString claudeModel;
   QString opencodeModel;
   QString antigravityModel;
-  // LazyCode
-  QString langchainProvider;
-  QString langchainModel;
-  QString langchainBaseUrl;
-  double langchainTemperature = 0.7;
-  int langchainMaxTokens = 4096;
   // True once the user has explicitly picked a model/engine. Until then
   // the default engine (LazyCode) applies — see applyDefaultHouseModel().
   // Legacy settings without the flag are detected via their non-default
@@ -111,8 +105,13 @@ public:
   // Engine credentials live in secrets.json beside apiKey (never settings.json).
   QString claudeApiKey;
   QString opencodeApiKey;
-  QString langchainApiKey;
   QString sendKey = QStringLiteral("enter");
+  // Agent Skills (bundled + user + project). Disabled skills are hidden from
+  // both the native and OpenCode engines.
+  QStringList disabledSkills{QStringLiteral("academy-guide"), QStringLiteral("brand-guidelines"),
+                             QStringLiteral("claude-api"), QStringLiteral("discernment-nudge")};
+  bool skillsInitialized = true;
+  int skillsInstalledVersion = 0;
 
   // Permissions
   bool permissionRead = true;

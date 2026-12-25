@@ -22,6 +22,8 @@
 #include <QSet>
 #include <QUuid>
 #include <QUrl>
+#include <QStandardPaths>
+#include "agent/skills.h"
 
 #include <cmath>
 
@@ -139,20 +141,24 @@ AppSettings AppSettings::load(const QString &file)
   settings.claudeModel = str(raw, "claudeModel", settings.claudeModel);
   settings.projectScripts = raw.value(QStringLiteral("projectScripts")).toObject();
   settings.modelPricing = raw.value(QStringLiteral("modelPricing")).toObject();
+  settings.skillsInitialized = raw.value(QStringLiteral("skillsInitialized")).toBool(false);
+  settings.skillsInstalledVersion = raw.value(QStringLiteral("skillsInstalledVersion")).toInt(0);
+  for (const QJsonValue &v : raw.value(QStringLiteral("disabledSkills")).toArray()) {
+    const QString name = v.toString().trimmed();
+    if (!name.isEmpty()) settings.disabledSkills.append(name);
+  }
+  if (!settings.skillsInitialized) {
+    settings.disabledSkills = defaultDisabledSkills();
+    settings.skillsInitialized = true;
+  }
   const QJsonObject secretsObj = SecretStore::load(paths::secretsFile());
   settings.claudeApiKey = secretsObj.value(QStringLiteral("claudeApiKey")).toString();
   settings.namedSecrets = secretsObj.value(QStringLiteral("secrets")).toObject();
   settings.opencodeApiKey = secretsObj.value(QStringLiteral("opencodeApiKey")).toString();
-  settings.langchainApiKey = secretsObj.value(QStringLiteral("langchainApiKey")).toString();
   settings.opencodeModel = str(raw, "opencodeModel", settings.opencodeModel);
   settings.modelChosen = boolean(raw, "modelChosen", settings.modelChosen);
   settings.termsAcceptedVersion = integer(raw, "termsAcceptedVersion", settings.termsAcceptedVersion);
   settings.antigravityModel = str(raw, "antigravityModel", settings.antigravityModel);
-  settings.langchainProvider = str(raw, "langchainProvider", settings.langchainProvider);
-  settings.langchainModel = str(raw, "langchainModel", settings.langchainModel);
-  settings.langchainBaseUrl = str(raw, "langchainBaseUrl", settings.langchainBaseUrl);
-  settings.langchainTemperature = raw.value(QStringLiteral("langchainTemperature")).toDouble(settings.langchainTemperature);
-  settings.langchainMaxTokens = integer(raw, "langchainMaxTokens", settings.langchainMaxTokens);
   settings.sendKey = str(raw, "sendKey", settings.sendKey);
   settings.sidebarWidth = integer(raw, "sidebarWidth", settings.sidebarWidth);
   settings.contextPanelWidth = integer(raw, "contextPanelWidth", settings.contextPanelWidth);
@@ -183,6 +189,60 @@ AppSettings AppSettings::load(const QString &file)
   // everything else (including system) -> charcoal-dark.
   settings.theme = Theme::migrateName(settings.theme);
 
+  // Language-engine migration: the old LazyHarness ("langchain") engine was
+  // removed. Move its provider/model/endpoint to OpenCode or the endpoint
+  // configuration, keep keys in the secret store, and pick local only when
+  // OpenCode is not installed. Never delete ~/.lazycoder/langchain here.
+  {
+    const QString oldProvider = str(raw, "langchainProvider", QString());
+    const QString oldModel = str(raw, "langchainModel", QString());
+    const QString oldBase = str(raw, "langchainBaseUrl", QString());
+    const double oldTemperature = raw.value(QStringLiteral("langchainTemperature")).toDouble(settings.temperature);
+    const int oldMaxTokens = raw.value(QStringLiteral("langchainMaxTokens")).toInt(settings.maxTokens);
+    const QString oldKey = secretsObj.value(QStringLiteral("langchainApiKey")).toString();
+    if (settings.agentEngine.compare(QStringLiteral("langchain"), Qt::CaseInsensitive) == 0) {
+      QString explicitPath = str(raw, "opencodePath", QString());
+      if (!explicitPath.isEmpty() && explicitPath.startsWith(QStringLiteral("~/")))
+        explicitPath = QDir::homePath() + explicitPath.mid(1);
+      bool installed = !explicitPath.isEmpty() && QFileInfo(explicitPath).isExecutable()
+          && !QStandardPaths::findExecutable(QStringLiteral("opencode")).isEmpty();
+      if (!explicitPath.isEmpty() && QFileInfo(explicitPath).isExecutable()) installed = true;
+      if (QStandardPaths::findExecutable(QStringLiteral("opencode")).isEmpty()
+          && QFileInfo(QDir::home().filePath(QStringLiteral(".opencode/bin/opencode"))).isExecutable())
+        installed = true;
+      const bool opencodeModelOld = oldProvider.compare(QStringLiteral("opencode"), Qt::CaseInsensitive) == 0
+          || oldModel.startsWith(QStringLiteral("opencode/"));
+      settings.agentEngine = installed ? QStringLiteral("opencode") : QStringLiteral("local");
+      if (!oldBase.isEmpty()) {
+        settings.baseUrl = oldBase;
+        if (!opencodeModelOld) {
+          settings.temperature = qBound(0.0, oldTemperature, 2.0);
+          settings.maxTokens = qBound(128, oldMaxTokens, 128000);
+        }
+      }
+      if (!oldModel.isEmpty()) {
+        if (installed && (opencodeModelOld || settings.opencodeModel.isEmpty()))
+          settings.opencodeModel = oldModel;
+        else if (settings.model.isEmpty() || settings.model == QStringLiteral("gpt-4o-mini"))
+          settings.model = oldModel;
+      }
+      if (!oldKey.isEmpty()) {
+        if (installed && opencodeModelOld && settings.opencodeApiKey.isEmpty()) {
+          settings.opencodeApiKey = oldKey;
+          SecretStore::put(QStringLiteral("opencodeApiKey"), oldKey, paths::secretsFile());
+        }
+        settings.extra_ = raw;
+      }
+    }
+  }
+  settings.extra_ = raw;
+  settings.extra_.remove(QStringLiteral("langchainProvider"));
+  settings.extra_.remove(QStringLiteral("langchainModel"));
+  settings.extra_.remove(QStringLiteral("langchainBaseUrl"));
+  settings.extra_.remove(QStringLiteral("langchainTemperature"));
+  settings.extra_.remove(QStringLiteral("langchainMaxTokens"));
+  settings.extra_.remove(QStringLiteral("langchainApiKey"));
+
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
   settings.teamRoles = raw.value(QStringLiteral("teamRoles")).toArray();
   settings.teamAskBeforeCreatingRole = raw.value(QStringLiteral("teamAskBeforeCreatingRole")).toBool(false);
@@ -190,6 +250,11 @@ AppSettings AppSettings::load(const QString &file)
   settings.teamMemoryBaseUrl = raw.value(QStringLiteral("teamMemoryBaseUrl")).toString(settings.teamMemoryBaseUrl);
   settings.teamMemoryApiKey = raw.value(QStringLiteral("teamMemoryApiKey")).toString();
   settings.extra_ = raw;
+  settings.extra_.remove(QStringLiteral("langchainProvider"));
+  settings.extra_.remove(QStringLiteral("langchainModel"));
+  settings.extra_.remove(QStringLiteral("langchainBaseUrl"));
+  settings.extra_.remove(QStringLiteral("langchainTemperature"));
+  settings.extra_.remove(QStringLiteral("langchainMaxTokens"));
   settings.sanitize();
   return settings;
 }
@@ -198,31 +263,22 @@ AppSettings AppSettings::load(const QString &file)
 void AppSettings::applyDefaultHouseModel()
 {
   if (modelChosen) return;
-  // Legacy settings (written before modelChosen existed) count as chosen
-  // when any engine/model field differs from the factory defaults.
-  const bool legacyChosen = agentEngine != QStringLiteral("local")
-      || model != QStringLiteral("gpt-4o-mini")
+  const bool legacyChosen = modelChosen || model != QStringLiteral("gpt-4o-mini")
       || !opencodeModel.isEmpty() || !claudeModel.isEmpty() || !antigravityModel.isEmpty()
-      || !langchainModel.isEmpty()
       || !recentModels.isEmpty();
   if (legacyChosen) {
+    if (model != QStringLiteral("gpt-4o-mini") && !modelChosen
+        && agentEngine == QStringLiteral("opencode") && opencodeModel.isEmpty())
+      agentEngine = QStringLiteral("local");
     modelChosen = true; // settle the flag; preserve the user's selection
-    // The built-in Local engine is retired: migrate it to LazyCode while
-    // keeping the endpoint model (its base URL/key are reused at runtime).
-    if (agentEngine == QStringLiteral("local")) {
-      agentEngine = QStringLiteral("langchain");
-      if (langchainModel.isEmpty()) langchainModel = model;
-      if (langchainProvider.isEmpty()) langchainProvider = QStringLiteral("openai-compatible");
-    }
+    // Existing "local" users stay on local (explicit choice respected);
+    // only the retired LazyHarness engine migrates (handled in load()).
     return;
   }
-  // Never picked anything: default to the LazyCode engine with an
-  // OpenAI-compatible provider (endpoint settings are reused at runtime).
-  agentEngine = QStringLiteral("langchain");
-  langchainProvider = QStringLiteral("openai-compatible");
-  langchainModel = QStringLiteral("gpt-4o-mini");
-  langchainTemperature = 0.7;
-  langchainMaxTokens = 4096;
+  // Fresh profile: OpenCode through ACP is the default engine, with a free
+  // model from OpenCode's catalog unless the user picks another one.
+  agentEngine = QStringLiteral("opencode");
+  if (opencodeModel.isEmpty()) opencodeModel = QStringLiteral("opencode/deepseek-v4.1-flash-free");
   modelChosen = true;
 }
 
@@ -255,6 +311,7 @@ void AppSettings::sanitize()
     sendKey = QStringLiteral("enter");
   }
   language = language.left(12);
+  if (agentEngine.isEmpty()) agentEngine = QStringLiteral("opencode");
   systemPrompt = systemPrompt.left(12000);
   // Provider-reported effort levels (models.dev / endpoint catalogs) go
   // beyond low/medium/high: minimal, xhigh and max are offered by current
@@ -291,15 +348,22 @@ void AppSettings::sanitize()
   claudeModel = claudeModel.trimmed().left(120);
   opencodeModel = opencodeModel.trimmed().left(160);
   antigravityModel = antigravityModel.trimmed().left(160);
-  langchainProvider = langchainProvider.trimmed().left(60);
-  langchainModel = langchainModel.trimmed().left(160);
-  langchainBaseUrl = langchainBaseUrl.trimmed().left(256);
-  langchainTemperature = qBound(0.0, langchainTemperature, 2.0);
-  langchainMaxTokens = qBound(128, langchainMaxTokens, 128000);
+  {
+    QStringList cleaned;
+    for (const QString &name : disabledSkills) {
+      const QString n = name.trimmed().toLower();
+      if (!n.isEmpty() && !cleaned.contains(n)) cleaned.append(n);
+    }
+    disabledSkills = cleaned.mid(0, 200);
+    if (!skillsInitialized) {
+      disabledSkills = defaultDisabledSkills();
+      skillsInitialized = true;
+    }
+  }
   if (agentEngine != QStringLiteral("local") && agentEngine != QStringLiteral("claude")
       && agentEngine != QStringLiteral("opencode") && agentEngine != QStringLiteral("antigravity")
-      && agentEngine != QStringLiteral("cli") && agentEngine != QStringLiteral("langchain")) {
-    agentEngine = QStringLiteral("local");
+      && agentEngine != QStringLiteral("cli")) {
+    agentEngine = QStringLiteral("opencode");
   }
   if (recentModels.size() > 8) recentModels.resize(8);
   {
@@ -368,7 +432,6 @@ bool AppSettings::save(const QString &file) const
   };
   putSecret(QStringLiteral("claudeApiKey"), claudeApiKey);
   putSecret(QStringLiteral("opencodeApiKey"), opencodeApiKey);
-  putSecret(QStringLiteral("langchainApiKey"), langchainApiKey);
   {
     // settings.js secret-name sanitization: uppercase, invalid chars to '_',
     // digit-leading names get an S_ prefix, values capped at 8192 chars.
@@ -433,6 +496,9 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("sandboxMasks")] = QJsonArray::fromStringList(sandboxMasks);
   raw[QStringLiteral("projectScripts")] = projectScripts;
   raw[QStringLiteral("modelPricing")] = modelPricing;
+  raw[QStringLiteral("disabledSkills")] = QJsonArray::fromStringList(disabledSkills);
+  raw[QStringLiteral("skillsInitialized")] = skillsInitialized;
+  raw[QStringLiteral("skillsInstalledVersion")] = skillsInstalledVersion;
   raw[QStringLiteral("subagents")] = subagents;
   raw[QStringLiteral("subagentDepth")] = subagentDepth;
   raw[QStringLiteral("maxLiveSubagents")] = maxLiveSubagents;
@@ -452,11 +518,11 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("claudePath")] = claudePath;
   raw[QStringLiteral("opencodePath")] = opencodePath;
   raw[QStringLiteral("antigravityPath")] = antigravityPath;
-  raw[QStringLiteral("langchainProvider")] = langchainProvider;
-  raw[QStringLiteral("langchainModel")] = langchainModel;
-  raw[QStringLiteral("langchainBaseUrl")] = langchainBaseUrl;
-  raw[QStringLiteral("langchainTemperature")] = langchainTemperature;
-  raw[QStringLiteral("langchainMaxTokens")] = langchainMaxTokens;
+  raw.remove(QStringLiteral("langchainProvider"));
+  raw.remove(QStringLiteral("langchainModel"));
+  raw.remove(QStringLiteral("langchainBaseUrl"));
+  raw.remove(QStringLiteral("langchainTemperature"));
+  raw.remove(QStringLiteral("langchainMaxTokens"));
   raw[QStringLiteral("claudeModel")] = claudeModel;
   raw[QStringLiteral("opencodeModel")] = opencodeModel;
   raw[QStringLiteral("antigravityModel")] = antigravityModel;

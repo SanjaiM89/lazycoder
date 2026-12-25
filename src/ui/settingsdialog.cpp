@@ -1,5 +1,7 @@
 #include "ui/settingsdialog.h"
 
+#include "agent/externalagent.h"
+#include "agent/skills.h"
 #include "agent/swarm.h"
 #include "core/logger.h"
 #include "core/hig.h"
@@ -23,6 +25,10 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
+#include <QStandardPaths>
+#include <QProcess>
+#include <QFileDialog>
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QEventLoop>
@@ -1020,11 +1026,12 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("lock"), QStringLiteral("Secrets")},
       {QStringLiteral("user"), QStringLiteral("Account")},
       {QStringLiteral("info"), QStringLiteral("About")},
+      {QStringLiteral("sparkles"), QStringLiteral("Skills")},
   };
   const QStringList groups{
       QStringLiteral("App"),   QStringLiteral("Agent"),   QStringLiteral("Agent"),
       QStringLiteral("Agent"), QStringLiteral("Security"), QStringLiteral("Security"),
-      QStringLiteral("Account"), QStringLiteral("Account"),
+      QStringLiteral("Account"), QStringLiteral("Account"), QStringLiteral("Agent"),
   };
   for (int i = 0; i < tabs.size(); ++i) {
     auto *item = new QListWidgetItem(QIcon(iconPixmap(tabs.at(i).first, 14, theme().textTertiary)),
@@ -1070,6 +1077,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   addPage(buildSecretsPage());
   addPage(buildAccountPage());
   addPage(buildAboutPage());
+  addPage(buildSkillsPage());
   bodyLayout->addWidget(stack_, 1);
   connect(nav_, &QListWidget::currentRowChanged, stack_, &QStackedWidget::setCurrentIndex);
   nav_->setCurrentRow(0);
@@ -1395,6 +1403,12 @@ QString SettingsDialog::specialState() const
   drafts.sort();
   QStringList removed(secretRemoved_.constBegin(), secretRemoved_.constEnd());
   removed.sort();
+  QStringList disabledSkills;
+  for (const QString &name : draft_.disabledSkills) {
+    const QString key = name.trimmed().toLower();
+    if (!key.isEmpty() && !disabledSkills.contains(key)) disabledSkills.append(key);
+  }
+  disabledSkills.sort();
   return QStringList{
              activeEngine_,
              themePicker_ ? themePicker_->current() : QString(),
@@ -1405,6 +1419,7 @@ QString SettingsDialog::specialState() const
              drafts.join(QLatin1Char('\n')),
              removed.join(QLatin1Char('\n')),
              pricingState(),
+             disabledSkills.join(QLatin1Char('\n')),
          }
       .join(QChar(0x1f));
 }
@@ -1425,7 +1440,7 @@ void SettingsDialog::updateDirtyState()
   const bool dirty = isDirty();
   saveButton_->setEnabled(dirty);
 
-  QVector<int> counts(8, 0);
+  QVector<int> counts(9, 0);
   const QHash<const QObject *, QVariant> current = snapshotValues();
   QSet<QWidget *> changedRows;
   for (auto it = baseline_.constBegin(); it != baseline_.constEnd(); ++it) {
@@ -1450,7 +1465,7 @@ void SettingsDialog::updateDirtyState()
       ++counts[page];
     }
   }
-  static const int specialPages[] = {1, 0, 1, 6, 6, 6, 5, 5, 1};
+  static const int specialPages[] = {1, 0, 1, 6, 6, 6, 5, 5, 1, 8};
   const QStringList baseParts = baselineSpecial_.split(QChar(0x1f));
   const QStringList nowParts = specialState().split(QChar(0x1f));
   const int specialCount = qMin(baseParts.size(), nowParts.size());
@@ -1901,8 +1916,6 @@ QWidget *SettingsDialog::buildModelsPage()
   engineLayout->setColumnStretch(1, 1);
   struct EngineCard { QString id; QString icon; QString title; QString desc; };
   const QVector<EngineCard> engineCards{
-      {QStringLiteral("langchain"), QStringLiteral("code"), QStringLiteral("LazyCode"),
-       QStringLiteral("LazyCode agent runtime with tools, memory, and multi-provider support")},
       {QStringLiteral("claude"), QStringLiteral("claude"), QStringLiteral("Claude Agent"),
        QStringLiteral("Claude Agent SDK with subagents and sandboxing")},
       {QStringLiteral("opencode"), QStringLiteral("opencode"), QStringLiteral("OpenCode"),
@@ -1994,63 +2007,47 @@ QWidget *SettingsDialog::buildModelsPage()
   styleField(opencodePath_);
   addSettingRow(extrasLayout, 1, QStringLiteral("OpenCode CLI path"),
                 QStringLiteral("Leave empty to find the engine on PATH."), opencodePath_);
+  {
+    auto *ocStatusRow = new QWidget(page);
+    auto *ocStatusLayout = new QVBoxLayout(ocStatusRow);
+    ocStatusLayout->setContentsMargins(0, 0, 0, 0);
+    ocStatusLayout->setSpacing(4);
+    opencodeStatus_ = new QLabel(ocStatusRow);
+    opencodeStatus_->setObjectName(QStringLiteral("opencodeStatus"));
+    opencodeStatus_->setWordWrap(true);
+    ocStatusLayout->addWidget(opencodeStatus_);
+    auto *retry = new QPushButton(QStringLiteral("Retry detection"), ocStatusRow);
+    retry->setObjectName(QStringLiteral("opencodeRetryButton"));
+    ocStatusLayout->addWidget(retry, 0, Qt::AlignLeft);
+    const auto refreshOc = [this] {
+      if (!opencodeStatus_) return;
+      const QString path = ExternalAgent::resolveExecutable(ExternalAgent::OpenCode,
+                                                            opencodePath_ ? opencodePath_->text().trimmed() : QString());
+      if (path.isEmpty()) {
+        opencodeStatus_->setText(QStringLiteral(
+            "OpenCode is not installed. The native local engine is used as fallback.\n"
+            "Install: curl -fsSL https://opencode.ai/install | bash\n"
+            "Or set the OpenCode CLI path above, then Retry."));
+        return;
+      }
+      QProcess proc;
+      proc.start(path, {QStringLiteral("--version")});
+      proc.waitForFinished(1500);
+      const QString version = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+      opencodeStatus_->setText(QStringLiteral("OpenCode found at %1%2")
+                                   .arg(path, version.isEmpty() ? QString() : QStringLiteral(" · v") + version));
+    };
+    connect(retry, &QPushButton::clicked, this, refreshOc);
+    connect(opencodePath_, &QLineEdit::textChanged, this, [refreshOc](const QString &) { refreshOc(); });
+    refreshOc();
+    addSettingRow(extrasLayout, 1, QStringLiteral("OpenCode setup"), QString(), ocStatusRow);
+  }
+  antigravityPath_ = new QLineEdit(draft_.antigravityPath, page);
   antigravityPath_ = new QLineEdit(draft_.antigravityPath, page);
   antigravityPath_->setPlaceholderText(QStringLiteral("~/.gemini/bin/agy"));
   styleField(antigravityPath_);
   addSettingRow(extrasLayout, 1, QStringLiteral("Antigravity CLI path"),
                 QStringLiteral("Leave empty to find the engine on PATH."), antigravityPath_);
-
-  langchainProvider_ = new QComboBox(page);
-  langchainProvider_->addItems({QStringLiteral("openai-compatible"), QStringLiteral("openai"),
-                                QStringLiteral("anthropic"), QStringLiteral("google")});
-  const int providerIdx = langchainProvider_->findText(draft_.langchainProvider);
-  if (providerIdx >= 0) langchainProvider_->setCurrentIndex(providerIdx);
-  styleField(langchainProvider_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Provider"), QString(),
-                langchainProvider_);
-
-  langchainModel_ = new QLineEdit(draft_.langchainModel, page);
-  langchainModel_->setPlaceholderText(QStringLiteral("gpt-4o-mini"));
-  langchainModel_->setFont(codeFont(12));
-  styleField(langchainModel_);
-  langchainModel_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Model"), QString(), langchainModel_);
-
-  langchainMaxTokens_ = new QSpinBox(page);
-  langchainMaxTokens_->setRange(128, 128000);
-  langchainMaxTokens_->setSingleStep(1024);
-  langchainMaxTokens_->setValue(draft_.langchainMaxTokens);
-  styleField(langchainMaxTokens_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Max Tokens"), QString(),
-                langchainMaxTokens_);
-
-  langchainTemperature_ = new QDoubleSpinBox(page);
-  langchainTemperature_->setRange(0.0, 2.0);
-  langchainTemperature_->setSingleStep(0.1);
-  langchainTemperature_->setDecimals(1);
-  langchainTemperature_->setValue(draft_.langchainTemperature);
-  styleField(langchainTemperature_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Temperature"), QString(),
-                langchainTemperature_);
-
-  langchainBaseUrl_ = new QLineEdit(draft_.langchainBaseUrl, page);
-  langchainBaseUrl_->setPlaceholderText(QStringLiteral("https://api.openai.com/v1"));
-  langchainBaseUrl_->setFont(codeFont(12));
-  styleField(langchainBaseUrl_);
-  langchainBaseUrl_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Base URL (optional)"), QString(),
-                langchainBaseUrl_);
-
-  langchainKeyEdit_ = new QLineEdit(page);
-  langchainKeyEdit_->setEchoMode(QLineEdit::Password);
-  langchainKeyEdit_->setFont(codeFont(12));
-  langchainKeyEdit_->setPlaceholderText(draft_.langchainApiKey.isEmpty()
-                                            ? QStringLiteral("API key for provider")
-                                            : QStringLiteral("•••••••••••• (stored)"));
-  styleField(langchainKeyEdit_);
-  langchainKeyEdit_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode API key"), QString(),
-                keyFieldRow(langchainKeyEdit_));
 
   cliCommand_ = new QLineEdit(draft_.cliEngineCommand, page);
   cliCommand_->setPlaceholderText(QStringLiteral("opencode run {prompt}"));
@@ -3813,11 +3810,6 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (claudePath_) settings->claudePath = claudePath_->text().trimmed();
   if (opencodePath_) settings->opencodePath = opencodePath_->text().trimmed();
   if (antigravityPath_) settings->antigravityPath = antigravityPath_->text().trimmed();
-  if (langchainProvider_) settings->langchainProvider = langchainProvider_->currentText();
-  if (langchainModel_) settings->langchainModel = langchainModel_->text().trimmed();
-  if (langchainMaxTokens_) settings->langchainMaxTokens = langchainMaxTokens_->value();
-  if (langchainTemperature_) settings->langchainTemperature = langchainTemperature_->value();
-  if (langchainBaseUrl_) settings->langchainBaseUrl = langchainBaseUrl_->text().trimmed();
   {
     QJsonObject pricing;
     for (const PricingRow &row : pricingRows_) {
@@ -3844,9 +3836,8 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (opencodeKeyEdit_ && !opencodeKeyEdit_->text().trimmed().isEmpty()) {
     settings->opencodeApiKey = opencodeKeyEdit_->text().trimmed();
   }
-  if (langchainKeyEdit_ && !langchainKeyEdit_->text().trimmed().isEmpty()) {
-    settings->langchainApiKey = langchainKeyEdit_->text().trimmed();
-  }
+  settings->disabledSkills = draft_.disabledSkills;
+  settings->skillsInitialized = true;
   if (acpHost_) settings->acpHost = acpHost_->isChecked();
   if (subagents_) settings->subagents = subagents_->isChecked();
   if (swarmEnabled_) settings->swarmEnabled = swarmEnabled_->isChecked();
@@ -3883,6 +3874,192 @@ QString SettingsDialog::apiKey() const
 }
 
 
+QWidget *SettingsDialog::buildSkillsPage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+  layout->addWidget(titleLabel(QStringLiteral("Skills")));
+  layout->addWidget(subtitleLabel(
+      QStringLiteral("Bundled Agent Skills are copied to your user folder on first run. "
+                     "Only names and descriptions enter the system prompt; scripts run only "
+                     "through the normal permission prompts.")));
+  auto *searchRow = new QHBoxLayout;
+  skillsSearch_ = new QLineEdit(page);
+  skillsSearch_->setObjectName(QStringLiteral("skillsSearch"));
+  skillsSearch_->setProperty("ignoreDirty", true);
+  skillsSearch_->setPlaceholderText(QStringLiteral("Search skills…"));
+  styleField(skillsSearch_);
+  searchRow->addWidget(skillsSearch_, 1);
+  auto *addBtn = new QPushButton(QStringLiteral("Add from folder"), page);
+  addBtn->setObjectName(QStringLiteral("skillsAddFromFolder"));
+  connect(addBtn, &QPushButton::clicked, this, [this] {
+    const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Add skill from folder"));
+    if (dir.isEmpty()) return;
+    const QFileInfo info(dir);
+    if (!QFileInfo(QDir(dir).filePath(QStringLiteral("SKILL.md"))).isFile()) {
+      QMessageBox::warning(this, QStringLiteral("Skills"),
+                           QStringLiteral("That folder does not contain a SKILL.md file."));
+      return;
+    }
+    const QString dest = QDir(QDir(paths::userDataDir()).filePath(QStringLiteral("skills"))).filePath(info.fileName());
+    if (QFileInfo::exists(dest)) {
+      QMessageBox::warning(this, QStringLiteral("Skills"),
+                           QStringLiteral("A skill named %1 already exists; remove or rename it first.")
+                               .arg(info.fileName()));
+      return;
+    }
+    QDir().mkpath(dest);
+    QDirIterator copyIt(dir, QDir::Files, QDirIterator::Subdirectories);
+    while (copyIt.hasNext()) {
+      copyIt.next();
+      const QString rel = copyIt.filePath().mid(dir.size() + 1);
+      const QString target = QDir(dest).filePath(rel);
+      QDir().mkpath(QFileInfo(target).absolutePath());
+      QFile::copy(copyIt.filePath(), target);
+    }
+    refreshSkillsPage();
+  });
+  searchRow->addWidget(addBtn);
+  auto *resetBtn = new QPushButton(QStringLiteral("Reset to bundled"), page);
+  resetBtn->setObjectName(QStringLiteral("skillsResetBundled"));
+  connect(resetBtn, &QPushButton::clicked, this, [this] {
+    installBundledSkills(true);
+    refreshSkillsPage();
+  });
+  searchRow->addWidget(resetBtn);
+  layout->addLayout(searchRow);
+  skillsTokenLabel_ = mutedLabel(QString());
+  skillsTokenLabel_->setObjectName(QStringLiteral("skillsTokenCost"));
+  layout->addWidget(skillsTokenLabel_);
+  skillsPythonLabel_ = mutedLabel(QString());
+  skillsPythonLabel_->setObjectName(QStringLiteral("skillsPythonStatus"));
+  layout->addWidget(skillsPythonLabel_);
+  skillsHost_ = new QWidget(page);
+  skillsHost_->setObjectName(QStringLiteral("skillsList"));
+  skillsLayout_ = new QVBoxLayout(skillsHost_);
+  skillsLayout_->setContentsMargins(0, 8, 0, 0);
+  skillsLayout_->setSpacing(8);
+  layout->addWidget(skillsHost_);
+  layout->addStretch(1);
+  connect(skillsSearch_, &QLineEdit::textChanged, this, [this](const QString &) {
+    for (QWidget *row : skillsHost_->findChildren<QWidget *>(QStringLiteral("skillRow"), Qt::FindChildrenRecursively))
+      row->setVisible(skillsSearch_->text().trimmed().isEmpty()
+                      || row->property("searchText").toString().contains(skillsSearch_->text().trimmed(), Qt::CaseInsensitive));
+  });
+  refreshSkillsPage();
+  return page;
+}
+
+void SettingsDialog::refreshSkillsPage()
+{
+  if (!skillsLayout_) return;
+  while (QLayoutItem *item = skillsLayout_->takeAt(0)) {
+    if (QWidget *w = item->widget()) w->deleteLater();
+    delete item;
+  }
+  const QVector<Skill> skills = discoverSkills(workspaceRoot_, draft_.disabledSkills, true);
+  skillsTokenLabel_->setText(QStringLiteral("System prompt cost: %1 tokens (names + descriptions only)")
+                                 .arg(skillsPromptTokens(discoverSkills(workspaceRoot_, draft_.disabledSkills))));
+  const QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+  skillsPythonLabel_->setText(python.isEmpty()
+      ? QStringLiteral("System Python (python3) was not found — skills that run Python scripts need it installed.")
+      : QStringLiteral("System Python: %1").arg(python));
+  for (const Skill &skill : skills) {
+    auto *row = new QFrame(skillsHost_);
+    row->setObjectName(QStringLiteral("skillRow"));
+    row->setProperty("skillName", skill.name);
+    row->setProperty("searchText", skill.name + QLatin1Char(' ') + skill.description + QLatin1Char(' ') + skill.source);
+    row->setStyleSheet(QStringLiteral("QFrame{background:transparent;border:1px solid rgba(128,128,128,0.25);border-radius:8px;}"));
+    auto *rowLayout = new QVBoxLayout(row);
+    rowLayout->setContentsMargins(12, 8, 12, 8);
+    rowLayout->setSpacing(4);
+    auto *top = new QHBoxLayout;
+    auto *name = new QLabel(skill.name, row);
+    name->setFont(uiFont(13, QFont::DemiBold));
+    top->addWidget(name);
+    auto *source = new QLabel(skill.source, row);
+    source->setStyleSheet(QStringLiteral("color:#8a8a8a;font-size:11px;"));
+    top->addWidget(source);
+    top->addStretch(1);
+    auto *toggle = new QCheckBox(QStringLiteral("On"), row);
+    toggle->setObjectName(QStringLiteral("skillToggle"));
+    // Rows are rebuilt on every toggle/search, so this widget must never be
+    // tracked by the baseline snapshot (its old pointer would dangle).
+    // Disabled skills are compared through specialState() instead.
+    toggle->setProperty("ignoreDirty", true);
+    toggle->setChecked(skill.enabled);
+    connect(toggle, &QCheckBox::toggled, this, [this, name = skill.name](bool on) {
+      QStringList disabled = draft_.disabledSkills;
+      const QString key = name.toLower();
+      if (on) disabled.removeAll(key);
+      else if (!disabled.contains(key)) disabled.append(key);
+      draft_.disabledSkills = disabled;
+      draft_.skillsInitialized = true;
+      refreshSkillsPage();
+      updateDirtyState();
+    });
+    top->addWidget(toggle);
+    auto *view = new QPushButton(QStringLiteral("View SKILL.md"), row);
+    view->setObjectName(QStringLiteral("skillViewButton"));
+    connect(view, &QPushButton::clicked, this, [this, skill] {
+      QDialog dialog(this);
+      dialog.setWindowTitle(skill.name + QStringLiteral(" — SKILL.md"));
+      dialog.resize(760, 620);
+      auto *dlgLayout = new QVBoxLayout(&dialog);
+      auto *viewer = new QPlainTextEdit(&dialog);
+      viewer->setObjectName(QStringLiteral("skillViewer"));
+      viewer->setReadOnly(true);
+      viewer->setPlainText(loadSkillBody(skill));
+      dlgLayout->addWidget(viewer);
+      dialog.exec();
+    });
+    top->addWidget(view);
+    auto *openFolder = new QPushButton(QStringLiteral("Open folder"), row);
+    openFolder->setObjectName(QStringLiteral("skillOpenFolder"));
+    connect(openFolder, &QPushButton::clicked, this, [skill] {
+      QDesktopServices::openUrl(QUrl::fromLocalFile(skill.folderPath));
+    });
+    top->addWidget(openFolder);
+    rowLayout->addLayout(top);
+    auto *desc = new QLabel(skill.description.isEmpty() ? QStringLiteral("(no description)") : skill.description, row);
+    desc->setWordWrap(true);
+    desc->setStyleSheet(QStringLiteral("color:#b8b8b8;font-size:12px;"));
+    rowLayout->addWidget(desc);
+    QStringList missing;
+    const QString text = loadSkillBody(skill);
+    const QString low = text.toLower();
+    for (const QString &tool : {QStringLiteral("libreoffice"), QStringLiteral("soffice")})
+      if (low.contains(tool) && QStandardPaths::findExecutable(tool).isEmpty()) missing << tool;
+    for (const QString &tool : {QStringLiteral("pdftotext"), QStringLiteral("pandoc"), QStringLiteral("playwright")})
+      if (low.contains(tool) && QStandardPaths::findExecutable(tool).isEmpty()) missing << tool;
+    for (const QString &mod : {QStringLiteral("docx"), QStringLiteral("openpyxl"), QStringLiteral("pptx"), QStringLiteral("pdfplumber"), QStringLiteral("pypdf"), QStringLiteral("PyPDF2"), QStringLiteral("reportlab")})
+      if (low.contains(QStringLiteral("import ") + mod) || low.contains(QStringLiteral("from ") + mod)) {
+        bool present = false;
+        if (!python.isEmpty()) {
+          QProcess p;
+          p.start(python, {QStringLiteral("-c"), QStringLiteral("import ") + mod});
+          p.waitForFinished(1500);
+          present = p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+        }
+        if (!present) missing << (QStringLiteral("python package ") + mod);
+      }
+    missing.removeDuplicates();
+    if (!missing.isEmpty()) {
+      auto *needs = new QLabel(QStringLiteral("Missing requirements: ") + missing.join(QStringLiteral(", ")), row);
+      needs->setWordWrap(true);
+      needs->setStyleSheet(QStringLiteral("color:#fca5a5;font-size:11px;"));
+      rowLayout->addWidget(needs);
+    }
+    skillsLayout_->addWidget(row);
+    const QString query = skillsSearch_ ? skillsSearch_->text().trimmed() : QString();
+    row->setVisible(query.isEmpty() || row->property("searchText").toString().contains(query, Qt::CaseInsensitive));
+  }
+  if (skills.isEmpty()) {
+    auto *empty = mutedLabel(QStringLiteral("No skills discovered."));
+    skillsLayout_->addWidget(empty);
+  }
+}
+
 void SettingsDialog::setTab(const QString &tab)
 {
   static const QHash<QString, int> rows{
@@ -3890,7 +4067,7 @@ void SettingsDialog::setTab(const QString &tab)
       {QStringLiteral("engines"), 1},     {QStringLiteral("agents"), 2},
       {QStringLiteral("mcp"), 3},         {QStringLiteral("permissions"), 4},
       {QStringLiteral("secrets"), 5},     {QStringLiteral("account"), 6},
-      {QStringLiteral("about"), 7}};
+      {QStringLiteral("about"), 7},        {QStringLiteral("skills"), 8}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
