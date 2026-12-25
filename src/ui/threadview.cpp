@@ -2,6 +2,9 @@
 
 #include "agent/swarm.h"
 #include "agent/tools.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
+#include "ui/glisseloader.h"
 #include "ui/icons.h"
 #include "core/diff.h"
 #include "core/tokens.h"
@@ -13,6 +16,8 @@
 #include <QFileInfo>
 #include <QDesktopServices>
 #include <QClipboard>
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QGuiApplication>
@@ -111,13 +116,18 @@ public:
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    document()->setDocumentMargin(0);
+    document()->setDocumentMargin(backdrop::active() ? 12 : 0);
     viewport()->setAutoFillBackground(false);
     QPalette palette = this->palette();
     palette.setColor(QPalette::Base, Qt::transparent);
     palette.setColor(QPalette::Text, theme().textPrimary);
     setPalette(palette);
     connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+      const qreal targetMargin = backdrop::active() ? 12 : 0;
+      if (document()->documentMargin() != targetMargin) {
+        document()->setDocumentMargin(targetMargin);
+        syncHeight();
+      }
       if (!text_.isEmpty()) setMarkdown(text_);
     });
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF &) { syncHeight(); });
@@ -163,6 +173,15 @@ public:
   }
 
 protected:
+  void paintEvent(QPaintEvent *event) override
+  {
+    if (backdrop::active()) {
+      QPainter bg(viewport());
+      backdrop::paintGlass(viewport(), bg, QRectF(viewport()->rect()), 8, 95);
+    }
+    QTextEdit::paintEvent(event);
+  }
+
   void resizeEvent(QResizeEvent *event) override
   {
     QTextEdit::resizeEvent(event);
@@ -292,10 +311,12 @@ private:
   {
     hasFence_ = containsFenceLine(text_);
     const int w = qMax(80, viewport()->width());
+    const bool frostedBox = backdrop::active();
     const bool cacheable = text_.size() > 512;
     quint64 key = 0;
     if (cacheable) {
-      key = qHash(text_) ^ (quint64(uint(w)) << 1) ^ qHash(theme().name);
+      key = qHash(text_) ^ (quint64(uint(w)) << 1) ^ qHash(theme().name)
+          ^ (frostedBox ? quint64(0x9e3779b9) : quint64(0));
       auto &cache = markdownDocumentCache();
       if (auto it = cache.entries.find(key); it != cache.entries.end()) {
         if (cachedDoc_ != it->doc) {
@@ -323,9 +344,11 @@ private:
     } else if (cacheable || hadShared) {
       doc = new QTextDocument(this);
     }
-    doc->setTextWidth(w);
+    doc->setTextWidth(frostedBox ? qMax(80, w - 24) : w);
     MarkdownRenderer renderer(theme());
     renderer.render(doc, text_);
+    doc->setDocumentMargin(frostedBox ? 12 : 0);
+    doc->setTextWidth(w);
     if (cacheable) {
       setDocument(doc);
       if (startCaching) {
@@ -452,9 +475,12 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme().borderTertiary, 1));
-    painter.setBrush(theme().bgSubtle);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+      painter.setPen(QPen(theme().borderTertiary, 1));
+      painter.setBrush(theme().bgSubtle);
+      painter.drawRoundedRect(bounds, 8, 8);
+    }
   }
 };
 
@@ -756,9 +782,12 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 5, 5);
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(rect(), 5, 5);
+      }
     }
     paintIcon(painter, iconName_, QRectF(6, 6.5, 11, 11),
               underMouse() ? t.textPrimary : t.textTertiary, 1.6);
@@ -799,16 +828,21 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const QRectF pillBounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (style_ == Continue) {
-      painter.setPen(QPen(t.alpha(t.primary, 0.35), 1));
-      painter.setBrush(underMouse() ? t.alpha(t.primary, 0.26) : t.primarySoft);
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+      if (!backdrop::surface(this, painter, pillBounds, 9, backdrop::Level::Control)) {
+        painter.setPen(QPen(t.alpha(t.primary, 0.35), 1));
+        painter.setBrush(underMouse() ? t.alpha(t.primary, 0.26) : t.primarySoft);
+        painter.drawRoundedRect(pillBounds, 9, 9);
+      }
       painter.setPen(underMouse() ? t.textPrimary : t.accent);
     } else {
-      painter.setPen(QPen(t.border, 1));
-      painter.setBrush(underMouse() ? (t.dark ? t.fillSecondary : t.bgActive)
-                                    : (t.dark ? t.alpha(t.fillSecondary, 0.35) : t.alpha(t.bgMuted, 0.75)));
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+      if (!backdrop::surface(this, painter, pillBounds, 8, backdrop::Level::Control)) {
+        painter.setPen(QPen(t.border, 1));
+        painter.setBrush(underMouse() ? (t.dark ? t.fillSecondary : t.bgActive)
+                                      : (t.dark ? t.alpha(t.fillSecondary, 0.35) : t.alpha(t.bgMuted, 0.75)));
+        painter.drawRoundedRect(pillBounds, 8, 8);
+      }
       painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
     }
     painter.setFont(uiFont(style_ == Continue ? 12.5 : 11.5,
@@ -841,9 +875,12 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(bg_);
-    painter.drawRoundedRect(rect(), radius_, radius_);
+    if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                           radius_, backdrop::Level::Control)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(bg_);
+      painter.drawRoundedRect(rect(), radius_, radius_);
+    }
   }
 
 private:
@@ -928,9 +965,16 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.alpha(t.danger, 0.40), 1));
-    painter.setBrush(t.alpha(t.danger, 0.10));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 9, backdrop::Level::Card)) {
+      painter.setPen(QPen(t.alpha(t.danger, 0.40), 1));
+      painter.setBrush(t.alpha(t.danger, 0.10));
+      painter.drawRoundedRect(bounds, 9, 9);
+    } else {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.danger, 0.10));
+      painter.drawRoundedRect(bounds, 9, 9);
+    }
   }
 };
 
@@ -960,9 +1004,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
-    painter.setBrush(underMouse() ? t.bgHover : (t.dark ? t.alpha(t.fillSecondary, 0.55) : t.alpha(t.bgMuted, 0.85)));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    if (backdrop::active()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(255, 255, 255, underMouse() ? 22 : 14));
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    } else {
+      painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
+      painter.setBrush(underMouse() ? t.bgHover : (t.dark ? t.alpha(t.fillSecondary, 0.55) : t.alpha(t.bgMuted, 0.85)));
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    }
     paintIcon(painter, QStringLiteral("brackets"), QRectF(9, 6.5, 11, 11), t.textTertiary, 1.5);
     painter.setFont(uiFont(11, QFont::Medium));
     painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
@@ -994,12 +1044,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, 55));
-    painter.drawRoundedRect(QRectF(3, 5, width() - 6, height() - 8), 12, 12);
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -6.5), 12, 12);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -6.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Popup)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(0, 0, 0, 55));
+      painter.drawRoundedRect(QRectF(3, 5, width() - 6, height() - 8), 12, 12);
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 12, 12);
+    }
   }
 };
 
@@ -1214,6 +1267,7 @@ public:
       scroll->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
       scroll->viewport()->setAutoFillBackground(false);
       scroll->setWidget(rowsHost);
+      rowsHost->setAutoFillBackground(false);
       scroll->setFixedHeight(8 * 34 + 8);
       bodyOuter->addWidget(scroll);
     } else {
@@ -1247,12 +1301,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgContainer);
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-    if (expanded_) {
-      painter.setPen(QPen(t.borderTertiary, 1));
-      painter.drawLine(QPointF(1, 42), QPointF(width() - 1, 42));
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Card)) {
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgContainer);
+      painter.drawRoundedRect(bounds, 10, 10);
+      if (expanded_) {
+        painter.setPen(QPen(t.borderTertiary, 1));
+        painter.drawLine(QPointF(1, 42), QPointF(width() - 1, 42));
+      }
     }
   }
 
@@ -1294,14 +1351,18 @@ private:
       painter.setRenderHint(QPainter::Antialiasing, true);
       const Theme &t = theme();
       const bool hot = underMouse() || isDown();
-      if (ghost_) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(hot ? t.bgHover : Qt::transparent);
-      } else {
-        painter.setPen(QPen(hot ? t.borderStrong : t.borderSecondary, 1));
-        painter.setBrush(hot ? t.bgMuted : t.bgElevated);
+      const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+      if (!backdrop::surface(this, painter, bounds, 7,
+                             ghost_ ? backdrop::Level::Control : backdrop::Level::Card)) {
+        if (ghost_) {
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(hot ? t.bgHover : Qt::transparent);
+        } else {
+          painter.setPen(QPen(hot ? t.borderStrong : t.borderSecondary, 1));
+          painter.setBrush(hot ? t.bgMuted : t.bgElevated);
+        }
+        painter.drawRoundedRect(bounds, 7, 7);
       }
-      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
       const QColor fg = hot ? t.textPrimary : (ghost_ ? t.textTertiary : t.textSecondary);
       paintIcon(painter, icon_, QRectF(8, (height() - 13) / 2.0, 13, 13), fg, 1.5);
       painter.setFont(uiFont(12, QFont::Medium));
@@ -1386,6 +1447,8 @@ private:
     {
       if (!underMouse()) return;
       QPainter painter(this);
+      if (backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5,
+                            backdrop::Level::Control)) return;
       painter.setPen(Qt::NoPen);
       painter.setBrush(theme().bgHover);
       painter.drawRect(rect());
@@ -1682,9 +1745,12 @@ private:
       const Theme &t = theme();
       // Primary-tinted bubble so the user's own turn reads as part of the
       // conversation surface, not a plain grey box.
-      painter.setPen(QPen(t.alpha(t.primary, 0.28), 1));
-      painter.setBrush(t.alpha(t.primary, 0.12));
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 18, 18);
+      const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+      if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+        painter.setPen(QPen(t.alpha(t.primary, 0.28), 1));
+        painter.setBrush(t.alpha(t.primary, 0.12));
+        painter.drawRoundedRect(bounds, 18, 18);
+      }
     }
   };
 
@@ -1809,9 +1875,12 @@ private:
       const Theme &t = theme();
       const bool hot = underMouse() || isDown();
       if (hot) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(t.bgHover);
-        painter.drawRoundedRect(rect(), 6, 6);
+        if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
+                               backdrop::Level::Control)) {
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(t.bgHover);
+          painter.drawRoundedRect(rect(), 6, 6);
+        }
       }
       const QColor color = active_ && activeColor_.isValid()
           ? activeColor_
@@ -2424,6 +2493,13 @@ private:
 
 } // namespace
 
+void ThreadView::paintEvent(QPaintEvent *)
+{
+  if (!backdrop::active()) return;
+  QPainter painter(this);
+  backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel);
+}
+
 ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
 {
   auto *outer = new QVBoxLayout(this);
@@ -2432,12 +2508,49 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
 
   scroll_ = new ScrollArea(this);
   scroll_->setBackgroundRole(false);
-  content_ = new QWidget;
+  // Prevent QScrollArea from inflating the content height using a narrow
+  // fallback minimumSizeHint() (which leaves thousands of blank pixels in the
+  // trailing stretch spacer below the last message on long wrapped chats).
+  class ThreadContentWidget : public QWidget {
+  public:
+    explicit ThreadContentWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+    int exactHeight() const
+    {
+      auto *lay = qobject_cast<QVBoxLayout *>(layout());
+      if (!lay) return QWidget::minimumSizeHint().height();
+      const QMargins m = lay->contentsMargins();
+      const int availW = qMax(0, width() - m.left() - m.right());
+      int total = m.top() + m.bottom();
+      int visibleCount = 0;
+      for (int i = 0; i < lay->count(); ++i) {
+        QLayoutItem *item = lay->itemAt(i);
+        QWidget *w = item ? item->widget() : nullptr;
+        if (!w || w->isHidden()) continue;
+        ++visibleCount;
+        int ih = (availW > 0 && w->hasHeightForWidth())
+            ? w->heightForWidth(availW)
+            : w->sizeHint().height();
+        ih = qMax(ih, w->minimumHeight());
+        total += ih;
+      }
+      if (visibleCount > 1) total += (visibleCount - 1) * lay->spacing();
+      return total;
+    }
+    QSize minimumSizeHint() const override { return QSize(0, exactHeight()); }
+    QSize sizeHint() const override
+    {
+      return QSize(layout() ? layout()->sizeHint().width() : 0, exactHeight());
+    }
+  };
+  content_ = new ThreadContentWidget;
   layout_ = new QVBoxLayout(content_);
   layout_->setContentsMargins(26, 22, 26, 32);
   layout_->setSpacing(16);
   layout_->addStretch(1);
   scroll_->setWidget(content_);
+  // QScrollArea::setWidget() enables autoFillBackground on the content host;
+  // keep it transparent so ThreadView's glass panel shows through.
+  content_->setAutoFillBackground(false);
   content_->installEventFilter(this);
   outer->addWidget(scroll_);
 
@@ -2516,6 +2629,11 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   };
   wireHandle(left, true);
   wireHandle(right, false);
+
+  loader_ = new GlisseLoaderOverlay(this);
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+    clearSessionCache();
+  });
 }
 
 bool ThreadView::eventFilter(QObject *watched, QEvent *event)
@@ -2540,6 +2658,7 @@ void ThreadView::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
   updateContentWidth();
+  if (loader_ && loader_->isVisible()) loader_->setGeometry(rect());
   if (jump_) jump_->move((width() - jump_->width()) / 2, height() - jump_->height() - 18);
 }
 
@@ -2586,6 +2705,18 @@ void ThreadView::positionWidthHandles(int side)
   rightHandle_->setGeometry(side + contentWidth_ + 4, 0, handleWidth, height());
   leftHandle_->raise();
   rightHandle_->raise();
+}
+
+void ThreadView::clearSessionCache()
+{
+  for (auto it = sessionCache_.begin(); it != sessionCache_.end(); ++it) {
+    if (it.value().content && it.value().content != content_) {
+      it.value().content->deleteLater();
+    }
+  }
+  sessionCache_.clear();
+  sessionCacheOrder_.clear();
+  activeCacheKey_.clear();
 }
 
 void ThreadView::clearMessages()
@@ -2717,7 +2848,117 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   mix(qHash(timelineDetailMode()));
   const QString signature = session.id + QLatin1Char('|') + QString::number(h, 16);
   if (signature == lastSessionSignature_) return;
+  const bool wasLive = !live_.isEmpty();
+  const bool cacheEligible = !live && !wasLive && !session.id.isEmpty();
+
+  // Save current completed content widget into RAM cache before switching.
+  if (!activeCacheKey_.isEmpty() && !wasLive && content_ && layout_ && empty_) {
+    if (!sessionCache_.contains(activeCacheKey_)) {
+      sessionCache_.insert(activeCacheKey_, {content_, layout_, empty_, lastSessionSignature_});
+      sessionCacheOrder_.append(activeCacheKey_);
+      while (sessionCacheOrder_.size() > 6) {
+        int evictIdx = 0;
+        if (sessionCacheOrder_.at(evictIdx) == session.id && sessionCacheOrder_.size() > 1)
+          evictIdx = 1;
+        const QString evict = sessionCacheOrder_.takeAt(evictIdx);
+        auto it = sessionCache_.find(evict);
+        if (it != sessionCache_.end()) {
+          if (it.value().content && it.value().content != content_)
+            it.value().content->deleteLater();
+          sessionCache_.erase(it);
+        }
+      }
+    }
+  }
+
+  // Instant RAM cache hit: swap the prebuilt QWidget tree directly (~1ms!).
+  if (cacheEligible && sessionCache_.contains(session.id)) {
+    const CachedSession &hit = sessionCache_.value(session.id);
+    if (hit.signature == signature && hit.content) {
+      if (scroll_->widget() != hit.content) {
+        scroll_->takeWidget();
+        content_ = hit.content;
+        layout_ = hit.layout;
+        empty_ = hit.empty;
+        scroll_->setWidget(content_);
+        content_->setAutoFillBackground(false);
+        content_->show();
+      }
+      activeCacheKey_ = session.id;
+      lastSessionSignature_ = signature;
+      sessionCacheOrder_.removeAll(session.id);
+      sessionCacheOrder_.append(session.id);
+      updateContentWidth();
+      scrollToBottom();
+      return;
+    } else {
+      if (hit.content && hit.content != content_) hit.content->deleteLater();
+      sessionCache_.remove(session.id);
+      sessionCacheOrder_.removeAll(session.id);
+    }
+  }
+
+  // Allocate a fresh content host if keeping the previous session cached.
+  const bool preserveOld = !activeCacheKey_.isEmpty() && sessionCache_.contains(activeCacheKey_)
+      && activeCacheKey_ != session.id && !wasLive;
+  if (preserveOld) {
+    scroll_->takeWidget();
+    content_->hide();
+    class ThreadContentWidget : public QWidget {
+    public:
+      explicit ThreadContentWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+      int exactHeight() const
+      {
+        auto *lay = qobject_cast<QVBoxLayout *>(layout());
+        if (!lay) return QWidget::minimumSizeHint().height();
+        const QMargins m = lay->contentsMargins();
+        const int availW = qMax(0, width() - m.left() - m.right());
+        int total = m.top() + m.bottom();
+        int visibleCount = 0;
+        for (int i = 0; i < lay->count(); ++i) {
+          QLayoutItem *item = lay->itemAt(i);
+          QWidget *w = item ? item->widget() : nullptr;
+          if (!w || w->isHidden()) continue;
+          ++visibleCount;
+          int ih = (availW > 0 && w->hasHeightForWidth())
+              ? w->heightForWidth(availW)
+              : w->sizeHint().height();
+          ih = qMax(ih, w->minimumHeight());
+          total += ih;
+        }
+        if (visibleCount > 1) total += (visibleCount - 1) * lay->spacing();
+        return total;
+      }
+      QSize minimumSizeHint() const override { return QSize(0, exactHeight()); }
+      QSize sizeHint() const override
+      {
+        return QSize(layout() ? layout()->sizeHint().width() : 0, exactHeight());
+      }
+    };
+    content_ = new ThreadContentWidget;
+    layout_ = new QVBoxLayout(content_);
+    layout_->setContentsMargins(26, 22, 26, 32);
+    layout_->setSpacing(16);
+    layout_->addStretch(1);
+    empty_ = new QWidget(content_);
+    empty_->hide();
+    layout_->insertWidget(0, empty_);
+    scroll_->setWidget(content_);
+    content_->setAutoFillBackground(false);
+    content_->installEventFilter(this);
+  }
+
+  // Show Glisse Apple-style loader on first uncached load of large chats.
+  const bool showLoader = loader_ && isVisible() && session.messages.size() >= 12;
+  QElapsedTimer loaderTimer;
+  if (showLoader) {
+    loader_->showMessage(QStringLiteral("Loading conversation"));
+    loaderTimer.start();
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 8);
+  }
+
   lastSessionSignature_ = signature;
+  activeCacheKey_ = cacheEligible ? session.id : QString();
 
   const bool timing = qEnvironmentVariableIsSet("LAZYCODER_DEBUG_TIMING");
   QElapsedTimer phaseTimer;
@@ -2735,6 +2976,10 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
       addUserMessage(message);
     else if (message.isAssistant())
       addAssistantMessage(message);
+    if (showLoader && loader_ && loaderTimer.elapsed() >= 16) {
+      loader_->tick();
+      loaderTimer.restart();
+    }
     if (timing)
       qWarning() << "setSession add" << message.role << "parts=" << message.parts.size()
                  << "tools=" << message.toolCalls.size() << ":" << phaseTimer.elapsed() << "ms";
@@ -2756,7 +3001,9 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   }
   layout_->setEnabled(true);
   content_->setUpdatesEnabled(true);
+  updateContentWidth();
   scrollToBottom();
+  if (showLoader && loader_) loader_->fadeOut(180);
 }
 
 void ThreadView::beginAssistant(const QString &requestId, const QString &)
@@ -2855,8 +3102,12 @@ bool ThreadView::scrollToToolCall(const QString &toolCallId)
 void ThreadView::scrollToBottom()
 {
   stickToBottom_ = true;
+  if (scroll_) scroll_->stopSmoothScroll();
   QTimer::singleShot(0, this, [this] {
-    scroll_->verticalScrollBar()->setValue(scroll_->verticalScrollBar()->maximum());
+    if (scroll_) {
+      scroll_->stopSmoothScroll();
+      scroll_->verticalScrollBar()->setValue(scroll_->verticalScrollBar()->maximum());
+    }
   });
 }
 
