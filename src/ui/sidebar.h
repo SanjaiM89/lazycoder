@@ -148,6 +148,8 @@ private:
   bool collapsed_ = false;
   int targetWidth_ = 280;
   QWidget *slideHost_ = nullptr;
+  QPixmap slideSnapshot_;
+  bool slideAnimating_ = false;
   class QVariantAnimation *collapseAnim_ = nullptr;
   bool resizing_ = false;
   qreal resizeStartX_ = 0;
