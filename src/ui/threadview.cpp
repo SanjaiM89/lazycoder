@@ -2950,10 +2950,11 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
 
   // Show Glisse Apple-style loader on first uncached load of large chats.
   const bool showLoader = loader_ && isVisible() && session.messages.size() >= 12;
+  QElapsedTimer loaderTimer;
   if (showLoader) {
-    loader_->showMessage(QStringLiteral("Loading conversation"),
-                         QStringLiteral("%1 messages").arg(session.messages.size()));
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 16);
+    loader_->showMessage(QStringLiteral("Loading conversation"));
+    loaderTimer.start();
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 8);
   }
 
   lastSessionSignature_ = signature;
@@ -2975,6 +2976,10 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
       addUserMessage(message);
     else if (message.isAssistant())
       addAssistantMessage(message);
+    if (showLoader && loader_ && loaderTimer.elapsed() >= 16) {
+      loader_->tick();
+      loaderTimer.restart();
+    }
     if (timing)
       qWarning() << "setSession add" << message.role << "parts=" << message.parts.size()
                  << "tools=" << message.toolCalls.size() << ":" << phaseTimer.elapsed() << "ms";
