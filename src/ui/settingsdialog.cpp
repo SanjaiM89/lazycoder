@@ -209,6 +209,10 @@ QString buildSettingsStyle(const Theme &t)
       "QListWidget#settingsRolesList::item{padding:4px 6px;border-radius:5px;}"
       "QListWidget#settingsRolesList::item:selected{background:@soft;color:@text;}"
       "QCheckBox{color:@text;spacing:8px;}"
+      "QSlider::groove:horizontal{height:4px;background:@line;border-radius:2px;}"
+      "QSlider::sub-page:horizontal{background:@violet;border-radius:2px;}"
+      "QSlider::handle:horizontal{background:@violetHover;width:14px;margin:-5px 0;"
+      "border-radius:7px;}"
       "#seg{background:@field;border:@fieldBorder;border-radius:8px;}"
       "#seg QPushButton{border:0;background:transparent;padding:4px 14px;border-radius:6px;}"
       "#seg QPushButton:checked{background:@violet;color:@ink;font-weight:500;}"
@@ -252,7 +256,7 @@ QString buildSettingsStyle(const Theme &t)
                                       : cssColor(t.bgSubtle)},
       {QStringLiteral("@line"), glass ? QStringLiteral("rgba(%1,32)").arg(inkRgb)
                                       : cssColor(t.border)},
-      {QStringLiteral("@ink"), glass ? cssColor(t.textPrimary) : cssColor(t.violetFg)},
+      {QStringLiteral("@ink"), cssColor(t.violetFg)},
       {QStringLiteral("@red"), cssColor(t.danger)},
       {QStringLiteral("@dangerSoft"), cssColor(t.dangerSoft)},
       {QStringLiteral("@bgSubtle"), glass ? QStringLiteral("rgba(%1,14)").arg(inkRgb)
@@ -1061,10 +1065,10 @@ public:
   explicit ThemePicker(const QString &current, QWidget *parent = nullptr) : QWidget(parent)
   {
     struct Entry { QString id; QString name; QString hint; QColor bg; QColor accent; QColor surface; };
-    const QColor customAccent = backdrop::active() ? backdrop::accent() : QColor(QStringLiteral("#9a73f8"));
+    const QColor customAccent = backdrop::active() ? backdrop::accent() : theme().violet;
     const QVector<Entry> entries{
-        {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & violet"), QColor(QStringLiteral("#161616")), QColor(QStringLiteral("#ffffff")), QColor(QStringLiteral("#232323"))},
-        {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("White & violet"), QColor(QStringLiteral("#f8f8f8")), QColor(QStringLiteral("#000000")), QColor(QStringLiteral("#f0f0f0"))},
+        {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & amber"), QColor(QStringLiteral("#161616")), QColor(QStringLiteral("#fcc773")), QColor(QStringLiteral("#2b2b2b"))},
+        {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("White & amber"), QColor(QStringLiteral("#f8f8f8")), QColor(QStringLiteral("#fcc773")), QColor(QStringLiteral("#f0f0f0"))},
         {QStringLiteral("custom"), QStringLiteral("Custom"), QStringLiteral("Wallpaper & dark glass"), QColor(QStringLiteral("#141214")), customAccent, QColor(QStringLiteral("#2a262c"))},
     };
     chosen_ = current == QStringLiteral("custom") ? QStringLiteral("custom") : Theme::migrateName(current);
@@ -1117,17 +1121,22 @@ public:
 
   void setPreview(const QString &path, int dim, int blur = 60)
   {
-    const int d = qBound(0, dim, 100);
     const int b = qBound(0, blur, 100);
-    if (path == path_ && d == dim_ && b == blur_ && !cached_.isNull()) return;
+    if (path == path_ && qBound(0, dim, 100) == requestedDim_ && b == blur_ && !cached_.isNull()) return;
     path_ = path;
     image_ = path.isEmpty() ? QImage() : QImage(path);
     custom_ = !image_.isNull();
-    dim_ = d;
+    requestedDim_ = qBound(0, dim, 100);
+    // Preview what the window will do: a bright image gets the same
+    // legibility floor as the real backdrop.
+    dim_ = qMax(requestedDim_, custom_ ? backdrop::dimFloorFor(image_) : 0);
     blur_ = b;
     cached_ = QPixmap();
     update();
   }
+
+  // Darkness the preview actually paints (slider value, or the floor).
+  int effectiveDim() const { return dim_; }
 
 protected:
   void paintEvent(QPaintEvent *) override
@@ -1195,6 +1204,7 @@ private:
   QImage image_;
   QPixmap cached_;
   QSize cachedSize_;
+  int requestedDim_ = 45;
   int dim_ = 45;
   int blur_ = 60;
   bool custom_ = false;
@@ -1469,7 +1479,7 @@ void SettingsDialog::paintEvent(QPaintEvent *)
   const bool frosted = backdrop::surface(this, painter, card, 12, backdrop::Level::Popup);
   if (!frosted) {
     painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgLayout);
+    painter.setBrush(t.dark ? t.bgElevated : t.bgLayout);
     painter.drawRoundedRect(card, 12, 12);
   }
 
@@ -2021,16 +2031,15 @@ QWidget *SettingsDialog::buildAppearancePage()
   backgroundDim_->setSingleStep(5);
   backgroundDim_->setValue(qBound(20, draft_.backgroundDim, 80));
   auto *backgroundDimValue = new QLabel(QStringLiteral("%1%").arg(backgroundDim_->value()), page);
+  backgroundDimValue->setObjectName(QStringLiteral("backgroundDimValue"));
   backgroundDimValue->setFont(uiFont(11));
   backgroundDimValue->setProperty("role", QStringLiteral("muted"));
   backgroundDimValue->setMinimumWidth(32);
   backgroundDimValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  connect(backgroundDim_, &QSlider::valueChanged, this, [this, backgroundDimValue](int value) {
-    backgroundDimValue->setText(QStringLiteral("%1%").arg(value));
-    applyBackgroundPreview();
-  });
+  connect(backgroundDim_, &QSlider::valueChanged, this, [this](int) { applyBackgroundPreview(); });
   addSettingRow(backgroundSection, 1, QStringLiteral("Darkness"),
-                QStringLiteral("Dims the window wallpaper so text and controls stay readable."),
+                QStringLiteral("Dims the window wallpaper so text and controls stay readable. "
+                               "Bright images are darkened further on their own."),
                 sliderHost(backgroundDim_, backgroundDimValue));
 
   backgroundFocused_ = new SwitchButton(page);
@@ -2195,6 +2204,14 @@ void SettingsDialog::applyBackgroundPreview()
   const int blur = backgroundBlur_ ? backgroundBlur_->value() : 60;
   const bool focused = backgroundFocused_ && backgroundFocused_->isChecked();
   backgroundPreview_->setPreview(path, dim, blur);
+  // Say so when the image is shown darker than the slider asks for.
+  if (auto *value = backgroundDim_ ? backgroundDim_->parentWidget()->findChild<QLabel *>(
+                                         QStringLiteral("backgroundDimValue"))
+                                   : nullptr) {
+    const int shown = backgroundPreview_->effectiveDim();
+    value->setText(shown > dim ? QStringLiteral("%1% (auto %2%)").arg(dim).arg(shown)
+                               : QStringLiteral("%1%").arg(dim));
+  }
   BackgroundStore::instance().previewPath(path, dim, focused);
   backdrop::setLook(blur, dim);
   emit backgroundLookChanged(blur, dim);
@@ -5279,9 +5296,16 @@ void SettingsDialog::refreshMemoryPage()
     auto *top = new QHBoxLayout;
     top->setSpacing(6);
     auto *type = new QLabel(node.type, row);
-    type->setStyleSheet(QStringLiteral(
-        "color:#a78bfa;border:1px solid rgba(167,139,250,0.35);border-radius:4px;"
-        "padding:1px 5px;font-size:10px;"));
+    {
+      const QColor &highlight = theme().violet;
+      type->setStyleSheet(QStringLiteral(
+          "color:%1;border:1px solid rgba(%2,%3,%4,0.35);border-radius:4px;"
+          "padding:1px 5px;font-size:10px;")
+                              .arg(highlight.name(QColor::HexRgb))
+                              .arg(highlight.red())
+                              .arg(highlight.green())
+                              .arg(highlight.blue()));
+    }
     type->setTextFormat(Qt::PlainText);
     top->addWidget(type);
     auto *name = new QLabel(node.name, row);

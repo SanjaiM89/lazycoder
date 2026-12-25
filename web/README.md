@@ -1,7 +1,7 @@
 # LazyCoder Web
 
-A Claude-style web chat in the LazyCoder **charcoal + violet** theme
-(quantum-dark tokens from the desktop app): Next.js front-end +
+A Claude-style web chat in the LazyCoder **charcoal + amber** theme
+(charcoal-dark tokens from the desktop app): Next.js front-end +
 C++ (Qt 6) backend, PostgreSQL for chats (`lazycoderweb`), Neo4j for
 per-user memory, BYO-key endpoints, OpenCode/Antigravity CLI engines,
 skills, MCP connectors, and document creation/editing

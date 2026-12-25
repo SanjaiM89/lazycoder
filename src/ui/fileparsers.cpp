@@ -539,7 +539,7 @@ WordDocument parseDocx(const QString &path)
   const QString styles = QStringLiteral(
       "<style>body{font-family:sans-serif;color:#ddd;background:transparent;}"
       "h1,h2,h3,h4,h5,h6{margin:14px 0 6px;}p{margin:6px 0;}table{border-collapse:collapse;}"
-      "td,th{padding:4px 6px;border:1px solid #555;}a{color:#b197fb;}</style>");
+      "td,th{padding:4px 6px;border:1px solid #555;}a{color:#fcc773;}</style>");
   doc.html = QStringLiteral("<html><head>%1</head><body>%2</body></html>")
                  .arg(styles, body.join(QLatin1Char('\n')));
   return doc;

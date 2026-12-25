@@ -49,9 +49,9 @@ bool colorEnabled()
   return cliStdoutIsTty() && !qEnvironmentVariableIsSet("NO_COLOR");
 }
 
-QString violet(const QString &text)
+QString amber(const QString &text)
 {
-  return colorEnabled() ? QStringLiteral("\x1b[38;2;139;92;246m%1\x1b[0m").arg(text) : text;
+  return colorEnabled() ? QStringLiteral("\x1b[38;2;252;199;115m%1\x1b[0m").arg(text) : text;
 }
 
 QString toolLabel(const ToolCall &call)
@@ -143,7 +143,7 @@ void PlainFrontEnd::promptIdle()
       || app_->hasPendingPlan()) {
     return;
   }
-  printOut(violet(QStringLiteral("> ")));
+  printOut(amber(QStringLiteral("> ")));
 }
 
 void PlainFrontEnd::finish(int code)
@@ -182,7 +182,7 @@ void PlainFrontEnd::start()
     if (opts_.printMode) {
       printErr(message + QLatin1Char('\n'));
     } else {
-      printOut(QStringLiteral("%1 %2\n").arg(error ? QStringLiteral("✗") : violet(QStringLiteral("•")), message));
+      printOut(QStringLiteral("%1 %2\n").arg(error ? QStringLiteral("✗") : amber(QStringLiteral("•")), message));
     }
   });
   connect(app_, &CliApp::streamedText, this, [this](const QString &, const QString &delta) {

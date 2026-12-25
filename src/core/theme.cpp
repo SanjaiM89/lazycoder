@@ -20,20 +20,24 @@ Theme Theme::charcoalDark()
   Theme t;
   t.name = QStringLiteral("charcoal-dark");
   t.dark = true;
+  // Layered charcoal (ZCode-style): a dark content well framed by lighter
+  // chrome. Canvas #161616; sidebar, dialogs, rows, cards and the composer
+  // sit one step up at #2b2b2b, so panels read as panels instead of melting
+  // into one black sheet. Inset fields and chips drop to #202020.
   t.bgLayout = QColor(QStringLiteral("#161616"));
-  t.bgContainer = QColor(QStringLiteral("#1a1a1a"));
+  t.bgContainer = QColor(QStringLiteral("#2b2b2b"));
   t.bgBase = QColor(QStringLiteral("#161616"));
-  t.bgElevated = QColor(QStringLiteral("#232323"));
-  t.bgSubtle = QColor(QStringLiteral("#1a1a1a"));
-  t.bgMuted = QColor(QStringLiteral("#262626"));
-  t.bgInset = QColor(QStringLiteral("#101010"));
-  t.bgHover = QColor(255, 255, 255, 11);
-  t.bgActive = QColor(QStringLiteral("#2a2a2a"));
+  t.bgElevated = QColor(QStringLiteral("#2b2b2b"));
+  t.bgSubtle = QColor(QStringLiteral("#202020"));
+  t.bgMuted = QColor(QStringLiteral("#343434"));
+  t.bgInset = QColor(QStringLiteral("#111111"));
+  t.bgHover = QColor(255, 255, 255, 14);
+  t.bgActive = QColor(QStringLiteral("#3a3a3a"));
 
-  t.textPrimary = QColor(QStringLiteral("#ffffff"));
-  t.textSecondary = QColor(QStringLiteral("#b3b3b3"));
-  t.textTertiary = QColor(QStringLiteral("#8a8a8a"));
-  t.textMuted = QColor(QStringLiteral("#666666"));
+  t.textPrimary = QColor(QStringLiteral("#f5f5f5"));
+  t.textSecondary = QColor(QStringLiteral("#c2c2c2"));
+  t.textTertiary = QColor(QStringLiteral("#9a9a9a"));
+  t.textMuted = QColor(QStringLiteral("#858585"));
   t.textInverse = QColor(QStringLiteral("#000000"));
 
   t.border = QColor(255, 255, 255, 26);
@@ -58,35 +62,38 @@ Theme Theme::charcoalDark()
   t.info = QColor(QStringLiteral("#1890ff"));
   t.infoSoft = QColor(24, 144, 255, 26);
 
-  t.codeBg = QColor(QStringLiteral("#1f1f1f"));
+  t.codeBg = QColor(QStringLiteral("#202020"));
   // Blue text selection with white foreground (pinned HighlightedText in the
   // text widgets so selected text never falls back to charcoal).
   t.selection = QColor(QStringLiteral("#1f6feb"));
-  t.scrollbar = QColor(255, 255, 255, 20);
+  t.scrollbar = QColor(255, 255, 255, 28);
   t.heroTint = QColor(QStringLiteral("#161616"));
   t.statusBg = QColor(QStringLiteral("#161616"));
-  t.fillSecondary = QColor(QStringLiteral("#2a2a2a"));
-  t.fillTertiary = QColor(QStringLiteral("#232323"));
+  // User bubble = fillSecondary at 55% over the canvas (#2a2a2a).
+  t.fillSecondary = QColor(QStringLiteral("#3a3a3a"));
+  t.fillTertiary = QColor(QStringLiteral("#2b2b2b"));
   t.shadowSm = QColor(0, 0, 0, 61);
   t.shadowMd = QColor(0, 0, 0, 26);
   t.shadowLg = QColor(0, 0, 0, 102);
-  // Charcoal borders/focus/rim: no white or light-grey edge.
-  t.border = QColor(QStringLiteral("#262626"));
-  t.borderSecondary = QColor(QStringLiteral("#2b2b2b"));
-  t.borderTertiary = QColor(QStringLiteral("#242424"));
-  t.borderStrong = QColor(QStringLiteral("#333333"));
-  // Glass rim stays soft neutral instead of stark white.
-  t.glassRim = QColor(42, 42, 42, 90);
-  // Subtle hover lift so hovered glass items aren't a solid white.
-  t.hoverTint = QColor(QStringLiteral("#2c2c2c"));
-  t.violet = QColor(QStringLiteral("#9a73f8"));
-  t.violetHover = QColor(QStringLiteral("#b197fb"));
-  t.violetFocus = QColor(QStringLiteral("#a585f9"));
+  // Edges a step above both tiers: visible on the canvas and on #2b2b2b.
+  t.border = QColor(QStringLiteral("#3a3a3a"));
+  t.borderSecondary = QColor(QStringLiteral("#414141"));
+  t.borderTertiary = QColor(QStringLiteral("#303030"));
+  t.borderStrong = QColor(QStringLiteral("#4a4a4a"));
+  // Mid-grey rim base: a soft highlight on the #2b2b2b chrome, never stark.
+  t.glassRim = QColor(150, 150, 150, 255);
+  // Hover lift for glass items (one step above the #2b2b2b surfaces).
+  t.hoverTint = QColor(QStringLiteral("#353535"));
+  // Amber highlight. Dark ink on amber fills: white on #fcc773 is 1.7:1.
+  t.violet = QColor(QStringLiteral("#fcc773"));
+  t.violetHover = QColor(QStringLiteral("#ffd696"));
+  t.violetFocus = QColor(QStringLiteral("#fcc773"));
   t.focusRing = t.violetFocus;
-  t.violetSoft = QColor(154, 115, 248, 38);
+  t.violetSoft = QColor(252, 199, 115, 34);
   t.violetFg = QColor(QStringLiteral("#1c1c1c"));
-  t.violetGradientStart = QColor(QStringLiteral("#b197fb"));
-  t.violetGradientEnd = QColor(QStringLiteral("#9a73f8"));
+  t.violetGradientStart = QColor(QStringLiteral("#ffd696"));
+  t.violetGradientEnd = QColor(QStringLiteral("#f5b955"));
+  t.selectionFg = QColor(QStringLiteral("#1c1c1c"));
   return t;
 }
 
@@ -149,14 +156,17 @@ Theme Theme::charcoalLight()
   t.glassRim = QColor(0, 0, 0, 70);
   // Subtle hover lift so hovered glass items aren't a solid white.
   t.hoverTint = QColor(QStringLiteral("#dcdcdc"));
-  t.violet = QColor(QStringLiteral("#6d3fe0"));
-  t.violetHover = QColor(QStringLiteral("#5b2fc9"));
-  t.violetFocus = QColor(QStringLiteral("#6d3fe0"));
+  // Amber highlight in its ink grade: #fcc773 is 1.7:1 on white, so links,
+  // focus rings and selected labels use a deep amber and keep >= 4.5:1.
+  t.violet = QColor(QStringLiteral("#a66200"));
+  t.violetHover = QColor(QStringLiteral("#8f5400"));
+  t.violetFocus = QColor(QStringLiteral("#b97200"));
   t.focusRing = t.violetFocus;
-  t.violetSoft = QColor(109, 63, 224, 28);
+  t.violetSoft = QColor(166, 98, 0, 30);
   t.violetFg = QColor(QStringLiteral("#ffffff"));
-  t.violetGradientStart = QColor(QStringLiteral("#8558ee"));
-  t.violetGradientEnd = QColor(QStringLiteral("#6d3fe0"));
+  t.violetGradientStart = QColor(QStringLiteral("#c07a08"));
+  t.violetGradientEnd = QColor(QStringLiteral("#a66200"));
+  t.selectionFg = QColor(QStringLiteral("#ffffff"));
   return t;
 }
 
@@ -449,12 +459,14 @@ void ThemeManager::applyCustom(const QString &savedTheme)
     theme_ = Theme::byName(savedTheme);
   } else {
     // Custom background: always dark glass with light text, whatever the
-    // image. Text tiers never drop below the legibility floors.
+    // image. Ink is alpha-white so the wallpaper still reads through, but
+    // the tiers stay dense enough to hold >= 3:1 on the dimmed window layer
+    // (backdrop caps that layer's brightness; see backdrop::effectiveDim).
     Theme next = Theme::charcoalDark();
-    next.textPrimary = QColor(255, 255, 255, 235);    // white 92%
-    next.textSecondary = QColor(255, 255, 255, 166);  // white 65%
-    next.textTertiary = QColor(255, 255, 255, 140);   // white 55%
-    next.textMuted = QColor(255, 255, 255, 115);      // placeholder 45%
+    next.textPrimary = QColor(255, 255, 255, 245);    // white 96%
+    next.textSecondary = QColor(255, 255, 255, 199);  // white 78%
+    next.textTertiary = QColor(255, 255, 255, 173);   // white 68%
+    next.textMuted = QColor(255, 255, 255, 148);      // placeholder 58%
     next.border = QColor(255, 255, 255, 0);
     next.borderSecondary = QColor(255, 255, 255, 0);
     next.borderTertiary = QColor(255, 255, 255, 0);
@@ -466,6 +478,7 @@ void ThemeManager::applyCustom(const QString &savedTheme)
     next.bgActive = QColor(255, 255, 255, 22);
     next.scrollbar = QColor(255, 255, 255, 110);
     next.hoverTint = QColor(255, 255, 255, 12);
+    next.glassRim = QColor(255, 255, 255, 255);
 
     const QColor a = backdrop::accent();
     next.accent = a;
@@ -481,6 +494,10 @@ void ThemeManager::applyCustom(const QString &savedTheme)
     next.primaryActive = a.darker(110);
     next.primarySoft = QColor(a.red(), a.green(), a.blue(), 20);
     next.primarySofter = QColor(a.red(), a.green(), a.blue(), 10);
+    // The derived accent always has V=240, so fills take dark ink.
+    next.violetFg = QColor(QStringLiteral("#1c1c1c"));
+    next.selectionFg = next.violetFg;
+    next.primaryFg = next.violetFg;
     theme_ = next;
   }
   applyApplicationPalette(theme_);
