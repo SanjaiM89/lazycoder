@@ -55,6 +55,7 @@ public:
   Handler readTextFileHandler;
   Handler writeTextFileHandler;
   Handler permissionHandler;
+  Handler questionHandler;
 
   bool running() const { return process_ != nullptr; }
   void start(const Config &config);
@@ -69,6 +70,19 @@ public:
   };
   QVector<DetachedTerminal> detachLiveTerminals();
 
+  // Live view of terminals currently hosted by this ACP turn (for the UI
+  // Background Tasks sidebar while the turn is still running).
+  struct LiveTerminal {
+    QString id;
+    QString command;
+    QString output;
+    bool running = false;
+    bool hasExitCode = false;
+    int exitCode = 0;
+  };
+  QVector<LiveTerminal> liveTerminals() const;
+  bool stopTerminal(const QString &terminalId);
+
 signals:
   void textDelta(const QString &delta);
   void reasoningDelta(const QString &delta);
@@ -80,6 +94,8 @@ signals:
   // OpenCode emits session_info_update with _meta["opencode/compaction"]
   // (started/completed) while the ACP server compacts its own session.
   void compactionUpdated(const QJsonObject &compaction);
+  void planUpdated(const QJsonArray &todos);
+  void terminalsChanged();
   void unavailable(const QString &message);
   void failed(const QString &message, bool aborted);
   void finished();
@@ -156,6 +172,7 @@ private:
 
   QHash<QString, Terminal> terminals_;
   QHash<QString, QTimer *> waiterTimers_; // request key -> timeout timer
+  qint64 lastTerminalNotifyMs_ = 0;
 };
 
 } // namespace lazycoder
