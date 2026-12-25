@@ -308,6 +308,33 @@ QString compactionTranscript(const QVector<Message> &older)
   return parts.join(QStringLiteral("\n\n")).left(60000);
 }
 
+QString compactionMessageTranscript(const Message &message)
+{
+  const auto full = [](const QString &text) {
+    return redactSecrets(text).trimmed();
+  };
+  QStringList parts;
+  if (message.isUser()) {
+    if (!message.content.isEmpty()) parts.append(QStringLiteral("User: ") + full(message.content));
+  } else if (!message.isAssistant()) {
+    if (!message.content.isEmpty()) parts.append(QStringLiteral("Tool: ") + full(message.content));
+  } else {
+    if (!message.content.isEmpty()) parts.append(QStringLiteral("Assistant: ") + full(message.content));
+    if (!message.reasoning.isEmpty())
+      parts.append(QStringLiteral("Assistant reasoning: ") + full(message.reasoning));
+    for (const ToolCall &call : message.toolCalls) {
+      const QString args =
+          QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact));
+      parts.append(QStringLiteral("Assistant tool call: %1(%2)").arg(call.name, redactSecrets(args)));
+      const QString output = call.output.isEmpty() ? QStringLiteral("(no output)") : full(call.output);
+      parts.append((call.status == QStringLiteral("failed") ? QStringLiteral("Tool error: ")
+                                                            : QStringLiteral("Tool result: "))
+                   + output);
+    }
+  }
+  return parts.join(QStringLiteral("\n\n"));
+}
+
 QString btwContextSnapshot(const QVector<Message> &messages, const QString &liveTail, int maxMessages,
                            int maxChars)
 {

@@ -1,5 +1,6 @@
 #include "agent/agentloop.h"
 #include "core/settings.h"
+#include "fake_summary_server.h"
 
 #include <QtTest>
 #include <QDateTime>
@@ -87,9 +88,12 @@ private slots:
   {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
+    qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
     ConversationStore store(dir.path());
     AppSettings settings;
     AgentLoop loop(&store, &settings);
+    FakeSummaryServer server;
+    QVERIFY(server.start());
 
     Session &session = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent"));
     const QString id = session.id;
@@ -107,8 +111,11 @@ private slots:
     stored->extra[QStringLiteral("opencodeAcpSessionId")] = QStringLiteral("oa1");
     stored->extra[QStringLiteral("antigravityAcpSessionId")] = QStringLiteral("aa1");
 
-    // No API key: compaction is extractive and completes synchronously.
     ModelConfig model;
+    model.baseUrl = server.baseUrl();
+    model.apiKey = QStringLiteral("test-key");
+    model.model = QStringLiteral("vendor/model-intact");
+    QSignalSpy finished(&loop, &AgentLoop::compactionFinished);
     bool doneFired = false;
     bool compacted = false;
     int removed = 0;
@@ -117,24 +124,29 @@ private slots:
       compacted = did;
       removed = count;
     });
-    QVERIFY(doneFired);
+    QTRY_VERIFY_WITH_TIMEOUT(doneFired, 8000);
     QVERIFY(compacted);
     QCOMPARE(removed, 8);
     QCOMPARE(store.find(id)->messages.size(), 3); // note + last user turn pair
+    QVERIFY(store.find(id)->messages.first().content.contains(QStringLiteral("Conversation compacted")));
     // Stale per-request prompt records must not survive the splice.
     for (const Message &message : store.find(id)->messages) {
       QVERIFY(!message.extra.contains(QStringLiteral("contextTokens")));
     }
-
-    // The CLI/ACP engines must not resume their pre-compaction sessions:
-    // every engine id is forgotten so the next turn starts from the
-    // compacted prefix instead of the engine's own bloated history.
+    // Archive file exists before the active history was modified.
+    const QString archiveFile = store.find(id)->messages.first().extra
+        .value(QStringLiteral("compaction")).toObject()
+        .value(QStringLiteral("archiveFile")).toString();
+    QVERIFY(!archiveFile.isEmpty());
+    QVERIFY(QFileInfo::exists(archiveFile));
+    // The CLI/ACP engines must not resume their pre-compaction sessions.
     const QJsonObject extra = store.find(id)->extra;
     QVERIFY(!extra.contains(QStringLiteral("claudeSessionId")));
     QVERIFY(!extra.contains(QStringLiteral("opencodeSessionId")));
     QVERIFY(!extra.contains(QStringLiteral("antigravitySessionId")));
     QVERIFY(!extra.contains(QStringLiteral("opencodeAcpSessionId")));
     QVERIFY(!extra.contains(QStringLiteral("antigravityAcpSessionId")));
+    QVERIFY(finished.count() >= 1);
   }
 
   // Compacting an already-compacted span must not report "Compacted 1
@@ -180,9 +192,12 @@ private slots:
   {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
+    qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
     ConversationStore store(dir.path());
     AppSettings settings;
     AgentLoop loop(&store, &settings);
+    FakeSummaryServer server;
+    QVERIFY(server.start());
 
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
     for (int i = 0; i < 10; ++i) {
@@ -191,7 +206,13 @@ private slots:
       message.content = QStringLiteral("message %1").arg(i);
       store.append(id, message);
     }
-    loop.compactSession(id, ModelConfig{}, true);
+    ModelConfig model;
+    model.baseUrl = server.baseUrl();
+    model.apiKey = QStringLiteral("test-key");
+    model.model = QStringLiteral("vendor/model-intact");
+    QSignalSpy finished(&loop, &AgentLoop::compactionFinished);
+    loop.compactSession(id, model, true);
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, 8000);
     QCOMPARE(store.find(id)->messages.size(), 3);
     QVERIFY(store.find(id)->extra.contains(QStringLiteral("compactedArchive")));
 
@@ -209,9 +230,12 @@ private slots:
   {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
+    qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
     ConversationStore store(dir.path());
     AppSettings settings;
     AgentLoop loop(&store, &settings);
+    FakeSummaryServer server;
+    QVERIFY(server.start());
 
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
     const auto appendRange = [&store, id](int from, int to) {
@@ -222,20 +246,30 @@ private slots:
         store.append(id, message);
       }
     };
+    ModelConfig model;
+    model.baseUrl = server.baseUrl();
+    model.apiKey = QStringLiteral("test-key");
+    model.model = QStringLiteral("vendor/model-intact");
+    QSignalSpy finished(&loop, &AgentLoop::compactionFinished);
     appendRange(0, 10);
-    loop.compactSession(id, ModelConfig{}, true);
+    loop.compactSession(id, model, true);
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, 8000);
     QCOMPARE(store.find(id)->messages.size(), 3);
 
     appendRange(10, 18);
-    QCOMPARE(store.find(id)->messages.size(), 11);
-    loop.compactSession(id, ModelConfig{}, true);
+    QVector<Message> stateBeforeSecond = store.find(id)->messages;
+    QCOMPARE(stateBeforeSecond.size(), 11);
+    finished.clear();
+    loop.compactSession(id, model, true);
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, 8000);
     QCOMPARE(store.find(id)->messages.size(), 3);
     QVERIFY(store.find(id)->extra.contains(QStringLiteral("compactionArchiveStack")));
 
-    // First undo: back to the post-first-compaction transcript (11 messages,
-    // headed by the first compaction note), archive stack still available.
+    // First undo: back to the post-first-compaction transcript.
     QCOMPARE(loop.restoreLastCompaction(id), 9);
-    QCOMPARE(store.find(id)->messages.size(), 11);
+    QCOMPARE(store.find(id)->messages.size(), stateBeforeSecond.size());
+    for (int i = 0; i < stateBeforeSecond.size(); ++i)
+      QCOMPARE(store.find(id)->messages[i].content, stateBeforeSecond[i].content);
     QVERIFY(store.find(id)->extra.contains(QStringLiteral("compactedArchive")));
     QVERIFY(!store.find(id)->extra.contains(QStringLiteral("compactionArchiveStack")));
 

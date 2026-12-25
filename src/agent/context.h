@@ -76,6 +76,10 @@ QStringList importantFacts(const QVector<Message> &messages, int limit = 40, int
 // truncated per tool like Kilo's serialize), so decisions made through
 // tools survive compaction instead of vanishing from the summary.
 QString compactionTranscript(const QVector<Message> &older);
+// Complete, secret-redacted transcript of one message (no per-field or
+// 60k truncation): chunked summarization uses this so every message, tool
+// call and tool output is processed.
+QString compactionMessageTranscript(const Message &message);
 // Compact parent-task snapshot for a /btw side session: recent prose,
 // reasoning, tool calls and results (secret-redacted), plus the live partial
 // answer when the parent turn is still streaming. Tail-first: the most recent
