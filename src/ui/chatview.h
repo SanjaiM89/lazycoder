@@ -56,6 +56,14 @@ public:
   QWidget *subagentBanner() const { return subagentBanner_; }
   QLabel *subagentBannerText() const { return subagentBannerText_; }
   QPushButton *subagentStop() const { return subagentStop_; }
+  QWidget *skillOfferBanner() const { return skillOfferBanner_; }
+  QLabel *skillOfferText() const { return skillOfferText_; }
+  QPushButton *skillOfferPrimary() const { return skillOfferPrimary_; }
+  QPushButton *skillOfferRetire() const { return skillOfferRetire_; }
+  QPushButton *skillOfferDismiss() const { return skillOfferDismiss_; }
+  void showSkillOffer(const QString &text, const QString &primaryLabel,
+                      bool showRetire = false);
+  void hideSkillOffer();
   QString sideSessionId() const { return sideSessionId_; }
   QLabel *sideContextLabel() const { return sideContextLabel_; }
   QWidget *todoPanel() const { return todoPanel_; }
@@ -79,6 +87,11 @@ public:
   void applyConversationWidths();
   void updateBtwComposerState();
   void refreshBtwPane();
+
+signals:
+  void skillOfferPrimaryRequested();
+  void skillOfferRetireRequested();
+  void skillOfferDismissRequested();
 
 private:
   friend class MainWindow;
@@ -120,6 +133,11 @@ private:
   QLabel *subagentBannerText_ = nullptr;
   QPushButton *subagentStop_ = nullptr;
   QString subagentParentId_;
+  QWidget *skillOfferBanner_ = nullptr;
+  QLabel *skillOfferText_ = nullptr;
+  QPushButton *skillOfferPrimary_ = nullptr;
+  QPushButton *skillOfferRetire_ = nullptr;
+  QPushButton *skillOfferDismiss_ = nullptr;
 
   ThreadView *thread_ = nullptr;
   Composer *taskComposer_ = nullptr;

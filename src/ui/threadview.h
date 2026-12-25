@@ -89,6 +89,7 @@ protected:
 
 signals:
   void retryRequested();
+  void stopRequested();
   void uncompactRequested();
   void copyRequested(const QString &text);
   void continueRequested(const Message &message);

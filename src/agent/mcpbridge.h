@@ -4,6 +4,8 @@
 // goal changes run through our own executor. Port of mcp-tools.js.
 #pragma once
 
+#include "agent/tools.h"
+
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -18,9 +20,9 @@ namespace lazycoder {
 class McpBridge : public QObject {
   Q_OBJECT
 public:
+  using DoneFn = ToolDone;
   using ExecuteFn = std::function<void(const QString &sessionId, const QString &name,
-                                       const QJsonObject &args,
-                                       const std::function<void(const QString &text, bool ok)> &done)>;
+                                       const QJsonObject &args, const DoneFn &done)>;
 
   explicit McpBridge(ExecuteFn execute, QObject *parent = nullptr);
   ~McpBridge() override;

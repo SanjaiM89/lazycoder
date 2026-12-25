@@ -1,9 +1,11 @@
 #include "agent/agentloop.h"
 #include "core/settings.h"
+#include "agent/memorystore.h"
 #include "fake_summary_server.h"
 
 #include <QtTest>
 #include <QDateTime>
+#include <QDir>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -85,6 +87,60 @@ private slots:
                                                    {QStringLiteral("text"), QStringLiteral("Deploy with ./deploy.sh --prod")}}}));
     const qint64 after = loop.contextBreakdown(*store.find(id)).system;
     QVERIFY2(after > before, "memory index should grow the system prompt estimate");
+  }
+
+  void memorySqliteRecallRespectsPausedAndProjectOff()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    settings.memoryBank = true;
+    AgentLoop loop(&store, &settings);
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    Message asked;
+    asked.role = QStringLiteral("user");
+    asked.content = QStringLiteral("How do I deploy the app?");
+    store.append(id, asked);
+
+    const qint64 baseline = loop.contextBreakdown(*store.find(id)).system;
+
+    {
+      MemoryStore memory(MemoryStore::databasePathFor(dir.path()), dir.path());
+      QString error;
+      QVERIFY2(memory.open(&error), qPrintable(error));
+      MemoryNode node;
+      node.type = QStringLiteral("tool-command");
+      node.name = QStringLiteral("deploy");
+      node.data = QStringLiteral("Deploy with ./deploy.sh --prod");
+      node.scope = dir.path();
+      node.source = QStringLiteral("user: remember this");
+      QVERIFY(memory.remember(node, false, false, &error) > 0);
+    }
+
+    QSignalSpy usedSpy(&loop, &AgentLoop::memoryUsed);
+    const qint64 withMemory = loop.contextBreakdown(*store.find(id)).system;
+    QVERIFY2(withMemory > baseline, "SQLite memory recall should grow the system prompt");
+    QVERIFY(usedSpy.count() >= 1);
+    const QJsonArray used = usedSpy.takeFirst().at(1).toJsonArray();
+    QVERIFY(!used.isEmpty());
+    QCOMPARE(used.first().toObject().value(QStringLiteral("name")).toString(),
+             QStringLiteral("deploy"));
+
+    settings.memoryPaused = true;
+    QCOMPARE(loop.contextBreakdown(*store.find(id)).system, baseline);
+    settings.memoryPaused = false;
+
+    settings.memoryDisabledProjects = {QDir::cleanPath(dir.path())};
+    QCOMPARE(loop.contextBreakdown(*store.find(id)).system, baseline);
+    settings.memoryDisabledProjects.clear();
+
+    // Gating in the tool context respects the same switches.
+    settings.memoryPaused = true;
+    AgentLoop paused(&store, &settings);
+    QCOMPARE(paused.contextBreakdown(*store.find(id)).system, baseline);
   }
 
   void compactSessionResetsEngineSessions()

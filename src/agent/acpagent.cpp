@@ -102,10 +102,21 @@ bool isTerminalStatus(const QString &status)
       || status == QStringLiteral("cancelled") || status == QStringLiteral("canceled");
 }
 
+QString normalizedToolName(const QString &name)
+{
+  // OpenCode prefixes MCP tools with their server name. The app's own bridge
+  // server is `lazycoder` (see McpBridge::mcpServerFor); strip that prefix so
+  // bridge tools use the same canonical names as the native loop (preview_*,
+  // read_file, ...), keeping thread rows, thumbnails and the browser marker
+  // consistent across engines.
+  static const QString prefix = QStringLiteral("lazycoder_");
+  return name.startsWith(prefix) ? name.mid(prefix.size()) : name;
+}
+
 QString canonicalToolName(const QJsonObject &update, const QString *knownName = nullptr)
 {
   if (!update.value(QStringLiteral("name")).toString().isEmpty()) {
-    return update.value(QStringLiteral("name")).toString();
+    return normalizedToolName(update.value(QStringLiteral("name")).toString());
   }
   if (knownName && !knownName->isEmpty() && *knownName != QStringLiteral("tool")) return *knownName;
   const QString title = update.value(QStringLiteral("title")).toString().trimmed();
@@ -818,7 +829,7 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
       const QString chunkOutput = contentText(update.value(QStringLiteral("content")));
       const QJsonValue rawInput = update.value(QStringLiteral("rawInput"));
       if (!nextName.isEmpty() || !nextTitle.isEmpty() || !rawInput.isUndefined() || !chunkOutput.isEmpty()) {
-        if (!nextName.isEmpty()) knownIt->name = nextName;
+        if (!nextName.isEmpty()) knownIt->name = normalizedToolName(nextName);
         if (!rawInput.isUndefined()) knownIt->input = rawInput.toObject();
         emit toolUpdated(id, rawInput.isUndefined() ? QJsonObject() : rawInput.toObject(), chunkOutput);
       }

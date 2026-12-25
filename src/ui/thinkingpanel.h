@@ -13,6 +13,7 @@
 #include <QVBoxLayout>
 
 class QLabel;
+class QPushButton;
 class QTimer;
 
 namespace lazycoder {
@@ -109,6 +110,7 @@ public:
   // session as its own thread.
   std::function<void(const QString &)> onOpenSubagent;
   std::function<void(const QString &)> onOpenFile;
+  std::function<void()> onStopBrowser;
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -123,7 +125,11 @@ private:
   class RetryStep;
 
   void reconcile(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools);
+  void updateBrowserBanner();
   QWidget *rowForItemKey(const QString &key) const;
+  QWidget *browserBanner_ = nullptr;
+  QLabel *browserLabel_ = nullptr;
+  QPushButton *browserStop_ = nullptr;
 
   QWidget *stepsHost_ = nullptr;
   QVBoxLayout *stepsLayout_ = nullptr;
