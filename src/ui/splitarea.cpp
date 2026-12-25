@@ -1,5 +1,12 @@
 #include "ui/splitarea.h"
 
+#include "core/theme.h"
+#include "ui/backdrop.h"
+#include "ui/glasscontextmenu.h"
+#include "ui/icons.h"
+#include "ui/widgets.h"
+
+#include <QAbstractButton>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -7,11 +14,12 @@
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFontMetrics>
 #include <QShortcut>
 #include <QKeyEvent>
-#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPixmap>
 #include <QShowEvent>
 #include <QSplitter>
@@ -22,6 +30,41 @@
 #include <algorithm>
 
 namespace lazycoder {
+
+namespace {
+
+class TabCloseButton : public QAbstractButton {
+public:
+  explicit TabCloseButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setFixedSize(20, 20);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setToolTip(QStringLiteral("Close tab"));
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool glass = backdrop::active();
+    const bool hot = underMouse() || isDown();
+    if (hot) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(glass ? QColor(255, 255, 255, isDown() ? 42 : 28)
+                       : (t.dark ? QColor(255, 255, 255, isDown() ? 36 : 24)
+                                 : QColor(0, 0, 0, isDown() ? 24 : 15)));
+      p.drawEllipse(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5));
+    }
+    const QColor fg = hot ? (glass ? QColor(255, 255, 255, 235) : t.textPrimary)
+                          : (glass ? QColor(255, 255, 255, 150) : t.textMuted);
+    paintIcon(p, QStringLiteral("x"), QRectF(5, 5, 10, 10), fg, 1.6);
+  }
+};
+
+} // namespace
 
 QString chatTabMimeType()
 {
@@ -38,15 +81,134 @@ ChatTabBar::ChatTabBar(QWidget *parent) : QTabBar(parent)
   setMovable(false);
   setUsesScrollButtons(true);
   setAcceptDrops(true);
+  setMouseTracking(true);
+  setAttribute(Qt::WA_Hover);
+  setFixedHeight(38);
+  setFont(uiFont(12, QFont::Medium));
   setContextMenuPolicy(Qt::DefaultContextMenu);
+  repaintOnThemeChange(this);
   connect(this, &QTabBar::currentChanged, this, [this](int index) {
     const QString id = sessionAt(index);
     if (!id.isEmpty()) emit sessionActivated(id);
+    update();
   });
   connect(this, &QTabBar::tabCloseRequested, this, [this](int index) {
     const QString id = sessionAt(index);
     if (!id.isEmpty()) emit closeRequested(id);
   });
+}
+
+QSize ChatTabBar::tabSizeHint(int index) const
+{
+  QString text = tabText(index);
+  if (text.startsWith(QStringLiteral("● "))) text = text.mid(2);
+  const QFontMetrics fm(uiFont(12, QFont::Medium));
+  const bool hasDot = attention_.contains(sessionAt(index));
+  const int w = fm.horizontalAdvance(text) + (hasDot ? 14 : 0) + 46;
+  return QSize(qBound(108, w, 240), 38);
+}
+
+QSize ChatTabBar::minimumTabSizeHint(int) const
+{
+  return QSize(96, 38);
+}
+
+void ChatTabBar::attachCloseButton(int index)
+{
+  if (index < 0 || index >= count()) return;
+  auto *btn = new TabCloseButton(this);
+  setTabButton(index, QTabBar::RightSide, btn);
+  connect(btn, &QAbstractButton::clicked, this, [this, btn] {
+    for (int i = 0; i < count(); ++i) {
+      if (tabButton(i, QTabBar::RightSide) == btn) {
+        emit tabCloseRequested(i);
+        return;
+      }
+    }
+  });
+}
+
+void ChatTabBar::tabInserted(int index)
+{
+  QTabBar::tabInserted(index);
+  attachCloseButton(index);
+}
+
+void ChatTabBar::leaveEvent(QEvent *event)
+{
+  if (hoverIndex_ != -1) {
+    hoverIndex_ = -1;
+    update();
+  }
+  QTabBar::leaveEvent(event);
+}
+
+void ChatTabBar::paintEvent(QPaintEvent *)
+{
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  const bool glass = backdrop::active();
+  const bool light = !glass && !t.dark;
+
+  // Transparent strip in custom glass mode so the wallpaper flows uninterrupted.
+  if (!glass) p.fillRect(rect(), t.bgLayout);
+
+  const int cur = currentIndex();
+  const QFont activeFont = uiFont(12, QFont::DemiBold);
+  const QFont normalFont = uiFont(12, QFont::Normal);
+
+  for (int i = 0; i < count(); ++i) {
+    const QRect raw = tabRect(i);
+    if (raw.isEmpty() || raw.right() < 0 || raw.left() > width()) continue;
+    const bool isActive = (i == cur);
+    const bool isHovered = (i == hoverIndex_);
+    const QRectF pill = QRectF(raw).adjusted(3.0, 5.0, -3.0, -5.0);
+    constexpr qreal kRadius = 9.0;
+
+    if (isActive) {
+      p.setBrush(glass ? QColor(255, 255, 255, 28)
+                       : (light ? QColor(0, 0, 0, 14) : QColor(255, 255, 255, 22)));
+      p.setPen(QPen(glass ? QColor(255, 255, 255, 26)
+                          : (light ? QColor(0, 0, 0, 14) : QColor(255, 255, 255, 20)),
+                    1.0));
+      p.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), kRadius, kRadius);
+    } else if (isHovered) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(glass ? QColor(255, 255, 255, 14)
+                       : (light ? QColor(0, 0, 0, 8) : QColor(255, 255, 255, 12)));
+      p.drawRoundedRect(pill, kRadius, kRadius);
+    } else {
+      p.setPen(Qt::NoPen);
+      p.setBrush(glass ? QColor(255, 255, 255, 6)
+                       : (light ? QColor(0, 0, 0, 4) : QColor(255, 255, 255, 6)));
+      p.drawRoundedRect(pill, kRadius, kRadius);
+    }
+
+    const QString id = sessionAt(i);
+    const bool hasDot = attention_.contains(id);
+    qreal textLeft = pill.left() + 12.0;
+    if (hasDot) {
+      const QColor dotColor = glass ? backdrop::accent() : t.info;
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(dotColor.red(), dotColor.green(), dotColor.blue(), 60));
+      p.drawEllipse(QPointF(textLeft + 3.0, pill.center().y()), 5.0, 5.0);
+      p.setBrush(dotColor);
+      p.drawEllipse(QPointF(textLeft + 3.0, pill.center().y()), 2.6, 2.6);
+      textLeft += 12.0;
+    }
+
+    QString label = tabText(i);
+    if (label.startsWith(QStringLiteral("● "))) label = label.mid(2);
+    const qreal textRight = pill.right() - 26.0;
+    const QRectF textRect(textLeft, pill.top(), qMax<qreal>(8.0, textRight - textLeft), pill.height());
+    const QFont &f = isActive ? activeFont : normalFont;
+    p.setFont(f);
+    p.setPen(glass ? QColor(255, 255, 255, isActive ? 235 : (isHovered ? 210 : 165))
+                   : (isActive ? t.textPrimary : (isHovered ? t.textPrimary : t.textSecondary)));
+    const QString elided = QFontMetrics(f).elidedText(label, Qt::ElideRight, int(textRect.width()));
+    p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+  }
 }
 
 int ChatTabBar::indexOfSession(const QString &sessionId) const
@@ -116,20 +278,21 @@ void ChatTabBar::contextMenuEvent(QContextMenuEvent *event)
     event->ignore();
     return;
   }
-  QMenu menu(this);
-  QAction *split = menu.addAction(QStringLiteral("Split right"));
-  QAction *tear = menu.addAction(QStringLiteral("Move to new window"));
-  QAction *toMain = menu.addAction(QStringLiteral("Move to main window"));
-  toMain->setVisible(!isMainArea_);
-  menu.addSeparator();
-  QAction *close = menu.addAction(QStringLiteral("Close"));
-  QAction *closeOthers = menu.addAction(QStringLiteral("Close others"));
-  QAction *chosen = menu.exec(event->globalPos());
-  if (chosen == split) emit splitRequested(id);
-  else if (chosen == tear) emit tearOffRequested(id);
-  else if (chosen == toMain) emit moveToMainRequested(id);
-  else if (chosen == close) emit closeRequested(id);
-  else if (chosen == closeOthers) emit closeOthersRequested(id);
+  QVector<GlassMenuItem> items;
+  items.append(GlassMenuItem{QStringLiteral("Split right"), {}, {},
+                             [this, id] { emit splitRequested(id); }});
+  items.append(GlassMenuItem{QStringLiteral("Move to new window"), {}, {},
+                             [this, id] { emit tearOffRequested(id); }});
+  if (!isMainArea_) {
+    items.append(GlassMenuItem{QStringLiteral("Move to main window"), {}, {},
+                               [this, id] { emit moveToMainRequested(id); }});
+  }
+  items.append(GlassMenuItem::separator());
+  items.append(GlassMenuItem{QStringLiteral("Close"), {}, {},
+                             [this, id] { emit closeRequested(id); }});
+  items.append(GlassMenuItem{QStringLiteral("Close others"), {}, {},
+                             [this, id] { emit closeOthersRequested(id); }});
+  showGlassMenu(this, items, event->globalPos(), QStringLiteral("Tab actions"));
   event->accept();
 }
 
@@ -145,6 +308,11 @@ void ChatTabBar::mousePressEvent(QMouseEvent *event)
 
 void ChatTabBar::mouseMoveEvent(QMouseEvent *event)
 {
+  const int hovered = tabAt(event->pos());
+  if (hovered != hoverIndex_) {
+    hoverIndex_ = hovered;
+    update();
+  }
   if ((event->buttons() & Qt::LeftButton) && pressIndex_ >= 0 && !dragging_
       && (event->pos() - pressPos_).manhattanLength() >= QApplication::startDragDistance()) {
     const QString id = sessionAt(pressIndex_);

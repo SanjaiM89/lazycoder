@@ -109,10 +109,6 @@ void GlisseLoaderOverlay::paintEvent(QPaintEvent *)
   const Theme &t = theme();
   const bool glass = backdrop::active();
 
-  // Translucent scrim behind the floating glass card.
-  p.fillRect(rect(), glass ? QColor(12, 10, 12, 145)
-                           : (t.dark ? QColor(12, 12, 12, 160) : QColor(248, 248, 248, 170)));
-
   const qreal cardW = qMin<qreal>(256.0, width() - 48.0);
   const qreal cardH = 158.0;
   const QRectF card((width() - cardW) / 2.0, (height() - cardH) / 2.0, cardW, cardH);
