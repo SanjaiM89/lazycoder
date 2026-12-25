@@ -158,7 +158,8 @@ public:
   // key is configured) plus the verbatim important facts. `done` reports
   // (compacted, removed, summarized); compactionFinished carries the same.
   void compactSession(const QString &sessionId, const ModelConfig &model, bool automatic,
-                      const std::function<void(bool, int, bool)> &done = {});
+                      const std::function<void(bool, int, bool)> &done = {},
+                      const std::function<void(const QString &)> &failed = {});
   void cancel(const QString &requestId);
   void cancelSession(const QString &sessionId);
   bool isRunning(const QString &sessionId) const;
@@ -191,6 +192,8 @@ signals:
   void todosChanged(const QString &sessionId);
   void compactionStarted(const QString &sessionId, bool automatic);
   void compactionFinished(const QString &sessionId, bool automatic, int removed, bool summarized);
+  // Compaction failed before touching history; the active transcript is intact.
+  void compactionFailed(const QString &sessionId, bool automatic, const QString &error, int removed);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
   void toolUpdated(const QString &requestId, const ToolCall &call);
   // questions: normalized UserQuestion JSON array for the panel above the composer.
@@ -205,6 +208,13 @@ signals:
 private:
   struct Turn;
   struct PendingCompaction;
+  void requestCompactionSummary(const std::shared_ptr<PendingCompaction> &pending,
+                                const QString &prompt,
+                                std::function<void(bool, const QString &)> callback);
+  void advanceCompaction(const std::shared_ptr<PendingCompaction> &pending);
+  void failCompaction(const std::shared_ptr<PendingCompaction> &pending, const QString &error);
+  void finishCompaction(const std::shared_ptr<PendingCompaction> &pending, const QString &summary);
+  void cleanupCompactionClient(const std::shared_ptr<PendingCompaction> &pending);
   void recordEngineChanges(const std::shared_ptr<Turn> &turn);
   void applyGoalData(const QString &sessionId, const QJsonObject &data, bool directHuman = true);
   void applyTodoData(const QString &sessionId, const QJsonObject &data);
@@ -309,6 +319,10 @@ private:
   void failTurn(const std::shared_ptr<Turn> &turn, const QString &message, bool aborted);
   void maybeStartGoalRound(const std::shared_ptr<Turn> &turn);
   QVector<ChatTurnMessage> buildMessages(const Session &session, const Turn &turn) const;
+  // Shared complete-context prompt for CLI/LangChain engines: complete
+  // compaction summary first, then retained messages + tool results within
+  // the model token budget, then the latest user message exactly once.
+  QString buildEngineContextPrompt(const Session &session, const Turn &turn) const;
   QString systemPrompt(const Session &session) const;
   // Nested workspace-instruction tracking: digest map per session plus
   // notices queued for the next built request (mutable: buildMessages

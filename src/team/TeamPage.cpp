@@ -308,6 +308,22 @@ QWidget* TeamPage::buildBoard() {
     progress_ = new QLabel;
     progress_->setObjectName(QStringLiteral("teamProgress"));
     header->addWidget(progress_);
+    iterationLabel_ = new QLabel;
+    iterationLabel_->setObjectName(QStringLiteral("teamIteration"));
+    iterationLabel_->setStyleSheet(QStringLiteral("color:#b7a6ff;font-size:12px;"));
+    header->addWidget(iterationLabel_);
+    spendLabel_ = new QLabel;
+    spendLabel_->setObjectName(QStringLiteral("teamSpend"));
+    spendLabel_->setStyleSheet(QStringLiteral("color:#b8b8b8;font-size:12px;"));
+    header->addWidget(spendLabel_);
+    resumeStopBtn_ = makeButton(QStringLiteral("Resume"));
+    resumeStopBtn_->setObjectName(QStringLiteral("teamResumeStopButton"));
+    resumeStopBtn_->hide();
+    header->addWidget(resumeStopBtn_);
+    raiseLimitBtn_ = makeButton(QStringLiteral("Raise limit"));
+    raiseLimitBtn_->setObjectName(QStringLiteral("teamRaiseLimitButton"));
+    raiseLimitBtn_->hide();
+    header->addWidget(raiseLimitBtn_);
     pauseBtn_ = makeButton(QStringLiteral("Pause"));
     pauseBtn_->setObjectName(QStringLiteral("teamPauseButton"));
     auto* back = makeButton(QStringLiteral("New project"));
@@ -417,6 +433,19 @@ QWidget* TeamPage::buildBoard() {
     rightLayout->setContentsMargins(0, 0, 0, 0);
     rightLayout->setSpacing(10);
     rightLayout->addWidget(detail_);
+    auto* checksPanel = new QFrame;
+    checksPanel->setObjectName(QStringLiteral("panel"));
+    auto* checksLayout = new QVBoxLayout(checksPanel);
+    checksLayout->setContentsMargins(12, 10, 12, 10);
+    checksLayout->setSpacing(6);
+    auto* checksTitle = makeLabel(QStringLiteral("Acceptance checks"), QStringLiteral("strong"));
+    checksFeed_ = new QPlainTextEdit;
+    checksFeed_->setObjectName(QStringLiteral("acceptanceChecksFeed"));
+    checksFeed_->setReadOnly(true);
+    checksFeed_->setMaximumHeight(130);
+    checksLayout->addWidget(checksTitle);
+    checksLayout->addWidget(checksFeed_);
+    rightLayout->addWidget(checksPanel);
     auto* activityPanel = new QFrame;
     activityPanel->setObjectName(QStringLiteral("panel"));
     activityPanel->setFixedWidth(300);
@@ -442,6 +471,23 @@ QWidget* TeamPage::buildBoard() {
     QObject::connect(detailRetry_, &QPushButton::clicked, this, [this] {
         if (!runner_ || selectedTicketId_.isEmpty()) return;
         runner_->retryTicket(selectedTicketId_);
+    });
+    QObject::connect(resumeStopBtn_, &QPushButton::clicked, this, [this] {
+        if (runner_) runner_->resumeAfterStop();
+    });
+    QObject::connect(raiseLimitBtn_, &QPushButton::clicked, this, [this] {
+        if (!runner_) return;
+        const QString reason = runner_->stopReason();
+        int maxIter = runner_->maxIterations();
+        double cost = runner_->costCapUsd();
+        int minutes = runner_->timeCapMinutes();
+        if (reason.contains(QStringLiteral("iterations"), Qt::CaseInsensitive)
+            || reason.contains(QStringLiteral("improvement"), Qt::CaseInsensitive))
+          maxIter = runner_->iteration() + 10;
+        if (reason.contains(QStringLiteral("Cost cap"), Qt::CaseInsensitive) && cost > 0) cost *= 2.0;
+        if (reason.contains(QStringLiteral("Time cap"), Qt::CaseInsensitive)) minutes += 30;
+        runner_->setLimits(maxIter, cost, minutes);
+        runner_->resumeAfterStop();
     });
     QObject::connect(openChat, &QPushButton::clicked, this, [this] {
         if (selected_ < 0 || !runner_) return;
@@ -914,6 +960,12 @@ void TeamPage::refresh() {
         if (headerFolder_) headerFolder_->clear();
         if (headerState_) headerState_->clear();
         if (progress_) progress_->setText(QString());
+        if (iterationLabel_) iterationLabel_->clear();
+        if (spendLabel_) spendLabel_->clear();
+        if (reasonLabel_) reasonLabel_->clear();
+        if (resumeStopBtn_) resumeStopBtn_->hide();
+        if (raiseLimitBtn_) raiseLimitBtn_->hide();
+        if (checksFeed_) checksFeed_->clear();
         if (banner_) banner_->hide();
         if (pauseBtn_) pauseBtn_->setText(QStringLiteral("Pause"));
         if (detail_) detail_->hide();
@@ -1060,6 +1112,44 @@ void TeamPage::refresh() {
                                ? QStringLiteral("Planning…")
                                : QStringLiteral("%1 of %2 done").arg(counts[3]).arg(tickets.size()));
     if (pauseBtn_) pauseBtn_->setText(runner_->paused() ? QStringLiteral("Resume") : QStringLiteral("Pause"));
+    if (iterationLabel_) {
+        iterationLabel_->setText(runner_->maxIterations() > 0
+                                     ? QStringLiteral("Iteration %1 of %2")
+                                           .arg(runner_->iteration()).arg(runner_->maxIterations())
+                                     : QStringLiteral("Iteration %1 (unlimited)").arg(runner_->iteration()));
+    }
+    if (spendLabel_) {
+        const double spend = runner_->totalCostUsd();
+        spendLabel_->setText(runner_->costCapUsd() > 0
+                                 ? QStringLiteral("Spend $%1 / $%2").arg(spend, 0, 'f', 4).arg(runner_->costCapUsd(), 0, 'f', 4)
+                                 : QStringLiteral("Spend $%1 · cap unlimited").arg(spend, 0, 'f', 4));
+    }
+    if (checksFeed_) {
+        const QStringList checks = !project.lockedChecks.isEmpty() ? project.lockedChecks : project.acceptanceChecks;
+        QStringList lines;
+        if (!checks.isEmpty()) {
+            for (const QString& c : checks) lines.append(QStringLiteral("LOCKED: ") + c);
+        }
+        lines.append(project.checkResults.isEmpty() ? QStringLiteral("No acceptance checks run yet.")
+                                                    : project.checkResults.join(QStringLiteral("\n")));
+        checksFeed_->setPlainText(lines.join(QStringLiteral("\n")));
+    }
+    const QString reason = !project.stopReason.isEmpty()
+        ? QStringLiteral("Stopped: ") + project.stopReason
+        : (!project.waitingReason.isEmpty()
+               ? QStringLiteral("Waiting: ") + project.waitingReason
+               : QString());
+    if (masterPrompt_) {
+        if (reason.isEmpty()) masterPrompt_->setText(project.prompt.isEmpty() ? QString() : QStringLiteral("Goal: ") + project.prompt);
+        else masterPrompt_->setText(QStringLiteral("Goal: %1\n%2").arg(project.prompt, reason));
+    }
+    if (resumeStopBtn_) {
+        resumeStopBtn_->setVisible(!project.stopReason.isEmpty());
+        raiseLimitBtn_->setVisible(project.stopReason.contains(QStringLiteral("iterations"), Qt::CaseInsensitive)
+                                   || project.stopReason.contains(QStringLiteral("Cost cap"), Qt::CaseInsensitive)
+                                   || project.stopReason.contains(QStringLiteral("Time cap"), Qt::CaseInsensitive)
+                                   || project.stopReason.contains(QStringLiteral("improvement"), Qt::CaseInsensitive));
+    }
     refreshActivityFeed();
 
     const bool planning = runner_->planning();
@@ -1150,7 +1240,12 @@ void TeamPage::showDetail(int index) {
     detailMeta_->setText(QStringLiteral("%1 · %2 · Attempts: %3")
                              .arg(t.owner, status).arg(qMax(0, t.attempts)));
     detailGoal_->setText(QStringLiteral("Goal: ") + (t.goal.isEmpty() ? t.title : t.goal));
-    detailCheck_->setText(QStringLiteral("Check: ") + (t.check.isEmpty() ? QStringLiteral("none") : t.check));
+    detailCheck_->setText(QStringLiteral("Check: %1 [%2]%3")
+                              .arg(t.check.isEmpty() ? QStringLiteral("none") : t.check,
+                                   t.checkPassed ? QStringLiteral("PASS") : QStringLiteral("FAIL"),
+                                   t.checkOutput.isEmpty() ? QString() : QStringLiteral("\n") + t.checkOutput));
+    detailMeta_->setText(QStringLiteral("%1 · %2 · Attempts: %3 · Nudges: %4")
+                             .arg(t.owner, status).arg(qMax(0, t.attempts)).arg(qMax(0, t.nudges)));
     detailActivity_->setText(QStringLiteral("Activity: ")
                              + (t.activity.isEmpty() ? QStringLiteral("—") : t.activity)
                              + (t.blockedReason.isEmpty() ? QString()

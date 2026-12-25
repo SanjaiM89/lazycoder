@@ -38,14 +38,22 @@ TeamRoleEngine resolveTeamRoleEngine(const Role& role, const lazycoder::ModelPic
 // Parse the lead's plan reply into tickets. Expected lines:
 //   TICKET: <title> | OWNER: <role name> | CHECK: <command>
 // Falls back to tagging the title only; empty when no TICKET: lines exist.
-QVector<Ticket> parsePlanTickets(const QString& reply, const QVector<Role>& roles);
+QVector<Ticket> parsePlanTickets(const QString& reply, const QVector<Role>& roles, QString* error = nullptr);
 
 // Keyword-overlap score of a user instruction against a ticket (title and
 // goal weigh most). Used to hand a request to the role working on it.
 int teamTicketMatchScore(const QString& message, const Ticket& ticket);
 
-// Senior review verdict: explicit rejection markers lose, APPROVE wins,
-// anything else with text approves, empty reply does not.
+// Strict structured senior verdict (JSON block with verdict=approve|changes,
+// reasons and evidence). Malformed/missing verdicts are non-approval.
+struct SeniorVerdict {
+    bool parsed = false;
+    bool approve = false;
+    QString verdict;
+    QString reasons;
+    QStringList evidence;
+};
+SeniorVerdict parseSeniorVerdict(const QString& reply);
 bool teamSeniorApproves(const QString& reply);
 
 // Executes team projects: one code-controlled schedule (lead plans, juniors
@@ -90,7 +98,24 @@ public:
     // Startup: resume the first persisted Running project in the background.
     void resumeRunningProjects();
 
-    bool planning() const { return phase_ == Phase::LeadPlan; }
+    bool planning() const { return anyRolePhase(Phase::LeadPlan); }
+    void runWatchdogOnce();
+    bool hasAnyExecution() const { return !roleExec_.isEmpty(); }
+    int iteration() const { return project_.iteration; }
+    int maxIterations() const { return project_.maxIterations; }
+    double costCapUsd() const { return project_.costCapUsd; }
+    int timeCapMinutes() const { return project_.timeCapMinutes; }
+    double totalCostUsd() const;
+    QString stopReason() const { return project_.stopReason; }
+    QString waitingReason() const { return project_.waitingReason; }
+    QStringList lockedChecks() const { return project_.lockedChecks; }
+    bool checksApproved() const { return project_.checksApproved; }
+    int maxConcurrency() const { return project_.maxConcurrency; }
+    void setMaxConcurrency(int value);
+    void setLimits(int maxIterations, double costCapUsd, int timeCapMinutes);
+    // Lock user goal/acceptance checks after the one-time approval.
+    void setAcceptanceChecks(const QStringList& checks, bool approved);
+    void resumeAfterStop(); // clear stop reason and restart scheduler
     // (Re)run the lead's planning turn for the open project. Used at create
     // time and to recover a project that was closed mid-plan.
     void makePlan();
@@ -136,6 +161,13 @@ signals:
     void projectSaved();
 
 private:
+    enum class Phase { None, LeadPlan, OwnerWork, SeniorReview, DirectChat, PmReplan };
+    struct RoleExecution {
+        QString ticketId;
+        QString requestId;
+        Phase phase = Phase::None;
+        int nudges = 0;
+    };
     struct RoleAgent {
         Role role;
         lazycoder::AppSettings settings; // clone, refreshed per turn
@@ -147,9 +179,8 @@ private:
         QString streaming;        // live assistant tail for the chat view
         QString currentRequestId;
         int changesBeforeTurn = 0;
+        qint64 lastActivityAt = 0;
     };
-    enum class Phase { None, LeadPlan, OwnerWork, SeniorReview, DirectChat };
-
     lazycoder::AgentLoop* ensureLoop(const QString& roleId);
     RoleAgent* agent(const QString& roleId);
     const RoleAgent* agent(const QString& roleId) const;
@@ -157,7 +188,17 @@ private:
     lazycoder::ModelConfig modelConfigFor(const RoleAgent& agent) const;
     QString sessionModeFor(const Role& role) const;
     QString ensureRoleSession(RoleAgent& agent);
-    bool startTurn(const QString& roleId, const QString& content, const QString& mode, Phase phase);
+    bool startTurn(const QString& roleId, const QString& content, const QString& mode, Phase phase,
+                   const QString& ticketId = QString());
+    bool anyRolePhase(Phase phase) const;
+    QString executionTicketForRole(const QString& roleId) const;
+    bool roleIdReusable(const QString& roleId) const;
+    bool executeCheckCommand(const QString& command, QString* output) const;
+    bool runTicketCheck(Ticket& ticket);
+    bool runAcceptanceChecks(QString* failureSummary);
+    void finishWorkIteration();
+    void scheduleReadyTickets();
+    void countCost(const QString& roleId);
     void drainNotes(RoleAgent& agent, QString* prefix);
     void kickContinue();
     void runOwnerTurn(int index);
@@ -202,8 +243,11 @@ private:
     void watchdogTick();
     int seniorRetries_ = 0;
     int planRetries_ = 0;
-    Phase phase_ = Phase::None;
-    QString phaseRoleId_;
+    int planNudges_ = 0;
+    double countedCost_ = 0;
+    QHash<QString, RoleExecution> roleExec_;
+    QSet<QString> watchdogNotified_;
+    QStringList lastCheckOutputs_;
     // Every in-flight request is tagged with the project id + open generation
     // that started it; late results from a previous team are ignored instead
     // of being applied to the newly opened project.

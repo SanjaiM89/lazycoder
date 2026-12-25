@@ -36,6 +36,12 @@ struct Ticket {
     int attempts = 0;
     QString waitingOn;
     QString blockedReason;
+    QStringList files;
+    QStringList dependencies;
+    QString checkOutput;
+    bool checkPassed = false;
+    int nudges = 0;
+    QString verdictJson;
     QDateTime createdAt, updatedAt, lastOutputAt, reviewStartedAt;
 };
 
@@ -212,9 +218,10 @@ protected:
         } else {
             waitText = t_.activity.isEmpty() ? QStringLiteral("Waiting to start") : t_.activity;
         }
-        const QString attempt = t_.attempts > 0
+        QString attempt = t_.attempts > 0
             ? QStringLiteral("Attempt %1").arg(t_.attempts)
             : QStringLiteral("New");
+        if (t_.nudges > 0) attempt += QStringLiteral(" · %1 nudge%2").arg(t_.nudges).arg(t_.nudges == 1 ? QString() : QStringLiteral("s"));
         p.setPen(blocked ? QColor("#fca5a5") : TeamTheme::muted());
         p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                    fontMetrics().elidedText(QStringLiteral("%1 · %2").arg(attempt, waitText),
@@ -250,6 +257,9 @@ private:
         setProperty("ticketAttempts", t_.attempts);
         setProperty("ticketWaitingOn", t_.waitingOn);
         setProperty("ticketBlockedReason", t_.blockedReason);
+        setProperty("ticketNudges", t_.nudges);
+        setProperty("ticketCheckPassed", t_.checkPassed);
+        setProperty("ticketCheckOutput", t_.checkOutput);
     }
     QColor statusColor() const {
         switch (t_.status) {
