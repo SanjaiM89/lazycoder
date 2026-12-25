@@ -12,6 +12,7 @@
 #include <functional>
 
 class QLabel;
+class QPaintEvent;
 class QProgressBar;
 class QPushButton;
 class QStandardItemModel;
@@ -48,6 +49,9 @@ signals:
   void closeRequested();
   void openAgentRequested(const QString &sessionId);
   void cancelTaskChildRequested(const QString &sessionId);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
 
 private:
   void updateHeader(const SwarmSnapshot &snapshot);

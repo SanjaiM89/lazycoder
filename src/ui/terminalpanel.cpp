@@ -1,6 +1,8 @@
 #include "ui/terminalpanel.h"
 
 #include "ui/icons.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/widgets.h"
 
 #include <QDir>
@@ -179,14 +181,15 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   layout->addWidget(head);
 
   auto *headSep = new QFrame(this);
-  headSep->setFrameShape(QFrame::HLine);
+  headSep->setFrameShape(backdrop::active() ? QFrame::NoFrame : QFrame::HLine);
   headSep->setFixedHeight(1);
-  {
+  if (!backdrop::active()) {
     QPalette sepPalette = headSep->palette();
     sepPalette.setColor(QPalette::Window, theme().borderTertiary);
     headSep->setPalette(sepPalette);
     headSep->setAutoFillBackground(true);
   }
+  headSep->setVisible(!backdrop::active());
   layout->addWidget(headSep);
 
   output_ = new QPlainTextEdit(this);
@@ -200,7 +203,7 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   output_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   output_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   QPalette outputPalette = output_->palette();
-  outputPalette.setColor(QPalette::Base, theme().bgContainer);
+  outputPalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
   outputPalette.setColor(QPalette::Text, theme().textSecondary);
   outputPalette.setColor(QPalette::Highlight, theme().selection);
   output_->setPalette(outputPalette);
@@ -209,14 +212,15 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
   layout->addWidget(output_, 1);
 
   auto *inputSep = new QFrame(this);
-  inputSep->setFrameShape(QFrame::HLine);
+  inputSep->setFrameShape(backdrop::active() ? QFrame::NoFrame : QFrame::HLine);
   inputSep->setFixedHeight(1);
-  {
+  if (!backdrop::active()) {
     QPalette sepPalette = inputSep->palette();
     sepPalette.setColor(QPalette::Window, theme().borderTertiary);
     inputSep->setPalette(sepPalette);
     inputSep->setAutoFillBackground(true);
   }
+  inputSep->setVisible(!backdrop::active());
   layout->addWidget(inputSep);
 
   auto *inputRow = new QWidget(this);
@@ -524,11 +528,14 @@ void TerminalPanel::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   const Theme &t = theme();
-  painter.setPen(QPen(t.border, 1));
-  painter.setBrush(t.bgContainer);
-  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.drawLine(0, 33, width(), 33);
+  const QRectF body = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  if (!backdrop::surface(this, painter, body, 10, backdrop::Level::Panel)) {
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(body, 10, 10);
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.drawLine(0, 33, width(), 33);
+  }
 }
 
 } // namespace lazycoder

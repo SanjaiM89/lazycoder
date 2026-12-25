@@ -153,6 +153,9 @@ if(LAZYCODER_BUILD_CLI)
   # AppSettings::sanitize() calls Theme::names(). It includes <QApplication>,
   # so the CLI core links Qt Widgets for that one shared file; the CLI itself
   # runs on QCoreApplication and never calls the font/screen/widget helpers.
+  # backdrop.cpp is called by theme.cpp (applyCustom/controlsQss); it needs
+  # only core + Qt Gui/Widgets, which the CLI core already links.
+  list(APPEND _lazycoder_cli_core_sources ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/backdrop.cpp)
   file(GLOB _lazycoder_cli_logic_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cli/*.cpp)
   list(REMOVE_ITEM _lazycoder_cli_logic_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/cli/main.cpp

@@ -2,8 +2,11 @@
 
 #include "core/diff.h"
 #include "core/theme.h"
+#include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include "ui/glass_prompts.h"
+#include "ui/glasscontextmenu.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -36,6 +39,17 @@ struct FileBadge {
   QString label;
   QColor color;
 };
+
+QString glassInk(int alpha)
+{
+  return QStringLiteral("rgba(255,255,255,%1)").arg(alpha);
+}
+
+QString glassAccentCss(int alpha)
+{
+  const QColor a = backdrop::accent();
+  return QStringLiteral("rgba(%1,%2,%3,%4)").arg(a.red()).arg(a.green()).arg(a.blue()).arg(alpha);
+}
 
 FileBadge badgeForPath(const QString &path, const Theme &t)
 {
@@ -204,7 +218,7 @@ public:
     edit_->setFrameShape(QFrame::NoFrame);
     const Theme &t = theme();
     edit_->setStyleSheet(QStringLiteral("background: transparent; color: %1; border: none;")
-                             .arg(t.textPrimary.name()));
+                             .arg(backdrop::active() ? glassInk(235) : t.textPrimary.name()));
     root->addWidget(edit_);
 
     auto *bar = new QHBoxLayout;
@@ -215,9 +229,12 @@ public:
     cancel->setFlat(true);
     cancel->setCursor(Qt::PointingHandCursor);
     cancel->setFont(uiFont(12, QFont::Medium));
+    const QString cancelHover = backdrop::active() ? glassInk(12) : t.bgHover.name(QColor::HexArgb);
     cancel->setStyleSheet(QStringLiteral("QPushButton { color: %1; border: none; padding: 4px 10px; border-radius: 6px; }"
                                          "QPushButton:hover { background: %2; color: %3; }")
-                              .arg(t.textSecondary.name(), t.bgHover.name(QColor::HexArgb), t.textPrimary.name()));
+                              .arg(backdrop::active() ? glassInk(166) : t.textSecondary.name(),
+                                   cancelHover,
+                                   backdrop::active() ? glassInk(235) : t.textPrimary.name()));
     connect(cancel, &QPushButton::clicked, this, [this] { if (onCancel) onCancel(); });
     bar->addWidget(cancel);
     bar->addStretch(1);
@@ -226,10 +243,12 @@ public:
     submit->setCursor(Qt::PointingHandCursor);
     submit->setFont(uiFont(12, QFont::DemiBold));
     submit->setFixedHeight(28);
+    const QColor submitBg = backdrop::active() ? backdrop::accent() : t.info;
+    const QColor submitHover = backdrop::active() ? backdrop::accent().lighter(115) : t.primaryHover;
     submit->setStyleSheet(
         QStringLiteral("QPushButton { background: %1; color: %2; border: none; padding: 0 14px; border-radius: 7px; }"
                        "QPushButton:hover { background: %3; }")
-            .arg(t.info.name(), t.primaryFg.name(), t.primaryHover.name()));
+            .arg(submitBg.name(), t.primaryFg.name(), submitHover.name()));
     connect(submit, &QPushButton::clicked, this, [this] {
       const QString txt = edit_->toPlainText().trimmed();
       if (!txt.isEmpty() && onSubmit) onSubmit(txt);
@@ -249,9 +268,12 @@ protected:
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    p.setPen(QPen(t.borderStrong, 1));
-    p.setBrush(t.bgElevated);
-    p.drawRoundedRect(QRectF(rect()).adjusted(8.5, 4.5, -8.5, -4.5), 10, 10);
+    const QRectF bounds = QRectF(rect()).adjusted(8.5, 4.5, -8.5, -4.5);
+    if (!backdrop::surface(this, p, bounds, 10, backdrop::Level::Card)) {
+      p.setPen(QPen(t.borderStrong, 1));
+      p.setBrush(t.bgElevated);
+      p.drawRoundedRect(bounds, 10, 10);
+    }
   }
 
 private:
@@ -272,7 +294,8 @@ public:
     auto *lineTag = new QLabel(QStringLiteral("L%1").arg(comment.lineNo), this);
     lineTag->setFont(codeFont(10));
     lineTag->setStyleSheet(QStringLiteral("background: %1; color: %2; border-radius: 4px; padding: 1px 6px;")
-                               .arg(t.bgMuted.name(), t.accent.name()));
+                               .arg(backdrop::active() ? glassInk(26) : t.bgMuted.name(),
+                                    t.accent.name()));
     root->addWidget(lineTag, 0, Qt::AlignTop);
 
     auto *body = new QLabel(comment.text, this);
@@ -287,10 +310,16 @@ public:
     sendBtn->setCursor(Qt::PointingHandCursor);
     sendBtn->setFont(uiFont(11, QFont::Medium));
     sendBtn->setFixedHeight(24);
+    const bool glassCard = backdrop::active();
     sendBtn->setStyleSheet(
-        QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 0 8px; }"
-                       "QPushButton:hover { background: %4; }")
-            .arg(t.bgContainer.name(), t.textPrimary.name(), t.borderSecondary.name(), t.bgMuted.name()));
+        glassCard
+            ? QStringLiteral("QPushButton { background: %1; color: %2; border: none; border-radius: 5px; padding: 0 8px; }"
+                             "QPushButton:hover { background: %3; }")
+                  .arg(glassInk(14), glassInk(235), glassInk(22))
+            : QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 0 8px; }"
+                             "QPushButton:hover { background: %4; }")
+                  .arg(t.bgContainer.name(), t.textPrimary.name(),
+                       t.borderSecondary.name(), t.bgMuted.name()));
     connect(sendBtn, &QPushButton::clicked, this, [this] { if (onSend) onSend(); });
     root->addWidget(sendBtn, 0, Qt::AlignTop);
 
@@ -311,9 +340,12 @@ protected:
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    p.setPen(QPen(t.alpha(t.accent, 0.55), 1));
-    p.setBrush(t.alpha(t.accent, 0.08));
-    p.drawRoundedRect(QRectF(rect()).adjusted(8.5, 2.5, -8.5, -2.5), 8, 8);
+    const QRectF bounds = QRectF(rect()).adjusted(8.5, 2.5, -8.5, -2.5);
+    if (!backdrop::surface(this, p, bounds, 8, backdrop::Level::Card)) {
+      p.setPen(QPen(t.alpha(t.accent, 0.55), 1));
+      p.setBrush(t.alpha(t.accent, 0.08));
+      p.drawRoundedRect(bounds, 8, 8);
+    }
   }
 };
 
@@ -330,11 +362,18 @@ public:
     layout->addStretch(1);
 
     const Theme &t = theme();
-    const QString pillCss = QStringLiteral(
-        "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 1px 10px; }"
-        "QPushButton:hover { background: %4; color: %5; border-color: %6; }")
-                                .arg(t.bgElevated.name(), t.textSecondary.name(), t.borderSecondary.name(),
-                                     t.bgMuted.name(), t.textPrimary.name(), t.borderStrong.name());
+    const bool glassPill = backdrop::active();
+    const QString pillCss = glassPill
+        ? QStringLiteral(
+              "QPushButton { background: %1; color: %2; border: none; border-radius: 5px; padding: 1px 10px; }"
+              "QPushButton:hover { background: %3; color: %4; }")
+              .arg(glassInk(14), glassInk(166), glassInk(22), glassInk(235))
+        : QStringLiteral(
+              "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 1px 10px; }"
+              "QPushButton:hover { background: %4; color: %5; border-color: %6; }")
+              .arg(t.bgElevated.name(), t.textSecondary.name(),
+                   t.borderSecondary.name(), t.bgMuted.name(), t.textPrimary.name(),
+                   t.borderStrong.name());
 
     auto *allBtn = new QPushButton(
         QStringLiteral("+%1 more line%2").arg(hiddenCount).arg(hiddenCount == 1 ? QString() : QStringLiteral("s")),
@@ -378,10 +417,12 @@ protected:
   {
     QPainter p(this);
     const Theme &t = theme();
-    p.fillRect(rect(), t.bgSubtle);
-    p.setPen(QPen(t.borderTertiary, 1));
-    p.drawLine(0, 0, width(), 0);
-    p.drawLine(0, height() - 1, width(), height() - 1);
+    if (!backdrop::active()) {
+      p.fillRect(rect(), t.bgSubtle);
+      p.setPen(QPen(t.borderTertiary, 1));
+      p.drawLine(0, 0, width(), 0);
+      p.drawLine(0, height() - 1, width(), height() - 1);
+    }
   }
 };
 
@@ -429,7 +470,7 @@ protected:
     const bool add = info_.type == QLatin1Char('+');
     const bool del = info_.type == QLatin1Char('-');
 
-    QColor bg = t.bgBase;
+    QColor bg = (backdrop::active() && !add && !del) ? QColor(Qt::transparent) : t.bgBase;
     QColor numColor = t.textMuted;
     QColor hlBg = Qt::transparent;
     if (add) {
@@ -501,7 +542,7 @@ public:
     head_->setFixedHeight(34);
     head_->setCursor(Qt::PointingHandCursor);
     head_->setAttribute(Qt::WA_Hover);
-    head_->setAutoFillBackground(true);
+    head_->setAutoFillBackground(!backdrop::active());
     auto *hl = new QHBoxLayout(head_);
     hl->setContentsMargins(12, 0, 12, 0);
     hl->setSpacing(8);
@@ -643,12 +684,16 @@ private:
   void applyHeadTheme()
   {
     const Theme &t = theme();
+    head_->setAutoFillBackground(!backdrop::active());
     QPalette hp = head_->palette();
-    hp.setColor(QPalette::Window, t.bgSubtle);
-    hp.setColor(QPalette::Base, t.bgSubtle);
+    const QColor headBg = backdrop::active() ? QColor(Qt::transparent) : t.bgSubtle;
+    hp.setColor(QPalette::Window, headBg);
+    hp.setColor(QPalette::Base, headBg);
     head_->setPalette(hp);
-    head_->setStyleSheet(QStringLiteral("border-top: 1px solid %1; border-bottom: 1px solid %1;")
-                             .arg(t.borderTertiary.name()));
+    head_->setStyleSheet(backdrop::active()
+                             ? QString()
+                             : QStringLiteral("border-top: 1px solid %1; border-bottom: 1px solid %1;")
+                                   .arg(t.borderTertiary.name()));
     updateChevron();
   }
 
@@ -956,6 +1001,7 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
   sectionsLayout_->setSpacing(0);
   sectionsLayout_->addStretch(1);
   scroll_->setWidget(sectionsHost_);
+  sectionsHost_->setAutoFillBackground(false);
   bodySplitter->addWidget(scroll_);
 
   editsSidebar_ = new QWidget(bodySplitter);
@@ -988,15 +1034,24 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
 void ReviewPanel::updateToolbarTheme()
 {
   const Theme &t = theme();
+  const bool glass = backdrop::active();
+  toolbar_->setAutoFillBackground(!glass);
   QPalette tp;
-  tp.setColor(QPalette::Window, t.bgSubtle);
-  tp.setColor(QPalette::Base, t.bgSubtle);
+  const QColor tbBg = glass ? QColor(Qt::transparent) : t.bgSubtle;
+  tp.setColor(QPalette::Window, tbBg);
+  tp.setColor(QPalette::Base, tbBg);
   toolbar_->setPalette(tp);
-  toolbar_->setStyleSheet(QStringLiteral("QWidget#reviewToolbar { border-bottom: 1px solid %1; }").arg(t.borderTertiary.name()));
+  toolbar_->setStyleSheet(glass
+                              ? QString()
+                              : QStringLiteral("QWidget#reviewToolbar { border-bottom: 1px solid %1; }")
+                                    .arg(t.borderTertiary.name()));
 
   turnPill_->setStyleSheet(
-      QStringLiteral("QWidget#reviewTurnPill { background: %1; border: 1px solid %2; border-radius: 6px; }")
-          .arg(t.bgContainer.name(), t.borderSecondary.name()));
+      glass
+          ? QStringLiteral("QWidget#reviewTurnPill { background: %1; border: none; border-radius: 6px; }")
+                .arg(glassInk(14))
+          : QStringLiteral("QWidget#reviewTurnPill { background: %1; border: 1px solid %2; border-radius: 6px; }")
+                .arg(t.bgContainer.name(), t.borderSecondary.name()));
   QPalette tagP;
   tagP.setColor(QPalette::WindowText, t.textPrimary);
   turnTag_->setPalette(tagP);
@@ -1004,32 +1059,48 @@ void ReviewPanel::updateToolbarTheme()
   txtP.setColor(QPalette::WindowText, t.textTertiary);
   turnText_->setPalette(txtP);
 
+  const QColor commitBg = glass ? backdrop::accent() : t.info;
+  const QColor commitHover = glass ? backdrop::accent().lighter(115) : t.primaryHover;
   commitBtn_->setStyleSheet(
       QStringLiteral("QPushButton { background: %1; color: %2; border: none; padding: 0 11px;"
                      " border-top-left-radius: 6px; border-bottom-left-radius: 6px; }"
                      "QPushButton:hover { background: %3; }")
-          .arg(t.info.name(), t.primaryFg.name(), t.primaryHover.name()));
+          .arg(commitBg.name(), t.primaryFg.name(), commitHover.name()));
   commitDropBtn_->setStyleSheet(
       QStringLiteral("QPushButton { background: %1; color: %2; border: none;"
                      " border-left: 1px solid rgba(0,0,0,0.2); border-top-right-radius: 6px;"
                      " border-bottom-right-radius: 6px; }"
                      "QPushButton:hover { background: %3; }")
-          .arg(t.info.name(), t.primaryFg.name(), t.primaryHover.name()));
+          .arg(commitBg.name(), t.primaryFg.name(), commitHover.name()));
 
+  findBar_->setAutoFillBackground(!glass);
   QPalette fp;
-  fp.setColor(QPalette::Window, t.bgContainer);
+  fp.setColor(QPalette::Window, glass ? QColor(Qt::transparent) : t.bgContainer);
   findBar_->setPalette(fp);
-  findBar_->setStyleSheet(QStringLiteral("border-bottom: 1px solid %1;").arg(t.borderTertiary.name()));
+  findBar_->setStyleSheet(glass
+                              ? QString()
+                              : QStringLiteral("border-bottom: 1px solid %1;").arg(t.borderTertiary.name()));
   findEdit_->setStyleSheet(
-      QStringLiteral("QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 0 6px; }"
-                     "QLineEdit:focus { border-color: %4; }")
-          .arg(t.bgInset.name(), t.textPrimary.name(), t.borderSecondary.name(), t.accent.name()));
-  const QString optCss = QStringLiteral(
-      "QPushButton { background: transparent; color: %1; border: 1px solid transparent; border-radius: 4px; }"
-      "QPushButton:checked { background: %2; color: %3; border-color: %4; }"
-      "QPushButton:hover { background: %5; }")
-                             .arg(t.textTertiary.name(), t.bgActive.name(), t.accent.name(),
-                                  t.borderStrong.name(), t.bgHover.name(QColor::HexArgb));
+      glass
+          ? QStringLiteral("QLineEdit { background: %1; color: %2; border: none; border-radius: 5px; padding: 0 6px; }"
+                           "QLineEdit:focus { border: 1px solid %3; }")
+                .arg(glassInk(18), glassInk(235), t.accent.name())
+          : QStringLiteral("QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 0 6px; }"
+                           "QLineEdit:focus { border-color: %4; }")
+                .arg(t.bgInset.name(), t.textPrimary.name(),
+                     t.borderSecondary.name(), t.accent.name()));
+  const QString optCss = glass
+      ? QStringLiteral(
+            "QPushButton { background: transparent; color: %1; border: none; border-radius: 4px; }"
+            "QPushButton:checked { background: %2; color: %3; }"
+            "QPushButton:hover { background: %4; }")
+            .arg(glassInk(166), glassInk(22), t.accent.name(), glassInk(12))
+      : QStringLiteral(
+            "QPushButton { background: transparent; color: %1; border: 1px solid transparent; border-radius: 4px; }"
+            "QPushButton:checked { background: %2; color: %3; border-color: %4; }"
+            "QPushButton:hover { background: %5; }")
+            .arg(t.textTertiary.name(), t.bgActive.name(), t.accent.name(),
+                 t.borderStrong.name(), t.bgHover.name(QColor::HexArgb));
   caseBtn_->setStyleSheet(optCss);
   wordBtn_->setStyleSheet(optCss);
   regexBtn_->setStyleSheet(optCss);
@@ -1037,16 +1108,23 @@ void ReviewPanel::updateToolbarTheme()
   fc.setColor(QPalette::WindowText, t.textMuted);
   findCount_->setPalette(fc);
 
+  editsSidebar_->setAutoFillBackground(!glass);
   QPalette sp;
-  sp.setColor(QPalette::Window, t.bgSubtle);
+  sp.setColor(QPalette::Window, glass ? QColor(Qt::transparent) : t.bgSubtle);
   editsSidebar_->setPalette(sp);
-  editsSidebar_->setStyleSheet(QStringLiteral("border-left: 1px solid %1;").arg(t.borderTertiary.name()));
+  editsSidebar_->setStyleSheet(glass
+                                   ? QString()
+                                   : QStringLiteral("border-left: 1px solid %1;").arg(t.borderTertiary.name()));
 
   QPalette scrP = scroll_->palette();
-  scrP.setColor(QPalette::Window, t.bgBase);
-  scrP.setColor(QPalette::Base, t.bgBase);
+  const QColor scrBg = glass ? QColor(Qt::transparent) : t.bgBase;
+  scrP.setColor(QPalette::Window, scrBg);
+  scrP.setColor(QPalette::Base, scrBg);
   scroll_->setPalette(scrP);
-  sectionsHost_->setStyleSheet(QStringLiteral("background: %1;").arg(t.bgBase.name()));
+  scroll_->viewport()->setAutoFillBackground(!glass);
+  sectionsHost_->setAutoFillBackground(!glass);
+  sectionsHost_->setStyleSheet(QStringLiteral("background: %1;")
+                                   .arg(glass ? QStringLiteral("transparent") : t.bgBase.name()));
 }
 
 void ReviewPanel::setWorkspace(const QString &root)
@@ -1163,7 +1241,7 @@ void ReviewPanel::rebuildSidebar()
     row->setToolTip(ch.path);
     row->setStyleSheet(QStringLiteral("QPushButton { border: none; border-radius: 5px; background: transparent; }"
                                       "QPushButton:hover { background: %1; }")
-                           .arg(t.bgHover.name(QColor::HexArgb)));
+                           .arg(backdrop::active() ? glassInk(26) : t.bgHover.name(QColor::HexArgb)));
     connect(row, &QPushButton::clicked, this, [this, p = ch.path] { focusFile(p); });
     editsLayout_->insertWidget(editsLayout_->count() - 1, row);
   }
@@ -1271,13 +1349,16 @@ void ReviewPanel::jumpSearch(int delta)
 
 void ReviewPanel::showCommitMenu()
 {
-  QMenu menu(this);
-  QAction *amend = menu.addAction(QStringLiteral("Amend"));
-  QAction *push = menu.addAction(QStringLiteral("Push"));
   const QPoint pos = commitGroup_->mapToGlobal(QPoint(0, commitGroup_->height() + 4));
-  QAction *chosen = menu.exec(pos);
-  if (chosen == amend) runCommit(true);
-  else if (chosen == push) runPush();
+  QVector<GlassMenuItem> items;
+  GlassMenuItem amendItem;
+  amendItem.label = QStringLiteral("Amend");
+  amendItem.onSelect = [this] { runCommit(true); };
+  GlassMenuItem pushItem;
+  pushItem.label = QStringLiteral("Push");
+  pushItem.onSelect = [this] { runPush(); };
+  items << amendItem << pushItem;
+  showGlassMenu(this, items, pos, QStringLiteral("Commit"));
 }
 
 void ReviewPanel::runCommit(bool amend)
@@ -1287,9 +1368,9 @@ void ReviewPanel::runCommit(bool amend)
     return;
   }
   bool ok = false;
-  const QString msg = QInputDialog::getText(
+  const QString msg = glassGetText(
       this, amend ? QStringLiteral("Amend Commit") : QStringLiteral("Commit Changes"),
-      QStringLiteral("Commit message"), QLineEdit::Normal, QString(), &ok);
+      QStringLiteral("Commit message"), QString(), &ok);
   if (!ok || msg.trimmed().isEmpty()) return;
 
   int code = 0;
@@ -1316,16 +1397,19 @@ void ReviewPanel::runPush()
 
 void ReviewPanel::showMoreMenu()
 {
-  QMenu menu(this);
-  QAction *expandAll = menu.addAction(QStringLiteral("Expand all files"));
-  QAction *collapseAll = menu.addAction(QStringLiteral("Collapse all files"));
-  menu.addSeparator();
-  QAction *copyDiff = menu.addAction(QStringLiteral("Copy unified diff"));
   const QPoint pos = moreBtn_->mapToGlobal(QPoint(0, moreBtn_->height() + 4));
-  QAction *chosen = menu.exec(pos);
-  if (chosen == expandAll) setAllCollapsed(false);
-  else if (chosen == collapseAll) setAllCollapsed(true);
-  else if (chosen == copyDiff) copyAllDiff();
+  QVector<GlassMenuItem> items;
+  GlassMenuItem expandItem;
+  expandItem.label = QStringLiteral("Expand all files");
+  expandItem.onSelect = [this] { setAllCollapsed(false); };
+  GlassMenuItem collapseItem;
+  collapseItem.label = QStringLiteral("Collapse all files");
+  collapseItem.onSelect = [this] { setAllCollapsed(true); };
+  GlassMenuItem copyItem;
+  copyItem.label = QStringLiteral("Copy unified diff");
+  copyItem.onSelect = [this] { copyAllDiff(); };
+  items << expandItem << collapseItem << GlassMenuItem::separator() << copyItem;
+  showGlassMenu(this, items, pos, QStringLiteral("Review actions"));
 }
 
 void ReviewPanel::setAllCollapsed(bool collapsed)

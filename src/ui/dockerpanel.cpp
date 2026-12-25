@@ -1,7 +1,10 @@
 #include "ui/dockerpanel.h"
 
 #include "ui/icons.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/widgets.h"
+#include "ui/glass_prompts.h"
 
 #include <QAbstractButton>
 #include <QHBoxLayout>
@@ -53,9 +56,18 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(underMouse() ? t.alpha(t.accent, 0.45) : t.borderTertiary, 1));
-    painter.setBrush(underMouse() ? t.bgHover : t.bgSubtle);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+      if (underMouse()) {
+        painter.setPen(QPen(t.alpha(t.accent, 0.45), 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(bounds, 8, 8);
+      }
+    } else {
+      painter.setPen(QPen(underMouse() ? t.alpha(t.accent, 0.45) : t.borderTertiary, 1));
+      painter.setBrush(underMouse() ? t.bgHover : t.bgSubtle);
+      painter.drawRoundedRect(bounds, 8, 8);
+    }
   }
 };
 
@@ -84,8 +96,10 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.drawLine(0, 0, width(), 0);
+    if (!backdrop::active()) {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.drawLine(0, 0, width(), 0);
+    }
     const bool hot = dragging_ || underMouse();
     painter.setPen(Qt::NoPen);
     painter.setBrush(hot ? t.alpha(t.accent, 0.85) : t.alpha(t.borderStrong, 0.4));
@@ -142,9 +156,11 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card);
     painter.setPen(QPen(t.alpha(t.accent, 0.4), 1));
     painter.setBrush(t.alpha(t.accent, underMouse() ? 0.16 : 0.10));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    painter.drawRoundedRect(bounds, 8, 8);
   }
 };
 
@@ -164,9 +180,12 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme().alpha(color_, 0.45), 1));
-    painter.setBrush(theme().alpha(color_, 0.15));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 9, backdrop::Level::Control)) {
+      painter.setPen(QPen(theme().alpha(color_, 0.45), 1));
+      painter.setBrush(theme().alpha(color_, 0.15));
+      painter.drawRoundedRect(bounds, 9, 9);
+    }
     painter.setFont(uiFont(10, QFont::DemiBold));
     painter.setPen(color_);
     painter.drawText(rect(), Qt::AlignCenter, text_);
@@ -316,10 +335,10 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
   tree_->setUniformRowHeights(true);
   {
     QPalette palette = tree_->palette();
-    palette.setColor(QPalette::Base, theme().bgSubtle);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle);
     palette.setColor(QPalette::Text, theme().textSecondary);
     palette.setColor(QPalette::WindowText, theme().textSecondary);
-    palette.setColor(QPalette::Highlight, theme().bgActive);
+    palette.setColor(QPalette::Highlight, backdrop::active() ? QColor(Qt::transparent) : theme().bgActive);
     palette.setColor(QPalette::HighlightedText, theme().textPrimary);
     tree_->setPalette(palette);
     tree_->setFont(uiFont(12));
@@ -341,8 +360,9 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
   // Tab stylesheet applied by applyStyles() (see above).
   {
     QPalette palette = tabs_->palette();
-    palette.setColor(QPalette::Window, theme().bgContainer);
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    const QColor tabBg = backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer;
+    palette.setColor(QPalette::Window, tabBg);
+    palette.setColor(QPalette::Base, tabBg);
     palette.setColor(QPalette::WindowText, theme().textSecondary);
     tabs_->setPalette(palette);
     tabs_->setFont(uiFont(12));
@@ -350,6 +370,7 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
 
   // Dashboard tab: rebuilt scroll content.
   auto *dashScroll = new QScrollArea(tabs_);
+  dashScroll->setObjectName(QStringLiteral("dockerDashScroll"));
   dashScroll->setWidgetResizable(true);
   dashScroll->setFrameShape(QFrame::NoFrame);
   dashScroll->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
@@ -361,6 +382,7 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
   dashLayout_->addWidget(dashTitle_);
   dashLayout_->addStretch(1);
   dashScroll->setWidget(dashHost_);
+  dashHost_->setAutoFillBackground(false);
   tabs_->addTab(dashScroll, QStringLiteral("Dashboard"));
 
   // Console tab.
@@ -393,7 +415,7 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
   console_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   {
     QPalette palette = console_->palette();
-    palette.setColor(QPalette::Base, theme().codeBg);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().codeBg);
     palette.setColor(QPalette::Text, theme().textSecondary);
     console_->setPalette(palette);
   }
@@ -444,23 +466,47 @@ DockerPanel::DockerPanel(QWidget *parent) : QWidget(parent)
 
 void DockerPanel::applyStyles()
 {
+  const bool glass = backdrop::active();
+  const QColor ac = backdrop::accent();
+  const QString selectedBg = glass
+      ? QStringLiteral("rgba(%1,%2,%3,56)").arg(ac.red()).arg(ac.green()).arg(ac.blue())
+      : theme().bgActive.name();
   if (tree_) {
     tree_->setStyleSheet(
-        QStringLiteral("QTreeWidget { border: none; outline: none; }"
+        QStringLiteral("QTreeWidget { border: none; outline: none; background: transparent; }"
                        "QTreeWidget::item { padding: 2px 4px; border-radius: 6px; }"
                        "QTreeWidget::item:selected { background: %1; }"
                        "QTreeWidget::branch { background: transparent; }")
-            .arg(theme().bgActive.name()));
+            .arg(selectedBg));
+  }
+  if (auto *dashScroll = findChild<QScrollArea *>(QStringLiteral("dockerDashScroll"))) {
+    QPalette sp = dashScroll->palette();
+    const QColor scrollBg = glass ? QColor(Qt::transparent) : theme().bgContainer;
+    sp.setColor(QPalette::Window, scrollBg);
+    sp.setColor(QPalette::Base, scrollBg);
+    dashScroll->setPalette(sp);
+    dashScroll->viewport()->setPalette(sp);
+    dashScroll->viewport()->setAutoFillBackground(!glass);
+    if (dashHost_) dashHost_->setAutoFillBackground(false);
   }
   if (tabs_) {
     tabs_->setStyleSheet(
-        QStringLiteral("QTabWidget::pane { border: none; border-top: 1px solid %1; }"
-                       "QTabBar::tab { background: transparent; color: %2; padding: 5px 12px; }"
-                       "QTabBar::tab:selected { color: %3; background: %4; border-radius: 6px 6px 0 0;"
-                       " font-weight: 600; }"
-                       "QTabBar::tab:hover { color: %3; }")
-            .arg(theme().borderTertiary.name(), theme().textMuted.name(),
-                 theme().textPrimary.name(), theme().bgActive.name()));
+        glass
+            ? QStringLiteral("QTabWidget::pane { border: none; }"
+                             "QTabWidget { background: transparent; }"
+                             "QTabBar::tab { background: transparent; color: rgba(255,255,255,166); padding: 5px 12px; }"
+                             "QTabBar::tab:selected { color: rgba(255,255,255,235); background: %1; border-radius: 6px 6px 0 0;"
+                             " font-weight: 600; }"
+                             "QTabBar::tab:hover { color: rgba(255,255,255,235); }")
+                  .arg(selectedBg)
+            : QStringLiteral("QTabWidget::pane { border: none; border-top: 1px solid %1; }"
+                             "QTabWidget { background: transparent; }"
+                             "QTabBar::tab { background: transparent; color: %2; padding: 5px 12px; }"
+                             "QTabBar::tab:selected { color: %3; background: %4; border-radius: 6px 6px 0 0;"
+                             " font-weight: 600; }"
+                             "QTabBar::tab:hover { color: %3; }")
+                  .arg(theme().borderTertiary.name(), theme().textMuted.name(),
+                       theme().textPrimary.name(), selectedBg));
   }
 }
 
@@ -810,10 +856,11 @@ QWidget *DockerPanel::makeContainerCard(const DockerContainer &container)
         return;
       }
       if (actionName == QStringLiteral("remove")) {
-        const auto answer = QMessageBox::question(this, QStringLiteral("Remove container"),
-                                                  QStringLiteral("Remove container %1? Its volumes are kept.")
-                                                      .arg(containerName));
-        if (answer != QMessageBox::Yes) return;
+        const bool confirmed = glassConfirm(this, QStringLiteral("Remove container"),
+                                            QStringLiteral("Remove container %1? Its volumes are kept.")
+                                                .arg(containerName),
+                                            QStringLiteral("Remove"), true);
+        if (!confirmed) return;
       }
       doContainerAction(containerId, actionName);
     });
@@ -1088,12 +1135,14 @@ void DockerPanel::paintEvent(QPaintEvent *)
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
-  painter.fillRect(rect(), t.bgContainer);
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.drawLine(0, 0, width(), 0);
-  if (head_) {
-    const int y = head_->geometry().bottom() + 1;
-    painter.drawLine(0, y, width(), y);
+  if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel)) {
+    painter.fillRect(rect(), t.bgContainer);
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.drawLine(0, 0, width(), 0);
+    if (head_) {
+      const int y = head_->geometry().bottom() + 1;
+      painter.drawLine(0, y, width(), y);
+    }
   }
   // The resize grip itself is painted by TopResizeHandle.
 }
