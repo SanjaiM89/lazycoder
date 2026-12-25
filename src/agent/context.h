@@ -51,6 +51,10 @@ QString redactSecrets(const QString &text);
 // Pass the model's context window so impossible cumulative counters can be
 // rejected instead of driving auto-compaction on every turn.
 int estimateContextTokens(const QVector<Message> &messages, int contextLimit = 0);
+// Same estimate over messages[0..count) without copying or scanning the tail;
+// the live composer caches it for the finished prefix.
+int estimateContextTokensUpTo(const QVector<Message> &messages, int count,
+                              int contextLimit = 0);
 
 // Prompt part of a stored usage object (input + cache, minus the cached
 // subset when the provider folds it into prompt_tokens).
@@ -72,6 +76,10 @@ QStringList importantFacts(const QVector<Message> &messages, int limit = 40, int
 // truncated per tool like Kilo's serialize), so decisions made through
 // tools survive compaction instead of vanishing from the summary.
 QString compactionTranscript(const QVector<Message> &older);
+// Complete, secret-redacted transcript of one message (no per-field or
+// 60k truncation): chunked summarization uses this so every message, tool
+// call and tool output is processed.
+QString compactionMessageTranscript(const Message &message);
 // Compact parent-task snapshot for a /btw side session: recent prose,
 // reasoning, tool calls and results (secret-redacted), plus the live partial
 // answer when the parent turn is still streaming. Tail-first: the most recent

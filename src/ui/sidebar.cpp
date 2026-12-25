@@ -3,11 +3,15 @@
 #include "platform/workspace.h"
 #include "ui/filepreview.h"
 #include "ui/icons.h"
+#include "ui/motion.h"
 #include "ui/widgets.h"
 
 #include <QContextMenuEvent>
 #include <QDateTime>
 #include <QLineEdit>
+#include <QGraphicsOpacityEffect>
+#include <QPointer>
+#include <QPropertyAnimation>
 #include <QKeyEvent>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -508,7 +512,11 @@ class TaskRow : public QAbstractButton {
   Q_OBJECT
 public:
   explicit TaskRow(const TaskSummary &task, QWidget *parent = nullptr)
-      : QAbstractButton(parent), task_(task)
+      : QAbstractButton(parent), task_(task),
+        hoverTransition_([this](qreal value) {
+          hoverT_ = value;
+          update();
+        })
   {
     setFixedHeight(29);
     setFocusPolicy(Qt::StrongFocus);
@@ -594,12 +602,14 @@ protected:
   void hideEvent(QHideEvent *event) override
   {
     if (timer_) timer_->stop();
+    hoverTransition_.snap(0.0);
     QAbstractButton::hideEvent(event);
   }
 
   void enterEvent(QEnterEvent *event) override
   {
     hover_ = true;
+    hoverTransition_.setTarget(1.0, this);
     updateHeight();
     update();
     QAbstractButton::enterEvent(event);
@@ -608,6 +618,7 @@ protected:
   void leaveEvent(QEvent *event) override
   {
     hover_ = false;
+    hoverTransition_.snap(0.0);
     updateHeight();
     update();
     QAbstractButton::leaveEvent(event);
@@ -650,9 +661,11 @@ protected:
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.violet);
       painter.drawRoundedRect(QRectF(pillRect.left() + 1.5, pillRect.center().y() - 6.0, 2.2, 12.0), 1.1, 1.1);
-    } else if (underMouse() || hover_) {
+    } else if (hoverT_ > 0.001) {
+      QColor wash = t.bgHover;
+      wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
+      painter.setBrush(wash);
       painter.drawRoundedRect(pillRect, 6.5, 6.5);
     }
     const int indent = depth_ * 16;
@@ -877,6 +890,8 @@ private:
   TaskSummary task_;
   bool active_ = false;
   bool hover_ = false;
+  qreal hoverT_ = 0.0;
+  motion::HoverTransition hoverTransition_;
   int depth_ = 0;
   QVector<bool> ancestors_;
   bool hasNextSibling_ = false;
@@ -922,7 +937,11 @@ public:
   GroupHead(const QString &root, const QString &groupKey, const QString &name, int count,
             bool collapsed, bool current, bool pinned, TaskStatus status,
             QWidget *parent = nullptr)
-       : QWidget(parent), root_(root), groupKey_(groupKey)
+       : QWidget(parent), root_(root), groupKey_(groupKey),
+         hoverTransition_([this](qreal value) {
+           hoverT_ = value;
+           update();
+         })
   {
     setFixedHeight(30);
     setCursor(Qt::PointingHandCursor);
@@ -1006,26 +1025,35 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    if (!underMouse()) return;
+    if (hoverT_ <= 0.001) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    QColor wash = t.bgHover;
+    wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
     p.setPen(Qt::NoPen);
-    p.setBrush(t.bgHover);
+    p.setBrush(wash);
     p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7.0, 7.0);
   }
 
   void enterEvent(QEnterEvent *) override
   {
+    hoverTransition_.setTarget(1.0, this);
     if (plusButton_) plusButton_->show();
     if (moreButton_) moreButton_->show();
     update();
   }
   void leaveEvent(QEvent *) override
   {
+    hoverTransition_.snap(0.0);
     if (plusButton_) plusButton_->hide();
     if (moreButton_) moreButton_->hide();
     update();
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    hoverTransition_.snap(0.0);
+    QWidget::hideEvent(event);
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -1071,6 +1099,8 @@ private:
   FolderPlusButton *plusButton_ = nullptr;
   FolderPlusButton *moreButton_ = nullptr;
   QString root_;
+  qreal hoverT_ = 0.0;
+  motion::HoverTransition hoverTransition_;
   QPoint dragStart_;
   bool dragging_ = false;
   bool dragged_ = false;
@@ -1912,7 +1942,10 @@ void Sidebar::rebuildTasks()
   // Reuse row widgets by session id across rebuilds so title/running/pinned
   // and order updates mutate existing rows instead of recreating every row.
   QHash<QString, TaskRow *> reusedRows;
+  QHash<QString, QPoint> oldCenters;
+  const bool hadRowsBefore = !findChildren<TaskRow *>().isEmpty();
   for (TaskRow *row : findChildren<TaskRow *>()) {
+    if (row->isVisible()) oldCenters.insert(row->task().id, row->mapToGlobal(row->rect().center()));
     reusedRows.insert(row->task().id, row);
     row->hide();
     row->setParent(nullptr);
@@ -2060,6 +2093,7 @@ void Sidebar::rebuildTasks()
       cardLayout->addWidget(chatsHost);
     }
     taskLayout->addWidget(card);
+    card->show();
   }
 
   for (TaskRow *row : reusedRows) row->deleteLater();
@@ -2068,6 +2102,53 @@ void Sidebar::rebuildTasks()
   if (tasksNoResults_) {
     const bool searching = !taskQuery().isEmpty();
     tasksNoResults_->setVisible(searching && !tasks_.isEmpty() && !model.hasVisibleTasks);
+  }
+
+  // Sidebar insert/move motion (180 ms). Skipped for hidden sidebars (initial
+  // history load), disabled animations, and non-visible rows.
+  if (hadRowsBefore && isVisible() && !tasks_.isEmpty() && lazycoder::uiAnimationsEnabled()) {
+    QVector<QPointer<TaskRow>> animRows;
+    for (TaskRow *row : findChildren<TaskRow *>()) {
+      if (row->isVisible()) animRows.append(row);
+    }
+    QTimer::singleShot(0, this, [animRows, oldCenters]() {
+      if (!lazycoder::uiAnimationsEnabled()) return;
+      for (const QPointer<TaskRow> &ptr : animRows) {
+        TaskRow *row = ptr.data();
+        if (!row || !row->isVisible()) continue;
+        const QString id = row->task().id;
+        if (!oldCenters.contains(id)) {
+          motion::animateRowIn(row, motion::SidebarMoveMs, motion::RowRisePx);
+          continue;
+        }
+        QWidget *parent = row->parentWidget();
+        if (!parent) continue;
+        const QPoint targetCenter = row->geometry().center();
+        const QPoint oldInParent = parent->mapFromGlobal(oldCenters.value(id));
+        if ((oldInParent - targetCenter).manhattanLength() <= 4) continue;
+        const QRect target = row->geometry();
+        const QPoint delta = oldInParent - targetCenter;
+        row->setGeometry(target.translated(delta));
+        auto *slide = new QPropertyAnimation(row, "geometry", row);
+        slide->setDuration(motion::SidebarMoveMs);
+        slide->setStartValue(target.translated(delta));
+        slide->setEndValue(target);
+        slide->setEasingCurve(QEasingCurve::OutCubic);
+        slide->start(QAbstractAnimation::DeleteWhenStopped);
+        auto *effect = new QGraphicsOpacityEffect(row);
+        effect->setOpacity(0.45);
+        row->setGraphicsEffect(effect);
+        auto *fade = new QPropertyAnimation(effect, "opacity", row);
+        fade->setDuration(motion::SidebarMoveMs);
+        fade->setStartValue(0.45);
+        fade->setEndValue(1.0);
+        fade->setEasingCurve(QEasingCurve::OutCubic);
+        QObject::connect(fade, &QPropertyAnimation::finished, row, [row] {
+          if (row) row->setGraphicsEffect(nullptr);
+        });
+        fade->start(QAbstractAnimation::DeleteWhenStopped);
+      }
+    });
   }
 }
 

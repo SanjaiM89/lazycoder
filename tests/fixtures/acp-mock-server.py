@@ -24,6 +24,10 @@ def read_line():
 def main():
     import os
     workspace = os.environ.get("MOCK_ACP_WORKSPACE") or "/tmp"
+    record_env = os.environ.get("MOCK_ACP_RECORD_ENV")
+    if record_env:
+        with open(record_env, "w") as handle:
+            handle.write(os.environ.get("OPENCODE_CONFIG_CONTENT", ""))
     next_id = 100
 
     def client_request(method, params):
@@ -46,6 +50,12 @@ def main():
                 "protocolVersion": 1,
                 "agentInfo": {"name": "mock-acp", "version": "1.0"},
             }})
+        elif method == "session/load":
+            if os.environ.get("MOCK_ACP_LOAD_FAIL"):
+                send({"jsonrpc": "2.0", "id": mid,
+                      "error": {"code": -32000, "message": "session not found"}})
+            else:
+                send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif method == "session/new":
             send({"jsonrpc": "2.0", "id": mid, "result": {
                 "sessionId": "sess-1",
@@ -55,6 +65,19 @@ def main():
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif method == "session/prompt":
             sid = msg["params"]["sessionId"]
+
+            def notify(update):
+                send({"jsonrpc": "2.0", "method": "session/update",
+                      "params": {"sessionId": sid, "update": update}})
+
+            prompt_items = msg["params"].get("prompt") or []
+            prompt_text = "".join(item.get("text", "") for item in prompt_items
+                                  if isinstance(item, dict))
+            if prompt_text.strip() == "/compact":
+                notify({"sessionUpdate": "session_info_update",
+                        "_meta": {"opencode/compaction": {"status": "completed", "summary": "condensed"}}})
+                send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+                continue
             if os.environ.get("MOCK_ACP_BG_TERMINAL"):
                 # Leave a terminal running after the prompt settles (background
                 # bash parity): the host must keep it alive after the turn.
@@ -72,9 +95,15 @@ def main():
                 "content": "written by mock\n",
             })
             # permission round-trip
+            tool_call = {"toolCallId": "call_write", "title": "Write file", "kind": "edit"}
+            if os.environ.get("MOCK_ACP_PERMISSION_DIFF"):
+                tool_call["rawInput"] = {"filePath": workspace + "/written.txt",
+                                         "content": "written by mock\n"}
+                tool_call["content"] = [{"type": "diff", "path": workspace + "/written.txt",
+                                         "oldText": "", "newText": "written by mock\n"}]
             perm = client_request("session/request_permission", {
                 "sessionId": sid,
-                "toolCall": {"toolCallId": "call_write", "title": "Write file", "kind": "edit"},
+                "toolCall": tool_call,
                 "options": [
                     {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"},
                     {"optionId": "allow-once", "kind": "allow_once", "name": "Allow once"},
@@ -82,6 +111,13 @@ def main():
             })
             assert perm.get("outcome", {}).get("outcome") == "selected", perm
             assert perm.get("outcome", {}).get("optionId") == "allow-once", perm
+            if os.environ.get("MOCK_ACP_PERMISSION_DIFF"):
+                # OpenCode's write tool finishes with text only; the diff was
+                # only present on the permission ask.
+                notify({"sessionUpdate": "tool_call_update", "toolCallId": "call_write",
+                        "title": "Write file", "kind": "edit", "status": "completed",
+                        "content": [{"type": "content",
+                                     "content": {"type": "text", "text": "Wrote file"}}]})
             # terminal round-trip
             term = client_request("terminal/create", {
                 "command": "echo",
@@ -94,10 +130,6 @@ def main():
             out = client_request("terminal/output", {"terminalId": terminal_id})
             assert "from-terminal" in out.get("output", ""), out
             client_request("terminal/release", {"terminalId": terminal_id})
-
-            def notify(update):
-                send({"jsonrpc": "2.0", "method": "session/update",
-                      "params": {"sessionId": sid, "update": update}})
 
             notify({"sessionUpdate": "agent_thought_chunk",
                     "content": {"type": "text", "text": "thinking aloud "}})

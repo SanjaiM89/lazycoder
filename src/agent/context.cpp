@@ -154,12 +154,14 @@ int contextPromptTokens(const QVector<Message> &messages, int contextLimit)
   return 0;
 }
 
-int estimateContextTokens(const QVector<Message> &messages, int contextLimit)
+int estimateContextTokensUpTo(const QVector<Message> &messages, int count, int contextLimit)
 {
+  const int limit = qBound(0, count, int(messages.size()));
   // Character estimate over everything the request carries: the fallback,
   // and the sanity floor for provider counters (see below).
   qint64 chars = 0;
-  for (const Message &message : messages) {
+  for (int i = 0; i < limit; ++i) {
+    const Message &message = messages.at(i);
     chars += message.content.size();
     for (const ToolCall &call : message.toolCalls) {
       chars += call.output.size();
@@ -174,8 +176,8 @@ int estimateContextTokens(const QVector<Message> &messages, int contextLimit)
   // than any real prompt. A prompt can never exceed the model window: when it
   // does, the counter is bogus and the character estimate is the better
   // number (trusting it made auto-compaction fire on every single turn).
-  for (int i = messages.size() - 1; i >= 0; --i) {
-    const Message &message = messages[i];
+  for (int i = limit - 1; i >= 0; --i) {
+    const Message &message = messages.at(i);
     // An engine-recorded per-request prompt is exact - prefer it.
     const qint64 exact = qint64(message.extra.value(QStringLiteral("contextTokens")).toDouble());
     if (exact > 0) return int(qBound<qint64>(0, exact, qint64(INT_MAX)));
@@ -188,6 +190,11 @@ int estimateContextTokens(const QVector<Message> &messages, int contextLimit)
     return int(qBound<qint64>(0, estimate, qint64(INT_MAX)));
   }
   return int(qMin<qint64>(charTokens, INT_MAX));
+}
+
+int estimateContextTokens(const QVector<Message> &messages, int contextLimit)
+{
+  return estimateContextTokensUpTo(messages, int(messages.size()), contextLimit);
 }
 
 int autoCompactThresholdTokens(int contextLimit)
@@ -299,6 +306,33 @@ QString compactionTranscript(const QVector<Message> &older)
     }
   }
   return parts.join(QStringLiteral("\n\n")).left(60000);
+}
+
+QString compactionMessageTranscript(const Message &message)
+{
+  const auto full = [](const QString &text) {
+    return redactSecrets(text).trimmed();
+  };
+  QStringList parts;
+  if (message.isUser()) {
+    if (!message.content.isEmpty()) parts.append(QStringLiteral("User: ") + full(message.content));
+  } else if (!message.isAssistant()) {
+    if (!message.content.isEmpty()) parts.append(QStringLiteral("Tool: ") + full(message.content));
+  } else {
+    if (!message.content.isEmpty()) parts.append(QStringLiteral("Assistant: ") + full(message.content));
+    if (!message.reasoning.isEmpty())
+      parts.append(QStringLiteral("Assistant reasoning: ") + full(message.reasoning));
+    for (const ToolCall &call : message.toolCalls) {
+      const QString args =
+          QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact));
+      parts.append(QStringLiteral("Assistant tool call: %1(%2)").arg(call.name, redactSecrets(args)));
+      const QString output = call.output.isEmpty() ? QStringLiteral("(no output)") : full(call.output);
+      parts.append((call.status == QStringLiteral("failed") ? QStringLiteral("Tool error: ")
+                                                            : QStringLiteral("Tool result: "))
+                   + output);
+    }
+  }
+  return parts.join(QStringLiteral("\n\n"));
 }
 
 QString btwContextSnapshot(const QVector<Message> &messages, const QString &liveTail, int maxMessages,

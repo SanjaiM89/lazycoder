@@ -256,8 +256,7 @@ private slots:
     toolPart.kind = ThinkingPart::Tool;
     toolPart.toolId = tool.id;
     panel.setSteps({reasoning, toolPart}, {tool});
-    QTest::qWait(30);
-    QVERIFY(!body->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(!body->isVisible(), 400);
     QCOMPARE(row->property("rowTitle").toString(), QStringLiteral("Thought"));
   }
 

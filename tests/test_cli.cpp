@@ -468,12 +468,10 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY2(app.init(&error), qPrintable(error));
-    // Fresh profile: defaults to the LangChain engine (OpenAI-compatible),
-    // with the LazyCoder endpoint configured.
-    QCOMPARE(app.settings().agentEngine, QStringLiteral("langchain"));
-    QCOMPARE(app.settings().langchainProvider, QStringLiteral("openai-compatible"));
-    QCOMPARE(app.settings().langchainModel, QStringLiteral("gpt-4o-mini"));
-    QCOMPARE(app.effectiveModelDisplay(), QStringLiteral("gpt-4o-mini"));
+    // Fresh profile: defaults to OpenCode (ACP) with a free model.
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("opencode"));
+    QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/deepseek-v4.1-flash-free"));
+    QVERIFY(!app.effectiveModelDisplay().isEmpty());
     QCOMPARE(app.settings().baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
   }
 
@@ -641,8 +639,8 @@ private slots:
     QCOMPARE(app.settings().claudeModel, QStringLiteral("claude-opus-4-5"));
 
     app.selectProviderModel(QStringLiteral("local"), QStringLiteral("my-model"));
-    QCOMPARE(app.settings().agentEngine, QStringLiteral("langchain"));
-    QCOMPARE(app.settings().langchainModel, QStringLiteral("my-model"));
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
+    QCOMPARE(app.settings().model, QStringLiteral("my-model"));
     QCOMPARE(app.settings().model, QStringLiteral("my-model"));
     QVERIFY(app.settings().recentModels.contains(QStringLiteral("my-model")));
 
