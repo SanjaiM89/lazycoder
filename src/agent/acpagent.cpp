@@ -227,6 +227,7 @@ void AcpAgent::start(const Config &config)
   failAllPending(QStringLiteral("The agent session restarted."));
   nextId_ = 1;
   tools_.clear();
+  permissionDiffs_.clear();
   textState_.clear();
   think_ = ThinkTagSplitter();
   acpSessionId_.clear();
@@ -243,7 +244,7 @@ void AcpAgent::start(const Config &config)
                                                     {QStringLiteral("writeTextFile"), true}}},
                                        {QStringLiteral("terminal"), true}}},
                           {QStringLiteral("clientInfo"),
-                           QJsonObject{{QStringLiteral("name"), QStringLiteral("LazyCoder")},
+                           QJsonObject{{QStringLiteral("name"), QStringLiteral("LazyCode")},
                                        {QStringLiteral("version"), QStringLiteral("0.6.2")}}}},
               45000,
               [this](const QJsonObject &, const QString &error) {
@@ -332,12 +333,19 @@ void AcpAgent::start(const Config &config)
                               [this, openSession](const QJsonObject &, const QString &error) {
                                 textState_.clear();
                                 tools_.clear();
+                                permissionDiffs_.clear();
                                 accepting_ = true;
                                 if (aborted_) {
                                   failTurn(QStringLiteral("Generation stopped"), true);
                                   return;
                                 }
                                 if (!error.isEmpty()) {
+                                  if (config_.requireExistingSession) {
+                                    failUnavailable(config_.label
+                                                    + QStringLiteral(" could not load its ACP session: ")
+                                                    + error);
+                                    return;
+                                  }
                                   openSession(true);
                                   return;
                                 }
@@ -637,6 +645,19 @@ void AcpAgent::handleRequest(qint64 id, const QString &method, const QJsonObject
       writeTextFileHandler(params);
       respond(id, QJsonObject());
     } else if (method == QStringLiteral("session/request_permission")) {
+      // Remember the diff attached to the ask: OpenCode's write tool only
+      // reports text on completion, so undo/change tracking needs it here.
+      const QJsonObject toolCall = params.value(QStringLiteral("toolCall")).toObject();
+      QString toolId = toolCall.value(QStringLiteral("toolCallId")).toString();
+      if (toolId.isEmpty()) toolId = toolCall.value(QStringLiteral("id")).toString();
+      if (!toolId.isEmpty()) {
+        const QString name = canonicalToolName(toolCall);
+        const QJsonObject diff = extractToolDiffFor(
+            name, toolCall.value(QStringLiteral("rawInput")).toObject(),
+            toolCall.value(QStringLiteral("_meta")).toObject(),
+            toolCall.value(QStringLiteral("content")));
+        if (!diff.isEmpty()) permissionDiffs_.insert(toolId, diff);
+      }
       if (permissionHandler) respond(id, permissionHandler(params));
       else respond(id, QJsonObject{{QStringLiteral("outcome"), QJsonObject{{QStringLiteral("outcome"), QStringLiteral("cancelled")}}}});
     } else if (method == QStringLiteral("terminal/create")) {
@@ -730,6 +751,10 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
     pushCumulative(QStringLiteral("thinking"),
                    QStringLiteral("thought:") + update.value(QStringLiteral("messageId")).toString(QStringLiteral("default")),
                    contentText(update.value(QStringLiteral("content"))));
+  } else if (kind == QStringLiteral("session_info_update")) {
+    const QJsonObject meta = update.value(QStringLiteral("_meta")).toObject();
+    const QJsonValue compaction = meta.value(QStringLiteral("opencode/compaction"));
+    if (compaction.isObject()) emit compactionUpdated(compaction.toObject());
   } else if (kind == QStringLiteral("retry") || kind == QStringLiteral("session_retry")) {
     emit retrying(qMax(1, int(update.value(QStringLiteral("attempt")).toDouble(1))),
                   update.value(QStringLiteral("message")).toString(
@@ -749,9 +774,11 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
     if (isTerminalStatus(status)) {
       tools_.remove(id);
       const bool failedTool = status == QStringLiteral("failed");
-      QJsonObject extra{{QStringLiteral("diff"),
-                         extractToolDiffFor(name, input, update.value(QStringLiteral("_meta")).toObject(),
-                                            update.value(QStringLiteral("content")))},
+      QJsonObject diff = extractToolDiffFor(name, input, update.value(QStringLiteral("_meta")).toObject(),
+                                            update.value(QStringLiteral("content")));
+      if (diff.isEmpty()) diff = permissionDiffs_.take(id);
+      else permissionDiffs_.remove(id);
+      QJsonObject extra{{QStringLiteral("diff"), diff},
                         {QStringLiteral("rawOutput"), update.value(QStringLiteral("rawOutput"))}};
       int exitCode = 0;
       if (extractToolExitCodeFor(update.value(QStringLiteral("_meta")).toObject(),
@@ -812,8 +839,10 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
       tools_.remove(id);
       const bool failedTool = status == QStringLiteral("failed");
       QJsonObject extra;
-      const QJsonObject diff = extractToolDiffFor(name, input, update.value(QStringLiteral("_meta")).toObject(),
-                                                  update.value(QStringLiteral("content")));
+      QJsonObject diff = extractToolDiffFor(name, input, update.value(QStringLiteral("_meta")).toObject(),
+                                            update.value(QStringLiteral("content")));
+      if (diff.isEmpty()) diff = permissionDiffs_.take(id);
+      else permissionDiffs_.remove(id);
       if (!diff.isEmpty()) extra[QStringLiteral("diff")] = diff;
       int exitCode = 0;
       if (extractToolExitCodeFor(update.value(QStringLiteral("_meta")).toObject(),

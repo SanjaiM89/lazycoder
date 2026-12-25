@@ -1,4 +1,4 @@
-// The LazyCoder animated logo orb: a 105-dot 3D Fibonacci sphere that morphs
+// The LazyCode animated logo orb: a 105-dot 3D Fibonacci sphere that morphs
 // into the two entangled crescents of the brand mark over an 8240ms cycle.
 #pragma once
 

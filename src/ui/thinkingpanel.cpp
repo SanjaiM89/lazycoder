@@ -5,6 +5,7 @@
 #include "ui/icons.h"
 #include "ui/logoorb.h"
 #include "ui/markdown.h"
+#include "ui/motion.h"
 #include "ui/shimmer.h"
 #include "ui/terminalbuffer.h"
 #include "ui/threadview.h"
@@ -515,7 +516,12 @@ QString toolGroupSummaryIcon(const QVector<ToolCall> &tools)
 
 class RowHead : public QWidget {
 public:
-  explicit RowHead(QWidget *parent = nullptr) : QWidget(parent)
+  explicit RowHead(QWidget *parent = nullptr)
+      : QWidget(parent),
+        hoverTransition_([this](qreal value) {
+          hoverT_ = value;
+          update();
+        })
   {
     setFixedHeight(28);
     setAttribute(Qt::WA_Hover);
@@ -524,10 +530,9 @@ public:
     repaintOnThemeChange(this);
     chevTimer_.setInterval(16);
     connect(&chevTimer_, &QTimer::timeout, this, [this] {
-      const qreal t = chevElapsed_.elapsed() / 160.0;
+      const qreal t = chevElapsed_.elapsed() / qreal(motion::ChevronMs);
       const qreal clamped = qBound<qreal>(0.0, t, 1.0);
-      const qreal ease = 1.0 - std::pow(1.0 - clamped, 3.0);
-      chevAngle_ = chevFrom_ + (chevTo_ - chevFrom_) * ease;
+      chevAngle_ = chevFrom_ + (chevTo_ - chevFrom_) * motion::outCubic(clamped);
       if (clamped >= 1.0) {
         chevAngle_ = chevTo_;
         chevTimer_.stop();
@@ -546,7 +551,20 @@ public:
   {
     if (open_ == open) return;
     open_ = open;
-    const qreal target = open ? 90.0 : 0.0;
+    animateChevronTo(open ? 90.0 : 0.0);
+  }
+  bool isOpen() const { return open_; }
+
+  void setChevronVisible(bool visible)
+  {
+    if (chevronVisible_ == visible) return;
+    chevronVisible_ = visible;
+    update();
+  }
+  void setChevronHoverOnly(bool hoverOnly) { chevronHoverOnly_ = hoverOnly; update(); }
+
+  void animateChevronTo(qreal target)
+  {
     if (!uiAnimationsEnabled() || !isVisible()) {
       chevTimer_.stop();
       chevAngle_ = target;
@@ -558,15 +576,6 @@ public:
     chevElapsed_.restart();
     chevTimer_.start();
   }
-  bool isOpen() const { return open_; }
-
-  void setChevronVisible(bool visible)
-  {
-    if (chevronVisible_ == visible) return;
-    chevronVisible_ = visible;
-    update();
-  }
-  void setChevronHoverOnly(bool hoverOnly) { chevronHoverOnly_ = hoverOnly; update(); }
 
   void setShimmer(bool shimmer)
   {
@@ -585,10 +594,12 @@ protected:
   bool event(QEvent *e) override
   {
     if (e->type() == QEvent::HoverEnter || e->type() == QEvent::HoverMove) {
+      if (!hovered_) hoverTransition_.setTarget(1.0, this);
       hovered_ = true;
       update();
     } else if (e->type() == QEvent::HoverLeave) {
       hovered_ = false;
+      hoverTransition_.snap(0.0);
       update();
     }
     return QWidget::event(e);
@@ -598,7 +609,7 @@ protected:
   {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    if (hovered_) p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05));
+    if (hoverT_ > 0.001) p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05 * hoverT_));
     paintHead(p);
     const bool showChevron = chevronVisible_ && (!chevronHoverOnly_ || open_ || hovered_ || underMouse());
     if (showChevron) {
@@ -640,6 +651,7 @@ protected:
   void enterEvent(QEnterEvent *event) override
   {
     QWidget::enterEvent(event);
+    if (!hovered_) hoverTransition_.setTarget(1.0, this);
     hovered_ = true;
     update();
   }
@@ -647,6 +659,7 @@ protected:
   {
     QWidget::leaveEvent(event);
     hovered_ = false;
+    hoverTransition_.snap(0.0);
     update();
   }
   void showEvent(QShowEvent *event) override
@@ -658,6 +671,8 @@ protected:
   void hideEvent(QHideEvent *event) override
   {
     chevTimer_.stop();
+    hoverTransition_.snap(0.0);
+    hovered_ = false;
     shimmerClock().setActive(this, false);
     QWidget::hideEvent(event);
   }
@@ -665,6 +680,8 @@ protected:
   bool chevronVisible_ = false;
   bool chevronHoverOnly_ = false;
   bool hovered_ = false;
+  qreal hoverT_ = 0.0;
+  motion::HoverTransition hoverTransition_;
   bool open_ = false;
   bool shimmer_ = false;
   qreal chevAngle_ = 0.0;
@@ -853,6 +870,267 @@ private:
   DiffHighlighter *highlighter_ = nullptr;
   int lastWidth_ = -1;
 };
+
+// ---------------------------------------------------------------- DiffBodyView
+// Real unified diff renderer for edit/write rows: line numbers, soft
+// green/red fills, exact row height, scroll inside at most 240 px.
+struct DiffDisplayLine {
+  QChar kind = QLatin1Char(' ');
+  int oldNo = 0;
+  int newNo = 0;
+  QString text;
+};
+
+class DiffBodyView : public QWidget {
+public:
+  explicit DiffBodyView(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("diffBody"));
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setAttribute(Qt::WA_OpaquePaintEvent, false);
+    repaintOnThemeChange(this);
+    scroll_ = new SlimScrollBar(Qt::Vertical, this);
+    scroll_->setObjectName(QStringLiteral("diffBodyScroll"));
+    scroll_->hide();
+    connect(scroll_, &QScrollBar::valueChanged, this, [this](int value) {
+      scrollLine_ = value;
+      update();
+    });
+  }
+
+  void setLines(const QVector<DiffDisplayLine> &lines, bool truncated)
+  {
+    lines_ = lines;
+    truncated_ = truncated;
+    setProperty("diffRows", lines_.size());
+    scrollLine_ = 0;
+    scroll_->setValue(0);
+    updateMetrics();
+    update();
+  }
+
+  int rowCount() const { return int(lines_.size()); }
+  bool isDiffBody() const { return true; }
+
+  QSize sizeHint() const override
+  {
+    const QFontMetricsF fm(codeFont(12));
+    const int lineH = qMax(20, int(std::ceil(fm.lineSpacing())));
+    const int maxRows = qMin(kMaxRows, qMax(1, (240 - pad_ * 2) / lineH));
+    const int rows = qMin(totalRows(), maxRows);
+    return QSize(120, pad_ * 2 + qMax(1, rows) * lineH);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    const Theme &t = theme();
+    const QFont font = codeFont(12);
+    p.setFont(font);
+    const QFontMetricsF fm(font);
+    const int lineH = qMax(20, int(std::ceil(fm.lineSpacing())));
+    int maxNo = 1;
+    for (const DiffDisplayLine &line : lines_)
+      maxNo = qMax(maxNo, qMax(line.oldNo, line.newNo));
+    const qreal numW = qMax<qreal>(20.0, fm.horizontalAdvance(QString::number(maxNo)) + 10.0);
+    const qreal signW = 14.0;
+    const qreal textX = pad_ + numW * 2 + signW + 6.0;
+    const qreal textW = qMax<qreal>(20.0, width() - textX - pad_ - (scroll_ && scroll_->isVisible() ? 10.0 : 0.0));
+    const int visible = qMax(1, (height() - pad_ * 2) / lineH);
+    int y = pad_;
+    const int rows = totalRows();
+    for (int row = scrollLine_; row < rows && row < scrollLine_ + visible; ++row) {
+      const QRectF rowRect(0, y, width(), lineH);
+      if (row >= lines_.size()) {
+        p.setPen(t.textMuted);
+        p.drawText(rowRect, Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("…"));
+        break;
+      }
+      const DiffDisplayLine &line = lines_.at(row);
+      QColor fill;
+      QColor fg = t.textSecondary;
+      if (line.kind == QLatin1Char('+')) {
+        fill = t.alpha(t.success, t.dark ? 0.13 : 0.12);
+        fg = t.success;
+      } else if (line.kind == QLatin1Char('-')) {
+        fill = t.alpha(t.danger, t.dark ? 0.13 : 0.11);
+        fg = t.danger;
+      } else if (line.kind == QLatin1Char('@')) {
+        fill = t.alpha(t.info, 0.08);
+        fg = t.info;
+      }
+      if (fill.isValid()) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(fill);
+        p.drawRect(rowRect);
+      }
+      p.setFont(font);
+      p.setPen(t.textMuted);
+      const qreal oldX = pad_;
+      const qreal newX = pad_ + numW;
+      const qreal signX = newX + numW;
+      if (line.oldNo > 0)
+        p.drawText(QRectF(oldX, y, numW - 6, lineH), Qt::AlignRight | Qt::AlignVCenter,
+                   QString::number(line.oldNo));
+      else if (line.kind == QLatin1Char('-'))
+        p.drawText(QRectF(oldX, y, numW - 6, lineH), Qt::AlignRight | Qt::AlignVCenter,
+                   QString::number(line.oldNo));
+      if (line.newNo > 0)
+        p.drawText(QRectF(newX, y, numW - 6, lineH), Qt::AlignRight | Qt::AlignVCenter,
+                   QString::number(line.newNo));
+      const QString sign = line.kind == QLatin1Char('+') ? QStringLiteral("+")
+          : (line.kind == QLatin1Char('-') ? QStringLiteral("−") : QString());
+      p.setPen(fg);
+      if (!sign.isEmpty())
+        p.drawText(QRectF(signX, y, signW, lineH), Qt::AlignCenter, sign);
+      if (line.kind == QLatin1Char('@')) {
+        p.drawText(QRectF(signX + signW, y, textW, lineH), Qt::AlignVCenter | Qt::AlignLeft,
+                   fm.elidedText(line.text, Qt::ElideRight, textW));
+      } else {
+        p.drawText(QRectF(textX, y, textW, lineH), Qt::AlignVCenter | Qt::AlignLeft,
+                   fm.elidedText(line.text, Qt::ElideRight, textW));
+      }
+      y += lineH;
+    }
+  }
+
+  void resizeEvent(QResizeEvent *event) override
+  {
+    QWidget::resizeEvent(event);
+    updateMetrics();
+  }
+
+  void wheelEvent(QWheelEvent *event) override
+  {
+    if (!scroll_ || scroll_->maximum() <= 0) {
+      QWidget::wheelEvent(event);
+      return;
+    }
+    const int delta = event->angleDelta().y() > 0 ? -3 : 3;
+    scroll_->setValue(scroll_->value() + delta);
+    event->accept();
+  }
+
+private:
+  int totalRows() const { return int(lines_.size()) + (truncated_ ? 1 : 0); }
+
+  void updateMetrics()
+  {
+    const QFontMetricsF fm(codeFont(12));
+    const int lineH = qMax(20, int(std::ceil(fm.lineSpacing())));
+    const int rows = totalRows();
+    const int maxRows = qMin(kMaxRows, qMax(1, (240 - pad_ * 2) / lineH));
+    const int visible = qMin(maxRows, qMax(1, rows));
+    const int target = pad_ * 2 + visible * lineH;
+    if (height() != target) setFixedHeight(target);
+    const int maxScroll = qMax(0, rows - visible);
+    if (scroll_) {
+      scroll_->setRange(0, maxScroll);
+      scroll_->setPageStep(visible);
+      scroll_->setSingleStep(1);
+      const bool needed = maxScroll > 0;
+      scroll_->setVisible(needed);
+      if (needed)
+        scroll_->setGeometry(width() - 9, pad_, 7, qMax(10, height() - pad_ * 2));
+      if (!needed) {
+        scrollLine_ = 0;
+        scroll_->setValue(0);
+      }
+    }
+  }
+
+  QVector<DiffDisplayLine> lines_;
+  SlimScrollBar *scroll_ = nullptr;
+  int scrollLine_ = 0;
+  int pad_ = 5;
+  static constexpr int kMaxRows = 11; // 11 * 20 + 10 = 230 <= 240
+  bool truncated_ = false;
+};
+
+// Build display lines from a tool call's diff/edit/write payload. Returns
+// false for non-diff tools so callers fall back to the plain code body.
+bool diffLinesForCall(const ToolCall &call, QVector<DiffDisplayLine> &out, bool *truncated = nullptr)
+{
+  if (truncated) *truncated = false;
+  out.clear();
+  const QJsonObject diff = call.extra.value(QStringLiteral("diff")).toObject();
+  const QString before = diff.value(QStringLiteral("before")).toString();
+  const QString after = diff.value(QStringLiteral("after")).toString();
+  if (!diff.isEmpty() && (!before.isEmpty() || !after.isEmpty())) {
+    const DiffRows rows = computeDiffRows(before, after, 400);
+    for (const DiffRow &row : rows.rows)
+      out.append(DiffDisplayLine{row.type, row.oldNo, row.newNo, row.text});
+    if (truncated) *truncated = rows.truncated;
+    return true;
+  }
+  const bool isEdit = call.name == QStringLiteral("edit_file") || call.name == QStringLiteral("edit")
+      || call.name == QStringLiteral("replace_file_content")
+      || call.name == QStringLiteral("multi_replace_file_content");
+  if (isEdit) {
+    const QString oldText = call.input.value(QStringLiteral("old_string")).toString(
+        call.input.value(QStringLiteral("oldString")).toString(
+            call.input.value(QStringLiteral("oldText")).toString()));
+    const QString newText = call.input.value(QStringLiteral("new_string")).toString(
+        call.input.value(QStringLiteral("newString")).toString(
+            call.input.value(QStringLiteral("newText")).toString()));
+    if (oldText.isEmpty() && newText.isEmpty()) return false;
+    if (!oldText.isEmpty()) {
+      const QStringList oldLines = oldText.split(QLatin1Char('\n'));
+      int n = 1;
+      for (const QString &line : oldLines)
+        out.append(DiffDisplayLine{QLatin1Char('-'), n++, 0, line});
+    }
+    if (!newText.isEmpty()) {
+      const QStringList newLines = newText.split(QLatin1Char('\n'));
+      int n = 1;
+      for (const QString &line : newLines)
+        out.append(DiffDisplayLine{QLatin1Char('+'), 0, n++, line});
+    }
+    return true;
+  }
+  if (call.name == QStringLiteral("write_file") || call.name == QStringLiteral("write")
+      || call.name == QStringLiteral("write_to_file")) {
+    const QString content = call.input.value(QStringLiteral("content")).toString();
+    if (content.isEmpty()) return false;
+    const QStringList newLines = content.split(QLatin1Char('\n'));
+    int n = 1;
+    for (const QString &line : newLines)
+      out.append(DiffDisplayLine{QLatin1Char('+'), 0, n++, line});
+    if (out.size() > 400) {
+      out.resize(400);
+      if (truncated) *truncated = true;
+    }
+    return true;
+  }
+  // Fallback: parse a unified diff already inside the output.
+  if (call.output.contains(QStringLiteral("@@ ")) && call.output.contains(QStringLiteral("--- "))) {
+    int oldNo = 0, newNo = 0;
+    for (const QString &raw : call.output.split(QLatin1Char('\n'))) {
+      if (raw.startsWith(QStringLiteral("--- ")) || raw.startsWith(QStringLiteral("+++ "))) continue;
+      if (raw.startsWith(QStringLiteral("@@"))) {
+        static const QRegularExpression hunk(
+            QStringLiteral("^@@\\s+-(\\d+)(?:,\\d+)?\\s+\\+(\\d+)(?:,\\d+)?\\s+@@"));
+        const auto match = hunk.match(raw);
+        if (match.hasMatch()) {
+          oldNo = match.captured(1).toInt();
+          newNo = match.captured(2).toInt();
+        }
+        continue;
+      }
+      if (raw.startsWith(QLatin1Char('+'))) {
+        out.append(DiffDisplayLine{QLatin1Char('+'), 0, newNo++, raw.mid(1)});
+      } else if (raw.startsWith(QLatin1Char('-'))) {
+        out.append(DiffDisplayLine{QLatin1Char('-'), oldNo++, 0, raw.mid(1)});
+      } else if (raw.startsWith(QLatin1Char(' ')) && (oldNo > 0 || newNo > 0)) {
+        out.append(DiffDisplayLine{QLatin1Char(' '), oldNo++, newNo++, raw.mid(1)});
+      }
+    }
+    if (!out.isEmpty()) return true;
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------- MarkdownStepView
 class MarkdownStepView : public QTextEdit {
@@ -1375,15 +1653,24 @@ class ToolHead : public RowHead {
 public:
   explicit ToolHead(QWidget *parent = nullptr) : RowHead(parent) {}
   void setData(const QString &title, const QString &subtitle, const QString &tag, bool tagDanger,
-               bool failed, bool running)
+               bool failed, bool running, bool stopped, qint64 elapsedMs)
   {
     title_ = title;
     subtitle_ = subtitle;
     tag_ = tag;
     tagDanger_ = tagDanger;
     failed_ = failed;
+    running_ = running;
+    stopped_ = stopped;
+    elapsedMs_ = elapsedMs;
     setShimmer(running);
     update();
+  }
+  void setRunningElapsed(qint64 elapsedMs)
+  {
+    if (elapsedMs_ == elapsedMs) return;
+    elapsedMs_ = elapsedMs;
+    if (running_) update();
   }
 
 protected:
@@ -1400,7 +1687,7 @@ protected:
       const QFontMetricsF tagFm(tagFont);
       const int tagW = int(std::ceil(tagFm.horizontalAdvance(tag_))) + 10;
       const QRectF tagRect(right - tagW, (height() - 20) / 2.0, tagW, 20);
-      const QColor tagColor = tagDanger_ ? t.danger : t.textSecondary;
+      const QColor tagColor = tagDanger_ ? t.danger : (stopped_ ? t.textMuted : t.textSecondary);
       p.setPen(Qt::NoPen);
       p.setBrush(t.alpha(tagDanger_ ? t.danger : t.textMuted, tagDanger_ ? 0.14 : 0.10));
       p.drawRoundedRect(tagRect, 4, 4);
@@ -1409,11 +1696,42 @@ protected:
       p.drawText(tagRect, Qt::AlignCenter, tag_);
       right -= tagW + 8;
     }
+    if (running_) {
+      const QFont timeFont = uiFont(11);
+      const QFontMetricsF timeFm(timeFont);
+      const QString elapsed = formatDurationShort(elapsedMs_);
+      const int timeW = int(std::ceil(timeFm.horizontalAdvance(elapsed))) + 2;
+      p.setFont(timeFont);
+      p.setPen(t.textMuted);
+      p.drawText(QRectF(right - timeW, 0, timeW, height()), Qt::AlignVCenter | Qt::AlignRight,
+                 elapsed);
+      right -= timeW + 8;
+    }
+    qreal left = 0;
+    if (running_ || failed_ || stopped_) {
+      const QPointF center(6.0, height() / 2.0);
+      p.setPen(Qt::NoPen);
+      if (running_) {
+        const qreal phase = QDateTime::currentMSecsSinceEpoch() / 260.0;
+        const qreal pulse = 0.5 + 0.5 * std::sin(phase);
+        p.setBrush(t.alpha(t.violet, 0.18 + 0.22 * pulse));
+        p.drawEllipse(center, 5.4, 5.4);
+        p.setBrush(t.violet);
+        p.drawEllipse(center, 2.9 + 0.3 * pulse, 2.9 + 0.3 * pulse);
+      } else if (failed_) {
+        p.setBrush(t.danger);
+        p.drawEllipse(center, 3.4, 3.4);
+      } else {
+        p.setBrush(t.alpha(t.textMuted, 0.85));
+        p.drawRoundedRect(QRectF(center.x() - 3.2, center.y() - 3.2, 6.4, 6.4), 1.4, 1.4);
+      }
+      left = 15;
+    }
     const QString shownTitle = title_;
     const qreal titleW = titleFm.horizontalAdvance(shownTitle);
-    const QRectF titleRect(0, 0, qMin<qreal>(titleW + 2, qMax(0, right)), height());
+    const QRectF titleRect(left, 0, qMin<qreal>(titleW + 2, qMax<qreal>(0, right - left)), height());
     p.setFont(titleFont);
-    const QColor titleColor = failed_ ? t.danger : t.textSecondary;
+    const QColor titleColor = failed_ ? t.danger : (stopped_ ? t.textMuted : t.textSecondary);
     if (shimmer_) {
       paintShimmer(p, titleRect, shownTitle, titleColor, t.textPrimary,
                    QDateTime::currentMSecsSinceEpoch());
@@ -1421,12 +1739,12 @@ protected:
       p.setPen(titleColor);
       p.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, shownTitle);
     }
-    const qreal subX = titleW + 8;
+    const qreal subX = left + titleW + 8;
     const qreal avail = right - 8 - subX;
     if (!subtitle_.isEmpty() && avail > 8) {
       const QString shownSub = subFm.elidedText(subtitle_, Qt::ElideRight, avail);
       p.setFont(subFont);
-      p.setPen(failed_ ? t.danger : t.textPrimary);
+      p.setPen(failed_ ? t.danger : (stopped_ ? t.textMuted : t.textPrimary));
       p.drawText(QRectF(subX, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shownSub);
     }
   }
@@ -1437,6 +1755,9 @@ private:
   QString tag_;
   bool tagDanger_ = false;
   bool failed_ = false;
+  bool running_ = false;
+  bool stopped_ = false;
+  qint64 elapsedMs_ = 0;
 };
 
 class ThinkingPanel::ToolRow : public QWidget {
@@ -1471,6 +1792,14 @@ public:
     bodyWidget_ = nullptr;
     bodyHost_->hide();
     layout->addWidget(bodyHost_);
+    elapsedTimer_ = new QTimer(this);
+    elapsedTimer_->setInterval(500);
+    connect(elapsedTimer_, &QTimer::timeout, this, [this] {
+      if (!running_ || !isVisible()) return;
+      if (elapsedStartedMs_ <= 0) return;
+      elapsedMs_ = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - elapsedStartedMs_);
+      if (head_) head_->setRunningElapsed(elapsedMs_);
+    });
     repaintOnThemeChange(this);
   }
 
@@ -1492,19 +1821,27 @@ public:
   void setCalls(const QVector<ToolCall> &calls, bool turnEnded, bool defaultOpen, bool compact)
   {
     if (calls.isEmpty()) return;
-    const bool newShell = isShellToolName(calls.first().name);
-    if (bodyWidget_ == nullptr || newShell != isShell_) {
+    BodyMode desired = BodyMode::Code;
+    if (isShellToolName(calls.first().name)) {
+      desired = BodyMode::Shell;
+    } else if (calls.size() == 1) {
+      QVector<DiffDisplayLine> tmp;
+      bool truncated = false;
+      if (diffLinesForCall(calls.first(), tmp, &truncated)) desired = BodyMode::Diff;
+    }
+    if (bodyWidget_ == nullptr || desired != bodyMode_) {
       if (auto *old = bodyWidget_) {
         old->deleteLater();
         bodyWidget_ = nullptr;
       }
-      isShell_ = newShell;
-      if (isShell_) {
-        auto *card = new ShellCard(bodyHost_);
-        bodyWidget_ = card;
+      bodyMode_ = desired;
+      isShell_ = bodyMode_ == BodyMode::Shell;
+      if (bodyMode_ == BodyMode::Shell) {
+        bodyWidget_ = new ShellCard(bodyHost_);
+      } else if (bodyMode_ == BodyMode::Diff) {
+        bodyWidget_ = new DiffBodyView(bodyHost_);
       } else {
-        auto *view = new CodeBodyView(bodyHost_);
-        bodyWidget_ = view;
+        bodyWidget_ = new CodeBodyView(bodyHost_);
       }
       if (auto *bodyLayout = qobject_cast<QVBoxLayout *>(bodyHost_->layout()))
         bodyLayout->addWidget(bodyWidget_);
@@ -1516,10 +1853,10 @@ public:
     if (!initialized_) {
       initialized_ = true;
       defaultOpen_ = defaultOpen;
-      setExpanded(defaultOpen);
+      setExpanded(defaultOpen, false);
     } else if (!userToggled_ && defaultOpen_ != defaultOpen) {
       defaultOpen_ = defaultOpen;
-      setExpanded(defaultOpen);
+      setExpanded(defaultOpen, true);
     }
     refreshBody();
     refreshHead();
@@ -1544,17 +1881,48 @@ public:
   }
 
 protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    if (running_ && elapsedTimer_ && !elapsedTimer_->isActive()) elapsedTimer_->start();
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    if (elapsedTimer_) elapsedTimer_->stop();
+    QWidget::hideEvent(event);
+  }
   void resizeEvent(QResizeEvent *event) override
   {
     QWidget::resizeEvent(event);
   }
 
 private:
-  void setExpanded(bool expanded)
+  enum class BodyMode { None, Shell, Diff, Code };
+
+  void setExpanded(bool expanded, bool animated = true)
   {
+    const bool wasExpanded = expanded_;
     expanded_ = expanded;
     if (head_) head_->setOpen(expanded_);
-    if (bodyHost_) bodyHost_->setVisible(expanded_ && hasBody_);
+    if (bodyHost_) {
+      const bool open = expanded_ && hasBody_;
+      const bool visible = isVisible() && uiAnimationsEnabled() && animated;
+      if (open) {
+        if (visible) {
+          motion::animateBodyOpen(bodyHost_);
+        } else if (!wasExpanded || !bodyHost_->isVisible()) {
+          bodyHost_->setMaximumHeight(QWIDGETSIZE_MAX);
+          bodyHost_->show();
+        }
+      } else {
+        if (visible && bodyHost_->isVisible()) {
+          motion::animateBodyClose(bodyHost_);
+        } else {
+          bodyHost_->hide();
+          bodyHost_->setMaximumHeight(QWIDGETSIZE_MAX);
+        }
+      }
+    }
     if (expanded_ && isShell_ && bodyWidget_ && bodyWidget_->isVisible()) update();
   }
 
@@ -1563,7 +1931,7 @@ private:
     if (!hasBody_) return;
     holdThreadScroll(this);
     userToggled_ = true;
-    setExpanded(!expanded_);
+    setExpanded(!expanded_, true);
     refreshHead();
   }
 
@@ -1571,8 +1939,8 @@ private:
   {
     if (calls_.isEmpty()) return;
     const ToolCall &first = calls_.first();
-    const bool stopped = turnEnded_ && first.status == QStringLiteral("running");
-    const bool failed = !stopped && toolCallFailed(first);
+    const bool stoppedByEnd = turnEnded_ && first.status == QStringLiteral("running");
+    const bool failed = !stoppedByEnd && toolCallFailed(first);
     const bool running = first.status == QStringLiteral("running") && !turnEnded_;
     QString subtitle;
     if (isShell_) {
@@ -1589,12 +1957,31 @@ private:
     }
     bool tagDanger = false;
     const QString tag = toolRowTag(first, turnEnded_, &tagDanger);
+    const bool stopped = tag == QStringLiteral("Stopped");
+    if (running && !running_) {
+      elapsedStartedMs_ = first.startedAt > 0 ? first.startedAt
+                                              : QDateTime::currentMSecsSinceEpoch();
+      elapsedMs_ = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - elapsedStartedMs_);
+    } else if (!running && running_) {
+      elapsedStartedMs_ = 0;
+    }
+    running_ = running;
+    if (elapsedTimer_) {
+      if (running_ && isVisible()) {
+        if (!elapsedTimer_->isActive()) elapsedTimer_->start();
+      } else {
+        elapsedTimer_->stop();
+      }
+    }
     setProperty("toolTitle", toolRowTitle(first.name));
     setProperty("toolSubtitle", subtitle);
     setProperty("toolTag", tag);
     setProperty("toolFailed", failed);
     setProperty("toolRunning", running);
-    head_->setData(toolRowTitle(first.name), subtitle, tag, tagDanger, failed, running);
+    setProperty("toolStopped", stopped);
+    setProperty("toolElapsedMs", elapsedMs_);
+    head_->setData(toolRowTitle(first.name), subtitle, tag, tagDanger, failed, running, stopped,
+                   elapsedMs_);
     head_->setChevronVisible(hasBody_);
     head_->setOpen(expanded_);
   }
@@ -1602,13 +1989,20 @@ private:
   void refreshBody()
   {
     if (calls_.isEmpty() || !bodyWidget_) return;
-    QString text;
-    bool diffMode = false;
-    if (isShell_) {
+    bool hasBody = false;
+    if (bodyMode_ == BodyMode::Shell) {
       if (auto *card = static_cast<ShellCard *>(bodyWidget_)) card->setCall(calls_.first(), turnEnded_);
-      hasBody_ = true;
+      hasBody = true;
+    } else if (bodyMode_ == BodyMode::Diff) {
+      QVector<DiffDisplayLine> lines;
+      bool truncated = false;
+      diffLinesForCall(calls_.first(), lines, &truncated);
+      if (auto *view = static_cast<DiffBodyView *>(bodyWidget_)) view->setLines(lines, truncated);
+      hasBody = !lines.isEmpty();
     } else {
+      QString text;
       if (calls_.size() == 1) {
+        bool diffMode = false;
         text = toolBodyText(calls_.first(), &diffMode);
       } else {
         QStringList parts;
@@ -1620,11 +2014,13 @@ private:
         }
         text = parts.join(QStringLiteral("\n\n"));
       }
-      hasBody_ = !text.trimmed().isEmpty();
-      if (auto *view = static_cast<CodeBodyView *>(bodyWidget_)) view->setContent(text, diffMode);
-      if (!hasBody_ && expanded_) setExpanded(false);
+      hasBody = !text.trimmed().isEmpty();
+      if (auto *view = static_cast<CodeBodyView *>(bodyWidget_)) view->setContent(text, false);
     }
-    bodyHost_->setVisible(expanded_ && hasBody_);
+    hasBody_ = hasBody;
+    setProperty("hasDiffBody", bodyMode_ == BodyMode::Diff && hasBody_);
+    if (!hasBody_ && expanded_) setExpanded(false, false);
+    if (bodyHost_) bodyHost_->setVisible(expanded_ && hasBody_);
     if (head_) head_->setChevronVisible(hasBody_);
   }
 
@@ -1632,6 +2028,9 @@ private:
   QWidget *bodyHost_ = nullptr;
   QWidget *bodyWidget_ = nullptr;
   QVector<ToolCall> calls_;
+  QTimer *elapsedTimer_ = nullptr;
+  qint64 elapsedStartedMs_ = 0;
+  qint64 elapsedMs_ = 0;
   bool turnEnded_ = false;
   bool compact_ = false;
   bool isShell_ = false;
@@ -1640,6 +2039,8 @@ private:
   bool userToggled_ = false;
   bool initialized_ = false;
   bool hasBody_ = false;
+  bool running_ = false;
+  BodyMode bodyMode_ = BodyMode::None;
 };
 
 // ---------------------------------------------------------------- ThoughtRow
@@ -1781,7 +2182,7 @@ public:
         view_->finalizeStreaming();
         if (openedWhileStreaming_) {
           openedWhileStreaming_ = false;
-          setExpanded(false, false);
+          setExpanded(false, true);
         }
       }
     }
@@ -1807,10 +2208,25 @@ private:
   {
     if (fromUser && streaming_ && expanded) openedWhileStreaming_ = true;
     if (!expanded) openedWhileStreaming_ = false;
+    const bool wasExpanded = expanded_;
     expanded_ = expanded;
     head_->setOpen(expanded_);
-    body_->setVisible(expanded_);
-    if (expanded_ && view_) view_->setVisible(true);
+    if (expanded_) {
+      if (view_) view_->setVisible(true);
+      if (fromUser && isVisible() && uiAnimationsEnabled() && !wasExpanded) {
+        motion::animateBodyOpen(body_);
+      } else if (!body_->isVisible()) {
+        body_->setMaximumHeight(QWIDGETSIZE_MAX);
+        body_->show();
+      }
+    } else {
+      if (wasExpanded && isVisible() && uiAnimationsEnabled() && body_->isVisible()) {
+        motion::animateBodyClose(body_);
+      } else {
+        body_->hide();
+        body_->setMaximumHeight(QWIDGETSIZE_MAX);
+      }
+    }
   }
 
   ThoughtHead *head_ = nullptr;
@@ -1843,15 +2259,7 @@ public:
       const bool nextOpen = running;
       if (open_ != nextOpen) {
         open_ = nextOpen;
-        const qreal target = open_ ? 90.0 : 0.0;
-        if (uiAnimationsEnabled() && isVisible()) {
-          chevFrom_ = chevAngle_;
-          chevTo_ = target;
-          chevElapsed_.restart();
-          chevTimer_.start();
-        } else {
-          chevAngle_ = target;
-        }
+        animateChevronTo(open_ ? 90.0 : 0.0);
       }
     }
     setProperty("rowKind", QStringLiteral("group"));
@@ -1866,15 +2274,7 @@ public:
     userToggled_ = true;
     userOpen_ = !open_;
     open_ = userOpen_;
-    const qreal target = open_ ? 90.0 : 0.0;
-    if (uiAnimationsEnabled() && isVisible()) {
-      chevFrom_ = chevAngle_;
-      chevTo_ = target;
-      chevElapsed_.restart();
-      chevTimer_.start();
-    } else {
-      chevAngle_ = target;
-    }
+    animateChevronTo(open_ ? 90.0 : 0.0);
     setProperty("groupOpen", open_);
     update();
     if (onToggled) onToggled();
@@ -2523,9 +2923,11 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
 
   // Visibility and layout order.
   QVector<QWidget *> desired;
+  QVector<QWidget *> appeared;
   desired.reserve(entries.size());
   for (const Entry &entry : entries) {
     if (!entry.widget) continue;
+    const bool wasVisible = entry.widget->isVisible();
     if (entry.groupHead) {
       entry.widget->setVisible(true);
     } else if (!entry.groupKey.isEmpty()) {
@@ -2534,6 +2936,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     } else {
       entry.widget->setVisible(true);
     }
+    if (running_ && !wasVisible && entry.widget->isVisible()) appeared.append(entry.widget);
     desired.append(entry.widget);
   }
   QSet<QWidget *> desiredSet;
@@ -2559,6 +2962,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
   for (const Item &item : items) rowOrder_.append(item.key);
   groupOrder_.clear();
   for (const QString &key : wantedGroups) groupOrder_.append(key);
+  for (QWidget *row : appeared) motion::animateRowIn(row);
   updateGeometry();
 }
 

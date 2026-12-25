@@ -955,7 +955,8 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     run->stream->tempFiles = tempFiles;
     run->stream->response = std::make_shared<Response>(response);
     run->stream->response->begin(200, "text/event-stream",
-                                 {{QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
+                                 {{QStringLiteral("Cache-Control"),
+                                   QStringLiteral("no-store, no-transform")}});
     run->stream->response->write(sseEvent(contextEvent));
     startEngineRun(run);
     return;
@@ -1022,7 +1023,9 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
       state->tools.append(tool);
   }
 
-  state->response->begin(200, "text/event-stream", {{QStringLiteral("Cache-Control"), QStringLiteral("no-store")}});
+  state->response->begin(200, "text/event-stream",
+                         {{QStringLiteral("Cache-Control"),
+                           QStringLiteral("no-store, no-transform")}});
   state->response->write(sseEvent(contextEvent));
 
   std::function<void()> doRound;
@@ -1136,14 +1139,27 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
             {QStringLiteral("tool_calls"), callsJson}});
         for (const QJsonValue &callValue : callsJson) {
           const QJsonObject call = callValue.toObject();
+          const QString callId = call.value(QStringLiteral("id")).toString();
           const QString name = call.value(QStringLiteral("function")).toObject()
                                    .value(QStringLiteral("name")).toString();
           const QJsonObject args = QJsonDocument::fromJson(
               call.value(QStringLiteral("function")).toObject()
                   .value(QStringLiteral("arguments")).toString().toUtf8()).object();
+          // Short human summary for the activity row (query, url, path, command…).
+          QString inputSummary;
+          for (const char *key : {"query", "url", "command", "path", "filePath", "file_path",
+                                  "pattern", "description", "prompt", "title"}) {
+            const QString candidate = args.value(QLatin1String(key)).toString().trimmed();
+            if (!candidate.isEmpty()) { inputSummary = candidate; break; }
+          }
+          if (inputSummary.isEmpty() && !args.isEmpty())
+            inputSummary = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+          if (inputSummary.size() > 500) inputSummary = inputSummary.left(500) + QStringLiteral("…");
           state->response->write(sseEvent(QJsonObject{
               {QStringLiteral("lazycoder_event"), QStringLiteral("tool")},
+              {QStringLiteral("id"), callId},
               {QStringLiteral("name"), name},
+              {QStringLiteral("input"), inputSummary},
               {QStringLiteral("status"), QStringLiteral("running")}}));
           bool ok = false;
           const QString output = builtins_.handles(name)
@@ -1151,9 +1167,11 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
               : mcp_.callTool(name, args, &ok);
           state->response->write(sseEvent(QJsonObject{
               {QStringLiteral("lazycoder_event"), QStringLiteral("tool")},
+              {QStringLiteral("id"), callId},
               {QStringLiteral("name"), name},
+              {QStringLiteral("input"), inputSummary},
               {QStringLiteral("status"), ok ? QStringLiteral("completed") : QStringLiteral("failed")},
-              {QStringLiteral("output"), output.left(300)}}));
+              {QStringLiteral("output"), output.left(8000)}}));
           state->messages.append(QJsonObject{
               {QStringLiteral("role"), QStringLiteral("tool")},
               {QStringLiteral("tool_call_id"), call.value(QStringLiteral("id")).toString()},

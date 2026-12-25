@@ -1,5 +1,6 @@
 #pragma once
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,6 +21,25 @@ struct TeamProject {
     int stage = 0; // 0 planned, 1 running, 2 paused, 3 finished
     QHash<QString, QString> roleSessions; // roleId -> sessionId
     QVector<Ticket> tickets;
+    QStringList activityLog; // hand-offs / state changes shown in the board feed
+    // Autonomous execution state (Parts B/C).
+    QString goal;
+    QStringList acceptanceChecks;
+    QStringList lockedChecks;
+    bool checksApproved = false;
+    int iteration = 0;
+    int maxIterations = 20; // 0 = unlimited
+    double costCapUsd = 0;  // 0 = unlimited
+    int timeCapMinutes = 0; // 0 = unlimited
+    int noImproveIterations = 0;
+    QString stopReason;
+    QString waitingReason;
+    QDateTime startedAt;
+    int maxConcurrency = 1;
+    QStringList checkResults; // chronological acceptance-check outputs
+    QStringList timeline;     // assignments/handoffs/reviews/iterations
+    int lastCheckPassCount = -1;
+    int lastCheckTotal = 0;
 };
 
 inline QJsonObject teamTicketToJson(const Ticket& t) {
@@ -37,6 +57,16 @@ inline QJsonObject teamTicketToJson(const Ticket& t) {
     o[QStringLiteral("summary")] = t.summary;
     o[QStringLiteral("attempts")] = t.attempts;
     o[QStringLiteral("waitingOn")] = t.waitingOn;
+    o[QStringLiteral("blockedReason")] = t.blockedReason;
+    o[QStringLiteral("files")] = QJsonArray::fromStringList(t.files);
+    o[QStringLiteral("dependencies")] = QJsonArray::fromStringList(t.dependencies);
+    o[QStringLiteral("checkOutput")] = t.checkOutput;
+    o[QStringLiteral("checkPassed")] = t.checkPassed;
+    o[QStringLiteral("nudges")] = t.nudges;
+    o[QStringLiteral("verdictJson")] = t.verdictJson;
+    o[QStringLiteral("createdAt")] = t.createdAt.isValid() ? t.createdAt.toString(Qt::ISODateWithMs) : QString();
+    o[QStringLiteral("updatedAt")] = t.updatedAt.isValid() ? t.updatedAt.toString(Qt::ISODateWithMs) : QString();
+    o[QStringLiteral("lastOutputAt")] = t.lastOutputAt.isValid() ? t.lastOutputAt.toString(Qt::ISODateWithMs) : QString();
     o[QStringLiteral("status")] = static_cast<int>(t.status);
     return o;
 }
@@ -56,6 +86,16 @@ inline Ticket teamTicketFromJson(const QJsonObject& o) {
     t.summary = o.value(QStringLiteral("summary")).toString();
     t.attempts = o.value(QStringLiteral("attempts")).toInt();
     t.waitingOn = o.value(QStringLiteral("waitingOn")).toString();
+    t.blockedReason = o.value(QStringLiteral("blockedReason")).toString();
+    for (const QJsonValue& v : o.value(QStringLiteral("files")).toArray()) t.files.append(v.toString());
+    for (const QJsonValue& v : o.value(QStringLiteral("dependencies")).toArray()) t.dependencies.append(v.toString());
+    t.checkOutput = o.value(QStringLiteral("checkOutput")).toString();
+    t.checkPassed = o.value(QStringLiteral("checkPassed")).toBool();
+    t.nudges = o.value(QStringLiteral("nudges")).toInt();
+    t.verdictJson = o.value(QStringLiteral("verdictJson")).toString();
+    t.createdAt = QDateTime::fromString(o.value(QStringLiteral("createdAt")).toString(), Qt::ISODateWithMs);
+    t.updatedAt = QDateTime::fromString(o.value(QStringLiteral("updatedAt")).toString(), Qt::ISODateWithMs);
+    t.lastOutputAt = QDateTime::fromString(o.value(QStringLiteral("lastOutputAt")).toString(), Qt::ISODateWithMs);
     t.status = static_cast<TicketStatus>(o.value(QStringLiteral("status")).toInt());
     return t;
 }
@@ -74,6 +114,26 @@ inline QJsonObject teamProjectToJson(const TeamProject& p) {
     QJsonArray tickets;
     for (const Ticket& t : p.tickets) tickets.append(teamTicketToJson(t));
     o[QStringLiteral("tickets")] = tickets;
+    QJsonArray activity;
+    for (const QString& line : p.activityLog) activity.append(line);
+    o[QStringLiteral("activityLog")] = activity;
+    o[QStringLiteral("goal")] = p.goal;
+    o[QStringLiteral("acceptanceChecks")] = QJsonArray::fromStringList(p.acceptanceChecks);
+    o[QStringLiteral("lockedChecks")] = QJsonArray::fromStringList(p.lockedChecks);
+    o[QStringLiteral("checksApproved")] = p.checksApproved;
+    o[QStringLiteral("iteration")] = p.iteration;
+    o[QStringLiteral("maxIterations")] = p.maxIterations;
+    o[QStringLiteral("costCapUsd")] = p.costCapUsd;
+    o[QStringLiteral("timeCapMinutes")] = p.timeCapMinutes;
+    o[QStringLiteral("noImproveIterations")] = p.noImproveIterations;
+    o[QStringLiteral("stopReason")] = p.stopReason;
+    o[QStringLiteral("waitingReason")] = p.waitingReason;
+    o[QStringLiteral("startedAt")] = p.startedAt.isValid() ? p.startedAt.toString(Qt::ISODateWithMs) : QString();
+    o[QStringLiteral("maxConcurrency")] = p.maxConcurrency;
+    o[QStringLiteral("checkResults")] = QJsonArray::fromStringList(p.checkResults);
+    o[QStringLiteral("timeline")] = QJsonArray::fromStringList(p.timeline);
+    o[QStringLiteral("lastCheckPassCount")] = p.lastCheckPassCount;
+    o[QStringLiteral("lastCheckTotal")] = p.lastCheckTotal;
     return o;
 }
 
@@ -92,6 +152,25 @@ inline TeamProject teamProjectFromJson(const QJsonObject& o) {
         if (t.waitingOn == t.roleId) t.waitingOn.clear();
         p.tickets.append(t);
     }
+    for (const QJsonValue& v : o.value(QStringLiteral("activityLog")).toArray())
+        p.activityLog.append(v.toString());
+    p.goal = o.value(QStringLiteral("goal")).toString();
+    for (const QJsonValue& v : o.value(QStringLiteral("acceptanceChecks")).toArray()) p.acceptanceChecks.append(v.toString());
+    for (const QJsonValue& v : o.value(QStringLiteral("lockedChecks")).toArray()) p.lockedChecks.append(v.toString());
+    p.checksApproved = o.value(QStringLiteral("checksApproved")).toBool();
+    p.iteration = o.value(QStringLiteral("iteration")).toInt();
+    p.maxIterations = o.contains(QStringLiteral("maxIterations")) ? o.value(QStringLiteral("maxIterations")).toInt() : 20;
+    p.costCapUsd = o.value(QStringLiteral("costCapUsd")).toDouble();
+    p.timeCapMinutes = o.value(QStringLiteral("timeCapMinutes")).toInt();
+    p.noImproveIterations = o.value(QStringLiteral("noImproveIterations")).toInt();
+    p.stopReason = o.value(QStringLiteral("stopReason")).toString();
+    p.waitingReason = o.value(QStringLiteral("waitingReason")).toString();
+    p.startedAt = QDateTime::fromString(o.value(QStringLiteral("startedAt")).toString(), Qt::ISODateWithMs);
+    p.maxConcurrency = qBound(1, o.value(QStringLiteral("maxConcurrency")).toInt(1), 3);
+    for (const QJsonValue& v : o.value(QStringLiteral("checkResults")).toArray()) p.checkResults.append(v.toString());
+    for (const QJsonValue& v : o.value(QStringLiteral("timeline")).toArray()) p.timeline.append(v.toString());
+    p.lastCheckPassCount = o.value(QStringLiteral("lastCheckPassCount")).toInt(-1);
+    p.lastCheckTotal = o.value(QStringLiteral("lastCheckTotal")).toInt(0);
     return p;
 }
 

@@ -18,6 +18,92 @@ namespace {
 
 constexpr int kMaxBridgeLine = 4 * 1024 * 1024;
 
+QJsonArray teamToolDefinitions()
+{
+  const auto stringProp = [](const QString &description) {
+    return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                       {QStringLiteral("description"), description}};
+  };
+  const QJsonObject stringList{
+      {QStringLiteral("type"), QStringLiteral("array")},
+      {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}};
+  const auto enumProp = [](const QStringList &values) {
+    QJsonArray options;
+    for (const QString &value : values) options.append(value);
+    return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                       {QStringLiteral("enum"), options}};
+  };
+
+  QJsonObject ticketProperties;
+  ticketProperties[QStringLiteral("id")] = stringProp(QStringLiteral("Ticket id such as T1"));
+  ticketProperties[QStringLiteral("title")] = stringProp(QStringLiteral("Short title"));
+  ticketProperties[QStringLiteral("goal")] = stringProp(QStringLiteral("Concrete goal for the owner"));
+  ticketProperties[QStringLiteral("files")] = stringList;
+  ticketProperties[QStringLiteral("dependencies")] = stringList;
+  ticketProperties[QStringLiteral("check")] =
+      stringProp(QStringLiteral("Shell check command, or 'none'"));
+  ticketProperties[QStringLiteral("owner")] = stringProp(QStringLiteral("Owner role name or id"));
+
+  QJsonObject ticketItem;
+  ticketItem[QStringLiteral("type")] = QStringLiteral("object");
+  ticketItem[QStringLiteral("properties")] = ticketProperties;
+  ticketItem[QStringLiteral("required")] =
+      QJsonArray{QStringLiteral("title"), QStringLiteral("owner")};
+
+  QJsonObject planSchema;
+  planSchema[QStringLiteral("type")] = QStringLiteral("object");
+  planSchema[QStringLiteral("properties")] =
+      QJsonObject{{QStringLiteral("tickets"),
+                   QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                               {QStringLiteral("items"), ticketItem}}}};
+  planSchema[QStringLiteral("required")] = QJsonArray{QStringLiteral("tickets")};
+
+  QJsonObject planTickets;
+  planTickets[QStringLiteral("name")] = QStringLiteral("plan_tickets");
+  planTickets[QStringLiteral("description")] =
+      QStringLiteral("Team Mode planner: submit the complete ticket plan for the project. "
+                     "Call once with every ticket, then end your turn.");
+  planTickets[QStringLiteral("inputSchema")] = planSchema;
+
+  QJsonObject resultSchema;
+  resultSchema[QStringLiteral("type")] = QStringLiteral("object");
+  resultSchema[QStringLiteral("properties")] =
+      QJsonObject{{QStringLiteral("status"),
+                   enumProp({QStringLiteral("done"), QStringLiteral("no_change_needed")})},
+                  {QStringLiteral("summary"), stringProp(QStringLiteral("What changed and why"))},
+                  {QStringLiteral("files"), stringList},
+                  {QStringLiteral("evidence"),
+                   stringProp(QStringLiteral("Diff/check details proving the goal"))}};
+  resultSchema[QStringLiteral("required")] = QJsonArray{QStringLiteral("summary")};
+
+  QJsonObject submitResult;
+  submitResult[QStringLiteral("name")] = QStringLiteral("submit_result");
+  submitResult[QStringLiteral("description")] =
+      QStringLiteral("Team Mode ticket owner: submit the completed ticket result for application "
+                     "verification. Call once, then end your turn.");
+  submitResult[QStringLiteral("inputSchema")] = resultSchema;
+
+  QJsonObject reviewSchema;
+  reviewSchema[QStringLiteral("type")] = QStringLiteral("object");
+  reviewSchema[QStringLiteral("properties")] =
+      QJsonObject{{QStringLiteral("verdict"),
+                   enumProp({QStringLiteral("approve"), QStringLiteral("changes")})},
+                  {QStringLiteral("reasons"),
+                   stringProp(QStringLiteral("Why the verdict was chosen"))},
+                  {QStringLiteral("evidence"), stringList}};
+  reviewSchema[QStringLiteral("required")] =
+      QJsonArray{QStringLiteral("verdict"), QStringLiteral("reasons"), QStringLiteral("evidence")};
+
+  QJsonObject submitReview;
+  submitReview[QStringLiteral("name")] = QStringLiteral("submit_review");
+  submitReview[QStringLiteral("description")] =
+      QStringLiteral("Team Mode reviewer: submit the structured review verdict. Call once, then "
+                     "end your turn.");
+  submitReview[QStringLiteral("inputSchema")] = reviewSchema;
+
+  return QJsonArray{planTickets, submitResult, submitReview};
+}
+
 // mcp-tools.js mcpToolDefinitions: OpenAI-style definitions -> MCP tools.
 QJsonArray mcpToolDefinitions()
 {
@@ -29,6 +115,7 @@ QJsonArray mcpToolDefinitions()
                            {QStringLiteral("description"), definition.description},
                            {QStringLiteral("inputSchema"), definition.parameters}});
   }
+  for (const QJsonValue &teamTool : teamToolDefinitions()) out.append(teamTool);
   return out;
 }
 
@@ -204,7 +291,7 @@ int runMcpBridgeClient()
       QString text;
       bool ok = false;
       if (port <= 0 || token.isEmpty()) {
-        text = QStringLiteral("The LazyCoder tool bridge is not configured.");
+        text = QStringLiteral("The LazyCode tool bridge is not configured.");
       } else {
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, quint16(port));

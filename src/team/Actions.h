@@ -17,6 +17,17 @@ struct PmAction {
     QJsonObject payload;
 };
 
+inline QStringList jsonStringList(const QJsonValue& value) {
+    QStringList out;
+    if (value.isArray()) {
+        for (const QJsonValue& v : value.toArray()) if (!v.toString().trimmed().isEmpty()) out.append(v.toString().trimmed());
+    } else if (value.isString()) {
+        for (const QString& part : value.toString().split(QLatin1Char(','), Qt::SkipEmptyParts))
+            if (!part.trimmed().isEmpty()) out.append(part.trimmed());
+    }
+    return out;
+}
+
 inline QString stripJsonComments(const QString& in) {
     QString out;
     bool inStr = false;
@@ -159,8 +170,13 @@ inline bool executePmAction(const PmAction& a, QVector<Ticket>* tickets, QVector
         ticket.title = t.value(QStringLiteral("title")).toString();
         ticket.roleId = t.value(QStringLiteral("assignee")).toString();
         ticket.reviewerRoleId = t.value(QStringLiteral("reviewer")).toString();
-        ticket.goal = t.value(QStringLiteral("description")).toString();
+        ticket.goal = t.value(QStringLiteral("description")).toString(t.value(QStringLiteral("goal")).toString(ticket.title));
+        if (t.contains(QStringLiteral("check"))) ticket.check = t.value(QStringLiteral("check")).toString();
+        if (t.contains(QStringLiteral("files"))) ticket.files = jsonStringList(t.value(QStringLiteral("files")));
+        if (t.contains(QStringLiteral("dependencies"))) ticket.dependencies = jsonStringList(t.value(QStringLiteral("dependencies")));
         ticket.status = TicketStatus::Waiting;
+        ticket.activity = QStringLiteral("Waiting to start");
+        ticket.owner = ticket.roleId;
         if (ticket.roleId == ticket.reviewerRoleId) return fail(QStringLiteral("reviewer must differ"));
         if (tickets) tickets->append(ticket);
         return true;
