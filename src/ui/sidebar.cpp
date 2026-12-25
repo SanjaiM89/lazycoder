@@ -2311,11 +2311,12 @@ void Sidebar::setCollapsed(bool collapsed)
     p.setRenderHint(QPainter::Antialiasing, true);
     const QRectF card(8.0, 4.0, logical.width() - 12.0, logical.height() - 12.0);
     if (backdrop::active()) {
-      backdrop::paintGlass(this, p, card, 16, 75);
+      backdrop::paintGlass(this, p, card, 16, backdrop::TintPanel);
     } else {
       const Theme &t = theme();
       p.setPen(QPen(t.border, 1));
-      p.setBrush(t.bgSubtle);
+      // Dark charcoal puts the panel on the chrome tier; light keeps a recessed card.
+      p.setBrush(t.dark ? t.bgContainer : t.bgSubtle);
       p.drawRoundedRect(card, 16, 16);
     }
     if (slideHost_) {
@@ -2489,10 +2490,11 @@ void Sidebar::paintEvent(QPaintEvent *)
   const Theme &t = theme();
   const QRectF card(8.0, 4.0, qMax<qreal>(0, width() - 12.0), qMax<qreal>(0, height() - 12.0));
   if (backdrop::active()) {
-    backdrop::paintGlass(this, painter, card, 16, 75);
+    backdrop::paintGlass(this, painter, card, 16, backdrop::TintPanel);
   } else {
     painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgSubtle);
+    // Dark charcoal puts the panel on the chrome tier; light keeps a recessed card.
+    painter.setBrush(t.dark ? t.bgContainer : t.bgSubtle);
     painter.drawRoundedRect(card, 16, 16);
   }
   if (resizing_) {

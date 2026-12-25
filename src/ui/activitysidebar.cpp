@@ -974,10 +974,11 @@ void ActivitySidebar::paintEvent(QPaintEvent *)
   const Theme &t = theme();
   const QRectF card(4.0, 4.0, qMax<qreal>(0, width() - 12.0), qMax<qreal>(0, height() - 12.0));
   if (backdrop::active()) {
-    backdrop::paintGlass(this, p, card, 16, 75);
+    backdrop::paintGlass(this, p, card, 16, backdrop::TintPanel);
   } else {
     p.setPen(QPen(t.border, 1));
-    p.setBrush(t.bgSubtle);
+    // A panel like the sidebar: chrome tier in dark charcoal, recessed in light.
+    p.setBrush(t.dark ? t.bgContainer : t.bgSubtle);
     p.drawRoundedRect(card, 16, 16);
   }
 }

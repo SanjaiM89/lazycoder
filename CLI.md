@@ -59,9 +59,9 @@ your configured command template.
 
 ## Front-ends
 
-- **TUI** (default on a tty): alternate screen, violet quantum palette
-  (primary `#8b5cf6`, accent `#a78bfa` on dark — the LazyCode brand
-  violet; `/theme` toggles the light variant), streaming thread with
+- **TUI** (default on a tty): alternate screen, the same charcoal + amber
+  palette as the desktop app (`#161616` canvas, primary `#fcc773` on dark;
+  `/theme` toggles the light variant, which uses a deep-amber ink), streaming thread with
   collapsible reasoning and tool cards, multiline composer with history,
   slash autocomplete, and pickers for model/effort/session/permissions.
 - **Plain** (`--plain`, or when stdin/stdout is not a tty): line-oriented;

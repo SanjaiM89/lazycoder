@@ -7,7 +7,7 @@ import {
 import { BUILTIN_GROUPS, BUILTIN_SAMPLES, CONNECTOR_CATALOG, CONNECTOR_CATEGORIES } from '../lib/connectors'
 
 // Claude-style settings: full-page surface, searchable section nav on the
-// left, one section on the right. Charcoal + violet LazyCoder theme.
+// left, one section on the right. Charcoal + amber LazyCoder theme.
 // Sections: Account, General, Models & keys (BYOK endpoints), Connectors
 // (MCP servers), Skills, Memory (Neo4j-backed), Data controls, About.
 const SECTIONS = [
@@ -299,7 +299,7 @@ const enabledBuiltinGroups = prefs.builtins || BUILTIN_GROUPS.map((group) => gro
         {section === 'general' && (
           <>
             <h3>General</h3>
-            <Row title="Theme" description="Charcoal + violet, matching the desktop app and website.">
+            <Row title="Theme" description="Charcoal + amber, matching the desktop app and website.">
               <span className="chip">Quantum dark</span>
             </Row>
             <Row title="Send with Enter" description="Off: send with Ctrl+Enter, Enter inserts a new line.">

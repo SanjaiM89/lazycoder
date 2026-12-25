@@ -249,8 +249,9 @@ CliTui::Palette CliTui::palette() const
   Palette p;
   if (app_ && app_->settings().theme == QStringLiteral("quantum-light")) {
     p.light = true;
-    p.primary = QStringLiteral("#7c3aed");
-    p.accent = QStringLiteral("#7c3aed");
+    // Amber in its ink grade: #fcc773 is 1.7:1 on a light canvas.
+    p.primary = QStringLiteral("#a66200");
+    p.accent = QStringLiteral("#b97200");
     p.text = QStringLiteral("#17181c");
     p.secondary = QStringLiteral("#55565f");
     p.tertiary = QStringLiteral("#76777f");
@@ -262,19 +263,20 @@ CliTui::Palette CliTui::palette() const
     p.warning = QStringLiteral("#b45309");
     p.codeBg = QStringLiteral("#ececf0");
   } else {
-    // LazyCode quantum-dark: near-black canvas with void-violet accents.
-    p.primary = QStringLiteral("#8b5cf6");
-    p.accent = QStringLiteral("#a78bfa");
-    p.text = QStringLiteral("#f4f4f6");
-    p.secondary = QStringLiteral("#b9b9c2");
-    p.tertiary = QStringLiteral("#8e8e99");
-    p.muted = QStringLiteral("#6d6d78");
-    p.border = QStringLiteral("#33343c");
-    p.bg = QStringLiteral("#0c0b10");
+    // Charcoal dark: the same layered neutrals as the desktop theme
+    // (#161616 canvas, #202020 code wells) with amber #fcc773 accents.
+    p.primary = QStringLiteral("#fcc773");
+    p.accent = QStringLiteral("#ffd696");
+    p.text = QStringLiteral("#f5f5f5");
+    p.secondary = QStringLiteral("#c2c2c2");
+    p.tertiary = QStringLiteral("#9a9a9a");
+    p.muted = QStringLiteral("#858585");
+    p.border = QStringLiteral("#3a3a3a");
+    p.bg = QStringLiteral("#161616");
     p.danger = QStringLiteral("#fb7185");
     p.success = QStringLiteral("#34d399");
     p.warning = QStringLiteral("#fbbf24");
-    p.codeBg = QStringLiteral("#1b1926");
+    p.codeBg = QStringLiteral("#202020");
   }
   return p;
 }
@@ -297,22 +299,22 @@ QString CliTui::sgrFor(int style) const
   case ST_DANGER: fg = p.danger; bold = true; break;
   case ST_SUCCESS: fg = p.success; break;
   case ST_WARNING: fg = p.warning; break;
-  // Neutral code/headings: violet is reserved for tiny accents (prompt,
+  // Neutral code/headings: amber is reserved for small accents (prompt,
   // spinner, selection marker) so code-heavy replies don't drown in it.
   case ST_CODE: fg = p.secondary; bg = p.codeBg; break;
   case ST_HEADING: fg = p.text; bold = true; break;
   case ST_BOLD: fg = p.text; bold = true; break;
   case ST_USER: fg = p.text; bold = true; break;
-  // User turns sit on a violet-tinted band so "what I sent" reads apart
-  // from the model's plain reply (Claude Code / pi composer style).
+  // User turns sit on an amber-tinted charcoal band so "what I sent" reads
+  // apart from the model's plain reply (Claude Code / pi composer style).
   case ST_USER_BAND:
     fg = p.text;
-    bg = p.light ? QStringLiteral("#ece7fb") : QStringLiteral("#1e1a2e");
+    bg = p.light ? QStringLiteral("#f6ead2") : QStringLiteral("#2a2318");
     break;
   case ST_BG: bg = p.bg; break;
   case ST_SELECTED:
     fg = p.text;
-    bg = p.light ? QStringLiteral("#e7e2f8") : QStringLiteral("#2e2a3f");
+    bg = p.light ? QStringLiteral("#efdfbb") : QStringLiteral("#33291a");
     bold = true;
     break;
   case ST_ITALIC_DIM: fg = p.tertiary; italic = true; break;

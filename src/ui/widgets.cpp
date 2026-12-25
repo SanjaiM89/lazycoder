@@ -1150,7 +1150,10 @@ void ScrollArea::updateBackdrop()
     viewport()->setAutoFillBackground(false);
     return;
   }
-  const QColor color = useSubtle_ ? theme().bgSubtle : theme().bgLayout;
+  // The subtle tone belongs to the sidebar card and takes that card's own
+  // colour (dark charcoal puts the card on the container tier).
+  const Theme &t = theme();
+  const QColor color = useSubtle_ ? (t.dark ? t.bgContainer : t.bgSubtle) : t.bgLayout;
   pal.setColor(QPalette::Window, color);
   pal.setColor(QPalette::Base, color);
   setPalette(pal);

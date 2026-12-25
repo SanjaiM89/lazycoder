@@ -32,6 +32,20 @@ bool imageIsLight();
 QColor accent();
 int blurPercent();
 
+// Darkness the window layer actually uses: the Settings value, or the
+// legibility floor for a bright wallpaper when that is higher.
+int effectiveDimPercent();
+// That floor for the loaded wallpaper (0 when the slider value suffices).
+int dimFloorPercent();
+// The floor for any image: darkness needed so its brightest large patch
+// stays under the legibility ceiling. Pure; also used for previews.
+int dimFloorFor(const QImage &image);
+
+// Glass tint strengths by surface role (see backdrop::surface).
+constexpr int TintPanel = 120;
+constexpr int TintCard = 150;
+constexpr int TintPopup = 205;
+
 // Blur and darkness percentages from Settings. Invalidates the cached
 // window layer so the next paint rebuilds it.
 void setLook(int blurPercent, int dimPercent);

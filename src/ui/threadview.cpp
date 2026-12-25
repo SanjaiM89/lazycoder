@@ -179,7 +179,7 @@ protected:
   {
     if (backdrop::active()) {
       QPainter bg(viewport());
-      backdrop::paintGlass(viewport(), bg, QRectF(viewport()->rect()), 8, 95);
+      backdrop::paintGlass(viewport(), bg, QRectF(viewport()->rect()), 8, backdrop::TintCard);
     }
     QTextEdit::paintEvent(event);
   }
@@ -1759,11 +1759,13 @@ private:
       painter.setRenderHint(QPainter::Antialiasing, true);
       const Theme &t = theme();
       // Primary-tinted bubble so the user's own turn reads as part of the
-      // conversation surface, not a plain grey box.
+      // conversation surface, not a plain grey box. Dark charcoal keeps it
+      // one step above the canvas (#282828), like the ZCode reference.
       const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
       if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
-        painter.setPen(QPen(t.alpha(t.primary, 0.28), 1));
-        painter.setBrush(t.alpha(t.primary, 0.12));
+        const qreal fill = t.dark ? 0.08 : 0.12;
+        painter.setPen(QPen(t.alpha(t.primary, fill + 0.10), 1));
+        painter.setBrush(t.alpha(t.primary, fill));
         painter.drawRoundedRect(bounds, 18, 18);
       }
     }

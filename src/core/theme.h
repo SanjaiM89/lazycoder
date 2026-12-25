@@ -53,14 +53,17 @@ struct Theme {
   QColor info;
   QColor infoSoft;
 
-  // Composer violet accent (dark defaults; light themes override).
-  QColor violet = QColor(QStringLiteral("#9a73f8"));
-  QColor violetHover = QColor(QStringLiteral("#b197fb"));
-  QColor violetFocus = QColor(QStringLiteral("#a585f9"));
-  QColor violetSoft = QColor(154, 115, 248, 38);
+  // Secondary highlight colour (amber #fcc773 on charcoal dark; the light
+  // theme uses its deep-amber ink grade). Field names predate the colour
+  // change and are kept so in-flight branches still merge cleanly.
+  // "violet" doubles as ink and fill; "violetFg" is the text drawn on it.
+  QColor violet = QColor(QStringLiteral("#fcc773"));
+  QColor violetHover = QColor(QStringLiteral("#ffd696"));
+  QColor violetFocus = QColor(QStringLiteral("#fcc773"));
+  QColor violetSoft = QColor(252, 199, 115, 34);
   QColor violetFg = QColor(QStringLiteral("#1c1c1c"));
-  QColor violetGradientStart = QColor(QStringLiteral("#b197fb"));
-  QColor violetGradientEnd = QColor(QStringLiteral("#9a73f8"));
+  QColor violetGradientStart = QColor(QStringLiteral("#ffd696"));
+  QColor violetGradientEnd = QColor(QStringLiteral("#f5b955"));
 
   // Mode identity colours (composer mode menu).
   QColor modePlan = QColor(QStringLiteral("#f08a3c"));
@@ -69,8 +72,8 @@ struct Theme {
 
   QColor codeBg;
   QColor selection;
-  // Foreground on violet selection (always white per the composer design).
-  QColor selectionFg = QColor(QStringLiteral("#ffffff"));
+  // Foreground on the highlight-colour selection (dark ink on amber).
+  QColor selectionFg = QColor(QStringLiteral("#1c1c1c"));
   QColor scrollbar;
   QColor heroTint;
   QColor statusBg;
