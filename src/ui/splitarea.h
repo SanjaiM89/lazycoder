@@ -47,6 +47,11 @@ signals:
   void dragFinished(const QString &sessionId, const QPoint &globalPos, bool accepted);
 
 protected:
+  QSize tabSizeHint(int index) const override;
+  QSize minimumTabSizeHint(int index) const override;
+  void paintEvent(QPaintEvent *event) override;
+  void leaveEvent(QEvent *event) override;
+  void tabInserted(int index) override;
   void contextMenuEvent(QContextMenuEvent *event) override;
   void mousePressEvent(QMouseEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
@@ -56,10 +61,12 @@ protected:
 
 private:
   void applyTabLabel(const QString &sessionId);
+  void attachCloseButton(int index);
   QHash<QString, QString> titles_;
   QSet<QString> attention_;
   bool isMainArea_ = true;
   bool dragging_ = false;
+  int hoverIndex_ = -1;
   QPoint pressPos_;
   int pressIndex_ = -1;
 };

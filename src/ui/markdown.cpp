@@ -1,5 +1,7 @@
 #include <QFontInfo>
 #include "ui/markdown.h"
+#include "ui/backdrop.h"
+#include "ui/icons.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -222,17 +224,31 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     tabs.append(QTextOption::Tab(contentWidth, QTextOption::RightTab, QChar(QLatin1Char(' '))));
     head.setTabPositions(tabs);
     startBlock(head);
+    const bool glass = backdrop::active();
+    QColor labelColor = glass ? QColor(255, 255, 255, 165) : theme_.textTertiary;
     QTextCharFormat labelFormat;
     labelFormat.setFont(codeFont(10));
-    labelFormat.setForeground(theme_.textTertiary);
+    labelFormat.setForeground(labelColor);
     cursor.setCharFormat(labelFormat);
     cursor.insertText(lang.isEmpty() ? QStringLiteral("code") : lang);
-    QTextCharFormat copyFormat;
-    copyFormat.setFont(codeFont(9.5));
-    copyFormat.setForeground(theme_.textSecondary);
-    copyFormat.setBackground(theme_.dark ? theme_.fillTertiary : theme_.bgMuted);
     cursor.insertText(QStringLiteral("\t"));
-    cursor.insertText(QStringLiteral(" Copy "), copyFormat);
+
+    // Large crisp copy icon instead of "Copy" text.
+    const QColor iconColor = glass ? QColor(255, 255, 255, 215) : theme_.textSecondary;
+    const QUrl iconUrl(glass ? QStringLiteral("lazycoder://icon/copy-glass")
+                             : (theme_.dark ? QStringLiteral("lazycoder://icon/copy-dark")
+                                            : QStringLiteral("lazycoder://icon/copy-light")));
+    if (document->resource(QTextDocument::ImageResource, iconUrl).isNull()) {
+      QPixmap pm = iconPixmap(QStringLiteral("copy"), 18, iconColor, 2.0, 1.8);
+      document->addResource(QTextDocument::ImageResource, iconUrl, pm.toImage());
+    }
+    QTextImageFormat copyImg;
+    copyImg.setName(iconUrl.toString());
+    copyImg.setWidth(18);
+    copyImg.setHeight(18);
+    copyImg.setVerticalAlignment(QTextCharFormat::AlignMiddle);
+    copyImg.setToolTip(QStringLiteral("Copy code"));
+    cursor.insertImage(copyImg);
 
     QTextBlockFormat headerFormat = cursor.block().blockFormat();
     headerFormat.setProperty(CodeBlockProperty, body.join(QLatin1Char('\n')));
@@ -321,15 +337,20 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
       return digits > 0 && letters <= 4;
     };
 
+    const bool glassTable = backdrop::active();
     QTextTableFormat tableFormat;
-    tableFormat.setBorder(1);
-    tableFormat.setBorderBrush(theme_.border);
-    tableFormat.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+    tableFormat.setBorder(glassTable ? 0 : 1);
+    if (!glassTable) {
+      tableFormat.setBorderBrush(theme_.border);
+      tableFormat.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+    } else {
+      tableFormat.setBorderStyle(QTextFrameFormat::BorderStyle_None);
+    }
     tableFormat.setBorderCollapse(true);
     tableFormat.setCellPadding(0);
     tableFormat.setCellSpacing(0);
     tableFormat.setHeaderRowCount(1);
-    tableFormat.setBackground(theme_.bgContainer);
+    tableFormat.setBackground(glassTable ? QColor(255, 255, 255, 8) : theme_.bgContainer);
     tableFormat.setWidth(QTextLength(QTextLength::PercentageLength, 100));
 
     QTextTable *table = cursor.insertTable(rowCount, columns, tableFormat);
@@ -354,23 +375,34 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
       cellFormat.setLeftBorderStyle(QTextFrameFormat::BorderStyle_None);
       cellFormat.setRightBorderStyle(QTextFrameFormat::BorderStyle_None);
       if (headerRow) {
-        cellFormat.setBackground(theme_.bgMuted);
+        cellFormat.setBackground(glassTable ? QColor(255, 255, 255, 24) : theme_.bgMuted);
         cellFormat.setBottomBorder(1);
       } else if (row < rowCount - 1) {
         cellFormat.setBottomBorder(1);
-        if (row % 2 == 0) cellFormat.setBackground(theme_.bgSubtle);
+        if (row % 2 == 0)
+          cellFormat.setBackground(glassTable ? QColor(255, 255, 255, 11) : theme_.bgSubtle);
+        else if (glassTable)
+          cellFormat.setBackground(Qt::transparent);
+      } else if (glassTable && row % 2 == 0) {
+        cellFormat.setBackground(QColor(255, 255, 255, 11));
+      } else if (glassTable) {
+        cellFormat.setBackground(Qt::transparent);
       }
       if (cellFormat.bottomBorder() > 0) {
         cellFormat.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-        cellFormat.setBottomBorderBrush(headerRow ? QBrush(theme_.border) : QBrush(theme_.borderTertiary));
+        cellFormat.setBottomBorderBrush(
+            glassTable ? QBrush(QColor(255, 255, 255, headerRow ? 42 : 20))
+                       : (headerRow ? QBrush(theme_.border) : QBrush(theme_.borderTertiary)));
       }
       QTextCharFormat charFormat(cellFormat);
       if (headerRow) {
         charFormat.setFont(uiFont(11, QFont::DemiBold));
-        charFormat.setForeground(theme_.textTertiary);
+        charFormat.setForeground(glassTable ? QColor(255, 255, 255, 225) : theme_.textTertiary);
       } else {
         charFormat.setFont(uiFont(13, (col == 0 || numeric) ? QFont::Medium : QFont::Normal));
-        charFormat.setForeground((col == 0 || numeric) ? theme_.textPrimary : theme_.textSecondary);
+        charFormat.setForeground(glassTable
+                                     ? QColor(255, 255, 255, (col == 0 || numeric) ? 238 : 195)
+                                     : ((col == 0 || numeric) ? theme_.textPrimary : theme_.textSecondary));
       }
       cell.setFormat(charFormat);
 

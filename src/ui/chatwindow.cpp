@@ -1,6 +1,8 @@
 #include "ui/chatwindow.h"
 
 #include "core/paths.h"
+#include "core/theme.h"
+#include "ui/backdrop.h"
 #include "ui/chatregistry.h"
 #include "ui/chatview.h"
 #include "ui/mainwindow.h"
@@ -12,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QPainter>
 #include <QSaveFile>
 #include <QSplitter>
 #include <QTimer>
@@ -30,6 +33,7 @@ ChatWindow::ChatWindow(QWidget *parent) : QWidget(parent)
 {
   setWindowFlags(Qt::Window);
   setAttribute(Qt::WA_DeleteOnClose, false);
+  setAttribute(Qt::WA_StyledBackground, false);
   resize(900, 700);
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
@@ -37,9 +41,20 @@ ChatWindow::ChatWindow(QWidget *parent) : QWidget(parent)
   area_ = new SplitArea(this);
   area_->setMainArea(false);
   layout->addWidget(area_, 1);
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { update(); });
 }
 
 ChatWindow::~ChatWindow() = default;
+
+void ChatWindow::paintEvent(QPaintEvent *)
+{
+  QPainter p(this);
+  if (backdrop::active()) {
+    backdrop::paintWindow(this, p);
+  } else {
+    p.fillRect(rect(), ThemeManager::instance().theme().bgLayout);
+  }
+}
 
 void ChatWindow::closeEvent(QCloseEvent *event)
 {
