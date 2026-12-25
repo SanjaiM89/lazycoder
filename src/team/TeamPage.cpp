@@ -98,9 +98,71 @@ const char* kStyle = R"(
 
 QString teamStyle()
 {
-    if (!lazycoder::backdrop::active()) return QString::fromUtf8(kStyle);
-    const QColor accent = lazycoder::backdrop::accent();
     const lazycoder::Theme& th = lazycoder::ThemeManager::instance().theme();
+    if (!lazycoder::backdrop::active()) {
+        // Use active theme tokens for both charcoal-dark and charcoal-light.
+        // Do not style generic `#teamPage QLabel` because that cascades into
+        // the embedded ThreadView's message bubbles, error cards and footers.
+        auto css = [](const QColor& c) {
+            if (c.alpha() == 255) return c.name(QColor::HexRgb);
+            return QStringLiteral("rgba(%1,%2,%3,%4)")
+                .arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+        };
+        const QString bgLayout = css(th.bgLayout);
+        const QString bgContainer = css(th.bgContainer);
+        const QString bgSubtle = css(th.bgSubtle);
+        const QString bgHover = css(th.bgHover);
+        const QString border = css(th.border);
+        const QString borderStrong = css(th.borderStrong);
+        const QString textPrimary = css(th.textPrimary);
+        const QString textSecondary = css(th.textSecondary);
+        const QString textMuted = css(th.textMuted);
+        const QString violet = css(th.violet);
+        const QString violetSoft = css(th.violetSoft);
+        const QString violetFg = css(th.violetFg);
+        const QString primaryHover = css(th.violetHover);
+        const QString warningSoft = css(th.warningSoft);
+        const QString warningBorder = css(th.alpha(th.warning, 0.45));
+        const QString danger = css(th.danger);
+        return QStringLiteral(R"(
+#teamPage { background: %1; }
+#teamPage QLabel#muted { color: %9; background: transparent; }
+#teamPage QLabel#strong { font-weight: 600; color: %7; background: transparent; }
+#teamPage QLabel#h1, #teamPage QLabel#roleChatTitle { font-size: 26px; font-weight: 600; color: %7; background: transparent; }
+#teamPage QFrame#panel { background: %2; border: 1px solid %5; border-radius: 12px; }
+#teamPage QFrame#banner { background: %14; border: 1px solid %15; border-radius: 10px; }
+#teamPage QPlainTextEdit#diff, #teamPage QPlainTextEdit#rolePrompt { background: %2; color: %7; border: 1px solid %5; border-radius: 12px; padding: 10px; }
+#teamPage QPlainTextEdit#diff:focus, #teamPage QPlainTextEdit#rolePrompt:focus { border-color: %10; }
+#teamPage QPushButton { background: %2; color: %7; border: 1px solid %6; border-radius: 8px; padding: 7px 14px; }
+#teamPage QPushButton:hover { background: %4; }
+#teamPage QPushButton#primary { background: %10; color: %12; border: none; font-weight: 600; }
+#teamPage QPushButton#primary:hover { background: %13; }
+#teamPage QPushButton#roleChip { text-align: left; padding: 7px 10px; font-size: 11px; }
+#teamPage QLabel#teamFolder { color: %9; font-size: 12px; background: transparent; }
+#teamPage QLabel#teamState { background: %11; color: %10; border-radius: 8px; padding: 3px 8px; font-weight: 600; }
+#teamPage QLabel#teamProgress { color: %9; background: transparent; }
+#teamPage QLabel#teamGoal { color: %8; background: transparent; }
+#teamPage QLabel#emptyLine { font-size: 15px; color: %8; background: transparent; }
+#teamPage QLabel#detailTitle { font-weight: 600; font-size: 14px; color: %7; background: transparent; }
+#teamPage QLabel#detailMeta, #teamPage QLabel#detailActivity, #teamPage QLabel#detailGoal,
+#teamPage QLabel#detailCheck, #teamPage QLabel#detailFeedback { color: %8; font-size: 12px; background: transparent; }
+#teamPage QPlainTextEdit#activityFeed { background: %3; color: %8; border: 1px solid %5; border-radius: 8px; padding: 6px; font-size: 11px; }
+#teamPage QScrollArea, #teamPage QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+#teamPage QLineEdit, #teamPage QComboBox { background: %2; color: %7; border: 1px solid %5; border-radius: 8px; padding: 8px 10px; }
+#teamPage QLineEdit:focus, #teamPage QComboBox:focus { border-color: %10; }
+#teamPage QComboBox QAbstractItemView { background: %2; color: %7; selection-background-color: %11; selection-color: %7; }
+#teamPage QLabel#error { color: %16; background: transparent; }
+#teamPage QPushButton#modelField { text-align: left; }
+#teamPage QLabel#teamIteration { color: %10; font-size: 12px; background: transparent; }
+#teamPage QLabel#teamSpend { color: %8; font-size: 12px; background: transparent; }
+#teamPage QLabel#columnWaiting, #teamPage QLabel#columnWorking,
+#teamPage QLabel#columnReview, #teamPage QLabel#columnDone { color: %8; background: transparent; }
+)")
+            .arg(bgLayout, bgContainer, bgSubtle, bgHover, border, borderStrong,
+                 textPrimary, textSecondary, textMuted)
+            .arg(violet, violetSoft, violetFg, primaryHover, warningSoft, warningBorder, danger);
+    }
+    const QColor accent = lazycoder::backdrop::accent();
     const QString textPrimary = QStringLiteral("rgba(255,255,255,235)");
     const QString textSecondary = QStringLiteral("rgba(255,255,255,166)");
     const QString textMuted = QStringLiteral("rgba(255,255,255,115)");
@@ -109,7 +171,7 @@ QString teamStyle()
     q.replace(QStringLiteral("#teamPage { background: #181818; }"),
               QStringLiteral("#teamPage { background: transparent; }"));
     q.replace(QStringLiteral("#teamPage QLabel { color: #ececec; background: transparent; }"),
-              QStringLiteral("#teamPage QLabel { color: %1; background: transparent; }").arg(textPrimary));
+              QString());
     q.replace(QStringLiteral("#teamPage QLabel#muted { color: #8a8a8a; }"),
               QStringLiteral("#teamPage QLabel#muted { color: %1; }").arg(textMuted));
     q.replace(QStringLiteral("#teamPage QFrame#panel { background: #222222; border: 1px solid #2e2e2e; border-radius: 12px; }"),

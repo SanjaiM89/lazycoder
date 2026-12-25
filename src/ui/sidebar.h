@@ -90,6 +90,7 @@ signals:
 
 protected:
   void paintEvent(QPaintEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
   bool eventFilter(QObject *watched, QEvent *event) override;
   void mousePressEvent(QMouseEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
@@ -146,6 +147,8 @@ private:
   QString view_ = QStringLiteral("tasks");
   bool collapsed_ = false;
   int targetWidth_ = 280;
+  QWidget *slideHost_ = nullptr;
+  class QVariantAnimation *collapseAnim_ = nullptr;
   bool resizing_ = false;
   qreal resizeStartX_ = 0;
   int resizeStartWidth_ = 0;
