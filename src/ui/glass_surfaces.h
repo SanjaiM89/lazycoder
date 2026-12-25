@@ -28,6 +28,11 @@ inline bool surface(QWidget *w, QPainter &p, const QRectF &r, qreal radius, Leve
   if (!active()) return false;
   if (level == Level::Panel) return true;                       // paint nothing
   if (level == Level::Popup) return paintGlass(w, p, r, radius, 180);
+  // Cards, user bubbles, code blocks, and tool cards always get a 100%
+  // blurred frosted glass box in custom appearance mode so text stays crisp
+  // and readable at every blur percentage.
+  if (level == Level::Card)
+    return paintGlass(w, p, r, radius, 95);
 
   QPainterPath path;
   path.addRoundedRect(r, radius, radius);

@@ -4489,22 +4489,24 @@ void MainWindow::applyBackdropToUi()
   if (home_ && home_->composer()) home_->composer()->setBackdropActive(active);
   if (home_) home_->refreshBackdrop();
   if (QWidget *central = centralWidget()) {
-    // Custom mode removes every panel line: frames and scroll areas become
-    // frameless, splitter handles transparent via controlsQss().
-    for (QFrame *frame : central->findChildren<QFrame *>()) {
-      if (active) {
-        if (!frame->property("backdropOrigFrameSet").toBool()) {
-          frame->setProperty("backdropOrigFrame", int(frame->frameShape()));
-          frame->setProperty("backdropOrigFrameSet", true);
+    const bool prevActive = central->property("backdropFramesApplied").toBool();
+    if (prevActive != active) {
+      central->setProperty("backdropFramesApplied", active);
+      // Custom mode removes every panel line: frames and scroll areas become
+      // frameless, splitter handles transparent via controlsQss().
+      for (QFrame *frame : central->findChildren<QFrame *>()) {
+        if (active) {
+          if (!frame->property("backdropOrigFrameSet").toBool()) {
+            frame->setProperty("backdropOrigFrame", int(frame->frameShape()));
+            frame->setProperty("backdropOrigFrameSet", true);
+          }
+          frame->setFrameShape(QFrame::NoFrame);
+        } else if (frame->property("backdropOrigFrameSet").toBool()) {
+          frame->setFrameShape(QFrame::Shape(frame->property("backdropOrigFrame").toInt()));
         }
-        frame->setFrameShape(QFrame::NoFrame);
-      } else if (frame->property("backdropOrigFrameSet").toBool()) {
-        frame->setFrameShape(QFrame::Shape(frame->property("backdropOrigFrame").toInt()));
       }
     }
     central->update();
-    const auto widgets = central->findChildren<QWidget *>();
-    for (QWidget *widget : widgets) widget->update();
   }
 }
 
@@ -8993,7 +8995,8 @@ void MainWindow::showSettingsTab(const QString &tab)
   connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
     // Live preview until Save changes commits the path; Cancel reloads the
     // saved background from settings_.
-    backdrop::load(path);
+    if (path.isEmpty() || backdrop::currentPath() != path || !backdrop::active())
+      backdrop::load(path);
     ThemeManager::instance().applyCustom(settings_.theme);
     applyBackdropToUi();
   });
@@ -9096,7 +9099,8 @@ void MainWindow::showSettings()
   connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
     // Live preview until Save changes commits the path; Cancel reloads the
     // saved background from settings_.
-    backdrop::load(path);
+    if (path.isEmpty() || backdrop::currentPath() != path || !backdrop::active())
+      backdrop::load(path);
     ThemeManager::instance().applyCustom(settings_.theme);
     applyBackdropToUi();
   });
