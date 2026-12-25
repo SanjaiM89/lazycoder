@@ -113,6 +113,7 @@ public:
   std::function<void()> onStopBrowser;
 
 protected:
+  void paintEvent(QPaintEvent *event) override;
   void hideEvent(QHideEvent *event) override;
   void showEvent(QShowEvent *event) override;
 

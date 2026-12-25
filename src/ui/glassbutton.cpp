@@ -1,4 +1,5 @@
 #include "glassbutton.h"
+#include "ui/glass_surfaces.h"
 
 #include "core/hig.h"
 #include "glasspaint.h"
@@ -116,37 +117,48 @@ void GlassButton::paintEvent(QPaintEvent *)
   const qreal radius = r.height() / 2;
 
   // fill
-  QColor fill;
-  if (destructive_) {
-    fill = t.danger;
-    fill.setAlphaF(0.16 + 0.10 * hover_ + 0.10 * press);
+  if (backdrop::surface(this, p, r, radius, backdrop::Level::Control)) {
+    // Custom appearance: translucent ink control wash, with accent/danger
+    // feedback so the button still reads as pressable.
+    QColor overlay = destructive_ ? t.danger : QColor(255, 255, 255);
+    overlay.setAlphaF(destructive_ ? (0.14 + 0.10 * hover_ + 0.10 * press)
+                                   : (0.10 * hover_ + 0.10 * press));
+    p.setPen(Qt::NoPen);
+    p.setBrush(overlay);
+    p.drawRoundedRect(r, radius, radius);
   } else {
-    // Hover/press fill: charcoal hoverTint when the theme defines one
-    // (charcoal: subtle lift, not solid white); else white/black as before.
-    const QColor base = t.hoverTint.isValid() ? t.hoverTint
-                                             : (dark ? QColor(255, 255, 255) : QColor(0, 0, 0));
-    fill = base;
-    fill.setAlphaF(dark ? 0.14 + 0.08 * hover_ + 0.08 * press
-                        : 0.06 + 0.05 * hover_ + 0.06 * press);
-  }
-  p.setPen(Qt::NoPen);
-  p.setBrush(fill);
-  p.drawRoundedRect(r, radius, radius);
+    QColor fill;
+    if (destructive_) {
+      fill = t.danger;
+      fill.setAlphaF(0.16 + 0.10 * hover_ + 0.10 * press);
+    } else {
+      // Hover/press fill: charcoal hoverTint when the theme defines one
+      // (charcoal: subtle lift, not solid white); else white/black as before.
+      const QColor base = t.hoverTint.isValid() ? t.hoverTint
+                                               : (dark ? QColor(255, 255, 255) : QColor(0, 0, 0));
+      fill = base;
+      fill.setAlphaF(dark ? 0.14 + 0.08 * hover_ + 0.08 * press
+                          : 0.06 + 0.05 * hover_ + 0.06 * press);
+    }
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRoundedRect(r, radius, radius);
 
-  // glass rim
-  const QColor rimBase = themeGlassRim(t);
-  auto rimAlpha = [&rimBase](int a) {
-    QColor c = rimBase;
-    c.setAlpha(a);
-    return c;
-  };
-  QLinearGradient rim(r.topLeft(), r.bottomRight());
-  rim.setColorAt(0.0, rimAlpha(dark ? 90 : 220));
-  rim.setColorAt(0.5, rimAlpha(dark ? 18 : 50));
-  rim.setColorAt(1.0, rimAlpha(dark ? 60 : 170));
-  p.setBrush(Qt::NoBrush);
-  p.setPen(QPen(QBrush(rim), 1.0));
-  p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    // glass rim
+    const QColor rimBase = themeGlassRim(t);
+    auto rimAlpha = [&rimBase](int a) {
+      QColor c = rimBase;
+      c.setAlpha(a);
+      return c;
+    };
+    QLinearGradient rim(r.topLeft(), r.bottomRight());
+    rim.setColorAt(0.0, rimAlpha(dark ? 90 : 220));
+    rim.setColorAt(0.5, rimAlpha(dark ? 18 : 50));
+    rim.setColorAt(1.0, rimAlpha(dark ? 60 : 170));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QBrush(rim), 1.0));
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+  }
 
   // label
   QFont f = font();

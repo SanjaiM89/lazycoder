@@ -28,6 +28,7 @@
 #include "core/theme.h"
 #include "core/tokens.h"
 #include "ui/composer.h"
+#include "ui/glass_surfaces.h"
 #include "ui/modelcatalog.h"
 #include "ui/modelpickerdata.h"
 #include "ui/threadview.h"
@@ -89,7 +90,143 @@ const char* kStyle = R"(
 #teamPage QComboBox QAbstractItemView { background: #222222; color: #ececec; selection-background-color: #333333; }
 #teamPage QLabel#error { color: #f87171; }
 #teamPage QPushButton#modelField { text-align: left; }
+#teamPage QLabel#teamIteration { color: #b7a6ff; font-size: 12px; }
+#teamPage QLabel#teamSpend { color: #b8b8b8; font-size: 12px; }
+#teamPage QLabel#columnWaiting, #teamPage QLabel#columnWorking,
+#teamPage QLabel#columnReview, #teamPage QLabel#columnDone { color: #8a8a8a; }
 )";
+
+QString teamStyle()
+{
+    const lazycoder::Theme& th = lazycoder::ThemeManager::instance().theme();
+    if (!lazycoder::backdrop::active()) {
+        // Use active theme tokens for both charcoal-dark and charcoal-light.
+        // Do not style generic `#teamPage QLabel` because that cascades into
+        // the embedded ThreadView's message bubbles, error cards and footers.
+        auto css = [](const QColor& c) {
+            if (c.alpha() == 255) return c.name(QColor::HexRgb);
+            return QStringLiteral("rgba(%1,%2,%3,%4)")
+                .arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+        };
+        const QString bgLayout = css(th.bgLayout);
+        const QString bgContainer = css(th.bgContainer);
+        const QString bgSubtle = css(th.bgSubtle);
+        const QString bgHover = css(th.bgHover);
+        const QString border = css(th.border);
+        const QString borderStrong = css(th.borderStrong);
+        const QString textPrimary = css(th.textPrimary);
+        const QString textSecondary = css(th.textSecondary);
+        const QString textMuted = css(th.textMuted);
+        const QString violet = css(th.violet);
+        const QString violetSoft = css(th.violetSoft);
+        const QString violetFg = css(th.violetFg);
+        const QString primaryHover = css(th.violetHover);
+        const QString warningSoft = css(th.warningSoft);
+        const QString warningBorder = css(th.alpha(th.warning, 0.45));
+        const QString danger = css(th.danger);
+        return QStringLiteral(R"(
+#teamPage { background: %1; }
+#teamPage QLabel#muted { color: %9; background: transparent; }
+#teamPage QLabel#strong { font-weight: 600; color: %7; background: transparent; }
+#teamPage QLabel#h1, #teamPage QLabel#roleChatTitle { font-size: 26px; font-weight: 600; color: %7; background: transparent; }
+#teamPage QFrame#panel { background: %2; border: 1px solid %5; border-radius: 12px; }
+#teamPage QFrame#banner { background: %14; border: 1px solid %15; border-radius: 10px; }
+#teamPage QPlainTextEdit#diff, #teamPage QPlainTextEdit#rolePrompt { background: %2; color: %7; border: 1px solid %5; border-radius: 12px; padding: 10px; }
+#teamPage QPlainTextEdit#diff:focus, #teamPage QPlainTextEdit#rolePrompt:focus { border-color: %10; }
+#teamPage QPushButton { background: %2; color: %7; border: 1px solid %6; border-radius: 8px; padding: 7px 14px; }
+#teamPage QPushButton:hover { background: %4; }
+#teamPage QPushButton#primary { background: %10; color: %12; border: none; font-weight: 600; }
+#teamPage QPushButton#primary:hover { background: %13; }
+#teamPage QPushButton#roleChip { text-align: left; padding: 7px 10px; font-size: 11px; }
+#teamPage QLabel#teamFolder { color: %9; font-size: 12px; background: transparent; }
+#teamPage QLabel#teamState { background: %11; color: %10; border-radius: 8px; padding: 3px 8px; font-weight: 600; }
+#teamPage QLabel#teamProgress { color: %9; background: transparent; }
+#teamPage QLabel#teamGoal { color: %8; background: transparent; }
+#teamPage QLabel#emptyLine { font-size: 15px; color: %8; background: transparent; }
+#teamPage QLabel#detailTitle { font-weight: 600; font-size: 14px; color: %7; background: transparent; }
+#teamPage QLabel#detailMeta, #teamPage QLabel#detailActivity, #teamPage QLabel#detailGoal,
+#teamPage QLabel#detailCheck, #teamPage QLabel#detailFeedback { color: %8; font-size: 12px; background: transparent; }
+#teamPage QPlainTextEdit#activityFeed { background: %3; color: %8; border: 1px solid %5; border-radius: 8px; padding: 6px; font-size: 11px; }
+#teamPage QScrollArea, #teamPage QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+#teamPage QLineEdit, #teamPage QComboBox { background: %2; color: %7; border: 1px solid %5; border-radius: 8px; padding: 8px 10px; }
+#teamPage QLineEdit:focus, #teamPage QComboBox:focus { border-color: %10; }
+#teamPage QComboBox QAbstractItemView { background: %2; color: %7; selection-background-color: %11; selection-color: %7; }
+#teamPage QLabel#error { color: %16; background: transparent; }
+#teamPage QPushButton#modelField { text-align: left; }
+#teamPage QLabel#teamIteration { color: %10; font-size: 12px; background: transparent; }
+#teamPage QLabel#teamSpend { color: %8; font-size: 12px; background: transparent; }
+#teamPage QLabel#columnWaiting, #teamPage QLabel#columnWorking,
+#teamPage QLabel#columnReview, #teamPage QLabel#columnDone { color: %8; background: transparent; }
+)")
+            .arg(bgLayout, bgContainer, bgSubtle, bgHover, border, borderStrong,
+                 textPrimary, textSecondary, textMuted)
+            .arg(violet, violetSoft, violetFg, primaryHover, warningSoft, warningBorder, danger);
+    }
+    const QColor accent = lazycoder::backdrop::accent();
+    const QString textPrimary = QStringLiteral("rgba(255,255,255,235)");
+    const QString textSecondary = QStringLiteral("rgba(255,255,255,166)");
+    const QString textMuted = QStringLiteral("rgba(255,255,255,115)");
+    QString q = QString::fromUtf8(kStyle);
+    const QString glass = QStringLiteral("rgba(255,255,255,%1)");
+    q.replace(QStringLiteral("#teamPage { background: #181818; }"),
+              QStringLiteral("#teamPage { background: transparent; }"));
+    q.replace(QStringLiteral("#teamPage QLabel { color: #ececec; background: transparent; }"),
+              QString());
+    q.replace(QStringLiteral("#teamPage QLabel#muted { color: #8a8a8a; }"),
+              QStringLiteral("#teamPage QLabel#muted { color: %1; }").arg(textMuted));
+    q.replace(QStringLiteral("#teamPage QFrame#panel { background: #222222; border: 1px solid #2e2e2e; border-radius: 12px; }"),
+              QStringLiteral("#teamPage QFrame#panel { background: %1; border: none; border-radius: 8px; }")
+                  .arg(glass.arg(14)));
+    q.replace(QStringLiteral("#teamPage QFrame#banner { background: #2a2314; border: 1px solid #5c4a16; border-radius: 10px; }"),
+              QStringLiteral("#teamPage QFrame#banner { background: rgba(%1,%2,%3,34); border: none; border-radius: 8px; }")
+                  .arg(accent.red()).arg(accent.green()).arg(accent.blue()));
+    q.replace(QStringLiteral("#teamPage QPlainTextEdit#diff, #teamPage QPlainTextEdit#rolePrompt { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 12px; padding: 10px; }"),
+              QStringLiteral("#teamPage QPlainTextEdit#diff, #teamPage QPlainTextEdit#rolePrompt { background: %1; color: %2; border: none; border-radius: 8px; padding: 10px; }")
+                  .arg(glass.arg(14), textPrimary));
+    q.replace(QStringLiteral("#teamPage QPlainTextEdit#diff:focus, #teamPage QPlainTextEdit#rolePrompt:focus { border-color: #7c8cff; }"),
+              QStringLiteral("#teamPage QPlainTextEdit#diff:focus, #teamPage QPlainTextEdit#rolePrompt:focus { border: 1px solid %1; }").arg(accent.name()));
+    q.replace(QStringLiteral("#teamPage QPushButton { background: #262626; color: #ececec; border: 1px solid #353535; border-radius: 8px; padding: 7px 14px; }"),
+              QStringLiteral("#teamPage QPushButton { background: %1; color: %2; border: none; border-radius: 8px; padding: 7px 14px; }")
+                  .arg(glass.arg(14), textPrimary));
+    q.replace(QStringLiteral("#teamPage QPushButton:hover { background: #303030; }"),
+              QStringLiteral("#teamPage QPushButton:hover { background: %1; }").arg(glass.arg(22)));
+    q.replace(QStringLiteral("#teamPage QPushButton#primary { background: #ececec; color: #181818; border: none; font-weight: 600; }"),
+              QStringLiteral("#teamPage QPushButton#primary { background: %1; color: %2; border: none; font-weight: 600; }")
+                  .arg(accent.name(), th.primaryFg.name()));
+    q.replace(QStringLiteral("#teamPage QPushButton#primary:hover { background: #ffffff; }"),
+              QStringLiteral("#teamPage QPushButton#primary:hover { background: %1; }").arg(accent.lighter(115).name()));
+    q.replace(QStringLiteral("#teamPage QLabel#teamFolder { color: #8a8a8a; font-size: 12px; }"),
+              QStringLiteral("#teamPage QLabel#teamFolder { color: %1; font-size: 12px; }").arg(textMuted));
+    q.replace(QStringLiteral("#teamPage QLabel#teamState { background: #2a2440; color: #b7a6ff; border-radius: 8px; padding: 3px 8px; font-weight: 600; }"),
+              QStringLiteral("#teamPage QLabel#teamState { background: %1; color: %2; border-radius: 8px; padding: 3px 8px; font-weight: 600; }")
+                  .arg(glass.arg(22), accent.name()));
+    q.replace(QStringLiteral("#teamPage QLabel#teamProgress { color: #8a8a8a; }"),
+              QStringLiteral("#teamPage QLabel#teamProgress { color: %1; }").arg(textMuted));
+    q.replace(QStringLiteral("#teamPage QLabel#teamGoal { color: #b8b8b8; }"),
+              QStringLiteral("#teamPage QLabel#teamGoal { color: %1; }").arg(textSecondary));
+    q.replace(QStringLiteral("#teamPage QLabel#emptyLine { font-size: 15px; color: #b8b8b8; }"),
+              QStringLiteral("#teamPage QLabel#emptyLine { font-size: 15px; color: %1; }").arg(textSecondary));
+    q.replace(QStringLiteral("#teamPage QLabel#detailMeta, #teamPage QLabel#detailActivity, #teamPage QLabel#detailGoal,\n#teamPage QLabel#detailCheck, #teamPage QLabel#detailFeedback { color: #b8b8b8; font-size: 12px; }"),
+              QStringLiteral("#teamPage QLabel#detailMeta, #teamPage QLabel#detailActivity, #teamPage QLabel#detailGoal,\n#teamPage QLabel#detailCheck, #teamPage QLabel#detailFeedback { color: %1; font-size: 12px; }").arg(textSecondary));
+    q.replace(QStringLiteral("#teamPage QPlainTextEdit#activityFeed { background: #1c1c1c; color: #b8b8b8; border: 1px solid #2e2e2e; border-radius: 8px; padding: 6px; font-size: 11px; }"),
+              QStringLiteral("#teamPage QPlainTextEdit#activityFeed { background: %1; color: %2; border: none; border-radius: 8px; padding: 6px; font-size: 11px; }")
+                  .arg(glass.arg(14), textSecondary));
+    q.replace(QStringLiteral("#teamPage QLineEdit, #teamPage QComboBox { background: #222222; color: #ececec; border: 1px solid #2e2e2e; border-radius: 8px; padding: 8px 10px; }"),
+              QStringLiteral("#teamPage QLineEdit, #teamPage QComboBox { background: %1; color: %2; border: none; border-radius: 8px; padding: 8px 10px; }")
+                  .arg(glass.arg(18), textPrimary));
+    q.replace(QStringLiteral("#teamPage QLineEdit:focus, #teamPage QComboBox:focus { border-color: #7c8cff; }"),
+              QStringLiteral("#teamPage QLineEdit:focus, #teamPage QComboBox:focus { border: 1px solid %1; }").arg(accent.name()));
+    q.replace(QStringLiteral("#teamPage QComboBox QAbstractItemView { background: #222222; color: #ececec; selection-background-color: #333333; }"),
+              QStringLiteral("#teamPage QComboBox QAbstractItemView { background: rgba(18,16,18,225); color: %1; border: 1px solid rgba(255,255,255,26); selection-background-color: rgba(%2,%3,%4,80); }")
+                  .arg(textPrimary).arg(accent.red()).arg(accent.green()).arg(accent.blue()));
+    q.replace(QStringLiteral("#teamPage QLabel#teamIteration { color: #b7a6ff; font-size: 12px; }"),
+              QStringLiteral("#teamPage QLabel#teamIteration { color: %1; font-size: 12px; }").arg(accent.name()));
+    q.replace(QStringLiteral("#teamPage QLabel#teamSpend { color: #b8b8b8; font-size: 12px; }"),
+              QStringLiteral("#teamPage QLabel#teamSpend { color: %1; font-size: 12px; }").arg(textSecondary));
+    q.replace(QStringLiteral("#teamPage QLabel#columnWaiting, #teamPage QLabel#columnWorking,\n#teamPage QLabel#columnReview, #teamPage QLabel#columnDone { color: #8a8a8a; }"),
+              QStringLiteral("#teamPage QLabel#columnWaiting, #teamPage QLabel#columnWorking,\n#teamPage QLabel#columnReview, #teamPage QLabel#columnDone { color: %1; }").arg(textMuted));
+    return q;
+}
 
 void clearLayout(QLayout* layout) {
     while (QLayoutItem* item = layout->takeAt(0)) {
@@ -108,7 +245,10 @@ TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
     : QWidget(parent), onPickerOpened(pickerOpened), runner_(runner), catalog_(catalog) {
     setObjectName("teamPage");
     setAttribute(Qt::WA_StyledBackground);
-    setStyleSheet(QString::fromUtf8(kStyle));
+    setAutoFillBackground(false);
+    setStyleSheet(teamStyle());
+    QObject::connect(&lazycoder::ThemeManager::instance(), &lazycoder::ThemeManager::changed,
+                     this, [this] { setStyleSheet(teamStyle()); });
 
     stack_ = new QStackedWidget;
     stack_->addWidget(buildSetup());     // 0
@@ -310,11 +450,9 @@ QWidget* TeamPage::buildBoard() {
     header->addWidget(progress_);
     iterationLabel_ = new QLabel;
     iterationLabel_->setObjectName(QStringLiteral("teamIteration"));
-    iterationLabel_->setStyleSheet(QStringLiteral("color:#b7a6ff;font-size:12px;"));
     header->addWidget(iterationLabel_);
     spendLabel_ = new QLabel;
     spendLabel_->setObjectName(QStringLiteral("teamSpend"));
-    spendLabel_->setStyleSheet(QStringLiteral("color:#b8b8b8;font-size:12px;"));
     header->addWidget(spendLabel_);
     resumeStopBtn_ = makeButton(QStringLiteral("Resume"));
     resumeStopBtn_->setObjectName(QStringLiteral("teamResumeStopButton"));
@@ -378,7 +516,6 @@ QWidget* TeamPage::buildBoard() {
                                                : i == 1 ? QStringLiteral("columnWorking")
                                                 : i == 2 ? QStringLiteral("columnReview")
                                                          : QStringLiteral("columnDone"));
-        columnTitles_[i]->setStyleSheet(QStringLiteral("color:#8a8a8a;"));
         col->addWidget(columnTitles_[i]);
 
         auto* scroll = new QScrollArea;

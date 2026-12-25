@@ -1,9 +1,11 @@
-// Left navigation: floating dock + 280px sidebar with three views - tasks,
-// project files and automations - plus the usage card and profile row.
+// Left navigation: 280px sidebar with view switcher buttons, three views -
+// tasks, project files and automations - plus the usage card and profile row.
 #pragma once
 
 #include "ui/sidebarmodel.h"
 
+#include <QHash>
+#include <QPointer>
 #include <QSet>
 #include <QVector>
 #include <QWidget>
@@ -27,36 +29,6 @@ struct AutomationSummary {
   qint64 lastRun = 0;
 };
 
-class Dock : public QWidget {
-  Q_OBJECT
-public:
-  explicit Dock(QWidget *parent = nullptr);
-  QWidget *avatarWidget() const;
-  void setActiveView(const QString &view);
-  void setProfileName(const QString &name);
-  void setProfilePhoto(const QPixmap &pixmap);
-
-signals:
-  void homeRequested();
-  void tasksRequested();
-  void filesRequested();
-  void automationsRequested();
-  void paletteRequested();
-  void profileRequested();
-  void viewChanged(const QString &view);
-
-protected:
-  void paintEvent(QPaintEvent *event) override;
-
-protected:
-  bool eventFilter(QObject *watched, QEvent *event) override;
-
-private:
-  QVector<class IconButton *> items_;
-  QString active_;
-  class Avatar *avatar_ = nullptr;
-};
-
 class Sidebar : public QWidget {
   Q_OBJECT
 public:
@@ -74,6 +46,7 @@ public:
   void setProfile(const QString &name, const QString &plan, const QString &color);
   void setProfilePhoto(const QPixmap &pixmap);
   void setView(const QString &view);
+  void activateView(const QString &view);
   QString view() const { return view_; }
   void setTeamModeActive(bool active);
   void setCollapsed(bool collapsed);
@@ -118,6 +91,7 @@ signals:
 
 protected:
   void paintEvent(QPaintEvent *event) override;
+  void resizeEvent(QResizeEvent *event) override;
   bool eventFilter(QObject *watched, QEvent *event) override;
   void mousePressEvent(QMouseEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
@@ -132,10 +106,10 @@ private:
   void ensureDefaultExpansion(const QString &key);
   void saveProjectExpansion() const;
   void populateFiles(const QString &relative, FileTree *tree, FileTreeRow *row);
-  void activateView(const QString &view);
   void filterFiles(const QString &query);
   QString taskQuery() const;
 
+  QHash<QString, class IconButton *> viewButtons_;
   QWidget *tasksPanel_ = nullptr;
   QWidget *filesPanel_ = nullptr;
   QWidget *automationsPanel_ = nullptr;
@@ -174,6 +148,13 @@ private:
   QString view_ = QStringLiteral("tasks");
   bool collapsed_ = false;
   int targetWidth_ = 280;
+  QWidget *slideHost_ = nullptr;
+  QPixmap slideSnapshot_;
+  QHash<quint64, QPixmap> snapshotCache_;
+  QList<quint64> snapshotCacheOrder_;
+  QPointer<QWidget> slideGhost_;
+  bool slideAnimating_ = false;
+  class QVariantAnimation *collapseAnim_ = nullptr;
   bool resizing_ = false;
   qreal resizeStartX_ = 0;
   int resizeStartWidth_ = 0;

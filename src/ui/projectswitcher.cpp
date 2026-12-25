@@ -1,8 +1,10 @@
 #include "ui/projectswitcher.h"
+#include "ui/glass_surfaces.h"
 
 #include "core/theme.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include "ui/glasscontextmenu.h"
 
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -42,9 +44,17 @@ public:
     const bool selected = option.state & QStyle::State_Selected;
     const bool hover = option.state & QStyle::State_MouseOver;
     if (selected || hover) {
-      painter->setPen(Qt::NoPen);
-      painter->setBrush(selected ? t.bgActive : t.bgHover);
-      painter->drawRoundedRect(row, 8, 8);
+      if (!backdrop::surface(const_cast<QWidget *>(option.widget), *painter, row, 8,
+                             backdrop::Level::Control)) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(selected ? t.bgActive : t.bgHover);
+        painter->drawRoundedRect(row, 8, 8);
+      } else if (selected) {
+        const QColor ac = backdrop::accent();
+        painter->setPen(QPen(QColor(ac.red(), ac.green(), ac.blue(), 120), 1));
+        painter->setBrush(QColor(ac.red(), ac.green(), ac.blue(), 40));
+        painter->drawRoundedRect(row.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+      }
     }
     const QString title = index.data(Qt::DisplayRole).toString();
     const QString path = index.data(Qt::UserRole + 1).toString();
@@ -79,6 +89,8 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
 {
   setFixedSize(420, 500);
   setAttribute(Qt::WA_Hover);
+  setAttribute(Qt::WA_TranslucentBackground, true);
+  setAutoFillBackground(false);
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(14, 12, 14, 12);
   layout->setSpacing(8);
@@ -106,7 +118,8 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
                      QLineEdit::LeadingPosition);
   {
     QPalette palette = search_->palette();
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
+                                                        : theme().bgContainer);
     palette.setColor(QPalette::Text, theme().textPrimary);
     search_->setPalette(palette);
   }
@@ -170,22 +183,29 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
     QListWidgetItem *item = list_->itemAt(position);
     if (!item) return;
     const QString path = item->data(Qt::UserRole).toString();
-    QMenu menu;
-    QAction *open = menu.addAction(QStringLiteral("Open workspace"));
-    QAction *reveal = menu.addAction(QStringLiteral("Reveal in file manager"));
-    menu.addSeparator();
-    QAction *remove = menu.addAction(QStringLiteral("Remove from workspaces"));
-    QAction *chosen = menu.exec(list_->viewport()->mapToGlobal(position));
-    if (!chosen) return;
-    if (chosen == open) {
-      accept();
-    } else if (chosen == reveal) {
-      QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-    } else if (chosen == remove) {
+    QVector<GlassMenuItem> items;
+    GlassMenuItem openItem;
+    openItem.label = QStringLiteral("Open workspace");
+    openItem.onSelect = [this] { accept(); };
+    GlassMenuItem revealItem;
+    revealItem.label = QStringLiteral("Reveal in file manager");
+    revealItem.onSelect = [path] { QDesktopServices::openUrl(QUrl::fromLocalFile(path)); };
+    GlassMenuItem removeItem;
+    removeItem.label = QStringLiteral("Remove from workspaces");
+    removeItem.destructive = true;
+    removeItem.onSelect = [this, path] {
       removed_ << path;
-      delete item;
+      for (int i = 0; i < list_->count(); ++i) {
+        if (list_->item(i)->data(Qt::UserRole).toString() == path) {
+          delete list_->takeItem(i);
+          break;
+        }
+      }
       filter(search_->text());
-    }
+    };
+    items << openItem << revealItem << GlassMenuItem::separator() << removeItem;
+    showGlassMenu(this, items, list_->viewport()->mapToGlobal(position),
+                  QStringLiteral("Workspace actions"));
   });
   search_->setFocus();
 }
@@ -200,9 +220,11 @@ void ProjectSwitcher::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
+  const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  if (backdrop::surface(this, painter, bounds, 10, backdrop::Level::Popup)) return;
   painter.setPen(QPen(theme().border, 1));
   painter.setBrush(theme().bgElevated);
-  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  painter.drawRoundedRect(bounds, 10, 10);
 }
 
 void ProjectSwitcher::filter(const QString &text)

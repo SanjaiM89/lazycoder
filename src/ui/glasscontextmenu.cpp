@@ -1,6 +1,8 @@
 #include "glasscontextmenu.h"
 
 #include "core/theme.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
 
@@ -247,39 +249,52 @@ protected:
       p.drawRoundedRect(body.adjusted(-i, -i + 8, i, i + 8), kRadius + i, kRadius + i);
     }
 
-    // the glass: blurred backdrop + theme tint + top sheen
-    p.save();
-    p.setClipPath(path);
-    if (hasBackdrop_)
-      p.drawPixmap(QPointF(-kBlurMargin, -kBlurMargin), backdrop_);
-    QColor tint = dark ? t.bgElevated : t.bgContainer;
-    tint.setAlpha(hasBackdrop_ ? 165 : 242);
-    p.fillPath(path, tint);
+    // custom appearance: frosted slice of the window wallpaper, aligned to
+    // the menu's real position (bypassing the open/close transform).
+    bool customGlass = false;
+    {
+      p.save();
+      p.resetTransform();
+      customGlass = backdrop::surface(
+          this, p, QRectF(kShadow, kShadow, body_.width(), body_.height()), 10, backdrop::Level::Popup);
+      p.restore();
+    }
 
-    // glass rim/sheen base: the theme's glassRim override when set (charcoal uses
-    // a soft neutral grey) so the edge never reads as a stark white border.
-    const QColor rimBase = themeGlassRim(t);
-    auto rimAlpha = [&rimBase](int a) {
-      QColor c = rimBase;
-      c.setAlpha(a);
-      return c;
-    };
+    if (!customGlass) {
+      // the glass: blurred backdrop + theme tint + top sheen
+      p.save();
+      p.setClipPath(path);
+      if (hasBackdrop_)
+        p.drawPixmap(QPointF(-kBlurMargin, -kBlurMargin), backdrop_);
+      QColor tint = dark ? t.bgElevated : t.bgContainer;
+      tint.setAlpha(hasBackdrop_ ? 165 : 242);
+      p.fillPath(path, tint);
 
-    QLinearGradient sheen(0, 0, 0, body.height());
-    sheen.setColorAt(0.0, rimAlpha(dark ? 30 : 110));
-    sheen.setColorAt(0.45, rimAlpha(0));
-    sheen.setColorAt(1.0, rimAlpha(dark ? 8 : 30));
-    p.fillRect(body, sheen);
-    p.restore();
+      // glass rim/sheen base: the theme's glassRim override when set (charcoal uses
+      // a soft neutral grey) so the edge never reads as a stark white border.
+      const QColor rimBase = themeGlassRim(t);
+      auto rimAlpha = [&rimBase](int a) {
+        QColor c = rimBase;
+        c.setAlpha(a);
+        return c;
+      };
 
-    // glass rim: bright top-left, dim middle, soft bottom-right
-    QLinearGradient rim(body.topLeft(), body.bottomRight());
-    rim.setColorAt(0.0, rimAlpha(dark ? 120 : 220));
-    rim.setColorAt(0.5, rimAlpha(dark ? 24 : 60));
-    rim.setColorAt(1.0, rimAlpha(dark ? 80 : 170));
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QBrush(rim), 1.0));
-    p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), kRadius - 0.5, kRadius - 0.5);
+      QLinearGradient sheen(0, 0, 0, body.height());
+      sheen.setColorAt(0.0, rimAlpha(dark ? 30 : 110));
+      sheen.setColorAt(0.45, rimAlpha(0));
+      sheen.setColorAt(1.0, rimAlpha(dark ? 8 : 30));
+      p.fillRect(body, sheen);
+      p.restore();
+
+      // glass rim: bright top-left, dim middle, soft bottom-right
+      QLinearGradient rim(body.topLeft(), body.bottomRight());
+      rim.setColorAt(0.0, rimAlpha(dark ? 120 : 220));
+      rim.setColorAt(0.5, rimAlpha(dark ? 24 : 60));
+      rim.setColorAt(1.0, rimAlpha(dark ? 80 : 170));
+      p.setBrush(Qt::NoBrush);
+      p.setPen(QPen(QBrush(rim), 1.0));
+      p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), kRadius - 0.5, kRadius - 0.5);
+    }
 
     // hover pill
     if (hoverOpacity_ > 0.01 && !hoverRect_.isNull()) {
@@ -299,9 +314,11 @@ protected:
       const QRectF r = rects_[i];
 
       if (it.isSeparator) {
-        p.setPen(QPen(t.border, 1));
-        const qreal y = r.center().y();
-        p.drawLine(QPointF(r.left() + kHPad - 2, y), QPointF(r.right() - kHPad + 2, y));
+        if (!customGlass) {
+          p.setPen(QPen(t.border, 1));
+          const qreal y = r.center().y();
+          p.drawLine(QPointF(r.left() + kHPad - 2, y), QPointF(r.right() - kHPad + 2, y));
+        }
         continue;
       }
 
@@ -694,6 +711,21 @@ void ContextMenu::contextMenuEvent(QContextMenuEvent *e)
   }
   e->accept();
   openAt(e->globalPos());
+}
+
+void showGlassMenu(QWidget *owner, const QVector<GlassMenuItem> &items,
+                   const QPoint &globalPos, const QString &label)
+{
+  if (items.isEmpty())
+    return;
+  auto *menu = new ContextMenu(owner);
+  menu->setItems(items);
+  menu->setMenuLabel(label);
+  QObject::connect(menu, &ContextMenu::openChanged, menu, [menu](bool open) {
+    if (!open)
+      menu->deleteLater();
+  });
+  menu->openAt(globalPos);
 }
 
 } // namespace lazycoder
