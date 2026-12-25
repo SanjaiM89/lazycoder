@@ -62,6 +62,11 @@ private:
     QLabel* headerState_ = nullptr;
     QLabel* masterPrompt_ = nullptr;
     QLabel* progress_ = nullptr;
+    QLabel* iterationLabel_ = nullptr;
+    QLabel* spendLabel_ = nullptr;
+    QLabel* reasonLabel_ = nullptr;
+    QPushButton* resumeStopBtn_ = nullptr;
+    QPushButton* raiseLimitBtn_ = nullptr;
     QLabel* pmChip_ = nullptr;
     QLabel* bannerText_ = nullptr;
     QLabel* detailTitle_ = nullptr;
@@ -72,6 +77,7 @@ private:
     QLabel* detailFeedback_ = nullptr;
     QPlainTextEdit* detailDiff_ = nullptr;
     QPlainTextEdit* activityFeed_ = nullptr;
+    QPlainTextEdit* checksFeed_ = nullptr;
     QPushButton* detailRetry_ = nullptr;
     QString selectedTicketId_;
     QFrame* banner_ = nullptr;
