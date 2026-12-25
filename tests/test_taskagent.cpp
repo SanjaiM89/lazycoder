@@ -298,6 +298,7 @@ private slots:
                                        "\"prompt\":\"Work alone.\",\"tools\":[\"read_file\"]}"));
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     QVERIFY(loop.setSessionAgentDefinitionsFile(jsonPath).isEmpty());
     QVERIFY(loop.agentDefinitions(dir.path()).contains(QStringLiteral("solo")));
@@ -343,6 +344,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.swarmEnabled = false;
     settings.permissionWrite = true;
     AgentLoop loop(&store, &settings);
@@ -436,6 +438,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.subagents = true;
     settings.maxLiveSubagents = 5;
     AgentLoop loop(&store, &settings);
@@ -490,6 +493,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     const QString parentId = store.create(QStringLiteral("Parent"), dir.path(), QStringLiteral("agent")).id;
     const AgentLoop::Request request =
@@ -554,6 +558,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.subagents = true;
     settings.subagentDepth = 1;
     AgentLoop loop(&store, &settings);
@@ -634,6 +639,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.subagents = true;
     AgentLoop loop(&store, &settings);
     const QString parentId = store.create(QStringLiteral("Parent"), dir.path(), QStringLiteral("agent")).id;
@@ -694,6 +700,7 @@ private slots:
     child.extra[QStringLiteral("subagentStatus")] = QStringLiteral("running");
     store.save();
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     const Session *reloaded = store.find(child.id);
     QVERIFY(reloaded != nullptr);
