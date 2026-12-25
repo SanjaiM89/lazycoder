@@ -685,6 +685,11 @@ void AcpAgent::handleRequest(qint64 id, const QString &method, const QJsonObject
     } else if (method == QStringLiteral("terminal/release")) {
       releaseTerminal(params.value(QStringLiteral("terminalId")).toString());
       respond(id, QJsonObject());
+    } else if (method == QStringLiteral("question")
+               || method == QStringLiteral("session/request_question")
+               || method == QStringLiteral("elicitation/create")) {
+      if (questionHandler) respond(id, questionHandler(params));
+      else respondError(id, -32000, QStringLiteral("Question handling is not available."));
     } else {
       respondError(id, -32000, QStringLiteral("Unsupported client method: ") + method);
     }
@@ -736,6 +741,58 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
     else emitTextEvent(delta);
   };
 
+  const auto normalizeTodoEntries = [](const QJsonArray &entries) {
+    QJsonArray out;
+    for (const QJsonValue &val : entries) {
+      if (!val.isObject()) continue;
+      const QJsonObject obj = val.toObject();
+      QString text = obj.value(QStringLiteral("content")).toString().trimmed();
+      if (text.isEmpty()) text = obj.value(QStringLiteral("text")).toString().trimmed();
+      if (text.isEmpty()) text = obj.value(QStringLiteral("title")).toString().trimmed();
+      if (text.isEmpty()) continue;
+      QString status = obj.value(QStringLiteral("status")).toString(
+          obj.value(QStringLiteral("state")).toString()).trimmed().toLower();
+      if (status == QStringLiteral("done") || status == QStringLiteral("complete")
+          || status == QStringLiteral("completed")) {
+        status = QStringLiteral("completed");
+      } else if (status == QStringLiteral("in_progress") || status == QStringLiteral("in-progress")
+                 || status == QStringLiteral("active") || status == QStringLiteral("running")) {
+        status = QStringLiteral("in_progress");
+      } else {
+        status = QStringLiteral("pending");
+      }
+      QJsonObject item{{QStringLiteral("content"), text},
+                       {QStringLiteral("status"), status}};
+      const QString priority = obj.value(QStringLiteral("priority")).toString().trimmed();
+      if (!priority.isEmpty()) item[QStringLiteral("priority")] = priority;
+      out.append(item);
+    }
+    return out;
+  };
+  const auto maybeEmitTodoFromTool = [this, &normalizeTodoEntries](const QString &toolName,
+                                                                   const QJsonObject &input) {
+    const QString lower = toolName.trimmed().toLower();
+    QJsonArray arr;
+    if (input.value(QStringLiteral("todos")).isArray())
+      arr = input.value(QStringLiteral("todos")).toArray();
+    else if ((lower == QStringLiteral("todowrite") || lower == QStringLiteral("todo_write")
+              || lower == QStringLiteral("todo") || lower == QStringLiteral("plan"))
+             && input.value(QStringLiteral("entries")).isArray())
+      arr = input.value(QStringLiteral("entries")).toArray();
+    if (!arr.isEmpty()) {
+      const QJsonArray normalized = normalizeTodoEntries(arr);
+      if (!normalized.isEmpty()) emit planUpdated(normalized);
+    }
+  };
+
+  if (kind == QStringLiteral("plan")) {
+    const QJsonArray entries = update.value(QStringLiteral("entries")).isArray()
+        ? update.value(QStringLiteral("entries")).toArray()
+        : update.value(QStringLiteral("todos")).toArray();
+    emit planUpdated(normalizeTodoEntries(entries));
+    return;
+  }
+
   if (kind == QStringLiteral("agent_message_chunk")) {
     const QString delta = contentText(update.value(QStringLiteral("content")));
     if (!delta.isEmpty()) {
@@ -776,6 +833,7 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
     if (id.isEmpty()) return;
     const QString name = canonicalToolName(update);
     const QJsonObject input = update.value(QStringLiteral("rawInput")).toObject();
+    maybeEmitTodoFromTool(name, input);
     tools_.insert(id, {name, input});
     QJsonObject startExtra{{QStringLiteral("id"), id}, {QStringLiteral("name"), name}, {QStringLiteral("input"), input}};
     const QString title = update.value(QStringLiteral("title")).toString();
@@ -831,6 +889,7 @@ void AcpAgent::normalizeUpdate(const QJsonObject &update)
       if (!nextName.isEmpty() || !nextTitle.isEmpty() || !rawInput.isUndefined() || !chunkOutput.isEmpty()) {
         if (!nextName.isEmpty()) knownIt->name = normalizedToolName(nextName);
         if (!rawInput.isUndefined()) knownIt->input = rawInput.toObject();
+        maybeEmitTodoFromTool(knownIt->name, knownIt->input);
         emit toolUpdated(id, rawInput.isUndefined() ? QJsonObject() : rawInput.toObject(), chunkOutput);
       }
       return;
@@ -956,6 +1015,11 @@ QJsonObject AcpAgent::createTerminal(const QJsonObject &params)
     if (it == terminals_.end()) return;
     it->output += QString::fromUtf8(bytes);
     if (it->output.size() > it->limit) it->output = it->output.right(it->limit);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - lastTerminalNotifyMs_ >= 250) {
+      lastTerminalNotifyMs_ = now;
+      emit terminalsChanged();
+    }
   };
   connect(process, &QProcess::readyReadStandardOutput, this, [process, append] {
     append(process->readAllStandardOutput());
@@ -973,6 +1037,7 @@ QJsonObject AcpAgent::createTerminal(const QJsonObject &params)
     const QJsonObject status = exitStatusOf(it.value());
     for (const auto &waiter : it->waiters) waiter(status);
     it->waiters.clear();
+    emit terminalsChanged();
   });
   connect(process, &QProcess::finished, this, [this, terminalId](int code, QProcess::ExitStatus status) {
     auto it = terminals_.find(terminalId);
@@ -994,9 +1059,11 @@ QJsonObject AcpAgent::createTerminal(const QJsonObject &params)
     const QJsonObject exitStatus = exitStatusOf(it.value());
     for (const auto &waiter : it->waiters) waiter(exitStatus);
     it->waiters.clear();
+    emit terminalsChanged();
   });
 
   process->start(program, programArgs);
+  emit terminalsChanged();
   return QJsonObject{{QStringLiteral("terminalId"), terminalId}};
 }
 
@@ -1101,6 +1168,34 @@ void AcpAgent::releaseTerminal(const QString &terminalId)
     for (const auto &waiter : record.waiters) waiter(status);
   }
   if (record.killTimer) record.killTimer->deleteLater();
+  emit terminalsChanged();
+}
+
+QVector<AcpAgent::LiveTerminal> AcpAgent::liveTerminals() const
+{
+  QVector<LiveTerminal> out;
+  out.reserve(terminals_.size());
+  for (auto it = terminals_.constBegin(); it != terminals_.constEnd(); ++it) {
+    const Terminal &t = it.value();
+    LiveTerminal row;
+    row.id = it.key();
+    row.command = t.command.isEmpty() ? it.key() : t.command;
+    row.output = t.output;
+    row.running = !t.exited && t.process && t.process->state() != QProcess::NotRunning;
+    row.hasExitCode = t.hasExitCode;
+    row.exitCode = t.exitCode;
+    out.append(row);
+  }
+  return out;
+}
+
+bool AcpAgent::stopTerminal(const QString &terminalId)
+{
+  auto it = terminals_.find(terminalId);
+  if (it == terminals_.end()) return false;
+  killTerminalRecord(it.value());
+  emit terminalsChanged();
+  return true;
 }
 
 QVector<AcpAgent::DetachedTerminal> AcpAgent::detachLiveTerminals()
