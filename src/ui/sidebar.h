@@ -5,6 +5,7 @@
 #include "ui/sidebarmodel.h"
 
 #include <QHash>
+#include <QPointer>
 #include <QSet>
 #include <QVector>
 #include <QWidget>
@@ -149,6 +150,9 @@ private:
   int targetWidth_ = 280;
   QWidget *slideHost_ = nullptr;
   QPixmap slideSnapshot_;
+  QHash<quint64, QPixmap> snapshotCache_;
+  QList<quint64> snapshotCacheOrder_;
+  QPointer<QWidget> slideGhost_;
   bool slideAnimating_ = false;
   class QVariantAnimation *collapseAnim_ = nullptr;
   bool resizing_ = false;
