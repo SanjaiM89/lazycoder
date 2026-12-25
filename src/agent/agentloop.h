@@ -204,6 +204,10 @@ signals:
   // Plan mode: exit_plan paused the turn awaiting the user's verdict.
   void planProposed(const QString &sessionId, const QString &toolCallId, const QString &planMarkdown);
   void backgroundProcessesChanged(const QString &sessionId);
+  // generate_background staged a draft. The saved background is untouched
+  // until the user reviews and saves it in Settings -> Appearance.
+  void backgroundDraftGenerated(const QString &stagedName, const QString &prompt,
+                                bool usedReference);
 
 private:
   struct Turn;

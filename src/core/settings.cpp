@@ -72,6 +72,14 @@ AppSettings AppSettings::load(const QString &file)
   settings.timelineDetail = str(raw, "timelineDetail", settings.timelineDetail);
   settings.animations = boolean(raw, "animations", settings.animations);
   settings.language = str(raw, "language", settings.language);
+  settings.backgroundImage = str(raw, "backgroundImage", settings.backgroundImage);
+  settings.backgroundDim = integer(raw, "backgroundDim", settings.backgroundDim);
+  settings.backgroundBlur = integer(raw, "backgroundBlur", settings.backgroundBlur);
+  settings.backgroundFocused = boolean(raw, "backgroundFocused", settings.backgroundFocused);
+  settings.customBackground = str(raw, "customBackground", settings.customBackground);
+  settings.backgroundImageModel = str(raw, "backgroundImageModel", settings.backgroundImageModel);
+  settings.backgroundImageBaseUrl = str(raw, "backgroundImageBaseUrl", settings.backgroundImageBaseUrl);
+  settings.backgroundImagePrompt = str(raw, "backgroundImagePrompt", settings.backgroundImagePrompt);
   settings.baseUrl = str(raw, "baseUrl", settings.baseUrl);
   // The shipped default endpoint is the LazyCode proxy (sign-in token
   // auth). Migrate installs still carrying the old untouched OpenAI
@@ -231,6 +239,23 @@ void AppSettings::sanitize()
   // settings.js update() validation, applied defensively on load instead of
   // throwing: unknown enums fall back, numbers clamp, strings truncate.
   theme = Theme::migrateName(theme);
+  // Backgrounds are app-managed files; reject paths, staged drafts, and any
+  // other value that could escape the backgrounds directory.
+  backgroundImage = backgroundImage.trimmed();
+  static const QRegularExpression backgroundNamePattern(
+      QStringLiteral("^bg-[0-9a-f]{24}\\.webp$"));
+  if (!backgroundNamePattern.match(backgroundImage).hasMatch()) backgroundImage.clear();
+  backgroundDim = qBound(20, backgroundDim, 80);
+  backgroundBlur = qBound(0, backgroundBlur, 100);
+  customBackground = customBackground.trimmed();
+  if (!customBackground.isEmpty()) {
+    const QFileInfo info(customBackground);
+    if (!info.exists() || !info.isFile()) customBackground.clear();
+  }
+  backgroundImageModel = backgroundImageModel.trimmed().left(120);
+  backgroundImageBaseUrl = backgroundImageBaseUrl.trimmed().left(500);
+  while (backgroundImageBaseUrl.endsWith(QLatin1Char('/'))) backgroundImageBaseUrl.chop(1);
+  backgroundImagePrompt = backgroundImagePrompt.trimmed().left(2000);
   while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
   model = model.trimmed().left(120);
   temperature = qBound(0.0, temperature, 2.0);
@@ -409,6 +434,14 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("timelineDetail")] = timelineDetail;
   raw[QStringLiteral("animations")] = animations;
   raw[QStringLiteral("language")] = language;
+  raw[QStringLiteral("backgroundImage")] = backgroundImage;
+  raw[QStringLiteral("backgroundDim")] = backgroundDim;
+  raw[QStringLiteral("backgroundBlur")] = backgroundBlur;
+  raw[QStringLiteral("backgroundFocused")] = backgroundFocused;
+  raw[QStringLiteral("customBackground")] = customBackground;
+  raw[QStringLiteral("backgroundImageModel")] = backgroundImageModel;
+  raw[QStringLiteral("backgroundImageBaseUrl")] = backgroundImageBaseUrl;
+  raw[QStringLiteral("backgroundImagePrompt")] = backgroundImagePrompt;
   raw[QStringLiteral("baseUrl")] = baseUrl;
   raw[QStringLiteral("model")] = model;
   raw[QStringLiteral("temperature")] = temperature;

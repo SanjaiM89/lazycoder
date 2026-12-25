@@ -1,4 +1,5 @@
 #include "ui/filepreview.h"
+#include "ui/glass_surfaces.h"
 
 #include "ui/icons.h"
 #include "ui/widgets.h"
@@ -122,16 +123,18 @@ QWidget *makeImagePreview(const QString &path, QWidget *parent)
   scroll->setWidgetResizable(false);
   {
     QPalette palette = scroll->palette();
-    palette.setColor(QPalette::Window, theme().bgContainer);
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    const bool glass = backdrop::active();
+    palette.setColor(QPalette::Window, glass ? QColor(Qt::transparent) : theme().bgContainer);
+    palette.setColor(QPalette::Base, glass ? QColor(Qt::transparent) : theme().bgContainer);
     scroll->setPalette(palette);
-    scroll->viewport()->setAutoFillBackground(true);
+    scroll->viewport()->setAutoFillBackground(!glass);
     scroll->viewport()->setPalette(palette);
   }
   auto *label = new QLabel(scroll);
   label->setAutoFillBackground(false);
   label->setPixmap(QPixmap::fromImage(image));
   scroll->setWidget(label);
+  label->setAutoFillBackground(false);
   return scroll;
 }
 
@@ -484,9 +487,11 @@ QWidget *makeTablePreview(const QString &path, QWidget *parent, const QVector<QS
   table->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   {
     QPalette palette = table->palette();
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
+                                                         : theme().bgContainer);
     palette.setColor(QPalette::Text, theme().textPrimary);
-    palette.setColor(QPalette::AlternateBase, theme().bgSubtle);
+    palette.setColor(QPalette::AlternateBase, backdrop::active() ? QColor(Qt::transparent)
+                                                                 : theme().bgSubtle);
     palette.setColor(QPalette::WindowText, theme().textPrimary);
     table->setPalette(palette);
     QPalette headerPalette = table->horizontalHeader()->palette();
@@ -527,7 +532,8 @@ QWidget *makeTextPreview(const QString &html, QWidget *parent)
   edit->document()->setDocumentMargin(16);
   {
     QPalette palette = edit->palette();
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
+                                                         : theme().bgContainer);
     palette.setColor(QPalette::Text, theme().textPrimary);
     edit->setPalette(palette);
   }

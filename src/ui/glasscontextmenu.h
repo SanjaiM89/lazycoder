@@ -84,4 +84,9 @@ private:
   QPointer<GlassMenuPopup> popup_;
 };
 
+// Opens a glass menu at a global position without blocking; the menu and its
+// popup clean themselves up when dismissed.
+void showGlassMenu(QWidget *owner, const QVector<GlassMenuItem> &items,
+                   const QPoint &globalPos, const QString &label = QString());
+
 } // namespace lazycoder
