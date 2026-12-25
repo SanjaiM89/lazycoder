@@ -93,6 +93,8 @@ private:
   QWidget *buildAgentsPage();
   QWidget *buildAccountPage();
   QWidget *buildAboutPage();
+  QWidget *buildSkillsPage();
+  void refreshSkillsPage();
   void refreshSecretsRows();
   void refreshRoles();
   void updateKeyState();
@@ -141,6 +143,11 @@ private:
   QStackedWidget *stack_ = nullptr;
   QLineEdit *search_ = nullptr;
   QLabel *searchEmpty_ = nullptr;
+  QWidget *skillsHost_ = nullptr;
+  QVBoxLayout *skillsLayout_ = nullptr;
+  QLineEdit *skillsSearch_ = nullptr;
+  QLabel *skillsTokenLabel_ = nullptr;
+  QLabel *skillsPythonLabel_ = nullptr;
   QStringList pageKeywords_;
   QPushButton *saveButton_ = nullptr;
   QLabel *dirtyLabel_ = nullptr;
@@ -266,13 +273,8 @@ private:
   QLineEdit *antigravityModel_ = nullptr;
   QLineEdit *claudePath_ = nullptr;
   QLineEdit *opencodePath_ = nullptr;
+  QLabel *opencodeStatus_ = nullptr;
   QLineEdit *antigravityPath_ = nullptr;
-  QComboBox *langchainProvider_ = nullptr;
-  QLineEdit *langchainModel_ = nullptr;
-  QSpinBox *langchainMaxTokens_ = nullptr;
-  QDoubleSpinBox *langchainTemperature_ = nullptr;
-  QLineEdit *langchainBaseUrl_ = nullptr;
-  QLineEdit *langchainKeyEdit_ = nullptr;
 };
 
 } // namespace lazycoder

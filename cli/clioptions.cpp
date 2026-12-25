@@ -11,7 +11,7 @@ bool isEngine(const QString &value)
 {
   return value == QStringLiteral("local") || value == QStringLiteral("claude")
       || value == QStringLiteral("opencode") || value == QStringLiteral("antigravity")
-      || value == QStringLiteral("lazyharness") || value == QStringLiteral("langchain")
+      || value == QStringLiteral("lazyharness") || value == QStringLiteral("langchain") // migration aliases
       || value == QStringLiteral("cli");
 }
 
@@ -157,7 +157,7 @@ QString cliHelpText()
       "\n"
       "Options:\n"
       "  -w, --workspace <path>   Project folder (default: last project or cwd)\n"
-      "      --engine <name>      lazyharness | local | claude | opencode | antigravity | cli\n"
+      "      --engine <name>      opencode | local | claude | antigravity | cli\n"
       "      --model <id>         Model id for the engine/endpoint\n"
       "      --effort <level>     auto | minimal | low | medium | high | xhigh | max\n"
       "      --base-url <url>     Model endpoint (default: LazyCode proxy)\n"
