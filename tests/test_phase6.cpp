@@ -178,12 +178,9 @@ private slots:
     QCOMPARE(row->property("toolRunning").toBool(), true);
     QCOMPARE(row->property("toolStopped").toBool(), false);
     QCOMPARE(row->property("toolFailed").toBool(), false);
-    QVERIFY(row->property("toolElapsedMs").toLongLong() >= 2500);
-    bool elapsedTimer = false;
-    for (QTimer *timer : row->findChildren<QTimer *>()) {
-      if (timer->isActive() && timer->interval() == 500) elapsedTimer = true;
-    }
-    QVERIFY2(elapsedTimer, "running row must tick elapsed time");
+    // opencode-style running row: no per-row elapsed timer; liveness comes
+    // from the tile's corner spinner and the shimmering title.
+    QVERIFY(!row->property("toolElapsedMs").isValid());
 
     // Stopped: running ended with the turn -> muted Stopped state, timer off.
     panel.setRunning(false);
