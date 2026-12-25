@@ -3,6 +3,7 @@
 #include <QGraphicsBlurEffect>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
+#include <QHash>
 #include <QImage>
 #include <QPainter>
 #include <QPainterPath>
@@ -29,6 +30,34 @@ QPointer<QWidget> rootWidget;
 bool light = false;
 QColor accentColor(154, 115, 248);
 int blurAmount = 60, dimAmount = 45;   // percent, from Settings
+QHash<quint64, QPixmap> secondaryWindowLayers;
+QHash<quint64, QPixmap> secondaryBlurLayers;
+
+QPixmap coverScale(const QPixmap &src, const QSize &px, qreal dpr)
+{
+  QPixmap scaled = src.scaled(px, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+  scaled = scaled.copy((scaled.width() - px.width()) / 2,
+                       (scaled.height() - px.height()) / 2,
+                       px.width(), px.height());
+  scaled.setDevicePixelRatio(dpr);
+  return scaled;
+}
+
+quint64 secondaryKey(const QSize &px, qreal dpr, bool blurredLayer)
+{
+  quint64 key = 1469598103934665603ULL;
+  const auto mix = [&key](quint64 v) { key ^= v + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2); };
+  mix(quint64(px.width()));
+  mix(quint64(px.height()));
+  mix(quint64(dpr * 100));
+  mix(qHash(sourcePath));
+  mix(quint64(blurredLayer ? 1 : 0));
+  if (!blurredLayer) {
+    mix(quint64(blurAmount));
+    mix(quint64(dimAmount));
+  }
+  return key;
+}
 
 QImage blur(const QImage &in, qreal radius)
 {
@@ -118,6 +147,7 @@ void rebuild()
     QPixmap layerPx = QPixmap::fromImage(layer);
     layerPx.setDevicePixelRatio(dpr);
     windowLayer = std::move(layerPx);
+    secondaryWindowLayers.clear();
   }
 }
 
@@ -132,6 +162,8 @@ void installSource(const QImage &img, const QString &path)
   sharp.reset();
   blurred.reset();
   windowLayer.reset();
+  secondaryWindowLayers.clear();
+  secondaryBlurLayers.clear();
   smallCached = QImage();
   cachedBaseSize = cachedLookSize = {};
   cachedBlurAmount = cachedDimAmount = -1;
@@ -178,14 +210,28 @@ void setLook(int blurPercent, int dimPercent)
   dimAmount = d;
   // Only windowLayer needs rebuilding; sharp and blurred stay cached.
   cachedLookSize = {};
+  secondaryWindowLayers.clear();
 }
 
 void paintWindow(QWidget *root, QPainter &p)
 {
-  Q_UNUSED(root);
   if (!active()) return;
   rebuild();
-  if (windowLayer) p.drawPixmap(0, 0, *windowLayer);
+  if (!windowLayer) return;
+  if (!root || root == rootWidget) {
+    p.drawPixmap(0, 0, *windowLayer);
+    return;
+  }
+  const qreal dpr = root->devicePixelRatioF();
+  const QSize px = root->size() * dpr;
+  if (px.isEmpty()) return;
+  const quint64 key = secondaryKey(px, dpr, false);
+  auto it = secondaryWindowLayers.constFind(key);
+  if (it == secondaryWindowLayers.constEnd()) {
+    if (secondaryWindowLayers.size() >= 6) secondaryWindowLayers.clear();
+    it = secondaryWindowLayers.insert(key, coverScale(*windowLayer, px, dpr));
+  }
+  p.drawPixmap(0, 0, it.value());
 }
 
 bool paintGlass(QWidget *w, QPainter &p, const QRectF &body, qreal radius, int tintAlpha)
@@ -193,14 +239,33 @@ bool paintGlass(QWidget *w, QPainter &p, const QRectF &body, qreal radius, int t
   if (!active() || !rootWidget) return false;
   rebuild();
   if (!blurred) return false;
-  const QPoint offset = w->mapToGlobal(QPoint()) - rootWidget->mapToGlobal(QPoint());
+  QWidget *win = w ? w->window() : nullptr;
+  const bool isSecondary = win && win != rootWidget;
+  const QWidget *origin = isSecondary ? win : rootWidget.data();
+  const QPoint offset = w->mapToGlobal(QPoint()) - origin->mapToGlobal(QPoint());
+  const QPixmap *layerPtr = &(*blurred);
+  QPixmap secondaryPx;
+  if (isSecondary) {
+    const qreal dpr = win->devicePixelRatioF();
+    const QSize px = win->size() * dpr;
+    if (!px.isEmpty()) {
+      const quint64 key = secondaryKey(px, dpr, true);
+      auto it = secondaryBlurLayers.constFind(key);
+      if (it == secondaryBlurLayers.constEnd()) {
+        if (secondaryBlurLayers.size() >= 6) secondaryBlurLayers.clear();
+        it = secondaryBlurLayers.insert(key, coverScale(*blurred, px, dpr));
+      }
+      secondaryPx = it.value();
+      layerPtr = &secondaryPx;
+    }
+  }
 
   p.save();
   p.setRenderHint(QPainter::Antialiasing);
   QPainterPath path;
   path.addRoundedRect(body, radius, radius);
   p.setClipPath(path, Qt::IntersectClip);
-  p.drawPixmap(-offset, *blurred);
+  p.drawPixmap(-offset, *layerPtr);
   p.fillPath(path, light ? QColor(255, 255, 255, tintAlpha) : QColor(18, 16, 18, tintAlpha));
   p.setClipping(false);
   p.setPen(QPen(QColor(255, 255, 255, light ? 150 : 26), 1));

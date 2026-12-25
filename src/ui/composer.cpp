@@ -218,7 +218,7 @@ protected:
         x += 6;
       }
     }
-    const qreal chevX = qBound<qreal>(x, 9, qMax<qreal>(9, width() - 25));
+    const qreal chevX = qBound<qreal>(9.0, x, qMax<qreal>(9.0, width() - 25.0));
     paintIcon(painter, QStringLiteral("chevron-down"), QRectF(chevX, 6, 16, 16), t.textMuted, 1.5);
     if (keyboardFocus_) {
       painter.setPen(QPen(t.violetFocus, 1.25));
@@ -4295,7 +4295,8 @@ void Composer::paintEvent(QPaintEvent *)
   const qreal statusH = (statusRow_ && statusRow_->isVisible()) ? statusRow_->height() : 0;
   const QRectF bounds(0.5, 0.5, width() - 1.0, qMax<qreal>(0, height() - statusH - 1.0));
   const bool focused = input_ && input_->hasFocus();
-  if (focused && !dragOver_ && !(backdropActive_ && backdrop::active())) {
+  const bool glass = backdrop::active();
+  if (focused && !dragOver_ && !glass) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.alpha(t.violetFocus, 0.12));
     painter.drawRoundedRect(bounds.adjusted(-2, -2, 2, 2), 18, 18);
@@ -4307,7 +4308,7 @@ void Composer::paintEvent(QPaintEvent *)
   } else {
     painter.setPen(QPen(t.borderTertiary, 1));
   }
-  if (backdropActive_ && backdrop::active()) {
+  if (glass) {
     // Custom appearance (reference): frosted glass box, radius 8, tint 60,
     // faint white rim alpha 26. Only focused/drag-over adds an accent border.
     backdrop::paintGlass(this, painter, bounds, 8, 60);
