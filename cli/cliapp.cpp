@@ -1723,7 +1723,7 @@ QString CliApp::slashHelpText()
       "  /login [paste]     Sign in to LazyCode (/login paste enters a token manually)\n"
       "  /logout            Sign out of LazyCode\n"
       "  /permissions       Read/write/command permission toggles\n"
-      "  /theme             Toggle quantum violet dark/light\n"
+      "  /theme             Toggle charcoal dark/light\n"
       "  /files             List workspace files (one level)\n"
       "  /settings          Print effective settings\n"
       "  /review [scope]    Read-only review of git changes (staged|branch|commit|worktree)\n"
@@ -1964,11 +1964,11 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
     return out;
   }
   if (command == QStringLiteral("/theme")) {
-    settings_.theme = settings_.theme == QStringLiteral("quantum-light")
-                          ? QStringLiteral("quantum-dark")
-                          : QStringLiteral("quantum-light");
+    const bool toLight = settings_.theme != QStringLiteral("quantum-light");
+    settings_.theme = toLight ? QStringLiteral("quantum-light") : QStringLiteral("quantum-dark");
     saveSettings();
-    emit toast(QStringLiteral("Theme: %1").arg(settings_.theme));
+    emit toast(toLight ? QStringLiteral("Theme: charcoal light")
+                       : QStringLiteral("Theme: charcoal dark"));
     emit stateChanged();
     return out;
   }

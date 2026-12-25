@@ -4309,9 +4309,9 @@ void Composer::paintEvent(QPaintEvent *)
     painter.setPen(QPen(t.borderTertiary, 1));
   }
   if (glass) {
-    // Custom appearance (reference): frosted glass box, radius 8, tint 60,
-    // faint white rim alpha 26. Only focused/drag-over adds an accent border.
-    backdrop::paintGlass(this, painter, bounds, 8, 60);
+    // Custom appearance (reference): frosted glass box, radius 8, card
+    // tint, faint white rim alpha 26. Only focused/drag-over adds an accent border.
+    backdrop::paintGlass(this, painter, bounds, 8, backdrop::TintCard);
     if (dragOver_) {
       painter.setBrush(Qt::NoBrush);
       painter.setPen(QPen(t.violetFocus, 1.4, Qt::DashLine));

@@ -19,26 +19,32 @@ namespace lazycoder::backdrop {
 enum class Level { Panel, Popup, Card, Control };
 
 // Paints the custom surface at `r` in widget coordinates. Panel paints
-// nothing (content floats directly on the single window wallpaper); Popup
-// gets a separate glass box; Card/Control get a white wash with no rim.
+// nothing (content floats directly on the single window wallpaper, whose
+// brightness backdrop caps); Popup and Card get a frosted glass box over
+// the dimmed wallpaper; Control gets a dark glass wash with a faint rim.
 // Returns false when custom mode is inactive so callers fall back to their
 // normal theme painting.
 inline bool surface(QWidget *w, QPainter &p, const QRectF &r, qreal radius, Level level)
 {
   if (!active()) return false;
   if (level == Level::Panel) return true;                       // paint nothing
-  if (level == Level::Popup) return paintGlass(w, p, r, radius, 180);
+  if (level == Level::Popup) return paintGlass(w, p, r, radius, TintPopup);
   // Cards, user bubbles, code blocks, and tool cards always get a 100%
   // blurred frosted glass box in custom appearance mode so text stays crisp
   // and readable at every blur percentage.
-  if (level == Level::Card)
-    return paintGlass(w, p, r, radius, 95);
+  if (level == Level::Card) return paintGlass(w, p, r, radius, TintCard);
 
+  // Dark wash, not a white one: over a bright patch of wallpaper a white
+  // wash only lowered the contrast of the label on it. Where the wallpaper
+  // is already dark the wash vanishes and the rim alone outlines the control.
   QPainterPath path;
   path.addRoundedRect(r, radius, radius);
   p.save();
   p.setRenderHint(QPainter::Antialiasing);
-  p.fillPath(path, QColor(255, 255, 255, level == Level::Card ? 14 : 22));  // no pen
+  p.fillPath(path, QColor(18, 16, 18, 64));
+  p.setPen(QPen(QColor(255, 255, 255, 22), 1));
+  p.setBrush(Qt::NoBrush);
+  p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), radius, radius);
   p.restore();
   return true;
 }

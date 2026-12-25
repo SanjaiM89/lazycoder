@@ -3666,7 +3666,8 @@ void ThinkingPanel::paintEvent(QPaintEvent *)
 {
   if (!backdrop::active()) return;
   QPainter p(this);
-  backdrop::paintGlass(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 95);
+  backdrop::paintGlass(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10,
+                       backdrop::TintCard);
 }
 
 QSize ThinkingPanel::sizeHint() const

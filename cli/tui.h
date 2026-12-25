@@ -1,8 +1,9 @@
 // Full-screen terminal front-end (Claude Code-style): alternate screen,
 // virtual thread with streaming text/reasoning/tool cards, inline approval /
 // question / plan panels, model/effort/session/permissions pickers, slash
-// autocomplete, multiline composer with history, and the LazyCode quantum
-// violet palette. All behaviour (engines, tools, sessions, auth) comes from
+// autocomplete, multiline composer with history, and the charcoal + amber
+// palette shared with the desktop theme. All behaviour (engines, tools,
+// sessions, auth) comes from
 // CliApp; this class only renders state and translates keys into CliApp calls.
 #pragma once
 
@@ -43,8 +44,8 @@ public:
 private:
   struct Palette {
     bool light = false;
-    QString primary; // #8b5cf6 dark / #7c3aed light
-    QString accent; // #a78bfa / #7c3aed
+    QString primary; // #fcc773 dark / #a66200 light
+    QString accent; // #ffd696 / #b97200
     QString text;
     QString secondary;
     QString tertiary;

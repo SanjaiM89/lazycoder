@@ -418,7 +418,7 @@ protected:
     QPainter p(this);
     const Theme &t = theme();
     if (!backdrop::active()) {
-      p.fillRect(rect(), t.bgSubtle);
+      p.fillRect(rect(), t.dark ? t.bgContainer : t.bgSubtle);
       p.setPen(QPen(t.borderTertiary, 1));
       p.drawLine(0, 0, width(), 0);
       p.drawLine(0, height() - 1, width(), height() - 1);
