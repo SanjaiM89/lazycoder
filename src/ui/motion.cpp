@@ -97,6 +97,39 @@ void animateRowIn(QWidget *row, int durationMs, int risePx)
   });
 }
 
+void animateRowGrowIn(QWidget *row, int durationMs)
+{
+  if (!row || !uiAnimationsEnabled() || !row->isVisible()) return;
+  row->setProperty("motionRowIn", true);
+  auto *effect = new QGraphicsOpacityEffect(row);
+  effect->setOpacity(0.0);
+  row->setGraphicsEffect(effect);
+  auto *fade = new QPropertyAnimation(effect, "opacity", row);
+  fade->setDuration(durationMs);
+  fade->setStartValue(0.0);
+  fade->setEndValue(1.0);
+  fade->setEasingCurve(QEasingCurve::OutCubic);
+  QObject::connect(fade, &QPropertyAnimation::finished, row, [row] {
+    if (row) row->setGraphicsEffect(nullptr);
+  });
+  fade->start(QAbstractAnimation::DeleteWhenStopped);
+
+  // Measured before the row is clipped to nothing. The rows above it stay put
+  // because the layout only ever sees this row grow.
+  const int target = qMax(1, row->sizeHint().height());
+  row->setMaximumHeight(0);
+  auto *grow = new QPropertyAnimation(row, "maximumHeight", row);
+  grow->setObjectName(QStringLiteral("motionRowGrow"));
+  grow->setDuration(durationMs);
+  grow->setStartValue(0);
+  grow->setEndValue(target);
+  grow->setEasingCurve(QEasingCurve::OutCubic);
+  QObject::connect(grow, &QPropertyAnimation::finished, row, [row] {
+    row->setMaximumHeight(QWIDGETSIZE_MAX);
+  });
+  grow->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 HoverTransition::HoverTransition(std::function<void(qreal)> apply, qreal initial)
     : apply_(std::move(apply)), value_(initial)
 {
