@@ -34,6 +34,7 @@
 #include "core/paths.h"
 #include "core/usagelimit.h"
 #include "ui/bootoverlay.h"
+#include "ui/glisseloader.h"
 #include "ui/composer.h"
 #include "ui/contextpanel.h"
 #include "ui/dockerpanel.h"
@@ -4443,8 +4444,23 @@ void MainWindow::applySettings()
   ThemeManager::instance().applyCustom(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
   if (previousBase != ThemeManager::instance().theme().name) {
+    if (!themeLoader_ && centralWidget())
+      themeLoader_ = new GlisseLoaderOverlay(centralWidget());
+    if (themeLoader_ && isVisible()) {
+      themeLoader_->showMessage(QStringLiteral("Applying the theme"));
+      QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 16);
+    }
     rebuildUi();
+    themeLoader_ = nullptr; // centralWidget() was replaced by rebuildUi()
     applyBackdropToUi();
+    if (centralWidget()) {
+      auto *done = new GlisseLoaderOverlay(centralWidget());
+      done->showMessage(QStringLiteral("Applying the theme"));
+      QTimer::singleShot(140, done, [done] {
+        done->fadeOut(220);
+        QTimer::singleShot(260, done, &QObject::deleteLater);
+      });
+    }
     return;
   }
   applyBackdropToUi();
@@ -8995,10 +9011,21 @@ void MainWindow::showSettingsTab(const QString &tab)
   connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
     // Live preview until Save changes commits the path; Cancel reloads the
     // saved background from settings_.
+    if (!themeLoader_ && centralWidget())
+      themeLoader_ = new GlisseLoaderOverlay(centralWidget());
+    if (themeLoader_ && isVisible()) {
+      themeLoader_->showMessage(QStringLiteral("Applying the theme"));
+      QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 16);
+    }
     if (path.isEmpty() || backdrop::currentPath() != path || !backdrop::active())
       backdrop::load(path);
     ThemeManager::instance().applyCustom(settings_.theme);
     applyBackdropToUi();
+    if (themeLoader_) {
+      QTimer::singleShot(120, themeLoader_, [this] {
+        if (themeLoader_) themeLoader_->fadeOut(220);
+      });
+    }
   });
   connect(overlay, &SettingsDialog::backgroundLookChanged, this,
           [this](int blurPercent, int dimPercent) {
@@ -9099,10 +9126,21 @@ void MainWindow::showSettings()
   connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
     // Live preview until Save changes commits the path; Cancel reloads the
     // saved background from settings_.
+    if (!themeLoader_ && centralWidget())
+      themeLoader_ = new GlisseLoaderOverlay(centralWidget());
+    if (themeLoader_ && isVisible()) {
+      themeLoader_->showMessage(QStringLiteral("Applying the theme"));
+      QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 16);
+    }
     if (path.isEmpty() || backdrop::currentPath() != path || !backdrop::active())
       backdrop::load(path);
     ThemeManager::instance().applyCustom(settings_.theme);
     applyBackdropToUi();
+    if (themeLoader_) {
+      QTimer::singleShot(120, themeLoader_, [this] {
+        if (themeLoader_) themeLoader_->fadeOut(220);
+      });
+    }
   });
   connect(overlay, &SettingsDialog::backgroundLookChanged, this,
           [this](int blurPercent, int dimPercent) {
@@ -9876,6 +9914,10 @@ void MainWindow::resizeEvent(QResizeEvent *event)
   if (boot_ && centralWidget()) {
     boot_->setGeometry(centralWidget()->rect());
     boot_->raise();
+  }
+  if (themeLoader_ && centralWidget() && themeLoader_->isVisible()) {
+    themeLoader_->setGeometry(centralWidget()->rect());
+    themeLoader_->raise();
   }
   applyPanelWidths();
   applyConversationWidths();
