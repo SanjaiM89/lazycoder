@@ -1,4 +1,6 @@
 #include "ui/widgets.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 
 #include "core/hig.h"
 #include "ui/glasspaint.h"
@@ -11,6 +13,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QWheelEvent>
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QScreen>
@@ -140,8 +143,10 @@ void IconChip::paintEvent(QPaintEvent *)
   }
   const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
   const int radius = qMax(4, chipSize_ * 7 / 24);
+  const bool glass = backdrop::surface(this, painter, bounds, radius,
+                                       backdrop::Level::Control);
   painter.setPen(QPen(border, 1));
-  painter.setBrush(bg);
+  painter.setBrush(glass ? QBrush(Qt::NoBrush) : QBrush(bg));
   painter.drawRoundedRect(bounds, radius, radius);
   const qreal iconSize = qMax(10.0, chipSize_ * 0.58);
   paintIcon(painter, icon_, QRectF((width() - iconSize) / 2.0, (height() - iconSize) / 2.0,
@@ -230,12 +235,16 @@ void IconButton::paintEvent(QPaintEvent *)
   const QRectF bounds = rect().adjusted(1, 1, -1, -1);
   const bool dockItem = property("dockItem").toBool();
   if (active_ || hovered_ || isDown()) {
-    QColor wash = t.bgHover;
-    if (active_) wash = dockItem ? t.violetSoft : (t.dark ? t.fillSecondary : t.bgActive);
-    else if (isDown()) wash = t.bgActive;
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(wash);
-    painter.drawRoundedRect(bounds, radius_, radius_);
+    const bool glass = backdrop::surface(this, painter, bounds, radius_,
+                                         backdrop::Level::Control);
+    if (!glass) {
+      QColor wash = t.bgHover;
+      if (active_) wash = dockItem ? t.violetSoft : (t.dark ? t.fillSecondary : t.bgActive);
+      else if (isDown()) wash = t.bgActive;
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(wash);
+      painter.drawRoundedRect(bounds, radius_, radius_);
+    }
   }
   QColor color = active_ ? (dockItem ? t.violetHover : t.textPrimary) : t.textTertiary;
   if (tone_ == Tone::Muted) color = t.textTertiary;
@@ -319,8 +328,12 @@ void PillButton::paintEvent(QPaintEvent *)
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
   const QRectF bounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+  const bool glass = backdrop::surface(this, painter, bounds, 7,
+                                       backdrop::Level::Control);
   painter.setPen(QPen(checkedLook_ ? t.border : t.borderTertiary, 1));
-  painter.setBrush(checkedLook_ ? t.bgHover : (hovered_ ? t.bgHover : Qt::transparent));
+  painter.setBrush(glass ? QBrush(Qt::NoBrush)
+                         : QBrush(checkedLook_ ? t.bgHover
+                                               : (hovered_ ? t.bgHover : Qt::transparent)));
   painter.drawRoundedRect(bounds, 7, 7);
 
   qreal x = 8;
@@ -663,13 +676,19 @@ void GlassSegmentedControl::paintEvent(QPaintEvent *)
   if (labels_.isEmpty())
     return;
   const qreal radius = height() / 2.0;
+  const QRectF track = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+  const bool glass = backdrop::surface(this, painter, track, radius,
+                                       backdrop::Level::Control);
   painter.setPen(QPen(t.alpha(t.borderTertiary, 0.8), 1));
-  painter.setBrush(t.bgSubtle);
-  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+  painter.setBrush(glass ? QBrush(Qt::NoBrush) : QBrush(t.bgSubtle));
+  painter.drawRoundedRect(track, radius, radius);
 
   const QRectF base = thumbRect();
   const QRectF grown = base.adjusted(-6 * lift_, -3.5 * lift_, 6 * lift_, 3.5 * lift_);
-  if (isEnabled()) {
+  if (isEnabled() && glass) {
+    backdrop::surface(this, painter, grown, grown.height() / 2,
+                      backdrop::Level::Card);
+  } else if (isEnabled()) {
     glass::paintGlass(painter, grown, grown.height() / 2, QPixmap(), QPointF(), t.dark,
                       6 + int(6 * lift_));
   } else {
@@ -872,12 +891,17 @@ protected:
     if (kind_ == ToastKind::Warning) { tone = t.warning; glyph = QStringLiteral("alert"); }
 
     // Soft offset shadow approximating shadow-md, then the card itself.
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, 16));
-    painter.drawRoundedRect(rect().adjusted(0, 3, 0, -3), 9, 9);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF cardBounds = rect().adjusted(0.5, 0.5, -0.5, -0.5);
+    const bool glass = backdrop::surface(this, painter, cardBounds, 9,
+                                         backdrop::Level::Popup);
+    if (!glass) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(0, 0, 0, 16));
+      painter.drawRoundedRect(rect().adjusted(0, 3, 0, -3), 9, 9);
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(cardBounds, 9, 9);
+    }
 
     // 3px left accent in the kind colour.
     painter.save();
@@ -1027,7 +1051,13 @@ void SlimScrollBar::paintEvent(QPaintEvent *)
     bar.adjust(0, 3, 0, -3);
   }
   painter.setPen(Qt::NoPen);
-  painter.setBrush(underMouse() ? t.borderStrong : t.scrollbar);
+  if (backdrop::active()) {
+    QColor handleColor = backdrop::accent();
+    handleColor.setAlpha(underMouse() ? 180 : 110);
+    painter.setBrush(handleColor);
+  } else {
+    painter.setBrush(underMouse() ? t.borderStrong : t.scrollbar);
+  }
   painter.drawRoundedRect(bar, 2, 2);
 }
 
@@ -1039,16 +1069,93 @@ ScrollArea::ScrollArea(QWidget *parent) : QScrollArea(parent)
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   setBackgroundRole(true);
+  smoothTimer_ = new QTimer(this);
+  smoothTimer_->setInterval(16);
+  connect(smoothTimer_, &QTimer::timeout, this, [this] {
+    QScrollBar *bar = verticalScrollBar();
+    if (!bar) { stopSmoothScroll(); return; }
+    scrollTarget_ = qBound<qreal>(bar->minimum(), scrollTarget_, bar->maximum());
+    const qreal diff = scrollTarget_ - scrollPos_;
+    if (qAbs(diff) < 0.6) {
+      scrollPos_ = scrollTarget_;
+      lastWrittenValue_ = qRound(scrollPos_);
+      bar->setValue(lastWrittenValue_);
+      stopSmoothScroll();
+      return;
+    }
+    scrollPos_ += diff * 0.24;
+    lastWrittenValue_ = qRound(scrollPos_);
+    bar->setValue(lastWrittenValue_);
+  });
+  connect(verticalScrollBar(), &QScrollBar::sliderPressed, this, [this] { stopSmoothScroll(); });
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+    if (smoothActive_ && value != lastWrittenValue_) stopSmoothScroll();
+  });
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this,
+          [this] { updateBackdrop(); });
+}
+
+void ScrollArea::stopSmoothScroll()
+{
+  smoothActive_ = false;
+  lastWrittenValue_ = -1;
+  if (smoothTimer_ && smoothTimer_->isActive()) smoothTimer_->stop();
+}
+
+void ScrollArea::wheelEvent(QWheelEvent *event)
+{
+  QScrollBar *bar = verticalScrollBar();
+  if (!bar || !uiAnimationsEnabled() || (event->modifiers() & Qt::ControlModifier)) {
+    QScrollArea::wheelEvent(event);
+    return;
+  }
+  // High-precision touchpad pixel deltas pass through directly for 1:1 feel.
+  if (event->pixelDelta().y() != 0 && event->source() != Qt::MouseEventNotSynthesized) {
+    stopSmoothScroll();
+    QScrollArea::wheelEvent(event);
+    return;
+  }
+  const int dy = event->angleDelta().y();
+  if (dy == 0) {
+    QScrollArea::wheelEvent(event);
+    return;
+  }
+  if (!smoothActive_) {
+    scrollPos_ = bar->value();
+    scrollTarget_ = bar->value();
+    smoothActive_ = true;
+  }
+  const qreal step = -(dy / 120.0) * 104.0;
+  scrollTarget_ = qBound<qreal>(bar->minimum(), scrollTarget_ + step, bar->maximum());
+  if (!smoothTimer_->isActive()) smoothTimer_->start();
+  event->accept();
 }
 
 void ScrollArea::setBackgroundRole(bool useSubtle)
 {
-  const QColor color = useSubtle ? theme().bgSubtle : theme().bgLayout;
+  useSubtle_ = useSubtle;
+  updateBackdrop();
+}
+
+void ScrollArea::updateBackdrop()
+{
   QPalette pal = palette();
+  if (backdrop::active()) {
+    // Let the frosted surface behind the scroll area show through.
+    pal.setColor(QPalette::Window, Qt::transparent);
+    pal.setColor(QPalette::Base, Qt::transparent);
+    setPalette(pal);
+    viewport()->setPalette(pal);
+    setAutoFillBackground(false);
+    viewport()->setAutoFillBackground(false);
+    return;
+  }
+  const QColor color = useSubtle_ ? theme().bgSubtle : theme().bgLayout;
   pal.setColor(QPalette::Window, color);
   pal.setColor(QPalette::Base, color);
   setPalette(pal);
   viewport()->setPalette(pal);
+  setAutoFillBackground(true);
   viewport()->setAutoFillBackground(true);
 }
 

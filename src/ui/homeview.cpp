@@ -5,6 +5,9 @@
 #include <QtMath>
 
 
+#include "core/backgroundstore.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "core/theme.h"
 #include "ui/composer.h"
 #include "ui/icons.h"
@@ -229,11 +232,13 @@ protected:
                     int(a.alpha() + (b.alpha() - a.alpha()) * amount));
     };
     const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5 - 2 * hover);
-    painter.setPen(QPen(mix(t.borderTertiary, t.border, hover), 1));
-    QColor background = t.bgContainer;
-    background.setAlphaF(0.76 + 0.24 * hover);
-    painter.setBrush(background);
-    painter.drawRoundedRect(bounds, 10, 10);
+    if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+      painter.setPen(QPen(mix(t.borderTertiary, t.border, hover), 1));
+      QColor background = t.bgContainer;
+      background.setAlphaF(0.76 + 0.24 * hover);
+      painter.setBrush(background);
+      painter.drawRoundedRect(bounds, 10, 10);
+    }
 
     painter.setPen(Qt::NoPen);
     painter.setBrush(t.primarySoft);
@@ -305,6 +310,14 @@ public:
     setFixedWidth(qMin(280, metrics.horizontalAdvance(text) + 28));
     update();
   }
+  // Over a custom image the meta row sits on a dark scrim, so light text and
+  // a translucent hover stay legible in both themes.
+  void setOverImage(bool over)
+  {
+    if (overImage_ == over) return;
+    overImage_ = over;
+    update();
+  }
 
 protected:
   void paintEvent(QPaintEvent *) override
@@ -312,14 +325,21 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const bool custom = backdrop::active();
+    const QColor fg = custom ? t.textSecondary
+                             : (overImage_ ? QColor(255, 255, 255, 225) : t.textTertiary);
+    const QColor hover = overImage_ ? QColor(255, 255, 255, 42) : t.bgHover;
     if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 5, 5);
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(hover);
+        painter.drawRoundedRect(rect(), 5, 5);
+      }
     }
-    paintIcon(painter, icon_, QRectF(6, 7, 10, 10), t.textTertiary);
+    paintIcon(painter, icon_, QRectF(6, 7, 10, 10), fg);
     painter.setFont(uiFont(11));
-    painter.setPen(t.textTertiary);
+    painter.setPen(fg);
     const QRectF textRect(21, 0, width() - 26, height());
     painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
                      QFontMetrics(uiFont(11)).elidedText(label_, Qt::ElideMiddle, int(textRect.width())));
@@ -328,6 +348,7 @@ protected:
 private:
   QString icon_;
   QString label_ = QStringLiteral("No project");
+  bool overImage_ = false;
 };
 
 } // namespace
@@ -423,6 +444,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   auto *separator = new QLabel(QStringLiteral("·"), inner_);
   separator->setFont(uiFont(11));
   separator->setPalette(QPalette(theme().textMuted));
+  metaSeparator_ = separator;
   meta->addWidget(separator);
   auto *model = new MetaLink(QStringLiteral("cpu"), inner_);
   connect(model, &QAbstractButton::clicked, this, &HomeView::modelRequested);
@@ -439,6 +461,9 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   setWorkspace({});
   setModel(QStringLiteral("Configure a model"), false);
   setSendKey(sendKey_);
+  connect(&BackgroundStore::instance(), &BackgroundStore::changed, this,
+          [this] { refreshBackground(); });
+  refreshBackground();
 }
 
 void HomeView::setWorkspace(const QString &path)
@@ -504,6 +529,61 @@ void HomeView::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
   maskedArt_ = QImage();
+  backgroundCover_ = QImage();
+}
+
+void HomeView::refreshBackground()
+{
+  const BackgroundStore &store = BackgroundStore::instance();
+  const QString path = store.activePath();
+  if (path != backgroundPath_) {
+    backgroundPath_ = path;
+    backgroundSource_ = path.isEmpty() ? QImage() : QImage(path);
+    backgroundCover_ = QImage();
+    if (backgroundSource_.isNull()) backgroundPath_.clear();
+  }
+  const bool active = !backgroundSource_.isNull();
+  const bool focused = active && store.focused();
+  customActive_ = active;
+  if (hero_) hero_->setVisible(!focused);
+  if (suggestionsHost_) suggestionsHost_->setVisible(!focused);
+  if (composer_) composer_->setBackdropActive(active || backdrop::active());
+  if (auto *project = static_cast<MetaLink *>(metaProject_)) project->setOverImage(active);
+  if (auto *model = static_cast<MetaLink *>(metaModel_)) model->setOverImage(active);
+  if (metaSeparator_) {
+    QPalette palette = metaSeparator_->palette();
+    palette.setColor(QPalette::WindowText,
+                     active ? QColor(255, 255, 255, 170) : theme().textMuted);
+    metaSeparator_->setPalette(palette);
+  }
+  if (hintLabel_) {
+    QPalette palette = hintLabel_->palette();
+    palette.setColor(QPalette::WindowText,
+                     active ? QColor(255, 255, 255, 190) : theme().textMuted);
+    hintLabel_->setPalette(palette);
+  }
+  update();
+}
+
+void HomeView::paintCustomBackdrop(QPainter &painter)
+{
+  const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+  if (backgroundCover_.isNull() || coverSize_ != size() || !qFuzzyCompare(coverDpr_, dpr)) {
+    const QSize pixels = (QSizeF(size()) * dpr).toSize();
+    QImage cover(pixels, QImage::Format_ARGB32_Premultiplied);
+    cover.fill(Qt::transparent);
+    QPainter coverPainter(&cover);
+    coverPainter.setRenderHint(QPainter::Antialiasing, true);
+    paintImageCover(coverPainter, QRectF(QPointF(0, 0), QSizeF(pixels)), backgroundSource_);
+    coverPainter.end();
+    cover.setDevicePixelRatio(dpr);
+    backgroundCover_ = cover;
+    coverSize_ = size();
+    coverDpr_ = dpr;
+  }
+  if (!backgroundCover_.isNull()) painter.drawImage(QPointF(0, 0), backgroundCover_);
+  const int alpha = qRound(BackgroundStore::instance().dim() / 100.0 * 255.0);
+  painter.fillRect(rect(), QColor(8, 10, 14, alpha));
 }
 
 void HomeView::paintBackdrop(QPainter &painter)
@@ -555,8 +635,12 @@ void HomeView::paintBackdrop(QPainter &painter)
 void HomeView::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
+  // Custom appearance: the window owns a sharp wallpaper behind every
+  // surface, so Home stays transparent and skips the bundled artwork.
+  if (backdrop::active()) return;
   painter.fillRect(rect(), theme().bgContainer);
-  paintBackdrop(painter);
+  if (customActive_) paintCustomBackdrop(painter);
+  else paintBackdrop(painter);
 }
 
 } // namespace lazycoder

@@ -24,6 +24,7 @@ public:
   void setSendKey(const QString &sendKey);
   void setAnimationsEnabled(bool enabled) { animations_ = enabled; }
   void focusInput();
+  void refreshBackdrop() { refreshBackground(); update(); }
 
 signals:
   void submitted(const QString &content, const QString &mode, const QJsonArray &attachments);
@@ -37,6 +38,8 @@ protected:
 
 private:
   void paintBackdrop(QPainter &painter);
+  void paintCustomBackdrop(QPainter &painter);
+  void refreshBackground();
   void updateHint();
   QWidget *hero_ = nullptr;
   Composer *composer_ = nullptr;
@@ -44,9 +47,16 @@ private:
   QWidget *metaProject_ = nullptr;
   QLabel *hintLabel_ = nullptr;
   QWidget *metaModel_ = nullptr;
+  QWidget *metaSeparator_ = nullptr;
   QVector<QWidget *> suggestions_;
   QWidget *suggestionsHost_ = nullptr;
   QImage maskedArt_;
+  QImage backgroundSource_;
+  QImage backgroundCover_;
+  QString backgroundPath_;
+  QSize coverSize_;
+  qreal coverDpr_ = 0;
+  bool customActive_ = false;
   QString workspace_;
   bool compact_ = false;
   QString sendKey_ = QStringLiteral("enter");
