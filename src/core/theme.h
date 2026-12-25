@@ -131,6 +131,9 @@ public:
   static ThemeManager &instance();
   const Theme &theme() const { return theme_; }
   void setTheme(const QString &name);
+  // Applies the saved theme, or when a custom backdrop is active derives the
+  // base light/dark theme and accent from the image.
+  void applyCustom(const QString &savedTheme);
   void refresh(); // re-emit changed() without switching theme (zoom repaint)
   bool isDark() const { return theme_.dark; }
 

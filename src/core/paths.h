@@ -18,6 +18,7 @@ QString logsDir();
 QString projectsFile();
 QString updateStateFile();
 QString updatesDir();
+QString backgroundsDir();
 
 QString homeDir();
 QString defaultWorkspace();

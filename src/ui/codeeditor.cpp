@@ -1,4 +1,5 @@
 #include "ui/codeeditor.h"
+#include "ui/glass_surfaces.h"
 
 #include "ui/widgets.h"
 
@@ -261,7 +262,8 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent)
 
   const auto applyPalette = [this] {
     QPalette palette = this->palette();
-    palette.setColor(QPalette::Base, theme().bgBase);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
+                                                         : theme().bgBase);
     palette.setColor(QPalette::Text, theme().textPrimary);
     palette.setColor(QPalette::Highlight, theme().selection);
     palette.setColor(QPalette::HighlightedText, theme().textPrimary);
@@ -314,10 +316,22 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
 {
   QPainter painter(lineNumberArea_);
   const Theme &t = theme();
-  painter.fillRect(event->rect(), t.bgBase);
-  painter.setPen(t.borderTertiary);
-  painter.drawLine(lineNumberArea_->width() - 1, event->rect().top(),
-                   lineNumberArea_->width() - 1, event->rect().bottom());
+  if (backdrop::active()) {
+    // Clear the gutter and re-apply a single translucent control wash so
+    // repeated partial repaints never stack alpha or leave ghost digits.
+    const QRectF gutter(0, 0, lineNumberArea_->width(), lineNumberArea_->height());
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(gutter, Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    backdrop::surface(lineNumberArea_, painter, gutter, 0, backdrop::Level::Card);
+  } else {
+    painter.fillRect(event->rect(), t.bgBase);
+  }
+  if (!backdrop::active()) {
+    painter.setPen(t.borderTertiary);
+    painter.drawLine(lineNumberArea_->width() - 1, event->rect().top(),
+                     lineNumberArea_->width() - 1, event->rect().bottom());
+  }
   painter.setFont(codeFont(11));
 
   QTextBlock block = firstVisibleBlock();
