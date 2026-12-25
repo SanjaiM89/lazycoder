@@ -676,7 +676,7 @@ AgentLoop* TeamRunner::ensureLoop(const QString& roleId)
   if (previewHandler_) a->loop->setPreviewHandler(previewHandler_);
   a->loop->setBridgeToolHandler(
       [this, roleId](const QString& sessionId, const QString& name, const QJsonObject& args,
-                     const std::function<void(const QString&, bool)>& done) {
+                     const lazycoder::AgentLoop::BridgeDone& done) {
         return handleBridgeTool(roleId, sessionId, name, args, done);
       });
   a->loop->setModelProvider([this, roleId] {
@@ -1639,7 +1639,7 @@ void TeamRunner::detachInFlightForNewProject()
 
 bool TeamRunner::handleBridgeTool(const QString& roleId, const QString& sessionId,
                                   const QString& name, const QJsonObject& args,
-                                  const std::function<void(const QString&, bool)>& done)
+                                  const lazycoder::AgentLoop::BridgeDone& done)
 {
   if (name != QStringLiteral("plan_tickets") && name != QStringLiteral("submit_result")
       && name != QStringLiteral("submit_review"))
