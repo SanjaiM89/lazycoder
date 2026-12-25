@@ -2,6 +2,8 @@
 
 #include "agent/backgroundprocess.h"
 #include "agent/swarm.h"
+#include "core/backgroundgenerator.h"
+#include "core/backgroundstore.h"
 #include "platform/docker.h"
 #include "platform/sandbox.h"
 
@@ -555,8 +557,19 @@ QString permissionKindForTool(const QString &name)
   return {};
 }
 
+QString backgroundGenerationPermissionKind()
+{
+  return QStringLiteral("background image generation");
+}
+
+bool permissionKindAlwaysRequiresApproval(const QString &kind)
+{
+  return kind == backgroundGenerationPermissionKind();
+}
+
 QString permissionKindForToolCall(const QString &name, const QJsonObject &arguments)
 {
+  if (name == QStringLiteral("generate_background")) return backgroundGenerationPermissionKind();
   if (name == QStringLiteral("memory_save")) return QStringLiteral("write");
   if (name == QStringLiteral("memory_recall")) return {};
   if (name == QStringLiteral("background_process")) {
@@ -646,7 +659,7 @@ bool ToolRegistry::known(const QString &name)
       QStringLiteral("todo_write"), QStringLiteral("exit_plan"), QStringLiteral("skill"),
       QStringLiteral("docker_list"), QStringLiteral("docker_action"), QStringLiteral("docker_logs"),
       QStringLiteral("background_process"), QStringLiteral("memory_recall"),
-      QStringLiteral("memory_save"),
+      QStringLiteral("memory_save"), QStringLiteral("generate_background"),
   };
   return names.contains(name);
 }
@@ -1241,6 +1254,22 @@ QVector<ToolSchema> ToolRegistry::schemas()
       objectSchema({{QStringLiteral("id"),
                      stringProp(QStringLiteral("Optional wakeup id from schedule_wakeup; omit to cancel the current one"))}},
                    QJsonArray{})});
+  tools.append(ToolSchema{
+      QStringLiteral("generate_background"),
+      QStringLiteral("Generate a custom Home background image with the user's configured "
+                     "OpenAI-compatible image model. Use it only when the user asks to create or "
+                     "change the Home background. Set use_reference=true to edit the current custom "
+                     "background instead of starting from scratch. The result is staged as a draft "
+                     "for the user to review and save in Settings → Appearance; it never replaces "
+                     "the saved background on its own. Every call requires the user's confirmation."),
+      objectSchema(
+          {{QStringLiteral("prompt"),
+            stringProp(QStringLiteral("Detailed description of the desired background image"))},
+           {QStringLiteral("use_reference"),
+            QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                        {QStringLiteral("description"),
+                         QStringLiteral("Edit the current custom background as a reference image")}}}},
+          QJsonArray{QStringLiteral("prompt")})});
   return tools;
 }
 
@@ -1286,6 +1315,7 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
   if (name == QStringLiteral("schedule_wakeup") || name == QStringLiteral("cancel_wakeup")) {
     return wakeupTool(name, arguments);
   }
+  if (name == QStringLiteral("generate_background")) return generateBackgroundTool(arguments);
   if (name == QStringLiteral("read_file")) return readFile(arguments);
   if (name == QStringLiteral("write_file")) return writeFile(arguments);
   if (name == QStringLiteral("edit_file")) return editFile(arguments);
@@ -1578,6 +1608,79 @@ ToolResult ToolRegistry::memoryTool(const QString &name, const QJsonObject &argu
                              key)
                         .arg(facts.size()),
                     {}};
+}
+
+ToolResult ToolRegistry::generateBackgroundTool(const QJsonObject &arguments) const
+{
+  const QString prompt = arguments.value(QStringLiteral("prompt")).toString().trimmed();
+  if (prompt.isEmpty()) {
+    return ToolResult{false, QStringLiteral("generate_background requires a non-empty prompt."), {}};
+  }
+  if (prompt.size() > 4000) {
+    return ToolResult{false, QStringLiteral("generate_background prompt is too long (limit 4000 characters)."), {}};
+  }
+  if (context_.backgroundImageModel.trimmed().isEmpty()) {
+    return ToolResult{false,
+                      QStringLiteral("Background image generation is not configured. Set an image model "
+                                     "in Settings → Appearance."),
+                      {}};
+  }
+  if (context_.backgroundImageBaseUrl.trimmed().isEmpty()) {
+    return ToolResult{false,
+                      QStringLiteral("Background image generation is not configured. Set an image API "
+                                     "endpoint in Settings → Appearance or Models & provider."),
+                      {}};
+  }
+  const bool useReference = arguments.value(QStringLiteral("use_reference")).toBool(false);
+  if (useReference && context_.activeBackgroundPath.isEmpty()) {
+    return ToolResult{false,
+                      QStringLiteral("There is no current custom background to use as a reference. "
+                                     "Generate a new image without use_reference or set a custom "
+                                     "background first."),
+                      {}};
+  }
+
+  BackgroundGenerationRequest request;
+  request.baseUrl = context_.backgroundImageBaseUrl;
+  request.apiKey = context_.backgroundImageApiKey;
+  request.model = context_.backgroundImageModel;
+  request.prompt = prompt;
+  request.useReference = useReference;
+  request.referencePath = context_.activeBackgroundPath;
+  request.isCancelled = [this] { return isCancelled(); };
+
+  const BackgroundGenerationResult generated = BackgroundGenerator::generate(request);
+  if (isCancelled()) return cancelled();
+  if (!generated.ok) {
+    return ToolResult{false,
+                      generated.error.isEmpty() ? QStringLiteral("The background image could not be generated.")
+                                                : generated.error,
+                      {}};
+  }
+
+  QString stageError;
+  const QString staged = BackgroundStore::instance().stageImage(generated.imageBytes, &stageError);
+  if (isCancelled()) {
+    BackgroundStore::instance().discardStaged(staged);
+    return cancelled();
+  }
+  if (staged.isEmpty()) {
+    return ToolResult{false,
+                      stageError.isEmpty() ? QStringLiteral("The generated image could not be saved.")
+                                           : stageError,
+                      {}};
+  }
+  return ToolResult{
+      true,
+      QStringLiteral("Generated a background image draft (%1). The result is staged for preview "
+                     "and has NOT replaced the saved background. The user must review it in "
+                     "Settings → Appearance and choose Save changes to keep it.")
+          .arg(useReference ? QStringLiteral("edited from the current background")
+                            : QStringLiteral("new image")),
+      QJsonObject{{QStringLiteral("backgroundDraft"),
+                   QJsonObject{{QStringLiteral("stagedName"), staged},
+                               {QStringLiteral("prompt"), prompt},
+                               {QStringLiteral("usedReference"), useReference}}}}};
 }
 
 ToolResult ToolRegistry::todoTool(const QJsonObject &arguments) const

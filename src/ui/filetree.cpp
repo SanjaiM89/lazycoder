@@ -1,4 +1,5 @@
 #include "filetree.h"
+#include "ui/glass_surfaces.h"
 
 #include "ui/widgets.h"
 #include <QFocusEvent>
@@ -153,6 +154,11 @@ void FileTreeRow::paintEvent(QPaintEvent *)
     else if (underMouse())
         fill = t.bgHover;
 
+    // macOS-style tree rows keep their normal theme palette until a custom
+    // wallpaper is active; then selected/hover rows use the shared control wash.
+    if (m_selected || underMouse()) {
+      if (backdrop::surface(this, p, box, 8, backdrop::Level::Control)) fill = Qt::transparent;
+    }
     p.setPen(m_keyboardFocus ? QPen(t.focusRing.isValid() ? t.focusRing : t.primary, 2) : QPen(Qt::NoPen));
     p.setBrush(fill);
     p.drawRoundedRect(box, 8, 8);

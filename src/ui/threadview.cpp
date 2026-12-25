@@ -2,6 +2,8 @@
 
 #include "agent/swarm.h"
 #include "agent/tools.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "core/diff.h"
 #include "core/tokens.h"
@@ -452,9 +454,12 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(theme().borderTertiary, 1));
-    painter.setBrush(theme().bgSubtle);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+      painter.setPen(QPen(theme().borderTertiary, 1));
+      painter.setBrush(theme().bgSubtle);
+      painter.drawRoundedRect(bounds, 8, 8);
+    }
   }
 };
 
@@ -756,9 +761,12 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (underMouse()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 5, 5);
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(rect(), 5, 5);
+      }
     }
     paintIcon(painter, iconName_, QRectF(6, 6.5, 11, 11),
               underMouse() ? t.textPrimary : t.textTertiary, 1.6);
@@ -799,16 +807,21 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const QRectF pillBounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (style_ == Continue) {
-      painter.setPen(QPen(t.alpha(t.primary, 0.35), 1));
-      painter.setBrush(underMouse() ? t.alpha(t.primary, 0.26) : t.primarySoft);
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+      if (!backdrop::surface(this, painter, pillBounds, 9, backdrop::Level::Control)) {
+        painter.setPen(QPen(t.alpha(t.primary, 0.35), 1));
+        painter.setBrush(underMouse() ? t.alpha(t.primary, 0.26) : t.primarySoft);
+        painter.drawRoundedRect(pillBounds, 9, 9);
+      }
       painter.setPen(underMouse() ? t.textPrimary : t.accent);
     } else {
-      painter.setPen(QPen(t.border, 1));
-      painter.setBrush(underMouse() ? (t.dark ? t.fillSecondary : t.bgActive)
-                                    : (t.dark ? t.alpha(t.fillSecondary, 0.35) : t.alpha(t.bgMuted, 0.75)));
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+      if (!backdrop::surface(this, painter, pillBounds, 8, backdrop::Level::Control)) {
+        painter.setPen(QPen(t.border, 1));
+        painter.setBrush(underMouse() ? (t.dark ? t.fillSecondary : t.bgActive)
+                                      : (t.dark ? t.alpha(t.fillSecondary, 0.35) : t.alpha(t.bgMuted, 0.75)));
+        painter.drawRoundedRect(pillBounds, 8, 8);
+      }
       painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
     }
     painter.setFont(uiFont(style_ == Continue ? 12.5 : 11.5,
@@ -841,9 +854,12 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(bg_);
-    painter.drawRoundedRect(rect(), radius_, radius_);
+    if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                           radius_, backdrop::Level::Control)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(bg_);
+      painter.drawRoundedRect(rect(), radius_, radius_);
+    }
   }
 
 private:
@@ -928,9 +944,16 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.alpha(t.danger, 0.40), 1));
-    painter.setBrush(t.alpha(t.danger, 0.10));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 9, backdrop::Level::Card)) {
+      painter.setPen(QPen(t.alpha(t.danger, 0.40), 1));
+      painter.setBrush(t.alpha(t.danger, 0.10));
+      painter.drawRoundedRect(bounds, 9, 9);
+    } else {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.danger, 0.10));
+      painter.drawRoundedRect(bounds, 9, 9);
+    }
   }
 };
 
@@ -960,9 +983,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
-    painter.setBrush(underMouse() ? t.bgHover : (t.dark ? t.alpha(t.fillSecondary, 0.55) : t.alpha(t.bgMuted, 0.85)));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    if (backdrop::active()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(255, 255, 255, underMouse() ? 22 : 14));
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    } else {
+      painter.setPen(QPen(underMouse() ? t.border : t.borderTertiary, 1));
+      painter.setBrush(underMouse() ? t.bgHover : (t.dark ? t.alpha(t.fillSecondary, 0.55) : t.alpha(t.bgMuted, 0.85)));
+      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    }
     paintIcon(painter, QStringLiteral("brackets"), QRectF(9, 6.5, 11, 11), t.textTertiary, 1.5);
     painter.setFont(uiFont(11, QFont::Medium));
     painter.setPen(underMouse() ? t.textPrimary : t.textSecondary);
@@ -994,12 +1023,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(0, 0, 0, 55));
-    painter.drawRoundedRect(QRectF(3, 5, width() - 6, height() - 8), 12, 12);
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -6.5), 12, 12);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -6.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Popup)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(0, 0, 0, 55));
+      painter.drawRoundedRect(QRectF(3, 5, width() - 6, height() - 8), 12, 12);
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 12, 12);
+    }
   }
 };
 
@@ -1214,6 +1246,7 @@ public:
       scroll->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
       scroll->viewport()->setAutoFillBackground(false);
       scroll->setWidget(rowsHost);
+      rowsHost->setAutoFillBackground(false);
       scroll->setFixedHeight(8 * 34 + 8);
       bodyOuter->addWidget(scroll);
     } else {
@@ -1247,12 +1280,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgContainer);
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-    if (expanded_) {
-      painter.setPen(QPen(t.borderTertiary, 1));
-      painter.drawLine(QPointF(1, 42), QPointF(width() - 1, 42));
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Card)) {
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgContainer);
+      painter.drawRoundedRect(bounds, 10, 10);
+      if (expanded_) {
+        painter.setPen(QPen(t.borderTertiary, 1));
+        painter.drawLine(QPointF(1, 42), QPointF(width() - 1, 42));
+      }
     }
   }
 
@@ -1294,14 +1330,18 @@ private:
       painter.setRenderHint(QPainter::Antialiasing, true);
       const Theme &t = theme();
       const bool hot = underMouse() || isDown();
-      if (ghost_) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(hot ? t.bgHover : Qt::transparent);
-      } else {
-        painter.setPen(QPen(hot ? t.borderStrong : t.borderSecondary, 1));
-        painter.setBrush(hot ? t.bgMuted : t.bgElevated);
+      const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+      if (!backdrop::surface(this, painter, bounds, 7,
+                             ghost_ ? backdrop::Level::Control : backdrop::Level::Card)) {
+        if (ghost_) {
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(hot ? t.bgHover : Qt::transparent);
+        } else {
+          painter.setPen(QPen(hot ? t.borderStrong : t.borderSecondary, 1));
+          painter.setBrush(hot ? t.bgMuted : t.bgElevated);
+        }
+        painter.drawRoundedRect(bounds, 7, 7);
       }
-      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
       const QColor fg = hot ? t.textPrimary : (ghost_ ? t.textTertiary : t.textSecondary);
       paintIcon(painter, icon_, QRectF(8, (height() - 13) / 2.0, 13, 13), fg, 1.5);
       painter.setFont(uiFont(12, QFont::Medium));
@@ -1386,6 +1426,8 @@ private:
     {
       if (!underMouse()) return;
       QPainter painter(this);
+      if (backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5,
+                            backdrop::Level::Control)) return;
       painter.setPen(Qt::NoPen);
       painter.setBrush(theme().bgHover);
       painter.drawRect(rect());
@@ -1682,9 +1724,12 @@ private:
       const Theme &t = theme();
       // Primary-tinted bubble so the user's own turn reads as part of the
       // conversation surface, not a plain grey box.
-      painter.setPen(QPen(t.alpha(t.primary, 0.28), 1));
-      painter.setBrush(t.alpha(t.primary, 0.12));
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 18, 18);
+      const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+      if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+        painter.setPen(QPen(t.alpha(t.primary, 0.28), 1));
+        painter.setBrush(t.alpha(t.primary, 0.12));
+        painter.drawRoundedRect(bounds, 18, 18);
+      }
     }
   };
 
@@ -1809,9 +1854,12 @@ private:
       const Theme &t = theme();
       const bool hot = underMouse() || isDown();
       if (hot) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(t.bgHover);
-        painter.drawRoundedRect(rect(), 6, 6);
+        if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
+                               backdrop::Level::Control)) {
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(t.bgHover);
+          painter.drawRoundedRect(rect(), 6, 6);
+        }
       }
       const QColor color = active_ && activeColor_.isValid()
           ? activeColor_
@@ -2424,6 +2472,13 @@ private:
 
 } // namespace
 
+void ThreadView::paintEvent(QPaintEvent *)
+{
+  if (!backdrop::active()) return;
+  QPainter painter(this);
+  backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel);
+}
+
 ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
 {
   auto *outer = new QVBoxLayout(this);
@@ -2438,6 +2493,9 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   layout_->setSpacing(16);
   layout_->addStretch(1);
   scroll_->setWidget(content_);
+  // QScrollArea::setWidget() enables autoFillBackground on the content host;
+  // keep it transparent so ThreadView's glass panel shows through.
+  content_->setAutoFillBackground(false);
   content_->installEventFilter(this);
   outer->addWidget(scroll_);
 

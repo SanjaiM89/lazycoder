@@ -93,6 +93,8 @@ public:
 
   void setBusy(bool busy);
   bool isBusy() const { return busy_; }
+  // Translucent, frosted card over a custom Home background image.
+  void setBackdropActive(bool active);
   void setPlaceholder(const QString &text);
   void setMode(const QString &mode);
   QString mode() const { return mode_; }
@@ -198,6 +200,7 @@ private:
   QWidget *attach_ = nullptr;
   QWidget *send_ = nullptr;
   QWidget *cardArea_ = nullptr;
+  bool backdropActive_ = false;
   QWidget *statusRow_ = nullptr;
   QWidget *statusLeft_ = nullptr;
   QLabel *statusBranchIcon_ = nullptr;

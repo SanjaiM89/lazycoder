@@ -4,8 +4,10 @@
 #include "core/paths.h"
 #include "core/settings.h"
 #include "core/theme.h"
+#include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include "ui/glasscontextmenu.h"
 
 #include <QComboBox>
 #include <QDesktopServices>
@@ -492,6 +494,15 @@ AuthWindow::AuthWindow(AppSettings *settings, QWidget *parent)
   setMouseTracking(true);
   repaintOnThemeChange(this);
 
+  if (settings_) {
+    ThemeManager::instance().setTheme(settings_->theme);
+    backdrop::setLook(settings_->backgroundBlur, settings_->backgroundDim);
+    backdrop::load(settings_->customBackground);
+    if (backdrop::active()) backdrop::setRoot(this);
+    ThemeManager::instance().applyCustom(settings_->theme);
+    applyApplicationPalette(ThemeManager::instance().theme());
+  }
+
   mark_ = QPixmap(QStringLiteral(":/resources/mark.png"));
   artwork_ = QPixmap(QStringLiteral(":/resources/login-art.png"));
 
@@ -641,11 +652,15 @@ void AuthWindow::paintEvent(QPaintEvent *)
 
   // .onboarding { background: var(--bg-base); } — the rebuild paints bg-layout
   // under the card in its window.
-  painter.fillRect(rect(), t.bgLayout);
+  const bool glass = backdrop::active();
+  if (glass) backdrop::paintWindow(this, painter);
+  if (!glass) painter.fillRect(rect(), t.bgLayout);
   const QRectF card = cardRect();
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(t.bgContainer);
-  painter.drawRoundedRect(card, kCardRadius, kCardRadius);
+  if (!glass || !backdrop::surface(this, painter, card, kCardRadius, backdrop::Level::Popup)) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(card, kCardRadius, kCardRadius);
+  }
 
   // .auth-logo: 38px mark, re-tinted to the text colour.
   if (!mark_.isNull()) {
@@ -669,9 +684,11 @@ void AuthWindow::paintEvent(QPaintEvent *)
 
   // .auth-lang — 28px pill with a 1px border and a 12px caret.
   const QRectF lang = languageRect();
-  painter.setPen(QPen(t.border, 1));
-  painter.setBrush(t.bgContainer);
-  painter.drawRoundedRect(lang.adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
+  if (!glass || !backdrop::surface(this, painter, lang, 16, backdrop::Level::Control)) {
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(lang.adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
+  }
   painter.setFont(uiFont(13, QFont::Medium));
   painter.setPen(t.textPrimary);
   const QRectF langText(lang.left() + 8, lang.top(), lang.width() - 8 - 8 - kLangGap - kCaretSize,
@@ -727,9 +744,11 @@ void AuthWindow::paintEvent(QPaintEvent *)
     painter.drawRoundedRect(dialog.adjusted(-step, -step + 3, step, step + 3), kCardRadius + step,
                             kCardRadius + step);
   }
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.setBrush(t.bgContainer);
-  painter.drawRoundedRect(dialog.adjusted(0.5, 0.5, -0.5, -0.5), kCardRadius, kCardRadius);
+  if (!glass || !backdrop::surface(this, painter, dialog, kCardRadius, backdrop::Level::Popup)) {
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setBrush(t.bgContainer);
+    painter.drawRoundedRect(dialog.adjusted(0.5, 0.5, -0.5, -0.5), kCardRadius, kCardRadius);
+  }
 
   const qreal inner = dialog.width() - 48;
   qreal y = dialog.top() + 24;
@@ -756,9 +775,11 @@ void AuthWindow::paintEvent(QPaintEvent *)
 
   const QRectF offline = offlineRect();
   if (overOffline_) {
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.bgHover);
-    painter.drawRoundedRect(offline, 8, 8);
+    if (!glass || !backdrop::surface(this, painter, offline, 8, backdrop::Level::Control)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.bgHover);
+      painter.drawRoundedRect(offline, 8, 8);
+    }
   }
   painter.setFont(uiFont(13, QFont::Medium));
   painter.setPen(overOffline_ ? t.textPrimary : t.textSecondary);
@@ -902,14 +923,17 @@ void AuthWindow::openModelSettings()
 
 void AuthWindow::showLanguageMenu()
 {
-  QMenu menu(this);
-  QAction *english = menu.addAction(QStringLiteral("English"));
-  english->setCheckable(true);
-  english->setChecked(true);
-  menu.addSeparator();
-  QAction *note = menu.addAction(QStringLiteral("More languages are not part of this build"));
-  note->setEnabled(false);
-  menu.exec(languageRect().bottomLeft().toPoint() + QPoint(0, 6));
+  QVector<GlassMenuItem> items;
+  GlassMenuItem english;
+  english.label = QStringLiteral("English");
+  english.shortcut = QStringLiteral("\u2713");
+  english.disabled = true;
+  GlassMenuItem note;
+  note.label = QStringLiteral("More languages are not part of this build");
+  note.disabled = true;
+  items << english << GlassMenuItem::separator() << note;
+  showGlassMenu(this, items, languageRect().bottomLeft().toPoint() + QPoint(0, 6),
+                QStringLiteral("Language"));
 }
 
 } // namespace lazycoder
