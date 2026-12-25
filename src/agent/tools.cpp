@@ -1268,7 +1268,7 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
     if (!context_.previewHandler) {
       return ToolResult{false, QStringLiteral("The browser preview is not available."), {}};
     }
-    return context_.previewHandler(name, arguments);
+    return context_.previewHandler(context_.sessionId, context_.workspaceRoot, name, arguments);
   }
   if (name == QStringLiteral("create_goal") || name == QStringLiteral("get_goal")
       || name == QStringLiteral("update_goal") || name == QStringLiteral("goal_complete")
