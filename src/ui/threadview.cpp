@@ -4,6 +4,7 @@
 #include "agent/tools.h"
 #include "ui/backdrop.h"
 #include "ui/glass_surfaces.h"
+#include "ui/glisseloader.h"
 #include "ui/icons.h"
 #include "core/diff.h"
 #include "core/tokens.h"
@@ -15,6 +16,8 @@
 #include <QFileInfo>
 #include <QDesktopServices>
 #include <QClipboard>
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QGuiApplication>
@@ -2626,6 +2629,11 @@ ThreadView::ThreadView(QWidget *parent) : QWidget(parent)
   };
   wireHandle(left, true);
   wireHandle(right, false);
+
+  loader_ = new GlisseLoaderOverlay(this);
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
+    clearSessionCache();
+  });
 }
 
 bool ThreadView::eventFilter(QObject *watched, QEvent *event)
@@ -2650,6 +2658,7 @@ void ThreadView::resizeEvent(QResizeEvent *event)
 {
   QWidget::resizeEvent(event);
   updateContentWidth();
+  if (loader_ && loader_->isVisible()) loader_->setGeometry(rect());
   if (jump_) jump_->move((width() - jump_->width()) / 2, height() - jump_->height() - 18);
 }
 
@@ -2696,6 +2705,18 @@ void ThreadView::positionWidthHandles(int side)
   rightHandle_->setGeometry(side + contentWidth_ + 4, 0, handleWidth, height());
   leftHandle_->raise();
   rightHandle_->raise();
+}
+
+void ThreadView::clearSessionCache()
+{
+  for (auto it = sessionCache_.begin(); it != sessionCache_.end(); ++it) {
+    if (it.value().content && it.value().content != content_) {
+      it.value().content->deleteLater();
+    }
+  }
+  sessionCache_.clear();
+  sessionCacheOrder_.clear();
+  activeCacheKey_.clear();
 }
 
 void ThreadView::clearMessages()
@@ -2827,7 +2848,116 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   mix(qHash(timelineDetailMode()));
   const QString signature = session.id + QLatin1Char('|') + QString::number(h, 16);
   if (signature == lastSessionSignature_) return;
+  const bool wasLive = !live_.isEmpty();
+  const bool cacheEligible = !live && !wasLive && !session.id.isEmpty();
+
+  // Save current completed content widget into RAM cache before switching.
+  if (!activeCacheKey_.isEmpty() && !wasLive && content_ && layout_ && empty_) {
+    if (!sessionCache_.contains(activeCacheKey_)) {
+      sessionCache_.insert(activeCacheKey_, {content_, layout_, empty_, lastSessionSignature_});
+      sessionCacheOrder_.append(activeCacheKey_);
+      while (sessionCacheOrder_.size() > 6) {
+        int evictIdx = 0;
+        if (sessionCacheOrder_.at(evictIdx) == session.id && sessionCacheOrder_.size() > 1)
+          evictIdx = 1;
+        const QString evict = sessionCacheOrder_.takeAt(evictIdx);
+        auto it = sessionCache_.find(evict);
+        if (it != sessionCache_.end()) {
+          if (it.value().content && it.value().content != content_)
+            it.value().content->deleteLater();
+          sessionCache_.erase(it);
+        }
+      }
+    }
+  }
+
+  // Instant RAM cache hit: swap the prebuilt QWidget tree directly (~1ms!).
+  if (cacheEligible && sessionCache_.contains(session.id)) {
+    const CachedSession &hit = sessionCache_.value(session.id);
+    if (hit.signature == signature && hit.content) {
+      if (scroll_->widget() != hit.content) {
+        scroll_->takeWidget();
+        content_ = hit.content;
+        layout_ = hit.layout;
+        empty_ = hit.empty;
+        scroll_->setWidget(content_);
+        content_->setAutoFillBackground(false);
+        content_->show();
+      }
+      activeCacheKey_ = session.id;
+      lastSessionSignature_ = signature;
+      sessionCacheOrder_.removeAll(session.id);
+      sessionCacheOrder_.append(session.id);
+      updateContentWidth();
+      scrollToBottom();
+      return;
+    } else {
+      if (hit.content && hit.content != content_) hit.content->deleteLater();
+      sessionCache_.remove(session.id);
+      sessionCacheOrder_.removeAll(session.id);
+    }
+  }
+
+  // Allocate a fresh content host if keeping the previous session cached.
+  const bool preserveOld = !activeCacheKey_.isEmpty() && sessionCache_.contains(activeCacheKey_)
+      && activeCacheKey_ != session.id && !wasLive;
+  if (preserveOld) {
+    scroll_->takeWidget();
+    content_->hide();
+    class ThreadContentWidget : public QWidget {
+    public:
+      explicit ThreadContentWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+      int exactHeight() const
+      {
+        auto *lay = qobject_cast<QVBoxLayout *>(layout());
+        if (!lay) return QWidget::minimumSizeHint().height();
+        const QMargins m = lay->contentsMargins();
+        const int availW = qMax(0, width() - m.left() - m.right());
+        int total = m.top() + m.bottom();
+        int visibleCount = 0;
+        for (int i = 0; i < lay->count(); ++i) {
+          QLayoutItem *item = lay->itemAt(i);
+          QWidget *w = item ? item->widget() : nullptr;
+          if (!w || w->isHidden()) continue;
+          ++visibleCount;
+          int ih = (availW > 0 && w->hasHeightForWidth())
+              ? w->heightForWidth(availW)
+              : w->sizeHint().height();
+          ih = qMax(ih, w->minimumHeight());
+          total += ih;
+        }
+        if (visibleCount > 1) total += (visibleCount - 1) * lay->spacing();
+        return total;
+      }
+      QSize minimumSizeHint() const override { return QSize(0, exactHeight()); }
+      QSize sizeHint() const override
+      {
+        return QSize(layout() ? layout()->sizeHint().width() : 0, exactHeight());
+      }
+    };
+    content_ = new ThreadContentWidget;
+    layout_ = new QVBoxLayout(content_);
+    layout_->setContentsMargins(26, 22, 26, 32);
+    layout_->setSpacing(16);
+    layout_->addStretch(1);
+    empty_ = new QWidget(content_);
+    empty_->hide();
+    layout_->insertWidget(0, empty_);
+    scroll_->setWidget(content_);
+    content_->setAutoFillBackground(false);
+    content_->installEventFilter(this);
+  }
+
+  // Show Glisse Apple-style loader on first uncached load of large chats.
+  const bool showLoader = loader_ && isVisible() && session.messages.size() >= 12;
+  if (showLoader) {
+    loader_->showMessage(QStringLiteral("Loading conversation"),
+                         QStringLiteral("%1 messages").arg(session.messages.size()));
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 16);
+  }
+
   lastSessionSignature_ = signature;
+  activeCacheKey_ = cacheEligible ? session.id : QString();
 
   const bool timing = qEnvironmentVariableIsSet("LAZYCODER_DEBUG_TIMING");
   QElapsedTimer phaseTimer;
@@ -2866,7 +2996,9 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   }
   layout_->setEnabled(true);
   content_->setUpdatesEnabled(true);
+  updateContentWidth();
   scrollToBottom();
+  if (showLoader && loader_) loader_->fadeOut(180);
 }
 
 void ThreadView::beginAssistant(const QString &requestId, const QString &)
@@ -2965,8 +3097,12 @@ bool ThreadView::scrollToToolCall(const QString &toolCallId)
 void ThreadView::scrollToBottom()
 {
   stickToBottom_ = true;
+  if (scroll_) scroll_->stopSmoothScroll();
   QTimer::singleShot(0, this, [this] {
-    scroll_->verticalScrollBar()->setValue(scroll_->verticalScrollBar()->maximum());
+    if (scroll_) {
+      scroll_->stopSmoothScroll();
+      scroll_->verticalScrollBar()->setValue(scroll_->verticalScrollBar()->maximum());
+    }
   });
 }
 
