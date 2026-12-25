@@ -24,6 +24,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
 
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
@@ -48,6 +49,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
 
     const QString agentId = store.create(QStringLiteral("Agent"), dir.path(),
@@ -70,6 +72,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.memoryBank = true;
     AgentLoop loop(&store, &settings);
 
@@ -91,6 +94,7 @@ private slots:
     qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     FakeSummaryServer server;
     QVERIFY(server.start());
@@ -157,6 +161,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     Session &session = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent"));
     const QString id = session.id;
@@ -195,6 +200,7 @@ private slots:
     qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     FakeSummaryServer server;
     QVERIFY(server.start());
@@ -233,6 +239,7 @@ private slots:
     qputenv("LAZYCODER_USER_DATA", dir.path().toUtf8());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     FakeSummaryServer server;
     QVERIFY(server.start());
@@ -288,6 +295,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.agentEngine = QStringLiteral("cli");
     settings.cliEngineCommand = QStringLiteral("/bin/true");
     AgentLoop loop(&store, &settings);
@@ -321,6 +329,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.agentEngine = QStringLiteral("cli");
     settings.cliEngineCommand = QStringLiteral("/bin/true");
     AgentLoop loop(&store, &settings);
@@ -363,6 +372,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
 
@@ -399,6 +409,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
 
@@ -487,6 +498,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.agentEngine = QStringLiteral("opencode");
     settings.acpHost = false;
     settings.opencodePath = script;
@@ -532,6 +544,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
     QVERIFY(loop.pendingResumeSessionIds().isEmpty());
@@ -566,6 +579,7 @@ private slots:
     QTemporaryDir dir;
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
     QVERIFY(!loop.goalArmed(id)); // nothing armed at startup (DSH disarm-on-load)
@@ -586,6 +600,7 @@ private slots:
     QVERIFY(dir.isValid());
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     AgentLoop loop(&store, &settings);
 
     const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
@@ -669,6 +684,7 @@ private slots:
 
     ConversationStore store(dir.path());
     AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
     settings.agentEngine = QStringLiteral("cli");
     settings.cliEngineCommand = scriptPath + QStringLiteral(" {prompt}");
     AgentLoop loop(&store, &settings);

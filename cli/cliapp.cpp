@@ -10,6 +10,7 @@
 #include "authcli.h"
 #include "core/logger.h"
 #include "core/paths.h"
+#include "agent/skills.h"
 #include "core/tokens.h"
 #include "core/update.h"
 #include "core/usagelimit.h"
@@ -109,15 +110,17 @@ void CliApp::flushForExit()
 bool CliApp::init(QString *error)
 {
   settings_ = AppSettings::load(paths::settingsFile());
+  installBundledSkills();
   const bool wasChosen = settings_.modelChosen;
   settings_.applyDefaultHouseModel();
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
 
   bool changed = settings_.modelChosen != wasChosen;
   if (!opts_.engine.isEmpty() && opts_.engine != settings_.agentEngine) {
-    // "lazyharness" is the public name; "langchain" stays accepted as an alias.
-    settings_.agentEngine = opts_.engine == QStringLiteral("lazyharness")
-        ? QStringLiteral("langchain")
+    // Migration aliases for the removed LazyHarness engine map to OpenCode.
+    settings_.agentEngine = (opts_.engine == QStringLiteral("lazyharness")
+                             || opts_.engine == QStringLiteral("langchain"))
+        ? QStringLiteral("opencode")
         : opts_.engine;
     settings_.modelChosen = true;
     changed = true;
@@ -128,7 +131,6 @@ bool CliApp::init(QString *error)
     if (settings_.agentEngine == QStringLiteral("claude")) settings_.claudeModel = opts_.model;
     else if (settings_.agentEngine == QStringLiteral("opencode")) settings_.opencodeModel = opts_.model;
     else if (settings_.agentEngine == QStringLiteral("antigravity")) settings_.antigravityModel = opts_.model;
-    else if (settings_.agentEngine == QStringLiteral("langchain")) settings_.langchainModel = opts_.model;
     else settings_.model = opts_.model;
   }
   if (!opts_.effort.isEmpty() && opts_.effort != settings_.reasoningEffort) {
@@ -598,17 +600,6 @@ bool CliApp::ensureModelReady(QString *error) const
     if (!settings_.cliEngineCommand.trimmed().isEmpty()) return true;
     return fail(QStringLiteral("No CLI command configured (Settings → Engines in the desktop app)."));
   }
-  if (settings_.agentEngine == QStringLiteral("langchain")) {
-    const QString baseUrl = settings_.langchainBaseUrl.isEmpty() ? settings_.baseUrl
-                                                                 : settings_.langchainBaseUrl;
-    const bool localEndpoint = baseUrl.contains(QStringLiteral("127.0.0.1"))
-        || baseUrl.contains(QStringLiteral("localhost"))
-        || baseUrl.contains(QStringLiteral("0.0.0.0"));
-    if (!settings_.langchainApiKey.trimmed().isEmpty() || endpointReady() || localEndpoint)
-      return true;
-    return fail(QStringLiteral("Set a LazyHarness API key in the desktop Settings → Engines, or "
-                               "connect a model endpoint."));
-  }
   if (settings_.agentEngine == QStringLiteral("claude") || settings_.agentEngine == QStringLiteral("opencode")
       || settings_.agentEngine == QStringLiteral("antigravity")) {
     const ExternalAgent::Kind kind = ExternalAgent::kindFromEngine(settings_.agentEngine);
@@ -616,6 +607,7 @@ bool CliApp::ensureModelReady(QString *error) const
         : settings_.agentEngine == QStringLiteral("opencode") ? settings_.opencodePath
                                                                : settings_.antigravityPath;
     if (!ExternalAgent::resolveExecutable(kind, path).isEmpty()) return true;
+    if (settings_.agentEngine == QStringLiteral("opencode") && endpointReady()) return true;
     return fail(QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines "
                                "(desktop app).")
                     .arg(ExternalAgent::label(kind)));
@@ -642,7 +634,6 @@ QString CliApp::effectiveModelDisplay() const
   const QString raw = engine == QStringLiteral("claude") ? settings_.claudeModel
       : engine == QStringLiteral("opencode") ? settings_.opencodeModel
       : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
-      : engine == QStringLiteral("langchain") ? settings_.langchainModel
       : settings_.model;
   const QString display = houseDisplayForModel(raw);
   return display.isEmpty() ? raw : display;
@@ -654,7 +645,6 @@ QString CliApp::engineDisplay() const
   if (engine == QStringLiteral("claude")) return QStringLiteral("Claude Agent");
   if (engine == QStringLiteral("opencode")) return QStringLiteral("OpenCode");
   if (engine == QStringLiteral("antigravity")) return QStringLiteral("Antigravity");
-  if (engine == QStringLiteral("langchain")) return QStringLiteral("LazyHarness");
   if (engine == QStringLiteral("cli")) return QStringLiteral("CLI");
   if (settings_.baseUrl.contains(QStringLiteral("anthropic"))) return QStringLiteral("Anthropic");
   return QStringLiteral("Local endpoint");
@@ -666,10 +656,7 @@ QStringList CliApp::effortsForCurrent() const
     return cliEffortsFor(QStringLiteral("website"), houseDisplayForModel(settings_.opencodeModel),
                          catalog_->providerEfforts(), catalog_->endpointEfforts());
   }
-  const QString engineId = settings_.agentEngine == QStringLiteral("local")
-          || settings_.agentEngine == QStringLiteral("langchain")
-      ? QStringLiteral("local")
-      : settings_.agentEngine;
+  const QString engineId = settings_.agentEngine;
   const QString model = effectiveModelDisplay() == settings_.model && engineId == QStringLiteral("local")
                             ? settings_.model
                             : (engineId == QStringLiteral("claude") ? settings_.claudeModel
@@ -1428,10 +1415,9 @@ void CliApp::selectProviderModel(const QString &provider, const QString &model)
     settings_.antigravityModel = model;
     toastText = QStringLiteral("Antigravity: %1").arg(model);
   } else {
-    // Endpoint models run through LazyHarness (the primary engine for
+    // Endpoint models run through the native local loop (for
     // non-house, non-Antigravity models).
-    settings_.agentEngine = QStringLiteral("langchain");
-    settings_.langchainModel = model;
+    settings_.agentEngine = QStringLiteral("local");
     settings_.model = model;
     settings_.recentModels.removeAll(model);
     settings_.recentModels.prepend(model);

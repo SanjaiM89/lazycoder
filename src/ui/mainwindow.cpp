@@ -35,6 +35,11 @@
 #include "core/usagelimit.h"
 #include "ui/bootoverlay.h"
 #include "ui/glisseloader.h"
+#include "ui/chatpanels.h"
+#include "ui/chatregistry.h"
+#include "ui/chatview.h"
+#include "ui/chatwindow.h"
+#include "ui/splitarea.h"
 #include "ui/composer.h"
 #include "ui/contextpanel.h"
 #include "ui/dockerpanel.h"
@@ -210,7 +215,6 @@ QString sessionModelFor(const AppSettings &settings)
   const QString engineModel = settings.agentEngine == QStringLiteral("claude") ? settings.claudeModel
       : settings.agentEngine == QStringLiteral("opencode")                      ? settings.opencodeModel
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
-      : settings.agentEngine == QStringLiteral("langchain")                     ? settings.langchainModel
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
   // House LazyCode models display under their product names.
@@ -219,16 +223,6 @@ QString sessionModelFor(const AppSettings &settings)
   if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
       || raw == QStringLiteral("subq-savant-1.4-free")) return QStringLiteral("SubQ Savant 1.4");
   return raw;
-}
-
-QLabel *makeLabel(const QString &text, const QColor &color, const QFont &font, QWidget *parent = nullptr)
-{
-  auto *label = new QLabel(text, parent);
-  label->setFont(font);
-  QPalette palette;
-  palette.setColor(QPalette::WindowText, color);
-  label->setPalette(palette);
-  return label;
 }
 
 // .popover-main card used by the status/context popovers.
@@ -673,911 +667,6 @@ private:
   QRectF connectionRect_, workspaceRect_, branchRect_, changesRect_, bellRect_;
 };
 
-class GoalBar : public QWidget {
-public:
-  explicit GoalBar(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setFixedHeight(30);
-    auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(9, 0, 4, 0);
-    layout->setSpacing(6);
-    auto *glyph = new QLabel(this);
-    glyph->setPixmap(iconPixmap(QStringLiteral("target"), 12, theme().primary));
-    phase = makeLabel(QStringLiteral("Active"), theme().primary, uiFont(10, QFont::DemiBold), this);
-    objective = makeLabel(QString(), theme().textSecondary, uiFont(11), this);
-    objective->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    toggle = new IconButton(QStringLiteral("pause"), 11, this);
-    toggle->setFixedSize(24, 24);
-    toggle->setToolTip(QStringLiteral("Pause goal"));
-    edit = new IconButton(QStringLiteral("edit"), 11, this);
-    edit->setFixedSize(24, 24);
-    edit->setToolTip(QStringLiteral("Edit goal"));
-    clear = new IconButton(QStringLiteral("trash"), 11, this);
-    clear->setFixedSize(24, 24);
-    clear->setToolTip(QStringLiteral("Clear goal"));
-    layout->addWidget(glyph);
-    layout->addWidget(phase);
-    layout->addWidget(objective, 1);
-    layout->addWidget(toggle);
-    layout->addWidget(edit);
-    layout->addWidget(clear);
-    repaintOnThemeChange(this);
-  }
-
-  QLabel *phase = nullptr;
-  QLabel *objective = nullptr;
-  IconButton *toggle = nullptr;
-  IconButton *edit = nullptr;
-  IconButton *clear = nullptr;
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Panel)) {
-      painter.setPen(QPen(t.primarySoft, 1));
-      painter.setBrush(t.primarySofter);
-      painter.drawRoundedRect(bounds, 8, 8);
-    }
-  }
-};
-
-// T3 ComposerPendingUserInputPanel: structured question card above the
-// composer. One question at a time (n/N), radio or checkbox options with
-// descriptions + number shortcuts, custom free-text answer, single-select
-// auto-advance. The owning turn stays paused until Submit/Dismiss.
-class QuestionPanel : public QWidget {
-public:
-  explicit QuestionPanel(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 9, 12, 9);
-    root->setSpacing(6);
-
-    auto *headRow = new QHBoxLayout;
-    headRow->setSpacing(8);
-    header_ = makeLabel(QString(), theme().textPrimary, uiFont(11, QFont::DemiBold), this);
-    count_ = makeLabel(QString(), theme().textMuted, uiFont(10), this);
-    collapseBtn_ = new IconButton(QStringLiteral("chevron-down"), 11, this);
-    collapseBtn_->setFixedSize(24, 24);
-    collapseBtn_->setToolTip(QStringLiteral("Hide the question and its options"));
-    connect(collapseBtn_, &QAbstractButton::clicked, this, [this] {
-      collapsed_ = !collapsed_;
-      collapseBtn_->setIconName(collapsed_ ? QStringLiteral("chevron-right") : QStringLiteral("chevron-down"));
-      collapseBtn_->setToolTip(collapsed_ ? QStringLiteral("Show the question and its options")
-                                          : QStringLiteral("Hide the question and its options"));
-      applyCollapsed();
-    });
-    auto *dismiss = new IconButton(QStringLiteral("x"), 11, this);
-    dismiss->setFixedSize(24, 24);
-    dismiss->setToolTip(QStringLiteral("Dismiss question without answering"));
-    connect(dismiss, &QAbstractButton::clicked, this, [this] { finish(false, QJsonObject{}); });
-    headRow->addWidget(header_);
-    headRow->addWidget(count_);
-    headRow->addStretch(1);
-    headRow->addWidget(collapseBtn_);
-    headRow->addWidget(dismiss);
-    root->addLayout(headRow);
-
-    question_ = new QTextEdit(this);
-    question_->setReadOnly(true);
-    question_->setFrameShape(QFrame::NoFrame);
-    question_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    question_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    question_->viewport()->setAutoFillBackground(false);
-    question_->document()->setDocumentMargin(0);
-    root->addWidget(question_);
-
-    optionsHost_ = new QWidget(this);
-    optionsLayout_ = new QVBoxLayout(optionsHost_);
-    optionsLayout_->setContentsMargins(0, 0, 0, 0);
-    optionsLayout_->setSpacing(2);
-    root->addWidget(optionsHost_);
-
-    preview_ = makeLabel(QString(), theme().textMuted, uiFont(11), this);
-    preview_->setWordWrap(true);
-    preview_->hide();
-    root->addWidget(preview_);
-
-    custom_ = new QLineEdit(this);
-    custom_->setPlaceholderText(QStringLiteral("Type your own answer…"));
-    custom_->setFont(uiFont(12));
-    connect(custom_, &QLineEdit::textChanged, this, [this](const QString &text) {
-      if (questions_.isEmpty()) return;
-      customs_[currentId()] = text;
-      if (!text.trimmed().isEmpty()) clearSelections();
-      updateFooter();
-    });
-    connect(custom_, &QLineEdit::returnPressed, this, [this] {
-      if (index_ + 1 < questions_.size())
-        advance();
-      else if (allAnswered())
-        finish(true, collectedAnswers());
-    });
-    root->addWidget(custom_);
-
-    auto *footRow = new QHBoxLayout;
-    back_ = new QPushButton(QStringLiteral("Back"), this);
-    next_ = new QPushButton(QStringLiteral("Next"), this);
-    submit_ = new QPushButton(QStringLiteral("Submit answers"), this);
-    connect(back_, &QAbstractButton::clicked, this, [this] {
-      if (index_ > 0) {
-        --index_;
-        render();
-      }
-    });
-    connect(next_, &QAbstractButton::clicked, this, [this] { advance(); });
-    connect(submit_, &QAbstractButton::clicked, this, [this] { finish(true, collectedAnswers()); });
-    footRow->addWidget(back_);
-    footRow->addStretch(1);
-    footRow->addWidget(next_);
-    footRow->addWidget(submit_);
-    root->addLayout(footRow);
-
-    repaintOnThemeChange(this);
-    qApp->installEventFilter(this);
-    hide();
-  }
-
-  std::function<void(const QString &, const QJsonObject &, bool)> onAnswer;
-
-  void present(const QString &toolCallId, const QJsonArray &questions)
-  {
-    toolCallId_ = toolCallId;
-    questions_ = questions;
-    index_ = 0;
-    collapsed_ = false;
-    if (collapseBtn_) collapseBtn_->setIconName(QStringLiteral("chevron-down"));
-    selections_.clear();
-    customs_.clear();
-    render();
-    show();
-    raise();
-  }
-
-  void finish(bool answered, const QJsonObject &answers)
-  {
-    const QString id = toolCallId_;
-    hide();
-    toolCallId_.clear();
-    questions_ = QJsonArray();
-    if (onAnswer && !id.isEmpty()) onAnswer(id, answers, !answered);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
-      painter.setPen(QPen(t.primarySoft, 1));
-      painter.setBrush(t.bgElevated);
-      painter.drawRoundedRect(bounds, 10, 10);
-    }
-  }
-
-  bool eventFilter(QObject *watched, QEvent *event) override
-  {
-    if (event->type() == QEvent::KeyPress && isVisible() && !questions_.isEmpty()) {
-      auto *key = static_cast<QKeyEvent *>(event);
-      // T3 guard: plain digits only outside text editing; inside any editor
-      // (custom box or the composer itself) require Alt+digit.
-      const bool editing = qobject_cast<QLineEdit *>(watched) || qobject_cast<QTextEdit *>(watched)
-          || qobject_cast<QPlainTextEdit *>(watched);
-      const bool shortcutOk = editing ? (key->modifiers() & Qt::AltModifier)
-                                      : !(key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier));
-      if (shortcutOk && key->key() >= Qt::Key_1 && key->key() <= Qt::Key_9) {
-        const int optionIndex = key->key() - Qt::Key_1;
-        const QJsonArray options = current().value(QStringLiteral("options")).toArray();
-        if (optionIndex < options.size()) {
-          setOptionChecked(options[optionIndex].toObject().value(QStringLiteral("label")).toString(), true);
-          return true;
-        }
-      }
-    }
-    return QWidget::eventFilter(watched, event);
-  }
-
-private:
-  QString currentId() const { return current().value(QStringLiteral("id")).toString(); }
-  QJsonObject current() const
-  {
-    return (index_ >= 0 && index_ < questions_.size()) ? questions_[index_].toObject() : QJsonObject{};
-  }
-  bool currentAnswered() const
-  {
-    return !customs_.value(currentId()).trimmed().isEmpty() || !selections_.value(currentId()).isEmpty();
-  }
-  bool allAnswered() const
-  {
-    for (const QJsonValue &value : questions_) {
-      const QString id = value.toObject().value(QStringLiteral("id")).toString();
-      if (customs_.value(id).trimmed().isEmpty() && selections_.value(id).isEmpty()) return false;
-    }
-    return true;
-  }
-  QJsonObject collectedAnswers() const
-  {
-    QJsonObject answers;
-    for (const QJsonValue &value : questions_) {
-      const QString id = value.toObject().value(QStringLiteral("id")).toString();
-      const QString custom = customs_.value(id).trimmed();
-      answers[id] = custom.isEmpty() ? selections_.value(id).join(QStringLiteral(", ")) : custom;
-    }
-    return answers;
-  }
-  void clearSelections()
-  {
-    selections_.remove(currentId());
-    suppressToggle_ = true;
-    for (auto *button : findChildren<QAbstractButton *>()) {
-      if (auto *radio = qobject_cast<QRadioButton *>(button)) radio->setChecked(false);
-      if (auto *check = qobject_cast<QCheckBox *>(button)) check->setChecked(false);
-    }
-    suppressToggle_ = false;
-  }
-  void advance()
-  {
-    if (index_ + 1 < questions_.size()) {
-      ++index_;
-      render();
-    }
-  }
-  void setOptionChecked(const QString &label, bool checked)
-  {
-    if (suppressToggle_ || label.isEmpty() || questions_.isEmpty()) return;
-    const bool multi = current().value(QStringLiteral("multiSelect")).toBool(false);
-    customs_.remove(currentId());
-    custom_->clear();
-    QStringList &selected = selections_[currentId()];
-    if (multi) {
-      if (checked && !selected.contains(label)) selected.append(label);
-      if (!checked) selected.removeAll(label);
-    } else {
-      selected = checked ? QStringList{label} : QStringList{};
-      render(); // resync radio checks
-      if (checked) {
-        // T3: single-select auto-advances after a beat.
-        QTimer::singleShot(200, this, [this] {
-          if (index_ + 1 < questions_.size())
-            advance();
-          else
-            updateFooter();
-        });
-      }
-      return;
-    }
-    updatePreview();
-    updateFooter();
-  }
-  void updatePreview()
-  {
-    preview_->hide();
-    for (const QJsonValue &value : current().value(QStringLiteral("options")).toArray()) {
-      const QJsonObject option = value.toObject();
-      if (!selections_.value(currentId()).contains(option.value(QStringLiteral("label")).toString())) continue;
-      const QString previewText = option.value(QStringLiteral("preview")).toString();
-      if (!previewText.isEmpty()) {
-        preview_->setText(previewText);
-        if (!collapsed_) preview_->show();
-      }
-      break;
-    }
-  }
-
-  void applyCollapsed()
-  {
-    question_->setVisible(!collapsed_);
-    optionsHost_->setVisible(!collapsed_);
-    custom_->setVisible(!collapsed_);
-    back_->setVisible(!collapsed_ && index_ > 0);
-    next_->setVisible(!collapsed_ && index_ + 1 < questions_.size());
-    submit_->setVisible(!collapsed_ && index_ + 1 >= questions_.size());
-    preview_->setVisible(!collapsed_ && !preview_->text().isEmpty());
-  }
-  void updateFooter()
-  {
-    back_->setVisible(index_ > 0);
-    next_->setVisible(index_ + 1 < questions_.size());
-    next_->setEnabled(currentAnswered());
-    submit_->setVisible(index_ + 1 >= questions_.size());
-    submit_->setEnabled(allAnswered());
-  }
-  void render()
-  {
-    while (optionsLayout_->count() > 0) {
-      QLayoutItem *item = optionsLayout_->takeAt(0);
-      if (item->widget()) item->widget()->deleteLater();
-      delete item;
-    }
-    delete group_;
-    group_ = new QButtonGroup(optionsHost_);
-    const QJsonObject question = current();
-    header_->setText(question.value(QStringLiteral("header")).toString());
-    count_->setText(questions_.size() > 1
-                        ? QStringLiteral("%1/%2").arg(index_ + 1).arg(questions_.size())
-                        : QString());
-    {
-      MarkdownRenderer renderer(theme());
-      renderer.render(question_->document(), question.value(QStringLiteral("question")).toString());
-      question_->document()->adjustSize();
-      const int docH = int(question_->document()->size().height()) + 6;
-      question_->setFixedHeight(qBound(22, docH, 150));
-    }
-    const bool multi = question.value(QStringLiteral("multiSelect")).toBool(false);
-    const QStringList selected = selections_.value(currentId());
-    const QJsonArray options = question.value(QStringLiteral("options")).toArray();
-    for (int i = 0; i < options.size(); ++i) {
-      const QJsonObject option = options[i].toObject();
-      const QString label = option.value(QStringLiteral("label")).toString();
-      auto *cell = new QWidget(optionsHost_);
-      auto *cellLayout = new QVBoxLayout(cell);
-      cellLayout->setContentsMargins(2, 2, 2, 2);
-      cellLayout->setSpacing(1);
-      auto *row = new QHBoxLayout;
-      row->setSpacing(8);
-      QAbstractButton *button = nullptr;
-      const bool isChecked = selected.contains(label);
-      if (multi) {
-        auto *check = new QCheckBox(cell);
-        check->setChecked(isChecked);
-        button = check;
-        connect(check, &QCheckBox::toggled, this, [this, label](bool on) { setOptionChecked(label, on); });
-      } else {
-        auto *radio = new QRadioButton(cell);
-        radio->setChecked(isChecked);
-        group_->addButton(radio);
-        button = radio;
-        connect(radio, &QRadioButton::toggled, this, [this, label](bool on) {
-          if (on) setOptionChecked(label, true);
-        });
-      }
-      auto *texts = new QVBoxLayout;
-      texts->setSpacing(0);
-      texts->addWidget(button);
-      // The button carries no text; the label sits beside the indicator.
-      button->setText(label);
-      button->setFont(uiFont(12, QFont::DemiBold));
-      const QString description = option.value(QStringLiteral("description")).toString();
-      if (!description.isEmpty() && description != label) {
-        texts->addWidget(makeLabel(description, theme().textMuted, uiFont(11), cell));
-      }
-      row->addLayout(texts, 1);
-      if (i < 9) row->addWidget(makeLabel(QString::number(i + 1), theme().textMuted, uiFont(10), cell));
-      cellLayout->addLayout(row);
-      optionsLayout_->addWidget(cell);
-    }
-    const QSignalBlocker blocker(custom_);
-    custom_->setText(customs_.value(currentId()));
-    updatePreview();
-    updateFooter();
-    applyCollapsed();
-  }
-
-  QLabel *header_ = nullptr;
-  QLabel *count_ = nullptr;
-  IconButton *collapseBtn_ = nullptr;
-  QTextEdit *question_ = nullptr;
-  bool collapsed_ = false;
-  QWidget *optionsHost_ = nullptr;
-  QVBoxLayout *optionsLayout_ = nullptr;
-  QLabel *preview_ = nullptr;
-  QLineEdit *custom_ = nullptr;
-  QPushButton *back_ = nullptr;
-  QPushButton *next_ = nullptr;
-  QPushButton *submit_ = nullptr;
-  QButtonGroup *group_ = nullptr;
-  QString toolCallId_;
-  QJsonArray questions_;
-  int index_ = 0;
-  QHash<QString, QStringList> selections_;
-  QHash<QString, QString> customs_;
-  bool suppressToggle_ = false;
-};
-// Antigravity-style Queued Messages card placed right above the composer:
-// collapsible header with count badge + status subtitle, and per-message
-// rows with optional image thumbnail + Send now / Edit / Delete actions.
-class QueuedMessagesPanel : public QWidget {
-public:
-  struct Entry {
-    QString content;
-    QJsonArray attachments;
-  };
-
-  explicit QueuedMessagesPanel(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    repaintOnThemeChange(this);
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(0);
-
-    head_ = new QWidget(this);
-    head_->setFixedHeight(34);
-    head_->setCursor(Qt::PointingHandCursor);
-    head_->setAttribute(Qt::WA_Hover);
-    auto *headLayout = new QHBoxLayout(head_);
-    headLayout->setContentsMargins(12, 0, 10, 0);
-    headLayout->setSpacing(8);
-
-    title_ = new QLabel(QStringLiteral("Queued Messages"), head_);
-    title_->setFont(uiFont(12, QFont::Medium));
-    headLayout->addWidget(title_);
-
-    countBadge_ = new QLabel(QStringLiteral("0"), head_);
-    countBadge_->setFont(uiFont(10, QFont::DemiBold));
-    countBadge_->setAlignment(Qt::AlignCenter);
-    countBadge_->setFixedHeight(18);
-    countBadge_->setMinimumWidth(18);
-    headLayout->addWidget(countBadge_);
-
-    subtitle_ = new QLabel(QStringLiteral("Sends after agent finishes working"), head_);
-    subtitle_->setFont(uiFont(11));
-    subtitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    headLayout->addWidget(subtitle_, 1);
-
-    chevron_ = new QLabel(head_);
-    chevron_->setFixedSize(14, 14);
-    chevron_->setAlignment(Qt::AlignCenter);
-    headLayout->addWidget(chevron_);
-
-    head_->installEventFilter(this);
-    root->addWidget(head_);
-
-    body_ = new QWidget(this);
-    bodyLayout_ = new QVBoxLayout(body_);
-    bodyLayout_->setContentsMargins(0, 0, 0, 4);
-    bodyLayout_->setSpacing(0);
-    root->addWidget(body_);
-
-    applyTheme();
-    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { applyTheme(); });
-    hide();
-  }
-
-  void setEntries(const QVector<Entry> &entries, const QString &subtitle = QString())
-  {
-    if (entries.isEmpty()) {
-      entries_.clear();
-      hide();
-      return;
-    }
-    entries_ = entries;
-    countBadge_->setText(QString::number(entries_.size()));
-    subtitle_->setText(subtitle.isEmpty()
-                           ? QStringLiteral("Sends after agent finishes working")
-                           : subtitle);
-    rebuildRows();
-    body_->setVisible(expanded_);
-    updateChevron();
-    applyTheme();
-    show();
-    updateGeometry();
-    update();
-  }
-
-  std::function<void(int)> onSendNow;
-  std::function<void(int)> onEdit;
-  std::function<void(int)> onDelete;
-
-protected:
-  bool eventFilter(QObject *watched, QEvent *event) override
-  {
-    if (watched == head_ && event->type() == QEvent::MouseButtonRelease) {
-      auto *me = static_cast<QMouseEvent *>(event);
-      if (me->button() == Qt::LeftButton) {
-        expanded_ = !expanded_;
-        body_->setVisible(expanded_);
-        updateChevron();
-        updateGeometry();
-        update();
-        return true;
-      }
-    }
-    return QWidget::eventFilter(watched, event);
-  }
-
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 11, backdrop::Level::Panel)) {
-      painter.setPen(QPen(t.border, 1));
-      painter.setBrush(t.bgContainer);
-      painter.drawRoundedRect(bounds, 11, 11);
-      if (expanded_ && !entries_.isEmpty()) {
-        painter.setPen(QPen(t.borderTertiary, 1));
-        painter.drawLine(QPointF(1, 34), QPointF(width() - 1, 34));
-      }
-    }
-  }
-
-private:
-  void applyTheme()
-  {
-    const Theme &t = theme();
-    QPalette tp;
-    tp.setColor(QPalette::WindowText, t.textPrimary);
-    title_->setPalette(tp);
-    QPalette sp;
-    sp.setColor(QPalette::WindowText, t.textMuted);
-    subtitle_->setPalette(sp);
-    if (backdrop::active()) {
-      countBadge_->setStyleSheet(
-          QStringLiteral("background: rgba(255,255,255,22); color: rgba(255,255,255,166);"
-                         " border-radius: 9px; padding: 0 5px;"));
-    } else {
-      countBadge_->setStyleSheet(
-          QStringLiteral("background: %1; color: %2; border-radius: 9px; padding: 0 5px;")
-              .arg(t.bgMuted.name(), t.textSecondary.name()));
-    }
-    updateChevron();
-    update();
-  }
-
-  void updateChevron()
-  {
-    chevron_->setPixmap(iconPixmap(
-        expanded_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
-        12, theme().textTertiary, devicePixelRatioF()));
-  }
-
-  QPixmap thumbnailFor(const QJsonArray &attachments) const
-  {
-    for (const QJsonValue &val : attachments) {
-      const QJsonObject obj = val.toObject();
-      const QString mime = obj.value(QStringLiteral("mime")).toString();
-      if (!mime.startsWith(QStringLiteral("image/"))) continue;
-      QImage img;
-      const QString dataUrl = obj.value(QStringLiteral("dataUrl")).toString();
-      const int comma = dataUrl.indexOf(QLatin1Char(','));
-      if (comma > 0) img.loadFromData(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()));
-      if (img.isNull()) {
-        const QString path = obj.value(QStringLiteral("path")).toString();
-        if (!path.isEmpty()) img.load(path);
-      }
-      if (!img.isNull()) {
-        const QImage scaled = img.scaled(22, 22, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-        const int x = qMax(0, (scaled.width() - 22) / 2);
-        const int y = qMax(0, (scaled.height() - 22) / 2);
-        QImage cropped = scaled.copy(x, y, qMin(22, scaled.width()), qMin(22, scaled.height()));
-        QPixmap out(22, 22);
-        out.fill(Qt::transparent);
-        QPainter p(&out);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        QPainterPath clip;
-        clip.addRoundedRect(QRectF(0, 0, 22, 22), 5, 5);
-        p.setClipPath(clip);
-        p.drawImage(0, 0, cropped);
-        return out;
-      }
-    }
-    return QPixmap();
-  }
-
-  void rebuildRows()
-  {
-    while (bodyLayout_->count() > 0) {
-      QLayoutItem *item = bodyLayout_->takeAt(0);
-      if (QWidget *w = item->widget()) w->deleteLater();
-      delete item;
-    }
-    const Theme &t = theme();
-    for (int i = 0; i < entries_.size(); ++i) {
-      const Entry &entry = entries_[i];
-      auto *row = new QWidget(body_);
-      row->setFixedHeight(36);
-      auto *rl = new QHBoxLayout(row);
-      rl->setContentsMargins(12, 0, 8, 0);
-      rl->setSpacing(8);
-
-      const QPixmap thumb = thumbnailFor(entry.attachments);
-      if (!thumb.isNull()) {
-        auto *thumbLabel = new QLabel(row);
-        thumbLabel->setFixedSize(22, 22);
-        thumbLabel->setPixmap(thumb);
-        rl->addWidget(thumbLabel);
-      }
-
-      QString preview = entry.content.simplified();
-      if (preview.isEmpty() && !entry.attachments.isEmpty())
-        preview = QStringLiteral("[%1 attachment%2]").arg(entry.attachments.size())
-                      .arg(entry.attachments.size() == 1 ? QString() : QStringLiteral("s"));
-      auto *label = makeLabel(preview, t.textPrimary, uiFont(12));
-      label->setWordWrap(false);
-      label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      label->setToolTip(entry.content);
-      rl->addWidget(label, 1);
-
-      const auto makeBtn = [row](const QString &icon, const QString &tip) {
-        auto *b = new IconButton(icon, 13, row);
-        b->setFixedSize(24, 24);
-        b->setRadius(6);
-        b->setToolTip(tip);
-        return b;
-      };
-      auto *sendBtn = makeBtn(QStringLiteral("arrow-right"), QStringLiteral("Send now"));
-      auto *editBtn = makeBtn(QStringLiteral("edit"), QStringLiteral("Edit queued message"));
-      auto *delBtn = makeBtn(QStringLiteral("trash"), QStringLiteral("Delete queued message"));
-      connect(sendBtn, &QAbstractButton::clicked, this, [this, i] { if (onSendNow) onSendNow(i); });
-      connect(editBtn, &QAbstractButton::clicked, this, [this, i] { if (onEdit) onEdit(i); });
-      connect(delBtn, &QAbstractButton::clicked, this, [this, i] { if (onDelete) onDelete(i); });
-      rl->addWidget(sendBtn);
-      rl->addWidget(editBtn);
-      rl->addWidget(delBtn);
-      bodyLayout_->addWidget(row);
-    }
-  }
-
-  QWidget *head_ = nullptr;
-  QLabel *title_ = nullptr;
-  QLabel *countBadge_ = nullptr;
-  QLabel *subtitle_ = nullptr;
-  QLabel *chevron_ = nullptr;
-  QWidget *body_ = nullptr;
-  QVBoxLayout *bodyLayout_ = nullptr;
-  QVector<Entry> entries_;
-  bool expanded_ = true;
-};
-
-// T3-style pending approval: gated tool paused awaiting Allow once /
-// Allow for session / Deny.
-class PermissionPanel : public QWidget {
-public:
-  explicit PermissionPanel(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 9, 12, 9);
-    root->setSpacing(6);
-    title_ = makeLabel(QString(), theme().textPrimary, uiFont(12, QFont::DemiBold), this);
-    root->addWidget(title_);
-    description_ = makeLabel(QString(), theme().textSecondary, uiFont(12), this);
-    description_->setWordWrap(true);
-    root->addWidget(description_);
-    auto *buttons = new QHBoxLayout;
-    auto *deny = new QPushButton(QStringLiteral("Deny"), this);
-    once_ = new QPushButton(QStringLiteral("Allow once"), this);
-    session_ = new QPushButton(QStringLiteral("Allow for this task"), this);
-    session_->setDefault(true);
-    connect(deny, &QPushButton::clicked, this, [this] { decide(0); });
-    connect(once_, &QPushButton::clicked, this, [this] { decide(1); });
-    connect(session_, &QPushButton::clicked, this, [this] { decide(2); });
-    buttons->addWidget(deny);
-    buttons->addStretch(1);
-    buttons->addWidget(once_);
-    buttons->addWidget(session_);
-    root->addLayout(buttons);
-    repaintOnThemeChange(this);
-    hide();
-  }
-
-  std::function<void(const QString &, int)> onDecision;
-
-  void present(const QString &toolCallId, const QString &kind, const QString &description)
-  {
-    toolCallId_ = toolCallId;
-    // One-shot kinds (background image generation) ask every time: there is
-    // no session-wide "Allow for this task" option.
-    const bool oneShot = permissionKindAlwaysRequiresApproval(kind);
-    if (session_) {
-      session_->setVisible(!oneShot);
-      session_->setDefault(!oneShot);
-    }
-    if (once_) once_->setDefault(oneShot);
-    title_->setText(oneShot ? QStringLiteral("Allow background image generation?")
-                            : QStringLiteral("Allow this %1 action?").arg(kind));
-    description_->setText(description);
-    show();
-    raise();
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
-      painter.setPen(QPen(t.primarySoft, 1));
-      painter.setBrush(t.bgElevated);
-      painter.drawRoundedRect(bounds, 10, 10);
-    }
-  }
-
-private:
-  void decide(int decision)
-  {
-    const QString id = toolCallId_;
-    hide();
-    toolCallId_.clear();
-    if (onDecision && !id.isEmpty()) onDecision(id, decision);
-  }
-  QLabel *title_ = nullptr;
-  QLabel *description_ = nullptr;
-  QPushButton *once_ = nullptr;
-  QPushButton *session_ = nullptr;
-  QString toolCallId_;
-};
-
-// Plan proposal (Plan mode): the exit_plan markdown rendered above the
-// composer with optional feedback; Approve switches the task to Agent mode.
-class PlanPanel : public QWidget {
-public:
-  explicit PlanPanel(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 9, 12, 9);
-    root->setSpacing(6);
-    title_ = makeLabel(QStringLiteral("Plan proposal"), theme().textPrimary, uiFont(12, QFont::DemiBold), this);
-    root->addWidget(title_);
-    planView_ = new QTextEdit(this);
-    planView_->setReadOnly(true);
-    planView_->setFrameShape(QFrame::NoFrame);
-    planView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    planView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    planView_->viewport()->setAutoFillBackground(false);
-    planView_->document()->setDocumentMargin(0);
-    root->addWidget(planView_);
-    feedback_ = new QLineEdit(this);
-    feedback_->setPlaceholderText(QStringLiteral("Optional feedback for the agent…"));
-    feedback_->setFont(uiFont(12));
-    root->addWidget(feedback_);
-    auto *buttons = new QHBoxLayout;
-    auto *reject = new QPushButton(QStringLiteral("Reject"), this);
-    auto *approve = new QPushButton(QStringLiteral("Approve plan"), this);
-    approve->setDefault(true);
-    connect(reject, &QPushButton::clicked, this, [this] { decide(false); });
-    connect(approve, &QPushButton::clicked, this, [this] { decide(true); });
-    buttons->addWidget(reject);
-    buttons->addStretch(1);
-    buttons->addWidget(approve);
-    root->addLayout(buttons);
-    repaintOnThemeChange(this);
-    hide();
-  }
-
-  std::function<void(const QString &, bool, const QString &)> onAnswer;
-
-  void present(const QString &toolCallId, const QString &planMarkdown)
-  {
-    toolCallId_ = toolCallId;
-    MarkdownRenderer renderer(theme());
-    renderer.render(planView_->document(), planMarkdown);
-    planView_->document()->adjustSize();
-    const int docH = int(planView_->document()->size().height()) + 6;
-    planView_->setFixedHeight(qBound(22, docH, 220));
-    feedback_->clear();
-    show();
-    raise();
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
-      painter.setPen(QPen(t.primarySoft, 1));
-      painter.setBrush(t.bgElevated);
-      painter.drawRoundedRect(bounds, 10, 10);
-    }
-  }
-
-private:
-  void decide(bool approved)
-  {
-    const QString id = toolCallId_;
-    const QString feedback = feedback_->text().trimmed();
-    hide();
-    toolCallId_.clear();
-    if (onAnswer && !id.isEmpty()) onAnswer(id, approved, feedback);
-  }
-  QLabel *title_ = nullptr;
-  QTextEdit *planView_ = nullptr;
-  QLineEdit *feedback_ = nullptr;
-  QString toolCallId_;
-};
-
-// Standing todo list (DSH todo/write projection): whole-list snapshots
-// rendered above the composer while work remains; hidden when empty/done.
-class TodoPanel : public QWidget {
-public:
-  explicit TodoPanel(QWidget *parent = nullptr) : QWidget(parent)
-  {
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 8, 12, 8);
-    root->setSpacing(4);
-    header_ = makeLabel(QString(), theme().textPrimary, uiFont(11, QFont::DemiBold), this);
-    root->addWidget(header_);
-    rowsHost_ = new QWidget(this);
-    rowsLayout_ = new QVBoxLayout(rowsHost_);
-    rowsLayout_->setContentsMargins(0, 0, 0, 0);
-    rowsLayout_->setSpacing(1);
-    root->addWidget(rowsHost_);
-    repaintOnThemeChange(this);
-    hide();
-  }
-
-  void setTodos(const QJsonArray &todos)
-  {
-    while (rowsLayout_->count() > 0) {
-      QLayoutItem *item = rowsLayout_->takeAt(0);
-      if (item->widget()) item->widget()->deleteLater();
-      delete item;
-    }
-    int completed = 0;
-    for (const QJsonValue &value : todos) {
-      if (value.toObject().value(QStringLiteral("status")).toString() == QStringLiteral("completed")) ++completed;
-    }
-    if (todos.isEmpty() || completed == todos.size()) {
-      hide();
-      return;
-    }
-    header_->setText(QStringLiteral("Tasks · %1/%2 done").arg(completed).arg(todos.size()));
-    for (const QJsonValue &value : todos) {
-      const QJsonObject item = value.toObject();
-      const QString status = item.value(QStringLiteral("status")).toString();
-      auto *row = new QWidget(rowsHost_);
-      auto *rowLayout = new QHBoxLayout(row);
-      rowLayout->setContentsMargins(0, 0, 0, 0);
-      rowLayout->setSpacing(8);
-      auto *glyph = makeLabel(status == QStringLiteral("completed") ? QStringLiteral("✓")
-                                : status == QStringLiteral("in_progress") ? QStringLiteral("▸")
-                                                                           : QStringLiteral("○"),
-                              theme().textMuted, uiFont(11, QFont::DemiBold), row);
-      QPalette glyphPalette;
-      glyphPalette.setColor(QPalette::WindowText,
-                            status == QStringLiteral("completed") ? theme().success
-                            : status == QStringLiteral("in_progress") ? theme().primary
-                                                                      : theme().textMuted);
-      glyph->setPalette(glyphPalette);
-      auto *text = makeLabel(item.value(QStringLiteral("content")).toString(),
-                             status == QStringLiteral("completed") ? theme().textMuted
-                             : status == QStringLiteral("in_progress") ? theme().textPrimary
-                                                                       : theme().textSecondary,
-                             uiFont(12), row);
-      if (status == QStringLiteral("completed")) {
-        QFont font = text->font();
-        font.setStrikeOut(true);
-        text->setFont(font);
-      }
-      rowLayout->addWidget(glyph);
-      rowLayout->addWidget(text, 1);
-      rowsLayout_->addWidget(row);
-    }
-    show();
-    raise();
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
-      painter.setPen(QPen(t.borderTertiary, 1));
-      painter.setBrush(t.bgElevated);
-      painter.drawRoundedRect(bounds, 10, 10);
-    }
-  }
-
-private:
-  QLabel *header_ = nullptr;
-  QWidget *rowsHost_ = nullptr;
-  QVBoxLayout *rowsLayout_ = nullptr;
-};
 // app.js onUpdateState overlay: available -> downloading -> ready ->
 // installing, with forced updates installing themselves on completion.
 class UpdateDialog : public QDialog {
@@ -2920,6 +2009,11 @@ MainWindow::~MainWindow()
   if (usageWatcher_) usageWatcher_->waitForFinished();
   delete usageService_;
   usageService_ = nullptr;
+  // Registry/window helpers are QObject children of MainWindow and are torn
+  // down after this body; null them so ChatView destroyed() callbacks firing
+  // during child deletion do not touch dangling pointers.
+  registry_ = nullptr;
+  windows_ = nullptr;
   // store_ is a plain (non-QObject) ConversationStore created without a
   // parent in the ctor; without this it (and its save timer) leaked for
   // the process lifetime — flagged by LeakSanitizer at exit.
@@ -2945,6 +2039,8 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   qApp->setFont(uiFont(13));
   store_ = new ConversationStore(paths::userDataDir());
   agent_ = new AgentLoop(store_, &settings_, this);
+  registry_ = new ChatRegistry(this);
+  windows_ = new WindowManager(this);
   connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
     if (store_) store_->save(); // flush any coalesced saveSoon() writes
   });
@@ -2990,7 +2086,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
   connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &) { refreshSidebar(); });
   connect(agent_, &AgentLoop::backgroundProcessesChanged, this, [this](const QString &sessionId) {
-    if (sessionId == activeSessionId_) refreshBackgroundBar();
+    if (ChatView *view = owningChatView(sessionId)) refreshBackgroundBarFor(view);
   });
   connect(agent_, &AgentLoop::systemNote, this, [this](const QString &sessionId, const QString &text) {
     if (sessionId == activeSessionId_) toast(text);
@@ -3090,24 +2186,26 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   });
   connect(agent_, &AgentLoop::compactionStarted, this,
           [this](const QString &sessionId, bool) {
-    if (sessionId == activeSessionId_ || sessionId == sideSessionId_) {
-      updateComposerState();
-      if (sessionId == activeSessionId_) toast(QStringLiteral("Compacting context…"));
-    }
+    ChatView *owner = owningChatView(sessionId);
+    if (!owner) return;
+    owner->updateComposerForSelf();
+    updatePanelsForSession(sessionId);
+    if (owner == activeChatView() && sessionId == activeSessionId_)
+      toast(QStringLiteral("Compacting context…"));
   });
   connect(agent_, &AgentLoop::compactionFailed, this,
           [this](const QString &sessionId, bool automatic, const QString &error, int removed) {
             Q_UNUSED(removed);
-            if (sessionId != activeSessionId_ && sessionId != sideSessionId_) return;
-            updateComposerState();
-            if (!automatic) {
+            ChatView *owner = owningChatView(sessionId);
+            if (!owner) return;
+            owner->updatePanelsForSelf();
+            if (!automatic && (owner == activeChatView() || sessionId == sideSessionId_)) {
               toast(QStringLiteral("Compaction failed: %1").arg(error), true);
             }
           });
   connect(agent_, &AgentLoop::compactionFinished, this,
           [this](const QString &sessionId, bool automatic, int removed, bool summarized) {
-    if (sessionId == activeSessionId_) refreshTask();
-    else if (sessionId == sideSessionId_) updateBtwComposerState();
+    refreshViewForSession(sessionId);
     refreshSidebar();
     if (automatic) {
       if (removed > 0) {
@@ -3117,7 +2215,8 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
       return;
     }
     if (removed <= 0) {
-      toast(QStringLiteral("Nothing to compact yet"));
+      toast(summarized ? QStringLiteral("Context compacted by the engine")
+                       : QStringLiteral("Nothing to compact yet"));
     } else {
       toast(QStringLiteral("Compacted %1 messages%2").arg(removed).arg(
           summarized ? QStringLiteral(" into a summary")
@@ -3126,27 +2225,35 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   });
   connect(agent_, &AgentLoop::goalChanged, this, [this](const QString &sessionId) {
     refreshSidebar();
-    if (sessionId == activeSessionId_) updateGoalBar();
+    updatePanelsForSession(sessionId);
+    ChatView *owner = owningChatView(sessionId);
+    if (owner && owner != activeChatView()) setSessionAttention(sessionId, true);
   });
   connect(agent_, &AgentLoop::todosChanged, this, [this](const QString &sessionId) {
-    if (sessionId == activeSessionId_) updateTodoPanel();
+    updatePanelsForSession(sessionId);
   });
   connect(agent_, &AgentLoop::approvalRequested, this,
           [this](const QString &sessionId, const QString &toolCallId, const QString &kind, const QString &description) {
             approvalQueue_[sessionId].append(PendingApprovalUi{toolCallId, kind, description});
-            if (sessionId == activeSessionId_) presentNextApproval();
+            updatePanelsForSession(sessionId);
+            ChatView *owner = owningChatView(sessionId);
+            if (owner && owner != activeChatView()) setSessionAttention(sessionId, true);
             refreshSidebar();
           });
   connect(agent_, &AgentLoop::questionAsked, this,
           [this](const QString &sessionId, const QString &toolCallId, const QJsonArray &questions) {
             questionQueue_[sessionId].append(PendingQuestionUi{toolCallId, questions});
-            if (sessionId == activeSessionId_) presentNextQuestion();
+            updatePanelsForSession(sessionId);
+            ChatView *owner = owningChatView(sessionId);
+            if (owner && owner != activeChatView()) setSessionAttention(sessionId, true);
             refreshSidebar();
           });
   connect(agent_, &AgentLoop::planProposed, this,
           [this](const QString &sessionId, const QString &toolCallId, const QString &planMarkdown) {
             planQueue_[sessionId].append(PendingPlanUi{toolCallId, planMarkdown});
-            if (sessionId == activeSessionId_) presentNextPlan();
+            updatePanelsForSession(sessionId);
+            ChatView *owner = owningChatView(sessionId);
+            if (owner && owner != activeChatView()) setSessionAttention(sessionId, true);
             refreshSidebar();
           });
   connect(agent_, &AgentLoop::backgroundDraftGenerated, this,
@@ -3175,6 +2282,14 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
 
   loadProjects();
   buildUi();
+  connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+    for (QWidget *w = now; w; w = w->parentWidget()) {
+      if (auto *view = qobject_cast<ChatView *>(w)) {
+        view->activate();
+        break;
+      }
+    }
+  });
   if (!settings_.onboarded) {
     // The AuthWindow in main() is the onboarding surface (Electron parity);
     // reaching the shell means sign-in completed, so record it silently.
@@ -3198,6 +2313,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   liveStatsTimer_->setInterval(250);
   connect(liveStatsTimer_, &QTimer::timeout, this, [this] { updateComposerStats(); });
   restoreWindowState();
+  windows_->restoreState();
   refreshSidebar();
   refreshHome();
   refreshStatus();
@@ -3395,10 +2511,13 @@ void MainWindow::buildUi()
     if (!session) return;
     if (action == QStringLiteral("pin")) session->pinned = !session->pinned;
     else if (action == QStringLiteral("archive")) session->archived = true;
-    else if (action == QStringLiteral("delete")) store_->remove(id);
-    else return;
+    else if (action == QStringLiteral("delete")) {
+      removeSessionCascade(id);
+      store_->save();
+      refreshSidebar();
+      return;
+    } else return;
     store_->save();
-    if (action == QStringLiteral("delete") && id == activeSessionId_) newTask();
     refreshSidebar();
   });
   connect(sidebar_, &Sidebar::profileRequested, this, [this] { showProfileMenu(sidebar_->profileRowWidget()); });
@@ -3453,7 +2572,10 @@ void MainWindow::buildUi()
   teamRunner_->setEndpointApiKey([this] { return endpointApiKey(); });
   teamRunner_->setContextLimit([this](const QString &model) { return contextLimitForModel(model); });
   teamRunner_->setPreviewHandler(
-      [this](const QString &name, const QJsonObject &args) { return previewTool(name, args); });
+      [this](const QString &sessionId, const QString &workspaceRoot, const QString &name,
+             const QJsonObject &args) {
+        return previewTool(sessionId, workspaceRoot, name, args);
+      });
   const auto refreshTeamTitles = [this] {
     teamProjectTitles_.clear();
     for (const TeamProject &project : TeamProjectStore::load())
@@ -3671,8 +2793,9 @@ void MainWindow::buildUi()
   // hidden placeholder holds its layout slot until then.
   previewPlaceholder_ = new QWidget(central);
   previewPlaceholder_->hide();
-  agent_->setPreviewHandler([this](const QString &name, const QJsonObject &arguments) {
-    return previewTool(name, arguments);
+  agent_->setPreviewHandler([this](const QString &sessionId, const QString &workspaceRoot,
+                                   const QString &name, const QJsonObject &arguments) {
+    return previewTool(sessionId, workspaceRoot, name, arguments);
   });
   terminal_ = new TerminalPanel(central);
   terminal_->setFixedHeight(276);
@@ -3760,10 +2883,6 @@ void MainWindow::buildUi()
   connect(saveShortcut, &QShortcut::activated, this, [this] {
     if (context_) static_cast<ContextPanel *>(context_)->saveActiveFile();
   });
-  auto *closeTabShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+W")), this);
-  connect(closeTabShortcut, &QShortcut::activated, this, [this] {
-    if (context_ && context_->isOpen()) static_cast<ContextPanel *>(context_)->closePanel();
-  });
   auto *minimizeShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+M")), this);
   connect(minimizeShortcut, &QShortcut::activated, this, [this] { showMinimized(); });
   // Ctrl+= / Ctrl+- / Ctrl+0: whole-UI zoom. Qt's global scale factor only
@@ -3814,9 +2933,6 @@ void MainWindow::buildUi()
   metaTwin(QStringLiteral("Ctrl+S"), QStringLiteral("Meta+S"), [this] {
     if (context_) static_cast<ContextPanel *>(context_)->saveActiveFile();
   });
-  metaTwin(QStringLiteral("Ctrl+W"), QStringLiteral("Meta+W"), [this] {
-    if (context_ && context_->isOpen()) static_cast<ContextPanel *>(context_)->closePanel();
-  });
   metaTwin(QStringLiteral("Ctrl+Shift+G"), QStringLiteral("Meta+Shift+G"), [this] { showEnvironmentPanel(); });
   metaTwin(QStringLiteral("Ctrl+Shift+T"), QStringLiteral("Meta+Shift+T"), [this] { toggleDarkTheme(); });
   metaTwin(QStringLiteral("Ctrl+Shift+A"), QStringLiteral("Meta+Shift+A"), [this] { toggleSwarmPanel(); });
@@ -3843,557 +2959,262 @@ void MainWindow::buildTaskView()
   auto *layout = new QVBoxLayout(taskView_);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
+  splitArea_ = new SplitArea(taskView_);
+  splitArea_->setMainArea(true);
+  layout->addWidget(splitArea_, 1);
 
-  auto *header = new QWidget(taskView_);
-  header->setFixedHeight(metrics::taskHeadHeight);
-  auto *headLayout = new QHBoxLayout(header);
-  headLayout->setContentsMargins(14, 0, 18, 0);
-  headLayout->setSpacing(5);
+  windows_->attachMainArea(splitArea_);
+}
 
-  auto *back = new IconButton(QStringLiteral("arrow-left"), 14, header);
-  back->setFixedSize(28, 28);
-  back->setToolTip(QStringLiteral("Back home"));
-  connect(back, &QAbstractButton::clicked, this, &MainWindow::newTask);
-  headLayout->addWidget(back);
+ChatView *MainWindow::activeChatView() const
+{
+  if (!registry_ || activeSessionId_.isEmpty()) return nullptr;
+  return registry_->viewFor(activeSessionId_);
+}
 
-  // .task-glyph-lg: large file glyph next to the back button.
-  auto *glyph = new QLabel(header);
-  glyph->setPixmap(iconPixmap(QStringLiteral("file"), 18, theme().textSecondary, devicePixelRatioF()));
-  glyph->setFixedSize(18, 18);
-  headLayout->addWidget(glyph);
-
-  auto *titles = new QWidget(header);
-  titles->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  titles->setMinimumWidth(0);
-  auto *titleLayout = new QVBoxLayout(titles);
-  titleLayout->setContentsMargins(0, 0, 0, 0);
-  titleLayout->setSpacing(0);
-  taskTitle_ = makeLabel(QStringLiteral("New task"), theme().textPrimary, uiFont(13, QFont::DemiBold), titles);
-  taskTitle_->setWordWrap(false);
-  taskTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  taskSub_ = makeLabel(QStringLiteral("Agent mode · local workspace"), theme().textTertiary, uiFont(10), titles);
-  taskSub_->setWordWrap(false);
-  taskSub_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  titleLayout->addWidget(taskTitle_);
-  titleLayout->addWidget(taskSub_);
-  headLayout->addWidget(titles, 1);
-
-  auto *menuButton = new IconButton(QStringLiteral("more"), 14, header);
-  menuButton->setFixedSize(28, 28);
-  menuButton->setToolTip(QStringLiteral("Task menu"));
-  connect(menuButton, &QAbstractButton::clicked, this, [this, menuButton] {
-    showTaskMenu(menuButton->mapToGlobal(QPoint(0, menuButton->height() + 2)));
+ChatView *MainWindow::ensureChatView(const QString &sessionId)
+{
+  if (!registry_ || sessionId.isEmpty()) return nullptr;
+  if (ChatView *existing = registry_->viewFor(sessionId)) return existing;
+  const Session *session = store_->find(sessionId);
+  if (!session) return nullptr;
+  auto *view = new ChatView(this, sessionId, taskView_);
+  view->hide();
+  registry_->registerView(sessionId, view);
+  connect(view, &QObject::destroyed, this, [this, view] {
+    if (registry_) registry_->unregisterView(view);
   });
-  headLayout->addWidget(menuButton);
-  headLayout->addStretch(1);
+  return view;
+}
 
-  projectChip_ = new PillButton(QStringLiteral("No project"), QStringLiteral("folder"), header);
-  connect(projectChip_, &QAbstractButton::clicked, this, [this] {
-    showProjectMenu(workspace_.root(), projectChip_);
-  });
-  headLayout->addWidget(projectChip_);
-
-  auto *filesButton = new IconButton(QStringLiteral("files"), 14, header);
-  filesButton->setFixedSize(28, 28);
-  filesButton->setToolTip(QStringLiteral("Project files"));
-  connect(filesButton, &QAbstractButton::clicked, this, [this] {
-    if (!sidebar_) return;
-    sidebar_->setCollapsed(false);
-    sidebar_->setView(QStringLiteral("files"));
-    sidebar_->refreshFiles();
-  });
-  headLayout->addWidget(filesButton);
-
-  auto *attachButton = new IconButton(QStringLiteral("paperclip"), 14, header);
-  attachButton->setFixedSize(28, 28);
-  attachButton->setToolTip(QStringLiteral("Attach files"));
-  connect(attachButton, &QAbstractButton::clicked, this, [this] {
-    if (taskComposer_) taskComposer_->openAttachDialog();
-  });
-  headLayout->addWidget(attachButton);
-
-  goalPill_ = new PillButton(QStringLiteral("Goal"), QStringLiteral("target"), header);
-  connect(goalPill_, &QAbstractButton::clicked, this, &MainWindow::editGoalPrompt);
-  headLayout->addWidget(goalPill_);
-
-  pinButton_ = new IconButton(QStringLiteral("pin"), 13, header);
-  pinButton_->setFixedSize(28, 28);
-  pinButton_->setToolTip(QStringLiteral("Pin task"));
-  connect(pinButton_, &QAbstractButton::clicked, this, [this] {
-    Session *session = store_->find(activeSessionId_);
-    if (!session) return;
-    session->pinned = !session->pinned;
-    store_->save();
-    pinButton_->setActive(session->pinned);
-    refreshSidebar();
-  });
-  headLayout->addWidget(pinButton_);
-
-  auto *docker = new IconButton(QStringLiteral("docker"), 14, header);
-  docker->setFixedSize(28, 28);
-  docker->setToolTip(QStringLiteral("Docker containers for this project"));
-  connect(docker, &QAbstractButton::clicked, this, &MainWindow::showDockerPanel);
-  headLayout->addWidget(docker);
-
-  auto *preview = new IconButton(QStringLiteral("monitor"), 14, header);
-  preview->setFixedSize(28, 28);
-  preview->setToolTip(QStringLiteral("Live preview"));
-  connect(preview, &QAbstractButton::clicked, this, &MainWindow::togglePreview);
-  headLayout->addWidget(preview);
-
-  auto *contextButton = new IconButton(QStringLiteral("sidebar"), 14, header);
-  contextButton->setFixedSize(28, 28);
-  contextButton->setToolTip(QStringLiteral("Toggle right panel (Ctrl+J)"));
-  connect(contextButton, &QAbstractButton::clicked, this, &MainWindow::toggleContextPanel);
-  headLayout->addWidget(contextButton);
-
-  layout->addWidget(header);
-
-  // Subagent parent banner (T3 parentThreadLink): shown while viewing a
-  // subagent's own thread, linking back to the parent task.
-  subagentBanner_ = new QWidget(taskView_);
-  subagentBanner_->setFixedHeight(32);
-  subagentBanner_->setAutoFillBackground(!backdrop::active());
-  {
-    QPalette bannerPalette = subagentBanner_->palette();
-    bannerPalette.setColor(QPalette::Window, backdrop::active() ? QColor(Qt::transparent)
-                                                                : theme().bgSubtle);
-    subagentBanner_->setPalette(bannerPalette);
+ChatView *MainWindow::owningChatView(const QString &sessionId) const
+{
+  if (!registry_ || sessionId.isEmpty()) return nullptr;
+  if (ChatView *view = registry_->viewFor(sessionId)) return view;
+  if (ChatView *view = registry_->sideViewFor(sessionId)) {
+    if (view->sideSessionId() == sessionId) return view;
   }
-  auto *bannerLayout = new QHBoxLayout(subagentBanner_);
-  bannerLayout->setContentsMargins(14, 0, 14, 0);
-  bannerLayout->setSpacing(8);
-  auto *bannerIcon = new QLabel(subagentBanner_);
-  bannerIcon->setPixmap(iconPixmap(QStringLiteral("task"), 14, theme().textSecondary,
-                                   devicePixelRatioF()));
-  bannerLayout->addWidget(bannerIcon);
-  subagentBannerText_ =
-      makeLabel(QString(), theme().textSecondary, uiFont(12, QFont::DemiBold), subagentBanner_);
-  bannerLayout->addWidget(subagentBannerText_);
-  bannerLayout->addStretch(1);
-  auto *openParent = new QPushButton(QStringLiteral("Open parent thread"), subagentBanner_);
-  openParent->setFlat(true);
-  connect(openParent, &QAbstractButton::clicked, this, [this] {
-    if (!subagentParentId_.isEmpty()) openSession(subagentParentId_);
-  });
-  bannerLayout->addWidget(openParent);
-  auto *stopSub = new QPushButton(QStringLiteral("Stop subagent"), subagentBanner_);
-  stopSub->setFlat(true);
-  connect(stopSub, &QAbstractButton::clicked, this, [this] {
-    if (agent_ && !activeSessionId_.isEmpty()) agent_->cancelSession(activeSessionId_);
-  });
-  subagentStop_ = stopSub;
-  bannerLayout->addWidget(stopSub);
-  subagentBanner_->hide();
-  layout->addWidget(subagentBanner_);
+  return nullptr;
+}
 
-  // Main pane + /btw side pane in a horizontal splitter (T3 side chat):
-  // the side pane is hidden until /btw opens it; the main pane (thread +
-  // composer shell) keeps its exact layout inside the splitter's left page.
-  auto *splitter = new QSplitter(Qt::Horizontal, taskView_);
-  auto *mainPane = new QWidget(splitter);
-  auto *mainLayout = new QVBoxLayout(mainPane);
-  mainLayout->setContentsMargins(0, 0, 0, 0);
-  mainLayout->setSpacing(0);
+void MainWindow::setSessionAttention(const QString &sessionId, bool attention)
+{
+  if (sessionId.isEmpty()) return;
+  if (windows_) windows_->setSessionAttention(sessionId, attention);
+  else if (splitArea_) splitArea_->setSessionAttention(sessionId, attention);
+}
 
-  thread_ = new ThreadView(mainPane);
-  thread_->setContentWidthPreference(settings_.conversationWidth);
-  connect(thread_, &ThreadView::contentWidthChanged, this, [this](int width) {
-    settings_.conversationWidth = width;
-    saveSettings();
-    applyConversationWidths();
-  });
-  // The resolved column changes on window resize and panel toggles: keep the
-  // composer bars aligned with it (the width is not persisted here).
-  connect(thread_, &ThreadView::columnWidthChanged, this, [this](int) { applyConversationWidths(); });
-  connect(thread_, &ThreadView::retryRequested, this, &MainWindow::retryActive);
-  connect(thread_, &ThreadView::uncompactRequested, this, [this] {
-    if (activeSessionId_.isEmpty()) return;
-    if (agent_->isRunning(activeSessionId_)) {
-      toast(QStringLiteral("Stop the running response before restoring this task."), true);
-      return;
+void MainWindow::setSessionTitle(const QString &sessionId, const QString &title)
+{
+  if (sessionId.isEmpty()) return;
+  if (windows_) windows_->setSessionTitle(sessionId, title);
+  if (splitArea_) splitArea_->setTabTitle(sessionId, title);
+}
+
+void MainWindow::closeViewsForSession(const QString &sessionId)
+{
+  if (sessionId.isEmpty()) return;
+  // /btw side pane owned by a parent ChatView (possibly in a pop-out).
+  if (registry_) {
+    if (ChatView *owner = registry_->sideViewFor(sessionId)) {
+      if (owner->sideSessionId() == sessionId) closeBtwPaneFor(owner);
     }
-    const int restored = agent_->restoreLastCompaction(activeSessionId_);
-    toast(restored > 0 ? QStringLiteral("Compaction undone - %1 earlier messages restored").arg(restored)
-                       : QStringLiteral("Nothing to restore: no compaction archive for this task"),
-          restored == 0);
-    refreshTask();
-    refreshSidebar();
-  });
-  connect(thread_, &ThreadView::copyRequested, this, [this](const QString &text) {
-    QApplication::clipboard()->setText(text);
-    toast(QStringLiteral("Copied to clipboard"));
-  });
-  connect(thread_, &ThreadView::continueRequested, this, &MainWindow::onContinueMessage);
-  connect(thread_, &ThreadView::openChangeRequested, this, &MainWindow::openChangePath);
-  connect(thread_, &ThreadView::reviewRequested, this, &MainWindow::openChangePath);
-  connect(thread_, &ThreadView::fileOpenRequested, this, &MainWindow::openChatPath);
-  connect(thread_, &ThreadView::undoRequested, this, &MainWindow::undoActiveChanges);
-  connect(thread_, &ThreadView::openSubagentRequested, this, [this](const QString &childId) {
-    const Session *child = store_->find(childId);
-    if (child && !child->extra.value(QStringLiteral("swarmAgentId")).toString().isEmpty()) {
-      openWorkerTranscript(childId);
-    } else {
-      openSession(childId);
-    }
-  });
-  mainLayout->addWidget(thread_, 1);
-
-  // /btw side pane: "Context from · <parent task>" header, its own
-  // transcript and input bar. Answers land here only; the parent task's
-  // history and running turn are untouched.
-  sidePane_ = new QWidget(splitter);
-  sidePane_->setMinimumWidth(300);
-  auto *sideLayout = new QVBoxLayout(sidePane_);
-  sideLayout->setContentsMargins(10, 8, 10, 10);
-  sideLayout->setSpacing(8);
-  auto *sideHead = new QWidget(sidePane_);
-  auto *sideHeadLayout = new QHBoxLayout(sideHead);
-  sideHeadLayout->setContentsMargins(0, 0, 0, 0);
-  sideHeadLayout->setSpacing(6);
-  auto *sideIcon = new QLabel(sideHead);
-  sideIcon->setPixmap(iconPixmap(QStringLiteral("task"), 13, theme().textSecondary, devicePixelRatioF()));
-  sideContextLabel_ =
-      makeLabel(QStringLiteral("Side question"), theme().textSecondary, uiFont(12, QFont::DemiBold), sideHead);
-  sideHeadLayout->addWidget(sideIcon);
-  sideHeadLayout->addWidget(sideContextLabel_);
-  sideHeadLayout->addStretch(1);
-  auto *sideClose = new IconButton(QStringLiteral("x"), 12, sideHead);
-  sideClose->setFixedSize(26, 26);
-  sideClose->setToolTip(QStringLiteral("Close side question"));
-  connect(sideClose, &QAbstractButton::clicked, this, [this] { closeBtwPane(); });
-  sideHeadLayout->addWidget(sideClose);
-  sideLayout->addWidget(sideHead);
-
-  sideThread_ = new ThreadView(sidePane_);
-  sideThread_->setWidthHandlesEnabled(false);
-  connect(sideThread_, &ThreadView::copyRequested, this,
-          [this](const QString &text) { QApplication::clipboard()->setText(text); toast(QStringLiteral("Copied to clipboard")); });
-  connect(sideThread_, &ThreadView::uncompactRequested, this, [this] {
-    if (sideSessionId_.isEmpty()) return;
-    if (agent_->isRunning(sideSessionId_)) {
-      toast(QStringLiteral("Stop the running response before restoring this task."), true);
-      return;
-    }
-    const int restored = agent_->restoreLastCompaction(sideSessionId_);
-    toast(restored > 0 ? QStringLiteral("Compaction undone - %1 earlier messages restored").arg(restored)
-                       : QStringLiteral("Nothing to restore: no compaction archive for this task"),
-          restored == 0);
-    refreshBtwPane();
-    refreshSidebar();
-  });
-  connect(sideThread_, &ThreadView::retryRequested, this, [this] {
-    if (sideSessionId_.isEmpty() || agent_->isRunning(sideSessionId_)) return;
-    startTurn(sideSessionId_, QString(), QStringLiteral("ask"), QJsonArray(), true);
-  });
-  connect(sideThread_, &ThreadView::continueRequested, this, [this](const Message &) {
-    if (sideSessionId_.isEmpty() || agent_->isRunning(sideSessionId_)) return;
-    startTurn(sideSessionId_, QStringLiteral("Continue from where you left off."), QStringLiteral("ask"), QJsonArray());
-  });
-  sideLayout->addWidget(sideThread_, 1);
-
-  sideComposer_ = new Composer(sidePane_, true);
-  sideComposer_->setStatusRowVisible(false);
-  sideComposer_->setModelCatalog(&catalog_);
-  attachAttachmentResolver(sideComposer_);
-  sideComposer_->setPlaceholder(QStringLiteral("Ask a follow-up about this task…"));
-  sideComposer_->setSendKey(settings_.sendKey);
-  sideComposer_->setPermissions(settings_.permissionRead, settings_.permissionWrite,
-                                settings_.permissionCommands);
-  sideComposer_->setModelOptions(QStringList{sessionModelFor(settings_)} + settings_.recentModels);
-  sideComposer_->setMode(QStringLiteral("ask")); // side questions are read-only
-  connect(sideComposer_, &Composer::submitted, this,
-          [this](const QString &content, const QString &, const QJsonArray &attachments) {
-            submitBtw(content, attachments);
-          });
-  connect(sideComposer_, &Composer::commandRequested, this,
-          [this](const QString &command, const QString &argument) {
-            if (command == QStringLiteral("/btw")) {
-              submitBtw(argument, QJsonArray());
-            } else {
-              handleCommand(command, argument);
-            }
-          });
-  connect(sideComposer_, &Composer::skillRequested, this,
-          [this](const QString &name, const QString &argument) {
-            handleSkillRequest(sideComposer_, name, argument);
-          });
-  connect(sideComposer_, &Composer::compressRequested, this,
-          [this] { compressContextFor(sideSessionId_.isEmpty() ? activeSessionId_ : sideSessionId_); });
-  connect(sideComposer_, &Composer::stopRequested, this, [this] {
-    if (!sideSessionId_.isEmpty()) agent_->cancelSession(sideSessionId_);
-  });
-  connect(sideComposer_, &Composer::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
-  connect(sideComposer_, &Composer::permissionsChanged, this, &MainWindow::updatePermissions);
-  connect(sideComposer_, &Composer::settingsRequested, this, [this] { showSettingsTab(QStringLiteral("permissions")); });
-  connect(sideComposer_, &Composer::modelSelected, this, &MainWindow::selectModel);
-  connect(sideComposer_, &Composer::providerModelSelected, this, &MainWindow::selectProviderModel);
-  connect(sideComposer_, &Composer::reasoningChanged, this, &MainWindow::onReasoningLevel);
-  connect(sideComposer_, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
-  connect(sideComposer_, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
-  connect(sideComposer_, &Composer::favouritesChanged, this, [this](const QStringList &favourites) {
-    settings_.favoriteModels = favourites;
-    catalog_.setFavorites(favourites);
-    saveSettings();
-  });
-  sideLayout->addWidget(sideComposer_);
-  sidePane_->hide();
-
-  splitter->addWidget(mainPane);
-  splitter->addWidget(sidePane_);
-  splitter->setCollapsible(0, false);
-  splitter->setHandleWidth(6);
-  layout->addWidget(splitter, 1);
-
-  auto *shell = new QWidget(mainPane);
-  auto *shellLayout = new QVBoxLayout(shell);
-  shellLayout->setContentsMargins(26, 2, 26, 2);
-  shellLayout->setSpacing(6);
-
-  auto *goal = new GoalBar(shell);
-  goalBar_ = goal;
-  goalPhase_ = goal->phase;
-  goalObjective_ = goal->objective;
-  goalToggle_ = goal->toggle;
-  connect(goal->toggle, &QAbstractButton::clicked, this, [this] {
-    Session *session = store_->find(activeSessionId_);
-    if (!session || !session->hasGoal) return;
-    if (session->goal.phase == QStringLiteral("waiting")) {
-      // Play from waiting = cancel the wakeup and resume now (Kilo).
-      agent_->cancelGoalWakeup(session->id);
-      updateGoalBar();
-      return;
-    }
-    Goal value = session->goal;
-    value.phase = value.phase == QStringLiteral("active") ? QStringLiteral("paused") : QStringLiteral("active");
-    if (value.phase == QStringLiteral("paused")) value.blockedCode.clear();
-    store_->updateGoal(session->id, value);
-    // The bar is a direct human control: resuming here rearms continuation.
-    agent_->setGoalArmed(session->id, value.phase == QStringLiteral("active"));
-    updateGoalBar();
-  });
-  connect(goal->edit, &QAbstractButton::clicked, this, [this] {
-    Session *session = store_->find(activeSessionId_);
-    if (!session || !session->hasGoal) return;
-    bool ok = false;
-    const QString objective = glassGetText(this, QStringLiteral("Edit goal"),
-                                           QStringLiteral("Objective"), session->goal.objective, &ok);
-    if (!ok || objective.trimmed().isEmpty()) return;
-    Goal goal = session->goal;
-    goal.objective = objective.trimmed().left(4000);
-    store_->updateGoal(session->id, goal);
-    updateGoalBar();
-  });
-  connect(goal->clear, &QAbstractButton::clicked, this, [this] {
-    if (activeSessionId_.isEmpty()) return;
-    agent_->setGoalArmed(activeSessionId_, false);
-    store_->clearGoal(activeSessionId_);
-    updateGoalBar();
-  });
-  goalBar_->hide();
-  goalBar_->setMaximumWidth(941); // same width as the composer below
-  {
-    // Same centered stretch host as the composer: dominant stretch on the
-    // bar so it fills up to the 941 cap instead of shrinking to its hint.
-    auto *goalHost = new QWidget(shell);
-    auto *goalHostLayout = new QHBoxLayout(goalHost);
-    goalHostLayout->setContentsMargins(0, 0, 0, 0);
-    goalHostLayout->setSpacing(0);
-    goalHostLayout->addStretch(1);
-    goalHostLayout->addWidget(goalBar_, 100);
-    goalHostLayout->addStretch(1);
-    shellLayout->addWidget(goalHost);
   }
-
-  auto *todoPanel = new TodoPanel(shell);
-  todoPanel_ = todoPanel;
-  shellLayout->addWidget(todoPanel);
-
-  auto *approvalPanel = new PermissionPanel(shell);
-  approvalPanel_ = approvalPanel;
-  approvalPanel->onDecision = [this](const QString &toolCallId, int decision) {
-    agent_->answerApproval(toolCallId, static_cast<AgentLoop::ApprovalDecision>(decision));
-    for (auto it = approvalQueue_.begin(); it != approvalQueue_.end(); ++it) {
-      auto &queue = it.value();
-      for (int i = 0; i < queue.size(); ++i) {
-        if (queue[i].toolCallId == toolCallId) queue.removeAt(i--);
-      }
+  if (windows_) windows_->closeSessionEverywhere(sessionId);
+  else if (splitArea_) splitArea_->closeTab(sessionId);
+  // Views that were hidden/restored placeholders may not live in an area yet.
+  if (registry_) {
+    if (ChatView *view = registry_->viewFor(sessionId)) {
+      registry_->unregisterView(view);
+      view->deleteLater();
     }
-    presentNextApproval();
-    refreshSidebar();
-  };
-  shellLayout->addWidget(approvalPanel);
-
-  auto *questionPanel = new QuestionPanel(shell);
-  questionPanel_ = questionPanel;
-  questionPanel->onAnswer = [this](const QString &toolCallId, const QJsonObject &answers, bool dismissed) {
-    agent_->answerQuestion(toolCallId, answers, dismissed);
-    for (auto it = questionQueue_.begin(); it != questionQueue_.end(); ++it) {
-      auto &queue = it.value();
-      for (int i = 0; i < queue.size(); ++i) {
-        if (queue[i].toolCallId == toolCallId) queue.removeAt(i--);
-      }
-    }
-    presentNextQuestion();
-    refreshSidebar();
-  };
-  shellLayout->addWidget(questionPanel);
-
-  auto *planPanel = new PlanPanel(shell);
-  planPanel_ = planPanel;
-  planPanel->onAnswer = [this](const QString &toolCallId, bool approved, const QString &feedback) {
-    agent_->answerPlan(toolCallId, approved, feedback);
-    for (auto it = planQueue_.begin(); it != planQueue_.end(); ++it) {
-      auto &queue = it.value();
-      for (int i = 0; i < queue.size(); ++i) {
-        if (queue[i].toolCallId == toolCallId) queue.removeAt(i--);
-      }
-    }
-    presentNextPlan();
-    refreshSidebar();
-  };
-  shellLayout->addWidget(planPanel);
-
-  // .background-bar: agent shells left running + the terminal session.
-  backgroundBar_ = new QWidget(shell);
-  backgroundBar_->setMaximumWidth(820);
-  auto *bgOuter = new QHBoxLayout(backgroundBar_);
-  bgOuter->setContentsMargins(0, 0, 0, 8);
-  bgOuter->setSpacing(0);
-  backgroundLayout_ = new QHBoxLayout();
-  backgroundLayout_->setContentsMargins(0, 0, 0, 0);
-  backgroundLayout_->setSpacing(6);
-  backgroundLayout_->addStretch(1);
-  bgOuter->addLayout(backgroundLayout_, 1);
-  backgroundBar_->hide();
-  shellLayout->addWidget(backgroundBar_, 0, Qt::AlignHCenter);
-
-  taskComposer_ = new Composer(shell, true);
-  taskComposer_->setModelCatalog(&catalog_);
-  attachAttachmentResolver(taskComposer_);
-  taskComposer_->setPlaceholder(
-      QStringLiteral("Reply, refine the task, or ask a question…  (/btw: side question)"));
-  taskComposer_->setSendKey(settings_.sendKey);
-  taskComposer_->setPermissions(settings_.permissionRead, settings_.permissionWrite,
-                                settings_.permissionCommands);
-  taskComposer_->setModelOptions(QStringList{sessionModelFor(settings_)} + settings_.recentModels);
-  connect(taskComposer_, &Composer::submitted, this, [this](const QString &content, const QString &mode,
-                                                           const QJsonArray &attachments) {
-    submitFromTask(content, mode, attachments);
-    if (Session *session = store_->find(activeSessionId_)) taskComposer_->setMode(session->mode);
-  });
-  connect(taskComposer_, &Composer::commandRequested, this, &MainWindow::handleCommand);
-  connect(taskComposer_, &Composer::skillRequested, this,
-          [this](const QString &name, const QString &argument) {
-            handleSkillRequest(taskComposer_, name, argument);
-          });
-  connect(taskComposer_, &Composer::stopRequested, this, &MainWindow::stopActive);
-  connect(taskComposer_, &Composer::compressRequested, this,
-          [this] { compressContextFor(activeSessionId_); });
-  connect(taskComposer_, &Composer::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
-  connect(taskComposer_, &Composer::permissionsChanged, this, &MainWindow::updatePermissions);
-  connect(taskComposer_, &Composer::settingsRequested, this, [this] { showSettingsTab(QStringLiteral("permissions")); });
-  connect(taskComposer_, &Composer::modelSelected, this, &MainWindow::selectModel);
-  connect(taskComposer_, &Composer::providerModelSelected, this, &MainWindow::selectProviderModel);
-  connect(taskComposer_, &Composer::reasoningChanged, this, &MainWindow::onReasoningLevel);
-  connect(taskComposer_, &Composer::modelSettingsRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
-  connect(taskComposer_, &Composer::modelPickerOpened, this, &MainWindow::fetchPickerModels);
-  connect(taskComposer_, &Composer::favouritesChanged, this, [this](const QStringList &favourites) {
-    settings_.favoriteModels = favourites;
-    catalog_.setFavorites(favourites);
-    saveSettings();
-  });
-  connect(taskComposer_, &Composer::modeChanged, this, [this](const QString &mode) {
-    Session *session = store_->find(activeSessionId_);
-    if (!session) return;
-    session->mode = (mode == QStringLiteral("ask") || mode == QStringLiteral("plan")
-                     || mode == QStringLiteral("debug"))
-        ? mode : QStringLiteral("agent");
-    store_->save();
-    refreshTask();
-  });
-  // Usage-limit recovery banner (T3 "Resume at reset" / "Snooze until
-  // reset"): shown when a turn stopped on a provider quota, so the user can
-  // schedule the continuation instead of babysitting the clock.
-  usageBar_ = new UsageLimitBar(shell);
-  usageBar_->onResumeToggled = [this] {
-    auto it = usageRecovery_.find(activeSessionId_);
-    if (it == usageRecovery_.end()) return;
-    const qint64 now = nowMs();
-    if (it->resetAtMs > 0 && it->resetAtMs <= now) {
-      if (!agent_->isRunning(activeSessionId_)) resumeUsageTurn(activeSessionId_);
-      return;
-    }
-    it->autoResume = !it->autoResume;
-    if (it->autoResume) it->snoozed = false;
-    updateUsageBar();
-    if (it->autoResume) armUsageReset(activeSessionId_, it->resetAtMs);
-  };
-  usageBar_->onSnoozeToggled = [this] {
-    auto it = usageRecovery_.find(activeSessionId_);
-    if (it == usageRecovery_.end()) return;
-    it->snoozed = !it->snoozed;
-    if (it->snoozed) it->autoResume = false;
-    updateUsageBar();
-    if (it->snoozed && it->resetAtMs > nowMs()) armUsageReset(activeSessionId_, it->resetAtMs);
-  };
-  usageBar_->onDismissed = [this] {
-    usageRecovery_.remove(activeSessionId_);
-    updateUsageBar();
-  };
-  {
-    auto *usageHost = new QWidget(shell);
-    auto *usageHostLayout = new QHBoxLayout(usageHost);
-    usageHostLayout->setContentsMargins(0, 0, 0, 0);
-    usageHostLayout->setSpacing(0);
-    usageHostLayout->addStretch(1);
-    usageHostLayout->addWidget(usageBar_, 100);
-    usageHostLayout->addStretch(1);
-    usageBar_->setMaximumWidth(941);
-    shellLayout->addWidget(usageHost);
   }
+}
 
-  {
-    auto *queued = new QueuedMessagesPanel(shell);
-    queued->setMaximumWidth(941);
-    queued->onSendNow = [this](int index) { sendQueuedNow(index); };
-    queued->onEdit = [this](int index) { editQueued(index); };
-    queued->onDelete = [this](int index) { deleteQueued(index); };
-    queuedPanel_ = queued;
-    auto *queuedHost = new QWidget(shell);
-    auto *queuedHostLayout = new QHBoxLayout(queuedHost);
-    queuedHostLayout->setContentsMargins(0, 0, 0, 0);
-    queuedHostLayout->setSpacing(0);
-    queuedHostLayout->addStretch(1);
-    queuedHostLayout->addWidget(queuedPanel_, 100);
-    queuedHostLayout->addStretch(1);
-    shellLayout->addWidget(queuedHost);
+void MainWindow::removeSessionCascade(const QString &sessionId)
+{
+  if (sessionId.isEmpty()) return;
+  const bool wasActive = sessionId == activeSessionId_;
+  agent_->revokeBridgeSession(sessionId);
+  // Closing tabs/views never cancels turns; only Stop does.
+  closeViewsForSession(sessionId);
+  // Remove this task's /btw side session(s) with it.
+  QStringList orphanSides;
+  for (const Session &candidate : store_->sessions()) {
+    if (candidate.extra.value(QStringLiteral("btwParent")).toString() == sessionId)
+      orphanSides.append(candidate.id);
   }
-
-  taskComposer_->setMaximumWidth(941); // rendered 1476px at 1858px window, cut 25% then 15%
-  {
-    // Centered stretch host: a bare AlignHCenter would shrink the composer
-    // to its size hint (~380px) instead of filling up to the cap. The
-    // composer needs the dominant stretch factor - with equal factors the
-    // two side stretches take two thirds of the slack and the composer
-    // renders ~540px wide however wide the window is.
-    auto *composerHost = new QWidget(shell);
-    auto *hostLayout = new QHBoxLayout(composerHost);
-    hostLayout->setContentsMargins(0, 0, 0, 0);
-    hostLayout->setSpacing(0);
-    hostLayout->addStretch(1);
-    hostLayout->addWidget(taskComposer_, 100);
-    hostLayout->addStretch(1);
-    shellLayout->addWidget(composerHost);
+  for (const QString &sideId : orphanSides) {
+    closeViewsForSession(sideId);
+    agent_->revokeBridgeSession(sideId);
+    store_->remove(sideId);
+    queues_.remove(sideId);
+    approvalQueue_.remove(sideId);
+    questionQueue_.remove(sideId);
+    planQueue_.remove(sideId);
+    notifiedChangeCounts_.remove(sideId);
   }
+  btwSessions_.remove(sessionId);
+  store_->remove(sessionId);
+  // Evict per-session UI state so deleted tasks cannot accumulate entries
+  // for the app's lifetime.
+  queues_.remove(sessionId);
+  approvalQueue_.remove(sessionId);
+  questionQueue_.remove(sessionId);
+  planQueue_.remove(sessionId);
+  notifiedChangeCounts_.remove(sessionId);
+  if (wasActive) newTask();
+}
 
-  applyConversationWidths();
-  mainLayout->addWidget(shell);
+void MainWindow::updatePanelsForSession(const QString &sessionId)
+{
+  ChatView *view = owningChatView(sessionId);
+  if (!view) return;
+  view->updatePanelsForSelf();
+}
+
+void MainWindow::refreshViewForSession(const QString &sessionId)
+{
+  ChatView *view = owningChatView(sessionId);
+  if (!view) return;
+  if (view == activeChatView()) {
+    if (view->sideSessionId() == sessionId) refreshBtwPane();
+    else refreshTask();
+    return;
+  }
+  if (view->sideSessionId() == sessionId) {
+    if (view->sidePane() && view->sidePane()->isVisible()) view->refreshBtwPane();
+    else view->setDirty(true);
+    return;
+  }
+  if (view->isVisible()) view->refreshFromStore();
+  else view->setDirty(true);
+}
+
+void MainWindow::syncActiveAliases()
+{
+  ChatView *view = activeChatView();
+  thread_ = view ? view->thread() : nullptr;
+  taskComposer_ = view ? view->composer() : nullptr;
+  sidePane_ = view ? view->sidePane() : nullptr;
+  sideThread_ = view ? view->sideThread() : nullptr;
+  sideComposer_ = view ? view->sideComposer() : nullptr;
+  sideContextLabel_ = view ? view->sideContextLabel() : nullptr;
+  sideSessionId_ = view ? view->sideSessionId() : QString();
+  goalBar_ = view ? view->goalBar() : nullptr;
+  goalPhase_ = view ? view->goalPhase_ : nullptr;
+  goalObjective_ = view ? view->goalObjective_ : nullptr;
+  goalToggle_ = view ? view->goalToggle_ : nullptr;
+  goalPill_ = view ? view->goalPill() : nullptr;
+  pinButton_ = view ? view->pinButton() : nullptr;
+  todoPanel_ = view ? view->todoPanel() : nullptr;
+  approvalPanel_ = view ? view->approvalPanel() : nullptr;
+  questionPanel_ = view ? view->questionPanel() : nullptr;
+  planPanel_ = view ? view->planPanel() : nullptr;
+  queuedPanel_ = view ? view->queuedPanel() : nullptr;
+  usageBar_ = view ? static_cast<UsageLimitBar *>(view->usageBar()) : nullptr;
+  backgroundBar_ = view ? view->backgroundBar() : nullptr;
+  backgroundLayout_ = view ? view->backgroundLayout() : nullptr;
+  subagentBanner_ = view ? view->subagentBanner() : nullptr;
+  subagentBannerText_ = view ? view->subagentBannerText() : nullptr;
+  subagentStop_ = view ? view->subagentStop() : nullptr;
+  subagentParentId_ = view ? view->subagentParentId_ : QString();
+  taskTitle_ = view ? view->taskTitle() : nullptr;
+  taskSub_ = view ? view->taskSub() : nullptr;
+  projectChip_ = view ? view->projectChip() : nullptr;
+}
+
+void MainWindow::setActiveChatView(ChatView *view)
+{
+  if (!view || view->sessionId().isEmpty()) return;
+  if (activeSessionId_ == view->sessionId()) {
+    syncActiveAliases();
+    return;
+  }
+  applyFocusedChatView(view);
+}
+
+void MainWindow::onSessionFocused(const QString &sessionId)
+{
+  ChatView *view = registry_ ? registry_->viewFor(sessionId) : nullptr;
+  if (!view) return;
+  applyFocusedChatView(view);
+}
+
+void MainWindow::onChatSessionClosed(const QString &sessionId)
+{
+  if (!registry_) return;
+  ChatView *view = registry_->viewFor(sessionId);
+  if (view) registry_->unregisterView(view);
+  if (sideSessionId_ == sessionId) sideSessionId_.clear();
+  // A closed tab/window never cancels a running turn: only Stop does that.
+  // Pending UI prompts for a closed view are simply not presented.
+  if (activeSessionId_ == sessionId) {
+    activeSessionId_.clear();
+    syncActiveAliases();
+  }
+  if (splitArea_ && splitArea_->sessionIds().isEmpty() && pages_ && pages_->currentWidget() == taskView_)
+    newTask();
+}
+
+void MainWindow::closeBtwPaneFor(ChatView *view)
+{
+  if (!view) return;
+  if (!view->sideSessionId_.isEmpty()) registry_->unregisterSide(view->sideSessionId());
+  view->sideSessionId_.clear();
+  if (view->sidePane_) view->sidePane_->hide();
+  if (activeChatView() == view) {
+    sideSessionId_.clear();
+    sidePane_ = view->sidePane_;
+  }
+}
+
+void MainWindow::applyFocusedChatView(ChatView *view)
+{
+  if (!view) return;
+  const QString id = view->sessionId();
+  activeSessionId_ = id;
+  activeSwarmId_ = SwarmManager::swarmIdFor(store_, id);
+  if (agent_ && agent_->swarm()) {
+    const Session *session = store_->find(id);
+    if (session && !session->workspace.isEmpty()) agent_->swarm()->restoreSwarm(session->workspace, activeSwarmId_);
+  }
+  if (swarmPanel_) swarmPanel_->setSwarmId(activeSwarmId_);
+  const Session *session = store_->find(id);
+  if (session && !session->workspace.isEmpty() && session->workspace != workspace_.root()) {
+    applyWorkspaceUi(session->workspace, false);
+  }
+  pages_->setCurrentWidget(taskView_);
+  if (Session *mutableSession = store_->find(id);
+      mutableSession && mutableSession->extra.value(QStringLiteral("unread")).toBool()) {
+    mutableSession->extra[QStringLiteral("unread")] = false;
+    store_->saveSoon();
+  }
+  if (sidebar_) sidebar_->setActiveTask(id);
+  syncActiveAliases();
+  refreshSidebar();
+  refreshTask();
+  updateComposerState();
+  updateQueuedPanel();
+  view->setDirty(false);
+  view->loaded_ = true;
+  setSessionAttention(id, false);
 }
 
 void MainWindow::rebuildUi()
 {
   const QString session = activeSessionId_;
+  const bool activeInMainBefore = splitArea_ && !session.isEmpty()
+      && splitArea_->groupForSession(session);
+  const QJsonObject mainSnapshot = windows_ ? windows_->snapshotMainArea() : QJsonObject();
+  // The old main-area views are destroyed with the central widget; drop their
+  // registry entries now so restored tabs create fresh ChatViews. Pop-out
+  // views keep their registry entries and live windows.
+  if (splitArea_ && registry_) {
+    for (const QString &id : splitArea_->sessionIds()) {
+      if (ChatView *view = registry_->viewFor(id)) registry_->unregisterView(view);
+    }
+  }
   if (QWidget *old = takeCentralWidget()) old->deleteLater();
   titleBar_ = nullptr;
   sidebar_ = nullptr;
@@ -4424,6 +3245,15 @@ void MainWindow::rebuildUi()
   buildUi();
   refreshSidebar();
   refreshHome();
+  if (windows_ && !mainSnapshot.isEmpty()) {
+    windows_->restoreMainArea(mainSnapshot, activeInMainBefore);
+    if (ChatView *view = activeChatView()) {
+      if (activeInMainBefore) applyFocusedChatView(view);
+      else syncActiveAliases();
+    }
+    if (activeSessionId_.isEmpty()) newTask();
+    return;
+  }
   if (session.isEmpty()) newTask();
   else openSession(session);
 }
@@ -4533,6 +3363,11 @@ void MainWindow::saveSettings()
 
 void MainWindow::setWorkspace(const QString &root, bool persist)
 {
+  applyWorkspaceUi(root, persist);
+}
+
+void MainWindow::applyWorkspaceUi(const QString &root, bool persist)
+{
   if (!root.isEmpty() && !QFileInfo(root).isDir()) return;
   workspace_.setRoot(root);
   if (persist && !root.isEmpty()) {
@@ -4640,7 +3475,6 @@ void MainWindow::newTask()
 {
   leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(QString());
-  closeBtwPane();
   activeSessionId_.clear();
   activeSwarmId_.clear();
   if (swarmPanel_) {
@@ -4660,28 +3494,20 @@ void MainWindow::openSession(const QString &id)
   if (!session) return;
   leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(id);
-  closeBtwPane(); // a side pane belongs to the previous task's context
-  activeSessionId_ = id;
-  activeSwarmId_ = SwarmManager::swarmIdFor(store_, id);
-  if (agent_ && agent_->swarm() && !session->workspace.isEmpty()) {
-    agent_->swarm()->restoreSwarm(session->workspace, activeSwarmId_);
+  // Opening a task that is already open in any window focuses that existing
+  // tab/view (one view per session across all windows).
+  if (windows_ && windows_->focusSession(id)) {
+    if (ChatView *existing = registry_ ? registry_->viewFor(id) : nullptr)
+      applyFocusedChatView(existing);
+    if (taskComposer_) taskComposer_->focusInput();
+    return;
   }
-  if (swarmPanel_) swarmPanel_->setSwarmId(activeSwarmId_);
-  if (!session->workspace.isEmpty() && session->workspace != workspace_.root()) {
-    setWorkspace(session->workspace, false);
-  }
-  pages_->setCurrentWidget(taskView_);
-  if (Session *mutableSession = store_->find(id);
-      mutableSession && mutableSession->extra.value(QStringLiteral("unread")).toBool()) {
-    mutableSession->extra[QStringLiteral("unread")] = false;
-    store_->saveSoon();
-  }
-  if (sidebar_) sidebar_->setActiveTask(id);
-  refreshSidebar();
-  refreshTask();
-  updateComposerState();
-  updateQueuedPanel();
-  taskComposer_->focusInput();
+  ChatView *view = ensureChatView(id);
+  if (!view || !splitArea_) return;
+  PaneGroup *preferred = splitArea_->groupForSession(activeSessionId_);
+  splitArea_->openTab(id, session->title, view, preferred, true);
+  applyFocusedChatView(view);
+  if (taskComposer_) taskComposer_->focusInput();
 }
 
 void MainWindow::openWorkerTranscript(const QString &sessionId)
@@ -4802,7 +3628,7 @@ void MainWindow::drainEvictedSessions()
   for (const QString &id : evicted) {
     // Same per-session cleanup as the Delete task-menu path.
     agent_->revokeBridgeSession(id);
-    if (sideSessionId_ == id) closeBtwPane();
+    closeViewsForSession(id);
     btwSessions_.remove(id);
     // /btw side sessions of an evicted parent are orphaned with it.
     QStringList orphanSides;
@@ -4810,7 +3636,7 @@ void MainWindow::drainEvictedSessions()
       if (candidate.extra.value(QStringLiteral("btwParent")).toString() == id) orphanSides.append(candidate.id);
     }
     for (const QString &sideId : orphanSides) {
-      if (sideSessionId_ == sideId) closeBtwPane();
+      closeViewsForSession(sideId);
       agent_->revokeBridgeSession(sideId);
       store_->remove(sideId);
       queues_.remove(sideId);
@@ -4939,8 +3765,7 @@ void MainWindow::refreshHome()
   const bool cli = settings_.agentEngine == QStringLiteral("cli");
   const bool externalEngine = cli || settings_.agentEngine == QStringLiteral("claude")
       || settings_.agentEngine == QStringLiteral("opencode")
-      || settings_.agentEngine == QStringLiteral("antigravity")
-      || settings_.agentEngine == QStringLiteral("langchain");
+      || settings_.agentEngine == QStringLiteral("antigravity");
   const QString modelName = sessionModelFor(settings_);
   const QString label = cli ? QStringLiteral("External agent CLI")
                             : (modelName.isEmpty() ? QStringLiteral("Configure a model") : modelName);
@@ -4958,16 +3783,21 @@ void MainWindow::refreshHome()
 
 void MainWindow::updateSubagentBanner()
 {
-  if (!subagentBanner_) return;
-  const Session *session = activeSession();
+  updateSubagentBannerFor(activeChatView());
+}
+
+void MainWindow::updateSubagentBannerFor(ChatView *view)
+{
+  if (!view || !view->subagentBanner()) return;
+  const Session *session = store_ ? store_->find(view->sessionId()) : nullptr;
   const QString parentId =
       session ? session->extra.value(QStringLiteral("subagentParent")).toString() : QString();
   if (parentId.isEmpty()) {
-    subagentParentId_.clear();
-    subagentBanner_->hide();
+    view->subagentParentId_.clear();
+    view->subagentBanner_->hide();
     return;
   }
-  subagentParentId_ = parentId;
+  view->subagentParentId_ = parentId;
   const Session *parent = store_->find(parentId);
   const QString parentTitle = parent ? parent->title : parentId.left(8);
   const bool running = agent_->isRunning(session->id);
@@ -4978,12 +3808,13 @@ void MainWindow::updateSubagentBanner()
   else if (status == QStringLiteral("cancelled") || status == QStringLiteral("interrupted")) {
     status = QStringLiteral("Cancelled");
   } else status = QStringLiteral("Finished");
-  subagentBannerText_->setText(QStringLiteral("Subagent of %1 · %2").arg(parentTitle, status));
-  if (subagentStop_) {
-    subagentStop_->setVisible(running);
-    subagentStop_->setEnabled(running);
+  if (view->subagentBannerText_)
+    view->subagentBannerText_->setText(QStringLiteral("Subagent of %1 · %2").arg(parentTitle, status));
+  if (view->subagentStop_) {
+    view->subagentStop_->setVisible(running);
+    view->subagentStop_->setEnabled(running);
   }
-  subagentBanner_->show();
+  view->subagentBanner_->show();
 }
 
 void MainWindow::refreshTask()
@@ -4997,12 +3828,14 @@ void MainWindow::refreshTask()
     return;
   }
   taskTitle_->setText(session->title);
+  const QString viewRoot = session->workspace.isEmpty() ? workspace_.root() : session->workspace;
+  if (splitArea_) splitArea_->setTabTitle(session->id, session->title);
   taskSub_->setText(QStringLiteral("%1 mode · %2")
                         .arg(modeLabel(session->mode),
-                             workspace_.root().isEmpty() ? QStringLiteral("no project")
-                                                         : QFileInfo(workspace_.root()).fileName()));
-  projectChip_->setText((workspace_.root().isEmpty() ? QStringLiteral("No project")
-                                                    : QFileInfo(workspace_.root()).fileName())
+                             viewRoot.isEmpty() ? QStringLiteral("no project")
+                                                : QFileInfo(viewRoot).fileName()));
+  projectChip_->setText((viewRoot.isEmpty() ? QStringLiteral("No project")
+                                            : QFileInfo(viewRoot).fileName())
                         + QStringLiteral("  ▾"));
   pinButton_->setActive(session->pinned);
   updateSubagentBanner();
@@ -5036,6 +3869,11 @@ void MainWindow::refreshTask()
   refreshStatus();
   refreshBackgroundBar();
   refreshBtwPane();
+  if (ChatView *view = activeChatView()) {
+    view->setDirty(false);
+    view->loaded_ = true;
+  }
+  if (!activeSessionId_.isEmpty()) setSessionAttention(activeSessionId_, false);
 }
 
 void MainWindow::updateTodoPanel()
@@ -5134,7 +3972,10 @@ void MainWindow::updateGoalBar()
 
 void MainWindow::updateComposerState()
 {
-  const bool busy = !activeSessionId_.isEmpty()
+  if (registry_) {
+    for (ChatView *view : registry_->views()) view->updateComposerForSelf();
+  }
+  const bool busy = !activeSessionId_.isEmpty() && agent_
       && (agent_->isRunning(activeSessionId_) || agent_->isCompacting(activeSessionId_));
   if (taskComposer_) taskComposer_->setBusy(busy);
   if (home_) home_->setBusy(false);
@@ -5154,14 +3995,13 @@ void MainWindow::refreshStatus()
     connectionLabel = QStringLiteral("Claude");
     connected = true;
   } else if (settings_.agentEngine == QStringLiteral("opencode")) {
-    connectionLabel = QStringLiteral("OpenCode");
-    connected = true;
+    const bool installed = !ExternalAgent::resolveExecutable(
+        ExternalAgent::OpenCode, settings_.opencodePath).isEmpty();
+    connectionLabel = installed ? QStringLiteral("OpenCode") : QStringLiteral("OpenCode (not installed)");
+    connected = installed || endpointReady();
   } else if (settings_.agentEngine == QStringLiteral("antigravity")) {
     connectionLabel = QStringLiteral("Antigravity");
     connected = true;
-  } else if (settings_.agentEngine == QStringLiteral("langchain")) {
-    connectionLabel = QStringLiteral("LazyCode");
-    connected = !settings_.langchainApiKey.trimmed().isEmpty() || endpointReady();
   }
 
   const QString workspaceName = workspace_.root().isEmpty()
@@ -5833,7 +4673,6 @@ QString MainWindow::effectiveModelId() const
   return engine == QStringLiteral("claude") ? settings_.claudeModel
       : engine == QStringLiteral("opencode") ? settings_.opencodeModel
       : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
-      : engine == QStringLiteral("langchain") ? settings_.langchainModel
       : engine == QStringLiteral("cli") ? QString()
       : settings_.model;
 }
@@ -5920,26 +4759,25 @@ bool MainWindow::ensureModelReady()
     showSettingsTab(QStringLiteral("engines"));
     return false;
   }
-  if (settings_.agentEngine == QStringLiteral("langchain")) {
-    const QString baseUrl = settings_.langchainBaseUrl.isEmpty() ? settings_.baseUrl
-                                                                 : settings_.langchainBaseUrl;
-    const bool localEndpoint = baseUrl.contains(QStringLiteral("127.0.0.1"))
-        || baseUrl.contains(QStringLiteral("localhost"))
-        || baseUrl.contains(QStringLiteral("0.0.0.0"));
-    if (!settings_.langchainApiKey.trimmed().isEmpty() || endpointReady() || localEndpoint)
+  if (settings_.agentEngine == QStringLiteral("opencode")) {
+    if (!ExternalAgent::resolveExecutable(ExternalAgent::OpenCode,
+                                          settings_.opencodePath).isEmpty())
       return true;
-    toast(QStringLiteral("Set a LazyCode API key in Settings → Engines, or connect a model endpoint"),
+    // OpenCode missing: the native local loop is the fallback when endpoint
+    // credentials are configured; otherwise show the setup state clearly.
+    if (endpointReady()) return true;
+    toast(QStringLiteral("OpenCode is not installed. Install it with "
+                         "curl -fsSL https://opencode.ai/install | bash or set its path in "
+                         "Settings → Engines. The native local fallback also needs a model endpoint."),
           true);
     showSettingsTab(QStringLiteral("engines"));
     return false;
   }
   if (settings_.agentEngine == QStringLiteral("claude")
-      || settings_.agentEngine == QStringLiteral("opencode")
       || settings_.agentEngine == QStringLiteral("antigravity")) {
     const ExternalAgent::Kind kind = ExternalAgent::kindFromEngine(settings_.agentEngine);
     const QString path = settings_.agentEngine == QStringLiteral("claude") ? settings_.claudePath
-        : settings_.agentEngine == QStringLiteral("opencode") ? settings_.opencodePath
-                                                               : settings_.antigravityPath;
+                                                                           : settings_.antigravityPath;
     if (!ExternalAgent::resolveExecutable(kind, path).isEmpty()) return true;
     toast(QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines.")
               .arg(ExternalAgent::label(kind)), true);
@@ -5974,7 +4812,7 @@ void MainWindow::submitFromTask(const QString &content, const QString &mode, con
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
   if (agent_->isRunning(activeSessionId_) || agent_->isCompacting(activeSessionId_)) {
     queues_[activeSessionId_].append(Queued{content, mode, attachments});
-    updateQueuedPanel();
+    updateQueuedPanelForSession(activeSessionId_);
     return;
   }
   if (const auto queued = queues_.constFind(activeSessionId_);
@@ -6025,7 +4863,10 @@ void MainWindow::startTurn(const QString &sessionId, const QString &content, con
     return;
   }
   // A fresh turn supersedes any pending limit recovery for this session.
-  if (usageRecovery_.remove(sessionId) > 0) updateUsageBar();
+  if (usageRecovery_.remove(sessionId) > 0) {
+    updateUsageBar();
+    updatePanelsForSession(sessionId);
+  }
   updateComposerState();
 }
 
@@ -6064,9 +4905,19 @@ void MainWindow::retryActive()
 // ------------------------------------------------------------- /btw side pane
 ThreadView *MainWindow::viewForSession(const QString &sessionId)
 {
-  if (!sessionId.isEmpty() && sessionId == activeSessionId_) return thread_;
-  if (!sessionId.isEmpty() && sessionId == sideSessionId_ && sidePane_ && sidePane_->isVisible())
-    return sideThread_;
+  if (!sessionId.isEmpty() && registry_) {
+    if (ChatView *view = registry_->viewFor(sessionId)) {
+      if (view->isVisible()) return view->thread();
+      view->setDirty(true);
+      return nullptr;
+    }
+    if (ChatView *owner = registry_->sideViewFor(sessionId)) {
+      if (owner->sideSessionId() == sessionId) {
+        if (owner->sidePane() && owner->sidePane()->isVisible()) return owner->sideThread();
+        owner->setDirty(true);
+      }
+    }
+  }
   if (ThreadView *worker = workerTranscriptViews_.value(sessionId); worker && worker->isVisible()) {
     return worker;
   }
@@ -6087,8 +4938,17 @@ QString MainWindow::btwContextFor(const Session &parent) const
 
 void MainWindow::openBtwPane(const QString &parentSessionId, const QString &firstQuestion)
 {
+  ChatView *view = activeChatView();
+  if (!view) view = ensureChatView(parentSessionId);
+  openBtwPaneFor(view, parentSessionId, firstQuestion);
+}
+
+void MainWindow::openBtwPaneFor(ChatView *view, const QString &parentSessionId,
+                                const QString &firstQuestion)
+{
   Session *parent = store_->find(parentSessionId);
-  if (!parent || !sidePane_) return;
+  if (!parent || !view || !view->sidePane()) return;
+  if (activeChatView() != view) applyFocusedChatView(view);
 
   QString sideId = btwSessions_.value(parentSessionId);
   Session *side = sideId.isEmpty() ? nullptr : store_->find(sideId);
@@ -6113,98 +4973,96 @@ void MainWindow::openBtwPane(const QString &parentSessionId, const QString &firs
     store_->save();
   }
   btwSessions_[parentSessionId] = sideId;
+  if (!view->sideSessionId_.isEmpty()) registry_->unregisterSide(view->sideSessionId_);
+  view->sideSessionId_ = sideId;
+  registry_->registerSide(sideId, view);
   sideSessionId_ = sideId;
   // Fresh parent snapshot on every open: side answers see current work.
   side->extra[QStringLiteral("btwContext")] = btwContextFor(*parent);
   store_->saveSoon();
 
-  if (sideContextLabel_) {
-    sideContextLabel_->setText(QStringLiteral("Context from · ")
-                               + (parent->title.isEmpty() ? QStringLiteral("Untitled task") : parent->title));
+  if (view->sideContextLabel()) {
+    view->sideContextLabel()->setText(QStringLiteral("Context from · ")
+                                      + (parent->title.isEmpty() ? QStringLiteral("Untitled task") : parent->title));
   }
-  auto *splitter = qobject_cast<QSplitter *>(sidePane_->parentWidget());
-  const bool wasVisible = sidePane_->isVisible();
-  sidePane_->show();
+  auto *splitter = qobject_cast<QSplitter *>(view->sidePane()->parentWidget());
+  const bool wasVisible = view->sidePane()->isVisible();
+  view->sidePane()->show();
   if (splitter && !wasVisible && splitter->width() > 0) {
     const int total = splitter->width();
     const int sideW = qBound(320, total / 3, 520);
     splitter->setSizes({qMax(280, total - sideW), sideW});
   }
-  if (sideComposer_) {
-    sideComposer_->setMode(QStringLiteral("ask"));
+  if (view->sideComposer()) {
+    view->sideComposer()->setMode(QStringLiteral("ask"));
     const QString model = sessionModelFor(settings_);
-    sideComposer_->setModelLabel(model.isEmpty() ? QStringLiteral("No model") : model,
-                                 endpointReady());
+    view->sideComposer()->setModelLabel(model.isEmpty() ? QStringLiteral("No model") : model,
+                                        endpointReady());
   }
-  refreshBtwPane();
-  updateBtwComposerState();
+  view->refreshBtwPane();
+  view->updateBtwComposerState();
   if (!firstQuestion.trimmed().isEmpty()) {
     submitBtw(firstQuestion, QJsonArray());
-  } else if (sideComposer_) {
-    sideComposer_->focusInput();
+  } else if (view->sideComposer()) {
+    view->sideComposer()->focusInput();
   }
 }
 
 void MainWindow::closeBtwPane()
 {
-  sideSessionId_.clear();
-  if (sidePane_) sidePane_->hide();
+  closeBtwPaneFor(activeChatView());
 }
 
 void MainWindow::submitBtw(const QString &content, const QJsonArray &attachments)
 {
-  if (sideSessionId_.isEmpty() || (content.trimmed().isEmpty() && attachments.isEmpty())) return;
-  if (agent_->isRunning(sideSessionId_)) {
-    queues_[sideSessionId_].append(Queued{content, QStringLiteral("ask"), attachments});
+  ChatView *view = activeChatView();
+  const QString sideId = view ? view->sideSessionId() : sideSessionId_;
+  if (sideId.isEmpty() || (content.trimmed().isEmpty() && attachments.isEmpty())) return;
+  if (agent_->isRunning(sideId) || agent_->isCompacting(sideId)) {
+    queues_[sideId].append(Queued{content, QStringLiteral("ask"), attachments});
+    updateQueuedPanelForSession(sideId);
     toast(QStringLiteral("Side question queued - it is sent when the answer finishes"), false);
     return;
   }
-  startTurn(sideSessionId_, content, QStringLiteral("ask"), attachments);
+  startTurn(sideId, content, QStringLiteral("ask"), attachments);
 }
 
 void MainWindow::refreshBtwPane()
 {
-  if (!sideThread_ || sideSessionId_.isEmpty() || !sidePane_ || !sidePane_->isVisible()) return;
-  const Session *side = store_->find(sideSessionId_);
-  if (!side) return;
-  LiveStream live;
-  bool hasLive = false;
-  for (auto it = live_.constBegin(); it != live_.constEnd(); ++it) {
-    if (it.value().sessionId == side->id) {
-      live = it.value();
-      hasLive = true;
-      break;
-    }
-  }
-  if (hasLive) live.partsBuffer.flush(live.parts);
-  sideThread_->setSession(*side, hasLive ? &live : nullptr);
+  if (ChatView *view = activeChatView()) view->refreshBtwPane();
 }
 
 void MainWindow::updateBtwComposerState()
 {
-  if (sideComposer_) {
-    const bool busy = !sideSessionId_.isEmpty()
-        && (agent_->isRunning(sideSessionId_) || agent_->isCompacting(sideSessionId_));
-    sideComposer_->setBusy(busy);
-  }
+  if (ChatView *view = activeChatView()) view->updateBtwComposerState();
 }
 
 void MainWindow::flushQueue(const QString &sessionId)
 {
   auto it = queues_.find(sessionId);
   if (it == queues_.end() || it->isEmpty()) {
-    if (sessionId == activeSessionId_) updateQueuedPanel();
+    updateQueuedPanelForSession(sessionId);
     return;
   }
   if (agent_->isRunning(sessionId) || agent_->isCompacting(sessionId)) {
-    if (sessionId == activeSessionId_) updateQueuedPanel();
+    updateQueuedPanelForSession(sessionId);
     return;
   }
   const Queued next = it->first();
   it->removeFirst();
   if (it->isEmpty()) queues_.erase(it);
-  if (sessionId == activeSessionId_) updateQueuedPanel();
+  updateQueuedPanelForSession(sessionId);
   startTurn(sessionId, next.content, next.mode, next.attachments);
+}
+
+void MainWindow::updateQueuedPanelForSession(const QString &sessionId)
+{
+  if (sessionId.isEmpty()) return;
+  if (ChatView *view = owningChatView(sessionId)) {
+    if (view->sideSessionId() == sessionId) view->updateBtwComposerState();
+    else view->updateQueuedPanelForSelf();
+  }
+  if (sessionId == activeSessionId_) updateQueuedPanel();
 }
 
 void MainWindow::updateQueuedPanel()
@@ -6229,49 +5087,70 @@ void MainWindow::updateQueuedPanel()
 
 void MainWindow::sendQueuedNow(int index)
 {
-  if (activeSessionId_.isEmpty()) return;
-  auto it = queues_.find(activeSessionId_);
-  if (it == queues_.end() || index < 0 || index >= it->size()) return;
-  const Queued item = it->takeAt(index);
-  if (it->isEmpty()) queues_.erase(it);
-  if (agent_->isRunning(activeSessionId_)) {
-    if (agent_->steer(activeSessionId_, item.content, item.attachments)) {
-      toast(QStringLiteral("Steering sent — picked up at the next step"), false);
-      updateQueuedPanel();
-      return;
-    }
-    // External one-shot engine: place at front and cancel current turn so
-    // flushQueue immediately sends it next.
-    queues_[activeSessionId_].prepend(item);
-    updateQueuedPanel();
-    agent_->cancelSession(activeSessionId_);
-    return;
-  }
-  updateQueuedPanel();
-  startTurn(activeSessionId_, item.content, item.mode, item.attachments);
+  sendQueuedNowFor(activeSessionId_, index);
 }
 
 void MainWindow::editQueued(int index)
 {
-  if (activeSessionId_.isEmpty() || !taskComposer_) return;
-  auto it = queues_.find(activeSessionId_);
-  if (it == queues_.end() || index < 0 || index >= it->size()) return;
-  const Queued item = it->takeAt(index);
-  if (it->isEmpty()) queues_.erase(it);
-  taskComposer_->setText(item.content);
-  taskComposer_->setAttachments(item.attachments);
-  taskComposer_->focusInput();
-  updateQueuedPanel();
+  editQueuedFor(activeSessionId_, index);
 }
 
 void MainWindow::deleteQueued(int index)
 {
-  if (activeSessionId_.isEmpty()) return;
-  auto it = queues_.find(activeSessionId_);
+  deleteQueuedFor(activeSessionId_, index);
+}
+
+void MainWindow::sendQueuedNowFor(const QString &sessionId, int index)
+{
+  if (sessionId.isEmpty()) return;
+  auto it = queues_.find(sessionId);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return;
+  const Queued item = it->takeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  if (agent_->isRunning(sessionId)) {
+    if (agent_->steer(sessionId, item.content, item.attachments)) {
+      toast(QStringLiteral("Steering sent — picked up at the next step"), false);
+      updateQueuedPanelForSession(sessionId);
+      return;
+    }
+    // External one-shot engine: place at front and cancel current turn so
+    // flushQueue immediately sends it next.
+    queues_[sessionId].prepend(item);
+    updateQueuedPanelForSession(sessionId);
+    agent_->cancelSession(sessionId);
+    return;
+  }
+  updateQueuedPanelForSession(sessionId);
+  startTurn(sessionId, item.content, item.mode, item.attachments);
+}
+
+void MainWindow::editQueuedFor(const QString &sessionId, int index)
+{
+  if (sessionId.isEmpty()) return;
+  ChatView *view = owningChatView(sessionId);
+  Composer *composer = nullptr;
+  if (view) {
+    composer = view->sideSessionId() == sessionId ? view->sideComposer() : view->composer();
+  }
+  if (!composer) return;
+  auto it = queues_.find(sessionId);
+  if (it == queues_.end() || index < 0 || index >= it->size()) return;
+  const Queued item = it->takeAt(index);
+  if (it->isEmpty()) queues_.erase(it);
+  composer->setText(item.content);
+  composer->setAttachments(item.attachments);
+  composer->focusInput();
+  updateQueuedPanelForSession(sessionId);
+}
+
+void MainWindow::deleteQueuedFor(const QString &sessionId, int index)
+{
+  if (sessionId.isEmpty()) return;
+  auto it = queues_.find(sessionId);
   if (it == queues_.end() || index < 0 || index >= it->size()) return;
   it->removeAt(index);
   if (it->isEmpty()) queues_.erase(it);
-  updateQueuedPanel();
+  updateQueuedPanelForSession(sessionId);
 }
 
 // ------------------------------------------------------------- agent events
@@ -6287,8 +5166,16 @@ void MainWindow::pushModelData()
     composer->setFavourites(settings_.favoriteModels);
   };
   if (home_) push(home_->composer());
-  push(taskComposer_);
-  push(sideComposer_);
+  if (registry_) {
+    for (ChatView *view : registry_->views()) {
+      push(view->composer());
+      push(view->sideComposer());
+      view->updateComposerForSelf();
+    }
+  } else {
+    push(taskComposer_);
+    push(sideComposer_);
+  }
 }
 
 void MainWindow::resetComposerTotalsCache()
@@ -6546,10 +5433,9 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     settings_.agentEngine = QStringLiteral("antigravity");
     settings_.antigravityModel = model;
   } else {
-    // Endpoint models run through LazyCode: it is the primary engine for
-    // everything that is not a house (OpenCode) or Antigravity model.
-    settings_.agentEngine = QStringLiteral("langchain");
-    settings_.langchainModel = model;
+    // Endpoint models run through the native local C++ loop.
+    settings_.agentEngine = QStringLiteral("local");
+    settings_.model = model;
     if (model != settings_.model) {
       settings_.model = model;
       settings_.recentModels.removeAll(model);
@@ -6840,7 +5726,8 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
 
 // Preview tools run on the agent's worker thread; panel work is dispatched
 // back to the UI thread (main.js sendPreviewRpc round-trip).
-ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &arguments)
+ToolResult MainWindow::previewTool(const QString &sessionId, const QString &workspaceRoot,
+                                   const QString &name, const QJsonObject &arguments)
 {
 #ifndef LAZYCODER_WEBENGINE
   if (name == QStringLiteral("preview_act") || name == QStringLiteral("preview_evaluate")) {
@@ -6852,6 +5739,7 @@ ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &argum
                       {}};
   }
 #endif
+  Q_UNUSED(sessionId);
   auto result = std::make_shared<ToolResult>(
       ToolResult{false, QStringLiteral("The browser preview is not available."), {}});
   if (!preview_) return *result;
@@ -6859,14 +5747,15 @@ ToolResult MainWindow::previewTool(const QString &name, const QJsonObject &argum
   // event loop inside it) must not deref a destroyed MainWindow or write
   // through the worker-thread stack reference after teardown.
   const QPointer<MainWindow> alive = this;
-  QMetaObject::invokeMethod(preview_, [alive, result, name, arguments] {
+  QMetaObject::invokeMethod(preview_, [alive, result, workspaceRoot, name, arguments] {
     if (!alive) return;
-    *result = alive->previewToolOnUi(name, arguments);
+    *result = alive->previewToolOnUi(workspaceRoot, name, arguments);
   }, Qt::BlockingQueuedConnection);
   return *result;
 }
 
-ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &arguments)
+ToolResult MainWindow::previewToolOnUi(const QString &workspaceRoot, const QString &name,
+                                       const QJsonObject &arguments)
 {
   const QPointer<MainWindow> alive = this;
   ensurePreviewPanel();
@@ -6883,7 +5772,7 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     if (tabId.isEmpty()) return preview_->activeTabIndex();
     return agentPreviewTabs_.value(tabId, -1);
   };
-  const auto classifyTarget = [this](const QString &raw, QString *display) {
+  const auto classifyTarget = [this, &workspaceRoot](const QString &raw, QString *display) {
     const QString value = raw.trimmed();
     if (value.startsWith(QStringLiteral("http://")) || value.startsWith(QStringLiteral("https://"))) {
       *display = value;
@@ -6891,9 +5780,9 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
     }
     // Canonical confinement (same rule as read_file): a workspace symlink
     // must not smuggle outside files into the preview for the model.
-    const QString resolved = workspace_.root().isEmpty()
+    const QString resolved = workspaceRoot.isEmpty()
         ? QString()
-        : ToolRegistry::resolveInside(workspace_.root(), value);
+        : ToolRegistry::resolveInside(workspaceRoot, value);
     if (!resolved.isEmpty() && QFileInfo(resolved).isFile()) {
       *display = resolved;
       return resolved;
@@ -7091,9 +5980,9 @@ ToolResult MainWindow::previewToolOnUi(const QString &name, const QJsonObject &a
 #endif
     // Re-resolve canonically before reading: never follow a symlink out
     // of the workspace into model-visible text.
-    const QString safeTarget = workspace_.root().isEmpty()
+    const QString safeTarget = workspaceRoot.isEmpty()
         ? QString()
-        : ToolRegistry::resolveInside(workspace_.root(), target);
+        : ToolRegistry::resolveInside(workspaceRoot, target);
     const QFileInfo info(safeTarget);
     if (!safeTarget.isEmpty() && info.isFile()) {
       QFile file(safeTarget);
@@ -7287,6 +6176,8 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
     else if (sideComposer_) sideComposer_->setBusy(true);
   }
   if (sessionId == activeSessionId_) updateComposerStats();
+  if (ChatView *owner = owningChatView(sessionId); owner && owner != activeChatView())
+    owner->updatePanelsForSelf();
   refreshSidebar();
 }
 
@@ -7418,6 +6309,7 @@ void MainWindow::noteUsageLimitFailure(const QString &sessionId, const QString &
   state.autoResume = false;
   state.snoozed = false;
   updateUsageBar();
+  updatePanelsForSession(sessionId);
   if (state.resetAtMs > now) armUsageReset(sessionId, state.resetAtMs);
 }
 
@@ -7449,6 +6341,7 @@ void MainWindow::handleUsageReset(const QString &sessionId)
   if (it->snoozed) it->snoozed = false; // snooze only lasts until the reset
   it->autoResume = false;
   updateUsageBar();
+  updatePanelsForSession(sessionId);
   if (resume && !agent_->isRunning(sessionId)) resumeUsageTurn(sessionId);
 }
 
@@ -7653,14 +6546,20 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
   live_.remove(requestId);
   requestSession_.remove(requestId);
   if (context_) {
+    const Session *finished = store_->find(sessionId);
+    const QString sessionWorkspace =
+        finished && !finished->workspace.isEmpty() ? finished->workspace : workspace_.root();
     QStringList changed;
-    if (const Session *session = store_->find(sessionId)) {
-      for (const Change &change : session->changes) {
-        const QString absolute = workspace_.resolve(change.path);
-        if (!absolute.isEmpty()) changed.append(absolute);
+    if (finished) {
+      for (const Change &change : finished->changes) {
+        const QString path = QDir::isAbsolutePath(change.path)
+            ? change.path
+            : QDir(sessionWorkspace).filePath(change.path);
+        if (!path.isEmpty()) changed.append(QDir::cleanPath(path));
       }
     }
-    static_cast<ContextPanel *>(context_)->refreshFileTabs(changed);
+    if (workspace_.root().isEmpty() || workspace_.root() == sessionWorkspace)
+      static_cast<ContextPanel *>(context_)->refreshFileTabs(changed);
   }
   if (const Session *session = store_->find(sessionId)) {
     const int known = notifiedChangeCounts_.value(sessionId, 0);
@@ -7678,7 +6577,10 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
   approvalQueue_.remove(sessionId);
   questionQueue_.remove(sessionId);
   planQueue_.remove(sessionId);
-  if (sessionId != activeSessionId_ && sessionId != sideSessionId_) {
+  ChatView *finishedOwner = owningChatView(sessionId);
+  const bool finishedIsSide = finishedOwner && finishedOwner->sideSessionId() == sessionId;
+  if (sessionId != activeSessionId_ && sessionId != sideSessionId_
+      && !(registry_ && registry_->sideViewFor(sessionId))) {
     if (Session *doneSession = store_->find(sessionId)) {
       doneSession->extra[QStringLiteral("unread")] = true;
       store_->saveSoon();
@@ -7688,6 +6590,19 @@ void MainWindow::onTurnFinished(const QString &sessionId, const QString &request
   refreshSidebar();
   if (sessionId == activeSessionId_) refreshTask();
   if (sessionId == sideSessionId_) refreshBtwPane();
+  if (finishedOwner && finishedOwner != activeChatView()) {
+    if (finishedIsSide) {
+      if (finishedOwner->sidePane() && finishedOwner->sidePane()->isVisible())
+        finishedOwner->refreshBtwPane();
+      else
+        finishedOwner->setDirty(true);
+    } else {
+      if (finishedOwner->isVisible()) finishedOwner->refreshFromStore();
+      else finishedOwner->setDirty(true);
+      setSessionAttention(sessionId, true);
+    }
+    finishedOwner->updatePanelsForSelf();
+  }
   if (ThreadView *worker = workerTranscriptViews_.value(sessionId)) {
     if (const Session *session = store_->find(sessionId)) worker->setSession(*session, nullptr);
   }
@@ -7735,6 +6650,17 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
     refreshBtwPane();
   } else if (ThreadView *worker = workerTranscriptViews_.value(sessionId)) {
     worker->failAssistant(requestId, aborted ? QStringLiteral("Stopped") : message);
+  } else if (ChatView *owner = owningChatView(sessionId)) {
+    const bool isSide = owner->sideSessionId() == sessionId;
+    if (isSide) {
+      if (owner->sidePane() && owner->sidePane()->isVisible()) owner->refreshBtwPane();
+      else owner->setDirty(true);
+    } else {
+      if (owner->isVisible()) owner->refreshFromStore();
+      else owner->setDirty(true);
+      setSessionAttention(sessionId, true);
+    }
+    owner->updatePanelsForSelf();
   }
   if (!aborted) {
     if (toasts_) toasts_->showToast(message, ToastKind::Error, 3600, QStringLiteral("Model error"));
@@ -7756,9 +6682,18 @@ void MainWindow::onTurnFailed(const QString &sessionId, const QString &requestId
 void MainWindow::dropLiveForSession(const QString &sessionId, const QString &reason)
 {
   ThreadView *view = nullptr;
-  if (sessionId == activeSessionId_) view = thread_;
-  else if (sessionId == sideSessionId_) view = sideThread_;
-  else view = workerTranscriptViews_.value(sessionId);
+  ChatView *owner = owningChatView(sessionId);
+  if (owner) {
+    const bool isSide = owner->sideSessionId() == sessionId;
+    if (isSide) {
+      if (owner->sidePane() && owner->sidePane()->isVisible()) view = owner->sideThread();
+    } else if (owner->isVisible()) {
+      view = owner->thread();
+    }
+    if (!view) owner->setDirty(true);
+  } else {
+    view = workerTranscriptViews_.value(sessionId);
+  }
   for (auto it = live_.begin(); it != live_.end();) {
     if (it.value().sessionId != sessionId) { ++it; continue; }
     if (view && view->hasLiveAssistant(it.key())) view->failAssistant(it.key(), reason);
@@ -8087,13 +7022,16 @@ void MainWindow::clearSession(const QString &sessionId)
 {
   Session *session = store_->find(sessionId);
   if (!session) return;
+  ChatView *owner = owningChatView(sessionId);
   agent_->cancelGoalWakeup(sessionId);
   agent_->clearApprovals(sessionId);
   agent_->revokeBridgeSession(sessionId); // stops background processes, drops per-session loop state
-  if (!sideSessionId_.isEmpty()) {
-    const Session *side = store_->find(sideSessionId_);
+  const QString ownerSideId = owner ? owner->sideSessionId() : sideSessionId_;
+  if (!ownerSideId.isEmpty()) {
+    const Session *side = store_->find(ownerSideId);
     if (!side || side->extra.value(QStringLiteral("btwParent")).toString() == sessionId) {
-      closeBtwPane();
+      if (owner) closeBtwPaneFor(owner);
+      else closeBtwPane();
     }
   }
   queues_.remove(sessionId);
@@ -8115,6 +7053,13 @@ void MainWindow::clearSession(const QString &sessionId)
   session->goal = Goal();
   session->title = QStringLiteral("New task");
   store_->save();
+  if (owner) {
+    owner->updateHeaderForSelf();
+    setSessionTitle(sessionId, session->title);
+    if (owner->isVisible()) owner->refreshFromStore();
+    else owner->setDirty(true);
+    owner->updatePanelsForSelf();
+  }
   refreshTask();
   refreshSidebar();
   toast(QStringLiteral("Task cleared"));
@@ -8122,27 +7067,50 @@ void MainWindow::clearSession(const QString &sessionId)
 
 void MainWindow::refreshSlashSkills()
 {
+  const auto pairsFor = [this](const QString &root) {
+    QVector<QPair<QString, QString>> pairs;
+    for (const Skill &skill : discoverSkills(root, settings_.disabledSkills))
+      pairs.append({skill.name, skill.description});
+    return pairs;
+  };
+  if (home_ && home_->composer())
+    home_->composer()->setSlashSkills(pairsFor(workspace_.root()));
+  if (registry_) {
+    for (ChatView *view : registry_->views()) {
+      const Session *session = store_ ? store_->find(view->sessionId()) : nullptr;
+      const QString root = session && !session->workspace.isEmpty()
+          ? session->workspace
+          : workspace_.root();
+      const auto pairs = pairsFor(root);
+      if (view->composer()) view->composer()->setSlashSkills(pairs);
+      if (view->sideComposer()) view->sideComposer()->setSlashSkills(pairs);
+    }
+    return;
+  }
   const QString root = activeSession() && !activeSession()->workspace.isEmpty()
                            ? activeSession()->workspace
                            : workspace_.root();
-  QVector<QPair<QString, QString>> pairs;
-  for (const Skill &skill : discoverSkills(root)) {
-    pairs.append({skill.name, skill.description});
-  }
-  const auto apply = [&pairs](Composer *composer) {
-    if (composer) composer->setSlashSkills(pairs);
-  };
-  apply(home_ ? home_->composer() : nullptr);
-  apply(taskComposer_);
-  apply(sideComposer_);
+  const auto pairs = pairsFor(root);
+  if (taskComposer_) taskComposer_->setSlashSkills(pairs);
+  if (sideComposer_) sideComposer_->setSlashSkills(pairs);
 }
 
 void MainWindow::handleSkillRequest(Composer *composer, const QString &name, const QString &argument)
 {
-  const QString root = activeSession() && !activeSession()->workspace.isEmpty()
-                           ? activeSession()->workspace
+  ChatView *owner = nullptr;
+  bool isSideComposer = false;
+  if (registry_) {
+    for (ChatView *view : registry_->views()) {
+      if (view->composer() == composer) { owner = view; isSideComposer = false; break; }
+      if (view->sideComposer() == composer) { owner = view; isSideComposer = true; break; }
+    }
+  }
+  const Session *ownerSession = owner && store_ ? store_->find(owner->sessionId())
+                                                : activeSession();
+  const QString root = ownerSession && !ownerSession->workspace.isEmpty()
+                           ? ownerSession->workspace
                            : workspace_.root();
-  const QVector<Skill> skills = discoverSkills(root);
+  const QVector<Skill> skills = discoverSkills(root, settings_.disabledSkills);
   const Skill *found = nullptr;
   for (const Skill &skill : skills) {
     if (skill.name.compare(name, Qt::CaseInsensitive) == 0) {
@@ -8161,17 +7129,23 @@ void MainWindow::handleSkillRequest(Composer *composer, const QString &name, con
     return;
   }
   if (!argument.trimmed().isEmpty()) {
-    const QString content = QStringLiteral("[Skill loaded: %1]\n\n%2\n\n---\n\n%3")
-                                .arg(found->name, body, argument.trimmed());
-    if (composer && composer == sideComposer_) {
+    const QString content = QStringLiteral("[Skill loaded: %1]\nFolder: %2\nFiles: %3\n\n%4\n\n---\n\n%5")
+                                .arg(found->name, found->folderPath,
+                                     found->files.join(QStringLiteral(", ")), body,
+                                     argument.trimmed());
+    if (isSideComposer || (owner && owner->sideSessionId() == ownerSession->id
+                           && composer == owner->sideComposer())) {
+      if (owner) applyFocusedChatView(owner);
       submitBtw(content, QJsonArray());
       return;
     }
-    Session *session = activeSessionId_.isEmpty() ? nullptr : store_->find(activeSessionId_);
+    const QString targetId = owner ? owner->sessionId() : activeSessionId_;
+    Session *session = targetId.isEmpty() ? nullptr : store_->find(targetId);
     if (!session) {
       toast(QStringLiteral("Open a task first"), true);
       return;
     }
+    if (owner) applyFocusedChatView(owner);
     startTurn(session->id, content, session->mode, QJsonArray());
     return;
   }
@@ -8273,6 +7247,8 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     if (!ok || title.trimmed().isEmpty()) return;
     session->title = title.trimmed().left(60);
     store_->save();
+    if (ChatView *view = owningChatView(session->id)) view->updateHeaderForSelf();
+    setSessionTitle(session->id, session->title);
     refreshTask();
     refreshSidebar();
     return;
@@ -8611,6 +7587,7 @@ void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction acti
   case TaskMenuAction::Pin: {
     session->pinned = !session->pinned;
     store_->save();
+    if (ChatView *view = owningChatView(sessionId)) view->updateHeaderForSelf();
     refreshTask();
     refreshSidebar();
   } break;
@@ -8621,6 +7598,8 @@ void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction acti
     if (!ok || title.trimmed().isEmpty()) return;
     session->title = title.trimmed().left(60);
     store_->save();
+    if (ChatView *view = owningChatView(sessionId)) view->updateHeaderForSelf();
+    setSessionTitle(sessionId, session->title);
     refreshTask();
     refreshSidebar();
   } break;
@@ -8692,6 +7671,7 @@ void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction acti
                     .arg(removed)
               : QStringLiteral("Nothing to revert: no completed exchange in this task."),
           removed == 0);
+    refreshViewForSession(session->id);
     refreshTask();
     refreshSidebar();
   } break;
@@ -8701,33 +7681,13 @@ void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction acti
   case TaskMenuAction::Delete: {
     if (!confirmDeleteTask(session->title)) return;
     const QString id = session->id;
-    store_->remove(id);
-    agent_->revokeBridgeSession(id);
-    // Remove this task's /btw side session(s) with it.
-    {
-      QStringList orphanSides;
-      for (const Session &candidate : store_->sessions()) {
-        if (candidate.extra.value(QStringLiteral("btwParent")).toString() == id) orphanSides.append(candidate.id);
-      }
-      for (const QString &sideId : orphanSides) {
-        if (sideSessionId_ == sideId) closeBtwPane();
-        agent_->revokeBridgeSession(sideId);
-        store_->remove(sideId);
-      }
-      btwSessions_.remove(id);
-    }
-    // Evict per-session UI state so deleted tasks cannot accumulate
-    // entries for the app's lifetime.
-    queues_.remove(id);
-    approvalQueue_.remove(id);
-    questionQueue_.remove(id);
-    planQueue_.remove(id);
-    notifiedChangeCounts_.remove(id);
-    if (id == activeSessionId_) newTask();
+    removeSessionCascade(id);
+    store_->save();
     refreshSidebar();
   } break;
   case TaskMenuAction::Export: {
-    const QString suggested = QDir(workspace_.root()).filePath(
+    const QString exportRoot = session->workspace.isEmpty() ? workspace_.root() : session->workspace;
+    const QString suggested = QDir(exportRoot).filePath(
         (session->title.isEmpty() ? QStringLiteral("task") : session->title) + QStringLiteral(".md"));
     const QString file = QFileDialog::getSaveFileName(this, QStringLiteral("Export transcript"), suggested,
                                                       QStringLiteral("Markdown (*.md)"));
@@ -9641,37 +8601,54 @@ QVector<MainWindow::BackgroundEntry> backgroundEntriesOf(const Session &session)
 // live process (pid reported, or /proc confirms the command is running).
 void MainWindow::refreshBackgroundBar()
 {
-  if (!backgroundBar_) return;
-  const bool busy = agent_ && agent_->isRunning(activeSessionId_);
+  refreshBackgroundBarFor(activeChatView());
+}
+
+void MainWindow::refreshAllBackgroundBars()
+{
+  if (registry_) {
+    for (ChatView *view : registry_->views()) refreshBackgroundBarFor(view);
+  }
+}
+
+void MainWindow::refreshBackgroundBarFor(ChatView *view)
+{
+  if (!view || !view->backgroundBar() || !view->backgroundLayout()) return;
+  QWidget *bar = view->backgroundBar();
+  QHBoxLayout *layout = view->backgroundLayout();
+  const QString sessionId = view->sessionId();
+  const bool busy = agent_ && !sessionId.isEmpty() && agent_->isRunning(sessionId);
   if (busy) {
-    backgroundWasBusy_ = true;
-    backgroundItems_.clear();
-    renderBackgroundBar({});
+    backgroundBusySessions_.insert(sessionId);
+    // Clear existing chips while this session is actively working.
+    while (layout->count() > 1) {
+      QLayoutItem *item = layout->takeAt(0);
+      if (QWidget *widget = item->widget()) widget->deleteLater();
+      delete item;
+    }
+    bar->hide();
     return;
   }
-  if (backgroundWasBusy_) {
-    backgroundWasBusy_ = false;
-    backgroundAlive_.clear();
-  }
+  if (backgroundBusySessions_.remove(sessionId)) backgroundAlive_.clear();
+
   QVector<BackgroundEntry> entries;
-  if (const Session *session = store_->find(activeSessionId_)) {
-    entries = backgroundEntriesOf(*session);
-  }
-  if (auto *panel = static_cast<TerminalPanel *>(terminal_)) {
-    if (panel->hasSession()) {
-      BackgroundEntry entry;
-      entry.key = QStringLiteral("terminal:main");
-      entry.kind = QStringLiteral("terminal");
-      entry.command = panel->sessionCwd();
-      entry.status = QStringLiteral("running");
-      entries.append(entry);
+  const Session *session = store_ ? store_->find(sessionId) : nullptr;
+  if (session) entries = backgroundEntriesOf(*session);
+
+  if (view == activeChatView()) {
+    if (auto *panel = static_cast<TerminalPanel *>(terminal_)) {
+      if (panel->hasSession()) {
+        BackgroundEntry entry;
+        entry.key = QStringLiteral("terminal:main");
+        entry.kind = QStringLiteral("terminal");
+        entry.command = panel->sessionCwd();
+        entry.status = QStringLiteral("running");
+        entries.append(entry);
+      }
     }
   }
-  // ACP terminals still running after the model reply ended (ZCode background
-  // bash parity): listed here so they stay visible and can be stopped.
-  if (agent_ && !activeSessionId_.isEmpty()) {
-    const Session *session = store_->find(activeSessionId_);
-    for (const BackgroundProcessInfo &info : agent_->backgroundProcesses(activeSessionId_)) {
+  if (agent_ && !sessionId.isEmpty()) {
+    for (const BackgroundProcessInfo &info : agent_->backgroundProcesses(sessionId)) {
       if (!info.running) continue;
       BackgroundEntry entry;
       entry.key = QStringLiteral("process:") + info.id;
@@ -9716,12 +8693,59 @@ void MainWindow::refreshBackgroundBar()
       visible.append(entry);
     }
   }
-  refreshBackgroundLiveness(entries);
-  backgroundItems_ = visible;
-  renderBackgroundBar(visible);
+  refreshBackgroundLiveness(entries, sessionId);
+  // renderBackgroundBarFor(view, visible) inlined below via helper lambda logic
+  // Remove old chips from this view's bar.
+  while (layout->count() > 1) {
+    QLayoutItem *item = layout->takeAt(0);
+    if (QWidget *widget = item->widget()) widget->deleteLater();
+    delete item;
+  }
+  for (const BackgroundEntry &entry : visible) {
+    const bool liveKnown = backgroundAlive_.value(entry.key, {false, 0}).first;
+    const bool killable = entry.kind == QStringLiteral("terminal")
+        || entry.kind == QStringLiteral("process") || entry.pid > 0 || liveKnown;
+    const QString label = entry.kind == QStringLiteral("terminal")
+        ? QStringLiteral("Terminal")
+        : entry.command;
+    const QString kindText = entry.kind == QStringLiteral("terminal")
+        ? QStringLiteral("running")
+        : entry.status;
+    const QString tip = entry.kind == QStringLiteral("terminal")
+        ? QStringLiteral("Stop terminal")
+        : QStringLiteral("Terminate this process");
+    auto *chip = new BgChip(label, kindText, killable, tip, bar);
+    chip->setToolTip(entry.command.isEmpty() ? label : entry.command);
+    const QString key = entry.key;
+    QPointer<ChatView> target(view);
+    chip->onOpen = [this, key, target] {
+      if (target) target->activate();
+      openBackground(key);
+    };
+    chip->onAction = [this, key, entry, killable, target] {
+      if (target) target->activate();
+      if (entry.kind == QStringLiteral("process")) {
+        if (agent_) agent_->stopBackgroundProcess(entry.processId);
+        dismissedBackground_.insert(key);
+        if (target) refreshBackgroundBarFor(target.data());
+      } else if (entry.kind == QStringLiteral("terminal")) {
+        stopBackgroundTerminal();
+      } else if (killable) {
+        stopBackgroundProcess(entry);
+      } else {
+        dismissedBackground_.insert(key);
+        if (target) refreshBackgroundBarFor(target.data());
+      }
+    };
+    layout->insertWidget(layout->count() - 1, chip);
+  }
+  const bool wasVisible = bar->isVisible();
+  bar->setVisible(!visible.isEmpty());
+  if (!visible.isEmpty() && !wasVisible) fadeIn(bar, 200);
 }
 
-void MainWindow::refreshBackgroundLiveness(const QVector<BackgroundEntry> &entries)
+void MainWindow::refreshBackgroundLiveness(const QVector<BackgroundEntry> &entries,
+                                            const QString &sessionId)
 {
   if (backgroundChecking_) return;
   struct Check {
@@ -9740,7 +8764,8 @@ void MainWindow::refreshBackgroundLiveness(const QVector<BackgroundEntry> &entri
     }
   }
   if (stale.isEmpty()) return;
-  const Session *session = store_->find(activeSessionId_);
+  const QString targetId = sessionId.isEmpty() ? activeSessionId_ : sessionId;
+  const Session *session = store_->find(targetId);
   const QString root = (session && !session->workspace.isEmpty())
       ? session->workspace
       : workspace_.root();
@@ -9754,7 +8779,7 @@ void MainWindow::refreshBackgroundLiveness(const QVector<BackgroundEntry> &entri
       backgroundAlive_[it.key()] = {it.value(), at};
     }
     watcher->deleteLater();
-    refreshBackgroundBar();
+    refreshAllBackgroundBars();
   });
   watcher->setFuture(QtConcurrent::run([root, stale] {
     QHash<QString, bool> alive;
@@ -9833,7 +8858,7 @@ void MainWindow::openBackground(const QString &key)
 void MainWindow::stopBackgroundTerminal()
 {
   if (auto *panel = static_cast<TerminalPanel *>(terminal_)) panel->stopProcess();
-  QTimer::singleShot(900, this, [this] { refreshBackgroundBar(); });
+  QTimer::singleShot(900, this, [this] { refreshAllBackgroundBars(); });
 }
 
 void MainWindow::stopBackgroundProcess(const BackgroundEntry &entry)
@@ -9858,7 +8883,7 @@ void MainWindow::stopBackgroundProcess(const BackgroundEntry &entry)
       }
     }
     dismissedBackground_.insert(key);
-    refreshBackgroundBar();
+    refreshAllBackgroundBars();
   });
   watcher->setFuture(QtConcurrent::run([root, entry] {
     return processtree::stopBackgroundCommand(entry.pid, entry.command, root);
@@ -9940,6 +8965,7 @@ void MainWindow::setupSystemTray()
   });
   menu->addSeparator();
   menu->addAction(QStringLiteral("Quit LazyCode"), this, [this] {
+    quitting_ = true;
     showNormal();
     raise();
     activateWindow();
@@ -10013,7 +9039,22 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
   saveWindowState();
   saveSettings();
-  if (!closeConfirmed_ && tray_) {
+  if (windows_) windows_->saveState();
+  // Closing the main window while pop-out chat windows are open must not
+  // terminate the app (or cancel turns running in those windows).
+  if (!quitting_ && windows_ && windows_->hasPopouts()) {
+    QMainWindow::closeEvent(event);
+    event->accept();
+    return;
+  }
+  if (quitting_) {
+    closeConfirmed_ = true;
+    QMainWindow::closeEvent(event);
+    QApplication::quit();
+    event->accept();
+    return;
+  }
+  if (!closeConfirmed_ && tray_ && !quitting_) {
     if (anySessionRunning()) {
       const int choice = confirmCloseWhileRunning();
       if (choice == 1) {

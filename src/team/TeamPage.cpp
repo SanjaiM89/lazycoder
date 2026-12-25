@@ -975,7 +975,6 @@ void TeamPage::refreshComposerForRole(const Role& role) {
     const TeamRoleEngine engine = resolveTeamRoleEngine(role, snapshot);
     composer_->setEngineState(engine.engine,
                               engine.engine == QStringLiteral("local")
-                                      || engine.engine == QStringLiteral("langchain")
                                   ? engine.model
                                   : QString(), {},
                               engine.engine == QStringLiteral("claude") ? engine.model : QString(),

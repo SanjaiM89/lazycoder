@@ -51,7 +51,7 @@ private slots:
              QStringLiteral("opencode/subq-savant-1.4-free"));
     QCOMPARE(engineFor(QStringLiteral("gemini-3-pro")).engine, QStringLiteral("antigravity"));
     QCOMPARE(engineFor(QStringLiteral("claude-sonnet-4-5")).engine, QStringLiteral("claude"));
-    QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).engine, QStringLiteral("langchain"));
+    QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).engine, QStringLiteral("local"));
     QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).model, QStringLiteral("my-endpoint-model"));
   }
 
@@ -652,6 +652,106 @@ print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input
              restarted.tickets().first().status == TicketStatus::Done;
     };
     QTRY_VERIFY_WITH_TIMEOUT(done(), 30000);
+  }
+
+  void bridgeToolsDeliverStructuredPlan()
+  {
+    QTemporaryDir dataDir;
+    QTemporaryDir storeDir;
+    QTemporaryDir workspace;
+    QVERIFY(dataDir.isValid() && storeDir.isValid() && workspace.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+
+    // The lead takes a few seconds and replies with plain prose only: the
+    // plan must come from the plan_tickets bridge tool call made meanwhile.
+    const QString fake = dataDir.path() + QStringLiteral("/fake-opencode-bridge");
+    {
+      QFile file(fake);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json, time, os
+args = ' '.join(sys.argv[1:])
+if 'Plan this project' in args:
+    # Signal readiness through a marker file used by the test? Not needed;
+    # just wait long enough for the in-process tool call.
+    time.sleep(4)
+    text = 'Plan submitted through the tool.'
+else:
+    text = 'ok'
+print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}))
+)EOF");
+    }
+    QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
+
+    ConversationStore store(storeDir.path());
+    store.load();
+    AppSettings live;
+    live.agentEngine = QStringLiteral("local");
+    live.acpHost = false;
+    live.sandbox = false;
+    live.opencodePath = fake;
+    live.permissionRead = true;
+    live.permissionWrite = true;
+    live.permissionCommands = true;
+
+    ModelCatalog catalog;
+    TeamRunner runner(&store, &live, &catalog, this);
+    const QVector<Role> roles = sampleRoles();
+    runner.syncRoles(roles);
+    const QString leadId = roles.at(0).id;
+
+    QString error;
+    QVERIFY2(runner.createProject(QStringLiteral("Bridge WS"), workspace.path(),
+                                  QStringLiteral("Build via bridge"), &error),
+             qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(runner.roleRunning(leadId), 5000);
+    const QString sessionId = runner.roleSessionId(leadId);
+    AgentLoop *loop = runner.loopFor(leadId);
+    QVERIFY(loop && !sessionId.isEmpty());
+
+    const auto callTool = [loop, &sessionId](const QString &name, const QJsonObject &args) {
+      bool called = false;
+      bool ok = false;
+      QString message;
+      loop->executeBridgeTool(sessionId, name, args,
+                              [&called, &ok, &message](const QString &text, bool success) {
+                                called = true;
+                                ok = success;
+                                message = text;
+                              });
+      Q_ASSERT(called);
+      return qMakePair(ok, message);
+    };
+
+    // Wrong tool for the planning phase.
+    const auto wrong = callTool(QStringLiteral("submit_result"),
+                                QJsonObject{{QStringLiteral("summary"), QStringLiteral("hi")}});
+    QVERIFY(!wrong.first);
+    QVERIFY(wrong.second.contains(QStringLiteral("cannot be used in this Team phase")));
+
+    // Invalid payload is rejected without being stored.
+    const auto invalid = callTool(QStringLiteral("plan_tickets"),
+                                  QJsonObject{{QStringLiteral("tickets"), QJsonArray()}});
+    QVERIFY(!invalid.first);
+    QVERIFY(invalid.second.contains(QStringLiteral("rejected")));
+
+    // Valid payload is accepted and used even though the reply has no JSON.
+    const auto accepted = callTool(
+        QStringLiteral("plan_tickets"),
+        QJsonObject{{QStringLiteral("tickets"),
+                     QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("T1")},
+                                            {QStringLiteral("title"), QStringLiteral("Bridge task")},
+                                            {QStringLiteral("goal"), QStringLiteral("Do the task")},
+                                            {QStringLiteral("files"), QJsonArray{}},
+                                            {QStringLiteral("dependencies"), QJsonArray{}},
+                                            {QStringLiteral("check"), QStringLiteral("none")},
+                                            {QStringLiteral("owner"), QStringLiteral("Junior A")}}}}});
+    QVERIFY2(accepted.first, qPrintable(accepted.second));
+
+    QTRY_VERIFY_WITH_TIMEOUT(runner.tickets().size() == 1, 20000);
+    QCOMPARE(runner.tickets().first().title, QStringLiteral("Bridge task"));
+    QVERIFY(runner.tickets().first().owner.startsWith(QStringLiteral("Junior A")));
   }
 };
 
