@@ -681,7 +681,7 @@ Session *ConversationStore::forkSession(const QString &sessionId)
   static const QStringList droppedExtra{
       QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
       QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
-      QStringLiteral("antigravityAcpSessionId"), QStringLiteral("langchainSessionId"),
+      QStringLiteral("antigravityAcpSessionId"),
       QStringLiteral("compactedArchive"), QStringLiteral("compactionArchiveStack")};
   for (const QString &field : droppedExtra) extra.remove(field);
   extra[QStringLiteral("forkedFrom")] = sessionId;

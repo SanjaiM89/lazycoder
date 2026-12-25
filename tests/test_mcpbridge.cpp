@@ -75,12 +75,24 @@ private slots:
     const QJsonObject listed = readLine();
     const QJsonArray tools = listed.value(QStringLiteral("result")).toObject().value(QStringLiteral("tools")).toArray();
     bool sawReadFile = false;
+    QHash<QString, QJsonObject> teamTools;
     for (const QJsonValue &value : tools) {
-      if (value.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("read_file")) {
-        sawReadFile = true;
+      const QJsonObject tool = value.toObject();
+      const QString name = tool.value(QStringLiteral("name")).toString();
+      if (name == QStringLiteral("read_file")) sawReadFile = true;
+      if (name == QStringLiteral("plan_tickets") || name == QStringLiteral("submit_result")
+          || name == QStringLiteral("submit_review")) {
+        teamTools.insert(name, tool.value(QStringLiteral("inputSchema")).toObject());
       }
     }
     QVERIFY(sawReadFile);
+    QCOMPARE(teamTools.size(), 3);
+    QVERIFY(teamTools.value(QStringLiteral("plan_tickets")).value(QStringLiteral("properties")).toObject()
+                .contains(QStringLiteral("tickets")));
+    QVERIFY(teamTools.value(QStringLiteral("submit_result")).value(QStringLiteral("properties")).toObject()
+                .contains(QStringLiteral("summary")));
+    QVERIFY(teamTools.value(QStringLiteral("submit_review")).value(QStringLiteral("properties")).toObject()
+                .contains(QStringLiteral("verdict")));
 
     send(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                      {QStringLiteral("id"), 3},

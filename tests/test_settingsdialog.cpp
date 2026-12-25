@@ -153,22 +153,12 @@ private slots:
     QCOMPARE(settings.uiScale, 80);
   }
 
-  void langchainEngineSurvivesSanitize()
+  void removedEngineMigratesToOpencode()
   {
     AppSettings settings;
-    settings.agentEngine = QStringLiteral("langchain");
-    settings.langchainProvider = QStringLiteral("openai-compatible");
-    settings.langchainModel = QStringLiteral("gpt-4o-mini");
-    settings.langchainTemperature = 5.0;
-    settings.langchainMaxTokens = 1;
-    settings.sanitize();
-    QCOMPARE(settings.agentEngine, QStringLiteral("langchain"));
-    QCOMPARE(settings.langchainTemperature, 2.0);
-    QCOMPARE(settings.langchainMaxTokens, 128);
-
     settings.agentEngine = QStringLiteral("not-an-engine");
     settings.sanitize();
-    QCOMPARE(settings.agentEngine, QStringLiteral("local"));
+    QCOMPARE(settings.agentEngine, QStringLiteral("opencode"));
   }
 
   void automaticUiScaleFitsTheScreen()
@@ -221,11 +211,11 @@ private slots:
 
   void defaultHouseModelOnlyForNeverChosen()
   {
-    // Never picked anything: default to the LangChain engine.
+    // Never picked anything: default to OpenCode with a free model.
     AppSettings fresh;
     fresh.applyDefaultHouseModel();
-    QCOMPARE(fresh.agentEngine, QStringLiteral("langchain"));
-    QCOMPARE(fresh.langchainProvider, QStringLiteral("openai-compatible"));
+    QCOMPARE(fresh.agentEngine, QStringLiteral("opencode"));
+    QCOMPARE(fresh.opencodeModel, QStringLiteral("opencode/deepseek-v4.1-flash-free"));
     QVERIFY(fresh.modelChosen);
 
     // Legacy settings with a previous selection are preserved as-is.
@@ -240,8 +230,7 @@ private slots:
     AppSettings endpoint;
     endpoint.model = QStringLiteral("my-endpoint-model");
     endpoint.applyDefaultHouseModel();
-    QCOMPARE(endpoint.agentEngine, QStringLiteral("langchain"));
-    QCOMPARE(endpoint.langchainModel, QStringLiteral("my-endpoint-model"));
+    QCOMPARE(endpoint.agentEngine, QStringLiteral("local"));
     QCOMPARE(endpoint.model, QStringLiteral("my-endpoint-model"));
 
     // An explicit house-model choice (SubQ) is never overridden.
@@ -390,6 +379,34 @@ private slots:
     const QPixmap shot3 = dialog.grab();
     QVERIFY(!shot3.isNull());
     shot3.save(QStringLiteral("/tmp/opencode/settings-permissions.png"));
+  }
+
+  void legacyLangChainSettingsMigrateToOpencode()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString fakeOpenCode = dir.filePath(QStringLiteral("opencode"));
+    QFile fake(fakeOpenCode);
+    QVERIFY(fake.open(QIODevice::WriteOnly));
+    fake.write("#!/bin/sh\nexit 0\n");
+    fake.close();
+    QFile::setPermissions(fakeOpenCode, QFileDevice::ExeOwner | QFileDevice::ReadOwner);
+    QJsonObject old{{QStringLiteral("agentEngine"), QStringLiteral("langchain")},
+                    {QStringLiteral("langchainProvider"), QStringLiteral("opencode")},
+                    {QStringLiteral("langchainModel"), QStringLiteral("opencode/legacy-model")},
+                    {QStringLiteral("langchainBaseUrl"), QStringLiteral("https://legacy.example/v1")},
+                    {QStringLiteral("opencodePath"), fakeOpenCode}};
+    const QString file = dir.filePath(QStringLiteral("settings.json"));
+    QFile out(file);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(QJsonDocument(old).toJson());
+    out.close();
+    AppSettings migrated = AppSettings::load(file);
+    QCOMPARE(migrated.agentEngine, QStringLiteral("opencode"));
+    QCOMPARE(migrated.opencodeModel, QStringLiteral("opencode/legacy-model"));
+    QCOMPARE(migrated.baseUrl, QStringLiteral("https://legacy.example/v1"));
+    QVERIFY(migrated.disabledSkills.contains(QStringLiteral("claude-api")));
+    QVERIFY(migrated.disabledSkills.contains(QStringLiteral("brand-guidelines")));
   }
 
   void modelPricingPersistsAndApplies()
@@ -643,7 +660,7 @@ private slots:
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     for (const char *tab : {"general", "appearance", "models", "permissions", "secrets", "mcp",
-                            "agents", "account", "about"}) {
+                            "agents", "account", "about", "skills"}) {
       dialog->setTab(QString::fromLatin1(tab));
       QCoreApplication::processEvents();
       const QPixmap shot = dialog->grab();
@@ -1061,6 +1078,99 @@ private slots:
     QVERIFY(!root.contains(QStringLiteral("mcpServers")));
   }
 
+
+  void skillsTabTogglesSearchAndViewsBody()
+  {
+    QTemporaryDir userData;
+    QTemporaryDir ws;
+    QVERIFY(userData.isValid() && ws.isValid());
+    qputenv("LAZYCODER_USER_DATA", userData.path().toUtf8());
+    const QString skillDir = ws.filePath(QStringLiteral(".lazycoder/skills/ui-demo-skill"));
+    QVERIFY(QDir().mkpath(skillDir));
+    QFile skillFile(skillDir + QStringLiteral("/SKILL.md"));
+    QVERIFY(skillFile.open(QIODevice::WriteOnly));
+    skillFile.write("---\nname: ui-demo-skill\ndescription: Demo skill for UI checks\n---\n"
+                    "# Demo\nUI_DEMO_BODY_MARKER\n");
+    skillFile.close();
+
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString(), nullptr, ws.path());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("skills"));
+    QCoreApplication::processEvents();
+
+    auto findRow = [&dialog]() -> QWidget * {
+      QWidget *host = dialog.findChild<QWidget *>(QStringLiteral("skillsList"));
+      if (!host) return nullptr;
+      for (QWidget *row : host->findChildren<QWidget *>(QStringLiteral("skillRow"))) {
+        if (row->property("skillName").toString() == QStringLiteral("ui-demo-skill")) return row;
+      }
+      return nullptr;
+    };
+
+    auto *search = dialog.findChild<QLineEdit *>(QStringLiteral("skillsSearch"));
+    QVERIFY(search);
+    search->setText(QStringLiteral("ui-demo-skill"));
+    QCoreApplication::processEvents();
+    auto saveState = [&dialog]() -> bool {
+      for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text().contains(QStringLiteral("Save changes"))) return button->isEnabled();
+      }
+      return false;
+    };
+    QVERIFY(!saveState()); // typing a search filter is not a settings change
+    QWidget *row = findRow();
+    QVERIFY(row);
+    QVERIFY(row->isVisible());
+    // The search box hides every other skill row.
+    QWidget *host = dialog.findChild<QWidget *>(QStringLiteral("skillsList"));
+    for (QWidget *other : host->findChildren<QWidget *>(QStringLiteral("skillRow"))) {
+      if (other != row) QVERIFY(!other->isVisible());
+    }
+
+    // Toggling off persists into disabledSkills and rebuilds the row unchecked.
+    auto *toggle = row->findChild<QCheckBox *>(QStringLiteral("skillToggle"));
+    QVERIFY(toggle);
+    QVERIFY(toggle->isChecked());
+    toggle->click();
+    QCoreApplication::processEvents();
+    row = findRow();
+    QVERIFY(row);
+    toggle = row->findChild<QCheckBox *>(QStringLiteral("skillToggle"));
+    QVERIFY(toggle);
+    QVERIFY(!toggle->isChecked());
+    QVERIFY(saveState()); // toggling a skill is an unsaved change
+    AppSettings applied;
+    dialog.applyTo(&applied);
+    QVERIFY(applied.disabledSkills.contains(QStringLiteral("ui-demo-skill")));
+
+    // Viewing SKILL.md opens a read-only modal with the full body.
+    auto *view = row->findChild<QPushButton *>(QStringLiteral("skillViewButton"));
+    QVERIFY(view);
+    QString seenBody;
+    QTimer::singleShot(100, [&seenBody] {
+      auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!modal) return;
+      auto *viewer = modal->findChild<QPlainTextEdit *>(QStringLiteral("skillViewer"));
+      if (viewer) seenBody = viewer->toPlainText();
+      modal->accept();
+    });
+    view->click();
+    QCoreApplication::processEvents();
+    QVERIFY2(seenBody.contains(QStringLiteral("UI_DEMO_BODY_MARKER")), qPrintable(seenBody));
+    QVERIFY(seenBody.contains(QStringLiteral("name: ui-demo-skill")));
+
+    // Clearing the search shows the row again; the reset button exists.
+    search->setText(QString());
+    QCoreApplication::processEvents();
+    row = findRow();
+    QVERIFY(row && row->isVisible());
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("skillsResetBundled")));
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("skillsAddFromFolder")));
+    qunsetenv("LAZYCODER_USER_DATA");
+  }
 
   void permissionPresetsDriveTheGates()
   {
