@@ -590,12 +590,12 @@ void ContextPanel::buildFileBody(Tab &tab)
   // instead of the code editor; text kinds that turn out to be binary on
   // sniffing fall back to the generic preview card too.
   FileKind kind = classifyFile(tab.path);
-  if (kind == FileKind::Text) {
+  if (isEditableTextKind(kind)) {
     QFile probe(tab.path);
     if (probe.open(QIODevice::ReadOnly) && probe.read(8192).contains('\0'))
       kind = FileKind::Binary;
   }
-  if (kind != FileKind::Text) {
+  if (!isEditableTextKind(kind)) {
     if (!tab.viewer)
       tab.viewer = makeFilePreview(tab.path, this);
     if (tab.viewer) {
@@ -1315,7 +1315,7 @@ void ContextPanel::showFile(const QString &path)
   // (Previously every file hit ensureEditor first, so PNG/SVG/PDF all
   // failed with "Could not open" before the preview routing could run.)
   FileKind kind = classifyFile(path);
-  if (kind == FileKind::Text) {
+  if (isEditableTextKind(kind)) {
     QFile probe(path);
     if (probe.open(QIODevice::ReadOnly) && probe.read(8192).contains('\0'))
       kind = FileKind::Binary;
