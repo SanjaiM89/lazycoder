@@ -1,4 +1,5 @@
 #include "ui/usagelimitbar.h"
+#include "ui/glass_surfaces.h"
 
 #include "core/theme.h"
 #include "core/usagelimit.h"
@@ -130,9 +131,16 @@ void UsageLimitBar::paintEvent(QPaintEvent *)
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
+  const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  if (backdrop::surface(this, painter, bounds, 10, backdrop::Level::Card)) {
+    painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
+    painter.setBrush(t.alpha(t.warning, t.dark ? 0.09 : 0.14));
+    painter.drawRoundedRect(bounds, 10, 10);
+    return;
+  }
   painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
   painter.setBrush(t.alpha(t.warning, t.dark ? 0.09 : 0.14));
-  painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  painter.drawRoundedRect(bounds, 10, 10);
 }
 
 } // namespace lazycoder

@@ -11,6 +11,8 @@
 #include <functional>
 
 #include "ui/filepreview.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
@@ -310,12 +312,13 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   tabBar_->setTabsClosable(true);
   tabBar_->setMovable(true);
   tabBar_->setFont(uiFont(11));
+  const bool glass = backdrop::active();
   QPalette tabPalette = tabBar_->palette();
-  tabPalette.setColor(QPalette::Window, theme().bgLayout);
-  tabPalette.setColor(QPalette::Base, theme().bgSubtle);
+  tabPalette.setColor(QPalette::Window, glass ? QColor(Qt::transparent) : theme().bgLayout);
+  tabPalette.setColor(QPalette::Base, glass ? QColor(Qt::transparent) : theme().bgSubtle);
   tabPalette.setColor(QPalette::WindowText, theme().textSecondary);
   tabPalette.setColor(QPalette::Text, theme().textSecondary);
-  tabPalette.setColor(QPalette::Button, theme().bgSubtle);
+  tabPalette.setColor(QPalette::Button, glass ? QColor(Qt::transparent) : theme().bgSubtle);
   tabPalette.setColor(QPalette::ButtonText, theme().textSecondary);
   tabBar_->setPalette(tabPalette);
   connect(tabBar_, &QTabBar::tabCloseRequested, this, &PreviewPanel::closeTab);
@@ -359,7 +362,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   url_->setFrame(false);
   url_->setClearButtonEnabled(true);
   QPalette urlPalette = url_->palette();
-  urlPalette.setColor(QPalette::Base, theme().bgSubtle);
+  urlPalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle);
   urlPalette.setColor(QPalette::Text, theme().textPrimary);
   urlPalette.setColor(QPalette::PlaceholderText, theme().textMuted);
   url_->setPalette(urlPalette);
@@ -385,7 +388,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   textView_->setLineWrapMode(QPlainTextEdit::NoWrap);
   textView_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
   QPalette textPalette = textView_->palette();
-  textPalette.setColor(QPalette::Base, theme().bgLayout);
+  textPalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgLayout);
   textPalette.setColor(QPalette::Text, theme().textSecondary);
   textView_->setPalette(textPalette);
   body_->addWidget(textView_);
@@ -398,7 +401,7 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   markdownView_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   markdownView_->document()->setDocumentMargin(16);
   QPalette markdownPalette = markdownView_->palette();
-  markdownPalette.setColor(QPalette::Base, theme().bgLayout);
+  markdownPalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgLayout);
   markdownPalette.setColor(QPalette::Text, theme().textPrimary);
   markdownView_->setPalette(markdownPalette);
   body_->addWidget(markdownView_);
@@ -410,6 +413,8 @@ PreviewPanel::PreviewPanel(QWidget *parent) : QWidget(parent)
   imageView_ = new QLabel(imageScroll);
   imageView_->setAlignment(Qt::AlignCenter);
   imageScroll->setWidget(imageView_);
+  imageView_->setAutoFillBackground(false);
+  if (backdrop::active()) imageScroll->viewport()->setAutoFillBackground(false);
   body_->addWidget(imageScroll);
   externalView_ = new QWidget(body_);
   auto *externalLayout = new QVBoxLayout(externalView_);
@@ -963,9 +968,11 @@ void PreviewPanel::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   const Theme &t = theme();
-  painter.fillRect(rect(), t.bgLayout);
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.drawLine(0, 0, 0, height());
+  if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel)) {
+    painter.fillRect(rect(), t.bgLayout);
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.drawLine(0, 0, 0, height());
+  }
 }
 
 } // namespace lazycoder

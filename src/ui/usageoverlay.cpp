@@ -1,9 +1,11 @@
 #include "ui/usageoverlay.h"
+#include "ui/glass_surfaces.h"
 
 #include "core/tokens.h"
 
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include "ui/glasscontextmenu.h"
 
 #include <QAction>
 #include <QDateTime>
@@ -358,9 +360,11 @@ void SurfacePanel::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
+  const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  if (backdrop::surface(this, painter, bounds, 10, backdrop::Level::Card)) return;
   painter.setPen(QPen(theme().borderTertiary, 1));
   painter.setBrush(theme().bgSubtle);
-  painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+  painter.drawRoundedRect(bounds, 10, 10);
 }
 
 // --------------------------------------------------------------- UsageOverlay
@@ -422,6 +426,9 @@ UsageOverlay::UsageOverlay(QWidget *parent) : QWidget(parent)
   bodyLayout_->setSpacing(16);
   bodyLayout_->addStretch(1);
   scroll_->setWidget(body_);
+  // QScrollArea::setWidget() re-enables autoFillBackground on the host; keep
+  // it transparent so the overlay's glass card shows through.
+  body_->setAutoFillBackground(false);
   outer->addWidget(scroll_, 1);
 
   loadingLabel_ = makeLabel(QStringLiteral("Loading usage…"), 13, theme().textSecondary, this);
@@ -468,6 +475,7 @@ void UsageOverlay::paintEvent(QPaintEvent *)
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
   painter.fillRect(rect(), QColor(0, 0, 0, t.dark ? 150 : 70));
+  if (backdrop::surface(this, painter, cardRect(), 12, backdrop::Level::Popup)) return;
   painter.setPen(QPen(t.border, 1));
   painter.setBrush(t.bgLayout);
   painter.drawRoundedRect(cardRect(), 12, 12);
@@ -475,27 +483,33 @@ void UsageOverlay::paintEvent(QPaintEvent *)
 
 void UsageOverlay::openFilterMenu()
 {
-  QMenu menu(this);
-  QAction *all = menu.addAction(QStringLiteral("All providers"));
-  all->setCheckable(true);
-  all->setChecked(filterId_ == QStringLiteral("all"));
-  menu.addSeparator();
-  QVector<QAction *> actions;
-  for (const ProviderInfo &info : providers()) {
-    QAction *action = menu.addAction(info.label);
-    action->setCheckable(true);
-    action->setChecked(filterId_ == info.kind);
-    actions.append(action);
+  QVector<GlassMenuItem> items;
+  GlassMenuItem allItem;
+  allItem.label = QStringLiteral("All providers");
+  allItem.shortcut = filterId_ == QStringLiteral("all") ? QStringLiteral("\u2713") : QString();
+  allItem.onSelect = [this] {
+    filterId_ = QStringLiteral("all");
+    filterButton_->setText(QStringLiteral("All providers"));
+    rebuild();
+  };
+  items << allItem << GlassMenuItem::separator();
+  const QVector<ProviderInfo> list = providers();
+  for (const ProviderInfo &info : list) {
+    GlassMenuItem item;
+    item.label = info.label;
+    item.shortcut = filterId_ == info.kind ? QStringLiteral("\u2713") : QString();
+    const QString kind = info.kind;
+    const QString label = info.label;
+    item.onSelect = [this, kind, label] {
+      filterId_ = kind;
+      filterButton_->setText(label);
+      rebuild();
+    };
+    items << item;
   }
-  QAction *chosen = menu.exec(filterButton_->mapToGlobal(QPoint(0, filterButton_->height() + 4)));
-  if (!chosen) return;
-  if (chosen == all) filterId_ = QStringLiteral("all");
-  for (int i = 0; i < actions.size(); ++i) {
-    if (chosen == actions[i]) filterId_ = providers()[i].kind;
-  }
-  filterButton_->setText(filterId_ == QStringLiteral("all") ? QStringLiteral("All providers")
-                                                    : providerInfo(filterId_).label);
-  rebuild();
+  showGlassMenu(this, items,
+                filterButton_->mapToGlobal(QPoint(0, filterButton_->height() + 4)),
+                QStringLiteral("Providers"));
 }
 
 void UsageOverlay::rebuild()
@@ -796,7 +810,7 @@ void UsageOverlay::rebuild()
       line->setFixedHeight(1);
       QPalette palette = line->palette();
       palette.setColor(QPalette::Window, theme().borderTertiary);
-      line->setAutoFillBackground(true);
+      line->setAutoFillBackground(!backdrop::active());
       line->setPalette(palette);
       tableLayout->addWidget(line);
     }

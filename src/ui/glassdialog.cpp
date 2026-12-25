@@ -4,6 +4,8 @@
 
 #include "core/hig.h"
 #include "glasspaint.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 
 #include <QApplication>
 #include <QBoxLayout>
@@ -151,7 +153,8 @@ protected:
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     const QRectF body(kShadowMargin, kShadowMargin, width() - 2 * kShadowMargin,
                       height() - 2 * kShadowMargin);
-    glass::paintGlass(p, body, kRadius, backdrop_, backdropPos_, dark_, 22);
+    if (!backdrop::surface(this, p, body, kRadius, backdrop::Level::Popup))
+      glass::paintGlass(p, body, kRadius, backdrop_, backdropPos_, dark_, 22);
 
     // Painted title/description (centered, wrapped), above the actions.
     const Theme &t = theme();

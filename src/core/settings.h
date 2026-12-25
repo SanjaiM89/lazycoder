@@ -28,6 +28,22 @@ public:
   QString timelineDetail = QStringLiteral("detailed");
   bool animations = true;
   QString language = QStringLiteral("en");
+  // Home background: managed filename under backgrounds/ (empty = built-in),
+  // overlay darkness percentage, and whether Welcome hides its heading and
+  // suggestion cards to focus on the prompt over the image.
+  QString backgroundImage;
+  int backgroundDim = 45;
+  int backgroundBlur = 60;
+  bool backgroundFocused = true;
+  // Whole-window custom appearance wallpaper: absolute path to a file copied
+  // into the app data folder (empty = normal charcoal themes).
+  QString customBackground;
+  // AI background generation: an explicit OpenAI-compatible Images API model
+  // (never falls back to the chat model), optional endpoint override (empty
+  // = the Model endpoint above), and the prompt drafted in Settings.
+  QString backgroundImageModel = QStringLiteral("gpt-image-1");
+  QString backgroundImageBaseUrl;
+  QString backgroundImagePrompt;
 
   // Model endpoint
   QString baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");

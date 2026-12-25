@@ -11,6 +11,7 @@
 #include "agent/instructions.h"
 #include "agent/skills.h"
 #include "agent/swarm.h"
+#include "core/backgroundstore.h"
 #include "core/diff.h"
 #include "core/logger.h"
 #include "core/tokens.h"
@@ -3390,6 +3391,18 @@ ToolContext AgentLoop::buildToolContext(const Session &session, const Turn &turn
   context.isDirectHuman = !turn.goalRound && turn.depth == 0;
   context.goalBlockedAfterRounds = settings_->goalBlockedAfterRounds;
   context.subagentDepth = turn.depth;
+  // Background generation always uses the explicit image model/endpoint from
+  // Settings (never the chat model as a fallback). The key follows the chat
+  // endpoint when it is the same provider, otherwise the stored primary key.
+  context.backgroundImageModel = settings_->backgroundImageModel.trimmed();
+  context.backgroundImageBaseUrl = settings_->backgroundImageBaseUrl.trimmed().isEmpty()
+      ? settings_->baseUrl.trimmed()
+      : settings_->backgroundImageBaseUrl.trimmed();
+  context.backgroundImageApiKey = turn.model.apiKey.trimmed();
+  if (context.backgroundImageApiKey.isEmpty()) {
+    context.backgroundImageApiKey = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
+  }
+  context.activeBackgroundPath = BackgroundStore::instance().activePath();
   for (auto it = settings_->namedSecrets.constBegin(); it != settings_->namedSecrets.constEnd(); ++it) {
     if (it.value().isString()) context.extraEnvironment.insert(it.key(), it.value().toString());
   }
@@ -3728,9 +3741,12 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         context.allowCommands = true;
         registry = ToolRegistry(context);
       }
-      const bool needsApproval = !kind.isEmpty() && !toggleOn
+      // One-shot kinds (background image generation) always ask: neither the
+      // permission toggles nor a session grant may bypass confirmation.
+      const bool alwaysAsk = permissionKindAlwaysRequiresApproval(kind);
+      const bool needsApproval = !kind.isEmpty() && (alwaysAsk || !toggleOn)
           && ruleDecision != QStringLiteral("allow") && !approvedOnce
-          && !grantedKinds.contains(kind);
+          && (alwaysAsk || !grantedKinds.contains(kind));
       if (needsApproval) {
         if (turn->parallelInFlight > 0) return; // drain first; re-prepare after
         const ToolCall &call = turn->message.toolCalls[index];
@@ -3738,6 +3754,7 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         if (detail.isEmpty()) detail = input.value(QStringLiteral("path")).toString();
         if (detail.isEmpty()) detail = input.value(QStringLiteral("filePath")).toString();
         if (detail.isEmpty()) detail = input.value(QStringLiteral("query")).toString();
+        if (detail.isEmpty()) detail = input.value(QStringLiteral("prompt")).toString();
         PendingApproval pending;
         pending.sessionId = turn->sessionId;
         pending.kind = kind;
@@ -3905,6 +3922,15 @@ void AgentLoop::applyToolData(const std::shared_ptr<Turn> &turn, const ToolResul
   applyGoalData(turn->sessionId, result.data, !turn->goalRound && turn->depth == 0);
   applyWakeupData(turn->sessionId, result.data, turn->model);
   applyTodoData(turn->sessionId, result.data);
+  if (result.data.contains(QStringLiteral("backgroundDraft"))) {
+    const QJsonObject draft = result.data.value(QStringLiteral("backgroundDraft")).toObject();
+    const QString stagedName = draft.value(QStringLiteral("stagedName")).toString();
+    if (BackgroundStore::validStagedName(stagedName)) {
+      emit backgroundDraftGenerated(stagedName,
+                                    draft.value(QStringLiteral("prompt")).toString(),
+                                    draft.value(QStringLiteral("usedReference")).toBool());
+    }
+  }
 }
 
 void AgentLoop::handleQuestionTool(const std::shared_ptr<Turn> &turn, int index)
@@ -3976,7 +4002,8 @@ void AgentLoop::answerApproval(const QString &toolCallId, ApprovalDecision decis
                        .arg(pending.kind));
     return;
   }
-  if (decision == ApprovalDecision::AllowSession) {
+  if (decision == ApprovalDecision::AllowSession
+      && !permissionKindAlwaysRequiresApproval(pending.kind)) {
     sessionApprovals_[pending.sessionId].insert(pending.kind);
   }
   pending.turn->approvedToolCallId = toolCallId;
