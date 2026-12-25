@@ -456,6 +456,7 @@ private:
   int agentPreviewCounter_ = 0;
   Updater *updater_ = nullptr;
   McpManager *mcp_ = nullptr;
+  class GlisseLoaderOverlay *themeLoader_ = nullptr;
 };
 
 } // namespace lazycoder

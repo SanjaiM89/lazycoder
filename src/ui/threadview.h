@@ -110,6 +110,7 @@ private:
   AssistantMessage *liveMessage(const QString &requestId);
   QString stripUserPrefixFrom(const QString &content) const;
   void clearMessages();
+  void clearSessionCache();
   void addUserMessage(const Message &message);
   void addAssistantMessage(const Message &message);
   void updateContentWidth();
@@ -119,6 +120,16 @@ private:
   QWidget *content_ = nullptr;
   class QVBoxLayout *layout_ = nullptr;
   QWidget *empty_ = nullptr;
+  class GlisseLoaderOverlay *loader_ = nullptr;
+  struct CachedSession {
+    QWidget *content = nullptr;
+    QVBoxLayout *layout = nullptr;
+    QWidget *empty = nullptr;
+    QString signature;
+  };
+  QHash<QString, CachedSession> sessionCache_;
+  QStringList sessionCacheOrder_;
+  QString activeCacheKey_;
   QHash<QString, AssistantMessage *> live_;
   QString lastSessionSignature_;
   bool stickToBottom_ = true;

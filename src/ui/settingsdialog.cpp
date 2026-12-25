@@ -990,25 +990,33 @@ class ThemePicker : public QWidget {
 public:
   explicit ThemePicker(const QString &current, QWidget *parent = nullptr) : QWidget(parent)
   {
-    struct Entry { QString id; QString name; QString hint; QString bg; QString accent; QString surface; };
+    struct Entry { QString id; QString name; QString hint; QColor bg; QColor accent; QColor surface; };
+    const QColor customAccent = backdrop::active() ? backdrop::accent() : QColor(QStringLiteral("#9a73f8"));
     const QVector<Entry> entries{
-        {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & violet"), QStringLiteral("#161616"), QStringLiteral("#ffffff"), QStringLiteral("#232323")},
-        {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("White & violet"), QStringLiteral("#f8f8f8"), QStringLiteral("#000000"), QStringLiteral("#f0f0f0")},
+        {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & violet"), QColor(QStringLiteral("#161616")), QColor(QStringLiteral("#ffffff")), QColor(QStringLiteral("#232323"))},
+        {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("White & violet"), QColor(QStringLiteral("#f8f8f8")), QColor(QStringLiteral("#000000")), QColor(QStringLiteral("#f0f0f0"))},
+        {QStringLiteral("custom"), QStringLiteral("Custom"), QStringLiteral("Wallpaper & dark glass"), QColor(QStringLiteral("#141214")), customAccent, QColor(QStringLiteral("#2a262c"))},
     };
-    chosen_ = Theme::migrateName(current);
+    chosen_ = current == QStringLiteral("custom") ? QStringLiteral("custom") : Theme::migrateName(current);
     auto *grid = new QGridLayout(this);
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(7);
     int index = 0;
     for (const Entry &entry : entries) {
-      auto *card = new ThemeCard(entry.id, entry.name, entry.hint, QColor(entry.bg),
-                                 QColor(entry.accent), QColor(entry.surface), this);
+      auto *card = new ThemeCard(entry.id, entry.name, entry.hint, entry.bg,
+                                 entry.accent, entry.surface, this);
       card->setChosen(entry.id == chosen_);
       connect(card, &QAbstractButton::clicked, this, [this, id = entry.id] { choose(id); });
-      grid->addWidget(card, index / 2, index % 2);
+      grid->addWidget(card, 0, index);
       cards_.append(card);
       ++index;
     }
+  }
+
+  void setChosenId(const QString &id)
+  {
+    chosen_ = id;
+    for (ThemeCard *card : cards_) card->setChosen(card->id() == chosen_);
   }
 
   QString current() const { return chosen_; }
@@ -1774,11 +1782,26 @@ QWidget *SettingsDialog::buildAppearancePage()
 
   QVBoxLayout *themeSection = addSection(layout, QStringLiteral("Theme"),
                                          QStringLiteral("Previewed immediately; saved with Save changes."));
-  themePicker_ = new ThemePicker(draft_.theme, page);
+  const bool hasCustom = !draft_.customBackground.isEmpty() || backdrop::active();
+  themePicker_ = new ThemePicker(hasCustom ? QStringLiteral("custom") : draft_.theme, page);
   themeChoice_ = draft_.theme;
-  themePicker_->setFixedWidth(420);
+  themePicker_->setFixedWidth(440);
   themePicker_->onChanged = [this](const QString &id) {
+    if (id == QStringLiteral("custom")) {
+      if (draft_.customBackground.isEmpty() && backgroundUpload_) {
+        backgroundUpload_->click();
+      }
+      return;
+    }
     themeChoice_ = id;
+    if (!draft_.customBackground.isEmpty() || backdrop::active()) {
+      discardBackgroundDraft();
+      backgroundChoice_.clear();
+      backgroundImageTouched_ = true;
+      draft_.customBackground.clear();
+      applyBackgroundPreview();
+      emit customBackgroundChanged(QString());
+    }
     ThemeManager::instance().applyCustom(id);
     updateDirtyState();
   };
@@ -2003,7 +2026,11 @@ QWidget *SettingsDialog::buildAppearancePage()
     const QString file = QFileDialog::getOpenFileName(
         this, QStringLiteral("Choose a background image"), QString(),
         QStringLiteral("Images (*.png *.jpg *.jpeg *.webp)"));
-    if (file.isEmpty()) return;
+    if (file.isEmpty()) {
+      if (themePicker_ && draft_.customBackground.isEmpty())
+        themePicker_->setChosenId(themeChoice_);
+      return;
+    }
     if (backgroundUpload_) backgroundUpload_->setEnabled(false);
     if (customBackgroundFile_) customBackgroundFile_->setText(QStringLiteral("Loading image…"));
     struct ImportResult {
@@ -2031,6 +2058,7 @@ QWidget *SettingsDialog::buildAppearancePage()
       self->draft_.customBackground = res.resolved;
       if (!res.decoded.isNull())
         backdrop::loadImage(res.decoded, res.resolved);
+      if (self->themePicker_) self->themePicker_->setChosenId(QStringLiteral("custom"));
       self->applyBackgroundPreview();
       emit self->customBackgroundChanged(res.resolved);
       self->setBackgroundStatus(QString(), false);
@@ -2058,6 +2086,7 @@ QWidget *SettingsDialog::buildAppearancePage()
     backgroundChoice_.clear();
     backgroundImageTouched_ = true;
     draft_.customBackground.clear();
+    if (themePicker_) themePicker_->setChosenId(themeChoice_);
     applyBackgroundPreview();
     emit customBackgroundChanged(QString());
     setBackgroundStatus(QString(), false);
