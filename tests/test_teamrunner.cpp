@@ -58,34 +58,37 @@ private slots:
   void parsesPlanAndMatchesTickets()
   {
     const QVector<Role> roles = sampleRoles();
-    const QString reply =
-        QStringLiteral("Here is the plan:\n"
-                       "TICKET: Create user model | OWNER: Junior A | CHECK: pytest -q\n"
-                       "TICKET: Add login endpoint | OWNER: Junior B\n"
-                       "TICKET: Mystery task | OWNER: Nobody\n");
-    const QVector<Ticket> tickets = parsePlanTickets(reply, roles);
-    QCOMPARE(tickets.size(), 3);
+    QString err;
+    const QString reply = QStringLiteral(
+        "Here is the plan:\n```json\n"
+        "{\"tool\":\"plan_tickets\",\"tickets\":["
+        "{\"id\":\"T1\",\"title\":\"Create user model\",\"goal\":\"Model users\",\"files\":[\"src/user.cpp\"],\"dependencies\":[],\"check\":\"pytest -q\",\"owner\":\"Junior A\"},"
+        "{\"id\":\"T2\",\"title\":\"Add login endpoint\",\"goal\":\"Login\",\"files\":[\"src/login.cpp\"],\"dependencies\":[\"T1\"],\"check\":\"none\",\"owner\":\"Junior B\"},"
+        "{\"id\":\"T3\",\"title\":\"Docs\",\"goal\":\"Docs\",\"files\":[],\"dependencies\":[],\"check\":\"none\",\"owner\":\"%1\"}]}\n```")
+        .arg(roles.at(2).id);
+    const QVector<Ticket> tickets = parsePlanTickets(reply, roles, &err);
+    QVERIFY2(tickets.size() == 3, qPrintable(err));
     QCOMPARE(tickets.at(0).title, QStringLiteral("Create user model"));
     QCOMPARE(tickets.at(0).check, QStringLiteral("pytest -q"));
     QCOMPARE(tickets.at(0).roleId, roles.at(2).id); // Junior A
+    QCOMPARE(tickets.at(0).files, QStringList{QStringLiteral("src/user.cpp")});
+    QCOMPARE(tickets.at(1).dependencies, QStringList{QStringLiteral("T1")});
     QCOMPARE(tickets.at(1).roleId, roles.at(3).id); // Junior B
-    QCOMPARE(tickets.at(2).roleId, roles.at(2).id); // unknown owner -> first junior
 
-    // Run-on reply (no newlines between tickets, as small models produce):
-    // still splits into one ticket per TICKET: marker.
-    const QVector<Ticket> runOn = parsePlanTickets(
-        QStringLiteral("TICKET: First thing | OWNER: Junior A | CHECK: none TICKET: Second thing | "
-                       "OWNER: Junior B | CHECK: make test"),
-        roles);
-    QCOMPARE(runOn.size(), 2);
-    QCOMPARE(runOn.at(0).title, QStringLiteral("First thing"));
-    QCOMPARE(runOn.at(1).title, QStringLiteral("Second thing"));
-    QCOMPARE(runOn.at(1).check, QStringLiteral("make test"));
-    QCOMPARE(runOn.at(1).roleId, roles.at(3).id);
+    // Missing fenced JSON / unknown owner / broken dependency produce errors.
+    QVERIFY(parsePlanTickets(QStringLiteral("TICKET: plain | OWNER: Junior A"), roles, &err).isEmpty());
+    QVERIFY(err.contains(QStringLiteral("JSON")));
+    QVERIFY(parsePlanTickets(QStringLiteral("```json\n{\"tool\":\"plan_tickets\",\"tickets\":[{\"title\":\"X\",\"owner\":\"Nobody\"}]}\n```"), roles, &err).isEmpty());
+    QVERIFY(err.contains(QStringLiteral("unknown owner")));
+    QVERIFY(parsePlanTickets(QStringLiteral("```json\n{\"tool\":\"plan_tickets\",\"tickets\":[{\"id\":\"T1\",\"title\":\"X\",\"owner\":\"Junior A\",\"dependencies\":[\"T9\"]}]}\n```"), roles, &err).isEmpty());
+    QVERIFY(err.contains(QStringLiteral("unknown ticket")));
 
-    QVERIFY(teamSeniorApproves(QStringLiteral("APPROVE — looks good")));
-    QVERIFY(!teamSeniorApproves(QStringLiteral("REQUEST CHANGES: fix the session expiry")));
-    QVERIFY(!teamSeniorApproves(QString()));
+    // Strict structured senior verdicts; any missing/malformed field is non-approval.
+    QVERIFY(teamSeniorApproves(QStringLiteral("```json\n{\"tool\":\"submit_review\",\"verdict\":\"approve\",\"reasons\":\"looks good\",\"evidence\":[\"check true passed\"]}\n```")));
+    QVERIFY(!teamSeniorApproves(QStringLiteral("APPROVE — looks good")));
+    QVERIFY(!teamSeniorApproves(QStringLiteral("```json\n{\"verdict\":\"approve\"}\n```")));
+    QVERIFY(!teamSeniorApproves(QStringLiteral("```json\n{\"tool\":\"submit_review\",\"verdict\":\"changes\",\"reasons\":\"fix expiry\",\"evidence\":[\"diff line 4\"]}\n```")));
+    QVERIFY(!teamSeniorApproves(QStringLiteral("```json\n{\"tool\":\"submit_review\",\"verdict\":\"maybe\",\"reasons\":\"x\",\"evidence\":[\"y\"]}\n```")));
 
     const int login = teamTicketMatchScore(
         QStringLiteral("please change the login endpoint session expiry"), tickets.at(1));
@@ -107,9 +110,17 @@ private slots:
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      file.write(R"EOF(#!/bin/sh
-printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Create user model | OWNER: Junior A | CHECK: none\nTICKET: Add login endpoint | OWNER: Junior B | CHECK: none\nImplemented the ticket.\nAPPROVE"}}'
-printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":10,"output":5},"cost":0.01}}'
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json
+args = ' '.join(sys.argv[1:])
+if 'Review ticket' in args:
+    text = '```json\n{"tool":"submit_review","verdict":"approve","reasons":"check passes and evidence verified","evidence":["true check passed"]}\n```'
+elif 'Ticket T' in args:
+    text = '```json\n{"tool":"submit_result","status":"no_change_needed","summary":"Verified current state satisfies the ticket and check","files":[],"evidence":"check command true passes"}\n```'
+else:
+    text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"Create user model","goal":"Create user model","files":["src/user.cpp"],"dependencies":[],"check":"true","owner":"Junior A"},{"id":"T2","title":"Add login endpoint","goal":"Add login endpoint","files":["src/login.cpp"],"dependencies":[],"check":"true","owner":"Junior B"}]}\n```'
+print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":10,"output":5},"cost":0.01}}))
 )EOF");
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
@@ -195,11 +206,11 @@ printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      file.write(R"EOF(#!/bin/sh
-printf '%s
-' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: First task | OWNER: Junior A | CHECK: none"}}'
-printf '%s
-' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json
+text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"First task","goal":"First","files":[],"dependencies":[],"check":"none","owner":"Junior A"}]}\n```'
+print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}))
 )EOF");
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
@@ -274,27 +285,23 @@ printf '%s
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      file.write(R"EOF(#!/bin/sh
-case "$*" in
-  *"Review ticket"*)
-    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"APPROVE"}}'
-    ;;
-  *"Alpha task"*)
-    sleep 2
-    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"Alpha work done"}}'
-    ;;
-  *"Beta task"*)
-    sleep 5
-    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"Beta work done"}}'
-    ;;
-  *"Build alpha"*)
-    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Alpha task | OWNER: Junior A | CHECK: none"}}'
-    ;;
-  *"Build beta"*)
-    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Beta task | OWNER: Junior A | CHECK: none"}}'
-    ;;
-esac
-printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json, time
+args = ' '.join(sys.argv[1:])
+if 'Review ticket' in args:
+    text = '```json\n{"tool":"submit_review","verdict":"approve","reasons":"check passed","evidence":["true check passed"]}\n```'
+elif 'Alpha task' in args:
+    time.sleep(2)
+    text = '```json\n{"tool":"submit_result","status":"no_change_needed","summary":"Alpha work verified with passing check","files":[],"evidence":"check true passes"}\n```'
+elif 'Beta task' in args:
+    time.sleep(5)
+    text = '```json\n{"tool":"submit_result","status":"no_change_needed","summary":"Beta work verified with passing check","files":[],"evidence":"check true passes"}\n```'
+elif 'Build alpha' in args:
+    text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"Alpha task","goal":"Alpha work","files":[],"dependencies":[],"check":"true","owner":"Junior A"}]}\n```'
+else:
+    text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"Beta task","goal":"Beta work","files":[],"dependencies":[],"check":"true","owner":"Junior A"}]}\n```'
+print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}))
 )EOF");
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
@@ -385,17 +392,16 @@ printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      file.write(R"EOF(#!/bin/sh
-case "$*" in
-  *"Plan this project"*)
-    printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Fragile task | OWNER: Junior A | CHECK: none"}}'
-    printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
-    ;;
-  *)
-    echo "simulated failure" >&2
-    exit 1
-    ;;
-esac
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json
+args = ' '.join(sys.argv[1:])
+if 'Plan this project' in args:
+    text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"Fragile task","goal":"Fragile","files":[],"dependencies":[],"check":"true","owner":"Junior A"}]}\n```'
+    print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+    print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}))
+else:
+    print("simulated failure", file=sys.stderr)
+    sys.exit(1)
 )EOF");
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
@@ -429,9 +435,9 @@ esac
           && runner.tickets().first().status == TicketStatus::Failed;
     };
     QTRY_VERIFY_WITH_TIMEOUT(isFailed(), 15000);
-    QCOMPARE(runner.tickets().first().attempts, 2);
+    QCOMPARE(runner.tickets().first().attempts, 3);
     QVERIFY(runner.tickets().first().blockedReason.startsWith(
-        QStringLiteral("Failed after 2 attempts")));
+        QStringLiteral("Failed after 3 attempts")));
     QVERIFY(runner.activityFeed().join(QLatin1Char('\n')).contains(QStringLiteral("failed")));
     QCOMPARE(runner.roleState(juniorAId), QStringLiteral("blocked"));
 
@@ -462,10 +468,12 @@ esac
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      file.write(R"EOF(#!/bin/sh
-sleep 2
-printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Only task | OWNER: Junior A | CHECK: none\nDone."}}'
-printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json, time
+time.sleep(0.15)
+text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"Only task","goal":"Only task","files":[],"dependencies":[],"check":"none","owner":"Junior A"}]}\n```'
+print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}))
 )EOF");
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
@@ -520,17 +528,20 @@ printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      const QString script = QStringLiteral(
-                                 "#!/bin/sh\n"
-                                 "c=0; [ -f %1 ] && c=$(cat %1)\n"
-                                 "c=$((c+1)); echo $c > %1\n"
-                                 "if [ \"$c\" = \"1\" ]; then sleep 10; exit 0; fi\n"
-                                 "printf '%%s\\n' '{\"type\":\"text\",\"sessionID\":\"s1\",\"part\":"
-                                 "{\"type\":\"text\",\"id\":\"p1\",\"text\":\"TICKET: Only task | OWNER: "
-                                 "Junior A | CHECK: none\\nDone.\\nAPPROVE\"}}'\n"
-                                 "printf '%%s\\n' '{\"type\":\"step_finish\",\"sessionID\":\"s1\",\"part\":"
-                                 "{\"tokens\":{\"input\":1,\"output\":1},\"cost\":0}}'\n")
-                                 .arg(counter);
+      const QString script = QStringLiteral(R"PY(#!/usr/bin/env python3
+import sys, json, time, os
+path = %1
+c = int(open(path).read()) if os.path.exists(path) else 0
+c += 1
+open(path, 'w').write(str(c))
+if c == 1:
+    time.sleep(10)
+    sys.exit(0)
+payload = {"tool": "plan_tickets", "tickets": [{"id": "T1", "title": "Only task", "goal": "Only task", "files": [], "dependencies": [], "check": "none", "owner": "Junior A"}]}
+text = chr(96) * 3 + "json\n" + json.dumps(payload) + "\n" + chr(96) * 3
+print(json.dumps({"type": "text", "sessionID": "s1", "part": {"type": "text", "id": "p1", "text": text}}))
+print(json.dumps({"type": "step_finish", "sessionID": "s1", "part": {"tokens": {"input": 1, "output": 1}, "cost": 0}}))
+)PY").arg(QStringLiteral("'") + counter + QStringLiteral("'"));
       file.write(script.toUtf8());
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));
@@ -579,9 +590,17 @@ printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":
     {
       QFile file(fake);
       QVERIFY(file.open(QIODevice::WriteOnly));
-      file.write(R"EOF(#!/bin/sh
-printf '%s\n' '{"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":"TICKET: Only task | OWNER: Junior A | CHECK: none\nDone.\nAPPROVE"}}'
-printf '%s\n' '{"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}'
+      file.write(R"EOF(#!/usr/bin/env python3
+import sys, json
+args = ' '.join(sys.argv[1:])
+if 'Review ticket' in args:
+    text = '```json\n{"tool":"submit_review","verdict":"approve","reasons":"check passed","evidence":["true check passed"]}\n```'
+elif 'Ticket T' in args:
+    text = '```json\n{"tool":"submit_result","status":"no_change_needed","summary":"Verified ticket with passing check","files":[],"evidence":"check true passes"}\n```'
+else:
+    text = '```json\n{"tool":"plan_tickets","tickets":[{"id":"T1","title":"Only task","goal":"Only task","files":[],"dependencies":[],"check":"true","owner":"Junior A"}]}\n```'
+print(json.dumps({"type":"text","sessionID":"s1","part":{"type":"text","id":"p1","text":text}}))
+print(json.dumps({"type":"step_finish","sessionID":"s1","part":{"tokens":{"input":1,"output":1},"cost":0}}))
 )EOF");
     }
     QVERIFY(QFile::setPermissions(fake, QFileDevice::ExeOwner | QFileDevice::ReadOwner));

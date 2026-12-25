@@ -80,7 +80,7 @@ function prettyJson(text) {
   try { return JSON.stringify(JSON.parse(text), null, 2) } catch { return text }
 }
 
-export default function ArtifactPane({ artifact, onClose, onPersist }) {
+export default function ArtifactPane({ artifact, onClose, onPersist, onOpenImage }) {
   const isFile = !!artifact.fileId
   const [versions, setVersions] = useState(() => (artifact.doc ? [clone(artifact.doc)] : []))
   const [tab, setTab] = useState('preview')
@@ -467,7 +467,14 @@ export default function ArtifactPane({ artifact, onClose, onPersist }) {
         : <p className="muted">Loading PDF…</p>
     }
     if (kind === 'image') {
-      return mediaUrl ? <img className="artifact-media" src={mediaUrl} alt={fileName} /> : <p className="muted">Loading image…</p>
+      return mediaUrl ? (
+        <button type="button" className="artifact-image-open"
+          title="Open full-screen preview"
+          onClick={() => onOpenImage?.({ name: fileName, src: mediaUrl })}>
+          <img className="artifact-media" src={mediaUrl} alt={fileName} />
+          <span className="artifact-image-hint">Click to preview</span>
+        </button>
+      ) : <p className="muted">Loading image…</p>
     }
     if (kind === 'video') {
       return mediaUrl ? <video className="artifact-media" controls src={mediaUrl} /> : <p className="muted">Loading video…</p>
@@ -530,7 +537,15 @@ export default function ArtifactPane({ artifact, onClose, onPersist }) {
       )
     }
     if (kind === 'image' && (doc.dataUrl || doc.url || doc.src)) {
-      return <img className="artifact-media" src={doc.dataUrl || doc.url || doc.src} alt={doc.title || 'image'} />
+      const imageSrc = doc.dataUrl || doc.url || doc.src
+      return (
+        <button type="button" className="artifact-image-open"
+          title="Open full-screen preview"
+          onClick={() => onOpenImage?.({ name: doc.title || 'Image', src: imageSrc })}>
+          <img className="artifact-media" src={imageSrc} alt={doc.title || 'image'} />
+          <span className="artifact-image-hint">Click to preview</span>
+        </button>
+      )
     }
     if (kind === 'video' && (doc.url || doc.src)) {
       return <video className="artifact-media" controls src={doc.url || doc.src} />
