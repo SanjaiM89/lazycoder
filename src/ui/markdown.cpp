@@ -215,7 +215,9 @@ void MarkdownRenderer::render(QTextDocument *document, const QString &markdown)
     head.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
     head.setRightMargin(14);
     head.setBackground(theme_.codeBg);
-    const qreal contentWidth = document->textWidth() > 40 ? qMax<qreal>(140, document->textWidth() - 34) : 600;
+    const qreal contentWidth = document->textWidth() > 40
+        ? qMax<qreal>(140, document->textWidth() - 34 - (document->documentMargin() * 2))
+        : 600;
     QList<QTextOption::Tab> tabs;
     tabs.append(QTextOption::Tab(contentWidth, QTextOption::RightTab, QChar(QLatin1Char(' '))));
     head.setTabPositions(tabs);
