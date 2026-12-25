@@ -2960,6 +2960,15 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
       if (sessionId == activeSessionId_) toast(QStringLiteral("Compacting context…"));
     }
   });
+  connect(agent_, &AgentLoop::compactionFailed, this,
+          [this](const QString &sessionId, bool automatic, const QString &error, int removed) {
+            Q_UNUSED(removed);
+            if (sessionId != activeSessionId_ && sessionId != sideSessionId_) return;
+            updateComposerState();
+            if (!automatic) {
+              toast(QStringLiteral("Compaction failed: %1").arg(error), true);
+            }
+          });
   connect(agent_, &AgentLoop::compactionFinished, this,
           [this](const QString &sessionId, bool automatic, int removed, bool summarized) {
     if (sessionId == activeSessionId_) refreshTask();
@@ -3829,6 +3838,19 @@ void MainWindow::buildTaskView()
   // composer bars aligned with it (the width is not persisted here).
   connect(thread_, &ThreadView::columnWidthChanged, this, [this](int) { applyConversationWidths(); });
   connect(thread_, &ThreadView::retryRequested, this, &MainWindow::retryActive);
+  connect(thread_, &ThreadView::uncompactRequested, this, [this] {
+    if (activeSessionId_.isEmpty()) return;
+    if (agent_->isRunning(activeSessionId_)) {
+      toast(QStringLiteral("Stop the running response before restoring this task."), true);
+      return;
+    }
+    const int restored = agent_->restoreLastCompaction(activeSessionId_);
+    toast(restored > 0 ? QStringLiteral("Compaction undone - %1 earlier messages restored").arg(restored)
+                       : QStringLiteral("Nothing to restore: no compaction archive for this task"),
+          restored == 0);
+    refreshTask();
+    refreshSidebar();
+  });
   connect(thread_, &ThreadView::copyRequested, this, [this](const QString &text) {
     QApplication::clipboard()->setText(text);
     toast(QStringLiteral("Copied to clipboard"));
@@ -3878,6 +3900,19 @@ void MainWindow::buildTaskView()
   sideThread_->setWidthHandlesEnabled(false);
   connect(sideThread_, &ThreadView::copyRequested, this,
           [this](const QString &text) { QApplication::clipboard()->setText(text); toast(QStringLiteral("Copied to clipboard")); });
+  connect(sideThread_, &ThreadView::uncompactRequested, this, [this] {
+    if (sideSessionId_.isEmpty()) return;
+    if (agent_->isRunning(sideSessionId_)) {
+      toast(QStringLiteral("Stop the running response before restoring this task."), true);
+      return;
+    }
+    const int restored = agent_->restoreLastCompaction(sideSessionId_);
+    toast(restored > 0 ? QStringLiteral("Compaction undone - %1 earlier messages restored").arg(restored)
+                       : QStringLiteral("Nothing to restore: no compaction archive for this task"),
+          restored == 0);
+    refreshBtwPane();
+    refreshSidebar();
+  });
   connect(sideThread_, &ThreadView::retryRequested, this, [this] {
     if (sideSessionId_.isEmpty() || agent_->isRunning(sideSessionId_)) return;
     startTurn(sideSessionId_, QString(), QStringLiteral("ask"), QJsonArray(), true);

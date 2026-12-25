@@ -7,9 +7,14 @@ import ArtifactPane from '../components/ArtifactPane'
 import SettingsPage from '../components/SettingsPage'
 import AuthModal from '../components/AuthModal'
 import Markdown from '../components/Markdown'
+import ImageViewer from '../components/ImageViewer'
+import {
+  ThinkingActivity, WorkingLine, applyReasoningDelta, applyToolEvent,
+  reasoningHeading, snapshotTimeline, timelineFromMessage,
+} from '../components/Activity'
 import {
   apiFetch, authHeaders, loadEndpoints, loadPrefs, savePrefs, getStoredUser, setToken,
-  downloadDocument, downloadText, extractArtifacts, stripArtifacts, greetingForHour, fileToBase64,
+  downloadDocument, downloadText, extractArtifacts, stripArtifacts, greetingForHour, fileToBase64, fileUrl,
 } from '../lib/api'
 
 const HOUSE_MODELS = [
@@ -72,9 +77,8 @@ export default function Page() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [artifact, setArtifact] = useState(null)
+  const [viewerImage, setViewerImage] = useState(null)
   const [backendDown, setBackendDown] = useState(false)
-  const [openThinking, setOpenThinking] = useState({})
-  const [openTools, setOpenTools] = useState({})
   const [contextInfo, setContextInfo] = useState(null)
   const scrollRef = useRef(null)
   const inputRef = useRef(null)
@@ -172,8 +176,7 @@ export default function Page() {
     setMessages([])
     setAttachments([])
     setArtifact(null)
-    setOpenTools({})
-    setOpenThinking({})
+    setViewerImage(null)
     setContextInfo(null)
     setInput('')
     setBusy(false)
@@ -200,6 +203,10 @@ export default function Page() {
       const full = await apiFetch(`/api/sessions/${session.id}`)
       const loaded = (full.messages || []).map((message) => ({
         role: message.role, content: message.content, model: message.model,
+        attachments: message.attachments || [],
+        reasoning: message.reasoning || '',
+        timeline: message.timeline || [],
+        activities: message.activities || [],
       }))
       setMessages(loaded)
       cacheSession({ ...session, ...full }, loaded)
@@ -253,6 +260,7 @@ export default function Page() {
         const isImage = (result.kind || '').startsWith('image') || (file.type || '').startsWith('image/')
         const attachment = {
           ...base, id: result.id, kind: result.kind || 'txt', text: result.text || '',
+          url: result.id ? fileUrl(result.id) : '',
           previewUrl: isImage ? `data:${file.type || 'image/png'};base64,${dataBase64}` : '',
         }
         added.push(attachment)
@@ -418,10 +426,20 @@ export default function Page() {
     const baseHistory = options.baseHistory || messages
     const id = activeId || crypto.randomUUID()
     if (!activeId) setActiveId(id)
-    const history = [...baseHistory, { role: 'user', content: trimmed }]
+    const sourceAttachments = options.attachments !== undefined ? options.attachments : attachments
+    const sentAttachments = sourceAttachments.map((file) => ({ ...file }))
+    const history = [...baseHistory, {
+      role: 'user', content: trimmed,
+      ...(sentAttachments.length ? { attachments: sentAttachments } : {}),
+    }]
     const project = projects.find((entry) => entry.id === projectFilter)
-    setMessages([...history, { role: 'assistant', content: '', reasoning: '', activities: [] }])
+    const runStartedAt = Date.now()
+    setMessages([...history, {
+      role: 'assistant', content: '', reasoning: '', timeline: [], activities: [],
+      startedAt: runStartedAt,
+    }])
     setInput('')
+    if (options.attachments === undefined) setAttachments([])
     setBusy(true)
 
     const headers = authHeaders({
@@ -432,11 +450,22 @@ export default function Page() {
     abortRef.current = controller
     let assistantText = ''
     let reasoningText = ''
-    let activities = []
+    let timeline = []
     let fileArtifact = null
-    const render = () => setMessages([...history, {
-      role: 'assistant', content: assistantText, reasoning: reasoningText, activities: [...activities],
-    }])
+    const timelineSnapshot = () => snapshotTimeline(timeline)
+    const activitiesOf = (items) => items
+      .filter((item) => item.type === 'tool')
+      .map(({ id: toolId, name, status, input, output }) => ({
+        id: toolId, name, status, input, output,
+      }))
+    const render = (patch = {}) => {
+      const snapshot = timelineSnapshot()
+      setMessages([...history, {
+        role: 'assistant', content: assistantText, reasoning: reasoningText,
+        timeline: snapshot, activities: activitiesOf(snapshot), startedAt: runStartedAt,
+        ...patch,
+      }])
+    }
     try {
       const response = await fetch('/api/chat', {
         method: 'POST', headers, signal: controller.signal,
@@ -449,7 +478,7 @@ export default function Page() {
           projectInstruction: project?.description || '',
           skillNames: options.skillNames || selectedSkills,
           skills: [],
-          files: attachments.map((file) => ({
+          files: sentAttachments.map((file) => ({
             id: file.id || '', name: file.name, text: file.text || '',
             kind: file.kind || '', mime: file.mime || '',
           })),
@@ -485,15 +514,7 @@ export default function Page() {
             continue
           }
           if (toolEvent === 'tool') {
-            const entry = {
-              id: event.id || '', name: event.name || 'tool', status: event.status || 'running',
-              input: event.input || '', output: event.output || '',
-            }
-            const existing = entry.id
-              ? activities.findIndex((item) => item.id === entry.id)
-              : activities.findIndex((item) => item.name === entry.name && item.status === 'running')
-            if (existing >= 0) activities[existing] = { ...activities[existing], ...entry }
-            else activities.push(entry)
+            applyToolEvent(timeline, event)
             render()
             continue
           }
@@ -512,12 +533,25 @@ export default function Page() {
           }
           const delta = event.choices?.[0]?.delta || {}
           const reasoningDelta = delta.reasoning_content || delta.reasoning || ''
-          if (reasoningDelta) { reasoningText += reasoningDelta; render() }
+          if (reasoningDelta) {
+            reasoningText += reasoningDelta
+            applyReasoningDelta(timeline, reasoningDelta)
+            render()
+          }
           if (delta.content) { assistantText += delta.content; render() }
         }
       }
-      render()
-      const finalMessages = [...history, { role: 'assistant', content: assistantText, reasoning: reasoningText, activities }]
+      const endedAt = Date.now()
+      const finalTimeline = timelineSnapshot().map((item) =>
+        item.type === 'reasoning'
+          ? { ...item, durationMs: item.durationMs || Math.max(0, endedAt - (item.startedAt || runStartedAt)) }
+          : item)
+      const finalActivities = activitiesOf(finalTimeline)
+      render({ timeline: finalTimeline, activities: finalActivities })
+      const finalMessages = [...history, {
+        role: 'assistant', content: assistantText, reasoning: reasoningText,
+        timeline: finalTimeline, activities: finalActivities, startedAt: runStartedAt,
+      }]
       const found = extractArtifacts(assistantText)
       if (fileArtifact) {
         setArtifact(fileArtifact)
@@ -527,17 +561,26 @@ export default function Page() {
         persistArtifact(last.doc, id)
       }
       cacheSession(
-        { id, title: trimmed.slice(0, 80), project_id: projectFilter, updated_at: new Date().toISOString() },
-        finalMessages.map((message) => ({ role: message.role, content: message.content })),
+        {
+          id,
+          title: trimmed.slice(0, 80) || sentAttachments[0]?.name?.slice(0, 80) || 'Chat',
+          project_id: projectFilter, updated_at: new Date().toISOString(),
+        },
+        finalMessages.map((message) => ({
+          role: message.role, content: message.content,
+          ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+          ...(message.reasoning ? { reasoning: message.reasoning } : {}),
+          ...(message.timeline?.length ? { timeline: message.timeline } : {}),
+          ...(message.activities?.length ? { activities: message.activities } : {}),
+        })),
       )
-      setAttachments([])
       refreshSessions()
     } catch (error) {
       if (error.name !== 'AbortError') {
         setMessages([...history, {
           role: 'assistant',
           content: `Error: ${error.message}\n\nCheck Settings → Models & keys for your endpoint, or pick a LazyCoder model and try again.`,
-          reasoning: '', activities: [],
+          reasoning: '', timeline: [], activities: [], startedAt: runStartedAt, error: true,
         }])
       }
     } finally {
@@ -550,12 +593,17 @@ export default function Page() {
     const lastUserIndex = [...messages].reverse().findIndex((message) => message.role === 'user')
     if (lastUserIndex < 0) return
     const index = messages.length - 1 - lastUserIndex
-    const text = messages[index].content
-    send(text, { baseHistory: messages.slice(0, index) })
+    const target = messages[index]
+    send(target.content, {
+      baseHistory: messages.slice(0, index),
+      attachments: target.attachments || [],
+    })
   }
 
   const editMessage = (index) => {
-    setInput(messages[index].content)
+    const target = messages[index]
+    setInput(target.content)
+    setAttachments((target.attachments || []).map((item) => ({ ...item })))
     setMessages(messages.slice(0, index))
     requestAnimationFrame(() => inputRef.current?.focus())
   }
@@ -676,86 +724,110 @@ export default function Page() {
                     const artifacts = message.role === 'assistant' ? extractArtifacts(message.content || '') : []
                     const isLastAssistant = message.role === 'assistant'
                       && index === messages.length - 1 - lastAssistantIndex
+                    const timeline = message.role === 'assistant'
+                      ? (message.timeline?.length ? message.timeline : timelineFromMessage(message))
+                      : []
+                    const isStreamingLast = busy && isLastAssistant
+                    const runningTool = timeline.some((item) => item.type === 'tool' && item.status === 'running')
+                    const isError = message.role === 'assistant'
+                      && (message.error || /^Error:/.test(message.content || ''))
                     return (
                       <div key={index} className={'msg ' + message.role}>
                         {message.role === 'user' ? (
                           <>
                             {message.attachments?.length > 0 && (
                               <div className="msg-attachments">
-                                {message.attachments.map((name, ai) => <span key={ai} className="attach-chip">▣ {name}</span>)}
+                                {message.attachments.map((attachment, ai) => {
+                                  const info = typeof attachment === 'string' ? { name: attachment } : attachment
+                                  const isImage = !!(info.previewUrl || info.kind === 'image'
+                                    || (info.mime || '').startsWith('image/'))
+                                  if (isImage) {
+                                    const src = info.previewUrl || (info.id ? fileUrl(info.id) : info.url || '')
+                                    if (!src) {
+                                      return (
+                                        <span key={ai} className="attach-chip">▣ {info.name || 'image'}</span>
+                                      )
+                                    }
+                                    return (
+                                      <button key={ai} type="button" className="msg-image-thumb"
+                                        title={`Preview ${info.name || 'image'}`}
+                                        onClick={() => setViewerImage({
+                                          name: info.name || 'Image',
+                                          src,
+                                          downloadUrl: info.id ? fileUrl(info.id, true) : src,
+                                        })}>
+                                        <img src={src} alt={info.name || 'Attached image'} />
+                                        <span className="msg-image-name">{info.name || 'Image'}</span>
+                                      </button>
+                                    )
+                                  }
+                                  return (
+                                    <span key={ai} className="attach-chip" title={info.name}>
+                                      <span aria-hidden="true">
+                                        {info.kind === 'xlsx' || info.kind === 'csv' ? '▦'
+                                          : info.kind === 'pdf' ? '▤' : '▣'}
+                                      </span>
+                                      {info.name || 'file'}
+                                    </span>
+                                  )
+                                })}
                               </div>
                             )}
                             <div className="bubble">{message.content}</div>
                           </>
                         ) : (
                           <>
-                            {message.reasoning && (() => {
-                              const thinkingOpen = openThinking[index] ?? (busy && isLastAssistant)
-                              return (
-                                <div className="thinking">
-                                  <button type="button" className="thinking-head"
-                                    onClick={() => setOpenThinking((current) => ({ ...current, [index]: !thinkingOpen }))}
-                                    aria-expanded={thinkingOpen}>
-                                    <span aria-hidden="true">✦</span> Thinking
-                                    <span style={{ marginLeft: 'auto' }}>{thinkingOpen ? '▾' : '▸'}</span>
-                                  </button>
-                                  {thinkingOpen && (
-                                    <div className="thinking-body"><Markdown text={message.reasoning} /></div>
-                                  )}
+                            {timeline.length > 0 && (
+                              <ThinkingActivity
+                                timeline={timeline}
+                                running={isStreamingLast}
+                                thinkingMs={message.thinkingMs || 0}
+                              />
+                            )}
+                            {isError ? (
+                              <div className="error-banner" role="alert">
+                                <span className="error-banner-icon" aria-hidden="true">!</span>
+                                <div className="error-banner-copy">
+                                  <div className="error-banner-title">Request failed</div>
+                                  <div className="error-banner-detail">
+                                    {String(message.content || '').replace(/^Error:\s*/, '')}
+                                  </div>
                                 </div>
-                              )
-                            })()}
-                            {message.activities?.length > 0 && (
-                              <div className="tool-activity">
-                                {message.activities.map((activity, ai) => {
-                                  const key = index + ':' + ai
-                                  const detail = [
-                                    activity.input ? '$ ' + activity.input : '',
-                                    activity.output || '',
-                                  ].filter(Boolean).join('\n')
-                                  return (
-                                    <div key={activity.id || ai} className="tool-block">
-                                      <button type="button" className="tool-row"
-                                        title={detail}
-                                        onClick={() => setOpenTools((current) => ({ ...current, [key]: !current[key] }))}
-                                        aria-expanded={!!openTools[key]}>
-                                        <span aria-hidden="true">⌘</span>
-                                        <span className="tool-name">{activity.name}</span>
-                                        {activity.input && (
-                                          <span className="tool-summary">{activity.input}</span>
-                                        )}
-                                        <span className={'tool-status ' + activity.status}>{activity.status}</span>
-                                        {detail && <span className="tool-caret">{openTools[key] ? '▾' : '▸'}</span>}
-                                      </button>
-                                      {openTools[key] && detail && (
-                                        <pre className="tool-detail">{detail}</pre>
-                                      )}
-                                    </div>
-                                  )
-                                })}
+                              </div>
+                            ) : (
+                              <div className="body">
+                                <Markdown text={stripArtifacts(message.content || '')} />
+                                {busy && index === messages.length - 1
+                                  && <span className="streaming-cursor">▍</span>}
                               </div>
                             )}
-                            {busy && isLastAssistant && !message.content && !message.reasoning
-                              && !(message.activities?.length > 0) && (
-                              <div className="working-line">Working…</div>
+                            {isStreamingLast && (
+                              <WorkingLine
+                                status={runningTool ? 'Working' : 'Thinking'}
+                                heading={reasoningHeading(message.reasoning || '')}
+                                startedAt={message.startedAt || 0}
+                              />
                             )}
-                            <div className="body">
-                              <Markdown text={stripArtifacts(message.content || '')} />
-                              {busy && index === messages.length - 1 && <span className="streaming-cursor">▍</span>}
-                            </div>
-                            {!busy && isLastAssistant && message.role === 'assistant' && (
+                            {!busy && isLastAssistant && message.role === 'assistant' && isError && (
                               <div className="retry-row">
-                                <button type="button" className="retry-btn" onClick={retryLast}>↻ Retry</button>
+                                <button type="button" className="retry-btn" onClick={retryLast}>
+                                  ↻ Retry
+                                </button>
                               </div>
                             )}
                             {artifacts.map((found, ai) => (
                               <div key={ai} className="artifact-card">
-                                <span className="artifact-card-icon" aria-hidden="true">{found.kind === 'xlsx' || found.kind === 'csv' ? '▦' : '▤'}</span>
+                                <span className="artifact-card-icon" aria-hidden="true">
+                                  {found.kind === 'xlsx' || found.kind === 'csv' ? '▦' : '▤'}
+                                </span>
                                 <span className="artifact-card-copy">
                                   <span className="artifact-card-title">{found.title}</span>
                                   <span className="artifact-card-sub">.{found.kind} artifact · editable</span>
                                 </span>
-                                <button type="button" className="chip" onClick={() => setArtifact({ title: found.title, kind: found.kind, doc: found.doc })}>Open</button>
+                                <button type="button" className="chip"
+                                  onClick={() => setArtifact({ title: found.title, kind: found.kind, doc: found.doc })}>
+                                  Open
+                                </button>
                                 <button type="button" className="chip primary"
                                   onClick={() => downloadDocument(found.doc).catch(() => {})}>
                                   ⤓ .{found.kind}
@@ -789,6 +861,7 @@ export default function Page() {
               artifact={artifact}
               onClose={() => setArtifact(null)}
               onPersist={(doc) => persistArtifact(doc, activeId || '')}
+              onOpenImage={(image) => setViewerImage(image)}
             />
           )}
         </div>
@@ -835,6 +908,10 @@ export default function Page() {
           onClose={() => setAuthOpen(false)}
           onAuthed={(authedUser) => { setUser(authedUser); refreshAll() }}
         />
+      )}
+
+      {viewerImage && (
+        <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
       )}
     </div>
   )
