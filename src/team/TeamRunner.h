@@ -70,7 +70,7 @@ public:
     void setEndpointApiKey(std::function<QString()> fn) { endpointApiKey_ = std::move(fn); }
     void setContextLimit(std::function<int(const QString&)> fn) { contextLimit_ = std::move(fn); }
     void setMcpManager(lazycoder::McpManager* manager);
-    void setPreviewHandler(std::function<lazycoder::ToolResult(const QString&, const QJsonObject&)> fn)
+    void setPreviewHandler(std::function<lazycoder::ToolResult(const QString&, const QString&, const QString&, const QJsonObject&)> fn)
     {
         previewHandler_ = std::move(fn);
     }
@@ -235,7 +235,7 @@ private:
     lazycoder::McpManager* mcp_ = nullptr;
     std::function<QString()> endpointApiKey_;
     std::function<int(const QString&)> contextLimit_;
-    std::function<lazycoder::ToolResult(const QString&, const QJsonObject&)> previewHandler_;
+    std::function<lazycoder::ToolResult(const QString&, const QString&, const QString&, const QJsonObject&)> previewHandler_;
 
     QHash<QString, RoleAgent> agents_;
     QHash<QString, QDateTime> pmEventLastRun_;

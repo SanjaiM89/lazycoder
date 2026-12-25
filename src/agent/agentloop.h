@@ -113,7 +113,9 @@ public:
   // Forget every engine-side session id (retry/recovery starts fresh engines).
   static void resetEngineSessions(Session *session);
 
-  void setPreviewHandler(std::function<ToolResult(const QString &, const QJsonObject &)> handler)
+  using PreviewHandler = std::function<ToolResult(const QString &sessionId, const QString &workspaceRoot,
+                                                  const QString &name, const QJsonObject &arguments)>;
+  void setPreviewHandler(PreviewHandler handler)
   {
     previewHandler_ = std::move(handler);
   }
@@ -451,7 +453,7 @@ private:
   McpManager *mcp_ = nullptr;
   McpBridge *bridge_ = nullptr;
   BackgroundProcessManager *bgProcesses_ = nullptr;
-  std::function<ToolResult(const QString &, const QJsonObject &)> previewHandler_;
+  PreviewHandler previewHandler_;
 };
 
 } // namespace lazycoder

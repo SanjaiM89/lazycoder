@@ -50,6 +50,10 @@ class PreviewPanel;
 class UsageService;
 class Updater;
 class McpManager;
+class ChatView;
+class ChatRegistry;
+class SplitArea;
+class WindowManager;
 
 struct MainWindowPerfProbe;
 
@@ -57,6 +61,9 @@ class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
   friend struct MainWindowPerfProbe;
+  friend class ChatView;
+  friend class ChatRegistry;
+  friend class WindowManager;
   struct ComposerTotalsCache;
   struct BackgroundEntry {
     QString key;
@@ -104,6 +111,23 @@ private:
 
   void buildUi();
   void buildTaskView();
+  ChatView *activeChatView() const;
+  ChatView *ensureChatView(const QString &sessionId);
+  ChatView *owningChatView(const QString &sessionId) const;
+  void updatePanelsForSession(const QString &sessionId);
+  void refreshViewForSession(const QString &sessionId);
+  void setSessionAttention(const QString &sessionId, bool attention);
+  void setSessionTitle(const QString &sessionId, const QString &title);
+  void closeViewsForSession(const QString &sessionId);
+  void removeSessionCascade(const QString &sessionId);
+  void setActiveChatView(ChatView *view);
+  void syncActiveAliases();
+  void applyFocusedChatView(ChatView *view);
+  void applyWorkspaceUi(const QString &root, bool persist);
+  void onSessionFocused(const QString &sessionId);
+  void onChatSessionClosed(const QString &sessionId);
+  void closeBtwPaneFor(ChatView *view);
+  void openBtwPaneFor(ChatView *view, const QString &parentSessionId, const QString &firstQuestion);
   void rebuildUi();
   void restoreWindowState();
   void saveWindowState();
@@ -145,6 +169,10 @@ private:
   void sendQueuedNow(int index);
   void editQueued(int index);
   void deleteQueued(int index);
+  void sendQueuedNowFor(const QString &sessionId, int index);
+  void editQueuedFor(const QString &sessionId, int index);
+  void deleteQueuedFor(const QString &sessionId, int index);
+  void updateQueuedPanelForSession(const QString &sessionId);
 
   void showSettings();
   void showSettingsTab(const QString &tab);
@@ -196,8 +224,11 @@ private:
   void notify(const QString &title, const QString &detail, const QString &kind);
   void updateNotificationBell();
   void refreshBackgroundBar();
-  void refreshBackgroundLiveness(const QVector<BackgroundEntry> &entries);
+  void refreshBackgroundBarFor(ChatView *view);
+  void refreshAllBackgroundBars();
+  void refreshBackgroundLiveness(const QVector<BackgroundEntry> &entries, const QString &sessionId = QString());
   void renderBackgroundBar(const QVector<BackgroundEntry> &visible);
+  void updateSubagentBannerFor(ChatView *view);
   void openBackground(const QString &key);
   void stopBackgroundTerminal();
   void stopBackgroundProcess(const BackgroundEntry &entry);
@@ -229,8 +260,9 @@ private:
   void fetchEndpointModelsFor(const QString &baseUrl, const QString &apiKey,
                               const std::function<void(bool, const QStringList &, const QString &)> &done);
   void resetAllSettings(class SettingsDialog *dialog);
-  ToolResult previewTool(const QString &name, const QJsonObject &arguments);
-  ToolResult previewToolOnUi(const QString &name, const QJsonObject &arguments);
+  ToolResult previewTool(const QString &sessionId, const QString &workspaceRoot, const QString &name,
+                         const QJsonObject &arguments);
+  ToolResult previewToolOnUi(const QString &workspaceRoot, const QString &name, const QJsonObject &arguments);
   void openChangePath(const QString &path);
   // Opens a path clicked in the transcript: workspace files go through the
   // usual file opener, attachments outside the workspace open directly.
@@ -273,6 +305,7 @@ private:
   QSet<QString> dismissedBackground_;
   bool backgroundChecking_ = false;
   bool backgroundWasBusy_ = false;
+  QSet<QString> backgroundBusySessions_;
   QWidget *backgroundBar_ = nullptr;
   class QHBoxLayout *backgroundLayout_ = nullptr;
   QHash<QString, int> notifiedChangeCounts_;
@@ -304,6 +337,9 @@ private:
   HomeView *home_ = nullptr;
   QStackedWidget *pages_ = nullptr;
   QWidget *taskView_ = nullptr;
+  SplitArea *splitArea_ = nullptr;
+  ChatRegistry *registry_ = nullptr;
+  WindowManager *windows_ = nullptr;
   TeamPage *teamPage_ = nullptr;
   TeamRunner *teamRunner_ = nullptr;
   QHash<QString, QString> teamProjectTitles_; // team project id -> workspace name (sidebar)
@@ -444,6 +480,7 @@ private:
   // tray while a task runs, quit outright when idle).
   QSystemTrayIcon *tray_ = nullptr;
   bool closeConfirmed_ = false;
+  bool quitting_ = false;
   void setupSystemTray();
   bool anySessionRunning() const;
   // 0 = stay (cancel), 1 = run in background, 2 = quit app.
