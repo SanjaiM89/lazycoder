@@ -55,6 +55,7 @@ signals:
   void testConnectionRequested(const QString &baseUrl, const QString &apiKey);
   void signOutRequested();
   void rolesChanged();
+  void skillsChanged();
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -75,7 +76,11 @@ private:
   QWidget *buildAccountPage();
   QWidget *buildAboutPage();
   QWidget *buildSkillsPage();
+  QWidget *buildMemoryPage();
   void refreshSkillsPage();
+  void refreshMemoryPage();
+  QString memoryDbPath() const;
+  QString memoryScope() const;
   void refreshSecretsRows();
   void refreshRoles();
   void updateKeyState();
@@ -127,6 +132,15 @@ private:
   QWidget *skillsHost_ = nullptr;
   QVBoxLayout *skillsLayout_ = nullptr;
   QLineEdit *skillsSearch_ = nullptr;
+  // Memory page state.
+  QWidget *memoryListHost_ = nullptr;
+  QVBoxLayout *memoryListLayout_ = nullptr;
+  QLineEdit *memorySearch_ = nullptr;
+  QCheckBox *memoryShowClosed_ = nullptr;
+  SwitchButton *memoryEnabled_ = nullptr;
+  SwitchButton *memoryPaused_ = nullptr;
+  SwitchButton *memoryProjectOff_ = nullptr;
+  QLabel *memoryStatus_ = nullptr;
   QLabel *skillsTokenLabel_ = nullptr;
   QLabel *skillsPythonLabel_ = nullptr;
   QStringList pageKeywords_;

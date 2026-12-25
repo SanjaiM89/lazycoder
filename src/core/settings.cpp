@@ -93,6 +93,12 @@ AppSettings AppSettings::load(const QString &file)
   settings.workspaceInstructions = boolean(raw, "workspaceInstructions", settings.workspaceInstructions);
   settings.readBeforeEdit = boolean(raw, "readBeforeEdit", settings.readBeforeEdit);
   settings.memoryBank = boolean(raw, "memoryBank", settings.memoryBank);
+  settings.memoryPaused = boolean(raw, "memoryPaused", settings.memoryPaused);
+  settings.memoryDisabledProjects.clear();
+  for (const QJsonValue &value : raw.value(QStringLiteral("memoryDisabledProjects")).toArray()) {
+    const QString path = value.toString().trimmed();
+    if (!path.isEmpty()) settings.memoryDisabledProjects.append(QDir::cleanPath(path));
+  }
   settings.commandRules = raw.value(QStringLiteral("commandRules")).toArray();
   settings.formatCommands = raw.value(QStringLiteral("formatCommands")).toObject();
   settings.diagnoseCommands.clear();
@@ -360,6 +366,17 @@ void AppSettings::sanitize()
       skillsInitialized = true;
     }
   }
+  {
+    QStringList cleaned;
+    for (const QString &project : memoryDisabledProjects) {
+      const QString trimmed = project.trimmed();
+      if (trimmed.isEmpty()) continue;
+      const QString root = QDir::cleanPath(QFileInfo(trimmed).absoluteFilePath());
+      if (!root.isEmpty() && !cleaned.contains(root) && cleaned.size() < 100)
+        cleaned.append(root);
+    }
+    memoryDisabledProjects = cleaned;
+  }
   if (agentEngine != QStringLiteral("local") && agentEngine != QStringLiteral("claude")
       && agentEngine != QStringLiteral("opencode") && agentEngine != QStringLiteral("antigravity")
       && agentEngine != QStringLiteral("cli")) {
@@ -480,6 +497,8 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("workspaceInstructions")] = workspaceInstructions;
   raw[QStringLiteral("readBeforeEdit")] = readBeforeEdit;
   raw[QStringLiteral("memoryBank")] = memoryBank;
+  raw[QStringLiteral("memoryPaused")] = memoryPaused;
+  raw[QStringLiteral("memoryDisabledProjects")] = QJsonArray::fromStringList(memoryDisabledProjects);
   raw[QStringLiteral("commandRules")] = commandRules;
   raw[QStringLiteral("formatCommands")] = formatCommands;
   raw[QStringLiteral("diagnoseCommands")] = QJsonArray::fromStringList(diagnoseCommands);

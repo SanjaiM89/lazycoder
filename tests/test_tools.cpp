@@ -261,7 +261,9 @@ private slots:
                    {QStringLiteral("topic"), QStringLiteral("build")}})
                  .ok,
              "save failed");
-    QVERIFY(QFileInfo::exists(context.memoryPath));
+    const QString memoryDb = QDir(context.workspaceRoot)
+                                 .filePath(QStringLiteral(".lazycoder/memory.sqlite"));
+    QVERIFY(QFileInfo::exists(memoryDb));
 
     // Secret-looking text is rejected and not persisted.
     QVERIFY(!call(QStringLiteral("memory_save"),
@@ -298,6 +300,22 @@ private slots:
     QVERIFY(!call(QStringLiteral("memory_save"),
                   {{QStringLiteral("action"), QStringLiteral("forget")},
                    {QStringLiteral("key"), QStringLiteral("test-command")}})
+                 .ok);
+
+    // Dedicated memory_forget and memory_save type/correct history.
+    QVERIFY(call(QStringLiteral("memory_save"),
+                 {{QStringLiteral("action"), QStringLiteral("remember")},
+                  {QStringLiteral("key"), QStringLiteral("style")},
+                  {QStringLiteral("text"), QStringLiteral("Prefer tabs over spaces")},
+                  {QStringLiteral("type"), QStringLiteral("preference")}})
+                .ok);
+    QVERIFY(ToolRegistry::known(QStringLiteral("memory_forget")));
+    QCOMPARE(permissionKindForToolCall(QStringLiteral("memory_forget"), {}), QStringLiteral("write"));
+    const ToolResult forgotten = call(QStringLiteral("memory_forget"),
+                                      {{QStringLiteral("key"), QStringLiteral("style")}});
+    QVERIFY2(forgotten.ok, qPrintable(forgotten.output));
+    QVERIFY(!call(QStringLiteral("memory_forget"),
+                  {{QStringLiteral("key"), QStringLiteral("style")}})
                  .ok);
   }
 
@@ -750,8 +768,17 @@ private slots:
     QCOMPARE(permissionKindForTool(QStringLiteral("glob_files")), QStringLiteral("read"));
     QCOMPARE(permissionKindForTool(QStringLiteral("docker_list")), QStringLiteral("read"));
     QCOMPARE(permissionKindForTool(QStringLiteral("docker_logs")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_act")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_scroll")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_key")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_select")), QStringLiteral("command"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_viewport")), QStringLiteral("command"));
     QCOMPARE(permissionKindForTool(QStringLiteral("preview_open")), QStringLiteral("read"));
     QCOMPARE(permissionKindForTool(QStringLiteral("preview_snapshot")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_screenshot")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_console")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_network")), QStringLiteral("read"));
+    QCOMPARE(permissionKindForTool(QStringLiteral("preview_wait")), QStringLiteral("read"));
     // Control-plane / meta tools need no gate.
     QVERIFY(permissionKindForTool(QStringLiteral("create_goal")).isEmpty());
     QVERIFY(permissionKindForTool(QStringLiteral("goal_complete")).isEmpty());
@@ -760,6 +787,36 @@ private slots:
     QVERIFY(permissionKindForTool(QStringLiteral("question")).isEmpty());
     QVERIFY(permissionKindForTool(QStringLiteral("schedule_wakeup")).isEmpty());
     QVERIFY(permissionKindForTool(QStringLiteral("nonsense_tool")).isEmpty());
+  }
+
+  void browserToolSchemasAndKnownNames()
+  {
+    const QHash<QString, QStringList> required{
+        {QStringLiteral("preview_screenshot"), {}},
+        {QStringLiteral("preview_console"), {}},
+        {QStringLiteral("preview_network"), {}},
+        {QStringLiteral("preview_wait"), {}},
+        {QStringLiteral("preview_scroll"), {}},
+        {QStringLiteral("preview_key"), {QStringLiteral("key")}},
+        {QStringLiteral("preview_select"), {}},
+        {QStringLiteral("preview_viewport"), {}}};
+    QHash<QString, ToolSchema> schemas;
+    for (const ToolSchema &schema : ToolRegistry::schemas()) schemas.insert(schema.name, schema);
+    for (auto it = required.constBegin(); it != required.constEnd(); ++it) {
+      QVERIFY2(ToolRegistry::known(it.key()), qPrintable(it.key()));
+      QVERIFY2(schemas.contains(it.key()), qPrintable(it.key()));
+      const ToolSchema &schema = schemas.value(it.key());
+      QVERIFY(!schema.description.isEmpty());
+      for (const QString &requiredName : it.value()) {
+        QVERIFY2(schema.parameters.value(QStringLiteral("required")).toArray()
+                     .contains(QJsonValue(requiredName)),
+                 qPrintable(it.key() + QStringLiteral(" missing ") + requiredName));
+      }
+    }
+    QVERIFY(schemas.value(QStringLiteral("preview_snapshot")).description
+                .contains(QStringLiteral("accessibility")));
+    QVERIFY(schemas.value(QStringLiteral("preview_snapshot")).description
+                .contains(QStringLiteral("untrusted")));
   }
 
   void planAndSkillStubs()

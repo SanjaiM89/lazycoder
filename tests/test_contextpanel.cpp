@@ -1,9 +1,12 @@
 #include "ui/contextpanel.h"
 #include "ui/codeeditor.h"
+#include "ui/fileviewer.h"
 
+#include <QAbstractItemModel>
 #include <QFile>
 #include <QImage>
 #include <QLabel>
+#include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -149,12 +152,24 @@ private slots:
 
     panel.showFile(csvPath);
     QCOMPARE(panel.activeFilePath(), csvPath);
-    auto *table = panel.findChild<QTableWidget *>();
+    FileViewer *viewer = nullptr;
+    for (FileViewer *candidate : panel.findChildren<FileViewer *>()) {
+      if (candidate->path() == csvPath) {
+        viewer = candidate;
+        break;
+      }
+    }
+    QVERIFY(viewer != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(viewer->state() == QStringLiteral("ready"), 5000);
+    auto *table = viewer->findChild<QTableView *>(QStringLiteral("sheetTable"));
     QVERIFY(table != nullptr);
-    QCOMPARE(table->columnCount(), 2);
-    QCOMPARE(table->rowCount(), 2);
-    QVERIFY(table->horizontalHeaderItem(0) != nullptr);
-    QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("name"));
+    QAbstractItemModel *model = table->model();
+    QVERIFY(model != nullptr);
+    QCOMPARE(model->columnCount(), 2);
+    QCOMPARE(model->rowCount(), 3);
+    QCOMPARE(model->index(0, 0).data().toString(), QStringLiteral("name"));
+    QCOMPARE(model->index(1, 0).data().toString(), QStringLiteral("alpha"));
+    QCOMPARE(model->index(2, 1).data().toString(), QStringLiteral("2"));
   }
 };
 
