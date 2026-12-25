@@ -203,7 +203,6 @@ QString sessionModelFor(const AppSettings &settings)
   const QString engineModel = settings.agentEngine == QStringLiteral("claude") ? settings.claudeModel
       : settings.agentEngine == QStringLiteral("opencode")                      ? settings.opencodeModel
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
-      : settings.agentEngine == QStringLiteral("langchain")                     ? settings.langchainModel
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
   // House LazyCode models display under their product names.
@@ -2982,7 +2981,8 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
       return;
     }
     if (removed <= 0) {
-      toast(QStringLiteral("Nothing to compact yet"));
+      toast(summarized ? QStringLiteral("Context compacted by the engine")
+                       : QStringLiteral("Nothing to compact yet"));
     } else {
       toast(QStringLiteral("Compacted %1 messages%2").arg(removed).arg(
           summarized ? QStringLiteral(" into a summary")
@@ -4726,8 +4726,7 @@ void MainWindow::refreshHome()
   const bool cli = settings_.agentEngine == QStringLiteral("cli");
   const bool externalEngine = cli || settings_.agentEngine == QStringLiteral("claude")
       || settings_.agentEngine == QStringLiteral("opencode")
-      || settings_.agentEngine == QStringLiteral("antigravity")
-      || settings_.agentEngine == QStringLiteral("langchain");
+      || settings_.agentEngine == QStringLiteral("antigravity");
   const QString modelName = sessionModelFor(settings_);
   const QString label = cli ? QStringLiteral("External agent CLI")
                             : (modelName.isEmpty() ? QStringLiteral("Configure a model") : modelName);
@@ -4941,14 +4940,13 @@ void MainWindow::refreshStatus()
     connectionLabel = QStringLiteral("Claude");
     connected = true;
   } else if (settings_.agentEngine == QStringLiteral("opencode")) {
-    connectionLabel = QStringLiteral("OpenCode");
-    connected = true;
+    const bool installed = !ExternalAgent::resolveExecutable(
+        ExternalAgent::OpenCode, settings_.opencodePath).isEmpty();
+    connectionLabel = installed ? QStringLiteral("OpenCode") : QStringLiteral("OpenCode (not installed)");
+    connected = installed || endpointReady();
   } else if (settings_.agentEngine == QStringLiteral("antigravity")) {
     connectionLabel = QStringLiteral("Antigravity");
     connected = true;
-  } else if (settings_.agentEngine == QStringLiteral("langchain")) {
-    connectionLabel = QStringLiteral("LazyCode");
-    connected = !settings_.langchainApiKey.trimmed().isEmpty() || endpointReady();
   }
 
   const QString workspaceName = workspace_.root().isEmpty()
@@ -5618,7 +5616,6 @@ QString MainWindow::effectiveModelId() const
   return engine == QStringLiteral("claude") ? settings_.claudeModel
       : engine == QStringLiteral("opencode") ? settings_.opencodeModel
       : engine == QStringLiteral("antigravity") ? settings_.antigravityModel
-      : engine == QStringLiteral("langchain") ? settings_.langchainModel
       : engine == QStringLiteral("cli") ? QString()
       : settings_.model;
 }
@@ -5705,26 +5702,25 @@ bool MainWindow::ensureModelReady()
     showSettingsTab(QStringLiteral("engines"));
     return false;
   }
-  if (settings_.agentEngine == QStringLiteral("langchain")) {
-    const QString baseUrl = settings_.langchainBaseUrl.isEmpty() ? settings_.baseUrl
-                                                                 : settings_.langchainBaseUrl;
-    const bool localEndpoint = baseUrl.contains(QStringLiteral("127.0.0.1"))
-        || baseUrl.contains(QStringLiteral("localhost"))
-        || baseUrl.contains(QStringLiteral("0.0.0.0"));
-    if (!settings_.langchainApiKey.trimmed().isEmpty() || endpointReady() || localEndpoint)
+  if (settings_.agentEngine == QStringLiteral("opencode")) {
+    if (!ExternalAgent::resolveExecutable(ExternalAgent::OpenCode,
+                                          settings_.opencodePath).isEmpty())
       return true;
-    toast(QStringLiteral("Set a LazyCode API key in Settings → Engines, or connect a model endpoint"),
+    // OpenCode missing: the native local loop is the fallback when endpoint
+    // credentials are configured; otherwise show the setup state clearly.
+    if (endpointReady()) return true;
+    toast(QStringLiteral("OpenCode is not installed. Install it with "
+                         "curl -fsSL https://opencode.ai/install | bash or set its path in "
+                         "Settings → Engines. The native local fallback also needs a model endpoint."),
           true);
     showSettingsTab(QStringLiteral("engines"));
     return false;
   }
   if (settings_.agentEngine == QStringLiteral("claude")
-      || settings_.agentEngine == QStringLiteral("opencode")
       || settings_.agentEngine == QStringLiteral("antigravity")) {
     const ExternalAgent::Kind kind = ExternalAgent::kindFromEngine(settings_.agentEngine);
     const QString path = settings_.agentEngine == QStringLiteral("claude") ? settings_.claudePath
-        : settings_.agentEngine == QStringLiteral("opencode") ? settings_.opencodePath
-                                                               : settings_.antigravityPath;
+                                                                           : settings_.antigravityPath;
     if (!ExternalAgent::resolveExecutable(kind, path).isEmpty()) return true;
     toast(QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines.")
               .arg(ExternalAgent::label(kind)), true);
@@ -6331,10 +6327,9 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     settings_.agentEngine = QStringLiteral("antigravity");
     settings_.antigravityModel = model;
   } else {
-    // Endpoint models run through LazyCode: it is the primary engine for
-    // everything that is not a house (OpenCode) or Antigravity model.
-    settings_.agentEngine = QStringLiteral("langchain");
-    settings_.langchainModel = model;
+    // Endpoint models run through the native local C++ loop.
+    settings_.agentEngine = QStringLiteral("local");
+    settings_.model = model;
     if (model != settings_.model) {
       settings_.model = model;
       settings_.recentModels.removeAll(model);
@@ -7912,7 +7907,7 @@ void MainWindow::refreshSlashSkills()
                            ? activeSession()->workspace
                            : workspace_.root();
   QVector<QPair<QString, QString>> pairs;
-  for (const Skill &skill : discoverSkills(root)) {
+  for (const Skill &skill : discoverSkills(root, settings_.disabledSkills)) {
     pairs.append({skill.name, skill.description});
   }
   const auto apply = [&pairs](Composer *composer) {
@@ -7928,7 +7923,7 @@ void MainWindow::handleSkillRequest(Composer *composer, const QString &name, con
   const QString root = activeSession() && !activeSession()->workspace.isEmpty()
                            ? activeSession()->workspace
                            : workspace_.root();
-  const QVector<Skill> skills = discoverSkills(root);
+  const QVector<Skill> skills = discoverSkills(root, settings_.disabledSkills);
   const Skill *found = nullptr;
   for (const Skill &skill : skills) {
     if (skill.name.compare(name, Qt::CaseInsensitive) == 0) {
@@ -7947,8 +7942,10 @@ void MainWindow::handleSkillRequest(Composer *composer, const QString &name, con
     return;
   }
   if (!argument.trimmed().isEmpty()) {
-    const QString content = QStringLiteral("[Skill loaded: %1]\n\n%2\n\n---\n\n%3")
-                                .arg(found->name, body, argument.trimmed());
+    const QString content = QStringLiteral("[Skill loaded: %1]\nFolder: %2\nFiles: %3\n\n%4\n\n---\n\n%5")
+                                .arg(found->name, found->folderPath,
+                                     found->files.join(QStringLiteral(", ")), body,
+                                     argument.trimmed());
     if (composer && composer == sideComposer_) {
       submitBtw(content, QJsonArray());
       return;
