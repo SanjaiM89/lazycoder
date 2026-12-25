@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <cmath>
 #include <functional>
+#include "core/theme.h"
+#include "ui/glass_surfaces.h"
 
 namespace TeamTheme {
 inline QColor card()        { return QColor("#222222"); }
@@ -87,9 +89,18 @@ public:
         retryButton_ = new QPushButton(QStringLiteral("Retry"), this);
         retryButton_->setObjectName(QStringLiteral("retryCardButton"));
         retryButton_->setCursor(Qt::PointingHandCursor);
-        retryButton_->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#3a1d1d;color:#fca5a5;border:1px solid #7f1d1d;border-radius:6px;padding:3px 10px;font-size:11px;}"
-            "QPushButton:hover{background:#4a2222;}"));
+        const bool glassRetry = lazycoder::backdrop::active();
+        const QColor danger = lazycoder::ThemeManager::instance().theme().danger;
+        const QColor dangerHover = danger.lighter(115);
+        retryButton_->setStyleSheet(
+            glassRetry
+                ? QStringLiteral("QPushButton{background:rgba(%1,%2,%3,46);color:%4;border:1px solid rgba(%1,%2,%3,130);border-radius:6px;padding:3px 10px;font-size:11px;}"
+                                 "QPushButton:hover{background:rgba(%1,%2,%3,78);}")
+                      .arg(danger.red()).arg(danger.green()).arg(danger.blue())
+                      .arg(lazycoder::ThemeManager::instance().theme().textPrimary.name())
+                : QStringLiteral(
+                      "QPushButton{background:#3a1d1d;color:#fca5a5;border:1px solid #7f1d1d;border-radius:6px;padding:3px 10px;font-size:11px;}"
+                      "QPushButton:hover{background:#4a2222;}"));
         QObject::connect(retryButton_, &QPushButton::clicked, this, [this] {
             if (onRetry) onRetry();
         });
@@ -155,16 +166,36 @@ protected:
         const bool working = t_.status == TicketStatus::Working;
         const bool blocked = isBlocked_;
         const qreal pulse = 0.5 + 0.5 * std::sin(phase_);
-        QColor border = hover ? TeamTheme::borderHover() : TeamTheme::border();
-        if (blocked) border = QColor("#b91c1c");
+        const bool glass = lazycoder::backdrop::active();
+        const lazycoder::Theme& th = lazycoder::ThemeManager::instance().theme();
+        const QColor ac = glass ? lazycoder::backdrop::accent() : QColor("#7c8cff");
+        QColor border = glass ? th.borderTertiary : (hover ? TeamTheme::borderHover() : TeamTheme::border());
+        if (glass && hover) border = th.alpha(ac, 0.80);
+        if (blocked) border = th.danger;
         if (working) {
-            border = QColor(124, 140, 255, int(120 + 110 * (0.5 + 0.5 * std::sin(phase_))));
+            border = QColor(ac.red(), ac.green(), ac.blue(), int(120 + 110 * (0.5 + 0.5 * std::sin(phase_))));
         }
-        p.setPen(QPen(border, working ? 1.5 : 1.0));
-        QColor bg = hover ? TeamTheme::cardHover() : TeamTheme::card();
-        if (blocked) bg = QColor("#2a1717");
-        p.setBrush(bg);
-        p.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 12, 12);
+        const QRectF cardBounds = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+        if (glass) {
+            lazycoder::backdrop::surface(this, p, cardBounds, 12, lazycoder::backdrop::Level::Card);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(border, working ? 1.5 : 1.0));
+            p.drawRoundedRect(cardBounds, 12, 12);
+            if (blocked) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(th.alpha(th.danger, 0.10));
+                p.drawRoundedRect(cardBounds, 12, 12);
+            }
+        } else {
+            p.setPen(QPen(border, working ? 1.5 : 1.0));
+            QColor bg = hover ? TeamTheme::cardHover() : TeamTheme::card();
+            if (blocked) bg = QColor("#2a1717");
+            p.setBrush(bg);
+            p.drawRoundedRect(cardBounds, 12, 12);
+        }
+        const QColor textPrimary = glass ? th.textPrimary : TeamTheme::text();
+        const QColor textMuted = glass ? th.textMuted : TeamTheme::muted();
+        const QColor blockedText = glass ? th.textPrimary : QColor("#fca5a5");
 
         const int pad = 12, gap = 5;
         const int lh = fontMetrics().height();
@@ -178,13 +209,13 @@ protected:
         p.drawEllipse(QPointF(pad + 4, y + lh / 2.0), 4, 4);
 
         p.setFont(font());
-        p.setPen(blocked ? QColor("#fca5a5") : TeamTheme::muted());
+        p.setPen(blocked ? blockedText : textMuted);
         p.drawText(QRect(pad + 16, y, w - 16 - 70, lh), Qt::AlignVCenter, t_.id);
         const QDateTime elapsedFrom = t_.updatedAt.isValid() ? t_.updatedAt : t_.createdAt;
         const QString elapsed = elapsedFrom.isValid() ? teamElapsedText(elapsedFrom) : QString();
         if (!elapsed.isEmpty()) {
             p.setFont(QFont(font().family(), qMax(8, font().pointSize() - 1)));
-            p.setPen(TeamTheme::muted());
+            p.setPen(textMuted);
             p.drawText(QRect(width() - pad - 70, y, 70, lh), Qt::AlignRight | Qt::AlignVCenter, elapsed);
             p.setFont(font());
         }
@@ -193,13 +224,13 @@ protected:
         QFont bold = font();
         bold.setWeight(QFont::DemiBold);
         p.setFont(bold);
-        p.setPen(TeamTheme::text());
+        p.setPen(textPrimary);
         p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                    QFontMetrics(bold).elidedText(t_.title, Qt::ElideRight, w));
         y += lh + gap;
 
         p.setFont(font());
-        p.setPen(TeamTheme::muted());
+        p.setPen(textMuted);
         p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                    fontMetrics().elidedText(t_.owner, Qt::ElideRight, w));
         y += lh + gap;
@@ -222,13 +253,13 @@ protected:
             ? QStringLiteral("Attempt %1").arg(t_.attempts)
             : QStringLiteral("New");
         if (t_.nudges > 0) attempt += QStringLiteral(" · %1 nudge%2").arg(t_.nudges).arg(t_.nudges == 1 ? QString() : QStringLiteral("s"));
-        p.setPen(blocked ? QColor("#fca5a5") : TeamTheme::muted());
+        p.setPen(blocked ? blockedText : textMuted);
         p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                    fontMetrics().elidedText(QStringLiteral("%1 · %2").arg(attempt, waitText),
                                             Qt::ElideRight, w));
         y += lh + gap;
         if (blocked) {
-            p.setPen(QColor("#f87171"));
+            p.setPen(glass ? th.danger : QColor("#f87171"));
             const QString reason = t_.blockedReason.isEmpty() ? t_.activity : t_.blockedReason;
             p.drawText(QRect(pad, y, w, lh), Qt::AlignVCenter,
                        fontMetrics().elidedText(QStringLiteral("Reason: ") + reason, Qt::ElideRight, w));
@@ -262,6 +293,8 @@ private:
         setProperty("ticketCheckOutput", t_.checkOutput);
     }
     QColor statusColor() const {
+        if (lazycoder::backdrop::active() && t_.status == TicketStatus::Working)
+            return lazycoder::backdrop::accent();
         switch (t_.status) {
         case TicketStatus::Working: return QColor("#7c8cff");
         case TicketStatus::Review:  return QColor("#fbbf24");

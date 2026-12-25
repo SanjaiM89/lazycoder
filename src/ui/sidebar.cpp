@@ -1,6 +1,9 @@
 #include "ui/sidebar.h"
 
 #include "platform/workspace.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
+#include "ui/glasscontextmenu.h"
 #include "ui/filepreview.h"
 #include "ui/icons.h"
 #include "ui/motion.h"
@@ -35,6 +38,7 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QApplication>
+#include <QButtonGroup>
 #include <climits>
 
 namespace lazycoder {
@@ -373,11 +377,15 @@ protected:
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const QRectF bounds = QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5);
     const QColor wash = t.alpha(t.violet, t.dark ? 0.14 : 0.08);
-    p.setPen(Qt::NoPen);
-    p.setBrush(wash);
-    p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5), 8.0, 8.0);
+    if (!backdrop::surface(this, p, bounds, 8.0, backdrop::Level::Control)) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(wash);
+      p.drawRoundedRect(bounds, 8.0, 8.0);
+    }
     // 2px violet bar on the left.
+    p.setPen(Qt::NoPen);
     p.setBrush(t.violet);
     p.drawRoundedRect(QRectF(0, 4, 2, height() - 8), 1, 1);
   }
@@ -414,10 +422,15 @@ protected:
     const bool hot = underMouse() || isDown();
     const bool selected = active_;
     if (hot || selected) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(hot ? (t.dark ? t.fillSecondary : t.bgActive)
-                          : t.alpha(t.accent, t.dark ? 0.18 : 0.12));
-      painter.drawRoundedRect(rect(), 6, 6);
+      const bool glass = backdrop::surface(this, painter,
+                                           QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
+                                           backdrop::Level::Control);
+      if (!glass) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(hot ? (t.dark ? t.fillSecondary : t.bgActive)
+                            : t.alpha(t.accent, t.dark ? 0.18 : 0.12));
+        painter.drawRoundedRect(rect(), 6, 6);
+      }
     }
     paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),
               hot ? t.textSecondary : (selected ? t.textPrimary : t.textTertiary));
@@ -465,9 +478,15 @@ protected:
     const bool hot = underMouse() || isDown();
     const QRectF row = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
     if (hot) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(row, 8, 8);
+      if (backdrop::active()) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 12));
+        painter.drawRoundedRect(row, 8, 8);
+      } else {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(row, 8, 8);
+      }
     }
     const QString name = path_.isEmpty() ? QStringLiteral("Choose workspace")
                                          : QFileInfo(QDir::cleanPath(path_)).fileName();
@@ -574,7 +593,7 @@ public:
     renameEdit_->setFrame(false);
     renameEdit_->setAccessibleName(QStringLiteral("Rename chat"));
     QPalette pal = renameEdit_->palette();
-    pal.setColor(QPalette::Base, theme().bgContainer);
+    pal.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
     pal.setColor(QPalette::Text, theme().textPrimary);
     renameEdit_->setPalette(pal);
     const int indent = depth_ * 16;
@@ -654,22 +673,28 @@ protected:
     const bool dark = t.dark;
     const QRectF pillRect = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
     if (active_) {
-      painter.setPen(QPen(t.alpha(t.violet, 0.55), 1.0));
-      painter.setBrush(t.violetSoft);
-      painter.drawRoundedRect(pillRect, 6.5, 6.5);
+      if (!backdrop::surface(this, painter, pillRect, 6.5, backdrop::Level::Control)) {
+        painter.setPen(QPen(t.alpha(t.violet, 0.55), 1.0));
+        painter.setBrush(t.violetSoft);
+        painter.drawRoundedRect(pillRect, 6.5, 6.5);
+      }
       // Violet edge on the leading side of the selected chat.
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.violet);
       painter.drawRoundedRect(QRectF(pillRect.left() + 1.5, pillRect.center().y() - 6.0, 2.2, 12.0), 1.1, 1.1);
     } else if (hoverT_ > 0.001) {
-      QColor wash = t.bgHover;
-      wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
       painter.setPen(Qt::NoPen);
-      painter.setBrush(wash);
+      if (backdrop::active()) {
+        painter.setBrush(QColor(255, 255, 255, int(12 * hoverT_)));
+      } else {
+        QColor wash = t.bgHover;
+        wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
+        painter.setBrush(wash);
+      }
       painter.drawRoundedRect(pillRect, 6.5, 6.5);
     }
     const int indent = depth_ * 16;
-    if (depth_ > 0) {
+    if (depth_ > 0 && !backdrop::active()) {
       const QColor railColor = dark ? QColor(255, 255, 255, 36) : t.alpha(t.borderStrong, 0.65);
       painter.setPen(QPen(railColor, 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
       painter.setBrush(Qt::NoBrush);
@@ -1031,9 +1056,16 @@ protected:
     const Theme &t = theme();
     QColor wash = t.bgHover;
     wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
+    const QRectF bounds = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
+    if (backdrop::active()) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(255, 255, 255, int(12 * hoverT_)));
+      p.drawRoundedRect(bounds, 7.0, 7.0);
+      return;
+    }
     p.setPen(Qt::NoPen);
     p.setBrush(wash);
-    p.drawRoundedRect(QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0), 7.0, 7.0);
+    p.drawRoundedRect(bounds, 7.0, 7.0);
   }
 
   void enterEvent(QEnterEvent *) override
@@ -1136,7 +1168,7 @@ protected:
     const Theme &t = theme();
     if (underMouse()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
+      painter.setBrush(backdrop::active() ? QColor(255, 255, 255, 12) : t.bgHover);
       painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
     }
     paintIcon(painter, QStringLiteral("bolt"), QRectF(8, 12, 13, 13),
@@ -1194,7 +1226,7 @@ protected:
     const Theme &t = theme();
     if (underMouse()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
+      painter.setBrush(backdrop::active() ? QColor(255, 255, 255, 12) : t.bgHover);
       painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
     }
     if (!photo_.isNull()) {
@@ -1250,177 +1282,29 @@ QPushButton *makeSectionAction(const QString &text, QWidget *parent)
   button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   const auto applyStyle = [button] {
     const Theme &t = theme();
+    const bool glass = backdrop::active();
     const QColor hov = t.bgHover;
+    const QString hoverBg = glass
+        ? QStringLiteral("rgba(255,255,255,12)")
+        : QStringLiteral("rgba(%1,%2,%3,%4)").arg(hov.red()).arg(hov.green()).arg(hov.blue()).arg(hov.alpha());
+    const QString fgNormal = glass
+        ? QStringLiteral("rgba(255,255,255,166)")
+        : t.textTertiary.name();
+    const QString fgHot = glass
+        ? QStringLiteral("rgba(255,255,255,235)")
+        : t.textPrimary.name();
     button->setStyleSheet(
         QStringLiteral("QPushButton { border: none; background: transparent; color: %1;"
                        "  padding: 0 7px; border-radius: 6px; }"
-                       "QPushButton:hover { background: rgba(%2,%3,%4,%5); color: %6; }")
-            .arg(t.textTertiary.name())
-            .arg(hov.red()).arg(hov.green()).arg(hov.blue()).arg(hov.alpha())
-            .arg(t.textPrimary.name()));
+                       "QPushButton:hover { background: %2; color: %3; }")
+            .arg(fgNormal, hoverBg, fgHot));
   };
   applyStyle();
   QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, button, applyStyle);
   return button;
 }
 
-// .dock-logo: a 28px tile with the 18px product mark.
-class DockLogo : public QAbstractButton {
-public:
-  explicit DockLogo(QWidget *parent = nullptr) : QAbstractButton(parent)
-  {
-    setFixedSize(28, 28);
-    setCursor(Qt::PointingHandCursor);
-    setAttribute(Qt::WA_Hover);
-    mark_ = QPixmap(QStringLiteral(":/resources/mark.png"));
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    if (underMouse() || isDown()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 14, 14);
-    }
-    if (mark_.isNull()) return;
-    // The shipped dock logo is the full-colour product mark.
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.drawPixmap(QRectF(5, 5, 18, 18), mark_, QRectF(mark_.rect()));
-  }
-
-private:
-  QPixmap mark_;
-};
-
 } // namespace
-
-// ------------------------------------------------------------------- Dock
-Dock::Dock(QWidget *parent) : QWidget(parent)
-{
-  // .dock: a 40px rail with 8px/4px margins, padding 4, radius 20, tiles 28x28
-  // with a 14px radius and 2px gaps.
-  setFixedWidth(metrics::dockWidth + 2 * metrics::dockMarginX);
-  setAttribute(Qt::WA_Hover);
-  repaintOnThemeChange(this);
-
-  auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(10, 8, 10, 8);
-  layout->setSpacing(2);
-  layout->setAlignment(Qt::AlignHCenter);
-
-  auto *logo = new DockLogo(this);
-  logo->setProperty("dockTip", QStringLiteral("Home"));
-  logo->installEventFilter(this);
-  connect(logo, &QAbstractButton::clicked, this, &Dock::homeRequested);
-  layout->addWidget(logo, 0, Qt::AlignHCenter);
-  layout->addSpacing(4);
-
-  struct Item { QString view; QString icon; QString tip; };
-  const QVector<Item> items{
-      {QStringLiteral("tasks"), QStringLiteral("chat"), QStringLiteral("Tasks")},
-      {QStringLiteral("files"), QStringLiteral("files"), QStringLiteral("Project Tree")},
-      {QStringLiteral("automations"), QStringLiteral("bolt"), QStringLiteral("Automations")},
-  };
-  for (const Item &item : items) {
-    auto *button = new IconButton(item.icon, 16, this);
-    button->setFixedSize(28, 28);
-    button->setRadius(14);
-    button->setProperty("view", item.view);
-    button->setProperty("dockTip", item.tip);
-    button->setProperty("dockItem", true);
-    button->installEventFilter(this);
-    connect(button, &QAbstractButton::clicked, this, [this, view = item.view] {
-      setActiveView(view);
-      emit viewChanged(view);
-      if (view == QStringLiteral("tasks")) emit tasksRequested();
-      else if (view == QStringLiteral("files")) emit filesRequested();
-      else emit automationsRequested();
-    });
-    items_.append(button);
-    layout->addWidget(button, 0, Qt::AlignHCenter);
-  }
-
-  auto *palette = new IconButton(QStringLiteral("command"), 16, this);
-  palette->setFixedSize(28, 28);
-  palette->setRadius(14);
-  palette->setProperty("dockTip", QStringLiteral("Command palette (Ctrl+K)"));
-  palette->installEventFilter(this);
-  connect(palette, &QAbstractButton::clicked, this, &Dock::paletteRequested);
-  layout->addWidget(palette, 0, Qt::AlignHCenter);
-
-  layout->addStretch(1);
-
-  avatar_ = new Avatar(QStringLiteral("L"), 24, this);
-  avatar_->setCursor(Qt::PointingHandCursor);
-  avatar_->setProperty("dockTip", QStringLiteral("Profile"));
-  avatar_->installEventFilter(this);
-  layout->addWidget(avatar_, 0, Qt::AlignHCenter);
-  setActiveView(QStringLiteral("tasks"));
-}
-
-QWidget *Dock::avatarWidget() const
-{
-  return avatar_;
-}
-
-void Dock::setProfileName(const QString &name)
-{
-  const QString trimmed = name.trimmed();
-  if (avatar_) avatar_->setInitial(trimmed.isEmpty() ? QStringLiteral("L") : trimmed.left(1).toUpper());
-}
-
-void Dock::setProfilePhoto(const QPixmap &pixmap)
-{
-  if (avatar_) avatar_->setPixmap(pixmap);
-}
-
-bool Dock::eventFilter(QObject *watched, QEvent *event)
-{
-  // .dock-tip: floating label right of the hovered dock item.
-  if (auto *button = qobject_cast<QAbstractButton *>(watched)) {
-    if (event->type() == QEvent::Enter) {
-      const QString tip = button->property("dockTip").toString();
-      if (!tip.isEmpty()) {
-        const QPoint global = button->mapToGlobal(QPoint(0, 0));
-        QToolTip::showText(QPoint(global.x() + button->width() + 8,
-                                  global.y() + button->height() / 2 - 10),
-                           tip, button);
-      }
-    } else if (event->type() == QEvent::Leave) {
-      QToolTip::hideText();
-    }
-  }
-  if (watched == avatar_ && event->type() == QEvent::MouseButtonRelease) {
-    auto *mouse = static_cast<QMouseEvent *>(event);
-    if (mouse->button() == Qt::LeftButton) {
-      emit profileRequested();
-      return true;
-    }
-  }
-  return QWidget::eventFilter(watched, event);
-}
-
-void Dock::setActiveView(const QString &view)
-{
-  active_ = view;
-  for (auto *item : items_) item->setActive(item->property("view").toString() == view);
-}
-
-void Dock::paintEvent(QPaintEvent *)
-{
-  QPainter painter(this);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  const Theme &t = theme();
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.setBrush(t.bgContainer);
-  const int inset = metrics::dockMarginX;
-  painter.drawRoundedRect(QRectF(rect()).adjusted(inset + 0.5, 0.5, -inset - 0.5, -0.5),
-                          20, 20);
-}
 
 // ----------------------------------------------------------------- Sidebar
 Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
@@ -1438,6 +1322,35 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   // .sidebar-head { padding: 11px 10px 8px; gap: 7px; }
   headLayout->setContentsMargins(10, 11, 10, 8);
   headLayout->setSpacing(7);
+  auto *viewNav = new QWidget(head);
+  auto *viewNavLayout = new QHBoxLayout(viewNav);
+  viewNavLayout->setContentsMargins(0, 0, 0, 0);
+  viewNavLayout->setSpacing(4);
+  auto *viewGroup = new QButtonGroup(this);
+  viewGroup->setExclusive(true);
+  struct ViewButtonDef { QString view; QString icon; QString tip; };
+  const QVector<ViewButtonDef> viewDefs{
+      {QStringLiteral("tasks"), QStringLiteral("chat"), QStringLiteral("Tasks")},
+      {QStringLiteral("files"), QStringLiteral("files"), QStringLiteral("Project Tree")},
+      {QStringLiteral("automations"), QStringLiteral("bolt"), QStringLiteral("Automations")},
+  };
+  for (const ViewButtonDef &def : viewDefs) {
+    auto *button = new IconButton(def.icon, 15, viewNav);
+    button->setFixedSize(30, 30);
+    button->setRadius(8);
+    button->setCheckable(true);
+    button->setToolTip(def.tip);
+    viewGroup->addButton(button);
+    viewButtons_.insert(def.view, button);
+    viewNavLayout->addWidget(button);
+    connect(button, &QAbstractButton::clicked, this, [this, view = def.view] {
+      activateView(view);
+      if (view == QStringLiteral("files")) refreshFiles();
+      emit viewChanged(view);
+    });
+  }
+  viewNavLayout->addStretch(1);
+  headLayout->addWidget(viewNav);
   auto *teamMode = new NavRow(QStringLiteral("user"), QStringLiteral("Team Mode"),
                              QString(), head);
   teamMode_ = teamMode;
@@ -1509,7 +1422,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
                         QLineEdit::LeadingPosition);
   {
     QPalette palette = taskSearch_->palette();
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
     palette.setColor(QPalette::Text, theme().textPrimary);
     palette.setColor(QPalette::PlaceholderText, theme().textMuted);
     taskSearch_->setPalette(palette);
@@ -1662,7 +1575,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
                          QLineEdit::LeadingPosition);
   {
     QPalette palette = fileSearch_->palette();
-    palette.setColor(QPalette::Base, theme().bgContainer);
+    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
     palette.setColor(QPalette::Text, theme().textPrimary);
     palette.setColor(QPalette::PlaceholderText, theme().textMuted);
     fileSearch_->setPalette(palette);
@@ -1688,23 +1601,31 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
     populateFiles(path, tree, row);
   };
   fileTree_->onContextMenu = [this](const QString &path, bool isDir, const QPoint &globalPos) {
-    QMenu menu;
-    QAction *open = menu.addAction(isDir ? QStringLiteral("Open folder") : QStringLiteral("Open file"));
-    QAction *reveal = menu.addAction(QStringLiteral("Reveal in file manager"));
-    menu.addSeparator();
-    QAction *rename = menu.addAction(QStringLiteral("Rename\u2026"));
-    QAction *remove = menu.addAction(QStringLiteral("Move to trash"));
-    QAction *chosen = menu.exec(globalPos);
-    if (!chosen) return;
-    if (chosen == open) {
+    QVector<GlassMenuItem> items;
+    GlassMenuItem openItem;
+    openItem.label = isDir ? QStringLiteral("Open folder") : QStringLiteral("Open file");
+    openItem.onSelect = [this, path, isDir] {
       if (isDir) emit fileOpenFolderRequested(path);
       else emit fileOpenRequested(path);
-      return;
-    }
-    const QString action = chosen == reveal ? QStringLiteral("reveal")
-        : chosen == rename ? QStringLiteral("rename")
-        : chosen == remove ? QStringLiteral("delete") : QString();
-    if (!action.isEmpty()) emit fileActionRequested(action, path, isDir);
+    };
+    GlassMenuItem revealItem;
+    revealItem.label = QStringLiteral("Reveal in file manager");
+    revealItem.onSelect = [this, path, isDir] {
+      emit fileActionRequested(QStringLiteral("reveal"), path, isDir);
+    };
+    GlassMenuItem renameItem;
+    renameItem.label = QStringLiteral("Rename\u2026");
+    renameItem.onSelect = [this, path, isDir] {
+      emit fileActionRequested(QStringLiteral("rename"), path, isDir);
+    };
+    GlassMenuItem removeItem;
+    removeItem.label = QStringLiteral("Move to trash");
+    removeItem.destructive = true;
+    removeItem.onSelect = [this, path, isDir] {
+      emit fileActionRequested(QStringLiteral("delete"), path, isDir);
+    };
+    items << openItem << revealItem << GlassMenuItem::separator() << renameItem << removeItem;
+    showGlassMenu(this, items, globalPos, QStringLiteral("File actions"));
   };
   filesLayout->addWidget(fileTree_, 1);
 
@@ -1775,6 +1696,9 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   automationsPanel_->hide();
 
   scroll->setWidget(content);
+  // QScrollArea::setWidget() turns autoFillBackground on for the host; keep
+  // the sidebar content transparent so the glass panel shows through.
+  content->setAutoFillBackground(false);
   outer->addWidget(scroll, 1);
 
   auto *foot = new QWidget(this);
@@ -2207,17 +2131,22 @@ void Sidebar::rebuildAutomations()
       emit automationEditRequested(id);
     });
     row->onMenu = [this, id = automation.id](const QPoint &position) {
-      QMenu menu;
-      QAction *run = menu.addAction(QStringLiteral("Run now"));
-      QAction *edit = menu.addAction(QStringLiteral("Edit…"));
-      QAction *toggle = menu.addAction(QStringLiteral("Enable / disable"));
-      menu.addSeparator();
-      QAction *remove = menu.addAction(QStringLiteral("Delete"));
-      QAction *chosen = menu.exec(position);
-      if (chosen == run) emit automationRunRequested(id);
-      else if (chosen == edit) emit automationEditRequested(id);
-      else if (chosen == toggle) emit automationToggleRequested(id);
-      else if (chosen == remove) emit automationDeleteRequested(id);
+      QVector<GlassMenuItem> items;
+      GlassMenuItem runItem;
+      runItem.label = QStringLiteral("Run now");
+      runItem.onSelect = [this, id] { emit automationRunRequested(id); };
+      GlassMenuItem editItem;
+      editItem.label = QStringLiteral("Edit\u2026");
+      editItem.onSelect = [this, id] { emit automationEditRequested(id); };
+      GlassMenuItem toggleItem;
+      toggleItem.label = QStringLiteral("Enable / disable");
+      toggleItem.onSelect = [this, id] { emit automationToggleRequested(id); };
+      GlassMenuItem removeItem;
+      removeItem.label = QStringLiteral("Delete");
+      removeItem.destructive = true;
+      removeItem.onSelect = [this, id] { emit automationDeleteRequested(id); };
+      items << runItem << editItem << toggleItem << GlassMenuItem::separator() << removeItem;
+      showGlassMenu(this, items, position, QStringLiteral("Automation actions"));
     };
     host->layout()->addWidget(row);
   }
@@ -2328,6 +2257,13 @@ void Sidebar::activateView(const QString &view)
   if (tasksPanel_) tasksPanel_->setVisible(view == QStringLiteral("tasks"));
   if (filesPanel_) filesPanel_->setVisible(view == QStringLiteral("files"));
   if (automationsPanel_) automationsPanel_->setVisible(view == QStringLiteral("automations"));
+  for (auto it = viewButtons_.constBegin(); it != viewButtons_.constEnd(); ++it) {
+    const bool selected = it.key() == view;
+    if (IconButton *button = it.value()) {
+      button->setActive(selected);
+      button->setChecked(selected);
+    }
+  }
 }
 
 void Sidebar::setView(const QString &view)
@@ -2339,7 +2275,14 @@ void Sidebar::setCollapsed(bool collapsed)
 {
   if (collapsed_ == collapsed) return;
   collapsed_ = collapsed;
+  // Rapid toggles (title-bar button / Ctrl+B) must not leave two width
+  // animations fighting: stop the previous one before starting the next.
+  const auto previous = findChildren<QPropertyAnimation *>(QStringLiteral("sidebarCollapse"),
+                                                           Qt::FindDirectChildrenOnly);
+  for (QPropertyAnimation *old : previous)
+    if (old->state() == QAbstractAnimation::Running) old->stop();
   auto *animation = new QPropertyAnimation(this, "maximumWidth", this);
+  animation->setObjectName(QStringLiteral("sidebarCollapse"));
   animation->setDuration(uiAnimationsEnabled() ? 180 : 0);
   animation->setEasingCurve(QEasingCurve::OutCubic);
   if (collapsed) {
@@ -2420,9 +2363,11 @@ void Sidebar::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   const Theme &t = theme();
-  painter.fillRect(rect(), t.bgSubtle);
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.drawLine(width() - 1, 0, width() - 1, height());
+  if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel)) {
+    painter.fillRect(rect(), t.bgSubtle);
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.drawLine(width() - 1, 0, width() - 1, height());
+  }
   if (resizing_) {
     painter.setPen(QPen(t.primary, 1));
     painter.drawLine(width() - 2, 0, width() - 2, height());

@@ -1,16 +1,22 @@
 #include "ui/settingsdialog.h"
 
 #include "agent/swarm.h"
+#include "core/backgroundgenerator.h"
+#include "core/backgroundstore.h"
 #include "core/logger.h"
 #include "core/hig.h"
 #include "core/paths.h"
 #include "core/permissions.h"
 #include "core/theme.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
+#include "ui/glasspaint.h"
 #include "ui/authwindow.h"
 #include "ui/glassbutton.h"
 #include "ui/glassdialog.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include "ui/glass_prompts.h"
 
 #include <QAbstractButton>
 #include <QAbstractSpinBox>
@@ -27,8 +33,10 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QFutureWatcher>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -72,7 +80,9 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QUrl>
+#include <QtConcurrent/QtConcurrentRun>
 
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -99,21 +109,21 @@ QString buildSettingsStyle(const Theme &t)
   QString q = QStringLiteral(
       "QWidget{color:@text;}"
       "QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QPlainTextEdit,QTextEdit{"
-      "background:@field;border:1px solid @line;border-radius:8px;padding:4px 8px;"
+      "background:@field;border:@fieldBorder;border-radius:8px;padding:4px 8px;"
       "color:@text;selection-background-color:@violet;selection-color:@ink;}"
       "QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,"
-      "QPlainTextEdit:focus,QTextEdit:focus{border-color:@violet;}"
+      "QPlainTextEdit:focus,QTextEdit:focus{border:1px solid @violet;}"
       "QComboBox::drop-down{border:0;width:20px;}"
-      "QComboBox QAbstractItemView{background:@bg;border:1px solid @line;color:@text;"
+      "QComboBox QAbstractItemView{background:@popupBg;border:@popupBorder;color:@text;"
       "selection-background-color:@soft;selection-color:@text;}"
-      "QPushButton{background:@field;border:1px solid @line;border-radius:8px;"
+      "QPushButton{background:@field;border:@fieldBorder;border-radius:8px;"
       "padding:5px 10px;color:@text;}"
-      "QPushButton:hover{border-color:@violet;}"
-      "QPushButton:focus{border-color:@violet;}"
-      "QPushButton[role=\"primary\"]{background:@violet;border-color:@violet;color:@ink;"
+      "QPushButton:hover{border:@hoverBorder;background:@hoverBg;}"
+      "QPushButton:focus{border:1px solid @violet;}"
+      "QPushButton[role=\"primary\"]{background:@violet;border:none;color:@ink;"
       "font-weight:600;}"
-      "QPushButton[role=\"primary\"]:hover{background:@violetHover;border-color:@violetHover;}"
-      "QPushButton[role=\"primary\"]:disabled{background:@soft;border-color:@soft;color:@muted;}"
+      "QPushButton[role=\"primary\"]:hover{background:@violetHover;border:none;}"
+      "QPushButton[role=\"primary\"]:disabled{background:@soft;border:none;color:@muted;}"
       "QPushButton[role=\"danger\"]{color:@red;}"
       "QPushButton:disabled{color:@muted;}"
       "QPushButton[flat=\"true\"]{background:transparent;border:0;padding:2px 4px;}"
@@ -123,12 +133,12 @@ QString buildSettingsStyle(const Theme &t)
       "QScrollBar::handle:vertical{background:@line;border-radius:4px;min-height:30px;}"
       "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
       "QListWidget#settingsNav{background:transparent;border:0;outline:0;}"
-      "QListWidget#settingsRolesList{background:@field;border:1px solid @line;"
+      "QListWidget#settingsRolesList{background:@field;border:@fieldBorder;"
       "border-radius:8px;padding:4px;color:@text;}"
       "QListWidget#settingsRolesList::item{padding:4px 6px;border-radius:5px;}"
       "QListWidget#settingsRolesList::item:selected{background:@soft;color:@text;}"
       "QCheckBox{color:@text;spacing:8px;}"
-      "#seg{background:@field;border:1px solid @line;border-radius:8px;}"
+      "#seg{background:@field;border:@fieldBorder;border-radius:8px;}"
       "#seg QPushButton{border:0;background:transparent;padding:4px 14px;border-radius:6px;}"
       "#seg QPushButton:checked{background:@violet;color:@ink;font-weight:500;}"
       "QLabel[role=\"title\"]{color:@text;}"
@@ -141,21 +151,43 @@ QString buildSettingsStyle(const Theme &t)
       "QLabel[role=\"muted\"]{color:@muted;}"
       "QLabel[role=\"accent\"]{color:@violet;}"
       "QLabel[role=\"error\"]{color:@red;}");
+  const bool glass = backdrop::active();
+  const QString inkRgb = QStringLiteral("255,255,255");
+  const QColor accent = glass ? backdrop::accent() : t.violet;
+  const QString accentRgb =
+      QStringLiteral("%1,%2,%3").arg(accent.red()).arg(accent.green()).arg(accent.blue());
   const QVector<QPair<QString, QString>> tokens{
-      {QStringLiteral("@violetHover"), cssColor(t.violetHover)},
-      {QStringLiteral("@violet"), cssColor(t.violet)},
+      {QStringLiteral("@fieldBorder"), glass ? QStringLiteral("none")
+                                             : QStringLiteral("1px solid %1").arg(cssColor(t.border))},
+      {QStringLiteral("@hoverBorder"), glass ? QStringLiteral("none")
+                                             : QStringLiteral("1px solid %1").arg(cssColor(t.violet))},
+      {QStringLiteral("@hoverBg"), glass ? QStringLiteral("rgba(255,255,255,22)")
+                                         : cssColor(t.bgSubtle)},
+      {QStringLiteral("@popupBg"), glass ? QStringLiteral("rgba(18,16,18,225)")
+                                         : cssColor(t.bgContainer)},
+      {QStringLiteral("@popupBorder"), glass ? QStringLiteral("1px solid rgba(255,255,255,26)")
+                                             : QStringLiteral("1px solid %1").arg(cssColor(t.border))},
+      {QStringLiteral("@violetHover"), glass ? cssColor(accent.lighter(115))
+                                             : cssColor(t.violetHover)},
+      {QStringLiteral("@violet"), glass ? cssColor(accent) : cssColor(t.violet)},
       {QStringLiteral("@borderStrong"), cssColor(t.borderStrong)},
       {QStringLiteral("@muted"), cssColor(t.textMuted)},
-      {QStringLiteral("@field"), cssColor(t.bgSubtle)},
+      {QStringLiteral("@field"), glass ? QStringLiteral("rgba(%1,18)").arg(inkRgb)
+                                       : cssColor(t.bgSubtle)},
       {QStringLiteral("@text"), cssColor(t.textPrimary)},
-      {QStringLiteral("@soft"), cssColor(t.violetSoft)},
-      {QStringLiteral("@side"), cssColor(t.bgSubtle)},
-      {QStringLiteral("@line"), cssColor(t.border)},
-      {QStringLiteral("@ink"), cssColor(t.violetFg)},
+      {QStringLiteral("@soft"), glass ? QStringLiteral("rgba(%1,48)").arg(accentRgb)
+                                      : cssColor(t.violetSoft)},
+      {QStringLiteral("@side"), glass ? QStringLiteral("rgba(%1,10)").arg(inkRgb)
+                                      : cssColor(t.bgSubtle)},
+      {QStringLiteral("@line"), glass ? QStringLiteral("rgba(%1,32)").arg(inkRgb)
+                                      : cssColor(t.border)},
+      {QStringLiteral("@ink"), glass ? cssColor(t.textPrimary) : cssColor(t.violetFg)},
       {QStringLiteral("@red"), cssColor(t.danger)},
       {QStringLiteral("@dangerSoft"), cssColor(t.dangerSoft)},
-      {QStringLiteral("@bgSubtle"), cssColor(t.bgSubtle)},
-      {QStringLiteral("@bg"), cssColor(t.bgLayout)},
+      {QStringLiteral("@bgSubtle"), glass ? QStringLiteral("rgba(%1,14)").arg(inkRgb)
+                                          : cssColor(t.bgSubtle)},
+      {QStringLiteral("@bg"), glass ? QStringLiteral("rgba(%1,40)").arg(inkRgb)
+                                    : cssColor(t.bgLayout)},
   };
   for (const auto &token : tokens) q.replace(token.first, token.second);
   return q;
@@ -242,9 +274,17 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
+    const QRectF track(0, 0, 34, 20);
+    if (isChecked()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.violet);
+      painter.drawRoundedRect(track, 10, 10);
+    } else if (!backdrop::surface(this, painter, track, 10, backdrop::Level::Control)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.border);
+      painter.drawRoundedRect(track, 10, 10);
+    }
     painter.setPen(Qt::NoPen);
-    painter.setBrush(isChecked() ? t.violet : t.border);
-    painter.drawRoundedRect(QRectF(0, 0, 34, 20), 10, 10);
     painter.setBrush(isChecked() ? t.violetFg : t.textMuted);
     painter.drawEllipse(QRectF(3 + knob_ * 14, 3, 14, 14));
     if (hasFocus()) {
@@ -295,9 +335,13 @@ public:
     }
     const bool selected = o.state & QStyle::State_Selected;
     if (selected) {
-      p->setPen(Qt::NoPen);
-      p->setBrush(t.violetSoft);
-      p->drawRoundedRect(r.adjusted(0, 1, 0, -1), 8, 8);
+      const QRectF sr = QRectF(r.adjusted(0, 1, 0, -1));
+      QWidget *vp = list_ ? list_->viewport() : nullptr;
+      if (!backdrop::surface(vp, *p, sr, 8, backdrop::Level::Control)) {
+        p->setPen(Qt::NoPen);
+        p->setBrush(t.violetSoft);
+        p->drawRoundedRect(sr, 8, 8);
+      }
     }
     QRect textRect = r.adjusted(10, 0, -10, 0);
     const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
@@ -356,6 +400,7 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
+    if (backdrop::active()) return;
     QPainter p(this);
     p.setPen(QPen(theme().border, 1));
     p.drawLine(0, height() - 1, width(), height() - 1);
@@ -417,8 +462,10 @@ protected:
       p.setBrush(theme().violet);
       p.drawRect(QRectF(0, 0, 2, height()));
     }
-    p.setPen(QPen(theme().border, 1));
-    p.drawLine(0, height() - 1, width(), height() - 1);
+    if (!backdrop::active()) {
+      p.setPen(QPen(theme().border, 1));
+      p.drawLine(0, height() - 1, width(), height() - 1);
+    }
   }
 
   void resizeEvent(QResizeEvent *event) override
@@ -548,9 +595,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgContainer);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 7, backdrop::Level::Card)) {
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgContainer);
+      painter.drawRoundedRect(bounds, 7, 7);
+    }
   }
 };
 
@@ -567,6 +617,9 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    if (backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                          radius_, backdrop::Level::Control))
+      return;
     painter.setPen(Qt::NoPen);
     painter.setBrush(bg_);
     painter.drawRoundedRect(rect(), radius_, radius_);
@@ -689,9 +742,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(underMouse() ? t.violet : t.border, 1));
-    painter.setBrush(underMouse() ? t.violetSoft : t.bgSubtle);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 11, backdrop::Level::Control)) {
+      painter.setPen(QPen(underMouse() ? t.violet : t.border, 1));
+      painter.setBrush(underMouse() ? t.violetSoft : t.bgSubtle);
+      painter.drawRoundedRect(bounds, 11, 11);
+    }
     painter.setFont(uiFont(10));
     painter.setPen(underMouse() ? t.violetHover : t.textSecondary);
     painter.drawText(rect(), Qt::AlignCenter, text_);
@@ -743,9 +799,18 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(cardActive ? t.alpha(t.violet, 0.65) : t.border, 1));
-    painter.setBrush(cardActive ? t.violetSoft : (underMouse() ? t.bgHover : QColor(Qt::transparent)));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (backdrop::surface(this, painter, bounds, 9, backdrop::Level::Card)) {
+      if (cardActive) {
+        painter.setPen(QPen(t.alpha(t.violet, 0.75), 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(bounds, 9, 9);
+      }
+    } else {
+      painter.setPen(QPen(cardActive ? t.alpha(t.violet, 0.65) : t.border, 1));
+      painter.setBrush(cardActive ? t.violetSoft : (underMouse() ? t.bgHover : QColor(Qt::transparent)));
+      painter.drawRoundedRect(bounds, 9, 9);
+    }
   }
 };
 
@@ -774,15 +839,26 @@ protected:
     const bool active = isChecked();
     const bool risk = preset_ == PermissionPreset::FullAccess;
     const QColor accent = risk ? t.danger : t.violet;
-    painter.setPen(QPen(active ? t.alpha(accent, 0.65) : t.border, 1));
-    painter.setBrush(active ? (risk ? t.dangerSoft : t.violetSoft)
-                            : (underMouse() ? t.bgHover : QColor(Qt::transparent)));
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (backdrop::surface(this, painter, bounds, 9, backdrop::Level::Card)) {
+      if (active) {
+        painter.setPen(QPen(t.alpha(accent, 0.75), 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(bounds, 9, 9);
+      }
+    } else {
+      painter.setPen(QPen(active ? t.alpha(accent, 0.65) : t.border, 1));
+      painter.setBrush(active ? (risk ? t.dangerSoft : t.violetSoft)
+                              : (underMouse() ? t.bgHover : QColor(Qt::transparent)));
+      painter.drawRoundedRect(bounds, 9, 9);
+    }
 
     const QRectF chip(12, (height() - 28) / 2.0, 28, 28);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(risk ? t.alpha(t.danger, 0.16) : t.bgMuted);
-    painter.drawRoundedRect(chip, 7, 7);
+    if (!backdrop::surface(this, painter, chip, 7, backdrop::Level::Control)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(risk ? t.alpha(t.danger, 0.16) : t.bgMuted);
+      painter.drawRoundedRect(chip, 7, 7);
+    }
     const QString icon = preset_ == PermissionPreset::ReadOnly
         ? QStringLiteral("eye")
         : preset_ == PermissionPreset::WorkspaceWrite ? QStringLiteral("edit")
@@ -825,9 +901,10 @@ void styleField(QWidget *widget)
 {
   if (!widget) return;
   QPalette palette = widget->palette();
-  palette.setColor(QPalette::Base, theme().bgSubtle);
+  const QColor base = backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle;
+  palette.setColor(QPalette::Base, base);
   palette.setColor(QPalette::Text, theme().textPrimary);
-  palette.setColor(QPalette::Button, theme().bgSubtle);
+  palette.setColor(QPalette::Button, base);
   palette.setColor(QPalette::ButtonText, theme().textPrimary);
   palette.setColor(QPalette::WindowText, theme().textPrimary);
   widget->setPalette(palette);
@@ -865,9 +942,18 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(chosen_ ? t.violet : (underMouse() ? t.borderStrong : t.border), 1));
-    painter.setBrush(chosen_ ? t.violetSoft : t.bgContainer);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+      if (chosen_) {
+        painter.setPen(QPen(t.violet, 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(bounds, 8, 8);
+      }
+    } else {
+      painter.setPen(QPen(chosen_ ? t.violet : (underMouse() ? t.borderStrong : t.border), 1));
+      painter.setBrush(chosen_ ? t.violetSoft : t.bgContainer);
+      painter.drawRoundedRect(bounds, 8, 8);
+    }
     const QRectF swatch(6, 6, width() - 12, 28);
     QPainterPath clip;
     clip.addRoundedRect(swatch, 4, 4);
@@ -937,6 +1023,96 @@ private:
 
   QVector<ThemeCard *> cards_;
   QString chosen_;
+};
+
+// Home background preview: cover-cropped artwork under the same dark scrim
+// used on the Home canvas, or a built-in placeholder when none is selected.
+class BackgroundPreview : public QWidget {
+public:
+  explicit BackgroundPreview(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    repaintOnThemeChange(this);
+    setFixedSize(360, 168);
+    setAccessibleName(QStringLiteral("Home background preview"));
+  }
+
+  void setPreview(const QString &path, int dim, int blur = 60)
+  {
+    const int d = qBound(0, dim, 100);
+    const int b = qBound(0, blur, 100);
+    if (path == path_ && d == dim_ && b == blur_ && !cached_.isNull()) return;
+    path_ = path;
+    image_ = path.isEmpty() ? QImage() : QImage(path);
+    custom_ = !image_.isNull();
+    dim_ = d;
+    blur_ = b;
+    cached_ = QPixmap();
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    QPainterPath clip;
+    clip.addRoundedRect(bounds, 10, 10);
+    p.save();
+    p.setClipPath(clip);
+    if (custom_) {
+      p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+      const QSize box = bounds.size().toSize();
+      if (cached_.isNull() || cachedSize_ != box) {
+        cachedSize_ = box;
+        const QImage scaled = image_.scaled(box, Qt::KeepAspectRatioByExpanding,
+                                            Qt::SmoothTransformation);
+        const QImage crop = scaled.copy(qMax(0, (scaled.width() - box.width()) / 2),
+                                        qMax(0, (scaled.height() - box.height()) / 2),
+                                        qMin(box.width(), scaled.width()),
+                                        qMin(box.height(), scaled.height()));
+        cached_ = blur_ > 0
+            ? glass::blurPixmap(QPixmap::fromImage(crop), blur_ * 0.16)
+            : QPixmap::fromImage(crop);
+      }
+      p.drawPixmap(bounds.toRect(), cached_);
+      p.fillRect(bounds, QColor(12, 9, 8, qRound(dim_ / 100.0 * 255)));
+      // A tiny translucent prompt bar hints at the focused Home layout.
+      const QRectF bar(bounds.center().x() - 104, bounds.center().y() - 15, 208, 30);
+      p.setPen(QPen(QColor(255, 255, 255, 26), 1));
+      p.setBrush(QColor(18, 16, 18, 60));
+      p.drawRoundedRect(bar, 8, 8);
+      p.setFont(uiFont(10));
+      p.setPen(QColor(255, 255, 255, 180));
+      p.drawText(bar.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                 QStringLiteral("Prompt away…"));
+    } else {
+      QLinearGradient fallback(bounds.topLeft(), bounds.bottomRight());
+      fallback.setColorAt(0.0, t.bgMuted);
+      fallback.setColorAt(1.0, t.bgSubtle);
+      p.fillRect(bounds, fallback);
+      p.setFont(uiFont(11, QFont::DemiBold));
+      p.setPen(t.textSecondary);
+      p.drawText(bounds.adjusted(12, 0, -12, 0), Qt::AlignCenter,
+                 QStringLiteral("Built-in LazyCode background"));
+    }
+    p.restore();
+    if (!backdrop::active()) {
+      p.setPen(QPen(t.border, 1));
+      p.setBrush(Qt::NoBrush);
+      p.drawRoundedRect(bounds, 10, 10);
+    }
+  }
+
+private:
+  QString path_;
+  QImage image_;
+  QPixmap cached_;
+  QSize cachedSize_;
+  int dim_ = 45;
+  int blur_ = 60;
+  bool custom_ = false;
 };
 
 SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent,
@@ -1013,6 +1189,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   nav_->setItemDelegate(new NavDelegate(nav_, nav_));
   const auto tabs = QVector<QPair<QString, QString>>{
       {QStringLiteral("sliders"), QStringLiteral("General")},
+      {QStringLiteral("image"), QStringLiteral("Appearance")},
       {QStringLiteral("cpu"), QStringLiteral("Models & provider")},
       {QStringLiteral("bot"), QStringLiteral("Agents")},
       {QStringLiteral("plug"), QStringLiteral("MCP servers")},
@@ -1022,9 +1199,9 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("info"), QStringLiteral("About")},
   };
   const QStringList groups{
-      QStringLiteral("App"),   QStringLiteral("Agent"),   QStringLiteral("Agent"),
-      QStringLiteral("Agent"), QStringLiteral("Security"), QStringLiteral("Security"),
-      QStringLiteral("Account"), QStringLiteral("Account"),
+      QStringLiteral("App"),   QStringLiteral("App"),   QStringLiteral("Agent"),
+      QStringLiteral("Agent"), QStringLiteral("Agent"), QStringLiteral("Security"),
+      QStringLiteral("Security"), QStringLiteral("Account"), QStringLiteral("Account"),
   };
   for (int i = 0; i < tabs.size(); ++i) {
     auto *item = new QListWidgetItem(QIcon(iconPixmap(tabs.at(i).first, 14, theme().textTertiary)),
@@ -1060,9 +1237,16 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
     center->addWidget(inner, 100);
     center->addStretch(1);
     scroll->setWidget(host);
+    // QScrollArea::setWidget() turns autoFillBackground on for the host; turn
+    // it back off so the flat wallpaper/glass behind the dialog shows through.
+    host->setAutoFillBackground(false);
+    host->setPalette(paletteWithColor(Qt::transparent));
+    scroll->viewport()->setAutoFillBackground(false);
+    scroll->viewport()->setPalette(paletteWithColor(Qt::transparent));
     stack_->addWidget(scroll);
   };
   addPage(buildGeneralPage());
+  addPage(buildAppearancePage());
   addPage(buildModelsPage());
   addPage(buildAgentsPage());
   addPage(buildMcpPage());
@@ -1192,23 +1376,30 @@ void SettingsDialog::paintEvent(QPaintEvent *)
   const Theme &t = theme();
   painter.fillRect(rect(), QColor(0, 0, 0, 102));
   const QRectF card = cardRect();
-  painter.setPen(QPen(t.border, 1));
-  painter.setBrush(t.bgLayout);
-  painter.drawRoundedRect(card, 12, 12);
+  const bool frosted = backdrop::surface(this, painter, card, 12, backdrop::Level::Popup);
+  if (!frosted) {
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(t.bgLayout);
+    painter.drawRoundedRect(card, 12, 12);
+  }
 
-  painter.setPen(QPen(t.borderTertiary, 1));
-  painter.drawLine(QPointF(card.left(), card.top() + kHeaderHeight),
-                   QPointF(card.right(), card.top() + kHeaderHeight));
-  painter.drawLine(QPointF(card.left(), card.bottom() - kFooterHeight),
-                   QPointF(card.right(), card.bottom() - kFooterHeight));
-  painter.drawLine(QPointF(card.left() + kNavWidth, card.top() + kHeaderHeight),
-                   QPointF(card.left() + kNavWidth, card.bottom() - kFooterHeight));
-  painter.fillRect(QRectF(card.left() + 1, card.top() + kHeaderHeight + 1, kNavWidth - 1,
-                          card.height() - kHeaderHeight - kFooterHeight - 2),
-                   t.bgSubtle);
-  painter.fillRect(QRectF(card.left() + 1, card.bottom() - kFooterHeight + 1,
-                          card.width() - 2, kFooterHeight - 2),
-                   t.bgSubtle);
+  if (!frosted) {
+    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.drawLine(QPointF(card.left(), card.top() + kHeaderHeight),
+                     QPointF(card.right(), card.top() + kHeaderHeight));
+    painter.drawLine(QPointF(card.left(), card.bottom() - kFooterHeight),
+                     QPointF(card.right(), card.bottom() - kFooterHeight));
+    painter.drawLine(QPointF(card.left() + kNavWidth, card.top() + kHeaderHeight),
+                     QPointF(card.left() + kNavWidth, card.bottom() - kFooterHeight));
+    QColor panelTint = t.bgSubtle;
+    panelTint.setAlpha(t.dark ? 110 : 180);
+    painter.fillRect(QRectF(card.left() + 1, card.top() + kHeaderHeight + 1, kNavWidth - 1,
+                            card.height() - kHeaderHeight - kFooterHeight - 2),
+                     panelTint);
+    painter.fillRect(QRectF(card.left() + 1, card.bottom() - kFooterHeight + 1,
+                            card.width() - 2, kFooterHeight - 2),
+                     panelTint);
+  }
 }
 
 void SettingsDialog::mousePressEvent(QMouseEvent *event)
@@ -1351,10 +1542,9 @@ void SettingsDialog::requestClose()
 bool SettingsDialog::confirmDiscard()
 {
   if (!isDirty()) return true;
-  return QMessageBox::question(this, QStringLiteral("Discard changes?"),
-                               QStringLiteral("Your settings changes haven't been saved. Discard them?"),
-                               QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel)
-      == QMessageBox::Discard;
+  return glassConfirm(this, QStringLiteral("Discard changes?"),
+                      QStringLiteral("Your settings changes haven't been saved. Discard them?"),
+                      QStringLiteral("Discard"), true);
 }
 
 QHash<const QObject *, QVariant> SettingsDialog::snapshotValues() const
@@ -1405,6 +1595,8 @@ QString SettingsDialog::specialState() const
              drafts.join(QLatin1Char('\n')),
              removed.join(QLatin1Char('\n')),
              pricingState(),
+             backgroundChoice_,
+             draft_.customBackground,
          }
       .join(QChar(0x1f));
 }
@@ -1425,7 +1617,7 @@ void SettingsDialog::updateDirtyState()
   const bool dirty = isDirty();
   saveButton_->setEnabled(dirty);
 
-  QVector<int> counts(8, 0);
+  QVector<int> counts(9, 0);
   const QHash<const QObject *, QVariant> current = snapshotValues();
   QSet<QWidget *> changedRows;
   for (auto it = baseline_.constBegin(); it != baseline_.constEnd(); ++it) {
@@ -1450,7 +1642,7 @@ void SettingsDialog::updateDirtyState()
       ++counts[page];
     }
   }
-  static const int specialPages[] = {1, 0, 1, 6, 6, 6, 5, 5, 1};
+  static const int specialPages[] = {2, 1, 2, 7, 7, 7, 6, 6, 2, 1};
   const QStringList baseParts = baselineSpecial_.split(QChar(0x1f));
   const QStringList nowParts = specialState().split(QChar(0x1f));
   const int specialCount = qMin(baseParts.size(), nowParts.size());
@@ -1482,7 +1674,7 @@ QWidget *SettingsDialog::buildGeneralPage()
   QWidget *page = pageShell(&layout);
   layout->addWidget(titleLabel(QStringLiteral("General")));
   layout->addSpacing(4);
-  layout->addWidget(subtitleLabel(QStringLiteral("How LazyCode looks and behaves.")));
+  layout->addWidget(subtitleLabel(QStringLiteral("Workspace and notification preferences.")));
 
   auto sliderHost = [page](QSlider *slider, QLabel *value) {
     auto *host = new QWidget(page);
@@ -1515,76 +1707,6 @@ QWidget *SettingsDialog::buildGeneralPage()
   profileEmail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
   profileEmail_->setMaximumWidth(kFieldWidth);
   addSettingRow(profile, 0, QStringLiteral("Email"), QString(), profileEmail_);
-
-  QVBoxLayout *appearance = addSection(layout, QStringLiteral("Appearance"),
-                                       QStringLiteral("Theme, density and typography."));
-  themePicker_ = new ThemePicker(draft_.theme, page);
-  themeChoice_ = draft_.theme;
-  themePicker_->setFixedWidth(420);
-  themePicker_->onChanged = [this](const QString &id) {
-    themeChoice_ = id;
-    ThemeManager::instance().setTheme(id);
-    applyApplicationPalette(ThemeManager::instance().theme());
-    updateDirtyState();
-  };
-  addSettingRow(appearance, 0, QStringLiteral("Theme"),
-                QStringLiteral("Previewed immediately; saved with Save changes."), themePicker_);
-
-  fontSize_ = new QSlider(Qt::Horizontal, page);
-  fontSize_->setRange(11, 20);
-  fontSize_->setSingleStep(1);
-  fontSize_->setValue(draft_.fontSize);
-  auto *fontSizeValue = new QLabel(QStringLiteral("%1px").arg(draft_.fontSize), page);
-  fontSizeValue->setFont(uiFont(11));
-  fontSizeValue->setProperty("role", QStringLiteral("muted"));
-  connect(fontSize_, &QSlider::valueChanged, fontSizeValue, [fontSizeValue](int value) {
-    fontSizeValue->setText(QStringLiteral("%1px").arg(value));
-  });
-  addSettingRow(appearance, 0, QStringLiteral("Interface scale"),
-                QStringLiteral("Base text size."), sliderHost(fontSize_, fontSizeValue));
-
-  uiScale_ = new QComboBox(page);
-  uiScale_->addItem(QStringLiteral("Automatic (%1%)")
-                        .arg(metrics::automaticUiScaleForScreen(QGuiApplication::primaryScreen())),
-                    0);
-  for (int percent = 80; percent <= 200; percent += 10)
-    uiScale_->addItem(QStringLiteral("%1%").arg(percent), percent);
-  uiScale_->setCurrentIndex(qMax(0, uiScale_->findData(draft_.uiScale)));
-  uiScale_->setToolTip(QStringLiteral(
-      "Zooms the whole interface (text, icons, spacing). Automatic fits it to your screen size "
-      "and system scale. Applies after restarting LazyCode."));
-  styleField(uiScale_);
-  addSettingRow(appearance, 0, QStringLiteral("UI scale"),
-                QStringLiteral("Applies after restarting LazyCode."), uiScale_);
-
-  density_ = new QComboBox(page);
-  density_->addItem(QStringLiteral("Comfortable"), QStringLiteral("comfortable"));
-  density_->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
-  density_->setCurrentIndex(density_->findData(draft_.uiDensity) < 0 ? 0
-                                                                      : density_->findData(draft_.uiDensity));
-  styleField(density_);
-  addSettingRow(appearance, 0, QStringLiteral("Density"), QString(), density_);
-
-  timelineDetail_ = new QComboBox(page);
-  timelineDetail_->addItem(QStringLiteral("Detailed"), QStringLiteral("detailed"));
-  timelineDetail_->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
-  timelineDetail_->setCurrentIndex(
-      timelineDetail_->findData(draft_.timelineDetail) < 0 ? 0
-                                                          : timelineDetail_->findData(draft_.timelineDetail));
-  styleField(timelineDetail_);
-  addSettingRow(appearance, 0, QStringLiteral("Timeline detail"),
-                QStringLiteral("Group activity rows and collapse finished work."), timelineDetail_);
-
-  sendKey_ = new QComboBox(page);
-  sendKey_->addItems({QStringLiteral("Enter"), QStringLiteral("Ctrl / ⌘ + Enter")});
-  sendKey_->setCurrentIndex(draft_.sendKey == QStringLiteral("mod-enter") ? 1 : 0);
-  styleField(sendKey_);
-  addSettingRow(appearance, 0, QStringLiteral("Send message with"), QString(), sendKey_);
-
-  animations_ = new SwitchButton(page);
-  animations_->initChecked(draft_.animations);
-  addSettingRow(appearance, 0, QStringLiteral("Animations"),
-                QStringLiteral("Reduce if motion feels distracting"), animations_);
 
   QVBoxLayout *workspace = addSection(layout, QStringLiteral("Workspace"),
                                       QStringLiteral("Where tasks and chat history are kept."));
@@ -1621,6 +1743,476 @@ QWidget *SettingsDialog::buildGeneralPage()
 
   layout->addStretch(1);
   return page;
+}
+
+QWidget *SettingsDialog::buildAppearancePage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+  layout->addWidget(titleLabel(QStringLiteral("Appearance")));
+  layout->addSpacing(4);
+  layout->addWidget(subtitleLabel(
+      QStringLiteral("Theme, typography, motion and the Home screen background.")));
+
+  auto sliderHost = [page](QSlider *slider, QLabel *value) {
+    auto *host = new QWidget(page);
+    host->setFixedWidth(kFieldWidth);
+    auto *hostLayout = new QHBoxLayout(host);
+    hostLayout->setContentsMargins(0, 0, 0, 0);
+    hostLayout->setSpacing(8);
+    hostLayout->addWidget(slider, 1);
+    hostLayout->addWidget(value);
+    return host;
+  };
+
+  QVBoxLayout *themeSection = addSection(layout, QStringLiteral("Theme"),
+                                         QStringLiteral("Previewed immediately; saved with Save changes."));
+  themePicker_ = new ThemePicker(draft_.theme, page);
+  themeChoice_ = draft_.theme;
+  themePicker_->setFixedWidth(420);
+  themePicker_->onChanged = [this](const QString &id) {
+    themeChoice_ = id;
+    ThemeManager::instance().applyCustom(id);
+    updateDirtyState();
+  };
+  addSettingRow(themeSection, 1, QStringLiteral("Colour theme"), QString(), themePicker_);
+
+  QVBoxLayout *interfaceSection = addSection(layout, QStringLiteral("Interface"),
+                                             QStringLiteral("Typography, density and motion."));
+  fontSize_ = new QSlider(Qt::Horizontal, page);
+  fontSize_->setRange(11, 20);
+  fontSize_->setSingleStep(1);
+  fontSize_->setValue(draft_.fontSize);
+  auto *fontSizeValue = new QLabel(QStringLiteral("%1px").arg(draft_.fontSize), page);
+  fontSizeValue->setFont(uiFont(11));
+  fontSizeValue->setProperty("role", QStringLiteral("muted"));
+  connect(fontSize_, &QSlider::valueChanged, fontSizeValue, [fontSizeValue](int value) {
+    fontSizeValue->setText(QStringLiteral("%1px").arg(value));
+  });
+  addSettingRow(interfaceSection, 1, QStringLiteral("Interface scale"),
+                QStringLiteral("Base text size."), sliderHost(fontSize_, fontSizeValue));
+
+  uiScale_ = new QComboBox(page);
+  uiScale_->addItem(QStringLiteral("Automatic (%1%)")
+                        .arg(metrics::automaticUiScaleForScreen(QGuiApplication::primaryScreen())),
+                    0);
+  for (int percent = 80; percent <= 200; percent += 10)
+    uiScale_->addItem(QStringLiteral("%1%").arg(percent), percent);
+  uiScale_->setCurrentIndex(qMax(0, uiScale_->findData(draft_.uiScale)));
+  uiScale_->setToolTip(QStringLiteral(
+      "Zooms the whole interface (text, icons, spacing). Automatic fits it to your screen size "
+      "and system scale. Applies after restarting LazyCode."));
+  styleField(uiScale_);
+  addSettingRow(interfaceSection, 1, QStringLiteral("UI scale"),
+                QStringLiteral("Applies after restarting LazyCode."), uiScale_);
+
+  density_ = new QComboBox(page);
+  density_->addItem(QStringLiteral("Comfortable"), QStringLiteral("comfortable"));
+  density_->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
+  density_->setCurrentIndex(density_->findData(draft_.uiDensity) < 0 ? 0
+                                                                      : density_->findData(draft_.uiDensity));
+  styleField(density_);
+  addSettingRow(interfaceSection, 1, QStringLiteral("Density"), QString(), density_);
+
+  timelineDetail_ = new QComboBox(page);
+  timelineDetail_->addItem(QStringLiteral("Detailed"), QStringLiteral("detailed"));
+  timelineDetail_->addItem(QStringLiteral("Compact"), QStringLiteral("compact"));
+  timelineDetail_->setCurrentIndex(
+      timelineDetail_->findData(draft_.timelineDetail) < 0 ? 0
+                                                          : timelineDetail_->findData(draft_.timelineDetail));
+  styleField(timelineDetail_);
+  addSettingRow(interfaceSection, 1, QStringLiteral("Timeline detail"),
+                QStringLiteral("Group activity rows and collapse finished work."), timelineDetail_);
+
+  sendKey_ = new QComboBox(page);
+  sendKey_->addItems({QStringLiteral("Enter"), QStringLiteral("Ctrl / ⌘ + Enter")});
+  sendKey_->setCurrentIndex(draft_.sendKey == QStringLiteral("mod-enter") ? 1 : 0);
+  styleField(sendKey_);
+  addSettingRow(interfaceSection, 1, QStringLiteral("Send message with"), QString(), sendKey_);
+
+  animations_ = new SwitchButton(page);
+  animations_->initChecked(draft_.animations);
+  addSettingRow(interfaceSection, 1, QStringLiteral("Animations"),
+                QStringLiteral("Reduce if motion feels distracting"), animations_);
+
+  QVBoxLayout *backgroundSection =
+      addSection(layout, QStringLiteral("Background"),
+                 QStringLiteral("A wallpaper shown sharp across the whole window, with frosted "
+                                "glass components on top and behind the prompt on Home. Applies "
+                                "immediately; kept locally in your LazyCode data folder."));
+
+  // One unified background picker. A saved managed name whose file is
+  // missing/corrupt falls back to the built-in background; saving from this
+  // state cleans up the stale value.
+  backgroundChoice_ = BackgroundStore::instance().resolve(draft_.backgroundImage).isEmpty()
+      ? QString()
+      : draft_.backgroundImage;
+  if (!backgroundChoice_.isEmpty()) {
+    const QString resolved = BackgroundStore::instance().resolve(backgroundChoice_);
+    if (!resolved.isEmpty()) draft_.customBackground = resolved;
+  } else if (!draft_.customBackground.isEmpty()
+             && !QFileInfo::exists(draft_.customBackground)) {
+    draft_.customBackground.clear();
+  }
+  auto *backgroundControls = new QWidget(page);
+  backgroundControls->setFixedWidth(360);
+  auto *backgroundControlsLayout = new QVBoxLayout(backgroundControls);
+  backgroundControlsLayout->setContentsMargins(0, 0, 0, 0);
+  backgroundControlsLayout->setSpacing(8);
+  backgroundPreview_ = new BackgroundPreview(backgroundControls);
+  backgroundControlsLayout->addWidget(backgroundPreview_);
+  customBackgroundFile_ = new QLabel(backgroundControls);
+  customBackgroundFile_->setFont(uiFont(11));
+  customBackgroundFile_->setProperty("role", QStringLiteral("muted"));
+  customBackgroundFile_->setWordWrap(true);
+  backgroundControlsLayout->addWidget(customBackgroundFile_);
+  auto *backgroundButtons = new QHBoxLayout;
+  backgroundButtons->setContentsMargins(0, 0, 0, 0);
+  backgroundButtons->setSpacing(8);
+  backgroundUpload_ = new QPushButton(QStringLiteral("Upload image…"), backgroundControls);
+  backgroundUpload_->setObjectName(QStringLiteral("customBackgroundUpload"));
+  backgroundUpload_->setCursor(Qt::PointingHandCursor);
+  backgroundRemove_ = new QPushButton(QStringLiteral("Use built-in"), backgroundControls);
+  backgroundRemove_->setObjectName(QStringLiteral("customBackgroundRemove"));
+  backgroundRemove_->setCursor(Qt::PointingHandCursor);
+  backgroundButtons->addWidget(backgroundUpload_);
+  backgroundButtons->addWidget(backgroundRemove_);
+  backgroundButtons->addStretch(1);
+  backgroundControlsLayout->addLayout(backgroundButtons);
+  customBackgroundUpload_ = backgroundUpload_;
+  customBackgroundRemove_ = backgroundRemove_;
+  addSettingRow(backgroundSection, 1, QStringLiteral("Wallpaper"),
+                QStringLiteral("PNG, JPEG or WebP up to 30 MB. The image is resized and "
+                               "copied; your original file is left untouched. The window "
+                               "wallpaper and accent colour are derived from it."),
+                backgroundControls);
+
+  backgroundBlur_ = new QSlider(Qt::Horizontal, page);
+  backgroundBlur_->setRange(0, 100);
+  backgroundBlur_->setSingleStep(5);
+  backgroundBlur_->setValue(qBound(0, draft_.backgroundBlur, 100));
+  auto *backgroundBlurValue = new QLabel(QStringLiteral("%1%").arg(backgroundBlur_->value()), page);
+  backgroundBlurValue->setFont(uiFont(11));
+  backgroundBlurValue->setProperty("role", QStringLiteral("muted"));
+  backgroundBlurValue->setMinimumWidth(32);
+  backgroundBlurValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  connect(backgroundBlur_, &QSlider::valueChanged, this, [this, backgroundBlurValue](int value) {
+    backgroundBlurValue->setText(QStringLiteral("%1%").arg(value));
+    applyBackgroundPreview();
+  });
+  addSettingRow(backgroundSection, 1, QStringLiteral("Background blur"),
+                QStringLiteral("Blurs the window wallpaper. 0 keeps the image sharp."),
+                sliderHost(backgroundBlur_, backgroundBlurValue));
+
+  backgroundDim_ = new QSlider(Qt::Horizontal, page);
+  backgroundDim_->setRange(20, 80);
+  backgroundDim_->setSingleStep(5);
+  backgroundDim_->setValue(qBound(20, draft_.backgroundDim, 80));
+  auto *backgroundDimValue = new QLabel(QStringLiteral("%1%").arg(backgroundDim_->value()), page);
+  backgroundDimValue->setFont(uiFont(11));
+  backgroundDimValue->setProperty("role", QStringLiteral("muted"));
+  backgroundDimValue->setMinimumWidth(32);
+  backgroundDimValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  connect(backgroundDim_, &QSlider::valueChanged, this, [this, backgroundDimValue](int value) {
+    backgroundDimValue->setText(QStringLiteral("%1%").arg(value));
+    applyBackgroundPreview();
+  });
+  addSettingRow(backgroundSection, 1, QStringLiteral("Darkness"),
+                QStringLiteral("Dims the window wallpaper so text and controls stay readable."),
+                sliderHost(backgroundDim_, backgroundDimValue));
+
+  backgroundFocused_ = new SwitchButton(page);
+  backgroundFocused_->initChecked(draft_.backgroundFocused);
+  connect(backgroundFocused_, &QAbstractButton::toggled, this,
+          [this](bool) { applyBackgroundPreview(); });
+  addSettingRow(backgroundSection, 1, QStringLiteral("Focus on the prompt"),
+                QStringLiteral("Hide the welcome heading and suggestion cards while a custom "
+                               "background is shown."),
+                backgroundFocused_);
+
+  backgroundModel_ = new QLineEdit(draft_.backgroundImageModel, page);
+  backgroundModel_->setObjectName(QStringLiteral("backgroundModel"));
+  backgroundModel_->setPlaceholderText(QStringLiteral("gpt-image-1"));
+  backgroundModel_->setAccessibleName(QStringLiteral("Background image model"));
+  addSettingRow(backgroundSection, 1, QStringLiteral("Image model"),
+                QStringLiteral("OpenAI-compatible Images API model used for AI generation "
+                               "(for example gpt-image-1). It never falls back to the chat model."),
+                backgroundModel_);
+
+  backgroundBaseUrl_ = new QLineEdit(draft_.backgroundImageBaseUrl, page);
+  backgroundBaseUrl_->setObjectName(QStringLiteral("backgroundBaseUrl"));
+  backgroundBaseUrl_->setPlaceholderText(QStringLiteral("Same as Models & provider endpoint"));
+  backgroundBaseUrl_->setAccessibleName(QStringLiteral("Background image API endpoint"));
+  addSettingRow(backgroundSection, 1, QStringLiteral("Image API endpoint"),
+                QStringLiteral("Optional /v1 base URL for the Images API. Leave empty to use the "
+                               "Models & provider endpoint."),
+                backgroundBaseUrl_);
+
+  auto *generateControls = new QWidget(page);
+  generateControls->setFixedWidth(360);
+  auto *generateLayout = new QVBoxLayout(generateControls);
+  generateLayout->setContentsMargins(0, 0, 0, 0);
+  generateLayout->setSpacing(6);
+  backgroundPrompt_ = new QTextEdit(generateControls);
+  backgroundPrompt_->setObjectName(QStringLiteral("backgroundPrompt"));
+  backgroundPrompt_->setFixedHeight(64);
+  backgroundPrompt_->setPlaceholderText(QStringLiteral("Describe the background image you want…"));
+  backgroundPrompt_->setPlainText(draft_.backgroundImagePrompt);
+  backgroundPrompt_->setAccessibleName(QStringLiteral("Background generation prompt"));
+  generateLayout->addWidget(backgroundPrompt_);
+  backgroundUseRef_ = new QCheckBox(QStringLiteral("Use current image as reference"),
+                                    generateControls);
+  backgroundUseRef_->setObjectName(QStringLiteral("backgroundUseReference"));
+  backgroundUseRef_->setProperty("ignoreDirty", true);
+  backgroundUseRef_->setToolTip(
+      QStringLiteral("Edit the selected background image instead of generating from scratch."));
+  backgroundUseRef_->setEnabled(false);
+  generateLayout->addWidget(backgroundUseRef_);
+  auto *generateRow = new QHBoxLayout;
+  generateRow->setContentsMargins(0, 0, 0, 0);
+  generateRow->setSpacing(8);
+  backgroundGenerate_ = new QPushButton(QStringLiteral("Generate draft"), generateControls);
+  backgroundGenerate_->setObjectName(QStringLiteral("backgroundGenerate"));
+  backgroundGenerate_->setCursor(Qt::PointingHandCursor);
+  generateRow->addWidget(backgroundGenerate_);
+  backgroundStatus_ = new QLabel(generateControls);
+  backgroundStatus_->setObjectName(QStringLiteral("backgroundStatus"));
+  backgroundStatus_->setWordWrap(true);
+  backgroundStatus_->setFont(uiFont(11));
+  backgroundStatus_->setProperty("role", QStringLiteral("muted"));
+  backgroundStatus_->setVisible(false);
+  generateRow->addWidget(backgroundStatus_, 1);
+  generateLayout->addLayout(generateRow);
+  addSettingRow(backgroundSection, 1, QStringLiteral("Generate with AI"),
+                QStringLiteral("Creates a draft image for preview; choose Save changes to keep it. "
+                               "The saved background is not replaced automatically."),
+                generateControls);
+  connect(backgroundGenerate_, &QPushButton::clicked, this, [this] {
+    if (generationRunning_) cancelBackgroundGeneration();
+    else startBackgroundGeneration();
+  });
+
+  connect(backgroundUpload_, &QPushButton::clicked, this, [this] {
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose a background image"), QString(),
+        QStringLiteral("Images (*.png *.jpg *.jpeg *.webp)"));
+    if (file.isEmpty()) return;
+    QString error;
+    const QString staged = BackgroundStore::instance().stageImport(file, &error);
+    if (staged.isEmpty()) {
+      glassAlert(this, QStringLiteral("Background image"),
+                 error.isEmpty() ? QStringLiteral("That image could not be used.") : error);
+      return;
+    }
+    discardBackgroundDraft();
+    backgroundChoice_ = staged;
+    backgroundImageTouched_ = true;
+    const QString resolved = BackgroundStore::instance().resolve(staged);
+    draft_.customBackground = resolved;
+    applyBackgroundPreview();
+    emit customBackgroundChanged(resolved);
+    setBackgroundStatus(QString(), false);
+    updateDirtyState();
+  });
+  connect(backgroundRemove_, &QPushButton::clicked, this, [this] {
+    discardBackgroundDraft();
+    if (!pendingCustomBackground_.isEmpty()) {
+      QFile::remove(pendingCustomBackground_);
+      pendingCustomBackground_.clear();
+    }
+    backgroundChoice_.clear();
+    backgroundImageTouched_ = true;
+    draft_.customBackground.clear();
+    applyBackgroundPreview();
+    emit customBackgroundChanged(QString());
+    setBackgroundStatus(QString(), false);
+    updateDirtyState();
+  });
+
+  applyBackgroundPreview();
+
+  layout->addStretch(1);
+  return page;
+}
+
+void SettingsDialog::applyBackgroundPreview()
+{
+  if (!backgroundPreview_ || !backgroundDim_ || !backgroundBlur_) return;
+  QString path = backgroundChoice_.isEmpty()
+      ? QString()
+      : BackgroundStore::instance().resolve(backgroundChoice_);
+  if (path.isEmpty() && !draft_.customBackground.isEmpty()
+      && QFileInfo::exists(draft_.customBackground)) {
+    path = draft_.customBackground;
+  }
+  const int dim = backgroundDim_->value();
+  const int blur = backgroundBlur_ ? backgroundBlur_->value() : 60;
+  const bool focused = backgroundFocused_ && backgroundFocused_->isChecked();
+  backgroundPreview_->setPreview(path, dim, blur);
+  BackgroundStore::instance().previewPath(path, dim, focused);
+  backdrop::setLook(blur, dim);
+  emit backgroundLookChanged(blur, dim);
+  if (customBackgroundFile_) {
+    customBackgroundFile_->setText(path.isEmpty() ? QStringLiteral("Built-in background")
+                                                  : QFileInfo(path).fileName());
+  }
+  if (backgroundRemove_) backgroundRemove_->setEnabled(!path.isEmpty());
+  if (backgroundUseRef_) {
+    const bool hasImage = !path.isEmpty();
+    backgroundUseRef_->setEnabled(hasImage);
+    if (!hasImage) backgroundUseRef_->setChecked(false);
+  }
+}
+
+void SettingsDialog::discardBackgroundDraft()
+{
+  if (BackgroundStore::validStagedName(backgroundChoice_)) {
+    BackgroundStore::instance().discardStaged(backgroundChoice_);
+  }
+}
+
+void SettingsDialog::setBackgroundStatus(const QString &text, bool error)
+{
+  if (!backgroundStatus_) return;
+  backgroundStatus_->setText(text);
+  backgroundStatus_->setProperty("role",
+                                 error ? QStringLiteral("error") : QStringLiteral("accent"));
+  backgroundStatus_->style()->unpolish(backgroundStatus_);
+  backgroundStatus_->style()->polish(backgroundStatus_);
+  backgroundStatus_->setVisible(!text.isEmpty());
+}
+
+void SettingsDialog::startBackgroundGeneration()
+{
+  if (generationRunning_) return;
+  const QString prompt = backgroundPrompt_ ? backgroundPrompt_->toPlainText().trimmed() : QString();
+  const QString model = backgroundModel_ ? backgroundModel_->text().trimmed() : QString();
+  QString base = backgroundBaseUrl_ ? backgroundBaseUrl_->text().trimmed() : QString();
+  if (base.isEmpty()) base = baseUrl_ ? baseUrl_->text().trimmed() : draft_.baseUrl.trimmed();
+  if (prompt.isEmpty()) {
+    setBackgroundStatus(QStringLiteral("Describe the background image you want to generate."), true);
+    if (backgroundPrompt_) backgroundPrompt_->setFocus();
+    return;
+  }
+  if (model.isEmpty()) {
+    setBackgroundStatus(QStringLiteral("Set an image model to generate a background."), true);
+    if (backgroundModel_) backgroundModel_->setFocus();
+    return;
+  }
+  if (base.isEmpty()) {
+    setBackgroundStatus(
+        QStringLiteral("Set an image API endpoint, or set a Models & provider endpoint first."), true);
+    return;
+  }
+  const bool useReference =
+      backgroundUseRef_ && backgroundUseRef_->isEnabled() && backgroundUseRef_->isChecked();
+  const QString referencePath = useReference
+      ? BackgroundStore::instance().resolve(backgroundChoice_) : QString();
+  if (useReference && referencePath.isEmpty()) {
+    setBackgroundStatus(
+        QStringLiteral("There is no current custom background to use as a reference."), true);
+    return;
+  }
+
+  QString key = apiKey();
+  if (base.contains(QStringLiteral("chat.lazyconverter.space"))
+      || base.contains(QStringLiteral("127.0.0.1:8787"))) {
+    key = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  }
+  if (key.trimmed().isEmpty()) {
+    key = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
+  }
+
+  BackgroundGenerationRequest request;
+  request.baseUrl = base;
+  request.apiKey = key;
+  request.model = model;
+  request.prompt = prompt;
+  request.useReference = useReference;
+  request.referencePath = referencePath;
+
+  generationCancel_ = std::make_shared<std::atomic_bool>(false);
+  const auto cancelFlag = generationCancel_;
+  request.isCancelled = [cancelFlag] { return cancelFlag->load(); };
+
+  generationRunning_ = true;
+  if (backgroundGenerate_) {
+    backgroundGenerate_->setEnabled(true);
+    backgroundGenerate_->setText(QStringLiteral("Cancel"));
+  }
+  setBackgroundStatus(QStringLiteral("Generating…"), false);
+
+  auto *watcher = new QFutureWatcher<BackgroundGenerationResult>(this);
+  connect(watcher, &QFutureWatcher<BackgroundGenerationResult>::finished, this,
+          [this, watcher] {
+            const BackgroundGenerationResult result = watcher->result();
+            watcher->deleteLater();
+            generationRunning_ = false;
+            generationCancel_.reset();
+            if (backgroundGenerate_) {
+              backgroundGenerate_->setEnabled(true);
+              backgroundGenerate_->setText(QStringLiteral("Generate draft"));
+            }
+            if (!result.ok) {
+              setBackgroundStatus(
+                  result.error.isEmpty()
+                      ? QStringLiteral("The background image could not be generated.")
+                      : result.error,
+                  true);
+              return;
+            }
+            QString stageError;
+            const QString staged =
+                BackgroundStore::instance().stageImage(result.imageBytes, &stageError);
+            if (staged.isEmpty()) {
+              setBackgroundStatus(
+                  stageError.isEmpty() ? QStringLiteral("The generated image could not be saved.")
+                                       : stageError,
+                  true);
+              return;
+            }
+            discardBackgroundDraft();
+            backgroundChoice_ = staged;
+            backgroundImageTouched_ = true;
+            const QString resolved = BackgroundStore::instance().resolve(staged);
+            draft_.customBackground = resolved;
+            applyBackgroundPreview();
+            emit customBackgroundChanged(resolved);
+            setBackgroundStatus(
+                QStringLiteral("Draft generated. Choose Save changes to keep it."), false);
+            updateDirtyState();
+          });
+  watcher->setFuture(QtConcurrent::run([request] { return BackgroundGenerator::generate(request); }));
+}
+
+void SettingsDialog::cancelBackgroundGeneration()
+{
+  if (!generationRunning_) return;
+  if (generationCancel_) generationCancel_->store(true);
+  if (backgroundGenerate_) backgroundGenerate_->setEnabled(false);
+  setBackgroundStatus(QStringLiteral("Cancelling…"), false);
+}
+
+void SettingsDialog::adoptBackgroundDraft(const QString &stagedName, const QString &note)
+{
+  if (!BackgroundStore::validStagedName(stagedName)
+      || BackgroundStore::instance().resolve(stagedName).isEmpty()) {
+    BackgroundStore::instance().discardStaged(stagedName);
+    return;
+  }
+  discardBackgroundDraft();
+  backgroundChoice_ = stagedName;
+  backgroundImageTouched_ = true;
+  const QString resolved = BackgroundStore::instance().resolve(stagedName);
+  draft_.customBackground = resolved;
+  applyBackgroundPreview();
+  emit customBackgroundChanged(resolved);
+  setBackgroundStatus(
+      note.isEmpty()
+          ? QStringLiteral("Assistant-generated draft ready. Choose Save changes to keep it.")
+          : note,
+      false);
+  updateDirtyState();
 }
 
 void SettingsDialog::addPricingRow(const QString &model, double input, double output, double cache)
@@ -1771,7 +2363,7 @@ QWidget *SettingsDialog::buildModelsPage()
   }
   preset_->setCurrentIndex(preset_->findData(matchedPreset));
   styleField(preset_);
-  addSettingRow(provider, 1, QStringLiteral("Preset"), QString(), preset_);
+  addSettingRow(provider, 2, QStringLiteral("Preset"), QString(), preset_);
   const QVector<Preset> presetsCopy = presets;
   connect(preset_, &QComboBox::currentIndexChanged, this, [this, presetsCopy](int index) {
     if (index < 0 || index >= presetsCopy.size()) return;
@@ -1787,7 +2379,7 @@ QWidget *SettingsDialog::buildModelsPage()
   styleField(baseUrl_);
   baseUrl_->setFont(codeFont(12));
   connect(baseUrl_, &QLineEdit::textChanged, this, [this](const QString &) { baseUrlTouched_ = true; });
-  addSettingRow(provider, 1, QStringLiteral("Base URL"),
+  addSettingRow(provider, 2, QStringLiteral("Base URL"),
                 QStringLiteral("Include the API version path, but not /chat/completions."), baseUrl_);
 
   model_ = new QLineEdit(draft_.model, page);
@@ -1796,7 +2388,7 @@ QWidget *SettingsDialog::buildModelsPage()
   styleField(model_);
   model_->setFont(codeFont(12));
   connect(model_, &QLineEdit::textChanged, this, [this](const QString &) { modelTouched_ = true; });
-  addSettingRow(provider, 1, QStringLiteral("Model"), QString(), model_);
+  addSettingRow(provider, 2, QStringLiteral("Model"), QString(), model_);
 
   apiKeyEdit_ = new QLineEdit(page);
   apiKeyEdit_->setEchoMode(QLineEdit::Password);
@@ -1810,7 +2402,7 @@ QWidget *SettingsDialog::buildModelsPage()
     keyCleared_ = false;
     updateKeyState();
   });
-  addSettingRow(provider, 1, QStringLiteral("API key"),
+  addSettingRow(provider, 2, QStringLiteral("API key"),
                 QStringLiteral("A new key replaces the stored one."), keyFieldRow(apiKeyEdit_));
 
   auto *keyStatusHost = new QWidget(page);
@@ -1836,7 +2428,7 @@ QWidget *SettingsDialog::buildModelsPage()
     updateDirtyState();
   });
   keyStatusLayout->addWidget(clearKeyButton_, 0, Qt::AlignLeft);
-  addSettingRow(provider, 1, QStringLiteral("Stored key"), QString(), keyStatusHost);
+  addSettingRow(provider, 2, QStringLiteral("Stored key"), QString(), keyStatusHost);
 
   auto *testHost = new QWidget(page);
   testHost->setFixedWidth(kFieldWidth);
@@ -1860,7 +2452,7 @@ QWidget *SettingsDialog::buildModelsPage()
   testNoteLabel_->setParent(testHost);
   testNoteLabel_->setFont(uiFont(11));
   testLayout->addWidget(testNoteLabel_);
-  addSettingRow(provider, 1, QStringLiteral("Test connection"), QString(), testHost);
+  addSettingRow(provider, 2, QStringLiteral("Test connection"), QString(), testHost);
 
   testResultLabel_ = new QLabel(page);
   testResultLabel_->setWordWrap(true);
@@ -1941,7 +2533,7 @@ QWidget *SettingsDialog::buildModelsPage()
   opencodeModel_->setFont(codeFont(12));
   styleField(opencodeModel_);
   opencodeModel_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("OpenCode model"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("OpenCode model"),
                 QStringLiteral("Any model id printed by opencode models."), opencodeModel_);
 
   opencodeKeyEdit_ = new QLineEdit(page);
@@ -1952,7 +2544,7 @@ QWidget *SettingsDialog::buildModelsPage()
                                            : QStringLiteral("•••••••••••• (stored)"));
   styleField(opencodeKeyEdit_);
   opencodeKeyEdit_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("OpenCode API key"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("OpenCode API key"),
                 QStringLiteral("With a key, OpenCode runs hosted by LazyCode (ACP) so its tools, "
                                "permissions and goals come from this app. Without one, the installed "
                                "CLI runs its own loop and its free usage."),
@@ -1963,7 +2555,7 @@ QWidget *SettingsDialog::buildModelsPage()
   antigravityModel_->setFont(codeFont(12));
   styleField(antigravityModel_);
   antigravityModel_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("Antigravity model"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("Antigravity model"),
                 QStringLiteral("Any model id printed by agy models."), antigravityModel_);
 
   claudeKeyEdit_ = new QLineEdit(page);
@@ -1974,7 +2566,7 @@ QWidget *SettingsDialog::buildModelsPage()
                                          : QStringLiteral("•••••••••••• (stored)"));
   styleField(claudeKeyEdit_);
   claudeKeyEdit_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("Anthropic API key"), QString(),
+  addSettingRow(extrasLayout, 2, QStringLiteral("Anthropic API key"), QString(),
                 keyFieldRow(claudeKeyEdit_));
 
   claudeModel_ = new QLineEdit(draft_.claudeModel, page);
@@ -1982,22 +2574,22 @@ QWidget *SettingsDialog::buildModelsPage()
   claudeModel_->setFont(codeFont(12));
   styleField(claudeModel_);
   claudeModel_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("Claude model"), QString(), claudeModel_);
+  addSettingRow(extrasLayout, 2, QStringLiteral("Claude model"), QString(), claudeModel_);
 
   claudePath_ = new QLineEdit(draft_.claudePath, page);
   claudePath_->setPlaceholderText(QStringLiteral("~/.local/bin/claude"));
   styleField(claudePath_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("Claude CLI path"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("Claude CLI path"),
                 QStringLiteral("Leave empty to find the engine on PATH."), claudePath_);
   opencodePath_ = new QLineEdit(draft_.opencodePath, page);
   opencodePath_->setPlaceholderText(QStringLiteral("~/.opencode/bin/opencode"));
   styleField(opencodePath_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("OpenCode CLI path"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("OpenCode CLI path"),
                 QStringLiteral("Leave empty to find the engine on PATH."), opencodePath_);
   antigravityPath_ = new QLineEdit(draft_.antigravityPath, page);
   antigravityPath_->setPlaceholderText(QStringLiteral("~/.gemini/bin/agy"));
   styleField(antigravityPath_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("Antigravity CLI path"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("Antigravity CLI path"),
                 QStringLiteral("Leave empty to find the engine on PATH."), antigravityPath_);
 
   langchainProvider_ = new QComboBox(page);
@@ -2006,7 +2598,7 @@ QWidget *SettingsDialog::buildModelsPage()
   const int providerIdx = langchainProvider_->findText(draft_.langchainProvider);
   if (providerIdx >= 0) langchainProvider_->setCurrentIndex(providerIdx);
   styleField(langchainProvider_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Provider"), QString(),
+  addSettingRow(extrasLayout, 2, QStringLiteral("LazyCode Provider"), QString(),
                 langchainProvider_);
 
   langchainModel_ = new QLineEdit(draft_.langchainModel, page);
@@ -2014,14 +2606,14 @@ QWidget *SettingsDialog::buildModelsPage()
   langchainModel_->setFont(codeFont(12));
   styleField(langchainModel_);
   langchainModel_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Model"), QString(), langchainModel_);
+  addSettingRow(extrasLayout, 2, QStringLiteral("LazyCode Model"), QString(), langchainModel_);
 
   langchainMaxTokens_ = new QSpinBox(page);
   langchainMaxTokens_->setRange(128, 128000);
   langchainMaxTokens_->setSingleStep(1024);
   langchainMaxTokens_->setValue(draft_.langchainMaxTokens);
   styleField(langchainMaxTokens_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Max Tokens"), QString(),
+  addSettingRow(extrasLayout, 2, QStringLiteral("LazyCode Max Tokens"), QString(),
                 langchainMaxTokens_);
 
   langchainTemperature_ = new QDoubleSpinBox(page);
@@ -2030,7 +2622,7 @@ QWidget *SettingsDialog::buildModelsPage()
   langchainTemperature_->setDecimals(1);
   langchainTemperature_->setValue(draft_.langchainTemperature);
   styleField(langchainTemperature_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Temperature"), QString(),
+  addSettingRow(extrasLayout, 2, QStringLiteral("LazyCode Temperature"), QString(),
                 langchainTemperature_);
 
   langchainBaseUrl_ = new QLineEdit(draft_.langchainBaseUrl, page);
@@ -2038,7 +2630,7 @@ QWidget *SettingsDialog::buildModelsPage()
   langchainBaseUrl_->setFont(codeFont(12));
   styleField(langchainBaseUrl_);
   langchainBaseUrl_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode Base URL (optional)"), QString(),
+  addSettingRow(extrasLayout, 2, QStringLiteral("LazyCode Base URL (optional)"), QString(),
                 langchainBaseUrl_);
 
   langchainKeyEdit_ = new QLineEdit(page);
@@ -2049,13 +2641,13 @@ QWidget *SettingsDialog::buildModelsPage()
                                             : QStringLiteral("•••••••••••• (stored)"));
   styleField(langchainKeyEdit_);
   langchainKeyEdit_->setFont(codeFont(12));
-  addSettingRow(extrasLayout, 1, QStringLiteral("LazyCode API key"), QString(),
+  addSettingRow(extrasLayout, 2, QStringLiteral("LazyCode API key"), QString(),
                 keyFieldRow(langchainKeyEdit_));
 
   cliCommand_ = new QLineEdit(draft_.cliEngineCommand, page);
   cliCommand_->setPlaceholderText(QStringLiteral("opencode run {prompt}"));
   styleField(cliCommand_);
-  addSettingRow(extrasLayout, 1, QStringLiteral("Custom CLI command"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("Custom CLI command"),
                 QStringLiteral("Used by the External CLI engine. Placeholders: {prompt}, "
                                "{workspace}, {model}; the prompt is shell-quoted. The command runs "
                                "in the project directory and its output streams into the task."),
@@ -2063,7 +2655,7 @@ QWidget *SettingsDialog::buildModelsPage()
 
   acpHost_ = new SwitchButton(page);
   acpHost_->initChecked(draft_.acpHost);
-  addSettingRow(extrasLayout, 1, QStringLiteral("Host CLI engines (ACP)"),
+  addSettingRow(extrasLayout, 2, QStringLiteral("Host CLI engines (ACP)"),
                 QStringLiteral("Run agy, and opencode once it has a key above, as ACP agents so "
                                "file, terminal and permission actions go through this app."),
                 acpHost_);
@@ -2083,7 +2675,7 @@ QWidget *SettingsDialog::buildModelsPage()
   connect(temperature_, &QSlider::valueChanged, temperatureValue, [temperatureValue](int value) {
     temperatureValue->setText(QString::number(value / 10.0, 'f', 1));
   });
-  addSettingRow(generation, 1, QStringLiteral("Temperature"),
+  addSettingRow(generation, 2, QStringLiteral("Temperature"),
                 QStringLiteral("Lower is focused, higher is more varied."),
                 sliderHost(temperature_, temperatureValue));
 
@@ -2092,11 +2684,11 @@ QWidget *SettingsDialog::buildModelsPage()
   maxTokens_->setSingleStep(128);
   maxTokens_->setValue(draft_.maxTokens);
   styleField(maxTokens_);
-  addSettingRow(generation, 1, QStringLiteral("Max output tokens"), QString(), maxTokens_);
+  addSettingRow(generation, 2, QStringLiteral("Max output tokens"), QString(), maxTokens_);
 
   enableTools_ = new SwitchButton(page);
   enableTools_->initChecked(draft_.enableTools);
-  addSettingRow(generation, 1, QStringLiteral("Agent tools"),
+  addSettingRow(generation, 2, QStringLiteral("Agent tools"),
                 QStringLiteral("Let the model list, read, search, edit and run commands in this project."),
                 enableTools_);
 
@@ -2105,7 +2697,7 @@ QWidget *SettingsDialog::buildModelsPage()
   systemPrompt_->setPlaceholderText(
       QStringLiteral("Project conventions, preferred libraries, response style…"));
   styleField(systemPrompt_);
-  addSettingRow(generation, 1, QStringLiteral("Custom instructions"),
+  addSettingRow(generation, 2, QStringLiteral("Custom instructions"),
                 QStringLiteral("Appended to the built-in agent instructions."), systemPrompt_);
 
   // Model pricing ----------------------------------------------------------
@@ -2164,19 +2756,19 @@ QWidget *SettingsDialog::buildModelsPage()
   maxToolRounds_->setRange(1, 5000);
   maxToolRounds_->setValue(draft_.maxToolRounds);
   styleField(maxToolRounds_);
-  addSettingRow(limits, 1, QStringLiteral("Max tool rounds"),
+  addSettingRow(limits, 2, QStringLiteral("Max tool rounds"),
                 QStringLiteral("Safety cap on tool calls inside one turn."), maxToolRounds_);
   maxGoalRounds_ = new QSpinBox(page);
   maxGoalRounds_->setRange(1, 50);
   maxGoalRounds_->setValue(draft_.maxGoalRounds);
   styleField(maxGoalRounds_);
-  addSettingRow(limits, 1, QStringLiteral("Max goal rounds"),
+  addSettingRow(limits, 2, QStringLiteral("Max goal rounds"),
                 QStringLiteral("Automatic continuation rounds for a goal."), maxGoalRounds_);
   goalBlockedAfter_ = new QSpinBox(page);
   goalBlockedAfter_->setRange(1, 50);
   goalBlockedAfter_->setValue(draft_.goalBlockedAfterRounds);
   styleField(goalBlockedAfter_);
-  addSettingRow(limits, 1, QStringLiteral("Goal blocked after rounds"),
+  addSettingRow(limits, 2, QStringLiteral("Goal blocked after rounds"),
                 QStringLiteral("Rounds a blocker must persist before 'blocked' is accepted."),
                 goalBlockedAfter_);
 
@@ -2251,13 +2843,13 @@ QWidget *SettingsDialog::buildAgentsPage()
 
   subagents_ = new SwitchButton(page);
   subagents_->initChecked(draft_.subagents);
-  addSettingRow(delegation, 2, QStringLiteral("Subagents"),
+  addSettingRow(delegation, 3, QStringLiteral("Subagents"),
                 QStringLiteral("Let the agent delegate exploration and review to specialized subagents."),
                 subagents_);
 
   swarmEnabled_ = new SwitchButton(page);
   swarmEnabled_->initChecked(draft_.swarmEnabled);
-  addSettingRow(delegation, 2, QStringLiteral("Agent swarm"),
+  addSettingRow(delegation, 3, QStringLiteral("Agent swarm"),
                 QStringLiteral("Let the agent fan independent subtasks out to several role-based "
                                "workers in parallel. Each worker has its own context and budget; "
                                "off by default."),
@@ -2267,7 +2859,7 @@ QWidget *SettingsDialog::buildAgentsPage()
   subagentDepth_->setRange(0, 5);
   subagentDepth_->setValue(draft_.subagentDepth);
   styleField(subagentDepth_);
-  addSettingRow(delegation, 2, QStringLiteral("Subagent depth"),
+  addSettingRow(delegation, 3, QStringLiteral("Subagent depth"),
                 QStringLiteral("Max delegation depth (0 = subagents cannot delegate further)."),
                 subagentDepth_);
 
@@ -2275,14 +2867,14 @@ QWidget *SettingsDialog::buildAgentsPage()
   subagentMaxLive_->setRange(1, 64);
   subagentMaxLive_->setValue(draft_.maxLiveSubagents);
   styleField(subagentMaxLive_);
-  addSettingRow(delegation, 2, QStringLiteral("Max concurrent children"),
+  addSettingRow(delegation, 3, QStringLiteral("Max concurrent children"),
                 QStringLiteral("Live Agent-tool children per task tree."), subagentMaxLive_);
 
   subagentMaxTurns_ = new QSpinBox(page);
   subagentMaxTurns_->setRange(1, 500);
   subagentMaxTurns_->setValue(draft_.subagentMaxTurns);
   styleField(subagentMaxTurns_);
-  addSettingRow(delegation, 2, QStringLiteral("Child turn limit"),
+  addSettingRow(delegation, 3, QStringLiteral("Child turn limit"),
                 QStringLiteral("Default tool-round cap per child when a definition sets none."),
                 subagentMaxTurns_);
 
@@ -2290,14 +2882,14 @@ QWidget *SettingsDialog::buildAgentsPage()
   swarmConcurrent_->setRange(1, 16);
   swarmConcurrent_->setValue(draft_.swarmMaxConcurrent);
   styleField(swarmConcurrent_);
-  addSettingRow(delegation, 2, QStringLiteral("Swarm concurrent"),
+  addSettingRow(delegation, 3, QStringLiteral("Swarm concurrent"),
                 QStringLiteral("Workers running at once (hard cap 16)."), swarmConcurrent_);
 
   swarmDepth_ = new QSpinBox(page);
   swarmDepth_->setRange(0, 3);
   swarmDepth_->setValue(draft_.swarmMaxDepth);
   styleField(swarmDepth_);
-  addSettingRow(delegation, 2, QStringLiteral("Swarm depth"),
+  addSettingRow(delegation, 3, QStringLiteral("Swarm depth"),
                 QStringLiteral("Delegation depth (1 = workers cannot spawn)."), swarmDepth_);
 
   swarmBudget_ = new QSpinBox(page);
@@ -2305,14 +2897,14 @@ QWidget *SettingsDialog::buildAgentsPage()
   swarmBudget_->setSingleStep(10000);
   swarmBudget_->setValue(draft_.swarmTokenBudget);
   styleField(swarmBudget_);
-  addSettingRow(delegation, 2, QStringLiteral("Swarm token budget"),
+  addSettingRow(delegation, 3, QStringLiteral("Swarm token budget"),
                 QStringLiteral("Input+output tokens per root task."), swarmBudget_);
 
   swarmTimeout_ = new QSpinBox(page);
   swarmTimeout_->setRange(1, 86400);
   swarmTimeout_->setValue(draft_.swarmWorkerTimeoutSec);
   styleField(swarmTimeout_);
-  addSettingRow(delegation, 2, QStringLiteral("Worker timeout (s)"),
+  addSettingRow(delegation, 3, QStringLiteral("Worker timeout (s)"),
                 QStringLiteral("A worker past this is cancelled with a partial result."),
                 swarmTimeout_);
 
@@ -2401,9 +2993,9 @@ QWidget *SettingsDialog::buildAgentsPage()
   });
   connect(roleDelete_, &QPushButton::clicked, this, [this] {
     if (currentRolePath_.isEmpty()) return;
-    if (QMessageBox::question(this, QStringLiteral("Delete role"),
-                              QStringLiteral("Delete %1?").arg(QFileInfo(currentRolePath_).fileName()))
-        != QMessageBox::Yes) {
+    if (!glassConfirm(this, QStringLiteral("Delete role"),
+                      QStringLiteral("Delete %1?").arg(QFileInfo(currentRolePath_).fileName()),
+                      QStringLiteral("Delete"), true)) {
       return;
     }
     QFile::remove(currentRolePath_);
@@ -2413,9 +3005,9 @@ QWidget *SettingsDialog::buildAgentsPage()
   });
   connect(newRole, &QPushButton::clicked, this, [this] {
     bool accepted = false;
-    const QString name = QInputDialog::getText(this, QStringLiteral("New role"),
-                                               QStringLiteral("Role name (letters, digits, - or _)"),
-                                               QLineEdit::Normal, QString(), &accepted)
+    const QString name = glassGetText(this, QStringLiteral("New role"),
+                                      QStringLiteral("Role name (letters, digits, - or _)"),
+                                      QString(), &accepted)
                              .trimmed();
     if (!accepted || name.isEmpty()) return;
     static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_-]+$"));
@@ -2589,14 +3181,14 @@ QWidget *SettingsDialog::buildMcpPage()
   addServerButton_->setObjectName(QStringLiteral("addServer"));
   addServerButton_->setCursor(Qt::PointingHandCursor);
   connect(addServerButton_, &QPushButton::clicked, this, [this] { openAddServer(); });
-  addSettingRow(section, 3, QStringLiteral("Add a server"),
+  addSettingRow(section, 4, QStringLiteral("Add a server"),
                 QStringLiteral("Restart the app after saving to connect."), addServerButton_);
 
   mcpJsonToggle_ = new QPushButton(QStringLiteral("Edit as JSON"), page);
   mcpJsonToggle_->setCheckable(true);
   mcpJsonToggle_->setProperty("ignoreDirty", true);
   mcpJsonToggle_->setCursor(Qt::PointingHandCursor);
-  addSettingRow(section, 3, QStringLiteral("JSON configuration"),
+  addSettingRow(section, 4, QStringLiteral("JSON configuration"),
                 QStringLiteral("Edit the raw server map. Changes are applied when you save."),
                 mcpJsonToggle_);
 
@@ -2611,7 +3203,7 @@ QWidget *SettingsDialog::buildMcpPage()
   styleField(mcp_);
   mcp_->setPlainText(QString::fromUtf8(
       QJsonDocument(draft_.mcpServers).toJson(QJsonDocument::Indented)));
-  addSettingRow(jsonLayout, 3, QStringLiteral("Server JSON"),
+  addSettingRow(jsonLayout, 4, QStringLiteral("Server JSON"),
                 QStringLiteral("Changes apply when you save."), mcp_);
   mcpJsonContainer_->hide();
   section->addWidget(mcpJsonContainer_);
@@ -3121,11 +3713,11 @@ QWidget *SettingsDialog::buildPermissionsPage()
       if (permissionRiskCard_) permissionRiskCard_->hide();
       syncPermissionPreset();
     });
-    addSettingRow(access, 4, row.title, row.desc, toggle);
+    addSettingRow(access, 5, row.title, row.desc, toggle);
   }
   sandbox_ = new SwitchButton(page);
   sandbox_->initChecked(draft_.sandbox);
-  addSettingRow(access, 4, QStringLiteral("Sandbox commands"),
+  addSettingRow(access, 5, QStringLiteral("Sandbox commands"),
                 QStringLiteral("Use the SDK sandbox for shell commands when the platform supports it."),
                 sandbox_);
 
@@ -3238,7 +3830,7 @@ QWidget *SettingsDialog::buildSecretsPage()
   secretNameEdit_->setPlaceholderText(QStringLiteral("DEPLOY_URL"));
   styleField(secretNameEdit_);
   secretNameEdit_->setFont(codeFont(12));
-  addSettingRow(addSecret, 5, QStringLiteral("Name"),
+  addSettingRow(addSecret, 6, QStringLiteral("Name"),
                 QStringLiteral("Starts with a letter; A-Z, 0-9 and _ only."), secretNameEdit_);
   secretValueEdit_ = new QLineEdit(page);
   secretValueEdit_->setEchoMode(QLineEdit::Password);
@@ -3246,7 +3838,7 @@ QWidget *SettingsDialog::buildSecretsPage()
   secretValueEdit_->setPlaceholderText(QStringLiteral("https://… or a password"));
   styleField(secretValueEdit_);
   secretValueEdit_->setFont(codeFont(12));
-  addSettingRow(addSecret, 5, QStringLiteral("Value"),
+  addSettingRow(addSecret, 6, QStringLiteral("Value"),
                 QStringLiteral("Masked after saving."), secretValueEdit_);
 
   auto *addButton = new QPushButton(QStringLiteral("Add secret"), page);
@@ -3278,7 +3870,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     secretValueEdit_->clear();
     refreshSecretsRows();
   });
-  addSettingRow(addSecret, 5, QStringLiteral("Save secret"),
+  addSettingRow(addSecret, 6, QStringLiteral("Save secret"),
                 QStringLiteral("The value is write-only once stored."), addButton);
 
   QVBoxLayout *keychain = addSection(
@@ -3311,9 +3903,9 @@ QWidget *SettingsDialog::buildSecretsPage()
   changePasswordButton_->setFlat(true);
   connect(changePasswordButton_, &QPushButton::clicked, this, [this] {
     bool ok = false;
-    const QString nw = QInputDialog::getText(this, QStringLiteral("Change master password"),
-                                             QStringLiteral("New master password:"),
-                                             QLineEdit::Password, QString(), &ok);
+    const QString nw = glassGetText(this, QStringLiteral("Change master password"),
+                                    QStringLiteral("New master password:"),
+                                    QString(), &ok, true);
     if (!ok)
       return;
     if (nw.size() < 8) {
@@ -3321,9 +3913,9 @@ QWidget *SettingsDialog::buildSecretsPage()
       return;
     }
     bool ok2 = false;
-    const QString confirm = QInputDialog::getText(this, QStringLiteral("Change master password"),
-                                                  QStringLiteral("Confirm new master password:"),
-                                                  QLineEdit::Password, QString(), &ok2);
+    const QString confirm = glassGetText(this, QStringLiteral("Change master password"),
+                                         QStringLiteral("Confirm new master password:"),
+                                         QString(), &ok2, true);
     if (!ok2 || confirm != nw) {
       emit toastRequested(QStringLiteral("Passwords do not match."), true);
       return;
@@ -3396,7 +3988,7 @@ QWidget *SettingsDialog::buildSecretsPage()
     refreshSecretsRows();
   });
   keychainLayout->addWidget(forgetPasswordButton_, 0, Qt::AlignLeft);
-  addSettingRow(keychain, 5, QStringLiteral("Keychain"),
+  addSettingRow(keychain, 6, QStringLiteral("Keychain"),
                 QStringLiteral("Stored values live in the app keychain when one exists."),
                 keychainHost);
 
@@ -3556,7 +4148,7 @@ QWidget *SettingsDialog::buildAccountPage()
   heroCopyLayout->addWidget(accountNameLabel_);
   heroCopyLayout->addWidget(accountEmailLabel_);
   heroLayout->addWidget(heroCopy, 1);
-  addSettingRow(identity, 6, QStringLiteral("Profile"),
+  addSettingRow(identity, 7, QStringLiteral("Profile"),
                 QStringLiteral("Managed by website sign-in."), hero);
 
   accountAuthButton_ = new QPushButton(
@@ -3589,7 +4181,7 @@ QWidget *SettingsDialog::buildAccountPage()
       updateDirtyState();
     }
   });
-  addSettingRow(identity, 6, QStringLiteral("Website session"),
+  addSettingRow(identity, 7, QStringLiteral("Website session"),
                 QStringLiteral("Sign in to sync your LazyCode profile."), accountAuthButton_);
 
   QVBoxLayout *usage = addSection(layout, QStringLiteral("LazyCode usage"),
@@ -3611,10 +4203,10 @@ QWidget *SettingsDialog::buildAccountPage()
     hostLayout->addWidget(chip);
     return host;
   };
-  addSettingRow(usage, 6, QStringLiteral("Tokens used"), QString(), usageControl(QStringLiteral("—")));
-  addSettingRow(usage, 6, QStringLiteral("Hosted models"), QString(),
+  addSettingRow(usage, 7, QStringLiteral("Tokens used"), QString(), usageControl(QStringLiteral("—")));
+  addSettingRow(usage, 7, QStringLiteral("Hosted models"), QString(),
                 usageControl(QStringLiteral("—")));
-  addSettingRow(usage, 6, QStringLiteral("Hosted models launch"),
+  addSettingRow(usage, 7, QStringLiteral("Hosted models launch"),
                 QStringLiteral("Hosted LazyCode models haven't launched yet, so there is no "
                                "hosted usage to show. Usage on your own endpoint is counted in "
                                "the Usage dashboard (account menu)."),
@@ -3678,9 +4270,9 @@ QWidget *SettingsDialog::buildAboutPage()
     label->setMaximumWidth(kFieldWidth);
     return label;
   };
-  addSettingRow(environment, 7, QStringLiteral("Version"), QString(),
+  addSettingRow(environment, 8, QStringLiteral("Version"), QString(),
                 valueLabel(QStringLiteral(LAZYCODER_VERSION), true));
-  addSettingRow(environment, 7, QStringLiteral("Platform"), QString(),
+  addSettingRow(environment, 8, QStringLiteral("Platform"), QString(),
                 valueLabel(QSysInfo::prettyProductName() + QStringLiteral(" / ")
                                + QSysInfo::currentCpuArchitecture(),
                            false));
@@ -3698,7 +4290,7 @@ QWidget *SettingsDialog::buildAboutPage()
     QApplication::clipboard()->setText(dataPath);
     emit toastRequested(QStringLiteral("Path copied"), false);
   });
-  addSettingRow(environment, 7, QStringLiteral("Data folder"),
+  addSettingRow(environment, 8, QStringLiteral("Data folder"),
                 QStringLiteral("Click to copy the path."), dataButton);
 
   QVBoxLayout *links = addSection(layout, QStringLiteral("Links"));
@@ -3725,21 +4317,21 @@ QWidget *SettingsDialog::buildAboutPage()
     connect(button, &QPushButton::clicked, this, [url] { QDesktopServices::openUrl(QUrl(url)); });
     return button;
   };
-  addSettingRow(links, 7, QStringLiteral("Website"), QString(),
+  addSettingRow(links, 8, QStringLiteral("Website"), QString(),
                 linkButton(QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary,
                                            devicePixelRatioF())),
                            QStringLiteral("lazycode.lazyconverter.space"),
                            QStringLiteral("https://lazycode.lazyconverter.space")));
-  addSettingRow(links, 7, QStringLiteral("GitHub"), QString(),
+  addSettingRow(links, 8, QStringLiteral("GitHub"), QString(),
                 linkButton(githubIcon(), QStringLiteral("github.com/SanjaiM89"),
                            QStringLiteral("https://github.com/SanjaiM89")));
-  addSettingRow(links, 7, QStringLiteral("Terms & Conditions"),
+  addSettingRow(links, 8, QStringLiteral("Terms & Conditions"),
                 QStringLiteral("Terms & Privacy — read them on the website."),
                 linkButton(QIcon(iconPixmap(QStringLiteral("globe"), 12, theme().textSecondary,
                                             devicePixelRatioF())),
                            QStringLiteral("Terms & Conditions"),
                            QStringLiteral("https://lazycode.lazyconverter.space/terms")));
-  addSettingRow(links, 7, QStringLiteral("Privacy Policy"), QString(),
+  addSettingRow(links, 8, QStringLiteral("Privacy Policy"), QString(),
                 linkButton(QIcon(iconPixmap(QStringLiteral("shield"), 12, theme().textSecondary,
                                             devicePixelRatioF())),
                            QStringLiteral("Privacy Policy"),
@@ -3752,20 +4344,33 @@ QWidget *SettingsDialog::buildAboutPage()
   resetButton->setCursor(Qt::PointingHandCursor);
   resetButton->setProperty("role", QStringLiteral("danger"));
   connect(resetButton, &QPushButton::clicked, this, [this] {
-    if (QMessageBox::question(this, QStringLiteral("Reset all settings?"),
-                              QStringLiteral("Restore defaults, clear the stored key and mark "
-                                             "onboarding incomplete.")) == QMessageBox::Yes) {
+    if (glassConfirm(this, QStringLiteral("Reset all settings?"),
+                     QStringLiteral("Restore defaults, clear the stored key and mark "
+                                    "onboarding incomplete."),
+                     QStringLiteral("Reset"), true)) {
       emit resetRequested();
     }
   });
-  addSettingRow(reset, 7, QStringLiteral("Reset all settings"),
+  addSettingRow(reset, 8, QStringLiteral("Reset all settings"),
                 QStringLiteral("This cannot be undone."), resetButton);
 
   layout->addStretch(1);
   return page;
 }
 
-void SettingsDialog::applyTo(AppSettings *settings) const
+SettingsDialog::~SettingsDialog()
+{
+  // Stop an in-flight generation poll; its watcher is a child and will not
+  // deliver a result after destruction.
+  if (generationCancel_) generationCancel_->store(true);
+  // Any staged draft that was not committed by applyTo() is narrowed to this
+  // dialog's lifetime (Cancel, Escape, or closing the window).
+  discardBackgroundDraft();
+  if (!customBackgroundCommitted_ && !pendingCustomBackground_.isEmpty())
+    QFile::remove(pendingCustomBackground_);
+}
+
+void SettingsDialog::applyTo(AppSettings *settings)
 {
   if (!settings) return;
   settings->signedIn = draft_.signedIn;
@@ -3780,6 +4385,37 @@ void SettingsDialog::applyTo(AppSettings *settings) const
   if (fontSize_) settings->fontSize = fontSize_->value();
   if (uiScale_) settings->uiScale = uiScale_->currentData().toInt();
   if (animations_) settings->animations = animations_->isChecked();
+  settings->customBackground = draft_.customBackground;
+  if (!pendingCustomBackground_.isEmpty()
+      && settings->customBackground == pendingCustomBackground_)
+    customBackgroundCommitted_ = true;
+  if (backgroundDim_) settings->backgroundDim = backgroundDim_->value();
+  if (backgroundBlur_) settings->backgroundBlur = backgroundBlur_->value();
+  if (backgroundFocused_) settings->backgroundFocused = backgroundFocused_->isChecked();
+  if (backgroundModel_) settings->backgroundImageModel = backgroundModel_->text().trimmed();
+  if (backgroundBaseUrl_) settings->backgroundImageBaseUrl = backgroundBaseUrl_->text().trimmed();
+  if (backgroundPrompt_) settings->backgroundImagePrompt = backgroundPrompt_->toPlainText().trimmed();
+  {
+    QString error;
+    const QString committed =
+        BackgroundStore::instance().commitSelection(backgroundChoice_, &error);
+    if (error.isEmpty()) {
+      backgroundError_.clear();
+      backgroundChoice_ = committed;
+      settings->backgroundImage = committed;
+      if (!committed.isEmpty()) {
+        const QString resolved = BackgroundStore::instance().resolve(committed);
+        if (!resolved.isEmpty()) settings->customBackground = resolved;
+      } else if (backgroundImageTouched_) {
+        settings->customBackground.clear();
+      }
+    } else {
+      // The previous managed selection remains untouched (and BackgroundStore
+      // still points at it); keep it so the app never persists a broken name.
+      backgroundError_ = error;
+      settings->backgroundImage = draft_.backgroundImage;
+    }
+  }
   if (sendKey_) settings->sendKey = sendKey_->currentIndex() == 1 ? QStringLiteral("mod-enter")
                                                                   : QStringLiteral("enter");
   if (baseUrl_) settings->baseUrl = baseUrl_->text().trimmed();
@@ -3886,17 +4522,17 @@ QString SettingsDialog::apiKey() const
 void SettingsDialog::setTab(const QString &tab)
 {
   static const QHash<QString, int> rows{
-      {QStringLiteral("general"), 0},     {QStringLiteral("models"), 1},
-      {QStringLiteral("engines"), 1},     {QStringLiteral("agents"), 2},
-      {QStringLiteral("mcp"), 3},         {QStringLiteral("permissions"), 4},
-      {QStringLiteral("secrets"), 5},     {QStringLiteral("account"), 6},
-      {QStringLiteral("about"), 7}};
+      {QStringLiteral("general"), 0},     {QStringLiteral("appearance"), 1},
+      {QStringLiteral("models"), 2},      {QStringLiteral("engines"), 2},
+      {QStringLiteral("agents"), 3},      {QStringLiteral("mcp"), 4},
+      {QStringLiteral("permissions"), 5}, {QStringLiteral("secrets"), 6},
+      {QStringLiteral("account"), 7},     {QStringLiteral("about"), 8}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
     if (stack_) stack_->setCurrentIndex(row);
-    if (row == 5) refreshSecretsRows(); // Secrets page: refresh keychain state
-    if (row == 2) refreshRoles();       // Agents page: pick up external edits
+    if (row == 6) refreshSecretsRows(); // Secrets page: refresh keychain state
+    if (row == 3) refreshRoles();       // Agents page: pick up external edits
   }
 }
 

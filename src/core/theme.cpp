@@ -1,5 +1,8 @@
 #include "core/theme.h"
 
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
+
 #include <QApplication>
 #include <QGuiApplication>
 #include <QScreen>
@@ -437,6 +440,51 @@ void ThemeManager::setTheme(const QString &name)
   Theme next = Theme::byName(name);
   if (next.name == theme_.name) return;
   theme_ = next;
+  emit changed();
+}
+
+void ThemeManager::applyCustom(const QString &savedTheme)
+{
+  if (!backdrop::active()) {
+    theme_ = Theme::byName(savedTheme);
+  } else {
+    // Custom background: always dark glass with light text, whatever the
+    // image. Text tiers never drop below the legibility floors.
+    Theme next = Theme::charcoalDark();
+    next.textPrimary = QColor(255, 255, 255, 235);    // white 92%
+    next.textSecondary = QColor(255, 255, 255, 166);  // white 65%
+    next.textTertiary = QColor(255, 255, 255, 140);   // white 55%
+    next.textMuted = QColor(255, 255, 255, 115);      // placeholder 45%
+    next.border = QColor(255, 255, 255, 0);
+    next.borderSecondary = QColor(255, 255, 255, 0);
+    next.borderTertiary = QColor(255, 255, 255, 0);
+    next.borderStrong = QColor(255, 255, 255, 0);
+    next.codeBg = QColor(255, 255, 255, 14);
+    next.fillSecondary = QColor(255, 255, 255, 14);
+    next.fillTertiary = QColor(255, 255, 255, 22);
+    next.bgHover = QColor(255, 255, 255, 12);
+    next.bgActive = QColor(255, 255, 255, 22);
+    next.scrollbar = QColor(255, 255, 255, 110);
+    next.hoverTint = QColor(255, 255, 255, 12);
+
+    const QColor a = backdrop::accent();
+    next.accent = a;
+    next.violet = a;
+    next.violetFocus = a;
+    next.focusRing = a;
+    next.primary = a;
+    next.violetHover = a.lighter(115);
+    next.violetGradientStart = a.lighter(112);
+    next.violetGradientEnd = a;
+    next.violetSoft = QColor(a.red(), a.green(), a.blue(), 38);
+    next.primaryHover = a.lighter(112);
+    next.primaryActive = a.darker(110);
+    next.primarySoft = QColor(a.red(), a.green(), a.blue(), 20);
+    next.primarySofter = QColor(a.red(), a.green(), a.blue(), 10);
+    theme_ = next;
+  }
+  applyApplicationPalette(theme_);
+  if (qApp) qApp->setStyleSheet(backdrop::active() ? backdrop::controlsQss() : QString());
   emit changed();
 }
 
