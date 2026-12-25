@@ -1,6 +1,8 @@
 #include "ui/titlebar.h"
 
 #include "core/hig.h"
+#include "ui/backdrop.h"
+#include "ui/glass_surfaces.h"
 #include "ui/glasspaint.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
@@ -39,6 +41,9 @@ protected:
     const Theme &t = theme();
     // Background/thumb are painted by MenuBarTrack behind the buttons.
     const bool hot = underMouse() || isDown();
+    if (hot)
+      backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8,
+                        backdrop::Level::Control);
     painter.setPen(hot ? t.textPrimary : t.textTertiary);
     painter.setFont(uiFont(13));
     painter.drawText(rect(), Qt::AlignCenter, text_);
@@ -75,9 +80,12 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     if (underMouse() || isDown()) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.dark ? t.fillTertiary : t.bgActive);
-      painter.drawRoundedRect(rect(), 16, 16);
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 16,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.dark ? t.fillTertiary : t.bgActive);
+        painter.drawRoundedRect(rect(), 16, 16);
+      }
     }
     // The Electron build paints these with 12px icons.
     const QString glyph = kind_ == Minimize ? QStringLiteral("window-minimize")
@@ -191,16 +199,26 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     const qreal radius = height() / 2.0;
-    painter.setPen(QPen(t.alpha(t.borderTertiary, 0.8), 1));
-    painter.setBrush(t.alpha(t.fillSecondary, 0.45));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    const QRectF track = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const bool glass = backdrop::active();
+    if (!glass) {
+      painter.setPen(QPen(t.alpha(t.borderTertiary, 0.8), 1));
+      painter.setBrush(QBrush(t.alpha(t.fillSecondary, 0.45)));
+      painter.drawRoundedRect(track, radius, radius);
+    }
 
     if (thumbOpacity_ > 0.01 && !thumbTo_.isEmpty()) {
       const QRectF base = thumbRect();
       const QRectF grown = base.adjusted(-5 * lift_, -3 * lift_, 5 * lift_, 3 * lift_);
       painter.setOpacity(thumbOpacity_);
-      glass::paintGlass(painter, grown, grown.height() / 2, QPixmap(), QPointF(), t.dark,
-                        6 + int(6 * lift_));
+      if (glass) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 12));
+        painter.drawRoundedRect(grown, grown.height() / 2, grown.height() / 2);
+      } else {
+        glass::paintGlass(painter, grown, grown.height() / 2, QPixmap(), QPointF(), t.dark,
+                          6 + int(6 * lift_));
+      }
       painter.setOpacity(1);
     }
   }
@@ -302,6 +320,11 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   logo->setFixedSize(18, 18);
   logo->setAttribute(Qt::WA_TransparentForMouseEvents); // drag still works over it
   layout->addWidget(logo, 0, Qt::AlignVCenter);
+  auto *sidebarToggle = new IconButton(QStringLiteral("sidebar"), 15, this);
+  sidebarToggle->setFixedSize(28, 28);
+  sidebarToggle->setToolTip(QStringLiteral("Toggle sidebar (Ctrl+B)"));
+  connect(sidebarToggle, &QAbstractButton::clicked, this, &TitleBar::sidebarToggleRequested);
+  layout->insertWidget(1, sidebarToggle, 0, Qt::AlignVCenter);
   layout->addSpacing(8);
   menuBar_ = new MenuBarTrack(this);
   menuBar_->onActivated = [this](const QString &name, const QPoint &pos) {
@@ -328,7 +351,9 @@ void TitleBar::setCanGoForward(bool) {}
 void TitleBar::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
-  painter.fillRect(rect(), theme().bgLayout);
+  const Theme &t = theme();
+  if (backdrop::active()) return;
+  painter.fillRect(rect(), t.bgLayout);
 }
 
 void TitleBar::mousePressEvent(QMouseEvent *event)

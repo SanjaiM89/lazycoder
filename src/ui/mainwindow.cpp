@@ -13,11 +13,16 @@
 
 #include <algorithm>
 
+#include "core/backgroundstore.h"
+#include "ui/backdrop.h"
+#include "ui/glass_prompts.h"
+#include "ui/glass_surfaces.h"
 #include "core/tokens.h"
 #include "core/update.h"
 #include "platform/updater.h"
 #include "agent/mcpmanager.h"
 #include "agent/skills.h"
+#include "agent/tools.h"
 #include "agent/externalagent.h"
 #include "agent/goal.h"
 #include "agent/swarm.h"
@@ -59,6 +64,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QFrame>
 #include <QSplitter>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -291,9 +297,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgContainer);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 13, 13);
+    const QRectF chipBounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, chipBounds, 13, backdrop::Level::Popup)) {
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgContainer);
+      painter.drawRoundedRect(chipBounds, 13, 13);
+    }
 
     const qreal phase01 = phase_ / 360.0;
     painter.setPen(Qt::NoPen);
@@ -311,9 +320,11 @@ protected:
     }
 
     const QRectF kindRect(21 + labelWidth_ + 6, (height() - 15) / 2.0, kindWidth_, 15);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.dark ? t.fillSecondary : t.bgMuted);
-    painter.drawRoundedRect(kindRect, 7, 7);
+    if (!backdrop::surface(this, painter, kindRect, 7, backdrop::Level::Control)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.dark ? t.fillSecondary : t.bgMuted);
+      painter.drawRoundedRect(kindRect, 7, 7);
+    }
     painter.setFont(kindFont_);
     painter.setPen(t.textTertiary);
     painter.drawText(kindRect, Qt::AlignCenter, kind_);
@@ -368,9 +379,12 @@ protected:
     painter.drawRoundedRect(rect().adjusted(1, 4, -1, -2), 12, 12);
     painter.setBrush(t.alpha(t.shadowLg, 0.35));
     painter.drawRoundedRect(rect().adjusted(0, 2, 0, -1), 11, 11);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Popup)) {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 10, 10);
+    }
   }
 };
 
@@ -442,9 +456,12 @@ protected:
     const Theme &t = theme();
     const bool hover = underMouse() && isEnabled();
     if (hover) {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect(), 6, 6);
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(rect(), 6, 6);
+      }
     }
     const QColor fg = muted_ ? t.textMuted : (hover ? t.textPrimary : t.textSecondary);
     int x = 8;
@@ -568,9 +585,11 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.fillRect(rect(), t.statusBg);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.drawLine(0, 0, width(), 0);
+    if (!backdrop::surface(this, painter, QRectF(rect()), 0, backdrop::Level::Panel)) {
+      painter.fillRect(rect(), t.statusBg);
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.drawLine(0, 0, width(), 0);
+    }
 
     const qreal midY = height() / 2.0;
     const QFont font = uiFont(10);
@@ -579,9 +598,12 @@ protected:
 
     const auto itemHover = [&](const QRectF &rect, const QString &id) {
       if (hover_ != id) return;
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgHover);
-      painter.drawRoundedRect(rect, 5, 5);
+      if (!backdrop::surface(this, painter, rect.adjusted(0.5, 0.5, -0.5, -0.5), 5,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(rect, 5, 5);
+      }
     };
 
     // Connection: dot (+ soft ring when ok) + label.
@@ -693,9 +715,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.primarySoft, 1));
-    painter.setBrush(t.primarySofter);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Panel)) {
+      painter.setPen(QPen(t.primarySoft, 1));
+      painter.setBrush(t.primarySofter);
+      painter.drawRoundedRect(bounds, 8, 8);
+    }
   }
 };
 
@@ -827,9 +852,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.primarySoft, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
+      painter.setPen(QPen(t.primarySoft, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 10, 10);
+    }
   }
 
   bool eventFilter(QObject *watched, QEvent *event) override
@@ -1158,12 +1186,15 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgContainer);
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
-    if (expanded_ && !entries_.isEmpty()) {
-      painter.setPen(QPen(t.borderTertiary, 1));
-      painter.drawLine(QPointF(1, 34), QPointF(width() - 1, 34));
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 11, backdrop::Level::Panel)) {
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgContainer);
+      painter.drawRoundedRect(bounds, 11, 11);
+      if (expanded_ && !entries_.isEmpty()) {
+        painter.setPen(QPen(t.borderTertiary, 1));
+        painter.drawLine(QPointF(1, 34), QPointF(width() - 1, 34));
+      }
     }
   }
 
@@ -1177,9 +1208,15 @@ private:
     QPalette sp;
     sp.setColor(QPalette::WindowText, t.textMuted);
     subtitle_->setPalette(sp);
-    countBadge_->setStyleSheet(
-        QStringLiteral("background: %1; color: %2; border-radius: 9px; padding: 0 5px;")
-            .arg(t.bgMuted.name(), t.textSecondary.name()));
+    if (backdrop::active()) {
+      countBadge_->setStyleSheet(
+          QStringLiteral("background: rgba(255,255,255,22); color: rgba(255,255,255,166);"
+                         " border-radius: 9px; padding: 0 5px;"));
+    } else {
+      countBadge_->setStyleSheet(
+          QStringLiteral("background: %1; color: %2; border-radius: 9px; padding: 0 5px;")
+              .arg(t.bgMuted.name(), t.textSecondary.name()));
+    }
     updateChevron();
     update();
   }
@@ -1305,16 +1342,16 @@ public:
     root->addWidget(description_);
     auto *buttons = new QHBoxLayout;
     auto *deny = new QPushButton(QStringLiteral("Deny"), this);
-    auto *once = new QPushButton(QStringLiteral("Allow once"), this);
-    auto *session = new QPushButton(QStringLiteral("Allow for this task"), this);
-    session->setDefault(true);
+    once_ = new QPushButton(QStringLiteral("Allow once"), this);
+    session_ = new QPushButton(QStringLiteral("Allow for this task"), this);
+    session_->setDefault(true);
     connect(deny, &QPushButton::clicked, this, [this] { decide(0); });
-    connect(once, &QPushButton::clicked, this, [this] { decide(1); });
-    connect(session, &QPushButton::clicked, this, [this] { decide(2); });
+    connect(once_, &QPushButton::clicked, this, [this] { decide(1); });
+    connect(session_, &QPushButton::clicked, this, [this] { decide(2); });
     buttons->addWidget(deny);
     buttons->addStretch(1);
-    buttons->addWidget(once);
-    buttons->addWidget(session);
+    buttons->addWidget(once_);
+    buttons->addWidget(session_);
     root->addLayout(buttons);
     repaintOnThemeChange(this);
     hide();
@@ -1325,7 +1362,16 @@ public:
   void present(const QString &toolCallId, const QString &kind, const QString &description)
   {
     toolCallId_ = toolCallId;
-    title_->setText(QStringLiteral("Allow this %1 action?").arg(kind));
+    // One-shot kinds (background image generation) ask every time: there is
+    // no session-wide "Allow for this task" option.
+    const bool oneShot = permissionKindAlwaysRequiresApproval(kind);
+    if (session_) {
+      session_->setVisible(!oneShot);
+      session_->setDefault(!oneShot);
+    }
+    if (once_) once_->setDefault(oneShot);
+    title_->setText(oneShot ? QStringLiteral("Allow background image generation?")
+                            : QStringLiteral("Allow this %1 action?").arg(kind));
     description_->setText(description);
     show();
     raise();
@@ -1337,9 +1383,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.primarySoft, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
+      painter.setPen(QPen(t.primarySoft, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 10, 10);
+    }
   }
 
 private:
@@ -1352,6 +1401,8 @@ private:
   }
   QLabel *title_ = nullptr;
   QLabel *description_ = nullptr;
+  QPushButton *once_ = nullptr;
+  QPushButton *session_ = nullptr;
   QString toolCallId_;
 };
 
@@ -1413,9 +1464,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.primarySoft, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
+      painter.setPen(QPen(t.primarySoft, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 10, 10);
+    }
   }
 
 private:
@@ -1510,9 +1564,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 10, backdrop::Level::Panel)) {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(bounds, 10, 10);
+    }
   }
 
 private:
@@ -1536,9 +1593,13 @@ public:
     setObjectName(QStringLiteral("updateDialog"));
     resize(580, 470);
     QPalette palette = this->palette();
-    palette.setColor(QPalette::Window, theme().bgLayout);
+    palette.setColor(QPalette::Window, backdrop::active() ? QColor(Qt::transparent) : theme().bgLayout);
     palette.setColor(QPalette::WindowText, theme().textPrimary);
     setPalette(palette);
+    if (backdrop::active()) {
+      setAttribute(Qt::WA_TranslucentBackground);
+      setAutoFillBackground(false);
+    }
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(20, 18, 20, 16);
@@ -1586,7 +1647,7 @@ public:
     notes_->setFrameShape(QFrame::NoFrame);
     notes_->document()->setDocumentMargin(8);
     QPalette notesPalette = notes_->palette();
-    notesPalette.setColor(QPalette::Base, theme().bgSubtle);
+    notesPalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle);
     notesPalette.setColor(QPalette::Text, theme().textPrimary);
     notes_->setPalette(notesPalette);
     MarkdownRenderer renderer(theme());
@@ -1721,6 +1782,20 @@ public:
   }
 
 protected:
+  void paintEvent(QPaintEvent *event) override
+  {
+    if (!backdrop::active()) {
+      QDialog::paintEvent(event);
+      return;
+    }
+    QPainter painter(this);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(rect(), Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10,
+                      backdrop::Level::Popup);
+  }
+
   void closeEvent(QCloseEvent *event) override
   {
     // Forced updates cannot be dismissed (the overlay hides Later).
@@ -1814,9 +1889,10 @@ public:
     const auto styleField = [](QWidget *widget) {
       widget->setFont(uiFont(12));
       QPalette palette = widget->palette();
-      palette.setColor(QPalette::Base, theme().bgSubtle);
+      const QColor fieldBg = backdrop::active() ? QColor(Qt::transparent) : theme().bgSubtle;
+      palette.setColor(QPalette::Base, fieldBg);
       palette.setColor(QPalette::Text, theme().textPrimary);
-      palette.setColor(QPalette::Button, theme().bgSubtle);
+      palette.setColor(QPalette::Button, fieldBg);
       palette.setColor(QPalette::ButtonText, theme().textPrimary);
       widget->setPalette(palette);
     };
@@ -1912,9 +1988,11 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.fillRect(rect(), QColor(0, 0, 0, 102));
-    painter.setPen(QPen(theme().border, 1));
-    painter.setBrush(theme().bgLayout);
-    painter.drawRoundedRect(cardRect(), 12, 12);
+    if (!backdrop::surface(this, painter, cardRect(), 12, backdrop::Level::Panel)) {
+      painter.setPen(QPen(theme().border, 1));
+      painter.setBrush(theme().bgLayout);
+      painter.drawRoundedRect(cardRect(), 12, 12);
+    }
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -2055,9 +2133,11 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.fillRect(rect(), QColor(16, 19, 17, 102)); // #10131166
-    painter.setPen(QPen(theme().borderTertiary, 1));
-    painter.setBrush(theme().bgElevated);
-    painter.drawRoundedRect(cardRect(), 14, 14);
+    if (!backdrop::surface(this, painter, cardRect(), 14, backdrop::Level::Popup)) {
+      painter.setPen(QPen(theme().borderTertiary, 1));
+      painter.setBrush(theme().bgElevated);
+      painter.drawRoundedRect(cardRect(), 14, 14);
+    }
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -2090,9 +2170,12 @@ private:
     {
       QPainter painter(this);
       painter.setRenderHint(QPainter::Antialiasing, true);
-      painter.setPen(QPen(theme().borderTertiary, 1));
-      painter.setBrush(theme().bgSubtle);
-      painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
+      const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+      if (!backdrop::surface(this, painter, bounds, 5, backdrop::Level::Control)) {
+        painter.setPen(QPen(theme().borderTertiary, 1));
+        painter.setBrush(theme().bgSubtle);
+        painter.drawRoundedRect(bounds, 5, 5);
+      }
       painter.setFont(font());
       painter.setPen(theme().textPrimary);
       painter.drawText(rect(), Qt::AlignCenter, text());
@@ -2193,20 +2276,24 @@ protected:
     painter.fillRect(rect(), QColor(16, 19, 17, 89)); // #10131159
 
     const QRectF card = cardRect();
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.shadowLg, 0.5));
-    painter.drawRoundedRect(card.translated(0, 6).adjusted(-2, -2, 2, 2), 15, 15);
-    painter.setBrush(t.alpha(t.shadowLg, 0.3));
-    painter.drawRoundedRect(card.translated(0, 3).adjusted(-1, -1, 1, 1), 14, 14);
-    painter.setPen(QPen(t.border, 1));
-    painter.setBrush(t.bgElevated);
-    painter.drawRoundedRect(card, 13, 13);
+    if (!backdrop::surface(this, painter, card, 13, backdrop::Level::Popup)) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(t.alpha(t.shadowLg, 0.5));
+      painter.drawRoundedRect(card.translated(0, 6).adjusted(-2, -2, 2, 2), 15, 15);
+      painter.setBrush(t.alpha(t.shadowLg, 0.3));
+      painter.drawRoundedRect(card.translated(0, 3).adjusted(-1, -1, 1, 1), 14, 14);
+      painter.setPen(QPen(t.border, 1));
+      painter.setBrush(t.bgElevated);
+      painter.drawRoundedRect(card, 13, 13);
+    }
 
     // Input row (44px): search glyph, divider, Esc chip.
     paintIcon(painter, QStringLiteral("search"), QRectF(card.left() + 12, card.top() + 15, 14, 14),
               t.textTertiary);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.drawLine(QPointF(card.left(), card.top() + 44), QPointF(card.right(), card.top() + 44));
+    if (!backdrop::active()) {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.drawLine(QPointF(card.left(), card.top() + 44), QPointF(card.right(), card.top() + 44));
+    }
     drawKbd(painter, QRectF(card.right() - 40, card.top() + 13, 28, 18), QStringLiteral("Esc"));
 
     const qreal resultsTop = card.top() + 44;
@@ -2263,15 +2350,19 @@ protected:
       if (y + entry.h < resultsTop || y > resultsTop + resultsH) continue;
       const bool active = entry.item == selected_;
       if (active) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(t.primarySofter);
-        painter.drawRoundedRect(row, 7, 7);
+        if (!backdrop::surface(this, painter, row, 7, backdrop::Level::Control)) {
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(t.primarySofter);
+          painter.drawRoundedRect(row, 7, 7);
+        }
       }
       // Icon tile: 24px, radius 6, bg-subtle.
       const QRectF tile(row.left() + 7, row.center().y() - 12, 24, 24);
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.bgSubtle);
-      painter.drawRoundedRect(tile, 6, 6);
+      if (!backdrop::surface(this, painter, tile, 6, backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgSubtle);
+        painter.drawRoundedRect(tile, 6, 6);
+      }
       paintIcon(painter, command.icon.isEmpty() ? QStringLiteral("command") : command.icon,
                 QRectF(tile.center().x() - 7, tile.center().y() - 7, 14, 14),
                 active ? t.primary : t.textTertiary);
@@ -2345,10 +2436,17 @@ protected:
 
     // Footer.
     const QRectF footer(card.left(), card.bottom() - 28, card.width(), 28);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.setBrush(t.bgSubtle);
-    painter.setPen(QPen(t.borderTertiary, 1));
-    painter.drawLine(footer.topLeft(), footer.topRight());
+    if (backdrop::active()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(255, 255, 255, 14));
+      painter.drawRect(footer);
+    } else {
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.setBrush(t.bgSubtle);
+      painter.drawRect(footer);
+      painter.setPen(QPen(t.borderTertiary, 1));
+      painter.drawLine(footer.topLeft(), footer.topRight());
+    }
     painter.setFont(uiFont(10));
     painter.setPen(t.textMuted);
     drawKbd(painter, QRectF(card.left() + 10, footer.top() + 6, 15, 15), QStringLiteral("↑"));
@@ -2412,8 +2510,13 @@ protected:
 private:
   static void drawKbd(QPainter &painter, const QRectF &rect, const QString &text)
   {
-    painter.setPen(QPen(theme().borderTertiary, 1));
-    painter.setBrush(theme().bgSubtle);
+    if (backdrop::active()) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(255, 255, 255, 18));
+    } else {
+      painter.setPen(QPen(theme().borderTertiary, 1));
+      painter.setBrush(theme().bgSubtle);
+    }
     painter.drawRoundedRect(rect, 5, 5);
     painter.setFont(uiFont(10));
     painter.setPen(theme().textTertiary);
@@ -2509,9 +2612,13 @@ public:
     setModal(true);
     setFixedSize(560, 470);
     QPalette palette = this->palette();
-    palette.setColor(QPalette::Window, theme().bgElevated);
+    palette.setColor(QPalette::Window, backdrop::active() ? QColor(Qt::transparent) : theme().bgElevated);
     palette.setColor(QPalette::WindowText, theme().textPrimary);
     setPalette(palette);
+    if (backdrop::active()) {
+      setAttribute(Qt::WA_TranslucentBackground);
+      setAutoFillBackground(false);
+    }
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 14, 16, 14);
@@ -2537,7 +2644,7 @@ public:
     list_->setFont(uiFont(11));
     list_->setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
     QPalette listPalette = list_->palette();
-    listPalette.setColor(QPalette::Base, theme().bgElevated);
+    listPalette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgElevated);
     listPalette.setColor(QPalette::Text, theme().textSecondary);
     listPalette.setColor(QPalette::Highlight, theme().primarySofter);
     listPalette.setColor(QPalette::HighlightedText, theme().textPrimary);
@@ -2573,6 +2680,21 @@ public:
   QString chosen() const
   {
     return list_->currentItem() ? list_->currentItem()->data(Qt::UserRole).toString() : QString();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *event) override
+  {
+    if (!backdrop::active()) {
+      QDialog::paintEvent(event);
+      return;
+    }
+    QPainter painter(this);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(rect(), Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10,
+                      backdrop::Level::Popup);
   }
 
 private:
@@ -2812,6 +2934,11 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   saveSettings();
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
   ThemeManager::instance().setTheme(settings_.theme);
+  BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
+                                              settings_.backgroundFocused);
+  backdrop::setLook(settings_.backgroundBlur, settings_.backgroundDim);
+  backdrop::load(settings_.customBackground);
+  ThemeManager::instance().applyCustom(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
   lastTheme_ = ThemeManager::instance().theme();
   qApp->setFont(uiFont(13));
@@ -2878,7 +3005,10 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
     const Theme oldTheme = lastTheme_;
     const Theme newTheme = theme();
     lastTheme_ = newTheme;
-    if (oldTheme.name == newTheme.name)
+    if (oldTheme.name == newTheme.name && oldTheme.violet.rgba() == newTheme.violet.rgba()
+        && oldTheme.violetFocus.rgba() == newTheme.violetFocus.rgba()
+        && oldTheme.violetHover.rgba() == newTheme.violetHover.rgba()
+        && oldTheme.primary.rgba() == newTheme.primary.rgba())
       return;
     applyApplicationPalette(newTheme);
     QHash<QRgb, QColor> remap; // keyed by rgba() (QColor has no qHash)
@@ -2915,6 +3045,10 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
     addPair(oldTheme.primarySoft, newTheme.primarySoft);
     addPair(oldTheme.primarySofter, newTheme.primarySofter);
     addPair(oldTheme.primaryFg, newTheme.primaryFg);
+    addPair(oldTheme.violet, newTheme.violet);
+    addPair(oldTheme.violetHover, newTheme.violetHover);
+    addPair(oldTheme.violetFocus, newTheme.violetFocus);
+    addPair(oldTheme.violetSoft, newTheme.violetSoft);
     addPair(oldTheme.accent, newTheme.accent);
     addPair(oldTheme.danger, newTheme.danger);
     addPair(oldTheme.dangerSoft, newTheme.dangerSoft);
@@ -3014,6 +3148,23 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
             if (sessionId == activeSessionId_) presentNextPlan();
             refreshSidebar();
           });
+  connect(agent_, &AgentLoop::backgroundDraftGenerated, this,
+          [this](const QString &stagedName, const QString &prompt, bool usedReference) {
+            Q_UNUSED(prompt);
+            // Generated drafts are never saved automatically: open the
+            // Appearance page with the draft previewed so the user can
+            // choose Save changes or Cancel.
+            showSettingsTab(QStringLiteral("appearance"));
+            if (!settingsDialog_) {
+              BackgroundStore::instance().discardStaged(stagedName);
+              return;
+            }
+            settingsDialog_->adoptBackgroundDraft(
+                stagedName,
+                usedReference
+                    ? QStringLiteral("Assistant-edited draft ready. Choose Save changes to keep it.")
+                    : QStringLiteral("Assistant-generated draft ready. Choose Save changes to keep it."));
+          });
 
   setWindowTitle(QStringLiteral("LazyCode"));
   setWindowIcon(appIcon());
@@ -3070,13 +3221,46 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   QTimer::singleShot(0, this, [this] { maybePromptTermsAcceptance(); });
 }
 
+namespace {
+
+// Root surface of the main window. With a custom background it paints the
+// sharp wallpaper across the whole window; otherwise it keeps the solid
+// layout colour. Every child surface is transparent or paints a frosted slice
+// of the same wallpaper on top.
+class BackdropRoot : public QWidget {
+public:
+  explicit BackdropRoot(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setAutoFillBackground(false);
+    repaintOnThemeChange(this);
+    backdrop::setRoot(this);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    if (backdrop::active()) { backdrop::paintWindow(this, painter); return; }
+    painter.fillRect(rect(), theme().bgLayout);
+  }
+};
+
+// Task page sheet: transparent so the sharp wallpaper (or the root's solid
+// layout colour in normal themes) shows through in empty areas.
+class BackdropPage : public QWidget {
+public:
+  explicit BackdropPage(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setAutoFillBackground(false);
+    repaintOnThemeChange(this);
+  }
+};
+
+} // namespace
+
 void MainWindow::buildUi()
 {
-  auto *central = new QWidget(this);
-  central->setAutoFillBackground(true);
-  QPalette centralPalette = central->palette();
-  centralPalette.setColor(QPalette::Window, ThemeManager::instance().theme().bgLayout);
-  central->setPalette(centralPalette);
+  auto *central = new BackdropRoot(this);
 
   auto *outer = new QVBoxLayout(central);
   outerLayout_ = outer;
@@ -3087,32 +3271,15 @@ void MainWindow::buildUi()
   connect(titleBar_, &TitleBar::backRequested, this, &MainWindow::goBack);
   connect(titleBar_, &TitleBar::forwardRequested, this, &MainWindow::goForward);
   connect(titleBar_, &TitleBar::menuRequested, this, &MainWindow::showMenu);
+  connect(titleBar_, &TitleBar::sidebarToggleRequested, this, [this] {
+    if (sidebar_) sidebar_->setCollapsed(!sidebar_->isCollapsed());
+  });
   outer->addWidget(titleBar_);
 
   auto *body = new QHBoxLayout;
   bodyLayout_ = body;
   body->setContentsMargins(0, 0, 0, 0);
   body->setSpacing(0);
-
-  dock_ = new Dock(central);
-  connect(dock_, &Dock::homeRequested, this, &MainWindow::newTask);
-  connect(dock_, &Dock::profileRequested, this, [this] { showProfileMenu(dock_->avatarWidget()); });
-  connect(dock_, &Dock::tasksRequested, this, [this] { sidebar_->show(); });
-  connect(dock_, &Dock::viewChanged, this, [this](const QString &view) {
-    if (sidebar_) {
-      sidebar_->show();
-      sidebar_->setView(view);
-    }
-  });
-  connect(dock_, &Dock::filesRequested, this, [this] {
-    if (sidebar_) { sidebar_->show(); sidebar_->setView(QStringLiteral("files")); sidebar_->refreshFiles(); }
-  });
-  connect(dock_, &Dock::automationsRequested, this, [this] {
-    if (sidebar_) { sidebar_->show(); sidebar_->setView(QStringLiteral("automations")); }
-  });
-  connect(dock_, &Dock::paletteRequested, this, &MainWindow::showPalette);
-  
-  body->addWidget(dock_, 0, Qt::AlignVCenter);
 
   sidebar_ = new Sidebar(central);
   sidebar_->setWidth(settings_.sidebarWidth);
@@ -3144,9 +3311,8 @@ void MainWindow::buildUi()
     }
     if (action == QStringLiteral("rename")) {
       bool accepted = false;
-      const QString next = QInputDialog::getText(this, QStringLiteral("Rename"),
-                                                 QStringLiteral("New name"), QLineEdit::Normal,
-                                                 info.fileName(), &accepted);
+      const QString next = glassGetText(this, QStringLiteral("Rename"),
+                                        QStringLiteral("New name"), info.fileName(), &accepted);
       if (!accepted || next.trimmed().isEmpty() || next.trimmed() == info.fileName()) return;
       const QString target = info.absolutePath() + QLatin1Char('/') + next.trimmed();
       if (QFileInfo::exists(target)) {
@@ -3162,9 +3328,9 @@ void MainWindow::buildUi()
       return;
     }
     if (action == QStringLiteral("delete")) {
-      const auto answer = QMessageBox::question(this, QStringLiteral("Move to trash"),
-                                                QStringLiteral("Move \"%1\" to the trash?").arg(info.fileName()));
-      if (answer != QMessageBox::Yes) return;
+      if (!glassConfirm(this, QStringLiteral("Move to trash"),
+                        QStringLiteral("Move \"%1\" to the trash?").arg(info.fileName()),
+                        QStringLiteral("Move to trash"), true)) return;
       if (!QFile::moveToTrash(absolute)) {
         toast(QStringLiteral("Could not move to trash"), true);
         return;
@@ -3540,6 +3706,7 @@ void MainWindow::buildUi()
   outer->addWidget(status);
 
   setCentralWidget(central);
+  applyBackdropToUi();
 
   toasts_ = new ToastHost(central);
   connect(toasts_, &ToastHost::toastClicked, this, [this](const QString &) {
@@ -3671,7 +3838,7 @@ void MainWindow::applyZoom()
 
 void MainWindow::buildTaskView()
 {
-  taskView_ = new QWidget(pages_);
+  taskView_ = new BackdropPage(pages_);
   auto *layout = new QVBoxLayout(taskView_);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
@@ -3730,7 +3897,7 @@ void MainWindow::buildTaskView()
   filesButton->setToolTip(QStringLiteral("Project files"));
   connect(filesButton, &QAbstractButton::clicked, this, [this] {
     if (!sidebar_) return;
-    sidebar_->show();
+    sidebar_->setCollapsed(false);
     sidebar_->setView(QStringLiteral("files"));
     sidebar_->refreshFiles();
   });
@@ -3785,10 +3952,11 @@ void MainWindow::buildTaskView()
   // subagent's own thread, linking back to the parent task.
   subagentBanner_ = new QWidget(taskView_);
   subagentBanner_->setFixedHeight(32);
-  subagentBanner_->setAutoFillBackground(true);
+  subagentBanner_->setAutoFillBackground(!backdrop::active());
   {
     QPalette bannerPalette = subagentBanner_->palette();
-    bannerPalette.setColor(QPalette::Window, theme().bgSubtle);
+    bannerPalette.setColor(QPalette::Window, backdrop::active() ? QColor(Qt::transparent)
+                                                                : theme().bgSubtle);
     subagentBanner_->setPalette(bannerPalette);
   }
   auto *bannerLayout = new QHBoxLayout(subagentBanner_);
@@ -4007,9 +4175,8 @@ void MainWindow::buildTaskView()
     Session *session = store_->find(activeSessionId_);
     if (!session || !session->hasGoal) return;
     bool ok = false;
-    const QString objective = QInputDialog::getText(this, QStringLiteral("Edit goal"),
-                                                    QStringLiteral("Objective"), QLineEdit::Normal,
-                                                    session->goal.objective, &ok);
+    const QString objective = glassGetText(this, QStringLiteral("Edit goal"),
+                                           QStringLiteral("Objective"), session->goal.objective, &ok);
     if (!ok || objective.trimmed().isEmpty()) return;
     Goal goal = session->goal;
     goal.objective = objective.trimmed().left(4000);
@@ -4228,7 +4395,6 @@ void MainWindow::rebuildUi()
   const QString session = activeSessionId_;
   if (QWidget *old = takeCentralWidget()) old->deleteLater();
   titleBar_ = nullptr;
-  dock_ = nullptr;
   sidebar_ = nullptr;
   home_ = nullptr;
   pages_ = nullptr;
@@ -4263,19 +4429,25 @@ void MainWindow::rebuildUi()
 
 void MainWindow::applySettings()
 {
+  BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
+                                              settings_.backgroundFocused);
   if (home_) {
     home_->setAnimationsEnabled(settings_.animations);
     home_->setSendKey(settings_.sendKey);
   }
   setUiAnimationsEnabled(settings_.animations);
   setTimelineDetailMode(settings_.timelineDetail);
-  const bool themeChanged = ThemeManager::instance().theme().name != settings_.theme;
-  ThemeManager::instance().setTheme(settings_.theme);
+  const QString previousBase = ThemeManager::instance().theme().name;
+  backdrop::setLook(settings_.backgroundBlur, settings_.backgroundDim);
+  backdrop::load(settings_.customBackground);
+  ThemeManager::instance().applyCustom(settings_.theme);
   applyApplicationPalette(ThemeManager::instance().theme());
-  if (themeChanged) {
+  if (previousBase != ThemeManager::instance().theme().name) {
     rebuildUi();
+    applyBackdropToUi();
     return;
   }
+  applyBackdropToUi();
   if (taskComposer_) taskComposer_->setSendKey(settings_.sendKey);
   if (home_ && home_->composer()) {
     home_->composer()->setSendKey(settings_.sendKey);
@@ -4307,6 +4479,33 @@ void MainWindow::applySettings()
   }
   if (uiAnimationsEnabled()) shimmerClock().refresh();
   refreshStatus();
+}
+
+void MainWindow::applyBackdropToUi()
+{
+  const bool active = backdrop::active();
+  if (taskComposer_) taskComposer_->setBackdropActive(active);
+  if (sideComposer_) sideComposer_->setBackdropActive(active);
+  if (home_ && home_->composer()) home_->composer()->setBackdropActive(active);
+  if (home_) home_->refreshBackdrop();
+  if (QWidget *central = centralWidget()) {
+    // Custom mode removes every panel line: frames and scroll areas become
+    // frameless, splitter handles transparent via controlsQss().
+    for (QFrame *frame : central->findChildren<QFrame *>()) {
+      if (active) {
+        if (!frame->property("backdropOrigFrameSet").toBool()) {
+          frame->setProperty("backdropOrigFrame", int(frame->frameShape()));
+          frame->setProperty("backdropOrigFrameSet", true);
+        }
+        frame->setFrameShape(QFrame::NoFrame);
+      } else if (frame->property("backdropOrigFrameSet").toBool()) {
+        frame->setFrameShape(QFrame::Shape(frame->property("backdropOrigFrame").toInt()));
+      }
+    }
+    central->update();
+    const auto widgets = central->findChildren<QWidget *>();
+    for (QWidget *widget : widgets) widget->update();
+  }
 }
 
 void MainWindow::saveSettings()
@@ -4432,7 +4631,6 @@ void MainWindow::newTask()
   }
   pages_->setCurrentWidget(home_);
   if (sidebar_) sidebar_->setActiveTask(QString());
-  if (dock_) dock_->setActiveView(QStringLiteral("tasks"));
   refreshHome();
   updateComposerState();
   home_->focusInput();
@@ -4496,9 +4694,10 @@ void MainWindow::openWorkerTranscript(const QString &sessionId)
       dialog);
   banner->setContentsMargins(14, 8, 14, 8);
   banner->setFont(uiFont(11, QFont::DemiBold));
-  banner->setAutoFillBackground(true);
+  banner->setAutoFillBackground(!backdrop::active());
   QPalette bannerPalette = banner->palette();
-  bannerPalette.setColor(QPalette::Window, theme().bgSubtle);
+  bannerPalette.setColor(QPalette::Window, backdrop::active() ? QColor(Qt::transparent)
+                                                              : theme().bgSubtle);
   bannerPalette.setColor(QPalette::WindowText, theme().textSecondary);
   banner->setPalette(bannerPalette);
   layout->addWidget(banner);
@@ -4539,7 +4738,6 @@ void MainWindow::refreshProfilePhoto()
   if (url == profilePhotoUrlLoaded_) return;
   profilePhotoUrlLoaded_ = url;
   profilePhoto_ = QPixmap();
-  if (dock_) dock_->setProfilePhoto(profilePhoto_);
   if (url.isEmpty()) return;
 
   const QString cacheFile =
@@ -4548,8 +4746,7 @@ void MainWindow::refreshProfilePhoto()
             QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex())
       + QStringLiteral(".img");
   if (QFileInfo::exists(cacheFile) && profilePhoto_.load(cacheFile)) {
-    if (dock_) dock_->setProfilePhoto(profilePhoto_);
-    return;
+      return;
   }
 
   if (!modelsNam_) modelsNam_ = new QNetworkAccessManager(this);
@@ -4574,8 +4771,7 @@ void MainWindow::refreshProfilePhoto()
     QFile file(cacheFile);
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(bytes);
     profilePhoto_ = photo;
-    if (dock_) dock_->setProfilePhoto(profilePhoto_);
-    if (sidebar_) sidebar_->setProfilePhoto(profilePhoto_);
+      if (sidebar_) sidebar_->setProfilePhoto(profilePhoto_);
   });
 }
 
@@ -4632,7 +4828,6 @@ void MainWindow::refreshSidebarNow()
 {
   drainEvictedSessions();
   refreshProfilePhoto();
-  if (dock_) dock_->setProfileName(accountDisplayName());
   if (!sidebar_) return;
   QVector<TaskSummary> tasks;
   QSet<QString> seenSearchIds;
@@ -5182,15 +5377,15 @@ void MainWindow::showProjectMenuRect(const QString &rootOrKey, const QRect &anch
   items.append(makeItem(QStringLiteral("Add project script"), QStringLiteral("plus"),
                         [this, root] {
                           bool okName = false;
-                          const QString name = QInputDialog::getText(
+                          const QString name = glassGetText(
                               this, QStringLiteral("Add project script"), QStringLiteral("Name"),
-                              QLineEdit::Normal, QString(), &okName);
+                              QString(), &okName);
                           if (!okName)
                             return;
                           bool okCommand = false;
-                          const QString command = QInputDialog::getText(
+                          const QString command = glassGetText(
                               this, QStringLiteral("Add project script"),
-                              QStringLiteral("Command"), QLineEdit::Normal, QString(), &okCommand);
+                              QStringLiteral("Command"), QString(), &okCommand);
                           if (!okCommand)
                             return;
                           if (name.trimmed().isEmpty() || command.trimmed().isEmpty()) {
@@ -5402,16 +5597,18 @@ void MainWindow::showBranchInfo(QWidget *anchorWidget, const QString &root)
       row->setContentsMargins(8, 2, 8, 2);
       layout->addWidget(row);
     }
-    auto *sep = new QFrame;
-    sep->setFrameShape(QFrame::HLine);
-    sep->setFixedHeight(1);
-    sep->setAutoFillBackground(true);
-    QPalette sepPalette;
-    sepPalette.setColor(QPalette::Window, theme().borderTertiary);
-    sepPalette.setColor(QPalette::Base, theme().borderTertiary);
-    sep->setPalette(sepPalette);
-    sep->setContentsMargins(8, 4, 8, 4);
-    layout->addWidget(sep);
+    if (!backdrop::active()) {
+      auto *sep = new QFrame;
+      sep->setFrameShape(QFrame::HLine);
+      sep->setFixedHeight(1);
+      sep->setAutoFillBackground(true);
+      QPalette sepPalette;
+      sepPalette.setColor(QPalette::Window, theme().borderTertiary);
+      sepPalette.setColor(QPalette::Base, theme().borderTertiary);
+      sep->setPalette(sepPalette);
+      sep->setContentsMargins(8, 4, 8, 4);
+      layout->addWidget(sep);
+    }
     const auto addItem = [this, layout](const QString &iconName, const QString &label, const std::function<void()> &run) {
       auto *button = new QPushButton(layout->parentWidget());
       button->setFlat(true);
@@ -7670,7 +7867,7 @@ int MainWindow::maxSidePanelWidth(bool includePreview) const
 {
   if (!centralWidget()) return 860;
   const int width = centralWidget()->width();
-  const int dockWidth = dock_ && dock_->isVisible() ? dock_->width() : 0;
+  const int dockWidth = 0;
   const int sidebarWidth = sidebar_ && sidebar_->isVisible() ? sidebar_->width() : 0;
   const int swarmWidth = swarmPanel_ && swarmPanel_->isVisible() ? swarmPanel_->width() : 0;
   const int previewWidth = includePreview && preview_ && preview_->isVisible() ? preview_->width() : 0;
@@ -7686,7 +7883,7 @@ void MainWindow::applyPanelWidths()
   const int width = centralWidget()->width();
   if (width <= 0) return;
   const bool previewOpen = preview_ && preview_->isVisible();
-  const int dockWidth = dock_ && dock_->isVisible() ? dock_->width() : 0;
+  const int dockWidth = 0;
   const int sidebarWidth = sidebar_ && sidebar_->isVisible() ? sidebar_->width() : 0;
   const int swarmWidth = swarmPanel_ && swarmPanel_->isVisible() ? swarmPanel_->width() : 0;
   const int handles = (contextHandle_ && contextHandle_->isVisible() ? contextHandle_->width() : 0)
@@ -7842,13 +8039,12 @@ void MainWindow::editGoalPrompt()
   Session *session = store_->find(activeSessionId_);
   if (!session) return;
   const bool hasGoal = session->hasGoal;
-  QInputDialog dialog(this);
-  dialog.setWindowTitle(hasGoal ? QStringLiteral("Edit goal") : QStringLiteral("Set a goal"));
-  dialog.setLabelText(QStringLiteral("What should the agent achieve?"));
-  dialog.setTextValue(hasGoal ? session->goal.objective : QString());
-  dialog.setOkButtonText(hasGoal ? QStringLiteral("Save goal") : QStringLiteral("Set goal"));
-  if (dialog.exec() != QDialog::Accepted) return;
-  const QString objective = dialog.textValue().trimmed();
+  bool accepted = false;
+  const QString objective = glassGetText(
+      this, hasGoal ? QStringLiteral("Edit goal") : QStringLiteral("Set a goal"),
+      QStringLiteral("What should the agent achieve?"),
+      hasGoal ? session->goal.objective : QString(), &accepted).trimmed();
+  if (!accepted) return;
   if (objective.isEmpty()) return;
   if (hasGoal) {
     Goal goal = session->goal;
@@ -7990,7 +8186,7 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   }
   if (command == QStringLiteral("/files")) {
     if (sidebar_) {
-      sidebar_->show();
+      sidebar_->setCollapsed(false);
       sidebar_->setView(QStringLiteral("files"));
       sidebar_->refreshFiles();
     }
@@ -8054,9 +8250,8 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   }
   if (command == QStringLiteral("/rename")) {
     bool ok = false;
-    const QString title = QInputDialog::getText(this, QStringLiteral("Rename task"),
-                                                QStringLiteral("Task name"), QLineEdit::Normal,
-                                                session->title, &ok);
+    const QString title = glassGetText(this, QStringLiteral("Rename task"),
+                                       QStringLiteral("Task name"), session->title, &ok);
     if (!ok || title.trimmed().isEmpty()) return;
     session->title = title.trimmed().left(60);
     store_->save();
@@ -8403,9 +8598,8 @@ void MainWindow::runTaskMenuAction(const QString &sessionId, TaskMenuAction acti
   } break;
   case TaskMenuAction::Rename: {
     bool ok = false;
-    const QString title = QInputDialog::getText(this, QStringLiteral("Rename task"),
-                                                QStringLiteral("Title"), QLineEdit::Normal,
-                                                session->title, &ok);
+    const QString title = glassGetText(this, QStringLiteral("Rename task"),
+                                       QStringLiteral("Title"), session->title, &ok);
     if (!ok || title.trimmed().isEmpty()) return;
     session->title = title.trimmed().left(60);
     store_->save();
@@ -8643,8 +8837,9 @@ void MainWindow::editAutomation(const QString &id)
       editor->deleteLater();
       return;
     }
-    if (QMessageBox::question(this, QStringLiteral("Delete automation?"),
-                              QStringLiteral("Saved runs are not affected.")) != QMessageBox::Yes) {
+    if (!glassConfirm(this, QStringLiteral("Delete automation?"),
+                      QStringLiteral("Saved runs are not affected."),
+                      QStringLiteral("Delete"), true)) {
       return;
     }
     deleteAutomation(id);
@@ -8782,27 +8977,56 @@ void MainWindow::showSettingsTab(const QString &tab)
   settingsDialog_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
   overlay->setTab(tab);
-  connect(overlay, &SettingsDialog::cancelled, this, [this, overlay] {
-    // A theme picked in the dialog is a preview until Save.
-    ThemeManager::instance().setTheme(settings_.theme);
+  connect(overlay, &SettingsDialog::cancelled, this,
+          [this, guard = QPointer<SettingsDialog>(overlay)] {
+    // Theme and background picked in the dialog are previews until Save.
+    backdrop::setLook(settings_.backgroundBlur, settings_.backgroundDim);
+    backdrop::load(settings_.customBackground);
+    ThemeManager::instance().applyCustom(settings_.theme);
     applyApplicationPalette(ThemeManager::instance().theme());
-    overlay->deleteLater();
+    BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
+                                                settings_.backgroundFocused);
+    applyBackdropToUi();
+    settingsDialog_ = nullptr;
+    if (guard) guard->deleteLater();
   });
-  connect(overlay, &SettingsDialog::saved, this, [this, overlay] {
+  connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
+    // Live preview until Save changes commits the path; Cancel reloads the
+    // saved background from settings_.
+    backdrop::load(path);
+    ThemeManager::instance().applyCustom(settings_.theme);
+    applyBackdropToUi();
+  });
+  connect(overlay, &SettingsDialog::backgroundLookChanged, this,
+          [this](int blurPercent, int dimPercent) {
+            backdrop::setLook(blurPercent, dimPercent);
+            applyBackdropToUi();
+          });
+  connect(overlay, &SettingsDialog::saved, this, [this, guard = QPointer<SettingsDialog>(overlay)] {
+    if (!guard) return;
+    SettingsDialog *dlg = guard;
     const int previousScale = settings_.uiScale;
-    overlay->applyTo(&settings_);
-    apiKey_ = overlay->apiKey();
+    dlg->applyTo(&settings_);
+    const QString backgroundError = dlg->backgroundError();
+    apiKey_ = dlg->apiKey();
     SecretStore::put(QStringLiteral("apiKey"), apiKey_, paths::secretsFile());
+    // Hide and close the overlay before applySettings(): switching between
+    // the dark and light base themes rebuilds the central widget, which
+    // owns the dialog.
+    dlg->hide();
+    settingsDialog_ = nullptr;
+    dlg->deleteLater();
     saveSettings();
     applySettings();
-    if (settings_.uiScale != previousScale) {
+    if (!backgroundError.isEmpty()) {
+      toast(QStringLiteral("Background not changed: ") + backgroundError, true);
+    } else if (settings_.uiScale != previousScale) {
       toast((settings_.uiScale == 0 ? QStringLiteral("UI scale automatic")
                                     : QStringLiteral("UI scale %1%").arg(settings_.uiScale))
             + QStringLiteral(" - restart LazyCode to apply"));
     } else {
       toast(QStringLiteral("Settings saved"));
     }
-    overlay->deleteLater();
   });
   connect(overlay, &SettingsDialog::toastRequested, this,
           [this](const QString &message, bool error) { toast(message, error); });
@@ -8856,26 +9080,56 @@ void MainWindow::showSettings()
   auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
   settingsDialog_ = overlay;
   overlay->setGeometry(centralWidget()->rect());
-  connect(overlay, &SettingsDialog::cancelled, this, [this, overlay] {
-    ThemeManager::instance().setTheme(settings_.theme);
+  connect(overlay, &SettingsDialog::cancelled, this,
+          [this, guard = QPointer<SettingsDialog>(overlay)] {
+    // Theme and background picked in the dialog are previews until Save.
+    backdrop::setLook(settings_.backgroundBlur, settings_.backgroundDim);
+    backdrop::load(settings_.customBackground);
+    ThemeManager::instance().applyCustom(settings_.theme);
     applyApplicationPalette(ThemeManager::instance().theme());
-    overlay->deleteLater();
+    BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
+                                                settings_.backgroundFocused);
+    applyBackdropToUi();
+    settingsDialog_ = nullptr;
+    if (guard) guard->deleteLater();
   });
-  connect(overlay, &SettingsDialog::saved, this, [this, overlay] {
+  connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
+    // Live preview until Save changes commits the path; Cancel reloads the
+    // saved background from settings_.
+    backdrop::load(path);
+    ThemeManager::instance().applyCustom(settings_.theme);
+    applyBackdropToUi();
+  });
+  connect(overlay, &SettingsDialog::backgroundLookChanged, this,
+          [this](int blurPercent, int dimPercent) {
+            backdrop::setLook(blurPercent, dimPercent);
+            applyBackdropToUi();
+          });
+  connect(overlay, &SettingsDialog::saved, this, [this, guard = QPointer<SettingsDialog>(overlay)] {
+    if (!guard) return;
+    SettingsDialog *dlg = guard;
     const int previousScale = settings_.uiScale;
-    overlay->applyTo(&settings_);
-    apiKey_ = overlay->apiKey();
+    dlg->applyTo(&settings_);
+    const QString backgroundError = dlg->backgroundError();
+    apiKey_ = dlg->apiKey();
     SecretStore::put(QStringLiteral("apiKey"), apiKey_, paths::secretsFile());
+    // Hide and close the overlay before applySettings(): switching between
+    // the dark and light base themes rebuilds the central widget, which
+    // owns the dialog.
+    dlg->hide();
+    settingsDialog_ = nullptr;
+    dlg->deleteLater();
     saveSettings();
     applySettings();
-    if (settings_.uiScale != previousScale) {
+    if (!backgroundError.isEmpty()) {
+      toast(QStringLiteral("Background not changed: ") + backgroundError, true);
+    } else if (settings_.uiScale != previousScale) {
       toast((settings_.uiScale == 0 ? QStringLiteral("UI scale automatic")
                                     : QStringLiteral("UI scale %1%").arg(settings_.uiScale))
             + QStringLiteral(" - restart LazyCode to apply"));
     } else {
       toast(QStringLiteral("Settings saved"));
     }
-    overlay->deleteLater();
   });
   connect(overlay, &SettingsDialog::toastRequested, this,
           [this](const QString &message, bool error) { toast(message, error); });
@@ -8924,7 +9178,7 @@ void MainWindow::showPalette()
                      QString(), QString(), QString(),
                      [this] {
                        if (sidebar_) {
-                         sidebar_->show();
+                         sidebar_->setCollapsed(false);
                          sidebar_->setView(QStringLiteral("files"));
                          sidebar_->refreshFiles();
                        }
@@ -8934,7 +9188,7 @@ void MainWindow::showPalette()
                    QString(), QString(), QString(),
                    [this] {
                      if (sidebar_) {
-                       sidebar_->show();
+                       sidebar_->setCollapsed(false);
                        sidebar_->setView(QStringLiteral("automations"));
                      }
                    }});
@@ -9211,11 +9465,12 @@ void MainWindow::showNotifications(const QPoint &anchor)
     headLayout->addStretch(1);
     auto *pill = new QFrame(head);
     pill->setFrameShape(QFrame::NoFrame);
-    pill->setAutoFillBackground(true);
+    pill->setAutoFillBackground(!backdrop::active());
     {
       QPalette pillPalette = pill->palette();
-      pillPalette.setColor(QPalette::Window, t.bgMuted);
-      pillPalette.setColor(QPalette::Base, t.bgMuted);
+      const QColor pillBg = backdrop::active() ? QColor(Qt::transparent) : t.bgMuted;
+      pillPalette.setColor(QPalette::Window, pillBg);
+      pillPalette.setColor(QPalette::Base, pillBg);
       pill->setPalette(pillPalette);
     }
     auto *pillLayout = new QHBoxLayout(pill);
@@ -9277,18 +9532,20 @@ void MainWindow::showNotifications(const QPoint &anchor)
       layout->addWidget(row);
     }
 
-    auto *sep = new QFrame;
-    sep->setFrameShape(QFrame::HLine);
-    sep->setFixedHeight(1);
-    sep->setAutoFillBackground(true);
-    {
-      QPalette sepPalette;
-      sepPalette.setColor(QPalette::Window, t.borderTertiary);
-      sepPalette.setColor(QPalette::Base, t.borderTertiary);
-      sep->setPalette(sepPalette);
+    if (!backdrop::active()) {
+      auto *sep = new QFrame;
+      sep->setFrameShape(QFrame::HLine);
+      sep->setFixedHeight(1);
+      sep->setAutoFillBackground(true);
+      {
+        QPalette sepPalette;
+        sepPalette.setColor(QPalette::Window, t.borderTertiary);
+        sepPalette.setColor(QPalette::Base, t.borderTertiary);
+        sep->setPalette(sepPalette);
+      }
+      sep->setContentsMargins(8, 4, 8, 4);
+      layout->addWidget(sep);
     }
-    sep->setContentsMargins(8, 4, 8, 4);
-    layout->addWidget(sep);
     popupMenuItem(layout, QString(), QStringLiteral("Clear all"), [this] {
       notifications_.clear();
       updateNotificationBell();

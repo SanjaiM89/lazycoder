@@ -2,6 +2,7 @@
 
 #include "agent/tools.h"
 #include "core/diff.h"
+#include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/logoorb.h"
 #include "ui/markdown.h"
@@ -609,7 +610,11 @@ protected:
   {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    if (hoverT_ > 0.001) p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05 * hoverT_));
+    if (hoverT_ > 0.001) {
+      if (!backdrop::surface(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
+                             backdrop::Level::Control))
+        p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05 * hoverT_));
+    }
     paintHead(p);
     const bool showChevron = chevronVisible_ && (!chevronHoverOnly_ || open_ || hovered_ || underMouse());
     if (showChevron) {
@@ -747,9 +752,12 @@ protected:
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    p.setPen(QPen(t.borderTertiary, 1));
-    p.setBrush(underMouse() ? t.bgHover : t.bgElevated);
-    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+    const QRectF chipBounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, p, chipBounds, 4, backdrop::Level::Control)) {
+      p.setPen(QPen(t.borderTertiary, 1));
+      p.setBrush(underMouse() ? t.bgHover : t.bgElevated);
+      p.drawRoundedRect(chipBounds, 4, 4);
+    }
     p.setFont(uiFont(11, QFont::Medium));
     p.setPen(t.textSecondary);
     p.drawText(rect(), Qt::AlignCenter, label_);
@@ -939,6 +947,8 @@ protected:
     const qreal textX = pad_ + numW * 2 + signW + 6.0;
     const qreal textW = qMax<qreal>(20.0, width() - textX - pad_ - (scroll_ && scroll_->isVisible() ? 10.0 : 0.0));
     const int visible = qMax(1, (height() - pad_ * 2) / lineH);
+    backdrop::surface(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
+                      backdrop::Level::Card);
     int y = pad_;
     const int rows = totalRows();
     for (int row = scrollLine_; row < rows && row < scrollLine_ + visible; ++row) {
@@ -1398,10 +1408,18 @@ protected:
     QPainterPath clip;
     clip.addRoundedRect(r, 6, 6);
     p.setClipPath(clip);
-    p.fillRect(r, t.codeBg);
+    const bool glass = backdrop::active();
+    if (glass) {
+      p.setCompositionMode(QPainter::CompositionMode_Source);
+      p.fillRect(r, Qt::transparent);
+      p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+      backdrop::surface(this, p, r, 6, backdrop::Level::Card);
+    } else {
+      p.fillRect(r, t.codeBg);
+    }
     const int scroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
     const qreal ruleY = ruleYDoc_ - scroll;
-    if (ruleY > 0.0) {
+    if (ruleY > 0.0 && !glass) {
       p.fillRect(QRectF(0, 0, r.width(), qMin(ruleY, r.height())), t.bgBase);
       if (ruleY < r.height()) {
         p.setPen(QPen(t.borderTertiary, 1));
@@ -1409,9 +1427,11 @@ protected:
       }
     }
     p.setClipping(false);
-    p.setPen(QPen(t.borderTertiary, 1));
-    p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    if (!glass) {
+      p.setPen(QPen(t.borderTertiary, 1));
+      p.setBrush(Qt::NoBrush);
+      p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    }
     p.end();
     QTextEdit::paintEvent(event);
   }
@@ -1688,9 +1708,11 @@ protected:
       const int tagW = int(std::ceil(tagFm.horizontalAdvance(tag_))) + 10;
       const QRectF tagRect(right - tagW, (height() - 20) / 2.0, tagW, 20);
       const QColor tagColor = tagDanger_ ? t.danger : (stopped_ ? t.textMuted : t.textSecondary);
-      p.setPen(Qt::NoPen);
-      p.setBrush(t.alpha(tagDanger_ ? t.danger : t.textMuted, tagDanger_ ? 0.14 : 0.10));
-      p.drawRoundedRect(tagRect, 4, 4);
+      if (!backdrop::surface(this, p, tagRect, 4, backdrop::Level::Control)) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(t.alpha(tagDanger_ ? t.danger : t.textMuted, tagDanger_ ? 0.14 : 0.10));
+        p.drawRoundedRect(tagRect, 4, 4);
+      }
       p.setFont(tagFont);
       p.setPen(tagColor);
       p.drawText(tagRect, Qt::AlignCenter, tag_);
@@ -2055,6 +2077,7 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
+    if (backdrop::active()) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     QPen pen(theme().borderTertiary, 1.0);
@@ -2369,9 +2392,12 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
-    painter.setBrush(t.alpha(t.warning, 0.10));
-    painter.drawRoundedRect(rect().adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (!backdrop::surface(this, painter, bounds, 9, backdrop::Level::Card)) {
+      painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
+      painter.setBrush(t.alpha(t.warning, 0.10));
+      painter.drawRoundedRect(bounds, 9, 9);
+    }
   }
 
 private:
