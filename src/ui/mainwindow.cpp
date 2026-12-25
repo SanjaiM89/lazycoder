@@ -37,6 +37,7 @@
 #include "core/paths.h"
 #include "core/usagelimit.h"
 #include "ui/bootoverlay.h"
+#include "ui/activitysidebar.h"
 #include "ui/glisseloader.h"
 #include "ui/chatpanels.h"
 #include "ui/chatregistry.h"
@@ -406,7 +407,7 @@ QWidget *showAnchoredPopupRect(const QRect &anchorRect, bool above, bool alignRi
   const QScreen *screen = QGuiApplication::screenAt(global);
   const QRect available = screen ? screen->availableGeometry() : QRect(global, card->size());
   int x = alignRight ? global.x() + anchorRect.width() - card->width() : global.x();
-  x = qBound(available.left(), x, available.right() - card->width());
+  x = qBound(available.left(), x, qMax(available.left(), available.right() - card->width()));
   int y = above ? global.y() - card->height() - 6 : global.y() + anchorRect.height() + 6;
   if (y < available.top()) y = global.y() + anchorRect.height() + 6;
   if (y + card->height() > available.bottom()) y = global.y() - card->height() - 6;
@@ -2071,7 +2072,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   setWorkspace(root, false);
 
   connect(agent_, &AgentLoop::userMessageAdded, this, [this](const QString &sessionId, const Message &message) {
-    if (ThreadView *view = viewForSession(sessionId)) view->appendUserMessage(message);
+    for (ThreadView *view : viewsForSession(sessionId)) view->appendUserMessage(message);
     refreshSidebar();
   });
   connect(agent_, &AgentLoop::assistantStarted, this, &MainWindow::onAssistantStarted);
@@ -2768,17 +2769,26 @@ void MainWindow::buildUi()
               if (agent_ && !sessionId.isEmpty()) agent_->cancelSession(sessionId);
             });
     if (agent_) {
-      connect(agent_, &AgentLoop::sessionChanged, this,
-              [this](const QString &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
-      connect(agent_, &AgentLoop::toolStarted, this,
-              [this](const QString &, const ToolCall &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
-      connect(agent_, &AgentLoop::toolFinished, this,
-              [this](const QString &, const ToolCall &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
-      connect(agent_, &AgentLoop::turnFinished, this,
-              [this](const QString &, const QString &) { if (swarmPanel_) swarmPanel_->scheduleRefresh(); });
+      connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &) {
+        if (swarmPanel_) swarmPanel_->scheduleRefresh();
+        updateActivitySidebar();
+      });
+      connect(agent_, &AgentLoop::toolStarted, this, [this](const QString &, const ToolCall &) {
+        if (swarmPanel_) swarmPanel_->scheduleRefresh();
+        updateActivitySidebar();
+      });
+      connect(agent_, &AgentLoop::toolFinished, this, [this](const QString &, const ToolCall &) {
+        if (swarmPanel_) swarmPanel_->scheduleRefresh();
+        updateActivitySidebar();
+      });
+      connect(agent_, &AgentLoop::turnFinished, this, [this](const QString &, const QString &) {
+        if (swarmPanel_) swarmPanel_->scheduleRefresh();
+        updateActivitySidebar();
+      });
       connect(agent_, &AgentLoop::turnFailed, this,
               [this](const QString &, const QString &, const QString &, bool) {
                 if (swarmPanel_) swarmPanel_->scheduleRefresh();
+                updateActivitySidebar();
               });
     }
   }
@@ -2837,6 +2847,55 @@ void MainWindow::buildUi()
           this, [this](const QString &message, bool error) { toast(message, error); });
   body->addWidget(previewPlaceholder_);
 
+  // Full-height floating right-side Activity sidebar (Tasks/Todos, Subagents
+  // & Swarms, Background Running Terminals) with splash-minimize orb.
+  // Floats as an overlay along the right edge of centralWidget() so it never
+  // crushes split-pane widths.
+  activitySidebar_ = new ActivitySidebar(central);
+  activitySidebar_->attachOrbHost(central);
+  activitySidebar_->setTopInset(metrics::titlebarHeight + 4);
+  activitySidebar_->setMinimized(true, false);
+  activitySidebar_->hide();
+  connect(activitySidebar_, &ActivitySidebar::openAgentRequested, this,
+          [this](const QString &sessionId) { openWorkerTranscript(sessionId); });
+  connect(activitySidebar_, &ActivitySidebar::stopTerminalRequested, this,
+          [this](const ActivityTerminalItem &item) {
+            if (!item.processId.isEmpty() && agent_) {
+              agent_->stopBackgroundProcess(item.processId);
+            } else if (item.isMainTerminal && terminal_) {
+              static_cast<TerminalPanel *>(terminal_)->closeSession();
+              terminal_->hide();
+            }
+            updateActivitySidebar();
+          });
+  connect(activitySidebar_, &ActivitySidebar::openMainTerminalRequested, this, [this] {
+    if (terminal_ && !terminal_->isVisible()) toggleTerminal();
+    else if (terminal_) terminal_->raise();
+  });
+  connect(activitySidebar_, &ActivitySidebar::minimizedChanged, this, [this](bool) {
+    applyPanelWidths();
+    applyConversationWidths();
+  });
+  activityPollTimer_ = new QTimer(this);
+  activityPollTimer_->setInterval(1000);
+  connect(activityPollTimer_, &QTimer::timeout, this, [this] {
+    if (activitySidebar_ && !activeSessionId_.isEmpty()) updateActivitySidebar();
+  });
+  activityPollTimer_->start();
+  if (agent_) {
+    connect(agent_, &AgentLoop::backgroundProcessesChanged, this, [this](const QString &) {
+      updateActivitySidebar();
+    });
+    if (agent_->swarm()) {
+      connect(agent_->swarm(), &SwarmManager::agentSpawned, this, [this](const QString &) {
+        updateActivitySidebar();
+      });
+      connect(agent_->swarm(), &SwarmManager::agentFinished, this, [this](const AgentResult &) {
+        updateActivitySidebar();
+      });
+    }
+  }
+
   // Bottom Docker tool window (JetBrains-style): opened from the Docker
   // button, height drag-resized from its top edge and persisted.
   // DockerPanel is built lazily on first open (ensureDockerPanel).
@@ -2857,6 +2916,7 @@ void MainWindow::buildUi()
   status->onBranch = [this, status] { showBranchInfo(status); };
   status->onChanges = [this, status] { showChangesPopover(); };
   outer->addWidget(status);
+  status->hide();
 
   setCentralWidget(central);
   applyBackdropToUi();
@@ -3216,6 +3276,18 @@ void MainWindow::applyFocusedChatView(ChatView *view)
     if (session && !session->workspace.isEmpty()) agent_->swarm()->restoreSwarm(session->workspace, activeSwarmId_);
   }
   if (swarmPanel_) swarmPanel_->setSwarmId(activeSwarmId_);
+  if (activitySidebar_) {
+    updateActivitySidebar();
+    if (activitySidebar_->hasContent()) {
+      activitySidebar_->setMinimized(false, false);
+      activitySidebar_->repositionOverlays();
+      activitySidebar_->show();
+      activitySidebar_->raise();
+    } else {
+      activitySidebar_->setMinimized(true, false);
+      activitySidebar_->repositionOverlays();
+    }
+  }
   const Session *session = store_->find(id);
   if (session && !session->workspace.isEmpty() && session->workspace != workspace_.root()) {
     applyWorkspaceUi(session->workspace, false);
@@ -3371,6 +3443,8 @@ void MainWindow::applyBackdropToUi()
   if (home_ && home_->composer()) home_->composer()->setBackdropActive(active);
   if (home_) home_->refreshBackdrop();
   if (QWidget *central = centralWidget()) {
+    for (Composer *composer : central->findChildren<Composer *>())
+      composer->setBackdropActive(active);
     const bool prevActive = central->property("backdropFramesApplied").toBool();
     if (prevActive != active) {
       central->setProperty("backdropFramesApplied", active);
@@ -3389,6 +3463,14 @@ void MainWindow::applyBackdropToUi()
       }
     }
     central->update();
+  }
+  if (windows_) {
+    for (ChatWindow *popout : windows_->popouts()) {
+      if (!popout) continue;
+      for (Composer *composer : popout->findChildren<Composer *>())
+        composer->setBackdropActive(active);
+      popout->update();
+    }
   }
 }
 
@@ -3519,6 +3601,7 @@ void MainWindow::newTask()
   }
   pages_->setCurrentWidget(home_);
   if (sidebar_) sidebar_->setActiveTask(QString());
+  if (activitySidebar_) activitySidebar_->hideAll();
   refreshHome();
   updateComposerState();
   home_->focusInput();
@@ -3530,15 +3613,32 @@ void MainWindow::openSession(const QString &id)
   if (!session) return;
   leaveTeamModeForNavigation();
   if (!navigatingHistory_) recordView(id);
-  // Opening a task that is already open in any window focuses that existing
-  // tab/view (one view per session across all windows).
-  if (windows_ && windows_->focusSession(id)) {
-    if (ChatView *existing = registry_ ? registry_->viewFor(id) : nullptr)
+  // If already open in the main window, focus that tab.
+  if (splitArea_ && splitArea_->groupForSession(id)) {
+    splitArea_->focusSession(id);
+    if (ChatView *existing = registry_ ? registry_->viewFor(id) : nullptr) {
+      // Pick the view hosted in the main window's splitArea_.
+      for (ChatView *candidate : registry_->viewsFor(id)) {
+        if (candidate && splitArea_->isAncestorOf(candidate)) { existing = candidate; break; }
+      }
       applyFocusedChatView(existing);
+    }
     if (taskComposer_) taskComposer_->focusInput();
     return;
   }
-  ChatView *view = ensureChatView(id);
+  // Even if the session is currently open in a pop-out window, allow opening
+  // a live synced view right here in the main window instead of forcing it to
+  // live in only one place.
+  ChatView *view = nullptr;
+  if (registry_ && !registry_->viewsFor(id).isEmpty()) {
+    view = new ChatView(this, id);
+    registry_->registerView(id, view);
+    connect(view, &QObject::destroyed, this, [this, view] {
+      if (registry_) registry_->unregisterView(view);
+    });
+  } else {
+    view = ensureChatView(id);
+  }
   if (!view || !splitArea_) return;
   PaneGroup *preferred = splitArea_->groupForSession(activeSessionId_);
   splitArea_->openTab(id, session->title, view, preferred, true);
@@ -3915,9 +4015,86 @@ void MainWindow::refreshTask()
 void MainWindow::updateTodoPanel()
 {
   auto *panel = static_cast<TodoPanel *>(todoPanel_);
-  if (!panel) return;
+  if (panel) {
+    // Todos now live in the full-height floating right-side ActivitySidebar.
+    panel->hide();
+  }
+  updateActivitySidebar();
+}
+
+void MainWindow::updateActivitySidebar()
+{
+  if (!activitySidebar_) return;
   const Session *session = activeSession();
-  panel->setTodos(session ? session->extra.value(QStringLiteral("todos")).toArray() : QJsonArray());
+  const WorkspaceInfo info = workspace_.info();
+  activitySidebar_->setBranch(info.gitAvailable && !info.branch.isEmpty()
+                                  ? info.branch
+                                  : QStringLiteral("Activity"));
+  activitySidebar_->setTodos(session ? session->extra.value(QStringLiteral("todos")).toArray()
+                                     : QJsonArray());
+
+  QVector<ActivityAgentItem> agents;
+  if (store_ && !activeSessionId_.isEmpty()) {
+    for (const Session &s : store_->sessions()) {
+      if (s.extra.value(QStringLiteral("subagentParent")).toString() != activeSessionId_) continue;
+      if (s.extra.contains(QStringLiteral("btwParent"))) continue;
+      ActivityAgentItem item;
+      item.sessionId = s.id;
+      item.label = s.extra.value(QStringLiteral("subagentDescription")).toString(s.title);
+      if (item.label.isEmpty()) item.label = s.title;
+      item.role = s.extra.value(QStringLiteral("swarmRole")).toString(QStringLiteral("subagent"));
+      const bool running = agent_ && agent_->isRunning(s.id);
+      item.status = running ? QStringLiteral("running")
+                            : s.extra.value(QStringLiteral("subagentStatus")).toString(QStringLiteral("completed"));
+      item.action = s.extra.value(QStringLiteral("subagentCurrentTool")).toString();
+      item.isSwarm = false;
+      agents.append(item);
+    }
+  }
+  if (agent_ && agent_->swarm() && !activeSwarmId_.isEmpty()) {
+    const SwarmSnapshot snap = agent_->swarm()->snapshot(activeSwarmId_);
+    for (const AgentSnapshot &a : snap.agents) {
+      ActivityAgentItem item;
+      item.sessionId = a.sessionId;
+      item.label = a.label.isEmpty() ? (a.role.isEmpty() ? a.id : a.role) : a.label;
+      item.role = a.role;
+      switch (a.state) {
+      case AgentState::Running: item.status = QStringLiteral("running"); break;
+      case AgentState::Completed: item.status = QStringLiteral("completed"); break;
+      case AgentState::Failed: item.status = QStringLiteral("failed"); break;
+      case AgentState::Cancelled: item.status = QStringLiteral("cancelled"); break;
+      default: item.status = QStringLiteral("queued"); break;
+      }
+      item.action = a.currentAction;
+      item.isSwarm = true;
+      agents.append(item);
+    }
+  }
+  activitySidebar_->setAgents(agents);
+
+  QVector<ActivityTerminalItem> terms;
+  if (agent_ && !activeSessionId_.isEmpty()) {
+    for (const BackgroundProcessInfo &info : agent_->backgroundProcesses(activeSessionId_)) {
+      ActivityTerminalItem item;
+      item.key = QStringLiteral("process:") + info.id;
+      item.processId = info.id;
+      item.title = info.command.section(QLatin1Char('\n'), 0, 0).left(48);
+      item.command = info.command;
+      item.output = info.tail;
+      item.running = info.running;
+      terms.append(item);
+    }
+  }
+  if (auto *panel = static_cast<TerminalPanel *>(terminal_); panel && panel->hasSession()) {
+    ActivityTerminalItem item;
+    item.key = QStringLiteral("terminal:main");
+    item.title = QStringLiteral("Terminal");
+    item.command = panel->sessionCwd();
+    item.running = true;
+    item.isMainTerminal = true;
+    terms.append(item);
+  }
+  activitySidebar_->setTerminals(terms);
 }
 
 void MainWindow::presentNextApproval()
@@ -4945,23 +5122,30 @@ void MainWindow::retryActive()
 // ------------------------------------------------------------- /btw side pane
 ThreadView *MainWindow::viewForSession(const QString &sessionId)
 {
+  const QList<ThreadView *> all = viewsForSession(sessionId);
+  return all.isEmpty() ? nullptr : all.first();
+}
+
+QList<ThreadView *> MainWindow::viewsForSession(const QString &sessionId)
+{
+  QList<ThreadView *> out;
   if (!sessionId.isEmpty() && registry_) {
-    if (ChatView *view = registry_->viewFor(sessionId)) {
-      if (view->isVisible()) return view->thread();
-      view->setDirty(true);
-      return nullptr;
+    for (ChatView *view : registry_->viewsFor(sessionId)) {
+      if (!view) continue;
+      if (view->isVisible()) out.append(view->thread());
+      else view->setDirty(true);
     }
     if (ChatView *owner = registry_->sideViewFor(sessionId)) {
       if (owner->sideSessionId() == sessionId) {
-        if (owner->sidePane() && owner->sidePane()->isVisible()) return owner->sideThread();
-        owner->setDirty(true);
+        if (owner->sidePane() && owner->sidePane()->isVisible()) out.append(owner->sideThread());
+        else owner->setDirty(true);
       }
     }
   }
   if (ThreadView *worker = workerTranscriptViews_.value(sessionId); worker && worker->isVisible()) {
-    return worker;
+    if (!out.contains(worker)) out.append(worker);
   }
-  return nullptr;
+  return out;
 }
 
 QString MainWindow::btwContextFor(const Session &parent) const
@@ -6998,7 +7182,7 @@ void MainWindow::onAssistantStarted(const QString &sessionId, const QString &req
     }
     if (current->model.isEmpty()) current->model = sessionModelFor(settings_);
   }
-  if (ThreadView *view = viewForSession(sessionId)) {
+  for (ThreadView *view : viewsForSession(sessionId)) {
     // A replayed assistantStarted for the same request must not spawn a
     // second live bubble (the first would be orphaned with a running timer).
     if (!view->hasLiveAssistant(requestId)) view->beginAssistant(requestId, messageId);
@@ -7019,7 +7203,7 @@ void MainWindow::onTextDelta(const QString &requestId, const QString &delta)
   markLiveGenerationStarted(*it, nowMs());
   it->outputChars = liveOutputCharCount(*it);
   it->partsBuffer.append(it->parts, QStringLiteral("text"), delta);
-  if (ThreadView *view = viewForSession(it->sessionId)) view->appendText(requestId, delta);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->appendText(requestId, delta);
   if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
     liveStatsTimer_->start();
 }
@@ -7032,7 +7216,7 @@ void MainWindow::onReasoningDelta(const QString &requestId, const QString &delta
   it->reasoning += delta;
   it->outputChars = liveOutputCharCount(*it);
   it->partsBuffer.append(it->parts, QStringLiteral("reasoning"), delta);
-  if (ThreadView *view = viewForSession(it->sessionId)) view->appendReasoning(requestId, delta);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->appendReasoning(requestId, delta);
   if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
     liveStatsTimer_->start();
 }
@@ -7046,7 +7230,7 @@ void MainWindow::onToolStarted(const QString &requestId, const ToolCall &call)
   applyLiveToolTransition(*it, before, it->runningToolCount(), nowMs());
   it->outputChars = liveOutputCharCount(*it);
   it->partsBuffer.flush(it->parts); appendMessageToolPart(it->parts, call.id);
-  if (ThreadView *view = viewForSession(it->sessionId)) view->toolStarted(requestId, call);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->toolStarted(requestId, call);
   if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
     liveStatsTimer_->start();
 }
@@ -7061,7 +7245,7 @@ void MainWindow::onToolFinished(const QString &requestId, const ToolCall &call)
   }
   applyLiveToolTransition(*it, before, it->runningToolCount(), nowMs());
   it->outputChars = liveOutputCharCount(*it);
-  if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->toolFinished(requestId, call);
   if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
     liveStatsTimer_->start();
 }
@@ -7076,7 +7260,7 @@ void MainWindow::onToolUpdated(const QString &requestId, const ToolCall &call)
   }
   applyLiveToolTransition(*it, before, it->runningToolCount(), nowMs());
   it->outputChars = liveOutputCharCount(*it);
-  if (ThreadView *view = viewForSession(it->sessionId)) view->toolFinished(requestId, call);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->toolFinished(requestId, call);
   if (it->sessionId == activeSessionId_ && liveStatsTimer_ && !liveStatsTimer_->isActive())
     liveStatsTimer_->start();
 }
@@ -7093,7 +7277,7 @@ void MainWindow::onToolOutput(const QString &requestId, const QString &callId, c
     }
   }
   if (!running) return;
-  if (ThreadView *view = viewForSession(it->sessionId)) view->toolOutput(requestId, callId, chunk);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->toolOutput(requestId, callId, chunk);
 }
 
 void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)
@@ -7101,7 +7285,7 @@ void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QStr
   auto it = live_.find(requestId);
   if (it == live_.end()) return;
   it->partsBuffer.flush(it->parts); appendMessageRetryPart(it->parts, attempt, message, delayMs);
-  if (ThreadView *view = viewForSession(it->sessionId)) view->retryStatus(requestId, attempt, message, delayMs);
+  for (ThreadView *view : viewsForSession(it->sessionId)) view->retryStatus(requestId, attempt, message, delayMs);
 }
 
 QString MainWindow::continuePromptFor(const Message &message) const
@@ -10063,6 +10247,7 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     themeLoader_->setGeometry(centralWidget()->rect());
     themeLoader_->raise();
   }
+  if (activitySidebar_) activitySidebar_->repositionOverlays();
   applyPanelWidths();
   applyConversationWidths();
   if (terminal_ && terminal_->isVisible() && centralWidget()) {

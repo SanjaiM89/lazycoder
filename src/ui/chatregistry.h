@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 
 namespace lazycoder {
 
@@ -22,6 +23,7 @@ public:
   void unregisterSide(const QString &sideSessionId);
 
   ChatView *viewFor(const QString &sessionId) const;
+  QList<ChatView *> viewsFor(const QString &sessionId) const;
   ChatView *sideViewFor(const QString &sideSessionId) const;
   QList<ChatView *> views() const;
   int count() const { return views_.size(); }
@@ -32,6 +34,7 @@ signals:
 
 private:
   QHash<QString, ChatView *> views_;
+  QHash<QString, QList<QPointer<ChatView>>> allViews_;
   QHash<QString, ChatView *> sides_;
 };
 

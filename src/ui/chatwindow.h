@@ -32,6 +32,7 @@ signals:
 
 protected:
   void closeEvent(QCloseEvent *event) override;
+  void paintEvent(QPaintEvent *event) override;
 
 private:
   SplitArea *area_ = nullptr;

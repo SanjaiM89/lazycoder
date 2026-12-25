@@ -897,9 +897,8 @@ void ChatView::updateGoalBarForSelf()
 void ChatView::updateTodoPanelForSelf()
 {
   auto *panel = static_cast<TodoPanel *>(todoPanel_);
-  if (!panel || !mw_ || !mw_->store_) return;
-  const Session *session = mw_->store_->find(sessionId_);
-  panel->setTodos(session ? session->extra.value(QStringLiteral("todos")).toArray() : QJsonArray());
+  if (panel) panel->hide();
+  if (mw_) mw_->updateActivitySidebar();
 }
 
 void ChatView::updateQueuedPanelForSelf()

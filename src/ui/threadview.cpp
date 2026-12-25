@@ -118,6 +118,8 @@ public:
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     document()->setDocumentMargin(backdrop::active() ? 12 : 0);
     viewport()->setAutoFillBackground(false);
+    setMouseTracking(true);
+    viewport()->setMouseTracking(true);
     QPalette palette = this->palette();
     palette.setColor(QPalette::Base, Qt::transparent);
     palette.setColor(QPalette::Text, theme().textPrimary);
@@ -208,6 +210,19 @@ protected:
   {
     resizeTimer_.stop();
     QTextEdit::hideEvent(event);
+  }
+
+  void mouseMoveEvent(QMouseEvent *event) override
+  {
+    const QTextBlock block = cursorForPosition(event->pos()).block();
+    const bool overCopy = block.blockFormat().hasProperty(CodeBlockProperty);
+    const bool overLink = !anchorAt(event->pos()).isEmpty();
+    if (overCopy || overLink) {
+      viewport()->setCursor(Qt::PointingHandCursor);
+      return;
+    }
+    viewport()->setCursor(Qt::IBeamCursor);
+    QTextEdit::mouseMoveEvent(event);
   }
 
   void mousePressEvent(QMouseEvent *event) override
@@ -1130,7 +1145,7 @@ void showUsagePopover(QWidget *anchor, const QJsonObject &usage, const QJsonObje
   const QRect available = screen ? screen->availableGeometry() : QRect(global, pop->size());
   int x = global.x();
   int y = global.y() + anchorRect.height() + 6;
-  x = qBound(available.left(), x, available.right() - pop->width());
+  x = qBound(available.left(), x, qMax(available.left(), available.right() - pop->width()));
   if (y + pop->height() > available.bottom()) y = global.y() - pop->height() - 6;
   pop->move(x, y);
   pop->show();
