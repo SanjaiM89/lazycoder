@@ -48,7 +48,7 @@ void taskComplete(const QString &title, const QString &body)
         QStringLiteral("/org/freedesktop/Notifications"),
         QStringLiteral("org.freedesktop.Notifications"),
         QStringLiteral("Notify"));
-    message << QStringLiteral("LazyCoder")
+    message << QStringLiteral("LazyCode")
             << uint(0)
             << QStringLiteral("dialog-information")
             << title

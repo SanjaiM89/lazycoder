@@ -21,6 +21,7 @@ public:
   void setModel(const QString &label, bool connected);
   void setBusy(bool busy);
   void setCompact(bool compact);
+  void setSendKey(const QString &sendKey);
   void setAnimationsEnabled(bool enabled) { animations_ = enabled; }
   void focusInput();
 
@@ -36,6 +37,7 @@ protected:
 
 private:
   void paintBackdrop(QPainter &painter);
+  void updateHint();
   QWidget *hero_ = nullptr;
   Composer *composer_ = nullptr;
   QWidget *inner_ = nullptr;
@@ -47,6 +49,7 @@ private:
   QImage maskedArt_;
   QString workspace_;
   bool compact_ = false;
+  QString sendKey_ = QStringLiteral("enter");
   bool animations_ = true;
   bool animated_ = false;
 };

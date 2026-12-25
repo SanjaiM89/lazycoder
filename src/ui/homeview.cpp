@@ -361,9 +361,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   connect(composer_, &Composer::modelRequested, this, &HomeView::modelRequested);
   column->addWidget(composer_);
   // composer.js line 75: the same hint under the home composer.
-  hintLabel_ = new QLabel(
-      QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"),
-      inner_);
+  hintLabel_ = new QLabel(inner_);
   hintLabel_->setAlignment(Qt::AlignCenter);
   hintLabel_->setFont(uiFont(11));
   QPalette hintPalette;
@@ -440,6 +438,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
 
   setWorkspace({});
   setModel(QStringLiteral("Configure a model"), false);
+  setSendKey(sendKey_);
 }
 
 void HomeView::setWorkspace(const QString &path)
@@ -469,12 +468,26 @@ void HomeView::setCompact(bool compact)
   for (QWidget *widget : suggestions_) static_cast<SuggestionCard *>(widget)->setCompact(compact);
   if (suggestionsHost_ && suggestionsHost_->layout())
     suggestionsHost_->layout()->activate();
-  if (hintLabel_) {
-    // composer.js: the kbd send hint hides in the compact (task) composer.
-    hintLabel_->setText(compact
-                            ? QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.")
-                            : QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  Ctrl+Enter to send"));
-  }
+  updateHint();
+}
+
+void HomeView::setSendKey(const QString &sendKey)
+{
+  sendKey_ = sendKey;
+  updateHint();
+}
+
+void HomeView::updateHint()
+{
+  if (!hintLabel_) return;
+  const QString how = sendKey_ == QStringLiteral("mod-enter")
+      ? QStringLiteral("Ctrl+Enter to send")
+      : QStringLiteral("Enter to send");
+  // composer.js: the kbd send hint hides in the compact (task) composer.
+  hintLabel_->setText(compact_
+                          ? QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.")
+                          : QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  ")
+                                + how);
 }
 
 void HomeView::focusInput() { composer_->focusInput(); }

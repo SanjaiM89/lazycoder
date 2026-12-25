@@ -1,6 +1,6 @@
 // Apple Human Interface Guidelines (HIG) metrics for the Qt UI.
 //
-// LazyCoder keeps its own visual identity (the Theme palettes), but layout,
+// LazyCode keeps its own visual identity (the Theme palettes), but layout,
 // type and control sizing follow the HIG's foundations so the app feels at
 // home on Apple platforms and stays consistent everywhere:
 //
