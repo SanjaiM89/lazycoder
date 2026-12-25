@@ -301,11 +301,11 @@ protected:
     const Theme &t = theme();
     QColor color = t.borderStrong;
     switch (status_) {
-    case TaskStatus::Running: color = t.violet; break;
+    case TaskStatus::Running: color = t.textPrimary; break;
     case TaskStatus::NeedsApproval: color = t.warning; break;
     case TaskStatus::NeedsAnswer: color = t.info; break;
     case TaskStatus::Failed: color = t.danger; break;
-    case TaskStatus::Unread: color = t.violet; break;
+    case TaskStatus::Unread: color = t.info; break;
     case TaskStatus::None: color = t.alpha(t.borderStrong, 0.65); break;
     }
     if (status_ == TaskStatus::None) {
@@ -361,8 +361,9 @@ private:
   QString icon_;
 };
 
-// Clean Finder-style folder group container: completely flat when collapsed,
-// barely-there borderless tinted surface only when expanded.
+// Clean neutral folder group container: completely flat when collapsed and
+// inactive; soft neutral rounded surface (no violet tint, no left stripe) when
+// current or expanded.
 class ProjectFolderCard : public QWidget {
 public:
   explicit ProjectFolderCard(bool current, bool expanded, QWidget *parent = nullptr)
@@ -374,21 +375,19 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    if (!current_) return;
+    if (!current_ && !expanded_) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.0, 0.5, 0.0, -0.5);
-    const QColor wash = t.alpha(t.violet, t.dark ? 0.14 : 0.08);
-    if (!backdrop::surface(this, p, bounds, 8.0, backdrop::Level::Control)) {
-      p.setPen(Qt::NoPen);
-      p.setBrush(wash);
-      p.drawRoundedRect(bounds, 8.0, 8.0);
-    }
-    // 2px violet bar on the left.
+    const QRectF bounds = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
+    const qreal radius = expanded_ ? 12.0 : 10.0;
+    const bool useLight = !backdrop::active() && !t.dark;
+    const QColor wash = useLight
+        ? QColor(0, 0, 0, current_ ? 10 : 6)
+        : QColor(255, 255, 255, current_ ? 11 : 7);
     p.setPen(Qt::NoPen);
-    p.setBrush(t.violet);
-    p.drawRoundedRect(QRectF(0, 4, 2, height() - 8), 1, 1);
+    p.setBrush(wash);
+    p.drawRoundedRect(bounds, radius, radius);
   }
 
 private:
@@ -672,27 +671,30 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     const bool dark = t.dark;
-    const QRectF pillRect = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
+    const QRectF pillRect = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+    constexpr qreal kPillRadius = 9.0;
+    const bool useLight = !backdrop::active() && !dark;
     if (active_) {
-      if (!backdrop::surface(this, painter, pillRect, 6.5, backdrop::Level::Control)) {
-        painter.setPen(QPen(t.alpha(t.violet, 0.55), 1.0));
-        painter.setBrush(t.violetSoft);
-        painter.drawRoundedRect(pillRect, 6.5, 6.5);
-      }
-      // Violet edge on the leading side of the selected chat.
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.violet);
-      painter.drawRoundedRect(QRectF(pillRect.left() + 1.5, pillRect.center().y() - 6.0, 2.2, 12.0), 1.1, 1.1);
-    } else if (hoverT_ > 0.001) {
       painter.setPen(Qt::NoPen);
       if (backdrop::active()) {
-        painter.setBrush(QColor(255, 255, 255, int(12 * hoverT_)));
+        painter.setBrush(QColor(255, 255, 255, 30));
       } else {
-        QColor wash = t.bgHover;
-        wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
-        painter.setBrush(wash);
+        painter.setBrush(useLight ? QColor(0, 0, 0, 16) : QColor(255, 255, 255, 24));
+        painter.setPen(QPen(useLight ? QColor(0, 0, 0, 14) : QColor(255, 255, 255, 22), 1.0));
       }
-      painter.drawRoundedRect(pillRect, 6.5, 6.5);
+      painter.drawRoundedRect(pillRect, kPillRadius, kPillRadius);
+    } else if (hoverT_ > 0.001) {
+      painter.setPen(Qt::NoPen);
+      if (useLight) {
+        painter.setBrush(QColor(0, 0, 0, 4 + int(8 * hoverT_)));
+      } else {
+        painter.setBrush(QColor(255, 255, 255, 7 + int(10 * hoverT_)));
+      }
+      painter.drawRoundedRect(pillRect, kPillRadius, kPillRadius);
+    } else {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(useLight ? QColor(0, 0, 0, 4) : QColor(255, 255, 255, 7));
+      painter.drawRoundedRect(pillRect, kPillRadius, kPillRadius);
     }
     const int indent = depth_ * 16;
     if (depth_ > 0 && !backdrop::active()) {
@@ -719,18 +721,18 @@ protected:
     }
 
     const bool expandedRow = previewVisible();
-    const qreal topH = expandedRow ? 27.0 : height();
+    const qreal topH = expandedRow ? 28.0 : height();
     const qreal topCenterY = topH / 2.0;
-    const qreal iconX = (active_ ? 9.5 : 8.0) + indent;
+    const qreal iconX = 10.0 + indent;
     const bool hot = underMouse() || hover_ || active_;
     if (task_.pinned) {
       paintIcon(painter, QStringLiteral("pin"),
                 QRectF(iconX, topCenterY - 6.5, 13, 13),
-                active_ ? t.violet : t.textTertiary);
+                active_ ? t.textPrimary : t.textTertiary);
     } else {
       paintIcon(painter, QStringLiteral("chat"),
                 QRectF(iconX, topCenterY - 6.5, 13, 13),
-                active_ ? t.violet : (hot ? t.textSecondary : t.textMuted));
+                active_ ? t.textPrimary : (hot ? t.textSecondary : t.textMuted));
     }
 
     qreal textLeft = iconX + 19;
@@ -785,21 +787,21 @@ protected:
     }
 
     if (task_.running) {
-      // .task-live: violet dot with soft pulsing halo.
+      // Soft neutral pulsing status dot.
       const qreal pulse = uiAnimationsEnabled() ? 0.5 + 0.5 * std::sin(angle_ * 3.14159265 / 180.0) : 0.5;
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.violet, 0.25 + 0.25 * pulse));
+      painter.setBrush(t.alpha(t.textPrimary, 0.22 + 0.22 * pulse));
       painter.drawEllipse(QPointF(statusCenterX, topCenterY), 5.5, 5.5);
-      painter.setBrush(t.violet);
+      painter.setBrush(t.textPrimary);
       const qreal r = 2.8 + 0.5 * pulse;
       painter.drawEllipse(QPointF(statusCenterX, topCenterY), r, r);
     } else if (hasStatus) {
-      QColor color = t.violet;
+      QColor color = t.info;
       switch (status) {
       case TaskStatus::NeedsApproval: color = t.warning; break;
       case TaskStatus::NeedsAnswer: color = t.info; break;
       case TaskStatus::Failed: color = t.danger; break;
-      case TaskStatus::Unread: color = t.violet; break;
+      case TaskStatus::Unread: color = t.info; break;
       default: break;
       }
       painter.setPen(Qt::NoPen);
@@ -1055,18 +1057,12 @@ protected:
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    QColor wash = t.bgHover;
-    wash.setAlphaF(qBound<qreal>(0.0, wash.alphaF() * hoverT_, 1.0));
+    const bool useLight = !backdrop::active() && !t.dark;
     const QRectF bounds = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
-    if (backdrop::active()) {
-      p.setPen(Qt::NoPen);
-      p.setBrush(QColor(255, 255, 255, int(12 * hoverT_)));
-      p.drawRoundedRect(bounds, 7.0, 7.0);
-      return;
-    }
     p.setPen(Qt::NoPen);
-    p.setBrush(wash);
-    p.drawRoundedRect(bounds, 7.0, 7.0);
+    p.setBrush(useLight ? QColor(0, 0, 0, int(9 * hoverT_))
+                        : QColor(255, 255, 255, int(12 * hoverT_)));
+    p.drawRoundedRect(bounds, 10.0, 10.0);
   }
 
   void enterEvent(QEnterEvent *) override
@@ -1510,7 +1506,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *taskHost = taskHost_;
   auto *taskLayout = new QVBoxLayout(taskHost);
   taskLayout->setContentsMargins(0, 2, 0, 2);
-  taskLayout->setSpacing(2);
+  taskLayout->setSpacing(3);
   taskHost->setObjectName(QStringLiteral("taskHost"));
   taskHost->setAcceptDrops(true);
   taskHost->installEventFilter(this);
@@ -1880,6 +1876,13 @@ void Sidebar::rebuildTasks()
   QHash<QString, QPoint> oldCenters;
   const bool hadRowsBefore = !findChildren<TaskRow *>().isEmpty();
   for (TaskRow *row : findChildren<TaskRow *>()) {
+    // Cancel any in-flight slide/rise animations and opacity effects before
+    // detaching so reused rows never keep stale geometry from a prior layout.
+    for (QPropertyAnimation *anim : row->findChildren<QPropertyAnimation *>()) {
+      anim->stop();
+      anim->deleteLater();
+    }
+    if (row->graphicsEffect()) row->setGraphicsEffect(nullptr);
     if (row->isVisible()) oldCenters.insert(row->task().id, row->mapToGlobal(row->rect().center()));
     reusedRows.insert(row->task().id, row);
     row->hide();
@@ -1995,8 +1998,8 @@ void Sidebar::rebuildTasks()
     if (showChildren) {
       auto *chatsHost = new ProjectChatsContainer(group.isCurrent, card);
       auto *chatsLayout = new QVBoxLayout(chatsHost);
-      chatsLayout->setContentsMargins(21, 4, 5, 5);
-      chatsLayout->setSpacing(2);
+      chatsLayout->setContentsMargins(8, 4, 6, 8);
+      chatsLayout->setSpacing(4);
       const auto addNode = [&](const SidebarChatNode &node) {
         TaskRow *row = makeRow(node.task, chatsHost);
         row->setTree(node.depth, node.ancestors, node.hasNextSibling, node.hasChildren);
@@ -2011,7 +2014,7 @@ void Sidebar::rebuildTasks()
         QPalette bucketPalette;
         bucketPalette.setColor(QPalette::WindowText, theme().textMuted);
         bucketLabel->setPalette(bucketPalette);
-        bucketLabel->setContentsMargins(5, 5, 0, 1);
+        bucketLabel->setContentsMargins(10, 5, 0, 2);
         chatsLayout->addWidget(bucketLabel);
         for (const SidebarChatNode &node : section.rows) addNode(node);
       }
@@ -2039,51 +2042,25 @@ void Sidebar::rebuildTasks()
     tasksNoResults_->setVisible(searching && !tasks_.isEmpty() && !model.hasVisibleTasks);
   }
 
-  // Sidebar insert/move motion (180 ms). Skipped for hidden sidebars (initial
-  // history load), disabled animations, and non-visible rows.
+  // Sidebar fade-in motion on newly revealed rows (pure opacity — never move
+  // rows via pos/geometry while QVBoxLayout manages them, which caused rows to
+  // stack/overlap inside freshly expanded project folders).
   if (hadRowsBefore && isVisible() && !tasks_.isEmpty() && lazycoder::uiAnimationsEnabled()) {
     QVector<QPointer<TaskRow>> animRows;
     for (TaskRow *row : findChildren<TaskRow *>()) {
-      if (row->isVisible()) animRows.append(row);
+      if (row->isVisible() && !oldCenters.contains(row->task().id))
+        animRows.append(row);
     }
-    QTimer::singleShot(0, this, [animRows, oldCenters]() {
-      if (!lazycoder::uiAnimationsEnabled()) return;
-      for (const QPointer<TaskRow> &ptr : animRows) {
-        TaskRow *row = ptr.data();
-        if (!row || !row->isVisible()) continue;
-        const QString id = row->task().id;
-        if (!oldCenters.contains(id)) {
-          motion::animateRowIn(row, motion::SidebarMoveMs, motion::RowRisePx);
-          continue;
+    if (!animRows.isEmpty()) {
+      QTimer::singleShot(0, this, [animRows]() {
+        if (!lazycoder::uiAnimationsEnabled()) return;
+        for (const QPointer<TaskRow> &ptr : animRows) {
+          TaskRow *row = ptr.data();
+          if (!row || !row->isVisible()) continue;
+          motion::animateRowIn(row, motion::SidebarMoveMs, 0);
         }
-        QWidget *parent = row->parentWidget();
-        if (!parent) continue;
-        const QPoint targetCenter = row->geometry().center();
-        const QPoint oldInParent = parent->mapFromGlobal(oldCenters.value(id));
-        if ((oldInParent - targetCenter).manhattanLength() <= 4) continue;
-        const QRect target = row->geometry();
-        const QPoint delta = oldInParent - targetCenter;
-        row->setGeometry(target.translated(delta));
-        auto *slide = new QPropertyAnimation(row, "geometry", row);
-        slide->setDuration(motion::SidebarMoveMs);
-        slide->setStartValue(target.translated(delta));
-        slide->setEndValue(target);
-        slide->setEasingCurve(QEasingCurve::OutCubic);
-        slide->start(QAbstractAnimation::DeleteWhenStopped);
-        auto *effect = new QGraphicsOpacityEffect(row);
-        effect->setOpacity(0.45);
-        row->setGraphicsEffect(effect);
-        auto *fade = new QPropertyAnimation(effect, "opacity", row);
-        fade->setDuration(motion::SidebarMoveMs);
-        fade->setStartValue(0.45);
-        fade->setEndValue(1.0);
-        fade->setEasingCurve(QEasingCurve::OutCubic);
-        QObject::connect(fade, &QPropertyAnimation::finished, row, [row] {
-          if (row) row->setGraphicsEffect(nullptr);
-        });
-        fade->start(QAbstractAnimation::DeleteWhenStopped);
-      }
-    });
+      });
+    }
   }
 }
 

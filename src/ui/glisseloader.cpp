@@ -17,12 +17,6 @@ namespace lazycoder {
 
 namespace {
 
-qreal inOutCubic(qreal t)
-{
-  t = qBound<qreal>(0.0, t, 1.0);
-  return t < 0.5 ? 4.0 * t * t * t : 1.0 - std::pow(-2.0 * t + 2.0, 3.0) / 2.0;
-}
-
 } // namespace
 
 GlisseLoaderOverlay::GlisseLoaderOverlay(QWidget *parent) : QWidget(parent)
@@ -38,16 +32,14 @@ GlisseLoaderOverlay::GlisseLoaderOverlay(QWidget *parent) : QWidget(parent)
   connect(timer_, &QTimer::timeout, this, [this] {
     const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - startMs_;
     spinPhase_ = std::fmod(elapsed / 800.0, 1.0);
-    barPhase_ = std::fmod(elapsed / 1150.0, 1.0);
     update();
   });
   hide();
 }
 
-void GlisseLoaderOverlay::showMessage(const QString &label, const QString &detail)
+void GlisseLoaderOverlay::showMessage(const QString &label, const QString &)
 {
   label_ = label;
-  detail_ = detail;
   fading_ = false;
   if (auto *old = opacity_->findChild<QPropertyAnimation *>(QStringLiteral("glisseFade")))
     old->stop();
@@ -55,11 +47,19 @@ void GlisseLoaderOverlay::showMessage(const QString &label, const QString &detai
   if (parentWidget()) setGeometry(parentWidget()->rect());
   startMs_ = QDateTime::currentMSecsSinceEpoch();
   spinPhase_ = 0.0;
-  barPhase_ = 0.0;
   show();
   raise();
   syncTimers();
-  update();
+  repaint();
+}
+
+void GlisseLoaderOverlay::tick()
+{
+  if (!isVisible() || fading_) return;
+  const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - startMs_;
+  spinPhase_ = std::fmod(qMax<qint64>(0, elapsed) / 800.0, 1.0);
+  raise();
+  repaint();
 }
 
 void GlisseLoaderOverlay::fadeOut(int durationMs)
@@ -113,8 +113,8 @@ void GlisseLoaderOverlay::paintEvent(QPaintEvent *)
   p.fillRect(rect(), glass ? QColor(12, 10, 12, 145)
                            : (t.dark ? QColor(12, 12, 12, 160) : QColor(248, 248, 248, 170)));
 
-  const qreal cardW = qMin<qreal>(320.0, width() - 48.0);
-  const qreal cardH = detail_.isEmpty() ? 176.0 : 200.0;
+  const qreal cardW = qMin<qreal>(256.0, width() - 48.0);
+  const qreal cardH = 158.0;
   const QRectF card((width() - cardW) / 2.0, (height() - cardH) / 2.0, cardW, cardH);
 
   if (glass) {
@@ -124,8 +124,14 @@ void GlisseLoaderOverlay::paintEvent(QPaintEvent *)
   }
 
   const QColor fg = glass ? QColor(255, 255, 255, 235) : t.textPrimary;
-  const QColor muted = glass ? QColor(255, 255, 255, 160) : t.textSecondary;
   const QColor fill = glass ? backdrop::accent() : t.violet;
+
+  // Always derive spinner phase from wall clock so even synchronous main-thread
+  // ticks render smooth continuous rotation.
+  if (startMs_ > 0) {
+    const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - startMs_;
+    spinPhase_ = std::fmod(qMax<qint64>(0, elapsed) / 800.0, 1.0);
+  }
 
   // 64px circular orb holding the 32px 8-spoke Apple-style spinner.
   const qreal orbSize = 64.0;
@@ -157,43 +163,12 @@ void GlisseLoaderOverlay::paintEvent(QPaintEvent *)
   }
   p.restore();
 
-  // Label (15px semibold)
-  const qreal labelY = orb.bottom() + 14.0;
-  p.setFont(uiFont(15, QFont::DemiBold));
+  // Label (14.5px semibold) — clean, no message numbers or sliding bar below.
+  const qreal labelY = orb.bottom() + 18.0;
+  p.setFont(uiFont(14.5, QFont::DemiBold));
   p.setPen(fg);
-  p.drawText(QRectF(card.left() + 20, labelY, card.width() - 40, 22),
+  p.drawText(QRectF(card.left() + 18, labelY, card.width() - 36, 22),
              Qt::AlignCenter, label_);
-
-  qreal barTop = labelY + 34.0;
-  if (!detail_.isEmpty()) {
-    p.setFont(uiFont(11.5));
-    p.setPen(muted);
-    p.drawText(QRectF(card.left() + 24, labelY + 24.0, card.width() - 48, 20),
-               Qt::AlignCenter, detail_);
-    barTop = labelY + 54.0;
-  }
-
-  // Indeterminate sliding pill bar (132 x 3 px)
-  const qreal barW = 132.0;
-  const qreal barH = 3.0;
-  const QRectF track(card.center().x() - barW / 2.0, barTop, barW, barH);
-  p.setPen(Qt::NoPen);
-  p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 30));
-  p.drawRoundedRect(track, 1.5, 1.5);
-
-  const qreal thumbW = barW * 0.42;
-  // Ping-pong smoothly inside the track so the pill is always visible even
-  // during short 120–180ms loads.
-  const qreal tri = barPhase_ < 0.5 ? (barPhase_ * 2.0) : (2.0 - barPhase_ * 2.0);
-  const qreal eased = inOutCubic(tri);
-  const qreal thumbX = track.left() + eased * (barW - thumbW);
-  p.save();
-  QPainterPath clip;
-  clip.addRoundedRect(track, 1.5, 1.5);
-  p.setClipPath(clip);
-  p.setBrush(fill);
-  p.drawRoundedRect(QRectF(thumbX, track.top(), thumbW, barH), 1.5, 1.5);
-  p.restore();
 }
 
 } // namespace lazycoder
