@@ -1,10 +1,8 @@
-// Skill discovery (DSH skill package, bounded form): workspace and
-// user-level SKILL.md bundles the model can load on demand via the
-// `skill` tool. Discovery is directory-based and read-only; bodies are
-// loaded on demand and capped.
 #pragma once
 
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace lazycoder {
@@ -12,23 +10,29 @@ namespace lazycoder {
 struct Skill {
   QString name;
   QString description;
-  QString bodyPath; // absolute path to SKILL.md
+  QString bodyPath;
+  QString folderPath;
+  QStringList files; // relative paths inside the skill folder
+  QString source;    // "bundled" | "user" | "project"
+  bool enabled = true;
 };
 
-// Scans <workspace>/.lazycoder/skills/<name>/SKILL.md and
-// <userDataDir>/skills/<name>/SKILL.md (workspace wins name clashes),
-// parses the --- frontmatter (name/description) with heading/dirname
-// fallbacks, sorted by name.
-QVector<Skill> discoverSkills(const QString &workspaceRoot);
-
-// Full SKILL.md text, capped at maxChars.
-QString loadSkillBody(const Skill &skill, int maxChars = 30000);
-
-// One-line-per-skill system-prompt section, empty when no skills exist.
-QString skillsPromptSection(const QVector<Skill> &skills);
-
-// Cheap change fingerprint (SKILL.md paths + mtimes + sizes in both
-// roots) so callers can cache discovery across rounds.
+// Skills are discovered from the project (.lazycoder/skills), the user
+// directory (userDataDir()/skills, including installed bundled skills).
+// Disabled skills are hidden unless includeDisabled is true (Settings UI).
+QVector<Skill> discoverSkills(const QString &workspaceRoot, const QStringList &disabled = {},
+                              bool includeDisabled = false);
+QStringList defaultDisabledSkills();
+// Copies bundled resources/skills into userDataDir()/skills. Existing files
+// are never overwritten (user edits are preserved). forceReset overwrites.
+int installBundledSkills(bool forceReset = false);
+// Creates/refreshes the app-owned OpenCode skill folder containing only
+// enabled skills, and returns its path (empty when none enabled).
+QString syncOpencodeSkillsDir(const QVector<Skill> &skills);
 QString skillsFingerprint(const QString &workspaceRoot);
+// Default maxChars=0 means the complete body (never cut silently).
+QString loadSkillBody(const Skill &skill, int maxChars = 0);
+QString skillsPromptSection(const QVector<Skill> &skills);
+int skillsPromptTokens(const QVector<Skill> &skills);
 
 } // namespace lazycoder

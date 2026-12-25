@@ -18,8 +18,8 @@ private slots:
     // OpenCode: hosted (our loop) only with a stored key and the toggle on;
     // without a key the CLI keeps its own loop (free usage stays with it).
     QVERIFY(hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("sk-test")));
-    QVERIFY(!hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("")));
-    QVERIFY(!hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("   ")));
+    QVERIFY(hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral(""))); // ACP with or without key
+    QVERIFY(hostCliEngine(QStringLiteral("opencode"), true, QStringLiteral("   "))); // ACP with or without key
     QVERIFY(!hostCliEngine(QStringLiteral("opencode"), false, QStringLiteral("sk-test")));
     // Antigravity has no key here: the toggle alone decides.
     QVERIFY(hostCliEngine(QStringLiteral("antigravity"), true, QStringLiteral("")));
@@ -31,7 +31,7 @@ private slots:
     // Goal tools follow hosting (MCP bridge), except the local engine.
     QVERIFY(engineHasGoalTools(QStringLiteral("local"), false, QStringLiteral("")));
     QVERIFY(engineHasGoalTools(QStringLiteral("opencode"), true, QStringLiteral("sk-test")));
-    QVERIFY(!engineHasGoalTools(QStringLiteral("opencode"), true, QStringLiteral("")));
+    QVERIFY(engineHasGoalTools(QStringLiteral("opencode"), true, QStringLiteral("")));
     QVERIFY(engineHasGoalTools(QStringLiteral("antigravity"), true, QStringLiteral("")));
     QVERIFY(!engineHasGoalTools(QStringLiteral("claude"), true, QStringLiteral("sk-test")));
   }
@@ -320,6 +320,235 @@ private slots:
 
     qunsetenv("MOCK_ACP_BG_TERMINAL");
     qunsetenv("MOCK_ACP_WORKSPACE");
+  }
+
+  void permissionDiffAttachedToWriteCompletion()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile seed(dir.path() + QStringLiteral("/hello.txt"));
+    QVERIFY(seed.open(QIODevice::WriteOnly));
+    seed.write("hello from file\n");
+    seed.close();
+
+    QJsonObject writeExtra;
+    bool finished = false;
+    QString failure;
+    AcpAgent agent;
+    agent.readTextFileHandler = [&dir](const QJsonObject &params) -> QJsonObject {
+      if (params.value(QStringLiteral("path")).toString() != dir.path() + QStringLiteral("/hello.txt")) {
+        throw std::runtime_error("read path mismatch");
+      }
+      QFile file(dir.path() + QStringLiteral("/hello.txt"));
+      if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("File not found");
+      return QJsonObject{{QStringLiteral("content"), QString::fromUtf8(file.readAll())}};
+    };
+    agent.writeTextFileHandler = [&dir](const QJsonObject &params) -> QJsonObject {
+      if (params.value(QStringLiteral("path")).toString().endsWith(QStringLiteral("/written.txt"))) {
+        QFile out(dir.path() + QStringLiteral("/written.txt"));
+        if (out.open(QIODevice::WriteOnly)) out.write(params.value(QStringLiteral("content")).toString().toUtf8());
+      }
+      return QJsonObject();
+    };
+    agent.permissionHandler = [](const QJsonObject &params) -> QJsonObject {
+      return QJsonObject{{QStringLiteral("outcome"),
+                          choosePermissionOption(true, true, false,
+                                                 params.value(QStringLiteral("toolCall")).toObject(),
+                                                 params.value(QStringLiteral("options")).toArray())}};
+    };
+    connect(&agent, &AcpAgent::toolFinished, &agent,
+            [&writeExtra](const QString &id, const QString &, bool, const QJsonObject &extra) {
+              if (id == QStringLiteral("call_write")) writeExtra = extra;
+            });
+    connect(&agent, &AcpAgent::finished, &agent, [&finished] { finished = true; });
+    connect(&agent, &AcpAgent::failed, &agent, [&failure](const QString &message, bool) { failure = message; });
+    connect(&agent, &AcpAgent::unavailable, &agent, [&failure](const QString &message) { failure = message; });
+
+    AcpAgent::Config config;
+    config.label = QStringLiteral("OpenCode");
+    config.executable = script;
+    config.model = QStringLiteral("mock/model");
+    config.workspace = dir.path();
+    config.prompt = QStringLiteral("write the file");
+    config.environment.insert(QStringLiteral("MOCK_ACP_WORKSPACE"), dir.path());
+    config.environment.insert(QStringLiteral("MOCK_ACP_PERMISSION_DIFF"), QStringLiteral("1"));
+    agent.start(config);
+
+    QTRY_VERIFY_WITH_TIMEOUT(finished || !failure.isEmpty(), 20000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(finished);
+    const QJsonObject diff = writeExtra.value(QStringLiteral("diff")).toObject();
+    QVERIFY(!diff.isEmpty());
+    QVERIFY(diff.value(QStringLiteral("path")).toString().endsWith(QStringLiteral("/written.txt")));
+    QCOMPARE(diff.value(QStringLiteral("before")).toString(), QString());
+    QCOMPARE(diff.value(QStringLiteral("after")).toString(), QStringLiteral("written by mock\n"));
+    QVERIFY(diff.value(QStringLiteral("created")).toBool());
+  }
+
+  void compactionSignalFromSessionInfoUpdate()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QJsonObject compaction;
+    bool finished = false;
+    QString failure;
+    AcpAgent agent;
+    connect(&agent, &AcpAgent::compactionUpdated, &agent,
+            [&compaction](const QJsonObject &update) { compaction = update; });
+    connect(&agent, &AcpAgent::finished, &agent, [&finished] { finished = true; });
+    connect(&agent, &AcpAgent::failed, &agent, [&failure](const QString &message, bool) { failure = message; });
+    connect(&agent, &AcpAgent::unavailable, &agent, [&failure](const QString &message) { failure = message; });
+
+    AcpAgent::Config config;
+    config.label = QStringLiteral("OpenCode");
+    config.executable = script;
+    config.model = QStringLiteral("mock/model");
+    config.workspace = dir.path();
+    config.prompt = QStringLiteral("/compact");
+    config.sessionId = QStringLiteral("sess-1");
+    config.requireExistingSession = true;
+    config.environment.insert(QStringLiteral("MOCK_ACP_WORKSPACE"), dir.path());
+    agent.start(config);
+
+    QTRY_VERIFY_WITH_TIMEOUT(finished || !failure.isEmpty(), 20000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(finished);
+    QCOMPARE(compaction.value(QStringLiteral("status")).toString(), QStringLiteral("completed"));
+    QCOMPARE(compaction.value(QStringLiteral("summary")).toString(), QStringLiteral("condensed"));
+  }
+
+  void requireExistingSessionFailsOnLoadError()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QString failure;
+    AcpAgent agent;
+    connect(&agent, &AcpAgent::unavailable, &agent, [&failure](const QString &message) { failure = message; });
+    AcpAgent::Config config;
+    config.label = QStringLiteral("OpenCode");
+    config.executable = script;
+    config.model = QStringLiteral("mock/model");
+    config.workspace = dir.path();
+    config.prompt = QStringLiteral("/compact");
+    config.sessionId = QStringLiteral("missing-session");
+    config.requireExistingSession = true;
+    config.environment.insert(QStringLiteral("MOCK_ACP_WORKSPACE"), dir.path());
+    config.environment.insert(QStringLiteral("MOCK_ACP_LOAD_FAIL"), QStringLiteral("1"));
+    agent.start(config);
+
+    QTRY_VERIFY_WITH_TIMEOUT(!failure.isEmpty(), 20000);
+    QVERIFY(failure.contains(QStringLiteral("could not load its ACP session")));
+    QVERIFY(failure.contains(QStringLiteral("session not found")));
+  }
+
+  void openCodeEnvironmentAsksForPermissions()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile seed(dir.path() + QStringLiteral("/hello.txt"));
+    QVERIFY(seed.open(QIODevice::WriteOnly));
+    seed.write("hello from file\n");
+    seed.close();
+    const QString record = dir.path() + QStringLiteral("/env-record.json");
+
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("opencode");
+    settings.acpHost = true;
+    settings.opencodeApiKey = QStringLiteral("sk-test");
+    settings.opencodePath = script;
+    settings.opencodeModel = QStringLiteral("mock/model");
+    settings.sandbox = false;
+    settings.permissionRead = true;
+    settings.permissionWrite = true;
+    settings.permissionCommands = true;
+    settings.namedSecrets.insert(QStringLiteral("MOCK_ACP_RECORD_ENV"),
+                                QJsonValue(record));
+    settings.namedSecrets.insert(
+        QStringLiteral("OPENCODE_CONFIG_CONTENT"),
+        QJsonValue(QStringLiteral("{\"permission\":{\"bash\":\"allow\"}}")));
+    AgentLoop loop(&store, &settings);
+    loop.setModelProvider([] { return ModelConfig{}; });
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("hello");
+    store.append(id, user);
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-acp-env");
+    request.content = user.content;
+    QVERIFY(loop.start(request));
+    QTRY_VERIFY_WITH_TIMEOUT(!loop.isRunning(id), 20000);
+
+    QFile file(record);
+    QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(record));
+    const QJsonObject config = QJsonDocument::fromJson(file.readAll()).object();
+    const QJsonObject permission = config.value(QStringLiteral("permission")).toObject();
+    QCOMPARE(permission.value(QStringLiteral("edit")).toString(), QStringLiteral("ask"));
+    QCOMPARE(permission.value(QStringLiteral("shell")).toString(), QStringLiteral("ask"));
+    QCOMPARE(permission.value(QStringLiteral("bash")).toString(), QStringLiteral("allow"));
+  }
+
+  void acpCompactionThroughAgentLoop()
+  {
+    const QString script = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!script.isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("opencode");
+    settings.acpHost = true;
+    settings.opencodePath = script;
+    settings.opencodeModel = QStringLiteral("mock/model");
+    settings.sandbox = false;
+    AgentLoop loop(&store, &settings);
+
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+    Session *session = store.find(id);
+    QVERIFY(session);
+    session->extra[QStringLiteral("opencodeAcpSessionId")] = QStringLiteral("sess-1");
+    session->extra[QStringLiteral("opencodeSessionId")] = QStringLiteral("ses_keep");
+
+    bool finished = false;
+    bool summarized = false;
+    int removed = -1;
+    bool automatic = true;
+    QString failure;
+    connect(&loop, &AgentLoop::compactionFinished, &loop,
+            [&](const QString &, bool autoFlag, int count, bool sum) {
+              finished = true;
+              automatic = autoFlag;
+              removed = count;
+              summarized = sum;
+            });
+    connect(&loop, &AgentLoop::compactionFailed, &loop,
+            [&](const QString &, bool, const QString &error, int) { failure = error; });
+
+    ModelConfig model;
+    model.model = QStringLiteral("opencode/mock/model");
+    loop.compactSession(id, model, false);
+    QTRY_VERIFY_WITH_TIMEOUT(finished || !failure.isEmpty(), 20000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(finished);
+    QVERIFY(!automatic);
+    QCOMPARE(removed, 0);
+    QVERIFY(summarized);
+    QCOMPARE(store.find(id)->extra.value(QStringLiteral("opencodeAcpSessionId")).toString(),
+             QStringLiteral("sess-1"));
   }
 };
 

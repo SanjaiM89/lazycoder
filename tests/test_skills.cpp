@@ -22,7 +22,7 @@ bool findSkill(const QVector<Skill> &skills, const QString &name, Skill *out)
 {
   for (const Skill &skill : skills) {
     if (skill.name == name) {
-      *out = skill;
+      if (out) *out = skill;
       return true;
     }
   }
@@ -87,7 +87,111 @@ private slots:
     skill.name = QStringLiteral("big");
     skill.bodyPath = ws.filePath(QStringLiteral("big.md"));
     QVERIFY(writeFile(skill.bodyPath, QString(5000, QLatin1Char('x'))));
-    QCOMPARE(loadSkillBody(skill, 100).size(), 100);
+    // Explicit caps are never silent: a truncation note names the full path.
+    const QString capped = loadSkillBody(skill, 100);
+    QVERIFY(capped.contains(QStringLiteral("Skill body truncated")));
+    QVERIFY(capped.contains(skill.bodyPath));
+  }
+
+  void parsesBlockScalarsAndQuotes()
+  {
+    QTemporaryDir ws;
+    QVERIFY(ws.isValid());
+    QDir().mkpath(ws.filePath(QStringLiteral(".lazycoder/skills/block-skill/scripts")));
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/block-skill/SKILL.md")),
+                      QStringLiteral("---\nname: block-skill\ndescription: >-\n  folded line one\n  folded line two\n---\nBody\n")));
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/block-skill/scripts/run.py")),
+                      QStringLiteral("print('hi')\n")));
+    QDir().mkpath(ws.filePath(QStringLiteral(".lazycoder/skills/quoted-skill")));
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/quoted-skill/SKILL.md")),
+                      QStringLiteral("---\nname: \"quoted-skill\"\ndescription: \"quoted description\"\n---\nBody\n")));
+    QDir().mkpath(ws.filePath(QStringLiteral(".lazycoder/skills/pipe-skill")));
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/pipe-skill/SKILL.md")),
+                      QStringLiteral("---\nname: pipe-skill\ndescription: |\n  first line\n  second line\n---\nBody\n")));
+    const QVector<Skill> skills = discoverSkills(ws.path());
+    Skill s;
+    QVERIFY(findSkill(skills, QStringLiteral("block-skill"), &s));
+    QCOMPARE(s.description, QStringLiteral("folded line one folded line two"));
+    QVERIFY(s.files.contains(QStringLiteral("scripts/run.py")));
+    QVERIFY(s.folderPath.endsWith(QStringLiteral("block-skill")));
+    QVERIFY(findSkill(skills, QStringLiteral("quoted-skill"), &s));
+    QCOMPARE(s.description, QStringLiteral("quoted description"));
+    QVERIFY(findSkill(skills, QStringLiteral("pipe-skill"), &s));
+    QVERIFY(s.description.contains(QStringLiteral("first line\nsecond line")));
+  }
+
+  void fullBodiesAreNotSilentlyCut()
+  {
+    QTemporaryDir ws;
+    QVERIFY(ws.isValid());
+    QDir().mkpath(ws.filePath(QStringLiteral(".lazycoder/skills/long-skill")));
+    const QString body = QStringLiteral("---\nname: long-skill\ndescription: long\n---\n")
+        + QString(60000, QLatin1Char('x')) + QStringLiteral("TAIL_MARKER");
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/long-skill/SKILL.md")), body));
+    const QVector<Skill> skills = discoverSkills(ws.path());
+    Skill s;
+    QVERIFY(findSkill(skills, QStringLiteral("long-skill"), &s));
+    const QString loaded = loadSkillBody(s);
+    QVERIFY(loaded.contains(QStringLiteral("TAIL_MARKER")));
+    QVERIFY(loaded.size() > 60000);
+  }
+
+  void disabledSkillsHiddenAndPromptHasOnlyNamesAndDescriptions()
+  {
+    QTemporaryDir ws;
+    QVERIFY(ws.isValid());
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/on-skill/SKILL.md")),
+                      QStringLiteral("---\nname: on-skill\ndescription: On description\n---\nSECRET_BODY\n")));
+    QVERIFY(writeFile(ws.filePath(QStringLiteral(".lazycoder/skills/off-skill/SKILL.md")),
+                      QStringLiteral("---\nname: off-skill\ndescription: Off description\n---\nBODY\n")));
+    const QVector<Skill> visible = discoverSkills(ws.path(), {QStringLiteral("off-skill")});
+    Skill s;
+    QVERIFY(findSkill(visible, QStringLiteral("on-skill"), &s));
+    QVERIFY(!findSkill(visible, QStringLiteral("off-skill"), &s));
+    const QVector<Skill> all = discoverSkills(ws.path(), {QStringLiteral("off-skill")}, true);
+    QVERIFY(findSkill(all, QStringLiteral("off-skill"), &s));
+    QVERIFY(!s.enabled);
+    const QString section = skillsPromptSection(visible);
+    QVERIFY(section.contains(QStringLiteral("on-skill")));
+    QVERIFY(section.contains(QStringLiteral("On description")));
+    QVERIFY(!section.contains(QStringLiteral("SECRET_BODY")));
+    QVERIFY(!section.contains(QStringLiteral("off-skill")));
+    QVERIFY(section.contains(QStringLiteral("tokens")));
+    QVERIFY(skillsPromptTokens(visible) > 0);
+    QVERIFY(defaultDisabledSkills().contains(QStringLiteral("claude-api")));
+  }
+
+  void bundledInstallerAndOpencodeOverlay()
+  {
+    QTemporaryDir data;
+    QVERIFY(data.isValid());
+    qputenv("LAZYCODER_USER_DATA", data.path().toUtf8());
+    installBundledSkills();
+    const QString root = QDir(data.path()).filePath(QStringLiteral("skills"));
+    QVERIFY(QFileInfo::exists(QDir(root).filePath(QStringLiteral("pdf/SKILL.md"))));
+    QVERIFY(QFileInfo::exists(QDir(root).filePath(QStringLiteral("pdf/scripts"))));
+    // doc-coauthoring has no LICENSE.txt and is kept out of the installer.
+    QVERIFY(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("doc-coauthoring"))));
+    // User edits survive a re-install/update.
+    const QString pdf = QDir(root).filePath(QStringLiteral("pdf/SKILL.md"));
+    QFile edited(pdf);
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    edited.write("USER_EDITED_CONTENT");
+    edited.close();
+    installBundledSkills();
+    QFile check(pdf);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(check.readAll()), QStringLiteral("USER_EDITED_CONTENT"));
+    check.close();
+    const QVector<Skill> skills = discoverSkills(QString(), defaultDisabledSkills());
+    QVERIFY(findSkill(skills, QStringLiteral("pdf"), nullptr));
+    QVERIFY(!findSkill(skills, QStringLiteral("claude-api"), nullptr)); // off by default
+    QVERIFY(findSkill(skills, QStringLiteral("pdf"), nullptr));
+    QVERIFY(skills.size() >= 14);
+    const QString overlay = syncOpencodeSkillsDir(skills);
+    QVERIFY(!overlay.isEmpty());
+    QVERIFY(QFileInfo::exists(QDir(overlay).filePath(QStringLiteral("pdf/SKILL.md"))));
+    QVERIFY(!QFileInfo::exists(QDir(overlay).filePath(QStringLiteral("claude-api"))));
   }
 
   void emptyWorkspaceDiscoversNothing()
