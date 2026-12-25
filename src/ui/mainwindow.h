@@ -369,6 +369,7 @@ private:
   void refreshBtwPane();
   void updateBtwComposerState();
   ThreadView *viewForSession(const QString &sessionId);
+  QList<ThreadView *> viewsForSession(const QString &sessionId);
   QString btwContextFor(const Session &parent) const;
   QWidget *goalBar_ = nullptr;
   QWidget *subagentBanner_ = nullptr;
@@ -378,6 +379,7 @@ private:
   QWidget *questionPanel_ = nullptr; // QuestionPanel (mainwindow.cpp anonymous namespace)
   QWidget *todoPanel_ = nullptr;     // TodoPanel (same anonymous namespace)
   void updateTodoPanel();
+  void updateActivitySidebar();
   QWidget *approvalPanel_ = nullptr; // PermissionPanel (same anonymous namespace)
   struct PendingApprovalUi {
     QString toolCallId;
@@ -407,6 +409,8 @@ private:
   IconButton *goalToggle_ = nullptr;
   ContextPanel *context_ = nullptr;
   SwarmPanel *swarmPanel_ = nullptr;
+  class ActivitySidebar *activitySidebar_ = nullptr;
+  QTimer *activityPollTimer_ = nullptr;
   QString activeSwarmId_;
   DockerPanel *dockerPanel_ = nullptr;
   // Lazy panels: placeholders hold their layout slots until first use.

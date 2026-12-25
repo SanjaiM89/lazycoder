@@ -563,9 +563,9 @@ void PreviewPanel::closeTab(int index)
   switching_ = true;
   tabBar_->removeTab(index);
   switching_ = false;
-  activeTab_ = qBound(0, tabBar_->currentIndex(), tabs_.size() - 1);
+  activeTab_ = tabs_.isEmpty() ? -1 : qBound(0, tabBar_->currentIndex(), int(tabs_.size()) - 1);
   emit tabClosed(index);
-  renderTarget(tabs_[activeTab_].target);
+  if (activeTab_ >= 0) renderTarget(tabs_[activeTab_].target);
   updateNavigation();
 }
 

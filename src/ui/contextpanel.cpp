@@ -525,7 +525,9 @@ void ContextPanel::detachBodyContent()
       }
       if (reviewPanel_ && widget == reviewPanel_) isEditor = true;
       if (isEditor) {
-        widget->setParent(this);
+        // Keep persistent panes parented to the body host so reactivating them
+        // never triggers a recursive QStyleSheetStyle repolish across thousands
+        // of diff/editor child widgets.
         widget->hide();
       } else {
         widget->deleteLater();
@@ -1039,11 +1041,13 @@ void ContextPanel::activateTab(const QString &key, bool focusEditor)
     view_ = QStringLiteral("review");
     body_->setContentsMargins(0, 0, 0, 0);
     if (!reviewPanel_) {
-      reviewPanel_ = new ReviewPanel(this);
+      QWidget *bodyHost = body_->parentWidget() ? body_->parentWidget() : this;
+      reviewPanel_ = new ReviewPanel(bodyHost);
       connect(reviewPanel_, &ReviewPanel::toastRequested, this, &ContextPanel::toastRequested);
       connect(reviewPanel_, &ReviewPanel::sendCommentRequested, this, &ContextPanel::reviewCommentRequested);
     }
-    body_->insertWidget(body_->count() - 1, reviewPanel_, 20);
+    if (body_->indexOf(reviewPanel_) < 0)
+      body_->insertWidget(body_->count() - 1, reviewPanel_, 20);
     reviewPanel_->show();
     activePane_ = reviewPanel_;
   }
@@ -1351,13 +1355,16 @@ void ContextPanel::showReview(const QString &workspace,
 {
   workspace_ = workspace;
   if (!reviewPanel_) {
-    reviewPanel_ = new ReviewPanel(this);
+    QWidget *bodyHost = body_->parentWidget() ? body_->parentWidget() : this;
+    reviewPanel_ = new ReviewPanel(bodyHost);
     reviewPanel_->hide();
     connect(reviewPanel_, &ReviewPanel::toastRequested, this, &ContextPanel::toastRequested);
     connect(reviewPanel_, &ReviewPanel::sendCommentRequested, this, &ContextPanel::reviewCommentRequested);
   }
+  reviewPanel_->setUpdatesEnabled(false);
   reviewPanel_->setWorkspace(workspace);
   reviewPanel_->setChanges(allChanges, turnChanges, turnLabel, focusPath);
+  reviewPanel_->setUpdatesEnabled(true);
 
   const QString key = QStringLiteral("review");
   if (!findTab(key)) {
