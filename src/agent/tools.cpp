@@ -495,13 +495,20 @@ QVector<UserQuestion> parseUserQuestions(const QJsonObject &arguments)
 {
   QVector<UserQuestion> result;
   QJsonArray items = arguments.value(QStringLiteral("questions")).toArray();
-  if (items.isEmpty() && !arguments.value(QStringLiteral("question")).toString().trimmed().isEmpty()) {
+  const auto textOf = [](const QJsonObject &obj) {
+    for (const char *key : {"question", "prompt", "text", "message", "title"}) {
+      const QString v = obj.value(QLatin1String(key)).toString().trimmed();
+      if (!v.isEmpty()) return v;
+    }
+    return QString();
+  };
+  if (items.isEmpty() && !textOf(arguments).isEmpty()) {
     items = QJsonArray{arguments};
   }
   int index = 0;
   for (const QJsonValue &value : items) {
     const QJsonObject record = value.toObject();
-    const QString question = record.value(QStringLiteral("question")).toString().trimmed();
+    const QString question = textOf(record);
     if (question.isEmpty()) {
       ++index;
       continue;
@@ -509,17 +516,27 @@ QVector<UserQuestion> parseUserQuestions(const QJsonObject &arguments)
     UserQuestion parsed;
     parsed.id = question;
     parsed.question = question;
-    const QString header = record.value(QStringLiteral("header")).toString().trimmed();
+    QString header = record.value(QStringLiteral("header")).toString().trimmed();
+    if (header.isEmpty()) header = record.value(QStringLiteral("title")).toString().trimmed();
+    if (header.isEmpty()) header = record.value(QStringLiteral("label")).toString().trimmed();
     parsed.header = header.isEmpty() ? QStringLiteral("Question %1").arg(index + 1) : header;
-    parsed.multiSelect = record.value(QStringLiteral("multiSelect")).toBool(false);
-    for (const QJsonValue &optionValue : record.value(QStringLiteral("options")).toArray()) {
+    parsed.multiSelect = record.value(QStringLiteral("multiSelect")).toBool(
+        record.value(QStringLiteral("multi_select")).toBool(
+            record.value(QStringLiteral("multiple")).toBool(false)));
+    const QJsonArray opts = record.value(QStringLiteral("options")).isArray()
+        ? record.value(QStringLiteral("options")).toArray()
+        : record.value(QStringLiteral("choices")).toArray();
+    for (const QJsonValue &optionValue : opts) {
       if (optionValue.isString()) {
         const QString label = optionValue.toString().trimmed();
         if (!label.isEmpty()) parsed.options.append(UserQuestionOption{label, QString(), QString()});
         continue;
       }
       const QJsonObject option = optionValue.toObject();
-      const QString label = option.value(QStringLiteral("label")).toString().trimmed();
+      QString label = option.value(QStringLiteral("label")).toString().trimmed();
+      if (label.isEmpty()) label = option.value(QStringLiteral("value")).toString().trimmed();
+      if (label.isEmpty()) label = option.value(QStringLiteral("name")).toString().trimmed();
+      if (label.isEmpty()) label = option.value(QStringLiteral("text")).toString().trimmed();
       if (label.isEmpty()) continue;
       parsed.options.append(UserQuestionOption{label,
                                                option.value(QStringLiteral("description")).toString().trimmed(),

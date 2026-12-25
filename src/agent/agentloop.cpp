@@ -425,16 +425,38 @@ bool AgentLoop::hasLiveChildWork(const std::shared_ptr<Turn> &turn) const
 QVector<BackgroundProcessInfo> AgentLoop::backgroundProcesses(const QString &sessionId) const
 {
   QVector<BackgroundProcessInfo> out;
-  if (!bgProcesses_) return out;
-  for (const BackgroundProcessInfo &info : bgProcesses_->list(sessionId)) {
-    if (info.adopted && info.running) out.append(info);
+  if (bgProcesses_) {
+    out = bgProcesses_->list(sessionId);
+  }
+  // Surface live & recent ACP hosted terminals immediately while the turn is
+  // still running (instead of waiting until finalizeTurn() adopts them).
+  for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
+    const std::shared_ptr<Turn> &turn = it.value();
+    if (!turn || turn->finalized || turn->sessionId != sessionId || !turn->acp) continue;
+    for (const AcpAgent::LiveTerminal &t : turn->acp->liveTerminals()) {
+      BackgroundProcessInfo info;
+      info.id = t.id;
+      info.sessionId = sessionId;
+      info.command = t.command;
+      info.running = t.running;
+      info.hasExitCode = t.hasExitCode;
+      info.exitCode = t.exitCode;
+      info.tail = t.output;
+      info.adopted = false;
+      out.append(info);
+    }
   }
   return out;
 }
 
 bool AgentLoop::stopBackgroundProcess(const QString &id)
 {
-  return bgProcesses_ && bgProcesses_->stop(id);
+  if (bgProcesses_ && bgProcesses_->stop(id)) return true;
+  for (auto it = turns_.constBegin(); it != turns_.constEnd(); ++it) {
+    const std::shared_ptr<Turn> &turn = it.value();
+    if (turn && !turn->finalized && turn->acp && turn->acp->stopTerminal(id)) return true;
+  }
+  return false;
 }
 
 QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
@@ -2695,6 +2717,44 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
     return QJsonObject{{QStringLiteral("outcome"),
                         choosePermissionOption(allow, allow, allow, toolCall, options)}};
   };
+  agent->questionHandler = [this, turn](const QJsonObject &params) -> QJsonObject {
+    const QVector<UserQuestion> questions = parseUserQuestions(params);
+    if (questions.isEmpty()) {
+      return QJsonObject{{QStringLiteral("action"), QStringLiteral("cancel")}};
+    }
+    QJsonArray normalized;
+    for (const UserQuestion &q : questions) normalized.append(q.toJson());
+    const QString toolCallId = QStringLiteral("acp-q-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    bool answeredOut = false;
+    QJsonObject answersOut;
+    QEventLoop loop;
+    PendingQuestion pending;
+    pending.sessionId = turn->sessionId;
+    pending.questions = normalized;
+    pending.reply = [&loop, &answeredOut, &answersOut](bool answered, const QJsonObject &answers) {
+      answeredOut = answered;
+      answersOut = answers;
+      if (loop.isRunning()) loop.quit();
+    };
+    pendingQuestions_.insert(toolCallId, pending);
+    emit questionAsked(turn->sessionId, toolCallId, normalized);
+    loop.exec();
+    pendingQuestions_.remove(toolCallId);
+    if (!answeredOut) {
+      return QJsonObject{{QStringLiteral("action"), QStringLiteral("cancel")}};
+    }
+    return QJsonObject{{QStringLiteral("action"), QStringLiteral("accept")},
+                       {QStringLiteral("content"), answersOut},
+                       {QStringLiteral("answers"), answersOut}};
+  };
+  connect(agent, &AcpAgent::planUpdated, this, [this, turn](const QJsonArray &todos) {
+    if (turn->finalized) return;
+    applyTodoData(turn->sessionId, QJsonObject{{QStringLiteral("todos"), todos}});
+  });
+  connect(agent, &AcpAgent::terminalsChanged, this, [this, turn] {
+    if (turn->finalized) return;
+    emit backgroundProcessesChanged(turn->sessionId);
+  });
 
   connect(agent, &AcpAgent::textDelta, this, [this, turn](const QString &delta) {
     if (turn->finalized) return;
