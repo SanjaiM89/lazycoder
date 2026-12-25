@@ -892,6 +892,260 @@ private slots:
     }
     ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
   }
+
+  void executeRowsAreNamedByWhatTheScriptDid()
+  {
+    const auto rowOf = [](const QString &id, const QString &code, const QString &output,
+                         const QString &status = QStringLiteral("done")) -> QWidget * {
+      ToolCall call = makeTool(QStringLiteral("execute"), {{QStringLiteral("code"), code}},
+                               status, output);
+      call.id = id;
+      ThinkingPart part;
+      part.kind = ThinkingPart::Tool;
+      part.toolId = call.id;
+      auto *panel = new ThinkingPanel;
+      panel->resize(760, 460);
+      panel->setRunning(false);
+      panel->setSteps({part}, {call});
+      panel->show();
+      QWidget *row = QTest::qWaitForWindowExposed(panel)
+          ? rowWithProperty(panel, "toolCallId", call.id) : nullptr;
+      // The panel rides along so the test can release it at the end.
+      if (row) row->setProperty("panel", QVariant::fromValue(panel));
+      else panel->deleteLater();
+      return row;
+    };
+
+    // One call: the row is that call. The terminal tile, the command in the
+    // mono face with its escapes resolved, and shut until pressed.
+    // (The scripts are plain literals: moc cannot read raw string literals.)
+    QWidget *single = rowOf(
+        QStringLiteral("x1"),
+        QStringLiteral("const r = await tools.lazycoder.background_process({\n"
+                       "  action: \"start\",\n"
+                       "  command: \"echo 'started'; for i in 1 2 3; do echo \\\"tick $i $(date +%T)\\\"; "
+                       "sleep 2; done\"\n"
+                       "});\n"
+                       "return r;\n"),
+        QStringLiteral("{\"background\":\"Started background process bg_1\"}"));
+    QVERIFY(single);
+    QCOMPARE(single->property("toolTitle").toString(), QStringLiteral("Terminal"));
+    QCOMPARE(single->property("toolTile").toString(), QStringLiteral("terminal"));
+    QCOMPARE(single->property("toolSubtitle").toString(),
+             QStringLiteral("echo 'started'; for i in 1 2 3; do echo \"tick $i $(date +%T)\"; "
+                            "sleep 2; done"));
+    QCOMPARE(single->property("toolLockedOpen").toBool(), false);
+    QCOMPARE(single->property("toolFailed").toBool(), false);
+    QCOMPARE(single->property("toolRepeats").toInt(), 1);
+    QCOMPARE(single->findChildren<QWidget *>(QStringLiteral("executeCallLine")).size(), 0);
+
+    // Several calls, as inside a Promise.all (no `await`): the row opens on
+    // its calls, names itself after the command it ran, and lists the rest.
+    QWidget *block = rowOf(
+        QStringLiteral("x2"),
+        QStringLiteral("const [bg, todo] = await Promise.all([\n"
+                       "  tools.lazycoder.background_process({\n"
+                       "    action: \"start\",\n"
+                       "    command: \"echo 'background test started'; for i in 1 2 3; do echo \\\"tick $i "
+                       "$(date +%T)\\\"; done\"\n"
+                       "  }),\n"
+                       "  tools.lazycoder.todo_write({\n"
+                       "    todos: [\n"
+                       "      { content: \"Start a background terminal process via internal tool\", "
+                       "status: \"completed\" },\n"
+                       "      { content: \"Check its output\", status: \"in_progress\" }\n"
+                       "    ]\n"
+                       "  })\n"
+                       "]);\n"
+                       "return { background: bg, todo: todo };\n"),
+        QStringLiteral("{\"background\":\"Started\",\"todo\":\"Updated\"}"));
+    QVERIFY(block);
+    QCOMPARE(block->property("toolTitle").toString(), QStringLiteral("Terminal"));
+    QCOMPARE(block->property("toolTile").toString(), QStringLiteral("terminal"));
+    QCOMPARE(block->property("toolSubtitle").toString(), QString());
+    QCOMPARE(block->property("toolLockedOpen").toBool(), true);
+    const QList<QWidget *> lines = block->findChildren<QWidget *>(QStringLiteral("executeCallLine"));
+    QCOMPARE(lines.size(), 2);
+    QVERIFY(lines.at(0)->isVisible());
+    QVERIFY(lines.at(1)->isVisible());
+    // The script's output sits under its calls, shut until pressed.
+    QWidget *outputRow = block->findChild<QWidget *>(QStringLiteral("executeOutputRow"));
+    QWidget *body = block->findChild<QWidget *>(QStringLiteral("executeBody"));
+    QVERIFY(outputRow);
+    QVERIFY(body);
+    QVERIFY(outputRow->isVisible());
+    QPlainTextEdit *output = body->findChild<QPlainTextEdit *>();
+    QVERIFY(output);
+    QVERIFY(!output->isVisible());
+    QTest::mouseClick(outputRow, Qt::LeftButton, Qt::NoModifier, QPoint(6, outputRow->height() / 2));
+    QTRY_VERIFY_WITH_TIMEOUT(output->isVisible(), 400);
+    QVERIFY(output->toPlainText().contains(QStringLiteral("Started")));
+    QTest::mouseClick(outputRow, Qt::LeftButton, Qt::NoModifier, QPoint(6, outputRow->height() / 2));
+    QTRY_VERIFY_WITH_TIMEOUT(!output->isVisible(), 400);
+
+    // Code Mode's own catalog search is a search, whatever its results say.
+    QWidget *search = rowOf(
+        QStringLiteral("x3"),
+        QStringLiteral("const results = await search({ query: \"acp terminal background\", limit: 20 });\n"
+                       "return results;\n"),
+        QStringLiteral("{\"items\":[{\"path\":\"tools.lazycoder.error_handler\"}]}"));
+    QVERIFY(search);
+    QCOMPARE(search->property("toolTitle").toString(), QStringLiteral("Search"));
+    QCOMPARE(search->property("toolTile").toString(), QStringLiteral("search"));
+    QCOMPARE(search->property("toolSubtitle").toString(), QStringLiteral("acp terminal background"));
+    // The word "error" inside what a script returned is not a failure.
+    QCOMPARE(search->property("toolFailed").toBool(), false);
+
+    // A script that returned an error object failed.
+    QWidget *failed = rowOf(
+        QStringLiteral("x4"),
+        QStringLiteral("const r = await tools.opencode.worktree_create({ name: \"agent-lane\" })\n"
+                       "  .catch((e) => ({ error: String(e.message) }));\n"
+                       "return r;\n"),
+        QStringLiteral("{\"error\":\"Unable to create worktree agent-lane\"}"));
+    QVERIFY(failed);
+    QCOMPARE(failed->property("toolTitle").toString(), QStringLiteral("Script"));
+    QCOMPARE(failed->property("toolTile").toString(), QStringLiteral("bolt"));
+    QCOMPARE(failed->property("toolSubtitle").toString(), QStringLiteral("agent-lane"));
+    QCOMPARE(failed->property("toolFailed").toBool(), true);
+    QCOMPARE(failed->property("toolTag").toString(), QStringLiteral("Failed"));
+
+    // A loop's calls collapse behind "+N more".
+    QStringList loop;
+    for (int i = 0; i < 14; ++i)
+      loop << QStringLiteral("await tools.lazycoder.read_file({ path: \"src/file%1.cpp\" });").arg(i);
+    QWidget *many = rowOf(QStringLiteral("x5"), loop.join(QLatin1Char('\n')),
+                          QStringLiteral("[{\"path\":\"src/file0.cpp\"}]"));
+    QVERIFY(many);
+    QCOMPARE(many->property("toolTitle").toString(), QStringLiteral("Read"));
+    QCOMPARE(many->property("toolTile").toString(), QStringLiteral("eye"));
+    QList<QWidget *> shown = many->findChildren<QWidget *>(QStringLiteral("executeCallLine"));
+    QCOMPARE(shown.size(), 10);
+    QWidget *more = many->findChild<QWidget *>(QStringLiteral("executeMoreRow"));
+    QVERIFY(more);
+    QVERIFY(more->isVisible());
+    QTest::mouseClick(more, Qt::LeftButton, Qt::NoModifier, QPoint(6, more->height() / 2));
+    QTRY_COMPARE_WITH_TIMEOUT(many->findChildren<QWidget *>(QStringLiteral("executeCallLine")).size(), 14, 400);
+    // The spent row is let go on the next turn of the event loop.
+    QTRY_VERIFY_WITH_TIMEOUT(!many->findChild<QWidget *>(QStringLiteral("executeMoreRow")), 400);
+
+    // The same call made several times over is one row, counted.
+    const QString again = QStringLiteral("await tools.lazycoder.read_file({ path: \"a.cpp\" });");
+    QWidget *repeated = rowOf(QStringLiteral("x6"),
+                              QStringList{again, again, again}.join(QLatin1Char('\n')),
+                              QStringLiteral("ok"));
+    QVERIFY(repeated);
+    QCOMPARE(repeated->property("toolTitle").toString(), QStringLiteral("Read"));
+    QCOMPARE(repeated->property("toolSubtitle").toString(), QStringLiteral("a.cpp"));
+    QCOMPARE(repeated->findChildren<QWidget *>(QStringLiteral("executeCallLine")).size(), 0);
+    QCOMPARE(repeated->property("toolRepeats").toInt(), 3);
+
+    for (QWidget *row : {single, block, search, failed, many, repeated}) {
+      if (auto *panel = row->property("panel").value<QWidget *>()) panel->deleteLater();
+    }
+  }
+
+  void activityRowsKeepTheOpencodePitch()
+  {
+    // opencode keeps 20pt between what a reader sees: with a 3pt inset top and
+    // bottom of each 28pt activity row, that is 14pt between the rows.
+    ThinkingPanel panel;
+    panel.resize(700, 400);
+    panel.setRunning(false);
+    ThinkingPart reasoning;
+    reasoning.kind = ThinkingPart::Reasoning;
+    reasoning.text = QStringLiteral("## Heading\nSome thought.");
+    ToolCall shell = makeTool(QStringLiteral("run_command"),
+                              {{QStringLiteral("command"), QStringLiteral("echo hi")}},
+                              QStringLiteral("done"), QStringLiteral("hi\n[exit 0]"));
+    shell.id = QStringLiteral("pitch_shell");
+    ToolCall read = readCall(QStringLiteral("src/a.cpp"));
+    read.id = QStringLiteral("pitch_read");
+    ThinkingPart shellPart;
+    shellPart.kind = ThinkingPart::Tool;
+    shellPart.toolId = shell.id;
+    ThinkingPart readPart;
+    readPart.kind = ThinkingPart::Tool;
+    readPart.toolId = read.id;
+    panel.setSteps({reasoning, shellPart, readPart}, {shell, read});
+    // As in the transcript column, the panel takes exactly its rows' height;
+    // given slack, a layout spreads it into the gaps.
+    panel.resize(700, panel.sizeHint().height());
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QTest::qWait(30);
+
+    QWidget *thought = rowWithProperty(&panel, "rowKind", QStringLiteral("thought"));
+    QWidget *shellRow = rowWithProperty(&panel, "toolCallId", shell.id);
+    QWidget *readRow = rowWithProperty(&panel, "toolCallId", read.id);
+    QVERIFY(thought);
+    QVERIFY(shellRow);
+    QVERIFY(readRow);
+    QCOMPARE(panel.sizeHint().height(), 28 + 11 + 28 + 14 + 28);
+    // The first row keeps no room over itself. Each row after keeps 20pt less
+    // what the row above and the row itself already inset their line or tile:
+    // a thought's 16pt line sits 6pt inside its trigger, a tool's 22pt tile 3pt.
+    QCOMPARE(thought->height(), 28);
+    QCOMPARE(thought->layout()->contentsMargins().top(), 0);
+    QCOMPARE(shellRow->layout()->contentsMargins().top(), 20 - 6 - 3);
+    QCOMPARE(readRow->layout()->contentsMargins().top(), 20 - 3 - 3);
+    // So, edge to edge, the reader sees 20pt: the thought's line to the
+    // shell's tile, and the shell's tile to the read's.
+    const int thoughtLineBottom = thought->geometry().bottom() + 1 - 6;
+    const int shellTileTop = shellRow->geometry().top() + 11 + 3;
+    QCOMPARE(shellTileTop - thoughtLineBottom, 20);
+    const int shellTileBottom = shellRow->geometry().top() + 11 + 28 - 3;
+    const int readTileTop = readRow->geometry().top() + 14 + 3;
+    QCOMPARE(readTileTop - shellTileBottom, 20);
+  }
+
+  void liveRowGrowsInAndLightsAsItLands()
+  {
+    ThinkingPanel panel;
+    panel.resize(700, 300);
+    panel.setRunning(true);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+
+    // A finished call, so nothing else moves its ink: a running title shimmers.
+    ToolCall shell = makeTool(QStringLiteral("run_command"),
+                              {{QStringLiteral("command"), QStringLiteral("echo hi")}},
+                              QStringLiteral("done"), QStringLiteral("hi\n[exit 0]"));
+    shell.id = QStringLiteral("landing_shell");
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = shell.id;
+    panel.setSteps({part}, {shell});
+    QWidget *row = rowWithProperty(&panel, "toolCallId", shell.id);
+    QVERIFY(row);
+    QVERIFY(row->property("motionRowIn").toBool());
+    // opencode's row growth: the row lands at no height and the layout only
+    // sees it grow, until the 0.32 s spring releases it.
+    QVERIFY(row->maximumHeight() < int(QWIDGETSIZE_MAX));
+    QTRY_COMPARE_WITH_TIMEOUT(row->maximumHeight(), int(QWIDGETSIZE_MAX), 1500);
+    QCOMPARE(row->height(), 28);
+    QVERIFY(!row->graphicsEffect());
+
+    // The landed row's words are lit, then settle to their muted ink. Only
+    // the title "Shell" is sampled: the command after it is already bright.
+    QWidget *head = row->property("rowHead").value<QWidget *>();
+    QVERIFY(head);
+    const auto brightest = [head] {
+      const QImage image = head->grab(QRect(30, 6, 28, 16)).toImage();
+      int best = 0;
+      for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+          const QColor color = image.pixelColor(x, y);
+          best = qMax(best, color.red() + color.green() + color.blue());
+        }
+      }
+      return best;
+    };
+    const int lit = brightest();
+    QTest::qWait(950);
+    const int settled = brightest();
+    QVERIFY2(lit > settled + 20, qPrintable(QStringLiteral("lit %1, settled %2").arg(lit).arg(settled)));
+  }
 };
 
 QTEST_MAIN(TestThinkingPanel)
