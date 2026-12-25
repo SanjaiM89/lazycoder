@@ -456,6 +456,23 @@ QString ToolRegistry::resolveInside(const QString &root, const QString &path)
   return resolved;
 }
 
+QString ToolRegistry::resolveReadable(const QString &path) const
+{
+  const QString inside = resolveInside(root(), path);
+  if (!inside.isEmpty()) return inside;
+  if (!QDir::isAbsolutePath(path)) return {};
+  const QString resolved = QDir::cleanPath(path);
+  for (const QString &allowed : context_.allowedReadPaths) {
+    if (allowed.isEmpty()) continue;
+    const QString canonicalAllowed = canonicalPrefix(QDir::cleanPath(QFileInfo(allowed).absoluteFilePath()));
+    const QString canonicalCandidate = canonicalPrefix(resolved);
+    if (withinRoot(canonicalAllowed, canonicalCandidate)
+        && withinRoot(canonicalAllowed, canonicalPrefix(resolved)))
+      return resolved;
+  }
+  return {};
+}
+
 QJsonObject UserQuestion::toJson() const
 {
   QJsonArray opts;
@@ -1280,7 +1297,7 @@ ToolResult ToolRegistry::execute(const QString &name, const QJsonObject &argumen
     if (!context_.previewHandler) {
       return ToolResult{false, QStringLiteral("The browser preview is not available."), {}};
     }
-    return context_.previewHandler(name, arguments);
+    return context_.previewHandler(context_.sessionId, context_.workspaceRoot, name, arguments);
   }
   if (name == QStringLiteral("create_goal") || name == QStringLiteral("get_goal")
       || name == QStringLiteral("update_goal") || name == QStringLiteral("goal_complete")
@@ -1730,7 +1747,7 @@ ToolResult ToolRegistry::todoTool(const QJsonObject &arguments) const
 ToolResult ToolRegistry::readFile(const QJsonObject &arguments) const
 {
   if (!context_.allowRead) return ToolResult{false, QStringLiteral("Reading files is disabled in Settings → Permissions"), {}};
-  const QString path = resolveInside(root(), arguments.value(QStringLiteral("path")).toString());
+  const QString path = resolveReadable(arguments.value(QStringLiteral("path")).toString());
   if (path.isEmpty()) return ToolResult{false, QStringLiteral("Path is outside the project"), {}};
   QFile file(path);
   if (!file.exists()) {

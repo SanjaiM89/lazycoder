@@ -123,6 +123,12 @@ qt_add_resources(lazycoder_core "assets"
     resources/prompts/P6.md
     resources/prompts/P7.md
 )
+file(GLOB_RECURSE LAZYCODER_SKILL_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false
+  RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/skills/*)
+qt_add_resources(lazycoder_core "skills"
+  PREFIX "/"
+  FILES ${LAZYCODER_SKILL_FILES}
+)
 
 qt_add_executable(lazycoder src/main.cpp)
 target_link_libraries(lazycoder PRIVATE lazycoder_core)
@@ -211,22 +217,6 @@ endforeach()
 install(TARGETS lazycoder RUNTIME DESTINATION bin)
 if(LAZYCODER_BUILD_CLI)
   install(TARGETS lazycoder-cli RUNTIME DESTINATION bin)
-endif()
-# LangChain engine: the JSON-RPC wrapper plus an optional bundled Python
-# runtime. Prepare it with scripts/prepare-langchain-runtime.py and point
-# LAZYCODER_LANGCHAIN_RUNTIME_DIR at the result to ship Python + packages.
-install(FILES scripts/langchain_wrapper.py scripts/langchain-requirements.txt
-              scripts/langchain-runtime.json
-        DESTINATION share/lazycoder)
-set(LAZYCODER_LANGCHAIN_RUNTIME_DIR "" CACHE PATH
-    "Prepared LangChain Python runtime to bundle (scripts/prepare-langchain-runtime.py)")
-if(LAZYCODER_LANGCHAIN_RUNTIME_DIR AND IS_DIRECTORY "${LAZYCODER_LANGCHAIN_RUNTIME_DIR}")
-  install(DIRECTORY "${LAZYCODER_LANGCHAIN_RUNTIME_DIR}/"
-          DESTINATION share/lazycoder/langchain-runtime
-          USE_SOURCE_PERMISSIONS)
-  message(STATUS "BUNDLE LangChain runtime: ${LAZYCODER_LANGCHAIN_RUNTIME_DIR}")
-else()
-  message(STATUS "BUNDLE-MISSING LangChain runtime (system Python will be used)")
 endif()
 install(FILES resources/app.png DESTINATION share/icons/hicolor/512x512/apps RENAME lazycoder.png)
 install(FILES resources/app-icon.svg DESTINATION share/icons/hicolor/scalable/apps RENAME lazycoder.svg)
