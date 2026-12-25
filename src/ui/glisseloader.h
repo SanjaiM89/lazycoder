@@ -1,7 +1,6 @@
 // Apple-style frosted glass loader ported from glisse-liquid-glass
 // (https://codeberg.org/sanjaim89/glisse-liquid-glass): 8-spoke spinning
-// indicator inside a circular orb, rounded frosted card, label, optional detail
-// and indeterminate sliding pill bar.
+// indicator inside a circular orb on a rounded frosted card with label.
 #pragma once
 
 #include <QString>
@@ -18,6 +17,7 @@ public:
   explicit GlisseLoaderOverlay(QWidget *parent = nullptr);
 
   void showMessage(const QString &label, const QString &detail = QString());
+  void tick();
   void fadeOut(int durationMs = 180);
 
 protected:
@@ -28,9 +28,7 @@ private:
   void syncTimers();
 
   QString label_ = QStringLiteral("Loading");
-  QString detail_;
   qreal spinPhase_ = 0.0; // 0..1 over 800ms
-  qreal barPhase_ = 0.0;  // 0..1 over 1150ms
   QTimer *timer_ = nullptr;
   QGraphicsOpacityEffect *opacity_ = nullptr;
   qint64 startMs_ = 0;
