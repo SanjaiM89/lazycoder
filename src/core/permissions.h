@@ -1,6 +1,6 @@
 // Permission presets shared by Settings and the composer: the three named
 // access levels of the DeepSeek Harness permission model, folded from (and
-// expanded back into) LazyCoder's three independent tool gates. A combination
+// expanded back into) LazyCode's three independent tool gates. A combination
 // no preset describes is reported as Custom instead of being rounded to the
 // nearest one, so the UI never claims a level the gates do not grant.
 #pragma once

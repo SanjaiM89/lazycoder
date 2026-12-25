@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { downloadText } from '../lib/api'
+import LogoOrb from './LogoOrb'
 
 // Claude-style sidebar: brand, New chat, search, Projects, grouped chat
 // history (starred / today / previous 7 days / older) with per-chat actions,
@@ -49,7 +50,7 @@ export default function Sidebar({
   return (
     <aside className={'sidebar' + (hidden ? ' hidden' : '')} aria-label="Sidebar">
       <div className="brand">
-        <span className="brand-mark" aria-hidden="true" />
+        <LogoOrb size={22} />
         <span className="brand-name">LazyCoder</span>
         <span className="brand-pro">Web</span>
       </div>

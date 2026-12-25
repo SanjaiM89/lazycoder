@@ -74,6 +74,9 @@ struct ToolContext {
   // Canonical absolute paths a shared-workspace swarm worker may write. Empty
   // = no extra restriction (normal agent, or an isolated worker workspace).
   QStringList allowedWritePaths;
+  // Extra canonical directories the read-only tools may inspect (e.g. the
+  // folder of a loaded Agent Skill outside the workspace).
+  QStringList allowedReadPaths;
   QProcessEnvironment extraEnvironment;
   GoalSnapshot goal;
   // Goal authority (DSH tool-goal): create/edit/pause/resume need a direct
@@ -82,7 +85,8 @@ struct ToolContext {
   int goalBlockedAfterRounds = 3;
   int subagentDepth = 0; // delegation depth of the calling turn
   // Browser preview RPC (AgentLoop installs a handler bound to the panel).
-  std::function<ToolResult(const QString &name, const QJsonObject &arguments)> previewHandler;
+  std::function<ToolResult(const QString &sessionId, const QString &workspaceRoot,
+                           const QString &name, const QJsonObject &arguments)> previewHandler;
   // Live output stream for long-running commands (runs on the worker thread).
   std::function<void(const QString &)> onOutput;
   // Read-before-edit guard (DSH fs-observation-policy): per-session
@@ -207,6 +211,7 @@ public:
   // Resolves a model-supplied path inside the workspace, canonicalizing
   // symlinks. Returns an empty string when the path escapes the root.
   static QString resolveInside(const QString &root, const QString &path);
+  QString resolveReadable(const QString &path) const;
 
 private:
   ToolResult readFile(const QJsonObject &arguments) const;

@@ -5,6 +5,7 @@
 #include "ui/icons.h"
 #include "agent/mcpbridge.h"
 #include "ui/mainwindow.h"
+#include "agent/skills.h"
 #include <cstdio>
 #include "ui/composer.h"
 #include "ui/dockerpanel.h"
@@ -81,8 +82,9 @@ int main(int argc, char *argv[])
     }
   }
   QApplication app(argc, argv);
+  lazycoder::installBundledSkills();
   QApplication::setApplicationName(QStringLiteral("LazyCoder"));
-  QApplication::setApplicationDisplayName(QStringLiteral("LazyCoder"));
+  QApplication::setApplicationDisplayName(QStringLiteral("LazyCode"));
   QApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));
   QApplication::setOrganizationName(QStringLiteral("LazyCoder"));
   // Keep the lowercase lazycoder desktop entry name as the stable app id.
@@ -150,7 +152,7 @@ int main(int argc, char *argv[])
   }
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("LazyCoder - agent workbench for human and AI software teams"));
+  parser.setApplicationDescription(QStringLiteral("LazyCode - agent workbench for human and AI software teams"));
   parser.addHelpOption();
   parser.addVersionOption();
   QCommandLineOption workspaceOption(

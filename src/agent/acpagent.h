@@ -45,6 +45,8 @@ public:
     QHash<QString, QString> environment;
     bool sandboxEnabled = false;
     SandboxOptions sandbox;
+    // Fail instead of creating a fresh session when session/load fails.
+    bool requireExistingSession = false;
   };
 
   // Agent -> app request handlers. Throw std::runtime_error to answer with a
@@ -75,6 +77,9 @@ signals:
   void toolUpdated(const QString &id, const QJsonObject &input, const QString &outputDelta);
   void toolFinished(const QString &id, const QString &output, bool failed, const QJsonObject &extra);
   void retrying(int attempt, const QString &message, qint64 delayMs);
+  // OpenCode emits session_info_update with _meta["opencode/compaction"]
+  // (started/completed) while the ACP server compacts its own session.
+  void compactionUpdated(const QJsonObject &compaction);
   void unavailable(const QString &message);
   void failed(const QString &message, bool aborted);
   void finished();
@@ -144,6 +149,10 @@ private:
   QHash<QString, QString> textState_; // cumulative message/thought stores
   struct KnownTool { QString name; QJsonObject input; };
   QHash<QString, KnownTool> tools_;
+  // Diffs carried by session/request_permission toolCalls. OpenCode's write
+  // tool finishes with text only, so the permission request is the only
+  // place its before/after content is visible to the host.
+  QHash<QString, QJsonObject> permissionDiffs_;
 
   QHash<QString, Terminal> terminals_;
   QHash<QString, QTimer *> waiterTimers_; // request key -> timeout timer

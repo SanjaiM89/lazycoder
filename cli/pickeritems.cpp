@@ -51,8 +51,7 @@ QVector<CliPickerGroup> cliModelGroups(const CliApp &app)
   for (const QString &model : endpointModels) {
     CliPickerItem item;
     item.label = model;
-    item.current = (settings.agentEngine == QStringLiteral("local")
-                    || settings.agentEngine == QStringLiteral("langchain"))
+    item.current = settings.agentEngine == QStringLiteral("local")
         && settings.model == model;
     item.provider = QStringLiteral("local");
     item.model = model;
