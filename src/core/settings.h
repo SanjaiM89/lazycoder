@@ -171,6 +171,8 @@ public:
   // Named secrets (links, tokens, passwords) injected into agent env.
   QJsonObject namedSecrets;
   QJsonObject mcpServers;
+  // MCP tools the user chose "Always allow this tool" for (qualified names).
+  QStringList mcpAlwaysAllow;
 
   QJsonObject raw() const { return extra_; }
 

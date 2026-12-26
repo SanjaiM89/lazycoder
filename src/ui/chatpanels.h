@@ -689,8 +689,8 @@ private:
   bool expanded_ = true;
 };
 
-// T3-style pending approval: gated tool paused awaiting Allow once /
-// Allow for session / Deny.
+// T3-style pending approval: gated tool paused awaiting Deny, Allow once,
+// Allow for this task, and (for non-sensitive MCP tools) Always allow.
 class PermissionPanel : public QWidget {
 public:
   explicit PermissionPanel(QWidget *parent = nullptr) : QWidget(parent)
@@ -707,14 +707,20 @@ public:
     auto *deny = new QPushButton(QStringLiteral("Deny"), this);
     auto *once = new QPushButton(QStringLiteral("Allow once"), this);
     auto *session = new QPushButton(QStringLiteral("Allow for this task"), this);
-    session->setDefault(true);
+    auto *always = new QPushButton(QStringLiteral("Always allow this tool"), this);
+    deny_ = deny;
+    once_ = once;
+    session_ = session;
+    always_ = always;
     connect(deny, &QPushButton::clicked, this, [this] { decide(0); });
     connect(once, &QPushButton::clicked, this, [this] { decide(1); });
     connect(session, &QPushButton::clicked, this, [this] { decide(2); });
+    connect(always, &QPushButton::clicked, this, [this] { decide(3); });
     buttons->addWidget(deny);
     buttons->addStretch(1);
     buttons->addWidget(once);
     buttons->addWidget(session);
+    buttons->addWidget(always);
     root->addLayout(buttons);
     repaintOnThemeChange(this);
     hide();
@@ -725,7 +731,23 @@ public:
   void present(const QString &toolCallId, const QString &kind, const QString &description)
   {
     toolCallId_ = toolCallId;
-    title_->setText(QStringLiteral("Allow this %1 action?").arg(kind));
+    const bool mcp = kind == QStringLiteral("mcp");
+    const bool sensitive = kind == QStringLiteral("mcp-sensitive");
+    const bool oneShot = sensitive
+        || kind == QStringLiteral("background image generation");
+    if (sensitive) {
+      title_->setText(QStringLiteral("Confirm sensitive MCP tool action?"));
+    } else if (mcp) {
+      title_->setText(QStringLiteral("Allow this MCP tool action?"));
+    } else {
+      title_->setText(QStringLiteral("Allow this %1 action?").arg(kind));
+    }
+    // Sensitive MCP actions (spending money/credits or running code in
+    // another app) only offer a fresh Allow once / Deny confirmation.
+    session_->setVisible(!oneShot);
+    always_->setVisible(mcp);
+    session_->setDefault(!mcp && !oneShot);
+    once_->setDefault(mcp || oneShot);
     description_->setText(description);
     show();
     raise();
@@ -752,6 +774,10 @@ private:
   }
   QLabel *title_ = nullptr;
   QLabel *description_ = nullptr;
+  QPushButton *deny_ = nullptr;
+  QPushButton *once_ = nullptr;
+  QPushButton *session_ = nullptr;
+  QPushButton *always_ = nullptr;
   QString toolCallId_;
 };
 
