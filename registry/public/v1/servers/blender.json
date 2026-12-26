@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "blender",
+    "name": "Blender (Blender Lab MCP)",
+    "vendor": "Blender Foundation",
+    "category": "3D & game editors",
+    "description": "Official Blender Lab MCP server and add-on for a running Blender 5.1+ session.",
+    "type": "stdio",
+    "command": "uv",
+    "args": [
+      "--directory",
+      "{BLENDER_MCP_DIR}",
+      "run",
+      "blender-mcp"
+    ],
+    "auth": "none",
+    "availability": "documented",
+    "editor": "blender",
+    "icon": "BLN",
+    "keywords": [
+      "3d",
+      "blender",
+      "modeling",
+      "animation",
+      "scene"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "uv",
+      "blender",
+      "editor-open"
+    ],
+    "fields": [
+      {
+        "key": "BLENDER_MCP_DIR",
+        "label": "Path to the downloaded blender_mcp repository",
+        "placeholder": "/home/you/blender_mcp",
+        "required": true,
+        "into": "args"
+      }
+    ],
+    "setup": [
+      "Install Blender 5.1 or newer and open your project.",
+      "Download the add-on from https://www.blender.org/lab/mcp-server/ or the Blender Lab repository and install it in Blender.",
+      "Clone/download the separate Blender MCP server repository and note its path.",
+      "Run Add, enter the server path, and keep Blender open; Test connection verifies Blender is running and reachable."
+    ],
+    "links": [
+      {
+        "label": "Blender Lab MCP Server",
+        "url": "https://www.blender.org/lab/mcp-server/"
+      },
+      {
+        "label": "Source code",
+        "url": "https://projects.blender.org/lab/blender_mcp"
+      }
+    ],
+    "alternatives": [
+      {
+        "name": "MCP for Blender (community, formerly blender-mcp)",
+        "url": "https://github.com/ahujasid/mcp-for-blender",
+        "notes": "Community alternative; not the official Blender Lab server. Install with `uvx mcp-for-blender`; opt-in safe mode via BLENDER_MCP_SAFE_MODE=1."
+      }
+    ],
+    "safety": "The Blender MCP server executes LLM-generated Python code in Blender without guards and can delete data or run code. Use a backup/VM or non-sensitive machine; LazyCode asks before every code-executing tool call.",
+    "testConnection": "With Blender open and the add-on enabled, connect and list tools; run a read-only scene info tool, never an arbitrary script.",
+    "sourceDocs": "https://www.blender.org/lab/mcp-server/",
+    "verified": true
+  }
+}

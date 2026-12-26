@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "everything",
+    "name": "Everything",
+    "vendor": "Model Context Protocol",
+    "category": "Developer tools",
+    "description": "Reference/test server exercising every MCP feature. Official reference server.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-everything"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "ALL",
+    "keywords": [
+      "test",
+      "reference",
+      "everything",
+      "samples"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "setup": [
+      "Run Add. Useful for testing tool search, resources and prompts."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
+    "verified": true
+  }
+}

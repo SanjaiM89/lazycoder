@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "roblox-studio",
+    "name": "Roblox Studio",
+    "vendor": "Roblox",
+    "category": "3D & game editors",
+    "description": "Official built-in Studio MCP server that connects to your open Roblox Studio session over stdio.",
+    "type": "stdio",
+    "command": "cmd.exe",
+    "args": [
+      "/c",
+      "%LOCALAPPDATA%\\Roblox\\mcp.bat"
+    ],
+    "commandByPlatform": {
+      "windows": {
+        "command": "cmd.exe",
+        "args": [
+          "/c",
+          "%LOCALAPPDATA%\\Roblox\\mcp.bat"
+        ]
+      },
+      "macos": {
+        "command": "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP",
+        "args": []
+      }
+    },
+    "auth": "none",
+    "availability": "documented",
+    "editor": "roblox",
+    "icon": "RBX",
+    "keywords": [
+      "roblox",
+      "studio",
+      "luau",
+      "game",
+      "place"
+    ],
+    "platforms": [
+      "windows",
+      "macos"
+    ],
+    "prerequisites": [
+      "roblox",
+      "editor-open"
+    ],
+    "setup": [
+      "Update Roblox Studio to the latest version, open Studio, then open Assistant → … → Manage MCP Servers.",
+      "Turn on Enable Studio as MCP server.",
+      "Run Add (Windows uses %LOCALAPPDATA%\\Roblox\\mcp.bat via cmd.exe; macOS uses /Applications/RobloxStudio.app/Contents/MacOS/StudioMCP).",
+      "Verify the green indicator under Enable Studio as MCP server shows the client connected, and Test connection lists tools."
+    ],
+    "links": [
+      {
+        "label": "Connect to the Roblox Studio MCP server",
+        "url": "https://create.roblox.com/docs/studio/mcp"
+      }
+    ],
+    "safety": "The Studio MCP server can read and modify any place you can open in Studio, run Luau code and test games. Connect only trusted clients and approve each call.",
+    "testConnection": "With Studio open and Enable Studio as MCP server on, run Test connection, list tools, and check for list_roblox_studios and the green connected indicator.",
+    "sourceDocs": "https://create.roblox.com/docs/studio/mcp",
+    "verified": true
+  }
+}

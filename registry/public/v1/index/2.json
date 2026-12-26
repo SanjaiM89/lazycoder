@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "page": 2,
+  "pageSize": 30,
+  "total": 34,
+  "pages": 2,
+  "entries": [
+    {
+      "id": "brave",
+      "name": "Brave Search",
+      "vendor": "Brave",
+      "category": "Web",
+      "description": "Web, news, image and local search through the Brave index.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@brave/brave-search-mcp-server"
+      ],
+      "auth": "api-key",
+      "availability": "ready",
+      "icon": "BRV",
+      "keywords": [
+        "search",
+        "web",
+        "news",
+        "brave"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "fields": [
+        {
+          "key": "BRAVE_API_KEY",
+          "label": "Brave API key",
+          "placeholder": "BSA…",
+          "required": true,
+          "into": "env",
+          "secret": true
+        }
+      ],
+      "apiKeyUrl": "https://api-dashboard.search.brave.com/app/keys",
+      "setup": [
+        "Create a Brave Search API key in the Brave dashboard.",
+        "Run Add and paste the key; it is stored in env.BRAVE_API_KEY."
+      ],
+      "sourceDocs": "https://github.com/brave/brave-search-mcp-server",
+      "verified": true
+    },
+    {
+      "id": "exa",
+      "name": "Exa Search",
+      "vendor": "Exa",
+      "category": "Web",
+      "description": "Web search and crawling through Exa’s index.",
+      "type": "remote",
+      "url": "https://mcp.exa.ai/mcp",
+      "auth": "none",
+      "availability": "ready",
+      "icon": "EXA",
+      "keywords": [
+        "search",
+        "web",
+        "exa",
+        "research"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add. Keyless search and fetch work at a free rate limit.",
+        "To use Exa Agent, sign in with OAuth by using the ?login URL or add an x-api-key header."
+      ],
+      "safety": "Agent runs are billed by usage; tool calls require approval.",
+      "sourceDocs": "https://exa.ai/docs/get-started/exa-mcp",
+      "verified": true
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "vendor": "Model Context Protocol",
+      "category": "Web",
+      "description": "Fetch a URL and convert it to markdown for the model. Official reference server.",
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "WEB",
+      "keywords": [
+        "web",
+        "fetch",
+        "markdown",
+        "http"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "uv"
+      ],
+      "setup": [
+        "Install uv, then Run Add. First launch downloads mcp-server-fetch."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "verified": true
+    },
+    {
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "vendor": "Firecrawl",
+      "category": "Web",
+      "description": "Scrape, crawl and search the web with Firecrawl.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "firecrawl-mcp"
+      ],
+      "auth": "api-key",
+      "availability": "ready",
+      "icon": "FCR",
+      "keywords": [
+        "scrape",
+        "crawl",
+        "search",
+        "firecrawl"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "fields": [
+        {
+          "key": "FIRECRAWL_API_KEY",
+          "label": "Firecrawl API key",
+          "placeholder": "fc-…",
+          "required": true,
+          "into": "env",
+          "secret": true
+        }
+      ],
+      "apiKeyUrl": "https://www.firecrawl.dev/app/api-keys",
+      "setup": [
+        "Create a Firecrawl API key.",
+        "Run Add and paste the key; it is stored in env.FIRECRAWL_API_KEY."
+      ],
+      "sourceDocs": "https://github.com/firecrawl/firecrawl-mcp-server",
+      "verified": true
+    }
+  ]
+}

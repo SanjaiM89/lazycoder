@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "exa",
+    "name": "Exa Search",
+    "vendor": "Exa",
+    "category": "Web",
+    "description": "Web search and crawling through Exa’s index.",
+    "type": "remote",
+    "url": "https://mcp.exa.ai/mcp",
+    "auth": "none",
+    "availability": "ready",
+    "icon": "EXA",
+    "keywords": [
+      "search",
+      "web",
+      "exa",
+      "research"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add. Keyless search and fetch work at a free rate limit.",
+      "To use Exa Agent, sign in with OAuth by using the ?login URL or add an x-api-key header."
+    ],
+    "safety": "Agent runs are billed by usage; tool calls require approval.",
+    "sourceDocs": "https://exa.ai/docs/get-started/exa-mcp",
+    "verified": true
+  }
+}

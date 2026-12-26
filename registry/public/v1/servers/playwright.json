@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "playwright",
+    "name": "Playwright",
+    "vendor": "Microsoft",
+    "category": "Developer tools",
+    "description": "Drive a real browser through the accessibility tree. Official Playwright MCP.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@playwright/mcp"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "PW",
+    "keywords": [
+      "browser",
+      "automation",
+      "playwright",
+      "web"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "setup": [
+      "Install Node.js. First launch downloads Playwright browsers.",
+      "Run Add; the server launches its own browser with its own permission controls."
+    ],
+    "sourceDocs": "https://github.com/microsoft/playwright-mcp",
+    "verified": true
+  }
+}

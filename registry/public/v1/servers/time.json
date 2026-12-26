@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "time",
+    "name": "Time",
+    "vendor": "Model Context Protocol",
+    "category": "Productivity",
+    "description": "Time and timezone conversion. Official reference server.",
+    "type": "stdio",
+    "command": "uvx",
+    "args": [
+      "mcp-server-time"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "TIME",
+    "keywords": [
+      "time",
+      "timezone",
+      "clock"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "uv"
+    ],
+    "setup": [
+      "Install uv, then Run Add."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+    "verified": true
+  }
+}

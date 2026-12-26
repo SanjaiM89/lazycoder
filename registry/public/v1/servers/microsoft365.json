@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "microsoft365",
+    "name": "Microsoft 365",
+    "vendor": "Microsoft",
+    "category": "Productivity",
+    "description": "SharePoint, OneDrive, Outlook and Teams. Claude-hosted OAuth connector template.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "M365",
+    "keywords": [
+      "outlook",
+      "teams",
+      "sharepoint",
+      "onedrive"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted Microsoft 365 connector or client ID.",
+      "Paste your own Microsoft 365 MCP endpoint or configure your own OAuth client via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LazyCoder VERSION 0.10.9 LANGUAGES CXX)
+project(LazyCoder VERSION 0.10.9 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,8 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl_randombytes.c
 )
 list(APPEND LAZYCODER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamWidgets.h
@@ -143,6 +145,8 @@ qt_add_resources(lazycoder_core "assets"
     resources/prompts/P5.md
     resources/prompts/P6.md
     resources/prompts/P7.md
+    resources/registry/manifest.json
+    resources/registry/v1/catalog.json
 )
 file(GLOB_RECURSE LAZYCODER_SKILL_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false
   RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/skills/*)
@@ -177,6 +181,9 @@ if(LAZYCODER_BUILD_CLI)
   # backdrop.cpp is called by theme.cpp (applyCustom/controlsQss); it needs
   # only core + Qt Gui/Widgets, which the CLI core already links.
   list(APPEND _lazycoder_cli_core_sources ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/backdrop.cpp)
+  list(APPEND _lazycoder_cli_core_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl_randombytes.c)
   file(GLOB _lazycoder_cli_logic_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cli/*.cpp)
   list(REMOVE_ITEM _lazycoder_cli_logic_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/cli/main.cpp
