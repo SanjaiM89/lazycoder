@@ -2,7 +2,6 @@
 
 #include <QFontInfo>
 #include <QFontMetricsF>
-#include <QtMath>
 
 
 #include "core/backgroundstore.h"
@@ -15,14 +14,12 @@
 
 #include <QDir>
 #include <QFileInfo>
-#include <QGridLayout>
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QRadialGradient>
-#include <QVariantAnimation>
 #include <QVBoxLayout>
 
 namespace lazycoder {
@@ -97,202 +94,6 @@ protected:
 
 private:
   QString workspace_;
-};
-
-struct CardLayout {
-  int titleY = 0;
-  int titleHeight = 0;
-  int subtitleY = 0;
-  int bodyHeight = 0;
-  int totalHeight = 0;
-  int titleLineHeight = 0;
-  int bodyLineHeight = 0;
-  QStringList titleLines;
-  QStringList bodyLines;
-};
-
-static int lineHeight(const QFont &font)
-{
-  return qMax(1, qCeil(QFontMetricsF(font).height()));
-}
-
-// Word wrap matching the painting: breaks on spaces and overflows long words.
-static QStringList wrapText(const QString &text, const QFont &font, int maxWidth)
-{
-  const QFontMetricsF metrics(font);
-  QStringList lines;
-  for (const QString &paragraph : text.split(QLatin1Char('\n'))) {
-    QString current;
-    const auto flush = [&] {
-      lines.append(current);
-      current.clear();
-    };
-    for (QString word : paragraph.split(QLatin1Char(' '), Qt::KeepEmptyParts)) {
-      while (metrics.horizontalAdvance(word) > maxWidth && !word.isEmpty()) {
-        if (!current.isEmpty()) {
-          flush();
-          continue;
-        }
-        int take = 1;
-        while (take < word.size()
-               && metrics.horizontalAdvance(word.left(take + 1)) <= maxWidth)
-          ++take;
-        lines.append(word.left(take));
-        word = word.mid(take);
-      }
-      if (word.isEmpty() && current.isEmpty()) continue;
-      const QString candidate = current.isEmpty() ? word : current + QLatin1Char(' ') + word;
-      if (metrics.horizontalAdvance(candidate) <= maxWidth || current.isEmpty()) {
-        current = candidate;
-      } else {
-        flush();
-        current = word;
-      }
-    }
-    flush();
-  }
-  if (lines.isEmpty()) lines.append(QString());
-  return lines;
-}
-
-static CardLayout measureCard(int width, const QString &title, const QString &subtitle)
-{
-  constexpr int kTop = 11;
-  constexpr int kIcon = 25;
-  constexpr int kGap = 6;
-  constexpr int kTitleGap = 2;
-  constexpr int kBottom = 11;
-
-  CardLayout layout;
-  layout.titleY = kTop + kIcon + kGap;
-  const QFont titleFont = uiFont(12, QFont::DemiBold);
-  const QFont bodyFont = uiFont(10);
-  layout.titleLineHeight = lineHeight(titleFont);
-  layout.bodyLineHeight = lineHeight(bodyFont);
-
-  layout.titleLines = wrapText(title, titleFont, qMax(1, width - 30));
-  layout.titleHeight = qMax(1, layout.titleLines.size()) * layout.titleLineHeight;
-  layout.subtitleY = layout.titleY + layout.titleHeight + kTitleGap;
-  layout.bodyLines = wrapText(subtitle, bodyFont, qMax(1, width - 34));
-  if (layout.bodyLines.size() > 2) {
-    layout.bodyLines = layout.bodyLines.mid(0, 2);
-    QString &last = layout.bodyLines[1];
-    const QFontMetricsF metrics(bodyFont);
-    const int maxW = qMax(1, width - 34);
-    while (!last.isEmpty() && metrics.horizontalAdvance(last + QStringLiteral("\u2026")) > maxW)
-      last.chop(1);
-    last += QStringLiteral("\u2026");
-  }
-  layout.bodyHeight = qMax(1, layout.bodyLines.size()) * layout.bodyLineHeight;
-  layout.totalHeight = layout.subtitleY + layout.bodyHeight + kBottom;
-  return layout;
-}
-
-class SuggestionCard : public QAbstractButton {
-public:
-  SuggestionCard(const QString &iconName, const QString &title, const QString &subtitle,
-                 const QString &prompt, QWidget *parent = nullptr)
-      : QAbstractButton(parent), icon_(iconName), title_(title), subtitle_(subtitle), prompt_(prompt)
-  {
-    setCursor(Qt::PointingHandCursor);
-    setAttribute(Qt::WA_Hover);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    setToolTip(prompt);
-    repaintOnThemeChange(this);
-  }
-  QString prompt() const { return prompt_; }
-  void setCompact(bool) { updateGeometry(); update(); }
-
-  QSize sizeHint() const override
-  {
-    return QSize(180, measureCard(180, title_, subtitle_).totalHeight);
-  }
-
-  bool hasHeightForWidth() const override { return true; }
-
-  int heightForWidth(int w) const override
-  {
-    return w > 0 ? measureCard(w, title_, subtitle_).totalHeight : 0;
-  }
-
-protected:
-  void enterEvent(QEnterEvent *) override { animateTo(1.0); }
-  void leaveEvent(QEvent *) override { animateTo(0.0); }
-
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const qreal hover = hover_;
-    const auto mix = [](const QColor &a, const QColor &b, qreal amount) {
-      return QColor(int(a.red() + (b.red() - a.red()) * amount),
-                    int(a.green() + (b.green() - a.green()) * amount),
-                    int(a.blue() + (b.blue() - a.blue()) * amount),
-                    int(a.alpha() + (b.alpha() - a.alpha()) * amount));
-    };
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5 - 2 * hover);
-    if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
-      painter.setPen(QPen(mix(t.borderTertiary, t.border, hover), 1));
-      QColor background = t.bgContainer;
-      background.setAlphaF(0.76 + 0.24 * hover);
-      painter.setBrush(background);
-      painter.drawRoundedRect(bounds, 10, 10);
-    }
-
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(t.primarySoft);
-    painter.drawRoundedRect(QRectF(11, 11, 25, 25), 6, 6);
-    paintIcon(painter, icon_, QRectF(16.5, 16.5, 14, 14), t.primary);
-
-    const CardLayout layout = measureCard(width(), title_, subtitle_);
-
-    painter.setFont(uiFont(12, QFont::DemiBold));
-    painter.setPen(t.textPrimary);
-    qreal titleY = layout.titleY;
-    for (const QString &line : layout.titleLines) {
-      painter.drawText(QRectF(11, titleY, width() - 30, layout.titleLineHeight),
-                       Qt::AlignLeft | Qt::AlignTop, line);
-      titleY += layout.titleLineHeight;
-    }
-
-    painter.setFont(uiFont(10));
-    painter.setPen(t.textTertiary);
-    qreal subtitleY = layout.subtitleY;
-    for (const QString &line : layout.bodyLines) {
-      painter.drawText(QRectF(11, subtitleY, width() - 34, layout.bodyLineHeight),
-                       Qt::AlignLeft | Qt::AlignTop, line);
-      subtitleY += layout.bodyLineHeight;
-    }
-
-    paintIcon(painter, QStringLiteral("arrow-right"), QRectF(width() - 19, 9, 10, 10),
-              t.alpha(t.textTertiary, 0.35));
-  }
-
-private:
-  void animateTo(qreal target)
-  {
-    if (!animation_) {
-      animation_ = new QVariantAnimation(this);
-      animation_->setDuration(150);
-      animation_->setEasingCurve(QEasingCurve::OutCubic);
-      connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
-        hover_ = value.toReal();
-        update();
-      });
-    }
-    animation_->stop();
-    animation_->setStartValue(hover_);
-    animation_->setEndValue(target);
-    animation_->start();
-  }
-
-  QString icon_;
-  QString title_;
-  QString subtitle_;
-  QString prompt_;
-  qreal hover_ = 0;
-  QVariantAnimation *animation_ = nullptr;
 };
 
 class MetaLink : public QAbstractButton {
@@ -381,57 +182,6 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   connect(composer_, &Composer::submitted, this, &HomeView::submitted);
   connect(composer_, &Composer::modelRequested, this, &HomeView::modelRequested);
   column->addWidget(composer_);
-  // composer.js line 75: the same hint under the home composer.
-  hintLabel_ = new QLabel(inner_);
-  hintLabel_->setAlignment(Qt::AlignCenter);
-  hintLabel_->setFont(uiFont(11));
-  QPalette hintPalette;
-  hintPalette.setColor(QPalette::WindowText, theme().textMuted);
-  hintLabel_->setPalette(hintPalette);
-  column->addSpacing(6);
-  column->addWidget(hintLabel_);
-  column->addSpacing(15);
-
-  auto *gridHost = new QWidget(inner_);
-  suggestionsHost_ = gridHost;
-  auto *grid = new QGridLayout(gridHost);
-  grid->setContentsMargins(0, 0, 0, 0);
-  grid->setSpacing(8);
-  struct Entry { QString icon; QString title; QString subtitle; QString prompt; };
-  // app.js SUGGESTIONS, verbatim titles and prompts.
-  const QVector<Entry> entries{
-      {QStringLiteral("sparkles"), QStringLiteral("Explain this codebase"),
-       QStringLiteral("Give me a guided tour of this project. What are the main modules, how do they fit together, and where should I start reading?"),
-       QStringLiteral("Give me a guided tour of this project. What are the main modules, how do they fit together, and where should I start reading?")},
-      {QStringLiteral("alert"), QStringLiteral("Find and fix a bug"),
-       QStringLiteral("Look through the project for a likely bug or rough edge, explain the root cause, and make a focused fix with a diff."),
-       QStringLiteral("Look through the project for a likely bug or rough edge, explain the root cause, and make a focused fix with a diff.")},
-      {QStringLiteral("code"), QStringLiteral("Add a feature"),
-       QStringLiteral("Add a small, useful feature to this project. Keep the change focused, follow the existing style, and explain what you changed."),
-       QStringLiteral("Add a small, useful feature to this project. Keep the change focused, follow the existing style, and explain what you changed.")},
-      {QStringLiteral("list"), QStringLiteral("Review my changes"),
-       QStringLiteral("Review the current working tree. Summarise the changes, flag risks, and suggest concrete improvements."),
-       QStringLiteral("Review the current working tree. Summarise the changes, flag risks, and suggest concrete improvements.")},
-  };
-  for (int i = 0; i < entries.size(); ++i) {
-    const Entry &entry = entries[i];
-    auto *card = new SuggestionCard(entry.icon, entry.title, entry.subtitle, entry.prompt, gridHost);
-    connect(card, &QAbstractButton::clicked, this, [this, card] {
-      composer_->setText(card->prompt());
-      composer_->focusInput();
-    });
-    suggestions_.append(card);
-    grid->addWidget(card, 0, i);
-  }
-  connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
-    for (QWidget *widget : suggestions_) {
-      auto *card = static_cast<SuggestionCard *>(widget);
-      card->updateGeometry();
-    }
-    if (suggestionsHost_ && suggestionsHost_->layout())
-      suggestionsHost_->layout()->activate();
-  });
-  column->addWidget(gridHost);
   column->addSpacing(15);
 
   auto *meta = new QHBoxLayout;
@@ -460,7 +210,6 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
 
   setWorkspace({});
   setModel(QStringLiteral("Configure a model"), false);
-  setSendKey(sendKey_);
   connect(&BackgroundStore::instance(), &BackgroundStore::changed, this,
           [this] { refreshBackground(); });
   refreshBackground();
@@ -490,30 +239,9 @@ void HomeView::setCompact(bool compact)
 {
   compact_ = compact;
   inner_->setMaximumWidth(compact ? 592 : 941);
-  for (QWidget *widget : suggestions_) static_cast<SuggestionCard *>(widget)->setCompact(compact);
-  if (suggestionsHost_ && suggestionsHost_->layout())
-    suggestionsHost_->layout()->activate();
-  updateHint();
 }
 
-void HomeView::setSendKey(const QString &sendKey)
-{
-  sendKey_ = sendKey;
-  updateHint();
-}
-
-void HomeView::updateHint()
-{
-  if (!hintLabel_) return;
-  const QString how = sendKey_ == QStringLiteral("mod-enter")
-      ? QStringLiteral("Ctrl+Enter to send")
-      : QStringLiteral("Enter to send");
-  // composer.js: the kbd send hint hides in the compact (task) composer.
-  hintLabel_->setText(compact_
-                          ? QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.")
-                          : QStringLiteral("LazyCode can make mistakes. Review diffs before shipping.  ·  ")
-                                + how);
-}
+void HomeView::setSendKey(const QString &) {}
 
 void HomeView::focusInput() { composer_->focusInput(); }
 
@@ -546,7 +274,6 @@ void HomeView::refreshBackground()
   const bool focused = active && store.focused();
   customActive_ = active;
   if (hero_) hero_->setVisible(!focused);
-  if (suggestionsHost_) suggestionsHost_->setVisible(!focused);
   if (composer_) composer_->setBackdropActive(active || backdrop::active());
   if (auto *project = static_cast<MetaLink *>(metaProject_)) project->setOverImage(active);
   if (auto *model = static_cast<MetaLink *>(metaModel_)) model->setOverImage(active);
@@ -555,12 +282,6 @@ void HomeView::refreshBackground()
     palette.setColor(QPalette::WindowText,
                      active ? QColor(255, 255, 255, 170) : theme().textMuted);
     metaSeparator_->setPalette(palette);
-  }
-  if (hintLabel_) {
-    QPalette palette = hintLabel_->palette();
-    palette.setColor(QPalette::WindowText,
-                     active ? QColor(255, 255, 255, 190) : theme().textMuted);
-    hintLabel_->setPalette(palette);
   }
   update();
 }
