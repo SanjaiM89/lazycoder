@@ -3,6 +3,7 @@
 #include "agent/externalagent.h"
 #include "agent/memorystore.h"
 #include "agent/skilldraft.h"
+#include "agent/skillinstallmanager.h"
 #include "agent/skills.h"
 #include "agent/swarm.h"
 #include "core/backgroundgenerator.h"
@@ -4842,6 +4843,39 @@ QWidget *SettingsDialog::buildSkillsPage()
   skillsLayout_->setSpacing(8);
   layout->addWidget(skillsHost_);
   layout->addStretch(1);
+  auto *installManager = SkillInstallManager::instance();
+  connect(installManager, &SkillInstallManager::installingChanged, this,
+          [this](bool installing) {
+            if (installing && skillsInstallAll_) skillsInstallAll_->setEnabled(false);
+          });
+  connect(installManager, &SkillInstallManager::progressChanged, this,
+          [this](const QString &step) {
+            if (skillsInstallStatus_) skillsInstallStatus_->setText(step);
+          });
+  connect(installManager, &SkillInstallManager::finished, this,
+          [this](const QString &label, bool ok, const QString &message, const QString &log) {
+            if (skillsInstallStatus_) {
+              skillsInstallStatus_->setText(
+                  ok ? QStringLiteral("Installed requirements for %1.").arg(label)
+                     : QStringLiteral("Some requirements for %1 could not be installed.")
+                           .arg(label));
+            }
+            if (!ok) {
+              QMessageBox::warning(
+                  this, QStringLiteral("Install requirements"),
+                  (message.isEmpty() ? QStringLiteral("Some requirements could not be installed.")
+                                     : message)
+                      + QStringLiteral("\n\n") + log.right(6000));
+            }
+            clearSkillReportCache();
+            refreshSkillsPage();
+          });
+  if (installManager->isInstalling()) {
+    skillsInstallStatus_->setText(
+        installManager->currentProgress().isEmpty()
+            ? QStringLiteral("Installing requirements for %1…").arg(installManager->currentLabel())
+            : installManager->currentProgress());
+  }
   connect(skillsSearch_, &QLineEdit::textChanged, this, [this](const QString &) {
     for (QWidget *row : skillsHost_->findChildren<QWidget *>(QStringLiteral("skillRow"), Qt::FindChildrenRecursively))
       row->setVisible(skillsSearch_->text().trimmed().isEmpty()
@@ -5113,6 +5147,7 @@ void SettingsDialog::refreshSkillsPage()
         if (!missingRequired.isEmpty()) {
           auto *installBtn = new QPushButton(QStringLiteral("Install"), row);
           installBtn->setObjectName(QStringLiteral("skillInstallButton"));
+          installBtn->setEnabled(!SkillInstallManager::instance()->isInstalling());
           const SkillRequirementReport reportCopy = report;
           connect(installBtn, &QPushButton::clicked, this, [this, reportCopy, name = skill.name] {
             const SkillInstallPlan plan =
@@ -5140,7 +5175,8 @@ void SettingsDialog::refreshSkillsPage()
     }
   }
   if (skillsInstallAll_)
-    skillsInstallAll_->setEnabled(anyInstallableMissing && !skillsInstallWatcher_);
+    skillsInstallAll_->setEnabled(anyInstallableMissing
+                                  && !SkillInstallManager::instance()->isInstalling());
   startSkillsRequirementCheck(skills);
 }
 
@@ -5185,15 +5221,26 @@ void SettingsDialog::startSkillsRequirementCheck(const QVector<Skill> &skills)
 
 void SettingsDialog::installSkillPlan(const SkillInstallPlan &plan, const QString &label)
 {
-  if (skillsInstallWatcher_) {
+  auto *manager = SkillInstallManager::instance();
+  if (manager->isInstalling()) {
     QMessageBox::information(this, QStringLiteral("Install requirements"),
-                             QStringLiteral("An installation is already running."));
+                             QStringLiteral("An installation is already running in the background."));
     return;
   }
   if (plan.isEmpty()) {
     QMessageBox::information(this, QStringLiteral("Install requirements"),
                              QStringLiteral("No automatic installer is available for the "
                                             "missing requirements (or they are already installed)."));
+    return;
+  }
+  const bool hasAutomaticSteps = !plan.systemPackages.isEmpty() || !plan.pythonPackages.isEmpty()
+      || !plan.nodePackages.isEmpty() || !plan.browsers.isEmpty();
+  if (!hasAutomaticSteps && !plan.unmanagedSystem.isEmpty()) {
+    QMessageBox::information(
+        this, QStringLiteral("Install requirements"),
+        QStringLiteral("No automatic installer is available on this system. Install these "
+                       "tools manually:\n\n%1")
+            .arg(plan.manualCommands()));
     return;
   }
   QStringList details{QStringLiteral("Install the following for %1:").arg(label), QString()};
@@ -5208,63 +5255,22 @@ void SettingsDialog::installSkillPlan(const SkillInstallPlan &plan, const QStrin
   if (!manual.isEmpty()) {
     details << QString() << QStringLiteral("Manual commands:") << manual;
   }
-  details << QString() << QStringLiteral("Continue?");
+  details << QString()
+          << QStringLiteral("Installation runs in the background. You can close Settings and "
+                            "keep working; you will be notified when it finishes.")
+          << QString() << QStringLiteral("Continue?");
   if (QMessageBox::question(this, QStringLiteral("Install requirements"),
                             details.join(QLatin1Char('\n')))
       != QMessageBox::Yes)
     return;
 
-  auto progressText = std::make_shared<QString>();
-  auto progressMutex = std::make_shared<std::mutex>();
-  auto *progressTimer = new QTimer(this);
-  progressTimer->setInterval(150);
-  connect(progressTimer, &QTimer::timeout, this, [this, progressText, progressMutex] {
-    QString text;
-    {
-      std::lock_guard<std::mutex> lock(*progressMutex);
-      text = *progressText;
-    }
-    if (skillsInstallStatus_ && !text.isEmpty()) skillsInstallStatus_->setText(text);
-  });
-  progressTimer->start();
   if (skillsInstallStatus_)
     skillsInstallStatus_->setText(QStringLiteral("Installing requirements for %1…").arg(label));
   if (skillsInstallAll_) skillsInstallAll_->setEnabled(false);
-
-  auto *watcher = new QFutureWatcher<SkillRequirementInstallResult>(this);
-  skillsInstallWatcher_ = watcher;
-  connect(watcher, &QFutureWatcher<SkillRequirementInstallResult>::finished, this,
-          [this, watcher, progressTimer, label] {
-            const SkillRequirementInstallResult result = watcher->result();
-            watcher->deleteLater();
-            if (skillsInstallWatcher_ == watcher) skillsInstallWatcher_ = nullptr;
-            progressTimer->stop();
-            progressTimer->deleteLater();
-            if (skillsInstallStatus_) {
-              skillsInstallStatus_->setText(
-                  result.ok ? QStringLiteral("Installed requirements for %1.").arg(label)
-                            : QStringLiteral("Some requirements for %1 could not be installed.")
-                                  .arg(label));
-            }
-            if (!result.ok) {
-              QMessageBox::warning(
-                  this, QStringLiteral("Install requirements"),
-                  result.message + QStringLiteral("\n\n")
-                      + result.log.right(6000));
-            } else {
-              emit toastRequested(QStringLiteral("Requirements installed for %1").arg(label),
-                                  false);
-            }
-            clearSkillReportCache();
-            refreshSkillsPage();
-          });
-  watcher->setFuture(QtConcurrent::run([plan, progressText, progressMutex] {
-    return installSkillRequirements(
-        plan, [progressText, progressMutex](const QString &step) {
-          std::lock_guard<std::mutex> lock(*progressMutex);
-          *progressText = step + QStringLiteral("…");
-        });
-  }));
+  if (!manager->start(plan, label)) {
+    QMessageBox::information(this, QStringLiteral("Install requirements"),
+                             QStringLiteral("An installation is already running in the background."));
+  }
 }
 
 QString SettingsDialog::memoryDbPath() const

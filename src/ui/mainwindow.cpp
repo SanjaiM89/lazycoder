@@ -24,6 +24,7 @@
 #include "agent/appcontrol.h"
 #include "agent/mcpmanager.h"
 #include "agent/skilldraft.h"
+#include "agent/skillinstallmanager.h"
 #include "agent/skills.h"
 #include "agent/tools.h"
 #include "agent/externalagent.h"
@@ -2058,6 +2059,27 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   agent_->setModelProvider([this] { return modelConfig(); });
   loadModelLimitsCache();
   setupSystemTray();
+  // Background skill requirement installs keep running when Settings closes;
+  // announce completion in-app and through the OS notification centre.
+  connect(SkillInstallManager::instance(), &SkillInstallManager::finished, this,
+          [this](const QString &label, bool ok, const QString &message, const QString &) {
+            const QString title = ok ? QStringLiteral("Skill requirements installed")
+                                     : QStringLiteral("Skill requirements not installed");
+            const QString detail = ok
+                ? QStringLiteral("Requirements installed for %1.").arg(label)
+                : (message.isEmpty()
+                       ? QStringLiteral("Could not install requirements for %1.").arg(label)
+                       : message);
+            toast(detail, !ok);
+            notifications_.prepend(Notification{title, detail,
+                                               ok ? QStringLiteral("success")
+                                                  : QStringLiteral("error"),
+                                               QDateTime::currentMSecsSinceEpoch(), false});
+            while (notifications_.size() > 24) notifications_.removeLast();
+            updateNotificationBell();
+            if (settings_.notifications || !isActiveWindow() || isMinimized() || !isVisible())
+              notify::taskComplete(title, detail);
+          });
   updater_ = new Updater(this);
   mcp_ = new McpManager(settings_.mcpServers, this);
   agent_->setMcpManager(mcp_);
