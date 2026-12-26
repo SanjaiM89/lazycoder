@@ -34,7 +34,7 @@ started.
 | Buttons | Done | `GlassButton` (keyboard-only focus ring), `IconButton`/`PillButton` (focus ring, accessible names, 24-28pt targets), destructive tint. Preview, copy and attachment buttons were raised to the 24pt floor. |
 | Segmented controls | Done | `GlassSegmentedControl` supports mouse drag, arrow keys and a focus ring. |
 | Text fields | Partial | Themed via `GlassDialog` and settings rows; per-field HIG sizing still ad-hoc. |
-| Sidebars | Partial | Finder-style rows and two-tone folder icons; 28pt row height constant exists but not used everywhere. |
+| Sidebars | Partial | Laid out like ZCode's project sidebar: 32pt navigation rows, 28pt section headers, 32pt project rows and single-line 32pt task rows with a leading status slot. The 28pt row height constant exists but is not used everywhere. |
 | Menus, context menus | Done | Glass menus follow theme colours; native menus follow the palette. The menu bar follows the HIG order: File, Edit, View, Window (Minimize/Zoom/Close), Help. |
 | Windows, sheets, dialogs | Partial | Custom titlebar laid out on the 8pt grid, minimum window size and state restore; glass dialogs. Modal sheets use the app's own chrome rather than native window sheets. |
 | Progress, spinners | Done | macOS-style spinner. |

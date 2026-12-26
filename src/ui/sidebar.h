@@ -1,5 +1,7 @@
-// Left navigation: 280px sidebar with view switcher buttons, three views -
-// tasks, project files and automations - plus the usage card and profile row.
+// Left navigation, laid out like ZCode's project sidebar: primary navigation
+// (New task / Automations / Team Mode), then the task list (Needs you, Running,
+// Pinned, Projects and Tasks sections), then the account footer. The project
+// files and automations views replace the task list in place. Default 264px.
 #pragma once
 
 #include "ui/sidebarmodel.h"
@@ -11,6 +13,7 @@
 #include <QWidget>
 #include "filetree.h"
 
+class QVBoxLayout;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -38,7 +41,6 @@ public:
   void setWorkspace(const QString &path);
   void setActiveFile(const QString &relativePath);
   void setChangedFiles(const QStringList &relativePaths);
-  QWidget *workspaceRowWidget() const { return workspaceRow_; }
   QWidget *profileRowWidget() const { return profileRow_; }
   void setTasks(const QVector<TaskSummary> &tasks);
   void setActiveTask(const QString &id);
@@ -85,6 +87,8 @@ signals:
   void fileOpenFolderRequested(const QString &relativePath);
   void fileActionRequested(const QString &action, const QString &relativePath, bool isDirectory);
   void profileRequested();
+  // Settings gear in the account footer.
+  void settingsRequested();
   void collapseRequested();
   void viewChanged(const QString &view);
   void widthChanged(int width);
@@ -109,7 +113,18 @@ private:
   void filterFiles(const QString &query);
   QString taskQuery() const;
 
-  QHash<QString, class IconButton *> viewButtons_;
+  // Inline chat search field, revealed by the Task list header's search button.
+  void revealTaskSearch(bool show);
+  // Wallpaper theme: floating glass card. Charcoal themes: flush panel with a
+  // hairline on its right (ZCode), so content starts at the widget edge.
+  void applyFrame();
+  void paintFrame(QPainter &painter) const;
+  void showListOptions(const QPoint &globalPosition);
+  void setAllProjectsExpanded(bool expanded);
+  QVBoxLayout *outerLayout_ = nullptr;
+  QWidget *listHead_ = nullptr;
+  QWidget *searchRow_ = nullptr;
+  bool searchOpen_ = false;
   QWidget *tasksPanel_ = nullptr;
   QWidget *filesPanel_ = nullptr;
   QWidget *automationsPanel_ = nullptr;
@@ -120,12 +135,25 @@ private:
   QTimer *fileSearchTimer_ = nullptr;
   bool fileSearchActive_ = false;
   QSet<QString> changedFiles_;
+  // Sections of the task list: 28px header over inset rows.
   QWidget *pinnedHead_ = nullptr;
+  QWidget *pinnedHost_ = nullptr;
   QWidget *needsYouHead_ = nullptr;
+  QWidget *needsYouHost_ = nullptr;
   QWidget *runningHead_ = nullptr;
+  QWidget *runningHost_ = nullptr;
+  QWidget *projectsHead_ = nullptr;
+  QWidget *projectsSection_ = nullptr;
+  QWidget *tasksHead_ = nullptr;
+  QWidget *tasksSection_ = nullptr;
+  QWidget *looseHost_ = nullptr; // chats without a project ("Tasks" section)
+  QLabel *noLooseLabel_ = nullptr;
   QLabel *filesTitle_ = nullptr;
   QWidget *filesEmpty_ = nullptr;
   bool showAllTasks_ = false;
+  // Project groups and their overall expansion state after the last rebuild.
+  QStringList projectGroupKeys_;
+  bool anyProjectExpanded_ = false;
   QHash<QString, bool> projectExpansion_;
   QSet<QString> showAllProjects_;
   QStringList projectOrder_;
@@ -135,19 +163,19 @@ private:
   QString draggingProject_;
   int dropInsertIndex_ = -1;
   QWidget *tasksEmpty_ = nullptr;
-  QWidget *taskHost_ = nullptr;
-  QWidget *workspaceRow_ = nullptr;
+  QWidget *taskHost_ = nullptr; // project rows (Projects section)
   QWidget *profileRow_ = nullptr;
   QWidget *automationList_ = nullptr;
   QWidget *automationsEmpty_ = nullptr;
   QWidget *teamMode_ = nullptr;
+  QWidget *automationsNav_ = nullptr;
   QVector<TaskSummary> tasks_;
   QVector<AutomationSummary> automations_;
   QString activeTask_;
   QString workspace_;
   QString view_ = QStringLiteral("tasks");
   bool collapsed_ = false;
-  int targetWidth_ = 280;
+  int targetWidth_ = 264;
   QWidget *slideHost_ = nullptr;
   QPixmap slideSnapshot_;
   QHash<quint64, QPixmap> snapshotCache_;

@@ -120,10 +120,12 @@ private slots:
     QVERIFY2(pinnedHost->isHidden() || pinnedHost->layout()->count() == 0,
              "team PM sessions must not be auto-pinned");
 
+    // Project rows paint their name; find them by title and click the row.
     const auto clickGroup = [sidebar](const QString &title) {
-      for (QLabel *label : sidebar->findChildren<QLabel *>()) {
-        if (label->text() == title) {
-          QTest::mouseClick(label, Qt::LeftButton);
+      for (QWidget *widget : sidebar->findChildren<QWidget *>()) {
+        if (!widget->property("groupKey").isValid()) continue;
+        if (widget->property("projectTitle").toString() == title) {
+          QTest::mouseClick(widget, Qt::LeftButton, Qt::NoModifier, QPoint(60, widget->height() / 2));
           return true;
         }
       }

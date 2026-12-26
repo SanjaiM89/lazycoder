@@ -1,5 +1,6 @@
 #include "ui/sidebar.h"
 #include "ui/filetree.h"
+#include "ui/glasscontextmenu.h"
 
 #include <QtTest>
 
@@ -59,6 +60,63 @@ QWidget *groupHeadFor(Sidebar &sidebar, const QString &key)
   return nullptr;
 }
 
+// Project rows paint their own name; tests find them by the title property.
+QWidget *groupHeadByTitle(Sidebar &sidebar, const QString &title)
+{
+  for (QWidget *widget : sidebar.findChildren<QWidget *>()) {
+    if (!widget->property("groupKey").isValid()) continue;
+    if (widget->property("projectTitle").toString() == title) return widget;
+  }
+  return nullptr;
+}
+
+// Clicks a project row on its name, left of the hover actions.
+bool clickGroup(Sidebar &sidebar, const QString &title)
+{
+  QWidget *head = groupHeadByTitle(sidebar, title);
+  if (!head) return false;
+  QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(60, head->height() / 2));
+  return true;
+}
+
+QWidget *widgetNamed(Sidebar &sidebar, const char *name)
+{
+  return sidebar.findChild<QWidget *>(QString::fromLatin1(name));
+}
+
+int visibleChatRows(Sidebar &sidebar)
+{
+  int count = 0;
+  for (QWidget *widget : sidebar.findChildren<QWidget *>()) {
+    if (widget->property("sessionId").isValid() && widget->isVisibleTo(&sidebar)) ++count;
+  }
+  return count;
+}
+
+// Runs a glass menu item owned by the sidebar (options menu), if present.
+bool invokeSidebarMenuItem(Sidebar &sidebar, const QString &label)
+{
+  const QList<ContextMenu *> menus = sidebar.findChildren<ContextMenu *>();
+  for (int m = menus.size() - 1; m >= 0; --m) {
+    for (const GlassMenuItem &item : menus.at(m)->items()) {
+      if (item.label == label && item.onSelect) {
+        auto run = item.onSelect;
+        run();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool sidebarMenuHasItem(Sidebar &sidebar, const QString &label)
+{
+  for (ContextMenu *menu : sidebar.findChildren<ContextMenu *>())
+    for (const GlassMenuItem &item : menu->items())
+      if (item.label == label) return true;
+  return false;
+}
+
 class SidebarSettingsGuard {
 public:
   SidebarSettingsGuard()
@@ -93,7 +151,7 @@ class TestSidebar : public QObject {
 private slots:
   void widthFollowsHarnessBounds()
   {
-    // DSH frame geometry: 280px default, 264px minimum, 420px maximum.
+    // ZCode frame geometry: 264px default and minimum, 420px maximum.
     Sidebar sidebar;
     sidebar.setWidth(100);
     QCOMPARE(sidebar.width(), 264);
@@ -258,31 +316,17 @@ private slots:
     QVERIFY(pinnedHost);
     QVERIFY(pinnedHost->isHidden() || pinnedHost->layout()->count() == 0);
 
-    // Two teams in the same folder stay separate groups (by project id).
-    bool sawAlpha = false;
-    bool sawBeta = false;
-    for (QLabel *label : sidebar.findChildren<QLabel *>()) {
-      if (label->text() == QStringLiteral("Alpha Team")) sawAlpha = true;
-      if (label->text() == QStringLiteral("Beta Team")) sawBeta = true;
-    }
-    QVERIFY(sawAlpha);
-    QVERIFY(sawBeta);
+    // Two teams in the same folder stay separate groups (by project id),
+    // each a project row titled with the team name.
+    QVERIFY(groupHeadByTitle(sidebar, QStringLiteral("Alpha Team")));
+    QVERIFY(groupHeadByTitle(sidebar, QStringLiteral("Beta Team")));
 
     QSignalSpy teamSpy(&sidebar, &Sidebar::teamProjectClicked);
-    const auto clickGroup = [&sidebar](const QString &title) {
-      for (QLabel *label : sidebar.findChildren<QLabel *>()) {
-        if (label->text() == title) {
-          QTest::mouseClick(label, Qt::LeftButton);
-          return true;
-        }
-      }
-      return false;
-    };
-    QVERIFY(clickGroup(QStringLiteral("Alpha Team")));
+    QVERIFY(clickGroup(sidebar, QStringLiteral("Alpha Team")));
     QCOMPARE(teamSpy.last().at(0).toString(), QStringLiteral("team-a"));
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QVERIFY(clickGroup(QStringLiteral("Beta Team")));
+    QVERIFY(clickGroup(sidebar, QStringLiteral("Beta Team")));
     QCOMPARE(teamSpy.last().at(0).toString(), QStringLiteral("team-b"));
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -365,10 +409,8 @@ private slots:
       QCoreApplication::processEvents();
       QVERIFY(sidebar.isProjectPinned(QStringLiteral("/tmp/p2")));
       const auto groupY = [&sidebar](const QString &title) {
-        for (QLabel *label : sidebar.findChildren<QLabel *>()) {
-          if (label->text() == title) return label->mapTo(&sidebar, QPoint(0, 0)).y();
-        }
-        return INT_MAX;
+        QWidget *head = groupHeadByTitle(sidebar, title);
+        return head ? head->mapTo(&sidebar, QPoint(0, 0)).y() : INT_MAX;
       };
       QVERIFY(groupY(QStringLiteral("p2")) < groupY(QStringLiteral("p1")));
       sidebar.setProjectPinned(QStringLiteral("/tmp/p2"), false);
@@ -382,7 +424,7 @@ private slots:
     settings.sync();
   }
 
-  void dateBucketsPreviewShowMoreRenameAndRowReuse()
+  void flatRowsShowMoreAndRename()
   {
     SidebarSettingsGuard guard;
     Sidebar sidebar;
@@ -421,29 +463,21 @@ private slots:
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-    // Current project + active chat open by default; date sections appear.
+    // ZCode task list: flat rows, no date bucket labels.
     QVERIFY(rowWidgetForId(sidebar, QStringLiteral("d0")));
-    QVERIFY(rowWidgetForId(sidebar, QStringLiteral("d5")) == nullptr ||
-            !rowWidgetForId(sidebar, QStringLiteral("d5"))->isVisibleTo(&sidebar));
-    bool sawToday = false;
-    bool sawYesterday = false;
-    for (QLabel *label : sidebar.findChildren<QLabel *>(QStringLiteral("dateBucketLabel"))) {
-      if (label->text() == QStringLiteral("Today") && label->isVisibleTo(&sidebar)) sawToday = true;
-      if (label->text() == QStringLiteral("Yesterday") && label->isVisibleTo(&sidebar)) sawYesterday = true;
-    }
-    QVERIFY(sawToday);
-    QVERIFY(sawYesterday);
+    QVERIFY(sidebar.findChildren<QLabel *>(QStringLiteral("dateBucketLabel")).isEmpty());
 
-    // Selected row grows to show the dim preview second line; ordinary row stays 29px.
+    // Every row is one 34px line (32px pill + 1px of air); the selected row
+    // no longer grows for a preview second line.
     QWidget *activeRow = rowWidgetForId(sidebar, QStringLiteral("d0"));
     QWidget *otherRow = rowWidgetForId(sidebar, QStringLiteral("d1"));
     QVERIFY(activeRow && otherRow);
-    QCOMPARE(activeRow->height(), 44);
-    QCOMPARE(otherRow->height(), 29);
+    QCOMPARE(activeRow->height(), 34);
+    QCOMPARE(otherRow->height(), 34);
     QVERIFY(activeRow->property("hasPreview").toBool());
     QVERIFY(otherRow->property("hasPreview").toBool() == false);
 
-    // 5 shown, then Show more reveals the remaining chat and Earlier section.
+    // 5 shown, then Show more reveals the sixth chat.
     QPushButton *showMore = sidebar.findChild<QPushButton *>(QStringLiteral("showMoreChats"));
     QVERIFY(showMore);
     QVERIFY(showMore->isVisibleTo(&sidebar));
@@ -452,11 +486,6 @@ private slots:
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(rowWidgetForId(sidebar, QStringLiteral("d5")));
     QVERIFY(rowWidgetForId(sidebar, QStringLiteral("d5"))->isVisibleTo(&sidebar));
-    bool sawEarlier = false;
-    for (QLabel *label : sidebar.findChildren<QLabel *>(QStringLiteral("dateBucketLabel"))) {
-      if (label->text() == QStringLiteral("Earlier") && label->isVisibleTo(&sidebar)) sawEarlier = true;
-    }
-    QVERIFY(sawEarlier);
     QVERIFY(!sidebar.findChild<QPushButton *>(QStringLiteral("showMoreChats")) ||
             !sidebar.findChild<QPushButton *>(QStringLiteral("showMoreChats"))->isVisibleTo(&sidebar));
 
@@ -512,7 +541,7 @@ private slots:
     QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("a")), rowA);
     QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("b")), rowB);
     QCOMPARE(rowA->toolTip(), QStringLiteral("A renamed"));
-    QCOMPARE(rowA->height(), 44);
+    QCOMPARE(rowA->height(), 34);
 
     // Running change rebuilds structure but reuses the same row widget.
     aChanged.running = true;
@@ -671,7 +700,7 @@ private slots:
     }
   }
 
-  void groupHeaderComponentsAndSubagentTreeLines()
+  void groupHeaderComponentsAndSubagentIndent()
   {
     SidebarSettingsGuard guard;
     Sidebar sidebar;
@@ -703,35 +732,53 @@ private slots:
     QVERIFY(head);
     QCOMPARE(head->property("projectPinned").toBool(), true);
     QCOMPARE(head->property("projectStatus").toString(), QStringLiteral("unread"));
+    QCOMPARE(head->property("chatCount").toInt(), 2);
+    QCOMPARE(head->property("projectCollapsed").toBool(), false);
     QWidget *pin = head->findChild<QWidget *>(QStringLiteral("projectPinIcon"));
     QWidget *dot = head->findChild<QWidget *>(QStringLiteral("projectStatusDot"));
-    QWidget *count = head->findChild<QWidget *>(QStringLiteral("projectCount"));
+    QAbstractButton *files = head->findChild<QAbstractButton *>(QStringLiteral("projectFilesButton"));
     QAbstractButton *add = head->findChild<QAbstractButton *>(QStringLiteral("projectAddButton"));
     QAbstractButton *menu = head->findChild<QAbstractButton *>(QStringLiteral("projectMenuButton"));
     QVERIFY(pin && pin->isVisibleTo(&sidebar));
-    QVERIFY(dot && dot->isVisibleTo(&sidebar));
+    // ZCode only marks closed projects: the status dot waits until the row
+    // collapses (open rows carry their own status slots).
+    QVERIFY(dot && !dot->isVisibleTo(&sidebar));
     QCOMPARE(dot->property("status").toString(), QStringLiteral("unread"));
-    QVERIFY(count && count->isVisibleTo(&sidebar));
-    QVERIFY(add && menu);
+    QVERIFY(files && add && menu);
+    QVERIFY(!files->isVisibleTo(&sidebar));
     QVERIFY(!add->isVisibleTo(&sidebar));
     QVERIFY(!menu->isVisibleTo(&sidebar));
     QEnterEvent enter(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5));
     QCoreApplication::sendEvent(head, &enter);
     QCoreApplication::processEvents();
+    QVERIFY(files->isVisibleTo(&sidebar));
     QVERIFY(add->isVisibleTo(&sidebar));
     QVERIFY(menu->isVisibleTo(&sidebar));
     QEvent leave(QEvent::Leave);
     QCoreApplication::sendEvent(head, &leave);
     QCoreApplication::processEvents();
+    QVERIFY(!files->isVisibleTo(&sidebar));
     QVERIFY(!add->isVisibleTo(&sidebar));
     QVERIFY(!menu->isVisibleTo(&sidebar));
 
-    // Tree lines/indent only for real subagent children.
+    // Subagent children indent one step under their parent chat.
     QWidget *rootRow = rowWidgetForId(sidebar, QStringLiteral("root"));
     QWidget *childRow = rowWidgetForId(sidebar, QStringLiteral("child"));
     QVERIFY(rootRow && childRow);
     QCOMPARE(rootRow->property("treeDepth").toInt(), 0);
     QCOMPARE(childRow->property("treeDepth").toInt(), 1);
+
+    // Collapsing the project hides its rows and surfaces the status dot.
+    QTest::mouseClick(head, Qt::LeftButton, Qt::NoModifier, QPoint(60, head->height() / 2));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QWidget *closedHead = groupHeadFor(sidebar, workspace);
+    QVERIFY(closedHead);
+    QCOMPARE(closedHead->property("projectCollapsed").toBool(), true);
+    QWidget *closedDot = closedHead->findChild<QWidget *>(QStringLiteral("projectStatusDot"));
+    QVERIFY(closedDot && closedDot->isVisibleTo(&sidebar));
+    QVERIFY(rowWidgetForId(sidebar, QStringLiteral("root")) == nullptr
+            || !rowWidgetForId(sidebar, QStringLiteral("root"))->isVisibleTo(&sidebar));
   }
 
   void lastProjectScrollsAboveAccountRow()
@@ -800,25 +847,357 @@ private slots:
 
     QSignalSpy spy(&sidebar, &Sidebar::teamProjectClicked);
 
-    const auto clickGroupLabel = [&sidebar](const QString &text) {
-      for (QLabel *label : sidebar.findChildren<QLabel *>()) {
-        if (label->text() == text) {
-          QTest::mouseClick(label, Qt::LeftButton);
-          return true;
-        }
-      }
-      return false;
-    };
-
-    // Team workspace folder (its group title is the workspace name):
+    // Team workspace folder (its project row shows the workspace name):
     // clicking it asks the owner to open the team board.
-    QVERIFY(clickGroupLabel(QStringLiteral("test")));
+    QVERIFY(clickGroup(sidebar, QStringLiteral("test")));
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.first().at(0).toString(), QStringLiteral("/tmp/team-ws"));
 
-    // Ordinary project folders keep toggle-only behavior (no signal).
-    QVERIFY(clickGroupLabel(QStringLiteral("plain-ws")));
+    // Ordinary project rows keep toggle-only behavior (no signal).
+    QVERIFY(clickGroup(sidebar, QStringLiteral("plain-ws")));
     QCOMPARE(spy.count(), 1);
+  }
+
+  void zcodeLayoutMatchesReference()
+  {
+    SidebarSettingsGuard guard;
+    Sidebar sidebar;
+    sidebar.resize(264, 900);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+    sidebar.setWorkspace(QStringLiteral("/tmp/zcode-bproject"));
+    sidebar.setProfile(QStringLiteral("Sanjai"), QStringLiteral("Pro plan"), QString());
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto make = [&](const QString &id, const QString &title, const QString &workspace,
+                          qint64 updated) {
+      TaskSummary t;
+      t.id = id;
+      t.title = title;
+      t.workspace = workspace;
+      t.updatedAt = updated;
+      return t;
+    };
+    TaskSummary running = make(QStringLiteral("run"), QStringLiteral("Long running"),
+                               QStringLiteral("/tmp/zcode-bproject"), now - 60000);
+    running.running = true;
+    TaskSummary approval = make(QStringLiteral("appr"), QStringLiteral("Needs a decision"),
+                                QStringLiteral("/tmp/zcode-bproject"), now - 120000);
+    approval.needsApproval = true;
+    TaskSummary pinnedTask = make(QStringLiteral("pin"), QStringLiteral("Keep on top"),
+                                  QStringLiteral("/tmp/zcode-readme"), now - 300000);
+    pinnedTask.pinned = true;
+    const QVector<TaskSummary> tasks{
+        make(QStringLiteral("active"), QStringLiteral("i want you to upgrade this theme"),
+             QStringLiteral("/tmp/zcode-bproject"), now - 8 * 3600000LL),
+        running,
+        approval,
+        make(QStringLiteral("readme-chat"), QStringLiteral("https://github.com/example/repo"),
+             QStringLiteral("/tmp/zcode-readme"), now - 6 * 86400000LL),
+        pinnedTask,
+        make(QStringLiteral("loose"), QStringLiteral("Reply with exactly one word"), QString(),
+             now - 5 * 86400000LL),
+    };
+    sidebar.setTasks(tasks);
+    sidebar.setActiveTask(QStringLiteral("active"));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    const auto at = [&sidebar](QWidget *w) { return w->mapTo(&sidebar, QPoint(0, 0)); };
+
+    // Primary navigation: three 32px rows inset 8px, 4px apart, New task first
+    // with its shortcut hint on the right.
+    QWidget *navNew = widgetNamed(sidebar, "navNewTask");
+    QWidget *navAutomations = widgetNamed(sidebar, "navAutomations");
+    QWidget *navTeamMode = widgetNamed(sidebar, "navTeamMode");
+    QVERIFY(navNew && navAutomations && navTeamMode);
+    QCOMPARE(navNew->height(), 32);
+    QCOMPARE(at(navNew).x(), 8);
+    QCOMPARE(at(navNew).x() + navNew->width(), 264 - 1 - 8);
+    QCOMPARE(at(navAutomations).y(), at(navNew).y() + 36);
+    QCOMPARE(at(navTeamMode).y(), at(navNew).y() + 72);
+    QSignalSpy newTaskSpy(&sidebar, &Sidebar::newTaskRequested);
+    QSignalSpy teamSpy(&sidebar, &Sidebar::teamRequested);
+    static_cast<QAbstractButton *>(navNew)->click();
+    static_cast<QAbstractButton *>(navTeamMode)->click();
+    QCOMPARE(newTaskSpy.count(), 1);
+    QCOMPARE(teamSpy.count(), 1);
+
+    // "Task list" header: 14px title at x=18 with two 24px buttons on the right.
+    QLabel *listTitle = sidebar.findChild<QLabel *>(QStringLiteral("taskListTitle"));
+    QWidget *searchButton = widgetNamed(sidebar, "taskSearchButton");
+    QWidget *optionsButton = widgetNamed(sidebar, "taskListOptionsButton");
+    QVERIFY(listTitle && searchButton && optionsButton);
+    QCOMPARE(listTitle->text(), QStringLiteral("Task list"));
+    // 12px below the last nav row, the hairline, then pt-3 above the header row.
+    QCOMPARE(at(listTitle).y(), at(navTeamMode).y() + navTeamMode->height() + 12 + 1 + 12);
+    QCOMPARE(at(listTitle).x() + listTitle->contentsMargins().left(), 18);
+    QCOMPARE(searchButton->size(), QSize(24, 24));
+    QCOMPARE(at(optionsButton).x() + optionsButton->width(), 264 - 1 - 8);
+
+    // Sections top to bottom, each a 28px header: Needs you, Running, Pinned,
+    // Projects, Tasks.
+    const QStringList order{QStringLiteral("needsYouHead"), QStringLiteral("runningHead"),
+                            QStringLiteral("pinnedHead"), QStringLiteral("projectsHead"),
+                            QStringLiteral("tasksHead")};
+    int lastBottom = at(searchButton).y() + searchButton->height();
+    for (const QString &name : order) {
+      QWidget *head = widgetNamed(sidebar, name.toLatin1().constData());
+      QVERIFY2(head, qPrintable(name));
+      QVERIFY(head->isVisibleTo(&sidebar));
+      QCOMPARE(head->height(), 28);
+      QVERIFY2(at(head).y() >= lastBottom, qPrintable(QStringLiteral("%1 at %2 overlaps %3")
+                                                        .arg(name).arg(at(head).y()).arg(lastBottom)));
+      lastBottom = at(head).y() + head->height();
+    }
+    QCOMPARE(widgetNamed(sidebar, "projectsHead")->property("sectionTitle").toString(),
+             QStringLiteral("Projects"));
+    QCOMPARE(widgetNamed(sidebar, "tasksHead")->property("sectionTitle").toString(),
+             QStringLiteral("Tasks"));
+    QCOMPARE(widgetNamed(sidebar, "needsYouHead")->property("sectionTitle").toString(),
+             QStringLiteral("Needs you"));
+
+    // Chat rows: one 34px line each (32px pill + 1px of air), five visible.
+    QCOMPARE(visibleChatRows(sidebar), 5);
+    for (QWidget *widget : sidebar.findChildren<QWidget *>()) {
+      if (!widget->property("sessionId").isValid() || !widget->isVisibleTo(&sidebar)) continue;
+      QCOMPARE(widget->height(), 34);
+      // Rows sit inside the 8px inset; the active project's chats are nested.
+      QVERIFY(at(widget).x() >= 8);
+    }
+
+    // Project rows are 32px, full width; the current one is expanded and the
+    // other one collapsed.
+    QWidget *bproject = groupHeadByTitle(sidebar, QStringLiteral("zcode-bproject"));
+    QWidget *readme = groupHeadByTitle(sidebar, QStringLiteral("zcode-readme"));
+    QVERIFY(bproject && readme);
+    QCOMPARE(bproject->height(), 32);
+    QCOMPARE(readme->height(), 32);
+    QCOMPARE(bproject->property("projectCollapsed").toBool(), false);
+    QCOMPARE(readme->property("projectCollapsed").toBool(), true);
+    QVERIFY(at(bproject).y() < at(rowWidgetForId(sidebar, QStringLiteral("active"))).y());
+    QVERIFY(rowWidgetForId(sidebar, QStringLiteral("readme-chat")) == nullptr
+            || !rowWidgetForId(sidebar, QStringLiteral("readme-chat"))->isVisibleTo(&sidebar));
+
+    // Account footer: profile row 16px from the left edge, collapse and
+    // settings buttons flush with the 12px right inset.
+    QWidget *settings = widgetNamed(sidebar, "sidebarSettingsButton");
+    QWidget *collapse = widgetNamed(sidebar, "sidebarCollapseButton");
+    QWidget *profile = sidebar.profileRowWidget();
+    QVERIFY(settings && collapse && profile);
+    QCOMPARE(at(profile).x(), 16);
+    QCOMPARE(at(settings).x() + settings->width(), 264 - 1 - 12);
+    // Centred on the 36px profile row: 16px padding + 4px.
+    QCOMPARE(at(settings).y() + settings->height(), sidebar.height() - 16 - 4);
+    QVERIFY(at(collapse).x() + collapse->width() < at(settings).x());
+    QSignalSpy collapseSpy(&sidebar, &Sidebar::collapseRequested);
+    QSignalSpy settingsSpy(&sidebar, &Sidebar::settingsRequested);
+    static_cast<QAbstractButton *>(collapse)->click();
+    static_cast<QAbstractButton *>(settings)->click();
+    QCOMPARE(collapseSpy.count(), 1);
+    QCOMPARE(settingsSpy.count(), 1);
+  }
+
+  void taskRowLeadingSlotFollowsStatus()
+  {
+    SidebarSettingsGuard guard;
+    Sidebar sidebar;
+    sidebar.resize(300, 600);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+    // Open the project so its idle chat renders as a row too.
+    sidebar.setWorkspace(QStringLiteral("/tmp/leading"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto make = [&](const QString &id) {
+      TaskSummary t;
+      t.id = id;
+      t.title = id;
+      t.workspace = QStringLiteral("/tmp/leading");
+      t.updatedAt = now;
+      return t;
+    };
+    TaskSummary run = make(QStringLiteral("run"));
+    run.running = true;
+    TaskSummary approval = make(QStringLiteral("approval"));
+    approval.needsApproval = true;
+    TaskSummary answer = make(QStringLiteral("answer"));
+    answer.needsAnswer = true;
+    TaskSummary failed = make(QStringLiteral("failed"));
+    failed.failed = true;
+    TaskSummary unread = make(QStringLiteral("unread"));
+    unread.unread = true;
+    sidebar.setTasks({run, approval, answer, failed, unread, make(QStringLiteral("idle"))});
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // ZCode leading slot: spinner while loading, then status dots, empty when idle.
+    QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("run"))->property("leading").toString(),
+             QStringLiteral("loading"));
+    QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("unread"))->property("leading").toString(),
+             QStringLiteral("unread"));
+    QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("approval"))->property("leading").toString(),
+             QStringLiteral("approval"));
+    QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("answer"))->property("leading").toString(),
+             QStringLiteral("answer"));
+    QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("failed"))->property("leading").toString(),
+             QStringLiteral("failed"));
+    QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("idle"))->property("leading").toString(),
+             QStringLiteral("none"));
+  }
+
+  void headerSearchTogglesInlineField()
+  {
+    Sidebar sidebar;
+    sidebar.resize(300, 700);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+    QWidget *row = widgetNamed(sidebar, "taskSearchRow");
+    QLineEdit *search = searchFieldWithPlaceholder(sidebar, QStringLiteral("Search chats"));
+    QAbstractButton *button = qobject_cast<QAbstractButton *>(widgetNamed(sidebar, "taskSearchButton"));
+    QVERIFY(row && search && button);
+
+    // Hidden until the header's search button reveals it.
+    QVERIFY(!row->isVisibleTo(&sidebar));
+    button->click();
+    QCoreApplication::processEvents();
+    QVERIFY(row->isVisibleTo(&sidebar));
+
+    // Escape closes an empty field...
+    QTest::keyClick(search, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    QVERIFY(!row->isVisibleTo(&sidebar));
+
+    // ...and clears a field that holds a query, keeping it open.
+    button->click();
+    search->setText(QStringLiteral("needle"));
+    QTest::keyClick(search, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    QVERIFY(search->text().isEmpty());
+    QVERIFY(row->isVisibleTo(&sidebar));
+  }
+
+  void listOptionsMenuDrivesListActions()
+  {
+    SidebarSettingsGuard guard;
+    Sidebar sidebar;
+    sidebar.resize(320, 900);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+    sidebar.setWorkspace(QStringLiteral("/tmp/zcode-options"));
+    sidebar.setActiveTask(QStringLiteral("c0"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QVector<TaskSummary> tasks;
+    for (int i = 0; i < 7; ++i) {
+      TaskSummary t;
+      t.id = QStringLiteral("c%1").arg(i);
+      t.title = QStringLiteral("Chat %1").arg(i);
+      t.workspace = QStringLiteral("/tmp/zcode-options");
+      t.updatedAt = now - i * 1000;
+      tasks.append(t);
+    }
+    sidebar.setTasks(tasks);
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(visibleChatRows(sidebar), 5);
+
+    // The old Workspaces header now lives in the Task list options menu.
+    QAbstractButton *options =
+        qobject_cast<QAbstractButton *>(widgetNamed(sidebar, "taskListOptionsButton"));
+    QVERIFY(options);
+    options->click();
+    QCoreApplication::processEvents();
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Switch workspace…")));
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Add workspace folder…")));
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Search chats")));
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Search everything")));
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Project files")));
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Show all chats")));
+
+    QSignalSpy switchSpy(&sidebar, &Sidebar::projectSwitchRequested);
+    QSignalSpy settingsSpy(&sidebar, &Sidebar::settingsRequested);
+    QVERIFY(invokeSidebarMenuItem(sidebar, QStringLiteral("Show all chats")));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(visibleChatRows(sidebar), 7);
+    // Running an item closes the menu; reopen it for the next action.
+    const auto reopen = [&] {
+      options->click();
+      QCoreApplication::processEvents();
+    };
+    reopen();
+    QVERIFY(invokeSidebarMenuItem(sidebar, QStringLiteral("Switch workspace…")));
+    reopen();
+    QVERIFY(invokeSidebarMenuItem(sidebar, QStringLiteral("Settings")));
+    QCOMPARE(switchSpy.count(), 1);
+    QCOMPARE(settingsSpy.count(), 1);
+
+    reopen();
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Show fewer chats")));
+    QVERIFY(sidebarMenuHasItem(sidebar, QStringLiteral("Collapse all projects")));
+    QVERIFY(invokeSidebarMenuItem(sidebar, QStringLiteral("Collapse all projects")));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QWidget *head = groupHeadFor(sidebar, QStringLiteral("/tmp/zcode-options"));
+    QVERIFY(head && head->property("projectCollapsed").toBool());
+    QVERIFY(!sidebar.findChild<QWidget *>(QStringLiteral("showMoreChats"))
+            || !sidebar.findChild<QWidget *>(QStringLiteral("showMoreChats"))->isVisibleTo(&sidebar));
+  }
+
+  void projectRowFilesActionOpensFilesView()
+  {
+    SidebarSettingsGuard guard;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Sidebar sidebar;
+    sidebar.resize(320, 700);
+    sidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&sidebar));
+    sidebar.setWorkspace(dir.path());
+    TaskSummary task;
+    task.id = QStringLiteral("files-chat");
+    task.title = QStringLiteral("Chat");
+    task.workspace = dir.path();
+    sidebar.setTasks({task});
+    sidebar.setActiveTask(QStringLiteral("files-chat"));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // Only the current project offers "Project files"; it swaps the task list
+    // for the file tree and a back arrow returns to the list.
+    QWidget *head = groupHeadFor(sidebar, dir.path());
+    QVERIFY(head);
+    QAbstractButton *files = head->findChild<QAbstractButton *>(QStringLiteral("projectFilesButton"));
+    QVERIFY(files);
+    QVERIFY(!files->isVisibleTo(&sidebar));
+    QEnterEvent enter(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5));
+    QCoreApplication::sendEvent(head, &enter);
+    QCoreApplication::processEvents();
+    QVERIFY(files->isVisibleTo(&sidebar));
+    files->click();
+    QCOMPARE(sidebar.view(), QStringLiteral("files"));
+    QVERIFY(widgetNamed(sidebar, "taskListHead")->isHidden());
+    QAbstractButton *back = qobject_cast<QAbstractButton *>(widgetNamed(sidebar, "filesBackButton"));
+    QVERIFY(back);
+    back->click();
+    QCOMPARE(sidebar.view(), QStringLiteral("tasks"));
+    QVERIFY(!widgetNamed(sidebar, "taskListHead")->isHidden());
+  }
+
+  void automationsNavRowTogglesBackToTasks()
+  {
+    Sidebar sidebar;
+    QAbstractButton *nav = qobject_cast<QAbstractButton *>(widgetNamed(sidebar, "navAutomations"));
+    QVERIFY(nav);
+    QSignalSpy requested(&sidebar, &Sidebar::automationsRequested);
+    nav->click();
+    // The owner decides whether to open the Automations view.
+    QCOMPARE(requested.count(), 1);
+    QCOMPARE(sidebar.view(), QStringLiteral("tasks"));
+
+    sidebar.setView(QStringLiteral("automations"));
+    nav->click();
+    // A second click on the open view returns to the task list.
+    QCOMPARE(sidebar.view(), QStringLiteral("tasks"));
+    QCOMPARE(requested.count(), 1);
   }
 };
 
