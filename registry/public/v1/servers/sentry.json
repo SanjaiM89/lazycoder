@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "sentry",
+    "name": "Sentry",
+    "vendor": "Sentry",
+    "category": "Developer tools",
+    "description": "Search, query and debug errors and performance issues in Sentry.",
+    "type": "remote",
+    "url": "https://mcp.sentry.dev/mcp",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "SEN",
+    "keywords": [
+      "errors",
+      "monitoring",
+      "sentry",
+      "traces"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add; sign in with Sentry OAuth in your browser.",
+      "Use a scoped endpoint like /mcp/{org}/{project} if you want tighter access."
+    ],
+    "safety": "Can read issue and event data from your Sentry organization.",
+    "sourceDocs": "https://docs.sentry.io/product/snapshots/agentic-workflow/",
+    "verified": true
+  }
+}

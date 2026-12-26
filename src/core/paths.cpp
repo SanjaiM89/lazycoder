@@ -97,6 +97,7 @@ QString logsDir() { return userDataDir() + QStringLiteral("/logs"); }
 QString projectsFile() { return userDataDir() + QStringLiteral("/projects.json"); }
 QString updateStateFile() { return userDataDir() + QStringLiteral("/update-state.json"); }
 QString updatesDir() { return userDataDir() + QStringLiteral("/updates"); }
+QString registryCacheDir() { return userDataDir() + QStringLiteral("/registry-cache"); }
 QString backgroundsDir() { return userDataDir() + QStringLiteral("/backgrounds"); }
 
 QString skillRuntimeDir() { return userDataDir() + QStringLiteral("/skill-runtime"); }

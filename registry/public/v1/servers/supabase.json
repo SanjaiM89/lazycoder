@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "supabase",
+    "name": "Supabase",
+    "vendor": "Supabase",
+    "category": "Data & analytics",
+    "description": "Manage Supabase databases, authentication and storage.",
+    "type": "remote",
+    "url": "https://mcp.supabase.com/mcp",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "SUP",
+    "keywords": [
+      "postgres",
+      "database",
+      "supabase",
+      "storage"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add and pick the organization/project you want to authorize.",
+      "OAuth is used; no personal access token needed."
+    ],
+    "safety": "Database changes can be destructive; tool calls require approval and respect your project permissions.",
+    "sourceDocs": "https://supabase.com/docs/guides/ai-tools/mcp",
+    "verified": true
+  }
+}

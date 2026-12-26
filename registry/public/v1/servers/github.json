@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "github",
+    "name": "GitHub",
+    "vendor": "GitHub",
+    "category": "Developer tools",
+    "description": "Official GitHub MCP server: repos, code, issues, PRs and actions.",
+    "type": "stdio",
+    "command": "docker",
+    "args": [
+      "run",
+      "-i",
+      "--rm",
+      "-e",
+      "GITHUB_PERSONAL_ACCESS_TOKEN",
+      "ghcr.io/github/github-mcp-server"
+    ],
+    "auth": "api-key",
+    "availability": "ready",
+    "icon": "GH",
+    "keywords": [
+      "github",
+      "issues",
+      "pull requests",
+      "repos"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "docker"
+    ],
+    "fields": [
+      {
+        "key": "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "label": "GitHub personal access token",
+        "placeholder": "ghp_…",
+        "required": true,
+        "into": "env",
+        "secret": true
+      }
+    ],
+    "apiKeyUrl": "https://github.com/settings/tokens",
+    "setup": [
+      "Install and start Docker.",
+      "Create a fine-grained GitHub token with only the scopes you need.",
+      "Run Add and paste the token; it is passed via env.GITHUB_PERSONAL_ACCESS_TOKEN."
+    ],
+    "sourceDocs": "https://github.com/github/github-mcp-server",
+    "verified": true
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "gmail",
+    "name": "Gmail",
+    "vendor": "Google",
+    "category": "Communication",
+    "description": "Draft replies, summarize threads and search your inbox. Claude-hosted OAuth connector template.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "GML",
+    "keywords": [
+      "email",
+      "gmail",
+      "google",
+      "inbox"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted Gmail connector or client ID.",
+      "Paste your own Gmail MCP endpoint or configure your own OAuth client via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

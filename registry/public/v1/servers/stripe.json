@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "stripe",
+    "name": "Stripe",
+    "vendor": "Stripe",
+    "category": "Finance",
+    "description": "Payments processing and financial infrastructure tools.",
+    "type": "remote",
+    "url": "https://mcp.stripe.com",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "STR",
+    "keywords": [
+      "payments",
+      "billing",
+      "stripe",
+      "finance"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add; sign in with Stripe OAuth and choose live or sandbox accounts and permissions.",
+      "OAuth refresh sessions expire after 14 days; reconnect when asked."
+    ],
+    "safety": "Stripe tools can read financial data and modify live accounts. Prefer sandbox; every call requires approval.",
+    "sourceDocs": "https://docs.stripe.com/mcp",
+    "verified": true
+  }
+}

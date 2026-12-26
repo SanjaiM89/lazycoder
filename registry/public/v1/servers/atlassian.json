@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "atlassian",
+    "name": "Atlassian (Jira/Confluence)",
+    "vendor": "Atlassian",
+    "category": "Productivity",
+    "description": "Search, read and update Jira, Confluence and Bitbucket with your Atlassian account.",
+    "type": "remote",
+    "url": "https://mcp.atlassian.com/v2/mcp",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "ATL",
+    "keywords": [
+      "jira",
+      "confluence",
+      "bitbucket",
+      "atlassian",
+      "issues"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add; sign in through Atlassian's OAuth flow in your browser.",
+      "Atlassian serves primary tools plus a discover tool; all actions respect your existing permissions."
+    ],
+    "safety": "Jira and Confluence edits affect shared team workspaces; tool calls require approval.",
+    "sourceDocs": "https://developer.atlassian.com/cloud/rovo-mcp/",
+    "verified": true
+  }
+}

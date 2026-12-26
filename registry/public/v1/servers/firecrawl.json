@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "firecrawl",
+    "name": "Firecrawl",
+    "vendor": "Firecrawl",
+    "category": "Web",
+    "description": "Scrape, crawl and search the web with Firecrawl.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "firecrawl-mcp"
+    ],
+    "auth": "api-key",
+    "availability": "ready",
+    "icon": "FCR",
+    "keywords": [
+      "scrape",
+      "crawl",
+      "search",
+      "firecrawl"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "fields": [
+      {
+        "key": "FIRECRAWL_API_KEY",
+        "label": "Firecrawl API key",
+        "placeholder": "fc-…",
+        "required": true,
+        "into": "env",
+        "secret": true
+      }
+    ],
+    "apiKeyUrl": "https://www.firecrawl.dev/app/api-keys",
+    "setup": [
+      "Create a Firecrawl API key.",
+      "Run Add and paste the key; it is stored in env.FIRECRAWL_API_KEY."
+    ],
+    "sourceDocs": "https://github.com/firecrawl/firecrawl-mcp-server",
+    "verified": true
+  }
+}

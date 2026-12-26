@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "godot",
+    "name": "Godot (Coding-Solo godot-mcp)",
+    "vendor": "Coding-Solo (community)",
+    "category": "3D & game editors",
+    "description": "Community MCP server for Godot (there is no official Godot MCP server). CLI-based.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@coding-solo/godot-mcp"
+    ],
+    "auth": "none",
+    "availability": "documented",
+    "editor": "godot",
+    "icon": "GOD",
+    "keywords": [
+      "godot",
+      "game",
+      "gdscript",
+      "editor",
+      "scene"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node",
+      "godot",
+      "editor-open"
+    ],
+    "fields": [
+      {
+        "key": "GODOT_PATH",
+        "label": "Godot executable path (optional)",
+        "placeholder": "/usr/bin/godot",
+        "required": false,
+        "into": "env"
+      }
+    ],
+    "setup": [
+      "Install Node.js 18+ and Godot 4.x; open your project in Godot.",
+      "Run Add (optionally set GODOT_PATH if Godot is not on PATH).",
+      "Test connection starts the server, lists tools, and checks the Godot project can be reached."
+    ],
+    "links": [
+      {
+        "label": "Coding-Solo/godot-mcp",
+        "url": "https://github.com/Coding-Solo/godot-mcp"
+      },
+      {
+        "label": "Godot AI alternative (Godot 4.7+)",
+        "url": "https://github.com/hi-godot/godot-ai"
+      }
+    ],
+    "alternatives": [
+      {
+        "name": "hi-godot/godot-ai (community)",
+        "url": "https://github.com/hi-godot/godot-ai",
+        "notes": "Requires Godot 4.7+ and uv; install the add-on from Godot's Asset Store, run `godot-ai attach` as a stdio server. HTTP port 8642 / WS 9500; telemetry is opt-out."
+      }
+    ],
+    "safety": "The community server can edit project files and run Godot commands. Back up your project and approve each call; it is community-maintained, not an official Godot server.",
+    "testConnection": "With Godot open, run Test connection: it launches the server, initializes, lists tools, and reports the tool count.",
+    "sourceDocs": "https://github.com/Coding-Solo/godot-mcp",
+    "verified": true
+  }
+}

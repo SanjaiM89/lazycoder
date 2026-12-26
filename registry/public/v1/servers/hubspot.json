@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "hubspot",
+    "name": "HubSpot",
+    "vendor": "HubSpot",
+    "category": "Sales & marketing",
+    "description": "CRM context for every answer, insight and action. Claude-hosted OAuth connector template.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "HUB",
+    "keywords": [
+      "crm",
+      "sales",
+      "marketing",
+      "hubspot"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted HubSpot connector or client ID.",
+      "Paste your own HubSpot MCP endpoint or configure your own OAuth client via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

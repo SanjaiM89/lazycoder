@@ -1,0 +1,588 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "blender",
+      "name": "Blender (Blender Lab MCP)",
+      "vendor": "Blender Foundation",
+      "category": "3D & game editors",
+      "description": "Official Blender Lab MCP server and add-on for a running Blender 5.1+ session.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "documented",
+      "icon": "BLN",
+      "keywords": [
+        "3d",
+        "blender",
+        "modeling",
+        "animation",
+        "scene"
+      ]
+    },
+    {
+      "id": "godot",
+      "name": "Godot (Coding-Solo godot-mcp)",
+      "vendor": "Coding-Solo (community)",
+      "category": "3D & game editors",
+      "description": "Community MCP server for Godot (there is no official Godot MCP server). CLI-based.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "documented",
+      "icon": "GOD",
+      "keywords": [
+        "godot",
+        "game",
+        "gdscript",
+        "editor",
+        "scene"
+      ]
+    },
+    {
+      "id": "roblox-studio",
+      "name": "Roblox Studio",
+      "vendor": "Roblox",
+      "category": "3D & game editors",
+      "description": "Official built-in Studio MCP server that connects to your open Roblox Studio session over stdio.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "documented",
+      "icon": "RBX",
+      "keywords": [
+        "roblox",
+        "studio",
+        "luau",
+        "game",
+        "place"
+      ]
+    },
+    {
+      "id": "unity",
+      "name": "Unity (Unity CLI MCP)",
+      "vendor": "Unity",
+      "category": "3D & game editors",
+      "description": "Official unity mcp server from Unity CLI (replaces the deprecated in-editor AI Assistant MCP server).",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "documented",
+      "icon": "UNI",
+      "keywords": [
+        "unity",
+        "game",
+        "editor",
+        "csharp",
+        "scene"
+      ]
+    },
+    {
+      "id": "unreal",
+      "name": "Unreal Editor (Unreal MCP)",
+      "vendor": "Epic Games",
+      "category": "3D & game editors",
+      "description": "Epic's experimental built-in Unreal MCP plugin in Unreal Editor 5.8+ over localhost HTTP.",
+      "auth": "none",
+      "type": "remote",
+      "availability": "documented",
+      "icon": "UNR",
+      "keywords": [
+        "unreal",
+        "ue5",
+        "blueprints",
+        "game",
+        "editor"
+      ]
+    },
+    {
+      "id": "higgsfield",
+      "name": "Higgsfield",
+      "vendor": "Higgsfield",
+      "category": "AI & media",
+      "description": "Generate images and videos with Higgsfield models from your agent. Hosted remote MCP server with OAuth.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "HF",
+      "keywords": [
+        "image",
+        "video",
+        "generation",
+        "higgsfield",
+        "media"
+      ]
+    },
+    {
+      "id": "gmail",
+      "name": "Gmail",
+      "vendor": "Google",
+      "category": "Communication",
+      "description": "Draft replies, summarize threads and search your inbox. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "GML",
+      "keywords": [
+        "email",
+        "gmail",
+        "google",
+        "inbox"
+      ]
+    },
+    {
+      "id": "slack",
+      "name": "Slack",
+      "vendor": "Slack",
+      "category": "Communication",
+      "description": "Send messages, create canvases and fetch Slack data. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "SLK",
+      "keywords": [
+        "chat",
+        "messages",
+        "slack",
+        "workspace"
+      ]
+    },
+    {
+      "id": "dbhub",
+      "name": "DBHub",
+      "vendor": "Bytebase",
+      "category": "Data & analytics",
+      "description": "One MCP server for Postgres, MySQL and SQLite databases.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "DB",
+      "keywords": [
+        "database",
+        "postgres",
+        "mysql",
+        "sqlite",
+        "sql"
+      ]
+    },
+    {
+      "id": "memory-ref",
+      "name": "Memory (knowledge graph)",
+      "vendor": "Model Context Protocol",
+      "category": "Data & analytics",
+      "description": "Persistent knowledge-graph memory across sessions. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "MEM",
+      "keywords": [
+        "memory",
+        "knowledge graph",
+        "remember"
+      ]
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "vendor": "Supabase",
+      "category": "Data & analytics",
+      "description": "Manage Supabase databases, authentication and storage.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "SUP",
+      "keywords": [
+        "postgres",
+        "database",
+        "supabase",
+        "storage"
+      ]
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "vendor": "Figma",
+      "category": "Design",
+      "description": "Generate diagrams and better code from your Figma context. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "FIG",
+      "keywords": [
+        "design",
+        "figma",
+        "ui",
+        "prototype"
+      ]
+    },
+    {
+      "id": "everything",
+      "name": "Everything",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Reference/test server exercising every MCP feature. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "ALL",
+      "keywords": [
+        "test",
+        "reference",
+        "everything",
+        "samples"
+      ]
+    },
+    {
+      "id": "filesystem",
+      "name": "Filesystem",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Secure file operations inside directories you allow. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "FS",
+      "keywords": [
+        "files",
+        "read",
+        "write",
+        "directory"
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Read, search and manipulate local Git repositories. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "GIT",
+      "keywords": [
+        "git",
+        "repository",
+        "commit",
+        "branch"
+      ]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "vendor": "GitHub",
+      "category": "Developer tools",
+      "description": "Official GitHub MCP server: repos, code, issues, PRs and actions.",
+      "auth": "api-key",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "GH",
+      "keywords": [
+        "github",
+        "issues",
+        "pull requests",
+        "repos"
+      ]
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "vendor": "Linear",
+      "category": "Developer tools",
+      "description": "Manage issues, projects and team workflows in Linear.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "LIN",
+      "keywords": [
+        "issues",
+        "projects",
+        "linear",
+        "tracker"
+      ]
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright",
+      "vendor": "Microsoft",
+      "category": "Developer tools",
+      "description": "Drive a real browser through the accessibility tree. Official Playwright MCP.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "PW",
+      "keywords": [
+        "browser",
+        "automation",
+        "playwright",
+        "web"
+      ]
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "vendor": "Sentry",
+      "category": "Developer tools",
+      "description": "Search, query and debug errors and performance issues in Sentry.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "SEN",
+      "keywords": [
+        "errors",
+        "monitoring",
+        "sentry",
+        "traces"
+      ]
+    },
+    {
+      "id": "seqthink",
+      "name": "Sequential Thinking",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Dynamic, reflective step-by-step problem solving. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "THK",
+      "keywords": [
+        "thinking",
+        "reasoning",
+        "planning"
+      ]
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "vendor": "Stripe",
+      "category": "Finance",
+      "description": "Payments processing and financial infrastructure tools.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "STR",
+      "keywords": [
+        "payments",
+        "billing",
+        "stripe",
+        "finance"
+      ]
+    },
+    {
+      "id": "asana",
+      "name": "Asana",
+      "vendor": "Asana",
+      "category": "Productivity",
+      "description": "Connect to Asana to coordinate tasks, projects and goals. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "ASA",
+      "keywords": [
+        "tasks",
+        "projects",
+        "asana",
+        "planning"
+      ]
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian (Jira/Confluence)",
+      "vendor": "Atlassian",
+      "category": "Productivity",
+      "description": "Search, read and update Jira, Confluence and Bitbucket with your Atlassian account.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "ATL",
+      "keywords": [
+        "jira",
+        "confluence",
+        "bitbucket",
+        "atlassian",
+        "issues"
+      ]
+    },
+    {
+      "id": "gcalendar",
+      "name": "Google Calendar",
+      "vendor": "Google",
+      "category": "Productivity",
+      "description": "Manage your schedule and coordinate meetings. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "CAL",
+      "keywords": [
+        "calendar",
+        "schedule",
+        "google",
+        "meetings"
+      ]
+    },
+    {
+      "id": "gdrive",
+      "name": "Google Drive",
+      "vendor": "Google",
+      "category": "Productivity",
+      "description": "Search, read and upload files. Claude-hosted OAuth connector template; LazyCode cannot reuse Claude's OAuth client.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "DRV",
+      "keywords": [
+        "drive",
+        "files",
+        "google",
+        "documents"
+      ]
+    },
+    {
+      "id": "microsoft365",
+      "name": "Microsoft 365",
+      "vendor": "Microsoft",
+      "category": "Productivity",
+      "description": "SharePoint, OneDrive, Outlook and Teams. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "M365",
+      "keywords": [
+        "outlook",
+        "teams",
+        "sharepoint",
+        "onedrive"
+      ]
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "vendor": "Notion",
+      "category": "Productivity",
+      "description": "Search, update and power workflows across your Notion workspace.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "NOT",
+      "keywords": [
+        "notes",
+        "workspace",
+        "notion",
+        "docs"
+      ]
+    },
+    {
+      "id": "time",
+      "name": "Time",
+      "vendor": "Model Context Protocol",
+      "category": "Productivity",
+      "description": "Time and timezone conversion. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "TIME",
+      "keywords": [
+        "time",
+        "timezone",
+        "clock"
+      ]
+    },
+    {
+      "id": "zapier",
+      "name": "Zapier",
+      "vendor": "Zapier",
+      "category": "Productivity",
+      "description": "Automate workflows across 10k+ apps: run actions and build zaps from chat.",
+      "auth": "oauth",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "ZAP",
+      "keywords": [
+        "automation",
+        "zapier",
+        "workflows",
+        "apps"
+      ]
+    },
+    {
+      "id": "hubspot",
+      "name": "HubSpot",
+      "vendor": "HubSpot",
+      "category": "Sales & marketing",
+      "description": "CRM context for every answer, insight and action. Claude-hosted OAuth connector template.",
+      "auth": "hosted-template",
+      "type": "template",
+      "availability": "needs-setup",
+      "icon": "HUB",
+      "keywords": [
+        "crm",
+        "sales",
+        "marketing",
+        "hubspot"
+      ]
+    },
+    {
+      "id": "brave",
+      "name": "Brave Search",
+      "vendor": "Brave",
+      "category": "Web",
+      "description": "Web, news, image and local search through the Brave index.",
+      "auth": "api-key",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "BRV",
+      "keywords": [
+        "search",
+        "web",
+        "news",
+        "brave"
+      ]
+    },
+    {
+      "id": "exa",
+      "name": "Exa Search",
+      "vendor": "Exa",
+      "category": "Web",
+      "description": "Web search and crawling through Exa’s index.",
+      "auth": "none",
+      "type": "remote",
+      "availability": "ready",
+      "icon": "EXA",
+      "keywords": [
+        "search",
+        "web",
+        "exa",
+        "research"
+      ]
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "vendor": "Model Context Protocol",
+      "category": "Web",
+      "description": "Fetch a URL and convert it to markdown for the model. Official reference server.",
+      "auth": "none",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "WEB",
+      "keywords": [
+        "web",
+        "fetch",
+        "markdown",
+        "http"
+      ]
+    },
+    {
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "vendor": "Firecrawl",
+      "category": "Web",
+      "description": "Scrape, crawl and search the web with Firecrawl.",
+      "auth": "api-key",
+      "type": "stdio",
+      "availability": "ready",
+      "icon": "FCR",
+      "keywords": [
+        "scrape",
+        "crawl",
+        "search",
+        "firecrawl"
+      ]
+    }
+  ]
+}

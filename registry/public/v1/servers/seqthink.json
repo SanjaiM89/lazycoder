@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "seqthink",
+    "name": "Sequential Thinking",
+    "vendor": "Model Context Protocol",
+    "category": "Developer tools",
+    "description": "Dynamic, reflective step-by-step problem solving. Official reference server.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-sequential-thinking"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "THK",
+    "keywords": [
+      "thinking",
+      "reasoning",
+      "planning"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "setup": [
+      "Run Add. Node.js and network access are needed on first launch."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+    "verified": true
+  }
+}

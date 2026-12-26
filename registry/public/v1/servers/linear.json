@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "linear",
+    "name": "Linear",
+    "vendor": "Linear",
+    "category": "Developer tools",
+    "description": "Manage issues, projects and team workflows in Linear.",
+    "type": "remote",
+    "url": "https://mcp.linear.app/mcp",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "LIN",
+    "keywords": [
+      "issues",
+      "projects",
+      "linear",
+      "tracker"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add and sign in with Linear OAuth.",
+      "Choose read-only on the consent screen, or use /mcp/readonly for a read-only endpoint."
+    ],
+    "safety": "Write access is enabled by default; tool calls require approval.",
+    "sourceDocs": "https://linear.app/docs/mcp",
+    "verified": true
+  }
+}

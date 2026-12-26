@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "notion",
+    "name": "Notion",
+    "vendor": "Notion",
+    "category": "Productivity",
+    "description": "Search, update and power workflows across your Notion workspace.",
+    "type": "remote",
+    "url": "https://mcp.notion.com/mcp",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "NOT",
+    "keywords": [
+      "notes",
+      "workspace",
+      "notion",
+      "docs"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add and sign in to the Notion workspace you want to expose.",
+      "Use the Streamable HTTP endpoint; the legacy /sse endpoint is being retired."
+    ],
+    "safety": "Can read and update pages you can access. Workspace guests cannot connect.",
+    "sourceDocs": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+    "verified": true
+  }
+}

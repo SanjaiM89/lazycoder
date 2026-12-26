@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "brave",
+    "name": "Brave Search",
+    "vendor": "Brave",
+    "category": "Web",
+    "description": "Web, news, image and local search through the Brave index.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@brave/brave-search-mcp-server"
+    ],
+    "auth": "api-key",
+    "availability": "ready",
+    "icon": "BRV",
+    "keywords": [
+      "search",
+      "web",
+      "news",
+      "brave"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "fields": [
+      {
+        "key": "BRAVE_API_KEY",
+        "label": "Brave API key",
+        "placeholder": "BSA…",
+        "required": true,
+        "into": "env",
+        "secret": true
+      }
+    ],
+    "apiKeyUrl": "https://api-dashboard.search.brave.com/app/keys",
+    "setup": [
+      "Create a Brave Search API key in the Brave dashboard.",
+      "Run Add and paste the key; it is stored in env.BRAVE_API_KEY."
+    ],
+    "sourceDocs": "https://github.com/brave/brave-search-mcp-server",
+    "verified": true
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "fetch",
+    "name": "Fetch",
+    "vendor": "Model Context Protocol",
+    "category": "Web",
+    "description": "Fetch a URL and convert it to markdown for the model. Official reference server.",
+    "type": "stdio",
+    "command": "uvx",
+    "args": [
+      "mcp-server-fetch"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "WEB",
+    "keywords": [
+      "web",
+      "fetch",
+      "markdown",
+      "http"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "uv"
+    ],
+    "setup": [
+      "Install uv, then Run Add. First launch downloads mcp-server-fetch."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+    "verified": true
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "filesystem",
+    "name": "Filesystem",
+    "vendor": "Model Context Protocol",
+    "category": "Developer tools",
+    "description": "Secure file operations inside directories you allow. Official reference server.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-filesystem",
+      "{DIR}"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "FS",
+    "keywords": [
+      "files",
+      "read",
+      "write",
+      "directory"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "fields": [
+      {
+        "key": "DIR",
+        "label": "Allowed directory (absolute path)",
+        "placeholder": "/home/you/projects",
+        "required": true,
+        "into": "args"
+      }
+    ],
+    "setup": [
+      "Run Add; choose an absolute directory the agent may access.",
+      "Optionally edit the JSON later to narrow the path further."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+    "verified": true
+  }
+}

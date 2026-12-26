@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "git",
+    "name": "Git",
+    "vendor": "Model Context Protocol",
+    "category": "Developer tools",
+    "description": "Read, search and manipulate local Git repositories. Official reference server.",
+    "type": "stdio",
+    "command": "uvx",
+    "args": [
+      "mcp-server-git",
+      "--repository",
+      "{DIR}"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "GIT",
+    "keywords": [
+      "git",
+      "repository",
+      "commit",
+      "branch"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "uv"
+    ],
+    "fields": [
+      {
+        "key": "DIR",
+        "label": "Repository path",
+        "placeholder": "/home/you/project",
+        "required": true,
+        "into": "args"
+      }
+    ],
+    "setup": [
+      "Install uv and git.",
+      "Run Add and enter the repository path."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+    "verified": true
+  }
+}

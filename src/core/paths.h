@@ -18,6 +18,7 @@ QString logsDir();
 QString projectsFile();
 QString updateStateFile();
 QString updatesDir();
+QString registryCacheDir();
 QString backgroundsDir();
 // App-owned runtime used by Agent Skills (Python venv + shared npm modules).
 QString skillRuntimeDir();

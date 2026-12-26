@@ -1,0 +1,1325 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    "3D & game editors",
+    "AI & media",
+    "Communication",
+    "Data & analytics",
+    "Design",
+    "Developer tools",
+    "Finance",
+    "Productivity",
+    "Sales & marketing",
+    "Web"
+  ],
+  "entries": [
+    {
+      "id": "blender",
+      "name": "Blender (Blender Lab MCP)",
+      "vendor": "Blender Foundation",
+      "category": "3D & game editors",
+      "description": "Official Blender Lab MCP server and add-on for a running Blender 5.1+ session.",
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "--directory",
+        "{BLENDER_MCP_DIR}",
+        "run",
+        "blender-mcp"
+      ],
+      "auth": "none",
+      "availability": "documented",
+      "editor": "blender",
+      "icon": "BLN",
+      "keywords": [
+        "3d",
+        "blender",
+        "modeling",
+        "animation",
+        "scene"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "uv",
+        "blender",
+        "editor-open"
+      ],
+      "fields": [
+        {
+          "key": "BLENDER_MCP_DIR",
+          "label": "Path to the downloaded blender_mcp repository",
+          "placeholder": "/home/you/blender_mcp",
+          "required": true,
+          "into": "args"
+        }
+      ],
+      "setup": [
+        "Install Blender 5.1 or newer and open your project.",
+        "Download the add-on from https://www.blender.org/lab/mcp-server/ or the Blender Lab repository and install it in Blender.",
+        "Clone/download the separate Blender MCP server repository and note its path.",
+        "Run Add, enter the server path, and keep Blender open; Test connection verifies Blender is running and reachable."
+      ],
+      "links": [
+        {
+          "label": "Blender Lab MCP Server",
+          "url": "https://www.blender.org/lab/mcp-server/"
+        },
+        {
+          "label": "Source code",
+          "url": "https://projects.blender.org/lab/blender_mcp"
+        }
+      ],
+      "alternatives": [
+        {
+          "name": "MCP for Blender (community, formerly blender-mcp)",
+          "url": "https://github.com/ahujasid/mcp-for-blender",
+          "notes": "Community alternative; not the official Blender Lab server. Install with `uvx mcp-for-blender`; opt-in safe mode via BLENDER_MCP_SAFE_MODE=1."
+        }
+      ],
+      "safety": "The Blender MCP server executes LLM-generated Python code in Blender without guards and can delete data or run code. Use a backup/VM or non-sensitive machine; LazyCode asks before every code-executing tool call.",
+      "testConnection": "With Blender open and the add-on enabled, connect and list tools; run a read-only scene info tool, never an arbitrary script.",
+      "sourceDocs": "https://www.blender.org/lab/mcp-server/",
+      "verified": true
+    },
+    {
+      "id": "godot",
+      "name": "Godot (Coding-Solo godot-mcp)",
+      "vendor": "Coding-Solo (community)",
+      "category": "3D & game editors",
+      "description": "Community MCP server for Godot (there is no official Godot MCP server). CLI-based.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@coding-solo/godot-mcp"
+      ],
+      "auth": "none",
+      "availability": "documented",
+      "editor": "godot",
+      "icon": "GOD",
+      "keywords": [
+        "godot",
+        "game",
+        "gdscript",
+        "editor",
+        "scene"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node",
+        "godot",
+        "editor-open"
+      ],
+      "fields": [
+        {
+          "key": "GODOT_PATH",
+          "label": "Godot executable path (optional)",
+          "placeholder": "/usr/bin/godot",
+          "required": false,
+          "into": "env"
+        }
+      ],
+      "setup": [
+        "Install Node.js 18+ and Godot 4.x; open your project in Godot.",
+        "Run Add (optionally set GODOT_PATH if Godot is not on PATH).",
+        "Test connection starts the server, lists tools, and checks the Godot project can be reached."
+      ],
+      "links": [
+        {
+          "label": "Coding-Solo/godot-mcp",
+          "url": "https://github.com/Coding-Solo/godot-mcp"
+        },
+        {
+          "label": "Godot AI alternative (Godot 4.7+)",
+          "url": "https://github.com/hi-godot/godot-ai"
+        }
+      ],
+      "alternatives": [
+        {
+          "name": "hi-godot/godot-ai (community)",
+          "url": "https://github.com/hi-godot/godot-ai",
+          "notes": "Requires Godot 4.7+ and uv; install the add-on from Godot's Asset Store, run `godot-ai attach` as a stdio server. HTTP port 8642 / WS 9500; telemetry is opt-out."
+        }
+      ],
+      "safety": "The community server can edit project files and run Godot commands. Back up your project and approve each call; it is community-maintained, not an official Godot server.",
+      "testConnection": "With Godot open, run Test connection: it launches the server, initializes, lists tools, and reports the tool count.",
+      "sourceDocs": "https://github.com/Coding-Solo/godot-mcp",
+      "verified": true
+    },
+    {
+      "id": "roblox-studio",
+      "name": "Roblox Studio",
+      "vendor": "Roblox",
+      "category": "3D & game editors",
+      "description": "Official built-in Studio MCP server that connects to your open Roblox Studio session over stdio.",
+      "type": "stdio",
+      "command": "cmd.exe",
+      "args": [
+        "/c",
+        "%LOCALAPPDATA%\\Roblox\\mcp.bat"
+      ],
+      "commandByPlatform": {
+        "windows": {
+          "command": "cmd.exe",
+          "args": [
+            "/c",
+            "%LOCALAPPDATA%\\Roblox\\mcp.bat"
+          ]
+        },
+        "macos": {
+          "command": "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP",
+          "args": []
+        }
+      },
+      "auth": "none",
+      "availability": "documented",
+      "editor": "roblox",
+      "icon": "RBX",
+      "keywords": [
+        "roblox",
+        "studio",
+        "luau",
+        "game",
+        "place"
+      ],
+      "platforms": [
+        "windows",
+        "macos"
+      ],
+      "prerequisites": [
+        "roblox",
+        "editor-open"
+      ],
+      "setup": [
+        "Update Roblox Studio to the latest version, open Studio, then open Assistant → … → Manage MCP Servers.",
+        "Turn on Enable Studio as MCP server.",
+        "Run Add (Windows uses %LOCALAPPDATA%\\Roblox\\mcp.bat via cmd.exe; macOS uses /Applications/RobloxStudio.app/Contents/MacOS/StudioMCP).",
+        "Verify the green indicator under Enable Studio as MCP server shows the client connected, and Test connection lists tools."
+      ],
+      "links": [
+        {
+          "label": "Connect to the Roblox Studio MCP server",
+          "url": "https://create.roblox.com/docs/studio/mcp"
+        }
+      ],
+      "safety": "The Studio MCP server can read and modify any place you can open in Studio, run Luau code and test games. Connect only trusted clients and approve each call.",
+      "testConnection": "With Studio open and Enable Studio as MCP server on, run Test connection, list tools, and check for list_roblox_studios and the green connected indicator.",
+      "sourceDocs": "https://create.roblox.com/docs/studio/mcp",
+      "verified": true
+    },
+    {
+      "id": "unity",
+      "name": "Unity (Unity CLI MCP)",
+      "vendor": "Unity",
+      "category": "3D & game editors",
+      "description": "Official unity mcp server from Unity CLI (replaces the deprecated in-editor AI Assistant MCP server).",
+      "type": "stdio",
+      "command": "unity",
+      "args": [
+        "mcp"
+      ],
+      "auth": "none",
+      "availability": "documented",
+      "editor": "unity",
+      "icon": "UNI",
+      "keywords": [
+        "unity",
+        "game",
+        "editor",
+        "csharp",
+        "scene"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "unity-cli",
+        "unity",
+        "editor-open"
+      ],
+      "setup": [
+        "Install Unity 6.0 LTS or newer (Unity CLI MCP uses the Unity Pipeline package).",
+        "Install the Unity CLI, run `unity pipeline install`, then connect with `unity mcp`.",
+        "Open your Unity project and keep the Editor running.",
+        "Run Add; Test connection starts `unity mcp`, lists tools, and confirms the editor is reachable."
+      ],
+      "links": [
+        {
+          "label": "Unity CLI as the replacement for the in-Editor MCP server",
+          "url": "https://docs.unity.com/en-us/unity-cli/replace-mcp-server-unity-cli"
+        }
+      ],
+      "alternatives": [
+        {
+          "name": "CoplayDev/unity-mcp (community)",
+          "url": "https://github.com/CoplayDev/unity-mcp",
+          "notes": "Community Unity MCP bridge for Unity 2021.3+; not the official Unity CLI server."
+        }
+      ],
+      "safety": "Unity tools can run editor commands, compile code and modify project assets. Every tool call requires approval; do not connect to shared production projects casually.",
+      "testConnection": "With Unity open, run Test connection: it launches `unity mcp`, initializes, lists tools, and reports the tool count.",
+      "sourceDocs": "https://docs.unity.com/en-us/unity-cli/replace-mcp-server-unity-cli",
+      "verified": true
+    },
+    {
+      "id": "unreal",
+      "name": "Unreal Editor (Unreal MCP)",
+      "vendor": "Epic Games",
+      "category": "3D & game editors",
+      "description": "Epic's experimental built-in Unreal MCP plugin in Unreal Editor 5.8+ over localhost HTTP.",
+      "type": "remote",
+      "url": "http://127.0.0.1:8000/mcp",
+      "auth": "none",
+      "availability": "documented",
+      "editor": "unreal",
+      "icon": "UNR",
+      "keywords": [
+        "unreal",
+        "ue5",
+        "blueprints",
+        "game",
+        "editor"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "unreal",
+        "editor-open"
+      ],
+      "setup": [
+        "Install Unreal Engine 5.8 or newer and open your project.",
+        "Enable the Unreal MCP plugin and All Toolsets, then turn on Auto Start Server.",
+        "The default local endpoint is http://127.0.0.1:8000/mcp (no auth; localhost allow-list).",
+        "Run Add and keep the editor open. Only one MCP call is handled at a time."
+      ],
+      "links": [
+        {
+          "label": "Unreal MCP documentation",
+          "url": "https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor"
+        }
+      ],
+      "alternatives": [
+        {
+          "name": "ChiR24/Unreal_mcp (community)",
+          "url": "https://github.com/ChiR24/Unreal_mcp",
+          "notes": "Community Unreal MCP server; not Epic's built-in plugin."
+        }
+      ],
+      "safety": "The Unreal MCP plugin is experimental and can spawn/edit actors, build Blueprints and run automation; changes can break a project. Keep backups and approve each call.",
+      "testConnection": "With the Unreal MCP plugin and Auto Start Server enabled, run Test connection against http://127.0.0.1:8000/mcp and list tools.",
+      "sourceDocs": "https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor",
+      "verified": true
+    },
+    {
+      "id": "higgsfield",
+      "name": "Higgsfield",
+      "vendor": "Higgsfield",
+      "category": "AI & media",
+      "description": "Generate images and videos with Higgsfield models from your agent. Hosted remote MCP server with OAuth.",
+      "type": "remote",
+      "url": "https://mcp.higgsfield.ai/mcp",
+      "auth": "oauth",
+      "availability": "ready",
+      "editor": "higgsfield",
+      "icon": "HF",
+      "keywords": [
+        "image",
+        "video",
+        "generation",
+        "higgsfield",
+        "media"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Have an active Higgsfield subscription and sign in to a Higgsfield account in your browser.",
+        "Run Add; LazyCode opens the Higgsfield OAuth sign-in.",
+        "Confirm the server lists tools, then verify the connection by checking your credit balance or recent generations (no automatic paid generation is started)."
+      ],
+      "links": [
+        {
+          "label": "Higgsfield help: connect to an AI agent",
+          "url": "https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent"
+        }
+      ],
+      "safety": "Higgsfield generations consume credits and may take time. LazyCode always asks before a tool call that spends credits; no test generation is run automatically.",
+      "testConnection": "Sign in, list tools, then ask for the credit balance or recent generations without triggering a new generation.",
+      "sourceDocs": "https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent",
+      "verified": true
+    },
+    {
+      "id": "gmail",
+      "name": "Gmail",
+      "vendor": "Google",
+      "category": "Communication",
+      "description": "Draft replies, summarize threads and search your inbox. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "GML",
+      "keywords": [
+        "email",
+        "gmail",
+        "google",
+        "inbox"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Gmail connector or client ID.",
+        "Paste your own Gmail MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "slack",
+      "name": "Slack",
+      "vendor": "Slack",
+      "category": "Communication",
+      "description": "Send messages, create canvases and fetch Slack data. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "SLK",
+      "keywords": [
+        "chat",
+        "messages",
+        "slack",
+        "workspace"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Slack connector or client ID.",
+        "Use your own Slack MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "dbhub",
+      "name": "DBHub",
+      "vendor": "Bytebase",
+      "category": "Data & analytics",
+      "description": "One MCP server for Postgres, MySQL and SQLite databases.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@bytebase/dbhub",
+        "--dsn",
+        "{DSN}"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "DB",
+      "keywords": [
+        "database",
+        "postgres",
+        "mysql",
+        "sqlite",
+        "sql"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "fields": [
+        {
+          "key": "DSN",
+          "label": "Connection string",
+          "placeholder": "postgresql://user:pass@host:5432/db",
+          "required": true,
+          "into": "args",
+          "secret": true
+        }
+      ],
+      "setup": [
+        "Run Add and enter the database connection string.",
+        "Prefer a read-only database role when exploring data."
+      ],
+      "sourceDocs": "https://github.com/bytebase/dbhub",
+      "verified": true
+    },
+    {
+      "id": "memory-ref",
+      "name": "Memory (knowledge graph)",
+      "vendor": "Model Context Protocol",
+      "category": "Data & analytics",
+      "description": "Persistent knowledge-graph memory across sessions. Official reference server.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "MEM",
+      "keywords": [
+        "memory",
+        "knowledge graph",
+        "remember"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "setup": [
+        "Run Add. The server stores its graph in a local memory.json file."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+      "verified": true
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "vendor": "Supabase",
+      "category": "Data & analytics",
+      "description": "Manage Supabase databases, authentication and storage.",
+      "type": "remote",
+      "url": "https://mcp.supabase.com/mcp",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "SUP",
+      "keywords": [
+        "postgres",
+        "database",
+        "supabase",
+        "storage"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add and pick the organization/project you want to authorize.",
+        "OAuth is used; no personal access token needed."
+      ],
+      "safety": "Database changes can be destructive; tool calls require approval and respect your project permissions.",
+      "sourceDocs": "https://supabase.com/docs/guides/ai-tools/mcp",
+      "verified": true
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "vendor": "Figma",
+      "category": "Design",
+      "description": "Generate diagrams and better code from your Figma context. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "FIG",
+      "keywords": [
+        "design",
+        "figma",
+        "ui",
+        "prototype"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Figma connector or client ID.",
+        "Paste your own Figma MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "everything",
+      "name": "Everything",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Reference/test server exercising every MCP feature. Official reference server.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-everything"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "ALL",
+      "keywords": [
+        "test",
+        "reference",
+        "everything",
+        "samples"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "setup": [
+        "Run Add. Useful for testing tool search, resources and prompts."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
+      "verified": true
+    },
+    {
+      "id": "filesystem",
+      "name": "Filesystem",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Secure file operations inside directories you allow. Official reference server.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "{DIR}"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "FS",
+      "keywords": [
+        "files",
+        "read",
+        "write",
+        "directory"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "fields": [
+        {
+          "key": "DIR",
+          "label": "Allowed directory (absolute path)",
+          "placeholder": "/home/you/projects",
+          "required": true,
+          "into": "args"
+        }
+      ],
+      "setup": [
+        "Run Add; choose an absolute directory the agent may access.",
+        "Optionally edit the JSON later to narrow the path further."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "verified": true
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Read, search and manipulate local Git repositories. Official reference server.",
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-git",
+        "--repository",
+        "{DIR}"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "GIT",
+      "keywords": [
+        "git",
+        "repository",
+        "commit",
+        "branch"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "uv"
+      ],
+      "fields": [
+        {
+          "key": "DIR",
+          "label": "Repository path",
+          "placeholder": "/home/you/project",
+          "required": true,
+          "into": "args"
+        }
+      ],
+      "setup": [
+        "Install uv and git.",
+        "Run Add and enter the repository path."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+      "verified": true
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "vendor": "GitHub",
+      "category": "Developer tools",
+      "description": "Official GitHub MCP server: repos, code, issues, PRs and actions.",
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-e",
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "ghcr.io/github/github-mcp-server"
+      ],
+      "auth": "api-key",
+      "availability": "ready",
+      "icon": "GH",
+      "keywords": [
+        "github",
+        "issues",
+        "pull requests",
+        "repos"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "docker"
+      ],
+      "fields": [
+        {
+          "key": "GITHUB_PERSONAL_ACCESS_TOKEN",
+          "label": "GitHub personal access token",
+          "placeholder": "ghp_…",
+          "required": true,
+          "into": "env",
+          "secret": true
+        }
+      ],
+      "apiKeyUrl": "https://github.com/settings/tokens",
+      "setup": [
+        "Install and start Docker.",
+        "Create a fine-grained GitHub token with only the scopes you need.",
+        "Run Add and paste the token; it is passed via env.GITHUB_PERSONAL_ACCESS_TOKEN."
+      ],
+      "sourceDocs": "https://github.com/github/github-mcp-server",
+      "verified": true
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "vendor": "Linear",
+      "category": "Developer tools",
+      "description": "Manage issues, projects and team workflows in Linear.",
+      "type": "remote",
+      "url": "https://mcp.linear.app/mcp",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "LIN",
+      "keywords": [
+        "issues",
+        "projects",
+        "linear",
+        "tracker"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add and sign in with Linear OAuth.",
+        "Choose read-only on the consent screen, or use /mcp/readonly for a read-only endpoint."
+      ],
+      "safety": "Write access is enabled by default; tool calls require approval.",
+      "sourceDocs": "https://linear.app/docs/mcp",
+      "verified": true
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright",
+      "vendor": "Microsoft",
+      "category": "Developer tools",
+      "description": "Drive a real browser through the accessibility tree. Official Playwright MCP.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "PW",
+      "keywords": [
+        "browser",
+        "automation",
+        "playwright",
+        "web"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "setup": [
+        "Install Node.js. First launch downloads Playwright browsers.",
+        "Run Add; the server launches its own browser with its own permission controls."
+      ],
+      "sourceDocs": "https://github.com/microsoft/playwright-mcp",
+      "verified": true
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "vendor": "Sentry",
+      "category": "Developer tools",
+      "description": "Search, query and debug errors and performance issues in Sentry.",
+      "type": "remote",
+      "url": "https://mcp.sentry.dev/mcp",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "SEN",
+      "keywords": [
+        "errors",
+        "monitoring",
+        "sentry",
+        "traces"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add; sign in with Sentry OAuth in your browser.",
+        "Use a scoped endpoint like /mcp/{org}/{project} if you want tighter access."
+      ],
+      "safety": "Can read issue and event data from your Sentry organization.",
+      "sourceDocs": "https://docs.sentry.io/product/snapshots/agentic-workflow/",
+      "verified": true
+    },
+    {
+      "id": "seqthink",
+      "name": "Sequential Thinking",
+      "vendor": "Model Context Protocol",
+      "category": "Developer tools",
+      "description": "Dynamic, reflective step-by-step problem solving. Official reference server.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sequential-thinking"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "THK",
+      "keywords": [
+        "thinking",
+        "reasoning",
+        "planning"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "setup": [
+        "Run Add. Node.js and network access are needed on first launch."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+      "verified": true
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "vendor": "Stripe",
+      "category": "Finance",
+      "description": "Payments processing and financial infrastructure tools.",
+      "type": "remote",
+      "url": "https://mcp.stripe.com",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "STR",
+      "keywords": [
+        "payments",
+        "billing",
+        "stripe",
+        "finance"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add; sign in with Stripe OAuth and choose live or sandbox accounts and permissions.",
+        "OAuth refresh sessions expire after 14 days; reconnect when asked."
+      ],
+      "safety": "Stripe tools can read financial data and modify live accounts. Prefer sandbox; every call requires approval.",
+      "sourceDocs": "https://docs.stripe.com/mcp",
+      "verified": true
+    },
+    {
+      "id": "asana",
+      "name": "Asana",
+      "vendor": "Asana",
+      "category": "Productivity",
+      "description": "Connect to Asana to coordinate tasks, projects and goals. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "ASA",
+      "keywords": [
+        "tasks",
+        "projects",
+        "asana",
+        "planning"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Asana connector or client ID.",
+        "Paste your own Asana MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian (Jira/Confluence)",
+      "vendor": "Atlassian",
+      "category": "Productivity",
+      "description": "Search, read and update Jira, Confluence and Bitbucket with your Atlassian account.",
+      "type": "remote",
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "ATL",
+      "keywords": [
+        "jira",
+        "confluence",
+        "bitbucket",
+        "atlassian",
+        "issues"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add; sign in through Atlassian's OAuth flow in your browser.",
+        "Atlassian serves primary tools plus a discover tool; all actions respect your existing permissions."
+      ],
+      "safety": "Jira and Confluence edits affect shared team workspaces; tool calls require approval.",
+      "sourceDocs": "https://developer.atlassian.com/cloud/rovo-mcp/",
+      "verified": true
+    },
+    {
+      "id": "gcalendar",
+      "name": "Google Calendar",
+      "vendor": "Google",
+      "category": "Productivity",
+      "description": "Manage your schedule and coordinate meetings. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "CAL",
+      "keywords": [
+        "calendar",
+        "schedule",
+        "google",
+        "meetings"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Calendar connector or client ID.",
+        "Paste your own Calendar MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "gdrive",
+      "name": "Google Drive",
+      "vendor": "Google",
+      "category": "Productivity",
+      "description": "Search, read and upload files. Claude-hosted OAuth connector template; LazyCode cannot reuse Claude's OAuth client.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "DRV",
+      "keywords": [
+        "drive",
+        "files",
+        "google",
+        "documents"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Google Drive connector or client ID.",
+        "Use your own Google Workspace MCP server endpoint or a pre-registered OAuth client; add it manually via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "microsoft365",
+      "name": "Microsoft 365",
+      "vendor": "Microsoft",
+      "category": "Productivity",
+      "description": "SharePoint, OneDrive, Outlook and Teams. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "M365",
+      "keywords": [
+        "outlook",
+        "teams",
+        "sharepoint",
+        "onedrive"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted Microsoft 365 connector or client ID.",
+        "Paste your own Microsoft 365 MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "vendor": "Notion",
+      "category": "Productivity",
+      "description": "Search, update and power workflows across your Notion workspace.",
+      "type": "remote",
+      "url": "https://mcp.notion.com/mcp",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "NOT",
+      "keywords": [
+        "notes",
+        "workspace",
+        "notion",
+        "docs"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add and sign in to the Notion workspace you want to expose.",
+        "Use the Streamable HTTP endpoint; the legacy /sse endpoint is being retired."
+      ],
+      "safety": "Can read and update pages you can access. Workspace guests cannot connect.",
+      "sourceDocs": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+      "verified": true
+    },
+    {
+      "id": "time",
+      "name": "Time",
+      "vendor": "Model Context Protocol",
+      "category": "Productivity",
+      "description": "Time and timezone conversion. Official reference server.",
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-time"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "TIME",
+      "keywords": [
+        "time",
+        "timezone",
+        "clock"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "uv"
+      ],
+      "setup": [
+        "Install uv, then Run Add."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+      "verified": true
+    },
+    {
+      "id": "zapier",
+      "name": "Zapier",
+      "vendor": "Zapier",
+      "category": "Productivity",
+      "description": "Automate workflows across 10k+ apps: run actions and build zaps from chat.",
+      "type": "remote",
+      "url": "https://mcp.zapier.com/api/v1/connect",
+      "auth": "oauth",
+      "availability": "ready",
+      "icon": "ZAP",
+      "keywords": [
+        "automation",
+        "zapier",
+        "workflows",
+        "apps"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add; LazyCode opens your browser to sign in with Zapier.",
+        "If your organization manages MCP clients, an admin may need to approve the Zapier connector."
+      ],
+      "safety": "Zapier actions can modify connected apps and trigger workflows; tool calls require approval and may affect third-party data.",
+      "sourceDocs": "https://docs.zapier.com/mcp/overview/how-connections-work",
+      "verified": true
+    },
+    {
+      "id": "hubspot",
+      "name": "HubSpot",
+      "vendor": "HubSpot",
+      "category": "Sales & marketing",
+      "description": "CRM context for every answer, insight and action. Claude-hosted OAuth connector template.",
+      "type": "template",
+      "auth": "hosted-template",
+      "availability": "needs-setup",
+      "icon": "HUB",
+      "keywords": [
+        "crm",
+        "sales",
+        "marketing",
+        "hubspot"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "LazyCode cannot reuse Claude's hosted HubSpot connector or client ID.",
+        "Paste your own HubSpot MCP endpoint or configure your own OAuth client via Add server."
+      ],
+      "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "verified": false
+    },
+    {
+      "id": "brave",
+      "name": "Brave Search",
+      "vendor": "Brave",
+      "category": "Web",
+      "description": "Web, news, image and local search through the Brave index.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@brave/brave-search-mcp-server"
+      ],
+      "auth": "api-key",
+      "availability": "ready",
+      "icon": "BRV",
+      "keywords": [
+        "search",
+        "web",
+        "news",
+        "brave"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "fields": [
+        {
+          "key": "BRAVE_API_KEY",
+          "label": "Brave API key",
+          "placeholder": "BSA…",
+          "required": true,
+          "into": "env",
+          "secret": true
+        }
+      ],
+      "apiKeyUrl": "https://api-dashboard.search.brave.com/app/keys",
+      "setup": [
+        "Create a Brave Search API key in the Brave dashboard.",
+        "Run Add and paste the key; it is stored in env.BRAVE_API_KEY."
+      ],
+      "sourceDocs": "https://github.com/brave/brave-search-mcp-server",
+      "verified": true
+    },
+    {
+      "id": "exa",
+      "name": "Exa Search",
+      "vendor": "Exa",
+      "category": "Web",
+      "description": "Web search and crawling through Exa’s index.",
+      "type": "remote",
+      "url": "https://mcp.exa.ai/mcp",
+      "auth": "none",
+      "availability": "ready",
+      "icon": "EXA",
+      "keywords": [
+        "search",
+        "web",
+        "exa",
+        "research"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "setup": [
+        "Run Add. Keyless search and fetch work at a free rate limit.",
+        "To use Exa Agent, sign in with OAuth by using the ?login URL or add an x-api-key header."
+      ],
+      "safety": "Agent runs are billed by usage; tool calls require approval.",
+      "sourceDocs": "https://exa.ai/docs/get-started/exa-mcp",
+      "verified": true
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "vendor": "Model Context Protocol",
+      "category": "Web",
+      "description": "Fetch a URL and convert it to markdown for the model. Official reference server.",
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ],
+      "auth": "none",
+      "availability": "ready",
+      "icon": "WEB",
+      "keywords": [
+        "web",
+        "fetch",
+        "markdown",
+        "http"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "uv"
+      ],
+      "setup": [
+        "Install uv, then Run Add. First launch downloads mcp-server-fetch."
+      ],
+      "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "verified": true
+    },
+    {
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "vendor": "Firecrawl",
+      "category": "Web",
+      "description": "Scrape, crawl and search the web with Firecrawl.",
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "firecrawl-mcp"
+      ],
+      "auth": "api-key",
+      "availability": "ready",
+      "icon": "FCR",
+      "keywords": [
+        "scrape",
+        "crawl",
+        "search",
+        "firecrawl"
+      ],
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "prerequisites": [
+        "node"
+      ],
+      "fields": [
+        {
+          "key": "FIRECRAWL_API_KEY",
+          "label": "Firecrawl API key",
+          "placeholder": "fc-…",
+          "required": true,
+          "into": "env",
+          "secret": true
+        }
+      ],
+      "apiKeyUrl": "https://www.firecrawl.dev/app/api-keys",
+      "setup": [
+        "Create a Firecrawl API key.",
+        "Run Add and paste the key; it is stored in env.FIRECRAWL_API_KEY."
+      ],
+      "sourceDocs": "https://github.com/firecrawl/firecrawl-mcp-server",
+      "verified": true
+    }
+  ]
+}
