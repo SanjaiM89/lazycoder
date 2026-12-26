@@ -1,4 +1,5 @@
 #include "agent/agentloop.h"
+#include "agent/mcpauth.h"
 #include "agent/mcpclient.h"
 #include "agent/mcpmanager.h"
 #include "core/conversationstore.h"
@@ -333,12 +334,12 @@ private slots:
     manager.start();
     QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("mock__echo")), 8000);
 
-    AgentLoop loop(&store, &settings);
-    loop.setMcpManager(&manager);
-
     QString toolToCall = QStringLiteral("mock__echo");
     QStringList lastTools;
     QSet<QString> finishedRequests;
+    AgentLoop loop(&store, &settings);
+    loop.setMcpManager(&manager);
+
     connect(&loop, &AgentLoop::turnFinished, this,
             [&](const QString &, const QString &rid) { finishedRequests.insert(rid); });
     connect(&loop, &AgentLoop::turnFailed, this,
@@ -956,6 +957,56 @@ private slots:
       QCOMPARE(output, QStringLiteral("sse-pong:hi"));
       client.stop();
     }
+  }
+
+  void managerResolvesStoredSecrets()
+  {
+    const QString script = QFINDTESTDATA("fixtures/mcp-mock-http.py");
+    QVERIFY2(!script.isEmpty(), "HTTP mock MCP server not found");
+    MockHttpServer server;
+    QVERIFY(server.start(script));
+    const QString base = QStringLiteral("http://127.0.0.1:%1").arg(server.port);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString secretsFile = dir.filePath(QStringLiteral("secrets.json"));
+    McpOAuthStore store(secretsFile);
+    QVERIFY(store.setApiKeyForServer(QStringLiteral("auth-http"),
+                                     QStringLiteral("stored-secret")));
+    QVERIFY(store.setSecretHeaderForServer(QStringLiteral("auth-http"),
+                                           QStringLiteral("X-Extra"),
+                                           QStringLiteral("header-value")));
+
+    const QJsonObject servers{
+        {QStringLiteral("auth-http"),
+         QJsonObject{{QStringLiteral("url"), base + QStringLiteral("/modern")},
+                     {QStringLiteral("authType"), QStringLiteral("api-key")},
+                     {QStringLiteral("secretHeaders"),
+                      QJsonArray{QStringLiteral("X-Extra")}}}}};
+    McpManager manager(servers);
+    manager.setSecretsFile(secretsFile);
+    manager.setClientMetadataUrl(QString());
+    manager.start();
+    QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("auth-http__headers")), 8000);
+
+    QString output;
+    bool called = false;
+    bool callOk = false;
+    manager.callTool(
+        QStringLiteral("auth-http__headers"), QJsonObject{},
+        [&](const QString &text, bool ok, const QByteArray &, const QString &) {
+          output = text;
+          callOk = ok;
+          called = true;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(called, 8000);
+    QVERIFY(callOk);
+    const QJsonObject info = QJsonDocument::fromJson(output.toUtf8()).object();
+    QCOMPARE(info.value(QStringLiteral("authorization")).toString(),
+             QStringLiteral("Bearer stored-secret"));
+    QCOMPARE(info.value(QStringLiteral("xExtra")).toString(),
+             QStringLiteral("header-value"));
+    manager.stop();
   }
 
   void restartBackoff()

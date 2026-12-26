@@ -60,6 +60,9 @@ public:
   QString apiKey() const;
   void setTab(const QString &tab);
   void setTestResult(bool ok, const QStringList &models, const QString &message);
+  // Updates the live MCP sign-in / connection state shown on the MCP page.
+  void setMcpAuthState(const QString &server, const QString &status,
+                       const QString &detail = QString());
 
 signals:
   void saved();
@@ -72,6 +75,7 @@ signals:
   void skillsChanged();
   void customBackgroundChanged(const QString &path);
   void backgroundLookChanged(int blurPercent, int dimPercent);
+  void mcpAuthRequested(const QString &server);
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -273,6 +277,13 @@ private:
   QPushButton *addServerButton_ = nullptr;
   QWidget *mcpJsonContainer_ = nullptr;
   QPushButton *mcpJsonToggle_ = nullptr;
+  QHash<QString, QLineEdit *> mcpApiKeyEdits_;
+  QHash<QString, QString> mcpApiKeyDraft_;
+  QSet<QString> mcpApiKeyTouched_;
+  QHash<QString, QLabel *> mcpStatusLabels_;
+  QHash<QString, QPushButton *> mcpSignInButtons_;
+  QHash<QString, QString> mcpAuthStates_;
+  QHash<QString, QString> mcpAuthDetails_;
   // Models tab state.
   QComboBox *preset_ = nullptr;
   QLabel *keyStateLabel_ = nullptr;
