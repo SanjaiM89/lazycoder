@@ -96,6 +96,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace lazycoder {
 
@@ -4799,6 +4800,7 @@ QWidget *SettingsDialog::buildSkillsPage()
       QDir().mkpath(QFileInfo(target).absolutePath());
       QFile::copy(copyIt.filePath(), target);
     }
+    clearSkillReportCache();
     refreshSkillsPage();
   });
   searchRow->addWidget(addBtn);
@@ -4806,16 +4808,33 @@ QWidget *SettingsDialog::buildSkillsPage()
   resetBtn->setObjectName(QStringLiteral("skillsResetBundled"));
   connect(resetBtn, &QPushButton::clicked, this, [this] {
     installBundledSkills(true);
+    clearSkillReportCache();
     refreshSkillsPage();
   });
   searchRow->addWidget(resetBtn);
+  skillsInstallAll_ = new QPushButton(QStringLiteral("Install all missing"), page);
+  skillsInstallAll_->setObjectName(QStringLiteral("skillsInstallAll"));
+  skillsInstallAll_->setEnabled(false);
+  connect(skillsInstallAll_, &QPushButton::clicked, this, [this] {
+    QVector<SkillRequirementReport> reports;
+    for (auto it = skillReports_.constBegin(); it != skillReports_.constEnd(); ++it)
+      reports.append(it.value());
+    const SkillInstallPlan plan = buildInstallPlan(reports, false);
+    installSkillPlan(plan, QStringLiteral("all missing skill requirements"));
+  });
+  searchRow->addWidget(skillsInstallAll_);
   layout->addLayout(searchRow);
   skillsTokenLabel_ = mutedLabel(QString());
   skillsTokenLabel_->setObjectName(QStringLiteral("skillsTokenCost"));
   layout->addWidget(skillsTokenLabel_);
   skillsPythonLabel_ = mutedLabel(QString());
   skillsPythonLabel_->setObjectName(QStringLiteral("skillsPythonStatus"));
+  skillsPythonLabel_->setWordWrap(true);
   layout->addWidget(skillsPythonLabel_);
+  skillsInstallStatus_ = mutedLabel(QString());
+  skillsInstallStatus_->setObjectName(QStringLiteral("skillsInstallStatus"));
+  skillsInstallStatus_->setWordWrap(true);
+  layout->addWidget(skillsInstallStatus_);
   skillsHost_ = new QWidget(page);
   skillsHost_->setObjectName(QStringLiteral("skillsList"));
   skillsLayout_ = new QVBoxLayout(skillsHost_);
@@ -4846,10 +4865,20 @@ void SettingsDialog::refreshSkillsPage()
   const QVector<Skill> skills = discoverSkills(workspaceRoot_, draft_.disabledSkills, true);
   skillsTokenLabel_->setText(QStringLiteral("System prompt cost: %1 tokens (names + descriptions only)")
                                  .arg(skillsPromptTokens(discoverSkills(workspaceRoot_, draft_.disabledSkills))));
-  const QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
-  skillsPythonLabel_->setText(python.isEmpty()
-      ? QStringLiteral("System Python (python3) was not found — skills that run Python scripts need it installed.")
-      : QStringLiteral("System Python: %1").arg(python));
+  const QString python = skillRuntimePython();
+  if (skillRuntimeReady()) {
+    skillsPythonLabel_->setText(
+        QStringLiteral("Skill runtime: %1 (managed Python venv + Node packages)")
+            .arg(paths::skillVenvDir()));
+  } else if (python.isEmpty()) {
+    skillsPythonLabel_->setText(
+        QStringLiteral("System Python (python3) was not found — skills that run Python "
+                       "scripts need it installed."));
+  } else {
+    skillsPythonLabel_->setText(
+        QStringLiteral("Python: %1 — the managed skill runtime is created when you install "
+                       "requirements.").arg(python));
+  }
   for (const Skill &skill : skills) {
     const QString scope = skill.source == QStringLiteral("project")
         ? QStringLiteral("project") : QStringLiteral("global");
@@ -4930,6 +4959,7 @@ void SettingsDialog::refreshSkillsPage()
         emit skillsChanged();
       });
       dialog.exec();
+      clearSkillReportCache();
       refreshSkillsPage();
     });
     top->addWidget(edit);
@@ -5046,30 +5076,53 @@ void SettingsDialog::refreshSkillsPage()
       attention->setStyleSheet(QStringLiteral("color:#fca5a5;font-size:11px;"));
       rowLayout->addWidget(attention);
     }
-    QStringList missing;
-    const QString text = loadSkillBody(skill);
-    const QString low = text.toLower();
-    for (const QString &tool : {QStringLiteral("libreoffice"), QStringLiteral("soffice")})
-      if (low.contains(tool) && QStandardPaths::findExecutable(tool).isEmpty()) missing << tool;
-    for (const QString &tool : {QStringLiteral("pdftotext"), QStringLiteral("pandoc"), QStringLiteral("playwright")})
-      if (low.contains(tool) && QStandardPaths::findExecutable(tool).isEmpty()) missing << tool;
-    for (const QString &mod : {QStringLiteral("docx"), QStringLiteral("openpyxl"), QStringLiteral("pptx"), QStringLiteral("pdfplumber"), QStringLiteral("pypdf"), QStringLiteral("PyPDF2"), QStringLiteral("reportlab")})
-      if (low.contains(QStringLiteral("import ") + mod) || low.contains(QStringLiteral("from ") + mod)) {
-        bool present = false;
-        if (!python.isEmpty()) {
-          QProcess p;
-          p.start(python, {QStringLiteral("-c"), QStringLiteral("import ") + mod});
-          p.waitForFinished(1500);
-          present = p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    if (!skillReports_.contains(skill.name)) {
+      auto *checking = new QLabel(QStringLiteral("Checking requirements…"), row);
+      checking->setObjectName(QStringLiteral("skillRequirementsChecking"));
+      checking->setStyleSheet(QStringLiteral("color:#8a8a8a;font-size:11px;"));
+      rowLayout->addWidget(checking);
+    } else {
+      const SkillRequirementReport report = skillReports_.value(skill.name);
+      const QStringList missingRequired = report.missingRequiredLabels();
+      const QStringList missingOptional = report.missingOptionalLabels();
+      if (!missingRequired.isEmpty() || !missingOptional.isEmpty()) {
+        auto *reqRow = new QHBoxLayout;
+        auto *reqText = new QWidget(row);
+        auto *reqTextLayout = new QVBoxLayout(reqText);
+        reqTextLayout->setContentsMargins(0, 0, 0, 0);
+        reqTextLayout->setSpacing(2);
+        if (!missingRequired.isEmpty()) {
+          auto *needs = new QLabel(
+              QStringLiteral("Missing requirements: ")
+                  + missingRequired.join(QStringLiteral(", ")), reqText);
+          needs->setObjectName(QStringLiteral("skillRequirementsMissing"));
+          needs->setWordWrap(true);
+          needs->setStyleSheet(QStringLiteral("color:#fca5a5;font-size:11px;"));
+          reqTextLayout->addWidget(needs);
         }
-        if (!present) missing << (QStringLiteral("python package ") + mod);
+        if (!missingOptional.isEmpty()) {
+          auto *optional = new QLabel(
+              QStringLiteral("Optional (not installed): ")
+                  + missingOptional.join(QStringLiteral(", ")), reqText);
+          optional->setObjectName(QStringLiteral("skillRequirementsOptional"));
+          optional->setWordWrap(true);
+          optional->setStyleSheet(QStringLiteral("color:#8a8a8a;font-size:11px;"));
+          reqTextLayout->addWidget(optional);
+        }
+        reqRow->addWidget(reqText, 1);
+        if (!missingRequired.isEmpty()) {
+          auto *installBtn = new QPushButton(QStringLiteral("Install"), row);
+          installBtn->setObjectName(QStringLiteral("skillInstallButton"));
+          const SkillRequirementReport reportCopy = report;
+          connect(installBtn, &QPushButton::clicked, this, [this, reportCopy, name = skill.name] {
+            const SkillInstallPlan plan =
+                buildInstallPlan(QVector<SkillRequirementReport>{reportCopy}, false);
+            installSkillPlan(plan, name);
+          });
+          reqRow->addWidget(installBtn, 0, Qt::AlignTop);
+        }
+        rowLayout->addLayout(reqRow);
       }
-    missing.removeDuplicates();
-    if (!missing.isEmpty()) {
-      auto *needs = new QLabel(QStringLiteral("Missing requirements: ") + missing.join(QStringLiteral(", ")), row);
-      needs->setWordWrap(true);
-      needs->setStyleSheet(QStringLiteral("color:#fca5a5;font-size:11px;"));
-      rowLayout->addWidget(needs);
     }
     skillsLayout_->addWidget(row);
     const QString query = skillsSearch_ ? skillsSearch_->text().trimmed() : QString();
@@ -5079,6 +5132,139 @@ void SettingsDialog::refreshSkillsPage()
     auto *empty = mutedLabel(QStringLiteral("No skills discovered."));
     skillsLayout_->addWidget(empty);
   }
+  bool anyInstallableMissing = false;
+  for (const SkillRequirementReport &report : skillReports_) {
+    if (!report.missingRequiredLabels().isEmpty()) {
+      anyInstallableMissing = true;
+      break;
+    }
+  }
+  if (skillsInstallAll_)
+    skillsInstallAll_->setEnabled(anyInstallableMissing && !skillsInstallWatcher_);
+  startSkillsRequirementCheck(skills);
+}
+
+void SettingsDialog::clearSkillReportCache()
+{
+  ++skillsReportGeneration_;
+  skillReports_.clear();
+  skillsCheckPending_ = true;
+}
+
+void SettingsDialog::startSkillsRequirementCheck(const QVector<Skill> &skills)
+{
+  bool needCheck = false;
+  for (const Skill &skill : skills) {
+    if (!skillReports_.contains(skill.name)) {
+      needCheck = true;
+      break;
+    }
+  }
+  if (!needCheck) return;
+  if (skillsRequirementsWatcher_) {
+    skillsCheckPending_ = true;
+    return;
+  }
+  const int generation = skillsReportGeneration_;
+  auto *watcher = new QFutureWatcher<QVector<SkillRequirementReport>>(this);
+  skillsRequirementsWatcher_ = watcher;
+  connect(watcher, &QFutureWatcher<QVector<SkillRequirementReport>>::finished, this,
+          [this, watcher, generation] {
+            const QVector<SkillRequirementReport> reports = watcher->result();
+            watcher->deleteLater();
+            if (skillsRequirementsWatcher_ == watcher) skillsRequirementsWatcher_ = nullptr;
+            if (generation == skillsReportGeneration_) {
+              for (const SkillRequirementReport &report : reports)
+                skillReports_.insert(report.skillName, report);
+            }
+            skillsCheckPending_ = false;
+            refreshSkillsPage();
+          });
+  watcher->setFuture(QtConcurrent::run([skills] { return checkSkillRequirements(skills); }));
+}
+
+void SettingsDialog::installSkillPlan(const SkillInstallPlan &plan, const QString &label)
+{
+  if (skillsInstallWatcher_) {
+    QMessageBox::information(this, QStringLiteral("Install requirements"),
+                             QStringLiteral("An installation is already running."));
+    return;
+  }
+  if (plan.isEmpty()) {
+    QMessageBox::information(this, QStringLiteral("Install requirements"),
+                             QStringLiteral("No automatic installer is available for the "
+                                            "missing requirements (or they are already installed)."));
+    return;
+  }
+  QStringList details{QStringLiteral("Install the following for %1:").arg(label), QString()};
+  for (const QString &line : plan.summaryLines())
+    details << QStringLiteral("• ") + line;
+  details << QString();
+  if (!plan.packageManager.isEmpty() && !plan.systemPackages.isEmpty()) {
+    details << QStringLiteral("System packages will be installed with %1 (administrator "
+                              "permission may be requested).").arg(plan.packageManager);
+  }
+  const QString manual = plan.manualCommands();
+  if (!manual.isEmpty()) {
+    details << QString() << QStringLiteral("Manual commands:") << manual;
+  }
+  details << QString() << QStringLiteral("Continue?");
+  if (QMessageBox::question(this, QStringLiteral("Install requirements"),
+                            details.join(QLatin1Char('\n')))
+      != QMessageBox::Yes)
+    return;
+
+  auto progressText = std::make_shared<QString>();
+  auto progressMutex = std::make_shared<std::mutex>();
+  auto *progressTimer = new QTimer(this);
+  progressTimer->setInterval(150);
+  connect(progressTimer, &QTimer::timeout, this, [this, progressText, progressMutex] {
+    QString text;
+    {
+      std::lock_guard<std::mutex> lock(*progressMutex);
+      text = *progressText;
+    }
+    if (skillsInstallStatus_ && !text.isEmpty()) skillsInstallStatus_->setText(text);
+  });
+  progressTimer->start();
+  if (skillsInstallStatus_)
+    skillsInstallStatus_->setText(QStringLiteral("Installing requirements for %1…").arg(label));
+  if (skillsInstallAll_) skillsInstallAll_->setEnabled(false);
+
+  auto *watcher = new QFutureWatcher<SkillRequirementInstallResult>(this);
+  skillsInstallWatcher_ = watcher;
+  connect(watcher, &QFutureWatcher<SkillRequirementInstallResult>::finished, this,
+          [this, watcher, progressTimer, label] {
+            const SkillRequirementInstallResult result = watcher->result();
+            watcher->deleteLater();
+            if (skillsInstallWatcher_ == watcher) skillsInstallWatcher_ = nullptr;
+            progressTimer->stop();
+            progressTimer->deleteLater();
+            if (skillsInstallStatus_) {
+              skillsInstallStatus_->setText(
+                  result.ok ? QStringLiteral("Installed requirements for %1.").arg(label)
+                            : QStringLiteral("Some requirements for %1 could not be installed.")
+                                  .arg(label));
+            }
+            if (!result.ok) {
+              QMessageBox::warning(
+                  this, QStringLiteral("Install requirements"),
+                  result.message + QStringLiteral("\n\n")
+                      + result.log.right(6000));
+            } else {
+              emit toastRequested(QStringLiteral("Requirements installed for %1").arg(label),
+                                  false);
+            }
+            clearSkillReportCache();
+            refreshSkillsPage();
+          });
+  watcher->setFuture(QtConcurrent::run([plan, progressText, progressMutex] {
+    return installSkillRequirements(
+        plan, [progressText, progressMutex](const QString &step) {
+          std::lock_guard<std::mutex> lock(*progressMutex);
+          *progressText = step + QStringLiteral("…");
+        });
+  }));
 }
 
 QString SettingsDialog::memoryDbPath() const

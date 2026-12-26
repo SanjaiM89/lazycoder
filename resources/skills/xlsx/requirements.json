@@ -1,0 +1,4 @@
+{
+  "system": ["libreoffice"],
+  "python": ["openpyxl", "pandas", "markitdown", "lxml", "defusedxml"]
+}

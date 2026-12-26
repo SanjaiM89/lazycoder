@@ -1,0 +1,6 @@
+{
+  "python": ["PyYAML"],
+  "optional": {
+    "system": ["claude"]
+  }
+}

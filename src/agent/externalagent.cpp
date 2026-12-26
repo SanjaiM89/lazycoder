@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QPointer>
 
+#include "agent/skillrequirements.h"
 #include "core/tokens.h"
 
 #include "core/logger.h"
@@ -531,6 +532,7 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
   process_->setStandardInputFile(QProcess::nullDevice());
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   for (auto it = environment.constBegin(); it != environment.constEnd(); ++it) env.insert(it.key(), it.value());
+  applySkillRuntimeEnvironment(&env);
   process_->setProcessEnvironment(env);
 
   connect(process_, &QProcess::readyReadStandardOutput, this, [this] {

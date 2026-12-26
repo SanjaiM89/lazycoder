@@ -1,0 +1,9 @@
+{
+  "system": ["poppler-utils"],
+  "python": ["pypdf", "pdfplumber", "reportlab", "Pillow", "pdf2image"],
+  "optional": {
+    "system": ["qpdf", "tesseract"],
+    "python": ["pandas", "pytesseract", "pypdfium2"],
+    "node": ["pdf-lib"]
+  }
+}
