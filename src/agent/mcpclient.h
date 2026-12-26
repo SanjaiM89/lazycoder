@@ -4,6 +4,7 @@
 // external tool servers into the native agent without any JavaScript runtime.
 #pragma once
 
+#include "agent/mcpauth.h"
 #include "agent/tools.h"
 
 #include <QHash>
@@ -34,13 +35,32 @@ struct McpServerConfig {
   QString transport; // "", "stdio", "http", "streamable-http", "sse"
   QString cwd;
 
+  // Authorization settings. Secrets (API keys, sensitive headers, OAuth
+  // tokens) never need to live in settings.json; resolveSecrets() augments
+  // `headers` from the SecretStore while preserving direct header values.
+  QString authType; // "", "oauth", "api-key", "bearer", "none"
+  QString apiKeyHeader;
+  QString apiKeyPrefix;
+  QStringList secretHeaders;
+  QString legacyApiKey; // plaintext fallback for configs not yet migrated
+  QString oauthClientId;
+  QString oauthClientSecret;
+  QStringList oauthScopes;
+  QString oauthVendor;
+  QString oauthRegistrationUrl;
+  bool oauthClientApprovalRequired = false;
+  QString apiKeyUrl;
+  McpOAuthTokens oauthTokens;
+
   bool isHttp() const { return !url.trimmed().isEmpty(); }
   bool isSse() const
   {
     const QString mode = transport.trimmed().toLower();
     return isHttp() && (mode == QStringLiteral("sse") || mode == QStringLiteral("http+sse"));
   }
-  static QVector<McpServerConfig> fromSettings(const QJsonObject &servers);
+  void resolveSecrets(const QString &secretsFile = QString());
+  static QVector<McpServerConfig> fromSettings(const QJsonObject &servers,
+                                               const QString &secretsFile = QString());
 };
 
 struct McpTool {
@@ -170,6 +190,9 @@ signals:
                      const QJsonObject &params);
   void elicitationCompleted(const QString &server, const QString &elicitationId);
   void failed(const QString &server, const QString &message);
+  // An HTTP request was rejected with 401; the payload is the raw
+  // WWW-Authenticate challenge used for protected-resource discovery.
+  void authRequired(const QString &server, const QString &wwwAuthenticate);
   void readyChanged(const QString &server, bool ready);
   void statusChanged(const QString &server, const QString &status, const QString &detail);
 
@@ -245,6 +268,7 @@ private:
                                  completion);
   void handleHttpReadyRead(QNetworkReply *reply);
   void handleHttpFinished(QNetworkReply *reply);
+  void handleUnauthorized(const QByteArray &challenge);
   void processSseEvent(HttpContext &ctx);
   QJsonObject clientCapabilities() const;
   QJsonObject decorateParams(const QString &method, const QJsonObject &params,
@@ -285,6 +309,8 @@ private:
   QString protocolVersion_ = kModernProtocolVersion;
   QString status_ = QStringLiteral("stopped");
   QJsonObject serverCapabilities_;
+  QString authChallenge_;
+  bool authNotified_ = false;
 };
 
 } // namespace lazycoder

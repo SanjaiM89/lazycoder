@@ -1,5 +1,6 @@
 #include "ui/settingsdialog.h"
 
+#include "agent/mcpauth.h"
 #include "agent/mcpclient.h"
 #include "agent/memorystore.h"
 #include "agent/skilldraft.h"
@@ -1322,6 +1323,81 @@ private slots:
     QCOMPARE(configs.first().url, QStringLiteral("https://example.test/mcp"));
     QCOMPARE(configs.first().headers.value(QStringLiteral("Authorization")).toString(),
              QStringLiteral("Bearer t"));
+  }
+
+  void mcpAuthRowsApiKeyAndSetupStates()
+  {
+    QTemporaryDir userData;
+    QVERIFY(userData.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", userData.path().toUtf8());
+    const auto restore = [&] {
+      if (previous.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previous);
+    };
+
+    AppSettings settings;
+    QJsonObject servers;
+    servers.insert(QStringLiteral("remote"),
+                   QJsonObject{{QStringLiteral("url"), QStringLiteral("https://remote.test/mcp")},
+                               {QStringLiteral("authType"), QStringLiteral("oauth")},
+                               {QStringLiteral("auth"),
+                                QJsonObject{{QStringLiteral("vendor"), QStringLiteral("Acme")},
+                                            {QStringLiteral("registrationUrl"),
+                                             QStringLiteral("https://acme.test/register")},
+                                            {QStringLiteral("clientApprovalRequired"), true}}}});
+    servers.insert(QStringLiteral("api"),
+                   QJsonObject{{QStringLiteral("url"), QStringLiteral("https://api.test/mcp")},
+                               {QStringLiteral("authType"), QStringLiteral("api-key")},
+                               {QStringLiteral("apiKeyUrl"),
+                                QStringLiteral("https://api.test/keys")},
+                               {QStringLiteral("apiKey"), QStringLiteral("plain-legacy-key")}});
+    settings.mcpServers = servers;
+
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *keyEdit = dialog.findChild<QLineEdit *>(QStringLiteral("mcpApiKey_api"));
+    QVERIFY(keyEdit);
+    QCOMPARE(keyEdit->echoMode(), QLineEdit::Password);
+    QVERIFY(keyEdit->text().isEmpty());
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("mcpApiKeyLink_api")));
+
+    auto *remoteStatus = dialog.findChild<QLabel *>(QStringLiteral("mcpAuthStatus_remote"));
+    auto *remoteSignIn = dialog.findChild<QPushButton *>(QStringLiteral("mcpSignIn_remote"));
+    auto *remoteSetup = dialog.findChild<QPushButton *>(QStringLiteral("mcpAuthSetup_remote"));
+    QVERIFY(remoteStatus && remoteSignIn && remoteSetup);
+    QCOMPARE(remoteStatus->text(), QStringLiteral("Needs setup"));
+    QVERIFY(remoteSetup->text().contains(QStringLiteral("Acme")));
+    QVERIFY(remoteSignIn->isEnabled());
+
+    QSignalSpy authSpy(&dialog, &SettingsDialog::mcpAuthRequested);
+    remoteSignIn->click();
+    QCOMPARE(authSpy.count(), 1);
+    QCOMPARE(authSpy.takeFirst().at(0).toString(), QStringLiteral("remote"));
+
+    dialog.setMcpAuthState(QStringLiteral("remote"), QStringLiteral("authorizing"));
+    QCOMPARE(remoteStatus->text(), QStringLiteral("Waiting for browser sign-in"));
+    QCOMPARE(remoteSignIn->text(), QStringLiteral("Sign in"));
+    dialog.setMcpAuthState(QStringLiteral("remote"), QStringLiteral("ready"));
+    QCOMPARE(remoteStatus->text(), QStringLiteral("Connected"));
+    QCOMPARE(remoteSignIn->text(), QStringLiteral("Reconnect"));
+
+    keyEdit->setFocus();
+    QTest::keyClicks(keyEdit, QStringLiteral("sk-ui-secret"));
+    QCoreApplication::processEvents();
+    dialog.applyTo(&settings);
+
+    const McpOAuthStore store(paths::secretsFile());
+    QCOMPARE(store.apiKeyForServer(QStringLiteral("api")), QStringLiteral("sk-ui-secret"));
+    const QJsonObject savedApi = settings.mcpServers.value(QStringLiteral("api")).toObject();
+    QVERIFY(!savedApi.contains(QStringLiteral("apiKey")));
+    QCOMPARE(savedApi.value(QStringLiteral("authType")).toString(), QStringLiteral("api-key"));
+    restore();
   }
 
   void skillsTabTogglesSearchAndViewsBody()

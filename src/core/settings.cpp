@@ -23,6 +23,7 @@
 #include <QUuid>
 #include <QUrl>
 #include <QStandardPaths>
+#include "agent/mcpauth.h"
 #include "agent/skills.h"
 
 #include <cmath>
@@ -258,6 +259,14 @@ AppSettings AppSettings::load(const QString &file)
   settings.extra_.remove(QStringLiteral("langchainApiKey"));
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
+  if (!settings.mcpServers.isEmpty()) {
+    McpOAuthStore store(paths::secretsFile());
+    QStringList warnings;
+    if (store.migratePlaintextSecrets(&settings.mcpServers, &warnings)) {
+      for (const QString &warning : warnings)
+        logWarn(QStringLiteral("settings: %1").arg(warning));
+    }
+  }
   settings.mcpAlwaysAllow.clear();
   for (const QJsonValue &value : raw.value(QStringLiteral("mcpAlwaysAllow")).toArray()) {
     const QString name = value.toString().trimmed();
