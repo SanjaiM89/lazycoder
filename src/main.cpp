@@ -5,6 +5,7 @@
 #include "ui/icons.h"
 #include "agent/mcpbridge.h"
 #include "ui/mainwindow.h"
+#include "ui/snow.h"
 #include "agent/skillrequirements.h"
 #include "agent/skills.h"
 #include <cstdio>
@@ -207,6 +208,7 @@ int main(int argc, char *argv[])
     if (before != after) settings.save(lazycoder::paths::settingsFile());
   }
 
+  lazycoder::snow::setEnabled(settings.snowTheme);
   lazycoder::MainWindow window(parser.value(workspaceOption));
   window.show();
   // Debug aid: LAZYCODER_SCREENSHOT=<file> renders the window once and exits.

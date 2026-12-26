@@ -43,6 +43,7 @@ public:
     QJsonArray promptImages; // ACP image content blocks appended after the text block
     QJsonArray mcpServers;
     QHash<QString, QString> environment;
+    bool openCode = false;
     bool sandboxEnabled = false;
     SandboxOptions sandbox;
     // Fail instead of creating a fresh session when session/load fails.
@@ -148,6 +149,7 @@ private:
   void releaseTerminal(const QString &terminalId);
 
   Config config_;
+  QString stderrTail_;
   QProcess *process_ = nullptr;
   Phase phase_ = Phase::Starting;
   QByteArray buffer_;

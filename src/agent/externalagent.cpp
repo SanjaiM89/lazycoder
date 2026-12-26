@@ -406,6 +406,28 @@ QString ExternalAgent::resolveExecutable(Kind kind, const QString &explicitPath)
                                                          : QStringLiteral("agy"));
 }
 
+void ExternalAgent::prepareOpenCodeEnvironment(QProcessEnvironment &env)
+{
+  for (const QString &key : {QStringLiteral("OPENCODE"), QStringLiteral("OPENCODE_SESSION_ID"),
+                             QStringLiteral("OPENCODE_TERMINAL"), QStringLiteral("OPENCODE_DISABLE_FFF"),
+                             QStringLiteral("AI_AGENT")}) {
+    env.remove(key);
+  }
+  const QString home = QDir::homePath();
+  env.insert(QStringLiteral("XDG_DATA_HOME"), home + QStringLiteral("/.local/share"));
+  env.insert(QStringLiteral("XDG_CACHE_HOME"), home + QStringLiteral("/.cache"));
+  env.insert(QStringLiteral("XDG_CONFIG_HOME"), home + QStringLiteral("/.config"));
+  env.insert(QStringLiteral("XDG_STATE_HOME"), home + QStringLiteral("/.local/state"));
+  // A failed sandbox bind for a non-existent dir leaves the parent read-only,
+  // which prevents OpenCode from creating its own state on first run.
+  for (const QString &dir : {home + QStringLiteral("/.local/share/opencode"),
+                             home + QStringLiteral("/.cache/opencode"),
+                             home + QStringLiteral("/.config/opencode"),
+                             home + QStringLiteral("/.local/state/opencode")}) {
+    QDir().mkpath(dir);
+  }
+}
+
 namespace {
 
 // Claude's --effort accepts low|medium|high|max; provider catalogs also use
@@ -531,6 +553,7 @@ void ExternalAgent::start(const Config &config, const QHash<QString, QString> &e
   // which hung CLI turns silently with no output at all.
   process_->setStandardInputFile(QProcess::nullDevice());
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  if (kind_ == OpenCode) prepareOpenCodeEnvironment(env);
   for (auto it = environment.constBegin(); it != environment.constEnd(); ++it) env.insert(it.key(), it.value());
   applySkillRuntimeEnvironment(&env);
   process_->setProcessEnvironment(env);
