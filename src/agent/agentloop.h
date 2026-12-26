@@ -99,6 +99,7 @@ public:
   };
 
   void setMcpManager(McpManager *manager) { mcp_ = manager; }
+  McpBridge *bridge() const { return bridge_; }
   // Extra bridge tools owned by a caller (Team Mode submit/review/plan).
   // Returning true means the handler took ownership of `done`.
   using BridgeDone = ToolDone;
@@ -144,7 +145,7 @@ public:
   void answerQuestion(const QString &toolCallId, const QJsonObject &answers, bool dismissed);
   // Interactive permission approvals (T3 pending approvals): when a
   // permission toggle is off, gated tools pause here instead of failing.
-  enum class ApprovalDecision { Deny = 0, AllowOnce = 1, AllowSession = 2 };
+  enum class ApprovalDecision { Deny = 0, AllowOnce = 1, AllowSession = 2, AlwaysAllow = 3 };
   void answerApproval(const QString &toolCallId, ApprovalDecision decision);
   void clearApprovals(const QString &sessionId) { sessionApprovals_.remove(sessionId); }
   // Plan verdict: approved switches the session to Agent mode and resumes
@@ -435,10 +436,19 @@ private:
   struct PendingApproval {
     QString sessionId;
     QString kind;
+    QString toolName; // MCP qualified name for per-tool grants
     std::shared_ptr<Turn> turn;
     int index = -1;
   };
   QHash<QString, PendingApproval> pendingApprovals_; // tool call id -> paused gated tool
+  struct PendingBridgeApproval {
+    QString sessionId;
+    QString toolName;
+    QString kind;
+    ToolDone done;
+    std::function<void()> proceed;
+  };
+  QHash<QString, PendingBridgeApproval> pendingBridgeApprovals_; // ACP bridge MCP approvals
   QHash<QString, QSet<QString>> sessionApprovals_; // session id -> kinds allowed for the session
   QHash<QString, std::shared_ptr<FsObservations>> fsObservations_; // session -> fs guard store
   QHash<QString, QVector<HookSpec>> hooksBySession_; // session -> loaded hooks.json specs

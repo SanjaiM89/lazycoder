@@ -607,7 +607,8 @@ QString backgroundGenerationPermissionKind()
 
 bool permissionKindAlwaysRequiresApproval(const QString &kind)
 {
-  return kind == backgroundGenerationPermissionKind();
+  return kind == backgroundGenerationPermissionKind()
+      || kind == QStringLiteral("mcp-sensitive");
 }
 
 QString permissionKindForToolCall(const QString &name, const QJsonObject &arguments)

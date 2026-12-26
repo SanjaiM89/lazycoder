@@ -22,6 +22,7 @@ public:
 
   QVector<McpTool> tools() const { return tools_; }
   bool knows(const QString &qualifiedName) const { return byName_.contains(qualifiedName); }
+  McpTool tool(const QString &qualifiedName) const { return byName_.value(qualifiedName); }
 
   void callTool(const QString &qualifiedName, const QJsonObject &arguments, ToolDone callback);
 

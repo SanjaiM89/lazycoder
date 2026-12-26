@@ -8,6 +8,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QUrl>
 
 namespace lazycoder {
@@ -29,6 +30,149 @@ QJsonObject rpcErrorForId(int id, const QString &message)
 }
 
 } // namespace
+
+namespace {
+
+QStringList lowercaseWords(const QString &text)
+{
+  QStringList out;
+  static const QRegularExpression nonAlnum(QStringLiteral("[^a-z0-9]+"));
+  for (const QString &word : text.toLower().split(nonAlnum, Qt::SkipEmptyParts))
+    out << word;
+  return out;
+}
+
+bool hasAny(const QStringList &words, std::initializer_list<const char *> candidates)
+{
+  for (const char *candidate : candidates) {
+    if (words.contains(QString::fromLatin1(candidate))) return true;
+  }
+  return false;
+}
+
+bool hasAnyIn(const QStringList &words, const QStringList &candidates)
+{
+  for (const QString &candidate : candidates) {
+    if (words.contains(candidate)) return true;
+  }
+  return false;
+}
+
+bool containsAnySubstring(const QString &text, std::initializer_list<const char *> needles)
+{
+  for (const char *needle : needles) {
+    if (text.contains(QString::fromLatin1(needle))) return true;
+  }
+  return false;
+}
+
+} // namespace
+
+McpToolCapabilities classifyMcpTool(const McpTool &tool)
+{
+  McpToolCapabilities caps;
+  const QString toolName = tool.name.trimmed();
+  const QString lowerName = toolName.toLower();
+  const QString lowerDesc = tool.description.toLower();
+  const QString lowerServer = tool.server.toLower();
+  const QStringList nameWords = lowercaseWords(lowerName);
+  const QStringList serverWords = lowercaseWords(lowerServer);
+  const QStringList descWords = lowercaseWords(lowerDesc);
+
+  // Read-only: only clearly prefixed introspection names qualify. Any
+  // mutation verb anywhere in the name disqualifies it. Server hints are not
+  // consulted; unknown tools stay state-changing by default.
+  static const QStringList readPrefixes{
+      QStringLiteral("list"), QStringLiteral("get"), QStringLiteral("read"),
+      QStringLiteral("search"), QStringLiteral("find"), QStringLiteral("describe"),
+      QStringLiteral("show"), QStringLiteral("status"), QStringLiteral("info"),
+      QStringLiteral("fetch"), QStringLiteral("inspect"), QStringLiteral("view"),
+      QStringLiteral("lookup"), QStringLiteral("screenshot"), QStringLiteral("snapshot"),
+      QStringLiteral("tree"), QStringLiteral("logs"), QStringLiteral("log"),
+      QStringLiteral("ping"), QStringLiteral("health"), QStringLiteral("version"),
+      QStringLiteral("whoami"), QStringLiteral("browse"), QStringLiteral("help"),
+      QStringLiteral("capabilities"), QStringLiteral("schema"), QStringLiteral("explain")};
+  static const QStringList mutationWords{
+      QStringLiteral("create"), QStringLiteral("write"), QStringLiteral("update"),
+      QStringLiteral("delete"), QStringLiteral("remove"), QStringLiteral("set"),
+      QStringLiteral("put"), QStringLiteral("post"), QStringLiteral("patch"),
+      QStringLiteral("insert"), QStringLiteral("replace"), QStringLiteral("move"),
+      QStringLiteral("rename"), QStringLiteral("edit"), QStringLiteral("add"),
+      QStringLiteral("upload"), QStringLiteral("save"), QStringLiteral("execute"),
+      QStringLiteral("exec"), QStringLiteral("run"), QStringLiteral("eval"),
+      QStringLiteral("render"), QStringLiteral("generate"), QStringLiteral("launch"),
+      QStringLiteral("start"), QStringLiteral("stop"), QStringLiteral("kill"),
+      QStringLiteral("open"), QStringLiteral("close"), QStringLiteral("send"),
+      QStringLiteral("install"), QStringLiteral("uninstall"), QStringLiteral("purchase"),
+      QStringLiteral("buy"), QStringLiteral("pay"), QStringLiteral("submit"),
+      QStringLiteral("commit"), QStringLiteral("push"), QStringLiteral("apply"),
+      QStringLiteral("modify"), QStringLiteral("clear"), QStringLiteral("reset"),
+      QStringLiteral("import"), QStringLiteral("export"), QStringLiteral("share"),
+      QStringLiteral("publish"), QStringLiteral("deploy"), QStringLiteral("trigger"),
+      QStringLiteral("invoke"), QStringLiteral("call"), QStringLiteral("sync"),
+      QStringLiteral("purge"), QStringLiteral("drop"), QStringLiteral("truncate"),
+      QStringLiteral("append"), QStringLiteral("copy"), QStringLiteral("merge"),
+      QStringLiteral("assign"), QStringLiteral("enable"), QStringLiteral("disable"),
+      QStringLiteral("approve"), QStringLiteral("reject"), QStringLiteral("cancel"),
+      QStringLiteral("connect"), QStringLiteral("disconnect"), QStringLiteral("login"),
+      QStringLiteral("logout")};
+  const bool startsRead = !nameWords.isEmpty()
+      && (readPrefixes.contains(nameWords.first())
+          || (nameWords.size() > 1 && readPrefixes.contains(nameWords.last())));
+  bool nameMutates = false;
+  for (const QString &word : nameWords) {
+    if (mutationWords.contains(word)) {
+      nameMutates = true;
+      break;
+    }
+  }
+  caps.readOnly = startsRead && !nameMutates;
+  caps.changesState = !caps.readOnly;
+
+  // Spending money/credits: explicit payment verbs, or media generation verbs
+  // paired with media nouns. A balance lookup (get_credits) is not spending.
+  const QStringList allWords = nameWords + serverWords + descWords;
+  const bool paymentVerb = hasAny(allWords, {"purchase", "buy", "pay", "checkout",
+      "subscribe", "subscription", "order", "charge", "refund", "spend", "topup", "billing"});
+  const bool mediaVerb = hasAny(allWords, {"generate", "generation", "render", "rendering",
+      "upscale", "synthesize", "animate", "animation"});
+  const bool mediaNoun = hasAny(allWords, {"image", "images", "video", "videos", "audio",
+      "music", "speech", "voice", "texture", "textures", "mesh", "3d", "avatar", "photo",
+      "media", "clip", "film", "movie"});
+  const bool mediaAction = mediaVerb && (mediaNoun || hasAny(allWords, {"credits", "credit"}));
+  caps.spendsMoneyOrCredits = paymentVerb || mediaAction
+      || containsAnySubstring(lowerName, {"buy_", "pay_", "purchase_", "checkout", "billing"});
+
+  // Running code inside another application / script evaluation.
+  static const QStringList codeActionWords{
+      QStringLiteral("run"), QStringLiteral("execute"), QStringLiteral("exec"),
+      QStringLiteral("eval"), QStringLiteral("evaluate"), QStringLiteral("invoke"),
+      QStringLiteral("apply"), QStringLiteral("start")};
+  static const QStringList codeWords{
+      QStringLiteral("python"), QStringLiteral("py"), QStringLiteral("lua"),
+      QStringLiteral("script"), QStringLiteral("scripts"), QStringLiteral("code"),
+      QStringLiteral("snippet"), QStringLiteral("shell"), QStringLiteral("terminal"),
+      QStringLiteral("bash"), QStringLiteral("powershell"), QStringLiteral("console"),
+      QStringLiteral("javascript"), QStringLiteral("csharp"), QStringLiteral("blueprint")};
+  static const QStringList appWords{
+      QStringLiteral("blender"), QStringLiteral("unity"), QStringLiteral("unreal"),
+      QStringLiteral("unrealengine"), QStringLiteral("godot"), QStringLiteral("roblox"),
+      QStringLiteral("maya"), QStringLiteral("houdini"), QStringLiteral("photoshop"),
+      QStringLiteral("editor"), QStringLiteral("aftereffects"), QStringLiteral("premiere"),
+      QStringLiteral("spreadsheet"), QStringLiteral("browser")};
+  const bool codeName = hasAny(nameWords, {"exec", "execute", "eval", "evaluate"})
+      || (hasAnyIn(nameWords, codeActionWords) && hasAnyIn(nameWords, codeWords))
+      || hasAny(nameWords, {"run_python", "run_script", "execute_script", "eval_code"})
+      || containsAnySubstring(lowerName, {"run_python", "run_script", "execute_script",
+                                          "execute_python", "eval_code", "exec_code",
+                                          "run_lua", "execute_lua"});
+  const bool appContext = hasAnyIn(nameWords + serverWords + descWords, appWords);
+  const bool engineCode = appContext && hasAnyIn(nameWords, codeWords)
+      && hasAnyIn(nameWords + descWords, codeActionWords);
+  caps.runsCodeInAnotherApp = codeName || engineCode;
+
+  return caps;
+}
 
 QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &servers)
 {
