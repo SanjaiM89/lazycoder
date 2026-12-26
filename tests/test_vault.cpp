@@ -45,6 +45,41 @@ private slots:
     QVERIFY(QFileInfo::exists(dir.path() + QStringLiteral("/fresh/profile/keychain.vault")));
   }
 
+  // CLI first-run gate: fresh profile creates the vault, continues unlocked,
+  // and a later process unlocks the existing vault instead of asking to
+  // create a new master password.
+  void freshProfileCreateThenRestartUnlocksExistingVault()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.path() + QStringLiteral("/fresh/profile/secrets.json");
+    int creates = 0;
+    int unlocks = 0;
+    SecretStore::setVaultPrompt([&](bool create, const QString &, QString *out) {
+      if (create) {
+        ++creates;
+        *out = QStringLiteral("first-run-password");
+      } else {
+        ++unlocks;
+        *out = QStringLiteral("first-run-password");
+      }
+      return true;
+    });
+    QVERIFY(SecretStore::createVaultWithPrompt(file));
+    QVERIFY(SecretStore::vaultUnlocked(file)); // continues in the same process
+    QCOMPARE(creates, 1);
+
+    // Simulated relaunch: drop in-memory state and the device remember token
+    // so the vault must be unlocked with the existing master password.
+    SecretStore::lockVault(file, true);
+    const QJsonObject loaded = SecretStore::load(file);
+    QVERIFY(loaded.isEmpty()); // no secrets yet, but the unlock must succeed
+    QVERIFY(SecretStore::vaultUnlocked(file));
+    QCOMPARE(creates, 1);
+    QCOMPARE(unlocks, 1);
+    SecretStore::setVaultPrompt(nullptr);
+  }
+
   void vaultRoundTripAndTamper()
   {
     QTemporaryDir dir;

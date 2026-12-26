@@ -8,14 +8,28 @@ namespace lazycoder::paths {
 
 namespace {
 
+// A pre-existing new dir only blocks migration when it holds real user data:
+// conversations, per-secret files, or the keychain vault. A stale
+// defaults-only stub from an old experiment is replaced.
+bool profileHasUserData(const QString &dir)
+{
+  return QFileInfo(dir + QStringLiteral("/conversations.json")).exists()
+      || QFileInfo(dir + QStringLiteral("/secrets.json")).exists()
+      || QFileInfo(dir + QStringLiteral("/secrets")).isDir()
+      || QFileInfo(dir + QStringLiteral("/keychain.vault")).exists()
+      || QFileInfo(dir + QStringLiteral("/keychain-remember.json")).exists()
+      || QFileInfo(dir + QStringLiteral("/projects.json")).exists()
+      || QFileInfo(dir + QStringLiteral("/team-projects.json")).exists()
+      || QFileInfo(dir + QStringLiteral("/backgrounds")).isDir();
+}
+
 // One-time migration from the pre-rebrand config dir (~/.config/Qoder/Qoder)
-// to the LazyCoder one (~/.config/LazyCoder/LazyCoder, from the org/app
+// and the split profile written by earlier CLI builds
+// (~/.config/LazyCode/LazyCode due to a mismatched org/app name) to the
+// canonical LazyCoder dir (~/.config/LazyCoder/LazyCoder, from the org/app
 // names set in main()). Same parent directory, so the rename is atomic and
-// preserves settings, sessions, secrets and window state untouched. A
-// pre-existing new dir only blocks migration when it holds real data
-// (conversations/secrets); a stale defaults-only stub from an old
-// experiment is replaced. Legacy data is never deleted when the new dir
-// is in active use.
+// preserves settings, sessions, secrets, keychain vault and window state
+// untouched. Legacy data is never deleted when the new dir is in active use.
 void migrateLegacyConfigDir(const QString &newDir)
 {
   static bool done = false;
@@ -26,19 +40,36 @@ void migrateLegacyConfigDir(const QString &newDir)
     return;
   const QString configRoot = QFileInfo(newDir).absolutePath(); // .../.config/LazyCoder
   const QString parent = QFileInfo(configRoot).absolutePath(); // .../.config
-  const QString legacy = parent + QStringLiteral("/Qoder/Qoder");
-  if (!QFileInfo(legacy).isDir())
+  const QStringList legacyCandidates{
+      parent + QStringLiteral("/LazyCode/LazyCode"),
+      parent + QStringLiteral("/Qoder/Qoder"),
+  };
+  // Prefer a legacy profile that actually holds a keychain vault, otherwise
+  // take the first existing legacy profile.
+  QString legacy;
+  for (const QString &candidate : legacyCandidates) {
+    if (QFileInfo(candidate + QStringLiteral("/keychain.vault")).exists()) {
+      legacy = candidate;
+      break;
+    }
+  }
+  if (legacy.isEmpty()) {
+    for (const QString &candidate : legacyCandidates) {
+      if (QFileInfo(candidate).isDir()) {
+        legacy = candidate;
+        break;
+      }
+    }
+  }
+  if (legacy.isEmpty())
     return;
-  const bool newHasData = QFileInfo(newDir + QStringLiteral("/conversations.json")).exists()
-      || QFileInfo(newDir + QStringLiteral("/secrets.json")).exists()
-      || QFileInfo(newDir + QStringLiteral("/secrets")).isDir();
-  if (newHasData)
+  if (profileHasUserData(newDir))
     return;
   if (QFileInfo(newDir).exists())
     QDir(newDir).removeRecursively(); // stale stub (defaults only)
   QDir().mkpath(configRoot);          // rename() needs the destination's parent to exist
   if (QDir().rename(legacy, newDir)) {
-    const QString legacyParent = parent + QStringLiteral("/Qoder");
+    const QString legacyParent = QFileInfo(legacy).absolutePath();
     if (QDir(legacyParent).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty())
       QDir().rmdir(legacyParent);
   }

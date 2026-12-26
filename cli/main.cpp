@@ -27,24 +27,38 @@ namespace {
 using lazycoder::cliPromptHiddenLine;
 using lazycoder::cliStdinIsTty;
 using lazycoder::cliStdoutIsTty;
+using lazycoder::cliWriteStdout;
 using lazycoder::CliApp;
 using lazycoder::CliOptions;
 using lazycoder::parseCliOptions;
 using lazycoder::SecretStore;
 
 // Terminal vault prompt (create asks twice, minimum 8 chars like the GUI).
+// Re-asks on a short or mismatched password instead of aborting startup so a
+// typo on first run does not look like the CLI "exited after the prompt".
 bool vaultPrompt(bool create, const QString &title, QString *out)
 {
   const QString banner = QStringLiteral("\n%1\n").arg(title);
   if (create) {
-    const auto first = cliPromptHiddenLine(
-        banner + QStringLiteral("Create a master password for the LazyCode keychain (min 8 characters): "));
-    if (!first || first->size() < 8) return false;
-    const auto second =
-        cliPromptHiddenLine(QStringLiteral("Confirm master password: "));
-    if (!second || *second != *first) return false;
-    *out = *first;
-    return true;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      const auto first = cliPromptHiddenLine(
+          banner + QStringLiteral("Create a master password for the LazyCode keychain (min 8 characters): "));
+      if (!first) return false; // EOF / Ctrl+C
+      if (first->size() < 8) {
+        cliWriteStdout(QStringLiteral("Master password must be at least 8 characters.\n"));
+        continue;
+      }
+      const auto second =
+          cliPromptHiddenLine(QStringLiteral("Confirm master password: "));
+      if (!second) return false;
+      if (*second != *first) {
+        cliWriteStdout(QStringLiteral("Passwords do not match. Try again.\n"));
+        continue;
+      }
+      *out = *first;
+      return true;
+    }
+    return false;
   }
   const auto password = cliPromptHiddenLine(banner + QStringLiteral("Master password: "));
   if (!password || password->isEmpty()) return false;
@@ -122,8 +136,9 @@ int main(int argc, char *argv[])
     });
   }
   if (!vaultGate()) {
-    printOut(QStringLiteral("lazycode: the LazyCode keychain is locked — run the CLI in a "
-                            "terminal to unlock it (or set LAZYCODER_USER_DATA for tests).\n"));
+    printOut(QStringLiteral("lazycode: could not unlock or create the LazyCode keychain "
+                            "(profile: %1).\n")
+                 .arg(lazycoder::paths::userDataDir()));
     return 1;
   }
 
