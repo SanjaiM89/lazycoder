@@ -4,6 +4,7 @@
 #include "agent/externalagent.h"
 #include "agent/mcpclient.h"
 #include "agent/mcpmanager.h"
+#include "agent/skillrequirements.h"
 #include "agent/skills.h"
 #include "agent/swarm.h"
 #include "agent/tools.h"
@@ -111,6 +112,7 @@ bool CliApp::init(QString *error)
 {
   settings_ = AppSettings::load(paths::settingsFile());
   installBundledSkills();
+  ensureSkillPythonRuntime();
   const bool wasChosen = settings_.modelChosen;
   settings_.applyDefaultHouseModel();
   apiKey_ = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());

@@ -5,6 +5,7 @@
 #include "ui/icons.h"
 #include "agent/mcpbridge.h"
 #include "ui/mainwindow.h"
+#include "agent/skillrequirements.h"
 #include "agent/skills.h"
 #include <cstdio>
 #include "ui/composer.h"
@@ -83,6 +84,7 @@ int main(int argc, char *argv[])
   }
   QApplication app(argc, argv);
   lazycoder::installBundledSkills();
+  lazycoder::ensureSkillPythonRuntime();
   QApplication::setApplicationName(QStringLiteral("LazyCoder"));
   QApplication::setApplicationDisplayName(QStringLiteral("LazyCode"));
   QApplication::setApplicationVersion(QStringLiteral(LAZYCODER_VERSION));

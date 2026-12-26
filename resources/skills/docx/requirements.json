@@ -1,0 +1,5 @@
+{
+  "system": ["libreoffice", "pandoc", "poppler-utils"],
+  "python": ["lxml", "defusedxml"],
+  "node": ["docx"]
+}

@@ -3,6 +3,7 @@
 // theme palette; no native window frame is involved.
 #pragma once
 
+#include "agent/skillrequirements.h"
 #include "core/permissions.h"
 #include "core/settings.h"
 
@@ -15,6 +16,8 @@
 #include <atomic>
 #include <memory>
 
+template <typename T>
+class QFutureWatcher;
 class QAbstractButton;
 class QComboBox;
 class QDoubleSpinBox;
@@ -97,6 +100,9 @@ private:
   QWidget *buildSkillsPage();
   QWidget *buildMemoryPage();
   void refreshSkillsPage();
+  void startSkillsRequirementCheck(const QVector<Skill> &skills);
+  void clearSkillReportCache();
+  void installSkillPlan(const SkillInstallPlan &plan, const QString &label);
   void refreshMemoryPage();
   QString memoryDbPath() const;
   QString memoryScope() const;
@@ -162,6 +168,13 @@ private:
   QLabel *memoryStatus_ = nullptr;
   QLabel *skillsTokenLabel_ = nullptr;
   QLabel *skillsPythonLabel_ = nullptr;
+  QLabel *skillsInstallStatus_ = nullptr;
+  QPushButton *skillsInstallAll_ = nullptr;
+  QHash<QString, SkillRequirementReport> skillReports_;
+  QFutureWatcher<QVector<SkillRequirementReport>> *skillsRequirementsWatcher_ = nullptr;
+  QFutureWatcher<SkillRequirementInstallResult> *skillsInstallWatcher_ = nullptr;
+  int skillsReportGeneration_ = 0;
+  bool skillsCheckPending_ = false;
   QStringList pageKeywords_;
   QPushButton *saveButton_ = nullptr;
   QLabel *dirtyLabel_ = nullptr;

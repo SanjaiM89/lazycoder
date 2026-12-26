@@ -1,0 +1,5 @@
+{
+  "system": ["libreoffice", "poppler-utils"],
+  "python": ["python-pptx", "Pillow", "defusedxml", "lxml"],
+  "node": ["pptxgenjs", "jszip", "react", "react-dom", "react-icons", "sharp"]
+}

@@ -2,6 +2,7 @@
 #include "agent/memorystore.h"
 
 #include "agent/backgroundprocess.h"
+#include "agent/skillrequirements.h"
 #include "agent/swarm.h"
 #include "core/backgroundgenerator.h"
 #include "core/backgroundstore.h"
@@ -160,6 +161,7 @@ QString runPostEditCommand(const QString &commandTemplate, const QString &path,
       env.remove(key);
     }
   }
+  applySkillRuntimeEnvironment(&env);
   process.setProcessEnvironment(env);
   process.setProcessChannelMode(QProcess::MergedChannels); // avoid stderr pipe deadlock
   process.start();
@@ -2469,6 +2471,7 @@ ToolResult ToolRegistry::runCommand(const QJsonObject &arguments) const
   for (const QString &key : context_.extraEnvironment.keys()) {
     environment.insert(key, context_.extraEnvironment.value(key));
   }
+  applySkillRuntimeEnvironment(&environment);
   environment.insert(QStringLiteral("TERM"), QStringLiteral("dumb"));
   environment.insert(QStringLiteral("CI"), QStringLiteral("1"));
   process.setProcessEnvironment(environment);
