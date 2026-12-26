@@ -1,11 +1,29 @@
-# LazyCoder - native C++/Qt rewrite
+# LazyCoder — Native C++/Qt Rewrite
 
-This directory contains the native rewrite of the original Electron desktop workspace
-client in **C++20 and Qt 6 Widgets**. It does
-not load the Electron app, Node.js, Chromium, WebEngine or any web view: every
-window, widget, icon and animation is implemented in C++ with Qt.
+LazyCoder is a native rewrite of the original Electron desktop workspace client, built from the ground up using **C++20 and Qt 6 Widgets**.
 
-```
+The project aims to deliver a fully native desktop experience without relying on Electron, Node.js, Chromium, WebEngine, or embedded web views.
+
+## 🚧 Development Status
+
+**LazyCoder is currently under active development and has NOT reached the beta stage yet.**
+
+The application is currently usable, and its core functionality is already implemented. However, it is still a work in progress, and there is plenty of room for improvement.
+
+Since this is a relatively new native C++ implementation, you may encounter:
+
+- Unexpected bugs and unexpected behaviour.
+- Application crashes or stability issues.
+- Incomplete features or functionality that may change.
+- UI glitches and performance inconsistencies.
+
+Please keep in mind that the current build is intended for experimentation, testing, and development rather than production use.
+
+**Use it, explore it, break it, and report any issues you encounter!**
+
+## Project Structure
+
+```text
 c_rewrite/
   CMakeLists.txt
   src/
@@ -16,48 +34,6 @@ c_rewrite/
     ui/         icons, widgets, titlebar, sidebar, composer, home,
                 auth window, thinking panel, thread, context panel,
                 settings, main window
-  tests/        Qt Test suites for the non-UI logic and rendering
+  tests/        Qt Test suites for non-UI logic and rendering
   resources/    app icon and artwork reused from the original build
   docs/         architecture notes
-```
-
-## Build
-
-Requirements: CMake 3.21+, a C++20 compiler, Qt 6.5+ (Core, Gui, Widgets,
-Network, Concurrent, Test).
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-```
-
-Run:
-
-```bash
-./build/lazycoder --workspace=/path/to/project
-```
-
-Terminal client (same loop, engines, vault and sessions; see `CLI.md`):
-
-```bash
-./build/lazycoder-cli --workspace=/path/to/project   # full-screen TUI
-./build/lazycoder-cli -p "summarize this repo"       # one-shot print mode
-```
-
-Tests:
-
-```bash
-cd build && ctest --output-on-failure
-```
-
-## Status
-
-The home screen, task thread, streaming agent loop, tool execution,
-project-scoped Docker panel, settings and JSON-compatible session store are
-implemented and tested. Nothing is claimed as done unless it exists in the
-build.
-
-The post-login pages inside the card were never captured from the shipped
-client because that needs a vendor account. Their content is reconstructed from
-the recovered renderer code, so only the shell around them is proven against
-the original.
