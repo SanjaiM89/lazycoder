@@ -326,7 +326,8 @@ private slots:
     QVERIFY(!web->settings()->testAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls));
 #else
     QVERIFY(viewer.findChild<QTextBrowser *>() != nullptr);
-    QVERIFY(viewer.findChild<QWebEngineView *>(QStringLiteral("htmlWebView")) == nullptr);
+    // No WebEngine in this build: nothing may carry the web view's object name.
+    QVERIFY(viewer.findChild<QWidget *>(QStringLiteral("htmlWebView")) == nullptr);
 #endif
     viewer.stopPlayback();
   }

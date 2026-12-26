@@ -2547,6 +2547,7 @@ void MainWindow::buildUi()
     refreshSidebar();
   });
   connect(sidebar_, &Sidebar::profileRequested, this, [this] { showProfileMenu(sidebar_->profileRowWidget()); });
+  connect(sidebar_, &Sidebar::settingsRequested, this, [this] { showSettings(); });
   connect(sidebar_, &Sidebar::collapseRequested, this, [this] { sidebar_->setCollapsed(true); });
   body->addWidget(sidebar_);
 

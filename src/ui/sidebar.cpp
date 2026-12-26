@@ -11,8 +11,9 @@
 
 #include <QContextMenuEvent>
 #include <QDateTime>
-#include <QLineEdit>
 #include <QGraphicsOpacityEffect>
+#include <QLineEdit>
+#include <QLinearGradient>
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QKeyEvent>
@@ -39,12 +40,78 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QApplication>
-#include <QButtonGroup>
+#include <QtMath>
 #include <climits>
 
 namespace lazycoder {
 
 namespace {
+
+// ---- Geometry, measured from ZCode's project sidebar (logical px) ----
+constexpr int kEdgePad = 8;       // px-2 / mx-2: side inset of nav and rows
+constexpr int kNavRowH = 32;      // h-8 nav row
+constexpr int kRowLead = 10;      // pl-2.5: leading slot offset inside a row
+constexpr int kSlot = 16;         // leading 16px status slot
+constexpr int kRowGap = 8;        // gap-2 between slot, title and actions
+constexpr int kTaskRowH = 34;     // 32px row + 1px of air above and below (py-px)
+constexpr int kProjectRowH = 32;  // h-8 project row
+constexpr int kSectionHeadH = 28; // h-7 section header
+constexpr int kListHeadH = 24;    // "Task list" header row
+constexpr int kSectionGap = 12;   // gap-3 / pt-3 / pb-3 between regions
+constexpr int kNestedPadTop = 4;  // pt-1 above a project's chat rows
+constexpr int kDepthIndent = 14;  // extra indent per subagent nesting level
+constexpr qreal kRadius = 8.0;    // rounded-lg
+constexpr int kFadeWidth = 24;    // title fade instead of an ellipsis (1.5rem)
+
+// Foreground-tinted overlays: ZCode hovers with the foreground colour at 5%
+// and selects with it at 10% (surface-hover / selected).
+QColor fadeWash(const Theme &t, qreal amount)
+{
+  if (t.dark || backdrop::active()) return QColor(255, 255, 255, int(26 * amount));
+  return QColor(0, 0, 0, int(20 * amount));
+}
+
+QColor hoverWash(const Theme &t) { return fadeWash(t, 1.0); }
+
+// ZCode's border at half strength: white at 10% on dark.
+QColor hairlineColor(const Theme &t)
+{
+  return (t.dark || backdrop::active()) ? QColor(255, 255, 255, 13) : QColor(0, 0, 0, 15);
+}
+
+// Unread dots use ZCode's icon blue rather than the accent.
+QColor unreadDotColor(const Theme &t)
+{
+  return (t.dark || backdrop::active()) ? QColor(0x80, 0xbe, 0xff) : t.info;
+}
+
+QColor statusColor(const Theme &t, TaskStatus status)
+{
+  switch (status) {
+  case TaskStatus::Running: return t.textSecondary;
+  case TaskStatus::NeedsApproval: return t.warning;
+  case TaskStatus::NeedsAnswer: return t.info;
+  case TaskStatus::Failed: return t.danger;
+  case TaskStatus::Unread: return unreadDotColor(t);
+  case TaskStatus::None: break;
+  }
+  return t.borderStrong;
+}
+
+// Which glyph the leading slot of a task row shows (exposed for tests).
+QString leadingKey(bool running, TaskStatus status)
+{
+  if (running) return QStringLiteral("loading");
+  switch (status) {
+  case TaskStatus::Unread: return QStringLiteral("unread");
+  case TaskStatus::NeedsApproval: return QStringLiteral("approval");
+  case TaskStatus::NeedsAnswer: return QStringLiteral("answer");
+  case TaskStatus::Failed: return QStringLiteral("failed");
+  case TaskStatus::Running: return QStringLiteral("loading");
+  case TaskStatus::None: break;
+  }
+  return QStringLiteral("none");
+}
 
 void paintText(QPainter &painter, const QRectF &rect, const QString &text, const QFont &font,
                const QColor &color, Qt::Alignment alignment = Qt::AlignVCenter | Qt::AlignLeft)
@@ -69,100 +136,91 @@ QString compactRelativeTime(qint64 epochMs)
   return QStringLiteral("%1y").arg(qMax<qint64>(1, days / 365));
 }
 
-// Subtle macOS Finder-style two-tone vector folder icon harmonized with theme colors.
-void paintMacFolderIcon(QPainter &p, const QRectF &box, bool open, bool current)
+// Title that fades out over its last 24px instead of ending in an ellipsis
+// (ZCode's TaskTitleOverflowText). The text is painted into a transparent
+// layer that is then faded, so it works over selected, hovered and glass
+// backgrounds alike. The layer is cached per row while nothing changes.
+void paintFadingText(QPainter &painter, const QRectF &rect, const QString &text, const QFont &font,
+                     const QColor &color, QPixmap &cache, QString &cacheKey)
 {
-  p.save();
-  p.setRenderHint(QPainter::Antialiasing, true);
-
-  const Theme &t = theme();
-  const bool dark = t.dark;
-
-  // Current project gets the Everforest sage accent; others get a calm slate-sage tone.
-  const QColor base = current
-      ? (dark ? t.accent : t.primary)
-      : (dark ? QColor(118, 134, 134) : QColor(132, 146, 144));
-  const QColor back = base.darker(dark ? 130 : 114);
-  const QColor frontTop = base.lighter(dark ? 110 : 107);
-  const QColor frontBot = base.darker(dark ? 112 : 108);
-
-  const qreal x = box.left();
-  const qreal y = box.top();
-  const qreal w = box.width();
-  const qreal h = box.height();
-
-  // Back plate with clean rounded Finder tab.
-  const qreal tabW = w * 0.42;
-  const qreal tabH = h * 0.22;
-  const qreal backTopY = y + h * 0.08;
-  const qreal bodyTopY = backTopY + tabH * 0.65;
-  const qreal botY = y + h * 0.92;
-  const qreal r = qMax<qreal>(1.5, w * 0.11);
-
-  QPainterPath backPath;
-  backPath.moveTo(x + r * 0.6, backTopY);
-  backPath.lineTo(x + tabW - r * 0.85, backTopY);
-  backPath.quadTo(x + tabW, backTopY, x + tabW + r * 0.65, bodyTopY);
-  backPath.lineTo(x + w - r, bodyTopY);
-  backPath.quadTo(x + w, bodyTopY, x + w, bodyTopY + r);
-  backPath.lineTo(x + w, botY - r);
-  backPath.quadTo(x + w, botY, x + w - r, botY);
-  backPath.lineTo(x + r, botY);
-  backPath.quadTo(x, botY, x, botY - r);
-  backPath.lineTo(x, backTopY + r * 0.6);
-  backPath.quadTo(x, backTopY, x + r * 0.6, backTopY);
-  backPath.closeSubpath();
-
-  p.setPen(Qt::NoPen);
-  p.setBrush(back);
-  p.drawPath(backPath);
-
-  // Subtle paper sheet peek when expanded.
-  if (open) {
-    QRectF sheet(x + w * 0.15, bodyTopY + h * 0.04, w * 0.70, h * 0.30);
-    p.setBrush(QColor(255, 255, 255, dark ? 145 : 225));
-    p.drawRoundedRect(sheet, r * 0.5, r * 0.5);
+  if (rect.width() <= 1.0 || text.isEmpty()) return;
+  const QFontMetrics metrics(font);
+  const int width = int(rect.width());
+  const int height = int(rect.height());
+  if (metrics.horizontalAdvance(text) <= width) {
+    cacheKey.clear();
+    painter.setFont(font);
+    painter.setPen(color);
+    painter.drawText(rect, Qt::AlignVCenter | Qt::AlignLeft, text);
+    return;
   }
-
-  // Front flap (slightly lowered & flared when open).
-  const qreal frontTopY = open ? bodyTopY + h * 0.22 : bodyTopY + h * 0.12;
-  QPainterPath frontPath;
-  if (open) {
-    const qreal flare = w * 0.045;
-    frontPath.moveTo(x - flare + r, frontTopY);
-    frontPath.lineTo(x + w + flare - r, frontTopY);
-    frontPath.quadTo(x + w + flare, frontTopY, x + w + flare * 0.55, frontTopY + r);
-    frontPath.lineTo(x + w, botY - r);
-    frontPath.quadTo(x + w, botY, x + w - r, botY);
-    frontPath.lineTo(x + r, botY);
-    frontPath.quadTo(x, botY, x, botY - r);
-    frontPath.lineTo(x - flare * 0.55, frontTopY + r);
-    frontPath.quadTo(x - flare, frontTopY, x - flare + r, frontTopY);
-  } else {
-    frontPath.addRoundedRect(QRectF(x, frontTopY, w, botY - frontTopY), r, r);
+  const qreal dpr = painter.device()->devicePixelRatioF();
+  const QString key = text + QLatin1Char('|') + QString::number(width) + QLatin1Char('|')
+      + QString::number(height) + QLatin1Char('|') + QString::number(color.rgba(), 16)
+      + QLatin1Char('|') + QString::number(dpr);
+  if (key != cacheKey || cache.isNull()) {
+    cache = QPixmap(QSize(qMax(1, qCeil(width * dpr)), qMax(1, qCeil(height * dpr))));
+    cache.setDevicePixelRatio(dpr);
+    cache.fill(Qt::transparent);
+    {
+      QPainter layer(&cache);
+      layer.setRenderHint(QPainter::TextAntialiasing, true);
+      layer.setFont(font);
+      layer.setPen(color);
+      layer.drawText(QRectF(0, 0, width, height), Qt::AlignVCenter | Qt::AlignLeft, text);
+      layer.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+      const qreal fadeLeft = width - kFadeWidth;
+      QLinearGradient fade(fadeLeft, 0, width, 0);
+      fade.setColorAt(0.0, QColor(Qt::transparent));
+      fade.setColorAt(1.0, QColor(Qt::black));
+      layer.fillRect(QRectF(fadeLeft, 0, kFadeWidth, height), fade);
+    }
+    cacheKey = key;
   }
-  frontPath.closeSubpath();
-
-  QLinearGradient frontGrad(0, frontTopY, 0, botY);
-  frontGrad.setColorAt(0.0, frontTop);
-  frontGrad.setColorAt(1.0, frontBot);
-  p.setBrush(frontGrad);
-  p.drawPath(frontPath);
-
-  // Faint soft top highlight edge (no thick white border).
-  p.setPen(QPen(QColor(255, 255, 255, dark ? 38 : 95), 0.7));
-  p.drawLine(QPointF(x + (open ? 0.0 : r * 0.8), frontTopY + 0.55),
-             QPointF(x + w - (open ? 0.0 : r * 0.8), frontTopY + 0.55));
-
-  p.restore();
+  painter.drawPixmap(QRectF(rect.left(), rect.top(), width, height), cache,
+                     QRectF(0, 0, width, height));
 }
 
-class MacFolderIconWidget : public QWidget {
+// ZCode text tiers mapped onto the theme. "Subtle" (~60% foreground) is for
+// names and times, "subtlest" (~52%) for section titles. The charcoal dark
+// and wallpaper tokens already sit there; the light tokens (#999 / #b3b3b3)
+// would be too faint on the sidebar, so light uses explicit greys.
+QColor subtleInk(const Theme &t)
+{
+  return (t.dark || backdrop::active()) ? t.textTertiary : QColor(0x62, 0x62, 0x62);
+}
+QColor subtlestInk(const Theme &t)
+{
+  return (t.dark || backdrop::active()) ? t.textMuted : QColor(0x74, 0x74, 0x74);
+}
+QColor currentInk(const Theme &t)
+{
+  return (t.dark || backdrop::active()) ? t.textSecondary : t.textPrimary;
+}
+
+// QLabel whose text colour follows the theme (re-applied on theme changes).
+QLabel *tintedLabel(const QString &text, const QFont &font, QColor (*color)(const Theme &),
+                    QWidget *parent)
+{
+  auto *label = new QLabel(text, parent);
+  label->setFont(font);
+  const auto sync = [label, color] {
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, color(theme()));
+    label->setPalette(palette);
+  };
+  sync();
+  QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, label, sync);
+  return label;
+}
+
+// One-pixel divider between the navigation and the list (ZCode border-t at
+// half strength).
+class Hairline : public QWidget {
 public:
-  MacFolderIconWidget(bool open, bool current, QWidget *parent = nullptr)
-      : QWidget(parent), open_(open), current_(current)
+  explicit Hairline(QWidget *parent = nullptr) : QWidget(parent)
   {
-    setFixedSize(16, 15);
+    setFixedHeight(1);
     setAttribute(Qt::WA_TransparentForMouseEvents);
     repaintOnThemeChange(this);
   }
@@ -171,86 +229,14 @@ protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter p(this);
-    paintMacFolderIcon(p, QRectF(0.5, 1.0, width() - 1.0, height() - 2.0), open_, current_);
+    p.fillRect(rect(), hairlineColor(theme()));
   }
-
-private:
-  bool open_ = false;
-  bool current_ = false;
 };
 
-// Rounded Finder-style disclosure chevron widget.
-class DisclosureChevron : public QWidget {
-public:
-  explicit DisclosureChevron(bool open, bool active, QWidget *parent = nullptr)
-      : QWidget(parent), open_(open), active_(active)
-  {
-    setFixedSize(11, 12);
-    setAttribute(Qt::WA_TransparentForMouseEvents);
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    p.translate(width() / 2.0, height() / 2.0);
-    if (open_) p.rotate(90.0);
-
-    QPainterPath chevron;
-    chevron.moveTo(-1.7, -3.2);
-    chevron.lineTo(1.7, 0.0);
-    chevron.lineTo(-1.7, 3.2);
-
-    QPen pen(active_ ? t.textSecondary : t.textMuted, 1.4, Qt::SolidLine,
-             Qt::RoundCap, Qt::RoundJoin);
-    p.setPen(pen);
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(chevron);
-  }
-
-private:
-  bool open_ = false;
-  bool active_ = false;
-};
-
-// Quiet borderless item count on project folder headers (matches macOS Finder sidebar).
-class CountLabel : public QWidget {
-public:
-  explicit CountLabel(int count, bool current, QWidget *parent = nullptr)
-      : QWidget(parent), count_(count), current_(current)
-  {
-    setFixedHeight(18);
-    setFont(uiFont(11, QFont::Normal));
-    const int tw = QFontMetrics(font()).horizontalAdvance(QString::number(count_));
-    setFixedWidth(qMax(16, tw + 6));
-    setAttribute(Qt::WA_TransparentForMouseEvents);
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    p.setFont(font());
-    p.setPen(current_ ? t.textSecondary : t.textMuted);
-    p.drawText(rect().adjusted(0, 0, -2, 0), Qt::AlignRight | Qt::AlignVCenter,
-               QString::number(count_));
-  }
-
-private:
-  int count_ = 0;
-  bool current_ = false;
-};
-
-// Small pin marker for pinned project folder headers.
+// Small pin marker after a pinned project's name.
 class PinGlyph : public QWidget {
 public:
-  explicit PinGlyph(bool current, QWidget *parent = nullptr) : QWidget(parent), current_(current)
+  explicit PinGlyph(QWidget *parent = nullptr) : QWidget(parent)
   {
     setFixedSize(12, 12);
     setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -263,22 +249,18 @@ protected:
   {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    paintIcon(p, QStringLiteral("pin"), QRectF(1, 1, 10, 10),
-              current_ ? theme().accent : theme().textSecondary);
+    paintIcon(p, QStringLiteral("pin"), QRectF(1, 1, 10, 10), subtlestInk(theme()));
   }
-
-private:
-  bool current_ = false;
 };
 
-// Small status dot in the project group header (running / needs you /
-// failed / unread, or a muted idle dot).
+// 6px status dot on a collapsed project row (ZCode only marks closed
+// projects; open rows carry their own status slots).
 class ProjectStatusDot : public QWidget {
 public:
   explicit ProjectStatusDot(TaskStatus status, QWidget *parent = nullptr)
       : QWidget(parent), status_(status)
   {
-    setFixedSize(10, 10);
+    setFixedSize(8, 8);
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setObjectName(QStringLiteral("projectStatusDot"));
     setProperty("status", taskStatusKey(status));
@@ -288,7 +270,7 @@ public:
     case TaskStatus::NeedsAnswer: setToolTip(QStringLiteral("Needs answer")); break;
     case TaskStatus::Failed: setToolTip(QStringLiteral("Failed")); break;
     case TaskStatus::Unread: setToolTip(QStringLiteral("Unread")); break;
-    case TaskStatus::None: setToolTip(QStringLiteral("Idle")); break;
+    case TaskStatus::None: break;
     }
     repaintOnThemeChange(this);
   }
@@ -296,49 +278,29 @@ public:
 protected:
   void paintEvent(QPaintEvent *) override
   {
+    if (status_ == TaskStatus::None) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    QColor color = t.borderStrong;
-    switch (status_) {
-    case TaskStatus::Running: color = t.textPrimary; break;
-    case TaskStatus::NeedsApproval: color = t.warning; break;
-    case TaskStatus::NeedsAnswer: color = t.info; break;
-    case TaskStatus::Failed: color = t.danger; break;
-    case TaskStatus::Unread: color = t.info; break;
-    case TaskStatus::None: color = t.alpha(t.borderStrong, 0.65); break;
-    }
-    if (status_ == TaskStatus::None) {
-      p.setPen(QPen(color, 1.0));
-      p.setBrush(Qt::NoBrush);
-      p.drawEllipse(QPointF(width() / 2.0, height() / 2.0), 2.4, 2.4);
-      return;
-    }
-    if (status_ == TaskStatus::Running) {
-      const qreal pulse = uiAnimationsEnabled() ? 0.45 + 0.35 * std::sin(QDateTime::currentMSecsSinceEpoch() / 240.0) : 0.6;
-      p.setPen(Qt::NoPen);
-      p.setBrush(t.alpha(color, 0.18 + 0.16 * pulse));
-      p.drawEllipse(QPointF(width() / 2.0, height() / 2.0), 5.0, 5.0);
-    }
     p.setPen(Qt::NoPen);
-    p.setBrush(color);
-    p.drawEllipse(QPointF(width() / 2.0, height() / 2.0), 2.8, 2.8);
+    p.setBrush(statusColor(theme(), status_));
+    p.drawEllipse(QPointF(width() / 2.0, height() / 2.0), 3.0, 3.0);
   }
 
 private:
   TaskStatus status_ = TaskStatus::None;
 };
 
-// Subtle hover action button revealed when hovering a project folder header.
-class FolderPlusButton : public QAbstractButton {
+// 24px ghost action revealed while a row is hovered (ZCode icon-sm ghost
+// button with a 14px glyph).
+class GhostIconButton : public QAbstractButton {
 public:
-  explicit FolderPlusButton(const QString &iconName = QStringLiteral("plus"),
-                            QWidget *parent = nullptr)
+  explicit GhostIconButton(const QString &iconName, QWidget *parent = nullptr)
       : QAbstractButton(parent), icon_(iconName)
   {
     setFixedSize(24, 24);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::NoFocus);
     repaintOnThemeChange(this);
   }
 
@@ -351,60 +313,28 @@ protected:
     const bool hot = underMouse() || isDown();
     if (hot) {
       p.setPen(Qt::NoPen);
-      p.setBrush(t.dark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 14));
-      p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0);
+      p.setBrush(hoverWash(t));
+      p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
     }
-    paintIcon(p, icon_, QRectF(4, 4, 12, 12), hot ? t.textPrimary : t.textTertiary);
+    paintIcon(p, icon_, QRectF(5, 5, 14, 14), hot ? t.textPrimary : subtleInk(t));
   }
 
 private:
   QString icon_;
 };
 
-// Clean neutral folder group container: completely flat when collapsed and
-// inactive; soft neutral rounded surface (no violet tint, no left stripe) when
-// current or expanded.
-class ProjectFolderCard : public QWidget {
-public:
-  explicit ProjectFolderCard(bool current, bool expanded, QWidget *parent = nullptr)
-      : QWidget(parent), current_(current), expanded_(expanded)
-  {
-    repaintOnThemeChange(this);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    if (!current_ && !expanded_) return;
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
-    const qreal radius = expanded_ ? 12.0 : 10.0;
-    const bool useLight = !backdrop::active() && !t.dark;
-    const QColor wash = useLight
-        ? QColor(0, 0, 0, current_ ? 10 : 6)
-        : QColor(255, 255, 255, current_ ? 11 : 7);
-    p.setPen(Qt::NoPen);
-    p.setBrush(wash);
-    p.drawRoundedRect(bounds, radius, radius);
-  }
-
-private:
-  bool current_ = false;
-  bool expanded_ = false;
-};
-
+// Primary navigation row (ZCode: h-8 rounded-lg pl-2.5, 16px icon, gap-2,
+// 14px label, optional right-aligned shortcut hint).
 class NavRow : public QAbstractButton {
 public:
   NavRow(const QString &iconName, const QString &text, const QString &trailing = {}, QWidget *parent = nullptr)
       : QAbstractButton(parent), icon_(iconName), text_(text), trailing_(trailing)
   {
-    // .nav-item: 30px tall, padding 0 8, radius 6, 12.5px label, 8px gap.
-    setFixedHeight(30);
+    setFixedHeight(kNavRowH);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(text);
+    setAccessibleName(text);
   }
 
   void setActive(bool active)
@@ -420,25 +350,22 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     const bool hot = underMouse() || isDown();
-    const bool selected = active_;
-    if (hot || selected) {
-      const bool glass = backdrop::surface(this, painter,
-                                           QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
-                                           backdrop::Level::Control);
-      if (!glass) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(hot ? (t.dark ? t.fillSecondary : t.bgActive)
-                            : t.alpha(t.accent, t.dark ? 0.18 : 0.12));
-        painter.drawRoundedRect(rect(), 6, 6);
-      }
+    if (hot || active_) {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(hoverWash(t));
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), kRadius, kRadius);
     }
-    paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),
-              hot ? t.textSecondary : (selected ? t.textPrimary : t.textTertiary));
-    paintText(painter, QRectF(24, 0, width() - 80, height()), text_, uiFont(13),
-              hot ? t.textPrimary : (selected ? t.textPrimary : t.textSecondary));
+    const qreal centerY = height() / 2.0;
+    paintIcon(painter, icon_, QRectF(kRowLead, centerY - kSlot / 2.0, kSlot, kSlot), subtleInk(t));
+    const qreal textLeft = kRowLead + kSlot + kRowGap;
+    const qreal hintRoom = trailing_.isEmpty() ? 0.0 : 76.0;
+    paintText(painter, QRectF(textLeft, 0, qMax(16.0, width() - textLeft - kRowLead - hintRoom), height()),
+              text_, uiFont(14), t.textPrimary);
     if (!trailing_.isEmpty()) {
-      paintText(painter, QRectF(width() - 62, 0, 54, height()), trailing_, uiFont(10), t.textMuted,
-                Qt::AlignVCenter | Qt::AlignRight);
+      painter.setFont(uiFont(10));
+      painter.setPen(subtlestInk(t));
+      painter.drawText(QRectF(width() - kRowLead - 72.0, 0, 72.0, height()),
+                       Qt::AlignVCenter | Qt::AlignRight, trailing_);
     }
   }
 
@@ -449,84 +376,8 @@ private:
   bool active_ = false;
 };
 
-class WorkspaceRow : public QAbstractButton {
-public:
-  explicit WorkspaceRow(QWidget *parent = nullptr) : QAbstractButton(parent)
-  {
-    // DSH project row: one compact line, rounded hover fill, trailing actions
-    // that replace the chevron while the pointer is on the row.
-    setFixedHeight(34);
-    setCursor(Qt::PointingHandCursor);
-    setAttribute(Qt::WA_Hover);
-    setToolTip(QStringLiteral("Switch workspace"));
-  }
-  void setWorkspace(const QString &path)
-  {
-    path_ = path;
-    setToolTip(path.isEmpty() ? QStringLiteral("No workspace open") : path);
-    update();
-  }
-  std::function<void()> onAdd;
-  std::function<void()> onMenu;
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const bool hot = underMouse() || isDown();
-    const QRectF row = QRectF(rect()).adjusted(0.5, 1.0, -0.5, -1.0);
-    if (hot) {
-      if (backdrop::active()) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(255, 255, 255, 12));
-        painter.drawRoundedRect(row, 8, 8);
-      } else {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(t.bgHover);
-        painter.drawRoundedRect(row, 8, 8);
-      }
-    }
-    const QString name = path_.isEmpty() ? QStringLiteral("Choose workspace")
-                                         : QFileInfo(QDir::cleanPath(path_)).fileName();
-    paintIcon(painter, QStringLiteral("folder"), QRectF(8, (height() - 15) / 2.0, 15, 15),
-              path_.isEmpty() ? t.textTertiary : t.primary);
-    paintText(painter, QRectF(30, 0, width() - 64, height()), name, uiFont(12, QFont::Medium),
-              path_.isEmpty() ? t.textSecondary : t.textPrimary);
-    if (hot) {
-      // Hover actions: add a folder to the workspace list, then the menu.
-      paintIcon(painter, QStringLiteral("plus"), QRectF(width() - 43, (height() - 12) / 2.0, 12, 12),
-                t.textSecondary);
-      paintIcon(painter, QStringLiteral("more"), QRectF(width() - 23, (height() - 13) / 2.0, 13, 13),
-                t.textSecondary);
-    } else {
-      paintIcon(painter, QStringLiteral("chevron-down"), QRectF(width() - 20, (height() - 10) / 2.0, 10, 10),
-                t.textTertiary);
-    }
-  }
-
-  void mousePressEvent(QMouseEvent *event) override
-  {
-    const qreal x = event->position().x();
-    if (event->button() == Qt::LeftButton && x >= width() - 52) {
-      if (x >= width() - 30) {
-        if (onMenu) onMenu();
-      } else if (onAdd) {
-        onAdd();
-      }
-      event->accept();
-      return;
-    }
-    QAbstractButton::mousePressEvent(event);
-  }
-
-private:
-  QString path_;
-};
-
 class TaskRow : public QAbstractButton {
-  // Q_OBJECT so findChildren<TaskRow*>() works for in-place row updates
+  // Q_OBJECT so findChildren<TaskRow *>() works for in-place row updates
   // (setTasks metadata path / setActiveTask) instead of full rebuilds.
   Q_OBJECT
 public:
@@ -537,7 +388,7 @@ public:
           update();
         })
   {
-    setFixedHeight(29);
+    setFixedHeight(kTaskRowH);
     setFocusPolicy(Qt::StrongFocus);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
@@ -553,21 +404,14 @@ public:
   {
     if (active_ == active) return;
     active_ = active;
-    updateHeight();
     update();
   }
   int depth() const { return depth_; }
-  // Tree nesting (Finder outline style): depth indents the row and draws
-  // rounded elbow connectors; ancestors_[level] = that ancestor has a next
-  // sibling (its guide line continues below this row).
-  void setTree(int depth, const QVector<bool> &ancestors, bool hasNextSibling, bool hasChildren)
+  // Subagent children indent one step per level under their parent chat.
+  void setTree(int depth, const QVector<bool> &, bool, bool)
   {
     depth_ = depth;
-    ancestors_ = ancestors;
-    hasNextSibling_ = hasNextSibling;
-    hasChildren_ = hasChildren;
     setProperty("treeDepth", depth);
-    updateHeight();
     update();
   }
   const TaskSummary &task() const { return task_; }
@@ -579,7 +423,7 @@ public:
     setToolTip(task.title);
     syncStatusProperties();
     animate(task.running);
-    updateHeight();
+    fadeKey_.clear();
     update();
   }
 
@@ -589,18 +433,15 @@ public:
     renaming_ = true;
     renameEdit_ = new QLineEdit(task_.title, this);
     renameEdit_->setObjectName(QStringLiteral("taskRenameEdit"));
-    renameEdit_->setFont(uiFont(12));
+    renameEdit_->setFont(uiFont(14));
     renameEdit_->setFrame(false);
     renameEdit_->setAccessibleName(QStringLiteral("Rename chat"));
     QPalette pal = renameEdit_->palette();
     pal.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
     pal.setColor(QPalette::Text, theme().textPrimary);
     renameEdit_->setPalette(pal);
-    const int indent = depth_ * 16;
-    const int x = int((active_ ? 9.5 : 8.0)) + indent + 20;
-    const QRect topLine = previewVisible() ? QRect(0, 1, width(), 26) : rect();
-    renameEdit_->setGeometry(x, topLine.top() + 1, qMax(40, width() - x - 8),
-                             qMax(20, topLine.height() - 2));
+    const int x = int(kRowLead + depth_ * kDepthIndent + kSlot + kRowGap);
+    renameEdit_->setGeometry(x, 2, qMax(40, width() - x - kEdgePad), height() - 4);
     renameEdit_->installEventFilter(this);
     connect(renameEdit_, &QLineEdit::returnPressed, this, [this] { commitRename(); });
     connect(renameEdit_, &QLineEdit::editingFinished, this, [this] { commitRename(); });
@@ -629,7 +470,6 @@ protected:
   {
     hover_ = true;
     hoverTransition_.setTarget(1.0, this);
-    updateHeight();
     update();
     QAbstractButton::enterEvent(event);
   }
@@ -638,7 +478,6 @@ protected:
   {
     hover_ = false;
     hoverTransition_.snap(0.0);
-    updateHeight();
     update();
     QAbstractButton::leaveEvent(event);
   }
@@ -669,146 +508,76 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
     const Theme &t = theme();
-    const bool dark = t.dark;
-    const QRectF pillRect = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
-    constexpr qreal kPillRadius = 9.0;
-    const bool useLight = !backdrop::active() && !dark;
+    // 32px pill with 1px of air above and below (ZCode wraps each row in py-px).
+    const QRectF pill = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
     if (active_) {
       painter.setPen(Qt::NoPen);
-      if (backdrop::active()) {
-        painter.setBrush(QColor(255, 255, 255, 30));
-      } else {
-        painter.setBrush(useLight ? QColor(0, 0, 0, 16) : QColor(255, 255, 255, 24));
-        painter.setPen(QPen(useLight ? QColor(0, 0, 0, 14) : QColor(255, 255, 255, 22), 1.0));
-      }
-      painter.drawRoundedRect(pillRect, kPillRadius, kPillRadius);
+      painter.setBrush(hoverWash(t));
+      painter.drawRoundedRect(pill, kRadius, kRadius);
     } else if (hoverT_ > 0.001) {
       painter.setPen(Qt::NoPen);
-      if (useLight) {
-        painter.setBrush(QColor(0, 0, 0, 4 + int(8 * hoverT_)));
-      } else {
-        painter.setBrush(QColor(255, 255, 255, 7 + int(10 * hoverT_)));
-      }
-      painter.drawRoundedRect(pillRect, kPillRadius, kPillRadius);
-    } else {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(useLight ? QColor(0, 0, 0, 4) : QColor(255, 255, 255, 7));
-      painter.drawRoundedRect(pillRect, kPillRadius, kPillRadius);
-    }
-    const int indent = depth_ * 16;
-    if (depth_ > 0 && !backdrop::active()) {
-      const QColor railColor = dark ? QColor(255, 255, 255, 36) : t.alpha(t.borderStrong, 0.65);
-      painter.setPen(QPen(railColor, 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-      painter.setBrush(Qt::NoBrush);
-      for (int lvl = 1; lvl < depth_; ++lvl) {
-        if (lvl - 1 < ancestors_.size() && ancestors_[lvl - 1]) {
-          const qreal gx = 9.5 + (lvl - 1) * 16;
-          painter.drawLine(QPointF(gx, 0), QPointF(gx, height()));
-        }
-      }
-      const qreal gx = 9.5 + (depth_ - 1) * 16;
-      const qreal midY = height() / 2.0;
-      const qreal r = 4.5;
-      QPainterPath elbow;
-      elbow.moveTo(gx, 0);
-      elbow.lineTo(gx, qMax<qreal>(0.0, midY - r));
-      elbow.quadTo(gx, midY, gx + r, midY);
-      elbow.lineTo(gx + 7.5, midY);
-      painter.drawPath(elbow);
-      if (hasNextSibling_)
-        painter.drawLine(QPointF(gx, qMax<qreal>(0.0, midY - r)), QPointF(gx, height()));
+      painter.setBrush(fadeWash(t, hoverT_));
+      painter.drawRoundedRect(pill, kRadius, kRadius);
     }
 
-    const bool expandedRow = previewVisible();
-    const qreal topH = expandedRow ? 28.0 : height();
-    const qreal topCenterY = topH / 2.0;
-    const qreal iconX = 10.0 + indent;
-    const bool hot = underMouse() || hover_ || active_;
-    if (task_.pinned) {
-      paintIcon(painter, QStringLiteral("pin"),
-                QRectF(iconX, topCenterY - 6.5, 13, 13),
-                active_ ? t.textPrimary : t.textTertiary);
-    } else {
-      paintIcon(painter, QStringLiteral("chat"),
-                QRectF(iconX, topCenterY - 6.5, 13, 13),
-                active_ ? t.textPrimary : (hot ? t.textSecondary : t.textMuted));
-    }
+    const qreal centerY = height() / 2.0;
+    const qreal slotX = qreal(kRowLead + depth_ * kDepthIndent);
+    const TaskStatus status = taskStatusFor(task_);
+    // Row actions appear on hover only (ZCode), not on the selected row.
+    const bool renaming = renaming_;
+    const bool showMenu = (underMouse() || hover_) && !task_.running && !renaming;
+    const bool showTime = !renaming && task_.updatedAt > 0 && width() >= 150;
+    const QString timeStr = showTime ? compactRelativeTime(task_.updatedAt) : QString();
+    const QFont timeFont = uiFont(12, QFont::Normal);
+    const qreal timeW = showTime ? QFontMetrics(timeFont).horizontalAdvance(timeStr) : 0.0;
+    // Right edge: pr-1 (4) + mr-0.5 (2) of space after the time label.
+    const qreal right = width() - 6.0;
+    const qreal menuX = right - (showTime ? timeW + kRowGap : 0.0) - (showMenu ? kSlot + 2.0 : 0.0);
+    const qreal textRight = (showMenu ? menuX : right - (showTime ? timeW : 0.0)) - kRowGap;
 
-    qreal textLeft = iconX + 19;
-    const bool isPm = task_.teamRoleId == QStringLiteral("pm");
-    if (isPm) {
+    qreal textLeft = slotX + kSlot + kRowGap;
+    if (task_.teamRoleId == QStringLiteral("pm")) {
       const QFont badgeFont = uiFont(9, QFont::DemiBold);
       const QString badge = QStringLiteral("PM");
       const qreal badgeW = qMax<qreal>(20.0, QFontMetricsF(badgeFont).horizontalAdvance(badge) + 8.0);
-      const QRectF badgeRect(textLeft, topCenterY - 7.0, badgeW, 14);
+      const QRectF badgeRect(textLeft, centerY - 8.0, badgeW, 16.0);
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.accent, active_ ? 0.24 : 0.14));
-      painter.drawRoundedRect(badgeRect, 3.0, 3.0);
+      painter.setBrush(t.alpha(t.accent, active_ ? 0.26 : 0.16));
+      painter.drawRoundedRect(badgeRect, 4.0, 4.0);
       painter.setFont(badgeFont);
       painter.setPen(active_ ? t.accent : t.textSecondary);
       painter.drawText(badgeRect, Qt::AlignCenter, badge);
-      textLeft += badgeW + 5.0;
+      textLeft += badgeW + 6.0;
     }
 
-    const TaskStatus status = taskStatusFor(task_);
-    const bool hasStatus = status != TaskStatus::None;
-    const qreal statusSlot = hasStatus ? 16.0 : 0.0;
-    const qreal statusCenterX = width() - 13.0;
-    const bool showMenu = hot && !task_.running && !renaming_;
-    const qreal menuSlot = showMenu ? 18.0 : 0.0;
-    const bool showTime = !renaming_ && task_.updatedAt > 0 && width() >= 150;
-    const QString timeStr = showTime ? compactRelativeTime(task_.updatedAt) : QString();
-    const QFont timeFont = uiFont(10, QFont::Normal);
-    const int timeW = showTime ? QFontMetrics(timeFont).horizontalAdvance(timeStr) : 0;
-    const qreal rightReserve = 7.0 + statusSlot + menuSlot + (showTime ? timeW + 8.0 : 0.0);
-    const QFont titleFont = uiFont(12, (active_ || hasChildren_) ? QFont::Medium : QFont::Normal);
-    const QColor titleColor = active_ ? t.textPrimary : (hot ? t.textPrimary : t.textSecondary);
-    if (!renaming_) {
-      paintText(painter, QRectF(textLeft, 0, qMax(16.0, width() - textLeft - rightReserve), topH),
-                task_.title, titleFont, titleColor);
+    if (!renaming) {
+      paintFadingText(painter,
+                      QRectF(textLeft, 1.0, qMax(16.0, textRight - textLeft), height() - 2.0),
+                      task_.title, uiFont(14, QFont::Normal), t.textPrimary, fadeCache_, fadeKey_);
     }
-
     if (showTime) {
       painter.setFont(timeFont);
-      painter.setPen(t.textMuted);
-      painter.drawText(QRectF(width() - 7.0 - statusSlot - timeW, 0, timeW + 2, topH),
+      painter.setPen(subtleInk(t));
+      painter.drawText(QRectF(right - timeW - 2.0, 1.0, timeW + 2.0, height() - 2.0),
                        Qt::AlignRight | Qt::AlignVCenter, timeStr);
     }
     if (showMenu) {
       paintIcon(painter, QStringLiteral("more"),
-                QRectF(width() - 34.0, topCenterY - 7.0, 14, 14),
-                active_ ? t.textSecondary : t.textMuted);
-    }
-    if (expandedRow && !renaming_) {
-      const QFont previewFont = uiFont(10, QFont::Normal);
-      paintText(painter, QRectF(textLeft, 26, qMax(16.0, width() - textLeft - 10.0), 17),
-                task_.preview, previewFont, t.textMuted);
+                QRectF(menuX + 1.0, centerY - 7.0, 14, 14), subtleInk(t));
     }
 
+    // Leading 16px slot: spinner while running, else a status dot, else empty.
     if (task_.running) {
-      // Soft neutral pulsing status dot.
-      const qreal pulse = uiAnimationsEnabled() ? 0.5 + 0.5 * std::sin(angle_ * 3.14159265 / 180.0) : 0.5;
+      painter.setBrush(Qt::NoBrush);
+      painter.setPen(QPen(subtleInk(t), 1.7, Qt::SolidLine, Qt::RoundCap));
+      painter.drawArc(QRectF(slotX + 2.5, centerY - 5.5, 11.0, 11.0), -int(angle_) * 16, 270 * 16);
+    } else if (status != TaskStatus::None) {
+      const qreal radius = status == TaskStatus::Unread ? 3.5 : 3.0;
       painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(t.textPrimary, 0.22 + 0.22 * pulse));
-      painter.drawEllipse(QPointF(statusCenterX, topCenterY), 5.5, 5.5);
-      painter.setBrush(t.textPrimary);
-      const qreal r = 2.8 + 0.5 * pulse;
-      painter.drawEllipse(QPointF(statusCenterX, topCenterY), r, r);
-    } else if (hasStatus) {
-      QColor color = t.info;
-      switch (status) {
-      case TaskStatus::NeedsApproval: color = t.warning; break;
-      case TaskStatus::NeedsAnswer: color = t.info; break;
-      case TaskStatus::Failed: color = t.danger; break;
-      case TaskStatus::Unread: color = t.info; break;
-      default: break;
-      }
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(t.alpha(color, 0.20));
-      painter.drawEllipse(QPointF(statusCenterX, topCenterY), 5.0, 5.0);
-      painter.setBrush(color);
-      painter.drawEllipse(QPointF(statusCenterX, topCenterY), 2.8, 2.8);
+      painter.setBrush(statusColor(t, status));
+      painter.drawEllipse(QPointF(slotX + kSlot / 2.0, centerY), radius, radius);
     }
   }
 
@@ -816,13 +585,25 @@ protected:
   {
     if (event->button() == Qt::LeftButton && !renaming_)
       setFocus(Qt::MouseFocusReason);
-    if (event->button() == Qt::LeftButton && underMouse()
-        && event->position().x() >= width() - 34 && onMenu) {
+    // The hover "more" glyph opens the task menu without selecting the row.
+    if (event->button() == Qt::LeftButton && underMouse() && !renaming_ && !task_.running
+        && event->position().x() >= menuLeft() - 2.0 && onMenu) {
       onMenu(event->globalPosition().toPoint());
       event->accept();
       return;
     }
     QAbstractButton::mousePressEvent(event);
+  }
+
+  void mouseDoubleClickEvent(QMouseEvent *event) override
+  {
+    // ZCode renames a task on double click (F2 still works).
+    if (event->button() == Qt::LeftButton && !renaming_) {
+      startRename();
+      event->accept();
+      return;
+    }
+    QAbstractButton::mouseDoubleClickEvent(event);
   }
 
 public:
@@ -856,9 +637,21 @@ public:
   std::function<void(const QString &, const QString &)> onRename;
 
 private:
+  // Left edge of the hover "more" glyph (same arithmetic as paintEvent).
+  qreal menuLeft() const
+  {
+    const bool showTime = task_.updatedAt > 0 && width() >= 150;
+    const qreal timeW = showTime
+        ? QFontMetrics(uiFont(12, QFont::Normal)).horizontalAdvance(compactRelativeTime(task_.updatedAt))
+        : 0.0;
+    return width() - 6.0 - (showTime ? timeW + kRowGap : 0.0) - (kSlot + 2.0);
+  }
+
   void syncStatusProperties()
   {
-    setProperty("taskStatus", taskStatusKey(taskStatusFor(task_)));
+    const TaskStatus status = taskStatusFor(task_);
+    setProperty("taskStatus", taskStatusKey(status));
+    setProperty("leading", leadingKey(task_.running, status));
     setProperty("hasPreview", !task_.preview.isEmpty());
     setProperty("needsApproval", task_.needsApproval);
     setProperty("needsAnswer", task_.needsAnswer);
@@ -866,23 +659,11 @@ private:
     setProperty("unread", task_.unread);
     QString description;
     if (task_.teamRoleId == QStringLiteral("pm")) description = QStringLiteral("Project manager chat");
-    const TaskStatus status = taskStatusFor(task_);
     if (status != TaskStatus::None) {
       if (!description.isEmpty()) description += QStringLiteral(" · ");
       description += taskStatusKey(status);
     }
     setAccessibleDescription(description);
-  }
-
-  bool previewVisible() const
-  {
-    return (active_ || hover_ || underMouse()) && !task_.preview.isEmpty();
-  }
-
-  void updateHeight()
-  {
-    const int target = previewVisible() ? 44 : 29;
-    if (minimumHeight() != target || maximumHeight() != target) setFixedHeight(target);
   }
 
   void commitRename()
@@ -894,7 +675,6 @@ private:
     const QString title = edit->text().trimmed().left(60);
     edit->hide();
     edit->deleteLater();
-    updateHeight();
     update();
     if (!title.isEmpty() && title != task_.title && onRename) {
       task_.title = title;
@@ -911,7 +691,6 @@ private:
     renaming_ = false;
     edit->hide();
     edit->deleteLater();
-    updateHeight();
     update();
   }
 
@@ -921,18 +700,17 @@ private:
   qreal hoverT_ = 0.0;
   motion::HoverTransition hoverTransition_;
   int depth_ = 0;
-  QVector<bool> ancestors_;
-  bool hasNextSibling_ = false;
-  bool hasChildren_ = false;
   bool wantAnimate_ = false;
   QTimer *timer_ = nullptr;
   qreal angle_ = 0;
   QLineEdit *renameEdit_ = nullptr;
   bool renaming_ = false;
+  QPixmap fadeCache_;
+  QString fadeKey_;
 };
 
-// Ordinary chats are flat; only real subagent children draw tree lines (in
-// TaskRow for depth > 0). This container deliberately draws no trunk/L-lines.
+// Ordinary chats are flat; only real subagent children indent (TaskRow for
+// depth > 0). This container deliberately draws no trunk/L-lines.
 class ProjectChatsContainer : public QWidget {
 public:
   explicit ProjectChatsContainer(bool current, QWidget *parent = nullptr)
@@ -956,118 +734,220 @@ protected:
   }
 };
 
-// Clean macOS Finder-style project folder header: chevron + folder + name + quiet count (swaps to "+" on hover).
-// Clean macOS Finder-style project folder header: chevron + folder + name +
-// pin + status dot + count; "+" and "…" appear on hover.
+// ZCode purpose-section header: 14px medium title in the subtlest tier that
+// brightens on hover, a chevron for collapsible sections, hover actions.
+class SectionHead : public QWidget {
+  Q_OBJECT
+public:
+  SectionHead(const QString &text, bool collapsible, QWidget *parent = nullptr)
+      : QWidget(parent), text_(text), collapsible_(collapsible)
+  {
+    setFixedHeight(kSectionHeadH);
+    setAttribute(Qt::WA_Hover);
+    if (collapsible_) setCursor(Qt::PointingHandCursor);
+    setProperty("sectionTitle", text);
+    setProperty("sectionCollapsible", collapsible);
+    setProperty("sectionExpanded", true);
+    auto *rowLayout = new QHBoxLayout(this);
+    rowLayout->setContentsMargins(kEdgePad, 0, 4, 0); // ml-2 mr-1
+    rowLayout->setSpacing(4);
+    rowLayout->addStretch(1);
+    repaintOnThemeChange(this);
+  }
+
+  // Right-aligned action, revealed while the header is hovered.
+  void addAction(QAbstractButton *button)
+  {
+    button->hide();
+    static_cast<QBoxLayout *>(layout())->addWidget(button, 0, Qt::AlignVCenter);
+  }
+
+  void setExpanded(bool expanded)
+  {
+    expanded_ = expanded;
+    setProperty("sectionExpanded", expanded);
+    update();
+  }
+
+  std::function<void()> onClick;
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const int x = kEdgePad + kRowLead;
+    const QFont font = uiFont(14, QFont::Medium);
+    p.setFont(font);
+    p.setPen(hot_ ? subtleInk(t) : subtlestInk(t));
+    p.drawText(QRect(x, 0, qMax(0, width() - x), height()), Qt::AlignVCenter | Qt::AlignLeft, text_);
+    if (collapsible_ && hot_) {
+      const int textW = QFontMetrics(font).horizontalAdvance(text_);
+      paintIcon(p, expanded_ ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                QRectF(x + textW + 6, (height() - 14) / 2.0, 14, 14), subtlestInk(t));
+    }
+  }
+
+  void enterEvent(QEnterEvent *event) override
+  {
+    hot_ = true;
+    setActionsVisible(true);
+    update();
+    QWidget::enterEvent(event);
+  }
+  void leaveEvent(QEvent *event) override
+  {
+    hot_ = false;
+    setActionsVisible(false);
+    update();
+    QWidget::leaveEvent(event);
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    hot_ = false;
+    setActionsVisible(false);
+    QWidget::hideEvent(event);
+  }
+  void mouseReleaseEvent(QMouseEvent *event) override
+  {
+    if (event->button() == Qt::LeftButton && collapsible_ && rect().contains(event->position().toPoint())
+        && onClick) {
+      onClick();
+      return;
+    }
+    QWidget::mouseReleaseEvent(event);
+  }
+
+private:
+  void setActionsVisible(bool visible)
+  {
+    if (QLayout *rowLayout = layout()) {
+      for (int i = 0; i < rowLayout->count(); ++i) {
+        if (QWidget *w = rowLayout->itemAt(i)->widget()) w->setVisible(visible);
+      }
+    }
+  }
+
+  QString text_;
+  bool collapsible_ = false;
+  bool expanded_ = true;
+  bool hot_ = false;
+};
+
+// ZCode project row: folder glyph + name in the subtle tier, a pin marker for
+// pinned projects, a status dot while the row is collapsed, and hover actions
+// (files / new chat / more). Click toggles, drag reorders.
 class GroupHead : public QWidget {
   Q_OBJECT
 public:
   GroupHead(const QString &root, const QString &groupKey, const QString &name, int count,
-            bool collapsed, bool current, bool pinned, TaskStatus status,
+            bool collapsed, bool current, bool pinned, TaskStatus status, bool canViewFiles,
             QWidget *parent = nullptr)
-       : QWidget(parent), root_(root), groupKey_(groupKey),
-         hoverTransition_([this](qreal value) {
-           hoverT_ = value;
-           update();
-         })
+      : QWidget(parent), root_(root), groupKey_(groupKey), name_(name), count_(count),
+        collapsed_(collapsed), current_(current),
+        hoverTransition_([this](qreal value) {
+          hoverT_ = value;
+          update();
+        })
   {
-    setFixedHeight(30);
+    setFixedHeight(kProjectRowH);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setProperty("groupKey", groupKey);
+    setProperty("projectTitle", name);
     setProperty("projectPinned", pinned);
     setProperty("projectStatus", taskStatusKey(status));
+    setProperty("projectCollapsed", collapsed);
+    setProperty("chatCount", count);
+    setAccessibleName(name);
     repaintOnThemeChange(this);
 
-    auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 0, 4, 0);
-    layout->setSpacing(5);
-
-    // Chevron + folder both stay visible (Finder-style disclosure).
-    auto *lead = new QWidget(this);
-    lead->setFixedSize(30, 16);
-    auto *leadLayout = new QHBoxLayout(lead);
-    leadLayout->setContentsMargins(0, 0, 0, 0);
-    leadLayout->setSpacing(2);
-    auto *caret = new DisclosureChevron(!collapsed, current, lead);
-    caret->show();
-    caret_ = caret;
-    leadLayout->addWidget(caret, 0, Qt::AlignCenter);
-    auto *folder = new MacFolderIconWidget(!collapsed, current, lead);
-    folder_ = folder;
-    folder_->show();
-    leadLayout->addWidget(folder, 0, Qt::AlignCenter);
-    layout->addWidget(lead);
-
-    auto *nameLabel = new QLabel(name, this);
-    nameLabel->setFont(uiFont(12, current ? QFont::DemiBold : QFont::Medium));
-    const auto syncNameColor = [nameLabel, current] {
-      QPalette namePalette;
-      namePalette.setColor(QPalette::WindowText, current ? theme().textPrimary : theme().textSecondary);
-      nameLabel->setPalette(namePalette);
-    };
-    syncNameColor();
-    QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, nameLabel, syncNameColor);
-    nameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    layout->addWidget(nameLabel, 1);
+    auto *rowLayout = new QHBoxLayout(this);
+    rowLayout->setContentsMargins(kEdgePad, 0, kEdgePad, 0);
+    rowLayout->setSpacing(4);
+    rowLayout->addStretch(1);
 
     if (pinned) {
-      auto *pin = new PinGlyph(current, this);
+      auto *pin = new PinGlyph(this);
       pin->setObjectName(QStringLiteral("projectPinIcon"));
-      layout->addWidget(pin);
+      rowLayout->addWidget(pin, 0, Qt::AlignVCenter);
     }
 
-    auto *statusDot = new ProjectStatusDot(status, this);
-    statusDot_ = statusDot;
-    layout->addWidget(statusDot);
+    dot_ = new ProjectStatusDot(status, this);
+    dot_->setVisible(collapsed && status != TaskStatus::None);
+    rowLayout->addWidget(dot_, 0, Qt::AlignVCenter);
 
-    countBadge_ = new CountLabel(count, current, this);
-    countBadge_->setObjectName(QStringLiteral("projectCount"));
-    layout->addWidget(countBadge_);
+    if (canViewFiles) {
+      filesButton_ = new GhostIconButton(QStringLiteral("files"), this);
+      filesButton_->setObjectName(QStringLiteral("projectFilesButton"));
+      filesButton_->setToolTip(QStringLiteral("Project files"));
+      filesButton_->hide();
+      connect(filesButton_, &QAbstractButton::clicked, this, [this] {
+        if (onFiles) onFiles();
+      });
+      rowLayout->addWidget(filesButton_, 0, Qt::AlignVCenter);
+    }
 
-    plusButton_ = new FolderPlusButton(QStringLiteral("plus"), this);
+    plusButton_ = new GhostIconButton(QStringLiteral("plus"), this);
     plusButton_->setObjectName(QStringLiteral("projectAddButton"));
     plusButton_->setToolTip(QStringLiteral("New chat in ") + name);
     plusButton_->hide();
     connect(plusButton_, &QAbstractButton::clicked, this, [this] {
       if (onNew) onNew(root_);
     });
-    layout->addWidget(plusButton_);
+    rowLayout->addWidget(plusButton_, 0, Qt::AlignVCenter);
 
-    moreButton_ = new FolderPlusButton(QStringLiteral("more"), this);
+    moreButton_ = new GhostIconButton(QStringLiteral("more"), this);
     moreButton_->setObjectName(QStringLiteral("projectMenuButton"));
     moreButton_->setToolTip(QStringLiteral("Project actions"));
     moreButton_->hide();
     connect(moreButton_, &QAbstractButton::clicked, this, [this] {
       if (onMenu) onMenu(moreButton_->mapToGlobal(QPoint(0, moreButton_->height())));
     });
-    layout->addWidget(moreButton_);
+    rowLayout->addWidget(moreButton_, 0, Qt::AlignVCenter);
     setToolTip(root.isEmpty() ? QStringLiteral("Chats without a project") : root);
   }
 
   QString projectKey() const { return groupKey_; }
   std::function<void()> onToggle;
+  std::function<void()> onFiles;
   std::function<void(const QString &)> onNew;
   std::function<void(const QPoint &)> onMenu;
 
 protected:
   void paintEvent(QPaintEvent *) override
   {
-    if (hoverT_ <= 0.001) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    const bool useLight = !backdrop::active() && !t.dark;
-    const QRectF bounds = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
-    p.setPen(Qt::NoPen);
-    p.setBrush(useLight ? QColor(0, 0, 0, int(9 * hoverT_))
-                        : QColor(255, 255, 255, int(12 * hoverT_)));
-    p.drawRoundedRect(bounds, 10.0, 10.0);
+    const QRectF row(kEdgePad, 0.0, width() - 2 * kEdgePad, height());
+    if (hoverT_ > 0.001) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(fadeWash(t, hoverT_));
+      p.drawRoundedRect(row, kRadius, kRadius);
+    }
+    const qreal centerY = height() / 2.0;
+    paintIcon(p, collapsed_ ? QStringLiteral("folder") : QStringLiteral("folder-open"),
+              QRectF(row.left() + kRowLead, centerY - kSlot / 2.0, kSlot, kSlot), subtleInk(t));
+
+    // The name ends before the first visible trailing item (pin, dot, actions).
+    qreal textRight = row.right() - 6.0;
+    if (QLayout *rowLayout = layout()) {
+      for (int i = 0; i < rowLayout->count(); ++i) {
+        QWidget *w = rowLayout->itemAt(i)->widget();
+        if (w && !w->isHidden()) textRight = qMin(textRight, qreal(w->geometry().left()) - 6.0);
+      }
+    }
+    const qreal textLeft = row.left() + kRowLead + kSlot + kRowGap;
+    paintText(p, QRectF(textLeft, 0, qMax(16.0, textRight - textLeft), height()), name_, uiFont(14),
+              current_ ? currentInk(t) : subtleInk(t));
   }
 
   void enterEvent(QEnterEvent *) override
   {
     hoverTransition_.setTarget(1.0, this);
+    if (filesButton_) filesButton_->show();
     if (plusButton_) plusButton_->show();
     if (moreButton_) moreButton_->show();
     update();
@@ -1075,6 +955,7 @@ protected:
   void leaveEvent(QEvent *) override
   {
     hoverTransition_.snap(0.0);
+    if (filesButton_) filesButton_->hide();
     if (plusButton_) plusButton_->hide();
     if (moreButton_) moreButton_->hide();
     update();
@@ -1123,19 +1004,21 @@ protected:
   }
 
 private:
-  CountLabel *countBadge_ = nullptr;
-  ProjectStatusDot *statusDot_ = nullptr;
-  FolderPlusButton *plusButton_ = nullptr;
-  FolderPlusButton *moreButton_ = nullptr;
+  ProjectStatusDot *dot_ = nullptr;
+  GhostIconButton *filesButton_ = nullptr;
+  GhostIconButton *plusButton_ = nullptr;
+  GhostIconButton *moreButton_ = nullptr;
   QString root_;
+  QString groupKey_;
+  QString name_;
+  int count_ = 0;
+  bool collapsed_ = false;
+  bool current_ = false;
   qreal hoverT_ = 0.0;
   motion::HoverTransition hoverTransition_;
   QPoint dragStart_;
   bool dragging_ = false;
   bool dragged_ = false;
-  QWidget *caret_ = nullptr;
-  QWidget *folder_ = nullptr;
-  QString groupKey_;
 };
 
 QString scheduleLabel(const QString &schedule)
@@ -1151,7 +1034,7 @@ public:
   explicit AutomationRow(const AutomationSummary &automation, QWidget *parent = nullptr)
       : QAbstractButton(parent), automation_(automation)
   {
-    setFixedHeight(40);
+    setFixedHeight(44);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setToolTip(automation.title);
@@ -1165,20 +1048,21 @@ protected:
     const Theme &t = theme();
     if (underMouse()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(backdrop::active() ? QColor(255, 255, 255, 12) : t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+      painter.setBrush(hoverWash(t));
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0, 1, 0, -1), kRadius, kRadius);
     }
-    paintIcon(painter, QStringLiteral("bolt"), QRectF(8, 12, 13, 13),
-              automation_.enabled ? t.primary : t.textMuted);
-    paintText(painter, QRectF(28, 3, width() - 44, 18), automation_.title, uiFont(12),
-              automation_.enabled ? t.textPrimary : t.textMuted);
+    paintIcon(painter, QStringLiteral("bolt"), QRectF(kRowLead, 7, 16, 16),
+              automation_.enabled ? t.accent : t.textMuted);
+    paintText(painter, QRectF(kRowLead + kSlot + kRowGap, 3, width() - 52, 20), automation_.title,
+              uiFont(14), automation_.enabled ? t.textPrimary : t.textMuted);
     const QString meta = scheduleLabel(automation_.schedule) + QStringLiteral(" · ")
         + (automation_.lastRun > 0 ? relativeTime(automation_.lastRun) : QStringLiteral("never run"));
-    paintText(painter, QRectF(28, 20, width() - 60, 14), meta, uiFont(10), t.textMuted);
+    paintText(painter, QRectF(kRowLead + kSlot + kRowGap, 23, width() - 68, 16), meta, uiFont(12),
+              subtleInk(t));
     if (automation_.enabled) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(t.success);
-      painter.drawEllipse(QPointF(width() - 16, height() / 2.0), 2.6, 2.6);
+      painter.drawEllipse(QPointF(width() - 18, height() / 2.0), 2.6, 2.6);
     }
   }
 
@@ -1194,13 +1078,16 @@ private:
   AutomationSummary automation_;
 };
 
+// Account row (ZCode footer): 32px avatar, 14px medium name over a 12px plan
+// line; opens the profile menu.
 class ProfileRow : public QAbstractButton {
 public:
   explicit ProfileRow(QWidget *parent = nullptr) : QAbstractButton(parent)
   {
-    setFixedHeight(40);
+    setFixedHeight(36);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
+    setAccessibleName(QStringLiteral("Account"));
   }
   void setProfile(const QString &name, const QString &plan, const QString &color)
   {
@@ -1220,34 +1107,38 @@ protected:
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     const Theme &t = theme();
     if (underMouse()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(backdrop::active() ? QColor(255, 255, 255, 12) : t.bgHover);
-      painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+      painter.setBrush(hoverWash(t));
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), kRadius, kRadius);
     }
+    const QRectF avatar(0, 2, 32, 32);
     if (!photo_.isNull()) {
       QPainterPath clip;
-      clip.addEllipse(QRectF(8, 9, 22, 22));
+      clip.addEllipse(avatar);
       painter.save();
       painter.setClipPath(clip);
-      const QPixmap scaled = photo_.scaled(44, 44, Qt::KeepAspectRatioByExpanding,
-                                           Qt::SmoothTransformation);
-      painter.drawPixmap(QRectF(8, 9, 22, 22), scaled,
-                         QRectF((scaled.width() - 44) / 2, (scaled.height() - 44) / 2, 44, 44));
+      painter.drawPixmap(avatar, photo_.scaled(64, 64, Qt::KeepAspectRatioByExpanding,
+                                              Qt::SmoothTransformation),
+                         QRectF(16, 16, 32, 32));
       painter.restore();
     } else {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(color_.isValid() ? color_ : t.primary);
-      painter.drawEllipse(QRectF(8, 9, 22, 22));
-      painter.setPen(t.primaryFg);
-      painter.setFont(uiFont(10, QFont::DemiBold));
-      painter.drawText(QRectF(8, 9, 22, 22), Qt::AlignCenter, name_.left(1).toUpper());
+      // No account colour: ZCode's fallback disc (base surface + ring).
+      const bool own = color_.isValid();
+      painter.setPen(own ? Qt::NoPen : QPen(hairlineColor(t), 1.0));
+      painter.setBrush(own ? color_ : (t.dark ? t.bgBase : t.bgContainer));
+      painter.drawEllipse(avatar.adjusted(0.5, 0.5, -0.5, -0.5));
+      painter.setPen(own ? t.primaryFg : t.textPrimary);
+      painter.setFont(uiFont(12, QFont::DemiBold));
+      painter.drawText(avatar, Qt::AlignCenter, name_.left(1).toUpper());
     }
-
-    paintText(painter, QRectF(38, 5, width() - 60, 16), name_, uiFont(11, QFont::Medium), t.textPrimary);
-    paintText(painter, QRectF(38, 20, width() - 60, 14), plan_, uiFont(10), t.textMuted);
-    paintIcon(painter, QStringLiteral("more"), QRectF(width() - 22, 14, 12, 12), t.textMuted);
+    const qreal textLeft = avatar.right() + kRowGap;
+    paintText(painter, QRectF(textLeft, 1, qMax(16.0, width() - textLeft), 18), name_,
+              uiFont(14, QFont::Medium), t.textPrimary);
+    paintText(painter, QRectF(textLeft, 18, qMax(16.0, width() - textLeft), 17), plan_, uiFont(12),
+              t.textTertiary);
   }
 
 private:
@@ -1257,44 +1148,25 @@ private:
   QPixmap photo_;
 };
 
-QLabel *sectionLabel(const QString &text, QWidget *parent)
-{
-  // Clean muted sentence-case header matching Antigravity's sidebar rhythm.
-  auto *label = new QLabel(text, parent);
-  label->setFont(uiFont(11, QFont::Medium));
-  QPalette palette;
-  palette.setColor(QPalette::WindowText, theme().textTertiary);
-  label->setPalette(palette);
-  label->setContentsMargins(6, 10, 4, 4);
-  return label;
-}
-
-QPushButton *makeSectionAction(const QString &text, QWidget *parent)
+// Flat text action aligned with row titles ("Show more": ZCode ml-8.5, 14px,
+// subtlest tier, no background).
+QPushButton *makeGhostAction(const QString &text, QWidget *parent)
 {
   auto *button = new QPushButton(text, parent);
   button->setFlat(true);
   button->setCursor(Qt::PointingHandCursor);
-  button->setFont(uiFont(10, QFont::Medium));
-  button->setFixedHeight(24);
+  button->setFont(uiFont(14, QFont::Normal));
+  button->setFixedHeight(28);
   button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   const auto applyStyle = [button] {
     const Theme &t = theme();
-    const bool glass = backdrop::active();
-    const QColor hov = t.bgHover;
-    const QString hoverBg = glass
-        ? QStringLiteral("rgba(255,255,255,12)")
-        : QStringLiteral("rgba(%1,%2,%3,%4)").arg(hov.red()).arg(hov.green()).arg(hov.blue()).arg(hov.alpha());
-    const QString fgNormal = glass
-        ? QStringLiteral("rgba(255,255,255,166)")
-        : t.textTertiary.name();
-    const QString fgHot = glass
-        ? QStringLiteral("rgba(255,255,255,235)")
-        : t.textPrimary.name();
+    const QString fgNormal = subtlestInk(t).name();
+    const QString fgHot = t.textPrimary.name();
     button->setStyleSheet(
         QStringLiteral("QPushButton { border: none; background: transparent; color: %1;"
-                       "  padding: 0 7px; border-radius: 6px; }"
-                       "QPushButton:hover { background: %2; color: %3; }")
-            .arg(fgNormal, hoverBg, fgHot));
+                       "  padding: 0 8px 0 34px; text-align: left; }"
+                       "QPushButton:hover { color: %2; }")
+            .arg(fgNormal, fgHot));
   };
   applyStyle();
   QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, button, applyStyle);
@@ -1311,215 +1183,224 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   repaintOnThemeChange(this);
 
   slideHost_ = new QWidget(this);
-  auto *outer = new QVBoxLayout(slideHost_);
-  // Inset slightly inside the floating rounded sidebar card (16px radius).
-  outer->setContentsMargins(10, 6, 6, 10);
-  outer->setSpacing(0);
+  outerLayout_ = new QVBoxLayout(slideHost_);
+  outerLayout_->setSpacing(0);
+  applyFrame();
+  connect(&ThemeManager::instance(), &ThemeManager::changed, this, &Sidebar::applyFrame);
 
-  auto *head = new QWidget(slideHost_);
-  auto *headLayout = new QVBoxLayout(head);
-  // .sidebar-head { padding: 11px 10px 8px; gap: 7px; }
-  headLayout->setContentsMargins(10, 11, 10, 8);
-  headLayout->setSpacing(7);
-  auto *viewNav = new QWidget(head);
-  auto *viewNavLayout = new QHBoxLayout(viewNav);
-  viewNavLayout->setContentsMargins(0, 0, 0, 0);
-  viewNavLayout->setSpacing(4);
-  auto *viewGroup = new QButtonGroup(this);
-  viewGroup->setExclusive(true);
-  struct ViewButtonDef { QString view; QString icon; QString tip; };
-  const QVector<ViewButtonDef> viewDefs{
-      {QStringLiteral("tasks"), QStringLiteral("chat"), QStringLiteral("Tasks")},
-      {QStringLiteral("files"), QStringLiteral("files"), QStringLiteral("Project Tree")},
-      {QStringLiteral("automations"), QStringLiteral("bolt"), QStringLiteral("Automations")},
+  // Search fields sit on the sidebar surface: an inset well on charcoal,
+  // transparent over the wallpaper.
+  const auto styleSearchField = [](QLineEdit *field) {
+    const auto apply = [field] {
+      const Theme &t = theme();
+      QPalette palette = field->palette();
+      palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
+                                                          : (t.dark ? t.bgBase : t.bgContainer));
+      palette.setColor(QPalette::Text, t.textPrimary);
+      palette.setColor(QPalette::PlaceholderText, t.textMuted);
+      field->setPalette(palette);
+    };
+    apply();
+    QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, field, apply);
   };
-  for (const ViewButtonDef &def : viewDefs) {
-    auto *button = new IconButton(def.icon, 15, viewNav);
-    button->setFixedSize(30, 30);
-    button->setRadius(8);
-    button->setCheckable(true);
-    button->setToolTip(def.tip);
-    viewGroup->addButton(button);
-    viewButtons_.insert(def.view, button);
-    viewNavLayout->addWidget(button);
-    connect(button, &QAbstractButton::clicked, this, [this, view = def.view] {
-      activateView(view);
-      if (view == QStringLiteral("files")) refreshFiles();
-      emit viewChanged(view);
-    });
-  }
-  viewNavLayout->addStretch(1);
-  // Circular macOS-style sidebar collapse button (32x32, 15px sidebar glyph).
-  auto *collapseBtn = new IconButton(QStringLiteral("sidebar"), 15, viewNav);
-  collapseBtn->setFixedSize(32, 32);
-  collapseBtn->setRadius(16);
-  collapseBtn->setToolTip(QStringLiteral("Collapse sidebar (Ctrl+B)"));
-  collapseBtn->setAccessibleName(QStringLiteral("Collapse sidebar"));
-  connect(collapseBtn, &QAbstractButton::clicked, this, &Sidebar::collapseRequested);
-  viewNavLayout->addWidget(collapseBtn);
-  headLayout->addWidget(viewNav);
-  auto *teamMode = new NavRow(QStringLiteral("user"), QStringLiteral("Team Mode"),
-                             QString(), head);
+
+  // ---- Primary navigation (ZCode: flex flex-col gap-1 px-2 py-3)
+  auto *nav = new QWidget(slideHost_);
+  auto *navLayout = new QVBoxLayout(nav);
+  navLayout->setContentsMargins(kEdgePad, kSectionGap, kEdgePad, kSectionGap);
+  navLayout->setSpacing(4);
+  auto *newTask = new NavRow(QStringLiteral("plus"), QStringLiteral("New task"),
+                             QStringLiteral("Ctrl+N"), nav);
+  newTask->setObjectName(QStringLiteral("navNewTask"));
+  auto *automations = new NavRow(QStringLiteral("bolt"), QStringLiteral("Automations"), {}, nav);
+  automations->setObjectName(QStringLiteral("navAutomations"));
+  automationsNav_ = automations;
+  auto *teamMode = new NavRow(QStringLiteral("user"), QStringLiteral("Team Mode"), {}, nav);
+  teamMode->setObjectName(QStringLiteral("navTeamMode"));
   teamMode_ = teamMode;
-  auto *newTask = new NavRow(QStringLiteral("plus"), QStringLiteral("New Task"),
-                             QString(), head);
-  auto *automations = new NavRow(QStringLiteral("bolt"), QStringLiteral("Automations"), {}, head);
-  auto *search = new NavRow(QStringLiteral("search"), QStringLiteral("Search"), QStringLiteral("Ctrl K"), head);
+  connect(newTask, &QAbstractButton::clicked, this, [this] {
+    // A new task lands in the task list, like every nav row that leaves a view.
+    if (view_ != QStringLiteral("tasks")) {
+      activateView(QStringLiteral("tasks"));
+      emit viewChanged(QStringLiteral("tasks"));
+    }
+    emit newTaskRequested();
+  });
+  connect(automations, &QAbstractButton::clicked, this, [this] {
+    // The row is a toggle: clicking it while Automations is open returns to
+    // the task list.
+    if (view_ == QStringLiteral("automations")) {
+      activateView(QStringLiteral("tasks"));
+      emit viewChanged(QStringLiteral("tasks"));
+      return;
+    }
+    emit automationsRequested();
+  });
   connect(teamMode, &QAbstractButton::clicked, this, &Sidebar::teamRequested);
-  connect(newTask, &QAbstractButton::clicked, this, &Sidebar::newTaskRequested);
-  connect(automations, &QAbstractButton::clicked, this, &Sidebar::automationsRequested);
-  connect(search, &QAbstractButton::clicked, this, &Sidebar::searchRequested);
-  headLayout->addWidget(teamMode);
-  headLayout->addWidget(newTask);
-  headLayout->addWidget(automations);
-  headLayout->addWidget(search);
-  outer->addWidget(head);
+  navLayout->addWidget(newTask);
+  navLayout->addWidget(automations);
+  navLayout->addWidget(teamMode);
+  outerLayout_->addWidget(nav);
+
+  outerLayout_->addWidget(new Hairline(slideHost_));
+
+  // ---- Task list header (stays put above the scrolling list)
+  listHead_ = new QWidget(slideHost_);
+  listHead_->setObjectName(QStringLiteral("taskListHead"));
+  listHead_->setFixedHeight(kSectionGap + kListHeadH + 8); // pt-3 above, pb-2 below
+  auto *listHeadLayout = new QHBoxLayout(listHead_);
+  listHeadLayout->setContentsMargins(kEdgePad, kSectionGap, kEdgePad, 8);
+  listHeadLayout->setSpacing(4);
+  auto *listTitle = tintedLabel(QStringLiteral("Task list"), uiFont(14, QFont::Medium), &subtleInk,
+                                listHead_);
+  listTitle->setObjectName(QStringLiteral("taskListTitle"));
+  listTitle->setContentsMargins(kRowLead, 0, 0, 0);
+  listHeadLayout->addWidget(listTitle, 1);
+  auto *searchButton = new IconButton(QStringLiteral("search"), 14, listHead_);
+  searchButton->setObjectName(QStringLiteral("taskSearchButton"));
+  searchButton->setFixedSize(kListHeadH, kListHeadH);
+  searchButton->setRadius(6);
+  searchButton->setToolTip(QStringLiteral("Search chats"));
+  searchButton->setAccessibleName(QStringLiteral("Search chats"));
+  connect(searchButton, &QAbstractButton::clicked, this, [this] { revealTaskSearch(!searchOpen_); });
+  listHeadLayout->addWidget(searchButton, 0, Qt::AlignVCenter);
+  auto *optionsButton = new IconButton(QStringLiteral("sliders"), 14, listHead_);
+  optionsButton->setObjectName(QStringLiteral("taskListOptionsButton"));
+  optionsButton->setFixedSize(kListHeadH, kListHeadH);
+  optionsButton->setRadius(6);
+  optionsButton->setToolTip(QStringLiteral("Task list options"));
+  optionsButton->setAccessibleName(QStringLiteral("Task list options"));
+  connect(optionsButton, &QAbstractButton::clicked, this, [this, optionsButton] {
+    showListOptions(optionsButton->mapToGlobal(QPoint(optionsButton->width() + 4, 0)));
+  });
+  listHeadLayout->addWidget(optionsButton, 0, Qt::AlignVCenter);
+  outerLayout_->addWidget(listHead_);
+
+  // Inline chat search, revealed by the header's search button. Filters the
+  // list by title and recent message text, and shows matching chats even when
+  // their project row is collapsed.
+  searchRow_ = new QWidget(slideHost_);
+  searchRow_->setObjectName(QStringLiteral("taskSearchRow"));
+  auto *searchLayout = new QHBoxLayout(searchRow_);
+  searchLayout->setContentsMargins(kEdgePad, 0, kEdgePad, 8);
+  taskSearch_ = new QLineEdit(searchRow_);
+  taskSearch_->setObjectName(QStringLiteral("taskSearch"));
+  taskSearch_->setPlaceholderText(QStringLiteral("Search chats…"));
+  taskSearch_->setClearButtonEnabled(true);
+  taskSearch_->setFont(uiFont(13));
+  taskSearch_->setFixedHeight(30);
+  taskSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 14, theme().textMuted,
+                                         devicePixelRatioF())),
+                        QLineEdit::LeadingPosition);
+  styleSearchField(taskSearch_);
+  searchLayout->addWidget(taskSearch_);
+  searchRow_->hide();
+  taskSearch_->installEventFilter(this);
+  connect(taskSearch_, &QLineEdit::textChanged, this, [this](const QString &text) {
+    emit taskSearchActiveChanged(!text.trimmed().isEmpty());
+    rebuildTasks();
+  });
 
   auto *scroll = new ScrollArea(slideHost_);
   scroll->setBackgroundRole(true);
   auto *content = new QWidget;
   auto *contentLayout = new QVBoxLayout(content);
-  contentLayout->setContentsMargins(10, 2, 10, 12);
-  contentLayout->setSpacing(1);
+  // ZCode scroll content: flex flex-col gap-3 pb-3.
+  contentLayout->setContentsMargins(0, 0, 0, kSectionGap);
+  contentLayout->setSpacing(kSectionGap);
 
   // ---- tasks view
   tasksPanel_ = new QWidget(content);
   auto *tasksLayout = new QVBoxLayout(tasksPanel_);
   tasksLayout->setContentsMargins(0, 0, 0, 0);
-  tasksLayout->setSpacing(1);
+  tasksLayout->setSpacing(kSectionGap);
 
-  // index.html order: Workspaces head and switch, then Pinned, then Recent.
-  auto *workspaceHead = new QWidget(tasksPanel_);
-  auto *workspaceHeadLayout = new QHBoxLayout(workspaceHead);
-  workspaceHeadLayout->setContentsMargins(0, 8, 0, 2);
-  workspaceHeadLayout->addWidget(sectionLabel(QStringLiteral("Workspaces"), workspaceHead), 1);
-  auto *addWorkspace = new IconButton(QStringLiteral("plus"), 13, workspaceHead);
-  addWorkspace->setFixedSize(24, 24);
-  addWorkspace->setRadius(4);
-  addWorkspace->setToolTip(QStringLiteral("Add workspace folder"));
-  connect(addWorkspace, &QAbstractButton::clicked, this, &Sidebar::projectAddRequested);
-  workspaceHeadLayout->addWidget(addWorkspace);
-  auto *collapse = new IconButton(QStringLiteral("sidebar"), 13, workspaceHead);
-  collapse->setFixedSize(24, 24);
-  collapse->setRadius(4);
-  collapse->setToolTip(QStringLiteral("Collapse sidebar (Ctrl+B)"));
-  connect(collapse, &QAbstractButton::clicked, this, &Sidebar::collapseRequested);
-  workspaceHeadLayout->addWidget(collapse);
-  tasksLayout->addWidget(workspaceHead);
-
-  auto *workspace = new WorkspaceRow(tasksPanel_);
-  connect(workspace, &QAbstractButton::clicked, this, &Sidebar::projectSwitchRequested);
-  static_cast<WorkspaceRow *>(workspace)->onAdd = [this] { emit projectAddRequested(); };
-  static_cast<WorkspaceRow *>(workspace)->onMenu = [this, workspace] {
-    emit projectMenuRequested(workspace_, workspace->mapToGlobal(QPoint(8, workspace->height())));
+  // A section is a 28px header over rows inset by 8px (ZCode px-2).
+  struct SectionWidgets {
+    QWidget *box;
+    SectionHead *head;
+    QWidget *host;
+    QVBoxLayout *rows;
   };
-  workspaceRow_ = workspace;
-  tasksLayout->addWidget(workspace);
-
-  // Inline chat search (DSH workspace browser): filters the grouped task list
-  // by title and recent message text, and shows matching chats even when
-  // their project folder is collapsed.
-  taskSearch_ = new QLineEdit(tasksPanel_);
-  taskSearch_->setPlaceholderText(QStringLiteral("Search chats…"));
-  taskSearch_->setClearButtonEnabled(true);
-  taskSearch_->setFont(uiFont(11));
-  taskSearch_->setFixedHeight(28);
-  taskSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 12, theme().textMuted,
-                                         devicePixelRatioF())),
-                        QLineEdit::LeadingPosition);
-  {
-    QPalette palette = taskSearch_->palette();
-    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
-    palette.setColor(QPalette::Text, theme().textPrimary);
-    palette.setColor(QPalette::PlaceholderText, theme().textMuted);
-    taskSearch_->setPalette(palette);
-  }
-  connect(taskSearch_, &QLineEdit::textChanged, this, [this](const QString &text) {
-    emit taskSearchActiveChanged(!text.trimmed().isEmpty());
-    rebuildTasks();
-  });
-  tasksLayout->addWidget(taskSearch_);
-  tasksLayout->addSpacing(4);
+  const auto makeSection = [&](const QString &title, const QString &id, bool collapsible,
+                               int hostLeft, int hostRight) {
+    auto *box = new QWidget(tasksPanel_);
+    auto *boxLayout = new QVBoxLayout(box);
+    boxLayout->setContentsMargins(0, 0, 0, 0);
+    boxLayout->setSpacing(0);
+    auto *head = new SectionHead(title, collapsible, box);
+    head->setObjectName(id + QStringLiteral("Head"));
+    auto *host = new QWidget(box);
+    host->setObjectName(id + QStringLiteral("Host"));
+    auto *rows = new QVBoxLayout(host);
+    rows->setContentsMargins(hostLeft, 0, hostRight, 0);
+    rows->setSpacing(0);
+    boxLayout->addWidget(head);
+    boxLayout->addWidget(host);
+    tasksLayout->addWidget(box);
+    return SectionWidgets{box, head, host, rows};
+  };
 
   // Actionable sections above Pinned: hidden when empty, never duplicate a
   // chat shown in Pinned or a project group.
-  auto *needsYouHead = sectionLabel(QStringLiteral("Needs you"), tasksPanel_);
-  needsYouHead->setObjectName(QStringLiteral("needsYouHead"));
-  needsYouHead->setContentsMargins(0, 6, 0, 2);
-  needsYouHead_ = needsYouHead;
-  needsYouHead->hide();
-  tasksLayout->addWidget(needsYouHead);
-  auto *needsYouHost = new QWidget(tasksPanel_);
-  auto *needsYouLayout = new QVBoxLayout(needsYouHost);
-  needsYouLayout->setContentsMargins(0, 0, 0, 0);
-  needsYouLayout->setSpacing(1);
-  needsYouHost->setObjectName(QStringLiteral("needsYouHost"));
-  needsYouHost->hide();
-  tasksLayout->addWidget(needsYouHost);
+  const SectionWidgets needsYou = makeSection(QStringLiteral("Needs you"), QStringLiteral("needsYou"),
+                                              false, kEdgePad, kEdgePad);
+  needsYouHead_ = needsYou.head;
+  needsYouHost_ = needsYou.host;
+  const SectionWidgets running = makeSection(QStringLiteral("Running"), QStringLiteral("running"),
+                                             false, kEdgePad, kEdgePad);
+  runningHead_ = running.head;
+  runningHost_ = running.host;
+  const SectionWidgets pinned = makeSection(QStringLiteral("Pinned"), QStringLiteral("pinned"), false,
+                                            kEdgePad, kEdgePad);
+  pinnedHead_ = pinned.head;
+  pinnedHost_ = pinned.host;
 
-  auto *runningHead = sectionLabel(QStringLiteral("Running"), tasksPanel_);
-  runningHead->setObjectName(QStringLiteral("runningHead"));
-  runningHead->setContentsMargins(0, 6, 0, 2);
-  runningHead_ = runningHead;
-  runningHead->hide();
-  tasksLayout->addWidget(runningHead);
-  auto *runningHost = new QWidget(tasksPanel_);
-  auto *runningLayout = new QVBoxLayout(runningHost);
-  runningLayout->setContentsMargins(0, 0, 0, 0);
-  runningLayout->setSpacing(1);
-  runningHost->setObjectName(QStringLiteral("runningHost"));
-  runningHost->hide();
-  tasksLayout->addWidget(runningHost);
+  // Projects: one row per project with its chats nested below; the header
+  // toggles every project at once and adds a workspace folder.
+  const SectionWidgets projects = makeSection(QStringLiteral("Projects"), QStringLiteral("projects"),
+                                              true, 0, 0);
+  projectsHead_ = projects.head;
+  projectsSection_ = projects.box;
+  taskHost_ = projects.host;
+  taskHost_->setObjectName(QStringLiteral("taskHost"));
+  taskHost_->setAcceptDrops(true);
+  taskHost_->installEventFilter(this);
+  auto *toggleProjects = new GhostIconButton(QStringLiteral("list-checks"), projects.head);
+  toggleProjects->setObjectName(QStringLiteral("projectsToggleButton"));
+  toggleProjects->setToolTip(QStringLiteral("Expand or collapse all projects"));
+  projects.head->addAction(toggleProjects);
+  connect(toggleProjects, &QAbstractButton::clicked, this,
+          [this] { setAllProjectsExpanded(!anyProjectExpanded_); });
+  auto *addWorkspace = new GhostIconButton(QStringLiteral("plus"), projects.head);
+  addWorkspace->setObjectName(QStringLiteral("addWorkspaceButton"));
+  addWorkspace->setToolTip(QStringLiteral("Add workspace folder"));
+  projects.head->addAction(addWorkspace);
+  connect(addWorkspace, &QAbstractButton::clicked, this, &Sidebar::projectAddRequested);
+  projects.head->onClick = [this] {
+    if (!projectGroupKeys_.isEmpty()) setAllProjectsExpanded(!anyProjectExpanded_);
+  };
 
-  auto *pinnedHead = sectionLabel(QStringLiteral("Pinned"), tasksPanel_);
-  pinnedHead->setContentsMargins(0, 6, 0, 2);
-  pinnedHead_ = pinnedHead;
-  tasksLayout->addWidget(pinnedHead);
+  // Tasks: chats that belong to no project.
+  const SectionWidgets tasksSection = makeSection(QStringLiteral("Tasks"), QStringLiteral("tasks"),
+                                                  false, kEdgePad, 0);
+  tasksHead_ = tasksSection.head;
+  tasksSection_ = tasksSection.box;
+  looseHost_ = tasksSection.host;
+  auto *newTaskHere = new GhostIconButton(QStringLiteral("plus"), tasksSection.head);
+  newTaskHere->setObjectName(QStringLiteral("tasksAddButton"));
+  newTaskHere->setToolTip(QStringLiteral("New task"));
+  tasksSection.head->addAction(newTaskHere);
+  connect(newTaskHere, &QAbstractButton::clicked, this, &Sidebar::newTaskRequested);
+  noLooseLabel_ = tintedLabel(QStringLiteral("No tasks"), uiFont(14, QFont::Normal), &subtlestInk,
+                              tasksSection.box);
+  noLooseLabel_->setObjectName(QStringLiteral("noLooseTasks"));
+  noLooseLabel_->setContentsMargins(kEdgePad + 26, 8, kEdgePad, 0); // px-8.5 py-2
+  tasksSection.box->layout()->addWidget(noLooseLabel_);
 
-  auto *pinnedHost = new QWidget(tasksPanel_);
-  auto *pinnedLayout = new QVBoxLayout(pinnedHost);
-  pinnedLayout->setContentsMargins(0, 0, 0, 0);
-  pinnedLayout->setSpacing(1);
-  pinnedHost->setObjectName(QStringLiteral("pinnedHost"));
-  tasksLayout->addWidget(pinnedHost);
-
-  auto *recentHead = new QWidget(tasksPanel_);
-  auto *recentLayout = new QHBoxLayout(recentHead);
-  recentLayout->setContentsMargins(0, 10, 2, 2);
-  recentLayout->setSpacing(4);
-  auto *projectsLabel = sectionLabel(QStringLiteral("Projects"), recentHead);
-  projectsLabel->setContentsMargins(6, 0, 0, 0);
-  recentLayout->addWidget(projectsLabel, 1);
-  auto *allTasks = makeSectionAction(QStringLiteral("All"), recentHead);
-  allTasks->setToolTip(QStringLiteral("Show all conversations"));
-  connect(allTasks, &QPushButton::clicked, this, [this, allTasks] {
-    showAllTasks_ = !showAllTasks_;
-    allTasks->setText(showAllTasks_ ? QStringLiteral("Less") : QStringLiteral("All"));
-    allTasks->setToolTip(showAllTasks_ ? QStringLiteral("Show fewer conversations")
-                                       : QStringLiteral("Show all conversations"));
-    rebuildTasks();
-  });
-  recentLayout->addWidget(allTasks, 0, Qt::AlignRight | Qt::AlignVCenter);
-  tasksLayout->addWidget(recentHead);
-
-  taskHost_ = new QWidget(tasksPanel_);
-  auto *taskHost = taskHost_;
-  auto *taskLayout = new QVBoxLayout(taskHost);
-  taskLayout->setContentsMargins(0, 2, 0, 2);
-  taskLayout->setSpacing(3);
-  taskHost->setObjectName(QStringLiteral("taskHost"));
-  taskHost->setAcceptDrops(true);
-  taskHost->installEventFilter(this);
-  tasksLayout->addWidget(taskHost);
-
-  tasksNoResults_ = new QLabel(QStringLiteral("No matching chats"), tasksPanel_);
-  tasksNoResults_->setAlignment(Qt::AlignCenter);
-  tasksNoResults_->setFont(uiFont(11));
-  {
-    QPalette palette = tasksNoResults_->palette();
-    palette.setColor(QPalette::WindowText, theme().textMuted);
-    tasksNoResults_->setPalette(palette);
-  }
+  tasksNoResults_ = tintedLabel(QStringLiteral("No matching chats"), uiFont(14, QFont::Normal),
+                                &subtlestInk, tasksPanel_);
+  tasksNoResults_->setContentsMargins(kEdgePad + 26, 8, kEdgePad, 8);
   tasksNoResults_->hide();
   tasksLayout->addWidget(tasksNoResults_);
 
@@ -1533,7 +1414,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   if (!art.isNull()) emptyArt->setPixmap(art.scaled(72, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
   auto *emptyText = new QLabel(QStringLiteral("No tasks yet.\nStart with an outcome."), empty);
   emptyText->setAlignment(Qt::AlignCenter);
-  emptyText->setFont(uiFont(11));
+  emptyText->setFont(uiFont(12));
   QPalette emptyPalette;
   emptyPalette.setColor(QPalette::WindowText, theme().textMuted);
   emptyText->setPalette(emptyPalette);
@@ -1542,16 +1423,6 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   tasksEmpty_ = empty;
   tasksLayout->addWidget(empty);
   tasksLayout->addStretch(1);
-
-  // The Workspaces head + switch live in the scroll area above every panel
-  // (index.html sidebar-scroll order), visible in all views.
-  auto *sharedHead = new QWidget(content);
-  auto *sharedLayout = new QVBoxLayout(sharedHead);
-  sharedLayout->setContentsMargins(0, 0, 0, 0);
-  sharedLayout->setSpacing(1);
-  sharedLayout->addWidget(workspaceHead);
-  sharedLayout->addWidget(workspace);
-  contentLayout->addWidget(sharedHead);
   contentLayout->addWidget(tasksPanel_);
 
   // ---- files view
@@ -1561,32 +1432,51 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   filesLayout->setSpacing(2);
   auto *filesHead = new QWidget(filesPanel_);
   auto *filesHeadLayout = new QHBoxLayout(filesHead);
-  filesHeadLayout->setContentsMargins(2, 0, 2, 4);
-  filesTitle_ = sectionLabel(QStringLiteral("Project files"), filesHead);
-  filesTitle_->setContentsMargins(6, 0, 0, 0);
+  filesHeadLayout->setContentsMargins(kEdgePad, 4, kEdgePad, 4);
+  filesHeadLayout->setSpacing(4);
+  auto *filesBack = new IconButton(QStringLiteral("arrow-left"), 14, filesHead);
+  filesBack->setObjectName(QStringLiteral("filesBackButton"));
+  filesBack->setFixedSize(kListHeadH, kListHeadH);
+  filesBack->setRadius(6);
+  filesBack->setToolTip(QStringLiteral("Back to task list"));
+  filesBack->setAccessibleName(QStringLiteral("Back to task list"));
+  connect(filesBack, &QAbstractButton::clicked, this, [this] {
+    activateView(QStringLiteral("tasks"));
+    emit viewChanged(QStringLiteral("tasks"));
+  });
+  filesHeadLayout->addWidget(filesBack, 0, Qt::AlignVCenter);
+  filesTitle_ = tintedLabel(QStringLiteral("Project files"), uiFont(14, QFont::Medium), &subtleInk,
+                            filesHead);
+  filesTitle_->setObjectName(QStringLiteral("filesTitle"));
   filesHeadLayout->addWidget(filesTitle_, 1);
-  auto *refresh = makeSectionAction(QStringLiteral("Refresh"), filesHead);
-  connect(refresh, &QPushButton::clicked, this, &Sidebar::refreshFiles);
-  filesHeadLayout->addWidget(refresh, 0, Qt::AlignRight | Qt::AlignVCenter);
+  auto *refresh = new IconButton(QStringLiteral("refresh"), 14, filesHead);
+  refresh->setObjectName(QStringLiteral("filesRefreshButton"));
+  refresh->setFixedSize(kListHeadH, kListHeadH);
+  refresh->setRadius(6);
+  refresh->setToolTip(QStringLiteral("Refresh"));
+  refresh->setAccessibleName(QStringLiteral("Refresh"));
+  connect(refresh, &QAbstractButton::clicked, this, &Sidebar::refreshFiles);
+  filesHeadLayout->addWidget(refresh, 0, Qt::AlignVCenter);
   filesLayout->addWidget(filesHead);
 
-  // Inline workspace search (DSH files pane): matching relative paths are
-  // listed flat while the field holds text; clearing restores the tree.
-  fileSearch_ = new QLineEdit(filesPanel_);
+  // Inline workspace search: matching relative paths are listed flat while
+  // the field holds text; clearing restores the tree.
+  auto *fileSearchRow = new QWidget(filesPanel_);
+  auto *fileSearchLayout = new QHBoxLayout(fileSearchRow);
+  fileSearchLayout->setContentsMargins(kEdgePad, 0, kEdgePad, 4);
+  fileSearch_ = new QLineEdit(fileSearchRow);
+  fileSearch_->setObjectName(QStringLiteral("fileSearch"));
   fileSearch_->setPlaceholderText(QStringLiteral("Search project files…"));
   fileSearch_->setClearButtonEnabled(true);
-  fileSearch_->setFont(uiFont(11));
-  fileSearch_->setFixedHeight(28);
-  fileSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 12, theme().textMuted,
+  fileSearch_->setFont(uiFont(13));
+  fileSearch_->setFixedHeight(30);
+  fileSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 14, theme().textMuted,
                                          devicePixelRatioF())),
                          QLineEdit::LeadingPosition);
-  {
-    QPalette palette = fileSearch_->palette();
-    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent) : theme().bgContainer);
-    palette.setColor(QPalette::Text, theme().textPrimary);
-    palette.setColor(QPalette::PlaceholderText, theme().textMuted);
-    fileSearch_->setPalette(palette);
-  }
+  styleSearchField(fileSearch_);
+  fileSearchLayout->addWidget(fileSearch_);
+  filesLayout->addWidget(fileSearchRow);
+
   fileSearchTimer_ = new QTimer(this);
   fileSearchTimer_->setSingleShot(true);
   fileSearchTimer_->setInterval(160);
@@ -1595,7 +1485,6 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   connect(fileSearch_, &QLineEdit::textChanged, this, [this] {
     if (fileSearchTimer_) fileSearchTimer_->start();
   });
-  filesLayout->addWidget(fileSearch_);
 
   fileTree_ = new FileTree(filesPanel_);
   fileTree_->onFileActivated = [this](const QString &path) {
@@ -1643,7 +1532,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *filesEmptyText = new QLabel(QStringLiteral("Open a project folder to browse files."), filesEmpty_);
   filesEmptyText->setAlignment(Qt::AlignCenter);
   filesEmptyText->setWordWrap(true);
-  filesEmptyText->setFont(uiFont(12));
+  filesEmptyText->setFont(uiFont(13));
   QPalette filesEmptyPalette;
   filesEmptyPalette.setColor(QPalette::WindowText, theme().textTertiary);
   filesEmptyText->setPalette(filesEmptyPalette);
@@ -1659,24 +1548,27 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   automationsPanel_ = new QWidget(content);
   auto *automationsLayout = new QVBoxLayout(automationsPanel_);
   automationsLayout->setContentsMargins(0, 0, 0, 0);
-  automationsLayout->setSpacing(1);
+  automationsLayout->setSpacing(kSectionGap);
   auto *automationsHead = new QWidget(automationsPanel_);
   auto *automationsHeadLayout = new QHBoxLayout(automationsHead);
-  automationsHeadLayout->setContentsMargins(8, 0, 4, 4);
-  automationsHeadLayout->addWidget(sectionLabel(QStringLiteral("Automations"), automationsHead), 1);
-  auto *automationNew = new QLabel(QStringLiteral("New"), automationsHead);
-  automationNew->setFont(uiFont(10));
-  automationNew->setCursor(Qt::PointingHandCursor);
-  QPalette newPalette;
-  newPalette.setColor(QPalette::WindowText, theme().textMuted);
-  automationNew->setPalette(newPalette);
-  automationsHeadLayout->addWidget(automationNew);
+  automationsHeadLayout->setContentsMargins(kEdgePad, 4, kEdgePad, 0);
+  automationsHeadLayout->setSpacing(4);
+  automationsHeadLayout->addWidget(tintedLabel(QStringLiteral("Automations"), uiFont(14, QFont::Medium),
+                                               &subtlestInk, automationsHead), 1);
+  auto *automationNew = new IconButton(QStringLiteral("plus"), 14, automationsHead);
+  automationNew->setObjectName(QStringLiteral("automationNewButton"));
+  automationNew->setFixedSize(kListHeadH, kListHeadH);
+  automationNew->setRadius(6);
+  automationNew->setToolTip(QStringLiteral("New automation"));
+  automationNew->setAccessibleName(QStringLiteral("New automation"));
+  connect(automationNew, &QAbstractButton::clicked, this, &Sidebar::automationNewRequested);
+  automationsHeadLayout->addWidget(automationNew, 0, Qt::AlignVCenter);
   automationsLayout->addWidget(automationsHead);
 
   auto *automationHost = new QWidget(automationsPanel_);
   auto *automationHostLayout = new QVBoxLayout(automationHost);
-  automationHostLayout->setContentsMargins(0, 0, 0, 0);
-  automationHostLayout->setSpacing(1);
+  automationHostLayout->setContentsMargins(kEdgePad, 0, kEdgePad, 0);
+  automationHostLayout->setSpacing(0);
   automationHost->setObjectName(QStringLiteral("automationHost"));
   automationList_ = automationHost;
   automationsLayout->addWidget(automationHost);
@@ -1688,9 +1580,9 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *automationHint = new QLabel(QStringLiteral("Repeat a prompt on demand or on a schedule."), automationsEmpty);
   automationHint->setAlignment(Qt::AlignCenter);
   automationHint->setWordWrap(true);
-  automationHint->setFont(uiFont(11));
+  automationHint->setFont(uiFont(13));
   QPalette hintPalette;
-  hintPalette.setColor(QPalette::WindowText, theme().textMuted);
+  hintPalette.setColor(QPalette::WindowText, theme().textTertiary);
   automationHint->setPalette(hintPalette);
   emptyAutomationsLayout->addWidget(automationHint);
   auto *createAutomation = new PillButton(QStringLiteral("Create automation"), QStringLiteral("plus"), automationsEmpty);
@@ -1706,20 +1598,37 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   // QScrollArea::setWidget() turns autoFillBackground on for the host; keep
   // the sidebar content transparent so the glass panel shows through.
   content->setAutoFillBackground(false);
-  outer->addWidget(scroll, 1);
+  outerLayout_->addWidget(searchRow_);
+  outerLayout_->addWidget(scroll, 1);
 
+  // ---- Account footer (ZCode: px-4 pt-2 pb-4; profile, sidebar toggle,
+  // settings).
   auto *foot = new QWidget(slideHost_);
-  auto *footLayout = new QVBoxLayout(foot);
-  footLayout->setContentsMargins(8, 8, 8, 8);
-  footLayout->setSpacing(3);
+  auto *footLayout = new QHBoxLayout(foot);
+  footLayout->setContentsMargins(16, 8, 12, 16);
+  footLayout->setSpacing(6);
   auto *profile = new ProfileRow(foot);
   connect(profile, &QAbstractButton::clicked, this, &Sidebar::profileRequested);
   profileRow_ = profile;
-  footLayout->addWidget(profile);
-  outer->addWidget(foot);
-
-  automationNew->installEventFilter(this);
-  connect(newTask, &QAbstractButton::clicked, this, [this] { activateView(QStringLiteral("tasks")); });
+  footLayout->addWidget(profile, 1);
+  footLayout->addSpacing(2);
+  auto *collapse = new IconButton(QStringLiteral("panel-left"), 16, foot);
+  collapse->setObjectName(QStringLiteral("sidebarCollapseButton"));
+  collapse->setFixedSize(28, 28);
+  collapse->setRadius(8);
+  collapse->setToolTip(QStringLiteral("Collapse sidebar (Ctrl+B)"));
+  collapse->setAccessibleName(QStringLiteral("Collapse sidebar"));
+  connect(collapse, &QAbstractButton::clicked, this, &Sidebar::collapseRequested);
+  footLayout->addWidget(collapse, 0, Qt::AlignVCenter);
+  auto *settings = new IconButton(QStringLiteral("settings"), 16, foot);
+  settings->setObjectName(QStringLiteral("sidebarSettingsButton"));
+  settings->setFixedSize(28, 28);
+  settings->setRadius(8);
+  settings->setToolTip(QStringLiteral("Settings (Ctrl+,)"));
+  settings->setAccessibleName(QStringLiteral("Settings"));
+  connect(settings, &QAbstractButton::clicked, this, &Sidebar::settingsRequested);
+  footLayout->addWidget(settings, 0, Qt::AlignVCenter);
+  outerLayout_->addWidget(foot);
 
   projectOrder_ = QSettings().value(QStringLiteral("sidebar/projectOrder")).toStringList();
   pinnedProjects_ = QSettings().value(QStringLiteral("sidebar/pinnedProjects")).toStringList();
@@ -1734,21 +1643,117 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   activateView(view_);
 }
 
+// The wallpaper theme keeps the floating glass card; charcoal themes draw the
+// sidebar as a flush full-height panel (ZCode) with a hairline on its right.
+void Sidebar::applyFrame()
+{
+  // Flush mode leaves the last pixel column to the hairline so the scroll
+  // area never paints over it.
+  if (outerLayout_)
+    outerLayout_->setContentsMargins(backdrop::active() ? QMargins(8, 4, 4, 8) : QMargins(0, 0, 1, 0));
+}
+
+void Sidebar::paintFrame(QPainter &painter) const
+{
+  const Theme &t = theme();
+  if (backdrop::active()) {
+    backdrop::paintGlass(const_cast<Sidebar *>(this), painter,
+                         QRectF(8.0, 4.0, width() - 12.0, height() - 12.0), 16, backdrop::TintPanel);
+    return;
+  }
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(t.dark ? t.bgContainer : t.bgSubtle);
+  painter.drawRect(QRectF(0, 0, width(), height()));
+  painter.fillRect(width() - 1, 0, 1, height(), hairlineColor(t));
+}
+
+void Sidebar::revealTaskSearch(bool show)
+{
+  if (!taskSearch_ || !searchRow_) return;
+  searchOpen_ = show;
+  if (!show) taskSearch_->clear();
+  if (show && view_ != QStringLiteral("tasks")) activateView(QStringLiteral("tasks"));
+  searchRow_->setVisible(show);
+  if (show) taskSearch_->setFocus(Qt::OtherFocusReason);
+}
+
+void Sidebar::setAllProjectsExpanded(bool expanded)
+{
+  if (projectGroupKeys_.isEmpty()) return;
+  for (const QString &key : projectGroupKeys_) setProjectExpanded(key, expanded);
+  rebuildTasks();
+}
+
+// "Task list" options: the workspace switcher and list-wide actions that the
+// old Workspaces header used to carry, plus search and settings.
+void Sidebar::showListOptions(const QPoint &globalPosition)
+{
+  QVector<GlassMenuItem> items;
+  const auto addItem = [&items](const QString &label, const QString &shortcut,
+                                const std::function<void()> &run, bool disabled = false) {
+    GlassMenuItem item;
+    item.label = label;
+    item.shortcut = shortcut;
+    item.disabled = disabled;
+    item.onSelect = run;
+    items.append(item);
+  };
+  if (!workspace_.isEmpty()) {
+    GlassMenuItem current;
+    current.isHeader = true;
+    current.label = QFileInfo(QDir::cleanPath(workspace_)).fileName();
+    current.sublabel = QDir::toNativeSeparators(QDir::cleanPath(workspace_));
+    items.append(current);
+  }
+  addItem(QStringLiteral("Search chats"), QString(), [this] { revealTaskSearch(true); });
+  addItem(QStringLiteral("Search everything"), QStringLiteral("Ctrl K"),
+          [this] { emit searchRequested(); });
+  addItem(QStringLiteral("Project files"), QString(), [this] {
+    activateView(QStringLiteral("files"));
+    refreshFiles();
+    emit viewChanged(QStringLiteral("files"));
+  }, workspace_.isEmpty());
+  items.append(GlassMenuItem::separator());
+  addItem(QStringLiteral("Switch workspace…"), QString(),
+          [this] { emit projectSwitchRequested(); });
+  addItem(QStringLiteral("Add workspace folder…"), QString(),
+          [this] { emit projectAddRequested(); });
+  if (!workspace_.isEmpty()) {
+    addItem(QStringLiteral("Workspace actions…"), QString(), [this, globalPosition] {
+      emit projectMenuRequested(workspace_, globalPosition);
+    });
+  }
+  items.append(GlassMenuItem::separator());
+  addItem(showAllTasks_ ? QStringLiteral("Show fewer chats") : QStringLiteral("Show all chats"),
+          QString(), [this] {
+            showAllTasks_ = !showAllTasks_;
+            rebuildTasks();
+          });
+  if (!projectGroupKeys_.isEmpty()) {
+    addItem(anyProjectExpanded_ ? QStringLiteral("Collapse all projects")
+                                : QStringLiteral("Expand all projects"),
+            QString(), [this] { setAllProjectsExpanded(!anyProjectExpanded_); });
+  }
+  items.append(GlassMenuItem::separator());
+  addItem(QStringLiteral("Settings"), QStringLiteral("Ctrl ,"), [this] { emit settingsRequested(); });
+  showGlassMenu(this, items, globalPosition, QStringLiteral("Task list"));
+}
+
 Sidebar::~Sidebar() = default;
 
 void Sidebar::setWorkspace(const QString &path)
 {
   const bool changed = path != workspace_;
   workspace_ = path;
-  static_cast<WorkspaceRow *>(workspaceRow_)->setWorkspace(path);
   if (taskSearch_) {
     const QString name = path.isEmpty() ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
     taskSearch_->setPlaceholderText(name.isEmpty() ? QStringLiteral("Search chats…")
                                                   : QStringLiteral("Search chats in %1…").arg(name));
   }
   if (filesTitle_) {
-    filesTitle_->setText(path.isEmpty() ? QStringLiteral("PROJECT FILES")
-                                        : QFileInfo(path).fileName().toUpper());
+    filesTitle_->setText(path.isEmpty()
+                             ? QStringLiteral("Project files")
+                             : QFileInfo(QDir::cleanPath(path)).fileName());
   }
   if (filesEmpty_) filesEmpty_->setVisible(path.isEmpty());
   if (fileTree_) fileTree_->setVisible(!path.isEmpty());
@@ -1859,16 +1864,12 @@ void Sidebar::setTasks(const QVector<TaskSummary> &tasks)
 
 void Sidebar::rebuildTasks()
 {
-  auto *pinnedHost = findChild<QWidget *>(QStringLiteral("pinnedHost"));
-  auto *taskHost = findChild<QWidget *>(QStringLiteral("taskHost"));
-  auto *needsYouHost = findChild<QWidget *>(QStringLiteral("needsYouHost"));
-  auto *runningHost = findChild<QWidget *>(QStringLiteral("runningHost"));
-  if (!pinnedHost || !taskHost || !needsYouHost || !runningHost) return;
-  auto *pinnedLayout = qobject_cast<QVBoxLayout *>(pinnedHost->layout());
-  auto *taskLayout = qobject_cast<QVBoxLayout *>(taskHost->layout());
-  auto *needsYouLayout = qobject_cast<QVBoxLayout *>(needsYouHost->layout());
-  auto *runningLayout = qobject_cast<QVBoxLayout *>(runningHost->layout());
-  if (!pinnedLayout || !taskLayout || !needsYouLayout || !runningLayout) return;
+  if (!pinnedHost_ || !taskHost_ || !needsYouHost_ || !runningHost_ || !looseHost_) return;
+  auto *pinnedLayout = static_cast<QVBoxLayout *>(pinnedHost_->layout());
+  auto *taskLayout = static_cast<QVBoxLayout *>(taskHost_->layout());
+  auto *needsYouLayout = static_cast<QVBoxLayout *>(needsYouHost_->layout());
+  auto *runningLayout = static_cast<QVBoxLayout *>(runningHost_->layout());
+  auto *looseLayout = static_cast<QVBoxLayout *>(looseHost_->layout());
 
   // Reuse row widgets by session id across rebuilds so title/running/pinned
   // and order updates mutate existing rows instead of recreating every row.
@@ -1902,6 +1903,7 @@ void Sidebar::rebuildTasks()
   clear(runningLayout);
   clear(pinnedLayout);
   clear(taskLayout);
+  clear(looseLayout);
 
   SidebarModelInput input;
   input.tasks = tasks_;
@@ -1951,28 +1953,42 @@ void Sidebar::rebuildTasks()
       for (const SidebarChatNode &node : section.rows)
         layout->addWidget(makeRow(node.task, host));
     }
-    head->setVisible(populated);
+    if (QWidget *box = head->parentWidget()) box->setVisible(populated);
     host->setVisible(populated);
   };
-  renderSection(QStringLiteral("needs-you"), needsYouHead_, needsYouHost, needsYouLayout);
-  renderSection(QStringLiteral("running"), runningHead_, runningHost, runningLayout);
+  renderSection(QStringLiteral("needs-you"), needsYouHead_, needsYouHost_, needsYouLayout);
+  renderSection(QStringLiteral("running"), runningHead_, runningHost_, runningLayout);
 
   // ---- Pinned: all pinned chats reachable (no six-row cap)
   for (const SidebarChatNode &node : model.pinnedRows)
-    pinnedLayout->addWidget(makeRow(node.task, pinnedHost));
-  pinnedHead_->setVisible(!model.pinnedRows.isEmpty());
-  pinnedHost->setVisible(!model.pinnedRows.isEmpty());
+    pinnedLayout->addWidget(makeRow(node.task, pinnedHost_));
+  const bool hasPinned = !model.pinnedRows.isEmpty();
+  if (QWidget *box = pinnedHead_->parentWidget()) box->setVisible(hasPinned);
+  pinnedHost_->setVisible(hasPinned);
 
-  // ---- Projects: grouped by team project id / folder, date-bucketed.
+  // ---- Projects: a ZCode project row with its chats nested below. Chats
+  // that belong to no project render under Tasks instead.
+  const auto isLoose = [](const SidebarProjectGroup &group) {
+    return group.root.isEmpty() && !group.isTeam;
+  };
+  projectGroupKeys_.clear();
+  anyProjectExpanded_ = false;
+  bool hasProjects = false;
   for (const SidebarProjectGroup &group : model.projects) {
+    if (isLoose(group)) continue;
+    hasProjects = true;
+    projectGroupKeys_.append(group.key);
+    if (group.expanded) anyProjectExpanded_ = true;
+
     const bool showChildren = group.expanded && group.visibleCount > 0;
-    auto *card = new ProjectFolderCard(group.isCurrent, showChildren, taskHost);
+    auto *card = new QWidget(taskHost_);
     auto *cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
 
     auto *head = new GroupHead(group.root, group.key, group.title, group.chatCount,
-                               !group.expanded, group.isCurrent, group.pinned, group.status, card);
+                               !group.expanded, group.isCurrent, group.pinned, group.status,
+                               group.isCurrent, card);
     if (group.isTeam)
       head->setToolTip(QStringLiteral("Open team board for ") + group.title);
     const QString groupKey = group.key;
@@ -1989,6 +2005,11 @@ void Sidebar::rebuildTasks()
       }
       rebuildTasks();
     };
+    head->onFiles = [this] {
+      activateView(QStringLiteral("files"));
+      refreshFiles();
+      emit viewChanged(QStringLiteral("files"));
+    };
     head->onNew = [this, root](const QString &) { emit projectNewRequested(root); };
     head->onMenu = [this, groupKey](const QPoint &position) {
       emit projectMenuRequested(groupKey, position);
@@ -1998,28 +2019,18 @@ void Sidebar::rebuildTasks()
     if (showChildren) {
       auto *chatsHost = new ProjectChatsContainer(group.isCurrent, card);
       auto *chatsLayout = new QVBoxLayout(chatsHost);
-      chatsLayout->setContentsMargins(8, 4, 6, 8);
-      chatsLayout->setSpacing(4);
+      chatsLayout->setContentsMargins(kEdgePad, kNestedPadTop, kEdgePad, 0);
+      chatsLayout->setSpacing(0);
       const auto addNode = [&](const SidebarChatNode &node) {
         TaskRow *row = makeRow(node.task, chatsHost);
         row->setTree(node.depth, node.ancestors, node.hasNextSibling, node.hasChildren);
         chatsLayout->addWidget(row);
       };
       for (const SidebarChatNode &node : group.pmRows) addNode(node);
-      for (const SidebarDateSection &section : group.dateSections) {
-        auto *bucketLabel = new QLabel(section.label, chatsHost);
-        bucketLabel->setObjectName(QStringLiteral("dateBucketLabel"));
-        bucketLabel->setProperty("dateBucket", section.label);
-        bucketLabel->setFont(uiFont(10, QFont::DemiBold));
-        QPalette bucketPalette;
-        bucketPalette.setColor(QPalette::WindowText, theme().textMuted);
-        bucketLabel->setPalette(bucketPalette);
-        bucketLabel->setContentsMargins(10, 5, 0, 2);
-        chatsLayout->addWidget(bucketLabel);
+      for (const SidebarDateSection &section : group.dateSections)
         for (const SidebarChatNode &node : section.rows) addNode(node);
-      }
       if (group.hiddenCount > 0) {
-        auto *showMore = makeSectionAction(QStringLiteral("Show more"), chatsHost);
+        auto *showMore = makeGhostAction(QStringLiteral("Show more"), chatsHost);
         showMore->setObjectName(QStringLiteral("showMoreChats"));
         showMore->setToolTip(QStringLiteral("Show %1 more chats").arg(group.hiddenCount));
         connect(showMore, &QPushButton::clicked, this, [this, groupKey] {
@@ -2033,14 +2044,45 @@ void Sidebar::rebuildTasks()
     taskLayout->addWidget(card);
     card->show();
   }
+  static_cast<SectionHead *>(projectsHead_)->setExpanded(anyProjectExpanded_);
+
+  // ---- Tasks: chats without a project, flat under their own header.
+  int looseCount = 0;
+  for (const SidebarProjectGroup &group : model.projects) {
+    if (!isLoose(group)) continue;
+    const QString groupKey = group.key;
+    const auto addNode = [&](const SidebarChatNode &node) {
+      looseLayout->addWidget(makeRow(node.task, looseHost_));
+      ++looseCount;
+    };
+    for (const SidebarChatNode &node : group.pmRows) addNode(node);
+    for (const SidebarDateSection &section : group.dateSections)
+      for (const SidebarChatNode &node : section.rows) addNode(node);
+    if (group.hiddenCount > 0) {
+      auto *showMore = makeGhostAction(QStringLiteral("Show more"), looseHost_);
+      showMore->setObjectName(QStringLiteral("showMoreChats"));
+      showMore->setToolTip(QStringLiteral("Show %1 more chats").arg(group.hiddenCount));
+      connect(showMore, &QPushButton::clicked, this, [this, groupKey] {
+        showAllProjects_.insert(groupKey);
+        rebuildTasks();
+      });
+      looseLayout->addWidget(showMore, 0, Qt::AlignLeft);
+    }
+  }
 
   for (TaskRow *row : reusedRows) row->deleteLater();
 
-  tasksEmpty_->setVisible(tasks_.isEmpty());
-  if (tasksNoResults_) {
-    const bool searching = !taskQuery().isEmpty();
-    tasksNoResults_->setVisible(searching && !tasks_.isEmpty() && !model.hasVisibleTasks);
-  }
+  // ---- Section visibility
+  const bool searching = !taskQuery().isEmpty();
+  const bool noMatches = searching && !model.hasVisibleTasks;
+  // First run (no workspace, no chats) shows the onboarding empty state
+  // instead of two empty headers.
+  const bool firstRun = tasks_.isEmpty() && workspace_.isEmpty();
+  projectsSection_->setVisible(hasProjects && !noMatches && !firstRun);
+  tasksSection_->setVisible(!noMatches && !firstRun);
+  noLooseLabel_->setVisible(looseCount == 0);
+  if (tasksNoResults_) tasksNoResults_->setVisible(noMatches);
+  tasksEmpty_->setVisible(firstRun);
 
   // Sidebar fade-in motion on newly revealed rows (pure opacity — never move
   // rows via pos/geometry while QVBoxLayout manages them, which caused rows to
@@ -2242,16 +2284,14 @@ void Sidebar::setProfile(const QString &name, const QString &plan, const QString
 void Sidebar::activateView(const QString &view)
 {
   view_ = view;
-  if (tasksPanel_) tasksPanel_->setVisible(view == QStringLiteral("tasks"));
+  const bool tasks = view == QStringLiteral("tasks");
+  if (tasksPanel_) tasksPanel_->setVisible(tasks);
+  if (listHead_) listHead_->setVisible(tasks);
+  if (searchRow_) searchRow_->setVisible(tasks && searchOpen_);
   if (filesPanel_) filesPanel_->setVisible(view == QStringLiteral("files"));
   if (automationsPanel_) automationsPanel_->setVisible(view == QStringLiteral("automations"));
-  for (auto it = viewButtons_.constBegin(); it != viewButtons_.constEnd(); ++it) {
-    const bool selected = it.key() == view;
-    if (IconButton *button = it.value()) {
-      button->setActive(selected);
-      button->setChecked(selected);
-    }
-  }
+  if (auto *row = dynamic_cast<NavRow *>(automationsNav_))
+    row->setActive(view == QStringLiteral("automations"));
 }
 
 void Sidebar::setView(const QString &view)
@@ -2309,15 +2349,17 @@ void Sidebar::setCollapsed(bool collapsed)
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF card(8.0, 4.0, logical.width() - 12.0, logical.height() - 12.0);
     if (backdrop::active()) {
+      const QRectF card(8.0, 4.0, logical.width() - 12.0, logical.height() - 12.0);
       backdrop::paintGlass(this, p, card, 16, backdrop::TintPanel);
     } else {
+      // Charcoal themes: flush panel on the chrome tier (dark) / recessed
+      // (light) with a hairline on its right.
       const Theme &t = theme();
-      p.setPen(QPen(t.border, 1));
-      // Dark charcoal puts the panel on the chrome tier; light keeps a recessed card.
+      p.setPen(Qt::NoPen);
       p.setBrush(t.dark ? t.bgContainer : t.bgSubtle);
-      p.drawRoundedRect(card, 16, 16);
+      p.drawRect(QRectF(0, 0, logical.width(), logical.height()));
+      p.fillRect(logical.width() - 1, 0, 1, logical.height(), hairlineColor(t));
     }
     if (slideHost_) {
       slideHost_->setGeometry(0, 0, logical.width(), logical.height());
@@ -2487,24 +2529,23 @@ void Sidebar::paintEvent(QPaintEvent *)
 {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, true);
-  const Theme &t = theme();
-  const QRectF card(8.0, 4.0, qMax<qreal>(0, width() - 12.0), qMax<qreal>(0, height() - 12.0));
-  if (backdrop::active()) {
-    backdrop::paintGlass(this, painter, card, 16, backdrop::TintPanel);
-  } else {
-    painter.setPen(QPen(t.border, 1));
-    // Dark charcoal puts the panel on the chrome tier; light keeps a recessed card.
-    painter.setBrush(t.dark ? t.bgContainer : t.bgSubtle);
-    painter.drawRoundedRect(card, 16, 16);
-  }
+  paintFrame(painter);
   if (resizing_) {
-    painter.setPen(QPen(t.primary, 1.5));
+    painter.setPen(QPen(theme().primary, 1.5));
     painter.drawLine(width() - 3, 18, width() - 3, height() - 18);
   }
 }
 
 bool Sidebar::eventFilter(QObject *watched, QEvent *event)
 {
+  // Escape in the chat search: clear the query first, then close the field.
+  if (watched == taskSearch_ && event->type() == QEvent::KeyPress) {
+    if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+      if (!taskSearch_->text().isEmpty()) taskSearch_->clear();
+      else revealTaskSearch(false);
+      return true;
+    }
+  }
   if (watched == taskHost_) {
     if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
       auto *de = static_cast<QDragMoveEvent *>(event);
@@ -2533,7 +2574,7 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
         if (!dropIndicator_) {
           dropIndicator_ = new QWidget(taskHost_);
           dropIndicator_->setFixedHeight(2);
-          dropIndicator_->setStyleSheet(QStringLiteral("background:#4a9eff;"));
+          dropIndicator_->setStyleSheet(QStringLiteral("background:#80beff;"));
         }
         dropIndicator_->setParent(taskHost_);
         int y = 0;
@@ -2584,14 +2625,6 @@ bool Sidebar::eventFilter(QObject *watched, QEvent *event)
         de->accept();
         return true;
       }
-    }
-  }
-  // "New" in the automations header is a plain label; treat a click as a button.
-  if (event->type() == QEvent::MouseButtonRelease && watched->inherits("QLabel")) {
-    auto *label = static_cast<QLabel *>(watched);
-    if (label->text() == QStringLiteral("New") && automationsPanel_->isVisible()) {
-      emit automationNewRequested();
-      return true;
     }
   }
   return QWidget::eventFilter(watched, event);

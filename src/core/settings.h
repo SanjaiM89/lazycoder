@@ -146,7 +146,7 @@ public:
 
   // Shell (defaults to the 280px sidebar width of the DeepSeek Harness frame;
   // the collapse rail is 56px there, the range is 264-420px)
-  int sidebarWidth = 280;
+  int sidebarWidth = 264;
   int contextPanelWidth = 0; // 0 = automatic percentage width
   int previewPanelWidth = 0;
   int conversationWidth = 0; // 0 = adaptive chat column; else dragged px (DeepSeek Harness width handles)
