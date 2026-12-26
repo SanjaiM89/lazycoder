@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -326,6 +327,64 @@ void McpManager::authenticateServer(const QString &server)
     return;
   }
   beginInteractiveAuth(server, config);
+}
+
+void McpManager::testConnection(
+    const QJsonObject &serverConfig, const QString &serverName,
+    std::function<void(bool ok, const QString &message, int toolCount)> callback)
+{
+  const QString name = serverName.trimmed().isEmpty() ? QStringLiteral("test") : serverName.trimmed();
+  QJsonObject single;
+  single.insert(name, serverConfig);
+  const QVector<McpServerConfig> configs =
+      McpServerConfig::fromSettings(single, secretsFile_);
+  if (configs.isEmpty()) {
+    if (callback) callback(false, QStringLiteral("This server has no command or URL."), 0);
+    return;
+  }
+  auto *client = new McpClient(configs.first(), this);
+  auto *timer = new QTimer(this);
+  timer->setSingleShot(true);
+  auto finished = std::make_shared<bool>(false);
+  auto finish = [client, timer, callback, finished](bool ok, const QString &message, int tools) {
+    if (*finished) return;
+    *finished = true;
+    timer->stop();
+    timer->deleteLater();
+    client->disconnect();
+    client->stop();
+    client->deleteLater();
+    if (callback) callback(ok, message, tools);
+  };
+  connect(client, &McpClient::toolsListed, this,
+          [name, finish](const QString &server, const QVector<McpTool> &tools) {
+            if (server != name) return;
+            finish(true, QStringLiteral("Connected. Found %1 tool(s).").arg(tools.size()),
+                   tools.size());
+          });
+  connect(client, &McpClient::failed, this,
+          [finish](const QString &, const QString &message) {
+            finish(false, message.isEmpty() ? QStringLiteral("Connection failed.") : message, 0);
+          });
+  connect(client, &McpClient::authRequired, this,
+          [finish](const QString &, const QString &challenge) {
+            finish(false, challenge.isEmpty()
+                              ? QStringLiteral("Needs sign-in.")
+                              : QStringLiteral("Needs sign-in (%1).").arg(challenge.left(120)),
+                   0);
+          });
+  connect(client, &McpClient::statusChanged, this,
+          [finish](const QString &, const QString &status, const QString &detail) {
+            if (status != QStringLiteral("needs-auth")) return;
+            finish(false, detail.isEmpty() ? QStringLiteral("Needs sign-in.")
+                                           : QStringLiteral("Needs sign-in: %1").arg(detail),
+                   0);
+          });
+  connect(timer, &QTimer::timeout, this, [finish] {
+    finish(false, QStringLiteral("Connection timed out."), 0);
+  });
+  timer->start(20000);
+  client->start();
 }
 
 void McpManager::rebuildTools()
