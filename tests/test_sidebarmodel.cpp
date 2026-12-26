@@ -116,13 +116,14 @@ private slots:
     input.nowMs = kNow;
     const SidebarModelResult result = buildSidebarModel(input);
 
-    QCOMPARE(result.sections.size(), 2);
+    // Expanded project: its actionable/running chats show under the project
+    // instead of the sections. The pinned actionable chat still alerts in
+    // Needs you (pinned chats never nest under projects).
+    QCOMPARE(result.sections.size(), 1);
     QCOMPARE(result.sections.at(0).key, QStringLiteral("needs-you"));
     QCOMPARE(result.sections.at(0).title, QStringLiteral("Needs you"));
-    QCOMPARE(result.sections.at(0).rows.size(), 2);
-    QCOMPARE(result.sections.at(1).key, QStringLiteral("running"));
-    QCOMPARE(result.sections.at(1).rows.size(), 1);
-    QCOMPARE(result.sections.at(1).rows.first().task.id, QStringLiteral("run"));
+    QCOMPARE(result.sections.at(0).rows.size(), 1);
+    QCOMPARE(result.sections.at(0).rows.first().task.id, QStringLiteral("approval"));
 
     // Pinned section holds only the explicitly pinned non-actionable chat.
     QCOMPARE(result.pinnedRows.size(), 1);
@@ -130,12 +131,31 @@ private slots:
     QCOMPARE(result.projects.size(), 1);
     const SidebarProjectGroup &group = result.projects.first();
     QCOMPARE(group.dateSections.size(), 1);
-    QCOMPARE(group.dateSections.first().rows.size(), 1);
-    QCOMPARE(group.dateSections.first().rows.first().task.id, QStringLiteral("plain"));
+    QCOMPARE(group.dateSections.first().rows.size(), 3);
+    QCOMPARE(group.dateSections.first().rows.at(0).task.id, QStringLiteral("run"));
+    QCOMPARE(group.dateSections.first().rows.at(1).task.id, QStringLiteral("failed"));
+    QCOMPARE(group.dateSections.first().rows.at(2).task.id, QStringLiteral("plain"));
 
     // No id appears twice across sections, pinned and projects.
-    const QSet<QString> ids = allIds(result);
+    QSet<QString> ids = allIds(result);
     QCOMPARE(totalTopLevelRows(result), 5);
+    QCOMPARE(ids.size(), 5);
+
+    // Collapsed project keeps its actionable/running chats in the sections.
+    input.expandedProjects.clear();
+    const SidebarModelResult collapsed = buildSidebarModel(input);
+    QCOMPARE(collapsed.sections.size(), 2);
+    QCOMPARE(collapsed.sections.at(0).key, QStringLiteral("needs-you"));
+    QCOMPARE(collapsed.sections.at(0).rows.size(), 2);
+    QCOMPARE(collapsed.sections.at(1).key, QStringLiteral("running"));
+    QCOMPARE(collapsed.sections.at(1).rows.size(), 1);
+    QCOMPARE(collapsed.projects.size(), 1);
+    QCOMPARE(collapsed.projects.first().dateSections.size(), 1);
+    QCOMPARE(collapsed.projects.first().dateSections.first().rows.size(), 1);
+    QCOMPARE(collapsed.projects.first().dateSections.first().rows.first().task.id,
+             QStringLiteral("plain"));
+    ids = allIds(collapsed);
+    QCOMPARE(totalTopLevelRows(collapsed), 5);
     QCOMPARE(ids.size(), 5);
   }
 

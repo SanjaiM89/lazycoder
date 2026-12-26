@@ -152,6 +152,31 @@ private slots:
     QTRY_VERIFY(composer.findChild<QLineEdit *>() == nullptr);
   }
 
+  void modelPickerClosesOnOutsideClickAfterModelPick()
+  {
+    Composer composer;
+    composer.resize(900, 300);
+    composer.setEngineState(QStringLiteral("local"), QStringLiteral("gpt-4o-mini"),
+                            {QStringLiteral("gpt-4o-mini")}, QString(), QString(), QString(), false,
+                            QStringLiteral("auto"));
+    composer.setProviderEfforts({{QStringLiteral("gpt-4o-mini"),
+                                  {QStringLiteral("low"), QStringLiteral("high")}}});
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+
+    composer.showModelPopover();
+    auto *search = composer.findChild<QLineEdit *>();
+    QVERIFY(search && search->isVisible());
+    QSignalSpy picked(&composer, &Composer::providerModelSelected);
+    QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
+    QTRY_VERIFY(picked.count() >= 1);
+    // Picking a model keeps the picker open for the effort choice, but a
+    // click anywhere outside must still dismiss it.
+    QVERIFY(search->isVisible());
+    QTest::mouseClick(&composer, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+    QTRY_VERIFY(composer.findChild<QLineEdit *>() == nullptr);
+  }
+
   void modelPickerOpenIsFast()
   {
     // Perf regression guard: opening the picker with a full-size catalog
