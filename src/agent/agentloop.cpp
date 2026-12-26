@@ -308,6 +308,7 @@ AgentLoop::AgentLoop(ConversationStore *store, AppSettings *settings, QObject *p
         executeBridgeTool(sessionId, name, args, done);
       },
       this);
+  bridge_->setExtraToolsProvider([this] { return bridgeExtraTools(); });
   bgProcesses_ = new BackgroundProcessManager(this);
   connect(bgProcesses_, &BackgroundProcessManager::processChanged, this,
           &AgentLoop::backgroundProcessesChanged);
@@ -465,6 +466,34 @@ QJsonArray AgentLoop::bridgeMcpServers(const QString &sessionId)
   return QJsonArray{bridge_->mcpServerFor(sessionId)};
 }
 
+QJsonArray AgentLoop::bridgeExtraTools() const
+{
+  QJsonArray out;
+  if (!mcp_) return out;
+  const auto appendSchema = [&out](const ToolSchema &schema) {
+    out.append(QJsonObject{{QStringLiteral("name"), schema.name},
+                           {QStringLiteral("description"), schema.description},
+                           {QStringLiteral("inputSchema"), schema.parameters}});
+  };
+  if (mcp_->toolSearchActive()) {
+    appendSchema(McpManager::searchToolSchema());
+    appendSchema(McpManager::callToolSchema());
+    return out;
+  }
+  for (const McpTool &tool : mcp_->tools()) {
+    const QJsonObject emptySchema{{QStringLiteral("type"), QStringLiteral("object")},
+                                  {QStringLiteral("properties"), QJsonObject{}}};
+    out.append(QJsonObject{
+        {QStringLiteral("name"), tool.qualifiedName()},
+        {QStringLiteral("description"),
+         tool.description.isEmpty() ? QStringLiteral("MCP tool from %1").arg(tool.server)
+                                    : tool.description},
+        {QStringLiteral("inputSchema"),
+         tool.inputSchema.isEmpty() ? emptySchema : tool.inputSchema}});
+  }
+  return out;
+}
+
 void AgentLoop::revokeBridgeSession(const QString &sessionId)
 {
   if (bgProcesses_) bgProcesses_->stopSession(sessionId);
@@ -547,6 +576,39 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     return;
   }
 
+  // Tool-search meta-tools: search runs locally; call resolves to the
+  // underlying MCP tool and follows the same safety gates below.
+  if (mcp_ && name == McpManager::searchToolName()) {
+    const QString query = args.value(QStringLiteral("query")).toString();
+    const int limit = args.contains(QStringLiteral("limit"))
+        ? args.value(QStringLiteral("limit")).toInt(20)
+        : 20;
+    done(QString::fromUtf8(QJsonDocument(mcp_->searchToolsResult(query, limit))
+                               .toJson(QJsonDocument::Indented)),
+         true);
+    return;
+  }
+  QString mcpToolName = name;
+  QJsonObject mcpToolArgs = args;
+  bool isMcpCall = mcp_ && mcp_->knows(name);
+  if (mcp_ && name == McpManager::callToolName()) {
+    QString target;
+    QString parseError;
+    QJsonObject callArgs;
+    if (!McpManager::parseToolCallInput(args, &target, &callArgs, &parseError)) {
+      done(parseError, false);
+      return;
+    }
+    const McpTool resolved = mcp_->tool(target);
+    if (resolved.name.isEmpty()) {
+      done(QStringLiteral("Unknown MCP tool ") + target, false);
+      return;
+    }
+    mcpToolName = resolved.qualifiedName();
+    mcpToolArgs = callArgs;
+    isMcpCall = true;
+  }
+
   {
     // PreToolUse hooks for bridge tools. There is no approval panel on
     // this path, so an "ask" verdict is log-only here (block is honored).
@@ -573,9 +635,9 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
   // External MCP server tools: the manager owns the transport, the bridge
   // only forwards the call and keeps the PostToolUse contract. Every call is
   // gated by the same approval rules as the local loop.
-  if (mcp_ && mcp_->knows(name)) {
+  if (isMcpCall) {
     const QString ws = session->workspace.isEmpty() ? paths::defaultWorkspace() : session->workspace;
-    const McpTool tool = mcp_->tool(name);
+    const McpTool tool = mcp_->tool(mcpToolName);
     const McpToolCapabilities caps = classifyMcpTool(tool);
     if ((session->mode == QStringLiteral("ask") || session->mode == QStringLiteral("plan"))
         && caps.changesState) {
@@ -587,19 +649,19 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
            false);
       return;
     }
-    auto proceed = [this, sessionId, ws, name, args, done]() {
-      mcp_->callTool(name, args, [this, sessionId, ws, name, args, done](const QString &output,
-                                                                       bool ok,
-                                                                       const QByteArray &imageData,
-                                                                       const QString &imageMime) {
+    auto proceed = [this, sessionId, ws, mcpToolName, mcpToolArgs, done]() {
+      mcp_->callTool(mcpToolName, mcpToolArgs,
+                     [this, sessionId, ws, mcpToolName, mcpToolArgs,
+                      done](const QString &output, bool ok, const QByteArray &imageData,
+                            const QString &imageMime) {
         QString text = output;
         bool success = ok;
         QJsonObject payload = hookBasePayload(sessionId, ws);
-        payload[QStringLiteral("tool_name")] = name;
-        payload[QStringLiteral("tool_input")] = args;
+        payload[QStringLiteral("tool_name")] = mcpToolName;
+        payload[QStringLiteral("tool_input")] = mcpToolArgs;
         payload[QStringLiteral("tool_response")] = text;
         const HookDecision post =
-            runSessionHooks(sessionId, ws, QStringLiteral("PostToolUse"), name, payload);
+            runSessionHooks(sessionId, ws, QStringLiteral("PostToolUse"), mcpToolName, payload);
         if (post.block) {
           success = false;
           if (!post.reason.isEmpty()) text = post.reason;
@@ -611,9 +673,9 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     };
     const bool sensitive = caps.alwaysRequiresConfirmation();
     const QString kind = sensitive ? QStringLiteral("mcp-sensitive") : QStringLiteral("mcp");
-    const bool alwaysAllowed = !sensitive && settings_->mcpAlwaysAllow.contains(name);
-    const bool taskAllowed =
-        !sensitive && sessionApprovals_.value(sessionId).contains(QStringLiteral("mcp:") + name);
+    const bool alwaysAllowed = !sensitive && settings_->mcpAlwaysAllow.contains(mcpToolName);
+    const bool taskAllowed = !sensitive
+        && sessionApprovals_.value(sessionId).contains(QStringLiteral("mcp:") + mcpToolName);
     if (alwaysAllowed || taskAllowed) {
       proceed();
       return;
@@ -621,21 +683,21 @@ void AgentLoop::executeBridgeTool(const QString &sessionId, const QString &name,
     const QString id = uuid();
     QString detail;
     for (const char *key : {"command", "path", "filePath", "query", "prompt"}) {
-      detail = args.value(QString::fromLatin1(key)).toString();
+      detail = mcpToolArgs.value(QString::fromLatin1(key)).toString();
       if (!detail.isEmpty()) break;
     }
     if (detail.isEmpty())
-      detail = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)).left(160);
+      detail = QString::fromUtf8(QJsonDocument(mcpToolArgs).toJson(QJsonDocument::Compact)).left(160);
     PendingBridgeApproval pending;
     pending.sessionId = sessionId;
-    pending.toolName = name;
+    pending.toolName = mcpToolName;
     pending.kind = kind;
     pending.done = done;
     pending.proceed = std::move(proceed);
     pendingBridgeApprovals_.insert(id, pending);
     emit approvalRequested(sessionId, id, kind,
-                           detail.isEmpty() ? name
-                                            : name + QLatin1String(": ") + detail.left(160));
+                           detail.isEmpty() ? mcpToolName
+                                            : mcpToolName + QLatin1String(": ") + detail.left(160));
     return;
   }
 
@@ -2313,20 +2375,27 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
     tools.append(ToolRegistry::memoryForgetSchema());
   }
   if (mcp_ && settings_->enableTools) {
-    // Ask/plan modes are read-only: only client-classified read-only MCP
-    // tools are offered there. State-changing tools are still blocked in the
-    // executor if a model hallucinates their name.
-    const bool readOnlyMode = !isAgentMode(turn->mode);
-    for (const McpTool &tool : mcp_->tools()) {
-      if (readOnlyMode && classifyMcpTool(tool).changesState) continue;
-      tools.append(ToolSchema{
-          tool.qualifiedName(),
-          tool.description.isEmpty() ? QStringLiteral("MCP tool from %1").arg(tool.server)
-                                     : tool.description,
-          tool.inputSchema.isEmpty()
-              ? QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
-                            {QStringLiteral("properties"), QJsonObject{}}}
-              : tool.inputSchema});
+    if (mcp_->toolSearchActive()) {
+      // Large catalog: expose two bounded meta-tools instead of every MCP
+      // schema. mcp_call_tool enforces the same mode/approval gates below.
+      tools.append(McpManager::searchToolSchema());
+      tools.append(McpManager::callToolSchema());
+    } else {
+      // Ask/plan modes are read-only: only client-classified read-only MCP
+      // tools are offered there. State-changing tools are still blocked in the
+      // executor if a model hallucinates their name.
+      const bool readOnlyMode = !isAgentMode(turn->mode);
+      for (const McpTool &tool : mcp_->tools()) {
+        if (readOnlyMode && classifyMcpTool(tool).changesState) continue;
+        tools.append(ToolSchema{
+            tool.qualifiedName(),
+            tool.description.isEmpty() ? QStringLiteral("MCP tool from %1").arg(tool.server)
+                                       : tool.description,
+            tool.inputSchema.isEmpty()
+                ? QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                              {QStringLiteral("properties"), QJsonObject{}}}
+                : tool.inputSchema});
+      }
     }
   }
   // Final policy pass: catches goal/plan/memory/MCP schemas appended above.
@@ -3777,6 +3846,40 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     const QJsonObject input = turn->message.toolCalls[index].input;
     const bool approvedOnce = turn->approvedToolCallId == turn->message.toolCalls[index].id;
 
+    // Resolve direct MCP calls and tool-search meta-tools to the effective
+    // underlying MCP tool + arguments so every safety gate applies to it.
+    QString mcpCallName;
+    QJsonObject mcpCallArgs;
+    bool mcpCall = false;
+    bool mcpSearch = false;
+    QString mcpInputError;
+    if (mcp_) {
+      if (name == McpManager::searchToolName()) {
+        mcpSearch = true;
+      } else if (name == McpManager::callToolName()) {
+        QString target;
+        QString parseError;
+        QJsonObject callArgs;
+        if (!McpManager::parseToolCallInput(input, &target, &callArgs, &parseError)) {
+          mcpInputError = parseError;
+        } else {
+          const McpTool resolved = mcp_->tool(target);
+          if (resolved.name.isEmpty()) {
+            mcpInputError = QStringLiteral("Unknown MCP tool ") + target;
+          } else {
+            mcpCallName = resolved.qualifiedName();
+            mcpCallArgs = callArgs;
+            mcpCall = true;
+          }
+        }
+      } else if (mcp_->knows(name)) {
+        const McpTool resolved = mcp_->tool(name);
+        mcpCallName = resolved.qualifiedName();
+        mcpCallArgs = input;
+        mcpCall = true;
+      }
+    }
+
     // Hard role boundary: a worker cannot call a tool outside its allow-list,
     // even if the model hallucinates the name or an MCP server exposes it.
     if (!swarmPolicy.allowsTool(name)) {
@@ -3788,6 +3891,13 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       emit toolFinished(turn->requestId, call);
       persistAssistant(turn);
       continue;
+    }
+    if (mcpCall && !swarmPolicy.allowsTool(mcpCallName)) {
+      if (!mcpInputError.isEmpty()) mcpInputError.clear();
+      mcpInputError = QStringLiteral("Tool '%1' is not available to this subagent role (%2).")
+                          .arg(mcpCallName, swarmPolicy.role.isEmpty()
+                                                ? QStringLiteral("worker")
+                                                : swarmPolicy.role);
     }
 
     // Swarm spawns are long-running parallel work: launch the child turn and
@@ -3867,17 +3977,42 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         continue;
       }
     }
+    if (!mcpInputError.isEmpty()) {
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = QStringLiteral("failed");
+      call.output = mcpInputError;
+      call.finishedAt = nowMs();
+      emit toolFinished(turn->requestId, call);
+      persistAssistant(turn);
+      continue;
+    }
+    if (mcpSearch) {
+      const QString query = input.value(QStringLiteral("query")).toString();
+      const int limit = input.contains(QStringLiteral("limit"))
+          ? input.value(QStringLiteral("limit")).toInt(20)
+          : 20;
+      ToolCall &call = turn->message.toolCalls[index];
+      call.status = QStringLiteral("done");
+      call.output = QString::fromUtf8(
+          QJsonDocument(mcp_->searchToolsResult(query, limit)).toJson(QJsonDocument::Indented));
+      call.finishedAt = nowMs();
+      turn->successfulTools += 1;
+      noteToolCallRepeat(turn, call);
+      emit toolFinished(turn->requestId, call);
+      persistAssistant(turn);
+      continue;
+    }
 
     // Interactive permission approval (T3 pending approvals): a gated kind
     // whose toggle is off pauses for the user instead of failing outright.
     // The permission toggles then mean "always allow"; off means "ask".
     // When tools are in flight the pause is deferred until they drain —
     // preparation resumes at this index afterwards (nothing was emitted).
-    if (mcp_ && mcp_->knows(name)) {
+    if (mcpCall) {
       // Every MCP tool call is gated by default. Server hints are untrusted;
       // classification lives in classifyMcpTool(). Ask/plan modes are
       // read-only, so state-changing MCP tools are blocked outright.
-      const McpTool tool = mcp_->tool(name);
+      const McpTool tool = mcp_->tool(mcpCallName);
       const McpToolCapabilities caps = classifyMcpTool(tool);
       if ((turn->mode == QStringLiteral("ask") || turn->mode == QStringLiteral("plan"))
           && caps.changesState) {
@@ -3896,32 +4031,34 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
       }
       const bool sensitive = caps.alwaysRequiresConfirmation();
       const QString mcpKind = sensitive ? QStringLiteral("mcp-sensitive") : QStringLiteral("mcp");
-      const bool alwaysAllowed = !sensitive && settings_->mcpAlwaysAllow.contains(name);
-      const bool taskAllowed = !sensitive && grantedKinds.contains(QStringLiteral("mcp:") + name);
+      const bool alwaysAllowed = !sensitive && settings_->mcpAlwaysAllow.contains(mcpCallName);
+      const bool taskAllowed =
+          !sensitive && grantedKinds.contains(QStringLiteral("mcp:") + mcpCallName);
       if (!approvedOnce && !alwaysAllowed && !taskAllowed) {
         if (turn->parallelInFlight > 0) return; // drain first; re-prepare after
         const ToolCall &call = turn->message.toolCalls[index];
         QString detail;
         for (const char *key : {"command", "path", "filePath", "query", "prompt"}) {
-          detail = input.value(QString::fromLatin1(key)).toString();
+          detail = mcpCallArgs.value(QString::fromLatin1(key)).toString();
           if (!detail.isEmpty()) break;
         }
         if (detail.isEmpty()) {
           detail = QString::fromUtf8(
-              QJsonDocument(input).toJson(QJsonDocument::Compact)).left(160);
+              QJsonDocument(mcpCallArgs).toJson(QJsonDocument::Compact)).left(160);
         }
         PendingApproval pending;
         pending.sessionId = turn->sessionId;
         pending.kind = mcpKind;
-        pending.toolName = name;
+        pending.toolName = mcpCallName;
         pending.turn = turn;
         pending.index = index;
         pendingApprovals_.insert(call.id, pending);
         if (!swarmAgentId.isEmpty() && swarm_) swarm_->notePermission(swarmAgentId, true);
         emit approvalRequested(approvalOwner, call.id, mcpKind,
                                approvalPrefix
-                                   + (detail.isEmpty() ? name
-                                                       : name + QLatin1String(": ") + detail.left(160)));
+                                   + (detail.isEmpty()
+                                          ? mcpCallName
+                                          : mcpCallName + QLatin1String(": ") + detail.left(160)));
         return;
       }
     } else {
@@ -4015,11 +4152,11 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
         if (turn->parallelInFlight > 0) return; // drain first, then pause
         QString kind;
         QString mcpToolName;
-        if (mcp_ && mcp_->knows(name)) {
-          const McpToolCapabilities caps = classifyMcpTool(mcp_->tool(name));
+        if (mcpCall) {
+          const McpToolCapabilities caps = classifyMcpTool(mcp_->tool(mcpCallName));
           kind = caps.alwaysRequiresConfirmation() ? QStringLiteral("mcp-sensitive")
                                                    : QStringLiteral("mcp");
-          mcpToolName = name;
+          mcpToolName = mcpCallName;
         } else {
           kind = permissionKindForToolCall(name, input);
           if (kind.isEmpty()) {
@@ -4051,11 +4188,11 @@ void AgentLoop::executeNextTool(const std::shared_ptr<Turn> &turn)
     // Tools coming from an external MCP server are asynchronous: the result
     // arrives on the manager's signal instead of the thread pool. They join
     // the parallel pool like any other prepared tool.
-    if (mcp_ && mcp_->knows(name)) {
+    if (mcpCall) {
       if (turn->parallelInFlight >= kMaxParallelInFlight) return;
       turn->launchedTools.insert(index);
       ++turn->parallelInFlight;
-      mcp_->callTool(name, input, [this, turn, index](const QString &outputIn, bool okIn,
+      mcp_->callTool(mcpCallName, mcpCallArgs, [this, turn, index](const QString &outputIn, bool okIn,
                                                        const QByteArray &imageData,
                                                        const QString &imageMime) {
         QString output = outputIn;
@@ -6169,9 +6306,18 @@ AgentLoop::ContextBreakdown AgentLoop::contextBreakdown(const Session &session) 
   }
   toolBytes += QJsonDocument(ToolRegistry::taskSchema().parameters).toJson(QJsonDocument::Compact).size() + 256;
   if (mcp_) {
-    for (const McpTool &tool : mcp_->tools()) {
-      toolBytes += tool.qualifiedName().size() + tool.description.size()
-          + QJsonDocument(tool.inputSchema).toJson(QJsonDocument::Compact).size() + 64;
+    if (mcp_->toolSearchActive()) {
+      const ToolSchema search = McpManager::searchToolSchema();
+      const ToolSchema call = McpManager::callToolSchema();
+      toolBytes += search.description.size()
+          + QJsonDocument(search.parameters).toJson(QJsonDocument::Compact).size()
+          + call.description.size()
+          + QJsonDocument(call.parameters).toJson(QJsonDocument::Compact).size() + 128;
+    } else {
+      for (const McpTool &tool : mcp_->tools()) {
+        toolBytes += tool.qualifiedName().size() + tool.description.size()
+            + QJsonDocument(tool.inputSchema).toJson(QJsonDocument::Compact).size() + 64;
+      }
     }
   }
   breakdown.tools = estimate(toolBytes);

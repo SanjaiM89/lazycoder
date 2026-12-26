@@ -135,6 +135,7 @@ public:
   ContextBreakdown contextBreakdown(const Session &session) const;
 
   QJsonArray bridgeMcpServers(const QString &sessionId);
+  QJsonArray bridgeExtraTools() const;
   void executeBridgeTool(const QString &sessionId, const QString &name, const QJsonObject &args,
                          const BridgeDone &doneCb);
   void revokeBridgeSession(const QString &sessionId);
