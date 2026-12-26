@@ -233,6 +233,7 @@ void AcpAgent::start(const Config &config)
   settled_ = false;
   accepting_ = true;
   buffer_.clear();
+  stderrTail_.clear();
   // Settle (and stop timers) instead of dropping pending callbacks:
   // nextId_ resets to 1, so a stale timer could expire a new request.
   failAllPending(QStringLiteral("The agent session restarted."));
@@ -398,6 +399,7 @@ void AcpAgent::spawnProcess()
   QString program = config_.executable;
   QStringList args{QStringLiteral("acp")};
   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  if (config_.openCode) ExternalAgent::prepareOpenCodeEnvironment(env);
   for (auto it = config_.environment.constBegin(); it != config_.environment.constEnd(); ++it) {
     env.insert(it.key(), it.value());
   }
@@ -436,7 +438,13 @@ void AcpAgent::spawnProcess()
     if (offset > 0) buffer_.remove(0, offset);
   });
   connect(process_, &QProcess::readyReadStandardError, this, [this] {
-    process_->readAllStandardError();
+    if (!process_) return;
+    if (stderrTail_.size() < 4000) {
+      stderrTail_ += QString::fromUtf8(process_->readAllStandardError());
+      if (stderrTail_.size() > 4000) stderrTail_ = stderrTail_.right(4000);
+    } else {
+      process_->readAllStandardError();
+    }
   });
   connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
     if (error == QProcess::FailedToStart) {
@@ -446,6 +454,7 @@ void AcpAgent::spawnProcess()
   });
   connect(process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
     if (process_) {
+      if (stderrTail_.size() < 4000) stderrTail_ += QString::fromUtf8(process_->readAllStandardError());
       process_->deleteLater();
       process_ = nullptr;
     }
@@ -1251,7 +1260,12 @@ void AcpAgent::failUnavailable(const QString &message)
   phase_ = Phase::Done;
   settled_ = true;
   closeConnection();
-  emit unavailable(message);
+  QString detail = message;
+  const QString stderr = stderrTail_.trimmed();
+  if (!stderr.isEmpty() && !detail.contains(stderr.left(120))) {
+    detail += QStringLiteral(": ") + stderr.right(600);
+  }
+  emit unavailable(detail);
 }
 
 void AcpAgent::failTurn(const QString &message, bool aborted)

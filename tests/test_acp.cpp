@@ -1,7 +1,10 @@
 #include "agent/acpagent.h"
 #include "agent/agentloop.h"
 #include "agent/backgroundprocess.h"
+#include <QDir>
+#include <QFile>
 #include <QProcess>
+#include <QScopeGuard>
 
 #include <QtTest>
 #include <QTemporaryDir>
@@ -34,6 +37,101 @@ private slots:
     QVERIFY(engineHasGoalTools(QStringLiteral("opencode"), true, QStringLiteral("")));
     QVERIFY(engineHasGoalTools(QStringLiteral("antigravity"), true, QStringLiteral("")));
     QVERIFY(!engineHasGoalTools(QStringLiteral("claude"), true, QStringLiteral("sk-test")));
+  }
+
+  void openCodeSpawnSanitizesEnvironment()
+  {
+    const QString fixture = QFINDTESTDATA(QStringLiteral("fixtures/acp-mock-server.py"));
+    QVERIFY(!fixture.isEmpty());
+    QFile::setPermissions(fixture, QFile::permissions(fixture) | QFileDevice::ExeOwner
+                                        | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile seed(dir.filePath(QStringLiteral("hello.txt")));
+    QVERIFY(seed.open(QIODevice::WriteOnly));
+    seed.write("hello from file\n");
+    seed.close();
+    const QString envFile = dir.filePath(QStringLiteral("env.txt"));
+    const QString wrapper = dir.filePath(QStringLiteral("opencode-wrapper.sh"));
+    QFile script(wrapper);
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    script.write(QStringLiteral("#!/bin/sh\nenv > \"$MOCK_ACP_ENV_FILE\"\nexec python3 \"%1\" \"$@\"\n")
+                     .arg(fixture)
+                     .toUtf8());
+    script.close();
+    QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                              | QFileDevice::ExeOwner));
+
+    const QByteArray oldSession = qgetenv("OPENCODE_SESSION_ID");
+    const QByteArray oldOpenCode = qgetenv("OPENCODE");
+    const QByteArray oldTerminal = qgetenv("OPENCODE_TERMINAL");
+    const QByteArray oldDataHome = qgetenv("XDG_DATA_HOME");
+    qputenv("OPENCODE_SESSION_ID", "outer-session");
+    qputenv("OPENCODE", "1");
+    qputenv("OPENCODE_TERMINAL", "1");
+    qputenv("XDG_DATA_HOME", "/tmp/read-only-outer");
+    const auto restoreEnv = QScopeGuard([&] {
+      const auto put = [](const char *name, const QByteArray &value) {
+        if (value.isEmpty()) qunsetenv(name);
+        else qputenv(name, value);
+      };
+      put("OPENCODE_SESSION_ID", oldSession);
+      put("OPENCODE", oldOpenCode);
+      put("OPENCODE_TERMINAL", oldTerminal);
+      put("XDG_DATA_HOME", oldDataHome);
+    });
+
+    bool finished = false;
+    QString failure;
+    AcpAgent agent;
+    agent.readTextFileHandler = [&dir](const QJsonObject &) -> QJsonObject {
+      QFile file(dir.filePath(QStringLiteral("hello.txt")));
+      if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("File not found");
+      return QJsonObject{{QStringLiteral("content"), QString::fromUtf8(file.readAll())}};
+    };
+    agent.writeTextFileHandler = [&dir](const QJsonObject &params) -> QJsonObject {
+      QFile out(dir.filePath(QStringLiteral("written.txt")));
+      if (!out.open(QIODevice::WriteOnly)) throw std::runtime_error("cannot write");
+      out.write(params.value(QStringLiteral("content")).toString().toUtf8());
+      return QJsonObject();
+    };
+    agent.permissionHandler = [](const QJsonObject &params) -> QJsonObject {
+      return QJsonObject{{QStringLiteral("outcome"),
+                          choosePermissionOption(true, true, false,
+                                                 params.value(QStringLiteral("toolCall")).toObject(),
+                                                 params.value(QStringLiteral("options")).toArray())}};
+    };
+    connect(&agent, &AcpAgent::finished, &agent, [&finished] { finished = true; });
+    connect(&agent, &AcpAgent::failed, &agent, [&failure](const QString &message, bool) { failure = message; });
+    connect(&agent, &AcpAgent::unavailable, &agent, [&failure](const QString &message) { failure = message; });
+
+    AcpAgent::Config config;
+    config.label = QStringLiteral("OpenCode");
+    config.openCode = true;
+    config.executable = wrapper;
+    config.model = QStringLiteral("opencode/iceman-free");
+    config.workspace = dir.path();
+    config.prompt = QStringLiteral("hi");
+    config.environment.insert(QStringLiteral("MOCK_ACP_WORKSPACE"), dir.path());
+    config.environment.insert(QStringLiteral("MOCK_ACP_ENV_FILE"), envFile);
+    agent.start(config);
+
+    QTRY_VERIFY_WITH_TIMEOUT(finished || !failure.isEmpty(), 20000);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(finished);
+
+    QFile recorded(envFile);
+    QVERIFY(recorded.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(recorded.readAll());
+    QVERIFY2(!text.contains(QStringLiteral("OPENCODE_SESSION_ID=")), qPrintable(text));
+    QVERIFY2(!text.contains(QStringLiteral("OPENCODE_TERMINAL=")), qPrintable(text));
+    QVERIFY2(!text.contains(QStringLiteral("\nOPENCODE=1\n")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("XDG_DATA_HOME=") + QDir::homePath()
+                           + QStringLiteral("/.local/share")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("XDG_STATE_HOME=") + QDir::homePath()
+                           + QStringLiteral("/.local/state")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("MOCK_ACP_ENV_FILE=")), qPrintable(text));
   }
 
   void hostedTurnRoundTrips()

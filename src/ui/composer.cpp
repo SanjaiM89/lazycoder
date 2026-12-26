@@ -8,6 +8,7 @@
 #include "core/modelpresets.h"
 #include "ui/icons.h"
 #include "core/tokens.h"
+#include "ui/snow.h"
 #include "ui/widgets.h"
 #include "ui/modelcatalog.h"
 
@@ -1613,7 +1614,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   }
 
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setContentsMargins(0, snow::enabled() ? snow::kCapRise : 0, 0, 0);
   layout->setSpacing(0);
 
   auto *cardLayout = new QVBoxLayout;
@@ -4296,7 +4297,9 @@ void Composer::paintEvent(QPaintEvent *)
   painter.setRenderHint(QPainter::Antialiasing, true);
   const Theme &t = theme();
   const qreal statusH = (statusRow_ && statusRow_->isVisible()) ? statusRow_->height() : 0;
-  const QRectF bounds(0.5, 0.5, width() - 1.0, qMax<qreal>(0, height() - statusH - 1.0));
+  const qreal rise = layout()->contentsMargins().top();
+  const QRectF bounds(0.5, rise + 0.5, width() - 1.0,
+                      qMax<qreal>(0, height() - rise - statusH - 1.0));
   const bool focused = input_ && input_->hasFocus();
   const bool glass = backdrop::active();
   if (focused && !dragOver_ && !glass) {
@@ -4342,6 +4345,14 @@ void Composer::paintEvent(QPaintEvent *)
     painter.setBrush(t.bgElevated);
     painter.drawRoundedRect(bounds, 16, 16);
   }
+  // Last, so the drift sits over the border and focus ring.
+  snow::paintCap(painter, bounds, glass ? 8 : 16, t.dark);
+}
+
+void Composer::applySnow()
+{
+  layout()->setContentsMargins(0, snow::enabled() ? snow::kCapRise : 0, 0, 0);
+  update();
 }
 
 void Composer::openAttachDialog()

@@ -95,6 +95,8 @@ public:
   bool isBusy() const { return busy_; }
   // Translucent, frosted card over a custom Home background image.
   void setBackdropActive(bool active);
+  // Re-reads snow::enabled() after the setting changes.
+  void applySnow();
   void setPlaceholder(const QString &text);
   void setMode(const QString &mode);
   QString mode() const { return mode_; }

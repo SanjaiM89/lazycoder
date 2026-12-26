@@ -38,10 +38,9 @@ struct SpawnRequest;
 // Whether a CLI engine runs as an ACP agent hosted by this app (our loop:
 // the app's workspace/sandbox/permissions execute its file, terminal and
 // permission work, and the MCP bridge exposes this app's tools to it).
-// OpenCode is hosted only when an OpenCode API key is stored, because its
-// free usage belongs to the CLI running its own loop; Antigravity has no
-// key of its own here and follows the acpHost toggle alone. Engines that
-// are not hosted run as plain CLI adapters (`opencode run`, `agy …`).
+// OpenCode runs ACP with or without an API key (free models use the child
+// CLI's own auth); Antigravity follows the acpHost toggle alone. Engines
+// that are not hosted run as plain CLI adapters (`opencode run`, `agy …`).
 bool hostCliEngine(const QString &engine, bool acpHost, const QString &opencodeApiKey);
 
 // Goal tools reach an engine only through this app (local tool set or the

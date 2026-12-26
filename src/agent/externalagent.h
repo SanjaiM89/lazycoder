@@ -15,6 +15,8 @@
 #include <QProcess>
 #include <QSet>
 
+class QProcessEnvironment;
+
 namespace lazycoder {
 
 // opencode-normalize.js helpers shared with the ACP client.
@@ -62,6 +64,10 @@ public:
   static QString label(Kind kind);
   static QString resolveExecutable(Kind kind, const QString &explicitPath = QString());
   static QStringList argumentsFor(const Config &config);
+  // OpenCode inherits shell/session plumbing (nested OPENCODE_* markers and
+  // harness XDG overrides) that can point its log/db dirs at read-only paths
+  // or change its model catalog. Run it like a normal terminal launch.
+  static void prepareOpenCodeEnvironment(QProcessEnvironment &env);
 
   bool running() const { return process_ != nullptr; }
   void start(const Config &config, const QHash<QString, QString> &environment);

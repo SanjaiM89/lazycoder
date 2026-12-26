@@ -10,6 +10,7 @@
 #include "core/theme.h"
 #include "ui/composer.h"
 #include "ui/icons.h"
+#include "ui/snow.h"
 #include "ui/widgets.h"
 
 #include <QDir>
@@ -213,6 +214,11 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   connect(&BackgroundStore::instance(), &BackgroundStore::changed, this,
           [this] { refreshBackground(); });
   refreshBackground();
+
+  // Added last so it stacks above the page; clicks pass straight through.
+  auto *snowfall = new snow::Snowfall(this, composer_);
+  snowfall->setObjectName(QStringLiteral("snowfall"));
+  snowfall->setVisible(snow::enabled());
 }
 
 void HomeView::setWorkspace(const QString &path)
