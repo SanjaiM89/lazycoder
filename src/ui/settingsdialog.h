@@ -172,7 +172,6 @@ private:
   QPushButton *skillsInstallAll_ = nullptr;
   QHash<QString, SkillRequirementReport> skillReports_;
   QFutureWatcher<QVector<SkillRequirementReport>> *skillsRequirementsWatcher_ = nullptr;
-  QFutureWatcher<SkillRequirementInstallResult> *skillsInstallWatcher_ = nullptr;
   int skillsReportGeneration_ = 0;
   bool skillsCheckPending_ = false;
   QStringList pageKeywords_;

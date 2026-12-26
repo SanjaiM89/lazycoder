@@ -1,3 +1,4 @@
+#include "agent/skillinstallmanager.h"
 #include "agent/skillrequirements.h"
 #include "agent/skills.h"
 #include "core/paths.h"
@@ -8,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 
 using namespace lazycoder;
@@ -357,6 +359,74 @@ private slots:
     SkillRequirementReport report;
     report.skillName = QStringLiteral("empty");
     QVERIFY(buildInstallPlan({report}).isEmpty());
+  }
+
+  void platformPackageManagerCommands()
+  {
+    SkillInstallPlan brewPlan;
+    brewPlan.packageManager = QStringLiteral("brew");
+    brewPlan.systemPackages = {QStringLiteral("cask:libreoffice"), QStringLiteral("poppler")};
+    brewPlan.systemLabels = {QStringLiteral("LibreOffice"), QStringLiteral("Poppler PDF tools")};
+    const QString brewManual = brewPlan.manualCommands();
+    QVERIFY(brewManual.contains(QStringLiteral("brew install poppler")));
+    QVERIFY(brewManual.contains(QStringLiteral("brew install --cask libreoffice")));
+    QVERIFY(!brewManual.contains(QStringLiteral("sudo brew")));
+
+    SkillInstallPlan wingetPlan;
+    wingetPlan.packageManager = QStringLiteral("winget");
+    wingetPlan.systemPackages = {QStringLiteral("TheDocumentFoundation.LibreOffice"),
+                                 QStringLiteral("OpenJS.NodeJS.LTS")};
+    const QString wingetManual = wingetPlan.manualCommands();
+    QVERIFY(wingetManual.contains(QStringLiteral("winget install --id TheDocumentFoundation.LibreOffice -e")));
+    QVERIFY(wingetManual.contains(QStringLiteral("winget install --id OpenJS.NodeJS.LTS -e")));
+
+    SkillInstallPlan chocoPlan;
+    chocoPlan.packageManager = QStringLiteral("choco");
+    chocoPlan.systemPackages = {QStringLiteral("pandoc"), QStringLiteral("qpdf")};
+    QVERIFY(chocoPlan.manualCommands().contains(QStringLiteral("choco install -y pandoc qpdf")));
+
+    SkillInstallPlan scoopPlan;
+    scoopPlan.packageManager = QStringLiteral("scoop");
+    scoopPlan.systemPackages = {QStringLiteral("pandoc")};
+    QVERIFY(scoopPlan.manualCommands().contains(QStringLiteral("scoop install pandoc")));
+  }
+
+  void unmappedToolBecomesManualRequirement()
+  {
+    SkillRequirementReport report;
+    report.skillName = QStringLiteral("custom");
+    SkillRequirement unknown;
+    unknown.kind = SkillRequirement::Kind::SystemTool;
+    unknown.id = QStringLiteral("my-custom-tool");
+    unknown.label = QStringLiteral("My Custom Tool");
+    unknown.commands = {QStringLiteral("my-custom-tool")};
+    report.statuses = {makeStatus(unknown, false)};
+
+    const SkillInstallPlan plan = buildInstallPlan(QVector<SkillRequirementReport>{report});
+    QVERIFY(!plan.isEmpty());
+    QVERIFY(plan.unmanagedSystem.contains(QStringLiteral("My Custom Tool")));
+    QVERIFY(plan.manualCommands().contains(QStringLiteral("My Custom Tool")));
+  }
+
+  void backgroundManagerRunsAndEmitsFinished()
+  {
+    auto *manager = SkillInstallManager::instance();
+    QVERIFY(!manager->isInstalling());
+    QVERIFY(!manager->start(SkillInstallPlan{}, QStringLiteral("empty")));
+
+    QSignalSpy finishedSpy(manager, &SkillInstallManager::finished);
+    QSignalSpy installingSpy(manager, &SkillInstallManager::installingChanged);
+    SkillInstallPlan plan;
+    plan.unmanagedSystem = {QStringLiteral("DemoTool")};
+    QVERIFY(manager->start(plan, QStringLiteral("demo skill")));
+    QVERIFY(manager->isInstalling());
+    QTRY_VERIFY_WITH_TIMEOUT(!manager->isInstalling(), 5000);
+    QCOMPARE(finishedSpy.count(), 1);
+    const QList<QVariant> args = finishedSpy.takeFirst();
+    QCOMPARE(args.at(0).toString(), QStringLiteral("demo skill"));
+    QCOMPARE(args.at(1).toBool(), false);
+    QVERIFY(args.at(3).toString().contains(QStringLiteral("DemoTool")));
+    QVERIFY(installingSpy.count() >= 2);
   }
 };
 
