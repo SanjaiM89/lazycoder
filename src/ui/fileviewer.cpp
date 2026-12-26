@@ -8,6 +8,7 @@
 #include "ui/widgets.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -969,7 +970,7 @@ QWidget *FileViewer::buildPdfView(const QString &file, const QString &message)
                    [view] { view->setZoomMode(QPdfView::ZoomMode::FitToWidth); });
   QObject::connect(copyText, &QToolButton::clicked, root, [view, doc] {
     const int page = view->pageNavigator()->currentPage();
-    QApplication::clipboard()->setText(doc->getAllText(page));
+    QApplication::clipboard()->setText(doc->getAllText(page).text());
   });
   QObject::connect(search, &QLineEdit::returnPressed, root, [search, view, doc, jumpTo] {
     const QString needle = search->text().trimmed();
@@ -977,7 +978,7 @@ QWidget *FileViewer::buildPdfView(const QString &file, const QString &message)
     const int start = qMax(0, view->pageNavigator()->currentPage());
     for (int step = 1; step <= doc->pageCount(); ++step) {
       const int page = (start + step) % doc->pageCount();
-      if (doc->getAllText(page).contains(needle, Qt::CaseInsensitive)) {
+      if (doc->getAllText(page).text().contains(needle, Qt::CaseInsensitive)) {
         jumpTo(page);
         return;
       }

@@ -1,5 +1,7 @@
 # LazyCoder - native C++/Qt rewrite
 
+![LazyCoder home screen](docs/images/home.jpg)
+
 This directory contains the native rewrite of the original Electron desktop workspace
 client in **C++20 and Qt 6 Widgets**. It does
 not load the Electron app, Node.js, Chromium, WebEngine or any web view: every

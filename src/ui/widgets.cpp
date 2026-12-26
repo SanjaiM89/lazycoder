@@ -8,6 +8,7 @@
 #include "ui/icons.h"
 
 #include <QDateTime>
+#include <QLineEdit>
 #include <QEnterEvent>
 #include <QFocusEvent>
 #include <QGraphicsOpacityEffect>
@@ -74,6 +75,45 @@ void repaintOnThemeChange(QWidget *widget)
 {
   QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, widget,
                    qOverload<>(&QWidget::update));
+}
+
+void applySearchFieldStyle(QLineEdit *field)
+{
+  if (!field) return;
+  field->setAttribute(Qt::WA_Hover);
+  const auto apply = [field] {
+    const Theme &t = theme();
+    const bool glass = backdrop::active();
+    const auto rgba = [](const QColor &c, qreal alpha) {
+      return QStringLiteral("rgba(%1,%2,%3,%4)")
+          .arg(c.red()).arg(c.green()).arg(c.blue())
+          .arg(qRound(c.alphaF() * alpha * 255.0));
+    };
+    const QString base = glass ? QStringLiteral("rgba(255,255,255,18)")
+                               : (t.dark ? QColor(255, 255, 255, 12).name(QColor::HexArgb)
+                                         : QStringLiteral("rgba(0,0,0,10)"));
+    const QString focusBase = glass ? QStringLiteral("rgba(255,255,255,26)")
+                                    : (t.dark ? QColor(255, 255, 255, 22).name(QColor::HexArgb)
+                                              : QStringLiteral("rgba(0,0,0,16)"));
+    const QString rim = glass ? QStringLiteral("rgba(255,255,255,34)") : rgba(t.border, 1.0);
+    const QString rimHover = glass ? QStringLiteral("rgba(255,255,255,64)") : rgba(t.borderStrong, 1.0);
+    const QString accent = t.violet.name(QColor::HexRgb);
+    const QString accentSoft = QColor(t.violet.red(), t.violet.green(), t.violet.blue(), 90).name(QColor::HexArgb);
+    field->setStyleSheet(QStringLiteral(
+        "QLineEdit{background:%1;color:%2;border:1px solid %3;border-radius:9px;"
+        "padding:5px 10px;selection-background-color:%4;selection-color:%5;}"
+        "QLineEdit:hover{border-color:%6;}"
+        "QLineEdit:focus{border-color:%7;background:%8;}")
+        .arg(base, t.textPrimary.name(QColor::HexArgb), rim, accentSoft,
+             t.selectionFg.name(QColor::HexArgb), rimHover, accent, focusBase));
+    QPalette palette = field->palette();
+    palette.setColor(QPalette::Base, Qt::transparent);
+    palette.setColor(QPalette::Text, t.textPrimary);
+    palette.setColor(QPalette::PlaceholderText, t.textMuted);
+    field->setPalette(palette);
+  };
+  apply();
+  QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, field, apply);
 }
 
 // Hover wash via stylesheet (property-scoped so children are unaffected).

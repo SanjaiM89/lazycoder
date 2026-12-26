@@ -93,9 +93,8 @@ void ChatView::build()
   });
   headLayout->addWidget(back);
 
-  auto *glyph = new QLabel(header);
-  glyph->setPixmap(iconPixmap(QStringLiteral("file"), 18, theme().textSecondary, devicePixelRatioF()));
-  glyph->setFixedSize(18, 18);
+  auto *glyph = new IconChip(QStringLiteral("chat"), ChipTone::Primary, 30, header);
+  glyph->setToolTip(QStringLiteral("Task chat"));
   headLayout->addWidget(glyph);
 
   auto *titles = new QWidget(header);
@@ -104,15 +103,16 @@ void ChatView::build()
   auto *titleLayout = new QVBoxLayout(titles);
   titleLayout->setContentsMargins(0, 0, 0, 0);
   titleLayout->setSpacing(0);
-  taskTitle_ = makeLabel(QStringLiteral("New task"), theme().textPrimary, uiFont(13, QFont::DemiBold), titles);
+  taskTitle_ = makeLabel(QStringLiteral("New task"), theme().textPrimary, uiFont(14, QFont::DemiBold), titles);
   taskTitle_->setWordWrap(false);
   taskTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  taskSub_ = makeLabel(QStringLiteral("Agent mode · local workspace"), theme().textTertiary, uiFont(10), titles);
+  taskSub_ = makeLabel(QStringLiteral("Agent mode · local workspace"), theme().textTertiary, uiFont(10.5), titles);
   taskSub_->setWordWrap(false);
   taskSub_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   titleLayout->addWidget(taskTitle_);
   titleLayout->addWidget(taskSub_);
   headLayout->addWidget(titles, 1);
+  headLayout->addStretch(1);
 
   auto *menuButton = new IconButton(QStringLiteral("more"), 14, header);
   menuButton->setFixedSize(28, 28);
@@ -122,7 +122,6 @@ void ChatView::build()
     mw_->showTaskMenuFor(sessionId_, menuButton->mapToGlobal(QPoint(0, menuButton->height() + 2)));
   });
   headLayout->addWidget(menuButton);
-  headLayout->addStretch(1);
 
   projectChip_ = new PillButton(QStringLiteral("No project"), QStringLiteral("folder"), header);
   connect(projectChip_, &QAbstractButton::clicked, this, [this] {
@@ -602,7 +601,7 @@ void ChatView::build()
   {
     auto *composerHost = new QWidget(shell);
     auto *hostLayout = new QHBoxLayout(composerHost);
-    hostLayout->setContentsMargins(0, 0, 0, 0);
+    hostLayout->setContentsMargins(0, 0, 0, 10);
     hostLayout->setSpacing(0);
     hostLayout->addStretch(1);
     hostLayout->addWidget(taskComposer_, 100);

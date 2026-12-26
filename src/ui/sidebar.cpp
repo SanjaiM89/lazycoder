@@ -177,8 +177,10 @@ void paintFadingText(QPainter &painter, const QRectF &rect, const QString &text,
     }
     cacheKey = key;
   }
-  painter.drawPixmap(QRectF(rect.left(), rect.top(), width, height), cache,
-                     QRectF(0, 0, width, height));
+  // drawPixmap(QRectF, pixmap, QRectF) takes the source rect in device
+  // pixels, so a Retina cache would be stretched 2x. Draw by logical origin;
+  // the pixmap's devicePixelRatio scales it correctly.
+  painter.drawPixmap(rect.topLeft(), cache);
 }
 
 // ZCode text tiers mapped onto the theme. "Subtle" (~60% foreground) is for
@@ -514,8 +516,10 @@ protected:
     const QRectF pill = QRectF(rect()).adjusted(0.0, 1.0, 0.0, -1.0);
     if (active_) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(hoverWash(t));
+      painter.setBrush(t.violetSoft);
       painter.drawRoundedRect(pill, kRadius, kRadius);
+      painter.setBrush(t.violet);
+      painter.drawRoundedRect(QRectF(3, pill.center().y() - 7, 2.5, 14), 1.25, 1.25);
     } else if (hoverT_ > 0.001) {
       painter.setPen(Qt::NoPen);
       painter.setBrush(fadeWash(t, hoverT_));
@@ -1190,19 +1194,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
 
   // Search fields sit on the sidebar surface: an inset well on charcoal,
   // transparent over the wallpaper.
-  const auto styleSearchField = [](QLineEdit *field) {
-    const auto apply = [field] {
-      const Theme &t = theme();
-      QPalette palette = field->palette();
-      palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
-                                                          : (t.dark ? t.bgBase : t.bgContainer));
-      palette.setColor(QPalette::Text, t.textPrimary);
-      palette.setColor(QPalette::PlaceholderText, t.textMuted);
-      field->setPalette(palette);
-    };
-    apply();
-    QObject::connect(&ThemeManager::instance(), &ThemeManager::changed, field, apply);
-  };
+  const auto styleSearchField = [](QLineEdit *field) { applySearchFieldStyle(field); };
 
   // ---- Primary navigation (ZCode: flex flex-col gap-1 px-2 py-3)
   auto *nav = new QWidget(slideHost_);
@@ -1288,7 +1280,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   taskSearch_->setPlaceholderText(QStringLiteral("Search chats…"));
   taskSearch_->setClearButtonEnabled(true);
   taskSearch_->setFont(uiFont(13));
-  taskSearch_->setFixedHeight(30);
+  taskSearch_->setFixedHeight(32);
   taskSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 14, theme().textMuted,
                                          devicePixelRatioF())),
                         QLineEdit::LeadingPosition);
@@ -1469,7 +1461,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   fileSearch_->setPlaceholderText(QStringLiteral("Search project files…"));
   fileSearch_->setClearButtonEnabled(true);
   fileSearch_->setFont(uiFont(13));
-  fileSearch_->setFixedHeight(30);
+  fileSearch_->setFixedHeight(32);
   fileSearch_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 14, theme().textMuted,
                                          devicePixelRatioF())),
                          QLineEdit::LeadingPosition);

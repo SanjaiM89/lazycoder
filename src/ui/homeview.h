@@ -45,7 +45,6 @@ private:
   QWidget *inner_ = nullptr;
   QWidget *metaProject_ = nullptr;
   QWidget *metaModel_ = nullptr;
-  QWidget *metaSeparator_ = nullptr;
   QImage maskedArt_;
   QImage backgroundSource_;
   QImage backgroundCover_;
@@ -53,7 +52,6 @@ private:
   QSize coverSize_;
   qreal coverDpr_ = 0;
   bool customActive_ = false;
-  QString workspace_;
   bool compact_ = false;
   bool animations_ = true;
   bool animated_ = false;

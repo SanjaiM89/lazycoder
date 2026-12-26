@@ -41,7 +41,10 @@ void paintCap(QPainter &painter, const QRectF &card, qreal radius, bool dark)
 
   QVector<QPointF> top, bottom;
   for (qreal x = left;; x = qMin(x + 3.0, right)) {
-    const qreal taper = smooth(qMin(x - left, right - x) / 22.0);
+    // Leave the centre clear so the focus ring remains visible.
+    const qreal distance = qMin(x - left, right - x);
+    const qreal taper = smooth(distance / 22.0)
+        * (1.0 - smooth(distance / qMin(175.0, card.width() * 0.35)));
     const qreal rise = 4.2 + 1.5 * qSin(x * 0.019 + 1.3) + 0.9 * qSin(x * 0.053)
         + 0.4 * qSin(x * 0.14);
     const qreal depth = 4.0 + 1.1 * qSin(x * 0.041 + 2.0) + 0.5 * qSin(x * 0.11);
@@ -57,6 +60,7 @@ void paintCap(QPainter &painter, const QRectF &card, qreal radius, bool dark)
 
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setOpacity(0.72);
   painter.setPen(Qt::NoPen);
   painter.setBrush(QColor(0, 0, 0, dark ? 60 : 24));
   painter.drawPath(drift.translated(0, 1.5));

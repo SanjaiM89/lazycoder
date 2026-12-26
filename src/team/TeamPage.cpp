@@ -1,5 +1,7 @@
 #include "TeamPage.h"
+#include "TeamNetworkView.h"
 #include "TeamRunner.h"
+#include "team/Memory.h"
 
 #include <algorithm>
 #include <QApplication>
@@ -441,6 +443,12 @@ QWidget* TeamPage::buildBoard() {
     headerFolder_ = new QLabel;
     headerFolder_->setObjectName(QStringLiteral("teamFolder"));
     header->addWidget(headerFolder_);
+    header->addSpacing(10);
+    auto* viewSwitch = new lazycoder::GlassSegmentedControl(
+        QStringList{QStringLiteral("Board"), QStringLiteral("Network")}, 28);
+    viewSwitch->setObjectName(QStringLiteral("teamViewSwitch"));
+    viewSwitch->setToolTip(QStringLiteral("Switch between the ticket board and the live team network"));
+    header->addWidget(viewSwitch);
     header->addStretch();
     headerState_ = new QLabel;
     headerState_->setObjectName(QStringLiteral("teamState"));
@@ -583,6 +591,20 @@ QWidget* TeamPage::buildBoard() {
     checksLayout->addWidget(checksTitle);
     checksLayout->addWidget(checksFeed_);
     rightLayout->addWidget(checksPanel);
+    contextPanel_ = new QFrame;
+    contextPanel_->setObjectName(QStringLiteral("panel"));
+    auto* contextLayout = new QVBoxLayout(contextPanel_);
+    contextLayout->setContentsMargins(12, 10, 12, 10);
+    contextLayout->setSpacing(6);
+    auto* contextTitle = makeLabel(QStringLiteral("Shared context"), QStringLiteral("strong"));
+    contextSummary_ = makeLabel(QString(), QStringLiteral("muted"));
+    contextSummary_->setObjectName(QStringLiteral("teamContextSummary"));
+    contextNotes_ = makeLabel(QString(), QStringLiteral("muted"));
+    contextNotes_->setObjectName(QStringLiteral("teamContextNotes"));
+    contextLayout->addWidget(contextTitle);
+    contextLayout->addWidget(contextSummary_);
+    contextLayout->addWidget(contextNotes_);
+    rightLayout->addWidget(contextPanel_);
     auto* activityPanel = new QFrame;
     activityPanel->setObjectName(QStringLiteral("panel"));
     activityPanel->setFixedWidth(300);
@@ -590,15 +612,48 @@ QWidget* TeamPage::buildBoard() {
     activityLayout->setContentsMargins(12, 10, 12, 10);
     activityLayout->setSpacing(6);
     auto* activityTitle = makeLabel(QStringLiteral("Activity"), QStringLiteral("strong"));
+    reportLabel_ = makeLabel(QString(), QStringLiteral("muted"));
+    reportLabel_->setObjectName(QStringLiteral("teamReport"));
+    reportLabel_->setWordWrap(true);
     activityFeed_ = new QPlainTextEdit;
     activityFeed_->setObjectName(QStringLiteral("activityFeed"));
     activityFeed_->setReadOnly(true);
     activityFeed_->setMinimumHeight(120);
     activityLayout->addWidget(activityTitle);
+    activityLayout->addWidget(reportLabel_);
     activityLayout->addWidget(activityFeed_, 1);
     rightLayout->addWidget(activityPanel, 1);
     body->addWidget(rightHolder);
-    v->addLayout(body, 1);
+    auto* boardBody = new QWidget;
+    auto* boardBodyLayout = new QVBoxLayout(boardBody);
+    boardBodyLayout->setContentsMargins(0, 0, 0, 0);
+    boardBodyLayout->setSpacing(0);
+    boardBodyLayout->addLayout(body, 1);
+
+    boardViews_ = new QStackedWidget;
+    boardViews_->setObjectName(QStringLiteral("teamBoardViews"));
+    boardViews_->addWidget(boardBody);
+    network_ = new TeamNetworkView;
+    network_->onOpenRoleChat = [this](const QString& roleId) { openRoleChat(roleId); };
+    network_->onEditRole = [this](const QString& roleId) {
+        const QVector<Role> allRoles = runner_ ? runner_->roles() : roles_;
+        for (const Role& role : allRoles) {
+            if (role.id != roleId) continue;
+            openEditor(role, false);
+            break;
+        }
+    };
+    network_->onRetryTicket = [this](const QString& ticketId) {
+        if (runner_) runner_->retryTicket(ticketId);
+    };
+    boardViews_->addWidget(network_);
+    v->addWidget(boardViews_, 1);
+    QObject::connect(viewSwitch, &lazycoder::GlassSegmentedControl::currentIndexChanged,
+                     this, [this](int index) {
+                         if (!boardViews_) return;
+                         boardViews_->setCurrentIndex(index);
+                         if (index == 1) refreshNetwork();
+                     });
 
     QObject::connect(close, &QPushButton::clicked, this, [this] {
         detail_->hide();
@@ -1015,6 +1070,110 @@ QString TeamPage::stateText() const
     }
 }
 
+void TeamPage::refreshNetwork()
+{
+    const QVector<Role> allRoles = runner_ ? runner_->roles() : roles_;
+    TeamNetworkModel model;
+    const bool hasProject = runner_ && runner_->hasProject();
+    if (hasProject) {
+        model.projectName = runner_->project().name;
+        const QString notesPath = runner_->project().folder + QStringLiteral("/.lazycoder/team/notes.jsonl");
+        lazycoder::team::LocalBackend backend(notesPath);
+        const QVector<lazycoder::team::Note> notes = backend.allNotes();
+        const int start = qMax(0, notes.size() - 40);
+        for (int i = start; i < notes.size(); ++i) {
+            const lazycoder::team::Note& n = notes.at(i);
+            model.notes.append({n.role, n.kind, n.summary, n.taskId});
+        }
+    }
+    for (const Role& role : allRoles) {
+        TeamNetworkRole info;
+        info.id = role.id;
+        info.name = role.name;
+        if (role.id == QStringLiteral("pm")) info.kind = QStringLiteral("pm");
+        else if (role.kind == RoleKind::Lead) info.kind = QStringLiteral("lead");
+        else if (role.kind == RoleKind::Senior) info.kind = QStringLiteral("senior");
+        else if (role.kind == RoleKind::Manager) info.kind = QStringLiteral("manager");
+        else info.kind = QStringLiteral("junior");
+        info.model = role.modelLabel.isEmpty() ? role.modelId : role.modelLabel;
+        info.state = runner_ ? runner_->roleState(role.id) : QStringLiteral("idle");
+        info.activity = runner_ ? runner_->roleActivity(role.id) : QString();
+        info.ticketId = runner_ ? runner_->roleCurrentTicket(role.id) : QString();
+        model.roles.append(info);
+    }
+    if (hasProject) {
+        for (const Ticket& t : runner_->tickets()) {
+            TeamNetworkTicket info;
+            info.id = t.id;
+            info.title = t.title;
+            info.roleId = t.roleId;
+            info.owner = t.owner;
+            switch (t.status) {
+            case TicketStatus::Waiting: info.status = QStringLiteral("Waiting"); break;
+            case TicketStatus::Working: info.status = QStringLiteral("Working"); break;
+            case TicketStatus::Review: info.status = QStringLiteral("Review"); break;
+            case TicketStatus::Done: info.status = QStringLiteral("Done"); break;
+            case TicketStatus::Blocked: info.status = QStringLiteral("Blocked"); break;
+            case TicketStatus::Failed: info.status = QStringLiteral("Failed"); break;
+            }
+            model.tickets.append(info);
+        }
+    }
+    model.pmThinking = hasProject && (runner_->planning() || runner_->roleRunning(QStringLiteral("pm")));
+    if (network_) network_->setModel(model);
+
+    if (contextPanel_) {
+        contextPanel_->setVisible(hasProject);
+        if (hasProject) {
+            const bool any = !model.notes.isEmpty();
+            if (contextSummary_) {
+                contextSummary_->setText(any
+                    ? QStringLiteral("%1 note%2 shared with every role")
+                          .arg(model.notes.size())
+                          .arg(model.notes.size() == 1 ? QString() : QStringLiteral("s"))
+                    : QStringLiteral("No shared notes yet — roles add decisions, interfaces and gotchas here as they work."));
+            }
+            if (contextNotes_) {
+                QStringList lines;
+                for (int i = model.notes.size() - 1; i >= 0 && lines.size() < 3; --i) {
+                    const TeamNetworkNote& n = model.notes.at(i);
+                    lines << QStringLiteral("• [%1] %2 — %3")
+                                 .arg(n.kind.isEmpty() ? QStringLiteral("note") : n.kind,
+                                      n.role.isEmpty() ? QStringLiteral("team") : n.role,
+                                      n.summary.left(120));
+                }
+                contextNotes_->setText(lines.join(QStringLiteral("\n")));
+            }
+        }
+    }
+
+    if (reportLabel_) {
+        int working = 0, review = 0, blocked = 0, done = 0;
+        if (hasProject) {
+            for (const TeamNetworkTicket& t : model.tickets) {
+                if (t.status == QStringLiteral("Working")) ++working;
+                else if (t.status == QStringLiteral("Review")) ++review;
+                else if (t.status == QStringLiteral("Blocked") || t.status == QStringLiteral("Failed")) ++blocked;
+                else if (t.status == QStringLiteral("Done")) ++done;
+            }
+        }
+        QStringList parts;
+        if (!hasProject) {
+            parts << QStringLiteral("No team workspace open");
+        } else {
+            parts << QStringLiteral("%1 of %2 tickets done").arg(done).arg(model.tickets.size());
+            if (working) parts << QStringLiteral("%1 working").arg(working);
+            if (review) parts << QStringLiteral("%1 in review").arg(review);
+            if (blocked) parts << QStringLiteral("%1 blocked").arg(blocked);
+            if (!model.notes.isEmpty()) parts << QStringLiteral("%1 shared notes").arg(model.notes.size());
+            if (runner_->paused()) parts << QStringLiteral("paused");
+            if (!runner_->stopReason().isEmpty()) parts << QStringLiteral("needs you: ") + runner_->stopReason().left(120);
+            else if (!runner_->waitingReason().isEmpty()) parts << QStringLiteral("waiting on: ") + runner_->waitingReason().left(120);
+        }
+        reportLabel_->setText(parts.join(QStringLiteral(" · ")));
+    }
+}
+
 void TeamPage::refreshActivityFeed()
 {
     if (!activityFeed_) return;
@@ -1105,7 +1264,10 @@ void TeamPage::refresh() {
         if (banner_) banner_->hide();
         if (pauseBtn_) pauseBtn_->setText(QStringLiteral("Pause"));
         if (detail_) detail_->hide();
+        if (contextPanel_) contextPanel_->hide();
+        if (reportLabel_) reportLabel_->clear();
         refreshActivityFeed();
+        refreshNetwork();
         return;
     }
 
@@ -1287,6 +1449,7 @@ void TeamPage::refresh() {
                                    || project.stopReason.contains(QStringLiteral("improvement"), Qt::CaseInsensitive));
     }
     refreshActivityFeed();
+    refreshNetwork();
 
     const bool planning = runner_->planning();
     const bool runningStage = runner_->stage() == 1 && !runner_->paused();
