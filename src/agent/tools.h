@@ -180,9 +180,9 @@ QString formatUserQuestions(const QJsonObject &input, const QString &output);
 // Permission kind a tool needs ("read" | "write" | "command"), or empty
 // when the tool needs no gate (goal/todo/task/question/wakeup tools).
 QString permissionKindForTool(const QString &name);
-// Permission kind for generate_background. It is a one-shot kind: every call
-// asks for confirmation (Allow once), and Allow for this task is ignored and
-// never persisted as a session-wide grant.
+// Permission kinds that always require a fresh confirmation: generate_background
+// and sensitive MCP actions (spend money/credits or run code in another app).
+// Allow for this task and Always allow are ignored and never persisted for them.
 QString backgroundGenerationPermissionKind();
 bool permissionKindAlwaysRequiresApproval(const QString &kind);
 // Action-aware variant: multi-action tools (background_process) only gate

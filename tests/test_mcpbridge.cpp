@@ -1,14 +1,22 @@
+#include "agent/agentloop.h"
 #include "agent/mcpbridge.h"
+#include "agent/mcpmanager.h"
+#include "core/conversationstore.h"
+#include "core/settings.h"
 
 #include <QtTest>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QSet>
+#include <QSignalSpy>
+#include <QTcpSocket>
+#include <QTemporaryDir>
 
 using namespace lazycoder;
 
@@ -150,6 +158,148 @@ private slots:
 
     client.closeWriteChannel();
     QVERIFY(client.waitForFinished(5000));
+  }
+
+  void bridgeMcpCallsRequireApprovalAndRespectModes()
+  {
+    const QString script = QFINDTESTDATA("fixtures/mcp-mock-safety.sh");
+    QVERIFY2(!script.isEmpty(), "safety mock MCP server not found");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    settings.mcpAlwaysAllow.clear();
+
+    QJsonObject servers;
+    servers[QStringLiteral("mock")] = QJsonObject{{QStringLiteral("command"), script}};
+    McpManager manager(servers);
+    manager.start();
+    QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("mock__echo")), 8000);
+
+    AgentLoop loop(&store, &settings);
+    loop.setMcpManager(&manager);
+    QVERIFY(loop.bridge());
+    QVERIFY(loop.bridge()->listening());
+    const int port = loop.bridge()->port();
+
+    QSignalSpy approvalSpy(&loop, &AgentLoop::approvalRequested);
+    const auto startCall = [&](const QString &sessionId, const QString &name,
+                               const QJsonObject &args) {
+      auto *socket = new QTcpSocket(&loop);
+      socket->connectToHost(QHostAddress::LocalHost, quint16(port));
+      if (!socket->waitForConnected(3000)) return socket;
+      socket->write(QJsonDocument(QJsonObject{
+                                    {QStringLiteral("token"),
+                                     loop.bridge()->tokenFor(sessionId)},
+                                    {QStringLiteral("name"), name},
+                                    {QStringLiteral("args"), args}})
+                        .toJson(QJsonDocument::Compact)
+                    + '\n');
+      socket->flush();
+      return socket;
+    };
+    const auto readReply = [](QTcpSocket *socket) {
+      QElapsedTimer timer;
+      timer.start();
+      while (!socket->canReadLine() && timer.elapsed() < 8000) {
+        QCoreApplication::processEvents();
+        QTest::qWait(10);
+      }
+      QJsonObject reply;
+      if (socket->canReadLine())
+        reply = QJsonDocument::fromJson(socket->readLine()).object();
+      socket->deleteLater();
+      return reply;
+    };
+
+    const QJsonObject echoArgs{{QStringLiteral("text"), QStringLiteral("hi")}};
+
+    // Default ask on the bridge path; Allow for this task is reused within
+    // the same session only.
+    const QString sid1 = store.create(QStringLiteral("Bridge A"), dir.path(),
+                                      QStringLiteral("agent")).id;
+    auto *call = startCall(sid1, QStringLiteral("mock__echo"), echoArgs);
+    QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= 1, 8000);
+    const int idx1 = approvalSpy.count() - 1;
+    QCOMPARE(approvalSpy.at(idx1).at(2).toString(), QStringLiteral("mcp"));
+    QVERIFY(approvalSpy.at(idx1).at(3).toString().contains(QStringLiteral("mock__echo")));
+    loop.answerApproval(approvalSpy.at(idx1).at(1).toString(),
+                        AgentLoop::ApprovalDecision::AllowSession);
+    QJsonObject reply = readReply(call);
+    QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("pong"));
+    QVERIFY(reply.value(QStringLiteral("error")).toString().isEmpty());
+
+    call = startCall(sid1, QStringLiteral("mock__echo"), echoArgs);
+    reply = readReply(call);
+    QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("pong"));
+    QCOMPARE(approvalSpy.count(), idx1 + 1);
+
+    // A different session asks again; Always allow persists to settings.
+    const QString sid2 = store.create(QStringLiteral("Bridge B"), dir.path(),
+                                      QStringLiteral("agent")).id;
+    call = startCall(sid2, QStringLiteral("mock__echo"), echoArgs);
+    QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= idx1 + 2, 8000);
+    const int idx2 = approvalSpy.count() - 1;
+    loop.answerApproval(approvalSpy.at(idx2).at(1).toString(),
+                        AgentLoop::ApprovalDecision::AlwaysAllow);
+    reply = readReply(call);
+    QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("pong"));
+    QVERIFY(settings.mcpAlwaysAllow.contains(QStringLiteral("mock__echo")));
+
+    call = startCall(sid2, QStringLiteral("mock__echo"), echoArgs);
+    reply = readReply(call);
+    QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("pong"));
+    QCOMPARE(approvalSpy.count(), idx2 + 1);
+
+    // Sensitive MCP tools always ask: Deny blocks, and Allow once executes
+    // without recording a reusable grant.
+    const QString sid3 = store.create(QStringLiteral("Bridge S"), dir.path(),
+                                      QStringLiteral("agent")).id;
+    const QJsonObject imageArgs{{QStringLiteral("prompt"), QStringLiteral("cat")}};
+    call = startCall(sid3, QStringLiteral("mock__generate_image"), imageArgs);
+    QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= idx2 + 2, 8000);
+    const int idx3 = approvalSpy.count() - 1;
+    QCOMPARE(approvalSpy.at(idx3).at(2).toString(), QStringLiteral("mcp-sensitive"));
+    loop.answerApproval(approvalSpy.at(idx3).at(1).toString(),
+                        AgentLoop::ApprovalDecision::Deny);
+    reply = readReply(call);
+    QVERIFY(reply.value(QStringLiteral("error")).toString().contains(QStringLiteral("denied")));
+
+    call = startCall(sid3, QStringLiteral("mock__generate_image"), imageArgs);
+    QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= idx3 + 2, 8000);
+    int idx4 = approvalSpy.count() - 1;
+    QCOMPARE(approvalSpy.at(idx4).at(2).toString(), QStringLiteral("mcp-sensitive"));
+    loop.answerApproval(approvalSpy.at(idx4).at(1).toString(),
+                        AgentLoop::ApprovalDecision::AllowOnce);
+    reply = readReply(call);
+    QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("generated"));
+
+    // Ask/plan block state-changing MCP tools without prompting; read-only
+    // tools remain callable (still through the approval gate).
+    for (const QString &mode : {QStringLiteral("ask"), QStringLiteral("plan")}) {
+      const QString sid = store.create(mode, dir.path(), mode).id;
+      call = startCall(sid, QStringLiteral("mock__echo"), echoArgs);
+      reply = readReply(call);
+      QVERIFY2(reply.value(QStringLiteral("error")).toString()
+                   .contains(mode == QStringLiteral("plan")
+                                 ? QStringLiteral("Plan mode is read-only")
+                                 : QStringLiteral("Ask mode is read-only")),
+               qPrintable(reply.value(QStringLiteral("error")).toString()));
+      QCOMPARE(approvalSpy.count(), idx4 + 1);
+
+      call = startCall(sid, QStringLiteral("mock__read_data"), QJsonObject{});
+      QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= idx4 + 2, 8000);
+      const int idxRead = approvalSpy.count() - 1;
+      QCOMPARE(approvalSpy.at(idxRead).at(2).toString(), QStringLiteral("mcp"));
+      loop.answerApproval(approvalSpy.at(idxRead).at(1).toString(),
+                          AgentLoop::ApprovalDecision::AllowOnce);
+      reply = readReply(call);
+      QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("read-ok"));
+      // Advance the baseline for the next loop iteration.
+      idx4 = idxRead;
+    }
   }
 };
 

@@ -258,6 +258,12 @@ AppSettings AppSettings::load(const QString &file)
   settings.extra_.remove(QStringLiteral("langchainApiKey"));
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
+  settings.mcpAlwaysAllow.clear();
+  for (const QJsonValue &value : raw.value(QStringLiteral("mcpAlwaysAllow")).toArray()) {
+    const QString name = value.toString().trimmed();
+    if (!name.isEmpty() && !settings.mcpAlwaysAllow.contains(name))
+      settings.mcpAlwaysAllow.append(name);
+  }
   settings.teamRoles = raw.value(QStringLiteral("teamRoles")).toArray();
   settings.teamAskBeforeCreatingRole = raw.value(QStringLiteral("teamAskBeforeCreatingRole")).toBool(false);
   settings.teamMemoryProvider = raw.value(QStringLiteral("teamMemoryProvider")).toString(settings.teamMemoryProvider);
@@ -366,6 +372,15 @@ void AppSettings::sanitize()
   swarmWorkerTimeoutSec = qBound(1, swarmWorkerTimeoutSec, 86400);
   goalBlockedAfterRounds = qBound(1, goalBlockedAfterRounds, 50);
   profileName = profileName.trimmed().left(60);
+  if (mcpAlwaysAllow.size() > 500) mcpAlwaysAllow = mcpAlwaysAllow.mid(0, 500);
+  {
+    QStringList cleaned;
+    for (const QString &name : mcpAlwaysAllow) {
+      const QString trimmed = name.trimmed();
+      if (!trimmed.isEmpty() && !cleaned.contains(trimmed)) cleaned.append(trimmed);
+    }
+    mcpAlwaysAllow = cleaned;
+  }
   if (profileName == QStringLiteral("Local user")) profileName.clear(); // legacy placeholder, not an identity
   profileEmail = profileEmail.trimmed().left(120);
   profilePhotoUrl = profilePhotoUrl.trimmed().left(512);
@@ -611,6 +626,9 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("profile")] = profile;
   if (!mcpServers.isEmpty()) raw[QStringLiteral("mcpServers")] = mcpServers;
   else raw.remove(QStringLiteral("mcpServers"));
+  if (!mcpAlwaysAllow.isEmpty())
+    raw[QStringLiteral("mcpAlwaysAllow")] = QJsonArray::fromStringList(mcpAlwaysAllow);
+  else raw.remove(QStringLiteral("mcpAlwaysAllow"));
   raw[QStringLiteral("teamRoles")] = teamRoles;
   raw[QStringLiteral("teamAskBeforeCreatingRole")] = teamAskBeforeCreatingRole;
   raw[QStringLiteral("teamMemoryProvider")] = teamMemoryProvider;

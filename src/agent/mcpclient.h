@@ -41,6 +41,23 @@ struct McpTool {
   QString qualifiedName() const { return server + QStringLiteral("__") + name; }
 };
 
+// Conservative, client-side tool classification. Server-supplied hints such
+// as annotations.readOnlyHint are untrusted and deliberately ignored.
+struct McpToolCapabilities {
+  bool readOnly = false;
+  bool changesState = true;
+  bool spendsMoneyOrCredits = false;
+  bool runsCodeInAnotherApp = false;
+
+  // Tools that spend credits or execute code in another application always
+  // require fresh confirmation; session/persistent grants never apply.
+  bool alwaysRequiresConfirmation() const
+  {
+    return spendsMoneyOrCredits || runsCodeInAnotherApp;
+  }
+};
+McpToolCapabilities classifyMcpTool(const McpTool &tool);
+
 class McpClient : public QObject {
   Q_OBJECT
 public:
