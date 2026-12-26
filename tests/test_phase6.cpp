@@ -38,26 +38,6 @@ QWidget *rowWithProperty(QWidget &root, const char *name, const QString &value)
 class Phase6Test : public QObject {
   Q_OBJECT
 private slots:
-  void homeHintReadsSendKeySetting()
-  {
-    HomeView home;
-    QLabel *hint = nullptr;
-    for (QLabel *label : home.findChildren<QLabel *>()) {
-      if (label->text().contains(QStringLiteral("Review diffs before shipping"))) {
-        hint = label;
-        break;
-      }
-    }
-    QVERIFY(hint);
-    QVERIFY(hint->text().contains(QStringLiteral("Enter to send")));
-    QVERIFY(!hint->text().contains(QStringLiteral("Ctrl+Enter")));
-
-    home.setSendKey(QStringLiteral("mod-enter"));
-    QVERIFY(hint->text().contains(QStringLiteral("Ctrl+Enter to send")));
-    home.setCompact(true);
-    QVERIFY(!hint->text().contains(QStringLiteral("to send")));
-  }
-
   void motionHelpersRespectDisabledAndHidden()
   {
     const bool previous = uiAnimationsEnabled();

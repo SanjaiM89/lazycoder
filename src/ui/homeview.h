@@ -1,5 +1,5 @@
-// Centered welcome screen: hero title, composer, suggestion cards and the
-// project/model meta row, over the masked wallpaper and soft glows.
+// Centered welcome screen: hero title, composer and the project/model meta
+// row, over the masked wallpaper and soft glows.
 #pragma once
 
 #include <QJsonArray>
@@ -40,16 +40,12 @@ private:
   void paintBackdrop(QPainter &painter);
   void paintCustomBackdrop(QPainter &painter);
   void refreshBackground();
-  void updateHint();
   QWidget *hero_ = nullptr;
   Composer *composer_ = nullptr;
   QWidget *inner_ = nullptr;
   QWidget *metaProject_ = nullptr;
-  QLabel *hintLabel_ = nullptr;
   QWidget *metaModel_ = nullptr;
   QWidget *metaSeparator_ = nullptr;
-  QVector<QWidget *> suggestions_;
-  QWidget *suggestionsHost_ = nullptr;
   QImage maskedArt_;
   QImage backgroundSource_;
   QImage backgroundCover_;
@@ -59,7 +55,6 @@ private:
   bool customActive_ = false;
   QString workspace_;
   bool compact_ = false;
-  QString sendKey_ = QStringLiteral("enter");
   bool animations_ = true;
   bool animated_ = false;
 };
