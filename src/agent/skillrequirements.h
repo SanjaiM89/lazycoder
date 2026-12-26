@@ -53,6 +53,7 @@ struct SkillInstallPlan {
   QString packageManager;
   QStringList systemPackages;
   QStringList systemLabels;
+  QStringList unmanagedSystem; // tools with no automatic package mapping
   QStringList pythonPackages;
   QStringList nodePackages;
   QStringList browsers;

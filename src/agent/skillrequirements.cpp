@@ -17,6 +17,12 @@
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace lazycoder {
 
@@ -47,7 +53,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("libreoffice")},
          {QStringLiteral("yum"), QStringLiteral("libreoffice")},
          {QStringLiteral("pacman"), QStringLiteral("libreoffice-fresh")},
-         {QStringLiteral("zypper"), QStringLiteral("libreoffice")}},
+         {QStringLiteral("zypper"), QStringLiteral("libreoffice")},
+         {QStringLiteral("brew"), QStringLiteral("cask:libreoffice")},
+         {QStringLiteral("winget"), QStringLiteral("TheDocumentFoundation.LibreOffice")},
+         {QStringLiteral("choco"), QStringLiteral("libreoffice-fresh")},
+         {QStringLiteral("scoop"), QStringLiteral("libreoffice")}},
         {}, 0});
 
     add(SystemToolSpec{
@@ -59,7 +69,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("poppler-utils")},
          {QStringLiteral("yum"), QStringLiteral("poppler-utils")},
          {QStringLiteral("pacman"), QStringLiteral("poppler")},
-         {QStringLiteral("zypper"), QStringLiteral("poppler-tools")}},
+         {QStringLiteral("zypper"), QStringLiteral("poppler-tools")},
+         {QStringLiteral("brew"), QStringLiteral("poppler")},
+         {QStringLiteral("winget"), QStringLiteral("oschwartz10612.Poppler")},
+         {QStringLiteral("choco"), QStringLiteral("poppler")},
+         {QStringLiteral("scoop"), QStringLiteral("poppler")}},
         {}, 0});
 
     add(SystemToolSpec{
@@ -69,7 +83,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("pandoc")},
          {QStringLiteral("yum"), QStringLiteral("pandoc")},
          {QStringLiteral("pacman"), QStringLiteral("pandoc")},
-         {QStringLiteral("zypper"), QStringLiteral("pandoc")}},
+         {QStringLiteral("zypper"), QStringLiteral("pandoc")},
+         {QStringLiteral("brew"), QStringLiteral("pandoc")},
+         {QStringLiteral("winget"), QStringLiteral("JohnMacFarlane.Pandoc")},
+         {QStringLiteral("choco"), QStringLiteral("pandoc")},
+         {QStringLiteral("scoop"), QStringLiteral("pandoc")}},
         {}, 0});
 
     add(SystemToolSpec{
@@ -79,7 +97,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("qpdf")},
          {QStringLiteral("yum"), QStringLiteral("qpdf")},
          {QStringLiteral("pacman"), QStringLiteral("qpdf")},
-         {QStringLiteral("zypper"), QStringLiteral("qpdf")}},
+         {QStringLiteral("zypper"), QStringLiteral("qpdf")},
+         {QStringLiteral("brew"), QStringLiteral("qpdf")},
+         {QStringLiteral("winget"), QStringLiteral("QPDF.QPDF")},
+         {QStringLiteral("choco"), QStringLiteral("qpdf")},
+         {QStringLiteral("scoop"), QStringLiteral("qpdf")}},
         {}, 0});
 
     add(SystemToolSpec{
@@ -89,7 +111,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("tesseract")},
          {QStringLiteral("yum"), QStringLiteral("tesseract")},
          {QStringLiteral("pacman"), QStringLiteral("tesseract")},
-         {QStringLiteral("zypper"), QStringLiteral("tesseract-ocr")}},
+         {QStringLiteral("zypper"), QStringLiteral("tesseract-ocr")},
+         {QStringLiteral("brew"), QStringLiteral("tesseract")},
+         {QStringLiteral("winget"), QStringLiteral("UB-Mannheim.TesseractOCR")},
+         {QStringLiteral("choco"), QStringLiteral("tesseract")},
+         {QStringLiteral("scoop"), QStringLiteral("tesseract")}},
         {}, 0});
 
     add(SystemToolSpec{
@@ -99,7 +125,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("nodejs")},
          {QStringLiteral("yum"), QStringLiteral("nodejs")},
          {QStringLiteral("pacman"), QStringLiteral("nodejs")},
-         {QStringLiteral("zypper"), QStringLiteral("nodejs")}},
+         {QStringLiteral("zypper"), QStringLiteral("nodejs")},
+         {QStringLiteral("brew"), QStringLiteral("node")},
+         {QStringLiteral("winget"), QStringLiteral("OpenJS.NodeJS.LTS")},
+         {QStringLiteral("choco"), QStringLiteral("nodejs-lts")},
+         {QStringLiteral("scoop"), QStringLiteral("nodejs-lts")}},
         {}, 18});
 
     // pnpm and the Claude CLI are distributed through npm; install them into
@@ -120,7 +150,11 @@ const QHash<QString, SystemToolSpec> &systemCatalog()
          {QStringLiteral("dnf"), QStringLiteral("python3")},
          {QStringLiteral("yum"), QStringLiteral("python3")},
          {QStringLiteral("pacman"), QStringLiteral("python")},
-         {QStringLiteral("zypper"), QStringLiteral("python3")}},
+         {QStringLiteral("zypper"), QStringLiteral("python3")},
+         {QStringLiteral("brew"), QStringLiteral("python")},
+         {QStringLiteral("winget"), QStringLiteral("Python.Python.3.13")},
+         {QStringLiteral("choco"), QStringLiteral("python")},
+         {QStringLiteral("scoop"), QStringLiteral("python")}},
         {}, 0});
     return c;
   }();
@@ -434,22 +468,270 @@ void scanFallbackRequirements(const QString &folder, SkillRequirements *out)
   }
 }
 
+QString executableInDir(const QString &dir, const QString &name)
+{
+  if (dir.isEmpty() || name.isEmpty()) return {};
+  QStringList names{name};
+#ifdef Q_OS_WIN
+  const QString lower = name.toLower();
+  const bool hasExtension = lower.endsWith(QStringLiteral(".exe"))
+      || lower.endsWith(QStringLiteral(".cmd")) || lower.endsWith(QStringLiteral(".bat"))
+      || lower.endsWith(QStringLiteral(".com"));
+  if (!hasExtension) {
+    names.clear();
+    for (const QString &ext : {QStringLiteral(".exe"), QStringLiteral(".cmd"),
+                               QStringLiteral(".bat"), QStringLiteral(".com")}) {
+      names << name + ext;
+    }
+  }
+#endif
+  for (const QString &candidate : names) {
+    const QString full = QDir(dir).filePath(candidate);
+    const QFileInfo info(full);
+#ifdef Q_OS_WIN
+    if (info.isFile()) return info.absoluteFilePath();
+#else
+    if (info.isFile() && info.isExecutable()) return info.absoluteFilePath();
+#endif
+  }
+  return {};
+}
+
+QStringList toolSearchDirs()
+{
+  QStringList dirs{paths::skillVenvBinDir(), paths::skillNodeBinDir()};
+#ifdef Q_OS_MACOS
+  // Apps launched from Finder do not inherit the shell's Homebrew PATH.
+  for (const QString &dir : {QStringLiteral("/opt/homebrew/bin"),
+                             QStringLiteral("/usr/local/bin"),
+                             QStringLiteral("/opt/local/bin")}) {
+    if (QDir(dir).exists()) dirs << dir;
+  }
+#endif
+#ifdef Q_OS_WIN
+  // Common install locations are often missing from a long-running app's
+  // inherited PATH after a package manager installs a new tool.
+  for (const QString &base : {qEnvironmentVariable("ProgramFiles"),
+                              qEnvironmentVariable("ProgramFiles(x86)")}) {
+    if (base.isEmpty()) continue;
+    const QString nodeDir = base + QStringLiteral("/nodejs");
+    if (QDir(nodeDir).exists()) dirs << nodeDir;
+    const QDir root(base);
+    if (root.exists()) {
+      for (const QString &sub : root.entryList({QStringLiteral("Python3*")},
+                                              QDir::Dirs | QDir::NoDotAndDotDot)) {
+        dirs << root.filePath(sub);
+      }
+    }
+  }
+  const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+  if (!localAppData.isEmpty()) {
+    const QString wingetLinks = localAppData + QStringLiteral("/Microsoft/WinGet/Links");
+    if (QDir(wingetLinks).exists()) dirs << wingetLinks;
+    const QDir pythonRoot(localAppData + QStringLiteral("/Programs/Python"));
+    if (pythonRoot.exists()) {
+      for (const QString &sub : pythonRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (sub.startsWith(QStringLiteral("Python3"), Qt::CaseInsensitive))
+          dirs << pythonRoot.filePath(sub);
+      }
+    }
+  }
+  const QString programData = qEnvironmentVariable("ProgramData");
+  if (!programData.isEmpty()) {
+    const QString chocoBin = programData + QStringLiteral("/chocolatey/bin");
+    if (QDir(chocoBin).exists()) dirs << chocoBin;
+  }
+  const QString scoopShims = QDir::homePath() + QStringLiteral("/scoop/shims");
+  if (QDir(scoopShims).exists()) dirs << scoopShims;
+#endif
+  return dirs;
+}
+
+QString listSeparatorString()
+{
+  return QString(QDir::listSeparator());
+}
+
 QString managedVenvPythonPath()
 {
-  const QString candidate = QDir(paths::skillVenvBinDir()).filePath(QStringLiteral("python"));
-  const QFileInfo info(candidate);
-  if (info.isFile() && info.isExecutable()) return candidate;
+  for (const QString &name : {QStringLiteral("python"), QStringLiteral("python3")}) {
+    const QString found = executableInDir(paths::skillVenvBinDir(), name);
+    if (!found.isEmpty()) return found;
+  }
   return {};
 }
 
 QString findCommand(const QString &command)
 {
-  for (const QString &dir : {paths::skillVenvBinDir(), paths::skillNodeBinDir()}) {
-    const QString candidate = QDir(dir).filePath(command);
-    const QFileInfo info(candidate);
+  if (command.isEmpty()) return {};
+  const QString direct = QFileInfo(command).isAbsolute() ? command : QString();
+  if (!direct.isEmpty()) {
+    const QFileInfo info(direct);
+#ifdef Q_OS_WIN
+    if (info.isFile()) return info.absoluteFilePath();
+#else
     if (info.isFile() && info.isExecutable()) return info.absoluteFilePath();
+#endif
   }
-  return QStandardPaths::findExecutable(command);
+  for (const QString &dir : toolSearchDirs()) {
+    const QString found = executableInDir(dir, command);
+    if (!found.isEmpty()) return found;
+  }
+  const QString fromPath = QStandardPaths::findExecutable(command);
+  if (!fromPath.isEmpty()) return fromPath;
+#ifdef Q_OS_WIN
+  // Be explicit about .cmd/.bat shims (npm, pnpm) even when PATHEXT lookup
+  // behaves differently across Qt versions.
+  const QStringList pathDirs = qEnvironmentVariable("PATH").split(QLatin1Char(';'),
+                                                                 Qt::SkipEmptyParts);
+  for (const QString &dir : pathDirs) {
+    const QString found = executableInDir(dir.trimmed(), command);
+    if (!found.isEmpty()) return found;
+  }
+#endif
+  return {};
+}
+
+QStringList extraToolPaths(const QString &toolId)
+{
+  QStringList paths;
+#ifdef Q_OS_WIN
+  const QString programFiles = qEnvironmentVariable("ProgramFiles");
+  const QString programFiles86 = qEnvironmentVariable("ProgramFiles(x86)");
+  if (toolId == QStringLiteral("libreoffice")) {
+    for (const QString &base : {programFiles, programFiles86}) {
+      if (!base.isEmpty())
+        paths << base + QStringLiteral("/LibreOffice/program/soffice.exe");
+    }
+  } else if (toolId == QStringLiteral("tesseract")) {
+    for (const QString &base : {programFiles, programFiles86}) {
+      if (!base.isEmpty())
+        paths << base + QStringLiteral("/Tesseract-OCR/tesseract.exe");
+    }
+  }
+  // Winget portable/archive packages extract under WinGet\Packages rather
+  // than linking every tool into WinGet\Links.
+  const QString winGetPackages =
+      qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Microsoft/WinGet/Packages");
+  QString packageFilter;
+  QStringList exeNames;
+  if (toolId == QStringLiteral("libreoffice")) {
+    packageFilter = QStringLiteral("libreoffice");
+    exeNames << QStringLiteral("soffice.exe");
+  } else if (toolId == QStringLiteral("poppler-utils")) {
+    packageFilter = QStringLiteral("poppler");
+    exeNames << QStringLiteral("pdftotext.exe");
+  } else if (toolId == QStringLiteral("tesseract")) {
+    packageFilter = QStringLiteral("tesseract");
+    exeNames << QStringLiteral("tesseract.exe");
+  } else if (toolId == QStringLiteral("qpdf")) {
+    packageFilter = QStringLiteral("qpdf");
+    exeNames << QStringLiteral("qpdf.exe");
+  } else if (toolId == QStringLiteral("pandoc")) {
+    packageFilter = QStringLiteral("pandoc");
+    exeNames << QStringLiteral("pandoc.exe");
+  }
+  if (!packageFilter.isEmpty() && QDir(winGetPackages).exists()) {
+    const QDir packages(winGetPackages);
+    const QStringList packageDirs =
+        packages.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &pkg : packageDirs) {
+      if (!pkg.toLower().contains(packageFilter)) continue;
+      const QString pkgDir = packages.filePath(pkg);
+      QDirIterator exeIt(pkgDir, exeNames, QDir::Files, QDirIterator::Subdirectories);
+      if (exeIt.hasNext()) {
+        const QString found = exeIt.next();
+        const QDir binDir = QFileInfo(found).absoluteDir();
+        if (toolId == QStringLiteral("poppler-utils")) {
+          for (const QString &name : {QStringLiteral("pdftotext.exe"),
+                                      QStringLiteral("pdftoppm.exe"),
+                                      QStringLiteral("pdfimages.exe")}) {
+            const QString candidate = binDir.filePath(name);
+            if (QFileInfo(candidate).isFile()) paths << candidate;
+          }
+        } else {
+          paths << found;
+        }
+        break;
+      }
+    }
+  }
+#elif defined(Q_OS_MACOS)
+  if (toolId == QStringLiteral("libreoffice")) {
+    paths << QStringLiteral("/Applications/LibreOffice.app/Contents/MacOS/soffice");
+  } else if (toolId == QStringLiteral("poppler-utils")) {
+    for (const QString &base : {QStringLiteral("/opt/homebrew/opt/poppler/bin"),
+                                QStringLiteral("/usr/local/opt/poppler/bin")}) {
+      for (const QString &name : {QStringLiteral("pdftotext"),
+                                  QStringLiteral("pdftoppm"),
+                                  QStringLiteral("pdfimages")}) {
+        paths << base + QLatin1Char('/') + name;
+      }
+    }
+  } else if (toolId == QStringLiteral("tesseract")) {
+    paths << QStringLiteral("/opt/homebrew/opt/tesseract/bin/tesseract")
+          << QStringLiteral("/usr/local/opt/tesseract/bin/tesseract");
+  } else if (toolId == QStringLiteral("qpdf")) {
+    paths << QStringLiteral("/opt/homebrew/opt/qpdf/bin/qpdf")
+          << QStringLiteral("/usr/local/opt/qpdf/bin/qpdf");
+  } else if (toolId == QStringLiteral("pandoc")) {
+    paths << QStringLiteral("/opt/homebrew/opt/pandoc/bin/pandoc")
+          << QStringLiteral("/usr/local/opt/pandoc/bin/pandoc");
+  }
+#else
+  Q_UNUSED(toolId);
+#endif
+  return paths;
+}
+
+QVector<QStringList> systemPythonCommands()
+{
+  QVector<QStringList> commands;
+  auto add = [&](const QString &program, const QStringList &prefix = {}) {
+    const QString found = findCommand(program);
+    if (found.isEmpty()) return;
+    QStringList command{found};
+    command += prefix;
+    if (!commands.contains(command)) commands.append(command);
+  };
+  add(QStringLiteral("python3"));
+  add(QStringLiteral("python"));
+#ifdef Q_OS_WIN
+  add(QStringLiteral("py"), {QStringLiteral("-3")});
+#endif
+  return commands;
+}
+
+// QProcess cannot start .cmd/.bat shims directly on Windows without cmd.exe.
+void configureProcess(QProcess &process, const QString &program, const QStringList &args,
+                      const QProcessEnvironment &env)
+{
+  process.setProcessEnvironment(env);
+#ifdef Q_OS_WIN
+  const QString lower = program.toLower();
+  if (lower.endsWith(QStringLiteral(".cmd")) || lower.endsWith(QStringLiteral(".bat"))) {
+    auto quoteForCmd = [](const QString &value) {
+      if (!value.isEmpty() && !value.contains(QLatin1Char(' '))
+          && !value.contains(QLatin1Char('\t')) && !value.contains(QLatin1Char('"')))
+        return value;
+      QString out = QStringLiteral("\"");
+      for (const QChar ch : value) {
+        if (ch == QLatin1Char('"')) out += QStringLiteral("\\\"");
+        else out += ch;
+      }
+      out += QLatin1Char('"');
+      return out;
+    };
+    QString line = quoteForCmd(QDir::toNativeSeparators(program));
+    for (const QString &arg : args) line += QLatin1Char(' ') + quoteForCmd(arg);
+    const QString comspec = qEnvironmentVariable("ComSpec", QStringLiteral("cmd.exe"));
+    process.setProgram(comspec);
+    process.setNativeArguments(QStringLiteral("/d /s /c \"") + line + QStringLiteral("\""));
+    return;
+  }
+#endif
+  process.setProgram(program);
+  process.setArguments(args);
 }
 
 struct ProbeResult {
@@ -465,10 +747,8 @@ ProbeResult runProbe(const QString &program, const QStringList &args,
   ProbeResult result;
   if (program.isEmpty()) return result;
   QProcess process;
-  process.setProgram(program);
-  process.setArguments(args);
+  configureProcess(process, program, args, env);
   process.setProcessChannelMode(QProcess::MergedChannels);
-  process.setProcessEnvironment(env);
   process.start();
   if (!process.waitForStarted(5000)) {
     result.output = process.errorString();
@@ -584,12 +864,82 @@ QHash<QString, QString> probeBrowsers(const QString &python, const QStringList &
 
 QString detectPackageManager()
 {
+#ifdef Q_OS_WIN
+  for (const QString &pm : {QStringLiteral("winget"), QStringLiteral("choco"),
+                            QStringLiteral("scoop")}) {
+    if (!findCommand(pm).isEmpty()) return pm;
+  }
+  return {};
+#elif defined(Q_OS_MACOS)
+  for (const QString &candidate : {QStringLiteral("/opt/homebrew/bin/brew"),
+                                   QStringLiteral("/usr/local/bin/brew")}) {
+    const QFileInfo info(candidate);
+    if (info.isFile() && info.isExecutable()) return QStringLiteral("brew");
+  }
+  return findCommand(QStringLiteral("brew")).isEmpty() ? QString() : QStringLiteral("brew");
+#else
   for (const QString &pm : {QStringLiteral("apt-get"), QStringLiteral("dnf"),
                             QStringLiteral("yum"), QStringLiteral("pacman"),
                             QStringLiteral("zypper")}) {
-    if (!QStandardPaths::findExecutable(pm).isEmpty()) return pm;
+    if (!findCommand(pm).isEmpty()) return pm;
   }
   return {};
+#endif
+}
+
+bool isElevated()
+{
+#ifdef Q_OS_WIN
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+  TOKEN_ELEVATION elevation{};
+  DWORD size = sizeof(elevation);
+  const bool elevated = GetTokenInformation(token, TokenElevation, &elevation, size, &size)
+      && elevation.TokenIsElevated != 0;
+  CloseHandle(token);
+  return elevated;
+#elif defined(Q_OS_UNIX)
+  return ::geteuid() == 0;
+#else
+  return false;
+#endif
+}
+
+QString displayQuote(const QString &value)
+{
+#ifdef Q_OS_WIN
+  return QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(value));
+#else
+  QString escaped = value;
+  escaped.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+  return QStringLiteral("'%1'").arg(escaped);
+#endif
+}
+
+QString venvPythonDisplayPath()
+{
+  const QString existing = managedVenvPythonPath();
+  if (!existing.isEmpty()) return existing;
+#ifdef Q_OS_WIN
+  return QDir(paths::skillVenvBinDir()).filePath(QStringLiteral("python.exe"));
+#else
+  return QDir(paths::skillVenvBinDir()).filePath(QStringLiteral("python"));
+#endif
+}
+
+void splitBrewPackages(const QStringList &packages, QStringList *formulae, QStringList *casks)
+{
+  for (const QString &pkg : packages) {
+    if (pkg.startsWith(QStringLiteral("cask:"))) *casks << pkg.mid(5);
+    else *formulae << pkg;
+  }
+}
+
+QString powershellQuote(const QString &value)
+{
+  QString escaped = value;
+  escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+  return QStringLiteral("'") + escaped + QStringLiteral("'");
 }
 
 } // namespace
@@ -627,8 +977,8 @@ QVector<SkillRequirementStatus> SkillRequirementReport::missing(bool includeOpti
 
 bool SkillInstallPlan::isEmpty() const
 {
-  return systemPackages.isEmpty() && pythonPackages.isEmpty() && nodePackages.isEmpty()
-      && browsers.isEmpty() && systemLabels.isEmpty();
+  return systemPackages.isEmpty() && unmanagedSystem.isEmpty() && pythonPackages.isEmpty()
+      && nodePackages.isEmpty() && browsers.isEmpty() && systemLabels.isEmpty();
 }
 
 QStringList SkillInstallPlan::summaryLines() const
@@ -638,6 +988,9 @@ QStringList SkillInstallPlan::summaryLines() const
     lines << QStringLiteral("System tools: ") + systemLabels.join(QStringLiteral(", "));
   } else if (!systemPackages.isEmpty()) {
     lines << QStringLiteral("System packages: ") + systemPackages.join(QStringLiteral(", "));
+  }
+  if (!unmanagedSystem.isEmpty()) {
+    lines << QStringLiteral("Install manually: ") + unmanagedSystem.join(QStringLiteral(", "));
   }
   if (!pythonPackages.isEmpty())
     lines << QStringLiteral("Python packages: ") + pythonPackages.join(QStringLiteral(", "));
@@ -652,36 +1005,66 @@ QString SkillInstallPlan::manualCommands() const
 {
   QStringList commands;
   if (!systemPackages.isEmpty()) {
-    const QString prefix = QStringLiteral("sudo ");
-    if (packageManager == QStringLiteral("apt-get"))
-      commands << prefix + QStringLiteral("apt-get install -y ") + systemPackages.join(QLatin1Char(' '));
-    else if (packageManager == QStringLiteral("dnf") || packageManager == QStringLiteral("yum"))
-      commands << prefix + packageManager + QStringLiteral(" install -y ")
+    if (packageManager == QStringLiteral("apt-get")) {
+      commands << QStringLiteral("sudo apt-get install -y ")
                       + systemPackages.join(QLatin1Char(' '));
-    else if (packageManager == QStringLiteral("pacman"))
-      commands << prefix + QStringLiteral("pacman -S --noconfirm ")
+    } else if (packageManager == QStringLiteral("dnf")
+               || packageManager == QStringLiteral("yum")) {
+      commands << QStringLiteral("sudo ") + packageManager + QStringLiteral(" install -y ")
                       + systemPackages.join(QLatin1Char(' '));
-    else if (packageManager == QStringLiteral("zypper"))
-      commands << prefix + QStringLiteral("zypper --non-interactive install ")
+    } else if (packageManager == QStringLiteral("pacman")) {
+      commands << QStringLiteral("sudo pacman -S --noconfirm ")
                       + systemPackages.join(QLatin1Char(' '));
-    else
+    } else if (packageManager == QStringLiteral("zypper")) {
+      commands << QStringLiteral("sudo zypper --non-interactive install ")
+                      + systemPackages.join(QLatin1Char(' '));
+    } else if (packageManager == QStringLiteral("brew")) {
+      QStringList formulae;
+      QStringList casks;
+      splitBrewPackages(systemPackages, &formulae, &casks);
+      if (!formulae.isEmpty())
+        commands << QStringLiteral("brew install ") + formulae.join(QLatin1Char(' '));
+      if (!casks.isEmpty())
+        commands << QStringLiteral("brew install --cask ") + casks.join(QLatin1Char(' '));
+    } else if (packageManager == QStringLiteral("winget")) {
+      for (const QString &pkg : systemPackages) {
+        commands << QStringLiteral("winget install --id %1 -e --accept-package-agreements "
+                                   "--accept-source-agreements").arg(pkg);
+      }
+    } else if (packageManager == QStringLiteral("choco")) {
+      commands << QStringLiteral("choco install -y ") + systemPackages.join(QLatin1Char(' '));
+    } else if (packageManager == QStringLiteral("scoop")) {
+      commands << QStringLiteral("scoop install ") + systemPackages.join(QLatin1Char(' '));
+    } else {
       commands << QStringLiteral("# Install these with your package manager: ")
                       + systemPackages.join(QStringLiteral(", "));
+    }
+  }
+  if (!unmanagedSystem.isEmpty()) {
+    commands << QStringLiteral("# No automatic installer for these tools; install manually: ")
+                    + unmanagedSystem.join(QStringLiteral(", "));
   }
   if (!nodePackages.isEmpty()) {
-    commands << QStringLiteral("npm install --prefix '%1' --no-audit --no-fund %2")
-                    .arg(paths::skillNodePrefixDir(),
+    commands << QStringLiteral("npm install --prefix %1 --no-audit --no-fund %2")
+                    .arg(displayQuote(paths::skillNodePrefixDir()),
                          nodePackages.join(QLatin1Char(' ')));
   }
   if (!pythonPackages.isEmpty()) {
-    const QString python = QDir(paths::skillVenvBinDir()).filePath(QStringLiteral("python"));
-    commands << QStringLiteral("python3 -m venv --system-site-packages '%1' && '%2' -m pip install %3")
-                    .arg(paths::skillVenvDir(), python, pythonPackages.join(QLatin1Char(' ')));
+    const QString python = venvPythonDisplayPath();
+#ifdef Q_OS_WIN
+    commands << QStringLiteral("python -m venv --system-site-packages %1 && %2 -m pip install %3")
+                    .arg(displayQuote(paths::skillVenvDir()), displayQuote(python),
+                         pythonPackages.join(QLatin1Char(' ')));
+#else
+    commands << QStringLiteral("python3 -m venv --system-site-packages %1 && %2 -m pip install %3")
+                    .arg(displayQuote(paths::skillVenvDir()), displayQuote(python),
+                         pythonPackages.join(QLatin1Char(' ')));
+#endif
   }
   if (!browsers.isEmpty()) {
-    const QString python = QDir(paths::skillVenvBinDir()).filePath(QStringLiteral("python"));
-    commands << QStringLiteral("'%1' -m playwright install %2")
-                    .arg(python, browsers.join(QLatin1Char(' ')));
+    commands << QStringLiteral("%1 -m playwright install %2")
+                    .arg(displayQuote(venvPythonDisplayPath()),
+                         browsers.join(QLatin1Char(' ')));
   }
   return commands.join(QLatin1Char('\n'));
 }
@@ -690,9 +1073,11 @@ QString skillRuntimePython()
 {
   const QString venv = managedVenvPythonPath();
   if (!venv.isEmpty()) return venv;
-  const QString python3 = QStandardPaths::findExecutable(QStringLiteral("python3"));
-  if (!python3.isEmpty()) return python3;
-  return QStandardPaths::findExecutable(QStringLiteral("python"));
+  const QVector<QStringList> candidates = systemPythonCommands();
+  for (const QStringList &command : candidates) {
+    if (command.size() == 1) return command.first();
+  }
+  return candidates.isEmpty() ? QString() : candidates.first().first();
 }
 
 bool skillRuntimeReady()
@@ -719,6 +1104,13 @@ void applySkillRuntimeEnvironment(QProcessEnvironment *env)
     if (!parts.contains(value)) parts.prepend(value);
     env->insert(key, parts.join(sep));
   };
+#ifdef Q_OS_MACOS
+  for (const QString &dir : {QStringLiteral("/opt/homebrew/bin"),
+                             QStringLiteral("/usr/local/bin"),
+                             QStringLiteral("/opt/local/bin")}) {
+    if (QDir(dir).exists()) prependList(QStringLiteral("PATH"), dir);
+  }
+#endif
   prependList(QStringLiteral("PATH"), paths::skillVenvBinDir());
   prependList(QStringLiteral("PATH"), paths::skillNodeBinDir());
   prependList(QStringLiteral("NODE_PATH"), paths::skillNodeModulesDir());
@@ -730,29 +1122,38 @@ bool ensureSkillPythonRuntime(QString *error)
 {
   const QString existing = managedVenvPythonPath();
   if (!existing.isEmpty()) return true;
-  const QString python3 = QStandardPaths::findExecutable(QStringLiteral("python3"));
-  if (python3.isEmpty()) {
-    if (error) *error = QStringLiteral("Python 3 (python3) was not found on this system.");
+  const QVector<QStringList> candidates = systemPythonCommands();
+  if (candidates.isEmpty()) {
+    if (error)
+      *error = QStringLiteral("Python 3 was not found on this system (tried python3/python%s).")
+#ifdef Q_OS_WIN
+                   .arg(QStringLiteral("/py"));
+#else
+                   .arg(QString());
+#endif
     return false;
   }
   QDir().mkpath(paths::skillRuntimeDir());
   const QString venvDir = paths::skillVenvDir();
   const QProcessEnvironment env = skillRuntimeEnvironment();
-  ProbeResult probe = runProbe(python3,
-                               {QStringLiteral("-m"), QStringLiteral("venv"),
-                                QStringLiteral("--system-site-packages"), venvDir},
-                               env, 60000);
-  if (!probe.ok) {
-    QDir(venvDir).removeRecursively();
-    probe = runProbe(python3,
-                     {QStringLiteral("-m"), QStringLiteral("venv"), venvDir},
-                     env, 60000);
+  QString lastOutput;
+  for (const QStringList &candidate : candidates) {
+    QStringList args = candidate.mid(1);
+    args << QStringLiteral("-m") << QStringLiteral("venv")
+         << QStringLiteral("--system-site-packages") << venvDir;
+    ProbeResult probe = runProbe(candidate.first(), args, env, 120000);
+    if (!probe.ok) {
+      QDir(venvDir).removeRecursively();
+      QStringList fallback = candidate.mid(1);
+      fallback << QStringLiteral("-m") << QStringLiteral("venv") << venvDir;
+      probe = runProbe(candidate.first(), fallback, env, 120000);
+    }
+    if (!managedVenvPythonPath().isEmpty()) return true;
+    lastOutput = probe.output.trimmed();
   }
-  const QString now = managedVenvPythonPath();
-  if (!now.isEmpty()) return true;
   if (error) {
     *error = QStringLiteral("Could not create the skill Python runtime at %1.\n%2")
-                 .arg(venvDir, probe.output.trimmed());
+                 .arg(venvDir, lastOutput);
   }
   return false;
 }
@@ -847,8 +1248,20 @@ QVector<SkillRequirementReport> checkSkillRequirements(const QVector<Skill> &ski
     const bool anyCommand = spec.requireAnyCommand;
     QStringList found;
     QStringList missing;
+    const QStringList extras = extraToolPaths(req.id);
     for (const QString &command : commands) {
-      const QString path = findCommand(command);
+      QString path = findCommand(command);
+      if (path.isEmpty()) {
+        for (const QString &extra : extras) {
+          const QFileInfo info(extra);
+          if (info.completeBaseName().compare(command, Qt::CaseInsensitive) != 0) continue;
+#ifdef Q_OS_WIN
+          if (info.isFile()) { path = info.absoluteFilePath(); break; }
+#else
+          if (info.isFile() && info.isExecutable()) { path = info.absoluteFilePath(); break; }
+#endif
+        }
+      }
       if (path.isEmpty()) missing.append(command);
       else found.append(path);
     }
@@ -946,14 +1359,18 @@ SkillInstallPlan buildInstallPlan(const QVector<SkillRequirementReport> &reports
         const SystemToolSpec spec = cat.value(req.id);
         if (!spec.id.isEmpty()) {
           QString pkg = spec.packages.value(plan.packageManager);
-          if (pkg.isEmpty() && plan.packageManager.isEmpty())
-            pkg = spec.packages.value(QStringLiteral("apt-get"));
+          // Homebrew packages the Cask app under a flag; winget uses --id.
+          const QString displayName = spec.label.isEmpty() ? req.label : spec.label;
           if (!pkg.isEmpty()) {
             systemPackages.insert(pkg);
-            plan.systemLabels.append(spec.label);
+            plan.systemLabels.append(displayName);
           } else if (!spec.npmPackage.isEmpty()) {
             nodePackages.insert(spec.npmPackage);
+          } else {
+            plan.unmanagedSystem.append(displayName);
           }
+        } else {
+          plan.unmanagedSystem.append(req.label.isEmpty() ? req.id : req.label);
         }
         break;
       }
@@ -978,6 +1395,7 @@ SkillInstallPlan buildInstallPlan(const QVector<SkillRequirementReport> &reports
   plan.nodePackages.sort();
   plan.browsers.sort();
   plan.systemLabels.removeDuplicates();
+  plan.unmanagedSystem.removeDuplicates();
   return plan;
 }
 
@@ -998,76 +1416,163 @@ SkillRequirementInstallResult installSkillRequirements(
     if (progress) progress(text);
   };
 
-  // 1. Distro packages.
+  // 1. System packages/tools through the platform package manager.
   if (!plan.systemPackages.isEmpty()) {
     const QString pm = plan.packageManager;
     reportStep(QStringLiteral("Installing system packages: %1").arg(plan.systemPackages.join(
         QStringLiteral(", "))));
     if (pm.isEmpty()) {
       allOk = false;
-      log.append(QStringLiteral("No supported package manager found "
-                                "(apt-get, dnf, yum, pacman, zypper). Install manually:\n")
+      log.append(QStringLiteral("No supported package manager was found. Install manually:\n")
                  + plan.manualCommands());
     } else {
-      QStringList pmArgs;
-      if (pm == QStringLiteral("apt-get")) {
-        pmArgs = {QStringLiteral("install"), QStringLiteral("-y")};
-      } else if (pm == QStringLiteral("dnf") || pm == QStringLiteral("yum")) {
-        pmArgs = {QStringLiteral("install"), QStringLiteral("-y")};
-      } else if (pm == QStringLiteral("pacman")) {
-        pmArgs = {QStringLiteral("-S"), QStringLiteral("--noconfirm"),
-                  QStringLiteral("--needed")};
-      } else if (pm == QStringLiteral("zypper")) {
-        pmArgs = {QStringLiteral("--non-interactive"), QStringLiteral("install")};
-      }
-      pmArgs += plan.systemPackages;
-
-      QString program = pm;
-      QStringList args = pmArgs;
       QProcessEnvironment env = baseEnv;
-      env.insert(QStringLiteral("DEBIAN_FRONTEND"), QStringLiteral("noninteractive"));
-      bool elevated = false;
-#ifdef Q_OS_UNIX
-      elevated = ::geteuid() == 0;
-#endif
-      if (!elevated) {
-        const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
-        const QString sudo = QStandardPaths::findExecutable(QStringLiteral("sudo"));
-        if (!pkexec.isEmpty()) {
-          program = pkexec;
-          args = QStringList{QStringLiteral("env"),
-                             QStringLiteral("DEBIAN_FRONTEND=noninteractive"), pm}
-              + pmArgs;
-          elevated = true;
-        } else if (!sudo.isEmpty()) {
-          program = sudo;
-          args = QStringList{QStringLiteral("-n"), QStringLiteral("env"),
-                             QStringLiteral("DEBIAN_FRONTEND=noninteractive"), pm}
-              + pmArgs;
-          elevated = true;
-        }
-      }
-      if (!elevated) {
-        allOk = false;
-        log.append(QStringLiteral("Administrator elevation is not available "
-                                  "(pkexec/sudo not found). Install manually:\n")
-                   + plan.manualCommands());
-      } else {
-        const ProbeResult probe = runProbe(program, args, env, 0);
-        log.append(probe.output.trimmed());
+      auto runAndLog = [&](const QString &program, const QStringList &args,
+                           const QProcessEnvironment &runEnv) -> bool {
+        log.append(QStringLiteral("> %1 %2").arg(program, args.join(QLatin1Char(' '))));
+        const ProbeResult probe = runProbe(program, args, runEnv, 0);
+        const QString output = probe.output.trimmed();
+        if (!output.isEmpty()) log.append(output);
         if (!probe.ok) {
           allOk = false;
           log.append(QStringLiteral("%1 exited with code %2").arg(program).arg(probe.exitCode));
         }
+        return probe.ok;
+      };
+
+      const QString pmPath = findCommand(pm);
+      if (pm == QStringLiteral("apt-get") || pm == QStringLiteral("dnf")
+          || pm == QStringLiteral("yum") || pm == QStringLiteral("pacman")
+          || pm == QStringLiteral("zypper")) {
+        QStringList pmArgs;
+        if (pm == QStringLiteral("apt-get") || pm == QStringLiteral("dnf")
+            || pm == QStringLiteral("yum")) {
+          pmArgs = {QStringLiteral("install"), QStringLiteral("-y")};
+        } else if (pm == QStringLiteral("pacman")) {
+          pmArgs = {QStringLiteral("-S"), QStringLiteral("--noconfirm"),
+                    QStringLiteral("--needed")};
+        } else {
+          pmArgs = {QStringLiteral("--non-interactive"), QStringLiteral("install")};
+        }
+        pmArgs += plan.systemPackages;
+        env.insert(QStringLiteral("DEBIAN_FRONTEND"), QStringLiteral("noninteractive"));
+        const QString actualPm = pmPath.isEmpty() ? pm : pmPath;
+        QString program = actualPm;
+        QStringList args = pmArgs;
+        bool elevated = isElevated();
+        if (!elevated) {
+          const QString pkexec = findCommand(QStringLiteral("pkexec"));
+          const QString sudo = findCommand(QStringLiteral("sudo"));
+          if (!pkexec.isEmpty()) {
+            program = pkexec;
+            args = QStringList{QStringLiteral("env"),
+                               QStringLiteral("DEBIAN_FRONTEND=noninteractive"), actualPm}
+                + pmArgs;
+            elevated = true;
+          } else if (!sudo.isEmpty()) {
+            program = sudo;
+            args = QStringList{QStringLiteral("-n"), QStringLiteral("env"),
+                               QStringLiteral("DEBIAN_FRONTEND=noninteractive"), actualPm}
+                + pmArgs;
+            elevated = true;
+          }
+        }
+        if (!elevated) {
+          allOk = false;
+          log.append(QStringLiteral("Administrator elevation is not available "
+                                    "(pkexec/sudo not found). Install manually:\n")
+                     + plan.manualCommands());
+        } else {
+          runAndLog(program, args, env);
+        }
+      } else if (pm == QStringLiteral("brew")) {
+        QStringList formulae;
+        QStringList casks;
+        splitBrewPackages(plan.systemPackages, &formulae, &casks);
+        if (pmPath.isEmpty()) {
+          allOk = false;
+          log.append(QStringLiteral("Homebrew (brew) was not found. Install manually:\n")
+                     + plan.manualCommands());
+        } else {
+          // Homebrew must never be run as root/sudo.
+          if (!formulae.isEmpty())
+            runAndLog(pmPath, QStringList{QStringLiteral("install")} + formulae, env);
+          if (!casks.isEmpty())
+            runAndLog(pmPath, QStringList{QStringLiteral("install"),
+                                          QStringLiteral("--cask")} + casks, env);
+        }
+      } else if (pm == QStringLiteral("winget")) {
+        if (pmPath.isEmpty()) {
+          allOk = false;
+          log.append(QStringLiteral("winget was not found. Install manually:\n")
+                     + plan.manualCommands());
+        } else {
+          for (const QString &pkg : plan.systemPackages) {
+            const QStringList args{QStringLiteral("install"), QStringLiteral("--id"), pkg,
+                                   QStringLiteral("-e"), QStringLiteral("--silent"),
+                                   QStringLiteral("--accept-package-agreements"),
+                                   QStringLiteral("--accept-source-agreements")};
+            runAndLog(pmPath, args, env);
+          }
+        }
+      } else if (pm == QStringLiteral("choco")) {
+        QStringList args{QStringLiteral("install"), QStringLiteral("-y")};
+        args += plan.systemPackages;
+        if (pmPath.isEmpty()) {
+          allOk = false;
+          log.append(QStringLiteral("Chocolatey (choco) was not found. Install manually:\n")
+                     + plan.manualCommands());
+        } else if (isElevated()) {
+          runAndLog(pmPath, args, env);
+        } else {
+          const QString powershell = findCommand(QStringLiteral("powershell"));
+          if (powershell.isEmpty()) {
+            allOk = false;
+            log.append(QStringLiteral("Administrator elevation is required for choco, but "
+                                      "PowerShell was not found. Install manually:\n")
+                       + plan.manualCommands());
+          } else {
+            QStringList quoted;
+            for (const QString &arg : args) quoted << powershellQuote(arg);
+            const QString script =
+                QStringLiteral("$p = Start-Process -FilePath %1 -ArgumentList @(%2) -Verb RunAs "
+                               "-Wait -PassThru; exit $p.ExitCode")
+                    .arg(powershellQuote(pmPath), quoted.join(QLatin1Char(',')));
+            runAndLog(powershell,
+                      {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                       QStringLiteral("-Command"), script},
+                      env);
+          }
+        }
+      } else if (pm == QStringLiteral("scoop")) {
+        QStringList args{QStringLiteral("install")};
+        args += plan.systemPackages;
+        if (pmPath.isEmpty()) {
+          allOk = false;
+          log.append(QStringLiteral("scoop was not found. Install manually:\n")
+                     + plan.manualCommands());
+        } else {
+          runAndLog(pmPath, args, env);
+        }
+      } else {
+        allOk = false;
+        log.append(QStringLiteral("Unsupported package manager %1. Install manually:\n").arg(pm)
+                   + plan.manualCommands());
       }
     }
+  }
+  if (!plan.unmanagedSystem.isEmpty()) {
+    allOk = false;
+    log.append(QStringLiteral("These tools have no automatic installer and must be installed "
+                              "manually: ")
+               + plan.unmanagedSystem.join(QStringLiteral(", ")));
   }
 
   // 2. Node packages into the managed prefix.
   if (!plan.nodePackages.isEmpty()) {
     reportStep(QStringLiteral("Installing Node packages: %1").arg(plan.nodePackages.join(
         QStringLiteral(", "))));
-    const QString npm = QStandardPaths::findExecutable(QStringLiteral("npm"));
+    const QString npm = findCommand(QStringLiteral("npm"));
     if (npm.isEmpty()) {
       allOk = false;
       log.append(QStringLiteral("npm was not found. Install Node.js/npm, then run:\n")
