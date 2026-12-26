@@ -48,6 +48,7 @@ public:
 
   QString serverStatus(const QString &server) const { return status_.value(server); }
   QString serverError(const QString &server) const { return errors_.value(server); }
+  int serverToolCount(const QString &server) const { return rawToolsByServer_.value(server).size(); }
   QStringList serverNames() const { return clients_.keys(); }
   McpClient *client(const QString &server) const { return clients_.value(server); }
 
@@ -55,6 +56,10 @@ public:
   // for an HTTP server entry. Tokens are stored under the issuer and the
   // client reconnects automatically when the flow succeeds.
   void authenticateServer(const QString &server);
+  // Starts an isolated client for the supplied server entry, waits for its
+  // tools/list response, then stops it. Never calls tools or spends credits.
+  void testConnection(const QJsonObject &serverConfig, const QString &serverName,
+                      std::function<void(bool ok, const QString &message, int toolCount)> callback);
   bool isAuthenticating(const QString &server) const { return authFlows_.contains(server); }
   // Test hooks: override the browser launch and client-metadata endpoint.
   void setBrowserOpener(std::function<void(const QUrl &)> opener)

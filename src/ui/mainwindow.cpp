@@ -2084,12 +2084,18 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   mcp_ = new McpManager(settings_.mcpServers, this);
   agent_->setMcpManager(mcp_);
   connect(mcp_, &McpManager::serverFailed, this, [this](const QString &server, const QString &message) {
+    if (settingsDialog_) settingsDialog_->setMcpAuthState(server, QStringLiteral("failed"), message);
     toast(QStringLiteral("MCP %1: %2").arg(server, message), true);
   });
   connect(mcp_, &McpManager::serverStatusChanged, this,
           [this](const QString &server, const QString &status, const QString &detail) {
             if (settingsDialog_) settingsDialog_->setMcpAuthState(server, status, detail);
           });
+  connect(mcp_, &McpManager::toolsChanged, this, [this] {
+    if (!settingsDialog_ || !mcp_) return;
+    for (const QString &server : mcp_->serverNames())
+      settingsDialog_->setMcpToolCount(server, mcp_->serverToolCount(server));
+  });
   connect(mcp_, &McpManager::authFinished, this,
           [this](const QString &server, bool ok, const QString &error) {
             if (ok) {
@@ -9304,9 +9310,37 @@ void MainWindow::showSettingsTab(const QString &tab)
             if (overlay) overlay->setMcpAuthState(server, QStringLiteral("authorizing"));
             mcp_->authenticateServer(server);
           });
+  connect(overlay, &SettingsDialog::mcpServerAddRequested, this,
+          [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server,
+                                                             const QJsonObject &config) {
+            if (!mcp_) return;
+            QJsonObject servers = settings_.mcpServers;
+            servers.insert(server, config);
+            settings_.mcpServers = servers;
+            saveSettings();
+            mcp_->setServers(servers);
+            const bool oauth = config.value(QStringLiteral("authType")).toString().trimmed().toLower()
+                == QStringLiteral("oauth");
+            if (overlay)
+              overlay->setMcpAuthState(server,
+                                       oauth ? QStringLiteral("authorizing")
+                                             : QStringLiteral("connecting"));
+            if (oauth) mcp_->authenticateServer(server);
+          });
+  connect(overlay, &SettingsDialog::mcpConnectionTestRequested, this,
+          [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server,
+                                                             const QJsonObject &config) {
+            if (!mcp_) return;
+            mcp_->testConnection(config, server,
+                                 [overlay, server](bool ok, const QString &message, int) {
+                                   if (overlay) overlay->setMcpTestResult(server, ok, message);
+                                 });
+          });
   if (mcp_) {
-    for (const QString &server : mcp_->serverNames())
+    for (const QString &server : mcp_->serverNames()) {
       overlay->setMcpAuthState(server, mcp_->serverStatus(server), mcp_->serverError(server));
+      overlay->setMcpToolCount(server, mcp_->serverToolCount(server));
+    }
   }
   overlay->setGeometry(centralWidget()->rect());
   overlay->setTab(tab);
@@ -9435,9 +9469,37 @@ void MainWindow::showSettings()
             if (overlay) overlay->setMcpAuthState(server, QStringLiteral("authorizing"));
             mcp_->authenticateServer(server);
           });
+  connect(overlay, &SettingsDialog::mcpServerAddRequested, this,
+          [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server,
+                                                             const QJsonObject &config) {
+            if (!mcp_) return;
+            QJsonObject servers = settings_.mcpServers;
+            servers.insert(server, config);
+            settings_.mcpServers = servers;
+            saveSettings();
+            mcp_->setServers(servers);
+            const bool oauth = config.value(QStringLiteral("authType")).toString().trimmed().toLower()
+                == QStringLiteral("oauth");
+            if (overlay)
+              overlay->setMcpAuthState(server,
+                                       oauth ? QStringLiteral("authorizing")
+                                             : QStringLiteral("connecting"));
+            if (oauth) mcp_->authenticateServer(server);
+          });
+  connect(overlay, &SettingsDialog::mcpConnectionTestRequested, this,
+          [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server,
+                                                             const QJsonObject &config) {
+            if (!mcp_) return;
+            mcp_->testConnection(config, server,
+                                 [overlay, server](bool ok, const QString &message, int) {
+                                   if (overlay) overlay->setMcpTestResult(server, ok, message);
+                                 });
+          });
   if (mcp_) {
-    for (const QString &server : mcp_->serverNames())
+    for (const QString &server : mcp_->serverNames()) {
       overlay->setMcpAuthState(server, mcp_->serverStatus(server), mcp_->serverError(server));
+      overlay->setMcpToolCount(server, mcp_->serverToolCount(server));
+    }
   }
   overlay->setGeometry(centralWidget()->rect());
   connect(overlay, &SettingsDialog::cancelled, this,
