@@ -110,17 +110,28 @@ SidebarModelResult buildSidebarModel(const SidebarModelInput &input)
   const QString query = input.searchQuery.trimmed().toLower();
 
   // ---- Actionable sections above Pinned (hidden when empty; no duplicates)
+  // An explicitly expanded project shows its own actionable/running chats
+  // under the project row, so they leave the inbox sections while expanded.
+  // Pinned chats and collapsed projects stay in the sections.
+  const auto projectExpandedFor = [&](const TaskSummary &task) {
+    return input.expandedProjects.contains(sidebarGroupKeyFor(task));
+  };
   QVector<TaskSummary> needsYou;
   QVector<TaskSummary> running;
   QSet<QString> sectionIds;
   for (const TaskSummary &task : input.tasks) {
     if (!matchesQuery(task, query)) continue;
+    const bool staysInSection = task.pinned || !projectExpandedFor(task);
     if (isNeedsYouTask(task)) {
-      needsYou.append(task);
-      sectionIds.insert(task.id);
+      if (staysInSection) {
+        needsYou.append(task);
+        sectionIds.insert(task.id);
+      }
     } else if (task.running) {
-      running.append(task);
-      sectionIds.insert(task.id);
+      if (staysInSection) {
+        running.append(task);
+        sectionIds.insert(task.id);
+      }
     }
   }
   sortByUpdatedDesc(needsYou);
@@ -170,7 +181,7 @@ SidebarModelResult buildSidebarModel(const SidebarModelInput &input)
   QStringList groupOrder;
   for (const TaskSummary &task : input.tasks) {
     if (task.pinned || sectionIds.contains(task.id)) continue;
-    if (isNeedsYouTask(task) || task.running) continue;
+    if ((isNeedsYouTask(task) || task.running) && !projectExpandedFor(task)) continue;
     if (!matchesQuery(task, query)) continue;
     const QString key = sidebarGroupKeyFor(task);
     if (!groups.contains(key)) {

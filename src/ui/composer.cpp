@@ -13,6 +13,7 @@
 
 #include <QBuffer>
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -3667,7 +3668,9 @@ void ModelPicker::open(QWidget *anchor)
   if (onPickerOpened) onPickerOpened();
   auto *card = new PopoverCard(window() ? window() : this);
   card_ = card;
-  if (QWidget *top = window()) top->installEventFilter(this);
+  // Application-level so clicks on any child widget (chat, sidebar, composer)
+  // outside the card dismiss the picker, not only presses on the top window.
+  if (auto *app = QCoreApplication::instance()) app->installEventFilter(this);
 
   constexpr int footerHeight = 44;
   card->setFixedWidth(416);
@@ -4221,7 +4224,7 @@ void ModelPicker::close()
     pickerSearch_->removeEventFilter(this);
     pickerSearch_ = nullptr;
   }
-  if (QWidget *top = window()) top->removeEventFilter(this);
+  if (auto *app = QCoreApplication::instance()) app->removeEventFilter(this);
   if (onClosed) onClosed();
 }
 
@@ -4229,6 +4232,10 @@ bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
 {
   if (event->type() == QEvent::KeyPress && watched == pickerSearch_) {
     auto *key = static_cast<QKeyEvent *>(event);
+    if (open_ && key->key() == Qt::Key_Escape) {
+      close();
+      return true;
+    }
     const bool mod = key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
     if (shortcutsEnabled_ && mod && key->key() >= Qt::Key_1 && key->key() <= Qt::Key_9) {
       const int index = key->key() - Qt::Key_1;
@@ -4257,9 +4264,8 @@ bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
       }
     }
   }
-  if (open_ && watched == window()) {
+  if (open_) {
     if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
-      if (pendingEffortPick_) return true;
       close();
       return true;
     }
@@ -4269,10 +4275,7 @@ bool ModelPicker::eventFilter(QObject *watched, QEvent *event)
       const QPoint global = mouse->globalPosition().toPoint();
       const QRect pop = card_ ? QRect(card_->mapToGlobal(QPoint(0, 0)), card_->size()) : QRect();
       const bool onAnchor = anchor_ && QRect(anchor_->mapToGlobal(QPoint(0, 0)), anchor_->size()).contains(global);
-      if (!pop.contains(global) && !onAnchor) {
-        if (pendingEffortPick_) return true;
-        close();
-      }
+      if (!pop.contains(global) && !onAnchor) close();
     }
   }
   return QWidget::eventFilter(watched, event);

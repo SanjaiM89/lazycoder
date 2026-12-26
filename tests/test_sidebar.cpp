@@ -621,10 +621,10 @@ private slots:
     QWidget *runHost = sidebar.findChild<QWidget *>(QStringLiteral("runningHost"));
     QWidget *pinnedHost = sidebar.findChild<QWidget *>(QStringLiteral("pinnedHost"));
     QVERIFY(needsHead && needsHost && runHead && runHost && pinnedHost);
-    QVERIFY(needsHead->isVisibleTo(&sidebar));
-    QCOMPARE(needsHost->layout()->count(), 3);
-    QVERIFY(runHead->isVisibleTo(&sidebar));
-    QCOMPARE(runHost->layout()->count(), 1);
+    // The current project opens expanded, so its actionable/running chats
+    // render under the project row instead of duplicate inbox sections.
+    QVERIFY(!needsHead->isVisibleTo(&sidebar));
+    QVERIFY(!runHead->isVisibleTo(&sidebar));
     QCOMPARE(pinnedHost->layout()->count(), 8); // all pinned chats reachable
 
     // Each session id is rendered exactly once across sections/pinned/projects.
@@ -877,11 +877,13 @@ private slots:
       t.updatedAt = updated;
       return t;
     };
+    // Actionable chats in a collapsed project keep the Needs you / Running
+    // sections populated; the open project's chats nest under its folder.
     TaskSummary running = make(QStringLiteral("run"), QStringLiteral("Long running"),
-                               QStringLiteral("/tmp/zcode-bproject"), now - 60000);
+                               QStringLiteral("/tmp/zcode-other"), now - 60000);
     running.running = true;
     TaskSummary approval = make(QStringLiteral("appr"), QStringLiteral("Needs a decision"),
-                                QStringLiteral("/tmp/zcode-bproject"), now - 120000);
+                                QStringLiteral("/tmp/zcode-other"), now - 120000);
     approval.needsApproval = true;
     TaskSummary pinnedTask = make(QStringLiteral("pin"), QStringLiteral("Keep on top"),
                                   QStringLiteral("/tmp/zcode-readme"), now - 300000);
@@ -1028,6 +1030,12 @@ private slots:
     sidebar.setTasks({run, approval, answer, failed, unread, make(QStringLiteral("idle"))});
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    // The expanded project caps at 5 rows; reveal the hidden sixth chat.
+    if (QPushButton *showMore = sidebar.findChild<QPushButton *>(QStringLiteral("showMoreChats"))) {
+      showMore->click();
+      QCoreApplication::processEvents();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
 
     // ZCode leading slot: spinner while loading, then status dots, empty when idle.
     QCOMPARE(rowWidgetForId(sidebar, QStringLiteral("run"))->property("leading").toString(),
