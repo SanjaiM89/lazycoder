@@ -55,11 +55,10 @@ namespace lazycoder {
 
 bool hostCliEngine(const QString &engine, bool acpHost, const QString &opencodeApiKey)
 {
+  Q_UNUSED(opencodeApiKey);
   if (!acpHost) return false;
-  if (engine == QStringLiteral("antigravity")) return true;
   // OpenCode uses ACP with or without an API key when ACP hosting is enabled.
-  if (engine == QStringLiteral("opencode")) return acpHost;
-  return false;
+  return engine == QStringLiteral("antigravity") || engine == QStringLiteral("opencode");
 }
 
 bool engineHasGoalTools(const QString &engine, bool acpHost, const QString &opencodeApiKey)
@@ -166,7 +165,6 @@ struct AgentLoop::Turn {
   ExternalAgent *external = nullptr;
   AcpAgent *acp = nullptr;
   bool acpFallbackDone = false;
-  bool localFallback = false;
   bool btwContextSent = false; // parent snapshot delivered to an external engine
   // File content before an external write tool ran, by tool id.
   QHash<QString, QPair<QString, QString>> externalFiles;
@@ -1992,6 +1990,7 @@ void AgentLoop::startAcpCompaction(Session *session, bool automatic,
 
   AcpAgent::Config config;
   config.label = ExternalAgent::label(kind);
+  config.openCode = true;
   config.executable = executable;
   config.model = settings_->opencodeModel;
   if (config.model == QStringLiteral("muse-ember-1.1-free"))
@@ -2125,7 +2124,6 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
   // engine wins. Endpoint models run through LazyCode: the built-in
   // ChatClient path is retired for product turns.
   QString engine = settings_->agentEngine;
-  if (turn->localFallback) engine = QStringLiteral("local");
   const QString engineModel = engine == QStringLiteral("opencode") ? settings_->opencodeModel
       : engine == QStringLiteral("antigravity")                     ? settings_->antigravityModel
       : engine == QStringLiteral("claude")                          ? settings_->claudeModel
@@ -2692,17 +2690,6 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
                                                                     : settings_->antigravityPath;
   const QString executable = ExternalAgent::resolveExecutable(kind, explicitPath);
   if (executable.isEmpty()) {
-    if (engine == QStringLiteral("opencode") && !turn->localFallback) {
-      // OpenCode is missing: keep working with the native C++ loop.
-      turn->localFallback = true;
-      turn->model.model = settings_->model;
-      turn->model.baseUrl = settings_->baseUrl;
-      turn->round = qMax(0, turn->round - 1);
-      emit systemNote(turn->sessionId,
-                      QStringLiteral("OpenCode was not found — falling back to the native local engine."));
-      runModel(turn);
-      return;
-    }
     failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines. "
                                  "OpenCode install: curl -fsSL https://opencode.ai/install | bash")
                       .arg(ExternalAgent::label(kind)), false);
@@ -2999,23 +2986,9 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   connect(agent, &AcpAgent::unavailable, this, [this, turn, engine](const QString &message) {
     if (turn->finalized) return;
     const bool pristine = turn->message.content.isEmpty() && turn->message.toolCalls.isEmpty();
-    if (engine == QStringLiteral("opencode") && !turn->localFallback && pristine) {
-      // OpenCode missing/unavailable: keep working with the native C++ loop.
-      turn->localFallback = true;
-      turn->model.model = settings_->model;
-      turn->model.baseUrl = settings_->baseUrl;
-      if (turn->acp) {
-        turn->acp->disconnect(this);
-        turn->acp->deleteLater();
-        turn->acp = nullptr;
-      }
-      turn->round = qMax(0, turn->round - 1);
-      emit systemNote(turn->sessionId,
-                      QStringLiteral("OpenCode ACP unavailable — falling back to the native local engine."));
-      runModel(turn);
-      return;
-    }
-    if (pristine && !turn->acpFallbackDone) {
+    // OpenCode failures surface as-is: free opencode/* models have no keyed
+    // HTTP endpoint to fall back to. Antigravity still tries its print CLI.
+    if (engine != QStringLiteral("opencode") && pristine && !turn->acpFallbackDone) {
       turn->acpFallbackDone = true;
       turn->btwContextSent = false;
       if (turn->acp) {
@@ -3031,20 +3004,17 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
   });
   connect(agent, &AcpAgent::failed, this, [this, turn, engine](const QString &message, bool aborted) {
     if (turn->finalized) return;
-    if (engine == QStringLiteral("opencode") && !aborted && !turn->localFallback
+    if (engine != QStringLiteral("opencode") && !aborted && !turn->acpFallbackDone
         && turn->message.content.isEmpty() && turn->message.toolCalls.isEmpty()) {
-      turn->localFallback = true;
-      turn->model.model = settings_->model;
-      turn->model.baseUrl = settings_->baseUrl;
+      turn->acpFallbackDone = true;
+      turn->btwContextSent = false;
       if (turn->acp) {
         turn->acp->disconnect(this);
         turn->acp->deleteLater();
         turn->acp = nullptr;
       }
       turn->round = qMax(0, turn->round - 1);
-      emit systemNote(turn->sessionId,
-                      QStringLiteral("OpenCode failed (%1) — falling back to the native local engine.").arg(message));
-      runModel(turn);
+      if (Session *current = store_->find(turn->sessionId)) runExternalEngine(turn, *current, engine);
       return;
     }
     failTurn(turn, message, aborted);
@@ -3057,6 +3027,7 @@ void AgentLoop::runAcpEngine(const std::shared_ptr<Turn> &turn, const Session &s
 
   AcpAgent::Config config;
   config.label = ExternalAgent::label(kind);
+  config.openCode = kind == ExternalAgent::OpenCode;
   config.executable = executable;
   config.model = engine == QStringLiteral("opencode") ? settings_->opencodeModel : settings_->antigravityModel;
   // Legacy bare house ids (stored before the provider prefix was added)
@@ -3098,9 +3069,8 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
 {
   turn->round += 1;
   // ACP host mode (main.js runAcpRound): opencode/agy as hosted agents whose
-  // file/terminal/permission work comes back to this app. OpenCode is
-  // hosted only with a stored API key (hostCliEngine); without one the CLI
-  // keeps its own loop below so its free usage still applies.
+  // file/terminal/permission work comes back to this app. OpenCode runs this
+  // way with or without an API key; free models use the child CLI's own auth.
   if (hostCliEngine(engine, settings_->acpHost, settings_->opencodeApiKey) && !turn->acpFallbackDone) {
     runAcpEngine(turn, session, engine);
     return;
@@ -3115,16 +3085,6 @@ void AgentLoop::runExternalEngine(const std::shared_ptr<Turn> &turn, const Sessi
                                              : settings_->antigravityPath;
   const QString executable = ExternalAgent::resolveExecutable(kind, explicitPath);
   if (executable.isEmpty()) {
-    if (engine == QStringLiteral("opencode") && !turn->localFallback) {
-      turn->localFallback = true;
-      turn->model.model = settings_->model;
-      turn->model.baseUrl = settings_->baseUrl;
-      turn->round = qMax(0, turn->round - 1);
-      emit systemNote(turn->sessionId,
-                      QStringLiteral("OpenCode was not found — falling back to the native local engine."));
-      runModel(turn);
-      return;
-    }
     failTurn(turn, QStringLiteral("%1 CLI not found. Install it or set its path in Settings → Engines. "
                                  "OpenCode install: curl -fsSL https://opencode.ai/install | bash")
                       .arg(ExternalAgent::label(kind)), false);

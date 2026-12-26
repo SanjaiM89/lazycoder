@@ -147,7 +147,7 @@ QStringList Sandbox::engineWritableRoots(const QString &engine)
     return {home + QStringLiteral("/.claude"), home + QStringLiteral("/.cache")};
   }
   return {home + QStringLiteral("/.local/share/opencode"), home + QStringLiteral("/.cache/opencode"),
-          home + QStringLiteral("/.config/opencode")};
+          home + QStringLiteral("/.config/opencode"), home + QStringLiteral("/.local/state/opencode")};
 }
 
 } // namespace lazycoder
