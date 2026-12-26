@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "figma",
+    "name": "Figma",
+    "vendor": "Figma",
+    "category": "Design",
+    "description": "Generate diagrams and better code from your Figma context. Claude-hosted OAuth connector template.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "FIG",
+    "keywords": [
+      "design",
+      "figma",
+      "ui",
+      "prototype"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted Figma connector or client ID.",
+      "Paste your own Figma MCP endpoint or configure your own OAuth client via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

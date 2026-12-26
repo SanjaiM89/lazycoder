@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "asana",
+    "name": "Asana",
+    "vendor": "Asana",
+    "category": "Productivity",
+    "description": "Connect to Asana to coordinate tasks, projects and goals. Claude-hosted OAuth connector template.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "ASA",
+    "keywords": [
+      "tasks",
+      "projects",
+      "asana",
+      "planning"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted Asana connector or client ID.",
+      "Paste your own Asana MCP endpoint or configure your own OAuth client via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

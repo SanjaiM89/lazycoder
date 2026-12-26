@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "unreal",
+    "name": "Unreal Editor (Unreal MCP)",
+    "vendor": "Epic Games",
+    "category": "3D & game editors",
+    "description": "Epic's experimental built-in Unreal MCP plugin in Unreal Editor 5.8+ over localhost HTTP.",
+    "type": "remote",
+    "url": "http://127.0.0.1:8000/mcp",
+    "auth": "none",
+    "availability": "documented",
+    "editor": "unreal",
+    "icon": "UNR",
+    "keywords": [
+      "unreal",
+      "ue5",
+      "blueprints",
+      "game",
+      "editor"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "unreal",
+      "editor-open"
+    ],
+    "setup": [
+      "Install Unreal Engine 5.8 or newer and open your project.",
+      "Enable the Unreal MCP plugin and All Toolsets, then turn on Auto Start Server.",
+      "The default local endpoint is http://127.0.0.1:8000/mcp (no auth; localhost allow-list).",
+      "Run Add and keep the editor open. Only one MCP call is handled at a time."
+    ],
+    "links": [
+      {
+        "label": "Unreal MCP documentation",
+        "url": "https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor"
+      }
+    ],
+    "alternatives": [
+      {
+        "name": "ChiR24/Unreal_mcp (community)",
+        "url": "https://github.com/ChiR24/Unreal_mcp",
+        "notes": "Community Unreal MCP server; not Epic's built-in plugin."
+      }
+    ],
+    "safety": "The Unreal MCP plugin is experimental and can spawn/edit actors, build Blueprints and run automation; changes can break a project. Keep backups and approve each call.",
+    "testConnection": "With the Unreal MCP plugin and Auto Start Server enabled, run Test connection against http://127.0.0.1:8000/mcp and list tools.",
+    "sourceDocs": "https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor",
+    "verified": true
+  }
+}

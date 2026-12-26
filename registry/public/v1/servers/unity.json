@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "unity",
+    "name": "Unity (Unity CLI MCP)",
+    "vendor": "Unity",
+    "category": "3D & game editors",
+    "description": "Official unity mcp server from Unity CLI (replaces the deprecated in-editor AI Assistant MCP server).",
+    "type": "stdio",
+    "command": "unity",
+    "args": [
+      "mcp"
+    ],
+    "auth": "none",
+    "availability": "documented",
+    "editor": "unity",
+    "icon": "UNI",
+    "keywords": [
+      "unity",
+      "game",
+      "editor",
+      "csharp",
+      "scene"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "unity-cli",
+      "unity",
+      "editor-open"
+    ],
+    "setup": [
+      "Install Unity 6.0 LTS or newer (Unity CLI MCP uses the Unity Pipeline package).",
+      "Install the Unity CLI, run `unity pipeline install`, then connect with `unity mcp`.",
+      "Open your Unity project and keep the Editor running.",
+      "Run Add; Test connection starts `unity mcp`, lists tools, and confirms the editor is reachable."
+    ],
+    "links": [
+      {
+        "label": "Unity CLI as the replacement for the in-Editor MCP server",
+        "url": "https://docs.unity.com/en-us/unity-cli/replace-mcp-server-unity-cli"
+      }
+    ],
+    "alternatives": [
+      {
+        "name": "CoplayDev/unity-mcp (community)",
+        "url": "https://github.com/CoplayDev/unity-mcp",
+        "notes": "Community Unity MCP bridge for Unity 2021.3+; not the official Unity CLI server."
+      }
+    ],
+    "safety": "Unity tools can run editor commands, compile code and modify project assets. Every tool call requires approval; do not connect to shared production projects casually.",
+    "testConnection": "With Unity open, run Test connection: it launches `unity mcp`, initializes, lists tools, and reports the tool count.",
+    "sourceDocs": "https://docs.unity.com/en-us/unity-cli/replace-mcp-server-unity-cli",
+    "verified": true
+  }
+}

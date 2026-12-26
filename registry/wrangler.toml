@@ -1,0 +1,15 @@
+name = "lazycoder-mcp-registry"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# Custom domain for the registry. Requires mcp.lazyconverter.space to be in the
+# same Cloudflare account. Deploy only after explicit approval and DNS review.
+routes = [
+  { pattern = "mcp.lazyconverter.space", custom_domain = true }
+]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "memory-ref",
+    "name": "Memory (knowledge graph)",
+    "vendor": "Model Context Protocol",
+    "category": "Data & analytics",
+    "description": "Persistent knowledge-graph memory across sessions. Official reference server.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-memory"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "MEM",
+    "keywords": [
+      "memory",
+      "knowledge graph",
+      "remember"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "setup": [
+      "Run Add. The server stores its graph in a local memory.json file."
+    ],
+    "sourceDocs": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+    "verified": true
+  }
+}

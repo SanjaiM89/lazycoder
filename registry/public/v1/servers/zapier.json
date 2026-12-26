@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "zapier",
+    "name": "Zapier",
+    "vendor": "Zapier",
+    "category": "Productivity",
+    "description": "Automate workflows across 10k+ apps: run actions and build zaps from chat.",
+    "type": "remote",
+    "url": "https://mcp.zapier.com/api/v1/connect",
+    "auth": "oauth",
+    "availability": "ready",
+    "icon": "ZAP",
+    "keywords": [
+      "automation",
+      "zapier",
+      "workflows",
+      "apps"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Run Add; LazyCode opens your browser to sign in with Zapier.",
+      "If your organization manages MCP clients, an admin may need to approve the Zapier connector."
+    ],
+    "safety": "Zapier actions can modify connected apps and trigger workflows; tool calls require approval and may affect third-party data.",
+    "sourceDocs": "https://docs.zapier.com/mcp/overview/how-connections-work",
+    "verified": true
+  }
+}

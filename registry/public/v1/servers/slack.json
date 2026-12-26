@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "slack",
+    "name": "Slack",
+    "vendor": "Slack",
+    "category": "Communication",
+    "description": "Send messages, create canvases and fetch Slack data. Claude-hosted OAuth connector template.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "SLK",
+    "keywords": [
+      "chat",
+      "messages",
+      "slack",
+      "workspace"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted Slack connector or client ID.",
+      "Use your own Slack MCP endpoint or configure your own OAuth client via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

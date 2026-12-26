@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "higgsfield",
+    "name": "Higgsfield",
+    "vendor": "Higgsfield",
+    "category": "AI & media",
+    "description": "Generate images and videos with Higgsfield models from your agent. Hosted remote MCP server with OAuth.",
+    "type": "remote",
+    "url": "https://mcp.higgsfield.ai/mcp",
+    "auth": "oauth",
+    "availability": "ready",
+    "editor": "higgsfield",
+    "icon": "HF",
+    "keywords": [
+      "image",
+      "video",
+      "generation",
+      "higgsfield",
+      "media"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "Have an active Higgsfield subscription and sign in to a Higgsfield account in your browser.",
+      "Run Add; LazyCode opens the Higgsfield OAuth sign-in.",
+      "Confirm the server lists tools, then verify the connection by checking your credit balance or recent generations (no automatic paid generation is started)."
+    ],
+    "links": [
+      {
+        "label": "Higgsfield help: connect to an AI agent",
+        "url": "https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent"
+      }
+    ],
+    "safety": "Higgsfield generations consume credits and may take time. LazyCode always asks before a tool call that spends credits; no test generation is run automatically.",
+    "testConnection": "Sign in, list tools, then ask for the credit balance or recent generations without triggering a new generation.",
+    "sourceDocs": "https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent",
+    "verified": true
+  }
+}

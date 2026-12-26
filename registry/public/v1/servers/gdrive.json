@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "gdrive",
+    "name": "Google Drive",
+    "vendor": "Google",
+    "category": "Productivity",
+    "description": "Search, read and upload files. Claude-hosted OAuth connector template; LazyCode cannot reuse Claude's OAuth client.",
+    "type": "template",
+    "auth": "hosted-template",
+    "availability": "needs-setup",
+    "icon": "DRV",
+    "keywords": [
+      "drive",
+      "files",
+      "google",
+      "documents"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": [
+      "LazyCode cannot reuse Claude's hosted Google Drive connector or client ID.",
+      "Use your own Google Workspace MCP server endpoint or a pre-registered OAuth client; add it manually via Add server."
+    ],
+    "sourceDocs": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "verified": false
+  }
+}

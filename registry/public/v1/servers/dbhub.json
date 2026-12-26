@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "id": "dbhub",
+    "name": "DBHub",
+    "vendor": "Bytebase",
+    "category": "Data & analytics",
+    "description": "One MCP server for Postgres, MySQL and SQLite databases.",
+    "type": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@bytebase/dbhub",
+      "--dsn",
+      "{DSN}"
+    ],
+    "auth": "none",
+    "availability": "ready",
+    "icon": "DB",
+    "keywords": [
+      "database",
+      "postgres",
+      "mysql",
+      "sqlite",
+      "sql"
+    ],
+    "platforms": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "prerequisites": [
+      "node"
+    ],
+    "fields": [
+      {
+        "key": "DSN",
+        "label": "Connection string",
+        "placeholder": "postgresql://user:pass@host:5432/db",
+        "required": true,
+        "into": "args",
+        "secret": true
+      }
+    ],
+    "setup": [
+      "Run Add and enter the database connection string.",
+      "Prefer a read-only database role when exploring data."
+    ],
+    "sourceDocs": "https://github.com/bytebase/dbhub",
+    "verified": true
+  }
+}
