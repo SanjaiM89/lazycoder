@@ -205,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
                     "session": self.headers.get("Mcp-Session-Id", ""),
                     "initializeSeen": STATE["modern_initialize"],
                     "missingMeta": STATE["modern_missing_meta"],
+                    "authorization": self.headers.get("Authorization", ""),
+                    "xExtra": self.headers.get("X-Extra", ""),
                 }
                 self.send_json(200, self.result(req_id, {
                     "content": [{"type": "text", "text": json.dumps(info, separators=(",", ":"))}],

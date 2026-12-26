@@ -219,11 +219,13 @@ McpToolCapabilities classifyMcpTool(const McpTool &tool)
   return caps;
 }
 
-QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &servers)
+QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &servers,
+                                                        const QString &secretsFile)
 {
   QVector<McpServerConfig> configs;
   for (auto it = servers.constBegin(); it != servers.constEnd(); ++it) {
     const QJsonObject entry = it.value().toObject();
+    if (!it.value().isObject()) continue;
     if (entry.value(QStringLiteral("disabled")).toBool()) continue;
     if (entry.value(QStringLiteral("enabled")).isBool()
         && !entry.value(QStringLiteral("enabled")).toBool())
@@ -241,9 +243,96 @@ QVector<McpServerConfig> McpServerConfig::fromSettings(const QJsonObject &server
     if (config.transport.isEmpty())
       config.transport = entry.value(QStringLiteral("type")).toString().trimmed();
     config.cwd = entry.value(QStringLiteral("cwd")).toString().trimmed();
+
+    const QJsonObject auth = entry.value(QStringLiteral("auth")).toObject();
+    config.authType = entry.value(QStringLiteral("authType")).toString().trimmed().toLower();
+    if (config.authType.isEmpty())
+      config.authType = auth.value(QStringLiteral("type")).toString().trimmed().toLower();
+    config.apiKeyHeader = entry.value(QStringLiteral("apiKeyHeader")).toString().trimmed();
+    if (config.apiKeyHeader.isEmpty())
+      config.apiKeyHeader = auth.value(QStringLiteral("header")).toString().trimmed();
+    config.apiKeyPrefix = entry.contains(QStringLiteral("apiKeyPrefix"))
+        ? entry.value(QStringLiteral("apiKeyPrefix")).toString()
+        : auth.value(QStringLiteral("prefix")).toString();
+    for (const QJsonValue &value : entry.value(QStringLiteral("secretHeaders")).toArray()) {
+      if (value.isString()) config.secretHeaders << value.toString();
+    }
+    config.legacyApiKey = entry.value(QStringLiteral("apiKey")).toString();
+    if (config.legacyApiKey.isEmpty())
+      config.legacyApiKey = auth.value(QStringLiteral("key")).toString();
+    config.oauthClientId = entry.value(QStringLiteral("oauthClientId")).toString();
+    if (config.oauthClientId.isEmpty())
+      config.oauthClientId = auth.value(QStringLiteral("clientId")).toString();
+    config.oauthClientSecret = entry.value(QStringLiteral("oauthClientSecret")).toString();
+    if (config.oauthClientSecret.isEmpty())
+      config.oauthClientSecret = auth.value(QStringLiteral("clientSecret")).toString();
+    const QJsonArray scopes = entry.value(QStringLiteral("oauthScopes")).isArray()
+        ? entry.value(QStringLiteral("oauthScopes")).toArray()
+        : auth.value(QStringLiteral("scopes")).toArray();
+    for (const QJsonValue &value : scopes)
+      if (value.isString() && !value.toString().isEmpty()) config.oauthScopes << value.toString();
+    config.oauthVendor = auth.value(QStringLiteral("vendor")).toString();
+    if (config.oauthVendor.isEmpty())
+      config.oauthVendor = entry.value(QStringLiteral("oauthVendor")).toString();
+    config.oauthRegistrationUrl = auth.value(QStringLiteral("registrationUrl")).toString();
+    if (config.oauthRegistrationUrl.isEmpty())
+      config.oauthRegistrationUrl = entry.value(QStringLiteral("oauthRegistrationUrl")).toString();
+    if (config.oauthRegistrationUrl.isEmpty())
+      config.oauthRegistrationUrl = entry.value(QStringLiteral("setupUrl")).toString();
+    config.oauthClientApprovalRequired =
+        entry.value(QStringLiteral("clientApprovalRequired")).toBool(false)
+        || entry.value(QStringLiteral("needsSetup")).toBool(false)
+        || auth.value(QStringLiteral("clientApprovalRequired")).toBool(false);
+    config.apiKeyUrl = entry.value(QStringLiteral("apiKeyUrl")).toString();
+    if (config.apiKeyUrl.isEmpty())
+      config.apiKeyUrl = auth.value(QStringLiteral("apiKeyUrl")).toString();
+    config.resolveSecrets(secretsFile);
     if (!config.command.isEmpty() || !config.url.isEmpty()) configs.append(config);
   }
   return configs;
+}
+
+void McpServerConfig::resolveSecrets(const QString &secretsFile)
+{
+  McpOAuthStore store(secretsFile);
+
+  QStringList headerNames = secretHeaders;
+  const QJsonObject storedHeaders = store.secretHeadersForServer(name);
+  for (auto it = storedHeaders.constBegin(); it != storedHeaders.constEnd(); ++it) {
+    if (!headerNames.contains(it.key())) headerNames << it.key();
+  }
+  for (const QString &headerName : headerNames) {
+    const QString value = store.secretHeaderForServer(name, headerName);
+    if (!value.isEmpty()) headers.insert(headerName, value);
+  }
+
+  QString apiKey = store.apiKeyForServer(name);
+  if (apiKey.isEmpty()) apiKey = legacyApiKey;
+  if (!apiKey.isEmpty()
+      && (authType.isEmpty() || authType == QStringLiteral("api-key")
+          || authType == QStringLiteral("bearer"))) {
+    QString header = apiKeyHeader;
+    if (header.isEmpty())
+      header = QStringLiteral("Authorization");
+    QString prefix = apiKeyPrefix;
+    if (prefix.isEmpty() && header.compare(QStringLiteral("Authorization"), Qt::CaseInsensitive) == 0)
+      prefix = QStringLiteral("Bearer ");
+    QString value = apiKey;
+    if (!prefix.isEmpty() && !value.startsWith(prefix, Qt::CaseInsensitive))
+      value.prepend(prefix);
+    headers.insert(header, value);
+  }
+
+  oauthTokens = {};
+  if (authType != QStringLiteral("none") && !url.trimmed().isEmpty()) {
+    McpOAuthTokens tokens = store.tokensForResource(url);
+    if (tokens.valid()) {
+      oauthTokens = tokens;
+      const QString type =
+          tokens.tokenType.isEmpty() ? QStringLiteral("Bearer") : tokens.tokenType;
+      headers.insert(QStringLiteral("Authorization"), type + QLatin1Char(' ') + tokens.accessToken);
+    }
+  }
 }
 
 McpClient::McpClient(McpServerConfig config, QObject *parent)
@@ -385,6 +474,8 @@ void McpClient::start()
 {
   stopping_ = false;
   restartAttempt_ = 0;
+  authNotified_ = false;
+  authChallenge_.clear();
   if (restartTimer_) restartTimer_->stop();
   if (transport_ == Transport::Stdio) {
     if (process_.state() != QProcess::NotRunning) return;
@@ -1003,6 +1094,23 @@ void McpClient::handleHttpReadyRead(QNetworkReply *reply)
   }
 }
 
+void McpClient::handleUnauthorized(const QByteArray &challenge)
+{
+  authChallenge_ = QString::fromUtf8(challenge).trimmed();
+  probingFallback_ = false;
+  legacyInitializeStarted_ = false;
+  lifecycle_ = Lifecycle::Stopped;
+  setReady(false);
+  setStatus(QStringLiteral("needs-auth"),
+            authChallenge_.isEmpty() ? QStringLiteral("Sign in required")
+                                     : QStringLiteral("Sign in required: %1").arg(authChallenge_));
+  failAllPending(QStringLiteral("MCP server requires authentication"));
+  if (!authNotified_) {
+    authNotified_ = true;
+    emit authRequired(config_.name, authChallenge_);
+  }
+}
+
 void McpClient::handleHttpFinished(QNetworkReply *reply)
 {
   auto mapIt = httpReplies_.find(reply);
@@ -1022,8 +1130,14 @@ void McpClient::handleHttpFinished(QNetworkReply *reply)
       reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower().toLatin1();
   const QByteArray session = reply->rawHeader("Mcp-Session-Id");
   if (!session.isEmpty() && !modern_) httpSessionId_ = QString::fromUtf8(session);
+  const QByteArray challenge = reply->rawHeader("WWW-Authenticate");
   reply->deleteLater();
   if (stopping_) return;
+
+  if (status == 401) {
+    handleUnauthorized(challenge);
+    return;
+  }
 
   if (ctx.sseStream || contentType.contains("text/event-stream")
       || body.trimmed().startsWith("data:")) {

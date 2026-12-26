@@ -1,6 +1,7 @@
 #include "ui/settingsdialog.h"
 
 #include "agent/externalagent.h"
+#include "agent/mcpauth.h"
 #include "agent/mcpimport.h"
 #include "agent/memorystore.h"
 #include "agent/skilldraft.h"
@@ -164,6 +165,29 @@ bool validateMcpServerEntry(const QString &name, const QJsonValue &value, QStrin
     for (auto it = headerObject.constBegin(); it != headerObject.constEnd(); ++it)
       if (!it.value().isString()) return fail(QStringLiteral("\"headers\" values must be strings."));
   }
+  if (entry.contains(QStringLiteral("authType"))) {
+    const QJsonValue authType = entry.value(QStringLiteral("authType"));
+    if (!authType.isString()) return fail(QStringLiteral("\"authType\" must be a string."));
+    const QString mode = authType.toString().trimmed().toLower();
+    if (!mode.isEmpty() && mode != QStringLiteral("oauth") && mode != QStringLiteral("api-key")
+        && mode != QStringLiteral("bearer") && mode != QStringLiteral("none"))
+      return fail(QStringLiteral("\"authType\" must be \"oauth\", \"api-key\", \"bearer\" or \"none\"."));
+  }
+  if (entry.contains(QStringLiteral("auth"))
+      && !entry.value(QStringLiteral("auth")).isObject())
+    return fail(QStringLiteral("\"auth\" must be an object."));
+  if (entry.contains(QStringLiteral("secretHeaders"))) {
+    const QJsonValue names = entry.value(QStringLiteral("secretHeaders"));
+    if (!names.isArray()) return fail(QStringLiteral("\"secretHeaders\" must be a list."));
+    for (const QJsonValue &value : names.toArray())
+      if (!value.isString()) return fail(QStringLiteral("\"secretHeaders\" must contain only strings."));
+  }
+  if (entry.contains(QStringLiteral("oauthScopes"))) {
+    const QJsonValue scopes = entry.value(QStringLiteral("oauthScopes"));
+    if (!scopes.isArray()) return fail(QStringLiteral("\"oauthScopes\" must be a list."));
+    for (const QJsonValue &value : scopes.toArray())
+      if (!value.isString()) return fail(QStringLiteral("\"oauthScopes\" must contain only strings."));
+  }
   return true;
 }
 
@@ -174,6 +198,22 @@ bool validateMcpServerMap(const QJsonObject &root, QString *error)
   }
   if (error) error->clear();
   return true;
+}
+
+QString mcpStatusText(const QString &status, bool approvalRequired, bool signedIn)
+{
+  if (status == QStringLiteral("ready") || status == QStringLiteral("connected"))
+    return QStringLiteral("Connected");
+  if (status == QStringLiteral("authorizing"))
+    return QStringLiteral("Waiting for browser sign-in");
+  if (status == QStringLiteral("refreshing"))
+    return QStringLiteral("Refreshing sign-in");
+  if (status == QStringLiteral("needs-auth"))
+    return QStringLiteral("Needs sign-in");
+  if (status == QStringLiteral("connecting"))
+    return QStringLiteral("Connecting");
+  if (approvalRequired && !signedIn) return QStringLiteral("Needs setup");
+  return signedIn ? QStringLiteral("Signed in") : QStringLiteral("Needs sign-in");
 }
 
 QString cssColor(const QColor &color)
@@ -3566,6 +3606,9 @@ void SettingsDialog::rebuildMcpList()
     }
     delete item;
   }
+  mcpApiKeyEdits_.clear();
+  mcpStatusLabels_.clear();
+  mcpSignInButtons_.clear();
   QJsonObject root;
   QString error;
   if (!parseMcpObject(&root, &error)) return;
@@ -3575,6 +3618,7 @@ void SettingsDialog::rebuildMcpList()
     mcpListLayout_->addWidget(empty);
     return;
   }
+  const McpOAuthStore store(paths::secretsFile());
   for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
     const QString name = it.key();
     const QJsonObject entry = it.value().toObject();
@@ -3613,7 +3657,8 @@ void SettingsDialog::rebuildMcpList()
 
     auto *row = new SettingsRow(name, commandLine, controls, 3, mcpListHost_);
     row->setProperty("dynamicRow", true);
-    row->setProperty("changed", draft_.mcpServers.value(name) != it.value());
+    row->setProperty("changed", draft_.mcpServers.value(name) != it.value()
+                                    || mcpApiKeyTouched_.contains(name));
     mcpListLayout_->addWidget(row);
 
     connect(toggle, &QAbstractButton::toggled, this, [this, name](bool enabled) {
@@ -3635,9 +3680,143 @@ void SettingsDialog::rebuildMcpList()
       QString problem;
       if (!parseMcpObject(&current, &problem)) return;
       current.remove(name);
+      mcpApiKeyTouched_.remove(name);
+      mcpApiKeyDraft_.remove(name);
       mcp_->setPlainText(QString::fromUtf8(
           QJsonDocument(current).toJson(QJsonDocument::Indented)));
     });
+    if (url.isEmpty()) continue;
+
+    const QJsonObject auth = entry.value(QStringLiteral("auth")).toObject();
+    QString authType = entry.value(QStringLiteral("authType")).toString().trimmed().toLower();
+    if (authType.isEmpty())
+      authType = auth.value(QStringLiteral("type")).toString().trimmed().toLower();
+    QString apiKeyUrl = entry.value(QStringLiteral("apiKeyUrl")).toString().trimmed();
+    if (apiKeyUrl.isEmpty()) apiKeyUrl = auth.value(QStringLiteral("apiKeyUrl")).toString().trimmed();
+    QString registrationUrl = auth.value(QStringLiteral("registrationUrl")).toString().trimmed();
+    if (registrationUrl.isEmpty())
+      registrationUrl = entry.value(QStringLiteral("oauthRegistrationUrl")).toString().trimmed();
+    if (registrationUrl.isEmpty())
+      registrationUrl = entry.value(QStringLiteral("setupUrl")).toString().trimmed();
+    const bool approvalRequired =
+        entry.value(QStringLiteral("clientApprovalRequired")).toBool(false)
+        || entry.value(QStringLiteral("needsSetup")).toBool(false)
+        || auth.value(QStringLiteral("clientApprovalRequired")).toBool(false);
+    const bool oauthRow = authType == QStringLiteral("oauth") || approvalRequired
+        || !registrationUrl.isEmpty();
+    const bool apiKeyRow = authType == QStringLiteral("api-key")
+        || authType == QStringLiteral("bearer") || !apiKeyUrl.isEmpty();
+
+    if (apiKeyRow) {
+      auto *keyControls = new QWidget(mcpListHost_);
+      auto *keyLayout = new QHBoxLayout(keyControls);
+      keyLayout->setContentsMargins(0, 0, 0, 0);
+      keyLayout->setSpacing(8);
+      auto *keyEdit = new QLineEdit(keyControls);
+      keyEdit->setObjectName(QStringLiteral("mcpApiKey_%1").arg(name));
+      keyEdit->setEchoMode(QLineEdit::Password);
+      keyEdit->setFixedWidth(170);
+      keyEdit->setAccessibleName(QStringLiteral("API key for %1").arg(name));
+      keyEdit->setPlaceholderText(store.apiKeyForServer(name).isEmpty()
+                                      ? QStringLiteral("Paste API key")
+                                      : QStringLiteral("Saved — type to replace"));
+      if (mcpApiKeyTouched_.contains(name)) keyEdit->setText(mcpApiKeyDraft_.value(name));
+      styleField(keyEdit);
+      connect(keyEdit, &QLineEdit::textEdited, this, [this, name](const QString &text) {
+        mcpApiKeyDraft_.insert(name, text);
+        mcpApiKeyTouched_.insert(name);
+      });
+      keyLayout->addWidget(keyEdit);
+      if (!apiKeyUrl.isEmpty()) {
+        auto *link = new QPushButton(QStringLiteral("Get API key"), keyControls);
+        link->setObjectName(QStringLiteral("mcpApiKeyLink_%1").arg(name));
+        link->setFlat(true);
+        link->setCursor(Qt::PointingHandCursor);
+        link->setFont(uiFont(11));
+        link->setProperty("role", QStringLiteral("link"));
+        connect(link, &QPushButton::clicked, this,
+                [apiKeyUrl] { QDesktopServices::openUrl(QUrl(apiKeyUrl)); });
+        keyLayout->addWidget(link);
+      }
+      auto *keyRow = new SettingsRow(
+          QStringLiteral("API key"),
+          QStringLiteral("Stored in the secret store. Leave blank to keep the saved key."),
+          keyControls, 3, mcpListHost_);
+      keyRow->setProperty("dynamicRow", true);
+      keyRow->setProperty("changed", mcpApiKeyTouched_.contains(name));
+      mcpListLayout_->addWidget(keyRow);
+      mcpApiKeyEdits_.insert(name, keyEdit);
+    }
+
+    if (oauthRow) {
+      const McpOAuthTokens tokens = store.tokensForResource(url);
+      const bool signedIn = tokens.valid() && !tokens.expired();
+      const QString status = mcpAuthStates_.value(name);
+      auto *authControls = new QWidget(mcpListHost_);
+      auto *authLayout = new QHBoxLayout(authControls);
+      authLayout->setContentsMargins(0, 0, 0, 0);
+      authLayout->setSpacing(8);
+      auto *statusLabel = new QLabel(
+          mcpStatusText(status, approvalRequired, signedIn), authControls);
+      statusLabel->setObjectName(QStringLiteral("mcpAuthStatus_%1").arg(name));
+      statusLabel->setFont(uiFont(11));
+      statusLabel->setProperty("role", QStringLiteral("muted"));
+      const QString detail = mcpAuthDetails_.value(name);
+      if (!detail.isEmpty()) statusLabel->setToolTip(detail);
+      authLayout->addWidget(statusLabel);
+      auto *signIn = new QPushButton(signedIn ? QStringLiteral("Reconnect")
+                                              : QStringLiteral("Sign in"),
+                                     authControls);
+      signIn->setObjectName(QStringLiteral("mcpSignIn_%1").arg(name));
+      signIn->setCursor(Qt::PointingHandCursor);
+      connect(signIn, &QPushButton::clicked, this,
+              [this, name] { emit mcpAuthRequested(name); });
+      authLayout->addWidget(signIn);
+      if (!registrationUrl.isEmpty()) {
+        const QString vendor = auth.value(QStringLiteral("vendor")).toString().trimmed();
+        auto *setup = new QPushButton(
+            vendor.isEmpty() ? QStringLiteral("Register client")
+                             : QStringLiteral("Register with %1").arg(vendor),
+            authControls);
+        setup->setObjectName(QStringLiteral("mcpAuthSetup_%1").arg(name));
+        setup->setFlat(true);
+        setup->setCursor(Qt::PointingHandCursor);
+        setup->setFont(uiFont(11));
+        setup->setProperty("role", QStringLiteral("link"));
+        connect(setup, &QPushButton::clicked, this,
+                [registrationUrl] { QDesktopServices::openUrl(QUrl(registrationUrl)); });
+        authLayout->addWidget(setup);
+      }
+      QString hint = approvalRequired
+          ? QStringLiteral("Needs setup: this provider requires an approved client registration.")
+          : QStringLiteral("Uses OAuth with a browser sign-in and a local callback.");
+      auto *authRow = new SettingsRow(QStringLiteral("Sign-in"), hint, authControls, 3,
+                                      mcpListHost_);
+      authRow->setProperty("dynamicRow", true);
+      authRow->setProperty("changed", draft_.mcpServers.value(name) != it.value());
+      mcpListLayout_->addWidget(authRow);
+      mcpStatusLabels_.insert(name, statusLabel);
+      mcpSignInButtons_.insert(name, signIn);
+    }
+  }
+}
+
+void SettingsDialog::setMcpAuthState(const QString &server, const QString &status,
+                                     const QString &detail)
+{
+  mcpAuthStates_.insert(server, status);
+  if (detail.isEmpty()) mcpAuthDetails_.remove(server);
+  else mcpAuthDetails_.insert(server, detail);
+  if (QLabel *label = mcpStatusLabels_.value(server)) {
+    const QString text = mcpStatusText(status, false, false);
+    label->setText(text);
+    label->setToolTip(detail);
+  }
+  if (QPushButton *button = mcpSignInButtons_.value(server)) {
+    if (status == QStringLiteral("ready") || status == QStringLiteral("connected"))
+      button->setText(QStringLiteral("Reconnect"));
+    else if (status == QStringLiteral("needs-auth") || status.isEmpty())
+      button->setText(QStringLiteral("Sign in"));
   }
 }
 
@@ -4812,7 +4991,34 @@ void SettingsDialog::applyTo(AppSettings *settings)
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(mcp_->toPlainText().toUtf8(), &parseError);
     if (parseError.error == QJsonParseError::NoError && document.isObject()) {
-      settings->mcpServers = document.object();
+      QJsonObject servers = document.object();
+      const McpOAuthStore store(paths::secretsFile());
+      // Migrate any legacy plaintext values first so keys typed in this save
+      // replace them instead of being overwritten by the old plaintext value.
+      QStringList warnings;
+      store.migratePlaintextSecrets(&servers, &warnings);
+      for (const QString &warning : warnings)
+        logWarn(QStringLiteral("settings: %1").arg(warning));
+      for (auto keyIt = mcpApiKeyTouched_.constBegin(); keyIt != mcpApiKeyTouched_.constEnd();
+           ++keyIt) {
+        const QString name = *keyIt;
+        const QString value = mcpApiKeyDraft_.value(name).trimmed();
+        if (value.isEmpty()) continue;
+        if (!store.setApiKeyForServer(name, value)) {
+          logWarn(QStringLiteral("settings: could not store the MCP API key for \"%1\"")
+                      .arg(name));
+          continue;
+        }
+        if (servers.contains(name)) {
+          QJsonObject entry = servers.value(name).toObject();
+          if (entry.value(QStringLiteral("authType")).toString().trimmed().isEmpty())
+            entry.insert(QStringLiteral("authType"), QStringLiteral("api-key"));
+          servers.insert(name, entry);
+        }
+      }
+      settings->mcpServers = servers;
+      mcpApiKeyTouched_.clear();
+      mcpApiKeyDraft_.clear();
     } else {
       logWarn(QStringLiteral("settings: ignoring invalid MCP servers JSON: %1")
                   .arg(parseError.error != QJsonParseError::NoError

@@ -2086,6 +2086,20 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(mcp_, &McpManager::serverFailed, this, [this](const QString &server, const QString &message) {
     toast(QStringLiteral("MCP %1: %2").arg(server, message), true);
   });
+  connect(mcp_, &McpManager::serverStatusChanged, this,
+          [this](const QString &server, const QString &status, const QString &detail) {
+            if (settingsDialog_) settingsDialog_->setMcpAuthState(server, status, detail);
+          });
+  connect(mcp_, &McpManager::authFinished, this,
+          [this](const QString &server, bool ok, const QString &error) {
+            if (ok) {
+              toast(QStringLiteral("MCP %1 signed in").arg(server), false);
+            } else {
+              toast(QStringLiteral("MCP %1 sign-in failed: %2")
+                        .arg(server, error.isEmpty() ? QStringLiteral("cancelled") : error),
+                    true);
+            }
+          });
 
   QString root = workspaceOverride;
   if (root.isEmpty()) root = settings_.lastWorkspace;
@@ -9280,6 +9294,20 @@ void MainWindow::showSettingsTab(const QString &tab)
   }
   auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
   settingsDialog_ = overlay;
+  connect(overlay, &SettingsDialog::mcpAuthRequested, this,
+          [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server) {
+            if (!mcp_) return;
+            if (!mcp_->servers().contains(server)) {
+              toast(QStringLiteral("Save settings first, then sign in to %1.").arg(server), true);
+              return;
+            }
+            if (overlay) overlay->setMcpAuthState(server, QStringLiteral("authorizing"));
+            mcp_->authenticateServer(server);
+          });
+  if (mcp_) {
+    for (const QString &server : mcp_->serverNames())
+      overlay->setMcpAuthState(server, mcp_->serverStatus(server), mcp_->serverError(server));
+  }
   overlay->setGeometry(centralWidget()->rect());
   overlay->setTab(tab);
   connect(overlay, &SettingsDialog::cancelled, this,
@@ -9397,6 +9425,20 @@ void MainWindow::showSettings()
   }
   auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
   settingsDialog_ = overlay;
+  connect(overlay, &SettingsDialog::mcpAuthRequested, this,
+          [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server) {
+            if (!mcp_) return;
+            if (!mcp_->servers().contains(server)) {
+              toast(QStringLiteral("Save settings first, then sign in to %1.").arg(server), true);
+              return;
+            }
+            if (overlay) overlay->setMcpAuthState(server, QStringLiteral("authorizing"));
+            mcp_->authenticateServer(server);
+          });
+  if (mcp_) {
+    for (const QString &server : mcp_->serverNames())
+      overlay->setMcpAuthState(server, mcp_->serverStatus(server), mcp_->serverError(server));
+  }
   overlay->setGeometry(centralWidget()->rect());
   connect(overlay, &SettingsDialog::cancelled, this,
           [this, guard = QPointer<SettingsDialog>(overlay)] {

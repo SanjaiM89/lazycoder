@@ -52,6 +52,18 @@ QString canonicalJson(const QJsonObject &object)
   return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
+QString configFingerprint(const McpServerConfig &config)
+{
+  const QJsonObject object{
+      {QStringLiteral("url"), config.url},
+      {QStringLiteral("headers"), config.headers},
+      {QStringLiteral("authType"), config.authType},
+      {QStringLiteral("accessToken"), config.oauthTokens.accessToken},
+      {QStringLiteral("refreshToken"), config.oauthTokens.refreshToken},
+      {QStringLiteral("expiresAtMs"), static_cast<double>(config.oauthTokens.expiresAtMs)}};
+  return canonicalJson(object);
+}
+
 } // namespace
 
 McpManager::McpManager(const QJsonObject &servers, QObject *parent) : QObject(parent)
@@ -74,6 +86,7 @@ void McpManager::createClient(const McpServerConfig &config, bool startNow)
   auto *client = new McpClient(config, this);
   connect(client, &McpClient::toolsListed, this, &McpManager::onToolsListed);
   connect(client, &McpClient::toolResult, this, &McpManager::onToolResult);
+  connect(client, &McpClient::authRequired, this, &McpManager::onAuthRequired);
   connect(client, &McpClient::failed, this, [this](const QString &server, const QString &message) {
     errors_.insert(server, message);
     if (!clients_.contains(server)) return;
@@ -105,10 +118,22 @@ void McpManager::removeClient(const QString &server)
 
 void McpManager::setServers(const QJsonObject &servers)
 {
+  const QJsonObject previousEntries = serverEntries_;
   serverEntries_ = servers;
+  for (auto it = previousEntries.constBegin(); it != previousEntries.constEnd(); ++it) {
+    if (servers.contains(it.key())) continue;
+    QString url = it.value().toObject().value(QStringLiteral("url")).toString().trimmed();
+    if (url.isEmpty()) url = activeUrls_.value(it.key());
+    McpOAuthStore(secretsFile_).removeServerSecrets(it.key(), url);
+    activeUrls_.remove(it.key());
+    activeFingerprints_.remove(it.key());
+    authChallenges_.remove(it.key());
+    refreshAttempted_.remove(it.key());
+    removeAuthFlow(it.key());
+  }
   QHash<QString, QJsonObject> nextActive;
   QHash<QString, McpServerConfig> nextConfigs;
-  for (const McpServerConfig &config : McpServerConfig::fromSettings(servers)) {
+  for (const McpServerConfig &config : McpServerConfig::fromSettings(servers, secretsFile_)) {
     nextConfigs.insert(config.name, config);
     QJsonObject entry = servers.value(config.name).toObject();
     entry.remove(QStringLiteral("disabled"));
@@ -121,22 +146,35 @@ void McpManager::setServers(const QJsonObject &servers)
   const QStringList existing = clients_.keys();
   for (const QString &name : existing) {
     if (!nextConfigs.contains(name)) {
+      // Removed, disabled, or no longer a valid server entry. Removal cleanup
+      // above already dropped secrets; disabling keeps them for re-enabling.
       removeClient(name);
       changed = true;
       continue;
     }
-    const bool previousEnabled = !activeEntries_.value(name).isEmpty();
+    const bool previousEnabled = activeEntries_.contains(name) && !activeEntries_.value(name).isEmpty();
+    const McpServerConfig &nextConfig = nextConfigs.value(name);
+    const QString fingerprint = configFingerprint(nextConfig);
     const bool same = previousEnabled
-        && canonicalJson(activeEntries_.value(name)) == canonicalJson(nextActive.value(name));
+        && canonicalJson(activeEntries_.value(name)) == canonicalJson(nextActive.value(name))
+        && activeFingerprints_.value(name) == fingerprint;
     if (!same) {
       removeClient(name);
-      createClient(nextConfigs.value(name), started_);
+      createClient(nextConfig, started_);
+      activeFingerprints_.insert(name, fingerprint);
+      activeUrls_.insert(name, nextConfig.url);
+      refreshAttempted_.remove(name);
       changed = true;
+    } else {
+      activeUrls_.insert(name, nextConfig.url);
     }
   }
   for (auto it = nextConfigs.constBegin(); it != nextConfigs.constEnd(); ++it) {
     if (!clients_.contains(it.key())) {
       createClient(it.value(), started_);
+      activeFingerprints_.insert(it.key(), configFingerprint(it.value()));
+      activeUrls_.insert(it.key(), it.value().url);
+      refreshAttempted_.remove(it.key());
       changed = true;
     }
   }
@@ -158,6 +196,136 @@ void McpManager::stop()
 {
   started_ = false;
   for (McpClient *client : std::as_const(clients_)) client->stop();
+}
+
+McpServerConfig McpManager::configForServer(const QString &server) const
+{
+  if (!serverEntries_.contains(server)) return {};
+  QJsonObject entry = serverEntries_.value(server).toObject();
+  entry.remove(QStringLiteral("disabled"));
+  if (entry.value(QStringLiteral("enabled")).isBool())
+    entry.remove(QStringLiteral("enabled"));
+  const QJsonObject single{{server, entry}};
+  const QVector<McpServerConfig> configs =
+      McpServerConfig::fromSettings(single, secretsFile_);
+  return configs.isEmpty() ? McpServerConfig{} : configs.first();
+}
+
+void McpManager::removeAuthFlow(const QString &server)
+{
+  McpOAuthFlow *flow = authFlows_.take(server);
+  if (!flow) return;
+  flow->disconnect(this);
+  flow->cancel();
+  flow->deleteLater();
+}
+
+void McpManager::onAuthRequired(const QString &server, const QString &wwwAuthenticate)
+{
+  if (!clients_.contains(server)) return;
+  authChallenges_.insert(server, wwwAuthenticate);
+  const QString url = activeUrls_.value(server);
+  const McpOAuthTokens tokens = McpOAuthStore(secretsFile_).tokensForResource(url);
+  if (tokens.refreshToken.isEmpty() || refreshAttempted_.value(server)) return;
+  refreshAttempted_.insert(server, true);
+  const McpServerConfig config = configForServer(server);
+  if (config.url.isEmpty()) return;
+  beginTokenRefresh(server, config);
+}
+
+void McpManager::beginTokenRefresh(const QString &server, const McpServerConfig &config)
+{
+  removeAuthFlow(server);
+  status_.insert(server, QStringLiteral("refreshing"));
+  emit serverStatusChanged(server, QStringLiteral("refreshing"),
+                           QStringLiteral("Refreshing sign-in"));
+  McpOAuthFlow::Options options;
+  options.serverName = server;
+  options.serverUrl = config.url;
+  options.wwwAuthenticate = authChallenges_.value(server);
+  options.transport = config.transport;
+  options.secretsFile = secretsFile_;
+  options.clientMetadataUrl = clientMetadataUrl_;
+  options.preRegisteredClientId = config.oauthClientId;
+  options.preRegisteredClientSecret = config.oauthClientSecret;
+  options.scopes = config.oauthScopes;
+  options.openBrowser = browserOpener_;
+  auto *flow = new McpOAuthFlow(this);
+  authFlows_.insert(server, flow);
+  connect(flow, &McpOAuthFlow::finished, this,
+          [this, server, flow](bool ok, const McpOAuthTokens &, const QString &error) {
+            if (authFlows_.value(server) == flow) authFlows_.remove(server);
+            flow->deleteLater();
+            if (ok) {
+              authChallenges_.remove(server);
+              refreshAttempted_.remove(server);
+              emit authFinished(server, true, QString());
+              if (serverEntries_.contains(server)) setServers(serverEntries_);
+              else if (clients_.contains(server)) {
+                status_.insert(server, QStringLiteral("connecting"));
+                emit serverStatusChanged(server, QStringLiteral("connecting"), QString());
+                if (McpClient *client = clients_.value(server)) client->start();
+              }
+            } else {
+              if (clients_.contains(server)) {
+                status_.insert(server, QStringLiteral("needs-auth"));
+                emit serverStatusChanged(server, QStringLiteral("needs-auth"), error);
+              }
+              emit authFinished(server, false, error);
+            }
+          });
+  flow->refresh(options, McpOAuthStore(secretsFile_).tokensForResource(config.url));
+}
+
+void McpManager::beginInteractiveAuth(const QString &server, const McpServerConfig &config)
+{
+  status_.insert(server, QStringLiteral("authorizing"));
+  if (clients_.contains(server))
+    emit serverStatusChanged(server, QStringLiteral("authorizing"),
+                             QStringLiteral("Waiting for browser sign-in"));
+  McpOAuthFlow::Options options;
+  options.serverName = server;
+  options.serverUrl = config.url;
+  options.wwwAuthenticate = authChallenges_.value(server);
+  options.transport = config.transport;
+  options.secretsFile = secretsFile_;
+  options.clientMetadataUrl = clientMetadataUrl_;
+  options.preRegisteredClientId = config.oauthClientId;
+  options.preRegisteredClientSecret = config.oauthClientSecret;
+  options.scopes = config.oauthScopes;
+  options.openBrowser = browserOpener_;
+  auto *flow = new McpOAuthFlow(this);
+  authFlows_.insert(server, flow);
+  connect(flow, &McpOAuthFlow::finished, this,
+          [this, server, flow](bool ok, const McpOAuthTokens &, const QString &error) {
+            if (authFlows_.value(server) == flow) authFlows_.remove(server);
+            flow->deleteLater();
+            if (ok) {
+              authChallenges_.remove(server);
+              refreshAttempted_.remove(server);
+              emit authFinished(server, true, QString());
+              if (serverEntries_.contains(server)) setServers(serverEntries_);
+            } else {
+              if (clients_.contains(server)) {
+                status_.insert(server, QStringLiteral("needs-auth"));
+                emit serverStatusChanged(server, QStringLiteral("needs-auth"), error);
+              }
+              emit authFinished(server, false, error);
+            }
+          });
+  flow->start(options);
+}
+
+void McpManager::authenticateServer(const QString &server)
+{
+  removeAuthFlow(server);
+  refreshAttempted_.remove(server);
+  const McpServerConfig config = configForServer(server);
+  if (config.name.isEmpty() || !config.isHttp() || config.url.isEmpty()) {
+    emit authFinished(server, false, QStringLiteral("Only HTTP MCP servers use OAuth sign-in."));
+    return;
+  }
+  beginInteractiveAuth(server, config);
 }
 
 void McpManager::rebuildTools()

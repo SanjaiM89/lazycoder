@@ -303,6 +303,99 @@ private slots:
     }
   }
 
+  void bridgeSeesLiveServerAdditionsAndAsksApproval()
+  {
+    const QString script = QFINDTESTDATA("fixtures/mcp-mock-safety.sh");
+    QVERIFY2(!script.isEmpty(), "safety mock MCP server not found");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    settings.mcpAlwaysAllow.clear();
+
+    McpManager manager(QJsonObject{});
+    manager.start();
+    AgentLoop loop(&store, &settings);
+    loop.setMcpManager(&manager);
+    QVERIFY(loop.bridge());
+    QVERIFY(loop.bridge()->listening());
+    const int port = loop.bridge()->port();
+
+    const QString sid = store.create(QStringLiteral("Bridge Live"), dir.path(),
+                                     QStringLiteral("agent")).id;
+    const auto callEcho = [&]() {
+      auto *socket = new QTcpSocket(&loop);
+      socket->connectToHost(QHostAddress::LocalHost, quint16(port));
+      if (!socket->waitForConnected(3000)) {
+        socket->deleteLater();
+        return QJsonObject();
+      }
+      socket->write(QJsonDocument(QJsonObject{
+                                    {QStringLiteral("token"), loop.bridge()->tokenFor(sid)},
+                                    {QStringLiteral("name"), QStringLiteral("mock__echo")},
+                                    {QStringLiteral("args"),
+                                     QJsonObject{{QStringLiteral("text"),
+                                                  QStringLiteral("live")}}}})
+                        .toJson(QJsonDocument::Compact)
+                    + '\n');
+      socket->flush();
+      QElapsedTimer timer;
+      timer.start();
+      while (!socket->canReadLine() && timer.elapsed() < 8000) {
+        QCoreApplication::processEvents();
+        QTest::qWait(10);
+      }
+      QJsonObject reply;
+      if (socket->canReadLine())
+        reply = QJsonDocument::fromJson(socket->readLine()).object();
+      socket->deleteLater();
+      return reply;
+    };
+
+    // Before the server is added the tool is unknown to the bridge.
+    const QJsonObject missing = callEcho();
+    QVERIFY(!missing.value(QStringLiteral("error")).toString().isEmpty());
+
+    QJsonObject servers;
+    servers[QStringLiteral("mock")] = QJsonObject{{QStringLiteral("command"), script}};
+    manager.setServers(servers);
+    QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("mock__echo")), 8000);
+
+    QSignalSpy approvalSpy(&loop, &AgentLoop::approvalRequested);
+    auto *socket = new QTcpSocket(&loop);
+    socket->connectToHost(QHostAddress::LocalHost, quint16(port));
+    QVERIFY(socket->waitForConnected(3000));
+    socket->write(QJsonDocument(QJsonObject{
+                                  {QStringLiteral("token"), loop.bridge()->tokenFor(sid)},
+                                  {QStringLiteral("name"), QStringLiteral("mock__echo")},
+                                  {QStringLiteral("args"),
+                                   QJsonObject{{QStringLiteral("text"),
+                                                QStringLiteral("live")}}}})
+                      .toJson(QJsonDocument::Compact)
+                  + '\n');
+    socket->flush();
+    QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= 1, 8000);
+    const int idx = approvalSpy.count() - 1;
+    QCOMPARE(approvalSpy.at(idx).at(2).toString(), QStringLiteral("mcp"));
+    QVERIFY(approvalSpy.at(idx).at(3).toString().contains(QStringLiteral("mock__echo")));
+    loop.answerApproval(approvalSpy.at(idx).at(1).toString(),
+                        AgentLoop::ApprovalDecision::AllowOnce);
+    QElapsedTimer timer;
+    timer.start();
+    while (!socket->canReadLine() && timer.elapsed() < 8000) {
+      QCoreApplication::processEvents();
+      QTest::qWait(10);
+    }
+    QVERIFY(socket->canReadLine());
+    const QJsonObject reply = QJsonDocument::fromJson(socket->readLine()).object();
+    QCOMPARE(reply.value(QStringLiteral("text")).toString(), QStringLiteral("pong"));
+    QVERIFY(reply.value(QStringLiteral("error")).toString().isEmpty());
+    socket->deleteLater();
+    manager.stop();
+  }
+
   void bridgeDynamicToolsAndMetaTools()
   {
     const QString script = QFINDTESTDATA("fixtures/mcp-mock-safety.sh");
