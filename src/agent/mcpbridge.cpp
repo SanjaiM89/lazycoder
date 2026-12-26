@@ -221,6 +221,17 @@ void McpBridge::onSocketData(QTcpSocket *socket)
       socket->disconnectFromHost();
       return;
     }
+    if (request.value(QStringLiteral("listTools")).toBool()) {
+      QJsonArray tools = mcpToolDefinitions();
+      if (extraTools_) {
+        for (const QJsonValue &extra : extraTools_()) tools.append(extra);
+      }
+      socket->write(QJsonDocument(QJsonObject{{QStringLiteral("tools"), tools}})
+                        .toJson(QJsonDocument::Compact)
+                    + '\n');
+      socket->disconnectFromHost();
+      return;
+    }
     const QString name = request.value(QStringLiteral("name")).toString();
     const QJsonObject args = request.value(QStringLiteral("args")).toObject();
     QPointer<QTcpSocket> guard(socket);
@@ -249,13 +260,41 @@ void McpBridge::onSocketData(QTcpSocket *socket)
 }
 
 // ------------------------------------------------------------------- client
+// One synchronous loopback request for the current tool list. Returns an
+// empty array when the app is unavailable so the caller keeps the static
+// built-ins instead of exposing no tools at all.
+QJsonArray queryBridgeTools(int port, const QString &token)
+{
+  if (port <= 0 || token.isEmpty()) return {};
+  QTcpSocket socket;
+  socket.connectToHost(QHostAddress::LocalHost, quint16(port));
+  if (!socket.waitForConnected(3000)) return {};
+  socket.write(QJsonDocument(QJsonObject{{QStringLiteral("token"), token},
+                                          {QStringLiteral("listTools"), true}})
+                   .toJson(QJsonDocument::Compact)
+               + '\n');
+  QByteArray reply;
+  while (reply.size() <= kMaxBridgeReply) {
+    if (socket.bytesAvailable() > 0) {
+      reply += socket.readAll();
+      if (reply.contains('\n')) break;
+    } else if (!socket.waitForReadyRead(3000)) {
+      break;
+    }
+  }
+  const int newline = reply.indexOf('\n');
+  const QJsonDocument doc =
+      QJsonDocument::fromJson(reply.left(newline < 0 ? reply.size() : newline));
+  return doc.object().value(QStringLiteral("tools")).toArray();
+}
+
 // mcp-tools.js serverSource: newline-delimited JSON-RPC over stdio, one TCP
 // round-trip per tool call (180s timeout, 4 MiB line cap).
 int runMcpBridgeClient()
 {
   const int port = qEnvironmentVariableIntValue("LAZYCODER_MCP_PORT");
   const QString token = qEnvironmentVariable("LAZYCODER_MCP_TOKEN");
-  const QJsonArray tools = mcpToolDefinitions();
+  const QJsonArray staticTools = mcpToolDefinitions();
 
   const auto writeLine = [](const QJsonObject &message) {
     std::cout << QJsonDocument(message).toJson(QJsonDocument::Compact).constData() << '\n';
@@ -296,7 +335,9 @@ int runMcpBridgeClient()
     } else if (method == QStringLiteral("ping")) {
       result = QJsonObject();
     } else if (method == QStringLiteral("tools/list")) {
-      result = QJsonObject{{QStringLiteral("tools"), tools}};
+      QJsonArray listed = queryBridgeTools(port, token);
+      if (listed.isEmpty()) listed = staticTools;
+      result = QJsonObject{{QStringLiteral("tools"), listed}};
     } else if (method == QStringLiteral("resources/list")) {
       result = QJsonObject{{QStringLiteral("resources"), QJsonArray{}}};
     } else if (method == QStringLiteral("prompts/list")) {

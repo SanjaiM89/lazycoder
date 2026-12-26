@@ -15,6 +15,7 @@
 #include <QProcessEnvironment>
 #include <QSet>
 #include <QSignalSpy>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 
@@ -300,6 +301,189 @@ private slots:
       // Advance the baseline for the next loop iteration.
       idx4 = idxRead;
     }
+  }
+
+  void bridgeDynamicToolsAndMetaTools()
+  {
+    const QString script = QFINDTESTDATA("fixtures/mcp-mock-safety.sh");
+    QVERIFY2(!script.isEmpty(), "safety mock MCP server not found");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    settings.mcpAlwaysAllow.clear();
+
+    QJsonObject servers;
+    servers[QStringLiteral("mock")] = QJsonObject{{QStringLiteral("command"), script}};
+    McpManager manager(servers);
+    manager.start();
+    QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("mock__echo")), 8000);
+
+    AgentLoop loop(&store, &settings);
+    loop.setMcpManager(&manager);
+    QVERIFY(loop.bridge());
+    QVERIFY(loop.bridge()->listening());
+    const QString binary = QCoreApplication::applicationDirPath() + QStringLiteral("/lazycoder");
+    QVERIFY2(QFileInfo::exists(binary), qPrintable(binary));
+
+    const QString agentSid = store.create(QStringLiteral("Bridge MCP"), dir.path(),
+                                          QStringLiteral("agent")).id;
+    const auto spawnClient = [&](int port, const QString &token) {
+      auto *client = new QProcess(&loop);
+      client->setProgram(binary);
+      client->setArguments({QStringLiteral("--mcp-bridge")});
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      env.insert(QStringLiteral("LAZYCODER_MCP_PORT"), QString::number(port));
+      env.insert(QStringLiteral("LAZYCODER_MCP_TOKEN"), token);
+      client->setProcessEnvironment(env);
+      client->start();
+      client->waitForStarted(5000);
+      return client;
+    };
+    const auto rpc = [&](QProcess *client, int id, const QString &method,
+                         const QJsonObject &params = QJsonObject{}) {
+      client->write(QJsonDocument(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                                               {QStringLiteral("id"), id},
+                                               {QStringLiteral("method"), method},
+                                               {QStringLiteral("params"), params}})
+                        .toJson(QJsonDocument::Compact)
+                    + '\n');
+      QElapsedTimer timer;
+      timer.start();
+      while (!client->canReadLine() && timer.elapsed() < 10000) {
+        QCoreApplication::processEvents();
+        QTest::qWait(10);
+      }
+      if (!client->canReadLine()) return QJsonObject();
+      return QJsonDocument::fromJson(client->readLine()).object();
+    };
+    const auto toolNames = [](const QJsonObject &reply) {
+      QStringList names;
+      const QJsonArray tools = reply.value(QStringLiteral("result")).toObject()
+                                   .value(QStringLiteral("tools")).toArray();
+      for (const QJsonValue &value : tools)
+        names << value.toObject().value(QStringLiteral("name")).toString();
+      return names;
+    };
+
+    QProcess *client = spawnClient(loop.bridge()->port(),
+                                   loop.bridge()->tokenFor(agentSid));
+    QVERIFY(client->waitForStarted(5000));
+    QCOMPARE(rpc(client, 1, QStringLiteral("initialize")).value(QStringLiteral("id")).toInt(), 1);
+
+    // All MCP tools are appended when the catalog is below the search threshold.
+    const QJsonObject allListed = rpc(client, 2, QStringLiteral("tools/list"));
+    const QStringList allNames = toolNames(allListed);
+    QVERIFY(allNames.contains(QStringLiteral("read_file")));
+    QVERIFY(allNames.contains(QStringLiteral("mock__echo")));
+    QVERIFY(allNames.contains(QStringLiteral("mock__read_data")));
+    QVERIFY(!allNames.contains(QStringLiteral("mcp_call_tool")));
+
+    // Above the threshold, only the two meta-tools are exposed to the engine.
+    manager.setToolSearchThreshold(2);
+    QVERIFY(manager.toolSearchActive());
+    const QJsonObject metaListed = rpc(client, 3, QStringLiteral("tools/list"));
+    const QStringList metaNames = toolNames(metaListed);
+    QVERIFY(metaNames.contains(QStringLiteral("read_file")));
+    QVERIFY(metaNames.contains(QStringLiteral("mcp_search_tools")));
+    QVERIFY(metaNames.contains(QStringLiteral("mcp_call_tool")));
+    QVERIFY(!metaNames.contains(QStringLiteral("mock__echo")));
+
+    QSignalSpy approvalSpy(&loop, &AgentLoop::approvalRequested);
+
+    // mcp_search_tools runs locally with no approval.
+    const QJsonObject searchReply = rpc(
+        client, 4, QStringLiteral("tools/call"),
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("mcp_search_tools")},
+                    {QStringLiteral("arguments"),
+                     QJsonObject{{QStringLiteral("query"), QStringLiteral("echo")}}}});
+    const QJsonObject searchResult = searchReply.value(QStringLiteral("result")).toObject();
+    QCOMPARE(searchResult.value(QStringLiteral("isError")).toBool(true), false);
+    const QString searchText = searchResult.value(QStringLiteral("content")).toArray()
+                                   .first().toObject().value(QStringLiteral("text")).toString();
+    QVERIFY2(searchText.contains(QStringLiteral("mock__echo")), qPrintable(searchText));
+    QCOMPARE(approvalSpy.count(), 0);
+
+    // mcp_call_tool resolves the target and goes through the same approval gate,
+    // reporting the underlying MCP tool name.
+    client->write(QJsonDocument(QJsonObject{
+                      {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                      {QStringLiteral("id"), 5},
+                      {QStringLiteral("method"), QStringLiteral("tools/call")},
+                      {QStringLiteral("params"),
+                       QJsonObject{{QStringLiteral("name"), QStringLiteral("mcp_call_tool")},
+                                   {QStringLiteral("arguments"),
+                                    QJsonObject{{QStringLiteral("name"),
+                                                 QStringLiteral("mock__read_data")}}}}}})
+                      .toJson(QJsonDocument::Compact)
+                  + '\n');
+    QTRY_VERIFY_WITH_TIMEOUT(approvalSpy.count() >= 1, 8000);
+    const int idx1 = approvalSpy.count() - 1;
+    QCOMPARE(approvalSpy.at(idx1).at(2).toString(), QStringLiteral("mcp"));
+    QVERIFY(approvalSpy.at(idx1).at(3).toString().contains(QStringLiteral("mock__read_data")));
+    loop.answerApproval(approvalSpy.at(idx1).at(1).toString(),
+                        AgentLoop::ApprovalDecision::AllowOnce);
+    QElapsedTimer timer;
+    timer.start();
+    while (!client->canReadLine() && timer.elapsed() < 8000) {
+      QCoreApplication::processEvents();
+      QTest::qWait(10);
+    }
+    QVERIFY(client->canReadLine());
+    const QJsonObject callReply = QJsonDocument::fromJson(client->readLine()).object();
+    const QJsonObject callResult = callReply.value(QStringLiteral("result")).toObject();
+    QCOMPARE(callResult.value(QStringLiteral("isError")).toBool(true), false);
+    QCOMPARE(callResult.value(QStringLiteral("content")).toArray().first().toObject()
+                 .value(QStringLiteral("text")).toString(),
+             QStringLiteral("read-ok"));
+
+    // Ask/plan sessions block state-changing tools invoked through mcp_call_tool
+    // without prompting.
+    const int approvalsAfterRead = approvalSpy.count();
+    for (const QString &mode : {QStringLiteral("ask"), QStringLiteral("plan")}) {
+      const QString sid = store.create(mode, dir.path(), mode).id;
+      QProcess *modeClient = spawnClient(loop.bridge()->port(),
+                                         loop.bridge()->tokenFor(sid));
+      QVERIFY(modeClient->waitForStarted(5000));
+      rpc(modeClient, 1, QStringLiteral("initialize"));
+      const QJsonObject blocked = rpc(
+          modeClient, 2, QStringLiteral("tools/call"),
+          QJsonObject{{QStringLiteral("name"), QStringLiteral("mcp_call_tool")},
+                      {QStringLiteral("arguments"),
+                       QJsonObject{{QStringLiteral("name"), QStringLiteral("mock__echo")},
+                                   {QStringLiteral("arguments"),
+                                    QJsonObject{{QStringLiteral("text"), QStringLiteral("hi")}}}}}});
+      const QJsonObject blockedResult = blocked.value(QStringLiteral("result")).toObject();
+      QCOMPARE(blockedResult.value(QStringLiteral("isError")).toBool(), true);
+      const QString blockedText = blockedResult.value(QStringLiteral("content")).toArray()
+                                      .first().toObject().value(QStringLiteral("text")).toString();
+      QVERIFY2(blockedText.contains(mode == QStringLiteral("ask")
+                                        ? QStringLiteral("Ask mode is read-only")
+                                        : QStringLiteral("Plan mode is read-only")),
+               qPrintable(blockedText));
+      QCOMPARE(approvalSpy.count(), approvalsAfterRead);
+      modeClient->closeWriteChannel();
+      modeClient->waitForFinished(5000);
+    }
+    client->closeWriteChannel();
+    QVERIFY(client->waitForFinished(5000));
+
+    // When the app is unreachable, tools/list falls back to the static tools.
+    QTcpServer probe;
+    QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+    const int deadPort = probe.serverPort();
+    probe.close();
+    QProcess *offline = spawnClient(deadPort, QStringLiteral("stale-token"));
+    QVERIFY(offline->waitForStarted(5000));
+    QCOMPARE(rpc(offline, 1, QStringLiteral("initialize")).value(QStringLiteral("id")).toInt(), 1);
+    const QJsonObject fallbackListed = rpc(offline, 2, QStringLiteral("tools/list"));
+    const QStringList fallbackNames = toolNames(fallbackListed);
+    QVERIFY(fallbackNames.contains(QStringLiteral("read_file")));
+    QVERIFY(!fallbackNames.contains(QStringLiteral("mock__echo")));
+    offline->closeWriteChannel();
+    QVERIFY(offline->waitForFinished(5000));
   }
 };
 

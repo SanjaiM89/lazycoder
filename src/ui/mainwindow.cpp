@@ -3391,6 +3391,9 @@ void MainWindow::rebuildUi()
 
 void MainWindow::applySettings()
 {
+  // MCP servers apply live: added/changed servers connect, removed/disabled
+  // servers stop and disappear without an app restart.
+  if (mcp_) mcp_->setServers(settings_.mcpServers);
   BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
                                               settings_.backgroundFocused);
   if (home_) {
