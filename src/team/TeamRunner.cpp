@@ -478,6 +478,7 @@ bool TeamRunner::createProject(const QString& name, const QString& folder, const
     return false;
   }
   detachInFlightForNewProject();
+  sharedContextReported_.clear();
   ++projectGeneration_;
   project_ = TeamProject{};
   project_.id = uuid();
@@ -569,6 +570,7 @@ bool TeamRunner::openProject(const QString& projectId)
   }
   if (hasProject_) persist(); // save the outgoing project's state as-is
   detachInFlightForNewProject();
+  sharedContextReported_.clear();
   ++projectGeneration_;
   project_ = *found;
   hasProject_ = true;
@@ -858,6 +860,15 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
     const QVector<lazycoder::team::Note> all = backend.allNotes();
     if (!all.isEmpty()) {
       finalContent += QStringLiteral("\n\nTEAM NOTES:\n") + lazycoder::team::buildContextPack(all, 6000);
+      // Report the shared-context hand-off once per role so the user can see
+      // what was injected instead of a silent background merge.
+      if (!sharedContextReported_.contains(roleId)) {
+        sharedContextReported_.insert(roleId);
+        recordActivity(QStringLiteral("Shared context → %1: %2 team note%3")
+                           .arg(a->role.name)
+                           .arg(all.size())
+                           .arg(all.size() == 1 ? QString() : QStringLiteral("s")));
+      }
     }
   }
 

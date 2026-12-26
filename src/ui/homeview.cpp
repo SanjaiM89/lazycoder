@@ -27,8 +27,9 @@ namespace lazycoder {
 
 namespace {
 
-// "What can LazyCode help you build?" (index.html line 159) with the product
-// name in the accent colour, at the 46px / -0.045em display size.
+constexpr int kHomeWidth = 760;
+
+// The project and model are already shown in the clickable context row.
 class HeroTitle : public QWidget {
 public:
   explicit HeroTitle(QWidget *parent = nullptr) : QWidget(parent)
@@ -43,58 +44,23 @@ public:
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   }
 
-  void setWorkspace(const QString &name)
-  {
-    workspace_ = name;
-    update();
-  }
-
 protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    QFont font = displayFont(46, QFont::Medium);
-
-    struct Run { QString text; QColor color; };
-    QVector<Run> runs{
-        {QStringLiteral("What can "), t.textPrimary},
-        {QStringLiteral("LazyCode"), t.accent},
-        {QStringLiteral(" help you build"), t.textPrimary},
-    };
-    // app.js updateHomeCopy: "... build in <workspace>?".
-    if (!workspace_.isEmpty()) {
-      runs.append({QStringLiteral(" in "), t.textPrimary});
-      runs.append({workspace_, t.textSecondary});
-    }
-    runs.append({QStringLiteral("?"), t.textPrimary});
-    auto measure = [&](const QFont &candidate) {
-      const QFontMetricsF metrics(candidate);
-      qreal width = 0;
-      for (const Run &run : runs) width += metrics.horizontalAdvance(run.text);
-      return width;
-    };
-    int px = QFontInfo(font).pixelSize();
-    while (px > 26 && measure(font) > width() - 8) {
-      --px;
-      font.setPixelSize(px);
-    }
+    const QString title = width() < 440 ? QStringLiteral("What will you build?")
+                                        : QStringLiteral("What would you like to build?");
+    QFont font = displayFont(34, QFont::DemiBold);
+    font.setLetterSpacing(QFont::PercentageSpacing, 98);
+    const qreal advance = QFontMetricsF(font).horizontalAdvance(title);
+    if (advance > width() - 8)
+      font.setPixelSize(qMax(14, int(QFontInfo(font).pixelSize() * (width() - 8) / advance)));
     painter.setFont(font);
-    const QFontMetricsF metrics(font);
-    qreal total = 0;
-    for (const Run &run : runs) total += metrics.horizontalAdvance(run.text);
-    qreal x = (width() - total) / 2.0;
-    const qreal baseline = height() / 2.0 + metrics.ascent() / 2.0 - 3;
-    for (const Run &run : runs) {
-      painter.setPen(run.color);
-      painter.drawText(QPointF(x, baseline), run.text);
-      x += metrics.horizontalAdvance(run.text);
-    }
+    painter.setPen(t.textPrimary);
+    painter.drawText(rect(), Qt::AlignCenter, title);
   }
-
-private:
-  QString workspace_;
 };
 
 class MetaLink : public QAbstractButton {
@@ -167,7 +133,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   auto *center = new QHBoxLayout;
   center->addStretch(1);
   inner_ = new QWidget(this);
-  inner_->setMaximumWidth(941); // rendered 1476px at 1858px window, cut 25% then 15%
+  inner_->setMaximumWidth(kHomeWidth);
   inner_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   auto *column = new QVBoxLayout(inner_);
   column->setContentsMargins(0, 0, 0, 0);
@@ -183,25 +149,24 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   connect(composer_, &Composer::submitted, this, &HomeView::submitted);
   connect(composer_, &Composer::modelRequested, this, &HomeView::modelRequested);
   column->addWidget(composer_);
-  column->addSpacing(15);
+  column->addSpacing(4);
 
   auto *meta = new QHBoxLayout;
-  meta->setSpacing(9);
-  meta->addStretch(1);
+  meta->setContentsMargins(10, 0, 8, 0);
+  meta->setSpacing(8);
   auto *project = new MetaLink(QStringLiteral("folder"), inner_);
   connect(project, &QAbstractButton::clicked, this, &HomeView::projectRequested);
   metaProject_ = project;
   meta->addWidget(project);
-  auto *separator = new QLabel(QStringLiteral("·"), inner_);
-  separator->setFont(uiFont(11));
-  separator->setPalette(QPalette(theme().textMuted));
-  metaSeparator_ = separator;
-  meta->addWidget(separator);
+  meta->addStretch(1);
   auto *model = new MetaLink(QStringLiteral("cpu"), inner_);
-  connect(model, &QAbstractButton::clicked, this, &HomeView::modelRequested);
+  connect(model, &QAbstractButton::clicked, this, [this] {
+    // The label names the current model, so it opens the selector just like
+    // the composer's model chip (it used to jump straight to Settings).
+    if (composer_) composer_->showModelPopover();
+  });
   metaModel_ = model;
   meta->addWidget(model);
-  meta->addStretch(1);
   column->addLayout(meta);
 
   center->addWidget(inner_, 100, Qt::AlignTop); // dominant factor: fill to the cap (see task composer host)
@@ -223,9 +188,7 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
 
 void HomeView::setWorkspace(const QString &path)
 {
-  workspace_ = path;
   const QString name = path.isEmpty() ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
-  if (auto *hero = static_cast<HeroTitle *>(hero_)) hero->setWorkspace(name);
   static_cast<MetaLink *>(metaProject_)->setLabel(path.isEmpty() ? QStringLiteral("Choose a project folder")
                                                                 : name);
 }
@@ -244,7 +207,7 @@ void HomeView::setBusy(bool busy)
 void HomeView::setCompact(bool compact)
 {
   compact_ = compact;
-  inner_->setMaximumWidth(compact ? 592 : 941);
+  inner_->setMaximumWidth(compact ? 592 : kHomeWidth);
 }
 
 void HomeView::setSendKey(const QString &) {}
@@ -283,12 +246,6 @@ void HomeView::refreshBackground()
   if (composer_) composer_->setBackdropActive(active || backdrop::active());
   if (auto *project = static_cast<MetaLink *>(metaProject_)) project->setOverImage(active);
   if (auto *model = static_cast<MetaLink *>(metaModel_)) model->setOverImage(active);
-  if (metaSeparator_) {
-    QPalette palette = metaSeparator_->palette();
-    palette.setColor(QPalette::WindowText,
-                     active ? QColor(255, 255, 255, 170) : theme().textMuted);
-    metaSeparator_->setPalette(palette);
-  }
   update();
 }
 

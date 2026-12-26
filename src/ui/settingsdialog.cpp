@@ -110,7 +110,7 @@ namespace {
 
 constexpr int kNavWidth = 208;
 constexpr int kColumnMax = 700;
-constexpr int kFieldWidth = 260;
+constexpr int kFieldWidth = 320;
 constexpr int kHeaderHeight = 60;
 constexpr int kFooterHeight = 48;
 constexpr char kPlaywrightMcpVersion[] = "0.0.88";
@@ -1365,7 +1365,7 @@ public:
     const QVector<Entry> entries{
         {QStringLiteral("charcoal-dark"), QStringLiteral("Charcoal dark"), QStringLiteral("Charcoal & amber"), QColor(QStringLiteral("#161616")), QColor(QStringLiteral("#fcc773")), QColor(QStringLiteral("#2b2b2b"))},
         {QStringLiteral("charcoal-light"), QStringLiteral("Charcoal light"), QStringLiteral("White & amber"), QColor(QStringLiteral("#f8f8f8")), QColor(QStringLiteral("#fcc773")), QColor(QStringLiteral("#f0f0f0"))},
-        {QStringLiteral("custom"), QStringLiteral("Custom"), QStringLiteral("Wallpaper & dark glass"), QColor(QStringLiteral("#141214")), customAccent, QColor(QStringLiteral("#2a262c"))},
+        {QStringLiteral("custom"), QStringLiteral("Custom"), QStringLiteral("Wallpaper & glass"), QColor(QStringLiteral("#141214")), customAccent, QColor(QStringLiteral("#2a262c"))},
     };
     chosen_ = current == QStringLiteral("custom") ? QStringLiteral("custom") : Theme::migrateName(current);
     auto *grid = new QGridLayout(this);
@@ -1462,7 +1462,7 @@ protected:
                                                  qMax(1, box.height() / 4),
                                                  Qt::IgnoreAspectRatio,
                                                  Qt::SmoothTransformation)),
-                  blur_ * 0.16)
+                  backdrop::blurRadius(blur_))
                   .scaled(box, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
             : QPixmap::fromImage(crop);
       }
@@ -1558,7 +1558,8 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   search_->setPlaceholderText(QStringLiteral("Search settings…"));
   search_->setClearButtonEnabled(true);
   search_->setFont(hig::font(hig::TextStyle::Subheadline));
-  styleField(search_);
+  search_->setFixedHeight(34);
+  applySearchFieldStyle(search_);
   search_->installEventFilter(this);
   navColumnLayout->addWidget(search_);
   searchEmpty_ = new QLabel(QStringLiteral("No matching settings"), navColumn);
@@ -2876,6 +2877,7 @@ QWidget *SettingsDialog::buildModelsPage()
   baseUrl_->setFont(codeFont(12));
   styleField(baseUrl_);
   baseUrl_->setFont(codeFont(12));
+  baseUrl_->setCursorPosition(0);
   connect(baseUrl_, &QLineEdit::textChanged, this, [this](const QString &) { baseUrlTouched_ = true; });
   addSettingRow(provider, 2, QStringLiteral("Base URL"),
                 QStringLiteral("Include the API version path, but not /chat/completions."), baseUrl_);
@@ -3117,7 +3119,6 @@ QWidget *SettingsDialog::buildModelsPage()
     refreshOc();
     addSettingRow(extrasLayout, 1, QStringLiteral("OpenCode setup"), QString(), ocStatusRow);
   }
-  antigravityPath_ = new QLineEdit(draft_.antigravityPath, page);
   antigravityPath_ = new QLineEdit(draft_.antigravityPath, page);
   antigravityPath_->setPlaceholderText(QStringLiteral("~/.gemini/bin/agy"));
   styleField(antigravityPath_);
@@ -3858,7 +3859,8 @@ QWidget *SettingsDialog::buildMcpPage()
   mcpDiscoverSearch_->setObjectName(QStringLiteral("mcpDiscoverSearch"));
   mcpDiscoverSearch_->setPlaceholderText(QStringLiteral("Search MCP servers…"));
   mcpDiscoverSearch_->setClearButtonEnabled(true);
-  styleField(mcpDiscoverSearch_);
+  mcpDiscoverSearch_->setFixedHeight(32);
+  applySearchFieldStyle(mcpDiscoverSearch_);
   mcpDiscoverCategory_ = new QComboBox(discoverControls);
   mcpDiscoverCategory_->setObjectName(QStringLiteral("mcpDiscoverCategory"));
   mcpDiscoverCategory_->addItem(QStringLiteral("All categories"), QStringLiteral("All"));
@@ -5999,7 +6001,8 @@ QWidget *SettingsDialog::buildSkillsPage()
   skillsSearch_->setObjectName(QStringLiteral("skillsSearch"));
   skillsSearch_->setProperty("ignoreDirty", true);
   skillsSearch_->setPlaceholderText(QStringLiteral("Search skills…"));
-  styleField(skillsSearch_);
+  skillsSearch_->setFixedHeight(32);
+  applySearchFieldStyle(skillsSearch_);
   searchRow->addWidget(skillsSearch_, 1);
   auto *addBtn = new QPushButton(QStringLiteral("Add from folder"), page);
   addBtn->setObjectName(QStringLiteral("skillsAddFromFolder"));
@@ -6578,7 +6581,8 @@ QWidget *SettingsDialog::buildMemoryPage()
   memorySearch_->setProperty("ignoreDirty", true);
   memorySearch_->setPlaceholderText(QStringLiteral("Search facts by name, text or type…"));
   memorySearch_->setClearButtonEnabled(true);
-  styleField(memorySearch_);
+  memorySearch_->setFixedHeight(32);
+  applySearchFieldStyle(memorySearch_);
   connect(memorySearch_, &QLineEdit::textChanged, this,
           [this](const QString &) { refreshMemoryPage(); });
   toolbar->addWidget(memorySearch_, 1);

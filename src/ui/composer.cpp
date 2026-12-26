@@ -1644,7 +1644,7 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   input->setFont(uiFont(14));
   input->document()->setDocumentMargin(0);
   input->setStyleSheet(QStringLiteral(
-      "QPlainTextEdit{background:transparent;border:0;padding:8px 11px 0 11px;}"));
+      "QPlainTextEdit{background:transparent;border:0;padding:13px 15px 0 15px;}"));
   updateInputPalette();
   input->setMinimumHeight(46);
   input->setMaximumHeight(210);
@@ -1817,7 +1817,8 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
 void Composer::grow()
 {
   if (!input_) return;
-  const int lineFloor = qCeil(QFontMetricsF(input_->font()).lineSpacing() + 14.0);
+  constexpr int verticalPadding = 19;
+  const int lineFloor = qCeil(QFontMetricsF(input_->font()).lineSpacing() + verticalPadding);
   const int minimum = qMax(46, lineFloor);
   const int viewportWidth = input_->viewport()->width();
   if (viewportWidth <= 0) {
@@ -1880,7 +1881,7 @@ void Composer::grow()
   const int explicitLines = int(input_->toPlainText().count(QLatin1Char('\n'))) + 1;
   if (explicitLines > countedLines)
     content += (explicitLines - countedLines) * metrics.lineSpacing();
-  int wanted = qBound(minimum, int(content) + 14, 210);
+  int wanted = qBound(minimum, int(content) + verticalPadding, 210);
   // Layout-driven height (T3-style): once the width is stable, the
   // document's own layout height is authoritative — it accounts for
   // trailing newlines and wraps the custom counter can miss. On the
@@ -1889,7 +1890,7 @@ void Composer::grow()
   // pass at the same width (documentSizeChanged re-runs grow()).
   const qreal docHeight = input_->document()->size().height();
   if (viewportWidth == growWidth_ && docHeight > 0)
-    wanted = qMax(wanted, qBound(minimum, int(docHeight) + 14, 210));
+    wanted = qMax(wanted, qBound(minimum, int(docHeight) + verticalPadding, 210));
   growWidth_ = viewportWidth;
   if (wanted == input_->height()) return;
   input_->setFixedHeight(wanted);
@@ -3999,6 +4000,9 @@ void ModelPicker::open(QWidget *anchor)
                         }
                       }
                     }
+                  } else {
+                    // Nothing else to choose: the click picked the model.
+                    close();
                   }
                 });
         const QPointer<QWidget> cardGuard(card);
@@ -4086,7 +4090,10 @@ void ModelPicker::open(QWidget *anchor)
   } else {
     QWidget *host = window() ? window() : this;
     const QPoint anchorPos = anchor_->mapTo(host, QPoint(0, 0));
-    int x = qBound(4, anchorPos.x(), qMax(4, host->width() - card->width() - 4));
+    // Centre on the chip and clamp inside the window so the popover reads as
+    // belonging to the control it came from instead of the far edge.
+    int x = anchorPos.x() + (anchor_->width() - card->width()) / 2;
+    x = qBound(4, x, qMax(4, host->width() - card->width() - 4));
     int y = anchorPos.y() - card->height() - 9;
     if (y < 4) y = anchorPos.y() + anchor_->height() + 9;
     y = qBound(4, y, qMax(4, host->height() - card->height() - 4));
@@ -4315,17 +4322,10 @@ void Composer::paintEvent(QPaintEvent *)
     painter.setPen(QPen(t.borderTertiary, 1));
   }
   if (glass) {
-    // Custom appearance (reference): frosted glass box, radius 8, card
-    // tint, faint white rim alpha 26. Only focused/drag-over adds an accent border.
-    backdrop::paintGlass(this, painter, bounds, 8, backdrop::TintCard);
-    if (dragOver_) {
+    backdrop::paintGlass(this, painter, bounds, 16, backdrop::TintComposer);
+    if (dragOver_ || focused) {
       painter.setBrush(Qt::NoBrush);
-      painter.setPen(QPen(t.violetFocus, 1.4, Qt::DashLine));
-      painter.drawRoundedRect(bounds, 8, 8);
-    } else if (focused) {
-      painter.setBrush(Qt::NoBrush);
-      painter.setPen(QPen(t.alpha(t.violetFocus, 0.75), 1));
-      painter.drawRoundedRect(bounds, 8, 8);
+      painter.drawRoundedRect(bounds, 16, 16);
     }
   } else if (backdropActive_) {
     // Fallback for a standalone HomeView with a custom background.
@@ -4346,7 +4346,7 @@ void Composer::paintEvent(QPaintEvent *)
     painter.drawRoundedRect(bounds, 16, 16);
   }
   // Last, so the drift sits over the border and focus ring.
-  snow::paintCap(painter, bounds, glass ? 8 : 16, t.dark);
+  snow::paintCap(painter, bounds, 16, t.dark);
 }
 
 void Composer::applySnow()

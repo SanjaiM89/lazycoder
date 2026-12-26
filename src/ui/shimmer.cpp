@@ -82,11 +82,12 @@ void paintShimmer(QPainter &p, const QRectF &r, const QString &text,
   p.setPen(weak);
   p.drawText(r, flags, text);
   if (!uiAnimationsEnabled()) return;
-  shimmerClock().refresh();
-  constexpr qreal band = 140.0, speed = 145.0;
-  const qreal width = QFontMetricsF(p.font()).horizontalAdvance(text);
+  const qreal width = qMin(r.width(), QFontMetricsF(p.font()).horizontalAdvance(text));
   if (width <= 0.0) return;
-  const qreal x = r.left() - band + std::fmod(ms * speed / 1000.0, width + band);
+  // A shared phase keeps short labels and long tool names sweeping together.
+  const qreal band = qBound(36.0, width * 0.85, 128.0);
+  const qreal phase = (ms % 1800) / 1800.0;
+  const qreal x = r.left() - band + phase * (width + band);
   const auto mix = [](qreal a, qreal b) { return a + (b - a) * 0.85; };
   QColor lit = QColor::fromRgbF(mix(weak.redF(), strong.redF()),
       mix(weak.greenF(), strong.greenF()), mix(weak.blueF(), strong.blueF()));

@@ -15,6 +15,7 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
+class TeamNetworkView;
 class QVBoxLayout;
 class QHBoxLayout;
 namespace lazycoder { class ModelCatalog; class Composer; class ThreadView; }
@@ -48,6 +49,7 @@ private:
     void showDetail(int index);
     void selectTicket(const QString& ticketId);
     void refreshActivityFeed();
+    void refreshNetwork();
     QString stateText() const;
 
     TeamRunner* runner_ = nullptr;
@@ -87,6 +89,12 @@ private:
     QPushButton* pauseBtn_ = nullptr;
     QHBoxLayout* rolesStrip_ = nullptr;
     QLineEdit* boardPrompt_ = nullptr;
+    QStackedWidget* boardViews_ = nullptr;
+    TeamNetworkView* network_ = nullptr;
+    QFrame* contextPanel_ = nullptr;
+    QLabel* contextSummary_ = nullptr;
+    QLabel* contextNotes_ = nullptr;
+    QLabel* reportLabel_ = nullptr;
 
     QVector<Role> roles_;
     QGridLayout* roleGrid_ = nullptr;

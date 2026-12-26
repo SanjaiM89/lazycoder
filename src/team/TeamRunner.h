@@ -257,6 +257,7 @@ private:
     // the role's turn finishes.
     QHash<QString, QJsonObject> bridgeToolResults_;
     QSet<QString> watchdogNotified_;
+    QSet<QString> sharedContextReported_;
     QStringList lastCheckOutputs_;
     // Every in-flight request is tagged with the project id + open generation
     // that started it; late results from a previous team are ignored instead

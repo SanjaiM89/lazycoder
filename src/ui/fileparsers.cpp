@@ -995,7 +995,7 @@ SpreadsheetData parseXlsx(const QString &path)
               [](const SheetRef &a, const SheetRef &b) { return a.target < b.target; });
   }
   static const QRegularExpression refRe(QStringLiteral("^([A-Za-z]+)([0-9]+)$"));
-  const auto parseRef = [refRe](const QString &ref, int *row, int *col) {
+  const auto parseRef = [](const QString &ref, int *row, int *col) {
     const auto m = refRe.match(ref);
     if (!m.hasMatch()) return false;
     int c = 0;
