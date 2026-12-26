@@ -475,6 +475,34 @@ private slots:
     QCOMPARE(offlineClient.entries().size(), 34);
     QVERIFY(offlineClient.catalogLoaded());
   }
+
+  void parsesProcessListingsForEditors()
+  {
+    const QString windowsCsv = QStringLiteral(
+        "\"explorer.exe\",\"100\",\"Console\",\"1\",\"10,000 K\"\r\n"
+        "\"Unity.exe\",\"200\",\"Console\",\"1\",\"20,000 K\"\r\n"
+        "\"Godot_v4.4-stable_win64.exe\",\"300\",\"Console\",\"1\",\"30,000 K\"\r\n"
+        "\"RobloxStudioBeta.exe\",\"400\",\"Console\",\"1\",\"40,000 K\"\r\n");
+    QVERIFY(mcpProcessListContainsEditor(QStringLiteral("unity"), windowsCsv, true));
+    QVERIFY(mcpProcessListContainsEditor(QStringLiteral("godot"), windowsCsv, true));
+    QVERIFY(mcpProcessListContainsEditor(QStringLiteral("roblox"), windowsCsv, true));
+    QVERIFY(!mcpProcessListContainsEditor(QStringLiteral("blender"), windowsCsv, true));
+
+    const QString macList = QStringLiteral(
+        "/Applications/Blender.app/Contents/MacOS/Blender\n"
+        "/Applications/Unity/Hub/Editor/6000.0.1f1/Unity.app/Contents/MacOS/Unity\n"
+        "/Applications/Godot.app/Contents/MacOS/Godot\n"
+        "/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio\n"
+        "/Applications/UnrealEditor.app/Contents/MacOS/UnrealEditor\n");
+    for (const QString &editor : {QStringLiteral("blender"), QStringLiteral("unity"),
+                                  QStringLiteral("godot"), QStringLiteral("roblox"),
+                                  QStringLiteral("unreal")}) {
+      QVERIFY2(mcpProcessListContainsEditor(editor, macList, false), qPrintable(editor));
+    }
+    QVERIFY(!mcpProcessListContainsEditor(QStringLiteral("blender"),
+                                          QStringLiteral("/usr/sbin/sshd\n"), false));
+    QVERIFY(!mcpProcessListContainsEditor(QStringLiteral("higgsfield"), windowsCsv, true));
+  }
 };
 
 QTEST_GUILESS_MAIN(TestMcpRegistry)

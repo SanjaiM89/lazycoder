@@ -3,6 +3,7 @@
 #include "agent/externalagent.h"
 #include "agent/mcpauth.h"
 #include "agent/mcpimport.h"
+#include "agent/mcpregistry.h"
 #include "agent/memorystore.h"
 #include "agent/skilldraft.h"
 #include "agent/skillinstallmanager.h"
@@ -27,6 +28,7 @@
 #include "ui/glass_prompts.h"
 
 #include <QAbstractButton>
+#include <QAbstractListModel>
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QBoxLayout>
@@ -62,6 +64,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QListView>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QOperatingSystemVersion>
@@ -616,6 +619,8 @@ private:
   bool stacked_ = false;
 };
 
+} // namespace
+
 // Small segmented control used by the Add server dialog.
 class SegmentedControl : public QWidget {
 public:
@@ -646,6 +651,206 @@ public:
 private:
   QButtonGroup *group_ = nullptr;
 };
+
+QString mcpDiscoverStateLabel(const QString &state, int tools)
+{
+  if (state == QStringLiteral("add")) return QStringLiteral("Add");
+  if (state == QStringLiteral("needs-setup")) return QStringLiteral("Needs setup");
+  if (state == QStringLiteral("connecting")) return QStringLiteral("Connecting…");
+  if (state == QStringLiteral("needs-sign-in")) return QStringLiteral("Needs sign-in");
+  if (state == QStringLiteral("failed")) return QStringLiteral("Failed · Log");
+  if (state == QStringLiteral("connected")) {
+    if (tools <= 0) return QStringLiteral("Connected");
+    return QStringLiteral("Connected · %1 tool%2").arg(tools).arg(tools == 1 ? QString() : QStringLiteral("s"));
+  }
+  return QStringLiteral("Details");
+}
+
+QRect mcpDiscoverCardRect(const QRect &itemRect)
+{
+  return itemRect.adjusted(0, 0, 0, -8);
+}
+
+QRect mcpDiscoverActionRect(const QRect &itemRect)
+{
+  const QRect card = mcpDiscoverCardRect(itemRect);
+  const int width = 136;
+  return QRect(card.right() - 12 - width, card.top() + (card.height() - 30) / 2, width, 30);
+}
+
+class McpDiscoverModel : public QAbstractListModel {
+public:
+  enum Role {
+    IdRole = Qt::UserRole + 1,
+    StateRole,
+    ToolCountRole,
+    DetailRole,
+  };
+
+  explicit McpDiscoverModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
+
+  int rowCount(const QModelIndex &parent = QModelIndex()) const override
+  {
+    return parent.isValid() ? 0 : entries_.size();
+  }
+
+  QVariant data(const QModelIndex &index, int role) const override
+  {
+    if (!index.isValid() || index.row() < 0 || index.row() >= entries_.size())
+      return QVariant();
+    const McpRegistryEntry &entry = entries_.at(index.row());
+    const RowState state = states_.value(entry.id);
+    switch (role) {
+    case Qt::DisplayRole:
+    case Qt::AccessibleTextRole:
+      return QStringLiteral("%1 — %2").arg(entry.name, mcpDiscoverStateLabel(state.state, state.tools));
+    case IdRole:
+      return entry.id;
+    case StateRole:
+      return state.state;
+    case ToolCountRole:
+      return state.tools;
+    case DetailRole:
+      return state.detail;
+    default:
+      return QVariant();
+    }
+  }
+
+  void setEntries(const QVector<McpRegistryEntry> &entries)
+  {
+    beginResetModel();
+    entries_ = entries;
+    endResetModel();
+  }
+
+  const QVector<McpRegistryEntry> &entries() const { return entries_; }
+  McpRegistryEntry entryAt(int row) const { return entries_.value(row); }
+
+  void setState(const QString &id, const QString &state, int tools, const QString &detail)
+  {
+    RowState next{state, tools, detail};
+    const RowState previous = states_.value(id);
+    if (previous.state == next.state && previous.tools == next.tools
+        && previous.detail == next.detail)
+      return;
+    states_.insert(id, next);
+    for (int row = 0; row < entries_.size(); ++row) {
+      if (entries_.at(row).id != id) continue;
+      const QModelIndex idx = index(row, 0);
+      emit dataChanged(idx, idx, {StateRole, ToolCountRole, DetailRole, Qt::DisplayRole});
+      break;
+    }
+  }
+
+private:
+  struct RowState {
+    QString state;
+    int tools = 0;
+    QString detail;
+  };
+  QVector<McpRegistryEntry> entries_;
+  QHash<QString, RowState> states_;
+};
+
+class McpDiscoverDelegate : public QStyledItemDelegate {
+public:
+  explicit McpDiscoverDelegate(McpDiscoverModel *model, QObject *parent = nullptr)
+      : QStyledItemDelegate(parent), model_(model)
+  {
+  }
+
+  QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override
+  {
+    return QSize(420, 104);
+  }
+
+  void paint(QPainter *painter, const QStyleOptionViewItem &option,
+             const QModelIndex &index) const override
+  {
+    if (!model_ || !index.isValid()) return;
+    const McpRegistryEntry entry = model_->entryAt(index.row());
+    const Theme &t = theme();
+    const QRect card = mcpDiscoverCardRect(option.rect);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    const bool hover = option.state & QStyle::State_MouseOver;
+    painter->setPen(QPen(t.border, 1));
+    painter->setBrush(hover ? t.bgSubtle : t.bgContainer);
+    painter->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+
+    const QRect iconRect(card.left() + 12, card.center().y() - 21, 42, 42);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(t.violetSoft);
+    painter->drawRoundedRect(QRectF(iconRect), 9, 9);
+    painter->setPen(t.violet);
+    painter->setFont(uiFont(10, QFont::DemiBold));
+    const QString glyph = entry.icon.isEmpty() ? entry.name.left(2).toUpper() : entry.icon.left(3);
+    painter->drawText(iconRect, Qt::AlignCenter, glyph);
+
+    const QRect action = mcpDiscoverActionRect(option.rect);
+    const int textX = iconRect.right() + 12;
+    const int textWidth = qMax(40, action.left() - 12 - textX);
+    painter->setFont(uiFont(13, QFont::DemiBold));
+    painter->setPen(t.textPrimary);
+    painter->drawText(QRect(textX, card.top() + 11, textWidth, 20), Qt::AlignLeft | Qt::AlignVCenter,
+                      QFontMetrics(painter->font()).elidedText(entry.name, Qt::ElideRight, textWidth));
+    painter->setFont(uiFont(11));
+    painter->setPen(t.textMuted);
+    const QString meta = entry.vendor.isEmpty()
+        ? entry.category
+        : QStringLiteral("%1 · %2").arg(entry.vendor, entry.category);
+    painter->drawText(QRect(textX, card.top() + 32, textWidth, 16), Qt::AlignLeft | Qt::AlignVCenter,
+                      QFontMetrics(painter->font()).elidedText(meta, Qt::ElideRight, textWidth));
+    painter->setFont(uiFont(12));
+    painter->setPen(t.textSecondary);
+    painter->drawText(QRect(textX, card.top() + 52, textWidth, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                      QFontMetrics(painter->font()).elidedText(entry.description, Qt::ElideRight,
+                                                               textWidth));
+
+    const QString state = index.data(McpDiscoverModel::StateRole).toString();
+    const int tools = index.data(McpDiscoverModel::ToolCountRole).toInt();
+    QColor fill = t.bgSubtle;
+    QColor ink = t.textSecondary;
+    QColor edge = t.border;
+    if (state == QStringLiteral("add")) {
+      fill = t.violet;
+      ink = t.violetFg;
+      edge = t.violet;
+    } else if (state == QStringLiteral("needs-setup")) {
+      fill = t.warningSoft;
+      ink = t.warning;
+      edge = t.warning;
+    } else if (state == QStringLiteral("connected")) {
+      fill = t.successSoft;
+      ink = t.success;
+      edge = t.success;
+    } else if (state == QStringLiteral("needs-sign-in")) {
+      fill = t.violetSoft;
+      ink = t.violet;
+      edge = t.violet;
+    } else if (state == QStringLiteral("failed")) {
+      fill = t.dangerSoft;
+      ink = t.danger;
+      edge = t.danger;
+    }
+    painter->setPen(QPen(edge, 1));
+    painter->setBrush(fill);
+    painter->drawRoundedRect(QRectF(action), 8, 8);
+    painter->setPen(ink);
+    painter->setFont(uiFont(11, QFont::DemiBold));
+    const QString label = mcpDiscoverStateLabel(state, tools);
+    painter->drawText(action.adjusted(4, 0, -4, 0), Qt::AlignCenter,
+                      QFontMetrics(painter->font()).elidedText(label, Qt::ElideRight,
+                                                               action.width() - 8));
+    painter->restore();
+  }
+
+private:
+  McpDiscoverModel *model_ = nullptr;
+};
+
+namespace {
 
 // Glass dialog with masked password-style fields (master-password reset
 // flow). Returns false on cancel; fields' texts land in *values.
@@ -697,6 +902,49 @@ bool promptGlassFields(QWidget *parent, const QString &title, const QString &des
   }
   dialog->deleteLater();
   return accepted;
+}
+
+bool confirmMcpCommandLaunch(QWidget *parent, const QString &entryName, const QString &command)
+{
+  auto *dialog = new GlassDialog(parent);
+  dialog->setControlled(true);
+  dialog->setTitle(QStringLiteral("Run %1?").arg(entryName));
+  dialog->setDescription(QStringLiteral("LazyCode will start this local MCP server command. "
+                                        "Only continue if you trust this server."));
+  auto *content = new QWidget(dialog);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 6, 0, 0);
+  layout->setSpacing(8);
+  auto *commandLabel = new QLabel(command, content);
+  commandLabel->setFont(codeFont(11));
+  commandLabel->setTextFormat(Qt::PlainText);
+  commandLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  commandLabel->setWordWrap(true);
+  commandLabel->setStyleSheet(QStringLiteral("padding:8px;"));
+  layout->addWidget(commandLabel);
+  layout->addWidget(mutedLabel(QStringLiteral("This command is shown once before the server's "
+                                              "first launch.")));
+  dialog->setContentWidget(content);
+  auto *cancel = new GlassButton(QStringLiteral("Cancel"), dialog);
+  auto *run = new GlassButton(QStringLiteral("Run and add"), dialog);
+  run->setObjectName(QStringLiteral("mcpCommandConfirm"));
+  dialog->setActions({cancel, run});
+  QObject::connect(dialog, &GlassDialog::openChangeRequested, dialog, &GlassDialog::setOpen);
+  auto accepted = std::make_shared<bool>(false);
+  QObject::connect(cancel, &QAbstractButton::clicked, dialog, [dialog] { dialog->setOpen(false); });
+  QObject::connect(run, &QAbstractButton::clicked, dialog, [dialog, accepted] {
+    *accepted = true;
+    dialog->setOpen(false);
+  });
+  QEventLoop loop;
+  QObject::connect(dialog, &GlassDialog::openChanged, &loop, [&loop](bool open) {
+    if (!open) QTimer::singleShot(170, &loop, &QEventLoop::quit);
+  });
+  QObject::connect(dialog, &QObject::destroyed, &loop, &QEventLoop::quit);
+  dialog->setOpen(true);
+  loop.exec();
+  dialog->deleteLater();
+  return *accepted;
 }
 
 QPalette paletteWithColor(const QColor &color)
@@ -1575,6 +1823,37 @@ bool SettingsDialog::eventFilter(QObject *watched, QEvent *event)
     auto *key = static_cast<QKeyEvent *>(event);
     if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
       if (nav_) nav_->setFocus();
+      return true;
+    }
+  }
+  if (mcpDiscoverList_ && watched == mcpDiscoverList_->viewport()
+      && (event->type() == QEvent::MouseButtonRelease
+          || event->type() == QEvent::MouseButtonDblClick)) {
+    auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() == Qt::LeftButton && mcpDiscoverModel_) {
+      const QModelIndex index = mcpDiscoverList_->indexAt(mouse->pos());
+      if (!index.isValid()) return false;
+      const McpRegistryEntry entry = mcpDiscoverModel_->entryAt(index.row());
+      if (entry.id.isEmpty()) return false;
+      const QRect action = mcpDiscoverActionRect(mcpDiscoverList_->visualRect(index));
+      if (event->type() == QEvent::MouseButtonRelease && action.contains(mouse->pos())) {
+        const QString state = index.data(McpDiscoverModel::StateRole).toString();
+        if (state == QStringLiteral("add")) {
+          quickAddRegistryEntry(entry);
+        } else if (state == QStringLiteral("needs-sign-in")) {
+          QJsonObject root;
+          if (parseMcpObject(&root, nullptr) && root.contains(entry.id))
+            emit mcpAuthRequested(entry.id);
+          else
+            openRegistryDetails(entry);
+        } else if (state == QStringLiteral("failed")) {
+          QDesktopServices::openUrl(QUrl::fromLocalFile(Logger::instance().filePath()));
+        } else {
+          openRegistryDetails(entry);
+        }
+      } else {
+        openRegistryDetails(entry);
+      }
       return true;
     }
   }
@@ -3356,10 +3635,24 @@ QWidget *SettingsDialog::buildMcpPage()
   QWidget *page = pageShell(&layout);
   layout->addWidget(titleLabel(QStringLiteral("MCP servers")));
   layout->addSpacing(4);
-  layout->addWidget(subtitleLabel(QStringLiteral("Extra tools the agent can call.")));
+  layout->addWidget(subtitleLabel(QStringLiteral("Extra tools the agent can call. Browse the "
+                                                  "signed catalog or manage installed servers.")));
+
+  mcpModeSwitcher_ = new SegmentedControl(
+      {QStringLiteral("Installed"), QStringLiteral("Discover")}, page);
+  mcpModeSwitcher_->setProperty("mcpModeSwitcher", true);
+  layout->addSpacing(10);
+  layout->addWidget(mcpModeSwitcher_, 0, Qt::AlignLeft);
+
+  mcpInstalledPane_ = new QWidget(page);
+  mcpInstalledPane_->setObjectName(QStringLiteral("mcpInstalledPane"));
+  auto *installedLayout = new QVBoxLayout(mcpInstalledPane_);
+  installedLayout->setContentsMargins(0, 0, 0, 0);
+  installedLayout->setSpacing(0);
+  layout->addWidget(mcpInstalledPane_);
 
   QVBoxLayout *section = addSection(
-      layout, QStringLiteral("Servers"),
+      installedLayout, QStringLiteral("Servers"),
       QStringLiteral("JSON object of servers: {\"name\": {\"command\": \"npx\", "
                      "\"args\": [...], \"env\": {...}}} for stdio, or {\"name\": "
                      "{\"url\": \"https://.../mcp\", \"headers\": {...}}} for Streamable HTTP. "
@@ -3535,6 +3828,162 @@ QWidget *SettingsDialog::buildMcpPage()
                                                     : QStringLiteral("Edit as JSON"));
   });
   connect(mcp_, &QTextEdit::textChanged, this, [this] { updateMcpValidation(); });
+
+  // Discover tab: lazily fetched signed catalog with a virtualized list.
+  mcpDiscoverPane_ = new QWidget(page);
+  mcpDiscoverPane_->setObjectName(QStringLiteral("mcpDiscoverPane"));
+  auto *discoverLayout = new QVBoxLayout(mcpDiscoverPane_);
+  discoverLayout->setContentsMargins(0, 0, 0, 0);
+  discoverLayout->setSpacing(0);
+  layout->addWidget(mcpDiscoverPane_);
+  QVBoxLayout *discoverSection = addSection(
+      discoverLayout, QStringLiteral("Discover"),
+      QStringLiteral("Every entry comes from the signed LazyCode registry. LazyCode verifies "
+                     "the signature and file hashes before showing a server; if the network is "
+                     "unavailable it falls back to the bundled signed snapshot."));
+
+  auto *discoverControls = new QWidget(mcpDiscoverPane_);
+  auto *controlsLayout = new QHBoxLayout(discoverControls);
+  controlsLayout->setContentsMargins(12, 10, 8, 10);
+  controlsLayout->setSpacing(8);
+  mcpDiscoverSearch_ = new QLineEdit(discoverControls);
+  mcpDiscoverSearch_->setObjectName(QStringLiteral("mcpDiscoverSearch"));
+  mcpDiscoverSearch_->setPlaceholderText(QStringLiteral("Search MCP servers…"));
+  mcpDiscoverSearch_->setClearButtonEnabled(true);
+  styleField(mcpDiscoverSearch_);
+  mcpDiscoverCategory_ = new QComboBox(discoverControls);
+  mcpDiscoverCategory_->setObjectName(QStringLiteral("mcpDiscoverCategory"));
+  mcpDiscoverCategory_->addItem(QStringLiteral("All categories"), QStringLiteral("All"));
+  mcpDiscoverCategory_->setMinimumWidth(160);
+  controlsLayout->addWidget(mcpDiscoverSearch_, 1);
+  controlsLayout->addWidget(mcpDiscoverCategory_, 0);
+  discoverSection->addWidget(discoverControls);
+
+  auto *discoverStatusRow = new QWidget(mcpDiscoverPane_);
+  auto *discoverStatusLayout = new QHBoxLayout(discoverStatusRow);
+  discoverStatusLayout->setContentsMargins(12, 2, 8, 8);
+  discoverStatusLayout->setSpacing(8);
+  mcpDiscoverStatus_ = mutedLabel(QStringLiteral("Loading servers…"));
+  mcpDiscoverStatus_->setObjectName(QStringLiteral("mcpDiscoverStatus"));
+  mcpDiscoverStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  mcpDiscoverStatus_->setMinimumWidth(0);
+  mcpDiscoverRetry_ = new QPushButton(QStringLiteral("Refresh"), discoverStatusRow);
+  mcpDiscoverRetry_->setObjectName(QStringLiteral("mcpDiscoverRefresh"));
+  mcpDiscoverRetry_->setFlat(true);
+  mcpDiscoverRetry_->setCursor(Qt::PointingHandCursor);
+  mcpDiscoverRetry_->setFont(uiFont(11));
+  mcpDiscoverRetry_->setProperty("role", QStringLiteral("link"));
+  discoverStatusLayout->addWidget(mcpDiscoverStatus_, 1);
+  discoverStatusLayout->addWidget(mcpDiscoverRetry_, 0);
+  discoverSection->addWidget(discoverStatusRow);
+
+  mcpDiscoverModel_ = new McpDiscoverModel(this);
+  mcpDiscoverList_ = new QListView(mcpDiscoverPane_);
+  mcpDiscoverList_->setObjectName(QStringLiteral("mcpDiscoverList"));
+  mcpDiscoverList_->setModel(mcpDiscoverModel_);
+  mcpDiscoverList_->setItemDelegate(new McpDiscoverDelegate(mcpDiscoverModel_, mcpDiscoverList_));
+  mcpDiscoverList_->setUniformItemSizes(true);
+  mcpDiscoverList_->setSelectionMode(QAbstractItemView::NoSelection);
+  mcpDiscoverList_->setMouseTracking(true);
+  mcpDiscoverList_->viewport()->setMouseTracking(true);
+  mcpDiscoverList_->setFrameShape(QFrame::NoFrame);
+  mcpDiscoverList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  mcpDiscoverList_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  mcpDiscoverList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  mcpDiscoverList_->setMinimumHeight(430);
+  mcpDiscoverList_->setPalette(paletteWithColor(Qt::transparent));
+  mcpDiscoverList_->viewport()->setAutoFillBackground(false);
+  mcpDiscoverList_->viewport()->setPalette(paletteWithColor(Qt::transparent));
+  mcpDiscoverList_->viewport()->installEventFilter(this);
+  discoverSection->addWidget(mcpDiscoverList_);
+
+  mcpRegistry_ = new McpRegistryClient(this);
+  mcpRegistry_->setCacheDir(paths::registryCacheDir());
+  connect(mcpRegistry_, &McpRegistryClient::changed, this, [this] {
+    refreshMcpDiscoverCategories();
+    rebuildMcpDiscoverModel();
+  });
+  connect(mcpRegistry_, &McpRegistryClient::statusChanged, this,
+          [this](const QString &status) {
+            if (mcpDiscoverPane_ && mcpDiscoverPane_->isVisible()) setMcpDiscoverStatus(status);
+          });
+  connect(mcpRegistry_, &McpRegistryClient::failed, this, [this](const QString &message) {
+    if (mcpDiscoverPane_ && mcpDiscoverPane_->isVisible())
+      setMcpDiscoverStatus(QStringLiteral("Registry error: %1 — showing the bundled signed "
+                                          "catalog.").arg(message));
+  });
+  connect(mcpRegistry_, static_cast<void (McpRegistryClient::*)(bool)>(&McpRegistryClient::loaded),
+          this, [this](bool fromNetwork) {
+            refreshMcpDiscoverCategories();
+            rebuildMcpDiscoverModel();
+            if (!fromNetwork) return;
+            const bool filterActive = !mcpDiscoverQuery_.trimmed().isEmpty()
+                || (mcpDiscoverCategoryValue_ != QStringLiteral("All")
+                    && !mcpDiscoverCategoryValue_.isEmpty());
+            if (filterActive && !mcpRegistry_->catalogLoaded()) {
+              setMcpDiscoverStatus(QStringLiteral("Loading full catalog for filters…"));
+              mcpRegistry_->fetchCatalog();
+            }
+          });
+  connect(mcpRegistry_, &McpRegistryClient::pageFetched, this,
+          [this](int page, bool ok, const QVector<McpRegistryEntry> &) {
+            mcpDiscoverLoadingPage_ = false;
+            if (!ok) setMcpDiscoverStatus(QStringLiteral("Could not load catalog page %1.").arg(page));
+            rebuildMcpDiscoverModel();
+          });
+  connect(mcpRegistry_, &McpRegistryClient::catalogFetched, this,
+          [this](bool ok, const QVector<McpRegistryEntry> &) {
+            if (!ok) setMcpDiscoverStatus(QStringLiteral("Could not load the full catalog."));
+            rebuildMcpDiscoverModel();
+          });
+  connect(mcpDiscoverSearch_, &QLineEdit::textChanged, this, [this](const QString &text) {
+    mcpDiscoverQuery_ = text;
+    const bool filterActive = !text.trimmed().isEmpty()
+        || (mcpDiscoverCategoryValue_ != QStringLiteral("All")
+            && !mcpDiscoverCategoryValue_.isEmpty());
+    if (filterActive && !mcpRegistry_->catalogLoaded()) {
+      setMcpDiscoverStatus(QStringLiteral("Loading full catalog for filters…"));
+      mcpRegistry_->fetchCatalog();
+    }
+    rebuildMcpDiscoverModel();
+  });
+  connect(mcpDiscoverCategory_, &QComboBox::currentIndexChanged, this, [this](int) {
+    mcpDiscoverCategoryValue_ = mcpDiscoverCategory_->currentData().toString();
+    if (mcpDiscoverCategoryValue_.isEmpty()) mcpDiscoverCategoryValue_ = QStringLiteral("All");
+    const bool filterActive = !mcpDiscoverQuery_.trimmed().isEmpty()
+        || (mcpDiscoverCategoryValue_ != QStringLiteral("All")
+            && !mcpDiscoverCategoryValue_.isEmpty());
+    if (filterActive && !mcpRegistry_->catalogLoaded()) {
+      setMcpDiscoverStatus(QStringLiteral("Loading full catalog for filters…"));
+      mcpRegistry_->fetchCatalog();
+    }
+    rebuildMcpDiscoverModel();
+  });
+  connect(mcpDiscoverRetry_, &QPushButton::clicked, this, [this] {
+    mcpDiscoverRefreshed_ = true;
+    setMcpDiscoverStatus(QStringLiteral("Refreshing registry…"));
+    mcpRegistry_->refresh();
+  });
+  connect(mcpDiscoverList_->verticalScrollBar(), &QScrollBar::valueChanged, this,
+          [this](int value) {
+            if (!mcpRegistry_ || !mcpRegistry_->loaded() || mcpDiscoverLoadingPage_
+                || mcpRegistry_->catalogLoaded())
+              return;
+            const int page = mcpRegistry_->currentPage();
+            if (page <= 0 || page >= mcpRegistry_->pages()) return;
+            QScrollBar *bar = mcpDiscoverList_->verticalScrollBar();
+            if (value < bar->maximum() - qMax(80, bar->pageStep())) return;
+            mcpDiscoverLoadingPage_ = true;
+            setMcpDiscoverStatus(QStringLiteral("Loading more servers…"));
+            mcpRegistry_->fetchPage(page + 1);
+          });
+  mcpModeSwitcher_->onChanged = [this](int mode) { setMcpPageMode(mode); };
+
+  QString bundledError;
+  mcpRegistry_->loadBundled(&bundledError);
+  refreshMcpDiscoverCategories();
+  rebuildMcpDiscoverModel();
+  mcpDiscoverPane_->hide();
 
   updateMcpValidation();
   layout->addStretch(1);
@@ -3818,6 +4267,495 @@ void SettingsDialog::setMcpAuthState(const QString &server, const QString &statu
     else if (status == QStringLiteral("needs-auth") || status.isEmpty())
       button->setText(QStringLiteral("Sign in"));
   }
+  updateMcpDiscoverStates();
+}
+
+void SettingsDialog::setMcpToolCount(const QString &server, int count)
+{
+  if (mcpToolCounts_.value(server, -1) == count) return;
+  mcpToolCounts_.insert(server, qMax(0, count));
+  updateMcpDiscoverStates();
+}
+
+void SettingsDialog::setMcpTestResult(const QString &server, bool ok, const QString &message)
+{
+  QPointer<QLabel> label = mcpTestLabels_.value(server);
+  if (!label) return;
+  label->setProperty("role", ok ? QStringLiteral("muted") : QStringLiteral("error"));
+  if (label->style()) {
+    label->style()->unpolish(label);
+    label->style()->polish(label);
+  }
+  label->setText(message.isEmpty()
+                     ? (ok ? QStringLiteral("Connected.") : QStringLiteral("Connection failed."))
+                     : message);
+}
+
+void SettingsDialog::setMcpRegistryBaseUrl(const QString &url)
+{
+  if (mcpRegistry_) mcpRegistry_->setBaseUrl(url);
+}
+
+void SettingsDialog::setMcpDiscoverStatus(const QString &text)
+{
+  if (!mcpDiscoverStatus_) return;
+  mcpDiscoverStatus_->setText(text);
+  mcpDiscoverStatus_->setToolTip(text);
+}
+
+void SettingsDialog::setMcpPageMode(int mode)
+{
+  if (mcpInstalledPane_) mcpInstalledPane_->setVisible(mode == 0);
+  if (mcpDiscoverPane_) mcpDiscoverPane_->setVisible(mode == 1);
+  if (mode == 1 && !mcpDiscoverRefreshed_ && mcpRegistry_) {
+    mcpDiscoverRefreshed_ = true;
+    setMcpDiscoverStatus(QStringLiteral("Refreshing registry…"));
+    mcpRegistry_->refresh();
+  }
+}
+
+void SettingsDialog::refreshMcpDiscoverCategories()
+{
+  if (!mcpDiscoverCategory_ || !mcpRegistry_) return;
+  QSet<QString> categories;
+  for (const McpRegistryEntry &entry : mcpRegistry_->entries()) {
+    if (!entry.category.trimmed().isEmpty()) categories.insert(entry.category);
+  }
+  QStringList sorted = categories.values();
+  sorted.sort(Qt::CaseInsensitive);
+  QSignalBlocker blocker(mcpDiscoverCategory_);
+  mcpDiscoverCategory_->clear();
+  mcpDiscoverCategory_->addItem(QStringLiteral("All categories"), QStringLiteral("All"));
+  for (const QString &category : sorted)
+    mcpDiscoverCategory_->addItem(category, category);
+  int index = mcpDiscoverCategory_->findData(mcpDiscoverCategoryValue_);
+  if (index < 0) {
+    index = 0;
+    mcpDiscoverCategoryValue_ = QStringLiteral("All");
+  }
+  mcpDiscoverCategory_->setCurrentIndex(index);
+}
+
+QString SettingsDialog::mcpEntryState(const McpRegistryEntry &entry, const QJsonObject &root,
+                                      QString *detail) const
+{
+  if (detail) detail->clear();
+  if (entry.availability == QStringLiteral("needs-setup")
+      || entry.type == QStringLiteral("template")) {
+    if (detail) *detail = QStringLiteral("Needs manual setup");
+    return QStringLiteral("needs-setup");
+  }
+  if (!root.contains(entry.id)) return QStringLiteral("add");
+  const QString status = mcpAuthStates_.value(entry.id);
+  if (detail) *detail = mcpAuthDetails_.value(entry.id);
+  if (status == QStringLiteral("failed") || status == QStringLiteral("error"))
+    return QStringLiteral("failed");
+  if (status == QStringLiteral("needs-auth")) return QStringLiteral("needs-sign-in");
+  if (status == QStringLiteral("ready") || status == QStringLiteral("connected"))
+    return QStringLiteral("connected");
+  return QStringLiteral("connecting");
+}
+
+void SettingsDialog::updateMcpDiscoverStates()
+{
+  if (!mcpDiscoverModel_) return;
+  QJsonObject root;
+  QString parseError;
+  if (mcp_ && parseMcpObject(&root, &parseError)) {
+    // valid server map
+  } else {
+    root = QJsonObject{};
+  }
+  for (const McpRegistryEntry &entry : mcpDiscoverModel_->entries()) {
+    QString detail;
+    const QString state = mcpEntryState(entry, root, &detail);
+    mcpDiscoverModel_->setState(entry.id, state, mcpToolCounts_.value(entry.id, 0), detail);
+  }
+}
+
+void SettingsDialog::rebuildMcpDiscoverModel()
+{
+  if (!mcpRegistry_ || !mcpDiscoverModel_) return;
+  const QString query = mcpDiscoverQuery_;
+  const QString category = mcpDiscoverCategoryValue_.isEmpty()
+      ? QStringLiteral("All")
+      : mcpDiscoverCategoryValue_;
+  const bool filterActive = !query.trimmed().isEmpty()
+      || (category != QStringLiteral("All") && !category.isEmpty());
+  QVector<McpRegistryEntry> list = filterActive
+      ? mcpRegistry_->filter(query, category)
+      : mcpRegistry_->entries();
+  mcpDiscoverModel_->setEntries(list);
+  updateMcpDiscoverStates();
+  if (!mcpRegistry_->loaded()) {
+    setMcpDiscoverStatus(QStringLiteral("Loading servers…"));
+  } else if (mcpRegistry_->offlineCache()) {
+    if (!mcpRegistry_->lastError().isEmpty()) {
+      setMcpDiscoverStatus(QStringLiteral("Registry error: %1 — showing the bundled signed "
+                                          "catalog (%2 servers).")
+                               .arg(mcpRegistry_->lastError())
+                               .arg(list.size()));
+    } else {
+      setMcpDiscoverStatus(QStringLiteral("Offline — using the bundled signed catalog (%1 servers).")
+                               .arg(list.size()));
+    }
+  } else if (list.isEmpty()) {
+    setMcpDiscoverStatus(filterActive ? QStringLiteral("No servers match your search.")
+                                      : QStringLiteral("No servers available."));
+  } else if (filterActive) {
+    setMcpDiscoverStatus(QStringLiteral("%1 of %2 servers match.")
+                             .arg(list.size())
+                             .arg(qMax(mcpRegistry_->total(), list.size())));
+  } else {
+    const int loadedCount = list.size();
+    const int total = qMax(mcpRegistry_->total(), loadedCount);
+    if (loadedCount < total && !mcpRegistry_->catalogLoaded()) {
+      setMcpDiscoverStatus(QStringLiteral("Showing %1 of %2 servers · scroll to load more")
+                               .arg(loadedCount)
+                               .arg(total));
+    } else {
+      setMcpDiscoverStatus(QStringLiteral("Showing all %1 servers").arg(loadedCount));
+    }
+  }
+}
+
+void SettingsDialog::quickAddRegistryEntry(const McpRegistryEntry &entry)
+{
+  const McpPrereqReport prereq = checkMcpPrerequisites(entry);
+  bool hasRequiredField = false;
+  for (const QJsonValue &value : entry.fields) {
+    if (value.toObject().value(QStringLiteral("required")).toBool(false)) {
+      hasRequiredField = true;
+      break;
+    }
+  }
+  if (!prereq.ok() || hasRequiredField || entry.availability == QStringLiteral("needs-setup")
+      || entry.type == QStringLiteral("template")) {
+    openRegistryDetails(entry);
+    return;
+  }
+  tryAddRegistryEntry(entry, QJsonObject{}, nullptr, nullptr);
+}
+
+bool SettingsDialog::tryAddRegistryEntry(const McpRegistryEntry &entry,
+                                         const QJsonObject &fieldValues,
+                                         QLabel *problemLabel, std::function<void()> onDone)
+{
+  const auto fail = [this, problemLabel](const QString &message) {
+    if (problemLabel) {
+      problemLabel->setText(message);
+      problemLabel->show();
+    } else {
+      emit toastRequested(message, true);
+    }
+    return false;
+  };
+  const McpPrereqReport prereq = checkMcpPrerequisites(entry);
+  if (!prereq.ok()) {
+    QStringList lines = prereq.guidance;
+    if (lines.isEmpty()) lines << QStringLiteral("Prerequisites are not satisfied.");
+    return fail(lines.join(QLatin1Char('\n')));
+  }
+  QString error;
+  QString displayCommand;
+  QJsonObject config = entry.buildServerConfig(fieldValues, &error, &displayCommand);
+  if (config.isEmpty()) {
+    return fail(error.isEmpty() ? QStringLiteral("Could not build this server's configuration.")
+                                : error);
+  }
+  if (config.contains(QStringLiteral("command")) && !displayCommand.isEmpty()) {
+    if (!confirmMcpCommandLaunch(this, entry.name, displayCommand)) return false;
+  }
+
+  // Store header secrets outside settings.json where the config model supports it.
+  McpOAuthStore store(paths::secretsFile());
+  QJsonObject headers = config.value(QStringLiteral("headers")).toObject();
+  bool headersChanged = false;
+  for (const QJsonValue &value : entry.fields) {
+    const QJsonObject field = value.toObject();
+    if (field.value(QStringLiteral("into")).toString() != QStringLiteral("header")
+        || !field.value(QStringLiteral("secret")).toBool(false))
+      continue;
+    const QString key = field.value(QStringLiteral("key")).toString();
+    const QString secretValue = fieldValues.value(key).toString().trimmed();
+    if (key.isEmpty() || secretValue.isEmpty()) continue;
+    store.setSecretHeaderForServer(entry.id, key, secretValue);
+    if (headers.contains(key)) {
+      headers.remove(key);
+      headersChanged = true;
+    }
+  }
+  if (headersChanged) {
+    if (headers.isEmpty()) config.remove(QStringLiteral("headers"));
+    else config.insert(QStringLiteral("headers"), headers);
+  }
+
+  QJsonObject current;
+  QString parseError;
+  if (!parseMcpObject(&current, &parseError)) return fail(parseError);
+  current.insert(entry.id, config);
+  mcp_->setPlainText(QString::fromUtf8(QJsonDocument(current).toJson(QJsonDocument::Indented)));
+  mcpAuthStates_.insert(entry.id, QStringLiteral("connecting"));
+  mcpAuthDetails_.remove(entry.id);
+  mcpToolCounts_.insert(entry.id, 0);
+  updateMcpDiscoverStates();
+  emit toastRequested(QStringLiteral("Added %1").arg(entry.name), false);
+  emit mcpServerAddRequested(entry.id, config);
+  if (onDone) onDone();
+  return true;
+}
+
+void SettingsDialog::runRegistryConnectionTest(const McpRegistryEntry &entry,
+                                               const QJsonObject &fieldValues,
+                                               QLabel *resultLabel)
+{
+  if (!resultLabel) return;
+  auto setResult = [resultLabel](const QString &text, bool ok) {
+    resultLabel->setProperty("role", ok ? QStringLiteral("muted") : QStringLiteral("error"));
+    if (resultLabel->style()) {
+      resultLabel->style()->unpolish(resultLabel);
+      resultLabel->style()->polish(resultLabel);
+    }
+    resultLabel->setText(text);
+    resultLabel->show();
+  };
+  const McpPrereqReport prereq = checkMcpPrerequisites(entry);
+  if (!prereq.ok()) {
+    setResult(prereq.guidance.isEmpty() ? QStringLiteral("Prerequisites are not satisfied.")
+                                       : prereq.guidance.join(QLatin1Char('\n')),
+              false);
+    return;
+  }
+  QString error;
+  QString display;
+  const QJsonObject config = entry.buildServerConfig(fieldValues, &error, &display);
+  if (config.isEmpty()) {
+    setResult(error.isEmpty() ? QStringLiteral("Could not build this server's configuration.")
+                             : error,
+              false);
+    return;
+  }
+  mcpTestLabels_.insert(entry.id, resultLabel);
+  setResult(QStringLiteral("Testing connection…"), true);
+  emit mcpConnectionTestRequested(entry.id, config);
+}
+
+void SettingsDialog::openRegistryDetails(const McpRegistryEntry &entry)
+{
+  auto *dialog = new GlassDialog(this);
+  dialog->setControlled(true);
+  dialog->setObjectName(QStringLiteral("mcpRegistryDetails"));
+  dialog->setTitle(entry.name);
+  dialog->setDescription(entry.vendor.isEmpty()
+                             ? entry.description
+                             : QStringLiteral("%1 · %2").arg(entry.vendor, entry.description));
+
+  auto *content = new QWidget(dialog);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 6, 0, 0);
+  layout->setSpacing(8);
+
+  if (!entry.category.isEmpty()) {
+    auto *meta = mutedLabel(QStringLiteral("%1 · %2 · %3")
+                                .arg(entry.category, entry.type, entry.auth));
+    meta->setParent(content);
+    layout->addWidget(meta);
+  }
+
+  struct FieldEdit {
+    QJsonObject field;
+    QLineEdit *edit = nullptr;
+  };
+  QVector<FieldEdit> fieldEdits;
+  for (const QJsonValue &value : entry.fields) {
+    const QJsonObject field = value.toObject();
+    const QString key = field.value(QStringLiteral("key")).toString();
+    if (key.isEmpty()) continue;
+    const QString label = field.value(QStringLiteral("label")).toString(key);
+    auto *fieldLabel = new QLabel(label, content);
+    fieldLabel->setFont(uiFont(11));
+    fieldLabel->setProperty("role", QStringLiteral("body"));
+    layout->addWidget(fieldLabel);
+    auto *edit = new QLineEdit(content);
+    edit->setObjectName(QStringLiteral("mcpRegistryField_%1").arg(key));
+    edit->setPlaceholderText(field.value(QStringLiteral("placeholder")).toString());
+    if (field.value(QStringLiteral("secret")).toBool(false))
+      edit->setEchoMode(QLineEdit::Password);
+    styleField(edit);
+    layout->addWidget(edit);
+    fieldEdits.append(FieldEdit{field, edit});
+    if (field.value(QStringLiteral("secret")).toBool(false) && !entry.apiKeyUrl.isEmpty()) {
+      auto *link = new QPushButton(QStringLiteral("Get API key"), content);
+      link->setFlat(true);
+      link->setCursor(Qt::PointingHandCursor);
+      link->setFont(uiFont(11));
+      link->setProperty("role", QStringLiteral("link"));
+      connect(link, &QPushButton::clicked, this,
+              [url = entry.apiKeyUrl] { QDesktopServices::openUrl(QUrl(url)); });
+      layout->addWidget(link, 0, Qt::AlignLeft);
+    }
+  }
+
+  if (!entry.setup.isEmpty()) {
+    auto *setupTitle = new QLabel(QStringLiteral("Setup checklist"), content);
+    setupTitle->setFont(uiFont(11, QFont::DemiBold));
+    setupTitle->setProperty("role", QStringLiteral("body"));
+    layout->addWidget(setupTitle);
+    for (const QString &step : entry.setup) {
+      auto *item = mutedLabel(QStringLiteral("• ") + step);
+      item->setParent(content);
+      layout->addWidget(item);
+    }
+  }
+
+  const McpPrereqReport prereq = checkMcpPrerequisites(entry);
+  QStringList prereqLines;
+  if (!entry.editor.isEmpty()) {
+    const bool running = isMcpEditorRunning(entry.editor);
+    prereqLines << QStringLiteral("Editor check: %1 is %2.")
+                       .arg(entry.name, running ? QStringLiteral("open")
+                                                : QStringLiteral("not detected"));
+  }
+  prereqLines << prereq.guidance;
+  prereqLines.removeAll(QString());
+  if (!prereqLines.isEmpty()) {
+    auto *prereqLabel = prereq.ok() ? mutedLabel(prereqLines.join(QLatin1Char('\n')))
+                                    : errorLabel(prereqLines.join(QLatin1Char('\n')));
+    prereqLabel->setParent(content);
+    layout->addWidget(prereqLabel);
+  }
+
+  if (!entry.safety.isEmpty()) {
+    auto *safety = mutedLabel(QStringLiteral("Safety: ") + entry.safety);
+    safety->setParent(content);
+    layout->addWidget(safety);
+  }
+  if (!entry.testConnection.isEmpty()) {
+    auto *testHint = mutedLabel(QStringLiteral("Test connection: ") + entry.testConnection);
+    testHint->setParent(content);
+    layout->addWidget(testHint);
+  }
+
+  auto *resultLabel = mutedLabel(QString());
+  resultLabel->setParent(content);
+  resultLabel->setObjectName(QStringLiteral("mcpRegistryTestResult_%1").arg(entry.id));
+  resultLabel->hide();
+  layout->addWidget(resultLabel);
+
+  auto addLink = [this, content, layout](const QString &label, const QString &url) {
+    if (url.trimmed().isEmpty()) return;
+    auto *button = new QPushButton(label, content);
+    button->setFlat(true);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setFont(uiFont(11));
+    button->setProperty("role", QStringLiteral("link"));
+    connect(button, &QPushButton::clicked, this,
+            [url] { QDesktopServices::openUrl(QUrl(url)); });
+    layout->addWidget(button, 0, Qt::AlignLeft);
+  };
+  addLink(QStringLiteral("Documentation"), entry.sourceDocs);
+  for (const QJsonValue &value : entry.links) {
+    const QJsonObject link = value.toObject();
+    addLink(link.value(QStringLiteral("label")).toString(QStringLiteral("Link")),
+            link.value(QStringLiteral("url")).toString());
+  }
+  if (!entry.alternatives.isEmpty()) {
+    auto *altTitle = new QLabel(QStringLiteral("Alternatives"), content);
+    altTitle->setFont(uiFont(11, QFont::DemiBold));
+    altTitle->setProperty("role", QStringLiteral("body"));
+    layout->addWidget(altTitle);
+    for (const QJsonValue &value : entry.alternatives) {
+      const QJsonObject alt = value.toObject();
+      const QString name = alt.value(QStringLiteral("name")).toString();
+      const QString notes = alt.value(QStringLiteral("notes")).toString();
+      auto *altLabel = mutedLabel(notes.isEmpty() ? name : QStringLiteral("%1 — %2").arg(name, notes));
+      altLabel->setParent(content);
+      layout->addWidget(altLabel);
+      addLink(QStringLiteral("Open %1").arg(name), alt.value(QStringLiteral("url")).toString());
+    }
+  }
+
+  auto *problemLabel = errorLabel();
+  problemLabel->setParent(content);
+  problemLabel->setObjectName(QStringLiteral("mcpRegistryProblem"));
+  problemLabel->hide();
+  layout->addWidget(problemLabel);
+
+  const bool needsSetup = entry.availability == QStringLiteral("needs-setup")
+      || entry.type == QStringLiteral("template");
+  if (needsSetup) {
+    auto *note = mutedLabel(QStringLiteral("Needs setup: this provider requires its own "
+                                           "endpoint or client registration. LazyCode will not "
+                                           "reuse another app's OAuth client."));
+    note->setParent(content);
+    layout->addWidget(note);
+  } else if (!entry.supportsCurrentPlatform()) {
+    auto *note = errorLabel(QStringLiteral("This connector is not supported on this operating "
+                                           "system."));
+    note->setParent(content);
+    layout->addWidget(note);
+  }
+
+  dialog->setContentWidget(content);
+
+  auto *cancel = new GlassButton(needsSetup ? QStringLiteral("Close") : QStringLiteral("Cancel"),
+                                 dialog);
+  cancel->setObjectName(QStringLiteral("mcpRegistryCancel"));
+  QList<GlassButton *> actions{cancel};
+  GlassButton *testButton = nullptr;
+  GlassButton *addButton = nullptr;
+  if (!needsSetup) {
+    testButton = new GlassButton(QStringLiteral("Test connection"), dialog);
+    testButton->setObjectName(QStringLiteral("mcpRegistryTest"));
+    testButton->setEnabled(entry.supportsCurrentPlatform());
+    actions.append(testButton);
+    addButton = new GlassButton(entry.fields.isEmpty() ? QStringLiteral("Add")
+                                                       : QStringLiteral("Add server"),
+                                dialog);
+    addButton->setObjectName(QStringLiteral("mcpRegistryAdd"));
+    addButton->setProperty("role", QStringLiteral("primary"));
+    addButton->setEnabled(entry.supportsCurrentPlatform());
+    actions.append(addButton);
+  }
+  dialog->setActions(actions);
+
+  const auto fieldValues = [fieldEdits] {
+    QJsonObject values;
+    for (const FieldEdit &field : fieldEdits) {
+      const QString key = field.field.value(QStringLiteral("key")).toString();
+      if (!key.isEmpty() && field.edit) values.insert(key, field.edit->text().trimmed());
+    }
+    return values;
+  };
+
+  connect(cancel, &QAbstractButton::clicked, dialog, [dialog] { dialog->setOpen(false); });
+  if (testButton) {
+    connect(testButton, &QAbstractButton::clicked, this, [this, entry, dialog, resultLabel,
+                                                           fieldValues] {
+      QPointer<GlassDialog> guard(dialog);
+      if (!guard) return;
+      mcpTestLabels_.insert(entry.id, resultLabel);
+      runRegistryConnectionTest(entry, fieldValues(), resultLabel);
+    });
+  }
+  if (addButton) {
+    connect(addButton, &QAbstractButton::clicked, this,
+            [this, entry, dialog, problemLabel, fieldValues] {
+              QPointer<GlassDialog> guard(dialog);
+              tryAddRegistryEntry(entry, fieldValues(), problemLabel, [guard] {
+                if (guard) guard->setOpen(false);
+              });
+            });
+  }
+  connect(dialog, &QObject::destroyed, this, [this, id = entry.id] {
+    mcpTestLabels_.remove(id);
+  });
+  connect(dialog, &GlassDialog::openChangeRequested, dialog,
+          [dialog](bool open) { dialog->setOpen(open); });
+  connect(dialog, &GlassDialog::openChanged, dialog, [dialog](bool open) {
+    if (!open) QTimer::singleShot(170, dialog, &QObject::deleteLater);
+  });
+  dialog->setOpen(true);
 }
 
 void SettingsDialog::openAddServer()

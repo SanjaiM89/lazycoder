@@ -983,10 +983,14 @@ private slots:
                      {QStringLiteral("authType"), QStringLiteral("api-key")},
                      {QStringLiteral("secretHeaders"),
                       QJsonArray{QStringLiteral("X-Extra")}}}}};
-    McpManager manager(servers);
+    McpManager manager(QJsonObject{});
     manager.setSecretsFile(secretsFile);
     manager.setClientMetadataUrl(QString());
     manager.start();
+    QVERIFY(!manager.knows(QStringLiteral("auth-http__headers")));
+    // Live addition after start: secrets resolve and the HTTP server connects
+    // without restarting LazyCode.
+    manager.setServers(servers);
     QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("auth-http__headers")), 8000);
 
     QString output;
@@ -1006,6 +1010,75 @@ private slots:
              QStringLiteral("Bearer stored-secret"));
     QCOMPARE(info.value(QStringLiteral("xExtra")).toString(),
              QStringLiteral("header-value"));
+    manager.stop();
+  }
+
+  void managerTestConnectionAndToolCounts()
+  {
+    const QString script = QFINDTESTDATA("fixtures/mcp-mock-modern.py");
+    QVERIFY2(!script.isEmpty(), "modern mock MCP server not found");
+
+    const QJsonObject config{
+        {QStringLiteral("command"), QStringLiteral("python3")},
+        {QStringLiteral("args"), QJsonArray{script, QStringLiteral("modern")}}};
+    McpManager manager(QJsonObject{{QStringLiteral("modern"), config}});
+    manager.start();
+    QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("modern__echo")), 10000);
+    QCOMPARE(manager.serverToolCount(QStringLiteral("modern")), 11);
+    QCOMPARE(manager.serverToolCount(QStringLiteral("missing")), 0);
+
+    bool done = false;
+    bool ok = false;
+    QString message;
+    int toolCount = -1;
+    manager.testConnection(config, QStringLiteral("probe"),
+                           [&](bool passed, const QString &text, int tools) {
+                             done = true;
+                             ok = passed;
+                             message = text;
+                             toolCount = tools;
+                           });
+    QTRY_VERIFY_WITH_TIMEOUT(done, 10000);
+    QVERIFY2(ok, qPrintable(message));
+    QCOMPARE(toolCount, 11);
+    QVERIFY(message.contains(QStringLiteral("tool")));
+    // Test connection must not add its probe to the managed server list.
+    QVERIFY(!manager.serverNames().contains(QStringLiteral("probe")));
+    QCOMPARE(manager.tools().size(), 11);
+
+    done = false;
+    ok = true;
+    message.clear();
+    toolCount = -1;
+    manager.testConnection(
+        QJsonObject{{QStringLiteral("command"),
+                     QStringLiteral("/definitely/missing-mcp-server")}},
+        QStringLiteral("bad"),
+        [&](bool passed, const QString &text, int tools) {
+          done = true;
+          ok = passed;
+          message = text;
+          toolCount = tools;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(done, 8000);
+    QVERIFY(!ok);
+    QVERIFY(!message.isEmpty());
+    QCOMPARE(toolCount, 0);
+
+    done = false;
+    ok = true;
+    manager.testConnection(QJsonObject{}, QStringLiteral("empty"),
+                           [&](bool passed, const QString &text, int tools) {
+                             done = true;
+                             ok = passed;
+                             message = text;
+                             toolCount = tools;
+                           });
+    QVERIFY(done);
+    QVERIFY(!ok);
+    QVERIFY(message.contains(QStringLiteral("no command or URL"),
+                            Qt::CaseInsensitive));
+    QCOMPARE(toolCount, 0);
     manager.stop();
   }
 
@@ -1220,13 +1293,15 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(manager.knows(QStringLiteral("mock__echo")), 8000);
     QVERIFY(manager.toolSearchActive());
 
-    AgentLoop loop(&store, &settings);
-    loop.setMcpManager(&manager);
-
+    // Declared before AgentLoop so the signal lambdas outlive its destructor.
     QString toolToCall;
     QJsonObject toolArgs;
     QStringList lastTools;
     QSet<QString> finishedRequests;
+
+    AgentLoop loop(&store, &settings);
+    loop.setMcpManager(&manager);
+
     connect(&loop, &AgentLoop::turnFinished, this,
             [&](const QString &, const QString &rid) { finishedRequests.insert(rid); });
     connect(&loop, &AgentLoop::turnFailed, this,

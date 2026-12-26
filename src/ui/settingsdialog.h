@@ -8,12 +8,14 @@
 #include "core/settings.h"
 
 #include <QHash>
+#include <QPointer>
 #include <QSet>
 #include <QVariant>
 #include <QVector>
 #include <QWidget>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 template <typename T>
@@ -28,6 +30,7 @@ class QTextEdit;
 class QHBoxLayout;
 class QLineEdit;
 class QListWidget;
+class QListView;
 class QPlainTextEdit;
 class QPushButton;
 class QSlider;
@@ -38,8 +41,12 @@ class QVBoxLayout;
 
 namespace lazycoder {
 
+class McpRegistryClient;
+struct McpRegistryEntry;
 class Avatar;
 class BackgroundPreview;
+class McpDiscoverModel;
+class SegmentedControl;
 class SwitchButton;
 class ThemePicker;
 
@@ -63,6 +70,9 @@ public:
   // Updates the live MCP sign-in / connection state shown on the MCP page.
   void setMcpAuthState(const QString &server, const QString &status,
                        const QString &detail = QString());
+  void setMcpToolCount(const QString &server, int count);
+  void setMcpTestResult(const QString &server, bool ok, const QString &message);
+  void setMcpRegistryBaseUrl(const QString &url);
 
 signals:
   void saved();
@@ -76,6 +86,8 @@ signals:
   void customBackgroundChanged(const QString &path);
   void backgroundLookChanged(int blurPercent, int dimPercent);
   void mcpAuthRequested(const QString &server);
+  void mcpServerAddRequested(const QString &server, const QJsonObject &config);
+  void mcpConnectionTestRequested(const QString &server, const QJsonObject &config);
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -115,6 +127,19 @@ private:
   void updateKeyState();
   void rebuildMcpList();
   void updateMcpValidation();
+  void setMcpPageMode(int mode);
+  void rebuildMcpDiscoverModel();
+  void updateMcpDiscoverStates();
+  void setMcpDiscoverStatus(const QString &text);
+  void refreshMcpDiscoverCategories();
+  void openRegistryDetails(const McpRegistryEntry &entry);
+  void quickAddRegistryEntry(const McpRegistryEntry &entry);
+  bool tryAddRegistryEntry(const McpRegistryEntry &entry, const QJsonObject &fieldValues,
+                           QLabel *problemLabel, std::function<void()> onDone);
+  void runRegistryConnectionTest(const McpRegistryEntry &entry, const QJsonObject &fieldValues,
+                                 QLabel *resultLabel);
+  QString mcpEntryState(const McpRegistryEntry &entry, const QJsonObject &root,
+                        QString *detail = nullptr) const;
   bool parseMcpObject(QJsonObject *out, QString *error) const;
   void openAddServer();
   void applyDialogStyle();
@@ -284,6 +309,22 @@ private:
   QHash<QString, QPushButton *> mcpSignInButtons_;
   QHash<QString, QString> mcpAuthStates_;
   QHash<QString, QString> mcpAuthDetails_;
+  QHash<QString, int> mcpToolCounts_;
+  QHash<QString, QPointer<QLabel>> mcpTestLabels_;
+  QPointer<SegmentedControl> mcpModeSwitcher_;
+  QWidget *mcpInstalledPane_ = nullptr;
+  QWidget *mcpDiscoverPane_ = nullptr;
+  QLineEdit *mcpDiscoverSearch_ = nullptr;
+  QComboBox *mcpDiscoverCategory_ = nullptr;
+  QLabel *mcpDiscoverStatus_ = nullptr;
+  QPushButton *mcpDiscoverRetry_ = nullptr;
+  QListView *mcpDiscoverList_ = nullptr;
+  McpDiscoverModel *mcpDiscoverModel_ = nullptr;
+  McpRegistryClient *mcpRegistry_ = nullptr;
+  bool mcpDiscoverRefreshed_ = false;
+  bool mcpDiscoverLoadingPage_ = false;
+  QString mcpDiscoverQuery_;
+  QString mcpDiscoverCategoryValue_ = QStringLiteral("All");
   // Models tab state.
   QComboBox *preset_ = nullptr;
   QLabel *keyStateLabel_ = nullptr;

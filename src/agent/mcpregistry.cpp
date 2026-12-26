@@ -79,28 +79,49 @@ bool robloxCommandInstalled()
 #endif
 }
 
-bool processListHasEditor(const QString &editor)
+QString processBaseName(QString value)
+{
+  value = value.trimmed();
+  if (value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
+    value = value.mid(1, value.size() - 2);
+  const int slash = qMax(value.lastIndexOf(QLatin1Char('/')),
+                         value.lastIndexOf(QLatin1Char('\\')));
+  if (slash >= 0) value = value.mid(slash + 1);
+  value = value.trimmed().toLower();
+  if (value.endsWith(QStringLiteral(".exe"))) value.chop(4);
+  return value;
+}
+
+bool processMatchesEditor(const QString &editor, const QString &name, const QString &cmdline)
 {
   const QString want = editorProcessName(editor);
-  auto matches = [&want](const QString &name, const QString &cmdline) {
-    const QString comm = name.trimmed().toLower();
-    const QString cmd = cmdline.toLower();
-    if (want == QStringLiteral("blender"))
-      return comm == QStringLiteral("blender") || cmd.contains(QStringLiteral("/blender "));
-    if (want == QStringLiteral("unity"))
-      return comm == QStringLiteral("unity") || comm.contains(QStringLiteral("unityeditor"))
-          || cmd.contains(QStringLiteral("/editor/unity"));
-    if (want == QStringLiteral("unreal"))
-      return comm.contains(QStringLiteral("unrealeditor")) || cmd.contains(QStringLiteral("unrealeditor"));
-    if (want == QStringLiteral("godot"))
-      return comm == QStringLiteral("godot") || comm.startsWith(QStringLiteral("godot"))
-          || cmd.contains(QStringLiteral("/godot ")) || cmd.endsWith(QStringLiteral("/godot"));
-    if (want == QStringLiteral("roblox"))
-      return comm.contains(QStringLiteral("robloxstudiomcp")) || comm.contains(QStringLiteral("robloxstudio"))
-          || cmd.contains(QStringLiteral("studiomcp")) || cmd.contains(QStringLiteral("robloxstudio"));
-    return comm.contains(want);
-  };
+  const QString comm = processBaseName(name);
+  const QString cmd = cmdline.toLower();
+  const QString cmdBase = processBaseName(
+      cmdline.section(QLatin1Char(' '), 0, 0, QString::SectionSkipEmpty));
+  if (want == QStringLiteral("blender"))
+    return comm == QStringLiteral("blender") || cmdBase == QStringLiteral("blender")
+        || cmd.contains(QStringLiteral("/blender "));
+  if (want == QStringLiteral("unity"))
+    return comm == QStringLiteral("unity") || comm.contains(QStringLiteral("unityeditor"))
+        || cmdBase == QStringLiteral("unity")
+        || cmd.contains(QStringLiteral("/editor/unity"));
+  if (want == QStringLiteral("unreal"))
+    return comm.contains(QStringLiteral("unrealeditor"))
+        || cmd.contains(QStringLiteral("unrealeditor"));
+  if (want == QStringLiteral("godot"))
+    return comm == QStringLiteral("godot") || comm.startsWith(QStringLiteral("godot"))
+        || cmdBase.startsWith(QStringLiteral("godot"))
+        || cmd.contains(QStringLiteral("/godot ")) || cmd.endsWith(QStringLiteral("/godot"));
+  if (want == QStringLiteral("roblox"))
+    return comm.contains(QStringLiteral("robloxstudiomcp"))
+        || comm.contains(QStringLiteral("robloxstudio"))
+        || cmd.contains(QStringLiteral("studiomcp")) || cmd.contains(QStringLiteral("robloxstudio"));
+  return comm.contains(want);
+}
 
+bool processListHasEditor(const QString &editor)
+{
 #if defined(Q_OS_LINUX)
   const QDir proc(QStringLiteral("/proc"));
   const QStringList pids = proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
@@ -117,7 +138,7 @@ bool processListHasEditor(const QString &editor)
       cmd = QString::fromUtf8(cmdFile.readAll());
       cmd.replace(QLatin1Char('\0'), QLatin1Char(' '));
     }
-    if (matches(comm, cmd)) return true;
+    if (processMatchesEditor(editor, comm, cmd)) return true;
   }
   return false;
 #else
@@ -125,25 +146,45 @@ bool processListHasEditor(const QString &editor)
   QProcess ps;
   ps.start(QStringLiteral("tasklist"), {QStringLiteral("/FO"), QStringLiteral("CSV"),
                                         QStringLiteral("/NH")});
+  const bool csv = true;
 #else
   QProcess ps;
   ps.start(QStringLiteral("ps"), {QStringLiteral("-axo"), QStringLiteral("comm")});
+  const bool csv = false;
 #endif
   if (!ps.waitForFinished(1500)) {
     ps.kill();
     ps.waitForFinished(200);
     return false;
   }
-  const QString output = QString::fromUtf8(ps.readAllStandardOutput());
-  for (const QString &line : output.split(QLatin1Char('\n'))) {
-    if (line.trimmed().isEmpty()) continue;
-    if (matches(line, line)) return true;
-  }
-  return false;
+  return mcpProcessListContainsEditor(editor, QString::fromUtf8(ps.readAllStandardOutput()), csv);
 #endif
 }
 
 } // namespace
+
+bool mcpProcessListContainsEditor(const QString &editor, const QString &processList,
+                                  bool windowsTasklistCsv)
+{
+  for (const QString &rawLine : processList.split(QLatin1Char('\n'))) {
+    const QString line = rawLine.trimmed();
+    if (line.isEmpty()) continue;
+    if (windowsTasklistCsv) {
+      // tasklist CSV: the first field is the quoted image name.
+      QString name;
+      if (line.startsWith(QLatin1Char('"'))) {
+        const int close = line.indexOf(QLatin1Char('"'), 1);
+        name = close > 1 ? line.mid(1, close - 1) : line;
+      } else {
+        name = line.section(QLatin1Char(','), 0, 0);
+      }
+      if (processMatchesEditor(editor, name, QString())) return true;
+    } else if (processMatchesEditor(editor, line, line)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 bool isMcpEditorRunning(const QString &editor)
 {

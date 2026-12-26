@@ -17,6 +17,7 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -29,9 +30,11 @@
 #include <QLabel>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QListView>
 #include <QMessageBox>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QScopeGuard>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QSlider>
@@ -1398,6 +1401,304 @@ private slots:
     QVERIFY(!savedApi.contains(QStringLiteral("apiKey")));
     QCOMPARE(savedApi.value(QStringLiteral("authType")).toString(), QStringLiteral("api-key"));
     restore();
+  }
+
+  void mcpDiscoverOfflineCatalogAddTestAndDetails()
+  {
+    QTemporaryDir userData;
+    QVERIFY(userData.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", userData.path().toUtf8());
+    const auto restoreEnv = qScopeGuard([&] {
+      if (previous.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previous);
+    });
+    Q_UNUSED(restoreEnv);
+
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.setMcpRegistryBaseUrl(QStringLiteral("http://127.0.0.1:1"));
+    dialog.resize(900, 780);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    QWidget *switcher = nullptr;
+    for (QWidget *widget : dialog.findChildren<QWidget *>()) {
+      if (widget->property("mcpModeSwitcher").toBool()) {
+        switcher = widget;
+        break;
+      }
+    }
+    QVERIFY(switcher);
+    QPushButton *discoverButton = nullptr;
+    for (QPushButton *button : switcher->findChildren<QPushButton *>()) {
+      if (button->text() == QStringLiteral("Discover")) {
+        discoverButton = button;
+        break;
+      }
+    }
+    QVERIFY(discoverButton);
+    discoverButton->click();
+    QCoreApplication::processEvents();
+
+    auto *pane = dialog.findChild<QWidget *>(QStringLiteral("mcpDiscoverPane"));
+    auto *list = dialog.findChild<QListView *>(QStringLiteral("mcpDiscoverList"));
+    auto *search = dialog.findChild<QLineEdit *>(QStringLiteral("mcpDiscoverSearch"));
+    auto *category = dialog.findChild<QComboBox *>(QStringLiteral("mcpDiscoverCategory"));
+    auto *status = dialog.findChild<QLabel *>(QStringLiteral("mcpDiscoverStatus"));
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    QVERIFY(pane && list && search && category && status && editor);
+    QVERIFY(pane->isVisible());
+
+    QAbstractItemModel *model = list->model();
+    QTRY_VERIFY_WITH_TIMEOUT(model->rowCount() >= 34, 8000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        status->text().contains(QStringLiteral("bundled signed catalog"), Qt::CaseInsensitive),
+        8000);
+    QVERIFY(status->text().contains(QStringLiteral("Registry error")));
+
+    const auto findRow = [&](const QString &id) {
+      for (int row = 0; row < model->rowCount(); ++row) {
+        if (model->index(row, 0).data(Qt::UserRole + 1).toString() == id) return row;
+      }
+      return -1;
+    };
+    const auto stateOf = [&](const QString &id) {
+      const int row = findRow(id);
+      return row < 0 ? QString()
+                     : model->index(row, 0).data(Qt::UserRole + 2).toString();
+    };
+    const auto clickCard = [&](const QString &id, bool action) -> bool {
+      const int row = findRow(id);
+      if (row < 0) return false;
+      const QModelIndex index = model->index(row, 0);
+      list->scrollTo(index, QAbstractItemView::PositionAtCenter);
+      QCoreApplication::processEvents();
+      const QRect item = list->visualRect(index);
+      if (!item.isValid() || item.isEmpty()) return false;
+      const QRect card = item.adjusted(0, 0, 0, -8);
+      QPoint point = card.center();
+      if (action) {
+        const QRect actionRect(card.right() - 12 - 136,
+                               card.top() + (card.height() - 30) / 2, 136, 30);
+        point = actionRect.center();
+      } else {
+        point = QPoint(card.left() + 36, card.center().y());
+      }
+      QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+      QCoreApplication::processEvents();
+      return true;
+    };
+    const auto visibleDetails = [&dialog]() -> QWidget * {
+      for (QWidget *widget :
+           dialog.findChildren<QWidget *>(QStringLiteral("mcpRegistryDetails"))) {
+        if (widget->isVisible()) return widget;
+      }
+      return nullptr;
+    };
+
+    QVERIFY(findRow(QStringLiteral("gdrive")) >= 0);
+    QCOMPARE(stateOf(QStringLiteral("gdrive")), QStringLiteral("needs-setup"));
+    QVERIFY(model->index(findRow(QStringLiteral("gdrive")), 0)
+                .data(Qt::DisplayRole).toString().contains(QStringLiteral("Needs setup")));
+    QCOMPARE(stateOf(QStringLiteral("exa")), QStringLiteral("add"));
+    QCOMPARE(stateOf(QStringLiteral("zapier")), QStringLiteral("add"));
+
+    // Search and category filters cover the whole bundled catalog.
+    search->setText(QStringLiteral("blender"));
+    QCoreApplication::processEvents();
+    QVERIFY(findRow(QStringLiteral("blender")) >= 0);
+    QVERIFY(model->rowCount() < 34);
+    search->clear();
+    QCoreApplication::processEvents();
+    QCOMPARE(model->rowCount(), 34);
+    const int editorCategory = category->findData(QStringLiteral("3D & game editors"));
+    QVERIFY(editorCategory >= 0);
+    category->setCurrentIndex(editorCategory);
+    QCoreApplication::processEvents();
+    QVERIFY(model->rowCount() >= 5);
+    category->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    QCOMPARE(model->rowCount(), 34);
+
+    QSignalSpy addSpy(&dialog, &SettingsDialog::mcpServerAddRequested);
+    QSignalSpy authSpy(&dialog, &SettingsDialog::mcpAuthRequested);
+    QSignalSpy testSpy(&dialog, &SettingsDialog::mcpConnectionTestRequested);
+
+    // One-click Add for a remote no-auth server.
+    QVERIFY(clickCard(QStringLiteral("exa"), true));
+    QCOMPARE(addSpy.count(), 1);
+    QList<QVariant> added = addSpy.takeFirst();
+    QCOMPARE(added.at(0).toString(), QStringLiteral("exa"));
+    QJsonObject exaConfig = added.at(1).toJsonObject();
+    QCOMPARE(exaConfig.value(QStringLiteral("url")).toString(),
+             QStringLiteral("https://mcp.exa.ai/mcp"));
+    QVERIFY(!exaConfig.contains(QStringLiteral("command")));
+    QVERIFY(QJsonDocument::fromJson(editor->toPlainText().toUtf8())
+                .object().contains(QStringLiteral("exa")));
+    QCOMPARE(stateOf(QStringLiteral("exa")), QStringLiteral("connecting"));
+    dialog.setMcpAuthState(QStringLiteral("exa"), QStringLiteral("ready"));
+    dialog.setMcpToolCount(QStringLiteral("exa"), 2);
+    QCOMPARE(stateOf(QStringLiteral("exa")), QStringLiteral("connected"));
+    QCOMPARE(model->index(findRow(QStringLiteral("exa")), 0).data(Qt::DisplayRole).toString(),
+             QStringLiteral("Exa Search — Connected · 2 tools"));
+    dialog.setMcpAuthState(QStringLiteral("exa"), QStringLiteral("failed"),
+                           QStringLiteral("connection refused"));
+    QCOMPARE(stateOf(QStringLiteral("exa")), QStringLiteral("failed"));
+    QVERIFY(model->index(findRow(QStringLiteral("exa")), 0)
+                .data(Qt::DisplayRole).toString().contains(QStringLiteral("Failed · Log")));
+
+    // One-click Add for a remote OAuth server, then the Needs sign-in state.
+    QVERIFY(clickCard(QStringLiteral("zapier"), true));
+    QCOMPARE(addSpy.count(), 1);
+    added = addSpy.takeFirst();
+    QCOMPARE(added.at(0).toString(), QStringLiteral("zapier"));
+    const QJsonObject zapierConfig = added.at(1).toJsonObject();
+    QCOMPARE(zapierConfig.value(QStringLiteral("url")).toString(),
+             QStringLiteral("https://mcp.zapier.com/api/v1/connect"));
+    QCOMPARE(zapierConfig.value(QStringLiteral("authType")).toString(),
+             QStringLiteral("oauth"));
+    QCOMPARE(stateOf(QStringLiteral("zapier")), QStringLiteral("connecting"));
+    dialog.setMcpAuthState(QStringLiteral("zapier"), QStringLiteral("needs-auth"),
+                           QStringLiteral("Sign in required"));
+    QCOMPARE(stateOf(QStringLiteral("zapier")), QStringLiteral("needs-sign-in"));
+    QVERIFY(model->index(findRow(QStringLiteral("zapier")), 0)
+                .data(Qt::DisplayRole).toString().contains(QStringLiteral("Needs sign-in")));
+    QVERIFY(clickCard(QStringLiteral("zapier"), true));
+    QCOMPARE(authSpy.count(), 1);
+    QCOMPARE(authSpy.takeFirst().at(0).toString(), QStringLiteral("zapier"));
+
+    // Local stdio one-click Add shows the exact command once before launch.
+    QString shownCommand;
+    const auto acceptCommandDialog = [&](QString *seen) {
+      for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (!widget->isVisible()) continue;
+        for (QAbstractButton *confirm :
+             widget->findChildren<QAbstractButton *>(QStringLiteral("mcpCommandConfirm"))) {
+          if (!confirm->isVisible()) continue;
+          for (QLabel *label : widget->findChildren<QLabel *>()) {
+            if (label->isVisible() && label->text().contains(QStringLiteral("npx")))
+              *seen = label->text();
+          }
+          confirm->click();
+          return;
+        }
+      }
+    };
+    const auto flushDeferredDeletes = [] {
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      QCoreApplication::processEvents();
+    };
+    QTimer::singleShot(350, [&] { acceptCommandDialog(&shownCommand); });
+    QVERIFY(clickCard(QStringLiteral("seqthink"), true));
+    QVERIFY2(shownCommand.contains(
+                 QStringLiteral("npx -y @modelcontextprotocol/server-sequential-thinking")),
+             qPrintable(shownCommand));
+    QCOMPARE(addSpy.count(), 1);
+    added = addSpy.takeFirst();
+    QCOMPARE(added.at(0).toString(), QStringLiteral("seqthink"));
+    const QJsonObject seqConfig = added.at(1).toJsonObject();
+    QCOMPARE(seqConfig.value(QStringLiteral("command")).toString(), QStringLiteral("npx"));
+    QCOMPARE(seqConfig.value(QStringLiteral("args")).toArray().last().toString(),
+             QStringLiteral("@modelcontextprotocol/server-sequential-thinking"));
+    flushDeferredDeletes();
+
+    // API-key entry with a required field opens details with its setup checklist.
+    QVERIFY(clickCard(QStringLiteral("brave"), true));
+    QWidget *details = visibleDetails();
+    QVERIFY(details);
+    auto *keyField = details->findChild<QLineEdit *>(
+        QStringLiteral("mcpRegistryField_BRAVE_API_KEY"));
+    auto *addRegistry = details->findChild<QAbstractButton *>(
+        QStringLiteral("mcpRegistryAdd"));
+    QVERIFY(keyField && addRegistry);
+    QCOMPARE(keyField->echoMode(), QLineEdit::Password);
+    bool sawChecklist = false;
+    for (QLabel *label : details->findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("Setup checklist")))
+        sawChecklist = true;
+    }
+    QVERIFY(sawChecklist);
+    keyField->setText(QStringLiteral("BSA-test-secret"));
+    QString braveCommand;
+    QTimer::singleShot(350, [&] { acceptCommandDialog(&braveCommand); });
+    addRegistry->click();
+    QCoreApplication::processEvents();
+    QVERIFY2(braveCommand.contains(QStringLiteral("@brave/brave-search-mcp-server")),
+             qPrintable(braveCommand));
+    QVERIFY(!braveCommand.contains(QStringLiteral("BSA-test-secret")));
+    QCOMPARE(addSpy.count(), 1);
+    added = addSpy.takeFirst();
+    QCOMPARE(added.at(0).toString(), QStringLiteral("brave"));
+    const QJsonObject braveConfig = added.at(1).toJsonObject();
+    QCOMPARE(braveConfig.value(QStringLiteral("env")).toObject()
+                 .value(QStringLiteral("BRAVE_API_KEY")).toString(),
+             QStringLiteral("BSA-test-secret"));
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
+
+    // Test connection from details emits a non-destructive probe request.
+    QVERIFY(clickCard(QStringLiteral("exa"), false));
+    details = visibleDetails();
+    QVERIFY(details);
+    auto *testButton = details->findChild<QAbstractButton *>(QStringLiteral("mcpRegistryTest"));
+    QVERIFY(testButton);
+    testButton->click();
+    QCOMPARE(testSpy.count(), 1);
+    const QList<QVariant> tested = testSpy.takeFirst();
+    QCOMPARE(tested.at(0).toString(), QStringLiteral("exa"));
+    QCOMPARE(tested.at(1).toJsonObject().value(QStringLiteral("url")).toString(),
+             QStringLiteral("https://mcp.exa.ai/mcp"));
+    auto *resultLabel = details->findChild<QLabel *>(
+        QStringLiteral("mcpRegistryTestResult_exa"));
+    QVERIFY(resultLabel);
+    QVERIFY(resultLabel->text().contains(QStringLiteral("Testing connection")));
+    dialog.setMcpTestResult(QStringLiteral("exa"), true,
+                            QStringLiteral("Connected. Found 2 tool(s)."));
+    QCOMPARE(resultLabel->text(), QStringLiteral("Connected. Found 2 tool(s)."));
+    auto *cancelDetails = details->findChild<QAbstractButton *>(
+        QStringLiteral("mcpRegistryCancel"));
+    QVERIFY(cancelDetails);
+    cancelDetails->click();
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
+
+    // Editor entry details show prerequisites, safety, test guidance and alternatives.
+    QVERIFY(clickCard(QStringLiteral("blender"), true));
+    details = visibleDetails();
+    QVERIFY(details);
+    QVERIFY(details->findChild<QLineEdit *>(QStringLiteral("mcpRegistryField_BLENDER_MCP_DIR")));
+    bool sawSafety = false;
+    bool sawTestHint = false;
+    bool sawAlternatives = false;
+    bool sawEditorCheck = false;
+    for (QLabel *label : details->findChildren<QLabel *>()) {
+      const QString text = label->text();
+      if (text.contains(QStringLiteral("Safety:"))) sawSafety = true;
+      if (text.contains(QStringLiteral("Test connection:"))) sawTestHint = true;
+      if (text.contains(QStringLiteral("Alternatives"))) sawAlternatives = true;
+      if (text.contains(QStringLiteral("Editor check:"))) sawEditorCheck = true;
+    }
+    QVERIFY(sawSafety && sawTestHint && sawAlternatives && sawEditorCheck);
+    cancelDetails = details->findChild<QAbstractButton *>(QStringLiteral("mcpRegistryCancel"));
+    QVERIFY(cancelDetails);
+    cancelDetails->click();
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
+
+    // Needs-setup templates show guidance and never offer an Add button.
+    QVERIFY(clickCard(QStringLiteral("gdrive"), true));
+    details = visibleDetails();
+    QVERIFY(details);
+    QVERIFY(!details->findChild<QAbstractButton *>(QStringLiteral("mcpRegistryAdd")));
+    QVERIFY(!details->findChild<QAbstractButton *>(QStringLiteral("mcpRegistryTest")));
+    cancelDetails = details->findChild<QAbstractButton *>(QStringLiteral("mcpRegistryCancel"));
+    QVERIFY(cancelDetails);
+    cancelDetails->click();
+    QTest::qWait(220);
+    QCoreApplication::processEvents();
   }
 
   void skillsTabTogglesSearchAndViewsBody()

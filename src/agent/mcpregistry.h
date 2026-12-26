@@ -76,6 +76,10 @@ McpPrereqReport checkMcpPrerequisites(
 
 QString mcpPrereqGuidance(const QString &code);
 bool isMcpEditorRunning(const QString &editor);
+// Checks a captured process listing (used by tests for Windows tasklist CSV
+// and macOS/Linux ps output).
+bool mcpProcessListContainsEditor(const QString &editor, const QString &processList,
+                                  bool windowsTasklistCsv);
 
 class McpRegistryVerifier {
 public:
