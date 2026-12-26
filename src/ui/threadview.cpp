@@ -1762,7 +1762,11 @@ private:
       // conversation surface, not a plain grey box. Dark charcoal keeps it
       // one step above the canvas (#282828), like the ZCode reference.
       const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-      if (!backdrop::surface(this, painter, bounds, 8, backdrop::Level::Card)) {
+      if (backdrop::surface(this, painter, bounds, 16, backdrop::Level::Card)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.violetSoft);
+        painter.drawRoundedRect(bounds, 16, 16);
+      } else {
         const qreal fill = t.dark ? 0.08 : 0.12;
         painter.setPen(QPen(t.alpha(t.primary, fill + 0.10), 1));
         painter.setBrush(t.alpha(t.primary, fill));
@@ -1979,7 +1983,7 @@ public:
     blocksHost_ = new QWidget(this);
     blocksLayout_ = new QVBoxLayout(blocksHost_);
     blocksLayout_->setContentsMargins(0, 0, 0, 0);
-    blocksLayout_->setSpacing(20);
+    blocksLayout_->setSpacing(12);
     blocksLayout_->addStretch(1);
     footer_ = new MessageFooter(this);
     layout->addWidget(blocksHost_);

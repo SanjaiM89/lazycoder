@@ -111,9 +111,15 @@ void analyse()
   int best = 0;
   for (int i = 1; i < 24; ++i)
     if (weight[i] > weight[best]) best = i;
-  accentColor = weight[best] > 0
-      ? QColor::fromHsv(best * 15 + 7, 150, 240)
-      : QColor(252, 199, 115);
+  // Ignore near-grey noise. Lift deep blues and reds toward pastel ink
+  // until the accent works both as text and as a dark-on-colour button.
+  accentColor = QColor(252, 199, 115);
+  if (weight[best] > 20) {
+    for (int saturation = 112; saturation >= 0; saturation -= 4) {
+      accentColor = QColor::fromHsv(best * 15 + 7, saturation, 250);
+      if (qGray(accentColor.rgb()) >= 196) break;
+    }
+  }
 }
 
 void rebuild()
@@ -164,7 +170,7 @@ void rebuild()
     } else if (blurAmount == 100) {
       layer = blurred->toImage();
     } else {
-      layer = blur(smallCached, blurAmount * 0.16)
+      layer = blur(smallCached, blurRadius(blurAmount))
                   .scaled(px, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
     // Pre-bake dim overlay directly into the cached window pixmap so
@@ -357,9 +363,15 @@ bool paintGlass(QWidget *w, QPainter &p, const QRectF &body, qreal radius, int t
   // wallpaper around it, however bright the photo is.
   if (const int dim = effectiveDim())
     p.fillPath(path, QColor(kDimRed, kDimGreen, kDimBlue, dim * 255 / 100));
-  p.fillPath(path, light ? QColor(255, 255, 255, tintAlpha) : QColor(18, 16, 18, tintAlpha));
-  p.setClipping(false);
-  p.setPen(QPen(QColor(255, 255, 255, light ? 150 : 26), 1));
+  QLinearGradient tint(body.topLeft(), body.bottomLeft());
+  tint.setColorAt(0, QColor(27, 29, 36, tintAlpha));
+  tint.setColorAt(1, QColor(12, 14, 20, tintAlpha));
+  p.fillPath(path, tint);
+  QLinearGradient rim(body.topLeft(), body.bottomRight());
+  rim.setColorAt(0, QColor(255, 255, 255, 46));
+  rim.setColorAt(0.55, QColor(255, 255, 255, 14));
+  rim.setColorAt(1, QColor(255, 255, 255, 28));
+  p.setPen(QPen(QBrush(rim), 1));
   p.setBrush(Qt::NoBrush);
   p.drawRoundedRect(body.adjusted(.5, .5, -.5, -.5), radius, radius);
   p.restore();

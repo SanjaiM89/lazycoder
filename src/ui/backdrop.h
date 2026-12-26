@@ -42,9 +42,17 @@ int dimFloorPercent();
 int dimFloorFor(const QImage &image);
 
 // Glass tint strengths by surface role (see backdrop::surface).
-constexpr int TintPanel = 120;
-constexpr int TintCard = 150;
-constexpr int TintPopup = 205;
+constexpr int TintPanel = 148;
+constexpr int TintCard = 115;
+constexpr int TintComposer = 168;
+constexpr int TintPopup = 212;
+
+// Keep mid-range settings detailed; reserve deep defocus for the top end.
+inline qreal blurRadius(int percent)
+{
+  const qreal amount = percent / 100.0;
+  return 14.0 * amount * amount * amount;
+}
 
 // Blur and darkness percentages from Settings. Invalidates the cached
 // window layer so the next paint rebuilds it.

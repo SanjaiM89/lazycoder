@@ -15,6 +15,7 @@
 #include <functional>
 
 class QFocusEvent;
+class QLineEdit;
 class QPainter;
 class QScreen;
 
@@ -65,6 +66,12 @@ enum class ToastKind { Info, Success, Error, Warning };
 
 // Tonal family for IconChip tiles (tool rows, step icons, turn avatar).
 enum class ChipTone { Muted, Primary, Success, Warning, Danger, Info };
+
+// Shared rounded search-field styling: an inset glass well with a soft rim
+// and an accent focus ring, re-applied on theme changes. Used by the sidebar
+// chat/file search, Settings search, Skills, Memory and MCP Discover so every
+// search box reads the same instead of a raw native frame.
+void applySearchFieldStyle(QLineEdit *field);
 
 void applyHoverWash(QWidget *widget, int radius);
 

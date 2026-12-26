@@ -3572,35 +3572,30 @@ void WorkingLine::paintEvent(QPaintEvent *)
   const QString timeText = elapsed_ < 60000
       ? QStringLiteral("%1s").arg(elapsed_ / 1000)
       : QStringLiteral("%1m %2s").arg(elapsed_ / 60000).arg((elapsed_ / 1000) % 60);
-  const QString timeSuffix = QStringLiteral("· ") + timeText;
-  const qreal timeW = timeFm.horizontalAdvance(timeSuffix);
+  const qreal timeW = timeFm.horizontalAdvance(timeText);
+  const qreal timeX = width() - timeW - 4;
 
   qreal x = 28.0;
   p.setFont(wordFont);
   if (running_) {
-    paintShimmer(p, QRectF(x, 0, wordW + 2, height()), displayedStatus_, t.textSecondary,
+    paintShimmer(p, QRectF(x, 0, wordW + 2, height()), displayedStatus_, t.violet,
                  t.textPrimary, QDateTime::currentMSecsSinceEpoch());
   } else {
     p.setPen(t.textSecondary);
     p.drawText(QRectF(x, 0, wordW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, displayedStatus_);
   }
-  x += wordW;
-  const qreal avail = qMax<qreal>(0.0, width() - x - timeW - 16);
+  x += wordW + 12;
+  if (timeX < x) return;
+  const qreal avail = timeX - x - 10;
   if (!heading_.isEmpty() && avail > 20) {
-    x += 10;
-    const QFontMetricsF hf(headingFont);
-    const QString shown = hf.elidedText(heading_, Qt::ElideRight, avail);
     p.setFont(headingFont);
     p.setPen(t.textSecondary);
-    p.drawText(QRectF(x, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shown);
-    x += hf.horizontalAdvance(shown) + 8;
-  } else {
-    x += 8;
+    p.drawText(QRectF(x, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft,
+               headingFm.elidedText(heading_, Qt::ElideRight, avail));
   }
   p.setFont(timeFont);
   p.setPen(t.textMuted);
-  p.drawText(QRectF(x, 0, timeW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, timeSuffix);
-  Q_UNUSED(timeW);
+  p.drawText(QRectF(timeX, 0, timeW + 2, height()), Qt::AlignVCenter | Qt::AlignRight, timeText);
 }
 
 // ---------------------------------------------------------------- ThinkingPanel
@@ -3610,7 +3605,7 @@ ThinkingPanel::ThinkingPanel(QWidget *parent) : QWidget(parent)
   repaintOnThemeChange(this);
   auto *layout = new QVBoxLayout(this);
   const auto syncMargins = [layout] {
-    if (backdrop::active()) layout->setContentsMargins(12, 10, 12, 10);
+    if (backdrop::active()) layout->setContentsMargins(14, 6, 12, 6);
     else layout->setContentsMargins(0, 0, 0, 0);
   };
   syncMargins();
@@ -3666,8 +3661,12 @@ void ThinkingPanel::paintEvent(QPaintEvent *)
 {
   if (!backdrop::active()) return;
   QPainter p(this);
-  backdrop::paintGlass(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10,
-                       backdrop::TintCard);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(10, 12, 17, 88));
+  p.drawRoundedRect(rect(), 9, 9);
+  p.setBrush(running_ ? theme().violet : theme().textMuted);
+  p.drawRoundedRect(QRectF(5, 10, 2, height() - 20), 1, 1);
 }
 
 QSize ThinkingPanel::sizeHint() const

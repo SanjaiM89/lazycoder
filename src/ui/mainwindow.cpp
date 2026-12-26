@@ -1740,6 +1740,8 @@ public:
     input_ = new QLineEdit(this);
     input_->setPlaceholderText(QStringLiteral("Search files…"));
     input_->setFont(uiFont(12));
+    input_->setFixedHeight(32);
+    applySearchFieldStyle(input_);
     layout->addWidget(input_);
 
     list_ = new QListWidget(this);

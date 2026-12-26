@@ -494,7 +494,8 @@ void ThemeManager::applyCustom(const QString &savedTheme)
     next.primaryActive = a.darker(110);
     next.primarySoft = QColor(a.red(), a.green(), a.blue(), 20);
     next.primarySofter = QColor(a.red(), a.green(), a.blue(), 10);
-    // The derived accent always has V=240, so fills take dark ink.
+    next.selection = a;
+    // Wallpaper-derived highlights are light enough for dark ink.
     next.violetFg = QColor(QStringLiteral("#1c1c1c"));
     next.selectionFg = next.violetFg;
     next.primaryFg = next.violetFg;
