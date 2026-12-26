@@ -1248,6 +1248,63 @@ private slots:
     QVERIFY(sawHttpCaption);
   }
 
+  void mcpTransportValidationImportButtonsAndSseCaption()
+  {
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.resize(900, 700);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+
+    auto *importMcpb = dialog.findChild<QPushButton *>(QStringLiteral("importMcpb"));
+    auto *importClaude = dialog.findChild<QPushButton *>(QStringLiteral("importClaudeConfig"));
+    QVERIFY(importMcpb && importClaude);
+    QVERIFY(importMcpb->isEnabled());
+    QVERIFY(importClaude->isEnabled());
+
+    auto *editor = dialog.findChild<QTextEdit *>(QStringLiteral("mcpJsonEditor"));
+    auto *error = dialog.findChild<QLabel *>(QStringLiteral("mcpJsonError"));
+    auto *add = dialog.findChild<QPushButton *>(QStringLiteral("addServer"));
+    QVERIFY(editor && error && add);
+
+    editor->setPlainText(QStringLiteral(
+        "{\"legacy\": {\"url\": \"http://127.0.0.1:9/sse\", \"transport\": \"sse\"},"
+        "\"stream\": {\"url\": \"http://127.0.0.1:9/mcp\", \"transport\": \"http+sse\"}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(!error->isVisible());
+    QVERIFY(add->isEnabled());
+
+    QWidget *list = dialog.findChild<QWidget *>(QStringLiteral("mcpServerList"));
+    QVERIFY(list);
+    bool sawSseCaption = false;
+    bool sawHttpCaption = false;
+    for (QLabel *label : list->findChildren<QLabel *>()) {
+      if (label->text().contains(QStringLiteral("SSE: http://127.0.0.1:9/sse")))
+        sawSseCaption = true;
+      if (label->text().contains(QStringLiteral("SSE: http://127.0.0.1:9/mcp")))
+        sawHttpCaption = true;
+    }
+    QVERIFY(sawSseCaption);
+    QVERIFY(sawHttpCaption);
+
+    // Non-string and unknown transport values are rejected.
+    editor->setPlainText(QStringLiteral(
+        "{\"bad\": {\"url\": \"http://127.0.0.1:9/mcp\", \"transport\": 5}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(error->isVisible());
+    QVERIFY(error->text().contains(QStringLiteral("transport")));
+    QVERIFY(!add->isEnabled());
+
+    editor->setPlainText(QStringLiteral(
+        "{\"bad\": {\"url\": \"http://127.0.0.1:9/mcp\", \"transport\": \"websocket\"}}"));
+    QCoreApplication::processEvents();
+    QVERIFY(error->isVisible());
+    QVERIFY(error->text().contains(QStringLiteral("transport")));
+    QVERIFY(!add->isEnabled());
+  }
+
   void mcpFromSettingsReadsHttpConfig()
   {
     QJsonObject servers;

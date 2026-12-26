@@ -1,6 +1,7 @@
 #include "ui/settingsdialog.h"
 
 #include "agent/externalagent.h"
+#include "agent/mcpimport.h"
 #include "agent/memorystore.h"
 #include "agent/skilldraft.h"
 #include "agent/skillinstallmanager.h"
@@ -130,13 +131,18 @@ bool validateMcpServerEntry(const QString &name, const QJsonValue &value, QStrin
   if (!url.isEmpty() && !url.startsWith(QStringLiteral("http://"))
       && !url.startsWith(QStringLiteral("https://")))
     return fail(QStringLiteral("\"url\" must start with http:// or https://."));
+  if (entry.contains(QStringLiteral("type"))
+      && !entry.value(QStringLiteral("type")).isString())
+    return fail(QStringLiteral("\"type\" must be a string."));
   if (entry.contains(QStringLiteral("transport"))) {
     const QJsonValue transport = entry.value(QStringLiteral("transport"));
     if (!transport.isString()) return fail(QStringLiteral("\"transport\" must be a string."));
     const QString mode = transport.toString();
     if (mode != QStringLiteral("stdio") && mode != QStringLiteral("http")
-        && mode != QStringLiteral("streamable-http"))
-      return fail(QStringLiteral("\"transport\" must be \"stdio\", \"http\" or \"streamable-http\"."));
+        && mode != QStringLiteral("streamable-http") && mode != QStringLiteral("sse")
+        && mode != QStringLiteral("http+sse"))
+      return fail(QStringLiteral("\"transport\" must be \"stdio\", \"http\", \"streamable-http\", "
+                                 "\"sse\" or \"http+sse\"."));
   }
   if (entry.contains(QStringLiteral("args"))) {
     const QJsonValue args = entry.value(QStringLiteral("args"));
@@ -3317,7 +3323,8 @@ QWidget *SettingsDialog::buildMcpPage()
       QStringLiteral("JSON object of servers: {\"name\": {\"command\": \"npx\", "
                      "\"args\": [...], \"env\": {...}}} for stdio, or {\"name\": "
                      "{\"url\": \"https://.../mcp\", \"headers\": {...}}} for Streamable HTTP. "
-                     "Restart the app after changing them."));
+                     "Add \"transport\": \"sse\" for legacy HTTP+SSE servers, or "
+                     "\"transport\": \"http+sse\" for streaming. Changes apply when you save."));
 
   mcpListHost_ = new QWidget(page);
   mcpListHost_->setObjectName(QStringLiteral("mcpServerList"));
@@ -3331,7 +3338,69 @@ QWidget *SettingsDialog::buildMcpPage()
   addServerButton_->setCursor(Qt::PointingHandCursor);
   connect(addServerButton_, &QPushButton::clicked, this, [this] { openAddServer(); });
   addSettingRow(section, 4, QStringLiteral("Add a server"),
-                QStringLiteral("Restart the app after saving to connect."), addServerButton_);
+                QStringLiteral("New servers connect as soon as you save."), addServerButton_);
+
+  auto *importButtons = new QWidget(page);
+  auto *importLayout = new QHBoxLayout(importButtons);
+  importLayout->setContentsMargins(0, 0, 0, 0);
+  importLayout->setSpacing(8);
+  auto *importMbpbButton = new QPushButton(QStringLiteral("Import .mcpb"), importButtons);
+  importMbpbButton->setObjectName(QStringLiteral("importMcpb"));
+  importMbpbButton->setCursor(Qt::PointingHandCursor);
+  auto *importClaudeButton =
+      new QPushButton(QStringLiteral("Import Claude Desktop config"), importButtons);
+  importClaudeButton->setObjectName(QStringLiteral("importClaudeConfig"));
+  importClaudeButton->setCursor(Qt::PointingHandCursor);
+  importLayout->addWidget(importMbpbButton);
+  importLayout->addWidget(importClaudeButton);
+  addSettingRow(section, 3, QStringLiteral("Import"),
+                QStringLiteral("Load servers from a .mcpb bundle or a Claude Desktop "
+                               "claude_desktop_config.json. Existing server names are kept."),
+                importButtons);
+  const auto applyImport = [this](const McpImportResult &result, const QString &label) {
+    if (!result.ok) {
+      if (mcpError_) {
+        mcpError_->setText(result.error.isEmpty() ? QStringLiteral("Import failed.")
+                                                  : result.error);
+        mcpError_->show();
+      }
+      emit toastRequested(QStringLiteral("Import failed"), true);
+      return;
+    }
+    QJsonObject current;
+    QString problem;
+    if (!parseMcpObject(&current, &problem)) {
+      updateMcpValidation();
+      return;
+    }
+    QStringList skipped;
+    const QJsonObject merged = mergeImportedServers(current, result.servers, &skipped);
+    mcp_->setPlainText(QString::fromUtf8(QJsonDocument(merged).toJson(QJsonDocument::Indented)));
+    QStringList notes = result.warnings;
+    notes << skipped;
+    if (!notes.isEmpty() && mcpError_) {
+      mcpError_->setText(notes.join(QLatin1Char('\n')));
+      mcpError_->show();
+    }
+    emit toastRequested(QStringLiteral("Imported %1 server(s) from %2")
+                            .arg(result.servers.size())
+                            .arg(label),
+                        false);
+  };
+  connect(importMbpbButton, &QPushButton::clicked, this, [this, applyImport] {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Import MCP bundle"), QString(),
+        QStringLiteral("MCP bundles (*.mcpb);;All files (*)"));
+    if (path.isEmpty()) return;
+    applyImport(importMcpbBundle(path), QStringLiteral(".mcpb"));
+  });
+  connect(importClaudeButton, &QPushButton::clicked, this, [this, applyImport] {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Import Claude Desktop MCP configuration"), QString(),
+        QStringLiteral("JSON files (*.json);;All files (*)"));
+    if (path.isEmpty()) return;
+    applyImport(parseClaudeDesktopConfigFile(path), QStringLiteral("Claude Desktop"));
+  });
 
   auto *browserButtons = new QWidget(page);
   auto *browserLayout = new QHBoxLayout(browserButtons);
@@ -3512,7 +3581,12 @@ void SettingsDialog::rebuildMcpList()
     QString commandLine;
     const QString url = entry.value(QStringLiteral("url")).toString().trimmed();
     if (!url.isEmpty()) {
-      commandLine = QStringLiteral("Streamable HTTP: ") + url;
+      QString mode = entry.value(QStringLiteral("transport")).toString().trimmed().toLower();
+      if (mode.isEmpty())
+        mode = entry.value(QStringLiteral("type")).toString().trimmed().toLower();
+      commandLine = (mode == QStringLiteral("sse") || mode == QStringLiteral("http+sse"))
+          ? QStringLiteral("SSE: ") + url
+          : QStringLiteral("Streamable HTTP: ") + url;
     } else {
       QStringList command{entry.value(QStringLiteral("command")).toString()};
       for (const QJsonValue &arg : entry.value(QStringLiteral("args")).toArray())
@@ -3673,7 +3747,7 @@ void SettingsDialog::openAddServer()
   problemLabel->setObjectName(QStringLiteral("addServerError"));
   problemLabel->hide();
   contentLayout->addWidget(problemLabel);
-  contentLayout->addWidget(mutedLabel(QStringLiteral("Restart the app after saving to connect.")));
+  contentLayout->addWidget(mutedLabel(QStringLiteral("The server connects when you save.")));
 
   dialog->setContentWidget(content);
   auto *cancelButton = new GlassButton(QStringLiteral("Cancel"), dialog);
