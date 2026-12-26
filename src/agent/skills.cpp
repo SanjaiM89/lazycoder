@@ -199,14 +199,26 @@ int installBundledSkills(bool forceReset)
     if (skillName.isEmpty() || kBundledExcluded.contains(skillName)) continue;
     const QString dest = QDir(targetRoot).filePath(rel);
     QDir().mkpath(QFileInfo(dest).absolutePath());
-    if (QFileInfo::exists(dest) && !forceReset) continue;
+    // Bundled requirement metadata is refreshed on update so existing user
+    // installs pick up new/renamed dependencies. User-edited skill files
+    // (including SKILL.md) stay untouched unless forceReset is used.
+    const bool metadataSidecar = QFileInfo(rel).fileName() == QStringLiteral("requirements.json");
+    if (QFileInfo::exists(dest) && !forceReset && !metadataSidecar) continue;
     QFile in(path);
+    if (!in.open(QIODevice::ReadOnly)) continue;
+    const QByteArray data = in.readAll();
+    if (metadataSidecar && !forceReset && QFileInfo::exists(dest)) {
+      QFile existing(dest);
+      if (existing.open(QIODevice::ReadOnly) && existing.readAll() == data) continue;
+    }
     QFile out(dest);
-    if (in.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly)) {
-      out.write(in.readAll());
+    if (out.open(QIODevice::WriteOnly)) {
+      out.write(data);
       out.close();
-      if (!rel.endsWith(QStringLiteral("SKILL.md"))
-          && !rel.contains(QStringLiteral("references/")) && !rel.contains(QStringLiteral("scripts/")))
+      const bool executable = rel.contains(QStringLiteral("scripts/"))
+          || rel.endsWith(QStringLiteral(".sh")) || rel.endsWith(QStringLiteral(".py"))
+          || rel.endsWith(QStringLiteral(".js"));
+      if (executable)
         QFile::setPermissions(dest, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
       ++copied;
     }

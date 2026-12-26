@@ -99,6 +99,13 @@ QString updateStateFile() { return userDataDir() + QStringLiteral("/update-state
 QString updatesDir() { return userDataDir() + QStringLiteral("/updates"); }
 QString backgroundsDir() { return userDataDir() + QStringLiteral("/backgrounds"); }
 
+QString skillRuntimeDir() { return userDataDir() + QStringLiteral("/skill-runtime"); }
+QString skillVenvDir() { return skillRuntimeDir() + QStringLiteral("/venv"); }
+QString skillVenvBinDir() { return skillVenvDir() + QStringLiteral("/bin"); }
+QString skillNodePrefixDir() { return skillRuntimeDir() + QStringLiteral("/node"); }
+QString skillNodeModulesDir() { return skillNodePrefixDir() + QStringLiteral("/node_modules"); }
+QString skillNodeBinDir() { return skillNodeModulesDir() + QStringLiteral("/.bin"); }
+
 QString homeDir() { return QDir::homePath(); }
 
 QString defaultWorkspace()

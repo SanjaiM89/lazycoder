@@ -1,0 +1,3 @@
+{
+  "python": ["pillow", "imageio", "imageio-ffmpeg", "numpy"]
+}
