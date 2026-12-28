@@ -24,12 +24,10 @@ QVector<CliPickerGroup> cliModelGroups(const CliApp &app)
   QVector<CliPickerGroup> groups;
 
   CliPickerGroup website;
-  website.label = QStringLiteral("LazyCode Models");
-  website.note = QStringLiteral("Unlimited");
+  website.label = houseGroupLabel();
   for (const HouseModel &house : houseModels()) {
     CliPickerItem item;
     item.label = house.displayName;
-    item.note = QStringLiteral("unlimited");
     item.current = houseCurrent(app, house.displayName);
     item.provider = QStringLiteral("website");
     item.model = house.displayName;

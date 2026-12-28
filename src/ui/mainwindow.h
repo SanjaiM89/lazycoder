@@ -35,6 +35,8 @@ class TeamRunner;
 
 namespace lazycoder {
 
+namespace service { class ServiceClient; }
+
 class Composer;
 class ContextPanel;
 class ContextMenu;
@@ -149,6 +151,15 @@ private:
 
   void refreshSidebar();
   void refreshSidebarNow();
+  // Background service (lazycoderd) integration.
+  void initService();
+  void showServiceMenu(const QPoint &globalPosition);
+  void updateServiceState(const QString &state);
+  void refreshInbox(const QString &filter = QStringLiteral("inbox"), bool show = false);
+  void openInbox(const QString &filter = QStringLiteral("inbox"));
+  void onServiceEvent(const QString &name, const QJsonObject &payload);
+  void answerApprovalDecision(const QString &toolCallId, int decision);
+  void openServiceTask(const QJsonObject &task);
   void drainEvictedSessions();
   void refreshHome();
   void refreshTask();
@@ -361,6 +372,15 @@ private:
   std::unique_ptr<ComposerTotalsCache> composerTotalsCache_;
   QJsonArray automations_;
   class QTimer *automationTimer_ = nullptr;
+  service::ServiceClient *serviceClient_ = nullptr;
+  class QTimer *serviceTimer_ = nullptr;
+  QWidget *inboxPanel_ = nullptr;
+  QString inboxFilter_ = QStringLiteral("inbox");
+  int inboxCount_ = 0;
+  bool serviceSpawnTried_ = false;
+  int serviceConnectTries_ = 0;
+  bool usingServiceSchedules_ = false;
+  QSet<QString> serviceNotifiedTasks_;
   class QTimer *updateTimer_ = nullptr;
   QMetaObject::Connection updateCheckedConn_;
   QMetaObject::Connection updateCheckFailedConn_;
@@ -421,6 +441,7 @@ private:
     QString toolCallId;
     QString kind;
     QString description;
+    bool service = false;
   };
   QHash<QString, QVector<PendingApprovalUi>> approvalQueue_;
   QString presentedApprovalId_;

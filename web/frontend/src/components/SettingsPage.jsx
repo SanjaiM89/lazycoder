@@ -287,7 +287,7 @@ const enabledBuiltinGroups = prefs.builtins || BUILTIN_GROUPS.map((group) => gro
                 ? <button type="button" className="chip" onClick={onSignOut}>Sign out</button>
                 : <button type="button" className="btn-primary small" onClick={onSignIn}>Sign in</button>}
             </Row>
-            <Row title="Plan" description="LazyCoder models are included through our proxy.">
+            <Row title="Plan" description="Your chats and skills stay with your account.">
               <span className="chip">LazyCoder Web</span>
             </Row>
             <Row title="Bring-your-own-key endpoints" description="Keys are stored only in this browser and sent per request. They are never saved to the server database.">
@@ -317,14 +317,9 @@ const enabledBuiltinGroups = prefs.builtins || BUILTIN_GROUPS.map((group) => gro
           <>
             <h3>Models &amp; keys</h3>
             <p className="muted">
-              Included LazyCoder models (Muse Ember 1.1, SubQ Savant 1.4) run through our proxy.
-              Add any OpenAI-compatible endpoint to use your own key — OpenCode and Antigravity
-              models are picked from the composer model menu.
+              Add any OpenAI-compatible endpoint to use your own key — Antigravity models are
+              picked from the composer model menu. Chat models are not included with the web app.
             </p>
-            <div className="endpoint-card">
-              <div className="endpoint-head"><strong>LazyCoder Models</strong><span className="chip primary">∞ Unlimited</span></div>
-              <p className="muted small">Muse Ember 1.1 · SubQ Savant 1.4 — served by our proxy. Sign in may be required by the proxy.</p>
-            </div>
 
             {endpoints.map((endpoint) => (
               <div key={endpoint.id} className="endpoint-card">

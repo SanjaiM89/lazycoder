@@ -1,6 +1,6 @@
 // Model routing + streaming chat proxy.
 //
-//   house models  -> the LazyCoder proxy endpoint (our two models)
+//   endpoint models -> the configured OpenAI-compatible endpoint
 //   endpoint      -> the user's own OpenAI-compatible endpoint + BYO key
 //                    (headers per request; keys are never stored server-side)
 //   opencode/agy  -> the local OpenCode / Antigravity CLIs, stdout streamed

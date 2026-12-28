@@ -468,7 +468,7 @@ void ChatView::build()
   approvalPanel_ = approvalPanel;
   approvalPanel->onDecision = [this](const QString &toolCallId, int decision) {
     activate();
-    mw_->agent_->answerApproval(toolCallId, static_cast<AgentLoop::ApprovalDecision>(decision));
+    mw_->answerApprovalDecision(toolCallId, decision);
     for (auto it = mw_->approvalQueue_.begin(); it != mw_->approvalQueue_.end(); ++it) {
       auto &queue = it.value();
       for (int i = 0; i < queue.size(); ++i) {

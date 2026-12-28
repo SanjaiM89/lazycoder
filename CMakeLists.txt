@@ -125,6 +125,31 @@ target_compile_definitions(lazycoder_core PUBLIC
   QT_NO_CAST_FROM_ASCII
 )
 
+# ---------------------------------------------------------- background service
+# lazycoderd core is a static library shared by the daemon, the terminal client,
+# the desktop app and the tests. It only depends on Qt and the core headers;
+# the executable that links it supplies AgentLoop & co.
+set(LAZYCODER_SERVICE_SOURCES
+  src/service/servicestore.cpp
+  src/service/servicetaskrunner.cpp
+  src/service/servicecore.cpp
+  src/service/serviceclient.cpp
+  src/service/telegram.cpp
+)
+add_library(lazycoder_service STATIC ${LAZYCODER_SERVICE_SOURCES})
+target_include_directories(lazycoder_service PUBLIC src)
+target_link_libraries(lazycoder_service PUBLIC
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql)
+target_compile_definitions(lazycoder_service PUBLIC
+  LAZYCODER_VERSION="${PROJECT_VERSION}"
+  QT_NO_CAST_FROM_ASCII
+)
+if(MSVC)
+  target_compile_options(lazycoder_service PRIVATE /W4)
+else()
+  target_compile_options(lazycoder_service PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 qt_add_resources(lazycoder_core "assets"
   PREFIX "/"
   FILES
@@ -158,7 +183,15 @@ qt_add_resources(lazycoder_core "skills"
 )
 
 qt_add_executable(lazycoder src/main.cpp)
-target_link_libraries(lazycoder PRIVATE lazycoder_core)
+target_link_libraries(lazycoder PRIVATE lazycoder_core lazycoder_service)
+
+qt_add_executable(lazycoderd src/service/daemon_main.cpp)
+target_link_libraries(lazycoderd PRIVATE lazycoder_core lazycoder_service)
+if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(lazycoderd PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
+  target_link_options(lazycoderd PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
+endif()
+set_target_properties(lazycoderd PROPERTIES OUTPUT_NAME lazycoderd)
 if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
   target_link_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
@@ -222,7 +255,7 @@ if(LAZYCODER_BUILD_CLI)
     cli/plainfrontend.cpp
     cli/terminal.cpp
   )
-  target_link_libraries(lazycoder-cli PRIVATE lazycoder_cli_core)
+  target_link_libraries(lazycoder-cli PRIVATE lazycoder_cli_core lazycoder_service)
   if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(lazycoder-cli PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
     target_link_options(lazycoder-cli PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
@@ -238,9 +271,9 @@ foreach(test_source ${LAZYCODER_TEST_SOURCES})
   if(LAZYCODER_BUILD_CLI AND "${test_name}" MATCHES "^test_cli")
     # CLI-core already contains the shared core/agent/platform sources;
     # linking lazycoder_core too would duplicate every symbol.
-    target_link_libraries(${test_name} PRIVATE lazycoder_cli_core Qt6::Test)
+    target_link_libraries(${test_name} PRIVATE lazycoder_cli_core lazycoder_service Qt6::Test)
   else()
-    target_link_libraries(${test_name} PRIVATE lazycoder_core Qt6::Test)
+    target_link_libraries(${test_name} PRIVATE lazycoder_core lazycoder_service Qt6::Test)
   endif()
   add_test(NAME ${test_name} COMMAND ${test_name})
   set_tests_properties(${test_name} PROPERTIES
@@ -248,7 +281,7 @@ foreach(test_source ${LAZYCODER_TEST_SOURCES})
   )
 endforeach()
 
-install(TARGETS lazycoder RUNTIME DESTINATION bin)
+install(TARGETS lazycoder lazycoderd RUNTIME DESTINATION bin)
 if(LAZYCODER_BUILD_CLI)
   install(TARGETS lazycoder-cli RUNTIME DESTINATION bin)
 endif()

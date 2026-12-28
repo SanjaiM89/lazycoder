@@ -131,7 +131,7 @@ void PlainFrontEnd::banner()
                .arg(app_->engineDisplay(), app_->effectiveModelDisplay(),
                     app_->settings().reasoningEffort, app_->mode()));
   if (!app_->hasWebsiteToken()) {
-    printOut(QStringLiteral("  Not signed in — run /login for LazyCode models (or use --engine/--model).\n"));
+    printOut(QStringLiteral("  Not signed in — run /login to sign in, or use --engine/--model.\n"));
   }
   printOut(QStringLiteral("  Type /help for commands. Ctrl+C stops the turn.\n"));
 }

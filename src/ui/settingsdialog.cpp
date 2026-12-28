@@ -1,5 +1,7 @@
 #include "ui/settingsdialog.h"
 
+#include "service/serviceclient.h"
+
 #include "agent/externalagent.h"
 #include "agent/mcpauth.h"
 #include "agent/mcpimport.h"
@@ -1507,8 +1509,9 @@ private:
 };
 
 SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent,
-                               const QString &workspaceRoot)
-    : QWidget(parent), draft_(*settings), apiKey_(apiKey), workspaceRoot_(workspaceRoot)
+                               const QString &workspaceRoot, service::ServiceClient *service)
+    : QWidget(parent), draft_(*settings), apiKey_(apiKey), workspaceRoot_(workspaceRoot),
+      service_(service)
 {
   setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_StyledBackground, false);
@@ -1586,6 +1589,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("bot"), QStringLiteral("Agents")},
       {QStringLiteral("plug"), QStringLiteral("MCP servers")},
       {QStringLiteral("shield"), QStringLiteral("Permissions")},
+      {QStringLiteral("send"), QStringLiteral("Remote")},
       {QStringLiteral("lock"), QStringLiteral("Secrets")},
       {QStringLiteral("user"), QStringLiteral("Account")},
       {QStringLiteral("info"), QStringLiteral("About")},
@@ -1595,7 +1599,8 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   const QStringList groups{
       QStringLiteral("App"),   QStringLiteral("App"),   QStringLiteral("Agent"),
       QStringLiteral("Agent"), QStringLiteral("Agent"), QStringLiteral("Security"),
-      QStringLiteral("Security"), QStringLiteral("Account"), QStringLiteral("Account"),
+      QStringLiteral("Security"), QStringLiteral("Security"), QStringLiteral("Security"),
+      QStringLiteral("Account"), QStringLiteral("Account"),
       QStringLiteral("Agent"), QStringLiteral("Agent"),
   };
   for (int i = 0; i < tabs.size(); ++i) {
@@ -1646,6 +1651,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   addPage(buildAgentsPage());
   addPage(buildMcpPage());
   addPage(buildPermissionsPage());
+  addPage(buildRemotePage());
   addPage(buildSecretsPage());
   addPage(buildAccountPage());
   addPage(buildAboutPage());
@@ -3536,9 +3542,141 @@ QWidget *SettingsDialog::buildAgentsPage()
     QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
   });
 
+  QVBoxLayout *named = addSection(
+      layout, QStringLiteral("Named agents"),
+      QStringLiteral("Reusable agents for background and scheduled tasks. Each has its own "
+                     "instructions, allowed tools, time limit and spending limit."));
+  namedAgentsHost_ = new QWidget(page);
+  namedAgentsLayout_ = new QVBoxLayout(namedAgentsHost_);
+  namedAgentsLayout_->setContentsMargins(12, 4, 8, 8);
+  namedAgentsLayout_->setSpacing(6);
+  namedAgentsLayout_->addWidget(mutedLabel(QStringLiteral("No named agents yet.")));
+  named->addWidget(namedAgentsHost_);
+
+  const auto namedLabel = [this, page](const QString &text) {
+    auto *label = new QLabel(text, page);
+    label->setFont(uiFont(11, QFont::DemiBold));
+    return label;
+  };
+  named->addWidget(namedLabel(QStringLiteral("Name")));
+  namedAgentName_ = new QLineEdit(page);
+  namedAgentName_->setPlaceholderText(QStringLiteral("Reviewer"));
+  styleField(namedAgentName_);
+  named->addWidget(namedAgentName_);
+  named->addWidget(namedLabel(QStringLiteral("Instructions")));
+  namedAgentInstructions_ = new QTextEdit(page);
+  namedAgentInstructions_->setPlaceholderText(QStringLiteral("Review open changes and report risks."));
+  namedAgentInstructions_->setFixedHeight(70);
+  styleField(namedAgentInstructions_);
+  named->addWidget(namedAgentInstructions_);
+  named->addWidget(namedLabel(QStringLiteral("Model")));
+  namedAgentModel_ = new QLineEdit(page);
+  namedAgentModel_->setPlaceholderText(QStringLiteral("Leave empty to inherit your current model"));
+  styleField(namedAgentModel_);
+  named->addWidget(namedAgentModel_);
+  named->addWidget(namedLabel(QStringLiteral("Allowed tools")));
+  namedAgentTools_ = new QLineEdit(page);
+  namedAgentTools_->setPlaceholderText(QStringLiteral("read, write, commands — empty = all"));
+  styleField(namedAgentTools_);
+  named->addWidget(namedAgentTools_);
+  named->addWidget(namedLabel(QStringLiteral("Time limit (seconds)")));
+  namedAgentTime_ = new QLineEdit(page);
+  namedAgentTime_->setPlaceholderText(QStringLiteral("0 = no limit"));
+  styleField(namedAgentTime_);
+  named->addWidget(namedAgentTime_);
+  named->addWidget(namedLabel(QStringLiteral("Spending limit (USD)")));
+  namedAgentCost_ = new QLineEdit(page);
+  namedAgentCost_->setPlaceholderText(QStringLiteral("0 = no limit"));
+  styleField(namedAgentCost_);
+  named->addWidget(namedAgentCost_);
+  auto *saveNamed = new QPushButton(QStringLiteral("Save named agent"), page);
+  saveNamed->setObjectName(QStringLiteral("namedAgentSave"));
+  saveNamed->setCursor(Qt::PointingHandCursor);
+  connect(saveNamed, &QPushButton::clicked, this, [this] {
+    if (!service_ || !service_->isConnected()) {
+      emit toastRequested(QStringLiteral("The background service is offline"), true);
+      return;
+    }
+    if (namedAgentName_->text().trimmed().isEmpty()) {
+      emit toastRequested(QStringLiteral("Give the agent a name"), true);
+      return;
+    }
+    service_->request(
+        QStringLiteral("agent_save"),
+        QJsonObject{{QStringLiteral("name"), namedAgentName_->text().trimmed()},
+                    {QStringLiteral("instructions"), namedAgentInstructions_->toPlainText()},
+                    {QStringLiteral("model"), namedAgentModel_->text().trimmed()},
+                    {QStringLiteral("tools"), namedAgentTools_->text().trimmed()},
+                    {QStringLiteral("time_limit_sec"), namedAgentTime_->text().trimmed().toInt()},
+                    {QStringLiteral("cost_limit_usd"), namedAgentCost_->text().trimmed().toDouble()}},
+        [this](bool ok, const QJsonObject &reply) {
+          if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+            emit toastRequested(QStringLiteral("Could not save the named agent"), true);
+            return;
+          }
+          emit toastRequested(QStringLiteral("Named agent saved"), false);
+          if (namedAgentName_) namedAgentName_->clear();
+          if (namedAgentInstructions_) namedAgentInstructions_->clear();
+          if (namedAgentModel_) namedAgentModel_->clear();
+          if (namedAgentTools_) namedAgentTools_->clear();
+          if (namedAgentTime_) namedAgentTime_->clear();
+          if (namedAgentCost_) namedAgentCost_->clear();
+          refreshNamedAgents();
+        });
+  });
+  named->addWidget(saveNamed, 0, Qt::AlignLeft);
+  QTimer::singleShot(0, this, [this] { refreshNamedAgents(); });
+
   refreshRoles();
   layout->addStretch(1);
   return page;
+}
+
+void SettingsDialog::refreshNamedAgents()
+{
+  if (!service_ || !service_->isConnected()) return;
+  service_->request(QStringLiteral("agent_list"), {}, [this](bool ok, const QJsonObject &reply) {
+    if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+    rebuildNamedAgents(reply.value(QStringLiteral("result")).toObject()
+                           .value(QStringLiteral("agents")).toArray());
+  });
+}
+
+void SettingsDialog::rebuildNamedAgents(const QJsonArray &agents)
+{
+  if (!namedAgentsLayout_) return;
+  while (QLayoutItem *item = namedAgentsLayout_->takeAt(0)) {
+    if (item->widget()) item->widget()->deleteLater();
+    delete item;
+  }
+  if (agents.isEmpty()) {
+    namedAgentsLayout_->addWidget(mutedLabel(QStringLiteral("No named agents yet.")));
+    return;
+  }
+  for (const QJsonValue &value : agents) {
+    const QJsonObject agent = value.toObject();
+    auto *row = new QWidget(namedAgentsHost_);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(8);
+    const QString tools = agent.value(QStringLiteral("tools")).toString();
+    auto *label = new QLabel(QStringLiteral("%1%2")
+                                 .arg(agent.value(QStringLiteral("name")).toString(),
+                                      tools.isEmpty() ? QString() : QStringLiteral(" · tools: ") + tools),
+                             row);
+    label->setFont(uiFont(12));
+    rowLayout->addWidget(label, 1);
+    auto *remove = new QPushButton(QStringLiteral("Delete"), row);
+    remove->setCursor(Qt::PointingHandCursor);
+    const QString id = agent.value(QStringLiteral("id")).toString();
+    connect(remove, &QPushButton::clicked, this, [this, id] {
+      if (!service_ || !service_->isConnected()) return;
+      service_->request(QStringLiteral("agent_delete"), QJsonObject{{QStringLiteral("id"), id}},
+                        [this](bool, const QJsonObject &) { refreshNamedAgents(); });
+    });
+    rowLayout->addWidget(remove);
+    namedAgentsLayout_->addWidget(row);
+  }
 }
 
 void SettingsDialog::refreshRoles()
@@ -5232,6 +5370,196 @@ void SettingsDialog::syncPermissionPreset()
   updateDirtyState();
 }
 
+
+QWidget *SettingsDialog::buildRemotePage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+  layout->addWidget(titleLabel(QStringLiteral("Remote")));
+  layout->addSpacing(4);
+  layout->addWidget(subtitleLabel(QStringLiteral(
+      "Control the background service from Telegram. Messages are received with outgoing long "
+      "polling, so no port is opened to the internet.")));
+
+  QVBoxLayout *bot = addSection(layout, QStringLiteral("Telegram bot"),
+                                QStringLiteral("Create a bot with @BotFather and paste its token. "
+                                               "The token is stored in the app keychain."));
+  telegramTokenEdit_ = new QLineEdit(page);
+  telegramTokenEdit_->setEchoMode(QLineEdit::Password);
+  telegramTokenEdit_->setPlaceholderText(QStringLiteral("123456789:AA…"));
+  telegramTokenEdit_->setFont(codeFont(12));
+  styleField(telegramTokenEdit_);
+  addSettingRow(bot, 6, QStringLiteral("Bot token"), QStringLiteral("From @BotFather."),
+                telegramTokenEdit_);
+  auto *tokenRow = new QWidget(page);
+  auto *tokenRowLayout = new QHBoxLayout(tokenRow);
+  tokenRowLayout->setContentsMargins(12, 4, 8, 8);
+  tokenRowLayout->setSpacing(8);
+  auto *saveToken = new QPushButton(QStringLiteral("Save token"), tokenRow);
+  saveToken->setCursor(Qt::PointingHandCursor);
+  auto *refresh = new QPushButton(QStringLiteral("Refresh status"), tokenRow);
+  refresh->setCursor(Qt::PointingHandCursor);
+  auto *test = new QPushButton(QStringLiteral("Send test message"), tokenRow);
+  test->setCursor(Qt::PointingHandCursor);
+  tokenRowLayout->addWidget(saveToken);
+  tokenRowLayout->addWidget(refresh);
+  tokenRowLayout->addWidget(test);
+  tokenRowLayout->addStretch(1);
+  bot->addWidget(tokenRow);
+  telegramStatusLabel_ = mutedLabel(QString());
+  telegramStatusLabel_->setParent(page);
+  telegramStatusLabel_->setFont(uiFont(11));
+  telegramStatusLabel_->setWordWrap(true);
+  bot->addWidget(telegramStatusLabel_);
+
+  connect(saveToken, &QPushButton::clicked, this, [this] {
+    if (!service_ || !service_->isConnected()) {
+      emit toastRequested(QStringLiteral("The background service is offline"), true);
+      return;
+    }
+    service_->request(QStringLiteral("telegram_set_token"),
+                      QJsonObject{{QStringLiteral("token"), telegramTokenEdit_->text().trimmed()}},
+                      [this](bool ok, const QJsonObject &reply) {
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                          emit toastRequested(QStringLiteral("Could not save the bot token"), true);
+                          return;
+                        }
+                        emit toastRequested(QStringLiteral("Telegram token saved"), false);
+                        telegramTokenEdit_->clear();
+                        rebuildTelegramChats(reply.value(QStringLiteral("result")).toObject()
+                                                 .value(QStringLiteral("telegram")).toObject());
+                      });
+  });
+  connect(refresh, &QPushButton::clicked, this, [this] { refreshTelegramStatus(); });
+  connect(test, &QPushButton::clicked, this, [this] {
+    if (!service_ || !service_->isConnected()) {
+      emit toastRequested(QStringLiteral("The background service is offline"), true);
+      return;
+    }
+    service_->request(QStringLiteral("telegram_test"), {}, [this](bool ok, const QJsonObject &reply) {
+      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+        const QString error = reply.value(QStringLiteral("error")).toString();
+        emit toastRequested(error.isEmpty() ? QStringLiteral("Test message failed") : error, true);
+        return;
+      }
+      emit toastRequested(QStringLiteral("Test message sent"), false);
+    });
+  });
+
+  QVBoxLayout *pairing = addSection(layout, QStringLiteral("Pairing"),
+                                    QStringLiteral("Generate a one-time code, then send "
+                                                   "/pair CODE to your bot from the chat you want to allow."));
+  auto *codeRow = new QWidget(page);
+  auto *codeLayout = new QHBoxLayout(codeRow);
+  codeLayout->setContentsMargins(12, 4, 8, 8);
+  codeLayout->setSpacing(10);
+  auto *generate = new QPushButton(QStringLiteral("Generate pairing code"), codeRow);
+  generate->setCursor(Qt::PointingHandCursor);
+  telegramCodeLabel_ = new QLabel(QStringLiteral("—"), codeRow);
+  telegramCodeLabel_->setFont(codeFont(16));
+  codeLayout->addWidget(generate);
+  codeLayout->addWidget(telegramCodeLabel_);
+  codeLayout->addStretch(1);
+  pairing->addWidget(codeRow);
+  connect(generate, &QPushButton::clicked, this, [this] {
+    if (!service_ || !service_->isConnected()) {
+      emit toastRequested(QStringLiteral("The background service is offline"), true);
+      return;
+    }
+    service_->request(QStringLiteral("telegram_pair_code"), {},
+                      [this](bool ok, const QJsonObject &reply) {
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+                        telegramCodeLabel_->setText(reply.value(QStringLiteral("result")).toObject()
+                                                        .value(QStringLiteral("code")).toString());
+                      });
+  });
+
+  QVBoxLayout *chats = addSection(layout, QStringLiteral("Allowed chats"),
+                                  QStringLiteral("Only paired chat ids can run tasks or approve actions."));
+  telegramChatsHost_ = new QWidget(page);
+  telegramChatsLayout_ = new QVBoxLayout(telegramChatsHost_);
+  telegramChatsLayout_->setContentsMargins(12, 4, 8, 8);
+  telegramChatsLayout_->setSpacing(6);
+  telegramChatsLayout_->addWidget(mutedLabel(QStringLiteral("No paired chats yet.")));
+  chats->addWidget(telegramChatsHost_);
+
+  layout->addStretch(1);
+  QTimer::singleShot(0, this, [this] { refreshTelegramStatus(); });
+  return page;
+}
+
+void SettingsDialog::refreshTelegramStatus()
+{
+  if (!telegramStatusLabel_) return;
+  if (!service_ || !service_->isConnected()) {
+    telegramStatusLabel_->setText(QStringLiteral(
+        "The background service is offline — start it from the Service pill in the title bar."));
+    rebuildTelegramChats(QJsonObject());
+    return;
+  }
+  service_->request(QStringLiteral("telegram_status"), {},
+                    [this](bool ok, const QJsonObject &reply) {
+                      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+                      rebuildTelegramChats(reply.value(QStringLiteral("result")).toObject()
+                                               .value(QStringLiteral("telegram")).toObject());
+                    });
+}
+
+void SettingsDialog::rebuildTelegramChats(const QJsonObject &telegram)
+{
+  if (!telegramChatsLayout_) return;
+  while (QLayoutItem *item = telegramChatsLayout_->takeAt(0)) {
+    if (item->widget()) item->widget()->deleteLater();
+    delete item;
+  }
+  const bool configured = telegram.value(QStringLiteral("configured")).toBool();
+  const bool polling = telegram.value(QStringLiteral("polling")).toBool();
+  if (telegramStatusLabel_) {
+    telegramStatusLabel_->setText(
+        !service_ || !service_->isConnected()
+            ? QStringLiteral("The background service is offline — start it from the Service pill in the title bar.")
+            : configured ? (polling ? QStringLiteral("Telegram connector running (long polling).")
+                                    : QStringLiteral("Bot token saved; the connector is not polling."))
+                         : QStringLiteral("Add a bot token to enable Telegram."));
+  }
+  if (telegramCodeLabel_) {
+    const QString code = telegram.value(QStringLiteral("pairing_code")).toString();
+    telegramCodeLabel_->setText(code.isEmpty() ? QStringLiteral("—") : code);
+  }
+  const QJsonArray chats = telegram.value(QStringLiteral("chats")).toArray();
+  if (chats.isEmpty()) {
+    telegramChatsLayout_->addWidget(mutedLabel(QStringLiteral("No paired chats yet.")));
+    return;
+  }
+  for (const QJsonValue &value : chats) {
+    const QJsonObject chat = value.toObject();
+    const QString chatId = chat.value(QStringLiteral("chat_id")).toString();
+    auto *row = new QWidget(telegramChatsHost_);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(8);
+    auto *label = new QLabel(QStringLiteral("%1  (%2)")
+                                 .arg(chat.value(QStringLiteral("label")).toString(),
+                                      chatId), row);
+    label->setFont(uiFont(12));
+    rowLayout->addWidget(label, 1);
+    auto *revoke = new QPushButton(QStringLiteral("Revoke"), row);
+    revoke->setCursor(Qt::PointingHandCursor);
+    connect(revoke, &QPushButton::clicked, this, [this, chatId] {
+      if (!service_ || !service_->isConnected()) return;
+      service_->request(QStringLiteral("telegram_revoke"),
+                        QJsonObject{{QStringLiteral("chat_id"), chatId}},
+                        [this](bool ok, const QJsonObject &reply) {
+                          if (!ok) return;
+                          rebuildTelegramChats(reply.value(QStringLiteral("result")).toObject()
+                                                   .value(QStringLiteral("telegram")).toObject());
+                        });
+    });
+    rowLayout->addWidget(revoke);
+    telegramChatsLayout_->addWidget(row);
+  }
+}
+
 QWidget *SettingsDialog::buildSecretsPage()
 {
   QVBoxLayout *layout = nullptr;
@@ -6111,8 +6439,77 @@ QWidget *SettingsDialog::buildSkillsPage()
       row->setVisible(skillsSearch_->text().trimmed().isEmpty()
                       || row->property("searchText").toString().contains(skillsSearch_->text().trimmed(), Qt::CaseInsensitive));
   });
+  QVBoxLayout *suggested = addSection(
+      layout, QStringLiteral("Suggested skills"),
+      QStringLiteral("Drafted after a successful task. Nothing is enabled until you accept it."));
+  skillSuggestionsHost_ = new QWidget(page);
+  skillSuggestionsLayout_ = new QVBoxLayout(skillSuggestionsHost_);
+  skillSuggestionsLayout_->setContentsMargins(12, 4, 8, 8);
+  skillSuggestionsLayout_->setSpacing(6);
+  skillSuggestionsLayout_->addWidget(mutedLabel(QStringLiteral("No skill suggestions yet.")));
+  suggested->addWidget(skillSuggestionsHost_);
+  QTimer::singleShot(0, this, [this] { refreshSkillSuggestions(); });
+
   refreshSkillsPage();
   return page;
+}
+
+void SettingsDialog::refreshSkillSuggestions()
+{
+  if (!service_ || !service_->isConnected()) return;
+  service_->request(QStringLiteral("skill_suggestions"),
+                    QJsonObject{{QStringLiteral("status"), QStringLiteral("pending")}},
+                    [this](bool ok, const QJsonObject &reply) {
+    if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+    rebuildSkillSuggestions(reply.value(QStringLiteral("result")).toObject()
+                                .value(QStringLiteral("suggestions")).toArray());
+  });
+}
+
+void SettingsDialog::rebuildSkillSuggestions(const QJsonArray &suggestions)
+{
+  if (!skillSuggestionsLayout_) return;
+  while (QLayoutItem *item = skillSuggestionsLayout_->takeAt(0)) {
+    if (item->widget()) item->widget()->deleteLater();
+    delete item;
+  }
+  if (suggestions.isEmpty()) {
+    skillSuggestionsLayout_->addWidget(mutedLabel(QStringLiteral("No skill suggestions yet.")));
+    return;
+  }
+  for (const QJsonValue &value : suggestions) {
+    const QJsonObject suggestion = value.toObject();
+    auto *row = new QWidget(skillSuggestionsHost_);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(8);
+    auto *label = new QLabel(suggestion.value(QStringLiteral("title")).toString(), row);
+    label->setFont(uiFont(12));
+    rowLayout->addWidget(label, 1);
+    const QString id = suggestion.value(QStringLiteral("id")).toString();
+    auto decide = [this, id](bool accept) {
+      if (!service_ || !service_->isConnected()) return;
+      service_->request(QStringLiteral("skill_suggestion_decide"),
+                        QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("accept"), accept}},
+                        [this](bool ok, const QJsonObject &) {
+        if (ok) {
+          emit toastRequested(QStringLiteral("Skill suggestion updated"), false);
+          emit skillsChanged();
+          refreshSkillsPage();
+        }
+        refreshSkillSuggestions();
+      });
+    };
+    auto *accept = new QPushButton(QStringLiteral("Accept"), row);
+    accept->setCursor(Qt::PointingHandCursor);
+    connect(accept, &QPushButton::clicked, this, [decide] { decide(true); });
+    auto *reject = new QPushButton(QStringLiteral("Reject"), row);
+    reject->setCursor(Qt::PointingHandCursor);
+    connect(reject, &QPushButton::clicked, this, [decide] { decide(false); });
+    rowLayout->addWidget(accept);
+    rowLayout->addWidget(reject);
+    skillSuggestionsLayout_->addWidget(row);
+  }
 }
 
 void SettingsDialog::refreshSkillsPage()
@@ -6861,16 +7258,19 @@ void SettingsDialog::setTab(const QString &tab)
       {QStringLiteral("general"), 0},     {QStringLiteral("appearance"), 1},
       {QStringLiteral("models"), 2},      {QStringLiteral("engines"), 2},
       {QStringLiteral("agents"), 3},      {QStringLiteral("mcp"), 4},
-      {QStringLiteral("permissions"), 5}, {QStringLiteral("secrets"), 6},
-      {QStringLiteral("account"), 7},     {QStringLiteral("about"), 8},
-      {QStringLiteral("skills"), 9},      {QStringLiteral("memory"), 10}};
+      {QStringLiteral("permissions"), 5}, {QStringLiteral("remote"), 6},
+      {QStringLiteral("secrets"), 7},     {QStringLiteral("account"), 8},
+      {QStringLiteral("about"), 9},       {QStringLiteral("skills"), 10},
+      {QStringLiteral("memory"), 11}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
     if (stack_) stack_->setCurrentIndex(row);
-    if (row == 6) refreshSecretsRows(); // Secrets page: refresh keychain state
-    if (row == 3) refreshRoles();       // Agents page: pick up external edits
-    if (row == 10) refreshMemoryPage(); // Memory page: reopen the SQLite store
+    if (row == 6) refreshTelegramStatus(); // Remote page: service + Telegram state
+    if (row == 7) refreshSecretsRows();    // Secrets page: refresh keychain state
+    if (row == 3) { refreshRoles(); refreshNamedAgents(); } // Agents page
+    if (row == 10) refreshSkillSuggestions(); // Skills page: pending suggestions
+    if (row == 11) refreshMemoryPage();    // Memory page: reopen the SQLite store
   }
 }
 

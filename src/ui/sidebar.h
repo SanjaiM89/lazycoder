@@ -45,6 +45,7 @@ public:
   void setTasks(const QVector<TaskSummary> &tasks);
   void setActiveTask(const QString &id);
   void setAutomations(const QVector<AutomationSummary> &automations);
+  void setInboxCount(int count);
   void setProfile(const QString &name, const QString &plan, const QString &color);
   void setProfilePhoto(const QPixmap &pixmap);
   void setView(const QString &view);
@@ -61,6 +62,7 @@ public:
 
 signals:
   void newTaskRequested();
+  void inboxRequested();
   void teamRequested();
   void automationsRequested();
   void searchRequested();
@@ -169,6 +171,8 @@ private:
   QWidget *automationsEmpty_ = nullptr;
   QWidget *teamMode_ = nullptr;
   QWidget *automationsNav_ = nullptr;
+  QWidget *inboxNav_ = nullptr;
+  int inboxCount_ = 0;
   QVector<TaskSummary> tasks_;
   QVector<AutomationSummary> automations_;
   QString activeTask_;

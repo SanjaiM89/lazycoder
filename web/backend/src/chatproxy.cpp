@@ -24,19 +24,6 @@ namespace lcweb {
 
 namespace {
 
-const QJsonArray kHouseModels{
-    QJsonObject{{QStringLiteral("id"), QStringLiteral("muse-ember-1.1-free")},
-                {QStringLiteral("name"), QStringLiteral("Muse Ember 1.1")},
-                {QStringLiteral("provider"), QStringLiteral("LazyCoder")},
-                {QStringLiteral("unlimited"), true},
-                {QStringLiteral("efforts"), QJsonArray{QStringLiteral("low"), QStringLiteral("high"), QStringLiteral("max")}}},
-    QJsonObject{{QStringLiteral("id"), QStringLiteral("subq-savant-1.4-free")},
-                {QStringLiteral("name"), QStringLiteral("SubQ Savant 1.4")},
-                {QStringLiteral("provider"), QStringLiteral("LazyCoder")},
-                {QStringLiteral("unlimited"), true},
-                {QStringLiteral("efforts"), QJsonArray{QStringLiteral("low"), QStringLiteral("high"), QStringLiteral("max")}}},
-};
-
 QByteArray sseChunk(const QString &text)
 {
   const QJsonObject event{{QStringLiteral("choices"),
@@ -570,27 +557,14 @@ void emitWorkspaceArtifacts(const std::shared_ptr<Response> &response, Storage *
 }
 
 // ---- OpenCode CLI engine run ----------------------------------------------
-// Free models are metered per model by the OpenCode free tier. When the
-// selected one is metered out (or retired), the run retries the same prompt
-// on the next free model instead of failing the whole turn: the "engine
-// loop" the model picker advertises.
-const QStringList kOpenCodeFreeModels = {
-    QStringLiteral("opencode/big-pickle"),
-    QStringLiteral("opencode/deepseek-v4.1-flash-free"),
-    QStringLiteral("opencode/flint-v1.1-free"),
-    QStringLiteral("opencode/hy4-flash-free"),
-    QStringLiteral("opencode/iceman-free"),
-    QStringLiteral("opencode/mimo-v2.6-flash-free"),
-    QStringLiteral("opencode/muse-ember-1.1-free"),
-    QStringLiteral("opencode/nemotron-3.5-lightning-free"),
-    QStringLiteral("opencode/nemotron-3.5-super-vl-free"),
-    QStringLiteral("opencode/subq-savant-1.4-free")};
+// Free deepseek-v4.1-flash models belong to deepseek-v4.1-flash's free tier.
+// This shared web backend runs for other users, so it must not spend that
+// free tier on their behalf: those requests are rejected in handleChat().
 
-bool isRetryableEngineError(const QString &message)
+bool isFreeOpenCodeModel(const QString &model)
 {
-  return message.contains(QLatin1String("Free usage limit"), Qt::CaseInsensitive)
-      || message.contains(QLatin1String("free-limit"), Qt::CaseInsensitive)
-      || message.contains(QLatin1String("Model unavailable"), Qt::CaseInsensitive);
+  const QString id = model.section(QLatin1Char('/'), -1).toLower();
+  return id.endsWith(QLatin1String("-free")) || id == QLatin1String("big-pickle");
 }
 
 // One CLI engine turn: a streamed response plus the models still to try.
@@ -635,8 +609,7 @@ void finishEngineRun(const std::shared_ptr<EngineRun> &run)
 
 void startEngineRun(const std::shared_ptr<EngineRun> &run);
 
-// A process finished: rotate to the next free model on a retryable error,
-// otherwise close the stream.
+// A process finished: close the stream.
 void continueEngineRun(const std::shared_ptr<EngineRun> &run, int exitCode,
                        QProcess::ExitStatus status, QProcess *process)
 {
@@ -654,19 +627,6 @@ void continueEngineRun(const std::shared_ptr<EngineRun> &run, int exitCode,
   } else if (exitCode != 0 && !stream->sawError && stream->assistantText.isEmpty()) {
     stream->sawError = true;
     stream->errorMessage = QStringLiteral("Engine exited with code %1.").arg(exitCode);
-  }
-  const bool retryable = stream->assistantText.isEmpty() && isRetryableEngineError(stream->errorMessage);
-  if (run->opencode && retryable && run->index + 1 < run->candidates.size()) {
-    ++run->index;
-    // Reset the per-attempt state but keep the response open.
-    stream->tail.clear();
-    stream->stderrText.clear();
-    stream->errorMessage.clear();
-    stream->sawError = false;
-    stream->textState.clear();
-    stream->partTypes.clear();
-    startEngineRun(run);
-    return;
   }
   finishEngineRun(run);
 }
@@ -747,8 +707,7 @@ ChatProxy::ChatProxy() : network_(new QNetworkAccessManager)
 
 QJsonObject ChatProxy::modelCatalog() const
 {
-  return QJsonObject{{QStringLiteral("house"), kHouseModels},
-                     {QStringLiteral("engines"), QJsonArray{QStringLiteral("local"),
+  return QJsonObject{{QStringLiteral("engines"), QJsonArray{QStringLiteral("local"),
                                                             QStringLiteral("opencode"),
                                                             QStringLiteral("antigravity")}},
                      {QStringLiteral("document_kinds"),
@@ -764,11 +723,15 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
   const QJsonArray history = body.value(QStringLiteral("messages")).toArray();
   QString model = config.model.isEmpty() ? body.value(QStringLiteral("model")).toString()
                                          : config.model;
-  // Free OpenCode models are the house default: when the OpenCode engine is
-  // chosen without a model, run the free Muse Ember instead of whatever the
-  // CLI's own config happens to point at.
-  if (config.engine == QLatin1String("opencode") && model.isEmpty())
-    model = QStringLiteral("opencode/muse-ember-1.1-free");
+  // Free deepseek-v4.1-flash models are deepseek-v4.1-flash's free tier: never
+  // serve them to web users through this shared backend.
+  if (config.engine == QLatin1String("opencode")
+      && (model.isEmpty() || isFreeOpenCodeModel(model))) {
+    response.begin(400, "application/json");
+    response.write(R"({"error":"Free deepseek-v4.1-flash models are not served by this web backend. Connect your own model endpoint in Settings."})");
+    response.end();
+    return;
+  }
   const QString effort = body.value(QStringLiteral("reasoning_effort")).toString(
       body.value(QStringLiteral("effort")).toString());
   const bool memoryEnabled = body.value(QStringLiteral("memory")).toBool(true);
@@ -929,12 +892,6 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     run->workspaceBefore = workspaceBefore;
     run->userId = userId;
     run->candidates << model;
-    if (opencode && kOpenCodeFreeModels.contains(model)) {
-      // The free tier meters each model separately: fall through the rest of
-      // the free list when the selected one is out of quota or retired.
-      for (const QString &free : kOpenCodeFreeModels)
-        if (!run->candidates.contains(free)) run->candidates << free;
-    }
     if (opencode) {
       for (const AttachedImage &image : images) {
         QString suffix = QStringLiteral("png");
@@ -962,7 +919,7 @@ void ChatProxy::handleChat(const Request &request, Response &response, const Rou
     return;
   }
 
-  // ---- HTTP endpoint / house route ---------------------------------------------
+  // ---- HTTP endpoint / OpenAI-compatible route ---------------------------------
   // Vision models get the attached images on the last user message as
   // OpenAI-style content parts ({type:"text"} + {type:"image_url"}).
   if (!images.isEmpty() && !config.baseUrl.isEmpty()) {

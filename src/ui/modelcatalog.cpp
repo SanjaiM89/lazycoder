@@ -9,7 +9,7 @@ namespace lazycoder {
 
 ModelCatalog::ModelCatalog()
 {
-  // The house model lists are shared with the terminal client; never duplicate
+  // The deepseek-v4.1-flash free model lists are shared with the terminal client; never duplicate
   // them here.
   data_.websiteModels.reserve(houseModels().size());
   for (const HouseModel &house : houseModels()) data_.websiteModels.append(house.displayName);

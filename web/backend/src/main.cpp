@@ -3,7 +3,7 @@
 //   GET    /api/health                 liveness + storage status
 //   POST   /api/auth/register|login    -> {token,id,name,email}
 //   GET    /api/auth/me                current user (Bearer/x-lazycoder-user-token)
-//   GET    /api/models                 house models + engines catalog
+//   GET    /api/models                 engines + document kinds catalog
 //   POST   /api/endpoint/models        list models on a BYO endpoint {baseUrl,apiKey}
 //   POST   /api/chat                   streamed chat (SSE), persists to Postgres/SQLite
 //   GET|POST        /api/sessions      list / create sessions, ?project=&search=

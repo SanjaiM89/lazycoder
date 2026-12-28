@@ -261,7 +261,7 @@ private slots:
     auto *search = composer.findChild<QLineEdit *>();
     QVERIFY(search != nullptr);
     QSignalSpy effort(&composer, &Composer::reasoningChanged);
-    // Ctrl+1 picks Muse Ember 1.1 (first LazyCoder row) with no catalog
+    // Ctrl+1 picks Muse Ember 1.1 (first deepseek-v4.1-flash row) with no catalog
     // loaded yet: Max must survive.
     QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
     QTRY_VERIFY(effort.count() == 0);
@@ -391,7 +391,7 @@ private slots:
     QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("again"));
   }
 
-  void websiteModelsAreLazyCoderUnlimited()
+  void websiteModelsAreLabeledDeepseekFlashFree()
   {
     Composer composer;
     composer.resize(900, 300);
@@ -423,13 +423,20 @@ private slots:
     QVERIFY(rowFor(QStringLiteral("SubQ Savant 1.4"))->isEnabled());
 
     bool comingSoonVisible = false;
-    bool infinityVisible = false;
+    bool unlimitedVisible = false;
+    bool deepseekLabelVisible = false;
     for (const QLabel *label : composer.findChildren<QLabel *>()) {
-      if (label->text() == QStringLiteral("Coming soon") && label->isVisible()) comingSoonVisible = true;
-      if (label->text() == QStringLiteral("∞") && label->isVisible()) infinityVisible = true;
+      if (!label->isVisible()) continue;
+      if (label->text() == QStringLiteral("Coming soon")) comingSoonVisible = true;
+      if (label->text().contains(QStringLiteral("Unlimited"), Qt::CaseInsensitive)
+          || label->text().contains(QStringLiteral("LazyCode"), Qt::CaseInsensitive))
+        unlimitedVisible = true;
+      if (label->text().contains(QStringLiteral("deepseek-v4.1-flash"), Qt::CaseInsensitive))
+        deepseekLabelVisible = true;
     }
     QVERIFY(!comingSoonVisible);
-    QVERIFY(infinityVisible);
+    QVERIFY(!unlimitedVisible);
+    QVERIFY(deepseekLabelVisible);
   }
 
   void providerCatalogParsesEffortValues()

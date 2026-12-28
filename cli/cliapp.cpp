@@ -1,5 +1,7 @@
 #include "cliapp.h"
 
+#include "service/serviceclient.h"
+
 #include "agent/context.h"
 #include "agent/externalagent.h"
 #include "agent/mcpclient.h"
@@ -1390,17 +1392,12 @@ void CliApp::selectProviderModel(const QString &provider, const QString &model)
   if (provider == QStringLiteral("website")) {
     const QString upstream = houseUpstreamForDisplay(model);
     if (upstream.isEmpty()) {
-      emit toast(QStringLiteral("Unknown LazyCode model: %1").arg(model), true);
+      emit toast(QStringLiteral("Unknown deepseek-v4.1-flash model: %1").arg(model), true);
       return;
     }
     settings_.agentEngine = QStringLiteral("opencode");
     settings_.opencodeModel = upstream;
-    toastText = QStringLiteral("LazyCode model %1 (unlimited)").arg(model);
-    // Hosted LazyCode models belong to your LazyCode account: hint at the
-    // sign-in once, without blocking the CLI (other engines keep working).
-    if (!hasWebsiteToken()) {
-      toastText += QStringLiteral(" — run /login to use LazyCode models");
-    }
+    toastText = QStringLiteral("deepseek-v4.1-flash model %1").arg(model);
   } else if (provider == QStringLiteral("claude")) {
     settings_.agentEngine = QStringLiteral("claude");
     settings_.claudeModel = model;
@@ -1602,6 +1599,8 @@ QStringList CliApp::slashCommands()
       QStringLiteral("/rename"), QStringLiteral("/skill"), QStringLiteral("/agents"),
       QStringLiteral("/tasks"), QStringLiteral("/swarm"), QStringLiteral("/subagents"), QStringLiteral("/back"),
       QStringLiteral("/exit"), QStringLiteral("/quit"), QStringLiteral("/btw"), QStringLiteral("/close"),
+      QStringLiteral("/inbox"), QStringLiteral("/approvals"), QStringLiteral("/approve"),
+      QStringLiteral("/deny"), QStringLiteral("/service"),
   };
 }
 
@@ -1694,6 +1693,11 @@ QString CliApp::slashCommandDescription(const QString &command)
       {QStringLiteral("/quit"), QStringLiteral("Leave LazyCode CLI")},
       {QStringLiteral("/btw"), QStringLiteral("Side question in a split pane")},
       {QStringLiteral("/close"), QStringLiteral("Close the btw split pane")},
+      {QStringLiteral("/inbox"), QStringLiteral("Background service Inbox (waiting and finished tasks)")},
+      {QStringLiteral("/approvals"), QStringLiteral("Pending approvals from the background service")},
+      {QStringLiteral("/approve"), QStringLiteral("Approve a pending service approval: /approve <id>")},
+      {QStringLiteral("/deny"), QStringLiteral("Deny a pending service approval: /deny <id>")},
+      {QStringLiteral("/service"), QStringLiteral("Queue a background task: /service <prompt>")},
   };
   if (catalog.contains(command)) return catalog.value(command);
   if (command.startsWith(QStringLiteral("/skill:"))) return QStringLiteral("Load a skill");
@@ -1735,6 +1739,9 @@ QString CliApp::slashHelpText()
       "  /pin               Pin/unpin this task\n"
       "  /rename <title>    Rename this task\n"
       "  /skill:<name> [text]  Load a skill (workspace/user SKILL.md) for this/next message\n"
+      "  /inbox             Background service Inbox (lazycoderd)\n"
+      "  /approvals         Pending approvals; /approve <id> or /deny <id> answers one\n"
+      "  /service <prompt>  Queue a task in the background service\n"
       "  /help              This list\n"
       "  /exit, /quit       Leave LazyCode CLI\n"
       "\nKeys: Enter send · Shift+Enter newline · Ctrl+C stop/clear · Ctrl+R reasoning\n"
@@ -2163,6 +2170,101 @@ SlashOutcome CliApp::dispatchSlash(const QString &command, const QString &argume
   }
   if (command == QStringLiteral("/back")) {
     if (!returnToParentSession()) emit toast(QStringLiteral("Not viewing a subagent transcript"));
+    return out;
+  }
+  // ---- background service (lazycoderd) --------------------------------------
+  if (command == QStringLiteral("/inbox") || command == QStringLiteral("/approvals") ||
+      command == QStringLiteral("/approve") || command == QStringLiteral("/deny") ||
+      command == QStringLiteral("/service")) {
+    lazycoder::service::ServiceClient service;
+    if (!service.connectToService(300)) {
+      emit toast(QStringLiteral("lazycoderd is not running — start the background service first"),
+                 true);
+      return out;
+    }
+    bool ok = false;
+    if (command == QStringLiteral("/inbox")) {
+      const QJsonObject res = service.requestSync(QStringLiteral("inbox"), {}, 3000, &ok);
+      if (!ok) {
+        emit toast(QStringLiteral("Service did not answer"), true);
+        return out;
+      }
+      QStringList lines;
+      for (const QJsonValue &value : res.value(QStringLiteral("result")).toObject()
+                                        .value(QStringLiteral("tasks")).toArray()) {
+        const QJsonObject task = value.toObject();
+        lines << QStringLiteral("#%1  %2  %3")
+                     .arg(task.value(QStringLiteral("id")).toString().right(4),
+                          task.value(QStringLiteral("status")).toString(),
+                          task.value(QStringLiteral("title")).toString());
+      }
+      out.payloadText = lines.isEmpty() ? QStringLiteral("Inbox is empty.") : lines.join(QLatin1Char('\n'));
+      return out;
+    }
+    if (command == QStringLiteral("/approvals")) {
+      const QJsonObject res = service.requestSync(QStringLiteral("list_approvals"), {}, 3000, &ok);
+      if (!ok) {
+        emit toast(QStringLiteral("Service did not answer"), true);
+        return out;
+      }
+      QStringList lines;
+      for (const QJsonValue &value : res.value(QStringLiteral("result")).toObject()
+                                        .value(QStringLiteral("approvals")).toArray()) {
+        const QJsonObject approval = value.toObject();
+        lines << QStringLiteral("%1  [%2] %3")
+                     .arg(approval.value(QStringLiteral("id")).toString(),
+                          approval.value(QStringLiteral("kind")).toString(),
+                          approval.value(QStringLiteral("description")).toString());
+      }
+      out.payloadText = lines.isEmpty() ? QStringLiteral("No pending approvals.")
+                                        : lines.join(QLatin1Char('\n'));
+      return out;
+    }
+    if (command == QStringLiteral("/approve") || command == QStringLiteral("/deny")) {
+      if (arg.isEmpty()) {
+        emit toast(QStringLiteral("Usage: %1 <approval-id>").arg(command), true);
+        return out;
+      }
+      const QJsonObject res = service.requestSync(
+          QStringLiteral("answer_approval"),
+          QJsonObject{{QStringLiteral("id"), arg},
+                      {QStringLiteral("decision"),
+                       command == QStringLiteral("/approve") ? QStringLiteral("approve")
+                                                             : QStringLiteral("deny")},
+                      {QStringLiteral("by"), QStringLiteral("cli")}},
+          3000, &ok);
+      if (!ok) {
+        emit toast(res.value(QStringLiteral("error")).toString(QStringLiteral("Answer failed")), true);
+        return out;
+      }
+      const QString status = res.value(QStringLiteral("result")).toObject()
+                                 .value(QStringLiteral("approval")).toObject()
+                                 .value(QStringLiteral("status")).toString();
+      out.payloadText = command == QStringLiteral("/approve")
+          ? QStringLiteral("Approved %1").arg(status.isEmpty() ? arg : status)
+          : QStringLiteral("Denied %1").arg(status.isEmpty() ? arg : status);
+      return out;
+    }
+    if (arg.isEmpty()) {
+      emit toast(QStringLiteral("Usage: /service <prompt> — queue a background task"), true);
+      return out;
+    }
+    const QJsonObject res = service.requestSync(
+        QStringLiteral("run_task"),
+        QJsonObject{{QStringLiteral("prompt"), arg},
+                    {QStringLiteral("project"), workspaceRoot_},
+                    {QStringLiteral("origin"), QStringLiteral("cli")},
+                    {QStringLiteral("deliver"), QStringLiteral("inbox")}},
+        5000, &ok);
+    if (!ok) {
+      emit toast(res.value(QStringLiteral("error")).toString(QStringLiteral("Could not queue task")),
+                 true);
+      return out;
+    }
+    const QJsonObject task = res.value(QStringLiteral("result")).toObject()
+                                 .value(QStringLiteral("task")).toObject();
+    out.payloadText = QStringLiteral("Queued background task #%1 — see /inbox")
+                          .arg(task.value(QStringLiteral("id")).toString().right(4));
     return out;
   }
   emit toast(QStringLiteral("Unknown command: %1 — /help lists commands").arg(command), true);
