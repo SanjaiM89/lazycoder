@@ -401,6 +401,9 @@ private slots:
     QCOMPARE(houseDisplayForModel(QStringLiteral("gpt-4o")), QString());
     QCOMPARE(houseUpstreamForDisplay(QStringLiteral("SubQ Savant 1.4")),
              QStringLiteral("opencode/subq-savant-1.4-free"));
+    QVERIFY(houseGroupLabel().contains(QStringLiteral("deepseek-v4.1-flash")));
+    QVERIFY(!houseGroupLabel().contains(QStringLiteral("LazyCode"), Qt::CaseInsensitive));
+    QVERIFY(!houseGroupLabel().contains(QStringLiteral("Unlimited"), Qt::CaseInsensitive));
     QVERIFY(isHouseModel(QStringLiteral("opencode"), QStringLiteral("opencode/subq-savant-1.4-free")));
     QVERIFY(!isHouseModel(QStringLiteral("local"), QStringLiteral("opencode/subq-savant-1.4-free")));
     QCOMPARE(claudePresetModels().size(), 3);

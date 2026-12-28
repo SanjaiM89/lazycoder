@@ -55,6 +55,8 @@
 #include "ui/homeview.h"
 #include "ui/icons.h"
 #include "ui/settingsdialog.h"
+#include "ui/inboxpanel.h"
+#include "service/serviceclient.h"
 #include "ui/skilldialog.h"
 #include "ui/snow.h"
 #include "ui/previewpanel.h"
@@ -230,7 +232,7 @@ QString sessionModelFor(const AppSettings &settings)
       : settings.agentEngine == QStringLiteral("antigravity")                   ? settings.antigravityModel
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
-  // House LazyCode models display under their product names.
+  // deepseek-v4.1-flash free models display under their product names.
   if (raw == QStringLiteral("opencode/muse-ember-1.1-free")
       || raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
   if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
@@ -1032,6 +1034,33 @@ public:
     styleField(schedule_);
     layout->addWidget(schedule_);
 
+    const auto makeField = [&](const QString &label, const QString &placeholder,
+                               const QString &value) {
+      layout->addWidget(fieldLabel(label));
+      auto *edit = new QLineEdit(value, card_);
+      edit->setPlaceholderText(placeholder);
+      styleField(edit);
+      layout->addWidget(edit);
+      return edit;
+    };
+    project_ = makeField(QStringLiteral("Project"), QStringLiteral("Project folder path"),
+                         item_.value(QStringLiteral("project")).toString());
+    check_ = makeField(QStringLiteral("Check command"),
+                       QStringLiteral("e.g. ctest --output-on-failure"),
+                       item_.value(QStringLiteral("check_command")).toString());
+    timeLimit_ = makeField(QStringLiteral("Time limit (seconds)"), QStringLiteral("0 = no limit"),
+                           QString::number(item_.value(QStringLiteral("time_limit_sec")).toInt()));
+
+    layout->addWidget(fieldLabel(QStringLiteral("Send result to")));
+    deliver_ = new QComboBox(card_);
+    deliver_->addItem(QStringLiteral("Inbox"), QStringLiteral("inbox"));
+    deliver_->addItem(QStringLiteral("Telegram"), QStringLiteral("telegram"));
+    const int deliverIndex = deliver_->findData(
+        item_.value(QStringLiteral("deliver")).toString(QStringLiteral("inbox")));
+    deliver_->setCurrentIndex(deliverIndex < 0 ? 0 : deliverIndex);
+    styleField(deliver_);
+    layout->addWidget(deliver_);
+
     auto *enabledRow = new QWidget(card_);
     auto *enabledLayout = new QHBoxLayout(enabledRow);
     enabledLayout->setContentsMargins(0, 0, 0, 0);
@@ -1120,7 +1149,7 @@ private:
   QRectF cardRect() const
   {
     const qreal width = qMin<qreal>(540, this->width() - 40);
-    const qreal height = qMin<qreal>(470, this->height() - 40);
+    const qreal height = qMin<qreal>(640, this->height() - 40);
     return QRectF((this->width() - width) / 2.0, (this->height() - height) / 2.0, width, height);
   }
 
@@ -1132,6 +1161,10 @@ private:
     record[QStringLiteral("prompt")] = prompt_->toPlainText();
     record[QStringLiteral("schedule")] = schedule_->currentData().toString();
     record[QStringLiteral("enabled")] = enabled_->isChecked();
+    record[QStringLiteral("project")] = project_->text().trimmed();
+    record[QStringLiteral("check_command")] = check_->text().trimmed();
+    record[QStringLiteral("time_limit_sec")] = timeLimit_->text().trimmed().toInt();
+    record[QStringLiteral("deliver")] = deliver_->currentData().toString();
     if (prompt_->toPlainText().trimmed().isEmpty()) {
       prompt_->setFocus();
       return;
@@ -1144,6 +1177,10 @@ private:
   QLineEdit *name_ = nullptr;
   QTextEdit *prompt_ = nullptr;
   QComboBox *schedule_ = nullptr;
+  QLineEdit *project_ = nullptr;
+  QLineEdit *check_ = nullptr;
+  QLineEdit *timeLimit_ = nullptr;
+  QComboBox *deliver_ = nullptr;
   QCheckBox *enabled_ = nullptr;
 };
 
@@ -2371,6 +2408,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   automationTimer_ = new QTimer(this);
   automationTimer_->setInterval(30000);
   connect(automationTimer_, &QTimer::timeout, this, [this] {
+    if (usingServiceSchedules_ && serviceClient_ && serviceClient_->isConnected()) return;
     const QDateTime now = QDateTime::currentDateTime();
     for (const QJsonValue &value : automations_) {
       const QJsonObject item = value.toObject();
@@ -2398,6 +2436,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   // Defer MCP server starts (each blocks up to 5s on waitForStarted) until
   // after the first paint instead of stalling window show.
   QTimer::singleShot(0, this, [this] { mcp_->start(); });
+  initService();
   QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
   // Electron updater.start(): re-check every 6 hours for the session.
   updateTimer_ = new QTimer(this);
@@ -2472,6 +2511,7 @@ void MainWindow::buildUi()
   sidebar_ = new Sidebar(central);
   sidebar_->setWidth(settings_.sidebarWidth);
   connect(sidebar_, &Sidebar::newTaskRequested, this, &MainWindow::newTask);
+  connect(sidebar_, &Sidebar::inboxRequested, this, [this] { openInbox(); });
   connect(sidebar_, &Sidebar::automationsRequested, this, [this] {
     if (sidebar_) sidebar_->setView(QStringLiteral("automations"));
     leaveTeamModeForNavigation();
@@ -5685,15 +5725,15 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
   if (provider == QStringLiteral("website")) {
-    // House LazyCode models: unlimited, executed through the OpenCode
-    // engine loop (official client free tier), not the proxy endpoint.
+    // deepseek-v4.1-flash free models: executed through the OpenCode
+    // engine loop (deepseek-v4.1-flash's free tier), not the proxy endpoint.
     const QString upstream = model == QStringLiteral("Muse Ember 1.1")
         ? QStringLiteral("opencode/muse-ember-1.1-free")
         : model == QStringLiteral("SubQ Savant 1.4")
             ? QStringLiteral("opencode/subq-savant-1.4-free")
             : QString();
     if (upstream.isEmpty()) {
-      toast(QStringLiteral("Unknown LazyCode model: %1").arg(model), true);
+      toast(QStringLiteral("Unknown deepseek-v4.1-flash model: %1").arg(model), true);
       return;
     }
     settings_.agentEngine = QStringLiteral("opencode");
@@ -5702,7 +5742,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     applySettings();
     refreshHome();
     refreshTask();
-    toast(QStringLiteral("LazyCode model %1 (unlimited)").arg(model));
+    toast(QStringLiteral("deepseek-v4.1-flash model %1").arg(model));
     return;
   }
   if (provider == QStringLiteral("claude")) {
@@ -9110,6 +9150,34 @@ void MainWindow::openChatPath(const QString &path)
 
 void MainWindow::loadAutomations()
 {
+  if (serviceClient_ && serviceClient_->isConnected()) {
+    serviceClient_->request(QStringLiteral("schedule_list"), {},
+                            [this](bool ok, const QJsonObject &reply) {
+      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+      usingServiceSchedules_ = true;
+      automations_ = QJsonArray();
+      for (const QJsonValue &value : reply.value(QStringLiteral("result")).toObject()
+                                          .value(QStringLiteral("schedules")).toArray()) {
+        const QJsonObject row = value.toObject();
+        automations_.append(QJsonObject{
+            {QStringLiteral("id"), row.value(QStringLiteral("id"))},
+            {QStringLiteral("name"), row.value(QStringLiteral("name"))},
+            {QStringLiteral("prompt"), row.value(QStringLiteral("prompt"))},
+            {QStringLiteral("project"), row.value(QStringLiteral("project"))},
+            {QStringLiteral("schedule"), row.value(QStringLiteral("schedule"))},
+            {QStringLiteral("enabled"), row.value(QStringLiteral("enabled")).toInt() != 0},
+            {QStringLiteral("check_command"), row.value(QStringLiteral("check_command"))},
+            {QStringLiteral("time_limit_sec"), row.value(QStringLiteral("time_limit_sec"))},
+            {QStringLiteral("deliver"), row.value(QStringLiteral("deliver"))},
+            {QStringLiteral("lastRun"), row.value(QStringLiteral("last_run"))},
+            {QStringLiteral("nextRun"), row.value(QStringLiteral("next_run"))},
+            {QStringLiteral("service"), true}});
+      }
+      refreshAutomations();
+    });
+    return;
+  }
+  usingServiceSchedules_ = false;
   automations_ = QJsonArray();
   QFile file(paths::automationsFile());
   if (file.open(QIODevice::ReadOnly)) {
@@ -9121,6 +9189,7 @@ void MainWindow::loadAutomations()
 
 void MainWindow::saveAutomations()
 {
+  if (usingServiceSchedules_ && serviceClient_ && serviceClient_->isConnected()) return;
   QDir().mkpath(paths::userDataDir());
   const QJsonObject root{{QStringLiteral("automations"), automations_}};
   writeJsonFile(paths::automationsFile(), root);
@@ -9160,6 +9229,33 @@ void MainWindow::editAutomation(const QString &id)
   }
   auto *editor = new AutomationEditor(existing, centralWidget());
   editor->onSave = [this, editor, index](const QJsonObject &record, bool run) {
+    if (serviceClient_ && serviceClient_->isConnected()) {
+      QJsonObject payload = record;
+      if (payload.value(QStringLiteral("id")).toString().isEmpty())
+        payload.remove(QStringLiteral("id"));
+      if (payload.value(QStringLiteral("project")).toString().isEmpty())
+        payload[QStringLiteral("project")] = workspace_.root();
+      payload[QStringLiteral("enabled")] = payload.value(QStringLiteral("enabled")).toBool(true) ? 1 : 0;
+      payload[QStringLiteral("time_limit_sec")] = payload.value(QStringLiteral("time_limit_sec")).toInt();
+      payload.remove(QStringLiteral("service"));
+      serviceClient_->request(QStringLiteral("schedule_save"), payload,
+                              [this, editor, run](bool ok, const QJsonObject &reply) {
+        if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+          toast(QStringLiteral("Could not save the automation"), true);
+          return;
+        }
+        const QString savedId = reply.value(QStringLiteral("result")).toObject()
+                                    .value(QStringLiteral("schedule")).toObject()
+                                    .value(QStringLiteral("id")).toString();
+        loadAutomations();
+        editor->deleteLater();
+        if (run && serviceClient_ && serviceClient_->isConnected())
+          serviceClient_->request(QStringLiteral("schedule_run"),
+                                  QJsonObject{{QStringLiteral("id"), savedId}}, nullptr);
+        toast(QStringLiteral("Automation saved"));
+      });
+      return;
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QJsonObject saved = record;
     if (index >= 0) {
@@ -9198,6 +9294,18 @@ void MainWindow::editAutomation(const QString &id)
 
 void MainWindow::runAutomation(const QString &id)
 {
+  if (serviceClient_ && serviceClient_->isConnected() && usingServiceSchedules_) {
+    serviceClient_->request(QStringLiteral("schedule_run"), QJsonObject{{QStringLiteral("id"), id}},
+                            [this](bool ok, const QJsonObject &reply) {
+      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+        toast(QStringLiteral("Could not start the automation"), true);
+        return;
+      }
+      toast(QStringLiteral("Automation started in the background — see Inbox"));
+      refreshInbox(inboxFilter_, inboxPanel_ && inboxPanel_->isVisible());
+    });
+    return;
+  }
   QJsonObject item;
   for (const QJsonValue &value : automations_) {
     if (value.toObject().value(QStringLiteral("id")).toString() == id) item = value.toObject();
@@ -9227,6 +9335,11 @@ void MainWindow::runAutomation(const QString &id)
 
 void MainWindow::toggleAutomation(const QString &id)
 {
+  if (serviceClient_ && serviceClient_->isConnected() && usingServiceSchedules_) {
+    serviceClient_->request(QStringLiteral("schedule_toggle"), QJsonObject{{QStringLiteral("id"), id}},
+                            [this](bool, const QJsonObject &) { loadAutomations(); });
+    return;
+  }
   for (int i = 0; i < automations_.size(); ++i) {
     QJsonObject entry = automations_[i].toObject();
     if (entry.value(QStringLiteral("id")).toString() != id) continue;
@@ -9241,6 +9354,11 @@ void MainWindow::toggleAutomation(const QString &id)
 
 void MainWindow::deleteAutomation(const QString &id)
 {
+  if (serviceClient_ && serviceClient_->isConnected() && usingServiceSchedules_) {
+    serviceClient_->request(QStringLiteral("schedule_delete"), QJsonObject{{QStringLiteral("id"), id}},
+                            [this](bool, const QJsonObject &) { loadAutomations(); });
+    return;
+  }
   QJsonArray kept;
   for (const QJsonValue &value : automations_) {
     if (value.toObject().value(QStringLiteral("id")).toString() != id) kept.append(value);
@@ -9319,7 +9437,7 @@ void MainWindow::showSettingsTab(const QString &tab)
     settingsDialog_->setFocus();
     return;
   }
-  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
+  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root(), serviceClient_);
   settingsDialog_ = overlay;
   connect(overlay, &SettingsDialog::mcpAuthRequested, this,
           [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server) {
@@ -9481,7 +9599,7 @@ void MainWindow::showSettings()
     settingsDialog_->setFocus();
     return;
   }
-  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root());
+  auto *overlay = new SettingsDialog(&settings_, apiKey_, centralWidget(), workspace_.root(), serviceClient_);
   settingsDialog_ = overlay;
   connect(overlay, &SettingsDialog::mcpAuthRequested, this,
           [this, overlay = QPointer<SettingsDialog>(overlay)](const QString &server) {
@@ -10539,6 +10657,260 @@ void MainWindow::closeEvent(QCloseEvent *event)
     return;
   }
   QMainWindow::closeEvent(event);
+}
+
+
+// ------------------------------------------------------------ background service
+void MainWindow::initService()
+{
+  serviceClient_ = new service::ServiceClient(this);
+  connect(serviceClient_, &service::ServiceClient::connectedChanged, this, [this](bool connected) {
+    if (connected) {
+      serviceConnectTries_ = 0;
+      updateServiceState(QStringLiteral("running"));
+      refreshInbox(inboxFilter_, inboxPanel_ && inboxPanel_->isVisible());
+      loadAutomations();
+    } else {
+      updateServiceState(serviceConnectTries_ > 6 ? QStringLiteral("error")
+                                                  : QStringLiteral("stopped"));
+    }
+  });
+  connect(serviceClient_, &service::ServiceClient::eventReceived, this, &MainWindow::onServiceEvent);
+  if (titleBar_) {
+    connect(titleBar_, &TitleBar::serviceRequested, this, &MainWindow::showServiceMenu);
+    connect(titleBar_, &TitleBar::inboxRequested, this, [this] { openInbox(); });
+  }
+  serviceClient_->connectAsync();
+  serviceTimer_ = new QTimer(this);
+  serviceTimer_->setInterval(1500);
+  connect(serviceTimer_, &QTimer::timeout, this, [this] {
+    if (!serviceClient_ || serviceClient_->isConnected()) return;
+    if (!serviceSpawnTried_) {
+      serviceSpawnTried_ = true;
+      const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/lazycoderd");
+      if (QFileInfo::exists(beside)) QProcess::startDetached(beside, {});
+      else QProcess::startDetached(QStringLiteral("lazycoderd"), {});
+    }
+    ++serviceConnectTries_;
+    serviceClient_->connectAsync();
+    if (serviceConnectTries_ == 7) updateServiceState(QStringLiteral("error"));
+  });
+  serviceTimer_->start();
+  updateServiceState(serviceClient_->isConnected() ? QStringLiteral("running")
+                                                   : QStringLiteral("stopped"));
+  if (serviceClient_->isConnected()) refreshInbox(inboxFilter_, false);
+}
+
+void MainWindow::updateServiceState(const QString &state)
+{
+  if (titleBar_) titleBar_->setServiceState(state);
+}
+
+void MainWindow::showServiceMenu(const QPoint &globalPosition)
+{
+  auto *menu = new QMenu(this);
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->addAction(QStringLiteral("Start service"), this, [this] {
+    serviceSpawnTried_ = true;
+    serviceConnectTries_ = 0;
+    const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/lazycoderd");
+    if (QFileInfo::exists(beside)) QProcess::startDetached(beside, {});
+    else QProcess::startDetached(QStringLiteral("lazycoderd"), {});
+    QTimer::singleShot(500, this, [this] {
+      if (!serviceClient_) return;
+      serviceClient_->connectAsync();
+      if (serviceClient_->isConnected()) updateServiceState(QStringLiteral("running"));
+    });
+  });
+  menu->addAction(QStringLiteral("Stop all tasks"), this, [this] {
+    if (!serviceClient_ || !serviceClient_->isConnected()) return;
+    serviceClient_->request(QStringLiteral("stop_all"), {}, [this](bool, const QJsonObject &) {
+      toast(QStringLiteral("Stopped all background tasks"));
+      refreshInbox(inboxFilter_, inboxPanel_ && inboxPanel_->isVisible());
+    });
+  });
+  menu->addAction(QStringLiteral("Stop service"), this, [this] {
+    if (serviceClient_ && serviceClient_->isConnected())
+      serviceClient_->request(QStringLiteral("shutdown"), {}, nullptr);
+  });
+  menu->addSeparator();
+  menu->addAction(QStringLiteral("Open log"), this, [this] {
+    QDesktopServices::openUrl(QUrl::fromLocalFile(paths::logsDir()));
+  });
+  menu->popup(globalPosition);
+}
+
+void MainWindow::refreshInbox(const QString &filter, bool show)
+{
+  if (filter == QStringLiteral("inbox") || filter == QStringLiteral("waiting") ||
+      filter == QStringLiteral("finished"))
+    inboxFilter_ = filter;
+  if (!serviceClient_ || !serviceClient_->isConnected()) {
+    if (titleBar_) titleBar_->setInboxCount(0);
+    if (sidebar_) sidebar_->setInboxCount(0);
+    if (show && inboxPanel_) {
+      static_cast<InboxPanel *>(inboxPanel_)->setTasks(
+          QJsonArray(), inboxFilter_ == QStringLiteral("inbox") ? QStringLiteral("inbox") : inboxFilter_);
+      static_cast<InboxPanel *>(inboxPanel_)->setMessage(
+          QStringLiteral("The background service is offline — start it from the Service pill in the title bar."));
+    }
+    return;
+  }
+  const QJsonObject args = inboxFilter_ == QStringLiteral("inbox")
+      ? QJsonObject()
+      : QJsonObject{{QStringLiteral("filter"), inboxFilter_}};
+  serviceClient_->request(inboxFilter_ == QStringLiteral("inbox") ? QStringLiteral("inbox")
+                                                                  : QStringLiteral("list_tasks"),
+                          args, [this, show](bool ok, const QJsonObject &reply) {
+    if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+    const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+    inboxCount_ = result.value(QStringLiteral("count")).toInt(inboxCount_);
+    if (titleBar_) titleBar_->setInboxCount(inboxCount_);
+    if (sidebar_) sidebar_->setInboxCount(inboxCount_);
+    if (show && inboxPanel_) {
+      auto *panel = static_cast<InboxPanel *>(inboxPanel_);
+      panel->setTasks(result.value(QStringLiteral("tasks")).toArray(), inboxFilter_);
+      panel->setMessage(QString());
+    }
+  });
+}
+
+void MainWindow::openInbox(const QString &filter)
+{
+  inboxFilter_ = filter;
+  QWidget *host = centralWidget();
+  if (!inboxPanel_) {
+    auto *panel = new InboxPanel(host);
+    inboxPanel_ = panel;
+    panel->onFilter = [this](const QString &f) { refreshInbox(f, true); };
+    panel->onOpenTask = [this](const QJsonObject &task) { openServiceTask(task); };
+    panel->onStopAll = [this] {
+      if (!serviceClient_ || !serviceClient_->isConnected()) return;
+      serviceClient_->request(QStringLiteral("stop_all"), {}, [this](bool, const QJsonObject &) {
+        refreshInbox(inboxFilter_, true);
+      });
+    };
+    panel->onClose = [this] { if (inboxPanel_) inboxPanel_->hide(); };
+  }
+  if (inboxPanel_) {
+    inboxPanel_->setGeometry(host->rect());
+    inboxPanel_->show();
+    inboxPanel_->raise();
+    inboxPanel_->setFocus();
+  }
+  refreshInbox(filter, true);
+}
+
+void MainWindow::openServiceTask(const QJsonObject &task)
+{
+  const QString id = task.value(QStringLiteral("id")).toString();
+  const QString sessionId = task.value(QStringLiteral("session_id")).toString();
+  if (serviceClient_ && serviceClient_->isConnected())
+    serviceClient_->request(QStringLiteral("mark_read"), QJsonObject{{QStringLiteral("id"), id}}, nullptr);
+  if (inboxPanel_) inboxPanel_->hide();
+  if (sessionId.isEmpty()) {
+    toast(QStringLiteral("This task has no conversation yet"));
+    return;
+  }
+  if (!store_->find(sessionId)) {
+    store_->load();
+    refreshSidebar();
+  }
+  if (store_->find(sessionId)) openSession(sessionId);
+  else toast(QStringLiteral("The task conversation is not available yet"));
+}
+
+void MainWindow::onServiceEvent(const QString &name, const QJsonObject &payload)
+{
+  if (name == QStringLiteral("approval")) {
+    const QJsonObject approval = payload.value(QStringLiteral("approval")).toObject();
+    const QString id = approval.value(QStringLiteral("id")).toString();
+    const QString sessionId = approval.value(QStringLiteral("session_id")).toString();
+    if (id.isEmpty() || sessionId.isEmpty()) return;
+    bool present = false;
+    for (const PendingApprovalUi &entry : approvalQueue_.value(sessionId))
+      if (entry.toolCallId == id) present = true;
+    if (!present) {
+      approvalQueue_[sessionId].append(PendingApprovalUi{
+          id, approval.value(QStringLiteral("kind")).toString(),
+          approval.value(QStringLiteral("description")).toString(), true});
+    }
+    updatePanelsForSession(sessionId);
+    ChatView *owner = owningChatView(sessionId);
+    if (owner && owner != activeChatView()) setSessionAttention(sessionId, true);
+    refreshSidebar();
+    toast(QStringLiteral("Approval needed: %1")
+              .arg(approval.value(QStringLiteral("description")).toString()));
+    if (inboxPanel_ && inboxPanel_->isVisible()) refreshInbox(inboxFilter_, true);
+    return;
+  }
+  if (name == QStringLiteral("approval_resolved")) {
+    const QJsonObject approval = payload.value(QStringLiteral("approval")).toObject();
+    const QString id = approval.value(QStringLiteral("id")).toString();
+    const QString sessionId = approval.value(QStringLiteral("session_id")).toString();
+    for (auto it = approvalQueue_.begin(); it != approvalQueue_.end(); ++it) {
+      auto &queue = it.value();
+      for (int i = 0; i < queue.size(); ++i)
+        if (queue[i].toolCallId == id) queue.removeAt(i--);
+    }
+    if (!sessionId.isEmpty()) updatePanelsForSession(sessionId);
+    refreshSidebar();
+    if (inboxPanel_ && inboxPanel_->isVisible()) refreshInbox(inboxFilter_, true);
+    return;
+  }
+  if (name == QStringLiteral("task")) {
+    const QJsonObject task = payload.value(QStringLiteral("task")).toObject();
+    const QString id = task.value(QStringLiteral("id")).toString();
+    const QString status = task.value(QStringLiteral("status")).toString();
+    const bool terminal = status == QStringLiteral("done") || status == QStringLiteral("failed") ||
+                          status == QStringLiteral("cancelled") || status == QStringLiteral("paused");
+    if (terminal && task.value(QStringLiteral("unread")).toInt() == 1 &&
+        !serviceNotifiedTasks_.contains(id)) {
+      serviceNotifiedTasks_.insert(id);
+      const QString title = task.value(QStringLiteral("title")).toString();
+      const QString word = status == QStringLiteral("done")
+          ? (task.value(QStringLiteral("verified")).toInt() == 1 ? QStringLiteral("finished — tests passed")
+                                                                 : QStringLiteral("finished, not verified"))
+          : status;
+      toast(QStringLiteral("%1: %2").arg(title, word), status == QStringLiteral("failed"));
+    }
+    refreshInbox(inboxFilter_, inboxPanel_ && inboxPanel_->isVisible());
+    return;
+  }
+  if (name == QStringLiteral("inbox")) {
+    inboxCount_ = payload.value(QStringLiteral("count")).toInt(inboxCount_);
+    if (titleBar_) titleBar_->setInboxCount(inboxCount_);
+    if (sidebar_) sidebar_->setInboxCount(inboxCount_);
+    if (inboxPanel_ && inboxPanel_->isVisible()) refreshInbox(inboxFilter_, true);
+    return;
+  }
+  if (name == QStringLiteral("schedule") && usingServiceSchedules_) {
+    loadAutomations();
+  }
+}
+
+void MainWindow::answerApprovalDecision(const QString &toolCallId, int decision)
+{
+  bool serviceEntry = false;
+  for (auto it = approvalQueue_.constBegin(); it != approvalQueue_.constEnd(); ++it) {
+    for (const PendingApprovalUi &entry : it.value()) {
+      if (entry.toolCallId == toolCallId && entry.service) serviceEntry = true;
+    }
+  }
+  if (serviceEntry) {
+    if (serviceClient_ && serviceClient_->isConnected()) {
+      serviceClient_->request(QStringLiteral("answer_approval"),
+                              QJsonObject{{QStringLiteral("id"), toolCallId},
+                                          {QStringLiteral("decision"),
+                                           decision == 0 ? QStringLiteral("deny")
+                                                         : QStringLiteral("approve")},
+                                          {QStringLiteral("by"), QStringLiteral("desktop")}},
+                              nullptr);
+    }
+    return;
+  }
+  if (agent_)
+    agent_->answerApproval(toolCallId, static_cast<AgentLoop::ApprovalDecision>(decision));
 }
 
 } // namespace lazycoder

@@ -4,20 +4,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 // Model picker matching the LazyCoder desktop app (Composer::showModelPopover):
 // a 38px provider rail on the left, a searchable grouped model list in the
-// middle (rows with provider glyph, "current", ∞ for house models and
-// Ctrl+N hints), and the REASONING effort pane on the right. Clicking a
-// model selects it and keeps the picker open; choosing an effort closes it.
+// middle (rows with provider glyph, "current" and Ctrl+N hints), and the
+// REASONING effort pane on the right. Clicking a model selects it and keeps
+// the picker open; choosing an effort closes it.
 const RAIL = [
   { id: 'all', label: 'All providers', glyph: '▦' },
-  { id: 'house', label: 'LazyCoder Models', glyph: '◆' },
   { id: 'endpoint', label: 'Custom Endpoint', glyph: '⌘' },
-  { id: 'opencode', label: 'OpenCode', glyph: '◇' },
   { id: 'antigravity', label: 'Antigravity', glyph: '△' },
 ]
 
 function glyphFor(groupId) {
-  if (groupId === 'house') return '◆'
-  if (groupId === 'opencode') return '◇'
   if (groupId === 'antigravity') return '△'
   return '⌘'
 }
@@ -131,7 +127,6 @@ export default function ModelPicker({
                         <span className={'row-glyph grp-' + group.id}>{glyphFor(group.id)}</span>
                         <span className="row-label">{item.label}</span>
                         {item.current && <span className="row-current">current</span>}
-                        {item.unlimited && <span className="row-inf">∞</span>}
                         {item.meta && <span className="row-meta">{item.meta}</span>}
                         {index < 9 && <span className="row-ctrl">Ctrl+{index + 1}</span>}
                       </button>

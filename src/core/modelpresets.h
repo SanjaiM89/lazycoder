@@ -11,6 +11,7 @@ struct HouseModel {
 };
 
 QVector<HouseModel> houseModels();
+QString houseGroupLabel(); // user-facing label: the models are deepseek-v4.1-flash free models
 QStringList claudePresetModels();
 QString houseDisplayForModel(const QString &rawModel);
 QString houseUpstreamForDisplay(const QString &displayName);

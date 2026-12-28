@@ -17,26 +17,6 @@ import {
   downloadDocument, downloadText, extractArtifacts, stripArtifacts, greetingForHour, fileToBase64, fileUrl,
 } from '../lib/api'
 
-const HOUSE_MODELS = [
-  { provider: 'house', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1', efforts: ['low', 'high', 'max'] },
-  { provider: 'house', id: 'subq-savant-1.4-free', label: 'SubQ Savant 1.4', efforts: ['low', 'high', 'max'] },
-]
-// Free models served by the OpenCode CLI (`opencode models | grep '^opencode/'`).
-// Ids are already provider-qualified because the CLI runs them as
-// `opencode run --model opencode/<name>`. Retired models must be removed here:
-// the backend rotates through the same list when the free tier meters one out.
-const OPENCODE_FREE_MODELS = [
-  { id: 'opencode/big-pickle', label: 'Big Pickle' },
-  { id: 'opencode/deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash' },
-  { id: 'opencode/flint-v1.1-free', label: 'Flint v1.1' },
-  { id: 'opencode/hy4-flash-free', label: 'HY4 Flash' },
-  { id: 'opencode/iceman-free', label: 'Iceman' },
-  { id: 'opencode/mimo-v2.6-flash-free', label: 'MiMo v2.6 Flash' },
-  { id: 'opencode/muse-ember-1.1-free', label: 'Muse Ember 1.1' },
-  { id: 'opencode/nemotron-3.5-lightning-free', label: 'Nemotron 3.5 Lightning' },
-  { id: 'opencode/nemotron-3.5-super-vl-free', label: 'Nemotron 3.5 Super VL' },
-  { id: 'opencode/subq-savant-1.4-free', label: 'SubQ Savant 1.4' },
-]
 const CACHE_KEY = 'lazycoder-web-cache-v2'
 
 function loadCache() {
@@ -68,7 +48,7 @@ export default function Page() {
   const [mcpCount, setMcpCount] = useState(0)
   const [attachments, setAttachments] = useState([])
   const [effort, setEffort] = useState('auto')
-  const [activeModel, setActiveModel] = useState({ provider: 'house', id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1' })
+  const [activeModel, setActiveModel] = useState(null)
   const [sidebarHidden, setSidebarHidden] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState('models')
@@ -128,6 +108,12 @@ export default function Page() {
     refreshAll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (activeModel) return
+    const first = endpoints.find((entry) => entry.model)
+    if (first) setActiveModel({ provider: 'endpoint', id: first.model, label: first.model, endpointId: first.id })
+  }, [activeModel, endpoints])
 
   useEffect(() => {
     document.body.classList.toggle('no-motion', prefs.animations === false)
@@ -314,50 +300,34 @@ export default function Page() {
       endpointItems.push({
         id, label: endpoint.model, meta: endpoint.name || endpoint.baseUrl,
         efforts: ['low', 'medium', 'high'],
-        current: activeModel.provider === 'endpoint' && activeModel.id === endpoint.model,
+        current: activeModel?.provider === 'endpoint' && activeModel?.id === endpoint.model,
       })
     }
     return [
-      {
-        id: 'house', label: 'LazyCoder Models', note: 'Unlimited',
-        items: HOUSE_MODELS.map((model) => ({
-          id: model.id, label: model.label, unlimited: true, efforts: model.efforts,
-          current: activeModel.provider === 'house' && activeModel.id === model.id,
-        })),
-      },
       {
         id: 'endpoint', label: 'Custom Endpoint',
         note: endpoints.length ? '' : 'Add your own key in Settings',
         items: endpointItems,
       },
       {
-        id: 'opencode', label: 'OpenCode', note: 'Free models via the OpenCode CLI',
-        items: OPENCODE_FREE_MODELS.map((model) => ({
-          id: model.id, label: model.label, meta: 'free',
-          current: activeModel.provider === 'opencode' && activeModel.id === model.id,
-          efforts: ['low', 'medium', 'high', 'max'],
-        })),
-      },
-      {
         id: 'antigravity', label: 'Antigravity', note: 'Uses the local Antigravity CLI when available',
-        items: [{ id: 'antigravity', label: 'Antigravity', meta: 'CLI', current: activeModel.provider === 'antigravity', efforts: ['low', 'medium', 'high'] }],
+        items: [{ id: 'antigravity', label: 'Antigravity', meta: 'CLI', current: activeModel?.provider === 'antigravity', efforts: ['low', 'medium', 'high'] }],
       },
     ]
   }, [activeModel, endpoints])
 
-  const selectedModelKey = activeModel.provider === 'endpoint'
-    ? `endpoint:${activeModel.endpointId || ''}::${activeModel.id}`
-    : `${activeModel.provider}:${activeModel.id}`
+  const selectedModelKey = !activeModel
+    ? ''
+    : activeModel.provider === 'endpoint'
+      ? `endpoint:${activeModel.endpointId || ''}::${activeModel.id}`
+      : `${activeModel.provider}:${activeModel.id}`
 
   const selectModel = (key) => {
     const separator = key.indexOf(':')
     const group = key.slice(0, separator)
     const rest = key.slice(separator + 1)
     let next
-    if (group === 'house') {
-      const found = HOUSE_MODELS.find((model) => model.id === rest)
-      next = { provider: 'house', id: rest, label: found?.label || rest }
-    } else if (group === 'endpoint') {
+    if (group === 'endpoint') {
       const [endpointId, ...modelParts] = rest.split('::')
       const modelId = modelParts.join('::')
       next = { provider: 'endpoint', id: modelId, label: modelId, endpointId }
@@ -365,21 +335,17 @@ export default function Page() {
         const fallback = endpoints[0]
         next = { provider: 'endpoint', id: modelId, label: modelId, endpointId: fallback?.id }
       }
-    } else if (group === 'opencode') {
-      const found = OPENCODE_FREE_MODELS.find((model) => model.id === rest)
-      next = { provider: 'opencode', id: rest, label: found?.label || rest }
     } else {
       next = { provider: group, id: rest, label: group === 'antigravity' ? 'Antigravity' : rest }
     }
     setActiveModel(next)
-    const available = group === 'house'
-      ? HOUSE_MODELS.find((model) => model.id === next.id)?.efforts
-      : ['low', 'medium', 'high', 'max']
+    const available = ['low', 'medium', 'high', 'max']
     if (effort !== 'auto' && available && !available.includes(effort)) setEffort('auto')
   }
 
   const routeHeaders = () => {
     const headers = { 'Content-Type': 'application/json' }
+    if (!activeModel) return headers
     if (activeModel.provider === 'endpoint') {
       const endpoint = endpoints.find((entry) => entry.id === activeModel.endpointId)
         || endpoints.find((entry) => entry.model === activeModel.id)
@@ -388,19 +354,9 @@ export default function Page() {
       if (endpoint?.apiKey) headers['x-lazycoder-api-key'] = endpoint.apiKey
       headers['x-lazycoder-engine'] = 'local'
       headers['x-lazycoder-model'] = activeModel.id
-    } else if (activeModel.provider === 'opencode' || activeModel.provider === 'antigravity') {
-      headers['x-lazycoder-engine'] = activeModel.provider
+    } else if (activeModel.provider === 'antigravity') {
+      headers['x-lazycoder-engine'] = 'antigravity'
       headers['x-lazycoder-model'] = activeModel.id === activeModel.provider ? '' : activeModel.id
-    } else if (activeModel.provider === 'house') {
-      // The LazyCoder house endpoint is currently unreachable (Cloudflare
-      // 530). Run the same named models through the OpenCode CLI instead, so
-      // the chat gets streaming text, thinking and tool activity.
-      headers['x-lazycoder-engine'] = 'opencode'
-      headers['x-lazycoder-model'] = activeModel.id.startsWith('opencode/')
-        ? activeModel.id : `opencode/${activeModel.id}`
-    } else {
-      headers['x-lazycoder-engine'] = 'local'
-      headers['x-lazycoder-model'] = activeModel.id
     }
     return headers
   }
@@ -423,6 +379,11 @@ export default function Page() {
   const send = async (text, options = {}) => {
     const trimmed = (text ?? input).trim()
     if ((!trimmed && !(options.skillNames || []).length) || busy) return
+    if (!activeModel || !activeModel.id) {
+      setSettingsSection('models')
+      setSettingsOpen(true)
+      return
+    }
     const baseHistory = options.baseHistory || messages
     const id = activeId || crypto.randomUUID()
     if (!activeId) setActiveId(id)
@@ -640,7 +601,7 @@ export default function Page() {
           onSend={(text, opts) => send(text, opts)}
           busy={busy}
           onStop={stop}
-          modelLabel={activeModel.label}
+          modelLabel={activeModel?.label || 'Select a model'}
           effort={effort}
           modelGroups={modelGroups}
           selectedModelKey={selectedModelKey}

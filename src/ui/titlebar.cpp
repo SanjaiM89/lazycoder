@@ -305,6 +305,53 @@ private:
 };
 
 
+// Small status pill in the title bar: icon + word, never colour alone.
+class TitlePill : public QAbstractButton {
+public:
+  explicit TitlePill(QWidget *parent = nullptr) : QAbstractButton(parent)
+  {
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFixedHeight(24);
+    repaintOnThemeChange(this);
+  }
+  void setPill(const QString &dot, const QString &text)
+  {
+    dotColor_ = dot;
+    text_ = text;
+    setAccessibleName(text);
+    setToolTip(text);
+    const QFontMetrics fm(uiFont(11, QFont::Medium));
+    setFixedWidth(qMin(170, fm.horizontalAdvance(text) + 30));
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (underMouse())
+      backdrop::surface(this, p, r, 12, backdrop::Level::Control);
+    QColor tone = dotColor_.isEmpty() ? t.textMuted : QColor(dotColor_);
+    if (dotColor_ == QLatin1String("accent")) tone = t.accent;
+    else if (dotColor_ == QLatin1String("success")) tone = t.success;
+    else if (dotColor_ == QLatin1String("danger")) tone = t.danger;
+    p.setPen(Qt::NoPen);
+    p.setBrush(tone);
+    p.drawEllipse(QPointF(10, height() / 2.0), 3.0, 3.0);
+    p.setFont(uiFont(11, QFont::Medium));
+    p.setPen(underMouse() ? t.textPrimary : t.textSecondary);
+    p.drawText(QRectF(18, 0, width() - 22, height()), Qt::AlignVCenter | Qt::AlignLeft, text_);
+  }
+
+private:
+  QString dotColor_;
+  QString text_;
+};
+
 TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
 {
   setFixedHeight(metrics::titlebarHeight);
@@ -333,6 +380,23 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   layout->addWidget(menuBar_, 0, Qt::AlignVCenter);
 
   layout->addStretch(1);
+  layout->addSpacing(4);
+
+  auto *servicePill = new TitlePill(this);
+  servicePill_ = servicePill;
+  servicePill->setPill(QStringLiteral("muted"), QStringLiteral("Service stopped"));
+  connect(servicePill, &QAbstractButton::clicked, this, [this, servicePill] {
+    emit serviceRequested(servicePill->mapToGlobal(QPoint(0, servicePill->height() + 2)));
+  });
+  layout->addWidget(servicePill, 0, Qt::AlignVCenter);
+
+  auto *inboxPill = new TitlePill(this);
+  inboxPill_ = inboxPill;
+  inboxPill->setPill(QStringLiteral("muted"), QStringLiteral("Inbox"));
+  inboxPill->hide();
+  connect(inboxPill, &QAbstractButton::clicked, this, &TitleBar::inboxRequested);
+  layout->addWidget(inboxPill, 0, Qt::AlignVCenter);
+
   layout->addSpacing(hig::spacing::sm);
   layout->addWidget(new WindowButton(WindowButton::Minimize, this));
   layout->addWidget(new WindowButton(WindowButton::Maximize, this));
@@ -343,6 +407,31 @@ void TitleBar::setOpenMenu(const QString &name)
 {
   if (menuBar_)
     menuBar_->setOpenIndex(menuBar_->indexOf(name));
+}
+
+void TitleBar::setServiceState(const QString &state)
+{
+  serviceState_ = state;
+  auto *pill = static_cast<TitlePill *>(servicePill_);
+  if (!pill) return;
+  if (state == QStringLiteral("running"))
+    pill->setPill(QStringLiteral("success"), QStringLiteral("Service running"));
+  else if (state == QStringLiteral("error"))
+    pill->setPill(QStringLiteral("danger"), QStringLiteral("Service error"));
+  else
+    pill->setPill(QStringLiteral("muted"), QStringLiteral("Service stopped"));
+}
+
+void TitleBar::setInboxCount(int count)
+{
+  auto *pill = static_cast<TitlePill *>(inboxPill_);
+  if (!pill) return;
+  if (count <= 0) {
+    pill->hide();
+    return;
+  }
+  pill->setPill(QStringLiteral("accent"), QStringLiteral("Inbox %1").arg(count));
+  pill->show();
 }
 
 void TitleBar::setCanGoBack(bool) {}

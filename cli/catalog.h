@@ -32,7 +32,7 @@ QStringList parseDetectedModelsCli(const QString &providerId, const QString &out
 
 // Reasoning levels available for an engine+model, endpoint catalog first.
 // `engine` is a LazyCode agentEngine value (local|claude|opencode|
-// antigravity) or "website" for a house model picked by display name.
+// antigravity) or "website" for a deepseek-v4.1-flash free model picked by display name.
 QStringList cliEffortsFor(const QString &engine, const QString &model,
                           const QHash<QString, QStringList> &providerEfforts,
                           const QHash<QString, QStringList> &endpointEfforts);

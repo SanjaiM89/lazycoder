@@ -14,13 +14,14 @@ cmake --build build -j
 ./build/lazycode --workspace=/path/to/project
 ```
 
-## First run: LazyCode models by default
+## First run: deepseek-v4.1-flash free models by default
 
 A profile that has never picked a model defaults exactly like the desktop
-app: the OpenCode engine with the unlimited house model
-`opencode/muse-ember-1.1-free` (Muse Ember 1.1), against the LazyCode
-endpoint `https://chat.lazyconverter.space/v1`. Hosted LazyCode models need
-the website sign-in token (the endpoint's Bearer key is that token):
+app: the deepseek-v4.1-flash engine with its free model
+`deepseek-v4.1-flash/muse-ember-1.1-free` (Muse Ember 1.1), against the
+default endpoint `https://chat.lazyconverter.space/v1`. The hosted proxy
+needs a LazyCode website sign-in token (the endpoint's Bearer key is that
+token):
 
 - `/login` opens `lazycode.lazyconverter.space/login` in your browser and
   waits for the loopback callback (`127.0.0.1:<port>/auth/callback`), the
@@ -34,7 +35,7 @@ the website sign-in token (the endpoint's Bearer key is that token):
 
 | Group | Engine | Notes |
 | --- | --- | --- |
-| LazyCode Models | OpenCode | Muse Ember 1.1, SubQ Savant 1.4 — unlimited house models |
+| deepseek-v4.1-flash Free Models | deepseek-v4.1-flash | Muse Ember 1.1, SubQ Savant 1.4 — free models from deepseek-v4.1-flash |
 | Custom Endpoint | local | Your endpoint's `/models` catalog + recents; Anthropic when the URL says so |
 | Claude Agent | Claude CLI | `claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5` presets |
 | OpenCode | OpenCode CLI / ACP | Detected live via `opencode models` |
@@ -46,8 +47,8 @@ to the shared `settings.json` (`agentEngine`, per-engine model fields,
 (`website:`, `claude:`, `opencode:`, `antigravity:`, `local:`) or by the
 current engine. Reasoning effort (`/effort`) follows the same provider
 catalogs as the GUI picker: the endpoint `/models` effort fields first,
-then models.dev (`reasoning_options`/`variants`), with the house-model
-display-name mapping. Effort is clamped per engine inside `ExternalAgent`
+then models.dev (`reasoning_options`/`variants`), with the deepseek-v4.1-flash
+free-model display-name mapping. Effort is clamped per engine inside `ExternalAgent`
 exactly as in the desktop app.
 
 ACP hosting follows the shared `hostCliEngine` rule: Antigravity hosts

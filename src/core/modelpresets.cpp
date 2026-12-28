@@ -8,6 +8,11 @@ QVector<HouseModel> houseModels()
           {QStringLiteral("SubQ Savant 1.4"), QStringLiteral("opencode/subq-savant-1.4-free")}};
 }
 
+QString houseGroupLabel()
+{
+  return QStringLiteral("deepseek-v4.1-flash Free Models");
+}
+
 QStringList claudePresetModels()
 {
   return {QStringLiteral("claude-sonnet-4-5"), QStringLiteral("claude-opus-4-5"),

@@ -18,12 +18,18 @@ public:
   // Highlight the menu that is currently open (thumb rests there until
   // the menu closes); empty name clears.
   void setOpenMenu(const QString &name);
+  // Background service state: "running", "stopped" or "error".
+  void setServiceState(const QString &state);
+  void setInboxCount(int count);
+  QString serviceState() const { return serviceState_; }
 
 signals:
   void backRequested();
   void forwardRequested();
   void menuRequested(const QString &menu, const QPoint &globalPosition);
   void sidebarToggleRequested();
+  void serviceRequested(const QPoint &globalPosition);
+  void inboxRequested();
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -32,6 +38,9 @@ protected:
 
 private:
   MenuBarTrack *menuBar_ = nullptr;
+  QWidget *servicePill_ = nullptr;
+  QWidget *inboxPill_ = nullptr;
+  QString serviceState_ = QStringLiteral("stopped");
 };
 
 } // namespace lazycoder

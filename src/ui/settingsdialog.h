@@ -8,6 +8,7 @@
 #include "core/settings.h"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QPointer>
 #include <QSet>
 #include <QVariant>
@@ -41,6 +42,8 @@ class QVBoxLayout;
 
 namespace lazycoder {
 
+namespace service { class ServiceClient; }
+
 class McpRegistryClient;
 struct McpRegistryEntry;
 class Avatar;
@@ -54,7 +57,8 @@ class SettingsDialog : public QWidget {
   Q_OBJECT
 public:
   SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent = nullptr,
-                 const QString &workspaceRoot = QString());
+                 const QString &workspaceRoot = QString(),
+                 service::ServiceClient *service = nullptr);
   ~SettingsDialog() override;
 
   // Commits a staged background draft (when one is selected) and copies the
@@ -109,6 +113,13 @@ private:
   void cancelBackgroundGeneration();
   QWidget *buildModelsPage();
   QWidget *buildPermissionsPage();
+  QWidget *buildRemotePage();
+  void refreshTelegramStatus();
+  void rebuildTelegramChats(const QJsonObject &telegram);
+  void refreshNamedAgents();
+  void rebuildNamedAgents(const QJsonArray &agents);
+  void refreshSkillSuggestions();
+  void rebuildSkillSuggestions(const QJsonArray &suggestions);
   QWidget *buildSecretsPage();
   QWidget *buildMcpPage();
   QWidget *buildAgentsPage();
@@ -296,6 +307,22 @@ private:
   QPushButton *changePasswordButton_ = nullptr;
   QPushButton *forgetPasswordButton_ = nullptr;
   QLineEdit *secretNameEdit_ = nullptr;
+  service::ServiceClient *service_ = nullptr;
+  QLineEdit *telegramTokenEdit_ = nullptr;
+  QLabel *telegramStatusLabel_ = nullptr;
+  QLabel *telegramCodeLabel_ = nullptr;
+  QWidget *telegramChatsHost_ = nullptr;
+  QVBoxLayout *telegramChatsLayout_ = nullptr;
+  QWidget *namedAgentsHost_ = nullptr;
+  QVBoxLayout *namedAgentsLayout_ = nullptr;
+  QLineEdit *namedAgentName_ = nullptr;
+  QTextEdit *namedAgentInstructions_ = nullptr;
+  QLineEdit *namedAgentModel_ = nullptr;
+  QLineEdit *namedAgentTools_ = nullptr;
+  QLineEdit *namedAgentTime_ = nullptr;
+  QLineEdit *namedAgentCost_ = nullptr;
+  QWidget *skillSuggestionsHost_ = nullptr;
+  QVBoxLayout *skillSuggestionsLayout_ = nullptr;
   QLineEdit *secretValueEdit_ = nullptr;
   QTextEdit *mcp_ = nullptr;
   QLabel *mcpError_ = nullptr;

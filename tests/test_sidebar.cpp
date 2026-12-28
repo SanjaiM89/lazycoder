@@ -906,17 +906,19 @@ private slots:
 
     const auto at = [&sidebar](QWidget *w) { return w->mapTo(&sidebar, QPoint(0, 0)); };
 
-    // Primary navigation: three 32px rows inset 8px, 4px apart, New task first
-    // with its shortcut hint on the right.
+    // Primary navigation: 32px rows inset 8px, 4px apart, New task first with
+    // its shortcut hint on the right, then Inbox, Automations and Team Mode.
     QWidget *navNew = widgetNamed(sidebar, "navNewTask");
+    QWidget *navInbox = widgetNamed(sidebar, "navInbox");
     QWidget *navAutomations = widgetNamed(sidebar, "navAutomations");
     QWidget *navTeamMode = widgetNamed(sidebar, "navTeamMode");
-    QVERIFY(navNew && navAutomations && navTeamMode);
+    QVERIFY(navNew && navInbox && navAutomations && navTeamMode);
     QCOMPARE(navNew->height(), 32);
     QCOMPARE(at(navNew).x(), 8);
     QCOMPARE(at(navNew).x() + navNew->width(), 264 - 1 - 8);
-    QCOMPARE(at(navAutomations).y(), at(navNew).y() + 36);
-    QCOMPARE(at(navTeamMode).y(), at(navNew).y() + 72);
+    QCOMPARE(at(navInbox).y(), at(navNew).y() + 36);
+    QCOMPARE(at(navAutomations).y(), at(navNew).y() + 72);
+    QCOMPARE(at(navTeamMode).y(), at(navNew).y() + 108);
     QSignalSpy newTaskSpy(&sidebar, &Sidebar::newTaskRequested);
     QSignalSpy teamSpy(&sidebar, &Sidebar::teamRequested);
     static_cast<QAbstractButton *>(navNew)->click();

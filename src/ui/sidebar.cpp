@@ -339,6 +339,13 @@ public:
     setAccessibleName(text);
   }
 
+  void setTrailing(const QString &trailing)
+  {
+    if (trailing_ == trailing) return;
+    trailing_ = trailing;
+    update();
+  }
+
   void setActive(bool active)
   {
     active_ = active;
@@ -1204,6 +1211,9 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   auto *newTask = new NavRow(QStringLiteral("plus"), QStringLiteral("New task"),
                              QStringLiteral("Ctrl+N"), nav);
   newTask->setObjectName(QStringLiteral("navNewTask"));
+  auto *inbox = new NavRow(QStringLiteral("inbox"), QStringLiteral("Inbox"), {}, nav);
+  inbox->setObjectName(QStringLiteral("navInbox"));
+  inboxNav_ = inbox;
   auto *automations = new NavRow(QStringLiteral("bolt"), QStringLiteral("Automations"), {}, nav);
   automations->setObjectName(QStringLiteral("navAutomations"));
   automationsNav_ = automations;
@@ -1218,6 +1228,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
     }
     emit newTaskRequested();
   });
+  connect(inbox, &QAbstractButton::clicked, this, &Sidebar::inboxRequested);
   connect(automations, &QAbstractButton::clicked, this, [this] {
     // The row is a toggle: clicking it while Automations is open returns to
     // the task list.
@@ -1230,6 +1241,7 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent)
   });
   connect(teamMode, &QAbstractButton::clicked, this, &Sidebar::teamRequested);
   navLayout->addWidget(newTask);
+  navLayout->addWidget(inbox);
   navLayout->addWidget(automations);
   navLayout->addWidget(teamMode);
   outerLayout_->addWidget(nav);
@@ -2129,6 +2141,13 @@ void Sidebar::setActiveTask(const QString &id)
   }
   // Highlight-only change: flip the flag on existing rows in place.
   for (TaskRow *row : findChildren<TaskRow *>()) row->setActive(row->task().id == id);
+}
+
+void Sidebar::setInboxCount(int count)
+{
+  inboxCount_ = qMax(0, count);
+  if (auto *row = dynamic_cast<NavRow *>(inboxNav_))
+    row->setTrailing(inboxCount_ > 0 ? QString::number(inboxCount_) : QString());
 }
 
 void Sidebar::setAutomations(const QVector<AutomationSummary> &automations)

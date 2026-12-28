@@ -2733,7 +2733,7 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
     return endpointEfforts_.value(model);
   }
-  // House LazyCode models are picked by display name but catalogued
+  // deepseek-v4.1-flash free models are picked by display name but catalogued
   // (models.dev / proxy) under their OpenCode upstream ids.
   QString lookupModel = model;
   if (engine == QStringLiteral("website")) {
@@ -2747,7 +2747,7 @@ QStringList Composer::effortsFor(const QString &selectedKey) const
   const QString tail = lookupModel.section(QLatin1Char('/'), -1);
   if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
   // Endpoint-reported efforts (proxy /models enrichment) keyed by the
-  // upstream id — the authoritative list for house models when the
+  // upstream id — the authoritative list for deepseek-v4.1-flash free models when the
   // models.dev catalog has no entry under the display name. Do not leak
   // endpoint-reported efforts into other engines (e.g. opencode CLI).
   if (engine == QStringLiteral("website")) {
@@ -3399,7 +3399,7 @@ private:
 class PickerModelRow : public QAbstractButton {
 public:
   PickerModelRow(const QString &providerLabel, const QString &model, const QString &fullId,
-                 bool selected, bool favorite, bool current, bool house, QWidget *parent = nullptr)
+                 bool selected, bool favorite, bool current, QWidget *parent = nullptr)
       : QAbstractButton(parent), selected_(selected)
   {
     setFixedHeight(50);
@@ -3440,10 +3440,6 @@ public:
     if (current) {
       auto *currentLabel = pickerLabel(QStringLiteral("current"), 9, t.violetHover, this, QFont::Bold);
       outer->addWidget(currentLabel, 0, Qt::AlignVCenter);
-    }
-    if (house) {
-      auto *infinity = pickerLabel(QStringLiteral("∞"), 12, t.violetHover, this, QFont::Bold);
-      outer->addWidget(infinity, 0, Qt::AlignVCenter);
     }
 
     auto *info = new IconButton(QStringLiteral("info"), 13, this);
@@ -3839,8 +3835,7 @@ void ModelPicker::open(QWidget *anchor)
     // No hardcoded endpoint presets: this section shows only the user's
     // configured model, recently used models, and models fetched from
     // (or added for) their own endpoint.
-    groups.append({QStringLiteral("website"), QStringLiteral("LazyCode Models"), QStringLiteral("Unlimited"),
-                   websiteModels_});
+    groups.append({QStringLiteral("website"), houseGroupLabel(), QString(), websiteModels_});
     groups.append({QStringLiteral("endpoint"), QStringLiteral("Custom Endpoint"), QString(), endpointModels_});
     groups.append({QStringLiteral("claude"),
                    QStringLiteral("Claude Agent") + (hasClaudeKey_ ? QString() : QStringLiteral(" · key required")),
@@ -3972,7 +3967,7 @@ void ModelPicker::open(QWidget *anchor)
         const QString favKey = group.id + QLatin1Char('/') + model;
         auto *row = new PickerModelRow(group.label, model, favKey, selectKey == chosen,
                                        favourites_.contains(favKey), selectKey == current,
-                                       group.id == QStringLiteral("website"), listHost);
+                                       listHost);
         ++index;
         pickerRows_.append({group.id, model});
         connect(row, &QAbstractButton::clicked, this,
@@ -4191,7 +4186,7 @@ QStringList ModelPicker::effortsFor(const QString &selectedKey) const
   if (engine == QStringLiteral("endpoint") && endpointEfforts_.contains(model)) {
     return endpointEfforts_.value(model);
   }
-  // House LazyCode models are picked by display name but catalogued
+  // deepseek-v4.1-flash free models are picked by display name but catalogued
   // (models.dev / proxy) under their OpenCode upstream ids.
   QString lookupModel = model;
   if (engine == QStringLiteral("website")) {
@@ -4205,7 +4200,7 @@ QStringList ModelPicker::effortsFor(const QString &selectedKey) const
   const QString tail = lookupModel.section(QLatin1Char('/'), -1);
   if (providerEfforts_.contains(tail)) return providerEfforts_.value(tail);
   // Endpoint-reported efforts (proxy /models enrichment) keyed by the
-  // upstream id — the authoritative list for house models when the
+  // upstream id — the authoritative list for deepseek-v4.1-flash free models when the
   // models.dev catalog has no entry under the display name. Do not leak
   // endpoint-reported efforts into other engines (e.g. opencode CLI).
   if (engine == QStringLiteral("website")) {

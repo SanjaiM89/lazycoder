@@ -69,15 +69,9 @@ browser — but configure Postgres so chats survive restarts.
   rename/star/export/delete), greeting + suggestions, user bubbles,
   hover Copy/Edit/Retry, collapsible Thinking, MCP activity rows.
 - **Model picker = the desktop one** (rail · search · grouped list with
-  `current`, `∞`, Ctrl+N · REASONING pane · "Model settings" footer):
-  LazyCoder models (Muse Ember 1.1, SubQ Savant 1.4 — via our proxy),
-  Custom Endpoint (your key), OpenCode, Antigravity.
-- **Free-model rotation:** the OpenCode free tier meters each model
-  separately (429 `FreeUsageLimitError` with a retry window). When the
-  selected free model is out of quota or retired, the backend retries the
-  same prompt on the next free model from the picker list, so the turn
-  still answers; if every model is metered, the error includes the retry
-  time.
+  `current`, Ctrl+N · REASONING pane · "Model settings" footer):
+  Custom Endpoint (your key) and Antigravity. Free deepseek-v4.1-flash
+  models are not served by the shared web backend.
 - **Bring your own key**: Settings → Models & keys stores endpoints
   (name, base URL, API key, model) **only in your browser**; keys are
   sent per request as headers and never saved server-side. “Fetch
@@ -102,7 +96,7 @@ browser — but configure Postgres so chats survive restarts.
   (Zapier, Atlassian, Sentry, Supabase, Stripe, Notion, Linear, Exa),
   and templates for Claude-hosted OAuth connectors (Google Drive,
   Gmail, Slack, Figma…) where you paste the vendor's own MCP endpoint.
-  During endpoint/house chats the backend runs the tool-calling loop
+  During endpoint chats the backend runs the tool-calling loop
   (max 5 rounds) and streams tool activity into the reply.
 - **Memory**: “remember that …”, “my name is …”, “I prefer …” facts are
   saved per account to Neo4j (`User)-[:REMEMBERS]->(Fact)`) — or SQL when
@@ -120,7 +114,7 @@ browser — but configure Postgres so chats survive restarts.
 | --- | --- |
 | `GET /api/health` | liveness + storage driver/Neo4j status |
 | `POST /api/auth/register\|login\|logout`, `GET /api/auth/me` | accounts |
-| `GET /api/models` | house models, engines, document kinds |
+| `GET /api/models` | engines, document kinds |
 | `POST /api/endpoint/models` | list models on a BYO endpoint |
 | `POST /api/chat` | streamed chat (SSE); persists user+assistant exactly once |
 | `GET|POST /api/sessions`, `GET|PATCH|DELETE /api/sessions/:id` | chats (`?project=&search=`) |
