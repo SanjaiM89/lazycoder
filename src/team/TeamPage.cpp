@@ -1,4 +1,5 @@
 #include "TeamPage.h"
+#include "TeamChatWorkspace.h"
 #include "TeamNetworkView.h"
 #include "TeamRunner.h"
 #include "team/Memory.h"
@@ -258,9 +259,28 @@ TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
     editor_ = new RoleEditorPage(nullptr, catalog_, pickerOpened);
     stack_->addWidget(editor_);          // 2
     stack_->addWidget(buildRoleChat());  // 3
+    chatWorkspace_ = new TeamChatWorkspace(runner_);
+    chatWorkspace_->onOpenRole = [this](const QString& roleId) { openRoleChat(roleId); };
+    chatWorkspace_->onOpenBoard = [this] { showBoard(); };
+    chatWorkspace_->onOpenSetup = [this] {
+        refreshProjectsList();
+        stack_->setCurrentIndex(0);
+    };
+    chatWorkspace_->onOpenTicket = [this](const QString& ticketId) {
+        showBoard();
+        selectTicket(ticketId);
+    };
+    chatWorkspace_->onNewRole = [this] {
+        openEditor(makeRole(QString(), RoleKind::Junior, QString()), true);
+    };
+    stack_->addWidget(chatWorkspace_);   // 4
 
-    editor_->onCancel = [this] { stack_->setCurrentIndex(0); };
-    editor_->onSave = [this](const Role& role) {
+    const auto leaveEditor = [this] {
+        if (runner_ && runner_->hasProject()) showWorkspace();
+        else stack_->setCurrentIndex(0);
+    };
+    editor_->onCancel = [this, leaveEditor] { leaveEditor(); };
+    editor_->onSave = [this, leaveEditor](const Role& role) {
         bool found = false;
         for (Role& r : roles_)
             if (r.id == role.id) { r = role; found = true; }
@@ -268,15 +288,15 @@ TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
         RoleStore::save(roles_);
         if (runner_) runner_->syncRoles(roles_);
         rebuildRoles();
-        stack_->setCurrentIndex(0);
+        leaveEditor();
     };
-    editor_->onDelete = [this](const QString& id) {
+    editor_->onDelete = [this, leaveEditor](const QString& id) {
         for (int i = roles_.size() - 1; i >= 0; --i)
             if (roles_[i].id == id) roles_.removeAt(i);
         RoleStore::save(roles_);
         if (runner_) runner_->syncRoles(roles_);
         rebuildRoles();
-        stack_->setCurrentIndex(0);
+        leaveEditor();
     };
 
     roles_ = RoleStore::load();
@@ -286,18 +306,29 @@ TeamPage::TeamPage(QWidget* parent, ModelCatalog* catalog,
 
     if (runner_) {
         connect(runner_, &TeamRunner::boardChanged, this, [this] {
-            refresh();
             refreshProjectsList();
+            const int page = stack_->currentIndex();
+            if (page == 4) {
+                if (chatWorkspace_) chatWorkspace_->refresh();
+            } else if (page == 1) {
+                refresh();
+            }
         });
         connect(runner_, &TeamRunner::chatChanged, this, [this](const QString& roleId) {
-            if (stack_->currentIndex() == 3) {
+            const int page = stack_->currentIndex();
+            if (page == 3) {
                 // On the chat page the ThreadView is fed by live loop
                 // signals; rebuilding the (hidden) board per streamed
                 // delta would be pure waste. showBoard() refreshes later.
                 if (chatRoleId_ == roleId) refreshChat();
                 return;
             }
-            refresh();
+            if (page == 4) {
+                if (chatWorkspace_) chatWorkspace_->refresh();
+                return;
+            }
+            if (page == 1) refresh();
+            else if (page == 0) refreshProjectsList();
         });
     }
 
@@ -326,6 +357,7 @@ QWidget* TeamPage::buildSetup() {
     v->addLayout(projectsList_);
 
     workspaceName_ = new QLineEdit;
+    workspaceName_->setObjectName(QStringLiteral("workspaceName"));
     workspaceName_->setPlaceholderText(QStringLiteral("Workspace name (shown in the Projects section)"));
     v->addWidget(makeLabel(QStringLiteral("Workspace name"), QStringLiteral("muted")));
     v->addWidget(workspaceName_);
@@ -387,7 +419,7 @@ QWidget* TeamPage::buildSetup() {
         selected_ = -1;
         if (detail_) detail_->hide();
         refresh();
-        stack_->setCurrentIndex(1);
+        showWorkspace();
     });
 
     auto* h = new QHBoxLayout(page);
@@ -731,14 +763,20 @@ QWidget* TeamPage::buildRoleChat() {
     v->setSpacing(10);
 
     auto* head = new QHBoxLayout;
-    auto* back = makeButton(QStringLiteral("← Board"));
+    auto* back = makeButton(QStringLiteral("← Team chat"));
+    back->setObjectName(QStringLiteral("roleChatBack"));
     chatTitle_ = makeLabel(QString(), QStringLiteral("h1"));
     chatTitle_->setObjectName(QStringLiteral("roleChatTitle"));
+    auto* board = makeButton(QStringLiteral("▦ Board"));
+    board->setObjectName(QStringLiteral("roleChatBoardButton"));
+    board->hide();
     head->addWidget(back);
     head->addWidget(chatTitle_);
     head->addStretch();
+    head->addWidget(board);
     v->addLayout(head);
-    QObject::connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(1); });
+    QObject::connect(back, &QPushButton::clicked, this, [this] { showWorkspace(); });
+    QObject::connect(board, &QPushButton::clicked, this, [this] { showBoard(); });
 
     chatActivity_ = makeLabel(QString(), QStringLiteral("muted"));
     v->addWidget(chatActivity_);
@@ -884,10 +922,42 @@ void TeamPage::refreshProjectsList() {
                 selected_ = -1;
                 if (detail_) detail_->hide();
                 refresh();
-                stack_->setCurrentIndex(1);
+                showWorkspace();
             }
         });
     }
+}
+
+void TeamPage::showWorkspace() {
+    if (!stack_ || !runner_) {
+        if (stack_) stack_->setCurrentIndex(0);
+        return;
+    }
+    if (!runner_->hasProject()) {
+        const QVector<TeamProject> projects = runner_->projects();
+        int pick = -1;
+        QDateTime best;
+        for (int i = 0; i < projects.size(); ++i) {
+            const TeamProject& p = projects.at(i);
+            if (!QFileInfo(p.folder).isDir()) continue;
+            if (pick < 0) pick = i;
+            if (p.startedAt.isValid() && (!best.isValid() || p.startedAt > best)) {
+                best = p.startedAt;
+                pick = i;
+            }
+        }
+        if (pick >= 0) runner_->openProject(projects.at(pick).id);
+    }
+    if (!runner_->hasProject()) {
+        refreshProjectsList();
+        stack_->setCurrentIndex(0);
+        return;
+    }
+    if (chatWorkspace_) {
+        chatWorkspace_->setActiveRole(QString());
+        chatWorkspace_->refresh();
+    }
+    stack_->setCurrentIndex(4);
 }
 
 void TeamPage::showBoard() {
@@ -903,6 +973,7 @@ void TeamPage::openRoleChat(const QString& roleId) {
     chatRoleId_ = roleId;
     renderedSig_.clear();
     renderedExtra_ = 0;
+    if (chatWorkspace_) chatWorkspace_->setActiveRole(roleId);
     wireRoleLoop(roleId);
     if (runner_) {
         if (const Role* role = runner_->roleById(roleId)) refreshComposerForRole(*role);

@@ -397,6 +397,13 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
   connect(inboxPill, &QAbstractButton::clicked, this, &TitleBar::inboxRequested);
   layout->addWidget(inboxPill, 0, Qt::AlignVCenter);
 
+  auto *idePill = new TitlePill(this);
+  idePill_ = idePill;
+  idePill->setPill(QStringLiteral("accent"), QStringLiteral("Code IDE"));
+  idePill->setToolTip(QStringLiteral("Open Code IDE (Ctrl+Shift+I)"));
+  connect(idePill, &QAbstractButton::clicked, this, &TitleBar::ideRequested);
+  layout->addWidget(idePill, 0, Qt::AlignVCenter);
+
   layout->addSpacing(hig::spacing::sm);
   layout->addWidget(new WindowButton(WindowButton::Minimize, this));
   layout->addWidget(new WindowButton(WindowButton::Maximize, this));
@@ -432,6 +439,14 @@ void TitleBar::setInboxCount(int count)
   }
   pill->setPill(QStringLiteral("accent"), QStringLiteral("Inbox %1").arg(count));
   pill->show();
+}
+
+void TitleBar::setIdeActive(bool active)
+{
+  ideActive_ = active;
+  if (auto *pill = static_cast<TitlePill *>(idePill_))
+    pill->setPill(active ? QStringLiteral("success") : QStringLiteral("accent"),
+                  active ? QStringLiteral("Code IDE active") : QStringLiteral("Code IDE"));
 }
 
 void TitleBar::setCanGoBack(bool) {}

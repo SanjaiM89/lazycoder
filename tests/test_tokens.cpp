@@ -133,6 +133,45 @@ private slots:
     QCOMPARE(unknown.total, 0.0);
   }
 
+  void builtinPricingAndCacheWriteRates()
+  {
+    const ModelPrice claude = builtinModelPrice(QStringLiteral("claude-sonnet-4-5"));
+    QVERIFY(claude.known);
+    QCOMPARE(claude.inputPerMillion, 3.0);
+    QCOMPARE(claude.outputPerMillion, 15.0);
+    QCOMPARE(claude.cachePerMillion, 0.3);
+    QCOMPARE(claude.cacheWritePerMillion, 3.75);
+
+    const ModelPrice free = builtinModelPrice(QStringLiteral("opencode/deepseek-v4.1-flash-free"));
+    QVERIFY(free.known);
+    QCOMPARE(free.inputPerMillion, 0.0);
+    QCOMPARE(free.outputPerMillion, 0.0);
+
+    const QJsonObject usage{{QStringLiteral("inputTokens"), 1000000.0},
+                            {QStringLiteral("outputTokens"), 1000000.0},
+                            {QStringLiteral("cacheReadTokens"), 1000000.0},
+                            {QStringLiteral("cacheWriteTokens"), 1000000.0},
+                            {QStringLiteral("totalTokens"), 3000000.0}};
+    const CostBreakdown cost = computeUsageCost(usage, QJsonObject(),
+                                                QStringLiteral("claude-sonnet-4-5"));
+    QVERIFY(cost.known);
+    QVERIFY(!cost.providerReported);
+    QCOMPARE(cost.inputCost, 7.05);
+    QCOMPARE(cost.outputCost, 15.0);
+    QCOMPARE(cost.total, 22.05);
+
+    const QJsonObject override{{QStringLiteral("claude-sonnet-4-5"),
+                                QJsonObject{{QStringLiteral("input"), 1.0},
+                                            {QStringLiteral("output"), 2.0},
+                                            {QStringLiteral("cache"), 0.1}}}};
+    const CostBreakdown custom = computeUsageCost(usage, override,
+                                                  QStringLiteral("claude-sonnet-4-5"));
+    QVERIFY(custom.known);
+    QCOMPARE(custom.inputCost, 1.2);
+    QCOMPARE(custom.outputCost, 2.0);
+    QCOMPARE(custom.total, 3.2);
+  }
+
   void formatsLikeTheRenderer()
   {
     QCOMPARE(formatTokens(0), QStringLiteral("0"));

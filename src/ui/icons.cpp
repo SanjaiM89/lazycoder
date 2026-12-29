@@ -1,5 +1,7 @@
 #include "ui/icons.h"
 
+#include "core/memory.h"
+
 #include <QApplication>
 #include <QHash>
 #include <QImage>
@@ -65,6 +67,10 @@ void drawGlyph(QPainter &p, const QString &name)
   } else if (name == QStringLiteral("chat") || name == QStringLiteral("message")) {
     rect(4, 5, 16, 12, 3.2);
     p.drawPolyline(QPolygonF{QPointF(8.5, 17), QPointF(8.5, 21), QPointF(12.5, 17)});
+  } else if (name == QStringLiteral("inbox")) {
+    rect(4, 5, 16, 14, 3);
+    p.drawPolyline(QPolygonF{QPointF(4, 13), QPointF(9, 13), QPointF(10.5, 15.5),
+                             QPointF(13.5, 15.5), QPointF(15, 13), QPointF(20, 13)});
   } else if (name == QStringLiteral("sliders")) {
     line(4, 7, 11, 7);
     line(17, 7, 20, 7);
@@ -832,7 +838,7 @@ QPixmap cachedIconRaster(const QString &name, int px, qreal logical, qreal dpr,
   QPainter raster(&pixmap);
   paintIconVector(raster, name, QRectF(0, 0, logical, logical), color, stroke);
   raster.end();
-  if (cache.size() > 768) cache.clear();
+  if (cache.size() > memory::iconCacheLimit()) cache.clear();
   cache.insert(key, pixmap);
   return pixmap;
 }
@@ -892,6 +898,8 @@ QPixmap brandIconPixmap(const QString &name, int size, qreal devicePixelRatio,
       + QString::number(qRound(devicePixelRatio * 100));
   if (const auto it = brandCache.constFind(cacheKey); it != brandCache.constEnd())
     return it.value();
+  const int brandLimit = qMax(16, memory::iconCacheLimit() / 3);
+  if (brandCache.size() > brandLimit) brandCache.clear();
   QImage image(resource);
   if (image.isNull()) {
     return iconPixmap(name == QStringLiteral("lazycoder") ? QStringLiteral("code") : name, size,

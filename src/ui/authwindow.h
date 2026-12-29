@@ -77,6 +77,7 @@ public:
 
   void showNotice(bool visible);
   bool noticeVisible() const { return notice_; }
+  bool skipped() const { return skipped_; }
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -99,6 +100,7 @@ private:
   QRectF noticeRect() const;
   QRectF connectRect() const;
   QRectF offlineRect() const;
+  QRectF skipRect() const;
 
   void signIn();
   void websiteSignIn();
@@ -111,6 +113,8 @@ private:
   bool overSignIn_ = false;
   bool overConnect_ = false;
   bool overOffline_ = false;
+  bool overSkip_ = false;
+  bool skipped_ = false;
   bool overLanguage_ = false;
   QVariantAnimation *hover_ = nullptr;
   qreal hoverAmount_ = 0;

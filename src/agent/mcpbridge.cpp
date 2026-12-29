@@ -103,7 +103,66 @@ QJsonArray teamToolDefinitions()
                      "end your turn.");
   submitReview[QStringLiteral("inputSchema")] = reviewSchema;
 
-  return QJsonArray{planTickets, submitResult, submitReview};
+  QJsonObject renderSchema;
+  renderSchema[QStringLiteral("type")] = QStringLiteral("object");
+  QJsonObject renderProps;
+  renderProps[QStringLiteral("type")] = enumProp({QStringLiteral("card"), QStringLiteral("board"),
+                                                  QStringLiteral("project-status"), QStringLiteral("stats"),
+                                                  QStringLiteral("table"), QStringLiteral("list"),
+                                                  QStringLiteral("timeline"), QStringLiteral("progress"),
+                                                  QStringLiteral("chart")});
+  renderProps[QStringLiteral("title")] = stringProp(QStringLiteral("Card title"));
+  renderProps[QStringLiteral("subtitle")] = stringProp(QStringLiteral("Short subtitle"));
+  renderProps[QStringLiteral("body")] = stringProp(QStringLiteral("Body text"));
+  renderProps[QStringLiteral("tone")] = stringProp(QStringLiteral("info | success | warning | danger | neutral"));
+  renderProps[QStringLiteral("items")] = QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                      {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}};
+  renderProps[QStringLiteral("columns")] = stringList;
+  renderProps[QStringLiteral("rows")] = QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                     {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")}}}};
+  renderProps[QStringLiteral("actions")] = QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                        {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}};
+  renderProps[QStringLiteral("ui")] = QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                                                   {QStringLiteral("description"), QStringLiteral("Nested UI spec (type/title/items/...)")}};
+  renderSchema[QStringLiteral("properties")] = renderProps;
+  QJsonObject renderUi;
+  renderUi[QStringLiteral("name")] = QStringLiteral("render_ui");
+  renderUi[QStringLiteral("description")] =
+      QStringLiteral("Team Mode generative UI: render a declarative card/board/table/stats/list/chart "
+                     "inside the team chat. Use for project status, plans, summaries or any UI the user needs.");
+  renderUi[QStringLiteral("inputSchema")] = renderSchema;
+
+  QJsonObject botSchema;
+  botSchema[QStringLiteral("type")] = QStringLiteral("object");
+  botSchema[QStringLiteral("properties")] =
+      QJsonObject{{QStringLiteral("name"), stringProp(QStringLiteral("New bot name (unique)"))},
+                  {QStringLiteral("kind"), enumProp({QStringLiteral("junior"), QStringLiteral("senior"),
+                                                     QStringLiteral("lead"), QStringLiteral("manager")})},
+                  {QStringLiteral("prompt"), stringProp(QStringLiteral("System prompt / responsibilities"))},
+                  {QStringLiteral("model"), stringProp(QStringLiteral("Optional model id; inherits yours when omitted"))}};
+  botSchema[QStringLiteral("required")] = QJsonArray{QStringLiteral("name"), QStringLiteral("prompt")};
+  QJsonObject createBot;
+  createBot[QStringLiteral("name")] = QStringLiteral("create_bot");
+  createBot[QStringLiteral("description")] =
+      QStringLiteral("Team Mode: create a sub-bot that works for you (PM and every role can create their "
+                     "own bots). The new bot appears in the team chat and sidebar.");
+  createBot[QStringLiteral("inputSchema")] = botSchema;
+
+  QJsonObject messageSchema;
+  messageSchema[QStringLiteral("type")] = QStringLiteral("object");
+  messageSchema[QStringLiteral("properties")] =
+      QJsonObject{{QStringLiteral("to"), stringProp(QStringLiteral("Target bot name or role id"))},
+                  {QStringLiteral("text"), stringProp(QStringLiteral("Message for the other bot"))},
+                  {QStringLiteral("message"), stringProp(QStringLiteral("Alias for text"))}};
+  messageSchema[QStringLiteral("required")] = QJsonArray{QStringLiteral("to")};
+  QJsonObject messageBot;
+  messageBot[QStringLiteral("name")] = QStringLiteral("message_bot");
+  messageBot[QStringLiteral("description")] =
+      QStringLiteral("Team Mode: send a direct message to another bot (visible in the shared team chat). "
+                     "Use it to coordinate, ask questions or hand over work without resending the whole chat.");
+  messageBot[QStringLiteral("inputSchema")] = messageSchema;
+
+  return QJsonArray{planTickets, submitResult, submitReview, renderUi, createBot, messageBot};
 }
 
 // mcp-tools.js mcpToolDefinitions: OpenAI-style definitions -> MCP tools.

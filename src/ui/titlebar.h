@@ -21,6 +21,7 @@ public:
   // Background service state: "running", "stopped" or "error".
   void setServiceState(const QString &state);
   void setInboxCount(int count);
+  void setIdeActive(bool active);
   QString serviceState() const { return serviceState_; }
 
 signals:
@@ -30,6 +31,7 @@ signals:
   void sidebarToggleRequested();
   void serviceRequested(const QPoint &globalPosition);
   void inboxRequested();
+  void ideRequested();
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -40,6 +42,8 @@ private:
   MenuBarTrack *menuBar_ = nullptr;
   QWidget *servicePill_ = nullptr;
   QWidget *inboxPill_ = nullptr;
+  QWidget *idePill_ = nullptr;
+  bool ideActive_ = false;
   QString serviceState_ = QStringLiteral("stopped");
 };
 

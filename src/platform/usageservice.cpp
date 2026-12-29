@@ -67,9 +67,108 @@ QString homePath()
   return QDir::homePath();
 }
 
+// Reads OpenCode's local SQLite store directly so usage lands in the right
+// day/hour bucket (the CLI stats command only exposes window totals). Forked
+// sessions copy their parent's messages, so rows older than the fork's own
+// creation are skipped; that matches the CLI's deduplicated totals exactly.
+bool ocReadDatabase(const QString &path, qint64 from, qint64 to, QVector<UsageRecord> *records,
+                    int *sessionsOut)
+{
+  if (!QSqlDatabase::drivers().contains(QStringLiteral("QSQLITE"))) return false;
+  const QString connection =
+      QStringLiteral("opencode-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  bool ok = false;
+  {
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=3000"));
+    db.setDatabaseName(path);
+    if (db.open()) {
+      QSet<QString> tables;
+      {
+        QSqlQuery names(db);
+        if (names.exec(QStringLiteral("SELECT name FROM sqlite_master WHERE type='table'"))) {
+          while (names.next()) tables.insert(names.value(0).toString());
+        }
+      }
+      if (tables.contains(QStringLiteral("session_message"))
+          && tables.contains(QStringLiteral("session_v2"))) {
+        QSqlQuery q(db);
+        q.setForwardOnly(true);
+        if (q.prepare(QStringLiteral(
+                "SELECT m.session_id, m.time_created, "
+                "json_extract(m.data, '$.model.id'), "
+                "json_extract(m.data, '$.model.providerID'), "
+                "json_extract(m.data, '$.tokens.input'), "
+                "json_extract(m.data, '$.tokens.output'), "
+                "json_extract(m.data, '$.tokens.reasoning'), "
+                "json_extract(m.data, '$.tokens.cache.read'), "
+                "json_extract(m.data, '$.tokens.cache.write'), "
+                "json_extract(m.data, '$.cost') "
+                "FROM session_message m JOIN session_v2 s ON s.id = m.session_id "
+                "WHERE m.type = 'assistant' AND m.time_created >= ? AND m.time_created <= ? "
+                "AND json_extract(m.data, '$.tokens') IS NOT NULL "
+                "AND (s.fork_session_id IS NULL OR m.time_created >= s.time_created)"))) {
+          q.addBindValue(from);
+          q.addBindValue(to);
+          if (q.exec()) {
+            QSet<QString> sessions;
+            while (q.next()) {
+              const QString sessionId = q.value(0).toString();
+              const qint64 at = q.value(1).toLongLong();
+              if (at < from || at > to) continue;
+              const QString modelId = q.value(2).toString();
+              const QString providerId = q.value(3).toString();
+              const QString model = !providerId.isEmpty() && providerId != QStringLiteral("opencode")
+                  ? providerId + QLatin1Char('/') + modelId
+                  : modelId;
+              UsageRecord record;
+              if (makeRecord(&record, QStringLiteral("opencode"), model, sessionId, at,
+                             qMax<qint64>(0, q.value(4).toLongLong()),
+                             qMax<qint64>(0, q.value(7).toLongLong()),
+                             qMax<qint64>(0, q.value(8).toLongLong()),
+                             qMax<qint64>(0, q.value(5).toLongLong()),
+                             qMax<qint64>(0, q.value(6).toLongLong()),
+                             qMax(0.0, q.value(9).toDouble()))) {
+                records->append(record);
+                if (!sessionId.isEmpty()) sessions.insert(sessionId);
+              }
+            }
+            *sessionsOut = int(sessions.size());
+            ok = true;
+          }
+        }
+      }
+      db.close();
+    }
+  }
+  QSqlDatabase::removeDatabase(connection);
+  return ok;
+}
+
 } // namespace
 
 UsageService::UsageService(ConversationStore *store) : store_(store) {}
+
+void UsageService::applyCost(UsageRecord *record, bool reportedKnown, double reportedCost) const
+{
+  record->costUsd = 0;
+  record->costKnown = false;
+  if (reportedKnown) {
+    record->costUsd = qMax(0.0, reportedCost);
+    record->costKnown = true;
+    return;
+  }
+  QJsonObject usage{{QStringLiteral("inputTokens"), double(record->uncachedInputTokens)},
+                    {QStringLiteral("outputTokens"), double(record->outputTokens)},
+                    {QStringLiteral("cacheReadTokens"), double(record->cachedInputTokens)},
+                    {QStringLiteral("cacheWriteTokens"), double(record->cacheCreationTokens)},
+                    {QStringLiteral("totalTokens"), double(record->totalTokens)}};
+  const CostBreakdown cost = computeUsageCost(usage, pricing_, record->model);
+  if (cost.known) {
+    record->costUsd = cost.total;
+    record->costKnown = true;
+  }
+}
 
 UsageService::OwnSnapshot UsageService::snapshotOwn(int days) const
 {
@@ -88,13 +187,16 @@ UsageService::OwnSnapshot UsageService::snapshotOwn(int days) const
         UsageRecord record;
         const QString model = message.extra.value(QStringLiteral("model")).toString(
             session.model.isEmpty() ? QStringLiteral("local model") : session.model);
+        const bool reportedKnown = usage.contains(QStringLiteral("costUsd"));
+        const double reportedCost = usage.value(QStringLiteral("costUsd")).toDouble();
         if (makeRecord(&record, QStringLiteral("lazycoder"), model, session.id, at,
                        qMax<qint64>(0, tokenCount(usage.value(QStringLiteral("inputTokens"))) - cached),
                        cached,
                        tokenCount(usage.value(QStringLiteral("cacheWriteTokens"))),
                        tokenCount(usage.value(QStringLiteral("outputTokens"))),
                        tokenCount(usage.value(QStringLiteral("reasoningTokens"))),
-                       usage.value(QStringLiteral("costUsd")).toDouble())) {
+                       reportedKnown ? reportedCost : 0.0)) {
+          applyCost(&record, reportedKnown, reportedCost);
           snapshot.records.append(record);
           sessions.insert(session.id);
         }
@@ -118,11 +220,55 @@ UsageSummary UsageService::computeSummary(int days, const OwnSnapshot &own) cons
   sources.append(collectClaude(from, records));
   sources.append(collectOpenCode(windowDays, from, to, records));
   sources.append(collectAntigravity(from, to, records));
+  sources.append(collectCodex(from, to, records));
 
   QHash<QString, int> providerSessions;
   for (const SourceInfo &source : sources) providerSessions.insert(source.id, source.sessions);
 
   return aggregate(windowDays, from, to, records, sources, providerSessions);
+}
+
+UsageProviderResult UsageService::collectProvider(const QString &kind, int days, qint64 from,
+                                                   qint64 to) const
+{
+  UsageProviderResult out;
+  out.kind = kind;
+  SourceInfo info;
+  if (kind == QStringLiteral("claude")) {
+    info = collectClaude(from, out.records);
+  } else if (kind == QStringLiteral("opencode")) {
+    info = collectOpenCode(days, from, to, out.records);
+  } else if (kind == QStringLiteral("antigravity")) {
+    info = collectAntigravity(from, to, out.records);
+  } else if (kind == QStringLiteral("codex")) {
+    info = collectCodex(from, to, out.records);
+  } else {
+    info = {kind, kind, QStringLiteral("missing"), 0, QString(), false};
+  }
+  out.source = {info.id, info.label, info.status != QStringLiteral("missing"), info.sessions,
+                info.message, info.pending};
+  return out;
+}
+
+UsageSummary UsageService::summarizeUsage(int days, qint64 from, qint64 to,
+                                          const QVector<UsageRecord> &records,
+                                          const QVector<UsageSource> &sources) const
+{
+  QVector<SourceInfo> internal;
+  internal.reserve(sources.size());
+  QHash<QString, int> providerSessions;
+  for (const UsageSource &source : sources) {
+    SourceInfo info;
+    info.id = source.kind;
+    info.label = source.label;
+    info.status = source.available ? QStringLiteral("ok") : QStringLiteral("missing");
+    info.sessions = source.sessions;
+    info.message = source.note;
+    info.pending = source.pending;
+    internal.append(info);
+    providerSessions.insert(source.kind, source.sessions);
+  }
+  return aggregate(days, from, to, records, internal, providerSessions);
 }
 
 UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<UsageRecord> &records) const
@@ -192,6 +338,7 @@ UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<Usa
       UsageRecord record;
       if (makeRecord(&record, QStringLiteral("claude"), iter->model, iter->sessionId, iter->at,
                      iter->uncached, iter->cached, iter->cacheWrite, iter->output, 0, 0.0)) {
+        applyCost(&record, false, 0.0);
         records.append(record);
         sessions.insert(iter->sessionId);
       }
@@ -205,11 +352,25 @@ UsageService::SourceInfo UsageService::collectClaude(qint64 sinceMs, QVector<Usa
 UsageService::SourceInfo UsageService::collectOpenCode(int days, qint64 from, qint64 to,
                                                        QVector<UsageRecord> &records) const
 {
-  Q_UNUSED(from);
   const QString dataHome = qEnvironmentVariable("XDG_DATA_HOME").trimmed();
   const QString dataDir = (dataHome.isEmpty() ? homePath() + QStringLiteral("/.local/share") : dataHome)
       + QStringLiteral("/opencode");
   const bool hasData = QFileInfo(dataDir).isDir();
+
+  const QString dbPath = dataDir + QStringLiteral("/opencode.db");
+  if (QFileInfo(dbPath).isFile()) {
+    QVector<UsageRecord> dbRecords;
+    int dbSessions = 0;
+    if (ocReadDatabase(dbPath, from, to, &dbRecords, &dbSessions)) {
+      for (UsageRecord &record : dbRecords) {
+        const double reported = record.costUsd;
+        applyCost(&record, reported > 0.0, reported);
+      }
+      records += dbRecords;
+      return {QStringLiteral("opencode"), QStringLiteral("OpenCode"), QStringLiteral("ok"),
+              dbSessions, QString()};
+    }
+  }
 
   QString binary = qEnvironmentVariable("OPENCODE_BIN").trimmed();
   if (binary.isEmpty()) binary = QStandardPaths::findExecutable(QStringLiteral("opencode"));
@@ -248,17 +409,19 @@ UsageService::SourceInfo UsageService::collectOpenCode(int days, qint64 from, qi
       : to;
   const int sessions = int(stats.value(QStringLiteral("sessions")).toDouble());
   const QJsonArray models = stats.value(QStringLiteral("models")).toArray();
-  const auto appendRecord = [&records, rangeTo](const QString &model, const QJsonObject &entry) {
+  const auto appendRecord = [this, &records, rangeTo](const QString &model, const QJsonObject &entry) {
     const QJsonObject tokens = entry.value(QStringLiteral("tokens")).toObject();
     const QJsonObject cache = tokens.value(QStringLiteral("cache")).toObject();
     UsageRecord record;
+    const double reported = entry.value(QStringLiteral("cost")).toDouble();
     if (makeRecord(&record, QStringLiteral("opencode"), model, QStringLiteral("opencode:stats"), rangeTo,
                    tokenCount(tokens.value(QStringLiteral("input"))),
                    tokenCount(cache.value(QStringLiteral("read"))),
                    tokenCount(cache.value(QStringLiteral("write"))),
                    tokenCount(tokens.value(QStringLiteral("output"))),
                    tokenCount(tokens.value(QStringLiteral("reasoning"))),
-                   entry.value(QStringLiteral("cost")).toDouble())) {
+                   reported)) {
+      applyCost(&record, reported > 0.0, reported);
       records.append(record);
     }
   };
@@ -811,9 +974,10 @@ UsageService::SourceInfo UsageService::collectAntigravity(qint64 from, qint64 to
   }
 
   QSet<QString> sessions;
-  for (const AgCandidate &candidate : merged) {
+  for (AgCandidate candidate : merged) {
     const qint64 at = candidate.record.timestampMs;
     if (at < from || at > to) continue;
+    applyCost(&candidate.record, false, 0.0);
     records.append(candidate.record);
     sessions.insert(candidate.record.sessionId);
   }
@@ -821,6 +985,140 @@ UsageService::SourceInfo UsageService::collectAntigravity(qint64 from, qint64 to
           errors > 0 ? QStringLiteral("partial") : QStringLiteral("ok"), int(sessions.size()),
           errors > 0 ? QStringLiteral("Some Antigravity databases could not be read (%1).").arg(errors)
                      : QString()};
+}
+
+UsageService::SourceInfo UsageService::collectCodex(qint64 from, qint64 to,
+                                                      QVector<UsageRecord> &records) const
+{
+  QString codexHome = qEnvironmentVariable("LAZYCODER_CODEX_HOME").trimmed();
+  if (codexHome.isEmpty()) codexHome = qEnvironmentVariable("CODEX_HOME").trimmed();
+  if (codexHome.isEmpty()) codexHome = homePath() + QStringLiteral("/.codex");
+  if (!QFileInfo(codexHome).isDir()) {
+    return {QStringLiteral("codex"), QStringLiteral("Codex"), QStringLiteral("missing"), 0,
+            QStringLiteral("Codex CLI not found.")};
+  }
+  QStringList roots;
+  for (const QString &name : {QStringLiteral("sessions"), QStringLiteral("archived_sessions")}) {
+    const QString path = codexHome + QLatin1Char('/') + name;
+    if (QFileInfo(path).isDir()) roots.append(path);
+  }
+  QSet<QString> sessions;
+  int filesScanned = 0;
+  int errors = 0;
+  for (const QString &root : roots) {
+    QDirIterator it(root, QStringList{QStringLiteral("*.jsonl")}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext() && filesScanned < 4000) {
+      const QString path = it.next();
+      const QFileInfo info(path);
+      if (info.lastModified().toMSecsSinceEpoch() < from) continue;
+      ++filesScanned;
+      QFile file(path);
+      if (!file.open(QIODevice::ReadOnly)) {
+        ++errors;
+        continue;
+      }
+      const QString fallbackId = info.completeBaseName();
+      QString sessionId = fallbackId;
+      QString currentModel;
+      qint64 prevInput = 0, prevCached = 0, prevOutput = 0, prevReasoning = 0;
+      bool hasPrev = false;
+      while (!file.atEnd()) {
+        QByteArray line = file.readLine(4 * 1024 * 1024);
+        if (line.isEmpty()) break;
+        if (!line.endsWith('\n')) {
+          // Skip an oversized line in bounded chunks instead of slurping it.
+          while (!file.atEnd()) {
+            const QByteArray chunk = file.readLine(4 * 1024 * 1024);
+            if (chunk.isEmpty() || chunk.endsWith('\n')) break;
+          }
+          continue;
+        }
+        if (!line.contains("\"token_count\"") && !line.contains("\"turn_context\"")
+            && !line.contains("\"session_meta\""))
+          continue;
+        const QJsonDocument doc = QJsonDocument::fromJson(line);
+        if (!doc.isObject()) continue;
+        const QJsonObject parsed = doc.object();
+        const QString type = parsed.value(QStringLiteral("type")).toString();
+        const QJsonObject payload = parsed.value(QStringLiteral("payload")).toObject();
+        if (type == QStringLiteral("session_meta")) {
+          const QString id = payload.value(QStringLiteral("id")).toString(
+              payload.value(QStringLiteral("session_id")).toString());
+          if (!id.isEmpty()) sessionId = id;
+          const QString model = payload.value(QStringLiteral("model")).toString();
+          if (!model.isEmpty()) currentModel = model;
+          continue;
+        }
+        if (type == QStringLiteral("turn_context")) {
+          const QString model = payload.value(QStringLiteral("model")).toString();
+          if (!model.isEmpty()) currentModel = model;
+          continue;
+        }
+        if (type != QStringLiteral("event_msg")
+            || payload.value(QStringLiteral("type")).toString() != QStringLiteral("token_count"))
+          continue;
+        const QJsonObject usageInfo = payload.value(QStringLiteral("info")).toObject();
+        const QJsonObject last = usageInfo.value(QStringLiteral("last_token_usage")).toObject();
+        const QJsonObject total = usageInfo.value(QStringLiteral("total_token_usage")).toObject();
+        const auto count = [](const QJsonObject &obj, const char *key) -> qint64 {
+          const double n = obj.value(QLatin1String(key)).toDouble(0.0);
+          return n > 0 ? qint64(std::llround(qMin(n, 9e15))) : 0;
+        };
+        qint64 input = 0, cached = 0, output = 0, reasoning = 0;
+        if (!last.isEmpty()) {
+          input = count(last, "input_tokens");
+          cached = count(last, "cached_input_tokens");
+          output = count(last, "output_tokens");
+          reasoning = count(last, "reasoning_output_tokens");
+        } else if (!total.isEmpty()) {
+          const qint64 ti = count(total, "input_tokens");
+          const qint64 tc = count(total, "cached_input_tokens");
+          const qint64 to = count(total, "output_tokens");
+          const qint64 tr = count(total, "reasoning_output_tokens");
+          if (hasPrev) {
+            input = qMax<qint64>(0, ti - prevInput);
+            cached = qMax<qint64>(0, tc - prevCached);
+            output = qMax<qint64>(0, to - prevOutput);
+            reasoning = qMax<qint64>(0, tr - prevReasoning);
+          } else {
+            input = ti;
+            cached = tc;
+            output = to;
+            reasoning = tr;
+          }
+          prevInput = ti;
+          prevCached = tc;
+          prevOutput = to;
+          prevReasoning = tr;
+          hasPrev = true;
+        }
+        if (input == 0 && output == 0) continue;
+        qint64 at = 0;
+        const QDateTime stamp = QDateTime::fromString(parsed.value(QStringLiteral("timestamp")).toString(),
+                                                      Qt::ISODateWithMs);
+        if (stamp.isValid()) at = stamp.toMSecsSinceEpoch();
+        else at = info.lastModified().toMSecsSinceEpoch();
+        if (at < from || at > to) continue;
+        QString model = currentModel;
+        if (model.isEmpty()) model = payload.value(QStringLiteral("model")).toString();
+        if (model.isEmpty()) model = QStringLiteral("codex");
+        UsageRecord record;
+        if (makeRecord(&record, QStringLiteral("codex"), model, sessionId, at,
+                       qMax<qint64>(0, input - cached), cached, 0, output, reasoning, 0.0)) {
+          applyCost(&record, false, 0.0);
+          records.append(record);
+          sessions.insert(sessionId);
+        }
+      }
+    }
+  }
+  const QString note = filesScanned == 0
+      ? QStringLiteral("No Codex sessions found.")
+      : (errors > 0 ? QStringLiteral("Some Codex session files could not be read (%1).").arg(errors)
+                    : QString());
+  return {QStringLiteral("codex"), QStringLiteral("Codex"),
+          errors > 0 ? QStringLiteral("partial") : QStringLiteral("ok"), int(sessions.size()), note};
 }
 
 UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
@@ -846,6 +1144,8 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
     QSet<QString> sessions;
     qint64 tokens = 0;
     double cost = 0;
+    bool costKnown = false;
+    bool costUnknown = false;
   };
   struct ModelAccum {
     QString provider;
@@ -853,6 +1153,7 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
     QSet<QString> sessions;
     qint64 tokens = 0;
     double cost = 0;
+    bool costKnown = false;
   };
   QHash<QString, ProviderAccum> providers;
   QHash<QString, ModelAccum> models;
@@ -863,11 +1164,19 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
       int index = int((record.timestampMs - start) / bucketMs);
       index = qBound(0, index, summary.series.size() - 1);
       summary.series[index].values[record.provider] += record.totalTokens;
+      if (record.costKnown) summary.series[index].costs[record.provider] += record.costUsd;
     }
     ProviderAccum &provider = providers[record.provider];
     if (!record.sessionId.isEmpty()) provider.sessions.insert(record.sessionId);
     provider.tokens += record.totalTokens;
-    provider.cost += record.costUsd;
+    if (record.costKnown) {
+      provider.cost += record.costUsd;
+      provider.costKnown = true;
+      totals.costKnown = true;
+    } else {
+      provider.costUnknown = true;
+      totals.costUnknown = true;
+    }
 
     const QString modelKey = record.provider + QLatin1Char('\0') + record.model;
     ModelAccum &model = models[modelKey];
@@ -875,7 +1184,10 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
     model.model = record.model;
     if (!record.sessionId.isEmpty()) model.sessions.insert(record.sessionId);
     model.tokens += record.totalTokens;
-    model.cost += record.costUsd;
+    if (record.costKnown) {
+      model.cost += record.costUsd;
+      model.costKnown = true;
+    }
 
     totals.input += record.uncachedInputTokens;
     totals.cacheRead += record.cachedInputTokens;
@@ -883,7 +1195,7 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
     totals.output += record.outputTokens;
     totals.reasoning += record.reasoningTokens;
     totals.tokens += record.totalTokens;
-    totals.costUsd += record.costUsd;
+    if (record.costKnown) totals.costUsd += record.costUsd;
   }
 
   for (auto it = providers.constBegin(); it != providers.constEnd(); ++it) {
@@ -894,6 +1206,8 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
     row.costUsd = it->cost;
     row.share = totals.tokens ? double(it->tokens) / double(totals.tokens) : 0;
     row.costShare = totals.costUsd > 0 ? it->cost / totals.costUsd : 0;
+    row.costKnown = it->costKnown;
+    row.costUnknown = it->costUnknown;
     summary.providers.append(row);
   }
   std::sort(summary.providers.begin(), summary.providers.end(),
@@ -907,6 +1221,7 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
     row.tokens = it->tokens;
     row.costUsd = it->cost;
     row.share = totals.tokens ? double(it->tokens) / double(totals.tokens) : 0;
+    row.costKnown = it->costKnown;
     summary.models.append(row);
   }
   std::sort(summary.models.begin(), summary.models.end(),
@@ -922,7 +1237,7 @@ UsageSummary UsageService::aggregate(int days, qint64 from, qint64 to,
 
   for (const SourceInfo &source : sources) {
     summary.sources.append({source.id, source.label, source.status != QStringLiteral("missing"),
-                            source.sessions, source.message});
+                            source.sessions, source.message, source.pending});
   }
   return summary;
 }

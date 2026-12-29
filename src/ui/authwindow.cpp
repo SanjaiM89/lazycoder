@@ -641,6 +641,15 @@ QRectF AuthWindow::offlineRect() const
   return QRectF(connect.left() - 8 - width, connect.top(), width, 30);
 }
 
+QRectF AuthWindow::skipRect() const
+{
+  const QRectF card = cardRect();
+  const QRectF lede = ledeRect();
+  const QString text = QStringLiteral("Skip for now — continue without an account");
+  const qreal width = QFontMetrics(uiFont(12, QFont::Medium)).horizontalAdvance(text) + 2;
+  return QRectF(card.left() + kLeftPadding, lede.bottom() + 18, width, kLinkHeight);
+}
+
 // ---- painting
 void AuthWindow::paintEvent(QPaintEvent *)
 {
@@ -672,6 +681,14 @@ void AuthWindow::paintEvent(QPaintEvent *)
   painter.drawText(titleRect(), Qt::AlignLeft | Qt::AlignVCenter, labels.title);
 
   drawText(painter, ledeRect(), labels.lede, uiFont(13), t.textTertiary);
+
+  // Optional sign-in: the app and the embedded IDE work signed out; a website
+  // account can be added at any time from the account button/menu.
+  const QRectF skip = skipRect();
+  painter.setFont(uiFont(12, QFont::Medium));
+  painter.setPen(overSkip_ ? t.textPrimary : t.textSecondary);
+  painter.drawText(skip, Qt::AlignLeft | Qt::AlignVCenter,
+                   QStringLiteral("Skip for now — continue without an account"));
 
   // .btn.auth-signin — 28px pill, radius 16, primary fill.
   const QRectF signIn = signInRect();
@@ -798,13 +815,15 @@ void AuthWindow::mouseMoveEvent(QMouseEvent *event)
   overLanguage_ = languageRect().contains(position);
   const bool connect = notice_ && connectRect().contains(position);
   const bool offline = notice_ && offlineRect().contains(position);
-  if (connect != overConnect_ || offline != overOffline_) {
+  const bool skip = !notice_ && skipRect().contains(position);
+  if (connect != overConnect_ || offline != overOffline_ || skip != overSkip_) {
     overConnect_ = connect;
     overOffline_ = offline;
+    overSkip_ = skip;
     update();
   }
-  setCursor((signIn || overLanguage_ || connect || offline) ? Qt::PointingHandCursor
-                                                            : Qt::ArrowCursor);
+  setCursor((signIn || overLanguage_ || connect || offline || skip) ? Qt::PointingHandCursor
+                                                                    : Qt::ArrowCursor);
   QDialog::mouseMoveEvent(event);
 }
 
@@ -814,6 +833,7 @@ void AuthWindow::leaveEvent(QEvent *event)
   overLanguage_ = false;
   overConnect_ = false;
   overOffline_ = false;
+  overSkip_ = false;
   animateHover(0);
   QDialog::leaveEvent(event);
 }
@@ -846,6 +866,11 @@ void AuthWindow::mousePressEvent(QMouseEvent *event)
   }
   if (controlRect(1).contains(position)) {
     close();
+    return;
+  }
+  if (skipRect().contains(position)) {
+    skipped_ = true;
+    accept();
     return;
   }
   if (signInRect().contains(position)) {

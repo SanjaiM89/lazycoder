@@ -7,6 +7,7 @@
 #include "ui/glisseloader.h"
 #include "ui/icons.h"
 #include "core/diff.h"
+#include "core/memory.h"
 #include "core/tokens.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
@@ -43,6 +44,7 @@
 #include <QToolTip>
 #include <QBuffer>
 #include <QImage>
+#include <QtMath>
 #include <QImageReader>
 #include <QVBoxLayout>
 
@@ -912,9 +914,21 @@ QImage loadImageScaledFromData(const QByteArray &data, int maxDim)
   if (!buffer.open(QIODevice::ReadOnly)) return {};
   QImageReader reader(&buffer);
   const QSize size = reader.size();
-  if (size.isValid() && (size.width() > maxDim || size.height() > maxDim)) {
-    const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
-    if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+  if (size.isValid() && maxDim > 0) {
+    const qint64 pixels = qint64(size.width()) * qint64(size.height());
+    const qint64 maxPixels = memory::maxDecodePixels();
+    if (size.width() > maxDim || size.height() > maxDim || pixels > maxPixels) {
+      QSize target = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+      if (pixels > maxPixels) {
+        const qreal factor = qSqrt(qreal(maxPixels) / qreal(pixels));
+        const QSize pixelTarget(qMax(1, int(size.width() * factor)),
+                                qMax(1, int(size.height() * factor)));
+        if (qint64(pixelTarget.width()) * pixelTarget.height()
+            < qint64(target.width()) * target.height())
+          target = pixelTarget;
+      }
+      if (target.isValid() && target != size) reader.setScaledSize(target);
+    }
   }
   return reader.read();
 }
@@ -2930,13 +2944,42 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   if (signature == lastSessionSignature_) return;
   const bool wasLive = !live_.isEmpty();
   const bool cacheEligible = !live && !wasLive && !session.id.isEmpty();
+  const memory::Pressure memPressure = memory::pressure();
+  const int cacheLimit = qMax(1, memory::sessionCacheLimit());
+
+  // Adaptive cache budget: under Critical pressure drop every cached widget
+  // tree (never the one currently on screen) so the foreground chat keeps
+  // memory; under lighter pressure trim to the current session limit.
+  if (memPressure == memory::Pressure::Critical) {
+    for (auto it = sessionCache_.begin(); it != sessionCache_.end(); ++it) {
+      if (it.value().content && it.value().content != content_)
+        it.value().content->deleteLater();
+    }
+    sessionCache_.clear();
+    sessionCacheOrder_.clear();
+  } else {
+    while (sessionCacheOrder_.size() > cacheLimit) {
+      int evictIdx = 0;
+      if (sessionCacheOrder_.at(0) == activeCacheKey_ && sessionCacheOrder_.size() > 1)
+        evictIdx = 1;
+      const QString evict = sessionCacheOrder_.takeAt(evictIdx);
+      auto it = sessionCache_.find(evict);
+      if (it != sessionCache_.end()) {
+        if (it.value().content && it.value().content != content_)
+          it.value().content->deleteLater();
+        sessionCache_.erase(it);
+      }
+    }
+  }
 
   // Save current completed content widget into RAM cache before switching.
-  if (!activeCacheKey_.isEmpty() && !wasLive && content_ && layout_ && empty_) {
+  if (!activeCacheKey_.isEmpty() && !wasLive && content_ && layout_ && empty_
+      && memPressure != memory::Pressure::Critical
+      && memory::canAdmit(8LL * 1024 * 1024, memory::Priority::Background)) {
     if (!sessionCache_.contains(activeCacheKey_)) {
       sessionCache_.insert(activeCacheKey_, {content_, layout_, empty_, lastSessionSignature_});
       sessionCacheOrder_.append(activeCacheKey_);
-      while (sessionCacheOrder_.size() > 6) {
+      while (sessionCacheOrder_.size() > cacheLimit) {
         int evictIdx = 0;
         if (sessionCacheOrder_.at(evictIdx) == session.id && sessionCacheOrder_.size() > 1)
           evictIdx = 1;

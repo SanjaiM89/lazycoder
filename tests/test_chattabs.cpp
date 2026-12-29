@@ -7,7 +7,10 @@
 #include "ui/sidebar.h"
 #include "ui/splitarea.h"
 #include "ui/threadview.h"
+#include "ui/inboxpanel.h"
 
+#include <QAbstractButton>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -77,6 +80,8 @@ struct MainWindowPerfProbe {
     return w.live_.contains(requestId);
   }
   static void clearSessions(MainWindow &w) { w.store_->sessions().clear(); }
+  static void openInbox(MainWindow &w, const QString &filter) { w.openInbox(filter); }
+  static void newAutomation(MainWindow &w) { w.newAutomation(); }
 };
 
 } // namespace lazycoder
@@ -533,6 +538,90 @@ private slots:
     qInfo("PERF 3-pane streaming 120 deltas %.2f ms", elapsedMs);
     QVERIFY2(elapsedMs < 4000.0,
              qPrintable(QStringLiteral("3-pane streaming took %1 ms").arg(elapsedMs)));
+
+    MainWindowPerfProbe::clearSessions(window);
+    window.hide();
+  }
+  void inboxAndAutomationDialogPolish()
+  {
+    QTemporaryDir dataDir;
+    QTemporaryDir workspace;
+    QVERIFY(dataDir.isValid() && workspace.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+    seedSessions(dataDir.path(), workspace.path(), {QStringLiteral("dlg1")});
+
+    MainWindow window(workspace.path());
+    showWindow(window);
+    window.resize(1440, 900);
+    QCoreApplication::processEvents();
+
+    MainWindowPerfProbe::openInbox(window, QStringLiteral("inbox"));
+    QCoreApplication::processEvents();
+    auto *inbox = window.findChild<InboxPanel *>();
+    QVERIFY(inbox);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QJsonArray tasks{
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("t1")},
+                    {QStringLiteral("title"), QStringLiteral("Review the parser refactor")},
+                    {QStringLiteral("status"), QStringLiteral("waiting_approval")},
+                    {QStringLiteral("project"), workspace.path() + QStringLiteral("/lazycoder")},
+                    {QStringLiteral("origin"), QStringLiteral("background")},
+                    {QStringLiteral("updated_at"), double(now - 120000)}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("t2")},
+                    {QStringLiteral("title"), QStringLiteral("Run the full test suite")},
+                    {QStringLiteral("status"), QStringLiteral("running")},
+                    {QStringLiteral("project"), workspace.path() + QStringLiteral("/lazycoder")},
+                    {QStringLiteral("origin"), QStringLiteral("background")},
+                    {QStringLiteral("updated_at"), double(now - 900000)}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("t3")},
+                    {QStringLiteral("title"), QStringLiteral("Generate release notes")},
+                    {QStringLiteral("status"), QStringLiteral("done")},
+                    {QStringLiteral("project"), workspace.path() + QStringLiteral("/lazycoder")},
+                    {QStringLiteral("origin"), QStringLiteral("schedule")},
+                    {QStringLiteral("updated_at"), double(now - 3600000)}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("t4")},
+                    {QStringLiteral("title"), QStringLiteral("Nightly dependency audit")},
+                    {QStringLiteral("status"), QStringLiteral("failed")},
+                    {QStringLiteral("project"), workspace.path() + QStringLiteral("/lazycoder")},
+                    {QStringLiteral("origin"), QStringLiteral("schedule")},
+                    {QStringLiteral("updated_at"), double(now - 7200000)}}};
+    inbox->setTasks(tasks, QStringLiteral("inbox"));
+    inbox->setMessage(QString());
+    QTest::qWait(80);
+    QVERIFY(window.grab().save(QStringLiteral("/tmp/opencode/inbox-polished.png")));
+
+    inbox->setTasks(QJsonArray(), QStringLiteral("inbox"));
+    inbox->setMessage(QStringLiteral("The background service is offline — start it from the "
+                                     "Service pill in the title bar."));
+    QTest::qWait(60);
+    QVERIFY(window.grab().save(QStringLiteral("/tmp/opencode/inbox-offline-polished.png")));
+    inbox->hide();
+
+    MainWindowPerfProbe::newAutomation(window);
+    QCoreApplication::processEvents();
+    auto *editor = window.findChild<QWidget *>(QStringLiteral("automationEditor"));
+    QVERIFY(editor);
+    QTest::qWait(80);
+    QVERIFY(window.grab().save(QStringLiteral("/tmp/opencode/automation-polished.png")));
+
+    auto *select = editor->findChild<QAbstractButton *>(
+        QStringLiteral("automationScheduleSelect"));
+    QVERIFY(select);
+    QTest::mouseClick(select, Qt::LeftButton);
+    QTest::qWait(100);
+    QWidget *popup = nullptr;
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+      if (top->isVisible() && top->accessibleName() == QStringLiteral("When")) popup = top;
+    }
+    QVERIFY2(popup, "automation select should open the glass dropdown menu");
+    QVERIFY(popup->grab().save(QStringLiteral("/tmp/opencode/automation-dropdown-polished.png")));
+    QTest::keyClick(popup, Qt::Key_Down);
+    QTest::keyClick(popup, Qt::Key_Down);
+    QTest::keyClick(popup, Qt::Key_Return);
+    QTest::qWait(80);
+    QCOMPARE(select->accessibleDescription(), QStringLiteral("Every hour"));
+    editor->close();
+    QCoreApplication::processEvents();
 
     MainWindowPerfProbe::clearSessions(window);
     window.hide();

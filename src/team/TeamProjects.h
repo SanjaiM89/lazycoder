@@ -13,6 +13,48 @@
 #include "TeamWidgets.h"
 #include "core/paths.h"
 
+// One message/card in the shared team chat feed. Chat events keep user
+// @mentions, bot replies, bot-to-bot messages, generated UI cards and system
+// notices in one chronological stream shared by every teammate.
+struct TeamChatEvent {
+    QString id, kind; // user | bot | genui | system | bot-created
+    QString senderRoleId, senderName, targetRoleId, replyToId;
+    QString text;
+    QString channel = QStringLiteral("general");
+    qint64 timestamp = 0;
+    QJsonObject data;
+};
+
+inline QJsonObject teamChatEventToJson(const TeamChatEvent& e) {
+    QJsonObject o;
+    o[QStringLiteral("id")] = e.id;
+    o[QStringLiteral("kind")] = e.kind;
+    o[QStringLiteral("senderRoleId")] = e.senderRoleId;
+    o[QStringLiteral("senderName")] = e.senderName;
+    o[QStringLiteral("targetRoleId")] = e.targetRoleId;
+    o[QStringLiteral("replyToId")] = e.replyToId;
+    o[QStringLiteral("text")] = e.text;
+    o[QStringLiteral("channel")] = e.channel;
+    o[QStringLiteral("timestamp")] = double(e.timestamp);
+    o[QStringLiteral("data")] = e.data;
+    return o;
+}
+
+inline TeamChatEvent teamChatEventFromJson(const QJsonObject& o) {
+    TeamChatEvent e;
+    e.id = o.value(QStringLiteral("id")).toString();
+    e.kind = o.value(QStringLiteral("kind")).toString();
+    e.senderRoleId = o.value(QStringLiteral("senderRoleId")).toString();
+    e.senderName = o.value(QStringLiteral("senderName")).toString();
+    e.targetRoleId = o.value(QStringLiteral("targetRoleId")).toString();
+    e.replyToId = o.value(QStringLiteral("replyToId")).toString();
+    e.text = o.value(QStringLiteral("text")).toString();
+    e.channel = o.value(QStringLiteral("channel")).toString(QStringLiteral("general"));
+    e.timestamp = qint64(o.value(QStringLiteral("timestamp")).toDouble());
+    e.data = o.value(QStringLiteral("data")).toObject();
+    return e;
+}
+
 // A team workspace: a named folder plus the prompt that started it, the
 // per-role chat sessions in the shared conversation store, and the ticket
 // board state. Persisted in team-projects.json next to settings.json.
@@ -40,6 +82,7 @@ struct TeamProject {
     QStringList timeline;     // assignments/handoffs/reviews/iterations
     int lastCheckPassCount = -1;
     int lastCheckTotal = 0;
+    QVector<TeamChatEvent> chatEvents;
 };
 
 inline QJsonObject teamTicketToJson(const Ticket& t) {
@@ -134,6 +177,9 @@ inline QJsonObject teamProjectToJson(const TeamProject& p) {
     o[QStringLiteral("timeline")] = QJsonArray::fromStringList(p.timeline);
     o[QStringLiteral("lastCheckPassCount")] = p.lastCheckPassCount;
     o[QStringLiteral("lastCheckTotal")] = p.lastCheckTotal;
+    QJsonArray events;
+    for (const TeamChatEvent& e : p.chatEvents) events.append(teamChatEventToJson(e));
+    o[QStringLiteral("chatEvents")] = events;
     return o;
 }
 
@@ -171,6 +217,8 @@ inline TeamProject teamProjectFromJson(const QJsonObject& o) {
     for (const QJsonValue& v : o.value(QStringLiteral("timeline")).toArray()) p.timeline.append(v.toString());
     p.lastCheckPassCount = o.value(QStringLiteral("lastCheckPassCount")).toInt(-1);
     p.lastCheckTotal = o.value(QStringLiteral("lastCheckTotal")).toInt(0);
+    for (const QJsonValue& v : o.value(QStringLiteral("chatEvents")).toArray())
+        p.chatEvents.append(teamChatEventFromJson(v.toObject()));
     return p;
 }
 

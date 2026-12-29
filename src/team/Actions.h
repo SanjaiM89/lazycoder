@@ -194,7 +194,8 @@ inline bool executePmAction(const PmAction& a, QVector<Ticket>* tickets, QVector
             if (r.name.compare(name, Qt::CaseInsensitive) == 0) return fail(QStringLiteral("duplicate name"));
         }
         int activeCount = 0;
-        for (const Role& r : *roles) if (r.active) ++activeCount;
+        for (const Role& r : *roles)
+            if (r.active && r.parentId.trimmed().isEmpty()) ++activeCount;
         if (activeCount >= 6) return fail(QStringLiteral("role limit"));
         const QString prompt = ro.value(QStringLiteral("systemPrompt")).toString();
         if (prompt.size() > 1200) return fail(QStringLiteral("prompt too long"));

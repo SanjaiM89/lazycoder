@@ -27,7 +27,7 @@ QString powershellQuote(const QString &value)
 
 } // namespace
 
-void taskComplete(const QString &title, const QString &body)
+void send(const QString &title, const QString &body, const QString &)
 {
   const QString powershell = QStandardPaths::findExecutable(QStringLiteral("powershell"));
   if (powershell.isEmpty()) return;
@@ -51,7 +51,7 @@ void taskComplete(const QString &title, const QString &body)
 
 #elif defined(Q_OS_MACOS)
 
-void taskComplete(const QString &title, const QString &body)
+void send(const QString &title, const QString &body, const QString &)
 {
   auto escape = [](QString value) {
     value.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
@@ -97,8 +97,11 @@ void playCompleteSound()
 
 } // namespace
 
-void taskComplete(const QString &title, const QString &body)
+void send(const QString &title, const QString &body, const QString &kind)
 {
+  QString icon = QStringLiteral("dialog-information");
+  if (kind == QStringLiteral("error")) icon = QStringLiteral("dialog-error");
+  else if (kind == QStringLiteral("warning")) icon = QStringLiteral("dialog-warning");
   QDBusConnection bus = QDBusConnection::sessionBus();
   if (bus.isConnected()) {
     QDBusMessage message = QDBusMessage::createMethodCall(
@@ -108,23 +111,33 @@ void taskComplete(const QString &title, const QString &body)
         QStringLiteral("Notify"));
     message << QStringLiteral("LazyCode")
             << uint(0)
-            << QStringLiteral("dialog-information")
+            << icon
             << title
             << body
             << QStringList()
             << QVariantMap()
-            << 5000;
+            << 6000;
     bus.asyncCall(message);
   } else {
     const QString notifySend = QStandardPaths::findExecutable(QStringLiteral("notify-send"));
-    if (!notifySend.isEmpty())
-      QProcess::startDetached(notifySend, {title, body});
+    if (!notifySend.isEmpty()) {
+      const QString urgency = kind == QStringLiteral("error") ? QStringLiteral("critical")
+          : kind == QStringLiteral("warning") ? QStringLiteral("normal") : QStringLiteral("low");
+      QProcess::startDetached(notifySend, {QStringLiteral("-u"), urgency, QStringLiteral("-i"), icon,
+                                           title, body});
+    }
   }
+}
+
+void taskComplete(const QString &title, const QString &body)
+{
+  send(title, body, QStringLiteral("success"));
   playCompleteSound();
 }
 
 #else
 
+void send(const QString &, const QString &, const QString &) {}
 void taskComplete(const QString &, const QString &) {}
 
 #endif

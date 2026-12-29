@@ -2,6 +2,8 @@
 
 #include <memory>
 
+#include "core/attachmentstore.h"
+#include "core/memory.h"
 #include "core/permissions.h"
 #include "ui/backdrop.h"
 #include "ui/glass_surfaces.h"
@@ -1508,24 +1510,97 @@ private:
 // 104px thumbnail from a pasted 4K screenshot used to decode ~33MB first.
 // QImageReader honours setScaledSize for JPEG/PNG/WebP; formats that can't
 // scale during decode simply return the full image and callers downscale.
+// Pixel counts are bounded so a decompression bomb cannot exhaust memory.
+qint64 thumbnailPixelLimit()
+{
+  const qint64 budgetPixels = qMax<qint64>(4'000'000, memory::thumbnailCacheBudgetBytes() / 4);
+  return qMin<qint64>(memory::maxDecodePixels(), budgetPixels);
+}
+
 QImage loadImageScaled(const QByteArray &data, int maxDim)
 {
+  if (data.isEmpty()) return {};
   QBuffer buffer;
   buffer.setData(data);
   if (!buffer.open(QIODevice::ReadOnly)) return {};
   QImageReader reader(&buffer);
   const QSize size = reader.size();
-  if (size.isValid() && (size.width() > maxDim || size.height() > maxDim)) {
-    const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
-    if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+  if (size.isValid() && size.width() > 0 && size.height() > 0) {
+    const qint64 pixels = qint64(size.width()) * qint64(size.height());
+    if (pixels > thumbnailPixelLimit()) return {};
+    if (qMax(size.width(), size.height()) > maxDim) {
+      const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+      if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+    }
   }
-  return reader.read();
+  const QImage image = reader.read();
+  if (image.isNull()) return {};
+  if (qint64(image.width()) * qint64(image.height()) > thumbnailPixelLimit()) return {};
+  return image;
+}
+
+// Thumbnail from a path (large images stay path-only attachments; decoding
+// at display size keeps 1TB/huge images from ever entering memory whole).
+QImage loadImageScaledFromPath(const QString &path, int maxDim)
+{
+  if (path.isEmpty()) return {};
+  QImageReader reader(path);
+  reader.setAutoTransform(true);
+  const QSize size = reader.size();
+  if (size.isValid() && size.width() > 0 && size.height() > 0) {
+    const qint64 pixels = qint64(size.width()) * qint64(size.height());
+    if (pixels > thumbnailPixelLimit()) return {};
+    if (pixels * 4 > memory::thumbnailCacheBudgetBytes()
+        && !memory::canAdmit(pixels * 4, memory::Priority::Background)) {
+      return {};
+    }
+    if (qMax(size.width(), size.height()) > maxDim) {
+      const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+      if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+    }
+  }
+  const QImage image = reader.read();
+  if (image.isNull()) return {};
+  if (qint64(image.width()) * qint64(image.height()) > thumbnailPixelLimit()) return {};
+  return image;
+}
+
+bool imageSuffix(const QString &suffix)
+{
+  static const QStringList suffixes{QStringLiteral("png"), QStringLiteral("jpg"),
+                                    QStringLiteral("jpeg"), QStringLiteral("webp"),
+                                    QStringLiteral("gif"), QStringLiteral("bmp")};
+  return suffixes.contains(suffix.toLower());
+}
+
+QString imageMimeForSuffix(const QString &suffix)
+{
+  const QString lower = suffix.toLower();
+  if (lower == QStringLiteral("png")) return QStringLiteral("image/png");
+  if (lower == QStringLiteral("gif")) return QStringLiteral("image/gif");
+  if (lower == QStringLiteral("webp")) return QStringLiteral("image/webp");
+  if (lower == QStringLiteral("bmp")) return QStringLiteral("image/bmp");
+  return QStringLiteral("image/jpeg");
+}
+
+QString formatAttachmentSize(qint64 bytes)
+{
+  static const char *const units[] = {"B", "KB", "MB", "GB", "TB"};
+  double value = double(qMax<qint64>(0, bytes));
+  int unit = 0;
+  while (value >= 1024.0 && unit < 4) {
+    value /= 1024.0;
+    ++unit;
+  }
+  const QString number = unit == 0 ? QString::number(qint64(value))
+                                   : QString::number(value, 'f', 1);
+  return number + QLatin1Char(' ') + QString::fromLatin1(units[unit]);
 }
 
 class AttachmentChip : public QWidget {
 public:
-  AttachmentChip(const QString &name, const QString &dataUrl, QWidget *parent = nullptr)
-      : QWidget(parent), name_(name)
+  AttachmentChip(const QString &name, const QPixmap &thumbnail, QWidget *parent = nullptr)
+      : QWidget(parent), name_(name), thumbnail_(thumbnail)
   {
     setFixedHeight(26);
     setToolTip(name);
@@ -1533,15 +1608,6 @@ public:
     setFocusPolicy(Qt::TabFocus);
     setAccessibleName(name);
     setAccessibleDescription(QStringLiteral("Attachment. Press Delete to remove."));
-    const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
-    if (dataUrl.startsWith(QStringLiteral("data:")) && comma > 0) {
-      const QImage image =
-          loadImageScaled(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 48);
-      if (!image.isNull()) {
-        thumbnail_ = QPixmap::fromImage(image).scaled(16, 16, Qt::KeepAspectRatioByExpanding,
-                                                     Qt::SmoothTransformation);
-      }
-    }
   }
   std::function<void()> onRemove;
   QSize sizeHint() const override
@@ -1754,23 +1820,66 @@ QString kindForRecord(const QJsonObject &record)
       : QStringLiteral("file");
 }
 
+} // namespace
+
 // Image records become thumbnail cards; everything else keeps the pill.
-QWidget *makeAttachmentWidget(const QJsonObject &record, QWidget *parent)
+// Decoded thumbnails are cached by attachment content so refreshing the row
+// (add/remove) never re-decodes the same 5MB base64 image or huge file.
+QWidget *Composer::makeAttachmentWidget(const QJsonObject &record)
 {
   const QString name = record.value(QStringLiteral("name")).toString();
   const QString dataUrl = record.value(QStringLiteral("dataUrl")).toString();
+  const QString mime = record.value(QStringLiteral("mime")).toString();
+  const QString path = record.value(QStringLiteral("path")).toString();
+  const QString contextId = record.value(QStringLiteral("contextId")).toString();
+  const QFileInfo pathInfo(path);
+  QString contentKey;
+  if (!path.isEmpty() && pathInfo.exists()) {
+    contentKey = QStringLiteral("p:") + path + QLatin1Char('|')
+        + QString::number(pathInfo.size()) + QLatin1Char('|')
+        + QString::number(pathInfo.lastModified().toMSecsSinceEpoch());
+  } else if (!dataUrl.isEmpty()) {
+    contentKey = QStringLiteral("d:") + QString::number(qHash(dataUrl), 16)
+        + QLatin1Char('|') + QString::number(dataUrl.size());
+  }
+  const QString cacheKey = contextId.isEmpty()
+      ? contentKey
+      : contextId + QLatin1Char('|') + contentKey;
+  if (!cacheKey.isEmpty()) {
+    const auto cached = attachmentThumbs_.constFind(cacheKey);
+    if (cached != attachmentThumbs_.constEnd() && !cached.value().isNull())
+      return new ImageAttachmentThumb(cached.value(), name, attachmentHost_);
+  }
+
+  QImage image;
   const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
   if (dataUrl.startsWith(QStringLiteral("data:image/")) && comma > 0) {
-    const QImage image =
-        loadImageScaled(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 256);
-    if (!image.isNull()) {
-      return new ImageAttachmentThumb(QPixmap::fromImage(image), name, parent);
+    const qint64 estimated = (dataUrl.size() - comma) * 3 / 4;
+    if (memory::canAdmit(estimated * 2, memory::Priority::Foreground)) {
+      image = loadImageScaled(QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1()), 256);
     }
+  } else if (!path.isEmpty() && pathInfo.exists()
+             && (mime.startsWith(QStringLiteral("image/")) || imageSuffix(pathInfo.suffix()))
+             && memory::pressure() != memory::Pressure::Critical) {
+    image = loadImageScaledFromPath(path, 256);
   }
-  return new AttachmentChip(name, dataUrl, parent);
+  if (!image.isNull()) {
+    const QPixmap thumb = QPixmap::fromImage(image);
+    if (!cacheKey.isEmpty() && memory::pressure() != memory::Pressure::Critical) {
+      const qint64 bytes = qint64(thumb.width()) * qint64(thumb.height()) * 4;
+      if (attachmentThumbBytes_ + bytes > memory::thumbnailCacheBudgetBytes()) {
+        attachmentThumbs_.clear();
+        attachmentThumbBytes_ = 0;
+      }
+      if (memory::canAdmit(bytes, memory::Priority::Background)) {
+        attachmentThumbs_.insert(cacheKey, thumb);
+        attachmentThumbBytes_ += bytes;
+      }
+    }
+    return new ImageAttachmentThumb(thumb, name, attachmentHost_);
+  }
+  return new AttachmentChip(name, QPixmap(), attachmentHost_);
 }
-
-} // namespace
 
 Composer::Composer(QWidget *parent, bool compact)
     : QWidget(parent),
@@ -2153,19 +2262,32 @@ void Composer::submit()
       content += QStringLiteral("\n\n[Attached file: %1]\n```\n%2\n```").arg(name, pastedText);
       continue;
     }
+    QJsonObject fileRecord{{QStringLiteral("name"), name}, {QStringLiteral("path"), path}};
     if (mime.startsWith(QStringLiteral("image/"))) {
-      files.append(QJsonObject{{QStringLiteral("name"), name},
-                               {QStringLiteral("path"), path},
-                               {QStringLiteral("mime"), mime},
-                               {QStringLiteral("dataUrl"), attachment.value(QStringLiteral("dataUrl"))}});
+      fileRecord[QStringLiteral("mime")] = mime;
+      const QString dataUrl = attachment.value(QStringLiteral("dataUrl")).toString();
+      if (!dataUrl.isEmpty()) fileRecord[QStringLiteral("dataUrl")] = dataUrl;
+      const QJsonValue sizeValue = attachment.value(QStringLiteral("size"));
+      if (sizeValue.isDouble()) fileRecord[QStringLiteral("size")] = sizeValue;
+      files.append(fileRecord);
       continue;
     }
-    files.append(QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("path"), path}});
+    const qint64 fileSize = QFileInfo(path).size();
+    if (fileSize >= 0) fileRecord[QStringLiteral("size")] = double(fileSize);
+    files.append(fileRecord);
+    constexpr qint64 kTextInlineLimit = 200 * 1024;
+    if (fileSize > kTextInlineLimit) {
+      // Extreme files (multi-GB PDFs/videos/etc.) stay path references: never
+      // read their bytes just to build the outgoing message.
+      content += QStringLiteral("\n\n[Attached file: %1 (%2) at %3 — not inlined; read it with your file tools]")
+                     .arg(name, formatAttachmentSize(fileSize), path);
+      continue;
+    }
     QFile file(path);
     if (file.open(QIODevice::ReadOnly)) {
-      QByteArray data = file.read(200 * 1024 + 1);
-      const bool truncated = data.size() > 200 * 1024;
-      if (truncated) data.resize(200 * 1024);
+      QByteArray data = file.read(kTextInlineLimit + 1);
+      const bool truncated = data.size() > kTextInlineLimit;
+      if (truncated) data.resize(kTextInlineLimit);
       if (!data.contains('\0')) {
         content += QStringLiteral("\n\n[Attached file: %1]\n```\n%2\n```").arg(name, QString::fromUtf8(data));
         if (truncated) content += QStringLiteral("\n[truncated at 200 KiB — read the rest of %1 with your file tools]").arg(path);
@@ -2520,12 +2642,32 @@ void Composer::refreshAttachments()
     if (QWidget *widget = item->widget()) widget->deleteLater();
     delete item;
   }
+  if (attachments_.isEmpty() || memory::pressure() == memory::Pressure::Critical) {
+    attachmentThumbs_.clear();
+    attachmentThumbBytes_ = 0;
+  } else {
+    QSet<QString> liveContexts;
+    for (const QJsonValue &value : attachments_) {
+      const QString contextId = value.toObject().value(QStringLiteral("contextId")).toString();
+      if (!contextId.isEmpty()) liveContexts.insert(contextId);
+    }
+    for (auto it = attachmentThumbs_.begin(); it != attachmentThumbs_.end();) {
+      const QString contextId = it.key().section(QLatin1Char('|'), 0, 0);
+      if (!liveContexts.contains(contextId)) {
+        attachmentThumbBytes_ -= qint64(it.value().width()) * qint64(it.value().height()) * 4;
+        it = attachmentThumbs_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (attachmentThumbBytes_ < 0) attachmentThumbBytes_ = 0;
+  }
   int row = 0;
   int col = 0;
   for (const QJsonValue &value : attachments_) {
     const QJsonObject record = value.toObject();
     const QString key = record.value(QStringLiteral("key")).toString();
-    QWidget *widget = makeAttachmentWidget(record, attachmentHost_);
+    QWidget *widget = makeAttachmentWidget(record);
     const QString contextId = record.value(QStringLiteral("contextId")).toString();
     const auto wireRemove = [this, key, contextId](auto *target) {
       target->onRemove = [this, key, contextId] {
@@ -2554,32 +2696,45 @@ void Composer::addAttachment(const QString &path)
 {
   const QFileInfo info(path);
   if (!info.exists() || info.isDir()) return;
+  // Path-only records carry just metadata, so 1TB PDFs/videos/images never
+  // get read into memory when attached. Only small images are considered for
+  // inline base64; larger ones are content-addressed into the attachment
+  // store (or left path-only above the adaptive embed cap).
   QJsonObject record{{QStringLiteral("key"), path},
                      {QStringLiteral("name"), info.fileName()},
-                     {QStringLiteral("path"), path}};
-  static const QStringList imageSuffixes{QStringLiteral("png"), QStringLiteral("jpg"),
-                                         QStringLiteral("jpeg"), QStringLiteral("webp"),
-                                         QStringLiteral("gif"), QStringLiteral("bmp")};
+                     {QStringLiteral("path"), path},
+                     {QStringLiteral("size"), double(qMax<qint64>(0, info.size()))}};
   const QString suffix = info.suffix().toLower();
-  if (imageSuffixes.contains(suffix)) {
-    QFile file(path);
-    if (file.open(QIODevice::ReadOnly)) {
-      // Read cap+1: an oversized image must not become a silently
-      // truncated (corrupt) dataUrl. Over-cap files stay path-only
-      // attachments the agent can read with its tools.
-      const QByteArray data = file.read(5 * 1024 * 1024 + 1);
-      if (data.size() > 5 * 1024 * 1024) {
-        addRecord(record);
-        return;
+  if (imageSuffix(suffix)) {
+    const QString mime = imageMimeForSuffix(suffix);
+    record[QStringLiteral("mime")] = mime;
+    const qint64 embedLimit = memory::maxEmbeddedImageBytes();
+    if (info.size() > 0 && info.size() <= embedLimit) {
+      QFile file(path);
+      if (file.open(QIODevice::ReadOnly)) {
+        const QByteArray data = file.read(embedLimit + 1);
+        if (data.size() <= embedLimit) {
+          constexpr qint64 kInlineLimit = 512 * 1024;
+          const bool keepInline = data.size() <= kInlineLimit
+              && memory::pressure() == memory::Pressure::Normal;
+          if (!keepInline) {
+            const QString stored = attachments::storeBytes(data, info.fileName(), mime);
+            if (!stored.isEmpty()) {
+              record[QStringLiteral("path")] = stored;
+              record[QStringLiteral("mime")] = mime;
+              record[QStringLiteral("size")] = double(data.size());
+            } else {
+              record[QStringLiteral("dataUrl")] =
+                  QStringLiteral("data:") + mime + QStringLiteral(";base64,")
+                  + QString::fromLatin1(data.toBase64());
+            }
+          } else {
+            record[QStringLiteral("dataUrl")] =
+                QStringLiteral("data:") + mime + QStringLiteral(";base64,")
+                + QString::fromLatin1(data.toBase64());
+          }
+        }
       }
-      const QString mime = suffix == QStringLiteral("png") ? QStringLiteral("image/png")
-          : suffix == QStringLiteral("gif") ? QStringLiteral("image/gif")
-          : suffix == QStringLiteral("webp") ? QStringLiteral("image/webp")
-          : suffix == QStringLiteral("bmp") ? QStringLiteral("image/bmp")
-                                            : QStringLiteral("image/jpeg");
-      record[QStringLiteral("mime")] = mime;
-      record[QStringLiteral("dataUrl")] = QStringLiteral("data:") + mime + QStringLiteral(";base64,")
-          + QString::fromLatin1(data.toBase64());
     }
   }
   addRecord(record);
@@ -2596,16 +2751,39 @@ bool Composer::addPasted(const QMimeData *data)
   }
   const QImage image = data->hasImage() ? qvariant_cast<QImage>(data->imageData()) : QImage();
   if (!image.isNull()) {
+    // Bound clipboard images before PNG encoding/base64: an extreme pasted
+    // screenshot is downscaled to the memory-aware dimension and, when still
+    // large, stored on disk instead of bloating conversation JSON.
+    QImage bounded = image;
+    const int maxDim = memory::maxPastedImageDimension();
+    if (qMax(image.width(), image.height()) > maxDim
+        || qint64(image.width()) * qint64(image.height()) > memory::maxDecodePixels()) {
+      bounded = image.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
     QByteArray png;
     QBuffer buffer(&png);
     buffer.open(QIODevice::WriteOnly);
-    image.save(&buffer, "PNG");
+    if (!bounded.save(&buffer, "PNG") || png.isEmpty()) return false;
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-    addRecord(QJsonObject{{QStringLiteral("key"), QStringLiteral("paste-") + stamp},
-                          {QStringLiteral("name"), QStringLiteral("pasted-image-%1.png").arg(stamp)},
-                          {QStringLiteral("mime"), QStringLiteral("image/png")},
-                          {QStringLiteral("dataUrl"),
-                           QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64())}});
+    const QString name = QStringLiteral("pasted-image-%1.png").arg(stamp);
+    QJsonObject record{{QStringLiteral("key"), QStringLiteral("paste-") + stamp},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("mime"), QStringLiteral("image/png")},
+                       {QStringLiteral("size"), double(png.size())}};
+    const qint64 inlineLimit = qMin<qint64>(512 * 1024, memory::maxEmbeddedImageBytes());
+    if (png.size() <= inlineLimit && memory::pressure() == memory::Pressure::Normal) {
+      record[QStringLiteral("dataUrl")] =
+          QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+    } else {
+      const QString stored = attachments::storeBytes(png, name, QStringLiteral("image/png"));
+      if (!stored.isEmpty()) {
+        record[QStringLiteral("path")] = stored;
+      } else if (png.size() <= memory::maxEmbeddedImageBytes()) {
+        record[QStringLiteral("dataUrl")] =
+            QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+      }
+    }
+    addRecord(record);
     return true;
   }
   const QString text = data->hasText() ? data->text() : QString();

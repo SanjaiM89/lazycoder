@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QPixmap>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -193,6 +194,7 @@ private:
   void addFiles(const QList<QUrl> &urls);
   // Returns the assigned display label (empty when rejected).
   QString addRecord(const QJsonObject &record, bool insertToken = true);
+  QWidget *makeAttachmentWidget(const QJsonObject &record);
   void updateAccessLabel();
   void updateInputPalette();
   void updateStatusRow();
@@ -285,6 +287,8 @@ private:
   bool permissionCommands_ = false;
   QStringList modelOptions_;
   QJsonArray attachments_;
+  QHash<QString, QPixmap> attachmentThumbs_;
+  qint64 attachmentThumbBytes_ = 0;
   std::function<QJsonObject(const QString &, const QString &)> attachmentResolver_;
   QWidget *slash_ = nullptr;
 };

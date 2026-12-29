@@ -146,6 +146,23 @@ public:
     QString roleSessionId(const QString& roleId) const;
     QString transcriptFor(const QString& roleId) const;
 
+    // Grok-bot-style team chat: @mentions, replies, bot creation, bot-to-bot
+    // messages and generative UI cards stored in the shared chat stream.
+    void setAutonomousRetry(bool enabled) { autonomousRetry_ = enabled; }
+    bool autonomousRetry() const { return autonomousRetry_; }
+    QVector<TeamChatEvent> chatEvents() const { return hasProject_ ? project_.chatEvents : QVector<TeamChatEvent>{}; }
+    QStringList mentionedRoleIds(const QString& text) const;
+    QString createBot(const QString& name, RoleKind kind, const QString& prompt,
+                      const QString& modelId = QString(), const QString& createdBy = QStringLiteral("user"),
+                      const QString& parentId = QString());
+    bool sendBotMessage(const QString& fromRoleId, const QString& toRoleId, const QString& text,
+                        const QString& replyToId = QString());
+    QString submitTeamMessage(const QString& text, const QString& replyToRoleId = QString(),
+                              const QString& replyToMessageId = QString(),
+                              const QString& channel = QStringLiteral("general"));
+    QString renderUi(const QJsonObject& ui, const QString& roleId = QString());
+    QString roleNameFor(const QString& roleId) const;
+
     // Live-view accessors for the role chat page (ThreadView wiring).
     lazycoder::AgentLoop* loopFor(const QString& roleId);
     const lazycoder::Session* roleSession(const QString& roleId) const;
@@ -180,6 +197,10 @@ private:
         QString currentRequestId;
         int changesBeforeTurn = 0;
         qint64 lastActivityAt = 0;
+        int lastContextEventCount = 0;
+        int lastNoteCount = 0;
+        QString pendingReplyToId;
+        bool pendingDirectReply = false;
     };
     lazycoder::AgentLoop* ensureLoop(const QString& roleId);
     RoleAgent* agent(const QString& roleId);
@@ -217,6 +238,23 @@ private:
     void deliverNote(const QString& targetRoleId, const QString& text, const QString& fromRoleName);
     void finishPhase(const QString& roleId, const QString& requestId, bool ok, bool aborted,
                      const QString& error);
+    QString appendChatEvent(const QString& kind, const QString& senderRoleId,
+                            const QString& senderName, const QString& targetRoleId,
+                            const QString& text, const QString& channel = QStringLiteral("general"),
+                            const QJsonObject& data = QJsonObject(),
+                            const QString& replyToId = QString());
+    void postSystemChat(const QString& text, const QString& roleId = QString());
+    QString buildSharedContext(RoleAgent& a);
+    QString stripMentionTokens(const QString& text, const QStringList& names) const;
+    QStringList mentionTokens(const QString& text) const;
+    bool executeTeamDirective(const QString& roleId, const QString& name, const QJsonObject& args,
+                              QString* message);
+    void processInlineDirectives(const QString& roleId, const QString& reply);
+    void scheduleAutonomousRetry(const QString& roleId, Phase phase, const QString& ticketId,
+                                 const QString& reason);
+    void resumeNextRunningProject();
+    void syncRolesAfterPmCreate(const QVector<Role>& before, const QVector<Role>& after,
+                                const QString& creatorId);
     // MCP bridge tools for Team Mode (plan_tickets/submit_result/submit_review).
     bool handleBridgeTool(const QString& roleId, const QString& sessionId, const QString& name,
                           const QJsonObject& args,
@@ -256,6 +294,7 @@ private:
     // Cleared at each startTurn and preferred over fenced-JSON parsing when
     // the role's turn finishes.
     QHash<QString, QJsonObject> bridgeToolResults_;
+    QHash<QString, QSet<QString>> bridgeDirectiveSignatures_;
     QSet<QString> watchdogNotified_;
     QSet<QString> sharedContextReported_;
     QStringList lastCheckOutputs_;
@@ -267,4 +306,9 @@ private:
     quint64 projectGeneration_ = 0;
     QString activeTicketId_;
     bool interruptRequested_ = false;
+    bool autonomousRetry_ = false;
+    QHash<QString, int> autonomousRetryCounts_;
+    QSet<QString> autonomousRetryPending_;
+    QHash<QString, QString> directRetryPrompts_;
+    QString lastPmReplanPrompt_;
 };

@@ -27,8 +27,12 @@ struct ModelPrice {
   double inputPerMillion = 0;
   double outputPerMillion = 0;
   double cachePerMillion = 0;
+  double cacheWritePerMillion = 0;
 };
 ModelPrice modelPriceFor(const QJsonObject &pricing, const QString &model);
+// Built-in USD list prices for common models (free models resolve to zero).
+// User-configured modelPricing entries always take precedence in modelPriceFor.
+ModelPrice builtinModelPrice(const QString &model);
 
 // Cost of one usage object: provider-reported costUsd when present (even
 // zero), otherwise the user's configured prices. Input and output costs are
