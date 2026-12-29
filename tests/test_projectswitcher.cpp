@@ -2,11 +2,11 @@
 
 #include <QtTest>
 
+#include <QAbstractButton>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPushButton>
 #include <QTemporaryDir>
 
 using namespace lazycoder;
@@ -93,11 +93,45 @@ private slots:
   void addWorkspaceAcceptsTheDialog()
   {
     ProjectSwitcher switcher({QStringLiteral("/tmp/one")}, QString());
-    auto *add = switcher.findChild<QPushButton *>(QStringLiteral("addWorkspace"));
+    auto *add = switcher.findChild<QAbstractButton *>(QStringLiteral("addWorkspace"));
     QVERIFY(add);
     add->click();
     QVERIFY(switcher.wantsAddWorkspace());
     QCOMPARE(switcher.result(), int(QDialog::Accepted));
+  }
+
+  void arrowKeysMoveSelectionFromSearch()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    for (const char *name : {"alpha", "beta", "gamma"})
+      QVERIFY(QDir(dir.path()).mkpath(QString::fromLatin1(name)));
+    const QString alpha = dir.path() + QStringLiteral("/alpha");
+    const QString beta = dir.path() + QStringLiteral("/beta");
+    const QString gamma = dir.path() + QStringLiteral("/gamma");
+    ProjectSwitcher switcher({alpha, beta, gamma}, alpha);
+    switcher.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&switcher));
+    auto *list = switcher.findChild<QListWidget *>();
+    auto *search = switcher.findChild<QLineEdit *>();
+    QVERIFY(list);
+    QVERIFY(search);
+    QCOMPARE(switcher.chosen(), alpha);
+
+    QTest::keyClick(search, Qt::Key_Down);
+    QCOMPARE(switcher.chosen(), beta);
+    QTest::keyClick(search, Qt::Key_Down);
+    QCOMPARE(switcher.chosen(), gamma);
+    QTest::keyClick(search, Qt::Key_Down);
+    QCOMPARE(switcher.chosen(), gamma);
+    QTest::keyClick(search, Qt::Key_Up);
+    QCOMPARE(switcher.chosen(), beta);
+
+    // Filtered-out rows are skipped.
+    search->setText(QStringLiteral("alpha"));
+    QCOMPARE(switcher.chosen(), alpha);
+    QTest::keyClick(search, Qt::Key_Down);
+    QCOMPARE(switcher.chosen(), alpha);
   }
 };
 

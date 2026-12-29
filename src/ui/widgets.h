@@ -276,6 +276,29 @@ private:
   QVariantAnimation *liftAnim_ = nullptr;
 };
 
+// Compact 34x20 pill switch (settings-style): violet track when on, animated
+// knob, keyboard focus ring. Used by popovers and glass prompts instead of
+// the native QCheckBox.
+class ToggleSwitch : public QAbstractButton {
+  Q_OBJECT
+public:
+  explicit ToggleSwitch(QWidget *parent = nullptr);
+  QSize sizeHint() const override { return QSize(34, 20); }
+  QSize minimumSizeHint() const override { return sizeHint(); }
+  void setCheckedInstant(bool checked);
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+  void focusInEvent(QFocusEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
+
+private:
+  QVariantAnimation *anim_ = nullptr;
+  qreal knob_ = 0.0;
+  bool keyboardFocus_ = false;
+};
+
 class ToastHost : public QWidget {
   Q_OBJECT
 signals:

@@ -363,6 +363,7 @@ ActivitySidebar::ActivitySidebar(QWidget *parent) : QWidget(parent)
 {
   setObjectName(QStringLiteral("activitySidebar"));
   setFixedWidth(targetWidth_);
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
   setAttribute(Qt::WA_StyledBackground, false);
   repaintOnThemeChange(this);
 
@@ -571,7 +572,7 @@ void ActivitySidebar::attachOrbHost(QWidget *host)
 void ActivitySidebar::repositionOverlays()
 {
   if (orb_) orb_->repositionInParent();
-  if (parentWidget()) {
+  if (parentWidget() && !parentWidget()->layout()) {
     const QSize ps = parentWidget()->size();
     const int top = qMax(4, topInset_);
     const int h = qMax(120, ps.height() - top - 8);

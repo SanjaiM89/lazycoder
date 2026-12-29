@@ -87,6 +87,8 @@
 #include <QStyledItemDelegate>
 #include <QFontMetrics>
 #include <QImage>
+#include <QImageReader>
+#include <QPixmap>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QShowEvent>
@@ -755,6 +757,49 @@ private:
   QHash<QString, RowState> states_;
 };
 
+// Brand logo for a registry entry (bundled under :/resources/mcp-logos by the
+// catalog's short icon code). Loaded once at up to 128 px so the 28 px tile
+// stays crisp on HiDPI screens; unknown codes fall back to the initials tile.
+QPixmap mcpLogoPixmap(const QString &iconCode)
+{
+  static QHash<QString, QPixmap> cache;
+  const auto cached = cache.constFind(iconCode);
+  if (cached != cache.constEnd()) return cached.value();
+  QPixmap pixmap;
+  for (const QChar ch : iconCode) {
+    if (!ch.isLetterOrNumber()) {
+      cache.insert(iconCode, pixmap);
+      return pixmap;
+    }
+  }
+  if (iconCode.isEmpty()) return pixmap;
+  for (const char *suffix : {".svg", ".png"}) {
+    const QString path = QStringLiteral(":/resources/mcp-logos/%1%2")
+                             .arg(iconCode, QLatin1String(suffix));
+    if (!QFile::exists(path)) continue;
+    QImageReader reader(path);
+    if (QLatin1String(suffix) == QLatin1String(".svg")) {
+      const QSize intrinsic = reader.size();
+      if (intrinsic.isValid() && !intrinsic.isEmpty()) {
+        const QSize target = intrinsic.scaled(128, 128, Qt::KeepAspectRatio);
+        reader.setScaledSize(target);
+      }
+    }
+    QImage image = reader.read();
+    if (image.isNull()) {
+      image = QImage(path);
+      if (!image.isNull() && (image.width() > 128 || image.height() > 128))
+        image = image.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    if (!image.isNull()) {
+      pixmap = QPixmap::fromImage(image);
+      break;
+    }
+  }
+  cache.insert(iconCode, pixmap);
+  return pixmap;
+}
+
 class McpDiscoverDelegate : public QStyledItemDelegate {
 public:
   explicit McpDiscoverDelegate(McpDiscoverModel *model, QObject *parent = nullptr)
@@ -782,13 +827,27 @@ public:
     painter->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
 
     const QRect iconRect(card.left() + 12, card.center().y() - 21, 42, 42);
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(t.violetSoft);
-    painter->drawRoundedRect(QRectF(iconRect), 9, 9);
-    painter->setPen(t.violet);
-    painter->setFont(uiFont(10, QFont::DemiBold));
-    const QString glyph = entry.icon.isEmpty() ? entry.name.left(2).toUpper() : entry.icon.left(3);
-    painter->drawText(iconRect, Qt::AlignCenter, glyph);
+    const QPixmap logo = mcpLogoPixmap(entry.icon);
+    if (!logo.isNull()) {
+      painter->setPen(QPen(t.dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 22), 1));
+      painter->setBrush(QColor(255, 255, 255, 246));
+      painter->drawRoundedRect(QRectF(iconRect).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+      const QRectF logoBounds = QRectF(iconRect).adjusted(7, 7, -7, -7);
+      const QSize fitted = logo.size().scaled(logoBounds.size().toSize(), Qt::KeepAspectRatio);
+      const QRectF target(logoBounds.center().x() - fitted.width() / 2.0,
+                          logoBounds.center().y() - fitted.height() / 2.0,
+                          fitted.width(), fitted.height());
+      painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+      painter->drawPixmap(target, logo, QRectF(logo.rect()));
+    } else {
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(t.violetSoft);
+      painter->drawRoundedRect(QRectF(iconRect), 9, 9);
+      painter->setPen(t.violet);
+      painter->setFont(uiFont(10, QFont::DemiBold));
+      const QString glyph = entry.icon.isEmpty() ? entry.name.left(2).toUpper() : entry.icon.left(3);
+      painter->drawText(iconRect, Qt::AlignCenter, glyph);
+    }
 
     const QRect action = mcpDiscoverActionRect(option.rect);
     const int textX = iconRect.right() + 12;

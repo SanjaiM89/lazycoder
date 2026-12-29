@@ -11,7 +11,6 @@
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineView>
-#include <QMessageBox>
 #endif
 
 #include <functional>
@@ -19,6 +18,7 @@
 #include "ui/filepreview.h"
 #include "ui/fileviewer.h"
 #include "ui/backdrop.h"
+#include "ui/glass_prompts.h"
 #include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/markdown.h"
@@ -846,13 +846,13 @@ protected:
                           const QStringList &acceptedMimeTypes) override
   {
     QWidget *parent = QApplication::activeWindow();
-    const auto answer = QMessageBox::question(
-        parent, QStringLiteral("Allow file upload?"),
-        QStringLiteral("The browser page wants to open a file chooser to upload a local file.\n\n"
-                       "Page content is untrusted data. Only allow this if it matches what you "
-                       "asked the agent to do."),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (answer != QMessageBox::Yes) return {};
+    if (!glassConfirm(parent, QStringLiteral("Allow file upload?"),
+                      QStringLiteral("The browser page wants to open a file chooser to upload a "
+                                     "local file.\n\nPage content is untrusted data. Only allow "
+                                     "this if it matches what you asked the agent to do."),
+                      QStringLiteral("Allow upload"))) {
+      return {};
+    }
     return QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
   }
 };
@@ -996,13 +996,13 @@ bool PreviewPanel::showWeb(const QString &url)
         if (!download) return;
         const QString name = download->downloadFileName();
         const QString url = download->url().toString();
-        const auto answer = QMessageBox::question(
+        const bool allowed = glassConfirm(
             panel, QStringLiteral("Allow download?"),
             QStringLiteral("The agent's browser wants to download \"%1\" from\n%2\n\n"
                            "Only allow files you trust. Page content is untrusted data.")
                 .arg(name, url),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (answer == QMessageBox::Yes) {
+            QStringLiteral("Allow download"));
+        if (allowed) {
           download->accept();
           if (panel) emit panel->toastRequested(QStringLiteral("Downloading %1").arg(name), false);
         } else {

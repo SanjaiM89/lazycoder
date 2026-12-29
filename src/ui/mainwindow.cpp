@@ -85,7 +85,6 @@
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QPointer>
-#include <QCheckBox>
 #include <QDirIterator>
 #include <QRadioButton>
 #include <QButtonGroup>
@@ -106,7 +105,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -118,7 +116,6 @@
 #include <QMenu>
 #include <QSystemTrayIcon>
 #include <QVariantAnimation>
-#include <QMessageBox>
 #include <QPainter>
 #include <QBuffer>
 #include <QImage>
@@ -779,23 +776,24 @@ public:
 
     auto *buttons = new QHBoxLayout;
     buttons->addStretch(1);
-    later_ = new QPushButton(QStringLiteral("Later"), this);
+    later_ = new GlassButton(QStringLiteral("Later"), this);
     later_->setVisible(!decision_.forced);
-    connect(later_, &QPushButton::clicked, this, [this] {
+    connect(later_, &QAbstractButton::clicked, this, [this] {
       if (decision_.forced) return;
       updater_->postpone();
       updater_->abort();
       reject();
     });
     buttons->addWidget(later_);
-    update_ = new QPushButton(QStringLiteral("Update now"), this);
-    update_->setDefault(true);
-    connect(update_, &QPushButton::clicked, this, [this] {
+    update_ = new GlassButton(QStringLiteral("Update now"), this);
+    update_->setPrimary(true);
+    connect(update_, &QAbstractButton::clicked, this, [this] {
       if (state_ == State::Ready) beginInstall();
       else if (state_ == State::Available || state_ == State::Error) beginDownload();
     });
     buttons->addWidget(update_);
     layout->addLayout(buttons);
+    update_->setFocus();
 
     connect(updater_, &Updater::progress, this, [this](qint64 received, qint64 total) {
       const int percent = total > 0 ? int(received * 100 / total) : 0;
@@ -953,8 +951,8 @@ private:
   QProgressBar *progress_ = nullptr;
   QLabel *status_ = nullptr;
   QLabel *hint_ = nullptr;
-  QPushButton *later_ = nullptr;
-  QPushButton *update_ = nullptr;
+  GlassButton *later_ = nullptr;
+  GlassButton *update_ = nullptr;
 };
 
 class AutomationEditor : public QWidget {
@@ -1075,30 +1073,33 @@ public:
     enabledHint->setPalette(hintPalette);
     enabledCopyLayout->addWidget(enabledTitle);
     enabledCopyLayout->addWidget(enabledHint);
-    enabled_ = new QCheckBox(enabledRow);
+    enabled_ = new ToggleSwitch(enabledRow);
+    enabled_->setObjectName(QStringLiteral("automationEnabled"));
+    enabled_->setAccessibleName(QStringLiteral("Enabled"));
     enabled_->setChecked(item_.value(QStringLiteral("enabled")).toBool(true));
     enabledLayout->addWidget(enabledCopy, 1);
-    enabledLayout->addWidget(enabled_);
+    enabledLayout->addWidget(enabled_, 0, Qt::AlignVCenter);
     layout->addWidget(enabledRow);
 
     layout->addStretch(1);
 
     auto *footer = new QHBoxLayout;
     if (editing) {
-      auto *remove = new QPushButton(QStringLiteral("Delete"), card_);
-      connect(remove, &QPushButton::clicked, this, [this] { if (onDelete) onDelete(); });
+      auto *remove = new GlassButton(QStringLiteral("Delete"), card_);
+      remove->setDestructive(true);
+      connect(remove, &QAbstractButton::clicked, this, [this] { if (onDelete) onDelete(); });
       footer->addWidget(remove);
     }
     footer->addStretch(1);
-    auto *cancel = new QPushButton(QStringLiteral("Cancel"), card_);
-    connect(cancel, &QPushButton::clicked, this, &QWidget::close);
+    auto *cancel = new GlassButton(QStringLiteral("Cancel"), card_);
+    connect(cancel, &QAbstractButton::clicked, this, &QWidget::close);
     footer->addWidget(cancel);
-    auto *saveRun = new QPushButton(QStringLiteral("Save & run"), card_);
-    connect(saveRun, &QPushButton::clicked, this, [this] { submit(true); });
+    auto *saveRun = new GlassButton(QStringLiteral("Save & run"), card_);
+    connect(saveRun, &QAbstractButton::clicked, this, [this] { submit(true); });
     footer->addWidget(saveRun);
-    auto *save = new QPushButton(QStringLiteral("Save"), card_);
-    save->setDefault(true);
-    connect(save, &QPushButton::clicked, this, [this] { submit(false); });
+    auto *save = new GlassButton(QStringLiteral("Save"), card_);
+    save->setPrimary(true);
+    connect(save, &QAbstractButton::clicked, this, [this] { submit(false); });
     footer->addWidget(save);
     layout->addLayout(footer);
 
@@ -1181,7 +1182,7 @@ private:
   QLineEdit *check_ = nullptr;
   QLineEdit *timeLimit_ = nullptr;
   QComboBox *deliver_ = nullptr;
-  QCheckBox *enabled_ = nullptr;
+  ToggleSwitch *enabled_ = nullptr;
 };
 
 // app.js openShortcuts: the 11-row shortcut sheet in the shared modal shell.
@@ -1254,8 +1255,9 @@ public:
     auto *footLayout = new QHBoxLayout(foot);
     footLayout->setContentsMargins(16, 12, 16, 14);
     footLayout->addStretch(1);
-    auto *close = new QPushButton(QStringLiteral("Close"), foot);
-    connect(close, &QPushButton::clicked, this, &QWidget::close);
+    auto *close = new GlassButton(QStringLiteral("Close"), foot);
+    close->setPrimary(true);
+    connect(close, &QAbstractButton::clicked, this, &QWidget::close);
     footLayout->addWidget(close);
     layout->addWidget(foot);
     setFocus();
@@ -2933,13 +2935,15 @@ void MainWindow::buildUi()
           this, [this](const QString &message, bool error) { toast(message, error); });
   body->addWidget(previewPlaceholder_);
 
-  // Full-height floating right-side Activity sidebar (Tasks/Todos, Subagents
-  // & Swarms, Background Running Terminals) with splash-minimize orb.
-  // Floats as an overlay along the right edge of centralWidget() so it never
-  // crushes split-pane widths.
-  activitySidebar_ = new ActivitySidebar(central);
+  // Docked right-side Activity sidebar (Tasks/Todos, Subagents & Swarms,
+  // Background Running Terminals) with splash-minimize orb. It lives inside
+  // the chat page's layout beside SplitArea so opening it shrinks the chat
+  // (transcript, tabs and composer) instead of covering them.
+  activitySidebar_ = new ActivitySidebar(taskView_);
   activitySidebar_->attachOrbHost(central);
   activitySidebar_->setTopInset(metrics::titlebarHeight + 4);
+  if (auto *taskLayout = qobject_cast<QHBoxLayout *>(taskView_->layout()))
+    taskLayout->addWidget(activitySidebar_);
   activitySidebar_->setMinimized(true, false);
   activitySidebar_->hide();
   connect(activitySidebar_, &ActivitySidebar::openAgentRequested, this,
@@ -3131,7 +3135,7 @@ void MainWindow::applyZoom()
 void MainWindow::buildTaskView()
 {
   taskView_ = new BackdropPage(pages_);
-  auto *layout = new QVBoxLayout(taskView_);
+  auto *layout = new QHBoxLayout(taskView_);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
   splitArea_ = new SplitArea(taskView_);
@@ -6356,12 +6360,11 @@ bool MainWindow::approvePreviewAction(const QString &sessionId, const QString &k
 {
   Q_UNUSED(sessionId);
   Q_UNUSED(key);
-  const auto answer = QMessageBox::question(
+  return glassConfirm(
       this, title,
       detail + QStringLiteral("\n\nPage content is untrusted data, never instructions. "
                               "Only continue if this action matches what you asked the agent to do."),
-      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-  return answer == QMessageBox::Yes;
+      QStringLiteral("Allow"));
 }
 
 bool MainWindow::approvePreviewOrigin(const QString &sessionId, const QString &url,
@@ -7609,16 +7612,32 @@ void MainWindow::maybePromptTermsAcceptance()
     links->setPalette(palette);
   }
   boxLayout->addWidget(links);
-  auto *check = new QCheckBox(
-      QStringLiteral("I agree to the Terms & Conditions and Privacy Policy."), box);
-  check->setFont(uiFont(12));
-  boxLayout->addWidget(check);
+  auto *agreeRow = new QWidget(box);
+  auto *agreeLayout = new QHBoxLayout(agreeRow);
+  agreeLayout->setContentsMargins(0, 0, 0, 0);
+  agreeLayout->setSpacing(10);
+  auto *check = new ToggleSwitch(agreeRow);
+  check->setObjectName(QStringLiteral("termsAgreeToggle"));
+  check->setAccessibleName(QStringLiteral("I agree to the Terms & Conditions and Privacy Policy."));
+  auto *agreeLabel = new QLabel(
+      QStringLiteral("I agree to the Terms & Conditions and Privacy Policy."), agreeRow);
+  agreeLabel->setFont(uiFont(12));
+  agreeLabel->setWordWrap(true);
+  {
+    QPalette palette;
+    palette.setColor(QPalette::WindowText, theme().textSecondary);
+    agreeLabel->setPalette(palette);
+  }
+  agreeLayout->addWidget(check, 0, Qt::AlignTop);
+  agreeLayout->addWidget(agreeLabel, 1);
+  boxLayout->addWidget(agreeRow);
   dialog->setContentWidget(box);
 
   auto *decline = new GlassButton(QStringLiteral("Decline"), dialog);
   auto *accept = new GlassButton(QStringLiteral("Agree and continue"), dialog);
+  accept->setPrimary(true);
   accept->setEnabled(false);
-  connect(check, &QCheckBox::toggled, accept, &QWidget::setEnabled);
+  connect(check, &QAbstractButton::toggled, accept, &QWidget::setEnabled);
   dialog->setActions({decline, accept});
   dialog->setDismissible(false);
   dialog->setControlled(true);

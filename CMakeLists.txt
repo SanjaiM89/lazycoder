@@ -150,6 +150,8 @@ else()
   target_compile_options(lazycoder_service PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+file(GLOB LAZYCODER_MCP_LOGO_FILES CONFIGURE_DEPENDS
+  RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/mcp-logos/*)
 qt_add_resources(lazycoder_core "assets"
   PREFIX "/"
   FILES
@@ -174,6 +176,7 @@ qt_add_resources(lazycoder_core "assets"
     resources/prompts/P7.md
     resources/registry/manifest.json
     resources/registry/v1/catalog.json
+    ${LAZYCODER_MCP_LOGO_FILES}
 )
 file(GLOB_RECURSE LAZYCODER_SKILL_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false
   RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/skills/*)

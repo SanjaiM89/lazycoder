@@ -23,9 +23,13 @@ inline constexpr int SidebarMoveMs = 180;
 qreal outCubic(qreal t);
 
 // Height reveal/collapse for a thought/tool body. Opening grows max height
-// over 200 ms OutCubic; closing shrinks and hides over 160 ms.
+// over 200 ms OutCubic; closing shrinks and hides over 160 ms. While a body
+// animation runs the widget carries the "motionBodyAnimating" property so
+// callers can avoid overriding its visibility mid-flight.
 void animateBodyOpen(QWidget *body, int durationMs = BodyOpenMs);
 void animateBodyClose(QWidget *body, int durationMs = BodyCloseMs);
+bool bodyAnimating(const QWidget *body);
+void stopBodyAnimation(QWidget *body);
 
 // Fade + 4 px rise for a newly inserted row (180 ms). Skips hidden widgets.
 void animateRowIn(QWidget *row, int durationMs = RowInMs, int risePx = RowRisePx);

@@ -76,6 +76,22 @@ QString collapsedWhitespace(const QString &value)
   return QString(value).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).trimmed();
 }
 
+bool sameToolCall(const ToolCall &a, const ToolCall &b)
+{
+  return a.id == b.id && a.name == b.name && a.status == b.status
+      && a.startedAt == b.startedAt && a.finishedAt == b.finishedAt
+      && a.input == b.input && a.extra == b.extra && a.output == b.output;
+}
+
+bool sameToolCalls(const QVector<ToolCall> &a, const QVector<ToolCall> &b)
+{
+  if (a.size() != b.size()) return false;
+  for (int i = 0; i < a.size(); ++i) {
+    if (!sameToolCall(a.at(i), b.at(i))) return false;
+  }
+  return true;
+}
+
 QString firstPresent(const QJsonObject &input, const std::initializer_list<const char *> &keys)
 {
   for (const char *key : keys) {
@@ -1276,7 +1292,14 @@ public:
   void setContent(const QString &text, bool diffMode)
   {
     if (highlighter_) highlighter_->setDiffMode(diffMode);
-    if (toPlainText() != text) setPlainText(text);
+    if (toPlainText() == text) {
+      updateHeight();
+      return;
+    }
+    QScrollBar *bar = verticalScrollBar();
+    const bool follow = !bar || bar->maximum() == 0 || bar->value() >= bar->maximum() - 1;
+    const int oldScroll = bar ? bar->value() : 0;
+    setPlainText(text);
     QTextCursor cursor(document());
     cursor.select(QTextCursor::Document);
     QTextBlockFormat format;
@@ -1284,6 +1307,10 @@ public:
                          QTextBlockFormat::FixedHeight);
     cursor.mergeBlockFormat(format);
     updateHeight();
+    if (bar) {
+      if (follow) bar->setValue(bar->maximum());
+      else bar->setValue(qMin(oldScroll, bar->maximum()));
+    }
   }
 
 protected:
@@ -1315,6 +1342,11 @@ struct DiffDisplayLine {
   int oldNo = 0;
   int newNo = 0;
   QString text;
+  bool operator==(const DiffDisplayLine &other) const
+  {
+    return kind == other.kind && oldNo == other.oldNo && newNo == other.newNo
+        && text == other.text;
+  }
 };
 
 class DiffBodyView : public QWidget {
@@ -1336,12 +1368,20 @@ public:
 
   void setLines(const QVector<DiffDisplayLine> &lines, bool truncated)
   {
+    if (lines == lines_ && truncated == truncated_) return;
+    const int lineH = qMax(20, int(std::ceil(QFontMetricsF(codeFont(12)).lineSpacing())));
+    const int oldRows = totalRows();
+    const int visible = qMax(1, (height() - pad_ * 2) / lineH);
+    const bool follow = oldRows > 0
+        && (scroll_->maximum() <= 0 || scrollLine_ + visible >= oldRows);
+    const int oldScroll = scrollLine_;
     lines_ = lines;
     truncated_ = truncated;
     setProperty("diffRows", lines_.size());
-    scrollLine_ = 0;
-    scroll_->setValue(0);
     updateMetrics();
+    if (follow) scrollLine_ = scroll_->maximum();
+    else scrollLine_ = qBound(0, oldScroll, scroll_->maximum());
+    scroll_->setValue(scrollLine_);
     update();
   }
 
@@ -1449,8 +1489,26 @@ protected:
       QWidget::wheelEvent(event);
       return;
     }
-    const int delta = event->angleDelta().y() > 0 ? -3 : 3;
-    scroll_->setValue(scroll_->value() + delta);
+    int delta = 0;
+    if (event->pixelDelta().y() != 0) {
+      const int lineH = qMax(20, int(std::ceil(QFontMetricsF(codeFont(12)).lineSpacing())));
+      delta = -event->pixelDelta().y() / lineH;
+      if (delta == 0) delta = event->pixelDelta().y() > 0 ? -1 : 1;
+    } else {
+      const int steps = event->angleDelta().y() / 120;
+      if (steps == 0) {
+        QWidget::wheelEvent(event);
+        return;
+      }
+      delta = -steps * 3;
+    }
+    const int next = scroll_->value() + delta;
+    if (next < scroll_->minimum() || next > scroll_->maximum()) {
+      // Let the transcript take over once the diff reaches its edge.
+      QWidget::wheelEvent(event);
+      return;
+    }
+    scroll_->setValue(next);
     event->accept();
   }
 
@@ -1474,7 +1532,7 @@ private:
       const bool needed = maxScroll > 0;
       scroll_->setVisible(needed);
       if (needed)
-        scroll_->setGeometry(width() - 9, pad_, 7, qMax(10, height() - pad_ * 2));
+        scroll_->setGeometry(width() - 12, pad_, 10, qMax(10, height() - pad_ * 2));
       if (!needed) {
         scrollLine_ = 0;
         scroll_->setValue(0);
@@ -2139,6 +2197,12 @@ public:
                bool subtitleMono, bool compact, const QString &tag, bool tagDanger, bool failed,
                bool running, bool stopped, int repeats)
   {
+    if (tileIcon_ == tileIcon && title_ == title && subtitle_ == subtitle
+        && subtitleMono_ == subtitleMono && compact_ == compact && tag_ == tag
+        && tagDanger_ == tagDanger && failed_ == failed && running_ == running
+        && stopped_ == stopped && repeats_ == repeats) {
+      return;
+    }
     tileIcon_ = tileIcon;
     title_ = title;
     subtitle_ = subtitle;
@@ -2702,6 +2766,16 @@ public:
   void setCalls(const QVector<ToolCall> &calls, bool turnEnded, bool defaultOpen, bool compact)
   {
     if (calls.isEmpty()) return;
+    const bool sameCalls = initialized_ && sameToolCalls(calls_, calls);
+    if (sameCalls && turnEnded_ == turnEnded && compact_ == compact) {
+      bool effectiveDefaultOpen = defaultOpen;
+      if (bodyMode_ == BodyMode::Execute && decodedRows_.size() <= 1) effectiveDefaultOpen = false;
+      if (defaultOpen_ == effectiveDefaultOpen) return;
+      defaultOpen_ = effectiveDefaultOpen;
+      if (!userToggled_) setExpanded(defaultOpen_, true);
+      refreshHead();
+      return;
+    }
     BodyMode desired = BodyMode::Code;
     if (isShellToolName(calls.first().name)) {
       desired = BodyMode::Shell;
@@ -2738,7 +2812,8 @@ public:
         bodyLayout->addWidget(bodyWidget_);
       }
     }
-    setProperty("toolCallId", calls.first().id);
+    if (property("toolCallId").toString() != calls.first().id)
+      setProperty("toolCallId", calls.first().id);
     calls_ = calls;
     turnEnded_ = turnEnded;
     compact_ = compact;
@@ -2750,24 +2825,33 @@ public:
     if (!initialized_) {
       initialized_ = true;
       defaultOpen_ = defaultOpen;
+      refreshBody();
       setExpanded(defaultOpen, false);
-    } else if (!userToggled_ && defaultOpen_ != defaultOpen) {
+      refreshHead();
+      return;
+    }
+    refreshBody();
+    if (!userToggled_ && defaultOpen_ != defaultOpen) {
       defaultOpen_ = defaultOpen;
       setExpanded(defaultOpen, true);
     }
-    refreshBody();
     refreshHead();
   }
 
   void updateSingleCall(const ToolCall &call)
   {
     for (ToolCall &existing : calls_) {
-      if (existing.id == call.id) {
-        existing = call;
-        refreshBody();
-        refreshHead();
-        return;
-      }
+      if (existing.id != call.id) continue;
+      if (sameToolCall(existing, call)) return;
+      const bool outputOnly = existing.name == call.name && existing.status == call.status
+          && existing.input == call.input && existing.extra == call.extra
+          && existing.startedAt == call.startedAt && existing.finishedAt == call.finishedAt;
+      existing = call;
+      const bool diffFromPayload = bodyMode_ == BodyMode::Diff
+          && !calls_.first().extra.value(QStringLiteral("diff")).toObject().isEmpty();
+      if (!(outputOnly && diffFromPayload)) refreshBody();
+      refreshHead();
+      return;
     }
   }
 
@@ -2797,18 +2881,22 @@ private:
     if (head_) head_->setOpen(expanded_);
     if (bodyHost_) {
       const bool open = expanded_ && hasBody_;
-      const bool visible = isVisible() && uiAnimationsEnabled() && animated;
+      const bool animate = isVisible() && uiAnimationsEnabled() && animated;
       if (open) {
-        if (visible) {
+        if (wasExpanded && bodyHost_->isVisible() && !motion::bodyAnimating(bodyHost_)) {
+          bodyHost_->setMaximumHeight(QWIDGETSIZE_MAX);
+        } else if (animate) {
           motion::animateBodyOpen(bodyHost_);
-        } else if (!wasExpanded || !bodyHost_->isVisible()) {
+        } else {
+          motion::stopBodyAnimation(bodyHost_);
           bodyHost_->setMaximumHeight(QWIDGETSIZE_MAX);
           bodyHost_->show();
         }
       } else {
-        if (visible && bodyHost_->isVisible()) {
+        if (animate && bodyHost_->isVisible()) {
           motion::animateBodyClose(bodyHost_);
         } else {
+          motion::stopBodyAnimation(bodyHost_);
           bodyHost_->hide();
           bodyHost_->setMaximumHeight(QWIDGETSIZE_MAX);
         }
@@ -2891,15 +2979,18 @@ private:
       tagDanger = true;
     }
     running_ = running;
-    setProperty("toolTitle", title);
-    setProperty("toolSubtitle", subtitle);
-    setProperty("toolTile", tile);
-    setProperty("toolRepeats", repeats);
-    setProperty("toolLockedOpen", lockedOpen());
-    setProperty("toolTag", tag);
-    setProperty("toolFailed", failed);
-    setProperty("toolRunning", running);
-    setProperty("toolStopped", stopped);
+    const auto setProp = [this](const char *name, const QVariant &value) {
+      if (property(name) != value) setProperty(name, value);
+    };
+    setProp("toolTitle", title);
+    setProp("toolSubtitle", subtitle);
+    setProp("toolTile", tile);
+    setProp("toolRepeats", repeats);
+    setProp("toolLockedOpen", lockedOpen());
+    setProp("toolTag", tag);
+    setProp("toolFailed", failed);
+    setProp("toolRunning", running);
+    setProp("toolStopped", stopped);
     head_->setData(tile, title, subtitle, subtitleMono, isShell_ || execute, tag, tagDanger, failed,
                    running, stopped, repeats);
     refreshThumb(first);
@@ -2943,6 +3034,12 @@ private:
     const bool running = call.status == QStringLiteral("running") && !turnEnded_;
     const bool failed = !running && toolCallFailed(call);
     QString path = toolTargetPath(call);
+    const QString key = call.name + QLatin1Char('|') + path + QLatin1Char('|') + call.status
+        + QLatin1Char('|') + (running ? QStringLiteral("1") : QStringLiteral("0"))
+        + (failed ? QStringLiteral("1") : QStringLiteral("0"))
+        + (turnEnded_ ? QStringLiteral("1") : QStringLiteral("0"));
+    if (key == fileCardKey_) return;
+    fileCardKey_ = key;
     if (running || failed || path.isEmpty() || !isEditToolName(call.name)) {
       fileCard_->hide();
       fileCardPath_.clear();
@@ -3025,9 +3122,14 @@ private:
       if (auto *view = static_cast<CodeBodyView *>(bodyWidget_)) view->setContent(text, false);
     }
     hasBody_ = hasBody;
-    setProperty("hasDiffBody", bodyMode_ == BodyMode::Diff && hasBody_);
-    if (!hasBody_ && expanded_) setExpanded(false, false);
-    if (bodyHost_) bodyHost_->setVisible(expanded_ && hasBody_);
+    const bool hasDiff = bodyMode_ == BodyMode::Diff && hasBody_;
+    if (property("hasDiffBody").toBool() != hasDiff) setProperty("hasDiffBody", hasDiff);
+    if (!hasBody_ && expanded_) {
+      setExpanded(false, true);
+    } else if (hasBody_ && expanded_ && bodyHost_ && !bodyHost_->isVisible()
+               && !motion::bodyAnimating(bodyHost_)) {
+      setExpanded(true, true);
+    }
     if (head_) head_->setChevronVisible(hasBody_ && !lockedOpen());
   }
 
@@ -3053,6 +3155,7 @@ private:
   QPushButton *fileCardOpen_ = nullptr;
   QPushButton *fileCardFolder_ = nullptr;
   QString fileCardPath_;
+  QString fileCardKey_;
   QWidget *bodyHost_ = nullptr;
   QWidget *bodyWidget_ = nullptr;
   QVector<ToolCall> calls_;
@@ -3192,6 +3295,10 @@ public:
 
   void setContent(const QString &text, bool streaming, qint64 durationMs)
   {
+    if (text == text_ && streaming == streaming_
+        && (durationMs <= 0 || durationMs == passedDuration_)) {
+      return;
+    }
     if (text != text_) {
       text_ = text;
       view_->setMarkdown(text_);
@@ -3283,20 +3390,41 @@ public:
 
   void updateGroup(bool running, const QString &summary)
   {
-    title_ = running ? QStringLiteral("Exploring") : QStringLiteral("Explored");
-    summary_ = summary;
+    const QString nextTitle = running ? QStringLiteral("Exploring") : QStringLiteral("Explored");
+    bool changed = false;
+    if (title_ != nextTitle) {
+      title_ = nextTitle;
+      changed = true;
+    }
+    if (summary_ != summary) {
+      summary_ = summary;
+      changed = true;
+    }
     if (!userToggled_) {
       const bool nextOpen = running;
       if (open_ != nextOpen) {
         open_ = nextOpen;
         animateChevronTo(open_ ? 90.0 : 0.0);
+        changed = true;
       }
     }
-    setProperty("rowKind", QStringLiteral("group"));
-    setProperty("rowTitle", title_);
-    setProperty("groupSummary", summary_);
-    setProperty("groupOpen", open_);
-    update();
+    if (property("rowKind").toString() != QStringLiteral("group")) {
+      setProperty("rowKind", QStringLiteral("group"));
+      changed = true;
+    }
+    if (property("rowTitle").toString() != title_) {
+      setProperty("rowTitle", title_);
+      changed = true;
+    }
+    if (property("groupSummary").toString() != summary_) {
+      setProperty("groupSummary", summary_);
+      changed = true;
+    }
+    if (property("groupOpen").toBool() != open_) {
+      setProperty("groupOpen", open_);
+      changed = true;
+    }
+    if (changed) update();
   }
 
   void toggleFromUser()
@@ -3387,6 +3515,10 @@ public:
 
   void setRetry(int attempt, const QString &message, qint64 delayMs)
   {
+    if (attempt == attempt_ && message == message_ && delayMs == delayMs_) return;
+    attempt_ = attempt;
+    message_ = message;
+    delayMs_ = delayMs;
     const QString delay = delayMs > 0
         ? (delayMs >= 1000 ? QStringLiteral(" (%1s)").arg(delayMs / 1000.0, 0, 'f', 1)
                            : QStringLiteral(" (%1ms)").arg(delayMs))
@@ -3412,6 +3544,9 @@ protected:
 
 private:
   QLabel *label_ = nullptr;
+  int attempt_ = 0;
+  QString message_;
+  qint64 delayMs_ = -1;
 };
 
 // ---- end helpers
@@ -3703,20 +3838,44 @@ void ThinkingPanel::setRunning(bool running)
 
 void ThinkingPanel::setSteps(const QVector<ThinkingPart> &parts, const QVector<ToolCall> &tools)
 {
-  lastParts_ = parts;
-  lastTools_ = tools;
-  reconcile(parts, tools);
-  hasSteps_ = !parts.isEmpty();
-  updateBrowserBanner();
-  setVisible(!parts.isEmpty() || running_);
+  const auto sameParts = [](const QVector<ThinkingPart> &a, const QVector<ThinkingPart> &b) {
+    if (a.size() != b.size()) return false;
+    for (int i = 0; i < a.size(); ++i) {
+      const ThinkingPart &x = a.at(i);
+      const ThinkingPart &y = b.at(i);
+      if (x.kind != y.kind || x.text != y.text || x.toolId != y.toolId
+          || x.attempt != y.attempt || x.message != y.message
+          || x.delayMs != y.delayMs || x.durationMs != y.durationMs) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const bool same = sameParts(parts, lastParts_) && sameToolCalls(tools, lastTools_);
+  if (!same) {
+    lastParts_ = parts;
+    lastTools_ = tools;
+    reconcile(parts, tools);
+    hasSteps_ = !parts.isEmpty();
+    updateBrowserBanner();
+  }
+  const bool visible = !parts.isEmpty() || running_;
+  if (visible == isHidden()) setVisible(visible);
 }
 
 void ThinkingPanel::updateTool(const ToolCall &tool)
 {
+  bool structural = false;
   for (ToolCall &existing : lastTools_) {
-    if (existing.id == tool.id) { existing = tool; break; }
+    if (existing.id != tool.id) continue;
+    structural = existing.status != tool.status || existing.name != tool.name
+        || existing.input != tool.input || existing.extra != tool.extra
+        || existing.startedAt != tool.startedAt || existing.finishedAt != tool.finishedAt;
+    if (!sameToolCall(existing, tool)) existing = tool;
+    break;
   }
   if (auto *row = toolByCallId_.value(tool.id)) row->updateSingleCall(tool);
+  if (structural) reconcile(lastParts_, lastTools_);
   updateBrowserBanner();
 }
 
@@ -3895,12 +4054,14 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
   }
 
   // Delete stale rows.
-  const auto prune = [](auto &map, const QSet<QString> &wanted) {
+  bool layoutChanged = false;
+  const auto prune = [&layoutChanged](auto &map, const QSet<QString> &wanted) {
     for (auto it = map.begin(); it != map.end();) {
       if (!wanted.contains(it.key())) {
         it.value()->hide();
         it.value()->deleteLater();
         it = map.erase(it);
+        layoutChanged = true;
       } else {
         ++it;
       }
@@ -4023,6 +4184,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
       it.value()->hide();
       it.value()->deleteLater();
       it = groupNodes_.erase(it);
+      layoutChanged = true;
     } else {
       ++it;
     }
@@ -4035,13 +4197,12 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
   for (const Entry &entry : entries) {
     if (!entry.widget) continue;
     const bool wasVisible = entry.widget->isVisible();
-    if (entry.groupHead) {
-      entry.widget->setVisible(true);
-    } else if (!entry.groupKey.isEmpty()) {
-      const bool open = groupOpen.value(entry.groupKey, false);
-      entry.widget->setVisible(open);
-    } else {
-      entry.widget->setVisible(true);
+    const bool wantVisible = entry.groupHead
+        ? true
+        : (!entry.groupKey.isEmpty() ? groupOpen.value(entry.groupKey, false) : true);
+    if (entry.widget->isHidden() == wantVisible) {
+      entry.widget->setVisible(wantVisible);
+      layoutChanged = true;
     }
     if (running_ && !wasVisible && entry.widget->isVisible()) appeared.append(entry.widget);
     desired.append(entry.widget);
@@ -4055,29 +4216,45 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     const QString kind = row->property("spacingKind").toString();
     if (QLayout *rowLayout = row->layout()) {
       const QMargins margins = rowLayout->contentsMargins();
-      rowLayout->setContentsMargins(margins.left(), rowRoomOver(previousKind, kind),
-                                    margins.right(), margins.bottom());
+      const int top = rowRoomOver(previousKind, kind);
+      if (margins.top() != top) {
+        rowLayout->setContentsMargins(margins.left(), top, margins.right(), margins.bottom());
+        layoutChanged = true;
+      }
     }
     previousKind = kind;
   }
-  QSet<QWidget *> desiredSet;
-  for (QWidget *w : desired) desiredSet.insert(w);
-  for (int idx = stepsLayout_->count() - 1; idx >= 0; --idx) {
-    QWidget *w = stepsLayout_->itemAt(idx)->widget();
-    if (!w || !desiredSet.contains(w)) {
-      QLayoutItem *taken = stepsLayout_->takeAt(idx);
-      delete taken;
+  bool orderChanged = stepsLayout_->count() != desired.size();
+  if (!orderChanged) {
+    for (int idx = 0; idx < desired.size(); ++idx) {
+      QLayoutItem *item = stepsLayout_->itemAt(idx);
+      if (!item || item->widget() != desired.at(idx)) {
+        orderChanged = true;
+        break;
+      }
     }
   }
-  for (int idx = 0; idx < desired.size(); ++idx) {
-    QWidget *w = desired[idx];
-    const int current = stepsLayout_->indexOf(w);
-    if (current == idx) continue;
-    if (current >= 0) {
-      QLayoutItem *taken = stepsLayout_->takeAt(current);
-      delete taken;
+  if (orderChanged) {
+    QSet<QWidget *> desiredSet;
+    for (QWidget *w : desired) desiredSet.insert(w);
+    for (int idx = stepsLayout_->count() - 1; idx >= 0; --idx) {
+      QWidget *w = stepsLayout_->itemAt(idx)->widget();
+      if (!w || !desiredSet.contains(w)) {
+        QLayoutItem *taken = stepsLayout_->takeAt(idx);
+        delete taken;
+      }
     }
-    stepsLayout_->insertWidget(idx, w);
+    for (int idx = 0; idx < desired.size(); ++idx) {
+      QWidget *w = desired[idx];
+      const int current = stepsLayout_->indexOf(w);
+      if (current == idx) continue;
+      if (current >= 0) {
+        QLayoutItem *taken = stepsLayout_->takeAt(current);
+        delete taken;
+      }
+      stepsLayout_->insertWidget(idx, w);
+    }
+    layoutChanged = true;
   }
   rowOrder_.clear();
   for (const Item &item : items) rowOrder_.append(item.key);
@@ -4091,7 +4268,7 @@ void ThinkingPanel::reconcile(const QVector<ThinkingPart> &parts, const QVector<
     if (!head && row->property("rowKind").toString() == QStringLiteral("group")) head = row;
     if (head) static_cast<RowHead *>(head)->playArrival();
   }
-  updateGeometry();
+  if (layoutChanged) updateGeometry();
 }
 
 } // namespace lazycoder

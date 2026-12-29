@@ -5,19 +5,24 @@
 #include "core/permissions.h"
 #include "ui/backdrop.h"
 #include "ui/glass_surfaces.h"
+#include "ui/glass_prompts.h"
+#include "ui/glasscontextmenu.h"
 #include "core/modelpresets.h"
 #include "ui/icons.h"
 #include "core/tokens.h"
+#include "ui/motion.h"
 #include "ui/snow.h"
 #include "ui/widgets.h"
 #include "ui/modelcatalog.h"
 
 #include <QBuffer>
-#include <QCheckBox>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEnterEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFocusEvent>
@@ -35,12 +40,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
-#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPointer>
-#include <QPushButton>
 #include <QScrollArea>
 #include <QTextBlock>
 #include <QTextLayout>
@@ -54,6 +57,51 @@ namespace lazycoder {
 
 namespace {
 
+QColor mixColor(const QColor &from, const QColor &to, qreal t)
+{
+  const qreal k = qBound<qreal>(0.0, t, 1.0);
+  return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * k,
+                          from.greenF() + (to.greenF() - from.greenF()) * k,
+                          from.blueF() + (to.blueF() - from.blueF()) * k,
+                          from.alphaF() + (to.alphaF() - from.alphaF()) * k);
+}
+
+// Shared hover driver for the composer's painted buttons: 120 ms OutCubic
+// wash instead of an instant snap, and no timer while hidden.
+class HoverButton : public QAbstractButton {
+public:
+  explicit HoverButton(QWidget *parent = nullptr)
+      : QAbstractButton(parent),
+        hoverTransition_([this](qreal value) {
+          hoverT_ = value;
+          update();
+        })
+  {
+  }
+
+protected:
+  qreal hoverT() const { return hoverT_; }
+  void enterEvent(QEnterEvent *event) override
+  {
+    QAbstractButton::enterEvent(event);
+    hoverTransition_.setTarget(1.0, this);
+  }
+  void leaveEvent(QEvent *event) override
+  {
+    QAbstractButton::leaveEvent(event);
+    hoverTransition_.setTarget(0.0, this);
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    hoverTransition_.snap(0.0);
+    QAbstractButton::hideEvent(event);
+  }
+
+private:
+  motion::HoverTransition hoverTransition_;
+  qreal hoverT_ = 0.0;
+};
+
 class ComposerInput : public QPlainTextEdit {
 public:
   explicit ComposerInput(QWidget *parent = nullptr) : QPlainTextEdit(parent)
@@ -61,8 +109,12 @@ public:
     setFrameShape(QFrame::NoFrame);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBar(new SlimScrollBar(Qt::Vertical));
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     setTabChangesFocus(true);
+    setCursorWidth(2);
+    setAccessibleName(QStringLiteral("Message input"));
+    setViewportMargins(15, 13, 15, 0);
   }
 
   std::function<bool(QKeyEvent *)> onKey;
@@ -82,6 +134,46 @@ protected:
     if (source && onPasteData && onPasteData(source)) return;
     QPlainTextEdit::insertFromMimeData(source);
   }
+
+  void contextMenuEvent(QContextMenuEvent *event) override
+  {
+    const bool hasSelection = textCursor().hasSelection();
+    QVector<GlassMenuItem> items;
+    GlassMenuItem undo;
+    undo.label = QStringLiteral("Undo");
+    undo.shortcut = QStringLiteral("Ctrl+Z");
+    undo.disabled = !document()->isUndoAvailable();
+    undo.onSelect = [this] { this->undo(); };
+    GlassMenuItem redo;
+    redo.label = QStringLiteral("Redo");
+    redo.shortcut = QStringLiteral("Ctrl+Shift+Z");
+    redo.disabled = !document()->isRedoAvailable();
+    redo.onSelect = [this] { this->redo(); };
+    GlassMenuItem cut;
+    cut.label = QStringLiteral("Cut");
+    cut.shortcut = QStringLiteral("Ctrl+X");
+    cut.disabled = !hasSelection || isReadOnly();
+    cut.onSelect = [this] { this->cut(); };
+    GlassMenuItem copy;
+    copy.label = QStringLiteral("Copy");
+    copy.shortcut = QStringLiteral("Ctrl+C");
+    copy.disabled = !hasSelection;
+    copy.onSelect = [this] { this->copy(); };
+    GlassMenuItem paste;
+    paste.label = QStringLiteral("Paste");
+    paste.shortcut = QStringLiteral("Ctrl+V");
+    paste.disabled = !canPaste();
+    paste.onSelect = [this] { this->paste(); };
+    GlassMenuItem selectAll;
+    selectAll.label = QStringLiteral("Select all");
+    selectAll.shortcut = QStringLiteral("Ctrl+A");
+    selectAll.disabled = document()->isEmpty();
+    selectAll.onSelect = [this] { this->selectAll(); };
+    items << undo << redo << GlassMenuItem::separator() << cut << copy << paste
+          << GlassMenuItem::separator() << selectAll;
+    showGlassMenu(this, items, event->globalPos(), QStringLiteral("Edit"));
+    event->accept();
+  }
 };
 
 int chipAdvance(const QFont &font, const QString &text)
@@ -91,11 +183,11 @@ int chipAdvance(const QFont &font, const QString &text)
 
 // Shared 28px toolbar chip: 16px icon (or 14px provider brand), 13px label,
 // optional muted suffix and chevron. Hover and open states use bgActive.
-class ComposerChip : public QAbstractButton {
+class ComposerChip : public HoverButton {
 public:
   enum class Tint { Text, Violet, Plan, Ask, Debug, Danger, Muted };
 
-  explicit ComposerChip(QWidget *parent = nullptr) : QAbstractButton(parent)
+  explicit ComposerChip(QWidget *parent = nullptr) : HoverButton(parent)
   {
     setFixedHeight(28);
     setCursor(Qt::PointingHandCursor);
@@ -174,13 +266,17 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (open_ || underMouse()) {
+    const qreal wash = qMax(hoverT(), open_ ? 1.0 : 0.0);
+    if (wash > 0.01) {
+      painter.save();
+      painter.setOpacity(wash);
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(t.bgActive);
         painter.drawRoundedRect(QRectF(rect()), 8, 8);
       }
+      painter.restore();
     }
     const int iconSize = brand_.isEmpty() ? 16 : 14;
     const qreal ix = 9;
@@ -407,11 +503,11 @@ public:
 };
 
 // One row of the composer mode menu: 32px, 16px icon, label and violet check.
-class ModeMenuRow : public QAbstractButton {
+class ModeMenuRow : public HoverButton {
 public:
   ModeMenuRow(const QString &iconName, QColor tint, const QString &label, bool checked,
               QWidget *parent = nullptr)
-      : QAbstractButton(parent), icon_(iconName), tint_(tint), label_(label)
+      : HoverButton(parent), icon_(iconName), tint_(tint), label_(label)
   {
     setCheckable(true);
     setChecked(checked);
@@ -430,13 +526,16 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (underMouse()) {
+    if (hoverT() > 0.01) {
+      painter.save();
+      painter.setOpacity(hoverT());
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(t.bgHover);
         painter.drawRoundedRect(QRectF(rect()), 7, 7);
       }
+      painter.restore();
     }
     paintIcon(painter, icon_, QRectF(8, 8, 16, 16), tint_, 1.5);
     painter.setFont(uiFont(13, QFont::Medium));
@@ -474,10 +573,10 @@ private:
 // One permission mode in the composer popover: icon + label, a hover wash
 // and a trailing violet check on the active mode. Labels here are the
 // composer's short mode names; presetLabel() stays untouched for Settings.
-class AccessPresetRow : public QAbstractButton {
+class AccessPresetRow : public HoverButton {
 public:
   AccessPresetRow(PermissionPreset preset, bool active, QWidget *parent = nullptr)
-      : QAbstractButton(parent), preset_(preset), active_(active)
+      : HoverButton(parent), preset_(preset), active_(active)
   {
     setFixedHeight(32);
     setCursor(Qt::PointingHandCursor);
@@ -521,13 +620,16 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (underMouse()) {
+    if (hoverT() > 0.01) {
+      painter.save();
+      painter.setOpacity(hoverT());
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(t.bgActive);
         painter.drawRoundedRect(rect(), 7, 7);
       }
+      painter.restore();
     }
     const bool risk = preset_ == PermissionPreset::FullAccess;
     paintIcon(painter, composerIcon(preset_), QRectF(8, (height() - 16) / 2.0, 16, 16),
@@ -561,6 +663,82 @@ protected:
 private:
   PermissionPreset preset_;
   bool active_;
+  bool keyboardFocus_ = false;
+};
+
+// Painted popover action row (icon + label + optional chevron): replaces the
+// bare flat QPushButtons that sat at the bottom of the access and usage
+// popovers.
+class PopoverActionRow : public HoverButton {
+public:
+  PopoverActionRow(const QString &iconName, const QString &label, bool chevron = false,
+                   QWidget *parent = nullptr)
+      : HoverButton(parent), icon_(iconName), label_(label), chevron_(chevron)
+  {
+    setFixedHeight(28);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_Hover);
+    setFocusPolicy(Qt::StrongFocus);
+    setText(label);
+    setAccessibleName(label);
+    repaintOnThemeChange(this);
+  }
+
+  QSize sizeHint() const override
+  {
+    return QSize(QFontMetrics(uiFont(12)).horizontalAdvance(label_) + 54, 28);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    if (hoverT() > 0.01) {
+      painter.save();
+      painter.setOpacity(hoverT());
+      if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7,
+                             backdrop::Level::Control)) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(t.bgHover);
+        painter.drawRoundedRect(QRectF(rect()), 7, 7);
+      }
+      painter.restore();
+    }
+    paintIcon(painter, icon_, QRectF(8, (height() - 16) / 2.0, 16, 16),
+              mixColor(t.textSecondary, t.textPrimary, hoverT()), 1.5);
+    painter.setFont(uiFont(12, QFont::Medium));
+    painter.setPen(mixColor(t.textSecondary, t.textPrimary, hoverT()));
+    const int right = chevron_ ? 26 : 8;
+    painter.drawText(QRectF(31, 0, width() - 31 - right, height()),
+                     Qt::AlignVCenter | Qt::AlignLeft, label_);
+    if (chevron_)
+      paintIcon(painter, QStringLiteral("chevron-right"),
+                QRectF(width() - 22, (height() - 14) / 2.0, 14, 14), t.textMuted, 1.5);
+    if (keyboardFocus_) {
+      painter.setPen(QPen(t.violetFocus, 1.25));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
+    }
+  }
+  void focusInEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusInEvent(event);
+    keyboardFocus_ = isKeyboardFocusReason(event->reason());
+    update();
+  }
+  void focusOutEvent(QFocusEvent *event) override
+  {
+    QAbstractButton::focusOutEvent(event);
+    keyboardFocus_ = false;
+    update();
+  }
+
+private:
+  QString icon_;
+  QString label_;
+  bool chevron_ = false;
   bool keyboardFocus_ = false;
 };
 
@@ -749,16 +927,11 @@ public:
     h += 44;                              // Compress context action
     h += 12;
     setFixedSize(318, qMax(140, h));
-    auto *compress = new QPushButton(QStringLiteral("Compress context"), this);
+    auto *compress = new PopoverActionRow(QStringLiteral("refresh"),
+                                          QStringLiteral("Compress context"), false, this);
     compress->setObjectName(QStringLiteral("compressContextButton"));
-    compress->setCursor(Qt::PointingHandCursor);
-    compress->setFlat(true);
-    compress->setAutoDefault(false);
-    compress->setFont(uiFont(12));
-    compress->setIcon(QIcon(iconPixmap(QStringLiteral("refresh"), 12, theme().textSecondary,
-                                       compress->devicePixelRatioF())));
     compress->setGeometry(10, height() - 38, width() - 20, 28);
-    connect(compress, &QPushButton::clicked, this, [onCompress] {
+    connect(compress, &QAbstractButton::clicked, this, [onCompress] {
       if (onCompress) onCompress();
     });
   }
@@ -1210,9 +1383,9 @@ protected:
   }
 };
 
-class SendButton : public QAbstractButton {
+class SendButton : public HoverButton {
 public:
-  explicit SendButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  explicit SendButton(QWidget *parent = nullptr) : HoverButton(parent)
   {
     setFixedSize(26, 26);
     setCursor(Qt::PointingHandCursor);
@@ -1235,14 +1408,15 @@ protected:
     const Theme &t = theme();
     const bool stop = busy_ && !canSend_;
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    QLinearGradient gradient(r.topLeft(), r.topRight());
-    if (underMouse() && isEnabled()) {
-      gradient.setColorAt(0, t.violetHover);
-      gradient.setColorAt(1, t.violet);
-    } else {
-      gradient.setColorAt(0, t.violetGradientStart);
-      gradient.setColorAt(1, t.violetGradientEnd);
+    if (isDown()) {
+      painter.translate(r.center());
+      painter.scale(0.94, 0.94);
+      painter.translate(-r.center());
     }
+    QLinearGradient gradient(r.topLeft(), r.topRight());
+    const qreal hot = isEnabled() ? hoverT() : 0.0;
+    gradient.setColorAt(0, mixColor(t.violetGradientStart, t.violetHover, hot));
+    gradient.setColorAt(1, mixColor(t.violetGradientEnd, t.violet, hot));
     painter.setPen(Qt::NoPen);
     painter.setBrush(gradient);
     if (!isEnabled()) painter.setOpacity(0.38);
@@ -1257,8 +1431,6 @@ protected:
     }
   }
 
-  void enterEvent(QEnterEvent *) override { update(); }
-  void leaveEvent(QEvent *) override { update(); }
   void focusInEvent(QFocusEvent *event) override
   {
     QAbstractButton::focusInEvent(event);
@@ -1278,9 +1450,9 @@ private:
   bool keyboardFocus_ = false;
 };
 
-class PlusButton : public QAbstractButton {
+class PlusButton : public HoverButton {
 public:
-  explicit PlusButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  explicit PlusButton(QWidget *parent = nullptr) : HoverButton(parent)
   {
     setFixedSize(28, 28);
     setCursor(Qt::PointingHandCursor);
@@ -1297,9 +1469,14 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    if (isDown()) {
+      painter.translate(r.center());
+      painter.scale(0.94, 0.94);
+      painter.translate(-r.center());
+    }
     if (!backdrop::surface(this, painter, r, r.width() / 2, backdrop::Level::Control)) {
-      painter.setPen(QPen(t.borderStrong, 1));
-      painter.setBrush(underMouse() ? t.bgHover : t.bgElevated);
+      painter.setPen(QPen(mixColor(t.borderStrong, t.violetFocus, hoverT() * 0.5), 1));
+      painter.setBrush(mixColor(t.bgElevated, t.bgHover, hoverT()));
       painter.drawEllipse(r);
     }
     paintIcon(painter, QStringLiteral("plus"), QRectF(6, 6, 16, 16), t.textPrimary, 1.7);
@@ -1310,8 +1487,6 @@ protected:
     }
   }
 
-  void enterEvent(QEnterEvent *) override { update(); }
-  void leaveEvent(QEvent *) override { update(); }
   void focusInEvent(QFocusEvent *event) override
   {
     QAbstractButton::focusInEvent(event);
@@ -1597,7 +1772,13 @@ QWidget *makeAttachmentWidget(const QJsonObject &record, QWidget *parent)
 
 } // namespace
 
-Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(compact)
+Composer::Composer(QWidget *parent, bool compact)
+    : QWidget(parent),
+      focusTransition_([this](qreal value) {
+        focusT_ = value;
+        update();
+      }),
+      compact_(compact)
 {
   repaintOnThemeChange(this);
   setAttribute(Qt::WA_Hover);
@@ -1643,8 +1824,6 @@ Composer::Composer(QWidget *parent, bool compact) : QWidget(parent), compact_(co
   input->setPlaceholderText(fullPlaceholder_);
   input->setFont(uiFont(14));
   input->document()->setDocumentMargin(0);
-  input->setStyleSheet(QStringLiteral(
-      "QPlainTextEdit{background:transparent;border:0;padding:13px 15px 0 15px;}"));
   updateInputPalette();
   input->setMinimumHeight(46);
   input->setMaximumHeight(210);
@@ -2950,7 +3129,13 @@ void Composer::hideSlashMenu()
 bool Composer::eventFilter(QObject *watched, QEvent *event)
 {
   if (watched == input_) {
-    if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut) update();
+    if (event->type() == QEvent::FocusIn) {
+      focusTransition_.setTarget(1.0, this);
+      update();
+    } else if (event->type() == QEvent::FocusOut) {
+      focusTransition_.setTarget(0.0, this);
+      update();
+    }
     return QWidget::eventFilter(watched, event);
   }
   QWidget *open = accessPopover_ ? accessPopover_
@@ -3060,21 +3245,15 @@ void Composer::showAccessPopover()
       return;
     }
     if (presetNeedsConfirmation(preset)) {
-      QMessageBox box(window() ? window() : this);
-      box.setIcon(QMessageBox::Warning);
-      box.setWindowTitle(QStringLiteral("Enable Full access?"));
-      box.setText(QStringLiteral("Full access lets the agent read, edit and run commands "
-                                 "without stopping for confirmation."));
-      box.setInformativeText(QStringLiteral("Only use it when you trust the current task."));
-      auto *ack = new QCheckBox(QStringLiteral("I understand the risks and want to continue"), &box);
-      box.setCheckBox(ack);
-      box.setStandardButtons(QMessageBox::Cancel | QMessageBox::Ok);
-      if (QAbstractButton *ok = box.button(QMessageBox::Ok)) {
-        ok->setText(QStringLiteral("Enable Full access"));
-        ok->setEnabled(false);
-        QObject::connect(ack, &QCheckBox::toggled, ok, &QWidget::setEnabled);
+      if (!glassConfirmAck(window() ? window() : this,
+                           QStringLiteral("Enable Full access?"),
+                           QStringLiteral("Full access lets the agent read, edit and run commands "
+                                          "without stopping for confirmation. Only use it when you "
+                                          "trust the current task."),
+                           QStringLiteral("I understand the risks and want to continue"),
+                           QStringLiteral("Enable Full access"), true)) {
+        return;
       }
-      if (box.exec() != QMessageBox::Ok) return;
     }
     const PermissionAccess access = accessForPreset(preset);
     permissionRead_ = access.read;
@@ -3133,11 +3312,14 @@ void Composer::showAccessPopover()
     detail->setPalette(detailPalette);
     copyLayout->addWidget(name);
     copyLayout->addWidget(detail);
-    auto *box = new QCheckBox(widget);
-    box->setChecked(checked);
-    QObject::connect(box, &QCheckBox::toggled, card, [changed](bool value) { changed(value); });
+    auto *toggle = new ToggleSwitch(widget);
+    toggle->setObjectName(QStringLiteral("accessGate_") + label);
+    toggle->setAccessibleName(label);
+    toggle->setToolTip(hintText);
+    toggle->setCheckedInstant(checked);
+    QObject::connect(toggle, &QAbstractButton::toggled, card, [changed](bool value) { changed(value); });
     widgetLayout->addWidget(copy, 1);
-    widgetLayout->addWidget(box);
+    widgetLayout->addWidget(toggle, 0, Qt::AlignVCenter);
     layout->addWidget(widget);
   };
   row(QStringLiteral("Read project files"), QStringLiteral("List and read files for context"),
@@ -3168,11 +3350,10 @@ void Composer::showAccessPopover()
   separator->setVisible(!backdrop::active());
   layout->addWidget(separator);
 
-  auto *manage = new QPushButton(QStringLiteral("All settings…"), card);
-  manage->setFlat(true);
-  manage->setCursor(Qt::PointingHandCursor);
-  manage->setFont(uiFont(11));
-  connect(manage, &QPushButton::clicked, this, [this] {
+  auto *manage = new PopoverActionRow(QStringLiteral("sliders"),
+                                      QStringLiteral("All settings…"), true, card);
+  manage->setObjectName(QStringLiteral("accessAllSettings"));
+  connect(manage, &QAbstractButton::clicked, this, [this] {
     if (accessPopover_) { accessPopover_->deleteLater(); accessPopover_ = nullptr; }
     if (auto *chip = static_cast<AccessChip *>(accessChip_)) chip->setOpen(false);
     emit settingsRequested();
@@ -3190,9 +3371,9 @@ void Composer::showAccessPopover()
 namespace {
 
 // .mp-row / .mp-level painted row button (hover + active washes).
-class PickerRowButton : public QAbstractButton {
+class PickerRowButton : public HoverButton {
 public:
-  explicit PickerRowButton(QWidget *parent = nullptr) : QAbstractButton(parent)
+  explicit PickerRowButton(QWidget *parent = nullptr) : HoverButton(parent)
   {
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
@@ -3205,15 +3386,19 @@ protected:
   void paintEvent(QPaintEvent *) override
   {
     const Theme &t = theme();
-    if (activeRow || (underMouse() && isEnabled())) {
+    const qreal hot = isEnabled() ? hoverT() : 0.0;
+    if (activeRow || hot > 0.01) {
       QPainter painter(this);
       painter.setRenderHint(QPainter::Antialiasing, true);
+      painter.save();
+      painter.setOpacity(activeRow ? 1.0 : hot);
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(activeRow ? (t.dark ? t.fillSecondary : t.bgActive) : t.bgHover);
         painter.drawRoundedRect(rect(), 6, 6);
       }
+      painter.restore();
     }
   }
 };
@@ -3249,11 +3434,11 @@ protected:
 };
 
 // 44px picker rail tab: 36px hit area, violetSoft active wash, violet icon.
-class PickerRailButton : public QAbstractButton {
+class PickerRailButton : public HoverButton {
 public:
   PickerRailButton(const QString &iconName, const QString &brandName, const QString &label,
                    QWidget *parent = nullptr)
-      : QAbstractButton(parent), icon_(iconName), brand_(brandName)
+      : HoverButton(parent), icon_(iconName), brand_(brandName)
   {
     setCheckable(true);
     setFixedSize(36, 36);
@@ -3271,16 +3456,20 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (isChecked() || underMouse()) {
+    const qreal hot = qMax(hoverT(), isChecked() ? 1.0 : 0.0);
+    if (hot > 0.01) {
+      painter.save();
+      painter.setOpacity(hot);
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(isChecked() ? t.violetSoft : t.bgHover);
         painter.drawRoundedRect(QRectF(rect()), 7, 7);
       }
+      painter.restore();
     }
     const QColor color = isChecked() ? t.violetHover
-                                     : (underMouse() ? t.textPrimary : t.textSecondary);
+                                     : mixColor(t.textSecondary, t.textPrimary, hoverT());
     const QRectF iconRect(9, 9, 18, 18);
     if (!brand_.isEmpty()) {
       const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
@@ -3333,10 +3522,10 @@ protected:
 };
 
 // 24px star toggle on a model row: filled violet when favourited.
-class PickerStarButton : public QAbstractButton {
+class PickerStarButton : public HoverButton {
 public:
   PickerStarButton(bool favorite, QWidget *parent = nullptr)
-      : QAbstractButton(parent), favorite_(favorite)
+      : HoverButton(parent), favorite_(favorite)
   {
     setFixedSize(24, 24);
     setCursor(Qt::PointingHandCursor);
@@ -3355,16 +3544,19 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (underMouse()) {
+    if (hoverT() > 0.01) {
+      painter.save();
+      painter.setOpacity(hoverT());
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(t.bgHover);
         painter.drawRoundedRect(QRectF(rect()), 6, 6);
       }
+      painter.restore();
     }
     const QColor color = favorite_ ? t.violetHover
-                                   : (underMouse() ? t.textPrimary : t.textTertiary);
+                                   : mixColor(t.textTertiary, t.textPrimary, hoverT());
     paintIcon(painter, favorite_ ? QStringLiteral("star-filled") : QStringLiteral("star"),
               QRectF(5, 5, 14, 14), color, 1.3);
     if (keyboardFocus_) {
@@ -3396,11 +3588,11 @@ private:
 // 50px model row: name (13.4px elided) over a muted provider line, with an
 // info button (full id tooltip) and a favourite star. Selected rows get
 // bgActive plus a violet left bar.
-class PickerModelRow : public QAbstractButton {
+class PickerModelRow : public HoverButton {
 public:
   PickerModelRow(const QString &providerLabel, const QString &model, const QString &fullId,
                  bool selected, bool favorite, bool current, QWidget *parent = nullptr)
-      : QAbstractButton(parent), selected_(selected)
+      : HoverButton(parent), selected_(selected)
   {
     setFixedHeight(50);
     setCursor(Qt::PointingHandCursor);
@@ -3474,13 +3666,17 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const Theme &t = theme();
-    if (selected_ || underMouse()) {
+    const qreal hot = qMax(hoverT(), selected_ ? 1.0 : 0.0);
+    if (hot > 0.01) {
+      painter.save();
+      painter.setOpacity(hot);
       if (!backdrop::surface(this, painter, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7,
                              backdrop::Level::Control)) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(selected_ ? t.bgActive : t.bgHover);
         painter.drawRoundedRect(QRectF(rect()), 7, 7);
       }
+      painter.restore();
     }
     if (selected_) {
       painter.setPen(Qt::NoPen);
@@ -3514,10 +3710,10 @@ private:
 
 // Compact effort pill in the picker footer. Always a QAbstractButton with
 // a QLabel child carrying the level name (tests rely on both).
-class EffortPillButton : public QAbstractButton {
+class EffortPillButton : public HoverButton {
 public:
   EffortPillButton(const QString &text, bool selected, QWidget *parent = nullptr)
-      : QAbstractButton(parent), text_(text), selected_(selected)
+      : HoverButton(parent), text_(text), selected_(selected)
   {
     setFixedHeight(26);
     setCursor(Qt::PointingHandCursor);
@@ -3554,8 +3750,8 @@ protected:
     const Theme &t = theme();
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     if (!backdrop::surface(this, painter, r, 8, backdrop::Level::Control)) {
-      painter.setPen(QPen(selected_ ? t.violet : (underMouse() ? t.borderStrong : t.borderTertiary), 1));
-      painter.setBrush(selected_ ? t.violetSoft : (underMouse() ? t.bgActive : Qt::transparent));
+      painter.setPen(QPen(selected_ ? t.violet : mixColor(t.borderTertiary, t.borderStrong, hoverT()), 1));
+      painter.setBrush(selected_ ? t.violetSoft : mixColor(Qt::transparent, t.bgActive, hoverT()));
       painter.drawRoundedRect(r, 8, 8);
     }
     if (keyboardFocus_) {
@@ -4302,23 +4498,21 @@ void Composer::paintEvent(QPaintEvent *)
   const qreal rise = layout()->contentsMargins().top();
   const QRectF bounds(0.5, rise + 0.5, width() - 1.0,
                       qMax<qreal>(0, height() - rise - statusH - 1.0));
-  const bool focused = input_ && input_->hasFocus();
+  const qreal focus = qBound<qreal>(0.0, focusT_, 1.0);
   const bool glass = backdrop::active();
-  if (focused && !dragOver_ && !glass) {
+  if (focus > 0.01 && !dragOver_ && !glass) {
     painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.violetFocus, 0.12));
+    painter.setBrush(t.alpha(t.violetFocus, 0.14 * focus));
     painter.drawRoundedRect(bounds.adjusted(-2, -2, 2, 2), 18, 18);
   }
   if (dragOver_) {
     painter.setPen(QPen(t.violetFocus, 1.4, Qt::DashLine));
-  } else if (focused) {
-    painter.setPen(QPen(t.alpha(t.violetFocus, 0.6), 1));
   } else {
-    painter.setPen(QPen(t.borderTertiary, 1));
+    painter.setPen(QPen(mixColor(t.borderTertiary, t.alpha(t.violetFocus, 0.7), focus), 1));
   }
   if (glass) {
     backdrop::paintGlass(this, painter, bounds, 16, backdrop::TintComposer);
-    if (dragOver_ || focused) {
+    if (dragOver_ || focus > 0.01) {
       painter.setBrush(Qt::NoBrush);
       painter.drawRoundedRect(bounds, 16, 16);
     }
@@ -4339,6 +4533,28 @@ void Composer::paintEvent(QPaintEvent *)
   } else {
     painter.setBrush(t.bgElevated);
     painter.drawRoundedRect(bounds, 16, 16);
+  }
+  if (dragOver_) {
+    painter.save();
+    QPainterPath clip;
+    clip.addRoundedRect(bounds, 16, 16);
+    painter.setClipPath(clip);
+    painter.fillRect(bounds, t.alpha(t.violetFocus, 0.10));
+    painter.restore();
+    const QString hint = QStringLiteral("Drop files to attach");
+    const QFont hintFont = uiFont(12, QFont::Medium);
+    const QFontMetricsF fm(hintFont);
+    const qreal pillW = fm.horizontalAdvance(hint) + 28;
+    const QRectF pill(bounds.center().x() - pillW / 2.0, bounds.center().y() - 14, pillW, 28);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(t.alpha(t.bgElevated, 0.96));
+    painter.drawRoundedRect(pill, 14, 14);
+    painter.setPen(QPen(t.violetFocus, 1));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), 13.5, 13.5);
+    painter.setFont(hintFont);
+    painter.setPen(t.textPrimary);
+    painter.drawText(pill, Qt::AlignCenter, hint);
   }
   // Last, so the drift sits over the border and focus ring.
   snow::paintCap(painter, bounds, 16, t.dark);
