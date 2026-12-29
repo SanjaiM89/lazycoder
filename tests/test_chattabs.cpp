@@ -17,6 +17,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include "ui/activitysidebar.h"
 #include <QSplitter>
 #include <QTest>
 #include <QTextEdit>
@@ -33,6 +34,8 @@ struct MainWindowPerfProbe {
   static WindowManager *windows(MainWindow &w) { return w.windows_; }
   static ChatRegistry *registry(MainWindow &w) { return w.registry_; }
   static Sidebar *sidebar(MainWindow &w) { return w.sidebar_; }
+  static ActivitySidebar *activitySidebar(MainWindow &w) { return w.activitySidebar_; }
+  static QWidget *taskView(MainWindow &w) { return w.taskView_; }
   static QString activeSessionId(const MainWindow &w) { return w.activeSessionId_; }
   static void openSession(MainWindow &w, const QString &id) { w.openSession(id); }
   static void setActiveSession(MainWindow &w, const QString &id) { w.activeSessionId_ = id; }
@@ -146,6 +149,68 @@ void showWindow(MainWindow &window)
 class ChatTabsTest : public QObject {
   Q_OBJECT
 private slots:
+  void activitySidebarDocksBesideChatInsteadOfOverlaying()
+  {
+    QTemporaryDir dataDir;
+    QTemporaryDir workspace;
+    QVERIFY(dataDir.isValid() && workspace.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+    seedSessions(dataDir.path(), workspace.path(), {QStringLiteral("s1")});
+    {
+      ConversationStore store(dataDir.path());
+      store.load();
+      if (Session *session = store.find(QStringLiteral("s1"))) {
+        session->extra[QStringLiteral("todos")] = QJsonArray{
+            QJsonObject{{QStringLiteral("content"), QStringLiteral("Check the activity dock")},
+                        {QStringLiteral("status"), QStringLiteral("pending")}}};
+      }
+      store.save();
+    }
+
+    MainWindow window(workspace.path());
+    showWindow(window);
+    MainWindowPerfProbe::openSession(window, QStringLiteral("s1"));
+    QCoreApplication::processEvents();
+    QTest::qWait(30);
+
+    ActivitySidebar *activity = MainWindowPerfProbe::activitySidebar(window);
+    QWidget *taskView = MainWindowPerfProbe::taskView(window);
+    SplitArea *split = MainWindowPerfProbe::splitArea(window);
+    QVERIFY(activity && taskView && split);
+    QVERIFY(activity->isVisible());
+    QCOMPARE(activity->parentWidget(), taskView);
+    const QRect activityRect = activity->geometry();
+    const QRect splitRect = split->geometry();
+    // Docked to the right of the chat area, inside it, without covering it.
+    QVERIFY2(activityRect.left() >= splitRect.right(),
+             qPrintable(QStringLiteral("activity %1..%2 split %3..%4")
+                            .arg(activityRect.left()).arg(activityRect.right())
+                            .arg(splitRect.left()).arg(splitRect.right())));
+    QVERIFY(activityRect.right() <= taskView->width());
+    QVERIFY(activityRect.top() >= 0);
+    QVERIFY(activityRect.bottom() <= taskView->height());
+    const int splitWithSidebar = split->width();
+    QTest::qWait(500);
+    window.grab().save(QStringLiteral("/tmp/opencode/activity-sidebar-docked.png"));
+
+    // Minimizing gives the width back to the chat.
+    activity->setMinimized(true, false);
+    QCoreApplication::processEvents();
+    QTest::qWait(30);
+    QVERIFY(!activity->isVisible());
+    const int splitWithoutSidebar = split->width();
+    QVERIFY2(splitWithoutSidebar > splitWithSidebar + 200,
+             qPrintable(QStringLiteral("with %1 without %2")
+                            .arg(splitWithSidebar).arg(splitWithoutSidebar)));
+
+    // Reopening shrinks the chat again instead of floating over it.
+    activity->setMinimized(false, false);
+    QCoreApplication::processEvents();
+    QTest::qWait(30);
+    QVERIFY(activity->isVisible());
+    QVERIFY(split->width() < splitWithoutSidebar - 200);
+  }
+
   void restoreLayoutSkipsDeletedAndMaterializesFallback()
   {
     QTemporaryDir dataDir;

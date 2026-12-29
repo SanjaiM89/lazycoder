@@ -3,6 +3,7 @@
 #include "core/theme.h"
 
 #include <QGraphicsOpacityEffect>
+#include <QLayout>
 #include <QPropertyAnimation>
 #include <QTimer>
 
@@ -16,11 +17,23 @@ qreal outCubic(qreal t)
   return 1.0 - std::pow(1.0 - clamped, 3.0);
 }
 
-void animateBodyOpen(QWidget *body, int durationMs)
+bool bodyAnimating(const QWidget *body)
+{
+  return body && body->property("motionBodyAnimating").toBool();
+}
+
+void stopBodyAnimation(QWidget *body)
 {
   if (!body) return;
   if (auto *old = body->findChild<QPropertyAnimation *>(QStringLiteral("motionBodyAnim")))
     old->stop();
+  body->setProperty("motionBodyAnimating", false);
+}
+
+void animateBodyOpen(QWidget *body, int durationMs)
+{
+  if (!body) return;
+  stopBodyAnimation(body);
   const bool visibleParent = body->parentWidget() && body->parentWidget()->isVisible();
   if (!uiAnimationsEnabled() || !visibleParent) {
     body->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -29,6 +42,7 @@ void animateBodyOpen(QWidget *body, int durationMs)
   }
   body->setMaximumHeight(0);
   body->show();
+  if (QLayout *layout = body->layout()) layout->activate();
   const int target = qMax(1, body->sizeHint().height());
   auto *animation = new QPropertyAnimation(body, "maximumHeight", body);
   animation->setObjectName(QStringLiteral("motionBodyAnim"));
@@ -36,7 +50,9 @@ void animateBodyOpen(QWidget *body, int durationMs)
   animation->setStartValue(0);
   animation->setEndValue(target);
   animation->setEasingCurve(QEasingCurve::OutCubic);
+  body->setProperty("motionBodyAnimating", true);
   QObject::connect(animation, &QPropertyAnimation::finished, body, [body] {
+    body->setProperty("motionBodyAnimating", false);
     body->setMaximumHeight(QWIDGETSIZE_MAX);
   });
   animation->start(QAbstractAnimation::DeleteWhenStopped);
@@ -45,8 +61,7 @@ void animateBodyOpen(QWidget *body, int durationMs)
 void animateBodyClose(QWidget *body, int durationMs)
 {
   if (!body) return;
-  if (auto *old = body->findChild<QPropertyAnimation *>(QStringLiteral("motionBodyAnim")))
-    old->stop();
+  stopBodyAnimation(body);
   if (!uiAnimationsEnabled() || !body->isVisible()) {
     body->hide();
     body->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -59,7 +74,9 @@ void animateBodyClose(QWidget *body, int durationMs)
   animation->setStartValue(start);
   animation->setEndValue(0);
   animation->setEasingCurve(QEasingCurve::OutCubic);
+  body->setProperty("motionBodyAnimating", true);
   QObject::connect(animation, &QPropertyAnimation::finished, body, [body] {
+    body->setProperty("motionBodyAnimating", false);
     body->hide();
     body->setMaximumHeight(QWIDGETSIZE_MAX);
   });

@@ -12,6 +12,7 @@
 #include <QVector>
 #include <QWidget>
 #include "ui/modelpickerdata.h"
+#include "ui/motion.h"
 
 #include <functional>
 #include <memory>
@@ -240,6 +241,8 @@ private:
   QString workspaceBranch_;
   bool statusRowVisible_ = true;
   bool dragOver_ = false;
+  motion::HoverTransition focusTransition_;
+  qreal focusT_ = 0.0;
 
   // Model picker state.
   QString engineId_ = QStringLiteral("local");

@@ -2,6 +2,7 @@
 
 #include "ui/chatpanels.h"
 #include "ui/composer.h"
+#include "ui/glass_prompts.h"
 #include "ui/icons.h"
 #include "ui/mainwindow.h"
 #include "ui/sidebar.h"
@@ -13,7 +14,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -429,9 +429,9 @@ void ChatView::build()
     Session *session = mw_->store_->find(sessionId_);
     if (!session || !session->hasGoal) return;
     bool ok = false;
-    const QString objective = QInputDialog::getText(this, QStringLiteral("Edit goal"),
-                                                    QStringLiteral("Objective"), QLineEdit::Normal,
-                                                    session->goal.objective, &ok);
+    const QString objective = glassGetText(this, QStringLiteral("Edit goal"),
+                                           QStringLiteral("Objective"),
+                                           session->goal.objective, &ok);
     if (!ok || objective.trimmed().isEmpty()) return;
     Goal value = session->goal;
     value.objective = objective.trimmed().left(4000);

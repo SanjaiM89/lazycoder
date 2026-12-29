@@ -1,4 +1,5 @@
 #include "ui/composer.h"
+#include "ui/glassdialog.h"
 
 #include <QtTest>
 #include <QAbstractButton>
@@ -10,8 +11,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QElapsedTimer>
-#include <QCheckBox>
-#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
 #include <QTimer>
@@ -973,16 +972,22 @@ private slots:
       row->click();
       QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     };
-    const auto respondToConfirm = [](bool accept) {
-      QTimer::singleShot(0, [accept] {
-        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-        if (!box) return;
+    const auto respondToConfirm = [&composer](bool accept) {
+      QTimer::singleShot(0, [&composer, accept] {
+        auto *dialog = composer.findChild<GlassDialog *>();
+        if (!dialog) return;
         if (!accept) {
-          box->reject();
+          if (auto *cancel = dialog->findChild<QAbstractButton *>(
+                  QStringLiteral("glassCancelButton")))
+            cancel->click();
           return;
         }
-        if (QCheckBox *ack = box->checkBox()) ack->setChecked(true);
-        if (QAbstractButton *ok = box->button(QMessageBox::Ok)) ok->click();
+        auto *ack = dialog->findChild<QAbstractButton *>(QStringLiteral("glassAckToggle"));
+        auto *confirm = dialog->findChild<QAbstractButton *>(
+            QStringLiteral("glassConfirmButton"));
+        if (!ack || !confirm) return;
+        ack->click();
+        confirm->click();
       });
     };
 

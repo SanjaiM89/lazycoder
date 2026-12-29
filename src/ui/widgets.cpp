@@ -8,10 +8,12 @@
 #include "ui/icons.h"
 
 #include <QDateTime>
+#include <QEasingCurve>
 #include <QLineEdit>
 #include <QEnterEvent>
 #include <QFocusEvent>
 #include <QGraphicsOpacityEffect>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QWheelEvent>
@@ -1022,6 +1024,92 @@ private:
   bool fading_ = false;
   QGraphicsOpacityEffect *effect_ = nullptr;
 };
+
+// ------------------------------------------------------------ ToggleSwitch
+ToggleSwitch::ToggleSwitch(QWidget *parent) : QAbstractButton(parent)
+{
+  setCheckable(true);
+  setFixedSize(34, 20);
+  setCursor(Qt::PointingHandCursor);
+  setFocusPolicy(Qt::StrongFocus);
+  setAttribute(Qt::WA_Hover);
+  repaintOnThemeChange(this);
+  anim_ = new QVariantAnimation(this);
+  anim_->setDuration(140);
+  anim_->setEasingCurve(QEasingCurve::OutCubic);
+  connect(anim_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+    knob_ = value.toReal();
+    update();
+  });
+  connect(this, &QAbstractButton::toggled, this, [this](bool on) {
+    if (!uiAnimationsEnabled() || !isVisible()) {
+      anim_->stop();
+      knob_ = on ? 1.0 : 0.0;
+      update();
+      return;
+    }
+    anim_->stop();
+    anim_->setStartValue(knob_);
+    anim_->setEndValue(on ? 1.0 : 0.0);
+    anim_->start();
+  });
+}
+
+void ToggleSwitch::setCheckedInstant(bool checked)
+{
+  anim_->stop();
+  setChecked(checked);
+  knob_ = checked ? 1.0 : 0.0;
+  update();
+}
+
+void ToggleSwitch::paintEvent(QPaintEvent *)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const Theme &t = theme();
+  const QRectF track(0, 0, 34, 20);
+  if (isChecked()) {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(underMouse() ? t.violetHover : t.violet);
+    painter.drawRoundedRect(track, 10, 10);
+  } else if (!backdrop::surface(this, painter, track, 10, backdrop::Level::Control)) {
+    painter.setPen(QPen(t.border, 1));
+    painter.setBrush(underMouse() ? t.bgHover : t.bgSubtle);
+    painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), 9.5, 9.5);
+  }
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(isChecked() ? t.violetFg : t.textMuted);
+  painter.drawEllipse(QRectF(3 + knob_ * 14, 3, 14, 14));
+  if (keyboardFocus_ && hasFocus()) {
+    painter.setPen(QPen(t.violetFocus, 1.5));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(0.75, 0.75, 32.5, 18.5), 9.5, 9.5);
+  }
+}
+
+void ToggleSwitch::focusInEvent(QFocusEvent *event)
+{
+  QAbstractButton::focusInEvent(event);
+  keyboardFocus_ = isKeyboardFocusReason(event->reason());
+  update();
+}
+
+void ToggleSwitch::focusOutEvent(QFocusEvent *event)
+{
+  QAbstractButton::focusOutEvent(event);
+  keyboardFocus_ = false;
+  update();
+}
+
+void ToggleSwitch::keyPressEvent(QKeyEvent *event)
+{
+  if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+    click();
+    return;
+  }
+  QAbstractButton::keyPressEvent(event);
+}
 
 ToastHost::ToastHost(QWidget *parent) : QWidget(parent)
 {
