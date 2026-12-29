@@ -1,0 +1,2484 @@
+#include "ide/IdePage.h"
+
+#include "core/paths.h"
+#include "core/theme.h"
+#include "ui/icons.h"
+#include "ide/core/ChildEnv.h"
+#include "ide/core/Settings.h"
+#include "ide/debug/DapClient.h"
+#include "ide/ext/ZedExtensionHost.h"
+#include "ide/ext/ZedExtensionsPanel.h"
+#include "ide/languages/FormatterManager.h"
+#include "ide/languages/LanguageRegistry.h"
+#include "ide/lsp/ServerManager.h"
+#include "ide/settings/KeybindingsPage.h"
+#include "ide/settings/SettingsPage.h"
+#include "ide/tasks/TaskRunner.h"
+#include "ide/terminal/TerminalPanel.h"
+#include "ide/ui/CloseIconStyle.h"
+#include "ide/ui/CodeEditor.h"
+#include "ide/ui/CommandPalette.h"
+#include "ide/ui/DiffViewer.h"
+#include "ide/ui/ExplorerDelegate.h"
+#include "ide/ui/GitPanel.h"
+#include "ide/ui/GitStatus.h"
+#include "ide/ui/GitWorktreePanel.h"
+#include "ide/ui/GitWorktreeManager.h"
+#include "ide/ui/Icons.h"
+#include "ide/ui/OutputPanel.h"
+#include "ide/ui/ProblemsPanel.h"
+#include "ide/ui/SearchPanel.h"
+#include "ide/ui/Snippets.h"
+#include "ide/ui/Theme.h"
+#include "ide/ui/ThemeManager.h"
+#include "ide/ui/TimelinePanel.h"
+#include "ide/ui/WelcomePage.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QDateTime>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFileSystemModel>
+#include <QFileSystemWatcher>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHelpEvent>
+#include <QInputDialog>
+#include <QItemSelectionModel>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QSettings>
+#include <QShortcut>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTimer>
+#include <QToolButton>
+#include <QToolTip>
+#include <QTreeView>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QWidget>
+
+namespace {
+
+bool pathIsInside(const QString &rootPath, const QString &candidatePath)
+{
+    const QString root = QFileInfo(rootPath).canonicalFilePath();
+    const QString candidate = QFileInfo(candidatePath).canonicalFilePath();
+    if (root.isEmpty() || candidate.isEmpty()) return false;
+    if (candidate == root) return true;
+    QString prefix = root;
+    if (!prefix.endsWith(QDir::separator())) prefix += QDir::separator();
+#ifdef Q_OS_WIN
+    return candidate.startsWith(prefix, Qt::CaseInsensitive);
+#else
+    return candidate.startsWith(prefix, Qt::CaseSensitive);
+#endif
+}
+
+const char kExplorerMime[] = "application/x-lazycoder-explorer-paths";
+const char kTabMime[] = "application/x-lazycoder-tab-path";
+
+QStringList decodeExplorerPaths(const QMimeData *md)
+{
+    if (!md || !md->hasFormat(QString::fromLatin1(kExplorerMime))) return {};
+    const QStringList raw = QString::fromUtf8(md->data(QString::fromLatin1(kExplorerMime)))
+                                .split(QLatin1Char('\n'));
+    QStringList out;
+    for (const QString &p : raw) {
+        const QString t = p.trimmed();
+        if (!t.isEmpty()) out.append(t);
+    }
+    return out;
+}
+
+bool explorerIsEditing(QTreeView *view)
+{
+    const QList<QLineEdit *> edits = view->viewport()->findChildren<QLineEdit *>();
+    for (QLineEdit *e : edits)
+        if (e->isVisible()) return true;
+    return false;
+}
+
+QString shortcutText(const QString &text)
+{
+    return QKeySequence(text).toString(QKeySequence::NativeText);
+}
+
+} // namespace
+
+IdePage::IdePage(QWidget *parent, const QString &settingsFile)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("idePage"));
+    setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_StyledBackground, true);
+
+    m_settings = new AppSettings(this, settingsFile);
+    m_projectRoot = m_settings->lastFolder();
+    m_editorFontSize = m_settings->editorFontSize();
+    m_editorIndentSize = m_settings->editorIndentSize();
+    m_uiDelta = m_settings->uiFontDelta();
+
+    m_autoSaveTimer = new QTimer(this);
+    m_autoSaveTimer->setSingleShot(true);
+    connect(m_autoSaveTimer, &QTimer::timeout, this, &IdePage::saveDirtyEditors);
+
+    m_gitStatus = new GitStatus(this);
+    m_servers = new LspServerManager(this);
+    m_snippets = new SnippetStore(this);
+    m_extHost = new ZedExtensionHost(this);
+    m_extHost->setSnippetStore(m_snippets);
+    m_palette = new CommandPalette(this);
+    m_watcher = new QFileSystemWatcher(this);
+    m_tasks = new TaskRunner(this);
+    m_dap = new DapClient(this);
+
+    buildUi();
+    setupShortcuts();
+    setupConnections();
+    updateTheme();
+    applyEditorFontSize();
+    reconfigureAutoSave();
+    loadTasks();
+    reloadExtensionContributions();
+
+    if (!m_projectRoot.isEmpty() && QDir(m_projectRoot).exists())
+        openFolderPath(m_projectRoot);
+    else
+        m_sideWrap->hide();
+
+    restoreWorkbenchState();
+    showWelcomeIfEmpty();
+}
+
+IdePage::~IdePage() = default;
+
+void IdePage::buildUi()
+{
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    buildMenus();
+    outer->addWidget(m_topBar);
+
+    auto *body = new QWidget(this);
+    body->setObjectName(QStringLiteral("ideBody"));
+    auto *bodyLayout = new QHBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+
+    buildActivityBar();
+    bodyLayout->addWidget(m_activityBar);
+
+    m_mainSplit = new QSplitter(Qt::Horizontal, body);
+    m_mainSplit->setObjectName(QStringLiteral("ideMainSplit"));
+    m_mainSplit->setChildrenCollapsible(false);
+    m_mainSplit->setHandleWidth(1);
+    bodyLayout->addWidget(m_mainSplit, 1);
+
+    buildSidebar(m_mainSplit);
+    buildEditorArea(m_mainSplit);
+    m_mainSplit->setStretchFactor(0, 0);
+    m_mainSplit->setStretchFactor(1, 1);
+    m_mainSplit->setSizes({280, 1000});
+    outer->addWidget(body, 1);
+
+    buildStatusBar();
+    outer->addWidget(m_statusBar);
+}
+
+void IdePage::buildMenus()
+{
+    m_topBar = new QWidget(this);
+    m_topBar->setObjectName(QStringLiteral("ideTopBar"));
+    m_topBar->setFixedHeight(36);
+    auto *layout = new QHBoxLayout(m_topBar);
+    layout->setContentsMargins(8, 0, 8, 0);
+    layout->setSpacing(6);
+
+    m_backButton = new QPushButton(QStringLiteral("← LazyCoder"), m_topBar);
+    m_backButton->setObjectName(QStringLiteral("ideBackButton"));
+    m_backButton->setFlat(true);
+    m_backButton->setCursor(Qt::PointingHandCursor);
+    m_backButton->setToolTip(QStringLiteral("Return to LazyCoder"));
+    connect(m_backButton, &QPushButton::clicked, this, &IdePage::backRequested);
+    layout->addWidget(m_backButton);
+
+    m_workspaceLabel = new QLabel(QStringLiteral("No folder opened"), m_topBar);
+    m_workspaceLabel->setObjectName(QStringLiteral("ideWorkspaceLabel"));
+    m_workspaceLabel->setMinimumWidth(100);
+    layout->addWidget(m_workspaceLabel);
+
+    auto *bar = new QMenuBar(m_topBar);
+    bar->setNativeMenuBar(false);
+    bar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+
+    m_fileMenu = bar->addMenu(QStringLiteral("&File"));
+    m_fileMenu->addAction(QStringLiteral("Open Folder…"), this, &IdePage::openFolder);
+    m_fileMenu->addAction(QStringLiteral("Open File…"), this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Open File"), m_projectRoot.isEmpty() ? QDir::homePath() : m_projectRoot);
+        if (!path.isEmpty()) openFilePath(path);
+    });
+    m_fileMenu->addSeparator();
+    m_fileMenu->addAction(QStringLiteral("New File"), this, &IdePage::newFileHere);
+    m_fileMenu->addAction(QStringLiteral("New Folder"), this, &IdePage::newFolderHere);
+    m_fileMenu->addSeparator();
+    m_fileMenu->addAction(QStringLiteral("Save"), this, &IdePage::saveCurrentTab);
+    m_fileMenu->addAction(QStringLiteral("Save As…"), this, &IdePage::saveAsCurrentTab);
+    m_fileMenu->addAction(QStringLiteral("Close Tab"), this, &IdePage::closeActiveTab);
+    m_fileMenu->addAction(QStringLiteral("Close All Tabs"), this, &IdePage::closeAllEditorTabs);
+    m_fileMenu->addSeparator();
+    m_fileMenu->addAction(QStringLiteral("Settings…"), this, &IdePage::showSettings);
+    m_fileMenu->addAction(QStringLiteral("Keyboard Shortcuts…"), this, &IdePage::showKeybindings);
+    m_fileMenu->addSeparator();
+    m_fileMenu->addAction(QStringLiteral("Back to LazyCoder"), this, &IdePage::backRequested);
+
+    m_editMenu = bar->addMenu(QStringLiteral("&Edit"));
+    const auto editAction = [this](const QString &label, const char *slot, const QString &shortcut = {}) {
+        QAction *action = m_editMenu->addAction(label);
+        if (!shortcut.isEmpty()) action->setShortcut(QKeySequence(shortcut));
+        connect(action, &QAction::triggered, this, [slot] {
+            if (QWidget *focus = QApplication::focusWidget())
+                QMetaObject::invokeMethod(focus, slot);
+        });
+        return action;
+    };
+    editAction(QStringLiteral("Undo"), "undo");
+    editAction(QStringLiteral("Redo"), "redo");
+    m_editMenu->addSeparator();
+    editAction(QStringLiteral("Cut"), "cut");
+    editAction(QStringLiteral("Copy"), "copy");
+    editAction(QStringLiteral("Paste"), "paste");
+    editAction(QStringLiteral("Select All"), "selectAll");
+    m_editMenu->addSeparator();
+    m_editMenu->addAction(QStringLiteral("Find in Files…"), this, &IdePage::showSearchPanel);
+    m_editMenu->addAction(QStringLiteral("Go to Line…"), this, &IdePage::goToLine);
+
+    m_viewMenu = bar->addMenu(QStringLiteral("&View"));
+    m_viewMenu->addAction(QStringLiteral("Command Palette…"), this, &IdePage::showPalette);
+    m_viewMenu->addAction(QStringLiteral("Quick Open…"), this, &IdePage::showQuickOpen);
+    m_viewMenu->addAction(QStringLiteral("Go to Symbol…"), this, &IdePage::showSymbols);
+    m_viewMenu->addAction(QStringLiteral("Go to Definition"), this, &IdePage::goToDefinition);
+    m_viewMenu->addSeparator();
+    m_viewMenu->addAction(QStringLiteral("Split Editor Right"), this, &IdePage::splitEditor);
+    m_viewMenu->addAction(QStringLiteral("Toggle Sidebar"), this, &IdePage::toggleSidebar);
+    m_viewMenu->addAction(QStringLiteral("Toggle Panel"), this, &IdePage::togglePanel);
+    QMenu *movePanel = m_viewMenu->addMenu(QStringLiteral("Move Panel To"));
+    movePanel->addAction(QStringLiteral("Left"), this, [this] { movePanelTo(Qt::LeftDockWidgetArea); });
+    movePanel->addAction(QStringLiteral("Right"), this, [this] { movePanelTo(Qt::RightDockWidgetArea); });
+    movePanel->addAction(QStringLiteral("Top"), this, [this] { movePanelTo(Qt::TopDockWidgetArea); });
+    movePanel->addAction(QStringLiteral("Bottom"), this, [this] { movePanelTo(Qt::BottomDockWidgetArea); });
+    QMenu *moveSide = m_viewMenu->addMenu(QStringLiteral("Move Sidebar To"));
+    moveSide->addAction(QStringLiteral("Left"), this, [this] { moveSidebarRight(false); });
+    moveSide->addAction(QStringLiteral("Right"), this, [this] { moveSidebarRight(true); });
+    m_viewMenu->addSeparator();
+    m_viewMenu->addAction(QStringLiteral("Problems"), this, &IdePage::showProblems);
+    m_viewMenu->addAction(QStringLiteral("Output"), this, &IdePage::showOutput);
+    m_viewMenu->addAction(QStringLiteral("Terminal"), this, &IdePage::showTerminal);
+    m_viewMenu->addAction(QStringLiteral("Extensions"), this, &IdePage::showExtensionsPanel);
+    m_viewMenu->addSeparator();
+    m_viewMenu->addAction(QStringLiteral("Increase Text Size"), this, &IdePage::zoomTextIn);
+    m_viewMenu->addAction(QStringLiteral("Decrease Text Size"), this, &IdePage::zoomTextOut);
+    m_viewMenu->addAction(QStringLiteral("Increase UI Scale"), this, &IdePage::zoomUiIn);
+    m_viewMenu->addAction(QStringLiteral("Decrease UI Scale"), this, &IdePage::zoomUiOut);
+    m_viewMenu->addAction(QStringLiteral("Reset Zoom"), this, &IdePage::resetZoom);
+    m_viewMenu->addSeparator();
+    m_viewMenu->addAction(QStringLiteral("Run Task…"), this, &IdePage::runTask);
+
+    m_goMenu = bar->addMenu(QStringLiteral("&Go"));
+    m_goMenu->addAction(QStringLiteral("Go to File…"), this, &IdePage::showQuickOpen);
+    m_goMenu->addAction(QStringLiteral("Go to Symbol…"), this, &IdePage::showSymbols);
+    m_goMenu->addAction(QStringLiteral("Go to Definition"), this, &IdePage::goToDefinition);
+    m_goMenu->addAction(QStringLiteral("Go to Line…"), this, &IdePage::goToLine);
+
+    m_gitMenu = bar->addMenu(QStringLiteral("&Git"));
+    m_gitMenu->addAction(QStringLiteral("Refresh"), this, &IdePage::refreshGit);
+    m_gitMenu->addAction(QStringLiteral("Diff Current File"), this, &IdePage::showGitDiff);
+    m_gitMenu->addAction(QStringLiteral("Source Control"), this, &IdePage::showSourceControl);
+    m_gitMenu->addAction(QStringLiteral("Timeline"), this, [this] {
+        showSourceControl();
+        if (m_scmTabs) m_scmTabs->setCurrentWidget(m_timeline);
+    });
+    m_gitMenu->addAction(QStringLiteral("Worktrees"), this, [this] {
+        showSourceControl();
+        if (m_scmTabs) m_scmTabs->setCurrentWidget(m_worktreePanel);
+    });
+
+    m_extMenu = bar->addMenu(QStringLiteral("E&xtensions"));
+    m_extMenu->addAction(QStringLiteral("Installed Extensions"), this, &IdePage::showExtensionsPanel);
+    m_extMenu->addAction(QStringLiteral("Install Zed Extension Folder…"), this, [this] {
+        showExtensionsPanel();
+        QMetaObject::invokeMethod(m_extPanel, "installFolder");
+    });
+    m_extMenu->addAction(QStringLiteral("Install .wasm + extension.toml…"), this, [this] {
+        showExtensionsPanel();
+        QMetaObject::invokeMethod(m_extPanel, "installWasm");
+    });
+    m_extMenu->addAction(QStringLiteral("Rescan Extensions"), this, [this] {
+        showExtensionsPanel();
+        QMetaObject::invokeMethod(m_extPanel, "rescan");
+    });
+
+    m_helpMenu = bar->addMenu(QStringLiteral("&Help"));
+    m_helpMenu->addAction(QStringLiteral("Keyboard Shortcuts"), this, &IdePage::showKeybindings);
+    m_helpMenu->addAction(QStringLiteral("About LazyCoder IDE"), this, [this] {
+        QMessageBox::information(this, QStringLiteral("About LazyCoder IDE"),
+            QStringLiteral("LazyCoder IDE\n\nQt 6 workbench ported from Viginity with the AI/agent surfaces removed. "
+                           "Themes and optional website-token sign-in follow the LazyCoder desktop app. "
+                           "Extensions use the Zed binary format: extension.toml + extension.wasm."));
+    });
+
+    layout->addWidget(bar);
+    layout->addStretch(1);
+
+    m_accountButton = new QPushButton(QStringLiteral("Sign in"), m_topBar);
+    m_accountButton->setObjectName(QStringLiteral("ideAccountButton"));
+    m_accountButton->setFlat(true);
+    m_accountButton->setCursor(Qt::PointingHandCursor);
+    m_accountButton->setToolTip(QStringLiteral("Sign in with your LazyCoder website account"));
+    connect(m_accountButton, &QPushButton::clicked, this, &IdePage::signInRequested);
+    layout->addWidget(m_accountButton);
+}
+
+void IdePage::buildActivityBar()
+{
+    m_activityBar = new QWidget(this);
+    m_activityBar->setObjectName(QStringLiteral("ideActivityBar"));
+    m_activityBar->setFixedWidth(48);
+    auto *layout = new QVBoxLayout(m_activityBar);
+    layout->setContentsMargins(0, 6, 0, 6);
+    layout->setSpacing(2);
+
+    struct Act { const char *icon; const char *tip; int page; };
+    const Act acts[] = {
+        {"explorer", "Explorer (Ctrl+Shift+E)", 0},
+        {"search", "Search (Ctrl+Shift+F)", 1},
+        {"git", "Source Control (Ctrl+Shift+G)", 2},
+        {"extensions", "Extensions (Ctrl+Shift+X)", 3},
+    };
+    for (const Act &act : acts) {
+        auto *button = new QToolButton(m_activityBar);
+        button->setObjectName(QStringLiteral("ideActivityButton"));
+        button->setIcon(iconFor(QString::fromLatin1(act.icon)));
+        button->setIconSize(QSize(20, 20));
+        button->setToolTip(QString::fromLatin1(act.tip));
+        button->setCheckable(true);
+        button->setAutoRaise(true);
+        button->setFixedSize(46, 42);
+        button->setProperty("idePageIndex", act.page);
+        layout->addWidget(button);
+        m_activityButtons.append(button);
+        connect(button, &QToolButton::clicked, this, [this, act] { showActivityPage(act.page); });
+    }
+    layout->addStretch(1);
+
+    m_problemsActivity = new QToolButton(m_activityBar);
+    m_problemsActivity->setObjectName(QStringLiteral("ideActivityButton"));
+    m_problemsActivity->setIcon(iconFor(QStringLiteral("problems")));
+    m_problemsActivity->setIconSize(QSize(20, 20));
+    m_problemsActivity->setToolTip(QStringLiteral("Problems"));
+    m_problemsActivity->setAutoRaise(true);
+    m_problemsActivity->setFixedSize(46, 42);
+    layout->addWidget(m_problemsActivity);
+    connect(m_problemsActivity, &QToolButton::clicked, this, &IdePage::showProblems);
+
+    m_settingsActivity = new QToolButton(m_activityBar);
+    m_settingsActivity->setObjectName(QStringLiteral("ideActivityButton"));
+    m_settingsActivity->setIcon(iconFor(QStringLiteral("settings")));
+    m_settingsActivity->setIconSize(QSize(20, 20));
+    m_settingsActivity->setToolTip(QStringLiteral("Settings"));
+    m_settingsActivity->setAutoRaise(true);
+    m_settingsActivity->setFixedSize(46, 42);
+    layout->addWidget(m_settingsActivity);
+    connect(m_settingsActivity, &QToolButton::clicked, this, &IdePage::showSettings);
+}
+
+void IdePage::buildSidebar(QSplitter *mainSplit)
+{
+    m_sideWrap = new QWidget(mainSplit);
+    m_sideWrap->setObjectName(QStringLiteral("ideSidebar"));
+    m_sideWrap->setMinimumWidth(180);
+    auto *layout = new QVBoxLayout(m_sideWrap);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    auto *headerRow = new QWidget(m_sideWrap);
+    headerRow->setObjectName(QStringLiteral("ideSidebarHeader"));
+    auto *headerLayout = new QHBoxLayout(headerRow);
+    headerLayout->setContentsMargins(10, 8, 6, 6);
+    headerLayout->setSpacing(2);
+    m_sideHeader = new QLabel(QStringLiteral("EXPLORER"), headerRow);
+    m_sideHeader->setObjectName(QStringLiteral("ideSectionTitle"));
+    headerLayout->addWidget(m_sideHeader, 1);
+    auto *newFileButton = new QToolButton(headerRow);
+    newFileButton->setIcon(iconFor(QStringLiteral("file-plus")));
+    newFileButton->setToolTip(QStringLiteral("New File (Ctrl+N)"));
+    newFileButton->setAutoRaise(true);
+    newFileButton->setFixedSize(26, 26);
+    connect(newFileButton, &QToolButton::clicked, this, &IdePage::newFileHere);
+    auto *newFolderButton = new QToolButton(headerRow);
+    newFolderButton->setIcon(iconFor(QStringLiteral("folder-plus")));
+    newFolderButton->setToolTip(QStringLiteral("New Folder (Ctrl+Shift+N)"));
+    newFolderButton->setAutoRaise(true);
+    newFolderButton->setFixedSize(26, 26);
+    connect(newFolderButton, &QToolButton::clicked, this, &IdePage::newFolderHere);
+    headerLayout->addWidget(newFileButton);
+    headerLayout->addWidget(newFolderButton);
+    layout->addWidget(headerRow);
+    m_sidebar = new QStackedWidget(m_sideWrap);
+    m_sidebar->setObjectName(QStringLiteral("ideSidebarStack"));
+    layout->addWidget(m_sidebar, 1);
+    connect(m_sidebar, &QStackedWidget::currentChanged, this, [this, newFileButton, newFolderButton](int page) {
+        const bool explorer = page == 0;
+        newFileButton->setVisible(explorer);
+        newFolderButton->setVisible(explorer);
+        if (m_sideHeader) {
+            m_sideHeader->setText(page == 0 ? QStringLiteral("EXPLORER")
+                                 : page == 1 ? QStringLiteral("SEARCH")
+                                 : page == 2 ? QStringLiteral("SOURCE CONTROL")
+                                             : QStringLiteral("EXTENSIONS"));
+        }
+    });
+
+    m_fsModel = new QFileSystemModel(this);
+    m_fsModel->setReadOnly(false);
+    m_fsModel->setIconProvider(&m_icons);
+    m_fsModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                         | QDir::System | QDir::AllDirs);
+    const QString initialRoot = m_projectRoot.isEmpty() ? QDir::rootPath() : m_projectRoot;
+    m_fsModel->setRootPath(initialRoot);
+    m_explorer = new QTreeView(m_sidebar);
+    m_explorer->setObjectName(QStringLiteral("explorer"));
+    m_explorer->setModel(m_fsModel);
+    m_explorerDelegate = new ExplorerDelegate(m_explorer);
+    m_explorer->setItemDelegate(m_explorerDelegate);
+    m_explorer->setIconSize(QSize(18, 18));
+    m_explorer->setRootIndex(m_projectRoot.isEmpty() ? QModelIndex() : m_fsModel->index(m_projectRoot));
+    m_explorer->setHeaderHidden(true);
+    m_explorer->setEditTriggers(QAbstractItemView::EditKeyPressed);
+    for (int i = 1; i < m_fsModel->columnCount(); ++i) m_explorer->hideColumn(i);
+    connect(m_explorer, &QTreeView::doubleClicked, this, &IdePage::openFile);
+    m_explorer->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_explorer, &QTreeView::customContextMenuRequested, this, &IdePage::explorerMenu);
+    m_explorer->viewport()->setAcceptDrops(true);
+    m_explorer->viewport()->installEventFilter(this);
+    connect(m_fsModel, &QFileSystemModel::directoryLoaded, this,
+            [this](const QString &path) { hideDotGitRows(m_fsModel->index(path)); });
+    connect(m_fsModel, &QFileSystemModel::rowsInserted, this,
+            [this](const QModelIndex &parent, int, int) { hideDotGitRows(parent); });
+    connect(m_fsModel, &QFileSystemModel::fileRenamed, this,
+            [this](const QString &path, const QString &oldName, const QString &newName) {
+                const QString oldPath = QDir(path).absoluteFilePath(oldName);
+                const QString newPath = QDir(path).absoluteFilePath(newName);
+                retargetOpenEditors(oldPath, newPath);
+                refreshGitStatusMap();
+            });
+    auto *renameShortcut = new QShortcut(Qt::Key_F2, this);
+    renameShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(renameShortcut, &QShortcut::activated, this, &IdePage::renameCurrent);
+
+    m_search = new SearchPanel(m_sidebar);
+    m_search->setRoot(m_projectRoot);
+    connect(m_search, &SearchPanel::openResult, this,
+            [this](const QString &f, int ln) { openPathAt(f, ln); });
+
+    m_scmTabs = new QTabWidget(m_sidebar);
+    m_scmTabs->setDocumentMode(true);
+    m_git = new GitPanel(m_scmTabs);
+    m_git->setRoot(m_projectRoot);
+    connect(m_git, &GitPanel::changed, this, &IdePage::refreshGitStatusMap);
+    m_timeline = new TimelinePanel(m_scmTabs);
+    m_timeline->setRoot(m_projectRoot);
+    m_worktreePanel = new GitWorktreePanel(m_scmTabs);
+    m_worktreePanel->setRepositoryPath(m_projectRoot);
+    connect(m_git, &GitPanel::changed, m_worktreePanel->manager(), &GitWorktreeManager::refresh);
+    connect(m_worktreePanel, &GitWorktreePanel::openWorktreeRequested, this,
+            [this](const QString &path, bool) { openFolderPath(path); });
+    connect(m_worktreePanel, &GitWorktreePanel::sourceControlRequested, this, [this](const QString &path) {
+        openFolderPath(path);
+        showSourceControl();
+        if (m_scmTabs) m_scmTabs->setCurrentWidget(m_git);
+    });
+    m_scmTabs->addTab(m_git, QStringLiteral("Git"));
+    m_scmTabs->addTab(m_timeline, QStringLiteral("Timeline"));
+    m_scmTabs->addTab(m_worktreePanel, QStringLiteral("Worktrees"));
+
+    m_extPanel = new ZedExtensionsPanel(m_extHost, m_sidebar);
+
+    m_sidebar->addWidget(m_explorer);
+    m_sidebar->addWidget(m_search);
+    m_sidebar->addWidget(m_scmTabs);
+    m_sidebar->addWidget(m_extPanel);
+    m_sidebar->setCurrentIndex(0);
+
+    mainSplit->addWidget(m_sideWrap);
+}
+
+void IdePage::buildEditorArea(QSplitter *mainSplit)
+{
+    m_workspaceSplit = new QSplitter(Qt::Vertical, mainSplit);
+    m_workspaceSplit->setObjectName(QStringLiteral("workspacePanelSplit"));
+    m_workspaceSplit->setChildrenCollapsible(false);
+    m_workspaceSplit->setHandleWidth(6);
+    m_workspaceSplit->setStretchFactor(0, 1);
+    m_workspaceSplit->setStretchFactor(1, 0);
+
+    m_editorArea = new QWidget(m_workspaceSplit);
+    m_editorArea->setObjectName(QStringLiteral("ideEditorArea"));
+    auto *layout = new QVBoxLayout(m_editorArea);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    m_breadcrumb = new QLabel(m_editorArea);
+    m_breadcrumb->setObjectName(QStringLiteral("breadcrumb"));
+    m_breadcrumb->setContentsMargins(10, 4, 10, 4);
+    m_breadcrumb->hide();
+    layout->addWidget(m_breadcrumb);
+
+    m_editorSplit = new QSplitter(Qt::Horizontal, m_editorArea);
+    m_editorSplit->setObjectName(QStringLiteral("editorPaneSplit"));
+    m_editorSplit->setChildrenCollapsible(false);
+    m_editorSplit->setHandleWidth(6);
+    layout->addWidget(m_editorSplit, 1);
+
+    m_tabs = new QTabWidget(m_editorSplit);
+    configureEditorPane(m_tabs, true);
+    m_editorSplit->addWidget(m_tabs);
+    m_editorSplit->setStretchFactor(0, 1);
+
+    m_workspaceSplit->addWidget(m_editorArea);
+    mainSplit->addWidget(m_workspaceSplit);
+    mainSplit->setStretchFactor(1, 1);
+
+    buildPanel();
+    m_workspaceSplit->setSizes({620, 220});
+    m_panelWidget->hide();
+}
+
+void IdePage::buildPanel()
+{
+    m_panelWidget = new QWidget(m_workspaceSplit);
+    m_panelWidget->setObjectName(QStringLiteral("idePanel"));
+    auto *layout = new QVBoxLayout(m_panelWidget);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    m_panelTabs = new QTabWidget(m_panelWidget);
+    m_panelTabs->setObjectName(QStringLiteral("panelTabs"));
+    m_panelTabs->setDocumentMode(true);
+    m_panelTabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_panelTabs->tabBar(), &QTabBar::customContextMenuRequested, this,
+            [this](const QPoint &pos) {
+                QMenu menu(this);
+                QAction *hide = menu.addAction(QStringLiteral("Hide Panel"));
+                QMenu *move = menu.addMenu(QStringLiteral("Move Panel To"));
+                QAction *left = move->addAction(QStringLiteral("Left"));
+                QAction *right = move->addAction(QStringLiteral("Right"));
+                QAction *top = move->addAction(QStringLiteral("Top"));
+                QAction *bottom = move->addAction(QStringLiteral("Bottom"));
+                QAction *chosen = menu.exec(m_panelTabs->tabBar()->mapToGlobal(pos));
+                if (chosen == hide) togglePanel();
+                else if (chosen == left) movePanelTo(Qt::LeftDockWidgetArea);
+                else if (chosen == right) movePanelTo(Qt::RightDockWidgetArea);
+                else if (chosen == top) movePanelTo(Qt::TopDockWidgetArea);
+                else if (chosen == bottom) movePanelTo(Qt::BottomDockWidgetArea);
+            });
+
+    m_problems = new ProblemsPanel(m_panelTabs);
+    m_output = new OutputPanel(m_panelTabs);
+    m_terminal = new TerminalPanel(m_panelTabs, m_projectRoot);
+    connect(m_terminal, &TerminalPanel::terminalAdded, this, [this] {
+        if (m_panelTabs) m_panelTabs->setCurrentWidget(m_terminal);
+        if (m_panelWidget) m_panelWidget->show();
+    });
+    m_panelTabs->addTab(m_problems, QStringLiteral("Problems"));
+    m_panelTabs->addTab(m_output, QStringLiteral("Output"));
+    m_panelTabs->addTab(m_terminal, QStringLiteral("Terminal"));
+    m_panelTabs->setCurrentWidget(m_problems);
+    layout->addWidget(m_panelTabs, 1);
+
+    m_termActions = new QWidget(m_panelWidget);
+    auto *actionsLayout = new QHBoxLayout(m_termActions);
+    actionsLayout->setContentsMargins(0, 0, 6, 0);
+    actionsLayout->setSpacing(2);
+    auto *newTerm = new QToolButton(m_termActions);
+    newTerm->setObjectName(QStringLiteral("ideTermAction"));
+    newTerm->setIcon(iconFor(QStringLiteral("plus")));
+    newTerm->setToolTip(QStringLiteral("New terminal"));
+    newTerm->setPopupMode(QToolButton::MenuButtonPopup);
+    auto *profiles = new QMenu(newTerm);
+    for (const QString &profile : m_terminal->profileNames()) {
+        QAction *action = profiles->addAction(QStringLiteral("New ") + profile + QStringLiteral(" terminal"));
+        connect(action, &QAction::triggered, this, [this, profile] { m_terminal->newTerminal(profile); });
+    }
+    newTerm->setMenu(profiles);
+    connect(newTerm, &QToolButton::clicked, this, [this] { m_terminal->newTerminal(); });
+    auto *splitTerm = new QToolButton(m_termActions);
+    splitTerm->setObjectName(QStringLiteral("ideTermAction"));
+    splitTerm->setIcon(iconFor(QStringLiteral("split")));
+    splitTerm->setToolTip(QStringLiteral("Split terminal in two"));
+    connect(splitTerm, &QToolButton::clicked, this, [this] { m_terminal->splitCurrent(); });
+    auto *killTerm = new QToolButton(m_termActions);
+    killTerm->setObjectName(QStringLiteral("ideTermAction"));
+    killTerm->setIcon(iconFor(QStringLiteral("trash")));
+    killTerm->setToolTip(QStringLiteral("Kill active terminal"));
+    connect(killTerm, &QToolButton::clicked, this, [this] { m_terminal->killCurrent(); });
+    actionsLayout->addWidget(newTerm);
+    actionsLayout->addWidget(splitTerm);
+    actionsLayout->addWidget(killTerm);
+    m_panelTabs->setCornerWidget(m_termActions, Qt::TopRightCorner);
+    const auto syncTermActions = [this] {
+        if (m_termActions && m_panelTabs) m_termActions->setVisible(m_panelTabs->currentWidget() == m_terminal);
+    };
+    syncTermActions();
+    connect(m_panelTabs, &QTabWidget::currentChanged, this, syncTermActions);
+
+    m_workspaceSplit->addWidget(m_panelWidget);
+}
+
+void IdePage::buildStatusBar()
+{
+    auto *bar = new QWidget(this);
+    m_statusBar = bar;
+    bar->setObjectName(QStringLiteral("ideStatusBar"));
+    bar->setFixedHeight(24);
+    auto *layout = new QHBoxLayout(bar);
+    layout->setContentsMargins(10, 0, 8, 0);
+    layout->setSpacing(10);
+    m_branchLabel = new QLabel(bar);
+    m_branchLabel->setObjectName(QStringLiteral("branchLabel"));
+    m_problemsLabel = new QLabel(bar);
+    m_problemsLabel->setObjectName(QStringLiteral("ideProblemsStatus"));
+    m_taskStatusLabel = new QLabel(bar);
+    m_taskStatusLabel->setObjectName(QStringLiteral("ideTaskStatus"));
+    m_languageLabel = new QLabel(bar);
+    m_languageLabel->setObjectName(QStringLiteral("ideLanguageStatus"));
+    m_cursorLabel = new QLabel(bar);
+    m_cursorLabel->setObjectName(QStringLiteral("ideCursorStatus"));
+    layout->addWidget(m_branchLabel);
+    layout->addWidget(m_problemsLabel);
+    layout->addStretch(1);
+    layout->addWidget(m_taskStatusLabel);
+    layout->addWidget(m_languageLabel);
+    layout->addWidget(m_cursorLabel);
+}
+
+void IdePage::setupShortcuts()
+{
+    auto add = [this](const QKeySequence &seq, const std::function<void()> &fn) {
+        auto *shortcut = new QShortcut(seq, this);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut, &QShortcut::activated, this, fn);
+        return shortcut;
+    };
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+P")), [this] { showPalette(); });
+    add(QKeySequence(QStringLiteral("Ctrl+P")), [this] { showQuickOpen(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+O")), [this] { showSymbols(); });
+    add(QKeySequence(Qt::Key_F12), [this] { goToDefinition(); });
+    add(QKeySequence(QKeySequence::Save), [this] { saveCurrentTab(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+S")), [this] { saveAsCurrentTab(); });
+    add(QKeySequence(QKeySequence::Close), [this] { closeActiveTab(); });
+    add(QKeySequence(QKeySequence::NextChild), [this] { switchEditorTab(1); });
+    add(QKeySequence(QKeySequence::PreviousChild), [this] { switchEditorTab(-1); });
+    add(QKeySequence(QStringLiteral("Ctrl+B")), [this] { toggleSidebar(); });
+    add(QKeySequence(QStringLiteral("Ctrl+J")), [this] { togglePanel(); });
+    add(QKeySequence(QStringLiteral("Ctrl+`")), [this] { showTerminal(); });
+    add(QKeySequence(QStringLiteral("Ctrl+,")), [this] { showSettings(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+F")), [this] { showSearchPanel(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+G")), [this] { showSourceControl(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+E")), [this] { showActivityPage(0); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+X")), [this] { showExtensionsPanel(); });
+    add(QKeySequence(QStringLiteral("Ctrl+N")), [this] { newFileHere(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+N")), [this] { newFolderHere(); });
+    add(QKeySequence(QStringLiteral("Ctrl+=")), [this] { zoomTextIn(); });
+    add(QKeySequence(QStringLiteral("Ctrl++")), [this] { zoomTextIn(); });
+    add(QKeySequence(QStringLiteral("Ctrl+-")), [this] { zoomTextOut(); });
+    add(QKeySequence(QStringLiteral("Ctrl+0")), [this] { resetZoom(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+L")), [this] { goToLine(); });
+    add(QKeySequence(Qt::Key_F5), [this] { runTask(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+I")), [this] { emit backRequested(); });
+}
+
+void IdePage::setupConnections()
+{
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this](const QString &) { updateTheme(); });
+    connect(m_problems, &ProblemsPanel::openDiagnostic, this,
+            [this](const QString &f, int ln, int col) { openPathAt(f, ln, col); });
+    connect(m_problems, &ProblemsPanel::countChanged, this, [this](int n) {
+        if (m_problemsLabel) m_problemsLabel->setText(n > 0 ? QStringLiteral("⚠ %1").arg(n) : QString());
+        updateStatusBar();
+    });
+    connect(m_servers, &LspServerManager::diagnostics, this, &IdePage::onLspDiagnostics);
+    connect(m_servers, &LspServerManager::serverError, this, [this](const QString &text) {
+        if (m_output) m_output->append(QStringLiteral("lsp"), text);
+    });
+    connect(m_servers, &LspServerManager::definitionTarget, this,
+            [this](const QString &f, int ln, int col) { openPathAt(f, ln, col); });
+    connect(m_servers, &LspServerManager::hoverResult, this, &IdePage::onHoverResult);
+    connect(m_palette, &CommandPalette::openFilePicked, this, &IdePage::openFilePath);
+    connect(m_palette, &CommandPalette::symbolPicked, this, [this](const QString &symbol) {
+        CodeEditor *ed = activeEditor();
+        if (!ed || symbol.isEmpty()) return;
+        if (ed->find(symbol)) {
+            ed->setFocus();
+            ed->centerCursor();
+        } else {
+            QTextCursor c = ed->textCursor();
+            c.movePosition(QTextCursor::Start);
+            ed->setTextCursor(c);
+            if (ed->find(symbol)) ed->centerCursor();
+            ed->setFocus();
+        }
+    });
+    connect(m_extHost, &ZedExtensionHost::installed, this, [this](const QString &id) {
+        if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("installed ") + id);
+        reloadExtensionContributions();
+    });
+    connect(m_extHost, &ZedExtensionHost::uninstalled, this, [this](const QString &id) {
+        if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("uninstalled ") + id);
+        reloadExtensionContributions();
+    });
+    connect(m_extHost, &ZedExtensionHost::installError, this, [this](const QString &id, const QString &error) {
+        if (m_output) m_output->append(QStringLiteral("extensions"), id + QStringLiteral(": ") + error);
+    });
+    connect(m_tasks, &TaskRunner::output, this, [this](const QString &text) {
+        if (m_output) m_output->append(QStringLiteral("tasks"), text);
+    });
+    connect(m_tasks, &TaskRunner::finished, this, [this](bool ok) {
+        if (m_taskStatusLabel) m_taskStatusLabel->setText(ok ? QString() : QStringLiteral("Task failed"));
+        if (m_output) m_output->append(QStringLiteral("tasks"), ok ? QStringLiteral("[task finished]") : QStringLiteral("[task failed]"));
+    });
+    connect(m_dap, &DapClient::output, this, [this](const QString &text) {
+        if (m_output) m_output->append(QStringLiteral("debug"), text);
+    });
+    connect(m_dap, &DapClient::stopped, this, [this](const QString &reason) {
+        if (m_output) m_output->append(QStringLiteral("debug"), QStringLiteral("stopped: ") + reason);
+    });
+    connect(m_dap, &DapClient::terminated, this, [this] {
+        if (m_output) m_output->append(QStringLiteral("debug"), QStringLiteral("debug session terminated"));
+    });
+    connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+        refreshGitStatusMap();
+    });
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *) {
+        if (m_settings->filesAutoSave() == QStringLiteral("onFocusChange")) saveDirtyEditors();
+    });
+    connect(qApp, &QApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationInactive) {
+            const QString mode = m_settings->filesAutoSave();
+            if (mode == QStringLiteral("onWindowChange") || mode == QStringLiteral("onFocusChange"))
+                saveDirtyEditors();
+        }
+    });
+}
+
+void IdePage::updateTheme()
+{
+    const QString sheet = ThemeManager::instance().styleSheet(m_uiDelta);
+    setStyleSheet(sheet);
+    setPalette(ThemeManager::instance().palette());
+    for (CodeEditor *ed : openEditors()) ed->retheme();
+    updateBreadcrumb();
+    updateStatusBar();
+}
+
+void IdePage::setAccountInfo(const QString &name, const QString &detail, bool signedIn)
+{
+    m_accountSignedIn = signedIn;
+    if (m_accountButton) {
+        m_accountButton->setText(signedIn ? (name.isEmpty() ? QStringLiteral("Account") : name)
+                                          : QStringLiteral("Sign in"));
+        m_accountButton->setToolTip(detail.isEmpty()
+                                        ? (signedIn ? QStringLiteral("Signed in to LazyCoder")
+                                                    : QStringLiteral("Sign in with your LazyCoder website account"))
+                                        : detail);
+    }
+}
+
+void IdePage::setAccountButtonText(const QString &text, const QString &tooltip)
+{
+    if (!m_accountButton) return;
+    m_accountButton->setText(text);
+    m_accountButton->setToolTip(tooltip);
+}
+
+void IdePage::focusWorkbench()
+{
+    if (CodeEditor *ed = activeEditor()) {
+        ed->setFocus(Qt::OtherFocusReason);
+        return;
+    }
+    setFocus(Qt::OtherFocusReason);
+}
+
+void IdePage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    updateTheme();
+    updateBreadcrumb();
+    updateStatusBar();
+}
+
+void IdePage::openFolder()
+{
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Open Folder"),
+        m_projectRoot.isEmpty() || !QDir(m_projectRoot).exists() ? QDir::homePath() : m_projectRoot,
+        QFileDialog::ShowDirsOnly);
+    if (!dir.isEmpty()) openFolderPath(dir);
+}
+
+void IdePage::openFolderPath(const QString &dir)
+{
+    if (dir.isEmpty()) return;
+    const QString cleaned = QDir::cleanPath(dir);
+    if (!QDir(cleaned).exists()) return;
+    m_projectRoot = cleaned;
+    m_settings->setLastFolder(m_projectRoot);
+    if (m_workspaceLabel) m_workspaceLabel->setText(QFileInfo(m_projectRoot).fileName().isEmpty()
+                                                       ? m_projectRoot : QFileInfo(m_projectRoot).fileName());
+    if (m_sideWrap) m_sideWrap->show();
+    if (m_activityButtons.isEmpty() == false) showActivityPage(m_sidebar ? m_sidebar->currentIndex() : 0);
+    if (m_terminal) m_terminal->setWorkingDirectory(m_projectRoot);
+    const QStringList watched = m_watcher->directories();
+    for (const QString &old : watched) {
+        if (old != m_projectRoot) m_watcher->removePath(old);
+    }
+    if (!m_watcher->directories().contains(m_projectRoot)) m_watcher->addPath(m_projectRoot);
+
+    QProcess git;
+    git.setProcessEnvironment(ChildEnv::sanitized());
+    git.setWorkingDirectory(m_projectRoot);
+    git.start(QStringLiteral("git"), {QStringLiteral("branch"), QStringLiteral("--show-current")});
+    if (git.waitForFinished(5000) && git.exitCode() == 0) {
+        const QString branch = QString::fromUtf8(git.readAllStandardOutput()).trimmed();
+        if (m_branchLabel)
+            m_branchLabel->setText(branch.isEmpty() ? QFileInfo(m_projectRoot).fileName()
+                                                    : QStringLiteral("⎇ ") + branch);
+    } else if (m_branchLabel) {
+        m_branchLabel->setText(QFileInfo(m_projectRoot).fileName());
+    }
+
+    if (m_fsModel) m_fsModel->setRootPath(m_projectRoot);
+    if (m_explorer) m_explorer->setRootIndex(m_fsModel->index(m_projectRoot));
+    if (m_search) m_search->setRoot(m_projectRoot);
+    if (m_timeline) {
+        m_timeline->setRoot(m_projectRoot);
+        m_timeline->refresh();
+    }
+    if (m_worktreePanel) m_worktreePanel->setRepositoryPath(m_projectRoot);
+    if (m_git) {
+        m_git->setRoot(m_projectRoot);
+        m_git->refresh();
+    }
+    refreshGitStatusMap();
+    loadTasks();
+    if (m_welcome) m_welcome->setRecent(m_settings->recentFolders());
+    updateStatusBar();
+    emit workspaceRootChanged(m_projectRoot);
+}
+
+void IdePage::openFile(const QModelIndex &index)
+{
+    if (!index.isValid() || !m_fsModel) return;
+    if (m_fsModel->isDir(index)) return;
+    openFilePath(m_fsModel->filePath(index));
+}
+
+void IdePage::openFilePath(const QString &path)
+{
+    if (!QFileInfo(path).isFile()) return;
+    const QString normalizedPath = QFileInfo(path).absoluteFilePath();
+    QTabWidget *targetPane = paneForNextFile();
+    for (CodeEditor *existing : openEditors()) {
+        if (QFileInfo(existing->filePath()).absoluteFilePath() != normalizedPath) continue;
+        if (QTabWidget *pane = paneForWidget(existing)) {
+            if (pane == targetPane) {
+                pane->setCurrentWidget(existing);
+                pane->setFocus(Qt::OtherFocusReason);
+                m_activeEditorPane = pane;
+                updateBreadcrumb();
+                updateStatusBar();
+                return;
+            }
+        }
+        break;
+    }
+    QTabWidget *pane = targetPane;
+    if (!pane) pane = activeEditorPane();
+    if (!pane) return;
+    auto *ed = new CodeEditor(path, pane);
+    if (!ed->load(path)) {
+        delete ed;
+        return;
+    }
+    dropWelcome();
+    ed->setFontSize(m_editorFontSize);
+    ed->setIndentWidth(m_editorIndentSize);
+    ed->viewport()->setMouseTracking(true);
+    ed->setAcceptDrops(true);
+    ed->viewport()->setAcceptDrops(true);
+    ed->installEventFilter(this);
+    ed->viewport()->installEventFilter(this);
+    const QString name = QFileInfo(path).fileName();
+    pane->addTab(ed, name);
+    pane->setCurrentWidget(ed);
+    m_activeEditorPane = pane;
+    bool documentAlreadyTracked = false;
+    for (CodeEditor *other : openEditors())
+        if (other != ed && other->filePath() == path) documentAlreadyTracked = true;
+    const bool lspTrackable = !ed->isLargeFile();
+    if (lspTrackable && !documentAlreadyTracked && m_servers)
+        m_servers->trackDocument(path, ed->toPlainText());
+    ed->setLsp(lspTrackable ? m_servers : nullptr);
+    if (m_servers) {
+        connect(m_servers, &LspServerManager::completionResult, ed,
+                [ed](int reqId, const QString &, const QList<QJsonObject> &items) {
+                    ed->showCompletions(reqId, items);
+                });
+    }
+    connect(ed, &QPlainTextEdit::textChanged, this, [this, ed, lspTrackable] {
+        if (lspTrackable && !ed->filePath().isEmpty() && m_servers)
+            m_servers->changeDocument(ed->filePath(), ed->toPlainText());
+        if (m_settings->filesAutoSave() == QStringLiteral("afterDelay")) m_autoSaveTimer->start();
+    });
+    connect(ed, &CodeEditor::dirtyChanged, this, [this, ed](bool dirty) {
+        QTabWidget *owner = paneForWidget(ed);
+        if (!owner) return;
+        const int index = owner->indexOf(ed);
+        if (index < 0) return;
+        QString title = owner->tabText(index);
+        if (dirty && !title.endsWith(QLatin1Char('*'))) owner->setTabText(index, title + QLatin1Char('*'));
+        else if (!dirty && title.endsWith(QLatin1Char('*'))) owner->setTabText(index, title.chopped(1));
+    });
+    connect(ed, &QPlainTextEdit::cursorPositionChanged, this, [this, pane] {
+        m_activeEditorPane = pane;
+        updateBreadcrumb();
+        updateStatusBar();
+    });
+    updateBreadcrumb();
+    updateStatusBar();
+}
+
+void IdePage::openPathAt(const QString &file, int line, int column)
+{
+    if (file.isEmpty()) return;
+    openFilePath(file);
+    CodeEditor *ed = activeEditor();
+    if (!ed || QFileInfo(ed->filePath()).absoluteFilePath() != QFileInfo(file).absoluteFilePath()) return;
+    QTextCursor c = ed->textCursor();
+    c.movePosition(QTextCursor::Start);
+    c.movePosition(QTextCursor::Down, QTextCursor::MoveAnchor, qMax(0, line - 1));
+    c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMax(0, column - 1));
+    ed->setTextCursor(c);
+    ed->ensureCursorVisible();
+    ed->setFocus();
+    updateStatusBar();
+}
+
+void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
+{
+    if (!pane) return;
+    configureEditorTabBar(pane);
+    pane->setObjectName(primary ? QStringLiteral("editorTabs")
+                                : QStringLiteral("editorTabs_%1").arg(m_editorPanes.size() + 1));
+    pane->setDocumentMode(true);
+    pane->setTabsClosable(true);
+    pane->setMovable(true);
+    pane->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_editorPanes.append(pane);
+    if (!primary) {
+        auto *closePane = new QToolButton(pane);
+        closePane->setText(QStringLiteral("×"));
+        closePane->setToolTip(QStringLiteral("Close editor group"));
+        closePane->setAutoRaise(true);
+        pane->setCornerWidget(closePane, Qt::TopRightCorner);
+        connect(closePane, &QToolButton::clicked, this, [this, pane] { closeEditorPane(pane); });
+    }
+    if (!m_activeEditorPane) m_activeEditorPane = pane;
+    connect(pane, &QTabWidget::currentChanged, this, [this, pane] {
+        m_activeEditorPane = pane;
+        updateBreadcrumb();
+        updateStatusBar();
+    });
+    connect(pane, &QTabWidget::tabCloseRequested, this, [this, pane](int index) {
+        QWidget *widget = pane->widget(index);
+        if (auto *ed = qobject_cast<CodeEditor *>(widget); ed && !ed->filePath().isEmpty()) {
+            bool anotherView = false;
+            for (CodeEditor *other : openEditors())
+                if (other != ed && other->filePath() == ed->filePath()) anotherView = true;
+            if (!anotherView && m_servers) m_servers->closeDocument(ed->filePath());
+        }
+        if (widget == m_welcome) m_welcome = nullptr;
+        delete widget;
+        if (pane->count() == 0) removeEmptyEditorPane(pane);
+        updateBreadcrumb();
+        updateStatusBar();
+        if (!m_closingAllEditors) showWelcomeIfEmpty();
+    });
+}
+
+QTabWidget *IdePage::createEditorPane(int insertionIndex)
+{
+    if (!m_editorSplit || m_editorPanes.size() >= 3) return nullptr;
+    auto *pane = new QTabWidget(m_editorSplit);
+    configureEditorPane(pane, false);
+    if (insertionIndex >= 0 && insertionIndex < m_editorSplit->count())
+        m_editorSplit->insertWidget(insertionIndex, pane);
+    else
+        m_editorSplit->addWidget(pane);
+    m_editorSplit->setStretchFactor(m_editorSplit->indexOf(pane), 1);
+    return pane;
+}
+
+void IdePage::configureEditorTabBar(QTabWidget *pane)
+{
+    QTabBar *bar = pane->tabBar();
+    if (!bar) return;
+    bar->setMovable(true);
+    bar->setElideMode(Qt::ElideMiddle);
+    bar->setUsesScrollButtons(true);
+    bar->setIconSize(QSize(14, 14));
+    bar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(bar, &QTabBar::customContextMenuRequested, this, [this, pane, bar](const QPoint &pos) {
+        const int index = bar->tabAt(pos);
+        if (index < 0) return;
+        QMenu menu(this);
+        QAction *close = menu.addAction(QStringLiteral("Close"));
+        menu.addSeparator();
+        QAction *closeOthers = menu.addAction(QStringLiteral("Close Others"));
+        QAction *closeRight = menu.addAction(QStringLiteral("Close to the Right"));
+        menu.addSeparator();
+        QAction *closeAll = menu.addAction(QStringLiteral("Close All"));
+        closeOthers->setEnabled(pane->count() > 1);
+        closeRight->setEnabled(index < pane->count() - 1);
+        QAction *chosen = menu.exec(bar->mapToGlobal(pos));
+        if (!chosen) return;
+        if (chosen == close) {
+            closeEditorTab(pane, index);
+        } else if (chosen == closeOthers) {
+            for (int i = pane->count() - 1; i >= 0; --i) {
+                if (i != index) closeEditorTab(pane, i);
+            }
+            if (pane->count() > 0) pane->setCurrentIndex(qMin(index, pane->count() - 1));
+        } else if (chosen == closeRight) {
+            for (int i = pane->count() - 1; i > index; --i) closeEditorTab(pane, i);
+        } else if (chosen == closeAll) {
+            closeAllEditorTabs();
+        }
+    });
+    bar->setAcceptDrops(true);
+    bar->installEventFilter(this);
+    bar->setMouseTracking(true);
+    connect(bar, &QTabBar::tabMoved, this, [this, pane](int, int to) {
+        pane->setCurrentIndex(to);
+        updateBreadcrumb();
+        updateStatusBar();
+    });
+}
+
+void IdePage::closeEditorTab(QTabWidget *pane, int index)
+{
+    if (!pane || index < 0 || index >= pane->count()) return;
+    QMetaObject::invokeMethod(pane, "tabCloseRequested", Q_ARG(int, index));
+    updateBreadcrumb();
+    updateStatusBar();
+    showWelcomeIfEmpty();
+}
+
+void IdePage::closeActiveTab()
+{
+    QTabWidget *pane = activeEditorPane();
+    if (!pane || pane->count() == 0) return;
+    closeEditorTab(pane, pane->currentIndex());
+}
+
+void IdePage::switchEditorTab(int delta)
+{
+    QTabWidget *pane = activeEditorPane();
+    if (!pane || pane->count() < 2) return;
+    const int next = (pane->currentIndex() + delta + pane->count()) % pane->count();
+    pane->setCurrentIndex(next);
+    m_activeEditorPane = pane;
+    if (QWidget *w = pane->currentWidget()) w->setFocus(Qt::OtherFocusReason);
+    updateBreadcrumb();
+    updateStatusBar();
+}
+
+void IdePage::closeAllEditorTabs()
+{
+    m_closingAllEditors = true;
+    const QList<QTabWidget *> panes = m_editorPanes;
+    for (QTabWidget *pane : panes) {
+        while (pane && pane->count() > 0) closeEditorTab(pane, 0);
+    }
+    m_closingAllEditors = false;
+    updateBreadcrumb();
+    updateStatusBar();
+    showWelcomeIfEmpty();
+}
+
+void IdePage::splitEditor()
+{
+    if (m_editorPanes.size() >= 3) return;
+    CodeEditor *source = activeEditor();
+    const int activeIndex = m_editorPanes.indexOf(activeEditorPane());
+    QTabWidget *pane = createEditorPane(activeIndex >= 0 ? activeIndex + 1 : -1);
+    if (!pane) return;
+    m_activeEditorPane = pane;
+    if (source && !source->filePath().isEmpty()) openFilePath(source->filePath());
+    pane->setFocus(Qt::OtherFocusReason);
+    if (m_output) m_output->append(QStringLiteral("workbench"), QStringLiteral("Added an editor pane"));
+}
+
+void IdePage::splitEditorAt(QTabWidget *target, bool left)
+{
+    if (!target || m_editorPanes.size() >= 3) return;
+    const int targetIndex = m_editorPanes.indexOf(target);
+    QTabWidget *pane = createEditorPane(qMax(0, targetIndex + (left ? 0 : 1)));
+    if (!pane) return;
+    m_activeEditorPane = pane;
+    pane->setFocus(Qt::OtherFocusReason);
+}
+
+QString IdePage::pendingTabDragPath() const
+{
+    if (!m_tabDragActive || m_tabDragPath.isEmpty()) return {};
+    return m_tabDragPath;
+}
+
+void IdePage::beginTabDrag(const QString &filePath)
+{
+    m_tabDragPath = filePath;
+    m_tabDragActive = true;
+}
+
+void IdePage::moveTabToPane(QTabWidget *target, const QString &filePath)
+{
+    m_tabDragActive = false;
+    if (!target || filePath.isEmpty()) return;
+    QTabWidget *source = nullptr;
+    int sourceIndex = -1;
+    QWidget *widget = nullptr;
+    for (QTabWidget *pane : m_editorPanes) {
+        if (!pane) continue;
+        for (int i = 0; i < pane->count(); ++i) {
+            if (auto *ed = qobject_cast<CodeEditor *>(pane->widget(i));
+                ed && ed->filePath() == filePath) {
+                source = pane;
+                sourceIndex = i;
+                widget = pane->widget(i);
+                break;
+            }
+        }
+        if (widget) break;
+    }
+    if (!widget) {
+        QTabWidget *before = activeEditorPane();
+        openFilePath(filePath);
+        if (QWidget *opened = activeEditor(); opened && before && before != target) {
+            const int from = before->indexOf(opened);
+            if (from >= 0) {
+                const QString text = before->tabText(from);
+                before->removeTab(from);
+                target->addTab(opened, text);
+            }
+        }
+        if (target && target->count() > 0) {
+            target->setCurrentIndex(target->count() - 1);
+            if (QWidget *moved = target->currentWidget()) moved->setFocus(Qt::OtherFocusReason);
+        }
+        m_activeEditorPane = target;
+        updateBreadcrumb();
+        updateStatusBar();
+        return;
+    }
+    if (source == target) {
+        target->setCurrentWidget(widget);
+        m_activeEditorPane = target;
+        widget->setFocus(Qt::OtherFocusReason);
+        updateBreadcrumb();
+        updateStatusBar();
+        return;
+    }
+    QString label = source->tabText(sourceIndex);
+    QIcon icon = source->tabIcon(sourceIndex);
+    const bool wasModified = qobject_cast<CodeEditor *>(widget)
+                                 && qobject_cast<CodeEditor *>(widget)->document()->isModified();
+    source->removeTab(sourceIndex);
+    const int index = target->addTab(widget, icon, label);
+    target->setCurrentIndex(index);
+    m_activeEditorPane = target;
+    widget->setFocus(Qt::OtherFocusReason);
+    if (wasModified && !label.endsWith(QLatin1Char('*'))) label += QLatin1Char('*');
+    target->setTabText(index, label);
+    updateBreadcrumb();
+    updateStatusBar();
+}
+
+void IdePage::removeEmptyEditorPane(QTabWidget *pane)
+{
+    if (!pane || m_editorPanes.size() <= 1) return;
+    m_editorPanes.removeOne(pane);
+    pane->setParent(nullptr);
+    if (pane == m_tabs) {
+        m_tabs = m_editorPanes.first();
+        m_tabs->setObjectName(QStringLiteral("editorTabs"));
+    }
+    if (m_activeEditorPane == pane) m_activeEditorPane = m_tabs;
+    pane->deleteLater();
+}
+
+void IdePage::closeEditorPane(QTabWidget *pane)
+{
+    if (!pane || pane == m_tabs || !m_editorPanes.contains(pane) || m_editorPanes.size() <= 1) return;
+    QTabWidget *destination = nullptr;
+    const int paneIndex = m_editorPanes.indexOf(pane);
+    if (paneIndex > 0) destination = m_editorPanes.at(paneIndex - 1);
+    else destination = m_editorPanes.at(1);
+    while (pane->count() > 0) {
+        QWidget *widget = pane->widget(0);
+        const QString label = pane->tabText(0);
+        pane->removeTab(0);
+        destination->addTab(widget, label);
+    }
+    if (m_activeEditorPane == pane) m_activeEditorPane = destination;
+    m_editorPanes.removeOne(pane);
+    pane->deleteLater();
+    destination->setFocus(Qt::OtherFocusReason);
+    updateBreadcrumb();
+    updateStatusBar();
+}
+
+QTabWidget *IdePage::paneForWidget(QWidget *widget) const
+{
+    for (QTabWidget *pane : m_editorPanes)
+        if (pane && pane->indexOf(widget) >= 0) return pane;
+    return nullptr;
+}
+
+QTabWidget *IdePage::activeEditorPane() const
+{
+    return m_activeEditorPane && m_editorPanes.contains(m_activeEditorPane) ? m_activeEditorPane : m_tabs;
+}
+
+CodeEditor *IdePage::activeEditor() const
+{
+    QTabWidget *pane = activeEditorPane();
+    return pane ? qobject_cast<CodeEditor *>(pane->currentWidget()) : nullptr;
+}
+
+QList<CodeEditor *> IdePage::openEditors() const
+{
+    QList<CodeEditor *> editors;
+    for (QTabWidget *pane : m_editorPanes) {
+        if (!pane) continue;
+        for (int i = 0; i < pane->count(); ++i)
+            if (auto *ed = qobject_cast<CodeEditor *>(pane->widget(i))) editors.append(ed);
+    }
+    return editors;
+}
+
+QTabWidget *IdePage::paneForNextFile()
+{
+    return activeEditorPane();
+}
+
+QTabWidget *IdePage::lastTabPane() const
+{
+    return m_tabs;
+}
+
+bool IdePage::isPathOpen(const QString &path) const
+{
+    const QString normalized = QFileInfo(path).absoluteFilePath();
+    for (CodeEditor *ed : openEditors())
+        if (QFileInfo(ed->filePath()).absoluteFilePath() == normalized) return true;
+    return false;
+}
+
+bool IdePage::openFileInPane(const QString &path, QTabWidget *pane)
+{
+    if (!pane || !QFileInfo(path).isFile()) return false;
+    if (QTabWidget *old = activeEditorPane()) {
+        Q_UNUSED(old)
+    }
+    m_activeEditorPane = pane;
+    openFilePath(path);
+    return isPathOpen(path);
+}
+
+int IdePage::tabCount() const
+{
+    int count = 0;
+    for (QTabWidget *pane : m_editorPanes)
+        if (pane) count += pane->count();
+    return count;
+}
+
+void IdePage::dropWelcome()
+{
+    if (!m_welcome) return;
+    delete m_welcome;
+    m_welcome = nullptr;
+}
+
+void IdePage::showWelcomeIfEmpty()
+{
+    if (m_welcome || m_closingAllEditors) return;
+    for (QTabWidget *pane : m_editorPanes)
+        if (pane && pane->count() > 0) return;
+    m_welcome = new WelcomePage(m_tabs);
+    m_welcome->setRecent(m_settings->recentFolders());
+    connect(m_welcome, &WelcomePage::openFolderRequested, this, &IdePage::openFolder);
+    connect(m_welcome, &WelcomePage::openPaletteRequested, this, &IdePage::showPalette);
+    connect(m_welcome, &WelcomePage::openRecentRequested, this, &IdePage::openFolderPath);
+    m_tabs->addTab(m_welcome, QStringLiteral("Welcome"));
+}
+
+void IdePage::saveCurrentTab()
+{
+    auto *ed = activeEditor();
+    if (!ed) return;
+    if (!ed->save())
+        QMessageBox::warning(this, QStringLiteral("Save"), QStringLiteral("Cannot save (no path or permission)."));
+    else if (!ed->filePath().isEmpty() && m_servers)
+        m_servers->saveDocument(ed->filePath(), ed->toPlainText());
+    refreshGit();
+}
+
+void IdePage::saveAsCurrentTab()
+{
+    auto *ed = activeEditor();
+    if (!ed) return;
+    const QString start = ed->filePath().isEmpty() ? m_projectRoot : ed->filePath();
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save As"), start);
+    if (path.isEmpty()) return;
+    if (!ed->saveAs(path)) {
+        QMessageBox::warning(this, QStringLiteral("Save As"), QStringLiteral("Cannot save to %1").arg(path));
+        return;
+    }
+    QTabWidget *pane = paneForWidget(ed);
+    if (pane) pane->setTabText(pane->indexOf(ed), QFileInfo(path).fileName());
+    if (m_servers) {
+        m_servers->closeDocument(path);
+        m_servers->trackDocument(path, ed->toPlainText());
+    }
+    updateBreadcrumb();
+    updateStatusBar();
+    refreshGit();
+}
+
+void IdePage::saveDirtyEditors()
+{
+    const bool workspaceOnly = m_settings->filesAutoSaveWorkspaceFilesOnly();
+    const bool whenNoErrors = m_settings->filesAutoSaveWhenNoErrors();
+    const QString root = m_projectRoot;
+    const QString rootSlash = root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/');
+    for (CodeEditor *ed : openEditors()) {
+        if (!ed || !ed->isDirty() || ed->filePath().isEmpty()) continue;
+        if (workspaceOnly && !root.isEmpty() && ed->filePath() != root && !ed->filePath().startsWith(rootSlash))
+            continue;
+        if (whenNoErrors && m_problems && m_problems->hasErrors(ed->filePath())) continue;
+        ed->save();
+    }
+    refreshGit();
+}
+
+void IdePage::reconfigureAutoSave()
+{
+    if (!m_autoSaveTimer) return;
+    m_autoSaveTimer->stop();
+    m_autoSaveTimer->setInterval(m_settings->filesAutoSaveDelay());
+}
+
+void IdePage::togglePanel()
+{
+    if (!m_panelWidget) return;
+    m_panelWidget->setVisible(!m_panelWidget->isVisible());
+    if (m_panelWidget->isVisible() && m_workspaceSplit) {
+        const QList<int> sizes = m_workspaceSplit->sizes();
+        if (sizes.size() == 2 && sizes.at(1) < 80) m_workspaceSplit->setSizes({620, 220});
+    }
+}
+
+void IdePage::toggleSidebar()
+{
+    if (!m_sideWrap) return;
+    m_sideWrap->setVisible(!m_sideWrap->isVisible());
+}
+
+void IdePage::movePanelTo(Qt::DockWidgetArea area)
+{
+    if (!m_panelWidget || !m_workspaceSplit || !m_editorArea) return;
+    const bool wasVisible = m_panelWidget->isVisible();
+    const bool horizontal = area == Qt::LeftDockWidgetArea || area == Qt::RightDockWidgetArea;
+    m_workspaceSplit->setOrientation(horizontal ? Qt::Horizontal : Qt::Vertical);
+    const bool first = area == Qt::LeftDockWidgetArea || area == Qt::TopDockWidgetArea;
+    if (first) {
+        m_workspaceSplit->insertWidget(0, m_panelWidget);
+        m_workspaceSplit->insertWidget(1, m_editorArea);
+    } else {
+        m_workspaceSplit->insertWidget(0, m_editorArea);
+        m_workspaceSplit->insertWidget(1, m_panelWidget);
+    }
+    m_workspaceSplit->setStretchFactor(first ? 0 : 1, 0);
+    m_workspaceSplit->setStretchFactor(first ? 1 : 0, 1);
+    m_panelWidget->show();
+    m_panelWidget->setVisible(wasVisible || true);
+}
+
+void IdePage::moveSidebarRight(bool right)
+{
+    if (!m_mainSplit || !m_sideWrap) return;
+    m_sideWrap->setVisible(true);
+    if (right) m_mainSplit->addWidget(m_sideWrap);
+    else m_mainSplit->insertWidget(0, m_sideWrap);
+}
+
+void IdePage::showActivityPage(int index)
+{
+    if (!m_sidebar) return;
+    if (index == 0 && (m_projectRoot.isEmpty() || !QDir(m_projectRoot).exists())) {
+        openFolder();
+        if (m_projectRoot.isEmpty() || !QDir(m_projectRoot).exists()) return;
+    }
+    if (m_sideWrap) m_sideWrap->show();
+    if (index < 0 || index >= m_sidebar->count()) return;
+    m_sidebar->setCurrentIndex(index);
+    for (QToolButton *button : m_activityButtons) {
+        button->setChecked(button->property("idePageIndex").toInt() == index);
+    }
+    if (index == 2 && m_git) m_git->refresh();
+    if (index == 3 && m_extPanel) m_extPanel->refresh();
+}
+
+void IdePage::showExtensionsPanel()
+{
+    showActivityPage(3);
+}
+
+void IdePage::showSearchPanel()
+{
+    showActivityPage(1);
+}
+
+void IdePage::showSourceControl()
+{
+    showActivityPage(2);
+}
+
+void IdePage::showProblems()
+{
+    if (m_panelTabs && m_problems) {
+        m_panelTabs->setCurrentWidget(m_problems);
+        m_panelWidget->show();
+    }
+}
+
+void IdePage::showOutput()
+{
+    if (m_panelTabs && m_output) {
+        m_panelTabs->setCurrentWidget(m_output);
+        m_panelWidget->show();
+    }
+}
+
+void IdePage::showTerminal()
+{
+    if (m_panelTabs && m_terminal) {
+        m_panelTabs->setCurrentWidget(m_terminal);
+        m_panelWidget->show();
+    }
+}
+
+void IdePage::showPalette()
+{
+    QList<PaletteCommand> cmds = {
+        {QStringLiteral("file.openFolder"), QStringLiteral("File: Open Folder…"), [this] { openFolder(); }},
+        {QStringLiteral("file.save"), QStringLiteral("File: Save"), [this] { saveCurrentTab(); }},
+        {QStringLiteral("file.saveAs"), QStringLiteral("File: Save As…"), [this] { saveAsCurrentTab(); }},
+        {QStringLiteral("file.close"), QStringLiteral("File: Close Tab"), [this] { closeActiveTab(); }},
+        {QStringLiteral("file.closeAll"), QStringLiteral("File: Close All Tabs"), [this] { closeAllEditorTabs(); }},
+        {QStringLiteral("file.newFile"), QStringLiteral("File: New File"), [this] { newFileHere(); }},
+        {QStringLiteral("file.newFolder"), QStringLiteral("File: New Folder"), [this] { newFolderHere(); }},
+        {QStringLiteral("file.quickOpen"), QStringLiteral("File: Quick Open"), [this] { showQuickOpen(); }},
+        {QStringLiteral("file.symbols"), QStringLiteral("File: Go to Symbol"), [this] { showSymbols(); }},
+        {QStringLiteral("go.definition"), QStringLiteral("Go: Go to Definition"), [this] { goToDefinition(); }},
+        {QStringLiteral("go.line"), QStringLiteral("Go: Go to Line…"), [this] { goToLine(); }},
+        {QStringLiteral("view.palette"), QStringLiteral("View: Command Palette"), [this] { showPalette(); }},
+        {QStringLiteral("view.split"), QStringLiteral("View: Split Editor Right"), [this] { splitEditor(); }},
+        {QStringLiteral("view.sidebar"), QStringLiteral("View: Toggle Sidebar"), [this] { toggleSidebar(); }},
+        {QStringLiteral("view.panel"), QStringLiteral("View: Toggle Panel"), [this] { togglePanel(); }},
+        {QStringLiteral("view.problems"), QStringLiteral("View: Problems"), [this] { showProblems(); }},
+        {QStringLiteral("view.output"), QStringLiteral("View: Output"), [this] { showOutput(); }},
+        {QStringLiteral("view.terminal"), QStringLiteral("View: Terminal"), [this] { showTerminal(); }},
+        {QStringLiteral("view.search"), QStringLiteral("View: Search"), [this] { showSearchPanel(); }},
+        {QStringLiteral("view.scm"), QStringLiteral("View: Source Control"), [this] { showSourceControl(); }},
+        {QStringLiteral("view.extensions"), QStringLiteral("View: Extensions"), [this] { showExtensionsPanel(); }},
+        {QStringLiteral("view.zoomTextIn"), QStringLiteral("View: Increase Text Size"), [this] { zoomTextIn(); }},
+        {QStringLiteral("view.zoomTextOut"), QStringLiteral("View: Decrease Text Size"), [this] { zoomTextOut(); }},
+        {QStringLiteral("view.zoomUiIn"), QStringLiteral("View: Increase UI Scale"), [this] { zoomUiIn(); }},
+        {QStringLiteral("view.zoomUiOut"), QStringLiteral("View: Decrease UI Scale"), [this] { zoomUiOut(); }},
+        {QStringLiteral("view.zoomReset"), QStringLiteral("View: Reset Zoom"), [this] { resetZoom(); }},
+        {QStringLiteral("git.refresh"), QStringLiteral("Git: Refresh"), [this] { refreshGit(); }},
+        {QStringLiteral("git.diff"), QStringLiteral("Git: Diff Current File"), [this] { showGitDiff(); }},
+        {QStringLiteral("tasks.run"), QStringLiteral("Tasks: Run Task…"), [this] { runTask(); }},
+        {QStringLiteral("ext.installFolder"), QStringLiteral("Extensions: Install Zed Extension Folder…"), [this] {
+             showExtensionsPanel();
+             QMetaObject::invokeMethod(m_extPanel, "installFolder");
+         }},
+        {QStringLiteral("ext.installWasm"), QStringLiteral("Extensions: Install .wasm + extension.toml…"), [this] {
+             showExtensionsPanel();
+             QMetaObject::invokeMethod(m_extPanel, "installWasm");
+         }},
+        {QStringLiteral("ext.scan"), QStringLiteral("Extensions: Rescan"), [this] {
+             showExtensionsPanel();
+             QMetaObject::invokeMethod(m_extPanel, "rescan");
+         }},
+        {QStringLiteral("settings.open"), QStringLiteral("Preferences: Settings…"), [this] { showSettings(); }},
+        {QStringLiteral("settings.keys"), QStringLiteral("Preferences: Keyboard Shortcuts…"), [this] { showKeybindings(); }},
+        {QStringLiteral("app.back"), QStringLiteral("LazyCoder: Back to App"), [this] { emit backRequested(); }},
+    };
+    m_palette->setCommands(cmds);
+    m_palette->showForCommands();
+}
+
+void IdePage::showQuickOpen()
+{
+    m_palette->setCommands({});
+    m_palette->showForFiles(m_projectRoot);
+}
+
+void IdePage::showSymbols()
+{
+    QStringList syms;
+    if (auto *ed = activeEditor()) syms = ed->outline();
+    m_palette->setSymbols(syms);
+    m_palette->showForSymbols();
+}
+
+void IdePage::goToDefinition()
+{
+    auto *ed = activeEditor();
+    if (!ed || ed->filePath().isEmpty() || !m_servers) return;
+    const QTextCursor c = ed->textCursor();
+    m_servers->requestDefinition(ed->filePath(), c.blockNumber(), c.positionInBlock());
+}
+
+void IdePage::goToLine()
+{
+    auto *ed = activeEditor();
+    if (!ed) return;
+    bool ok = false;
+    const int line = QInputDialog::getInt(this, QStringLiteral("Go to Line"),
+                                          QStringLiteral("Line number:"),
+                                          ed->textCursor().blockNumber() + 1,
+                                          1, qMax(1, ed->document()->blockCount()), 1, &ok);
+    if (!ok) return;
+    QTextCursor c(ed->document()->findBlockByNumber(qBound(1, line, ed->document()->blockCount()) - 1));
+    ed->setTextCursor(c);
+    ed->ensureCursorVisible();
+    ed->setFocus();
+    updateStatusBar();
+}
+
+void IdePage::showSettings()
+{
+    SettingsPage dlg(m_settings, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    applySettingsToWorkbench();
+}
+
+void IdePage::applySettingsToWorkbench()
+{
+    m_editorFontSize = m_settings->editorFontSize();
+    m_editorIndentSize = m_settings->editorIndentSize();
+    for (CodeEditor *ed : openEditors()) {
+        ed->setFontSize(m_editorFontSize);
+        ed->setIndentWidth(m_editorIndentSize);
+        ed->refreshHighlighting();
+    }
+    reconfigureAutoSave();
+    updateTheme();
+}
+
+void IdePage::showKeybindings()
+{
+    KeybindingsPage dlg(this);
+    dlg.setBindings({{QStringLiteral("file.save"), QStringLiteral("File: Save"), QKeySequence(QStringLiteral("Ctrl+S"))},
+                     {QStringLiteral("view.palette"), QStringLiteral("View: Command Palette"),
+                      QKeySequence(QStringLiteral("Ctrl+Shift+P"))},
+                     {QStringLiteral("file.close"), QStringLiteral("File: Close Tab"), QKeySequence(QStringLiteral("Ctrl+W"))},
+                     {QStringLiteral("view.quickOpen"), QStringLiteral("File: Quick Open"), QKeySequence(QStringLiteral("Ctrl+P"))},
+                     {QStringLiteral("view.panel"), QStringLiteral("View: Toggle Panel"), QKeySequence(QStringLiteral("Ctrl+J"))}});
+    dlg.exec();
+}
+
+void IdePage::showGitDiff()
+{
+    auto *ed = activeEditor();
+    if (!ed || ed->filePath().isEmpty()) return;
+    if (ed->isLargeFile()) {
+        QMessageBox::information(this, QStringLiteral("Git Diff"),
+                                 QStringLiteral("This file is too large to diff in the editor."));
+        return;
+    }
+    QProcess top;
+    top.setProcessEnvironment(ChildEnv::sanitized());
+    top.setWorkingDirectory(QFileInfo(ed->filePath()).dir().absolutePath());
+    top.start(QStringLiteral("git"), {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")});
+    QString repoRoot = m_projectRoot;
+    if (top.waitForFinished(10000) && top.exitCode() == 0)
+        repoRoot = QDir::cleanPath(QString::fromUtf8(top.readAllStandardOutput()).trimmed());
+    const QString rel = QDir(repoRoot).relativeFilePath(ed->filePath());
+    QProcess p;
+    p.setProcessEnvironment(ChildEnv::sanitized());
+    p.setWorkingDirectory(repoRoot);
+    p.start(QStringLiteral("git"), {QStringLiteral("show"), QStringLiteral("HEAD:") + rel});
+    const bool headOk = p.waitForFinished(10000) && p.exitCode() == 0;
+    const QString head = headOk ? QString::fromUtf8(p.readAllStandardOutput()) : QString();
+    QTabWidget *pane = activeEditorPane();
+    auto *diff = new DiffViewer(pane);
+    diff->setTexts(head, ed->toPlainText(), QStringLiteral("HEAD"), ed->filePath());
+    pane->addTab(diff, QStringLiteral("diff: ") + QFileInfo(ed->filePath()).fileName());
+    pane->setCurrentWidget(diff);
+}
+
+void IdePage::formatDocument()
+{
+    CodeEditor *ed = activeEditor();
+    if (!ed) return;
+    QMetaObject::invokeMethod(ed, "formatDocument");
+}
+
+void IdePage::zoomTextIn()
+{
+    m_editorFontSize = qMin(28, m_editorFontSize + 1);
+    m_settings->setEditorFontSize(m_editorFontSize);
+    applyEditorFontSize();
+}
+
+void IdePage::zoomTextOut()
+{
+    m_editorFontSize = qMax(8, m_editorFontSize - 1);
+    m_settings->setEditorFontSize(m_editorFontSize);
+    applyEditorFontSize();
+}
+
+void IdePage::zoomUiIn()
+{
+    m_uiDelta = qMin(8, m_uiDelta + 1);
+    m_settings->setUiFontDelta(m_uiDelta);
+    updateTheme();
+}
+
+void IdePage::zoomUiOut()
+{
+    m_uiDelta = qMax(-3, m_uiDelta - 1);
+    m_settings->setUiFontDelta(m_uiDelta);
+    updateTheme();
+}
+
+void IdePage::resetZoom()
+{
+    m_editorFontSize = 11;
+    m_uiDelta = 0;
+    m_settings->setEditorFontSize(m_editorFontSize);
+    m_settings->setUiFontDelta(0);
+    applyEditorFontSize();
+    updateTheme();
+}
+
+void IdePage::applyEditorFontSize()
+{
+    for (CodeEditor *ed : openEditors()) ed->setFontSize(m_editorFontSize);
+}
+
+void IdePage::applyUiScale()
+{
+    updateTheme();
+}
+
+void IdePage::updateBreadcrumb()
+{
+    auto *ed = activeEditor();
+    if (!ed || ed->filePath().isEmpty()) {
+        if (m_breadcrumb) {
+            m_breadcrumb->setText(QString());
+            m_breadcrumb->hide();
+        }
+        return;
+    }
+    const QString full = ed->filePath();
+    QString rel = full;
+    if (!m_projectRoot.isEmpty() && full.startsWith(m_projectRoot)) {
+        rel = full.mid(m_projectRoot.size());
+        if (rel.startsWith(QLatin1Char('/'))) rel = rel.mid(1);
+    }
+    QString formatted = QDir::fromNativeSeparators(rel);
+    formatted.replace(QLatin1Char('/'), QStringLiteral("  ›  "));
+    if (m_breadcrumb) {
+        m_breadcrumb->setText(formatted);
+        m_breadcrumb->show();
+    }
+    updateStatusBar();
+}
+
+void IdePage::updateStatusBar()
+{
+    auto *ed = activeEditor();
+    if (ed) {
+        const QTextCursor c = ed->textCursor();
+        if (m_cursorLabel)
+            m_cursorLabel->setText(QStringLiteral("Ln %1, Col %2   UTF-8   Spaces: %3")
+                                       .arg(c.blockNumber() + 1)
+                                       .arg(c.positionInBlock() + 1)
+                                       .arg(m_editorIndentSize));
+        if (m_languageLabel) {
+            const LanguageDefinition *def = LanguageRegistry::instance().language(ed->languageId());
+            m_languageLabel->setText(def ? def->name : (ed->languageId().isEmpty() ? QStringLiteral("Plain Text")
+                                                                                  : ed->languageId()));
+        }
+    } else {
+        if (m_cursorLabel) m_cursorLabel->clear();
+        if (m_languageLabel) m_languageLabel->clear();
+    }
+}
+
+void IdePage::loadTasks()
+{
+    if (!m_tasks) return;
+    QList<TaskDef> defs;
+    const QStringList candidates = {
+        m_projectRoot + QStringLiteral("/.lazycoder/tasks.json"),
+        m_projectRoot + QStringLiteral("/.vscode/tasks.json"),
+    };
+    for (const QString &path : candidates) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        for (const QJsonValue &value : root.value(QStringLiteral("tasks")).toArray()) {
+            const QJsonObject task = value.toObject();
+            TaskDef def;
+            def.label = task.value(QStringLiteral("label")).toString();
+            if (def.label.isEmpty()) continue;
+            const QJsonObject command = task.value(QStringLiteral("command")).toObject();
+            if (command.contains(QStringLiteral("command"))) {
+                def.command = command.value(QStringLiteral("command")).toString();
+                for (const QJsonValue &arg : command.value(QStringLiteral("args")).toArray())
+                    def.args.append(arg.toString());
+            } else {
+                def.command = task.value(QStringLiteral("command")).toString();
+                for (const QJsonValue &arg : task.value(QStringLiteral("args")).toArray())
+                    def.args.append(arg.toString());
+            }
+            if (!def.command.isEmpty()) defs.append(def);
+        }
+        if (!defs.isEmpty()) break;
+    }
+    m_tasks->setTasks(defs);
+}
+
+void IdePage::runTask()
+{
+    loadTasks();
+    const QList<TaskDef> tasks = m_tasks ? m_tasks->tasks() : QList<TaskDef>();
+    if (tasks.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Run Task"),
+                                 QStringLiteral("No tasks found. Add .lazycoder/tasks.json or .vscode/tasks.json with a \"tasks\" array."));
+        return;
+    }
+    QStringList labels;
+    for (const TaskDef &t : tasks) labels.append(t.label);
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(this, QStringLiteral("Run Task"), QStringLiteral("Task:"), labels, 0, false, &ok);
+    if (!ok || chosen.isEmpty()) return;
+    if (m_taskStatusLabel) m_taskStatusLabel->setText(QStringLiteral("Task: ") + chosen);
+    showOutput();
+    if (m_output) m_output->append(QStringLiteral("tasks"), QStringLiteral("$ ") + chosen);
+    m_tasks->run(chosen);
+}
+
+void IdePage::onLspDiagnostics(const QString &uri, const QList<QJsonObject> &items)
+{
+    if (!m_problems) return;
+    QString file = uri;
+    if (file.startsWith(QStringLiteral("file://"))) file = QUrl(file).toLocalFile();
+    QList<Diagnostic> diags;
+    for (const QJsonObject &it : items) {
+        const QJsonObject range = it.value(QStringLiteral("range")).toObject();
+        const QJsonObject start = range.value(QStringLiteral("start")).toObject();
+        Diagnostic d{file, start.value(QStringLiteral("line")).toInt() + 1,
+                     start.value(QStringLiteral("character")).toInt() + 1,
+                     QString::number(it.value(QStringLiteral("severity")).toInt()),
+                     it.value(QStringLiteral("message")).toString()};
+        diags.append(d);
+    }
+    m_problems->setFileDiagnostics(file, diags);
+    for (CodeEditor *ed : openEditors())
+        if (ed->filePath() == file) ed->showDiagnostics(items);
+}
+
+void IdePage::onHoverResult(const QString &text)
+{
+    QToolTip::showText(QCursor::pos(), text);
+}
+
+void IdePage::refreshGitStatusMap()
+{
+    if (!m_gitStatus || !m_explorerDelegate) return;
+    m_gitStatus->refresh(m_projectRoot);
+    m_explorerDelegate->setGitStatus(m_gitStatus->files(), m_gitStatus->dirtyDirs());
+}
+
+void IdePage::refreshGit()
+{
+    refreshGitStatusMap();
+    if (m_git) m_git->refresh();
+    if (m_timeline) m_timeline->refresh();
+    if (m_worktreePanel) m_worktreePanel->manager()->refresh();
+}
+
+void IdePage::reloadExtensionContributions()
+{
+    if (!m_extHost) return;
+    m_extHost->applyContributions();
+    if (m_servers) m_servers->reloadFromRegistry();
+    if (m_snippets) m_snippets->scan();
+    for (CodeEditor *ed : openEditors()) ed->refreshHighlighting();
+}
+
+void IdePage::hideDotGitRows(const QModelIndex &parent)
+{
+    if (!m_explorer || !m_fsModel || !parent.isValid()) return;
+    const int rows = m_fsModel->rowCount(parent);
+    for (int r = 0; r < rows; ++r) {
+        const QModelIndex idx = m_fsModel->index(r, 0, parent);
+        if (m_fsModel->fileName(idx) == QStringLiteral(".git") && m_fsModel->isDir(idx))
+            m_explorer->setRowHidden(r, parent, true);
+    }
+}
+
+QString IdePage::explorerDir() const
+{
+    if (!m_explorer || !m_fsModel) return m_projectRoot;
+    const QModelIndex idx = m_explorer->currentIndex();
+    if (idx.isValid()) {
+        const QString path = m_fsModel->filePath(idx);
+        if (m_fsModel->isDir(idx)) return path;
+        return QFileInfo(path).dir().absolutePath();
+    }
+    return m_fsModel->rootPath();
+}
+
+void IdePage::newFileInDir(const QDir &dir)
+{
+    QString name = QStringLiteral("untitled.txt");
+    for (int i = 2; QFile::exists(dir.filePath(name)); ++i)
+        name = QStringLiteral("untitled-%1.txt").arg(i);
+    QFile f(dir.filePath(name));
+    if (!f.open(QIODevice::WriteOnly)) return;
+    f.close();
+    beginEditPath(f.fileName());
+    refreshGitStatusMap();
+}
+
+void IdePage::newFolderInDir(const QDir &dir)
+{
+    QString name = QStringLiteral("new-folder");
+    for (int i = 2; QDir(dir.filePath(name)).exists(); ++i)
+        name = QStringLiteral("new-folder-%1").arg(i);
+    QDir mutableDir(dir);
+    if (!mutableDir.mkdir(name)) return;
+    beginEditPath(mutableDir.filePath(name));
+    refreshGitStatusMap();
+}
+
+void IdePage::newFileHere()
+{
+    newFileInDir(QDir(explorerDir()));
+}
+
+void IdePage::newFolderHere()
+{
+    newFolderInDir(QDir(explorerDir()));
+}
+
+void IdePage::beginEditPath(const QString &path)
+{
+    QTimer::singleShot(350, this, [this, path] {
+        if (!m_fsModel || !m_explorer) return;
+        const QModelIndex idx = m_fsModel->index(path);
+        if (!idx.isValid()) return;
+        m_explorer->setCurrentIndex(idx);
+        m_explorer->scrollTo(idx);
+        m_explorer->edit(idx);
+    });
+}
+
+void IdePage::renameCurrent()
+{
+    if (m_explorer && m_explorer->currentIndex().isValid()) m_explorer->edit(m_explorer->currentIndex());
+}
+
+void IdePage::explorerMenu(const QPoint &pos)
+{
+    if (!m_explorer || !m_fsModel) return;
+    const QModelIndex idx = m_explorer->indexAt(pos);
+    const QString base = idx.isValid() ? m_fsModel->filePath(idx) : m_fsModel->rootPath();
+    const QDir dir(m_fsModel->isDir(idx) ? base : QFileInfo(base).dir().absolutePath());
+    QMenu menu(this);
+    QAction *mkFile = menu.addAction(QStringLiteral("New File"));
+    QAction *mkDir = menu.addAction(QStringLiteral("New Folder"));
+    QAction *ren = nullptr;
+    QAction *del = nullptr;
+    if (idx.isValid()) {
+        ren = menu.addAction(QStringLiteral("Rename"));
+        del = menu.addAction(QStringLiteral("Delete"));
+    }
+    QAction *chosen = menu.exec(m_explorer->viewport()->mapToGlobal(pos));
+    if (chosen == mkFile) {
+        newFileInDir(dir);
+    } else if (chosen == mkDir) {
+        newFolderInDir(dir);
+    } else if (ren && chosen == ren) {
+        m_explorer->setCurrentIndex(idx);
+        m_explorer->edit(idx);
+    } else if (del && chosen == del) {
+        if (QMessageBox::question(this, QStringLiteral("Delete"),
+                                  QStringLiteral("Delete \"%1\"?").arg(QFileInfo(base).fileName())) == QMessageBox::Yes) {
+            if (m_fsModel->isDir(idx)) QDir(base).removeRecursively();
+            else QFile::remove(base);
+            refreshGitStatusMap();
+        }
+    }
+}
+
+QString IdePage::explorerDragMimeType()
+{
+    return QString::fromLatin1(kExplorerMime);
+}
+
+bool IdePage::explorerDropAllowed(const QString &srcPath, const QString &dstDirPath)
+{
+    if (srcPath.isEmpty() || dstDirPath.isEmpty()) return false;
+    const QString src = QDir::cleanPath(srcPath);
+    const QString dst = QDir::cleanPath(dstDirPath);
+    const QFileInfo dstInfo(dst);
+    if (!dstInfo.exists() || !dstInfo.isDir()) return false;
+    const QFileInfo srcInfo(src);
+    if (!srcInfo.exists()) return false;
+    if (srcInfo.isDir() && (dst == src || dst.startsWith(src + QLatin1Char('/')))) return false;
+    return dst != QFileInfo(src).dir().path();
+}
+
+QString IdePage::uniqueExplorerTarget(const QString &dstDirPath, const QString &fileName)
+{
+    const QString dir = QDir::cleanPath(dstDirPath);
+    const QString direct = dir + QLatin1Char('/') + fileName;
+    if (!QFileInfo::exists(direct)) return direct;
+    const int dot = fileName.lastIndexOf(QLatin1Char('.'));
+    const bool hasExt = dot > 0;
+    const QString stem = hasExt ? fileName.left(dot) : fileName;
+    const QString ext = hasExt ? fileName.mid(dot) : QString();
+    for (int i = 2;; ++i) {
+        const QString candidate = dir + QLatin1Char('/') + stem + QLatin1Char('-')
+            + QString::number(i) + ext;
+        if (!QFileInfo::exists(candidate)) return candidate;
+    }
+}
+
+QPixmap IdePage::explorerDragPixmap(const QIcon &icon, const QString &label)
+{
+    const QFont font = lazycoder::uiFont(12);
+    const QFontMetrics fm(font);
+    const int iconSize = 18;
+    const int h = qMax(26, fm.height() + 8);
+    const int w = iconSize + 6 + fm.horizontalAdvance(label) + 14;
+    QPixmap pm(QSize(w, h));
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ThemeManager::instance().color(ThemeKeys::menuBackground));
+    p.drawRoundedRect(QRectF(0, 0, w, h), 8, 8);
+    icon.paint(&p, QRect(6, (h - iconSize) / 2, iconSize, iconSize));
+    p.setFont(font);
+    p.setPen(ThemeManager::instance().color(ThemeKeys::text));
+    p.drawText(QRect(iconSize + 10, 0, w - iconSize - 14, h), Qt::AlignVCenter | Qt::AlignLeft, label);
+    p.end();
+    return pm;
+}
+
+QString IdePage::explorerDropTargetAt(const QPoint &viewportPos) const
+{
+    if (!m_explorer || !m_fsModel) return {};
+    const QModelIndex hovered = m_explorer->indexAt(viewportPos);
+    if (hovered.isValid()) {
+        const QString path = m_fsModel->filePath(hovered);
+        if (m_fsModel->isDir(hovered)) return path;
+        return QFileInfo(path).dir().path();
+    }
+    const QModelIndex root = m_explorer->rootIndex();
+    return root.isValid() ? m_fsModel->filePath(root) : m_fsModel->rootPath();
+}
+
+QString IdePage::explorerResolveDropTarget(const QMimeData *md, const QPoint &pos) const
+{
+    const QStringList sources = decodeExplorerPaths(md);
+    if (sources.isEmpty()) return {};
+    const QString target = explorerDropTargetAt(pos);
+    if (target.isEmpty()) return {};
+    for (const QString &src : sources)
+        if (explorerDropAllowed(src, target)) return target;
+    return {};
+}
+
+void IdePage::setExplorerDropHighlight(const QString &path)
+{
+    if (!m_explorer || m_dropHighlight == path) return;
+    m_dropHighlight = path;
+    m_explorer->setProperty("dropHighlightPath", m_dropHighlight);
+    m_explorer->viewport()->update();
+}
+
+bool IdePage::moveExplorerItem(const QString &srcPath, const QString &dstDirPath)
+{
+    if (!explorerDropAllowed(srcPath, dstDirPath)) return false;
+    const QFileInfo srcInfo(srcPath);
+    const QString target = uniqueExplorerTarget(dstDirPath, srcInfo.fileName());
+    bool ok = QDir().rename(srcPath, target);
+    if (!ok && !srcInfo.isDir()) ok = QFile::copy(srcPath, target) && QFile::remove(srcPath);
+    if (!ok) {
+        QMessageBox::warning(this, QStringLiteral("Move Failed"),
+                             QStringLiteral("Could not move \"%1\".").arg(srcInfo.fileName()));
+        return false;
+    }
+    retargetOpenEditors(srcPath, target);
+    refreshGitStatusMap();
+    return true;
+}
+
+void IdePage::retargetOpenEditors(const QString &oldPath, const QString &newPath)
+{
+    for (CodeEditor *ed : openEditors()) {
+        if (ed->filePath().isEmpty()) continue;
+        const QString oldP = ed->filePath();
+        QString updated;
+        if (oldP == oldPath) updated = newPath;
+        else if (oldP.startsWith(oldPath + QLatin1Char('/'))) updated = newPath + oldP.mid(oldPath.length());
+        else continue;
+        if (m_servers) m_servers->closeDocument(oldP);
+        ed->setFilePath(updated);
+        const QString name = QFileInfo(updated).fileName();
+        if (QTabWidget *pane = paneForWidget(ed))
+            pane->setTabText(pane->indexOf(ed), name + (ed->isDirty() ? QStringLiteral("*") : QString()));
+        if (m_servers) m_servers->trackDocument(updated, ed->toPlainText());
+    }
+    updateBreadcrumb();
+}
+
+void IdePage::explorerStartDrag()
+{
+    if (!m_explorer || !m_fsModel) return;
+    m_dragPendingPath.clear();
+    QStringList sources;
+    const QItemSelectionModel *sel = m_explorer->selectionModel();
+    const QModelIndex pressed = m_explorer->currentIndex();
+    const bool pressInSelection = pressed.isValid() && sel && sel->selectedIndexes().contains(pressed);
+    const auto add = [this, &sources](const QModelIndex &idx) {
+        if (!idx.isValid() || idx.column() != 0) return;
+        const QString path = m_fsModel->filePath(idx);
+        if (!path.isEmpty() && QFileInfo::exists(path) && !sources.contains(path)) sources.append(path);
+    };
+    if (pressInSelection) {
+        for (const QModelIndex &idx : sel->selectedIndexes()) add(idx);
+    } else {
+        add(pressed);
+    }
+    if (sources.isEmpty()) return;
+    const QFileInfo first(sources.first());
+    QString label = first.fileName();
+    if (sources.size() > 1) label = QStringLiteral("%1 (%2 items)").arg(label).arg(sources.size());
+    const QModelIndex firstIdx = m_fsModel->index(sources.first());
+    const QPixmap pm = explorerDragPixmap(firstIdx.isValid() ? m_fsModel->fileIcon(firstIdx) : QIcon(), label);
+    auto *mime = new QMimeData;
+    mime->setData(explorerDragMimeType(), sources.join(QLatin1Char('\n')).toUtf8());
+    QList<QUrl> urls;
+    for (const QString &source : sources) urls.append(QUrl::fromLocalFile(source));
+    mime->setUrls(urls);
+    auto *drag = new QDrag(m_explorer);
+    drag->setMimeData(mime);
+    drag->setPixmap(pm);
+    drag->setHotSpot(QPoint(pm.width() / 2, pm.height() / 2));
+    drag->exec(Qt::MoveAction | Qt::CopyAction, Qt::MoveAction);
+    setExplorerDropHighlight({});
+}
+
+bool IdePage::explorerEventFilter(QEvent *event)
+{
+    if (!m_explorer || !m_fsModel) return false;
+    switch (event->type()) {
+    case QEvent::MouseButtonPress: {
+        auto *me = static_cast<QMouseEvent *>(event);
+        m_dragPendingPath.clear();
+        if (me->button() != Qt::LeftButton) break;
+        if (explorerIsEditing(m_explorer)) break;
+        const QModelIndex idx = m_explorer->indexAt(me->position().toPoint());
+        if (!idx.isValid()) break;
+        m_dragPendingPath = m_fsModel->filePath(idx);
+        m_dragStartPos = me->position().toPoint();
+        break;
+    }
+    case QEvent::MouseMove: {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (m_dragPendingPath.isEmpty() || !(me->buttons() & Qt::LeftButton)) break;
+        const QPoint delta = me->position().toPoint() - m_dragStartPos;
+        if (qAbs(delta.x()) + qAbs(delta.y()) < QApplication::startDragDistance()) break;
+        if (explorerIsEditing(m_explorer)) {
+            m_dragPendingPath.clear();
+            break;
+        }
+        explorerStartDrag();
+        return true;
+    }
+    case QEvent::MouseButtonRelease:
+        m_dragPendingPath.clear();
+        break;
+    case QEvent::DragEnter: {
+        auto *de = static_cast<QDropEvent *>(event);
+        if (!de->mimeData() || !de->mimeData()->hasFormat(explorerDragMimeType())) break;
+        de->acceptProposedAction();
+        return true;
+    }
+    case QEvent::DragMove: {
+        auto *de = static_cast<QDropEvent *>(event);
+        if (!de->mimeData() || !de->mimeData()->hasFormat(explorerDragMimeType())) break;
+        setExplorerDropHighlight(explorerResolveDropTarget(de->mimeData(), de->position().toPoint()));
+        de->acceptProposedAction();
+        return true;
+    }
+    case QEvent::Drop: {
+        auto *de = static_cast<QDropEvent *>(event);
+        if (!de->mimeData() || !de->mimeData()->hasFormat(explorerDragMimeType())) break;
+        setExplorerDropHighlight({});
+        const QString target = explorerResolveDropTarget(de->mimeData(), de->position().toPoint());
+        if (target.isEmpty() || explorerIsEditing(m_explorer)) {
+            de->ignore();
+            return true;
+        }
+        bool moved = false;
+        for (const QString &src : decodeExplorerPaths(de->mimeData()))
+            moved = moveExplorerItem(src, target) || moved;
+        if (moved) de->acceptProposedAction();
+        else de->ignore();
+        return true;
+    }
+    case QEvent::DragLeave:
+        setExplorerDropHighlight({});
+        return true;
+    default:
+        break;
+    }
+    return false;
+}
+
+bool IdePage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (auto *bar = qobject_cast<QTabBar *>(watched);
+        bar && m_editorPanes.contains(bar->parentWidget()) && event->type() == QEvent::MouseButtonPress) {
+        auto *press = static_cast<QMouseEvent *>(event);
+        if (press->button() == Qt::LeftButton) {
+            const int index = bar->tabAt(press->position().toPoint());
+            m_tabPressPos = press->position().toPoint();
+            m_tabPressIndex = index;
+            if (index >= 0) {
+                if (auto *pane = qobject_cast<QTabWidget *>(bar->parentWidget())) {
+                    pane->setCurrentIndex(index);
+                    m_activeEditorPane = pane;
+                    if (auto *ed = qobject_cast<CodeEditor *>(pane->widget(index))) beginTabDrag(ed->filePath());
+                    else beginTabDrag(QString());
+                }
+            }
+            return QWidget::eventFilter(watched, event);
+        }
+    }
+    if (auto *bar = qobject_cast<QTabBar *>(watched);
+        bar && m_editorPanes.contains(bar->parentWidget()) && event->type() == QEvent::MouseMove
+        && m_tabPressIndex >= 0 && !m_tabDragPath.isEmpty()) {
+        auto *move = static_cast<QMouseEvent *>(event);
+        if ((move->position().toPoint() - m_tabPressPos).manhattanLength() < QApplication::startDragDistance())
+            return QWidget::eventFilter(watched, event);
+        const QString path = m_tabDragPath;
+        auto *drag = new QDrag(bar);
+        auto *mime = new QMimeData;
+        mime->setData(QString::fromLatin1(kTabMime), path.toUtf8());
+        drag->setMimeData(mime);
+        auto *ghost = new QLabel(path.isEmpty() ? QStringLiteral("Editor tab") : QFileInfo(path).fileName());
+        ghost->setStyleSheet(QStringLiteral("background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 10px;")
+                                 .arg(ThemeManager::instance().color(ThemeKeys::menuBackground).name(),
+                                      ThemeManager::instance().color(ThemeKeys::text).name(),
+                                      ThemeManager::instance().color(ThemeKeys::accent).name()));
+        drag->setPixmap(ghost->grab());
+        drag->exec(Qt::MoveAction);
+        ghost->deleteLater();
+        m_tabPressIndex = -1;
+        m_tabDragActive = false;
+        return true;
+    }
+    if (auto *bar = qobject_cast<QTabBar *>(watched);
+        bar && m_editorPanes.contains(bar->parentWidget()) && event->type() == QEvent::MouseButtonRelease) {
+        m_tabPressIndex = -1;
+        m_tabDragActive = false;
+    }
+    if (auto *bar = qobject_cast<QTabBar *>(watched);
+        bar && m_editorPanes.contains(bar->parentWidget())
+        && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop)) {
+        const QString dragPath = pendingTabDragPath();
+        if (!dragPath.isEmpty()) {
+            auto *pane = qobject_cast<QTabWidget *>(bar->parentWidget());
+            const bool isDrop = event->type() == QEvent::Drop;
+            if (!isDrop) {
+                bar->setProperty("tabDropTarget", true);
+                bar->update();
+                static_cast<QDragMoveEvent *>(event)->accept();
+                return true;
+            }
+            bar->setProperty("tabDropTarget", false);
+            bar->update();
+            moveTabToPane(pane, dragPath);
+            static_cast<QDropEvent *>(event)->setDropAction(Qt::MoveAction);
+            static_cast<QDropEvent *>(event)->accept();
+            return true;
+        }
+    }
+
+    CodeEditor *dropEditor = nullptr;
+    for (CodeEditor *candidate : openEditors()) {
+        if (candidate == watched || candidate->viewport() == watched) { dropEditor = candidate; break; }
+    }
+    if (dropEditor && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
+                       || event->type() == QEvent::DragLeave || event->type() == QEvent::Drop)) {
+        const QMimeData *mime = nullptr;
+        QPoint pos;
+        if (event->type() == QEvent::Drop) {
+            auto *e = static_cast<QDropEvent *>(event); mime = e->mimeData(); pos = e->position().toPoint();
+        } else if (event->type() == QEvent::DragEnter) {
+            auto *e = static_cast<QDragEnterEvent *>(event); mime = e->mimeData(); pos = e->position().toPoint();
+        } else if (event->type() == QEvent::DragMove) {
+            auto *e = static_cast<QDragMoveEvent *>(event); mime = e->mimeData(); pos = e->position().toPoint();
+        }
+        if (event->type() == QEvent::DragLeave) {
+            dropEditor->setProperty("splitDropZone", QString());
+            dropEditor->viewport()->update();
+            event->accept();
+            return true;
+        }
+        if (mime && (mime->hasFormat(explorerDragMimeType()) || mime->hasUrls())) {
+            if (watched != dropEditor->viewport()) pos = dropEditor->viewport()->mapFrom(qobject_cast<QWidget *>(watched), pos);
+            const int w = dropEditor->viewport()->width();
+            const QString zone = pos.x() < w / 4 ? QStringLiteral("left")
+                : pos.x() >= w * 3 / 4 ? QStringLiteral("right") : QStringLiteral("center");
+            if (event->type() != QEvent::Drop) {
+                dropEditor->setProperty("splitDropZone", zone);
+                dropEditor->viewport()->update();
+                event->accept();
+                return true;
+            }
+            if (mime->hasFormat(QString::fromLatin1(kTabMime))) {
+                const QString path = QString::fromUtf8(mime->data(QString::fromLatin1(kTabMime)));
+                dropEditor->setProperty("splitDropZone", QString());
+                dropEditor->viewport()->update();
+                QTabWidget *owner = paneForWidget(dropEditor);
+                if (path.isEmpty()) return true;
+                if (zone == QStringLiteral("left") && m_editorPanes.size() < 3) {
+                    splitEditorAt(owner, true);
+                    moveTabToPane(m_activeEditorPane, path);
+                } else if (zone == QStringLiteral("right") && m_editorPanes.size() < 3) {
+                    splitEditorAt(owner, false);
+                    moveTabToPane(m_activeEditorPane, path);
+                } else {
+                    moveTabToPane(owner ? owner : activeEditorPane(), path);
+                }
+                auto *e2 = static_cast<QDropEvent *>(event);
+                e2->setDropAction(Qt::MoveAction);
+                e2->accept();
+                return true;
+            }
+            QStringList paths;
+            if (mime->hasFormat(explorerDragMimeType()))
+                paths = QString::fromUtf8(mime->data(explorerDragMimeType())).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            if (paths.isEmpty()) {
+                for (const QUrl &url : mime->urls())
+                    if (url.isLocalFile()) paths.append(url.toLocalFile());
+            }
+            dropEditor->setProperty("splitDropZone", QString());
+            dropEditor->viewport()->update();
+            QTabWidget *target = paneForWidget(dropEditor);
+            if (target) {
+                target->setCurrentWidget(dropEditor);
+                m_activeEditorPane = target;
+            }
+            if (!paths.isEmpty() && zone == QStringLiteral("left") && m_editorPanes.size() < 3) splitEditorAt(target, true);
+            else if (!paths.isEmpty() && zone == QStringLiteral("right") && m_editorPanes.size() < 3) splitEditorAt(target, false);
+            if (!paths.isEmpty()) openFilePath(paths.first());
+            auto *e = static_cast<QDropEvent *>(event);
+            e->setDropAction(Qt::CopyAction);
+            e->accept();
+            return true;
+        }
+    }
+    if (event->type() == QEvent::FocusIn) {
+        if (dropEditor) {
+            if (QTabWidget *owner = paneForWidget(dropEditor)) m_activeEditorPane = owner;
+        }
+        if (auto *widget = qobject_cast<QWidget *>(watched)) {
+            if (QTabWidget *pane = paneForWidget(widget)) {
+                m_activeEditorPane = pane;
+                updateBreadcrumb();
+            }
+        }
+    }
+    if (m_explorer && watched == m_explorer->viewport()) {
+        if (explorerEventFilter(event)) return true;
+    }
+    if (event->type() == QEvent::ToolTip) {
+        for (CodeEditor *ed : openEditors()) {
+            if (ed->viewport() != watched && ed != watched) continue;
+            auto *help = static_cast<QHelpEvent *>(event);
+            QTextCursor c = ed->cursorForPosition(help->pos());
+            if (QApplication::keyboardModifiers() & Qt::ControlModifier) {
+                if (m_servers) m_servers->requestHover(ed->filePath(), c.blockNumber(), c.positionInBlock());
+                return true;
+            }
+            const QString diag = ed->diagnosticAt(c.blockNumber() + 1, c.positionInBlock() + 1);
+            if (!diag.isEmpty()) {
+                QToolTip::showText(help->globalPos(), diag.left(600), ed);
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void IdePage::collectWorkbenchState()
+{
+    QStringList files;
+    QMap<QString, QPoint> cursors;
+    QString active;
+    if (auto *cur = activeEditor()) active = cur->filePath();
+    for (CodeEditor *ed : openEditors()) {
+        if (!ed || ed->filePath().isEmpty()) continue;
+        if (!files.contains(ed->filePath())) files.append(ed->filePath());
+        const QTextCursor c = ed->textCursor();
+        cursors.insert(ed->filePath(), QPoint(c.positionInBlock() + 1, c.blockNumber() + 1));
+    }
+    if (!files.isEmpty() || !active.isEmpty()) {
+        m_settings->setWorkbenchOpenFiles(files);
+        m_settings->setWorkbenchActiveFile(active);
+        m_settings->setWorkbenchCursors(cursors);
+    }
+    const QString settingsFile = m_settings->settingsFile().isEmpty()
+        ? lazycoder::paths::userDataDir() + QStringLiteral("/ide-settings.ini")
+        : m_settings->settingsFile();
+    QSettings s(settingsFile, QSettings::IniFormat);
+    s.setValue(QStringLiteral("workbench/mainSplit"), m_mainSplit ? m_mainSplit->saveState() : QByteArray());
+    s.setValue(QStringLiteral("workbench/editorSplit"), m_editorSplit ? m_editorSplit->saveState() : QByteArray());
+    s.setValue(QStringLiteral("workbench/workspaceSplit"), m_workspaceSplit ? m_workspaceSplit->saveState() : QByteArray());
+    s.setValue(QStringLiteral("workbench/panelVisible"), m_panelWidget && m_panelWidget->isVisible());
+    s.setValue(QStringLiteral("workbench/sidebarVisible"), m_sideWrap && m_sideWrap->isVisible());
+}
+
+void IdePage::restoreWorkbenchState()
+{
+    const QStringList files = m_settings->workbenchOpenFiles();
+    if (!files.isEmpty()) {
+        const QMap<QString, QPoint> cursors = m_settings->workbenchCursors();
+        int opened = 0;
+        for (const QString &file : files) {
+            if (opened >= 50) break;
+            if (!QFileInfo(file).isFile()) continue;
+            openFilePath(file);
+            CodeEditor *ed = nullptr;
+            for (CodeEditor *candidate : openEditors())
+                if (candidate->filePath() == file) { ed = candidate; break; }
+            if (!ed || ed->filePath() != file) continue;
+            ++opened;
+            if (!cursors.contains(file)) continue;
+            const QPoint pos = cursors.value(file);
+            const int line = qBound(1, pos.y(), qMax(1, ed->document()->blockCount()));
+            QTextBlock block = ed->document()->findBlockByNumber(line - 1);
+            const int column = qBound(1, pos.x(), qMax(1, block.length()));
+            QTextCursor c(block);
+            c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, column - 1);
+            ed->setTextCursor(c);
+            ed->ensureCursorVisible();
+        }
+        const QString active = m_settings->workbenchActiveFile();
+        if (!active.isEmpty()) {
+            for (CodeEditor *ed : openEditors()) {
+                if (ed->filePath() != active) continue;
+                if (QTabWidget *pane = paneForWidget(ed)) {
+                    pane->setCurrentWidget(ed);
+                    m_activeEditorPane = pane;
+                }
+                break;
+            }
+        }
+    }
+    const QString settingsFile = m_settings->settingsFile().isEmpty()
+        ? lazycoder::paths::userDataDir() + QStringLiteral("/ide-settings.ini")
+        : m_settings->settingsFile();
+    QSettings s(settingsFile, QSettings::IniFormat);
+    if (m_mainSplit) {
+        const QByteArray state = s.value(QStringLiteral("workbench/mainSplit")).toByteArray();
+        if (!state.isEmpty()) m_mainSplit->restoreState(state);
+    }
+    if (m_editorSplit) {
+        const QByteArray state = s.value(QStringLiteral("workbench/editorSplit")).toByteArray();
+        if (!state.isEmpty()) m_editorSplit->restoreState(state);
+    }
+    if (m_workspaceSplit) {
+        const QByteArray state = s.value(QStringLiteral("workbench/workspaceSplit")).toByteArray();
+        if (!state.isEmpty()) m_workspaceSplit->restoreState(state);
+    }
+    if (s.contains(QStringLiteral("workbench/panelVisible"))) {
+        const bool visible = s.value(QStringLiteral("workbench/panelVisible"), false).toBool();
+        if (m_panelWidget) m_panelWidget->setVisible(visible);
+    }
+    if (s.contains(QStringLiteral("workbench/sidebarVisible"))) {
+        const bool visible = s.value(QStringLiteral("workbench/sidebarVisible"), true).toBool();
+        if (m_sideWrap && !m_projectRoot.isEmpty()) m_sideWrap->setVisible(visible);
+    }
+}

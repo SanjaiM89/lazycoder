@@ -15,6 +15,7 @@
 
 #include <functional>
 
+#include "core/memory.h"
 #include "ui/filepreview.h"
 #include "ui/fileviewer.h"
 #include "ui/backdrop.h"
@@ -38,6 +39,7 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QtMath>
 #include <QTabBar>
 #include <QTextEdit>
 #include <QUrl>
@@ -794,10 +796,25 @@ void PreviewPanel::showImage(const QString &path)
 {
   clearPreview();
   // Decode downscaled (was: full-resolution QPixmap for any image size).
+  // Guard both the 1600px viewport box and the adaptive pixel budget so a
+  // multi-gigapixel image cannot allocate a giant backing store.
   QImageReader reader(path);
   const QSize size = reader.size();
-  if (size.isValid() && size.width() > 1600) {
-    reader.setScaledSize(size.scaled(1600, 1600, Qt::KeepAspectRatio));
+  if (size.isValid()) {
+    const qint64 pixels = qint64(size.width()) * qint64(size.height());
+    const qint64 maxPixels = memory::maxDecodePixels();
+    if (size.width() > 1600 || size.height() > 1600 || pixels > maxPixels) {
+      QSize target = size.scaled(1600, 1600, Qt::KeepAspectRatio);
+      if (pixels > maxPixels) {
+        const qreal factor = qSqrt(qreal(maxPixels) / qreal(pixels));
+        const QSize pixelTarget(qMax(1, int(size.width() * factor)),
+                                qMax(1, int(size.height() * factor)));
+        if (qint64(pixelTarget.width()) * pixelTarget.height()
+            < qint64(target.width()) * target.height())
+          target = pixelTarget;
+      }
+      if (target.isValid() && target != size) reader.setScaledSize(target);
+    }
   }
   const QPixmap pixmap = QPixmap::fromImage(reader.read());
   if (pixmap.isNull()) {

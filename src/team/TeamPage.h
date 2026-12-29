@@ -16,6 +16,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
 class TeamNetworkView;
+class TeamChatWorkspace;
 class QVBoxLayout;
 class QHBoxLayout;
 namespace lazycoder { class ModelCatalog; class Composer; class ThreadView; }
@@ -29,7 +30,8 @@ public:
 
     std::function<void()> onPickerOpened;
 
-    // External navigation (sidebar): show the board / a role's chat.
+    // External navigation (sidebar): show the chat workspace / board / a role's chat.
+    void showWorkspace();
     void showBoard();
     void showRoleChat(const QString& roleId);
 
@@ -55,6 +57,7 @@ private:
     TeamRunner* runner_ = nullptr;
 
     QStackedWidget* stack_ = nullptr;
+    TeamChatWorkspace* chatWorkspace_ = nullptr;
     QVBoxLayout* columns_[4] = {};
     QLabel* columnTitles_[4] = {};
     QWidget* boardContent_ = nullptr;

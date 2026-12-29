@@ -8,6 +8,7 @@
 #include "core/conversationstore.h"
 #include "core/settings.h"
 #include "core/theme.h"
+#include "platform/providerlimits.h"
 #include "platform/usageservice.h"
 #include "platform/workspace.h"
 #include "ui/threadview.h"
@@ -32,6 +33,8 @@ class QSystemTrayIcon;
 
 class TeamPage;
 class TeamRunner;
+class IdePage;
+class QShortcut;
 
 namespace lazycoder {
 
@@ -47,7 +50,7 @@ class PillButton;
 class Sidebar;
 class SwarmPanel;
 class TitleBar;
-class ToastHost;
+class NotificationCenter;
 class PreviewPanel;
 class AppController;
 class UsageService;
@@ -89,6 +92,12 @@ public:
   void openSettingsTab(const QString &tab) { showSettingsTab(tab); }
   void openTask(const QString &id) { openSession(id); }
   void openUsage() { showUsage(); }
+  void openIde();
+  bool ideActive() const { return ideActive_; }
+  void notifyUser(const QString &title, const QString &detail,
+                  const QString &kind = QStringLiteral("info"),
+                  const QString &actionText = QString(), const QString &actionId = QString(),
+                  int timeoutMs = 5200, bool recordHistory = true);
   void debugShowTaskMenu()
   {
     if (!activeSessionId_.isEmpty()) showTaskMenuFor(activeSessionId_, mapToGlobal(QPoint(190, 230)));
@@ -190,6 +199,10 @@ private:
 
   void showSettings();
   void showSettingsTab(const QString &tab);
+  void showIde();
+  void leaveIde();
+  void promptWebsiteSignIn();
+  void updateIdeAccount();
   void showUsage();
   void updatePermissions(bool read, bool write, bool commands);
   void selectModel(const QString &model);
@@ -258,6 +271,7 @@ private:
   void showMenu(const QString &name, const QPoint &position);
   void toast(const QString &message, bool error = false);
   void notify(const QString &title, const QString &detail, const QString &kind);
+  void handleNotificationAction(const QString &actionId);
   void updateNotificationBell();
   void refreshBackgroundBar();
   void refreshBackgroundBarFor(ChatView *view);
@@ -397,6 +411,14 @@ private:
   WindowManager *windows_ = nullptr;
   TeamPage *teamPage_ = nullptr;
   TeamRunner *teamRunner_ = nullptr;
+  IdePage *idePage_ = nullptr;
+  QWidget *ideReturnPage_ = nullptr;
+  QVector<QShortcut *> shellShortcuts_;
+  bool ideActive_ = false;
+  bool ideRestoreContext_ = false;
+  bool ideRestoreSwarm_ = false;
+  bool ideRestorePreview_ = false;
+  bool ideRestoreTerminal_ = false;
   QHash<QString, QString> teamProjectTitles_; // team project id -> workspace name (sidebar)
   QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;
@@ -482,7 +504,7 @@ private:
   void maybePromptTermsAcceptance();
   QWidget *contextHandle_ = nullptr;
   QWidget *previewHandle_ = nullptr;
-  ToastHost *toasts_ = nullptr;
+  NotificationCenter *notificationCenter_ = nullptr;
   QWidget *boot_ = nullptr;
   QWidget *statusBar_ = nullptr;
   void showBranchInfo(QWidget *anchorWidget = nullptr, const QString &root = QString());
@@ -504,10 +526,10 @@ private:
   double uiZoom_ = 1.0;
   QString resumedSessionId_;
   UsageService *usageService_ = nullptr;
-  // Usage aggregation runs on a worker thread (transcript scans + the
-  // OpenCode stats subprocess can take seconds on constrained machines);
-  // generation + 60s cache keep range switching instant and race-free.
-  QFutureWatcher<UsageSummary> *usageWatcher_ = nullptr;
+  // Usage aggregation streams per provider on worker threads (transcript
+  // scans + the OpenCode stats subprocess can take seconds on constrained
+  // machines). Own usage paints immediately; provider caches + generation
+  // guards keep range switching fast and race-free.
   QPointer<class UsageOverlay> usageOverlay_;
   QPointer<class SettingsDialog> settingsDialog_;
   QPointer<ContextMenu> glassTaskMenu_;
@@ -516,10 +538,26 @@ private:
   QPointer<ContextMenu> glassProjectMenu_;
   Theme lastTheme_;
   QHash<int, QPair<qint64, UsageSummary>> usageCache_;
+  struct UsageProviderCacheEntry {
+    qint64 atMs = 0;
+    UsageProviderResult result;
+  };
+  QHash<QString, UsageProviderCacheEntry> usageProviderCache_;
+  QHash<QString, QVector<UsageRecord>> usageStreamRecords_;
+  QHash<QString, UsageSource> usageStreamSources_;
+  QStringList usageStreamPending_;
+  QVector<QFutureWatcher<UsageProviderResult> *> usageProviderWatchers_;
+  QHash<QString, QPair<qint64, ProviderLimitInfo>> limitCache_;
+  QVector<QFutureWatcher<ProviderLimitInfo> *> limitWatchers_;
+  QStringList limitPending_;
+  int limitGeneration_ = 0;
+  int usageStreamDays_ = 1;
+  qint64 usageStreamFrom_ = 0;
+  qint64 usageStreamTo_ = 0;
   int usageGeneration_ = 0;
-  int usagePendingGeneration_ = 0;
-  int usagePendingDays_ = 1;
-  void requestUsageSummary(int days);
+  UsageSummary buildUsageSummary() const;
+  void requestUsageSummary(int days, bool force = false);
+  void requestProviderLimits(bool force = false);
   class QTimer *liveStatsTimer_ = nullptr;
   class QNetworkAccessManager *modelsNam_ = nullptr;
   QPixmap profilePhoto_;

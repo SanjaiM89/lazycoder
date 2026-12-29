@@ -3,6 +3,7 @@
 #include "Interfaces.h"
 #include "Memory.h"
 #include "PromptLoader.h"
+#include "GenerativeUi.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -11,6 +12,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
+#include <QScopeGuard>
 #include <QUuid>
 
 #include "agent/externalagent.h"
@@ -130,6 +132,59 @@ bool isStatusQuestion(const QString& text)
   for (const QString& needle : kStatus)
     if (lower.contains(needle)) return true;
   return false;
+}
+
+struct MentionHit {
+  int start = 0;
+  int length = 0;
+  QString roleId;
+  bool all = false;
+};
+
+QVector<MentionHit> findMentionHits(const QString& text, const QVector<Role>& roles)
+{
+  QVector<MentionHit> hits;
+  if (!text.contains(QLatin1Char('@')) || roles.isEmpty()) return hits;
+  struct Key {
+    QString token;
+    QString roleId;
+    bool all = false;
+  };
+  QVector<Key> keys;
+  keys.append(Key{QStringLiteral("@all"), QString(), true});
+  keys.append(Key{QStringLiteral("@everyone"), QString(), true});
+  for (const Role& role : roles) {
+    if (!role.active) continue;
+    if (!role.name.trimmed().isEmpty()) keys.append(Key{QStringLiteral("@") + role.name.trimmed().toLower(), role.id});
+    if (!role.id.trimmed().isEmpty()) keys.append(Key{QStringLiteral("@") + role.id.trimmed().toLower(), role.id});
+  }
+  std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) { return a.token.size() > b.token.size(); });
+  const QString lower = text.toLower();
+  int pos = 0;
+  while (pos < lower.size()) {
+    const int at = lower.indexOf(QLatin1Char('@'), pos);
+    if (at < 0) break;
+    bool matched = false;
+    for (const Key& key : keys) {
+      if (!lower.mid(at, key.token.size()).startsWith(key.token)) continue;
+      const int end = at + key.token.size();
+      if (end < lower.size()) {
+        const QChar next = lower.at(end);
+        if (next.isLetterOrNumber() || next == QLatin1Char('_')) continue;
+      }
+      MentionHit hit;
+      hit.start = at;
+      hit.length = key.token.size();
+      hit.roleId = key.roleId;
+      hit.all = key.all;
+      hits.append(hit);
+      pos = end;
+      matched = true;
+      break;
+    }
+    if (!matched) ++pos;
+  }
+  return hits;
 }
 
 } // namespace
@@ -464,6 +519,308 @@ const TeamRunner::RoleAgent* TeamRunner::agent(const QString& roleId) const
   return it == agents_.constEnd() ? nullptr : &it.value();
 }
 
+QString TeamRunner::roleNameFor(const QString& roleId) const
+{
+  if (const Role* role = roleById(roleId)) return role->name;
+  if (roleId == QStringLiteral("pm")) return QStringLiteral("Project Manager");
+  if (roleId.isEmpty()) return QStringLiteral("Team");
+  return roleId;
+}
+
+QStringList TeamRunner::mentionedRoleIds(const QString& text) const
+{
+  const QVector<Role> all = roles();
+  QStringList out;
+  for (const MentionHit& hit : findMentionHits(text, all)) {
+    if (hit.all) {
+      for (const Role& role : all) {
+        if (role.active && !out.contains(role.id)) out.append(role.id);
+      }
+    } else if (!hit.roleId.isEmpty() && !out.contains(hit.roleId)) {
+      out.append(hit.roleId);
+    }
+  }
+  return out;
+}
+
+QStringList TeamRunner::mentionTokens(const QString& text) const
+{
+  const QVector<Role> all = roles();
+  QStringList out;
+  for (const MentionHit& hit : findMentionHits(text, all))
+    out.append(text.mid(hit.start, hit.length));
+  return out;
+}
+
+QString TeamRunner::stripMentionTokens(const QString& text, const QStringList&) const
+{
+  QString out = text;
+  const QVector<MentionHit> hits = findMentionHits(text, roles());
+  for (int i = hits.size() - 1; i >= 0; --i)
+    out.remove(hits.at(i).start, hits.at(i).length);
+  out.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
+  return out.trimmed();
+}
+
+QString TeamRunner::appendChatEvent(const QString& kind, const QString& senderRoleId,
+                                    const QString& senderName, const QString& targetRoleId,
+                                    const QString& text, const QString& channel,
+                                    const QJsonObject& data, const QString& replyToId)
+{
+  if (!hasProject_) return QString();
+  TeamChatEvent event;
+  event.id = uuid();
+  event.kind = kind;
+  event.senderRoleId = senderRoleId;
+  event.senderName = senderName.trimmed().isEmpty()
+      ? (senderRoleId.isEmpty() ? QStringLiteral("LazyCoder Team") : roleNameFor(senderRoleId))
+      : senderName.trimmed();
+  event.targetRoleId = targetRoleId;
+  event.replyToId = replyToId;
+  event.text = text;
+  event.channel = channel.isEmpty() ? QStringLiteral("general") : channel;
+  event.timestamp = QDateTime::currentMSecsSinceEpoch();
+  event.data = data;
+  project_.chatEvents.append(event);
+  while (project_.chatEvents.size() > 600) project_.chatEvents.removeFirst();
+  return event.id;
+}
+
+void TeamRunner::postSystemChat(const QString& text, const QString& roleId)
+{
+  if (!hasProject_ || text.trimmed().isEmpty()) return;
+  appendChatEvent(QStringLiteral("system"), roleId, roleId.isEmpty() ? QStringLiteral("LazyCoder Team") : roleNameFor(roleId),
+                  QString(), text.trimmed(), QStringLiteral("general"));
+}
+
+QString TeamRunner::buildSharedContext(RoleAgent& a)
+{
+  if (!hasProject_) return QString();
+  const bool first = a.lastContextEventCount == 0 && a.lastNoteCount == 0;
+  QStringList parts;
+  if (first) {
+    QString brief = QStringLiteral("Project: %1\nFolder: %2\nGoal: %3")
+                        .arg(project_.name, project_.folder,
+                             project_.goal.isEmpty() ? project_.prompt : project_.goal);
+    if (!a.role.parentId.isEmpty())
+      brief += QStringLiteral("\nYou are a sub-bot created by %1.").arg(roleNameFor(a.role.parentId));
+    if (!project_.tickets.isEmpty()) {
+      QStringList lines;
+      for (int i = 0; i < project_.tickets.size() && i < 14; ++i) {
+        const Ticket& t = project_.tickets.at(i);
+        lines << QStringLiteral("- %1 [%2] %3 — %4")
+                     .arg(t.id, QStringLiteral("Waiting Working Review Done Blocked Failed").split(QLatin1Char(' '))
+                                    .value(static_cast<int>(t.status)), t.title, t.owner);
+      }
+      brief += QStringLiteral("\nTickets:\n") + lines.join(QLatin1Char('\n'));
+    }
+    parts << brief.left(1400);
+  }
+  const int eventStart = qBound(0, a.lastContextEventCount, project_.chatEvents.size());
+  if (eventStart < project_.chatEvents.size()) {
+    QStringList lines;
+    int chars = 0;
+    const int begin = qMax(eventStart, project_.chatEvents.size() - 14);
+    for (int i = begin; i < project_.chatEvents.size(); ++i) {
+      const TeamChatEvent& e = project_.chatEvents.at(i);
+      if (!a.role.id.isEmpty() && e.senderRoleId == a.role.id) continue;
+      QString text = e.text.simplified();
+      if (e.kind == QStringLiteral("genui")) text = QStringLiteral("UI card: ") + text;
+      if (text.isEmpty()) continue;
+      QString line = QStringLiteral("- %1%2: %3")
+                         .arg(e.senderName,
+                              e.targetRoleId.isEmpty() ? QString() : QStringLiteral(" → ") + roleNameFor(e.targetRoleId),
+                              text.left(220));
+      if (chars + line.size() > 1400) break;
+      lines << line;
+      chars += line.size() + 1;
+    }
+    if (!lines.isEmpty()) parts << QStringLiteral("Recent team chat:\n") + lines.join(QLatin1Char('\n'));
+  }
+  const QString notesPath = project_.folder + QStringLiteral("/.lazycoder/team/notes.jsonl");
+  lazycoder::team::LocalBackend backend(notesPath);
+  const QVector<lazycoder::team::Note> notes = backend.allNotes();
+  const int noteStart = qBound(0, a.lastNoteCount, notes.size());
+  QVector<lazycoder::team::Note> fresh;
+  if (first) {
+    for (int i = qMax(0, notes.size() - 6); i < notes.size(); ++i) fresh.append(notes.at(i));
+  } else {
+    for (int i = noteStart; i < notes.size(); ++i) fresh.append(notes.at(i));
+  }
+  if (!fresh.isEmpty()) {
+    const QString pack = lazycoder::team::buildContextPack(fresh, 1200);
+    if (!pack.trimmed().isEmpty()) parts << QStringLiteral("Shared notes (new):\n") + pack.trimmed();
+    if (!sharedContextReported_.contains(a.role.id)) {
+      sharedContextReported_.insert(a.role.id);
+      recordActivity(QStringLiteral("Shared context → %1: %2 team note%3")
+                         .arg(a.role.name).arg(fresh.size())
+                         .arg(fresh.size() == 1 ? QString() : QStringLiteral("s")));
+    }
+  }
+  a.lastContextEventCount = project_.chatEvents.size();
+  a.lastNoteCount = notes.size();
+  if (parts.isEmpty()) return QString();
+  return QStringLiteral("SHARED TEAM CONTEXT (compact delta — do not ask for the whole chat):\n")
+      + parts.join(QStringLiteral("\n\n")).left(3200);
+}
+
+QString TeamRunner::renderUi(const QJsonObject& ui, const QString& roleId)
+{
+  if (!hasProject_ || ui.isEmpty()) return QString();
+  GenUiSpec spec = parseGenUiSpec(ui);
+  if (!spec.valid) return QString();
+  const QJsonObject stored = genUiSpecToJson(spec);
+  const QString id = appendChatEvent(QStringLiteral("genui"), roleId,
+                                     roleId.isEmpty() ? QStringLiteral("LazyCoder Team") : roleNameFor(roleId),
+                                     QString(), spec.title.isEmpty() ? spec.subtitle : spec.title,
+                                     QStringLiteral("general"), stored);
+  recordActivity(QStringLiteral("Generated UI card: %1").arg(spec.title.isEmpty() ? spec.type : spec.title));
+  persist();
+  emit boardChanged();
+  if (!roleId.isEmpty()) emit chatChanged(roleId);
+  return id;
+}
+
+QString TeamRunner::createBot(const QString& name, RoleKind kind, const QString& prompt,
+                              const QString& modelId, const QString& createdBy, const QString& parentId)
+{
+  const QString botName = name.trimmed();
+  const QString botPrompt = prompt.trimmed();
+  if (botName.isEmpty() || botPrompt.isEmpty()) return QString();
+  QVector<Role> all = roles();
+  for (const Role& r : all) {
+    if (r.name.compare(botName, Qt::CaseInsensitive) == 0) return QString();
+  }
+  const Role* parent = parentId.isEmpty() ? nullptr : roleById(parentId);
+  Role bot = makeRole(botName, kind, botPrompt);
+  bot.createdBy = createdBy.trimmed().isEmpty() ? QStringLiteral("user") : createdBy.trimmed();
+  bot.parentId = parentId.trimmed();
+  bot.modelId = modelId.trimmed();
+  if (bot.modelId.isEmpty() && parent && !parent->modelId.isEmpty()) bot.modelId = parent->modelId;
+  if (bot.modelId.isEmpty() && live_ && !live_->opencodeModel.isEmpty()) bot.modelId = live_->opencodeModel;
+  if (bot.modelId.isEmpty() && live_ && !live_->model.isEmpty()) bot.modelId = live_->model;
+  bot.modelLabel = bot.modelId;
+  if (bot.modelLabel.isEmpty()) bot.modelLabel = QStringLiteral("inherit");
+  all.append(bot);
+  RoleStore::save(all);
+  syncRoles(all);
+  if (hasProject_) {
+    appendChatEvent(QStringLiteral("bot-created"),
+                    parent ? parent->id : QString(),
+                    parent ? parent->name : (createdBy == QStringLiteral("user") ? QStringLiteral("You") : createdBy),
+                    bot.id,
+                    QStringLiteral("created %1 bot %2").arg(roleKindName(kind), botName),
+                    QStringLiteral("general"),
+                    QJsonObject{{QStringLiteral("botId"), bot.id},
+                                {QStringLiteral("name"), botName},
+                                {QStringLiteral("kind"), roleKindName(kind)}});
+    recordActivity(QStringLiteral("%1 created %2 bot %3").arg(parent ? parent->name : QStringLiteral("User"), roleKindName(kind), botName));
+    persist();
+  }
+  emit boardChanged();
+  emit chatChanged(bot.id);
+  return bot.id;
+}
+
+bool TeamRunner::sendBotMessage(const QString& fromRoleId, const QString& toRoleId, const QString& text,
+                                const QString& replyToId)
+{
+  if (!hasProject_ || text.trimmed().isEmpty()) return false;
+  const Role* from = roleById(fromRoleId);
+  const Role* to = roleById(toRoleId);
+  if (!to) return false;
+  const QString eventId = appendChatEvent(QStringLiteral("bot"), fromRoleId,
+                  from ? from->name : (fromRoleId.isEmpty() ? QStringLiteral("LazyCoder Team") : fromRoleId),
+                  toRoleId, text.trimmed(), QStringLiteral("general"),
+                  QJsonObject{{QStringLiteral("botMessage"), true}}, replyToId);
+  deliverNote(toRoleId, text.trimmed(), from ? from->name : QStringLiteral("Team"));
+  if (RoleAgent* targetAgent = agent(toRoleId)) targetAgent->pendingReplyToId = eventId;
+  recordActivity(QStringLiteral("%1 → %2: %3")
+                     .arg(from ? from->name : QStringLiteral("Team"), to->name, text.trimmed().left(100)));
+  persist();
+  emit boardChanged();
+  emit chatChanged(toRoleId);
+  emit chatChanged(fromRoleId);
+  if (autonomousRetry_ && !paused_ && stage_ == 1 && from && !fromRoleId.isEmpty()
+      && !roleExec_.contains(toRoleId) && !roleRunning(toRoleId)) {
+    const QString nudge = QStringLiteral("A message from %1 just arrived in the team chat. "
+                                         "Read it and respond (use message_bot if you need to reply to another bot).")
+                              .arg(from->name);
+    if (startTurn(toRoleId, nudge, sessionModeFor(*to), Phase::DirectChat)) {
+      // The target bot picks up the message immediately on its own session.
+    }
+  }
+  return true;
+}
+
+QString TeamRunner::submitTeamMessage(const QString& text, const QString& replyToRoleId,
+                                      const QString& replyToMessageId, const QString& channel)
+{
+  const QString raw = text.trimmed();
+  if (!hasProject_ || raw.isEmpty()) return QString();
+  const QString channelName = channel.isEmpty() ? QStringLiteral("general") : channel;
+  const QVector<Role> all = roles();
+  QStringList targets;
+  if (!replyToRoleId.isEmpty() && roleById(replyToRoleId)) targets.append(replyToRoleId);
+  if (targets.isEmpty()) targets = mentionedRoleIds(raw);
+  if (targets.isEmpty()) {
+    // Plain messages continue to route to the PM, exactly like before.
+    submitPmMessage(raw);
+    return QStringLiteral("Sent to Project Manager.");
+  }
+  QString replyToName;
+  if (!replyToMessageId.isEmpty()) {
+    for (const TeamChatEvent& e : project_.chatEvents) {
+      if (e.id == replyToMessageId) { replyToName = e.senderName; break; }
+    }
+  }
+  if (replyToName.isEmpty() && !replyToRoleId.isEmpty()) replyToName = roleNameFor(replyToRoleId);
+  const QString eventId = appendChatEvent(QStringLiteral("user"), QString(), QStringLiteral("You"),
+                                          targets.size() == 1 ? targets.first() : QString(), raw,
+                                          channelName,
+                                          QJsonObject{{QStringLiteral("replyTo"), replyToMessageId},
+                                                      {QStringLiteral("replyToName"), replyToName},
+                                                      {QStringLiteral("targets"), QJsonArray::fromStringList(targets)}},
+                                          replyToMessageId);
+  const QString clean = stripMentionTokens(raw, mentionTokens(raw));
+  const QString prompt = clean.isEmpty() ? raw : clean;
+  QStringList results;
+  for (const QString& roleId : targets) {
+    const Role* role = roleById(roleId);
+    if (!role) continue;
+    RoleAgent* a = agent(roleId);
+    if (!a) continue;
+    a->pendingReplyToId = eventId;
+    const bool running = roleRunning(roleId) || roleExec_.contains(roleId);
+    if (running) {
+      bool steered = false;
+      if (a->loop && !a->sessionId.isEmpty() && a->loop->isRunning(a->sessionId))
+        steered = a->loop->steer(a->sessionId, prompt, QJsonArray());
+      if (!steered) a->pendingNotes.append(prompt);
+      a->pendingDirectReply = true;
+      a->extraLog.append(QStringLiteral("You: ") + raw);
+      a->extraLog.append(QStringLiteral("→ Message received while working; I'll reply after this step."));
+      results << QStringLiteral("%1 (notified while working)").arg(role->name);
+      emit chatChanged(roleId);
+      continue;
+    }
+    const QString retryKey = roleId;
+    directRetryPrompts_[retryKey] = prompt;
+    if (startTurn(roleId, prompt, sessionModeFor(*role), Phase::DirectChat)) {
+      results << role->name;
+      emit chatChanged(roleId);
+    } else {
+      a->pendingNotes.append(prompt);
+      a->extraLog.append(QStringLiteral("You: ") + raw);
+      results << QStringLiteral("%1 (queued)").arg(role->name);
+      emit chatChanged(roleId);
+    }
+  }
+  persist();
+  emit boardChanged();
+  return results.join(QStringLiteral(", "));
+}
+
 bool TeamRunner::createProject(const QString& name, const QString& folder, const QString& prompt,
                                QString* error)
 {
@@ -494,11 +851,20 @@ bool TeamRunner::createProject(const QString& name, const QString& folder, const
   planRetries_ = 0;
   planNudges_ = 0;
   project_.goal = project_.prompt;
+  if (autonomousRetry_) project_.maxIterations = 0;
+  autonomousRetryCounts_.clear();
+  autonomousRetryPending_.clear();
+  directRetryPrompts_.clear();
+  lastPmReplanPrompt_.clear();
 
   for (const QString& roleId : roleOrder_) {
     if (RoleAgent* a = agent(roleId)) {
       // A new project must never reuse another project's role/PM chats.
       a->sessionId.clear();
+      a->lastContextEventCount = 0;
+      a->lastNoteCount = 0;
+      a->pendingReplyToId.clear();
+      a->pendingDirectReply = false;
       ensureRoleSession(*a);
     }
   }
@@ -578,6 +944,16 @@ bool TeamRunner::openProject(const QString& projectId)
   seniorRetries_ = 0;
   planRetries_ = 0;
   planNudges_ = 0;
+  autonomousRetryCounts_.clear();
+  autonomousRetryPending_.clear();
+  directRetryPrompts_.clear();
+  lastPmReplanPrompt_.clear();
+  for (auto it = agents_.begin(); it != agents_.end(); ++it) {
+    it->lastContextEventCount = 0;
+    it->lastNoteCount = 0;
+    it->pendingReplyToId.clear();
+    it->pendingDirectReply = false;
+  }
   paused_ = project_.stage == 2;
   if (project_.goal.isEmpty()) project_.goal = project_.prompt;
   {
@@ -623,6 +999,14 @@ bool TeamRunner::openProject(const QString& projectId)
     for (Ticket& ticket : project_.tickets) {
       if (ticket.status == TicketStatus::Working && ticket.attempts > 0)
         ticket.attempts = qMin(ticket.attempts, 1);
+      if (autonomousRetry_ &&
+          (ticket.status == TicketStatus::Blocked || ticket.status == TicketStatus::Failed)) {
+        ticket.status = TicketStatus::Waiting;
+        ticket.attempts = 0;
+        ticket.blockedReason.clear();
+        ticket.feedback.clear();
+        ticket.activity = QStringLiteral("Auto-resuming after restart");
+      }
     }
     QString resumeWhat;
     for (const Ticket& ticket : project_.tickets) {
@@ -853,23 +1237,17 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
   if (engine.engine != QStringLiteral("local") && !a->role.prompt.trimmed().isEmpty())
     finalContent = a->role.prompt.trimmed() + QStringLiteral("\n\n---\n") + finalContent;
   if (!notes.isEmpty()) finalContent = notes + finalContent;
-  // Shared memory pack (best-effort local).
   if (hasProject_) {
-    const QString notesPath = project_.folder + QStringLiteral("/.lazycoder/team/notes.jsonl");
-    lazycoder::team::LocalBackend backend(notesPath);
-    const QVector<lazycoder::team::Note> all = backend.allNotes();
-    if (!all.isEmpty()) {
-      finalContent += QStringLiteral("\n\nTEAM NOTES:\n") + lazycoder::team::buildContextPack(all, 6000);
-      // Report the shared-context hand-off once per role so the user can see
-      // what was injected instead of a silent background merge.
-      if (!sharedContextReported_.contains(roleId)) {
-        sharedContextReported_.insert(roleId);
-        recordActivity(QStringLiteral("Shared context → %1: %2 team note%3")
-                           .arg(a->role.name)
-                           .arg(all.size())
-                           .arg(all.size() == 1 ? QString() : QStringLiteral("s")));
-      }
-    }
+    const QString shared = buildSharedContext(*a);
+    if (!shared.isEmpty()) finalContent += QStringLiteral("\n\n") + shared;
+  }
+  if (hasProject_) {
+    finalContent += QStringLiteral(
+        "\n\nTEAM RUNTIME:\n"
+        "- You share one compact context with the team. Use message_bot to talk to another bot instead of resending history.\n"
+        "- You may create your own helper bots with create_bot; they appear in the team chat and sidebar.\n"
+        "- To draw a UI card in the team chat, call render_ui or include one fenced ```ui JSON block.\n"
+        "- Interruptions and failed calls are auto-resumed and retried until the goal is reached."); 
   }
 
   const QStringList drained = a->pendingNotes;
@@ -879,6 +1257,7 @@ bool TeamRunner::startTurn(const QString& roleId, const QString& content, const 
   requestGeneration_.insert(a->currentRequestId, projectGeneration_);
   a->streaming.clear();
   bridgeToolResults_.remove(roleId);
+  bridgeDirectiveSignatures_.remove(roleId);
   if (const Session* session = store_->find(sessionId)) a->changesBeforeTurn = session->changes.size();
 
   AgentLoop::Request request;
@@ -1162,9 +1541,15 @@ void TeamRunner::finishWorkIteration()
     project_.waitingReason.clear();
     project_.stopReason = QStringLiteral("Completed: all tickets done and locked acceptance checks passed");
     recordActivity(QStringLiteral("Iteration %1 — all locked acceptance checks passed").arg(project_.iteration));
+    postSystemChat(QStringLiteral("Project “%1” finished — all locked acceptance checks passed.").arg(project_.name));
+    if (autonomousRetry_) {
+      renderUi(genUiSpecToJson(genUiProjectStatusSpec(project_, true)), QStringLiteral("pm"));
+    }
     persist();
     emit boardChanged();
+    emit chatChanged(QStringLiteral("pm"));
     emit notifyUser(QStringLiteral("Team project “%1” finished: all checks passed.").arg(project_.name));
+    if (autonomousRetry_) resumeNextRunningProject();
     return;
   }
   // Never report success while any check fails. Keep an improvement counter.
@@ -1198,20 +1583,29 @@ void TeamRunner::finishWorkIteration()
                                .arg(QDateTime::currentDateTime().toString(Qt::ISODate))
                                .arg(project_.iteration));
   if (project_.noImproveIterations >= 3) {
-    project_.stopReason = QStringLiteral("No improvement in acceptance checks for 3 consecutive iterations");
-    recordActivity(project_.stopReason);
-    persist();
-    emit boardChanged();
-    emit notifyUser(project_.stopReason);
-    return;
+    if (!autonomousRetry_) {
+      project_.stopReason = QStringLiteral("No improvement in acceptance checks for 3 consecutive iterations");
+      recordActivity(project_.stopReason);
+      persist();
+      emit boardChanged();
+      emit notifyUser(project_.stopReason);
+      return;
+    }
+    project_.noImproveIterations = 0;
+    postSystemChat(QStringLiteral("Acceptance checks have not improved yet — auto-resuming with a fresh plan."));
+    recordActivity(QStringLiteral("No improvement after 3 iterations — autonomous retry"));
   }
   if (project_.maxIterations > 0 && project_.iteration >= project_.maxIterations) {
-    project_.stopReason = QStringLiteral("Maximum iterations reached (%1 of %2)").arg(project_.iteration).arg(project_.maxIterations);
-    recordActivity(project_.stopReason);
-    persist();
-    emit boardChanged();
-    emit notifyUser(project_.stopReason);
-    return;
+    if (!autonomousRetry_) {
+      project_.stopReason = QStringLiteral("Maximum iterations reached (%1 of %2)").arg(project_.iteration).arg(project_.maxIterations);
+      recordActivity(project_.stopReason);
+      persist();
+      emit boardChanged();
+      emit notifyUser(project_.stopReason);
+      return;
+    }
+    project_.maxIterations = 0;
+    postSystemChat(QStringLiteral("Iteration cap reached — autonomous mode continues until checks pass."));
   }
   const Role* pm = roleById(QStringLiteral("pm"));
   if (pm && roleIdReusable(pm->id)) {
@@ -1220,12 +1614,31 @@ void TeamRunner::finishWorkIteration()
         "or fix the plan. You may ONLY create/reassign tasks via an ACTIONS JSON block; do not change locked checks.\n\n"
         "Exact failures:\n%2\n\nCurrent tickets:\n%3\n\nReply with ACTIONS JSON.")
         .arg(project_.iteration).arg(failures, composeStatusReport());
+    lastPmReplanPrompt_ = prompt;
     project_.waitingReason = QStringLiteral("PM replanning after failed checks");
     if (startTurn(pm->id, prompt, QStringLiteral("ask"), Phase::PmReplan)) {
       persist();
       emit boardChanged();
+      emit chatChanged(QStringLiteral("pm"));
       return;
     }
+    if (autonomousRetry_) {
+      scheduleAutonomousRetry(pm->id, Phase::PmReplan, QString(), QStringLiteral("PM busy during replan"));
+      return;
+    }
+  }
+  if (autonomousRetry_) {
+    if (const Role* pmRole = roleById(QStringLiteral("pm"))) {
+      lastPmReplanPrompt_ = QStringLiteral(
+          "Iteration %1 failed the locked acceptance checks. Replan: split/create additional tickets "
+          "or fix the plan. You may ONLY create/reassign tasks via an ACTIONS JSON block; do not change locked checks.\n\n"
+          "Exact failures:\n%2\n\nCurrent tickets:\n%3\n\nReply with ACTIONS JSON.")
+          .arg(project_.iteration).arg(failures, composeStatusReport());
+      scheduleAutonomousRetry(pmRole->id, Phase::PmReplan, QString(), QStringLiteral("acceptance checks failed"));
+    } else {
+      scheduleReadyTickets();
+    }
+    return;
   }
   project_.stopReason = QStringLiteral("Acceptance checks failed and no PM replan is available: ") + failures.left(300);
   project_.waitingReason = project_.stopReason;
@@ -1325,10 +1738,14 @@ void TeamRunner::kickContinue()
   if (anyRolePhase(Phase::LeadPlan) || anyRolePhase(Phase::PmReplan)) return;
   if (!project_.stopReason.isEmpty()) return;
   if (project_.maxIterations > 0 && project_.iteration > project_.maxIterations) {
-    project_.stopReason = QStringLiteral("Maximum iterations reached (%1 of %2)").arg(project_.iteration).arg(project_.maxIterations);
-    persist();
-    emit boardChanged();
-    return;
+    if (autonomousRetry_) {
+      project_.maxIterations = 0;
+    } else {
+      project_.stopReason = QStringLiteral("Maximum iterations reached (%1 of %2)").arg(project_.iteration).arg(project_.maxIterations);
+      persist();
+      emit boardChanged();
+      return;
+    }
   }
   if (project_.costCapUsd > 0 && totalCostUsd() >= project_.costCapUsd) {
     project_.stopReason = QStringLiteral("Cost cap reached ($%1 of $%2)").arg(totalCostUsd(), 0, 'f', 4).arg(project_.costCapUsd, 0, 'f', 4);
@@ -1475,8 +1892,10 @@ void TeamRunner::runOwnerTurn(int index)
   ticket.status = TicketStatus::Working;
   ticket.blockedReason.clear();
   ticket.waitingOn.clear();
-  ticket.activity = ticket.attempts > 1 ? QStringLiteral("Reworking (attempt %1 of 3)…").arg(ticket.attempts)
-                                       : QStringLiteral("Working…");
+  ticket.activity = ticket.attempts > 1
+      ? (autonomousRetry_ ? QStringLiteral("Reworking (attempt %1)…").arg(ticket.attempts)
+                          : QStringLiteral("Reworking (attempt %1 of 3)…").arg(ticket.attempts))
+      : QStringLiteral("Working…");
   QString content = QStringLiteral("Ticket %1: %2\nGoal: %3\n")
                         .arg(ticket.id, ticket.title, ticket.goal.isEmpty() ? ticket.title : ticket.goal);
   if (!ticket.files.isEmpty()) content += QStringLiteral("Files: %1\n").arg(ticket.files.join(QStringLiteral(", ")));
@@ -1507,6 +1926,14 @@ void TeamRunner::runOwnerTurn(int index)
   }
   emit boardChanged();
   if (!startTurn(roleId, content, QStringLiteral("agent"), Phase::OwnerWork, ticket.id)) {
+    if (autonomousRetry_) {
+      ticket.status = TicketStatus::Working;
+      ticket.activity = QStringLiteral("Owner busy — auto-retrying");
+      persist();
+      emit boardChanged();
+      scheduleAutonomousRetry(roleId, Phase::OwnerWork, ticket.id, QStringLiteral("owner busy"));
+      return;
+    }
     ticket.status = TicketStatus::Failed;
     ticket.blockedReason = QStringLiteral("Could not start the owner agent");
     ticket.activity = ticket.blockedReason;
@@ -1523,7 +1950,24 @@ void TeamRunner::runSeniorTurn(int index)
   if (index < 0 || index >= project_.tickets.size()) return;
   Ticket& ticket = project_.tickets[index];
   ticket.updatedAt = QDateTime::currentDateTime();
-  const QString reviewerId = pickReviewer(ticket);
+  QString reviewerId = pickReviewer(ticket);
+  if (reviewerId.isEmpty() && autonomousRetry_) {
+    const QString creator = effectiveRoleId(ticket);
+    const QString parent = creator.isEmpty() ? QStringLiteral("pm") : creator;
+    QString baseName = QStringLiteral("Reviewer");
+    for (int n = 2; ; ++n) {
+      bool exists = false;
+      for (const Role& r : roles())
+        if (r.name.compare(baseName, Qt::CaseInsensitive) == 0) exists = true;
+      if (!exists) break;
+      baseName = QStringLiteral("Reviewer %1").arg(n);
+    }
+    reviewerId = createBot(baseName, RoleKind::Senior,
+                           QStringLiteral("You review completed tickets against locked acceptance checks. "
+                                          "Approve only with concrete evidence; otherwise request changes."),
+                           QString(), parent, parent);
+    if (!reviewerId.isEmpty()) postSystemChat(QStringLiteral("No reviewer available — created %1 sub-bot for %2").arg(baseName, ticket.id));
+  }
   if (reviewerId.isEmpty()) {
     ticket.status = TicketStatus::Blocked;
     ticket.blockedReason = QStringLiteral("No reviewer available");
@@ -1580,6 +2024,11 @@ void TeamRunner::runSeniorTurn(int index)
     recordActivity(QStringLiteral("%1 blocked — %2").arg(ticket.id, ticket.blockedReason));
     persist();
     emit boardChanged();
+    if (autonomousRetry_) {
+      scheduleAutonomousRetry(reviewerId, Phase::SeniorReview, ticket.id,
+                              QStringLiteral("reviewer busy or unavailable"));
+      return;
+    }
     scheduleReadyTickets();
   }
 }
@@ -1645,6 +2094,225 @@ void TeamRunner::detachInFlightForNewProject()
     a.activity = QStringLiteral("Idle");
     a.changesBeforeTurn = 0;
     a.lastActivityAt = 0;
+    a.lastContextEventCount = 0;
+    a.lastNoteCount = 0;
+    a.pendingReplyToId.clear();
+    a.pendingDirectReply = false;
+  }
+}
+
+bool TeamRunner::executeTeamDirective(const QString& roleId, const QString& name,
+                                      const QJsonObject& args, QString* message)
+{
+  auto setMsg = [message](const QString& text) { if (message) *message = text; };
+  if (name == QStringLiteral("render_ui")) {
+    const GenUiSpec spec = parseGenUiSpec(args);
+    if (!spec.valid) {
+      setMsg(QStringLiteral("render_ui requires a valid UI type/title/items spec."));
+      return false;
+    }
+    const QString id = renderUi(args, roleId);
+    if (id.isEmpty()) {
+      setMsg(QStringLiteral("render_ui could not render this UI card."));
+      return false;
+    }
+    setMsg(QStringLiteral("UI card rendered in the team chat."));
+    return true;
+  }
+  if (name == QStringLiteral("create_bot")) {
+    const QString botName = args.value(QStringLiteral("name")).toString().trimmed();
+    const QString prompt = args.value(QStringLiteral("prompt")).toString().trimmed();
+    if (botName.isEmpty() || prompt.isEmpty()) {
+      setMsg(QStringLiteral("create_bot requires a unique name and a non-empty prompt."));
+      return false;
+    }
+    const QString kindText = args.value(QStringLiteral("kind")).toString().trimmed().toLower();
+    RoleKind kind = RoleKind::Junior;
+    if (kindText == QStringLiteral("senior") || kindText == QStringLiteral("reviewer")) kind = RoleKind::Senior;
+    else if (kindText == QStringLiteral("lead")) kind = RoleKind::Lead;
+    else if (kindText == QStringLiteral("manager") || kindText == QStringLiteral("pm")) kind = RoleKind::Manager;
+    const QString id = createBot(botName, kind, prompt, args.value(QStringLiteral("model")).toString(),
+                                 roleId, roleId);
+    if (id.isEmpty()) {
+      setMsg(QStringLiteral("create_bot failed: a bot with that name already exists or the prompt is empty."));
+      return false;
+    }
+    setMsg(QStringLiteral("Created sub-bot %1 (id %2). It is now in the team chat and sidebar.").arg(botName, id));
+    return true;
+  }
+  if (name == QStringLiteral("message_bot")) {
+    const QString toKey = args.value(QStringLiteral("to")).toString().trimmed();
+    QString text = args.value(QStringLiteral("text")).toString().trimmed();
+    if (text.isEmpty()) text = args.value(QStringLiteral("message")).toString().trimmed();
+    if (toKey.isEmpty() || text.isEmpty()) {
+      setMsg(QStringLiteral("message_bot requires 'to' and 'text'."));
+      return false;
+    }
+    QString targetId;
+    for (const Role& role : roles()) {
+      if (role.id == toKey || role.name.compare(toKey, Qt::CaseInsensitive) == 0) {
+        targetId = role.id;
+        break;
+      }
+    }
+    if (targetId.isEmpty()) {
+      setMsg(QStringLiteral("message_bot could not find bot '%1'.").arg(toKey));
+      return false;
+    }
+    if (!sendBotMessage(roleId, targetId, text, args.value(QStringLiteral("replyTo")).toString())) {
+      setMsg(QStringLiteral("message_bot could not deliver the message."));
+      return false;
+    }
+    setMsg(QStringLiteral("Message delivered to %1.").arg(roleNameFor(targetId)));
+    return true;
+  }
+  setMsg(QStringLiteral("Unknown Team directive: %1").arg(name));
+  return false;
+}
+
+void TeamRunner::processInlineDirectives(const QString& roleId, const QString& reply)
+{
+  if (reply.trimmed().isEmpty() || !hasProject_) return;
+  static const QRegularExpression fence(
+      QStringLiteral("```(?:[A-Za-z0-9_-]+)?\\s*\\n([\\s\\S]*?)```"));
+  for (const QRegularExpressionMatch& match : fence.globalMatch(reply)) {
+    const QJsonDocument doc = QJsonDocument::fromJson(match.captured(1).trimmed().toUtf8());
+    if (!doc.isObject()) continue;
+    const QJsonObject obj = doc.object();
+    QString tool = obj.value(QStringLiteral("tool")).toString();
+    if (tool.isEmpty() && genUiLooksLikeSpec(obj)) tool = QStringLiteral("render_ui");
+    if (tool != QStringLiteral("render_ui") && tool != QStringLiteral("create_bot")
+        && tool != QStringLiteral("message_bot"))
+      continue;
+    const QString key = tool + QLatin1Char('|')
+        + QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    if (bridgeDirectiveSignatures_.value(roleId).contains(key)) continue;
+    QString msg;
+    if (executeTeamDirective(roleId, tool, obj, &msg)) {
+      bridgeDirectiveSignatures_[roleId].insert(key);
+      recordActivity(QStringLiteral("%1 used %2").arg(roleNameFor(roleId), tool));
+    }
+  }
+}
+
+void TeamRunner::syncRolesAfterPmCreate(const QVector<Role>& before, const QVector<Role>& after,
+                                        const QString& creatorId)
+{
+  QSet<QString> oldIds;
+  for (const Role& r : before) oldIds.insert(r.id);
+  QVector<Role> updated = after;
+  bool changed = false;
+  for (Role& r : updated) {
+    if (r.id == QStringLiteral("pm")) continue;
+    if (!oldIds.contains(r.id)) {
+      if (r.parentId.isEmpty()) r.parentId = creatorId;
+      if (r.createdBy.isEmpty() || r.createdBy == QStringLiteral("user")) r.createdBy = creatorId;
+      if (r.modelId.isEmpty()) {
+        if (const Role* parent = roleById(creatorId); parent && !parent->modelId.isEmpty()) {
+          r.modelId = parent->modelId;
+          r.modelLabel = parent->modelLabel;
+        }
+      }
+      if (r.modelLabel.isEmpty()) r.modelLabel = r.modelId;
+      appendChatEvent(QStringLiteral("bot-created"), creatorId, roleNameFor(creatorId), r.id,
+                      QStringLiteral("created %1 bot %2").arg(roleKindName(r.kind), r.name),
+                      QStringLiteral("general"),
+                      QJsonObject{{QStringLiteral("botId"), r.id}, {QStringLiteral("name"), r.name}});
+      recordActivity(QStringLiteral("%1 created %2 bot %3").arg(roleNameFor(creatorId), roleKindName(r.kind), r.name));
+      changed = true;
+    } else if (const Role* old = findRole(before, r.id)) {
+      if (old->prompt != r.prompt || old->active != r.active) changed = true;
+    }
+  }
+  if (!changed) return;
+  RoleStore::save(updated);
+  syncRoles(updated);
+  persist();
+  emit boardChanged();
+}
+
+void TeamRunner::scheduleAutonomousRetry(const QString& roleId, Phase phase, const QString& ticketId,
+                                         const QString& reason)
+{
+  if (!autonomousRetry_ || !hasProject_ || paused_) return;
+  const QString key = roleId + QLatin1Char('|') + QString::number(int(phase)) + QLatin1Char('|') + ticketId;
+  if (autonomousRetryPending_.contains(key)) return;
+  const int attempt = ++autonomousRetryCounts_[key];
+  autonomousRetryPending_.insert(key);
+  const int delay = qMin(15000, 500 * (1 << qMin(attempt - 1, 5)));
+  if (RoleAgent* a = agent(roleId))
+    a->activity = QStringLiteral("Auto-retrying after failure (attempt %1)…").arg(attempt);
+  postSystemChat(QStringLiteral("%1 failed (%2) — auto-retrying in %3s (attempt %4)")
+                     .arg(roleNameFor(roleId), reason.left(120)).arg(delay / 1000).arg(attempt));
+  recordActivity(QStringLiteral("%1 auto-retry %2 after: %3").arg(roleNameFor(roleId)).arg(attempt).arg(reason.left(120)));
+  persist();
+  emit boardChanged();
+  emit chatChanged(roleId);
+  const quint64 generation = projectGeneration_;
+  const QPointer<TeamRunner> alive(this);
+  QTimer::singleShot(delay, this, [alive, roleId, phase, ticketId, key, generation] {
+    if (!alive) return;
+    alive->autonomousRetryPending_.remove(key);
+    if (!alive->hasProject_ || alive->projectGeneration_ != generation || alive->paused_) return;
+    if (alive->roleExec_.contains(roleId) || alive->roleRunning(roleId)) return;
+    switch (phase) {
+    case Phase::LeadPlan:
+      alive->makePlan();
+      break;
+    case Phase::OwnerWork: {
+      const int idx = alive->ticketIndex(ticketId);
+      if (idx >= 0) {
+        Ticket& ticket = alive->project_.tickets[idx];
+        if (ticket.status == TicketStatus::Failed
+            || ticket.status == TicketStatus::Blocked) {
+          ticket.status = TicketStatus::Working;
+          ticket.attempts = 0;
+          ticket.blockedReason.clear();
+        }
+        alive->runOwnerTurn(idx);
+      }
+      break;
+    }
+    case Phase::SeniorReview: {
+      const int idx = alive->ticketIndex(ticketId);
+      if (idx >= 0) {
+        alive->project_.tickets[idx].status = TicketStatus::Review;
+        alive->project_.tickets[idx].attempts = qMin(alive->project_.tickets[idx].attempts, 1);
+        alive->project_.tickets[idx].blockedReason.clear();
+        alive->runSeniorTurn(idx);
+      }
+      break;
+    }
+    case Phase::PmReplan: {
+      const QString prompt = alive->lastPmReplanPrompt_;
+      if (!prompt.isEmpty()) {
+        alive->project_.stopReason.clear();
+        alive->project_.waitingReason = QStringLiteral("PM replanning");
+        alive->startTurn(QStringLiteral("pm"), prompt, QStringLiteral("ask"), Phase::PmReplan);
+      }
+      break;
+    }
+    case Phase::DirectChat: {
+      const QString prompt = alive->directRetryPrompts_.value(roleId);
+      if (!prompt.isEmpty()) alive->startTurn(roleId, prompt, QStringLiteral("ask"), Phase::DirectChat);
+      break;
+    }
+    default:
+      break;
+    }
+  });
+}
+
+void TeamRunner::resumeNextRunningProject()
+{
+  if (!hasProject_) return;
+  for (const TeamProject& candidate : projects_) {
+    if (candidate.id == project_.id || candidate.stage != 1) continue;
+    const QString id = candidate.id;
+    QTimer::singleShot(0, this, [this, id] {
+      if (hasProject_ && stage_ == 3) openProject(id);
+    });
+    return;
   }
 }
 
@@ -1653,7 +2321,8 @@ bool TeamRunner::handleBridgeTool(const QString& roleId, const QString& sessionI
                                   const lazycoder::AgentLoop::BridgeDone& done)
 {
   if (name != QStringLiteral("plan_tickets") && name != QStringLiteral("submit_result")
-      && name != QStringLiteral("submit_review"))
+      && name != QStringLiteral("submit_review") && name != QStringLiteral("render_ui")
+      && name != QStringLiteral("create_bot") && name != QStringLiteral("message_bot"))
     return false; // not ours: let AgentLoop route it normally
 
   const auto reject = [&done](const QString& message) {
@@ -1668,6 +2337,18 @@ bool TeamRunner::handleBridgeTool(const QString& roleId, const QString& sessionI
   const auto execIt = roleExec_.constFind(roleId);
   if (execIt == roleExec_.constEnd())
     return reject(QStringLiteral("No Team phase is active for this role."));
+  if (name == QStringLiteral("render_ui") || name == QStringLiteral("create_bot")
+      || name == QStringLiteral("message_bot")) {
+    QString message;
+    const bool ok = executeTeamDirective(roleId, name, args, &message);
+    if (ok) {
+      const QString key = name + QLatin1Char('|')
+          + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+      bridgeDirectiveSignatures_[roleId].insert(key);
+    }
+    if (done) done(message, ok);
+    return true;
+  }
   const Phase phase = execIt->phase;
   QString expected;
   switch (phase) {
@@ -1765,6 +2446,25 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
   const QString ticketId = exec.ticketId;
   const bool wasInterrupt = interruptRequested_;
   interruptRequested_ = false;
+  if (ok && !aborted) processInlineDirectives(roleId, lastAssistantText(a->sessionId));
+  const QPointer<TeamRunner> aliveGuard(this);
+  const quint64 guardGeneration = projectGeneration_;
+  auto directReplyGuard = qScopeGuard([this, roleId, phase, aliveGuard, guardGeneration] {
+    if (phase == Phase::DirectChat) return;
+    RoleAgent* owner = agent(roleId);
+    if (!owner || !owner->pendingDirectReply || paused_) return;
+    if (roleExec_.contains(roleId) || roleRunning(roleId)) return;
+    owner->pendingDirectReply = false;
+    const QString prompt = QStringLiteral("You were tagged while working. Reply briefly to the message in your shared context.");
+    QTimer::singleShot(0, this, [aliveGuard, roleId, prompt, guardGeneration] {
+      if (!aliveGuard || !aliveGuard->hasProject_ || aliveGuard->projectGeneration_ != guardGeneration
+          || aliveGuard->paused_)
+        return;
+      if (!aliveGuard->roleExec_.contains(roleId) && !aliveGuard->roleRunning(roleId))
+        aliveGuard->startTurn(roleId, prompt, QStringLiteral("ask"), Phase::DirectChat);
+    });
+  });
+  Q_UNUSED(directReplyGuard);
 
   auto sendCorrection = [&](const QString& prompt, Phase p, const QString& tid) {
     // Defer until the loop has fully cleared its running state. Aborted
@@ -1786,6 +2486,18 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
     Ticket& ticket = project_.tickets[index];
     ticket.feedback = reason;
     ticket.updatedAt = QDateTime::currentDateTime();
+    if (autonomousRetry_ && !paused_) {
+      ticket.status = TicketStatus::Working;
+      ticket.activity = QStringLiteral("Auto-retrying after failure (attempt %1)…").arg(ticket.attempts);
+      ticket.blockedReason.clear();
+      ticket.waitingOn.clear();
+      recordActivity(QStringLiteral("%1 attempt %2 failed — auto-retrying").arg(ticket.id).arg(ticket.attempts));
+      persist();
+      emit boardChanged();
+      emit chatChanged(roleId);
+      scheduleAutonomousRetry(roleId, Phase::OwnerWork, ticketId, reason);
+      return;
+    }
     if (ticket.attempts < 3) {
       ticket.status = TicketStatus::Working;
       ticket.activity = activity;
@@ -1818,6 +2530,14 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
         emit chatChanged(roleId);
         return;
       }
+      if (autonomousRetry_) {
+        project_.waitingReason = QStringLiteral("Tech lead planning interrupted — auto-retrying");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::LeadPlan, QString(), QStringLiteral("planning interrupted"));
+        return;
+      }
       if (planRetries_ < 2) {
         planRetries_ += 1;
         sendCorrection(QStringLiteral("Continue planning. Call the plan_tickets MCP tool if available, "
@@ -1834,6 +2554,15 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       return;
     }
     if (!ok) {
+      if (autonomousRetry_) {
+        postPmSystemCard(QStringLiteral("Plan request failed: %1 — auto-retrying.").arg(error));
+        project_.waitingReason = QStringLiteral("Tech lead planning failed — auto-retrying");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::LeadPlan, QString(), error);
+        return;
+      }
       if (planNudges_ < 3) {
         ++planNudges_;
         const QString prompt = QStringLiteral("Planning failed: %1\nCall the plan_tickets MCP tool if available; "
@@ -1872,6 +2601,16 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
           return;
         }
       }
+      if (autonomousRetry_) {
+        planNudges_ = 0;
+        project_.waitingReason = QStringLiteral("Tech lead plan parse failed — auto-retrying");
+        postPmSystemCard(QStringLiteral("Plan parse error: %1 — auto-retrying.").arg(parseError));
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::LeadPlan, QString(), parseError);
+        return;
+      }
       project_.stopReason = QStringLiteral("Tech lead plan could not be parsed after 3 nudges: %1").arg(parseError);
       project_.waitingReason = project_.stopReason;
       recordActivity(project_.stopReason);
@@ -1892,10 +2631,17 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
     project_.timeline.append(QStringLiteral("%1: %2 planned %3 tickets")
                                  .arg(QDateTime::currentDateTime().toString(Qt::ISODate), a->role.name)
                                  .arg(parsed.size()));
+    renderUi(genUiSpecToJson(genUiBoardSpec(parsed, QStringLiteral("Plan board — %1").arg(project_.name))),
+             roleId);
     emit notifyUser(QStringLiteral("Plan ready: %1 ticket(s). Approve to start the team.").arg(parsed.size()));
     persist();
     emit boardChanged();
     emit chatChanged(roleId);
+    if (autonomousRetry_ && stage_ == 0 && !paused_) {
+      QTimer::singleShot(0, this, [this] {
+        if (hasProject_ && stage_ == 0 && !paused_) approveAndStart();
+      });
+    }
     return;
   }
   case Phase::OwnerWork: {
@@ -1919,6 +2665,18 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
         persist();
         emit boardChanged();
         emit chatChanged(roleId);
+        return;
+      }
+      if (autonomousRetry_) {
+        ticket.status = TicketStatus::Working;
+        ticket.feedback = wasInterrupt
+            ? QStringLiteral("The previous attempt was interrupted by the user; retry it now.")
+            : QStringLiteral("The previous attempt was interrupted; retry it now.");
+        ticket.activity = QStringLiteral("Interrupted — auto-resuming");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::OwnerWork, ticketId, QStringLiteral("owner turn interrupted"));
         return;
       }
       if (ticket.attempts < 3) {
@@ -2075,6 +2833,14 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
         emit chatChanged(roleId);
         return;
       }
+      if (autonomousRetry_) {
+        ticket.activity = QStringLiteral("Review interrupted — auto-retrying");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::SeniorReview, ticketId, QStringLiteral("review interrupted"));
+        return;
+      }
       if (seniorRetries_ < 2) {
         seniorRetries_ += 1;
         ticket.activity = QStringLiteral("Review interrupted — retrying automatically");
@@ -2095,6 +2861,15 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       emit boardChanged();
       emit chatChanged(roleId);
       scheduleReadyTickets();
+      return;
+    }
+    if (!ok && autonomousRetry_) {
+      ticket.activity = QStringLiteral("Review call failed — auto-retrying");
+      persist();
+      emit boardChanged();
+      emit chatChanged(roleId);
+      scheduleAutonomousRetry(roleId, Phase::SeniorReview, ticketId,
+                              error.isEmpty() ? QStringLiteral("review call failed") : error);
       return;
     }
     const SeniorVerdict verdict = parseSeniorVerdict(reply);
@@ -2125,6 +2900,14 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       ticket.verdictJson = reply.left(4000);
       const QString feedback = QStringLiteral("Senior review had no valid structured verdict after 3 nudges; treated as changes requested.");
       ticket.nudges = 0;
+      if (autonomousRetry_) {
+        ticket.activity = QStringLiteral("Invalid review reply — auto-retrying reviewer");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::SeniorReview, ticketId, feedback);
+        return;
+      }
       if (ticket.attempts < 3) {
         ticket.feedback = feedback;
         ticket.status = TicketStatus::Working;
@@ -2164,6 +2947,7 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
                                      .arg(QDateTime::currentDateTime().toString(Qt::ISODate), a->role.name, ticket.id));
         persist();
         postPmSystemCard(QStringLiteral("%1 done by %2").arg(ticket.id, a->role.name));
+        postSystemChat(QStringLiteral("%1 done — approved by %2").arg(ticket.id, a->role.name), roleId);
         emit boardChanged();
         emit chatChanged(roleId);
         scheduleReadyTickets();
@@ -2173,7 +2957,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
     const QString feedback = verdict.approve
         ? QStringLiteral("Verdict approve rejected because the application check failed:\n%1").arg(ticket.checkOutput)
         : QStringLiteral("Reasons: %1\nEvidence: %2").arg(verdict.reasons, verdict.evidence.join(QStringLiteral("; ")));
-    if (ticket.attempts < 3) {
+    if (ticket.attempts < 3 || autonomousRetry_) {
+      if (autonomousRetry_ && ticket.attempts >= 3) ticket.attempts = 0;
       ticket.feedback = feedback;
       ticket.status = TicketStatus::Working;
       ticket.waitingOn.clear();
@@ -2206,6 +2991,19 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       project_.waitingReason = QStringLiteral("PM replanning failed ticket %1").arg(ticket.id);
       if (startTurn(pm->id, prompt, QStringLiteral("ask"), Phase::PmReplan)) return;
     }
+    if (autonomousRetry_) {
+      ticket.status = TicketStatus::Waiting;
+      ticket.attempts = 0;
+      ticket.blockedReason.clear();
+      ticket.feedback = verdict.reasons;
+      ticket.activity = QStringLiteral("Auto-requeued after review");
+      persist();
+      emit boardChanged();
+      emit chatChanged(roleId);
+      scheduleAutonomousRetry(ticket.roleId, Phase::OwnerWork, ticket.id,
+                              QStringLiteral("review requested changes"));
+      return;
+    }
     project_.stopReason = QStringLiteral("Ticket %1 blocked after 3 attempts: %2").arg(ticket.id, ticket.blockedReason);
     project_.waitingReason = project_.stopReason;
     persist();
@@ -2219,6 +3017,14 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
         postPmSystemCard(msg);
         emit notifyUser(msg);
         recordActivity(msg);
+        if (autonomousRetry_) {
+          a->activity = QStringLiteral("Auto-retrying after failure…");
+          persist();
+          emit boardChanged();
+          emit chatChanged(roleId);
+          scheduleAutonomousRetry(roleId, Phase::DirectChat, QString(), error);
+          return;
+        }
       } else {
         const QString reply = lastAssistantText(a->sessionId);
         QVector<lazycoder::team::PmAction> actions;
@@ -2233,6 +3039,8 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
           QHash<QString, QString> notes;
           QStringList rejected;
           int applied = 0;
+          QVector<Role> currentRoles = roles();
+          const QVector<Role> beforeRoles = currentRoles;
           for (const lazycoder::team::PmAction& action : actions) {
             QString verr;
             if (!lazycoder::team::validatePmAction(action, &verr)) {
@@ -2246,11 +3054,12 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
               rejected.append(QStringLiteral("%1 rejected in PM chat (ticket state is controller-owned)").arg(action.type));
               continue;
             }
-            if (lazycoder::team::executePmAction(action, nullptr, nullptr, &notes, nullptr, nullptr, false, &verr))
+            if (lazycoder::team::executePmAction(action, nullptr, &currentRoles, &notes, nullptr, nullptr, false, &verr))
               ++applied;
             else
               rejected.append(QStringLiteral("%1: %2").arg(action.type, verr));
           }
+          syncRolesAfterPmCreate(beforeRoles, currentRoles, QStringLiteral("pm"));
           recordActivity(QStringLiteral("PM chat: %1 action(s) applied").arg(applied));
           if (!rejected.isEmpty()) {
             const QString msg = QStringLiteral("PM actions rejected: %1").arg(rejected.join(QStringLiteral("; ")));
@@ -2262,6 +3071,30 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
         }
       }
     }
+    if (roleId != QStringLiteral("pm")) {
+      const QString replyText = lastAssistantText(a->sessionId).trimmed();
+      const QString replyTo = a->pendingReplyToId;
+      if (!ok) {
+        if (autonomousRetry_) {
+          a->activity = QStringLiteral("Auto-retrying after failure…");
+          persist();
+          emit boardChanged();
+          emit chatChanged(roleId);
+          scheduleAutonomousRetry(roleId, Phase::DirectChat, QString(),
+                                  error.isEmpty() ? QStringLiteral("direct reply failed") : error);
+          return;
+        }
+      } else if (!replyText.isEmpty()) {
+        appendChatEvent(QStringLiteral("bot"), roleId, a->role.name, QString(), replyText,
+                        QStringLiteral("general"), QJsonObject{{QStringLiteral("replyTo"), replyTo}},
+                        replyTo);
+      }
+      a->pendingReplyToId.clear();
+      a->pendingDirectReply = false;
+    } else {
+      a->pendingReplyToId.clear();
+      a->pendingDirectReply = false;
+    }
     a->activity = aborted ? QStringLiteral("Interrupted")
                           : ok ? QStringLiteral("Idle")
                                : QStringLiteral("Last turn failed");
@@ -2272,6 +3105,14 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
   case Phase::PmReplan: {
     QString reply = lastAssistantText(a->sessionId);
     if (!ok) {
+      if (autonomousRetry_) {
+        project_.waitingReason = QStringLiteral("PM replan failed — auto-retrying");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::PmReplan, QString(), error);
+        return;
+      }
       project_.stopReason = QStringLiteral("PM replan failed: %1").arg(error);
       project_.waitingReason = project_.stopReason;
       recordActivity(project_.stopReason);
@@ -2286,6 +3127,14 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       const QString msg = QStringLiteral("PM replan rejected: %1. No new tickets were created.").arg(parseErr);
       postPmSystemCard(msg);
       recordActivity(msg);
+      if (autonomousRetry_) {
+        project_.waitingReason = QStringLiteral("PM replan parse failed — auto-retrying");
+        persist();
+        emit boardChanged();
+        emit chatChanged(roleId);
+        scheduleAutonomousRetry(roleId, Phase::PmReplan, QString(), parseErr);
+        return;
+      }
       project_.stopReason = msg;
       project_.waitingReason = msg;
       persist();
@@ -2294,6 +3143,7 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       return;
     }
     QVector<Role> currentRoles = roles();
+    const QVector<Role> beforeRoles = currentRoles;
     QHash<QString, QString> notes;
     QStringList rejected;
     int created = 0;
@@ -2320,6 +3170,7 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       ctx.notes = &notes;
       const int before = project_.tickets.size();
       lazycoder::team::runPmTurn(&agent, reply, ctx, nullptr);
+      syncRolesAfterPmCreate(beforeRoles, currentRoles, QStringLiteral("pm"));
       created = project_.tickets.size() - before;
       for (int i = before; i < project_.tickets.size(); ++i) {
         project_.tickets[i].createdAt = QDateTime::currentDateTime();
@@ -2337,6 +3188,13 @@ void TeamRunner::finishPhase(const QString& roleId, const QString& requestId, bo
       emit boardChanged();
       emit chatChanged(roleId);
       scheduleReadyTickets();
+    } else if (autonomousRetry_) {
+      project_.waitingReason = QStringLiteral("PM replanning — auto-retrying");
+      persist();
+      emit boardChanged();
+      emit chatChanged(roleId);
+      scheduleAutonomousRetry(roleId, Phase::PmReplan, QString(),
+                              rejected.isEmpty() ? QStringLiteral("no new tickets") : rejected.join(QStringLiteral("; ")));
     } else {
       project_.stopReason = QStringLiteral("PM replan created no new tickets%1")
                                 .arg(rejected.isEmpty() ? QString() : QStringLiteral(": ") + rejected.join(QStringLiteral("; ")));
@@ -2414,6 +3272,15 @@ QString TeamRunner::submitToRole(const QString& roleId, const QString& rawText, 
   const QString text = rawText.trimmed();
   RoleAgent* a = agent(roleId);
   if (!a || text.isEmpty()) return QString();
+
+  if (!mentionedRoleIds(text).isEmpty()) {
+    a->extraLog.append(QStringLiteral("You: ") + text);
+    const QString routed = submitTeamMessage(text, QString(), QString(), QStringLiteral("general"));
+    const QString reply = QStringLiteral("Routed: %1").arg(routed);
+    a->extraLog.append(QStringLiteral("→ ") + reply);
+    emit chatChanged(roleId);
+    return reply;
+  }
 
   if (isStatusQuestion(text)) {
     const QString report = composeStatusReport();
@@ -2499,6 +3366,7 @@ void TeamRunner::submitPmMessage(const QString& text)
     emit notifyUser(QStringLiteral("PM system prompt is missing; cannot run PM."));
     return;
   }
+  directRetryPrompts_[QStringLiteral("pm")] = text.trimmed();
   if (!startTurn(QStringLiteral("pm"), text.trimmed(), QStringLiteral("ask"), Phase::DirectChat)) {
     emit notifyUser(QStringLiteral("PM did not answer: could not start PM run."));
   }
@@ -2671,7 +3539,73 @@ void TeamRunner::runWatchdogOnce() { watchdogTick(); }
 
 void TeamRunner::watchdogTick()
 {
-  if (!hasProject_ || paused_ || stage_ != 1 || !project_.stopReason.isEmpty()) return;
+  if (!hasProject_ || paused_) return;
+  if (autonomousRetry_ && stage_ == 1) {
+    if (!project_.stopReason.isEmpty()) {
+      const bool isCap = project_.stopReason.startsWith(QStringLiteral("Cost cap"))
+          || project_.stopReason.startsWith(QStringLiteral("Time cap"));
+      if (!isCap) {
+        const QString stopped = project_.stopReason;
+        project_.stopReason.clear();
+        project_.waitingReason.clear();
+        project_.noImproveIterations = 0;
+        postSystemChat(QStringLiteral("Auto-resuming after stop: %1").arg(stopped.left(180)));
+        recordActivity(QStringLiteral("Auto-resumed after: %1").arg(stopped.left(120)));
+        persist();
+        emit boardChanged();
+        emit chatChanged(QStringLiteral("pm"));
+        kickContinue();
+      }
+    }
+    if (!project_.stopReason.isEmpty()) return;
+    for (int i = 0; i < project_.tickets.size(); ++i) {
+      Ticket& t = project_.tickets[i];
+      if (t.status == TicketStatus::Blocked || t.status == TicketStatus::Failed) {
+        const QString owner = effectiveRoleId(t);
+        if (owner.isEmpty() || !roleById(owner)) continue;
+        if (roleExec_.contains(owner) || roleRunning(owner)) continue;
+        scheduleAutonomousRetry(owner, Phase::OwnerWork, t.id,
+                                t.blockedReason.isEmpty() ? QStringLiteral("ticket blocked or failed")
+                                                          : t.blockedReason);
+      } else if (t.status == TicketStatus::Review) {
+        const QString reviewer = t.reviewerRoleId.isEmpty() ? pickReviewer(t) : t.reviewerRoleId;
+        if (!reviewer.isEmpty() && (roleExec_.contains(reviewer) || roleRunning(reviewer))) continue;
+        if (reviewer.isEmpty() && (roleExec_.contains(QStringLiteral("pm")) || roleRunning(QStringLiteral("pm"))))
+          continue;
+        const qint64 last = t.lastOutputAt.isValid()
+            ? t.lastOutputAt.toMSecsSinceEpoch()
+            : t.reviewStartedAt.toMSecsSinceEpoch();
+        if (t.lastOutputAt.isValid() || t.reviewStartedAt.isValid()) {
+          if (QDateTime::currentMSecsSinceEpoch() - last < 15000) continue;
+        }
+        scheduleAutonomousRetry(reviewer.isEmpty() ? QStringLiteral("pm") : reviewer,
+                                Phase::SeniorReview, t.id,
+                                QStringLiteral("review interrupted or reviewer stalled"));
+      } else if (t.status == TicketStatus::Working) {
+        const QString owner = effectiveRoleId(t);
+        if (owner.isEmpty() || !roleById(owner)) continue;
+        if (roleExec_.contains(owner) || roleRunning(owner)) continue;
+        const qint64 last = t.lastOutputAt.isValid()
+            ? t.lastOutputAt.toMSecsSinceEpoch()
+            : t.updatedAt.toMSecsSinceEpoch();
+        if (t.lastOutputAt.isValid() && QDateTime::currentMSecsSinceEpoch() - last < 15000) continue;
+        scheduleAutonomousRetry(owner, Phase::OwnerWork, t.id,
+                                QStringLiteral("owner turn interrupted or stalled"));
+      }
+    }
+    if (!hasAnyExecution() && !project_.tickets.isEmpty()) {
+      bool anyWaiting = false;
+      bool allDone = true;
+      for (const Ticket& t : project_.tickets) {
+        if (t.status == TicketStatus::Waiting) anyWaiting = true;
+        if (t.status != TicketStatus::Done) allDone = false;
+      }
+      if (anyWaiting) scheduleReadyTickets();
+      else if (allDone) finishWorkIteration();
+    }
+    return;
+  }
+  if (stage_ != 1 || !project_.stopReason.isEmpty()) return;
   // Wait-for cycle detection.
   QHash<QString, QString> waits;
   for (const Ticket& t : project_.tickets) {

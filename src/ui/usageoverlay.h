@@ -3,6 +3,7 @@
 // Aggregated from the stored sessions and their models.
 #pragma once
 
+#include "platform/providerlimits.h"
 #include "platform/usageservice.h"
 #include "ui/widgets.h"
 
@@ -51,6 +52,7 @@ public:
 
   explicit UsageChart(QWidget *parent = nullptr);
   void setData(const QStringList &labels, const QVector<Series> &series);
+  void setCostMode(bool cost) { costMode_ = cost; update(); }
   QSize sizeHint() const override { return QSize(760, 220); }
   int hoveredIndex() const { return hoverIndex_; }
 
@@ -65,6 +67,7 @@ private:
   QStringList labels_;
   QVector<Series> series_;
   int hoverIndex_ = -1;
+  bool costMode_ = false;
 };
 
 // Horizontal stacked share bar (tokens by type).
@@ -96,12 +99,17 @@ class UsageOverlay : public QWidget {
 public:
   explicit UsageOverlay(QWidget *parent = nullptr);
   void setSummary(const UsageSummary &summary);
-  // Background aggregation in flight: show a busy label instead of freezing.
+  // Background provider scans in flight: drives the header status/spinner
+  // while partial summaries stream into the dashboard.
   void setLoading(bool loading);
+  void setLimitInfo(const ProviderLimitInfo &info);
+  void setLimitsPending(bool pending);
+  int days() const { return days_; }
 
 signals:
   void closed();
   void rangeChanged(int days);
+  void refreshRequested(int days);
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -111,6 +119,7 @@ protected:
 
 private:
   void rebuild();
+  void updateStatus();
   void openFilterMenu();
   QRectF cardRect() const;
 
@@ -119,7 +128,12 @@ private:
   QWidget *body_ = nullptr;
   QVBoxLayout *bodyLayout_ = nullptr;
   class ScrollArea *scroll_ = nullptr;
-  QLabel *loadingLabel_ = nullptr;
+  QLabel *statusLabel_ = nullptr;
+  Spinner *spinner_ = nullptr;
+  bool loading_ = false;
+  bool limitsPending_ = false;
+  QHash<QString, ProviderLimitInfo> limits_;
+  qreal preferredHeight_ = 840;
   SegmentedControl *range_ = nullptr;
   SegmentedControl *metricControl_ = nullptr;
   SegmentedControl *breakdownControl_ = nullptr;

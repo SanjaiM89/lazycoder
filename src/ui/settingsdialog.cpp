@@ -25,6 +25,7 @@
 #include "ui/glassbutton.h"
 #include "ui/glassdialog.h"
 #include "ui/icons.h"
+#include "ui/modelcatalog.h"
 #include "ui/skilldialog.h"
 #include "ui/widgets.h"
 #include "ui/glass_prompts.h"
@@ -52,6 +53,12 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
+#include <QLineF>
+#include <QTextCursor>
+#include <QAbstractAnimation>
 #include <QFutureWatcher>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -66,6 +73,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <tuple>
 #include <QListView>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -96,6 +104,7 @@
 #include <QSysInfo>
 #include <QTextDocumentFragment>
 #include <QTextEdit>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QUrl>
@@ -429,6 +438,322 @@ private:
   qreal knob_ = 0.0;
 };
 
+class IntegrationWizardProgress : public QWidget {
+public:
+  explicit IntegrationWizardProgress(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("integrationWizardProgress"));
+    setFixedHeight(56);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  }
+  void setStep(int step)
+  {
+    const int next = qBound(0, step, 2);
+    if (next == step_) return;
+    step_ = next;
+    update();
+  }
+  int step() const { return step_; }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QStringList labels{QStringLiteral("Details"), QStringLiteral("Verify"),
+                             QStringLiteral("Connected")};
+    const qreal stepW = width() / 3.0;
+    const qreal cy = 17;
+    const qreal start = stepW / 2.0;
+    const qreal end = width() - stepW / 2.0;
+    p.setPen(QPen(t.border, 2));
+    p.drawLine(QPointF(start, cy), QPointF(end, cy));
+    if (step_ > 0) {
+      const qreal current = start + (end - start) * (step_ / 2.0);
+      p.setPen(QPen(t.violet, 2.5));
+      p.drawLine(QPointF(start, cy), QPointF(current, cy));
+    }
+    for (int i = 0; i < 3; ++i) {
+      const qreal cx = stepW * i + stepW / 2.0;
+      const bool done = i < step_;
+      const bool active = i == step_;
+      const QRectF circle(cx - 10, cy - 10, 20, 20);
+      if (active) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(t.violet.red(), t.violet.green(), t.violet.blue(), 45));
+        p.drawEllipse(circle.adjusted(-5, -5, 5, 5));
+      }
+      if (done || active) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(done ? t.success : t.violet);
+        p.drawEllipse(circle);
+      } else {
+        p.setPen(QPen(t.border, 1.5));
+        p.setBrush(t.bgContainer);
+        p.drawEllipse(circle);
+      }
+      if (done) {
+        p.setPen(QPen(t.violetFg, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(cx - 4.5, cy), QPointF(cx - 1.5, cy + 3));
+        p.drawLine(QPointF(cx - 1.5, cy + 3), QPointF(cx + 5, cy - 4));
+      } else {
+        QFont f = uiFont(11, active ? QFont::DemiBold : QFont::Medium);
+        p.setFont(f);
+        p.setPen(active ? t.violetFg : t.textMuted);
+        p.drawText(QRectF(cx - 10, cy - 10, 20, 20), Qt::AlignCenter,
+                   QString::number(i + 1));
+      }
+      QFont labelFont = uiFont(11, active ? QFont::DemiBold : QFont::Normal);
+      p.setFont(labelFont);
+      p.setPen(active ? t.textPrimary : (done ? t.textSecondary : t.textMuted));
+      p.drawText(QRectF(stepW * i, cy + 16, stepW, 20), Qt::AlignHCenter | Qt::AlignTop,
+                 labels.value(i));
+    }
+  }
+
+private:
+  int step_ = 0;
+};
+
+class AnimatedCheckWidget : public QWidget {
+  Q_OBJECT
+  Q_PROPERTY(qreal progress READ progress WRITE setProgress)
+public:
+  explicit AnimatedCheckWidget(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("integrationSuccessTick"));
+    setFixedSize(92, 92);
+    setProperty("running", false);
+    setAccessibleName(QStringLiteral("Successfully connected"));
+  }
+  qreal progress() const { return progress_; }
+  void setProgress(qreal value)
+  {
+    progress_ = qBound<qreal>(0.0, value, 1.0);
+    update();
+  }
+  void play()
+  {
+    setProgress(0.0);
+    setProperty("running", true);
+    auto *animation = new QPropertyAnimation(this, "progress", this);
+    animation->setDuration(680);
+    animation->setStartValue(0.0);
+    animation->setEndValue(1.0);
+    animation->setEasingCurve(QEasingCurve::OutCubic);
+    connect(animation, &QPropertyAnimation::finished, this, [this] {
+      setProperty("running", false);
+      setProgress(1.0);
+    });
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF circle(10, 10, 72, 72);
+    p.setPen(Qt::NoPen);
+    p.setBrush(t.successSoft);
+    p.drawEllipse(circle);
+    if (progress_ > 0.0) {
+      p.setBrush(Qt::NoBrush);
+      p.setPen(QPen(t.success, 3.5, Qt::SolidLine, Qt::RoundCap));
+      p.drawArc(circle.adjusted(3, 3, -3, -3), 90 * 16, -qRound(360 * 16 * progress_));
+    }
+    const QPointF a(29, 48), b(42, 61), c(65, 35);
+    const qreal len1 = QLineF(a, b).length();
+    const qreal len2 = QLineF(b, c).length();
+    qreal remaining = (len1 + len2) * progress_;
+    if (remaining <= 0.0) return;
+    p.setPen(QPen(t.success, 6.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (remaining <= len1) {
+      const qreal f = remaining / len1;
+      p.drawLine(a, QPointF(a.x() + (b.x() - a.x()) * f, a.y() + (b.y() - a.y()) * f));
+      return;
+    }
+    p.drawLine(a, b);
+    remaining -= len1;
+    const qreal f = qMin<qreal>(1.0, remaining / len2);
+    p.drawLine(b, QPointF(b.x() + (c.x() - b.x()) * f, b.y() + (c.y() - b.y()) * f));
+  }
+
+private:
+  qreal progress_ = 0.0;
+};
+
+class IntegrationSpinner : public QWidget {
+  Q_OBJECT
+  Q_PROPERTY(qreal angle READ angle WRITE setAngle)
+public:
+  explicit IntegrationSpinner(QWidget *parent = nullptr) : QWidget(parent)
+  {
+    setObjectName(QStringLiteral("integrationVerifySpinner"));
+    setFixedSize(24, 24);
+  }
+  qreal angle() const { return angle_; }
+  void setAngle(qreal value)
+  {
+    angle_ = value;
+    update();
+  }
+  void start()
+  {
+    if (animation_ && animation_->state() == QAbstractAnimation::Running) return;
+    animation_ = new QPropertyAnimation(this, "angle", this);
+    animation_->setDuration(900);
+    animation_->setStartValue(0.0);
+    animation_->setEndValue(360.0);
+    animation_->setLoopCount(-1);
+    animation_->start();
+  }
+  void stop()
+  {
+    if (animation_) {
+      animation_->stop();
+      animation_->deleteLater();
+      animation_ = nullptr;
+    }
+  }
+
+protected:
+  void showEvent(QShowEvent *event) override
+  {
+    QWidget::showEvent(event);
+    start();
+  }
+  void hideEvent(QHideEvent *event) override
+  {
+    QWidget::hideEvent(event);
+    stop();
+  }
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    p.setPen(QPen(t.violet, 2.6, Qt::SolidLine, Qt::RoundCap));
+    const QRectF r(4, 4, 16, 16);
+    p.drawArc(r, qRound((90.0 - angle_) * 16.0), qRound(-260.0 * 16.0));
+  }
+
+private:
+  qreal angle_ = 0.0;
+  QPropertyAnimation *animation_ = nullptr;
+};
+
+class IntegrationAppCard : public QPushButton {
+public:
+  IntegrationAppCard(const QString &platform, const QString &title, const QString &description,
+                     const QString &logoResource, QWidget *parent = nullptr)
+      : QPushButton(parent), platform_(platform), title_(title), description_(description),
+        logo_(logoResource)
+  {
+    QString cap = platform;
+    if (!cap.isEmpty()) cap[0] = cap.at(0).toUpper();
+    setObjectName(QStringLiteral("integrationAppCard") + cap);
+    setFixedHeight(132);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    setFlat(true);
+    setText(QString());
+    setStyleSheet(QStringLiteral("background:transparent;border:0;padding:0;"));
+    setProperty("platform", platform);
+    repaintOnThemeChange(this);
+  }
+  void setState(int botCount, int connectedCount, const QString &statusText)
+  {
+    botCount_ = botCount;
+    connectedCount_ = connectedCount;
+    statusText_ = statusText;
+    setProperty("botCount", botCount);
+    setProperty("connectedCount", connectedCount);
+    setProperty("statusText", statusText);
+    setAccessibleName(title_);
+    setAccessibleDescription(statusText);
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const bool hovered = underMouse();
+    const bool pressed = isDown();
+    const QRectF bounds = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+    QColor bg = t.bgContainer;
+    if (pressed) bg = t.bgSubtle;
+    else if (hovered) bg = t.bgSubtle;
+    p.setPen(QPen(hovered || hasFocus() ? t.violet : t.border, hovered || hasFocus() ? 1.5 : 1));
+    p.setBrush(bg);
+    p.drawRoundedRect(bounds, 14, 14);
+    if (hovered) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(t.violet.red(), t.violet.green(), t.violet.blue(), 18));
+      p.drawRoundedRect(bounds, 14, 14);
+    }
+    const QRectF logoTile(18, 20, 48, 48);
+    p.setPen(QPen(t.border, 1));
+    p.setBrush(t.bgSubtle);
+    p.drawRoundedRect(logoTile, 12, 12);
+    if (!logo_.isNull()) {
+      const QPixmap scaled = logo_.scaled(30, 30, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+      p.drawPixmap(QPointF(logoTile.center().x() - scaled.width() / 2.0,
+                           logoTile.center().y() - scaled.height() / 2.0), scaled);
+    } else {
+      p.setPen(t.violet);
+      p.setFont(uiFont(18, QFont::DemiBold));
+      p.drawText(logoTile, Qt::AlignCenter, title_.left(1));
+    }
+    const qreal textX = 82;
+    const qreal textWidth = qMax<qreal>(80, width() - textX - 42);
+    p.setPen(t.textPrimary);
+    p.setFont(uiFont(15, QFont::DemiBold));
+    p.drawText(QRectF(textX, 17, textWidth, 24), Qt::AlignLeft | Qt::AlignVCenter, title_);
+    p.setPen(t.textMuted);
+    p.setFont(uiFont(11));
+    p.drawText(QRectF(textX, 43, textWidth, 36), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+               description_);
+    const bool anyConnected = connectedCount_ > 0;
+    const bool anyBots = botCount_ > 0;
+    const QString pillText = statusText_.isEmpty()
+        ? (anyBots ? QStringLiteral("%1 bot(s)").arg(botCount_) : QStringLiteral("Not connected"))
+        : statusText_;
+    QFont pillFont = uiFont(11, QFont::Medium);
+    p.setFont(pillFont);
+    const int pillWidth = qMin<int>(int(textWidth), p.fontMetrics().horizontalAdvance(pillText) + 32);
+    const QRectF pill(textX, 92, pillWidth, 24);
+    p.setPen(Qt::NoPen);
+    p.setBrush(anyConnected ? t.successSoft : (anyBots ? t.violetSoft : t.bgSubtle));
+    p.drawRoundedRect(pill, 12, 12);
+    p.setPen(Qt::NoPen);
+    p.setBrush(anyConnected ? t.success : (anyBots ? t.violet : t.textMuted));
+    p.drawEllipse(QPointF(textX + 13, 104), 3.5, 3.5);
+    p.setPen(anyConnected ? t.success : (anyBots ? t.violet : t.textMuted));
+    p.drawText(pill.adjusted(22, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, pillText);
+    const qreal cx = width() - 24;
+    const qreal cy = height() / 2.0;
+    p.setPen(QPen(hovered ? t.violet : t.textMuted, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawLine(QPointF(cx - 3, cy - 6), QPointF(cx + 3, cy));
+    p.drawLine(QPointF(cx + 3, cy), QPointF(cx - 3, cy + 6));
+  }
+
+private:
+  QString platform_;
+  QString title_;
+  QString description_;
+  QPixmap logo_;
+  int botCount_ = 0;
+  int connectedCount_ = 0;
+  QString statusText_;
+};
+
 namespace {
 
 // Group headings are painted inside the first visible item of each group so
@@ -625,10 +950,11 @@ private:
 
 } // namespace
 
-// Small segmented control used by the Add server dialog.
-class SegmentedControl : public QWidget {
+// Small segmented control used by the Add server dialog. Unique name so it
+// cannot collide with usageoverlay.h's glass SegmentedControl (ODR).
+class McpModeSegmentedControl : public QWidget {
 public:
-  explicit SegmentedControl(const QStringList &items, QWidget *parent = nullptr) : QWidget(parent)
+  explicit McpModeSegmentedControl(const QStringList &items, QWidget *parent = nullptr) : QWidget(parent)
   {
     setObjectName(QStringLiteral("seg"));
     setAttribute(Qt::WA_StyledBackground);
@@ -1568,9 +1894,10 @@ private:
 };
 
 SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent,
-                               const QString &workspaceRoot, service::ServiceClient *service)
+                               const QString &workspaceRoot, service::ServiceClient *service,
+                               ModelCatalog *modelCatalog)
     : QWidget(parent), draft_(*settings), apiKey_(apiKey), workspaceRoot_(workspaceRoot),
-      service_(service)
+      service_(service), modelCatalog_(modelCatalog)
 {
   setFocusPolicy(Qt::StrongFocus);
   setAttribute(Qt::WA_StyledBackground, false);
@@ -1654,6 +1981,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       {QStringLiteral("info"), QStringLiteral("About")},
       {QStringLiteral("sparkles"), QStringLiteral("Skills")},
       {QStringLiteral("brain"), QStringLiteral("Memory")},
+      {QStringLiteral("message"), QStringLiteral("Integrations")},
   };
   const QStringList groups{
       QStringLiteral("App"),   QStringLiteral("App"),   QStringLiteral("Agent"),
@@ -1661,6 +1989,7 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
       QStringLiteral("Security"), QStringLiteral("Security"), QStringLiteral("Security"),
       QStringLiteral("Account"), QStringLiteral("Account"),
       QStringLiteral("Agent"), QStringLiteral("Agent"),
+      QStringLiteral("Agent"),
   };
   for (int i = 0; i < tabs.size(); ++i) {
     auto *item = new QListWidgetItem(QIcon(iconPixmap(tabs.at(i).first, 14, theme().textTertiary)),
@@ -1716,8 +2045,12 @@ SettingsDialog::SettingsDialog(AppSettings *settings, const QString &apiKey, QWi
   addPage(buildAboutPage());
   addPage(buildSkillsPage());
   addPage(buildMemoryPage());
+  addPage(buildIntegrationsPage());
   bodyLayout->addWidget(stack_, 1);
   connect(nav_, &QListWidget::currentRowChanged, stack_, &QStackedWidget::setCurrentIndex);
+  connect(nav_, &QListWidget::currentRowChanged, this, [this](int row) {
+    if (row == 12) refreshIntegrationsStatus();
+  });
   nav_->setCurrentRow(0);
   outer->addWidget(body, 1);
 
@@ -2238,8 +2571,11 @@ QWidget *SettingsDialog::buildGeneralPage()
       QStringLiteral("Optional desktop alerts when a long task finishes."));
   notifications_ = new SwitchButton(page);
   notifications_->initChecked(draft_.notifications);
-  addSettingRow(notifications, 0, QStringLiteral("Task complete notifications"),
-                QStringLiteral("Uses the operating system notification centre."), notifications_);
+  addSettingRow(notifications, 0, QStringLiteral("Background OS notifications"),
+                QStringLiteral("Also use the operating system notification centre when LazyCode is open "
+                               "but unfocused. In-app notifications use the custom notification component; "
+                               "when the app is minimized or closed, OS notifications are always used."),
+                notifications_);
 
   layout->addStretch(1);
   return page;
@@ -3249,8 +3585,9 @@ QWidget *SettingsDialog::buildModelsPage()
   // Model pricing ----------------------------------------------------------
   QVBoxLayout *pricing = addSection(
       layout, QStringLiteral("Model pricing"),
-      QStringLiteral("USD per 1M tokens for models whose provider does not report cost. "
-                     "Leave a model out when its price is unknown."));
+      QStringLiteral("Built-in USD estimates cover common Claude, GPT/Codex, Gemini, Mistral "
+                     "and DeepSeek models. Add a row to override a price or price another model; "
+                     "provider-reported cost always wins."));
   auto *pricingBox = new QWidget(page);
   auto *pricingBoxLayout = new QVBoxLayout(pricingBox);
   pricingBoxLayout->setContentsMargins(12, 4, 8, 8);
@@ -3844,7 +4181,7 @@ QWidget *SettingsDialog::buildMcpPage()
   layout->addWidget(subtitleLabel(QStringLiteral("Extra tools the agent can call. Browse the "
                                                   "signed catalog or manage installed servers.")));
 
-  mcpModeSwitcher_ = new SegmentedControl(
+  mcpModeSwitcher_ = new McpModeSegmentedControl(
       {QStringLiteral("Installed"), QStringLiteral("Discover")}, page);
   mcpModeSwitcher_->setProperty("mcpModeSwitcher", true);
   layout->addSpacing(10);
@@ -4985,7 +5322,7 @@ void SettingsDialog::openAddServer()
   contentLayout->setContentsMargins(0, 6, 0, 0);
   contentLayout->setSpacing(8);
 
-  auto *mode = new SegmentedControl({QStringLiteral("Form"), QStringLiteral("JSON")}, content);
+  auto *mode = new McpModeSegmentedControl({QStringLiteral("Form"), QStringLiteral("JSON")}, content);
   mode->setProperty("addServerMode", true);
   contentLayout->addWidget(mode, 0, Qt::AlignLeft);
 
@@ -5617,6 +5954,1993 @@ void SettingsDialog::rebuildTelegramChats(const QJsonObject &telegram)
     rowLayout->addWidget(revoke);
     telegramChatsLayout_->addWidget(row);
   }
+}
+
+namespace {
+
+QString integrationPlatformTitle(const QString &platform)
+{
+  if (platform == QStringLiteral("telegram")) return QStringLiteral("Telegram");
+  if (platform == QStringLiteral("slack")) return QStringLiteral("Slack");
+  if (platform == QStringLiteral("discord")) return QStringLiteral("Discord");
+  if (platform == QStringLiteral("arattai")) return QStringLiteral("Arattai");
+  return platform;
+}
+
+QString integrationPlatformDescription(const QString &platform)
+{
+  if (platform == QStringLiteral("telegram"))
+    return QStringLiteral("Create a bot with @BotFather, pair a chat with a one-time code, then run tasks and approve actions from Telegram.");
+  if (platform == QStringLiteral("slack"))
+    return QStringLiteral("Connect a Slack bot with a bot token and channel IDs. LazyCode polls channels for /run, /status and /stop commands.");
+  if (platform == QStringLiteral("discord"))
+    return QStringLiteral("Connect a Discord bot with a bot token and channel IDs. Enable Message Content Intent so commands and replies work.");
+  if (platform == QStringLiteral("arattai"))
+    return QStringLiteral("Connect Arattai using an access token or client credentials and channel IDs. Official channels are broadcast destinations.");
+  return QString();
+}
+
+QString integrationPlatformShortDescription(const QString &platform)
+{
+  if (platform == QStringLiteral("telegram"))
+    return QStringLiteral("BotFather token, one-time chat pairing and chat commands.");
+  if (platform == QStringLiteral("slack"))
+    return QStringLiteral("Bot token and channel IDs for /run and replies.");
+  if (platform == QStringLiteral("discord"))
+    return QStringLiteral("Bot token and channel IDs with Message Content Intent.");
+  if (platform == QStringLiteral("arattai"))
+    return QStringLiteral("Access token or client credentials plus channel IDs.");
+  return QString();
+}
+
+QString integrationPlatformLogo(const QString &platform)
+{
+  if (platform == QStringLiteral("telegram")) return QStringLiteral(":/resources/integrations/telegram.svg");
+  if (platform == QStringLiteral("slack")) return QStringLiteral(":/resources/integrations/slack.svg");
+  if (platform == QStringLiteral("discord")) return QStringLiteral(":/resources/integrations/discord.svg");
+  if (platform == QStringLiteral("arattai")) return QStringLiteral(":/resources/integrations/arattai.svg");
+  return QString();
+}
+
+QPixmap integrationLogoPixmap(const QString &platform, int size)
+{
+  const QPixmap source(integrationPlatformLogo(platform));
+  if (source.isNull()) return QPixmap();
+  return source.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
+QString integrationDefaultStarter()
+{
+  return QStringLiteral("LazyCode is connected and ready to help.");
+}
+
+QStringList integrationChannelList(const QJsonValue &value)
+{
+  QStringList out;
+  if (value.isArray()) {
+    for (const QJsonValue &item : value.toArray()) {
+      const QString text = item.toString().trimmed();
+      if (!text.isEmpty() && !out.contains(text)) out << text;
+    }
+  } else if (value.isString()) {
+    for (const QString &part : value.toString().split(QRegularExpression(QStringLiteral("[,;\\s]+")),
+                                                       Qt::SkipEmptyParts)) {
+      const QString text = part.trimmed();
+      if (!text.isEmpty() && !out.contains(text)) out << text;
+    }
+  }
+  return out;
+}
+
+QString integrationBotStatusText(const QJsonObject &bot)
+{
+  const bool enabled = bot.value(QStringLiteral("enabled")).toBool(true);
+  const bool configured = bot.value(QStringLiteral("configured")).toBool(false);
+  const bool verified = bot.value(QStringLiteral("verified")).toBool(false);
+  if (!enabled) return QStringLiteral("Paused");
+  if (bot.value(QStringLiteral("connected")).toBool(false)) return QStringLiteral("Connected");
+  if (!configured) return QStringLiteral("Needs setup");
+  if (!verified) return QStringLiteral("Not verified");
+  return QStringLiteral("Disconnected");
+}
+
+QString integrationBotMetaText(const QJsonObject &bot)
+{
+  const QString platform = bot.value(QStringLiteral("platform")).toString();
+  QStringList parts;
+  if (platform == QStringLiteral("telegram")) {
+    QStringList labels;
+    for (const QJsonValue &value : bot.value(QStringLiteral("chats")).toArray()) {
+      const QJsonObject row = value.toObject();
+      const QString label = row.value(QStringLiteral("label")).toString();
+      const QString id = row.value(QStringLiteral("chat_id")).toString();
+      labels << (label.isEmpty() ? id : label);
+    }
+    parts << (labels.isEmpty() ? QStringLiteral("No paired chats yet")
+                               : QStringLiteral("Chats: %1").arg(labels.join(QStringLiteral(", "))));
+  } else {
+    const QStringList channels = integrationChannelList(bot.value(QStringLiteral("channels")));
+    parts << (channels.isEmpty() ? QStringLiteral("No channels configured")
+                                 : QStringLiteral("Channels: %1").arg(channels.join(QStringLiteral(", "))));
+  }
+  const QString starter = bot.value(QStringLiteral("starter_message")).toString();
+  if (!starter.isEmpty())
+    parts << QStringLiteral("Starter: %1").arg(starter.left(72) + (starter.size() > 72 ? QStringLiteral("…") : QString()));
+  const QString error = bot.value(QStringLiteral("last_error")).toString();
+  if (!error.isEmpty()) parts << QStringLiteral("Last error: %1").arg(error.left(120));
+  return parts.join(QStringLiteral(" · "));
+}
+
+QString integrationAssistantContextPrompt(const QString &prompt, const QJsonArray &bots,
+                                          const QString &platform, bool serviceConnected)
+{
+  QString out = QStringLiteral("I'm working in Settings → Integrations in LazyCode.\n");
+  out += QStringLiteral("Background service connected: %1\n").arg(serviceConnected ? QStringLiteral("yes")
+                                                                                   : QStringLiteral("no"));
+  if (!platform.isEmpty()) out += QStringLiteral("Focused app: %1\n").arg(platform);
+  out += QStringLiteral("Current bots JSON:\n%1\n\nUser request:\n%2")
+             .arg(QString::fromUtf8(QJsonDocument(bots).toJson(QJsonDocument::Compact)), prompt);
+  return out;
+}
+
+} // namespace
+
+QWidget *SettingsDialog::buildIntegrationsPage()
+{
+  QVBoxLayout *layout = nullptr;
+  QWidget *page = pageShell(&layout);
+  layout->addWidget(titleLabel(QStringLiteral("Integrations")));
+  layout->addSpacing(4);
+  layout->addWidget(subtitleLabel(QStringLiteral(
+      "Connect messaging bots so you can start tasks, check progress and approve actions from chat. "
+      "All connectors use outbound HTTPS only — no port is opened to the internet.")));
+  integrationsServiceStatus_ = mutedLabel(QString());
+  integrationsServiceStatus_->setObjectName(QStringLiteral("integrationsServiceStatus"));
+  integrationsServiceStatus_->setWordWrap(true);
+  layout->addWidget(integrationsServiceStatus_);
+  layout->addSpacing(10);
+
+  integrationsStack_ = new QStackedWidget(page);
+  integrationsStack_->setObjectName(QStringLiteral("integrationsStack"));
+  integrationsStack_->setStyleSheet(QStringLiteral("QStackedWidget#integrationsStack{background:transparent;border:0;}"));
+  layout->addWidget(integrationsStack_, 1);
+
+  // ---------------------------------------------------------- launcher page
+  integrationsLauncherPage_ = new QWidget(integrationsStack_);
+  integrationsLauncherPage_->setObjectName(QStringLiteral("integrationsLauncherPage"));
+  auto *launcherLayout = new QVBoxLayout(integrationsLauncherPage_);
+  launcherLayout->setContentsMargins(0, 0, 0, 0);
+  launcherLayout->setSpacing(12);
+  integrationsSummaryLabel_ = mutedLabel(QString());
+  integrationsSummaryLabel_->setObjectName(QStringLiteral("integrationsSummary"));
+  launcherLayout->addWidget(integrationsSummaryLabel_);
+  auto *appGrid = new QGridLayout;
+  appGrid->setContentsMargins(0, 0, 0, 0);
+  appGrid->setHorizontalSpacing(12);
+  appGrid->setVerticalSpacing(12);
+  const QStringList platforms{QStringLiteral("telegram"), QStringLiteral("slack"),
+                              QStringLiteral("discord"), QStringLiteral("arattai")};
+  for (int i = 0; i < platforms.size(); ++i) {
+    const QString platform = platforms.at(i);
+    auto *card = new IntegrationAppCard(platform, integrationPlatformTitle(platform),
+                                        integrationPlatformShortDescription(platform),
+                                        integrationPlatformLogo(platform), integrationsLauncherPage_);
+    card->setState(0, 0, QStringLiteral("Not connected"));
+    connect(card, &QPushButton::clicked, this, [this, platform] { openIntegrationApp(platform); });
+    appGrid->addWidget(card, i / 2, i % 2);
+    integrationAppCards_.insert(platform, card);
+  }
+  launcherLayout->addLayout(appGrid);
+  auto *assistantEntry = new QPushButton(integrationsLauncherPage_);
+  assistantEntry->setObjectName(QStringLiteral("integrationAssistantEntry"));
+  assistantEntry->setCursor(Qt::PointingHandCursor);
+  assistantEntry->setMinimumHeight(62);
+  assistantEntry->setIcon(QIcon(iconPixmap(QStringLiteral("sparkles"), 18, theme().violet, devicePixelRatioF())));
+  assistantEntry->setText(QStringLiteral("  AI setup assistant  ·  Chat with any model to debug, fix or set up a connection"));
+  assistantEntry->setFont(uiFont(13, QFont::DemiBold));
+  assistantEntry->setStyleSheet(QStringLiteral(
+      "QPushButton{text-align:left;padding:14px 16px;border-radius:12px;}"));
+  connect(assistantEntry, &QPushButton::clicked, this, [this] { openIntegrationAssistant(); });
+  launcherLayout->addWidget(assistantEntry);
+  launcherLayout->addStretch(1);
+  integrationsStack_->addWidget(integrationsLauncherPage_);
+
+  // --------------------------------------------------------------- app page
+  integrationsAppPage_ = new QWidget(integrationsStack_);
+  integrationsAppPage_->setObjectName(QStringLiteral("integrationsAppPage"));
+  auto *appLayout = new QVBoxLayout(integrationsAppPage_);
+  appLayout->setContentsMargins(0, 0, 0, 0);
+  appLayout->setSpacing(10);
+  auto *appTopRow = new QHBoxLayout;
+  appTopRow->setContentsMargins(0, 0, 0, 0);
+  appTopRow->setSpacing(8);
+  integrationBackToApps_ = new QPushButton(QStringLiteral("← All apps"), integrationsAppPage_);
+  integrationBackToApps_->setObjectName(QStringLiteral("integrationBackToApps"));
+  integrationBackToApps_->setCursor(Qt::PointingHandCursor);
+  connect(integrationBackToApps_, &QPushButton::clicked, this, [this] {
+    if (integrationsStack_ && integrationsLauncherPage_) {
+      integrationsStack_->setCurrentWidget(integrationsLauncherPage_);
+      animateIntegrationPage(integrationsLauncherPage_);
+    }
+    refreshIntegrationsStatus();
+  });
+  appTopRow->addWidget(integrationBackToApps_);
+  appTopRow->addStretch(1);
+  integrationAppAssistantButton_ = new QPushButton(QStringLiteral("Ask AI"), integrationsAppPage_);
+  integrationAppAssistantButton_->setObjectName(QStringLiteral("integrationAppAssistant"));
+  integrationAppAssistantButton_->setCursor(Qt::PointingHandCursor);
+  connect(integrationAppAssistantButton_, &QPushButton::clicked, this, [this] {
+    openIntegrationAssistant(integrationAppPlatform_);
+  });
+  appTopRow->addWidget(integrationAppAssistantButton_);
+  appLayout->addLayout(appTopRow);
+  auto *appHeader = new QHBoxLayout;
+  appHeader->setContentsMargins(0, 0, 0, 0);
+  appHeader->setSpacing(12);
+  integrationAppLogo_ = new QLabel(integrationsAppPage_);
+  integrationAppLogo_->setObjectName(QStringLiteral("integrationAppLogo"));
+  integrationAppLogo_->setFixedSize(56, 56);
+  integrationAppLogo_->setAlignment(Qt::AlignCenter);
+  appHeader->addWidget(integrationAppLogo_);
+  auto *appHeaderCopy = new QVBoxLayout;
+  appHeaderCopy->setContentsMargins(0, 0, 0, 0);
+  appHeaderCopy->setSpacing(2);
+  integrationAppTitle_ = new QLabel(integrationsAppPage_);
+  integrationAppTitle_->setObjectName(QStringLiteral("integrationAppTitle"));
+  integrationAppTitle_->setFont(uiFont(19, QFont::DemiBold));
+  integrationAppSubtitle_ = mutedLabel(QString());
+  integrationAppSubtitle_->setObjectName(QStringLiteral("integrationAppSubtitle"));
+  appHeaderCopy->addWidget(integrationAppTitle_);
+  appHeaderCopy->addWidget(integrationAppSubtitle_);
+  appHeader->addLayout(appHeaderCopy, 1);
+  integrationAddBotButton_ = new QPushButton(QStringLiteral("Add bot"), integrationsAppPage_);
+  integrationAddBotButton_->setObjectName(QStringLiteral("integrationAddBot"));
+  integrationAddBotButton_->setProperty("role", QStringLiteral("primary"));
+  integrationAddBotButton_->setCursor(Qt::PointingHandCursor);
+  connect(integrationAddBotButton_, &QPushButton::clicked, this, [this] {
+    openIntegrationWizard(integrationAppPlatform_);
+  });
+  appHeader->addWidget(integrationAddBotButton_, 0, Qt::AlignVCenter);
+  appLayout->addLayout(appHeader);
+  appLayout->addSpacing(2);
+  integrationBotsHost_ = new QWidget(integrationsAppPage_);
+  integrationBotsHost_->setObjectName(QStringLiteral("integrationBotsHost"));
+  integrationBotsLayout_ = new QVBoxLayout(integrationBotsHost_);
+  integrationBotsLayout_->setContentsMargins(0, 0, 0, 0);
+  integrationBotsLayout_->setSpacing(8);
+  integrationBotsLayout_->addStretch(1);
+  appLayout->addWidget(integrationBotsHost_);
+  appLayout->addStretch(1);
+  integrationsStack_->addWidget(integrationsAppPage_);
+
+  // ------------------------------------------------------------ wizard page
+  integrationsWizardPage_ = new QWidget(integrationsStack_);
+  integrationsWizardPage_->setObjectName(QStringLiteral("integrationsWizardPage"));
+  auto *wizardLayout = new QVBoxLayout(integrationsWizardPage_);
+  wizardLayout->setContentsMargins(0, 0, 0, 0);
+  wizardLayout->setSpacing(10);
+  integrationWizardHeader_ = new QLabel(integrationsWizardPage_);
+  integrationWizardHeader_->setObjectName(QStringLiteral("integrationWizardHeader"));
+  integrationWizardHeader_->setFont(uiFont(20, QFont::DemiBold));
+  wizardLayout->addWidget(integrationWizardHeader_);
+  integrationWizardProgress_ = new IntegrationWizardProgress(integrationsWizardPage_);
+  wizardLayout->addWidget(integrationWizardProgress_);
+  auto *wizardContentHost = new QWidget(integrationsWizardPage_);
+  wizardContentHost->setObjectName(QStringLiteral("integrationWizardContentHost"));
+  auto *wizardContentLayout = new QVBoxLayout(wizardContentHost);
+  wizardContentLayout->setContentsMargins(0, 0, 0, 0);
+  wizardContentLayout->setSpacing(8);
+  integrationWizardSteps_ = new QStackedWidget(wizardContentHost);
+  integrationWizardSteps_->setObjectName(QStringLiteral("integrationWizardSteps"));
+  integrationWizardSteps_->setStyleSheet(QStringLiteral("QStackedWidget#integrationWizardSteps{background:transparent;border:0;}"));
+
+  // Step 1: details
+  auto *detailsPage = new QWidget(integrationWizardSteps_);
+  detailsPage->setObjectName(QStringLiteral("integrationWizardDetailsPage"));
+  auto *detailsLayout = new QVBoxLayout(detailsPage);
+  detailsLayout->setContentsMargins(0, 0, 0, 0);
+  detailsLayout->setSpacing(4);
+  integrationWizardStepTitle_ = new QLabel(detailsPage);
+  integrationWizardStepTitle_->setObjectName(QStringLiteral("integrationWizardStepTitle"));
+  integrationWizardStepTitle_->setFont(uiFont(16, QFont::DemiBold));
+  integrationWizardStepSubtitle_ = mutedLabel(QString());
+  integrationWizardStepSubtitle_->setObjectName(QStringLiteral("integrationWizardStepSubtitle"));
+  detailsLayout->addWidget(integrationWizardStepTitle_);
+  detailsLayout->addWidget(integrationWizardStepSubtitle_);
+  detailsLayout->addSpacing(4);
+  auto *formLayout = new QVBoxLayout;
+  formLayout->setContentsMargins(0, 0, 0, 0);
+  formLayout->setSpacing(0);
+  const auto makeWizardRow = [&](const QString &title, const QString &hint, QWidget *control,
+                                 QLabel **titleOut = nullptr, QLabel **hintOut = nullptr) {
+    auto *row = new QWidget(detailsPage);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 9, 0, 9);
+    rowLayout->setSpacing(20);
+    auto *copy = new QVBoxLayout;
+    copy->setContentsMargins(0, 0, 0, 0);
+    copy->setSpacing(1);
+    auto *titleLabel = new QLabel(title, row);
+    titleLabel->setFont(uiFont(13));
+    titleLabel->setTextFormat(Qt::PlainText);
+    auto *hintLabel = mutedLabel(hint);
+    hintLabel->setParent(row);
+    hintLabel->setFont(uiFont(11));
+    hintLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    hintLabel->setMinimumWidth(0);
+    copy->addWidget(titleLabel);
+    copy->addWidget(hintLabel);
+    rowLayout->addLayout(copy, 1);
+    if (control) {
+      control->setParent(row);
+      control->setFixedWidth(kFieldWidth);
+      rowLayout->addWidget(control, 0, Qt::AlignVCenter);
+    }
+    if (titleOut) *titleOut = titleLabel;
+    if (hintOut) *hintOut = hintLabel;
+    formLayout->addWidget(row);
+    return row;
+  };
+  integrationWizardNameEdit_ = new QLineEdit(detailsPage);
+  integrationWizardNameEdit_->setObjectName(QStringLiteral("integrationWizardName"));
+  integrationWizardNameEdit_->setFont(uiFont(12));
+  integrationWizardNameEdit_->setPlaceholderText(QStringLiteral("e.g. Support bot"));
+  styleField(integrationWizardNameEdit_);
+  makeWizardRow(QStringLiteral("Bot name"), QStringLiteral("A friendly name to tell multiple bots apart."),
+                integrationWizardNameEdit_);
+  integrationWizardTokenEdit_ = new QLineEdit(detailsPage);
+  integrationWizardTokenEdit_->setObjectName(QStringLiteral("integrationWizardToken"));
+  integrationWizardTokenEdit_->setEchoMode(QLineEdit::Password);
+  integrationWizardTokenEdit_->setFont(codeFont(12));
+  styleField(integrationWizardTokenEdit_);
+  integrationWizardTokenRow_ = makeWizardRow(QStringLiteral("Bot token"),
+                                             QStringLiteral("Stored in the app keychain."),
+                                             integrationWizardTokenEdit_,
+                                             &integrationWizardTokenTitle_,
+                                             &integrationWizardTokenHint_);
+  integrationWizardChannelsEdit_ = new QLineEdit(detailsPage);
+  integrationWizardChannelsEdit_->setObjectName(QStringLiteral("integrationWizardChannels"));
+  integrationWizardChannelsEdit_->setFont(codeFont(12));
+  styleField(integrationWizardChannelsEdit_);
+  integrationWizardChannelsRow_ = makeWizardRow(QStringLiteral("Channel IDs"),
+                                                QStringLiteral("Comma-separated channel IDs."),
+                                                integrationWizardChannelsEdit_,
+                                                &integrationWizardChannelsTitle_,
+                                                &integrationWizardChannelsHint_);
+  integrationWizardClientIdEdit_ = new QLineEdit(detailsPage);
+  integrationWizardClientIdEdit_->setObjectName(QStringLiteral("integrationWizardClientId"));
+  integrationWizardClientIdEdit_->setFont(codeFont(12));
+  styleField(integrationWizardClientIdEdit_);
+  integrationWizardClientIdRow_ = makeWizardRow(
+      QStringLiteral("Client ID"),
+      QStringLiteral("Used with the client secret to refresh Arattai access tokens automatically."),
+      integrationWizardClientIdEdit_);
+  integrationWizardClientSecretEdit_ = new QLineEdit(detailsPage);
+  integrationWizardClientSecretEdit_->setObjectName(QStringLiteral("integrationWizardClientSecret"));
+  integrationWizardClientSecretEdit_->setEchoMode(QLineEdit::Password);
+  integrationWizardClientSecretEdit_->setFont(codeFont(12));
+  styleField(integrationWizardClientSecretEdit_);
+  integrationWizardClientSecretRow_ = makeWizardRow(QStringLiteral("Client secret"),
+                                                    QStringLiteral("Stored in the app keychain."),
+                                                    integrationWizardClientSecretEdit_);
+  integrationWizardStarterEdit_ = new QLineEdit(detailsPage);
+  integrationWizardStarterEdit_->setObjectName(QStringLiteral("integrationWizardStarter"));
+  integrationWizardStarterEdit_->setFont(uiFont(12));
+  integrationWizardStarterEdit_->setText(integrationDefaultStarter());
+  styleField(integrationWizardStarterEdit_);
+  makeWizardRow(QStringLiteral("Starter message"),
+                QStringLiteral("Sent once to verify the connection and say hello."),
+                integrationWizardStarterEdit_);
+  detailsLayout->addLayout(formLayout);
+  integrationWizardError_ = errorLabel();
+  integrationWizardError_->setObjectName(QStringLiteral("integrationWizardError"));
+  integrationWizardError_->hide();
+  detailsLayout->addWidget(integrationWizardError_);
+  detailsLayout->addStretch(1);
+  integrationWizardSteps_->addWidget(detailsPage);
+
+  // Step 2: verify
+  auto *verifyPage = new QWidget(integrationWizardSteps_);
+  verifyPage->setObjectName(QStringLiteral("integrationWizardVerifyPage"));
+  auto *verifyLayout = new QVBoxLayout(verifyPage);
+  verifyLayout->setContentsMargins(0, 0, 0, 0);
+  verifyLayout->setSpacing(12);
+  integrationWizardSummary_ = new QLabel(verifyPage);
+  integrationWizardSummary_->setObjectName(QStringLiteral("integrationWizardSummary"));
+  integrationWizardSummary_->setFont(uiFont(13));
+  integrationWizardSummary_->setWordWrap(true);
+  integrationWizardSummary_->setTextFormat(Qt::PlainText);
+  verifyLayout->addWidget(integrationWizardSummary_);
+  auto *verifyStatusRow = new QHBoxLayout;
+  verifyStatusRow->setContentsMargins(0, 4, 0, 4);
+  verifyStatusRow->setSpacing(10);
+  integrationWizardSpinner_ = new IntegrationSpinner(verifyPage);
+  integrationWizardSpinner_->hide();
+  verifyStatusRow->addWidget(integrationWizardSpinner_);
+  integrationWizardVerifyStatus_ = new QLabel(QStringLiteral("Ready to verify."), verifyPage);
+  integrationWizardVerifyStatus_->setObjectName(QStringLiteral("integrationWizardVerifyStatus"));
+  integrationWizardVerifyStatus_->setFont(uiFont(13, QFont::Medium));
+  integrationWizardVerifyStatus_->setWordWrap(true);
+  integrationWizardVerifyStatus_->setTextFormat(Qt::PlainText);
+  verifyStatusRow->addWidget(integrationWizardVerifyStatus_, 1);
+  verifyLayout->addLayout(verifyStatusRow);
+  integrationWizardPairingBox_ = new QFrame(verifyPage);
+  integrationWizardPairingBox_->setObjectName(QStringLiteral("integrationWizardPairingBox"));
+  integrationWizardPairingBox_->setStyleSheet(QStringLiteral(
+      "QFrame#integrationWizardPairingBox{background:rgba(128,128,128,22);border:1px solid rgba(128,128,128,60);border-radius:12px;}"));
+  auto *pairingLayout = new QVBoxLayout(integrationWizardPairingBox_);
+  pairingLayout->setContentsMargins(16, 12, 16, 14);
+  pairingLayout->setSpacing(6);
+  auto *pairingTitle = mutedLabel(QStringLiteral("Telegram pairing code"));
+  pairingLayout->addWidget(pairingTitle);
+  integrationWizardPairingCode_ = new QLabel(QStringLiteral("------"), integrationWizardPairingBox_);
+  integrationWizardPairingCode_->setObjectName(QStringLiteral("integrationWizardPairingCode"));
+  integrationWizardPairingCode_->setFont(codeFont(28));
+  integrationWizardPairingCode_->setAlignment(Qt::AlignCenter);
+  integrationWizardPairingCode_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  pairingLayout->addWidget(integrationWizardPairingCode_);
+  integrationWizardPairingHint_ = mutedLabel(QStringLiteral(
+      "Open Telegram and send /pair CODE to your bot. This screen will continue automatically once paired."));
+  integrationWizardPairingHint_->setObjectName(QStringLiteral("integrationWizardPairingHint"));
+  integrationWizardPairingHint_->setAlignment(Qt::AlignCenter);
+  pairingLayout->addWidget(integrationWizardPairingHint_);
+  integrationWizardPairingBox_->hide();
+  verifyLayout->addWidget(integrationWizardPairingBox_);
+  integrationWizardVerifyError_ = errorLabel();
+  integrationWizardVerifyError_->setObjectName(QStringLiteral("integrationWizardVerifyError"));
+  integrationWizardVerifyError_->hide();
+  verifyLayout->addWidget(integrationWizardVerifyError_);
+  verifyLayout->addStretch(1);
+  integrationWizardSteps_->addWidget(verifyPage);
+
+  // Step 3: success
+  auto *successPage = new QWidget(integrationWizardSteps_);
+  successPage->setObjectName(QStringLiteral("integrationWizardSuccessPage"));
+  auto *successLayout = new QVBoxLayout(successPage);
+  successLayout->setContentsMargins(0, 14, 0, 0);
+  successLayout->setSpacing(8);
+  successLayout->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+  integrationSuccessTick_ = new AnimatedCheckWidget(successPage);
+  successLayout->addWidget(integrationSuccessTick_, 0, Qt::AlignHCenter);
+  integrationSuccessTitle_ = new QLabel(QStringLiteral("Successfully connected"), successPage);
+  integrationSuccessTitle_->setObjectName(QStringLiteral("integrationSuccessTitle"));
+  integrationSuccessTitle_->setFont(uiFont(20, QFont::DemiBold));
+  integrationSuccessTitle_->setAlignment(Qt::AlignCenter);
+  successLayout->addWidget(integrationSuccessTitle_);
+  integrationSuccessSubtitle_ = mutedLabel(QString());
+  integrationSuccessSubtitle_->setParent(successPage);
+  integrationSuccessSubtitle_->setObjectName(QStringLiteral("integrationSuccessSubtitle"));
+  integrationSuccessSubtitle_->setAlignment(Qt::AlignCenter);
+  successLayout->addWidget(integrationSuccessSubtitle_);
+  auto *starterCard = new QFrame(successPage);
+  starterCard->setObjectName(QStringLiteral("integrationSuccessStarterCard"));
+  starterCard->setStyleSheet(QStringLiteral(
+      "QFrame#integrationSuccessStarterCard{background:rgba(128,128,128,20);border:1px solid rgba(128,128,128,55);border-radius:12px;}"));
+  starterCard->setMaximumWidth(520);
+  auto *starterLayout = new QVBoxLayout(starterCard);
+  starterLayout->setContentsMargins(14, 10, 14, 12);
+  starterLayout->setSpacing(4);
+  starterLayout->addWidget(mutedLabel(QStringLiteral("Starter message sent")));
+  integrationSuccessStarter_ = new QLabel(starterCard);
+  integrationSuccessStarter_->setObjectName(QStringLiteral("integrationSuccessStarter"));
+  integrationSuccessStarter_->setFont(uiFont(13));
+  integrationSuccessStarter_->setWordWrap(true);
+  integrationSuccessStarter_->setTextFormat(Qt::PlainText);
+  integrationSuccessStarter_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  starterLayout->addWidget(integrationSuccessStarter_);
+  successLayout->addWidget(starterCard, 0, Qt::AlignHCenter);
+  auto *successButtons = new QHBoxLayout;
+  successButtons->setContentsMargins(0, 8, 0, 0);
+  successButtons->setSpacing(8);
+  integrationSuccessAddAnother_ = new QPushButton(QStringLiteral("Add another bot"), successPage);
+  integrationSuccessAddAnother_->setObjectName(QStringLiteral("integrationSuccessAddAnother"));
+  integrationSuccessAddAnother_->setCursor(Qt::PointingHandCursor);
+  integrationSuccessDone_ = new QPushButton(QStringLiteral("Done"), successPage);
+  integrationSuccessDone_->setObjectName(QStringLiteral("integrationSuccessDone"));
+  integrationSuccessDone_->setProperty("role", QStringLiteral("primary"));
+  integrationSuccessDone_->setCursor(Qt::PointingHandCursor);
+  successButtons->addWidget(integrationSuccessAddAnother_);
+  successButtons->addWidget(integrationSuccessDone_);
+  successLayout->addLayout(successButtons);
+  successLayout->addStretch(1);
+  integrationWizardSteps_->addWidget(successPage);
+  connect(integrationSuccessDone_, &QPushButton::clicked, this, [this] {
+    openIntegrationApp(integrationWizardPlatform_);
+  });
+  connect(integrationSuccessAddAnother_, &QPushButton::clicked, this, [this] {
+    openIntegrationWizard(integrationWizardPlatform_);
+  });
+  wizardContentLayout->addWidget(integrationWizardSteps_);
+  wizardLayout->addWidget(wizardContentHost);
+  integrationWizardNav_ = new QWidget(integrationsWizardPage_);
+  integrationWizardNav_->setObjectName(QStringLiteral("integrationWizardNav"));
+  auto *wizardNavLayout = new QHBoxLayout(integrationWizardNav_);
+  wizardNavLayout->setContentsMargins(0, 6, 0, 0);
+  wizardNavLayout->setSpacing(8);
+  integrationWizardBackButton_ = new QPushButton(QStringLiteral("Back"), integrationWizardNav_);
+  integrationWizardBackButton_->setObjectName(QStringLiteral("integrationWizardBack"));
+  integrationWizardBackButton_->setCursor(Qt::PointingHandCursor);
+  integrationWizardNextButton_ = new QPushButton(QStringLiteral("Next"), integrationWizardNav_);
+  integrationWizardNextButton_->setObjectName(QStringLiteral("integrationWizardNext"));
+  integrationWizardNextButton_->setProperty("role", QStringLiteral("primary"));
+  integrationWizardNextButton_->setCursor(Qt::PointingHandCursor);
+  wizardNavLayout->addWidget(integrationWizardBackButton_);
+  wizardNavLayout->addStretch(1);
+  wizardNavLayout->addWidget(integrationWizardNextButton_);
+  wizardLayout->addWidget(integrationWizardNav_);
+  wizardLayout->addStretch(1);
+  connect(integrationWizardBackButton_, &QPushButton::clicked, this, [this] {
+    const int step = integrationWizardSteps_ ? integrationWizardSteps_->currentIndex() : 0;
+    if (step == 0) {
+      cancelIntegrationVerification();
+      openIntegrationApp(integrationWizardPlatform_);
+    } else if (step == 1) {
+      cancelIntegrationVerification();
+      setIntegrationWizardStep(0, true);
+    } else {
+      cancelIntegrationVerification();
+      openIntegrationApp(integrationWizardPlatform_);
+    }
+  });
+  connect(integrationWizardNextButton_, &QPushButton::clicked, this, [this] {
+    const int step = integrationWizardSteps_ ? integrationWizardSteps_->currentIndex() : 0;
+    if (step == 0) {
+      QString error;
+      if (!validateIntegrationWizardFields(&error)) {
+        if (integrationWizardError_) {
+          integrationWizardError_->setText(error);
+          integrationWizardError_->show();
+        }
+        return;
+      }
+      if (integrationWizardError_) integrationWizardError_->hide();
+      setIntegrationWizardStep(1, true);
+    } else if (step == 1) {
+      startIntegrationVerification();
+    }
+  });
+  integrationsStack_->addWidget(integrationsWizardPage_);
+
+  // --------------------------------------------------------- assistant page
+  integrationsAssistantPage_ = new QWidget(integrationsStack_);
+  integrationsAssistantPage_->setObjectName(QStringLiteral("integrationsAssistantPage"));
+  auto *assistantLayout = new QVBoxLayout(integrationsAssistantPage_);
+  assistantLayout->setContentsMargins(0, 0, 0, 0);
+  assistantLayout->setSpacing(10);
+  auto *assistantTop = new QHBoxLayout;
+  assistantTop->setContentsMargins(0, 0, 0, 0);
+  integrationAssistantBack_ = new QPushButton(QStringLiteral("← Integrations"), integrationsAssistantPage_);
+  integrationAssistantBack_->setObjectName(QStringLiteral("integrationAssistantBack"));
+  integrationAssistantBack_->setCursor(Qt::PointingHandCursor);
+  connect(integrationAssistantBack_, &QPushButton::clicked, this, [this] {
+    if (integrationsStack_ && integrationsLauncherPage_) {
+      integrationsStack_->setCurrentWidget(integrationsLauncherPage_);
+      animateIntegrationPage(integrationsLauncherPage_);
+    }
+  });
+  assistantTop->addWidget(integrationAssistantBack_);
+  assistantTop->addStretch(1);
+  assistantLayout->addLayout(assistantTop);
+  auto *assistantTitle = new QLabel(QStringLiteral("AI setup assistant"), integrationsAssistantPage_);
+  assistantTitle->setFont(uiFont(20, QFont::DemiBold));
+  assistantLayout->addWidget(assistantTitle);
+  assistantLayout->addWidget(subtitleLabel(QStringLiteral(
+      "Chat with any model to debug, fix or set up a connection. The assistant can inspect bots, "
+      "verify credentials, send a starter message, test, pause and remove bots. For CLI engines it "
+      "hands off to the main chat so the full engine is available.")));
+  auto *assistantControls = new QHBoxLayout;
+  assistantControls->setContentsMargins(0, 0, 0, 0);
+  assistantControls->setSpacing(8);
+  auto *modelLabel = mutedLabel(QStringLiteral("Model"));
+  assistantControls->addWidget(modelLabel);
+  integrationAssistantModelCombo_ = new QComboBox(integrationsAssistantPage_);
+  integrationAssistantModelCombo_->setObjectName(QStringLiteral("integrationAssistantModel"));
+  integrationAssistantModelCombo_->setMinimumWidth(250);
+  assistantControls->addWidget(integrationAssistantModelCombo_);
+  integrationAssistantOpenChat_ = new QPushButton(QStringLiteral("Open in main chat"), integrationsAssistantPage_);
+  integrationAssistantOpenChat_->setObjectName(QStringLiteral("integrationAssistantOpenChat"));
+  integrationAssistantOpenChat_->setCursor(Qt::PointingHandCursor);
+  assistantControls->addWidget(integrationAssistantOpenChat_);
+  assistantControls->addStretch(1);
+  assistantLayout->addLayout(assistantControls);
+  auto *quickRow = new QHBoxLayout;
+  quickRow->setContentsMargins(0, 0, 0, 0);
+  quickRow->setSpacing(8);
+  integrationAssistantQuickDebug_ = new QPushButton(QStringLiteral("Debug connections"), integrationsAssistantPage_);
+  integrationAssistantQuickDebug_->setObjectName(QStringLiteral("integrationAssistantQuickDebug"));
+  integrationAssistantQuickDebug_->setCursor(Qt::PointingHandCursor);
+  integrationAssistantQuickSetup_ = new QPushButton(QStringLiteral("Set up a bot"), integrationsAssistantPage_);
+  integrationAssistantQuickSetup_->setObjectName(QStringLiteral("integrationAssistantQuickSetup"));
+  integrationAssistantQuickSetup_->setCursor(Qt::PointingHandCursor);
+  quickRow->addWidget(integrationAssistantQuickDebug_);
+  quickRow->addWidget(integrationAssistantQuickSetup_);
+  quickRow->addStretch(1);
+  assistantLayout->addLayout(quickRow);
+  integrationAssistantTranscript_ = new QTextBrowser(integrationsAssistantPage_);
+  integrationAssistantTranscript_->setObjectName(QStringLiteral("integrationAssistantTranscript"));
+  integrationAssistantTranscript_->setOpenExternalLinks(false);
+  integrationAssistantTranscript_->setMinimumHeight(260);
+  integrationAssistantTranscript_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+  integrationAssistantTranscript_->setFont(uiFont(12));
+  integrationAssistantTranscript_->setPlaceholderText(
+      QStringLiteral("Ask the assistant to check your bots, debug an error, or connect a new bot…"));
+  assistantLayout->addWidget(integrationAssistantTranscript_, 1);
+  integrationAssistantStatus_ = mutedLabel(QString());
+  integrationAssistantStatus_->setObjectName(QStringLiteral("integrationAssistantStatus"));
+  assistantLayout->addWidget(integrationAssistantStatus_);
+  auto *assistantInputRow = new QHBoxLayout;
+  assistantInputRow->setContentsMargins(0, 0, 0, 0);
+  assistantInputRow->setSpacing(8);
+  integrationAssistantInput_ = new QLineEdit(integrationsAssistantPage_);
+  integrationAssistantInput_->setObjectName(QStringLiteral("integrationAssistantInput"));
+  integrationAssistantInput_->setPlaceholderText(
+      QStringLiteral("e.g. My Slack token is failing — check it and reconnect"));
+  integrationAssistantInput_->setFont(uiFont(12));
+  styleField(integrationAssistantInput_);
+  integrationAssistantSend_ = new QPushButton(QStringLiteral("Send"), integrationsAssistantPage_);
+  integrationAssistantSend_->setObjectName(QStringLiteral("integrationAssistantSend"));
+  integrationAssistantSend_->setProperty("role", QStringLiteral("primary"));
+  integrationAssistantSend_->setCursor(Qt::PointingHandCursor);
+  assistantInputRow->addWidget(integrationAssistantInput_, 1);
+  assistantInputRow->addWidget(integrationAssistantSend_);
+  assistantLayout->addLayout(assistantInputRow);
+  connect(integrationAssistantInput_, &QLineEdit::returnPressed, this,
+          [this] { sendIntegrationAssistantMessage(); });
+  connect(integrationAssistantSend_, &QPushButton::clicked, this,
+          [this] { sendIntegrationAssistantMessage(); });
+  connect(integrationAssistantQuickDebug_, &QPushButton::clicked, this, [this] {
+    if (integrationAssistantInput_) {
+      integrationAssistantInput_->setText(QStringLiteral("Check my bot connections and debug anything that is broken."));
+      integrationAssistantInput_->setFocus();
+    }
+  });
+  connect(integrationAssistantQuickSetup_, &QPushButton::clicked, this, [this] {
+    if (integrationAssistantInput_) {
+      const QString platform = integrationAssistantContextPlatform_.isEmpty()
+          ? QStringLiteral("Telegram") : integrationPlatformTitle(integrationAssistantContextPlatform_);
+      integrationAssistantInput_->setText(QStringLiteral("Help me set up a %1 bot connection.").arg(platform));
+      integrationAssistantInput_->setFocus();
+    }
+  });
+  connect(integrationAssistantOpenChat_, &QPushButton::clicked, this, [this] {
+    const QString provider = integrationAssistantModelCombo_
+        ? integrationAssistantModelCombo_->currentData(Qt::UserRole).toString() : QString();
+    const QString model = integrationAssistantModelCombo_
+        ? integrationAssistantModelCombo_->currentData(Qt::UserRole + 1).toString() : QString();
+    QString prompt = integrationAssistantInput_ ? integrationAssistantInput_->text().trimmed() : QString();
+    if (prompt.isEmpty()) prompt = QStringLiteral("Help me debug and fix my integration connections.");
+    emit openIntegrationChatRequested(
+        integrationAssistantContextPrompt(prompt, integrationBots_, integrationAssistantContextPlatform_,
+                                          service_ && service_->isConnected()),
+        provider, model);
+  });
+
+  auto makeTool = [](const QString &name, const QString &description,
+                     const QJsonObject &properties, const QStringList &required) {
+    ToolSchema tool;
+    tool.name = name;
+    tool.description = description;
+    QJsonObject parameters{{QStringLiteral("type"), QStringLiteral("object")},
+                           {QStringLiteral("properties"), properties}};
+    if (!required.isEmpty()) parameters[QStringLiteral("required")] = QJsonArray::fromStringList(required);
+    tool.parameters = parameters;
+    return tool;
+  };
+  const QJsonObject platformProp{{QStringLiteral("type"), QStringLiteral("string")},
+                                 {QStringLiteral("enum"),
+                                  QJsonArray{QStringLiteral("telegram"), QStringLiteral("slack"),
+                                             QStringLiteral("discord"), QStringLiteral("arattai")}},
+                                 {QStringLiteral("description"), QStringLiteral("Messaging app platform.")}};
+  integrationAssistantTools_ = {
+      makeTool(QStringLiteral("list_integrations"),
+               QStringLiteral("List every configured bot with its status, channels, chats and errors."),
+               QJsonObject(), {}),
+      makeTool(QStringLiteral("verify_and_connect_bot"),
+               QStringLiteral("Verify credentials for a bot, send a starter message, save it and start it. "
+                              "For Telegram this returns a pairing code when a chat is not paired yet."),
+               QJsonObject{
+                   {QStringLiteral("platform"), platformProp},
+                   {QStringLiteral("name"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                   {QStringLiteral("token"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Bot token or Arattai access token.")}}},
+                   {QStringLiteral("channels"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                            {QStringLiteral("description"), QStringLiteral("Comma-separated channel IDs.")}}},
+                   {QStringLiteral("client_id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                   {QStringLiteral("client_secret"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                   {QStringLiteral("starter_message"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                   {QStringLiteral("id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"), QStringLiteral("Existing bot id when editing.")}}}},
+               {QStringLiteral("platform")}),
+      makeTool(QStringLiteral("check_verification"),
+               QStringLiteral("Check a pending verification (especially Telegram pairing) and return its current state."),
+               QJsonObject{{QStringLiteral("verification_id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+               {QStringLiteral("verification_id")}),
+      makeTool(QStringLiteral("test_bot"),
+               QStringLiteral("Queue a test message for an existing bot."),
+               QJsonObject{{QStringLiteral("id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+               {QStringLiteral("id")}),
+      makeTool(QStringLiteral("toggle_bot"),
+               QStringLiteral("Enable or pause an existing bot."),
+               QJsonObject{{QStringLiteral("id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                           {QStringLiteral("enabled"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
+               {QStringLiteral("id"), QStringLiteral("enabled")}),
+      makeTool(QStringLiteral("delete_bot"),
+               QStringLiteral("Remove a bot and its stored credentials."),
+               QJsonObject{{QStringLiteral("id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+               {QStringLiteral("id")}),
+      makeTool(QStringLiteral("open_setup_wizard"),
+               QStringLiteral("Open the guided setup wizard for a platform in the Integrations UI."),
+               QJsonObject{{QStringLiteral("platform"), platformProp}},
+               {QStringLiteral("platform")}),
+  };
+  integrationAssistantClient_ = new ChatClient(this);
+  connect(integrationAssistantClient_, &ChatClient::textDelta, this,
+          [this](const QString &requestId, const QString &delta) {
+    if (requestId != integrationAssistantRequestId_ || delta.isEmpty()) return;
+    if (!integrationAssistantStreamOpened_) {
+      integrationAssistantStreamOpened_ = true;
+      appendIntegrationAssistant(QStringLiteral("Assistant: ") + delta);
+    } else if (integrationAssistantTranscript_) {
+      QTextCursor cursor(integrationAssistantTranscript_->document());
+      cursor.movePosition(QTextCursor::End);
+      cursor.insertText(delta);
+      integrationAssistantTranscript_->verticalScrollBar()->setValue(
+          integrationAssistantTranscript_->verticalScrollBar()->maximum());
+    }
+    integrationAssistantStreamText_ += delta;
+  });
+  connect(integrationAssistantClient_, &ChatClient::toolCallReady, this,
+          [this](const QString &requestId, const ChatToolCall &call) {
+    if (requestId != integrationAssistantRequestId_) return;
+    integrationAssistantPendingCalls_.append(call);
+  });
+  connect(integrationAssistantClient_, &ChatClient::finished, this,
+          [this](const QString &requestId, const QString &) {
+    if (requestId != integrationAssistantRequestId_) return;
+    if (!integrationAssistantPendingCalls_.isEmpty()) {
+      ChatTurnMessage assistant;
+      assistant.role = QStringLiteral("assistant");
+      assistant.content = integrationAssistantStreamText_;
+      assistant.toolCalls = integrationAssistantPendingCalls_;
+      integrationAssistantMessages_.append(assistant);
+      for (const ChatToolCall &call : integrationAssistantPendingCalls_)
+        integrationAssistantToolQueue_.enqueue(call);
+      integrationAssistantPendingCalls_.clear();
+      integrationAssistantStreamText_.clear();
+      integrationAssistantStreamOpened_ = false;
+      integrationAssistantToolRunning_ = false;
+      executeNextIntegrationAssistantTool();
+      return;
+    }
+    if (integrationAssistantStreamText_.trimmed().isEmpty())
+      appendIntegrationAssistant(QStringLiteral("Assistant: (No response)"));
+    ChatTurnMessage assistant;
+    assistant.role = QStringLiteral("assistant");
+    assistant.content = integrationAssistantStreamText_.trimmed().isEmpty()
+        ? QStringLiteral("(No response)") : integrationAssistantStreamText_;
+    integrationAssistantMessages_.append(assistant);
+    integrationAssistantStreamText_.clear();
+    integrationAssistantStreamOpened_ = false;
+    integrationAssistantBusy_ = false;
+    integrationAssistantStatus_->clear();
+    if (integrationAssistantInput_) integrationAssistantInput_->setEnabled(true);
+    if (integrationAssistantSend_) integrationAssistantSend_->setEnabled(true);
+    if (integrationAssistantModelCombo_) integrationAssistantModelCombo_->setEnabled(true);
+    if (integrationAssistantInput_) integrationAssistantInput_->setFocus();
+  });
+  connect(integrationAssistantClient_, &ChatClient::failed, this,
+          [this](const QString &requestId, const QString &message, bool aborted) {
+    if (requestId != integrationAssistantRequestId_) return;
+    if (!aborted) appendIntegrationAssistant(QStringLiteral("Assistant: Error — ") + message);
+    integrationAssistantBusy_ = false;
+    integrationAssistantStreamText_.clear();
+    integrationAssistantStreamOpened_ = false;
+    integrationAssistantPendingCalls_.clear();
+    integrationAssistantToolQueue_.clear();
+    integrationAssistantStatus_->clear();
+    if (integrationAssistantInput_) integrationAssistantInput_->setEnabled(true);
+    if (integrationAssistantSend_) integrationAssistantSend_->setEnabled(true);
+    if (integrationAssistantModelCombo_) integrationAssistantModelCombo_->setEnabled(true);
+  });
+  integrationsStack_->addWidget(integrationsAssistantPage_);
+
+  integrationVerifyPollTimer_ = new QTimer(this);
+  integrationVerifyPollTimer_->setInterval(250);
+  connect(integrationVerifyPollTimer_, &QTimer::timeout, this,
+          [this] { pollIntegrationVerification(); });
+
+  for (QLineEdit *edit : {integrationWizardNameEdit_, integrationWizardTokenEdit_,
+                          integrationWizardChannelsEdit_, integrationWizardClientIdEdit_,
+                          integrationWizardClientSecretEdit_, integrationWizardStarterEdit_,
+                          integrationAssistantInput_}) {
+    if (edit) edit->setProperty("ignoreDirty", true);
+  }
+  for (QLineEdit *edit : {integrationWizardNameEdit_, integrationWizardTokenEdit_,
+                          integrationWizardChannelsEdit_, integrationWizardClientIdEdit_,
+                          integrationWizardClientSecretEdit_}) {
+    if (edit) {
+      connect(edit, &QLineEdit::textChanged, this, [this] {
+        if (integrationWizardError_) integrationWizardError_->hide();
+      });
+    }
+  }
+  refreshIntegrationAssistantModels();
+  integrationsStack_->setCurrentWidget(integrationsLauncherPage_);
+  QTimer::singleShot(0, this, [this] { refreshIntegrationsStatus(); });
+  return page;
+}
+
+void SettingsDialog::refreshIntegrationsStatus()
+{
+  if (!integrationsServiceStatus_) return;
+  const bool connected = service_ && service_->isConnected();
+  if (!connected) {
+    integrationsServiceStatus_->setText(QStringLiteral(
+        "Background service offline — start it from the Service pill in the title bar to use bots."));
+    integrationBots_ = QJsonArray();
+    rebuildIntegrationBots(integrationBots_);
+    return;
+  }
+  integrationsServiceStatus_->setText(QStringLiteral(
+      "Background service connected — bots keep working when LazyCode is closed."));
+  service_->request(QStringLiteral("integration_bots_list"), {},
+                    [this](bool ok, const QJsonObject &reply) {
+                      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) return;
+                      const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                      rebuildIntegrationBots(result.value(QStringLiteral("bots")).toArray());
+                    });
+}
+
+void SettingsDialog::rebuildIntegrationBots(const QJsonArray &bots)
+{
+  integrationBots_ = bots;
+  rebuildIntegrationsLauncher();
+  if (integrationsStack_ && integrationsStack_->currentWidget() == integrationsAppPage_)
+    rebuildIntegrationBotsList();
+}
+
+void SettingsDialog::rebuildIntegrationsLauncher()
+{
+  QHash<QString, int> totals;
+  QHash<QString, int> connected;
+  for (const QJsonValue &value : integrationBots_) {
+    const QJsonObject bot = value.toObject();
+    const QString platform = bot.value(QStringLiteral("platform")).toString();
+    totals[platform] += 1;
+    if (bot.value(QStringLiteral("connected")).toBool(false)) connected[platform] += 1;
+  }
+  int totalBots = 0;
+  int totalConnected = 0;
+  int appsConnected = 0;
+  for (const QString &platform : {QStringLiteral("telegram"), QStringLiteral("slack"),
+                                  QStringLiteral("discord"), QStringLiteral("arattai")}) {
+    const int count = totals.value(platform, 0);
+    const int up = connected.value(platform, 0);
+    totalBots += count;
+    totalConnected += up;
+    if (up > 0) ++appsConnected;
+    IntegrationAppCard *card = integrationAppCards_.value(platform);
+    if (!card) continue;
+    QString status;
+    if (count == 0) status = QStringLiteral("Not connected");
+    else if (up > 0)
+      status = QStringLiteral("%1 bot%2 · %3 connected").arg(count)
+                   .arg(count == 1 ? QString() : QStringLiteral("s")).arg(up);
+    else
+      status = QStringLiteral("%1 bot%2 · needs attention").arg(count)
+                   .arg(count == 1 ? QString() : QStringLiteral("s"));
+    card->setState(count, up, status);
+  }
+  if (integrationsSummaryLabel_) {
+    if (totalBots == 0) {
+      integrationsSummaryLabel_->setText(QStringLiteral(
+          "Choose an app to connect your first bot. You can add as many bots as you like to each app."));
+    } else {
+      integrationsSummaryLabel_->setText(QStringLiteral(
+          "%1 bot%2 configured · %3 connected across %4 app%5. Choose an app to manage bots or add another.")
+          .arg(totalBots).arg(totalBots == 1 ? QString() : QStringLiteral("s"))
+          .arg(totalConnected).arg(appsConnected).arg(appsConnected == 1 ? QString() : QStringLiteral("s")));
+    }
+  }
+}
+
+QJsonObject SettingsDialog::integrationBotById(const QString &id) const
+{
+  if (id.isEmpty()) return QJsonObject();
+  for (const QJsonValue &value : integrationBots_) {
+    const QJsonObject bot = value.toObject();
+    if (bot.value(QStringLiteral("id")).toString() == id) return bot;
+  }
+  return QJsonObject();
+}
+
+void SettingsDialog::updateIntegrationAppHeader()
+{
+  if (!integrationAppTitle_ || !integrationAppSubtitle_) return;
+  const QString platform = integrationAppPlatform_;
+  integrationAppTitle_->setText(integrationPlatformTitle(platform) + QStringLiteral(" bots"));
+  integrationAppSubtitle_->setText(integrationPlatformDescription(platform));
+  if (integrationAppLogo_) {
+    const QPixmap logo = integrationLogoPixmap(platform, 46);
+    if (!logo.isNull()) integrationAppLogo_->setPixmap(logo);
+    else integrationAppLogo_->clear();
+  }
+  if (integrationAddBotButton_)
+    integrationAddBotButton_->setText(QStringLiteral("Add %1 bot").arg(integrationPlatformTitle(platform)));
+}
+
+void SettingsDialog::openIntegrationApp(const QString &platform)
+{
+  integrationAppPlatform_ = platform.trimmed().toLower();
+  updateIntegrationAppHeader();
+  rebuildIntegrationBotsList();
+  if (integrationsStack_) {
+    integrationsStack_->setCurrentWidget(integrationsAppPage_);
+    animateIntegrationPage(integrationsAppPage_);
+  }
+  if (service_ && service_->isConnected()) refreshIntegrationsStatus();
+  else rebuildIntegrationsLauncher();
+}
+
+void SettingsDialog::rebuildIntegrationBotsList()
+{
+  if (!integrationBotsLayout_) return;
+  while (QLayoutItem *item = integrationBotsLayout_->takeAt(0)) {
+    if (QWidget *widget = item->widget()) widget->deleteLater();
+    delete item;
+  }
+  integrationBotsEmpty_ = nullptr;
+  QVector<QJsonObject> bots;
+  for (const QJsonValue &value : integrationBots_) {
+    const QJsonObject bot = value.toObject();
+    if (bot.value(QStringLiteral("platform")).toString() == integrationAppPlatform_)
+      bots.append(bot);
+  }
+  if (bots.isEmpty()) {
+    auto *empty = new QLabel(QStringLiteral(
+        "No %1 bots yet. Click Add %1 bot to connect your first one.")
+                                 .arg(integrationPlatformTitle(integrationAppPlatform_)),
+                             integrationBotsHost_);
+    empty->setObjectName(QStringLiteral("integrationBotsEmpty"));
+    empty->setProperty("role", QStringLiteral("muted"));
+    empty->setFont(uiFont(12));
+    empty->setAlignment(Qt::AlignCenter);
+    empty->setWordWrap(true);
+    empty->setContentsMargins(0, 26, 0, 26);
+    integrationBotsEmpty_ = empty;
+    integrationBotsLayout_->addWidget(empty);
+    integrationBotsLayout_->addStretch(1);
+    return;
+  }
+  for (const QJsonObject &bot : bots) {
+    const QString id = bot.value(QStringLiteral("id")).toString();
+    const QString name = bot.value(QStringLiteral("name")).toString();
+    const bool enabled = bot.value(QStringLiteral("enabled")).toBool(true);
+    const QString statusText = integrationBotStatusText(bot);
+    const bool connected = bot.value(QStringLiteral("connected")).toBool(false);
+    auto *row = new QFrame(integrationBotsHost_);
+    row->setObjectName(QStringLiteral("integrationBotRow_") + id);
+    row->setProperty("botId", id);
+    const Theme &t = theme();
+    row->setStyleSheet(QStringLiteral("QFrame#%1{background:%2;border:1px solid %3;border-radius:10px;}")
+                           .arg(row->objectName(), cssColor(t.bgContainer), cssColor(t.border)));
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(14, 10, 10, 10);
+    rowLayout->setSpacing(10);
+    auto *copy = new QVBoxLayout;
+    copy->setContentsMargins(0, 0, 0, 0);
+    copy->setSpacing(2);
+    auto *nameLabel = new QLabel(name.isEmpty() ? integrationPlatformTitle(integrationAppPlatform_) : name, row);
+    nameLabel->setObjectName(QStringLiteral("integrationBotName_") + id);
+    nameLabel->setFont(uiFont(14, QFont::DemiBold));
+    nameLabel->setTextFormat(Qt::PlainText);
+    copy->addWidget(nameLabel);
+    auto *statusLabel = new QLabel(statusText, row);
+    statusLabel->setObjectName(QStringLiteral("integrationBotStatus_") + id);
+    statusLabel->setFont(uiFont(11, QFont::DemiBold));
+    statusLabel->setStyleSheet(QStringLiteral("color:%1;")
+                                   .arg(cssColor(connected ? t.success
+                                                           : (enabled ? t.violet : t.textMuted))));
+    copy->addWidget(statusLabel);
+    auto *metaLabel = new QLabel(integrationBotMetaText(bot), row);
+    metaLabel->setObjectName(QStringLiteral("integrationBotMeta_") + id);
+    metaLabel->setProperty("role", QStringLiteral("muted"));
+    metaLabel->setFont(uiFont(11));
+    metaLabel->setWordWrap(true);
+    metaLabel->setTextFormat(Qt::PlainText);
+    copy->addWidget(metaLabel);
+    rowLayout->addLayout(copy, 1);
+    auto *toggle = new QPushButton(enabled ? QStringLiteral("Enabled") : QStringLiteral("Paused"), row);
+    toggle->setObjectName(QStringLiteral("integrationBotToggle_") + id);
+    toggle->setCheckable(true);
+    toggle->setChecked(enabled);
+    toggle->setCursor(Qt::PointingHandCursor);
+    toggle->setToolTip(QStringLiteral("Enable or pause this bot"));
+    connect(toggle, &QPushButton::clicked, this, [this, id, toggle](bool checked) {
+      if (!service_ || !service_->isConnected()) {
+        toggle->setChecked(!checked);
+        emit toastRequested(QStringLiteral("The background service is offline — start it from the Service pill in the title bar."), true);
+        return;
+      }
+      service_->request(QStringLiteral("integration_bot_toggle"),
+                        QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("enabled"), checked}},
+                        [this, id, toggle, checked](bool ok, const QJsonObject &reply) {
+                          if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                            toggle->setChecked(!toggle->isChecked());
+                            emit toastRequested(reply.value(QStringLiteral("error")).toString(
+                                                    QStringLiteral("Could not update the bot")), true);
+                            return;
+                          }
+                          const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                          rebuildIntegrationBots(result.value(QStringLiteral("bots")).toArray());
+                          emit toastRequested(checked ? QStringLiteral("Bot enabled") : QStringLiteral("Bot paused"), false);
+                        });
+    });
+    rowLayout->addWidget(toggle);
+    auto *test = new QPushButton(QStringLiteral("Send test"), row);
+    test->setObjectName(QStringLiteral("integrationBotTest_") + id);
+    test->setCursor(Qt::PointingHandCursor);
+    connect(test, &QPushButton::clicked, this, [this, id] {
+      if (!service_ || !service_->isConnected()) {
+        emit toastRequested(QStringLiteral("The background service is offline — start it from the Service pill in the title bar."), true);
+        return;
+      }
+      service_->request(QStringLiteral("integration_bot_test"), QJsonObject{{QStringLiteral("id"), id}},
+                        [this, id](bool ok, const QJsonObject &reply) {
+                          if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                            emit toastRequested(reply.value(QStringLiteral("error")).toString(
+                                                    QStringLiteral("Test message failed")), true);
+                            return;
+                          }
+                          emit toastRequested(QStringLiteral("Test message queued — check the chat."), false);
+                          QTimer::singleShot(1200, this, [this] { refreshIntegrationsStatus(); });
+                          Q_UNUSED(id);
+                        });
+    });
+    rowLayout->addWidget(test);
+    auto *edit = new QPushButton(QStringLiteral("Edit"), row);
+    edit->setObjectName(QStringLiteral("integrationBotEdit_") + id);
+    edit->setCursor(Qt::PointingHandCursor);
+    connect(edit, &QPushButton::clicked, this, [this, id] {
+      openIntegrationWizard(integrationAppPlatform_, id);
+    });
+    rowLayout->addWidget(edit);
+    auto *remove = new QPushButton(QStringLiteral("Delete"), row);
+    remove->setObjectName(QStringLiteral("integrationBotDelete_") + id);
+    remove->setProperty("role", QStringLiteral("danger"));
+    remove->setCursor(Qt::PointingHandCursor);
+    connect(remove, &QPushButton::clicked, this, [this, id] {
+      if (!service_ || !service_->isConnected()) {
+        emit toastRequested(QStringLiteral("The background service is offline — start it from the Service pill in the title bar."), true);
+        return;
+      }
+      service_->request(QStringLiteral("integration_bot_delete"), QJsonObject{{QStringLiteral("id"), id}},
+                        [this](bool ok, const QJsonObject &reply) {
+                          if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                            emit toastRequested(reply.value(QStringLiteral("error")).toString(
+                                                    QStringLiteral("Could not delete the bot")), true);
+                            return;
+                          }
+                          const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                          rebuildIntegrationBots(result.value(QStringLiteral("bots")).toArray());
+                          emit toastRequested(QStringLiteral("Bot deleted"), false);
+                        });
+    });
+    rowLayout->addWidget(remove);
+    integrationBotsLayout_->addWidget(row);
+  }
+  integrationBotsLayout_->addStretch(1);
+}
+
+void SettingsDialog::updateIntegrationWizardPlatformFields()
+{
+  const QString platform = integrationWizardPlatform_;
+  const bool editing = !integrationWizardEditId_.isEmpty();
+  const QString title = integrationPlatformTitle(platform);
+  if (integrationWizardTokenRow_) integrationWizardTokenRow_->setVisible(true);
+  if (integrationWizardChannelsRow_) integrationWizardChannelsRow_->setVisible(platform != QStringLiteral("telegram"));
+  if (integrationWizardClientIdRow_) integrationWizardClientIdRow_->setVisible(platform == QStringLiteral("arattai"));
+  if (integrationWizardClientSecretRow_) integrationWizardClientSecretRow_->setVisible(platform == QStringLiteral("arattai"));
+  if (integrationWizardTokenTitle_) {
+    integrationWizardTokenTitle_->setText(platform == QStringLiteral("arattai")
+                                              ? QStringLiteral("Access token (optional)")
+                                              : QStringLiteral("Bot token"));
+  }
+  if (integrationWizardTokenHint_) {
+    QString hint;
+    if (platform == QStringLiteral("telegram"))
+      hint = QStringLiteral("From @BotFather — stored in the app keychain.");
+    else if (platform == QStringLiteral("slack"))
+      hint = QStringLiteral("xoxb-… bot token with chat:write, channels:read and channels:history.");
+    else if (platform == QStringLiteral("discord"))
+      hint = QStringLiteral("Bot token from the Discord developer portal. Enable Message Content Intent.");
+    else
+      hint = QStringLiteral("Optional if you provide client ID and secret. Stored in the app keychain.");
+    integrationWizardTokenHint_->setText(hint);
+  }
+  if (integrationWizardTokenEdit_) {
+    QString placeholder;
+    if (editing) placeholder = QStringLiteral("Leave blank to keep saved token");
+    else if (platform == QStringLiteral("telegram")) placeholder = QStringLiteral("123456789:AA…");
+    else if (platform == QStringLiteral("slack")) placeholder = QStringLiteral("xoxb-…");
+    else if (platform == QStringLiteral("discord")) placeholder = QStringLiteral("Discord bot token");
+    else placeholder = QStringLiteral("Arattai access token (optional)");
+    integrationWizardTokenEdit_->setPlaceholderText(placeholder);
+  }
+  if (integrationWizardChannelsTitle_) {
+    integrationWizardChannelsTitle_->setText(platform == QStringLiteral("arattai")
+                                                  ? QStringLiteral("Channel IDs or usernames")
+                                                  : QStringLiteral("Channel IDs"));
+  }
+  if (integrationWizardChannelsHint_) {
+    if (platform == QStringLiteral("slack"))
+      integrationWizardChannelsHint_->setText(QStringLiteral("Comma-separated channel IDs. Messages are polled with conversations.history."));
+    else if (platform == QStringLiteral("discord"))
+      integrationWizardChannelsHint_->setText(QStringLiteral("Comma-separated channel IDs where the bot may read and reply."));
+    else
+      integrationWizardChannelsHint_->setText(QStringLiteral("Comma-separated channel identifiers to broadcast to."));
+  }
+  if (integrationWizardChannelsEdit_) {
+    if (platform == QStringLiteral("slack")) integrationWizardChannelsEdit_->setPlaceholderText(QStringLiteral("C01234567, C089ABC123"));
+    else if (platform == QStringLiteral("discord")) integrationWizardChannelsEdit_->setPlaceholderText(QStringLiteral("123456789012345678, 987654321098765432"));
+    else integrationWizardChannelsEdit_->setPlaceholderText(QStringLiteral("CT_12091PUB, design_discussions"));
+  }
+  if (integrationWizardClientIdEdit_) {
+    integrationWizardClientIdEdit_->setPlaceholderText(editing
+        ? QStringLiteral("Leave blank to keep saved client ID")
+        : QStringLiteral("1000.… (Self Client client ID)"));
+  }
+  if (integrationWizardClientSecretEdit_) {
+    integrationWizardClientSecretEdit_->setPlaceholderText(editing
+        ? QStringLiteral("Leave blank to keep saved client secret")
+        : QStringLiteral("Client secret"));
+  }
+  if (integrationWizardNameEdit_) {
+    integrationWizardNameEdit_->setPlaceholderText(QStringLiteral("e.g. %1 bot").arg(title));
+  }
+  if (integrationWizardStarterEdit_ && integrationWizardStarterEdit_->text().trimmed().isEmpty())
+    integrationWizardStarterEdit_->setText(integrationDefaultStarter());
+}
+
+bool SettingsDialog::validateIntegrationWizardFields(QString *error) const
+{
+  const QString platform = integrationWizardPlatform_;
+  const bool editing = !integrationWizardEditId_.isEmpty();
+  const QString token = integrationWizardTokenEdit_ ? integrationWizardTokenEdit_->text().trimmed() : QString();
+  const QString channels = integrationWizardChannelsEdit_ ? integrationWizardChannelsEdit_->text().trimmed() : QString();
+  const QString clientId = integrationWizardClientIdEdit_ ? integrationWizardClientIdEdit_->text().trimmed() : QString();
+  const QString clientSecret = integrationWizardClientSecretEdit_ ? integrationWizardClientSecretEdit_->text().trimmed() : QString();
+  QString message;
+  if (platform == QStringLiteral("telegram")) {
+    if (token.isEmpty() && !editing) message = QStringLiteral("Enter your Telegram bot token.");
+  } else if (platform == QStringLiteral("slack")) {
+    if (token.isEmpty() && !editing) message = QStringLiteral("Enter your Slack bot token.");
+    else if (channels.isEmpty()) message = QStringLiteral("Add at least one Slack channel ID.");
+  } else if (platform == QStringLiteral("discord")) {
+    if (token.isEmpty() && !editing) message = QStringLiteral("Enter your Discord bot token.");
+    else if (channels.isEmpty()) message = QStringLiteral("Add at least one Discord channel ID.");
+  } else if (platform == QStringLiteral("arattai")) {
+    if (token.isEmpty() && !editing && (clientId.isEmpty() || clientSecret.isEmpty()))
+      message = QStringLiteral("Enter an Arattai access token or client ID and secret.");
+    else if (channels.isEmpty()) message = QStringLiteral("Add at least one Arattai channel ID or username.");
+  }
+  if (!message.isEmpty()) {
+    if (error) *error = message;
+    return false;
+  }
+  return true;
+}
+
+void SettingsDialog::openIntegrationWizard(const QString &platform, const QString &botId)
+{
+  integrationWizardPlatform_ = platform.trimmed().toLower();
+  integrationWizardEditId_ = botId.trimmed();
+  cancelIntegrationVerification();
+  if (!integrationWizardSteps_) return;
+  const QString title = integrationPlatformTitle(integrationWizardPlatform_);
+  if (integrationWizardHeader_) {
+    integrationWizardHeader_->setText(integrationWizardEditId_.isEmpty()
+                                          ? QStringLiteral("Connect %1 bot").arg(title)
+                                          : QStringLiteral("Edit %1 bot").arg(title));
+  }
+  if (integrationWizardNameEdit_) integrationWizardNameEdit_->clear();
+  if (integrationWizardTokenEdit_) integrationWizardTokenEdit_->clear();
+  if (integrationWizardChannelsEdit_) integrationWizardChannelsEdit_->clear();
+  if (integrationWizardClientIdEdit_) integrationWizardClientIdEdit_->clear();
+  if (integrationWizardClientSecretEdit_) integrationWizardClientSecretEdit_->clear();
+  if (integrationWizardStarterEdit_) integrationWizardStarterEdit_->setText(integrationDefaultStarter());
+  if (integrationWizardError_) {
+    integrationWizardError_->clear();
+    integrationWizardError_->hide();
+  }
+  if (integrationWizardVerifyError_) {
+    integrationWizardVerifyError_->clear();
+    integrationWizardVerifyError_->hide();
+  }
+  if (integrationWizardPairingBox_) integrationWizardPairingBox_->hide();
+  if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+  if (integrationWizardSummary_) integrationWizardSummary_->clear();
+  if (integrationWizardVerifyStatus_) integrationWizardVerifyStatus_->setText(QStringLiteral("Ready to verify."));
+  if (!integrationWizardEditId_.isEmpty()) {
+    const QJsonObject bot = integrationBotById(integrationWizardEditId_);
+    if (!bot.isEmpty()) {
+      if (integrationWizardNameEdit_) integrationWizardNameEdit_->setText(bot.value(QStringLiteral("name")).toString());
+      if (integrationWizardChannelsEdit_)
+        integrationWizardChannelsEdit_->setText(integrationChannelList(bot.value(QStringLiteral("channels"))).join(QStringLiteral(", ")));
+      if (integrationWizardStarterEdit_) {
+        const QString starter = bot.value(QStringLiteral("starter_message")).toString();
+        integrationWizardStarterEdit_->setText(starter.isEmpty() ? integrationDefaultStarter() : starter);
+      }
+    }
+  }
+  updateIntegrationWizardPlatformFields();
+  setIntegrationWizardStep(0, false);
+  if (integrationsStack_) {
+    integrationsStack_->setCurrentWidget(integrationsWizardPage_);
+    animateIntegrationPage(integrationsWizardPage_);
+  }
+}
+
+void SettingsDialog::updateIntegrationWizardStepButtons()
+{
+  if (!integrationWizardSteps_) return;
+  const int step = integrationWizardSteps_->currentIndex();
+  if (integrationWizardNav_) integrationWizardNav_->setVisible(step < 2);
+  if (integrationWizardBackButton_) {
+    integrationWizardBackButton_->setText(step == 0 ? QStringLiteral("Cancel") : QStringLiteral("Back"));
+    integrationWizardBackButton_->setEnabled(true);
+  }
+  if (integrationWizardNextButton_) {
+    if (step == 0) {
+      integrationWizardNextButton_->setText(QStringLiteral("Next"));
+      integrationWizardNextButton_->setEnabled(true);
+    } else if (step == 1) {
+      const bool busy = integrationVerifyPollTimer_ && integrationVerifyPollTimer_->isActive();
+      integrationWizardNextButton_->setText(busy ? QStringLiteral("Verifying…")
+                                                  : (integrationWizardVerifyError_ && integrationWizardVerifyError_->isVisible()
+                                                         ? QStringLiteral("Try again") : QStringLiteral("Verify && connect")));
+      integrationWizardNextButton_->setEnabled(!busy);
+    }
+  }
+}
+
+void SettingsDialog::setIntegrationWizardStep(int step, bool animate)
+{
+  if (!integrationWizardSteps_) return;
+  const int target = qBound(0, step, 2);
+  integrationWizardSteps_->setCurrentIndex(target);
+  if (integrationWizardProgress_) integrationWizardProgress_->setStep(target);
+  const QString title = integrationPlatformTitle(integrationWizardPlatform_);
+  if (integrationWizardStepTitle_) {
+    if (target == 0) integrationWizardStepTitle_->setText(QStringLiteral("Bot details"));
+    else if (target == 1) integrationWizardStepTitle_->setText(QStringLiteral("Verify && connect"));
+    else integrationWizardStepTitle_->setText(QStringLiteral("Connected"));
+  }
+  if (integrationWizardStepSubtitle_) {
+    if (target == 0) {
+      integrationWizardStepSubtitle_->setText(
+          QStringLiteral("Enter the %1 bot details. You can add multiple bots to the same app.").arg(title));
+    } else if (target == 1) {
+      integrationWizardStepSubtitle_->setText(QStringLiteral(
+          "Review the details below, then verify the credentials and send a starter message to confirm the connection."));
+      const QString name = integrationWizardNameEdit_ && !integrationWizardNameEdit_->text().trimmed().isEmpty()
+          ? integrationWizardNameEdit_->text().trimmed()
+          : QStringLiteral("%1 bot").arg(title);
+      QStringList lines;
+      lines << QStringLiteral("App: %1").arg(title);
+      lines << QStringLiteral("Bot name: %1").arg(name);
+      if (integrationWizardPlatform_ == QStringLiteral("telegram")) {
+        lines << QStringLiteral("Token: %1").arg(integrationWizardEditId_.isEmpty()
+                                                     ? QStringLiteral("provided")
+                                                     : QStringLiteral("saved token (leave blank to keep)"));
+      } else {
+        lines << QStringLiteral("Channels: %1").arg(integrationWizardChannelsEdit_ ? integrationWizardChannelsEdit_->text().trimmed() : QString());
+        if (integrationWizardPlatform_ == QStringLiteral("arattai"))
+          lines << QStringLiteral("Authentication: %1").arg(integrationWizardTokenEdit_ && !integrationWizardTokenEdit_->text().trimmed().isEmpty()
+                                                                 ? QStringLiteral("access token") : QStringLiteral("client credentials"));
+      }
+      lines << QStringLiteral("Starter message: %1").arg(integrationWizardStarterEdit_ ? integrationWizardStarterEdit_->text().trimmed() : integrationDefaultStarter());
+      if (integrationWizardSummary_) integrationWizardSummary_->setText(lines.join(QLatin1Char('\n')));
+      if (integrationWizardVerifyError_) integrationWizardVerifyError_->hide();
+      if (integrationWizardPairingBox_) integrationWizardPairingBox_->hide();
+      if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+      if (integrationWizardVerifyStatus_) integrationWizardVerifyStatus_->setText(QStringLiteral("Ready to verify."));
+    } else {
+      integrationWizardStepSubtitle_->setText(QStringLiteral(
+          "The credentials were verified and the starter message was delivered."));
+    }
+  }
+  updateIntegrationWizardStepButtons();
+  if (animate) {
+    if (QWidget *current = integrationWizardSteps_->currentWidget())
+      animateIntegrationPage(current);
+  }
+  if (target == 2 && integrationSuccessTick_) integrationSuccessTick_->play();
+}
+
+void SettingsDialog::animateIntegrationPage(QWidget *page)
+{
+  if (!page) return;
+  if (auto *existing = qobject_cast<QGraphicsOpacityEffect *>(page->graphicsEffect())) {
+    existing->setOpacity(1.0);
+  } else {
+    auto *effect = new QGraphicsOpacityEffect(page);
+    effect->setOpacity(0.0);
+    page->setGraphicsEffect(effect);
+  }
+  auto *effect = qobject_cast<QGraphicsOpacityEffect *>(page->graphicsEffect());
+  if (!effect) return;
+  page->setProperty("animating", true);
+  auto *animation = new QPropertyAnimation(effect, "opacity", page);
+  animation->setDuration(230);
+  animation->setStartValue(0.0);
+  animation->setEndValue(1.0);
+  animation->setEasingCurve(QEasingCurve::OutCubic);
+  connect(animation, &QPropertyAnimation::finished, page, [page] {
+    page->setProperty("animating", false);
+    page->setGraphicsEffect(nullptr);
+  });
+  animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void SettingsDialog::startIntegrationVerification()
+{
+  QString error;
+  if (!validateIntegrationWizardFields(&error)) {
+    if (integrationWizardVerifyError_) {
+      integrationWizardVerifyError_->setText(error);
+      integrationWizardVerifyError_->show();
+    }
+    return;
+  }
+  if (!service_ || !service_->isConnected()) {
+    if (integrationWizardVerifyError_) {
+      integrationWizardVerifyError_->setText(QStringLiteral(
+          "The background service is offline — start it from the Service pill in the title bar."));
+      integrationWizardVerifyError_->show();
+    }
+    if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+    if (integrationWizardVerifyStatus_) integrationWizardVerifyStatus_->setText(QStringLiteral("Service offline"));
+    updateIntegrationWizardStepButtons();
+    return;
+  }
+  cancelIntegrationVerification();
+  if (integrationWizardVerifyError_) {
+    integrationWizardVerifyError_->clear();
+    integrationWizardVerifyError_->hide();
+  }
+  if (integrationWizardPairingBox_) integrationWizardPairingBox_->hide();
+  if (integrationWizardSpinner_) {
+    integrationWizardSpinner_->show();
+    integrationWizardSpinner_->start();
+  }
+  if (integrationWizardVerifyStatus_) integrationWizardVerifyStatus_->setText(QStringLiteral("Checking credentials…"));
+  if (integrationWizardNextButton_) {
+    integrationWizardNextButton_->setText(QStringLiteral("Verifying…"));
+    integrationWizardNextButton_->setEnabled(false);
+  }
+  QJsonObject payload{{QStringLiteral("platform"), integrationWizardPlatform_}};
+  if (!integrationWizardEditId_.isEmpty()) payload[QStringLiteral("id")] = integrationWizardEditId_;
+  const QString name = integrationWizardNameEdit_ ? integrationWizardNameEdit_->text().trimmed() : QString();
+  if (!name.isEmpty()) payload[QStringLiteral("name")] = name;
+  const QString token = integrationWizardTokenEdit_ ? integrationWizardTokenEdit_->text().trimmed() : QString();
+  if (!token.isEmpty()) payload[QStringLiteral("token")] = token;
+  if (integrationWizardPlatform_ != QStringLiteral("telegram")) {
+    payload[QStringLiteral("channels")] = integrationWizardChannelsEdit_
+        ? integrationWizardChannelsEdit_->text().trimmed() : QString();
+  }
+  if (integrationWizardPlatform_ == QStringLiteral("arattai")) {
+    const QString clientId = integrationWizardClientIdEdit_ ? integrationWizardClientIdEdit_->text().trimmed() : QString();
+    const QString clientSecret = integrationWizardClientSecretEdit_ ? integrationWizardClientSecretEdit_->text().trimmed() : QString();
+    if (!clientId.isEmpty()) payload[QStringLiteral("client_id")] = clientId;
+    if (!clientSecret.isEmpty()) payload[QStringLiteral("client_secret")] = clientSecret;
+  }
+  const QString starter = integrationWizardStarterEdit_ ? integrationWizardStarterEdit_->text().trimmed() : QString();
+  payload[QStringLiteral("starter_message")] = starter.isEmpty() ? integrationDefaultStarter() : starter;
+  service_->request(QStringLiteral("integration_bot_verify_start"), payload,
+                    [this](bool ok, const QJsonObject &reply) {
+                      const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                      if (!ok || !reply.value(QStringLiteral("ok")).toBool() || !result.value(QStringLiteral("ok")).toBool(true)) {
+                        const QString message = reply.value(QStringLiteral("error")).toString(
+                            result.value(QStringLiteral("error")).toString(QStringLiteral("Could not start verification.")));
+                        if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+                        if (integrationWizardVerifyStatus_) integrationWizardVerifyStatus_->setText(QStringLiteral("Verification failed"));
+                        if (integrationWizardVerifyError_) {
+                          integrationWizardVerifyError_->setText(message);
+                          integrationWizardVerifyError_->show();
+                        }
+                        updateIntegrationWizardStepButtons();
+                        return;
+                      }
+                      integrationVerifyId_ = result.value(QStringLiteral("verification_id")).toString();
+                      const QJsonObject job = result.value(QStringLiteral("job")).toObject();
+                      if (integrationWizardVerifyStatus_)
+                        integrationWizardVerifyStatus_->setText(job.value(QStringLiteral("step")).toString(QStringLiteral("Verifying…")));
+                      if (integrationWizardSpinner_) integrationWizardSpinner_->show();
+                      if (integrationVerifyPollTimer_ && !integrationVerifyId_.isEmpty())
+                        integrationVerifyPollTimer_->start();
+                      updateIntegrationWizardStepButtons();
+                    });
+}
+
+void SettingsDialog::pollIntegrationVerification()
+{
+  if (integrationVerifyId_.isEmpty() || !service_ || !service_->isConnected()) {
+    if (integrationVerifyPollTimer_) integrationVerifyPollTimer_->stop();
+    return;
+  }
+  service_->request(QStringLiteral("integration_bot_verify_status"),
+                    QJsonObject{{QStringLiteral("verification_id"), integrationVerifyId_}},
+                    [this](bool ok, const QJsonObject &reply) {
+                      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                        const QString message = reply.value(QStringLiteral("error")).toString(
+                            QStringLiteral("Verification failed"));
+                        if (integrationVerifyPollTimer_) integrationVerifyPollTimer_->stop();
+                        if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+                        if (integrationWizardVerifyError_) {
+                          integrationWizardVerifyError_->setText(message);
+                          integrationWizardVerifyError_->show();
+                        }
+                        updateIntegrationWizardStepButtons();
+                        return;
+                      }
+                      const QJsonObject job = reply.value(QStringLiteral("result")).toObject()
+                                                  .value(QStringLiteral("job")).toObject();
+                      const QString state = job.value(QStringLiteral("state")).toString();
+                      if (integrationWizardVerifyStatus_)
+                        integrationWizardVerifyStatus_->setText(job.value(QStringLiteral("step")).toString());
+                      if (state == QStringLiteral("success")) {
+                        finishIntegrationVerification(true, job);
+                        return;
+                      }
+                      if (state == QStringLiteral("failed")) {
+                        finishIntegrationVerification(false, job);
+                        return;
+                      }
+                      const QString code = job.value(QStringLiteral("pairing_code")).toString();
+                      if (!code.isEmpty()) {
+                        if (integrationWizardPairingBox_) integrationWizardPairingBox_->show();
+                        if (integrationWizardPairingCode_) integrationWizardPairingCode_->setText(code);
+                        const QString username = job.value(QStringLiteral("username")).toString();
+                        if (integrationWizardPairingHint_) {
+                          integrationWizardPairingHint_->setText(
+                              username.isEmpty()
+                                  ? QStringLiteral("Open Telegram and send /pair %1 to your bot. This screen will continue automatically once paired.").arg(code)
+                                  : QStringLiteral("Open Telegram, message @%1 with /pair %2, and this screen will continue automatically.").arg(username, code));
+                        }
+                      } else if (integrationWizardPairingBox_) {
+                        integrationWizardPairingBox_->hide();
+                      }
+                      if (integrationWizardSpinner_) {
+                        integrationWizardSpinner_->show();
+                        integrationWizardSpinner_->start();
+                      }
+                      if (integrationWizardNextButton_) {
+                        integrationWizardNextButton_->setText(state == QStringLiteral("pairing")
+                                                                   ? QStringLiteral("Waiting for pairing…")
+                                                                   : QStringLiteral("Verifying…"));
+                        integrationWizardNextButton_->setEnabled(false);
+                      }
+                    });
+}
+
+void SettingsDialog::finishIntegrationVerification(bool ok, const QJsonObject &job)
+{
+  if (integrationVerifyPollTimer_) integrationVerifyPollTimer_->stop();
+  integrationVerifyId_.clear();
+  if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+  if (integrationWizardPairingBox_) integrationWizardPairingBox_->hide();
+  if (ok) {
+    if (integrationWizardVerifyError_) integrationWizardVerifyError_->hide();
+    const QJsonObject bot = job.value(QStringLiteral("bot")).toObject();
+    QString name = bot.value(QStringLiteral("name")).toString();
+    if (name.isEmpty() && integrationWizardNameEdit_) name = integrationWizardNameEdit_->text().trimmed();
+    if (name.isEmpty()) name = integrationPlatformTitle(integrationWizardPlatform_) + QStringLiteral(" bot");
+    const QString platformTitle = integrationPlatformTitle(integrationWizardPlatform_);
+    if (integrationSuccessTitle_) integrationSuccessTitle_->setText(QStringLiteral("Successfully connected"));
+    if (integrationSuccessSubtitle_)
+      integrationSuccessSubtitle_->setText(QStringLiteral("%1 is connected to %2 and ready to receive messages.").arg(name, platformTitle));
+    QString starter = job.value(QStringLiteral("starter_message")).toString();
+    if (starter.isEmpty() && integrationWizardStarterEdit_) starter = integrationWizardStarterEdit_->text().trimmed();
+    if (starter.isEmpty()) starter = integrationDefaultStarter();
+    if (integrationSuccessStarter_) integrationSuccessStarter_->setText(QStringLiteral("“%1”").arg(starter));
+    if (!bot.isEmpty()) {
+      QJsonArray updated = integrationBots_;
+      bool replaced = false;
+      for (int i = 0; i < updated.size(); ++i) {
+        if (updated.at(i).toObject().value(QStringLiteral("id")).toString()
+            == bot.value(QStringLiteral("id")).toString()) {
+          updated[i] = bot;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) updated.append(bot);
+      integrationBots_ = updated;
+      rebuildIntegrationsLauncher();
+    }
+    setIntegrationWizardStep(2, true);
+    if (integrationSuccessTick_) integrationSuccessTick_->play();
+    if (service_ && service_->isConnected()) refreshIntegrationsStatus();
+    emit toastRequested(QStringLiteral("%1 connected").arg(platformTitle), false);
+  } else {
+    const QString message = job.value(QStringLiteral("error")).toString(
+        QStringLiteral("Connection failed. Check the details and try again."));
+    if (integrationWizardVerifyError_) {
+      integrationWizardVerifyError_->setText(message);
+      integrationWizardVerifyError_->show();
+    }
+    if (integrationWizardVerifyStatus_) integrationWizardVerifyStatus_->setText(QStringLiteral("Connection failed"));
+    updateIntegrationWizardStepButtons();
+    emit toastRequested(message, true);
+  }
+}
+
+void SettingsDialog::cancelIntegrationVerification()
+{
+  if (integrationVerifyPollTimer_) integrationVerifyPollTimer_->stop();
+  const QString id = integrationVerifyId_;
+  integrationVerifyId_.clear();
+  if (!id.isEmpty() && service_ && service_->isConnected()) {
+    service_->request(QStringLiteral("integration_bot_verify_cancel"),
+                      QJsonObject{{QStringLiteral("verification_id"), id}});
+  }
+  if (integrationWizardSpinner_) integrationWizardSpinner_->hide();
+  if (integrationWizardPairingBox_) integrationWizardPairingBox_->hide();
+  if (integrationWizardNextButton_) {
+    integrationWizardNextButton_->setEnabled(true);
+    if (integrationWizardSteps_ && integrationWizardSteps_->currentIndex() == 1)
+      integrationWizardNextButton_->setText(QStringLiteral("Verify && connect"));
+  }
+}
+
+void SettingsDialog::refreshIntegrationAssistantModels()
+{
+  if (!integrationAssistantModelCombo_) return;
+  const QString previousProvider = integrationAssistantModelCombo_->currentData(Qt::UserRole).toString();
+  const QString previousModel = integrationAssistantModelCombo_->currentData(Qt::UserRole + 1).toString();
+  integrationAssistantModelCombo_->clear();
+  QSet<QString> seen;
+  const auto addModel = [&](const QString &provider, const QString &model, const QString &label) {
+    const QString cleaned = model.trimmed();
+    if (cleaned.isEmpty() || provider.isEmpty()) return;
+    const QString key = provider + QLatin1Char('|') + cleaned;
+    if (seen.contains(key)) return;
+    seen.insert(key);
+    integrationAssistantModelCombo_->addItem(QStringLiteral("%1 · %2").arg(cleaned, label), provider);
+    integrationAssistantModelCombo_->setItemData(integrationAssistantModelCombo_->count() - 1, cleaned,
+                                                 Qt::UserRole + 1);
+  };
+  QString preferredProvider;
+  QString preferredModel;
+  if (modelCatalog_) {
+    const ModelPickerData data = modelCatalog_->snapshot();
+    for (const QString &model : data.endpointModels) addModel(QStringLiteral("endpoint"), model, QStringLiteral("endpoint"));
+    for (const QString &model : data.websiteModels) addModel(QStringLiteral("endpoint"), model, QStringLiteral("LazyCode"));
+    for (const QString &model : data.recentModels) addModel(QStringLiteral("endpoint"), model, QStringLiteral("recent"));
+    addModel(QStringLiteral("endpoint"), data.endpointModel, QStringLiteral("endpoint"));
+    for (const QString &model : data.claudeModels) addModel(QStringLiteral("claude"), model, QStringLiteral("Claude"));
+    addModel(QStringLiteral("claude"), data.claudeModel, QStringLiteral("Claude"));
+    for (const QString &model : data.detectedModels.value(QStringLiteral("opencode")))
+      addModel(QStringLiteral("opencode"), model, QStringLiteral("OpenCode"));
+    addModel(QStringLiteral("opencode"), data.opencodeModel, QStringLiteral("OpenCode"));
+    for (const QString &model : data.detectedModels.value(QStringLiteral("antigravity")))
+      addModel(QStringLiteral("antigravity"), model, QStringLiteral("Antigravity"));
+    addModel(QStringLiteral("antigravity"), data.antigravityModel, QStringLiteral("Antigravity"));
+    if (data.engineId == QStringLiteral("claude")) {
+      preferredProvider = QStringLiteral("claude");
+      preferredModel = data.claudeModel;
+    } else if (data.engineId == QStringLiteral("opencode")) {
+      preferredProvider = QStringLiteral("opencode");
+      preferredModel = data.opencodeModel;
+    } else if (data.engineId == QStringLiteral("antigravity")) {
+      preferredProvider = QStringLiteral("antigravity");
+      preferredModel = data.antigravityModel;
+    } else {
+      preferredProvider = QStringLiteral("endpoint");
+      preferredModel = data.endpointModel;
+    }
+  }
+  if (integrationAssistantModelCombo_->count() == 0) {
+    addModel(QStringLiteral("endpoint"), draft_.model.isEmpty() ? QStringLiteral("gpt-4o-mini") : draft_.model,
+             QStringLiteral("endpoint"));
+    addModel(QStringLiteral("claude"), draft_.claudeModel, QStringLiteral("Claude"));
+    addModel(QStringLiteral("opencode"), draft_.opencodeModel, QStringLiteral("OpenCode"));
+    addModel(QStringLiteral("antigravity"), draft_.antigravityModel, QStringLiteral("Antigravity"));
+  }
+  if (preferredProvider.isEmpty()) {
+    if (draft_.agentEngine == QStringLiteral("claude") && !draft_.claudeModel.isEmpty()) {
+      preferredProvider = QStringLiteral("claude");
+      preferredModel = draft_.claudeModel;
+    } else if (draft_.agentEngine == QStringLiteral("opencode") && !draft_.opencodeModel.isEmpty()) {
+      preferredProvider = QStringLiteral("opencode");
+      preferredModel = draft_.opencodeModel;
+    } else if (draft_.agentEngine == QStringLiteral("antigravity") && !draft_.antigravityModel.isEmpty()) {
+      preferredProvider = QStringLiteral("antigravity");
+      preferredModel = draft_.antigravityModel;
+    } else {
+      preferredProvider = QStringLiteral("endpoint");
+      preferredModel = draft_.model;
+    }
+  }
+  int selected = -1;
+  if (!previousProvider.isEmpty()) {
+    for (int i = 0; i < integrationAssistantModelCombo_->count(); ++i) {
+      if (integrationAssistantModelCombo_->itemData(i, Qt::UserRole).toString() == previousProvider
+          && integrationAssistantModelCombo_->itemData(i, Qt::UserRole + 1).toString() == previousModel) {
+        selected = i;
+        break;
+      }
+    }
+  }
+  if (selected < 0) {
+    for (int i = 0; i < integrationAssistantModelCombo_->count(); ++i) {
+      if (integrationAssistantModelCombo_->itemData(i, Qt::UserRole).toString() == preferredProvider
+          && integrationAssistantModelCombo_->itemData(i, Qt::UserRole + 1).toString() == preferredModel) {
+        selected = i;
+        break;
+      }
+    }
+  }
+  if (selected < 0 && integrationAssistantModelCombo_->count() > 0) selected = 0;
+  if (selected >= 0) integrationAssistantModelCombo_->setCurrentIndex(selected);
+}
+
+void SettingsDialog::openIntegrationAssistant(const QString &platform)
+{
+  integrationAssistantContextPlatform_ = platform.trimmed().toLower();
+  refreshIntegrationAssistantModels();
+  if (integrationAssistantInput_) {
+    integrationAssistantInput_->clear();
+    integrationAssistantInput_->setFocus();
+  }
+  if (integrationAssistantTranscript_ && integrationAssistantTranscript_->toPlainText().trimmed().isEmpty()) {
+    appendIntegrationAssistant(QStringLiteral(
+        "Assistant: Ask me to check your connections, debug an error, or set up a new bot. "
+        "I can list, verify, test, pause and remove bots for you."));
+  }
+  if (integrationsStack_) {
+    integrationsStack_->setCurrentWidget(integrationsAssistantPage_);
+    animateIntegrationPage(integrationsAssistantPage_);
+  }
+}
+
+void SettingsDialog::appendIntegrationAssistant(const QString &text)
+{
+  if (!integrationAssistantTranscript_) return;
+  QTextCursor cursor(integrationAssistantTranscript_->document());
+  cursor.movePosition(QTextCursor::End);
+  if (!integrationAssistantTranscript_->document()->isEmpty()) cursor.insertBlock();
+  cursor.insertText(text);
+  integrationAssistantTranscript_->verticalScrollBar()->setValue(
+      integrationAssistantTranscript_->verticalScrollBar()->maximum());
+}
+
+void SettingsDialog::configureIntegrationAssistantModel()
+{
+  if (!integrationAssistantClient_ || !integrationAssistantModelCombo_) return;
+  const QString provider = integrationAssistantModelCombo_->currentData(Qt::UserRole).toString();
+  const QString model = integrationAssistantModelCombo_->currentData(Qt::UserRole + 1).toString();
+  if (provider == QStringLiteral("claude")) {
+    integrationAssistantClient_->configure(QStringLiteral("https://api.anthropic.com/v1"),
+                                           draft_.claudeApiKey, model, draft_.temperature, draft_.maxTokens);
+    integrationAssistantClient_->setProviderHint(QStringLiteral("anthropic"));
+    return;
+  }
+  QString key = apiKey();
+  if (draft_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
+      || draft_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
+    key = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  }
+  integrationAssistantClient_->configure(draft_.baseUrl, key, model, draft_.temperature, draft_.maxTokens);
+  integrationAssistantClient_->setProviderHint(
+      draft_.baseUrl.contains(QStringLiteral("anthropic")) ? QStringLiteral("anthropic")
+                                                           : QStringLiteral("openai"));
+  integrationAssistantClient_->setReasoningEffort(draft_.reasoningEffort);
+}
+
+void SettingsDialog::sendIntegrationAssistantMessage()
+{
+  if (integrationAssistantBusy_ || !integrationAssistantInput_ || !integrationAssistantClient_
+      || !integrationAssistantModelCombo_) {
+    return;
+  }
+  const QString prompt = integrationAssistantInput_->text().trimmed();
+  if (prompt.isEmpty()) return;
+  const QString provider = integrationAssistantModelCombo_->currentData(Qt::UserRole).toString();
+  const QString model = integrationAssistantModelCombo_->currentData(Qt::UserRole + 1).toString();
+  integrationAssistantInput_->clear();
+  appendIntegrationAssistant(QStringLiteral("You: ") + prompt);
+  const bool cliEngine = provider == QStringLiteral("opencode")
+      || provider == QStringLiteral("antigravity")
+      || (provider == QStringLiteral("claude") && draft_.claudeApiKey.isEmpty()
+          && !draft_.baseUrl.contains(QStringLiteral("anthropic")));
+  if (cliEngine) {
+    appendIntegrationAssistant(QStringLiteral("Assistant: Opening this in the main chat with %1 so the full engine and tools are available.").arg(model));
+    emit openIntegrationChatRequested(
+        integrationAssistantContextPrompt(prompt, integrationBots_, integrationAssistantContextPlatform_,
+                                          service_ && service_->isConnected()),
+        provider, model);
+    return;
+  }
+  if (integrationAssistantMessages_.isEmpty()
+      || integrationAssistantMessages_.first().role != QStringLiteral("system")) {
+    ChatTurnMessage system;
+    system.role = QStringLiteral("system");
+    integrationAssistantMessages_.prepend(system);
+  }
+  QString systemPrompt = QStringLiteral(
+      "You are the LazyCode Integrations setup assistant inside Settings → Integrations. "
+      "You help users connect and debug messaging bots for Telegram, Slack, Discord and Arattai. "
+      "Use the provided tools to list bots, verify and connect a bot (this checks credentials, sends the starter message, saves and starts the bot), check verification status, send a test message, enable or pause a bot, remove a bot, or open the guided setup wizard. "
+      "Collect missing details before connecting: platform; bot name; token; channel IDs for Slack/Discord/Arattai; for Arattai either an access token or client_id plus client_secret; starter message is optional. "
+      "For Telegram, verify_and_connect_bot returns a pairing code when no chat is paired yet: ask the user to send /pair CODE to the bot in Telegram, then call check_verification with the verification id. "
+      "Arattai is broadcast-only. Slack, Discord and Telegram support commands. Never invent credentials or claim success without a successful tool result. Be concise and actionable.\n"
+      "Background service connected: %1\nFocused app: %2\nCurrent bots JSON:\n%3")
+      .arg(service_ && service_->isConnected() ? QStringLiteral("yes") : QStringLiteral("no"),
+           integrationAssistantContextPlatform_.isEmpty() ? QStringLiteral("none") : integrationAssistantContextPlatform_,
+           QString::fromUtf8(QJsonDocument(integrationBots_).toJson(QJsonDocument::Compact)));
+  integrationAssistantMessages_[0].content = systemPrompt;
+  ChatTurnMessage user;
+  user.role = QStringLiteral("user");
+  user.content = prompt;
+  integrationAssistantMessages_.append(user);
+  configureIntegrationAssistantModel();
+  integrationAssistantStreamText_.clear();
+  integrationAssistantStreamOpened_ = false;
+  integrationAssistantPendingCalls_.clear();
+  integrationAssistantToolQueue_.clear();
+  integrationAssistantToolRunning_ = false;
+  integrationAssistantBusy_ = true;
+  integrationAssistantInput_->setEnabled(false);
+  integrationAssistantSend_->setEnabled(false);
+  integrationAssistantModelCombo_->setEnabled(false);
+  if (integrationAssistantStatus_)
+    integrationAssistantStatus_->setText(QStringLiteral("Thinking with %1…").arg(model));
+  integrationAssistantRequestId_ = QStringLiteral("integration-assistant-")
+      + QString::number(QDateTime::currentMSecsSinceEpoch());
+  integrationAssistantClient_->start(integrationAssistantRequestId_, integrationAssistantMessages_,
+                                     integrationAssistantTools_);
+}
+
+void SettingsDialog::executeNextIntegrationAssistantTool()
+{
+  if (!integrationAssistantClient_) return;
+  if (integrationAssistantToolQueue_.isEmpty()) {
+    integrationAssistantStreamText_.clear();
+    integrationAssistantStreamOpened_ = false;
+    integrationAssistantPendingCalls_.clear();
+    integrationAssistantRequestId_ = QStringLiteral("integration-assistant-")
+        + QString::number(QDateTime::currentMSecsSinceEpoch());
+    const QString model = integrationAssistantModelCombo_
+        ? integrationAssistantModelCombo_->currentData(Qt::UserRole + 1).toString() : QString();
+    if (integrationAssistantStatus_)
+      integrationAssistantStatus_->setText(QStringLiteral("Thinking with %1…").arg(model));
+    integrationAssistantClient_->start(integrationAssistantRequestId_, integrationAssistantMessages_,
+                                       integrationAssistantTools_);
+    return;
+  }
+  const ChatToolCall call = integrationAssistantToolQueue_.dequeue();
+  appendIntegrationAssistant(QStringLiteral("Assistant is running %1…").arg(call.name));
+  executeIntegrationAssistantTool(call);
+}
+
+void SettingsDialog::executeIntegrationAssistantTool(const ChatToolCall &call)
+{
+  const auto finish = [this, call](const QJsonObject &result) {
+    ChatTurnMessage toolMessage;
+    toolMessage.role = QStringLiteral("tool");
+    toolMessage.toolCallId = call.id;
+    toolMessage.content = QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+    integrationAssistantMessages_.append(toolMessage);
+    executeNextIntegrationAssistantTool();
+  };
+  const auto offline = [this, finish]() {
+    if (!service_ || !service_->isConnected()) {
+      finish(QJsonObject{{QStringLiteral("ok"), false},
+                         {QStringLiteral("error"), QStringLiteral("Background service is offline")}});
+      return true;
+    }
+    return false;
+  };
+  if (call.name == QStringLiteral("list_integrations")) {
+    if (offline()) return;
+    service_->request(QStringLiteral("integration_bots_list"), {},
+                      [finish](bool ok, const QJsonObject &reply) {
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                          finish(QJsonObject{{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"),
+                                              reply.value(QStringLiteral("error")).toString(
+                                                  QStringLiteral("Could not list integrations"))}});
+                          return;
+                        }
+                        const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                        finish(QJsonObject{{QStringLiteral("ok"), true},
+                                           {QStringLiteral("bots"), result.value(QStringLiteral("bots"))}});
+                      });
+    return;
+  }
+  if (call.name == QStringLiteral("verify_and_connect_bot")) {
+    if (offline()) return;
+    const QJsonObject args = call.arguments;
+    QJsonObject payload;
+    payload[QStringLiteral("platform")] = args.value(QStringLiteral("platform")).toString().trimmed().toLower();
+    for (const QString &key : {QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("token"),
+                               QStringLiteral("channels"), QStringLiteral("client_id"),
+                               QStringLiteral("client_secret"), QStringLiteral("starter_message")}) {
+      const QJsonValue value = args.value(key);
+      if (!value.isUndefined() && !value.isNull()) payload[key] = value;
+    }
+    service_->request(QStringLiteral("integration_bot_verify_start"), payload,
+                      [this, finish](bool ok, const QJsonObject &reply) {
+                        const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool() || !result.value(QStringLiteral("ok")).toBool(true)) {
+                          finish(QJsonObject{{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"),
+                                              reply.value(QStringLiteral("error")).toString(
+                                                  result.value(QStringLiteral("error")).toString(
+                                                      QStringLiteral("Could not start verification")))}});
+                          return;
+                        }
+                        const QString verificationId = result.value(QStringLiteral("verification_id")).toString();
+                        if (verificationId.isEmpty()) {
+                          finish(QJsonObject{{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"), QStringLiteral("No verification id returned")}});
+                          return;
+                        }
+                        pollIntegrationVerificationForAssistant(
+                            verificationId, 0, [this, finish](const QJsonObject &job) {
+                              const QString state = job.value(QStringLiteral("state")).toString();
+                              QJsonObject out{{QStringLiteral("ok"), state == QStringLiteral("success")},
+                                              {QStringLiteral("verification"), job}};
+                              if (state == QStringLiteral("failed")) {
+                                out[QStringLiteral("error")] = job.value(QStringLiteral("error")).toString();
+                              } else if (state == QStringLiteral("pairing")) {
+                                out[QStringLiteral("pairing_required")] = true;
+                                out[QStringLiteral("message")] = QStringLiteral(
+                                    "Pairing required: send /pair CODE to the Telegram bot, then call check_verification.");
+                                out[QStringLiteral("error")] = QStringLiteral("Telegram pairing is required.");
+                              }
+                              if (state == QStringLiteral("success")) refreshIntegrationsStatus();
+                              finish(out);
+                            });
+                      });
+    return;
+  }
+  if (call.name == QStringLiteral("check_verification")) {
+    if (offline()) return;
+    const QString verificationId = call.arguments.value(QStringLiteral("verification_id")).toString().trimmed();
+    if (verificationId.isEmpty()) {
+      finish(QJsonObject{{QStringLiteral("ok"), false},
+                         {QStringLiteral("error"), QStringLiteral("verification_id is required")}});
+      return;
+    }
+    pollIntegrationVerificationForAssistant(verificationId, 0, [this, finish](const QJsonObject &job) {
+      const QString state = job.value(QStringLiteral("state")).toString();
+      QJsonObject out{{QStringLiteral("ok"), state == QStringLiteral("success")},
+                      {QStringLiteral("verification"), job}};
+      if (state == QStringLiteral("failed"))
+        out[QStringLiteral("error")] = job.value(QStringLiteral("error")).toString();
+      if (state == QStringLiteral("success")) refreshIntegrationsStatus();
+      finish(out);
+    });
+    return;
+  }
+  if (call.name == QStringLiteral("test_bot")) {
+    if (offline()) return;
+    const QString id = call.arguments.value(QStringLiteral("id")).toString().trimmed();
+    service_->request(QStringLiteral("integration_bot_test"), QJsonObject{{QStringLiteral("id"), id}},
+                      [finish](bool ok, const QJsonObject &reply) {
+                        const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool() || !result.value(QStringLiteral("ok")).toBool(true)) {
+                          finish(QJsonObject{{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"),
+                                              reply.value(QStringLiteral("error")).toString(
+                                                  result.value(QStringLiteral("error")).toString(
+                                                      QStringLiteral("Test failed")))}});
+                          return;
+                        }
+                        finish(QJsonObject{{QStringLiteral("ok"), true},
+                                           {QStringLiteral("message"), QStringLiteral("Test message queued.")},
+                                           {QStringLiteral("bot"), result.value(QStringLiteral("bot"))}});
+                      });
+    return;
+  }
+  if (call.name == QStringLiteral("toggle_bot")) {
+    if (offline()) return;
+    const QJsonObject args = call.arguments;
+    service_->request(QStringLiteral("integration_bot_toggle"),
+                      QJsonObject{{QStringLiteral("id"), args.value(QStringLiteral("id")).toString().trimmed()},
+                                  {QStringLiteral("enabled"), args.value(QStringLiteral("enabled")).toBool(true)}},
+                      [this, finish](bool ok, const QJsonObject &reply) {
+                        const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                          finish(QJsonObject{{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"),
+                                              reply.value(QStringLiteral("error")).toString(
+                                                  QStringLiteral("Could not update bot"))}});
+                          return;
+                        }
+                        refreshIntegrationsStatus();
+                        finish(QJsonObject{{QStringLiteral("ok"), true},
+                                           {QStringLiteral("bot"), result.value(QStringLiteral("bot"))}});
+                      });
+    return;
+  }
+  if (call.name == QStringLiteral("delete_bot")) {
+    if (offline()) return;
+    const QString id = call.arguments.value(QStringLiteral("id")).toString().trimmed();
+    service_->request(QStringLiteral("integration_bot_delete"), QJsonObject{{QStringLiteral("id"), id}},
+                      [this, finish](bool ok, const QJsonObject &reply) {
+                        const QJsonObject result = reply.value(QStringLiteral("result")).toObject();
+                        if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                          finish(QJsonObject{{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"),
+                                              reply.value(QStringLiteral("error")).toString(
+                                                  QStringLiteral("Could not delete bot"))}});
+                          return;
+                        }
+                        refreshIntegrationsStatus();
+                        finish(QJsonObject{{QStringLiteral("ok"), true},
+                                           {QStringLiteral("message"), QStringLiteral("Bot deleted.")},
+                                           {QStringLiteral("bots"), result.value(QStringLiteral("bots"))}});
+                      });
+    return;
+  }
+  if (call.name == QStringLiteral("open_setup_wizard")) {
+    const QString platform = call.arguments.value(QStringLiteral("platform")).toString().trimmed().toLower();
+    if (platform.isEmpty()) {
+      finish(QJsonObject{{QStringLiteral("ok"), false},
+                         {QStringLiteral("error"), QStringLiteral("platform is required")}});
+      return;
+    }
+    openIntegrationWizard(platform);
+    finish(QJsonObject{{QStringLiteral("ok"), true},
+                       {QStringLiteral("message"), QStringLiteral("Opened the setup wizard for %1.").arg(platform)}});
+    return;
+  }
+  finish(QJsonObject{{QStringLiteral("ok"), false},
+                     {QStringLiteral("error"), QStringLiteral("Unknown tool: %1").arg(call.name)}});
+}
+
+void SettingsDialog::pollIntegrationVerificationForAssistant(
+    const QString &verificationId, int attempt, std::function<void(const QJsonObject &)> done)
+{
+  if (!service_ || !service_->isConnected()) {
+    if (done) done(QJsonObject{{QStringLiteral("id"), verificationId},
+                               {QStringLiteral("state"), QStringLiteral("failed")},
+                               {QStringLiteral("error"), QStringLiteral("Background service is offline")}});
+    return;
+  }
+  if (attempt > 60) {
+    if (done) done(QJsonObject{{QStringLiteral("id"), verificationId},
+                               {QStringLiteral("state"), QStringLiteral("failed")},
+                               {QStringLiteral("error"), QStringLiteral("Verification timed out")}});
+    return;
+  }
+  service_->request(QStringLiteral("integration_bot_verify_status"),
+                    QJsonObject{{QStringLiteral("verification_id"), verificationId}},
+                    [this, verificationId, attempt, done](bool ok, const QJsonObject &reply) {
+                      if (!ok || !reply.value(QStringLiteral("ok")).toBool()) {
+                        if (done) done(QJsonObject{{QStringLiteral("id"), verificationId},
+                                                   {QStringLiteral("state"), QStringLiteral("failed")},
+                                                   {QStringLiteral("error"),
+                                                    reply.value(QStringLiteral("error")).toString(
+                                                        QStringLiteral("Verification failed"))}});
+                        return;
+                      }
+                      const QJsonObject job = reply.value(QStringLiteral("result")).toObject()
+                                                  .value(QStringLiteral("job")).toObject();
+                      const QString state = job.value(QStringLiteral("state")).toString();
+                      if (state == QStringLiteral("running")) {
+                        QTimer::singleShot(300, this, [this, verificationId, attempt, done] {
+                          pollIntegrationVerificationForAssistant(verificationId, attempt + 1, done);
+                        });
+                        return;
+                      }
+                      if (state == QStringLiteral("success")) refreshIntegrationsStatus();
+                      if (done) done(job);
+                    });
 }
 
 QWidget *SettingsDialog::buildSecretsPage()
@@ -7320,7 +9644,8 @@ void SettingsDialog::setTab(const QString &tab)
       {QStringLiteral("permissions"), 5}, {QStringLiteral("remote"), 6},
       {QStringLiteral("secrets"), 7},     {QStringLiteral("account"), 8},
       {QStringLiteral("about"), 9},       {QStringLiteral("skills"), 10},
-      {QStringLiteral("memory"), 11}};
+      {QStringLiteral("memory"), 11}, {QStringLiteral("integrations"), 12},
+      {QStringLiteral("bots"), 12}, {QStringLiteral("messaging"), 12}};
   if (nav_) {
     const int row = rows.value(tab, 0);
     nav_->setCurrentRow(row);
@@ -7330,7 +9655,10 @@ void SettingsDialog::setTab(const QString &tab)
     if (row == 3) { refreshRoles(); refreshNamedAgents(); } // Agents page
     if (row == 10) refreshSkillSuggestions(); // Skills page: pending suggestions
     if (row == 11) refreshMemoryPage();    // Memory page: reopen the SQLite store
+    if (row == 12) refreshIntegrationsStatus(); // Integrations page: bot connectors
   }
 }
 
 } // namespace lazycoder
+
+#include "settingsdialog.moc"

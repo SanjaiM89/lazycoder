@@ -11,3 +11,5 @@
 /.lazycoder/
 /langchain-runtime/
 __pycache__/
+
+/temp/

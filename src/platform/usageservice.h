@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonObject>
 #include <QPair>
 #include <QString>
 #include <QVector>
@@ -25,6 +26,7 @@ struct UsageRecord {
   qint64 reasoningTokens = 0;
   qint64 totalTokens = 0;
   double costUsd = 0;
+  bool costKnown = false;
 };
 
 struct UsageProviderRow {
@@ -34,6 +36,8 @@ struct UsageProviderRow {
   double costUsd = 0;
   double share = 0;
   double costShare = 0;
+  bool costKnown = false;
+  bool costUnknown = false;
 };
 
 struct UsageModelRow {
@@ -43,11 +47,13 @@ struct UsageModelRow {
   qint64 tokens = 0;
   double costUsd = 0;
   double share = 0;
+  bool costKnown = false;
 };
 
 struct UsageSeriesBucket {
   qint64 start = 0;
   QHash<QString, qint64> values; // provider -> tokens
+  QHash<QString, double> costs;  // provider -> USD
 };
 
 struct UsageTotals {
@@ -59,6 +65,8 @@ struct UsageTotals {
   qint64 reasoning = 0;
   double costUsd = 0;
   int sessions = 0;
+  bool costKnown = false;
+  bool costUnknown = false;
 };
 
 struct UsageSource {
@@ -67,6 +75,7 @@ struct UsageSource {
   bool available = false;
   int sessions = 0;
   QString note;
+  bool pending = false;
 };
 
 struct UsageSummary {
@@ -81,9 +90,16 @@ struct UsageSummary {
   QVector<UsageSource> sources;
 };
 
+struct UsageProviderResult {
+  QString kind;
+  UsageSource source;
+  QVector<UsageRecord> records;
+};
+
 class UsageService {
 public:
   explicit UsageService(ConversationStore *store);
+  void setPricing(const QJsonObject &pricing) { pricing_ = pricing; }
 
   // This app's own usage, extracted from the live store. In-memory only and
   // fast, so it is safe on the UI thread; everything else (transcript scans,
@@ -99,6 +115,15 @@ public:
   // a subprocess) - call from a worker thread only.
   UsageSummary computeSummary(int days, const OwnSnapshot &own) const;
 
+  // Streaming helpers: collect one external provider on a worker thread,
+  // then fold it into a partial summary so the dashboard can paint results
+  // as each provider finishes instead of waiting for the slowest scan.
+  UsageProviderResult collectProvider(const QString &kind, int days, qint64 from,
+                                      qint64 to) const;
+  UsageSummary summarizeUsage(int days, qint64 from, qint64 to,
+                              const QVector<UsageRecord> &records,
+                              const QVector<UsageSource> &sources) const;
+
   static int snapDays(int days) { return (days == 1 || days == 7 || days == 30 || days == 90) ? days : 1; }
 
 private:
@@ -108,16 +133,20 @@ private:
     QString status; // ok | partial | missing
     int sessions = 0;
     QString message;
+    bool pending = false;
   };
 
   SourceInfo collectClaude(qint64 sinceMs, QVector<UsageRecord> &records) const;
   SourceInfo collectOpenCode(int days, qint64 from, qint64 to, QVector<UsageRecord> &records) const;
   SourceInfo collectAntigravity(qint64 from, qint64 to, QVector<UsageRecord> &records) const;
+  SourceInfo collectCodex(qint64 from, qint64 to, QVector<UsageRecord> &records) const;
+  void applyCost(UsageRecord *record, bool reportedKnown, double reportedCost) const;
   UsageSummary aggregate(int days, qint64 from, qint64 to, const QVector<UsageRecord> &records,
                          const QVector<SourceInfo> &sources,
                          const QHash<QString, int> &providerSessions) const;
 
   ConversationStore *store_;
+  QJsonObject pricing_;
 };
 
 } // namespace lazycoder

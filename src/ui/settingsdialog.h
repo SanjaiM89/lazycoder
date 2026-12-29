@@ -3,6 +3,7 @@
 // theme palette; no native window frame is involved.
 #pragma once
 
+#include "agent/chatclient.h"
 #include "agent/skillrequirements.h"
 #include "core/permissions.h"
 #include "core/settings.h"
@@ -10,6 +11,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QPointer>
+#include <QQueue>
 #include <QSet>
 #include <QVariant>
 #include <QVector>
@@ -37,6 +39,8 @@ class QPushButton;
 class QSlider;
 class QSpinBox;
 class QStackedWidget;
+class QTextBrowser;
+class QTimer;
 class QCheckBox;
 class QVBoxLayout;
 
@@ -45,11 +49,16 @@ namespace lazycoder {
 namespace service { class ServiceClient; }
 
 class McpRegistryClient;
+class ModelCatalog;
+class IntegrationAppCard;
+class IntegrationWizardProgress;
+class AnimatedCheckWidget;
+class IntegrationSpinner;
 struct McpRegistryEntry;
 class Avatar;
 class BackgroundPreview;
 class McpDiscoverModel;
-class SegmentedControl;
+class McpModeSegmentedControl;
 class SwitchButton;
 class ThemePicker;
 
@@ -58,7 +67,8 @@ class SettingsDialog : public QWidget {
 public:
   SettingsDialog(AppSettings *settings, const QString &apiKey, QWidget *parent = nullptr,
                  const QString &workspaceRoot = QString(),
-                 service::ServiceClient *service = nullptr);
+                 service::ServiceClient *service = nullptr,
+                 ModelCatalog *modelCatalog = nullptr);
   ~SettingsDialog() override;
 
   // Commits a staged background draft (when one is selected) and copies the
@@ -93,6 +103,8 @@ signals:
   void mcpAuthRequested(const QString &server);
   void mcpServerAddRequested(const QString &server, const QJsonObject &config);
   void mcpConnectionTestRequested(const QString &server, const QJsonObject &config);
+  void openIntegrationChatRequested(const QString &prompt, const QString &provider,
+                                    const QString &model);
 
 protected:
   void paintEvent(QPaintEvent *event) override;
@@ -116,6 +128,34 @@ private:
   QWidget *buildRemotePage();
   void refreshTelegramStatus();
   void rebuildTelegramChats(const QJsonObject &telegram);
+  QWidget *buildIntegrationsPage();
+  void refreshIntegrationsStatus();
+  void rebuildIntegrationBots(const QJsonArray &bots);
+  void rebuildIntegrationsLauncher();
+  void rebuildIntegrationBotsList();
+  void openIntegrationApp(const QString &platform);
+  void updateIntegrationAppHeader();
+  void openIntegrationWizard(const QString &platform, const QString &botId = QString());
+  void updateIntegrationWizardPlatformFields();
+  void updateIntegrationWizardStepButtons();
+  void setIntegrationWizardStep(int step, bool animate = true);
+  void animateIntegrationPage(QWidget *page);
+  bool validateIntegrationWizardFields(QString *error) const;
+  void startIntegrationVerification();
+  void pollIntegrationVerification();
+  void finishIntegrationVerification(bool ok, const QJsonObject &job);
+  void cancelIntegrationVerification();
+  QJsonObject integrationBotById(const QString &id) const;
+  void openIntegrationAssistant(const QString &platform = QString());
+  void refreshIntegrationAssistantModels();
+  void appendIntegrationAssistant(const QString &text);
+  void sendIntegrationAssistantMessage();
+  void configureIntegrationAssistantModel();
+  void startIntegrationAssistantRequest();
+  void executeNextIntegrationAssistantTool();
+  void executeIntegrationAssistantTool(const ChatToolCall &call);
+  void pollIntegrationVerificationForAssistant(const QString &verificationId, int attempt,
+                                               std::function<void(const QJsonObject &)> done);
   void refreshNamedAgents();
   void rebuildNamedAgents(const QJsonArray &agents);
   void refreshSkillSuggestions();
@@ -313,6 +353,86 @@ private:
   QLabel *telegramCodeLabel_ = nullptr;
   QWidget *telegramChatsHost_ = nullptr;
   QVBoxLayout *telegramChatsLayout_ = nullptr;
+  QLabel *integrationsServiceStatus_ = nullptr;
+  ModelCatalog *modelCatalog_ = nullptr;
+  QStackedWidget *integrationsStack_ = nullptr;
+  QWidget *integrationsLauncherPage_ = nullptr;
+  QWidget *integrationsAppPage_ = nullptr;
+  QWidget *integrationsWizardPage_ = nullptr;
+  QWidget *integrationsAssistantPage_ = nullptr;
+  QHash<QString, IntegrationAppCard *> integrationAppCards_;
+  QLabel *integrationsSummaryLabel_ = nullptr;
+  QLabel *integrationAppLogo_ = nullptr;
+  QLabel *integrationAppTitle_ = nullptr;
+  QLabel *integrationAppSubtitle_ = nullptr;
+  QPushButton *integrationAddBotButton_ = nullptr;
+  QPushButton *integrationBackToApps_ = nullptr;
+  QWidget *integrationBotsHost_ = nullptr;
+  QVBoxLayout *integrationBotsLayout_ = nullptr;
+  QLabel *integrationBotsEmpty_ = nullptr;
+  QPushButton *integrationAppAssistantButton_ = nullptr;
+  QJsonArray integrationBots_;
+  QString integrationAppPlatform_;
+  QString integrationWizardPlatform_;
+  QString integrationWizardEditId_;
+  QString integrationVerifyId_;
+  QTimer *integrationVerifyPollTimer_ = nullptr;
+  QStackedWidget *integrationWizardSteps_ = nullptr;
+  IntegrationWizardProgress *integrationWizardProgress_ = nullptr;
+  QLabel *integrationWizardHeader_ = nullptr;
+  QLabel *integrationWizardStepTitle_ = nullptr;
+  QLabel *integrationWizardStepSubtitle_ = nullptr;
+  QLineEdit *integrationWizardNameEdit_ = nullptr;
+  QLineEdit *integrationWizardTokenEdit_ = nullptr;
+  QLineEdit *integrationWizardChannelsEdit_ = nullptr;
+  QLineEdit *integrationWizardClientIdEdit_ = nullptr;
+  QLineEdit *integrationWizardClientSecretEdit_ = nullptr;
+  QLineEdit *integrationWizardStarterEdit_ = nullptr;
+  QWidget *integrationWizardTokenRow_ = nullptr;
+  QWidget *integrationWizardChannelsRow_ = nullptr;
+  QWidget *integrationWizardClientIdRow_ = nullptr;
+  QWidget *integrationWizardClientSecretRow_ = nullptr;
+  QLabel *integrationWizardTokenTitle_ = nullptr;
+  QLabel *integrationWizardTokenHint_ = nullptr;
+  QLabel *integrationWizardChannelsTitle_ = nullptr;
+  QLabel *integrationWizardChannelsHint_ = nullptr;
+  QLabel *integrationWizardError_ = nullptr;
+  QLabel *integrationWizardSummary_ = nullptr;
+  QLabel *integrationWizardVerifyStatus_ = nullptr;
+  QLabel *integrationWizardVerifyError_ = nullptr;
+  QWidget *integrationWizardPairingBox_ = nullptr;
+  QLabel *integrationWizardPairingCode_ = nullptr;
+  QLabel *integrationWizardPairingHint_ = nullptr;
+  IntegrationSpinner *integrationWizardSpinner_ = nullptr;
+  QPushButton *integrationWizardBackButton_ = nullptr;
+  QPushButton *integrationWizardNextButton_ = nullptr;
+  QWidget *integrationWizardNav_ = nullptr;
+  AnimatedCheckWidget *integrationSuccessTick_ = nullptr;
+  QLabel *integrationSuccessTitle_ = nullptr;
+  QLabel *integrationSuccessSubtitle_ = nullptr;
+  QLabel *integrationSuccessStarter_ = nullptr;
+  QPushButton *integrationSuccessDone_ = nullptr;
+  QPushButton *integrationSuccessAddAnother_ = nullptr;
+  QPushButton *integrationAssistantBack_ = nullptr;
+  QComboBox *integrationAssistantModelCombo_ = nullptr;
+  QTextBrowser *integrationAssistantTranscript_ = nullptr;
+  QLineEdit *integrationAssistantInput_ = nullptr;
+  QPushButton *integrationAssistantSend_ = nullptr;
+  QPushButton *integrationAssistantOpenChat_ = nullptr;
+  QPushButton *integrationAssistantQuickDebug_ = nullptr;
+  QPushButton *integrationAssistantQuickSetup_ = nullptr;
+  QLabel *integrationAssistantStatus_ = nullptr;
+  ChatClient *integrationAssistantClient_ = nullptr;
+  QVector<ChatTurnMessage> integrationAssistantMessages_;
+  QVector<ChatToolCall> integrationAssistantPendingCalls_;
+  QQueue<ChatToolCall> integrationAssistantToolQueue_;
+  QVector<ToolSchema> integrationAssistantTools_;
+  QString integrationAssistantStreamText_;
+  QString integrationAssistantRequestId_;
+  QString integrationAssistantContextPlatform_;
+  bool integrationAssistantBusy_ = false;
+  bool integrationAssistantStreamOpened_ = false;
+  bool integrationAssistantToolRunning_ = false;
   QWidget *namedAgentsHost_ = nullptr;
   QVBoxLayout *namedAgentsLayout_ = nullptr;
   QLineEdit *namedAgentName_ = nullptr;
@@ -340,7 +460,7 @@ private:
   QHash<QString, QString> mcpAuthDetails_;
   QHash<QString, int> mcpToolCounts_;
   QHash<QString, QPointer<QLabel>> mcpTestLabels_;
-  QPointer<SegmentedControl> mcpModeSwitcher_;
+  QPointer<McpModeSegmentedControl> mcpModeSwitcher_;
   QWidget *mcpInstalledPane_ = nullptr;
   QWidget *mcpDiscoverPane_ = nullptr;
   QLineEdit *mcpDiscoverSearch_ = nullptr;

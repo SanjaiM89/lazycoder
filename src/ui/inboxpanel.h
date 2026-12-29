@@ -8,8 +8,8 @@
 
 #include <functional>
 
+class QAbstractButton;
 class QLabel;
-class QPushButton;
 class QScrollArea;
 class QVBoxLayout;
 
@@ -41,17 +41,22 @@ private:
   QRectF cardRect() const;
   void rebuild();
   void updateChips();
+  void updateSummary();
+  void updateEmptyState();
 
   QWidget *card_ = nullptr;
   QLabel *title_ = nullptr;
   QLabel *summary_ = nullptr;
-  QLabel *message_ = nullptr;
+  QWidget *emptyState_ = nullptr;
+  QWidget *emptyTile_ = nullptr;
+  QLabel *emptyTitle_ = nullptr;
+  QLabel *emptyText_ = nullptr;
   QScrollArea *scroll_ = nullptr;
   QWidget *list_ = nullptr;
   QVBoxLayout *listLayout_ = nullptr;
-  QPushButton *waitingChip_ = nullptr;
-  QPushButton *finishedChip_ = nullptr;
-  QPushButton *allChip_ = nullptr;
+  QAbstractButton *waitingChip_ = nullptr;
+  QAbstractButton *finishedChip_ = nullptr;
+  QAbstractButton *allChip_ = nullptr;
   QJsonArray tasks_;
   QString filter_ = QStringLiteral("inbox");
   QString messageText_;
