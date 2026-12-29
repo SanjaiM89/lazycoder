@@ -1,0 +1,285 @@
+#pragma once
+
+#include "ide/ui/FileIcons.h"
+
+#include <QIcon>
+#include <QJsonObject>
+#include <QList>
+#include <QMap>
+#include <QPoint>
+#include <QPixmap>
+#include <QSet>
+#include <QString>
+#include <QWidget>
+
+class AppSettings;
+class QDir;
+class QEvent;
+class QMimeData;
+class QShowEvent;
+class CloseIconStyle;
+class CodeEditor;
+class CommandPalette;
+class DapClient;
+class DiffViewer;
+class ExplorerDelegate;
+class GitPanel;
+class GitStatus;
+class GitWorktreePanel;
+class LspServerManager;
+class OutputPanel;
+class ProblemsPanel;
+class QFileSystemModel;
+class QFileSystemWatcher;
+class QLabel;
+class QMenu;
+class QModelIndex;
+class QPushButton;
+class QSplitter;
+class QStackedWidget;
+class QTabWidget;
+class QTimer;
+class QToolButton;
+class QTreeView;
+class QVBoxLayout;
+class SearchPanel;
+class SnippetStore;
+class TaskRunner;
+class TerminalPanel;
+class TimelinePanel;
+class WelcomePage;
+class ZedExtensionHost;
+class ZedExtensionsPanel;
+
+// Full editor workbench embedded in the LazyCoder shell. The workbench is a
+// port of the Viginity Qt IDE with all AI/agent surfaces removed; themes,
+// typography and optional website-token sign-in follow the desktop app, and
+// extensions use the Zed binary format (extension.toml + extension.wasm).
+class IdePage : public QWidget {
+    Q_OBJECT
+public:
+    explicit IdePage(QWidget *parent = nullptr, const QString &settingsFile = {});
+    ~IdePage() override;
+
+    // Workbench entry points.
+    void openFolderPath(const QString &dir);
+    void openFilePath(const QString &path);
+    void openPathAt(const QString &file, int line, int column = 1);
+    QString projectRoot() const { return m_projectRoot; }
+    AppSettings *settings() const { return m_settings; }
+    ZedExtensionHost *extensionHost() const { return m_extHost; }
+    LspServerManager *lspServers() const { return m_servers; }
+    SnippetStore *snippets() const { return m_snippets; }
+    void setAccountInfo(const QString &name, const QString &detail, bool signedIn);
+    void setAccountButtonText(const QString &text, const QString &tooltip);
+    void focusWorkbench();
+
+    // Editor panes/tabs.
+    QTabWidget *createEditorPane(int insertionIndex = -1);
+    void splitEditor();
+    void splitEditorPublic(bool left) { splitEditorAt(activeEditorPane(), left); }
+    void splitEditorAt(QTabWidget *target, bool left);
+    QTabWidget *paneForWidget(QWidget *widget) const;
+    QTabWidget *activeEditorPane() const;
+    CodeEditor *activeEditor() const;
+    QList<CodeEditor *> openEditors() const;
+    QTabWidget *paneForNextFile();
+    void closeEditorTab(QTabWidget *pane, int index);
+    void closeEditorPane(QTabWidget *pane);
+    void closeActiveTab();
+    void closeAllEditorTabs();
+    void switchEditorTab(int delta);
+    bool isPathOpen(const QString &path) const;
+    bool openFileInPane(const QString &path, QTabWidget *pane);
+    int tabCount() const;
+    void moveTabToPane(QTabWidget *target, const QString &filePath);
+    void saveCurrentTab();
+    void saveDirtyEditors();
+    void saveAsCurrentTab();
+
+    // Layout / view actions.
+    void togglePanel();
+    void toggleSidebar();
+    void movePanelTo(Qt::DockWidgetArea area);
+    void moveSidebarRight(bool right);
+    void showActivityPage(int index);
+    void showExtensionsPanel();
+    void showSearchPanel();
+    void showSourceControl();
+    void showProblems();
+    void showOutput();
+    void showTerminal();
+
+    // Commands.
+    void showPalette();
+    void showQuickOpen();
+    void showSymbols();
+    void goToDefinition();
+    void showSettings();
+    void showKeybindings();
+    void showGitDiff();
+    void formatDocument();
+    void goToLine();
+    void runTask();
+    void zoomTextIn();
+    void zoomTextOut();
+    void zoomUiIn();
+    void zoomUiOut();
+    void resetZoom();
+
+    // Session / persistence.
+    void collectWorkbenchState();
+    void restoreWorkbenchState();
+
+    // Explorer helpers (public for tests, same code paths the UI uses).
+    static QString explorerDragMimeType();
+    static bool explorerDropAllowed(const QString &srcPath, const QString &dstDirPath);
+    static QString uniqueExplorerTarget(const QString &dstDirPath, const QString &fileName);
+    static QPixmap explorerDragPixmap(const QIcon &icon, const QString &label);
+    bool moveExplorerItem(const QString &srcPath, const QString &dstDirPath);
+    QString explorerDropTargetAt(const QPoint &viewportPos) const;
+    void retargetOpenEditors(const QString &oldPath, const QString &newPath);
+
+    void refreshGitStatusMap();
+    void refreshGit();
+    void reloadExtensionContributions();
+
+signals:
+    void backRequested();
+    void signInRequested();
+    void workspaceRootChanged(const QString &root);
+    void statusMessage(const QString &message);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+
+private slots:
+    void openFolder();
+    void openFile(const QModelIndex &index);
+    void onLspDiagnostics(const QString &uri, const QList<QJsonObject> &items);
+    void onHoverResult(const QString &text);
+    void reconfigureAutoSave();
+    void updateStatusBar();
+    void updateBreadcrumb();
+    void showWelcomeIfEmpty();
+
+private:
+    void buildUi();
+    void buildMenus();
+    void buildActivityBar();
+    void buildSidebar(QSplitter *mainSplit);
+    void buildEditorArea(QSplitter *mainSplit);
+    void buildPanel();
+    void buildStatusBar();
+    void setupShortcuts();
+    void setupConnections();
+    void configureEditorPane(QTabWidget *pane, bool primary);
+    void configureEditorTabBar(QTabWidget *pane);
+    void updateWelcomeActions();
+    void updateTheme();
+    void applyEditorFontSize();
+    void applyUiScale();
+    void applySettingsToWorkbench();
+    void loadTasks();
+    void showTaskMenu();
+    QString explorerDir() const;
+    void newFileInDir(const QDir &dir);
+    void newFolderInDir(const QDir &dir);
+    void newFileHere();
+    void newFolderHere();
+    void beginEditPath(const QString &path);
+    void hideDotGitRows(const QModelIndex &parent);
+    void explorerMenu(const QPoint &pos);
+    void renameCurrent();
+    bool explorerEventFilter(QEvent *event);
+    QString explorerResolveDropTarget(const QMimeData *md, const QPoint &pos) const;
+    void explorerStartDrag();
+    void setExplorerDropHighlight(const QString &path);
+    void dropWelcome();
+    QString pendingTabDragPath() const;
+    void beginTabDrag(const QString &filePath);
+    void removeEmptyEditorPane(QTabWidget *pane);
+    QTabWidget *lastTabPane() const;
+    void collectSidebarFiles();
+
+    AppSettings *m_settings = nullptr;
+    QString m_projectRoot;
+    bool m_accountSignedIn = false;
+    int m_editorFontSize = 11;
+    int m_editorIndentSize = 4;
+    int m_uiDelta = 0;
+
+    QFileSystemModel *m_fsModel = nullptr;
+    ExplorerDelegate *m_explorerDelegate = nullptr;
+    GitStatus *m_gitStatus = nullptr;
+    ViginityIconProvider m_icons;
+    QWidget *m_activityBar = nullptr;
+    QStackedWidget *m_sidebar = nullptr;
+    QTreeView *m_explorer = nullptr;
+    QWidget *m_sideWrap = nullptr;
+    QLabel *m_sideHeader = nullptr;
+    QList<QToolButton *> m_activityButtons;
+    QToolButton *m_problemsActivity = nullptr;
+    QToolButton *m_settingsActivity = nullptr;
+    QPushButton *m_backButton = nullptr;
+    QPushButton *m_accountButton = nullptr;
+    QLabel *m_workspaceLabel = nullptr;
+    QMenu *m_fileMenu = nullptr;
+    QMenu *m_editMenu = nullptr;
+    QMenu *m_viewMenu = nullptr;
+    QMenu *m_goMenu = nullptr;
+    QMenu *m_gitMenu = nullptr;
+    QMenu *m_extMenu = nullptr;
+    QMenu *m_helpMenu = nullptr;
+
+    QSplitter *m_editorSplit = nullptr;
+    QList<QTabWidget *> m_editorPanes;
+    QTabWidget *m_tabs = nullptr;
+    QTabWidget *m_activeEditorPane = nullptr;
+    CloseIconStyle *m_closeIconStyle = nullptr;
+    QLabel *m_breadcrumb = nullptr;
+    WelcomePage *m_welcome = nullptr;
+    bool m_closingAllEditors = false;
+    QString m_tabDragPath;
+    bool m_tabDragActive = false;
+    QPoint m_tabPressPos;
+    int m_tabPressIndex = -1;
+
+    QString m_dragPendingPath;
+    QPoint m_dragStartPos;
+    QString m_dropHighlight;
+
+    QSplitter *m_mainSplit = nullptr;
+    QSplitter *m_workspaceSplit = nullptr;
+    QWidget *m_topBar = nullptr;
+    QWidget *m_editorArea = nullptr;
+    QWidget *m_panelWidget = nullptr;
+    QTabWidget *m_panelTabs = nullptr;
+    QWidget *m_termActions = nullptr;
+    ProblemsPanel *m_problems = nullptr;
+    OutputPanel *m_output = nullptr;
+    TerminalPanel *m_terminal = nullptr;
+    QLabel *m_branchLabel = nullptr;
+    QLabel *m_problemsLabel = nullptr;
+    QLabel *m_cursorLabel = nullptr;
+    QLabel *m_languageLabel = nullptr;
+    QLabel *m_taskStatusLabel = nullptr;
+    QWidget *m_statusBar = nullptr;
+
+    SearchPanel *m_search = nullptr;
+    GitPanel *m_git = nullptr;
+    TimelinePanel *m_timeline = nullptr;
+    GitWorktreePanel *m_worktreePanel = nullptr;
+    QTabWidget *m_scmTabs = nullptr;
+    ZedExtensionHost *m_extHost = nullptr;
+    ZedExtensionsPanel *m_extPanel = nullptr;
+    SnippetStore *m_snippets = nullptr;
+    LspServerManager *m_servers = nullptr;
+    CommandPalette *m_palette = nullptr;
+    QFileSystemWatcher *m_watcher = nullptr;
+    QTimer *m_autoSaveTimer = nullptr;
+    TaskRunner *m_tasks = nullptr;
+    DapClient *m_dap = nullptr;
+    QList<QMetaObject::Connection> m_themeConnections;
+};

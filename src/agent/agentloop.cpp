@@ -13,6 +13,7 @@
 #include "agent/skilldraft.h"
 #include "agent/skills.h"
 #include "agent/swarm.h"
+#include "core/attachmentstore.h"
 #include "core/backgroundstore.h"
 #include "core/diff.h"
 #include "core/logger.h"
@@ -2458,7 +2459,8 @@ ExternalAttachmentResult materializeExternalAttachments(const QJsonArray &attach
       if (!id.isEmpty())
         out.tokenPaths[id] = name;
     } else if (isImage) {
-      const QByteArray bytes = QByteArray::fromBase64(dataUrl.mid(comma + 1).toLatin1());
+      const QByteArray encoded = dataUrl.mid(comma + 1).toLatin1();
+      const QByteArray bytes = QByteArray::fromBase64(encoded);
       QString cleanName = QFileInfo(name).fileName();
       if (cleanName.isEmpty() || cleanName == QStringLiteral("."))
         cleanName = QStringLiteral("image.png");
@@ -2484,8 +2486,7 @@ ExternalAttachmentResult materializeExternalAttachments(const QJsonArray &attach
       out.imagePaths << path;
       out.acpImages.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
                                        {QStringLiteral("mimeType"), mime},
-                                       {QStringLiteral("data"),
-                                        QString::fromLatin1(dataUrl.mid(comma + 1).toLatin1())}});
+                                       {QStringLiteral("data"), QString::fromLatin1(encoded)}});
       if (!id.isEmpty())
         out.tokenPaths[id] = path;
     } else if (attachment.contains(QStringLiteral("path"))) {
@@ -2494,8 +2495,35 @@ ExternalAttachmentResult materializeExternalAttachments(const QJsonArray &attach
         path = QDir(root).filePath(path);
       path = QDir::cleanPath(path);
       out.lines << QStringLiteral("Attached file path: %1").arg(path);
+      const QString attachmentMime = attachment.value(QStringLiteral("mime")).toString();
+      const bool imagePath = attachmentMime.startsWith(QStringLiteral("image/"))
+          || QStringList{QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                         QStringLiteral("webp"), QStringLiteral("gif"), QStringLiteral("bmp")}
+                 .contains(QFileInfo(path).suffix().toLower());
       if (!id.isEmpty())
         out.tokenPaths[id] = path;
+      // Path-only images never get read into memory here. Only app-owned
+      // store files within a sane size are inlined for ACP hosts; huge user
+      // files (e.g. multi-GB images) stay path references the engine can
+      // inspect with its own tools.
+      if (imagePath && QFileInfo(path).isFile()) {
+        const qint64 fileSize = QFileInfo(path).size();
+        if (fileSize > 0 && fileSize <= 64LL * 1024 * 1024)
+          out.imagePaths << path;
+        if (attachments::isStorePath(path) && fileSize <= 16LL * 1024 * 1024) {
+          QString loadError;
+          const QByteArray bytes = attachments::loadBytes(path, 16LL * 1024 * 1024, &loadError);
+          if (!bytes.isEmpty()) {
+            const QString imageMime = attachmentMime.isEmpty()
+                ? QStringLiteral("image/") + QFileInfo(path).suffix().toLower()
+                : attachmentMime;
+            out.acpImages.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("image")},
+                {QStringLiteral("mimeType"), imageMime},
+                {QStringLiteral("data"), QString::fromLatin1(bytes.toBase64())}});
+          }
+        }
+      }
     } else {
       out.lines << QStringLiteral("Attached file: %1").arg(name);
       if (!id.isEmpty())
@@ -6535,22 +6563,50 @@ QVector<ChatTurnMessage> AgentLoop::buildMessages(const Session &session, const 
       entry.content = content;
       if (message.isUser()) {
         QStringList names;
+        QStringList pathRefs;
         for (const QJsonValue &value : message.attachments) {
           const QJsonObject attachment = value.toObject();
-          names << attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
+          const QString attachmentName = attachment.value(QStringLiteral("name")).toString(QStringLiteral("file"));
+          names << attachmentName;
           const QString dataUrl = attachment.value(QStringLiteral("dataUrl")).toString();
           const int comma = int(dataUrl.indexOf(QLatin1Char(',')));
-          if (!dataUrl.startsWith(QStringLiteral("data:")) || comma < 0) continue;
-          const QString header = dataUrl.mid(5, comma - 5);
-          if (!header.contains(QStringLiteral("base64"))) continue;
-          const QString mime = header.section(QLatin1Char(';'), 0, 0);
-          if (!mime.startsWith(QStringLiteral("image/"))) continue;
-          ChatImage image;
-          image.mimeType = mime;
-          image.dataUrl = dataUrl; // pass through; no decode/re-encode per round
-          entry.images.append(image);
+          if (dataUrl.startsWith(QStringLiteral("data:")) && comma > 0) {
+            const QString header = dataUrl.mid(5, comma - 5);
+            if (header.contains(QStringLiteral("base64"))) {
+              const QString mime = header.section(QLatin1Char(';'), 0, 0);
+              if (mime.startsWith(QStringLiteral("image/"))) {
+                ChatImage image;
+                image.mimeType = mime;
+                image.dataUrl = dataUrl; // pass through; no decode/re-encode per round
+                entry.images.append(image);
+                continue;
+              }
+            }
+          }
+          // Large images live in the app attachment store as files; only
+          // small store files are loaded back for the model. Arbitrary
+          // user-supplied paths (possibly multi-GB) are never read here.
+          const QString mime = attachment.value(QStringLiteral("mime")).toString();
+          const QString path = attachment.value(QStringLiteral("path")).toString();
+          if (!path.isEmpty() && mime.startsWith(QStringLiteral("image/"))
+              && attachments::isStorePath(path)) {
+            QString loadError;
+            const QByteArray bytes = attachments::loadBytes(path, 16LL * 1024 * 1024, &loadError);
+            if (!bytes.isEmpty()) {
+              ChatImage image;
+              image.mimeType = mime;
+              image.data = bytes;
+              entry.images.append(image);
+              continue;
+            }
+          }
+          if (!path.isEmpty())
+            pathRefs << QStringLiteral("%1 at %2").arg(attachmentName, path);
         }
-        if (!names.isEmpty() && entry.images.isEmpty()) {
+        if (!pathRefs.isEmpty()) {
+          entry.content += QStringLiteral("\n[Attached file paths: %1]")
+                               .arg(pathRefs.join(QStringLiteral("; ")));
+        } else if (!names.isEmpty() && entry.images.isEmpty()) {
           entry.content += QStringLiteral("\n[Attached files: %1]").arg(names.join(QStringLiteral(", ")));
         }
       }

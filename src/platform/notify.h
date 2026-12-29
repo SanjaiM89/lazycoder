@@ -1,13 +1,16 @@
-// Desktop notification (org.freedesktop.Notifications) plus a completion
-// sound, sent when a task finishes while the window is unfocused.
+// Desktop notification (org.freedesktop.Notifications / Windows toast /
+// macOS notification centre) plus a completion sound. Used by the in-app
+// notification center when the app window is hidden, minimized or closed.
 #pragma once
 
 #include <QString>
 
 namespace lazycoder::notify {
 
-// Fire-and-forget: D-Bus Notify (5s timeout) and the freedesktop
-// "complete" sound via paplay/pw-play when available.
+// Fire-and-forget OS notification. kind: info | success | warning | error | bot.
+void send(const QString &title, const QString &body, const QString &kind = QStringLiteral("info"));
+
+// Task completion: OS notification + the freedesktop "complete" sound when available.
 void taskComplete(const QString &title, const QString &body);
 
 } // namespace lazycoder::notify

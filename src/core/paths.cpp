@@ -99,6 +99,7 @@ QString updateStateFile() { return userDataDir() + QStringLiteral("/update-state
 QString updatesDir() { return userDataDir() + QStringLiteral("/updates"); }
 QString registryCacheDir() { return userDataDir() + QStringLiteral("/registry-cache"); }
 QString backgroundsDir() { return userDataDir() + QStringLiteral("/backgrounds"); }
+QString attachmentsDir() { return userDataDir() + QStringLiteral("/attachments"); }
 
 QString skillRuntimeDir() { return userDataDir() + QStringLiteral("/skill-runtime"); }
 QString skillVenvDir() { return skillRuntimeDir() + QStringLiteral("/venv"); }

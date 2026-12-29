@@ -1,0 +1,255 @@
+#include "ide/ui/ThemeManager.h"
+#include "ide/ui/ThemeRegistry.h"
+
+#include "core/theme.h"
+
+#include <QApplication>
+#include <QPalette>
+
+namespace {
+
+QString N(const QColor &c) { return c.name(QColor::HexRgb); }
+
+QColor lift(const QColor &c, int amount = 10)
+{
+    return amount >= 0 ? c.lighter(100 + amount) : c.darker(100 - amount);
+}
+
+} // namespace
+
+ThemeManager &ThemeManager::instance()
+{
+    static ThemeManager mgr;
+    return mgr;
+}
+
+ThemeManager::ThemeManager(QObject *parent) : QObject(parent)
+{
+    syncFromDesktop();
+    QObject::connect(&lazycoder::ThemeManager::instance(), &lazycoder::ThemeManager::changed,
+                     this, [this] { syncFromDesktop(); });
+}
+
+void ThemeManager::syncFromDesktop()
+{
+    const bool dark = lazycoder::ThemeManager::instance().isDark();
+    m_active = ThemeRegistry::fromLazyCoder(dark);
+    m_sheetCache.clear();
+    Q_EMIT themeChanged(m_active.id);
+}
+
+void ThemeManager::setTheme(const QString &id)
+{
+    if (id == QStringLiteral("lazycoder-light") || id == QStringLiteral("charcoal-light")) {
+        lazycoder::ThemeManager::instance().setTheme(QStringLiteral("charcoal-light"));
+        return;
+    }
+    if (id == QStringLiteral("lazycoder-dark") || id == QStringLiteral("charcoal-dark")) {
+        lazycoder::ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
+        return;
+    }
+    const ThemeDefinition user = ThemeRegistry::instance().byId(id);
+    if (user.valid()) {
+        m_active = user;
+        m_sheetCache.clear();
+        Q_EMIT themeChanged(m_active.id);
+    }
+}
+
+void ThemeManager::loadUserThemes()
+{
+    ThemeRegistry::instance().loadFrom(ThemeRegistry::userThemeDirectory());
+}
+
+QColor ThemeManager::color(const QString &key) const
+{
+    const QColor c = m_active.color(key);
+    return c.isValid() ? c : QColor(0x80, 0x80, 0x80);
+}
+
+void ThemeManager::refresh(int uiDelta)
+{
+    Q_UNUSED(uiDelta);
+    m_sheetCache.clear();
+    Q_EMIT themeChanged(m_active.id);
+}
+
+QPalette ThemeManager::palette() const
+{
+    QPalette p;
+    p.setColor(QPalette::Window, color(ThemeKeys::windowBackground));
+    p.setColor(QPalette::WindowText, color(ThemeKeys::windowForeground));
+    p.setColor(QPalette::Base, color(ThemeKeys::editorBackground));
+    p.setColor(QPalette::AlternateBase, color(ThemeKeys::sidebarBackground));
+    p.setColor(QPalette::Text, color(ThemeKeys::editorForeground));
+    p.setColor(QPalette::Button, color(ThemeKeys::buttonBackground));
+    p.setColor(QPalette::ButtonText, color(ThemeKeys::buttonForeground));
+    p.setColor(QPalette::BrightText, color(ThemeKeys::error));
+    p.setColor(QPalette::Highlight, color(ThemeKeys::selection));
+    p.setColor(QPalette::HighlightedText, color(ThemeKeys::windowForeground));
+    p.setColor(QPalette::Link, color(ThemeKeys::accent));
+    p.setColor(QPalette::ToolTipBase, color(ThemeKeys::tooltipBackground));
+    p.setColor(QPalette::ToolTipText, color(ThemeKeys::tooltipForeground));
+    p.setColor(QPalette::PlaceholderText, color(ThemeKeys::disabledText));
+    p.setColor(QPalette::Mid, color(ThemeKeys::border));
+    return p;
+}
+
+QColor ThemeManager::terminalColor(int index) const
+{
+    if (index < 0 || index > 7) return {};
+    const bool dark = isDark();
+    static const char *fgDark[8] = {"#3C3C3C", "#E06C75", "#98C379", "#E5C07B",
+                                    "#61AFEF", "#C678DD", "#56B6C2", "#DCDFE4"};
+    static const char *fgLight[8] = {"#333333", "#C42828", "#1B7F3B", "#9A6B00",
+                                     "#2470B3", "#8E44AD", "#0E7C8A", "#555555"};
+    return QColor(QLatin1String(dark ? fgDark[index] : fgLight[index]));
+}
+
+QString ThemeManager::styleSheetFor(const QString &, int uiDelta) const
+{
+    return styleSheet(uiDelta);
+}
+
+QString ThemeManager::styleSheet(int uiDelta) const
+{
+    const QString key = m_active.id + QLatin1Char('#') + QString::number(uiDelta);
+    if (m_sheetCache.contains(key)) return m_sheetCache.value(key);
+
+    const int base = 13 + uiDelta;
+    const int small = 12 + uiDelta;
+    const int tiny = qMax(8, 10 + uiDelta);
+    const int big = 14 + uiDelta;
+    const QColor win = color(ThemeKeys::windowBackground);
+    const QColor text = color(ThemeKeys::text);
+    const QColor secondary = color(ThemeKeys::secondaryText);
+    const QColor disabled = color(ThemeKeys::disabledText);
+    const QColor border = color(ThemeKeys::border);
+    const QColor divider = color(ThemeKeys::divider);
+    const QColor accent = color(ThemeKeys::accent);
+    const QColor accentFg = color(ThemeKeys::accentForeground);
+    const QColor focus = color(ThemeKeys::focus);
+    const QColor editor = color(ThemeKeys::editorBackground);
+    const QColor sidebar = color(ThemeKeys::sidebarBackground);
+    const QColor activityBg = color(ThemeKeys::activityBarBackground);
+    const QColor activityFg = color(ThemeKeys::activityBarForeground);
+    const QColor activityActive = color(ThemeKeys::activityBarActive);
+    const QColor tabBg = color(ThemeKeys::tabBackground);
+    const QColor tabActiveBg = color(ThemeKeys::activeTabBackground);
+    const QColor tabActiveFg = color(ThemeKeys::activeTabForeground);
+    const QColor tabFg = color(ThemeKeys::tabForeground);
+    const QColor tabHover = color(ThemeKeys::tabHover);
+    const QColor tree = color(ThemeKeys::treeBackground);
+    const QColor treeFg = color(ThemeKeys::treeForeground);
+    const QColor treeHover = color(ThemeKeys::treeHover);
+    const QColor treeSel = color(ThemeKeys::treeSelected);
+    const QColor btn = color(ThemeKeys::buttonBackground);
+    const QColor btnFg = color(ThemeKeys::buttonForeground);
+    const QColor btnHover = color(ThemeKeys::buttonHover);
+    const QColor btnPressed = color(ThemeKeys::buttonPressed);
+    const QColor inputBg = color(ThemeKeys::inputBackground);
+    const QColor inputFg = color(ThemeKeys::inputForeground);
+    const QColor inputBorder = color(ThemeKeys::inputBorder);
+    const QColor menuBg = color(ThemeKeys::menuBackground);
+    const QColor menuFg = color(ThemeKeys::menuForeground);
+    const QColor menuHover = color(ThemeKeys::menuHover);
+    const QColor menuSel = color(ThemeKeys::menuSelected);
+    const QColor statusBg = color(ThemeKeys::statusBarBackground);
+    const QColor statusFg = color(ThemeKeys::statusBarForeground);
+    const QColor sbar = color(ThemeKeys::scrollbarHandle);
+    const QColor sbarHover = color(ThemeKeys::scrollbarHandleHover);
+    const QColor sel = color(ThemeKeys::selection);
+    const QColor tipBg = color(ThemeKeys::tooltipBackground);
+    const QColor tipFg = color(ThemeKeys::tooltipForeground);
+
+    QString s;
+    s += QStringLiteral(
+        "QWidget { color: %1; font-family: \"Inter\", \"Noto Sans\", \"Segoe UI\", sans-serif; font-size: %2px; }\n"
+        "* { outline: 0; }\n"
+        "#idePage { background: %3; }\n"
+        "QMainWindow, QDialog { background: %3; color: %1; }\n")
+             .arg(N(text)).arg(base).arg(N(win));
+    s += QStringLiteral("QMenuBar { background: %1; color: %2; border-bottom: 1px solid %3; padding: 2px 6px; }\n")
+             .arg(N(win), N(secondary), N(divider));
+    s += QStringLiteral("QMenuBar::item { padding: 4px 9px; border-radius: 6px; background: transparent; }\n");
+    s += QStringLiteral("QMenuBar::item:selected { background: %1; color: %2; }\n").arg(N(menuHover), N(text));
+    s += QStringLiteral("QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 10px; padding: 5px; }\n")
+             .arg(N(menuBg), N(menuFg), N(border));
+    s += QStringLiteral("QMenu::item { padding: 6px 24px 6px 12px; border-radius: 6px; }\n");
+    s += QStringLiteral("QMenu::item:selected { background: %1; color: %2; }\n").arg(N(menuSel), N(text));
+    s += QStringLiteral("QMenu::separator { height: 1px; background: %1; margin: 4px 8px; }\n").arg(N(divider));
+
+    s += QStringLiteral("QTabWidget::pane { border: none; background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QTabWidget { border: none; background: %1; }\n").arg(N(win));
+    s += QStringLiteral("QTabBar { background: %1; border: none; }\n").arg(N(tabBg));
+    s += QStringLiteral("QTabBar::tab { background: %1; color: %2; padding: 6px 12px; border: none; border-bottom: 2px solid transparent; font-size: %3px; }\n")
+             .arg(N(tabBg), N(tabFg)).arg(small);
+    s += QStringLiteral("QTabBar::tab:selected { background: %1; color: %2; border-bottom: 2px solid %3; }\n")
+             .arg(N(tabActiveBg), N(tabActiveFg), N(accent));
+    s += QStringLiteral("QTabBar::tab:hover:!selected { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QTabBar::close-button { background: transparent; border: none; border-radius: 5px; padding: 3px; }\n");
+    s += QStringLiteral("QTabBar::close-button:hover { background: %1; }\n").arg(N(tabHover));
+
+    s += QStringLiteral("QTreeView, QListView, QListWidget, QTableView, QTableWidget { background: %1; color: %2; border: none; outline: none; }\n")
+             .arg(N(tree), N(treeFg));
+    s += QStringLiteral("QTreeView::item, QListView::item, QListWidget::item { padding: 3px 6px; border-radius: 6px; margin: 1px 3px; color: %1; }\n").arg(N(treeFg));
+    s += QStringLiteral("QTreeView::item:hover, QListView::item:hover, QListWidget::item:hover { background: %1; }\n").arg(N(treeHover));
+    s += QStringLiteral("QTreeView::item:selected, QListView::item:selected, QListWidget::item:selected { background: %1; color: %2; }\n")
+             .arg(N(treeSel), N(text));
+    s += QStringLiteral("QTreeView::branch { background: %1; }\n").arg(N(tree));
+
+    s += QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; padding: 5px 12px; border-radius: 8px; font-weight: 500; font-size: %4px; }\n")
+             .arg(N(btn), N(btnFg), N(border)).arg(small);
+    s += QStringLiteral("QPushButton:hover { background: %1; border-color: %2; }\n").arg(N(btnHover), N(focus));
+    s += QStringLiteral("QPushButton:pressed { background: %1; }\n").arg(N(btnPressed));
+    s += QStringLiteral("QPushButton:disabled { color: %1; background: %2; border-color: %3; }\n").arg(N(disabled), N(btn), N(divider));
+    s += QStringLiteral("QPushButton:default, QPushButton#idePrimaryButton { background: %1; color: %2; border: none; font-weight: 600; }\n")
+             .arg(N(accent), N(accentFg));
+    s += QStringLiteral("QPushButton:default:hover, QPushButton#idePrimaryButton:hover { background: %1; }\n")
+             .arg(N(color(ThemeKeys::accentHover)));
+    s += QStringLiteral("QToolButton { background: transparent; color: %1; border: none; border-radius: 6px; padding: 3px; }\n").arg(N(secondary));
+    s += QStringLiteral("QToolButton:hover { background: %1; color: %2; }\n").arg(N(btnHover), N(text));
+    s += QStringLiteral("QToolButton:checked { background: %1; color: %2; }\n").arg(N(treeSel), N(text));
+
+    s += QStringLiteral("QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px 8px; selection-background-color: %4; selection-color: %5; }\n")
+             .arg(N(inputBg), N(inputFg), N(inputBorder), N(sel), N(text));
+    s += QStringLiteral("QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: %1; }\n").arg(N(focus));
+    s += QStringLiteral("QComboBox QAbstractItemView { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; selection-background-color: %4; }\n")
+             .arg(N(menuBg), N(menuFg), N(border), N(menuSel));
+    s += QStringLiteral("QCheckBox, QRadioButton { color: %1; spacing: 7px; }\n").arg(N(text));
+    s += QStringLiteral("QScrollBar:vertical { width: 9px; background: transparent; margin: 2px; }\n");
+    s += QStringLiteral("QScrollBar::handle:vertical { background: %1; border-radius: 4px; min-height: 28px; }\n").arg(N(sbar));
+    s += QStringLiteral("QScrollBar::handle:vertical:hover { background: %1; }\n").arg(N(sbarHover));
+    s += QStringLiteral("QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }\n");
+    s += QStringLiteral("QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }\n");
+    s += QStringLiteral("QScrollBar:horizontal { height: 9px; background: transparent; margin: 2px; }\n");
+    s += QStringLiteral("QScrollBar::handle:horizontal { background: %1; border-radius: 4px; min-width: 28px; }\n").arg(N(sbar));
+    s += QStringLiteral("QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }\n");
+
+    s += QStringLiteral("QStatusBar { background: %1; color: %2; border-top: 1px solid %3; font-size: %4px; }\n")
+             .arg(N(statusBg), N(statusFg), N(divider)).arg(tiny);
+    s += QStringLiteral("QStatusBar QLabel { color: %1; font-size: %2px; padding: 0 6px; }\n").arg(N(statusFg)).arg(tiny);
+    s += QStringLiteral("QToolTip { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 4px 7px; }\n")
+             .arg(N(tipBg), N(tipFg), N(border));
+    s += QStringLiteral("QSplitter::handle { background: %1; }\n").arg(N(divider));
+    s += QStringLiteral("QSplitter::handle:hover { background: %1; }\n").arg(N(accent));
+    s += QStringLiteral("QDockWidget { color: %1; titlebar-close-icon: none; titlebar-normal-icon: none; }\n").arg(N(text));
+    s += QStringLiteral("QDockWidget::title { background: %1; color: %2; padding: 5px 8px; border-bottom: 1px solid %3; font-size: %4px; font-weight: 600; }\n")
+             .arg(N(sidebar), N(secondary), N(divider)).arg(tiny);
+    s += QStringLiteral("QLabel#ideActivityButton { background: transparent; color: %1; border: none; border-left: 2px solid transparent; border-radius: 0; padding: 8px 0; }\n").arg(N(activityFg));
+    s += QStringLiteral("QLabel#ideActivityButton:hover { color: %1; }\n").arg(N(text));
+    s += QStringLiteral("QPushButton#ideActivityButton { background: transparent; color: %1; border: none; border-left: 2px solid transparent; border-radius: 0; padding: 8px 0; }\n").arg(N(activityFg));
+    s += QStringLiteral("QPushButton#ideActivityButton:hover { color: %1; background: %2; }\n").arg(N(text), N(tabHover));
+    s += QStringLiteral("QPushButton#ideActivityButton:checked { color: %1; border-left: 2px solid %1; background: %2; }\n").arg(N(activityActive), N(tabHover));
+    s += QStringLiteral("QWidget#ideActivityBar { background: %1; border-right: 1px solid %2; }\n").arg(N(activityBg), N(border));
+    s += QStringLiteral("QWidget#ideSidebar { background: %1; border-right: 1px solid %2; }\n").arg(N(sidebar), N(border));
+    s += QStringLiteral("QWidget#ideTopBar { background: %1; border-bottom: 1px solid %2; }\n").arg(N(win), N(divider));
+    s += QStringLiteral("QWidget#ideEditorArea { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QWidget#idePanel { background: %1; border-top: 1px solid %2; }\n").arg(N(sidebar), N(border));
+    s += QStringLiteral("QLabel#ideSectionTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#ideMuted { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);
+    s += QStringLiteral("QFrame#ideCard { background: %1; border: 1px solid %2; border-radius: 10px; }\n").arg(N(btn), N(border));
+
+    m_sheetCache.insert(key, s);
+    return s;
+}

@@ -15,6 +15,9 @@ public:
   // destructive: red tint + red label
   void setDestructive(bool destructive);
   bool destructive() const { return destructive_; }
+  // primary: accent-filled call to action (confirm / add)
+  void setPrimary(bool primary);
+  bool primary() const { return primary_; }
 
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override { return sizeHint(); }
@@ -33,6 +36,7 @@ private:
   QVariantAnimation *hoverAnim_ = nullptr;
   qreal hover_ = 0;
   bool destructive_ = false;
+  bool primary_ = false;
   bool keyboardFocus_ = false; // show the focus ring only for keyboard focus
 };
 

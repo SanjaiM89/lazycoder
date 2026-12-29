@@ -1,19 +1,26 @@
 #include "ui/composer.h"
+#include "ui/glassdialog.h"
+#include "core/attachmentstore.h"
+#include "core/memory.h"
 
 #include <QtTest>
 #include <QAbstractButton>
 #include <QClipboard>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QGuiApplication>
+#include <QMimeData>
+#include <QUrl>
 #include <QImage>
 #include <QPainter>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QElapsedTimer>
-#include <QCheckBox>
-#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -973,16 +980,22 @@ private slots:
       row->click();
       QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     };
-    const auto respondToConfirm = [](bool accept) {
-      QTimer::singleShot(0, [accept] {
-        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-        if (!box) return;
+    const auto respondToConfirm = [&composer](bool accept) {
+      QTimer::singleShot(0, [&composer, accept] {
+        auto *dialog = composer.findChild<GlassDialog *>();
+        if (!dialog) return;
         if (!accept) {
-          box->reject();
+          if (auto *cancel = dialog->findChild<QAbstractButton *>(
+                  QStringLiteral("glassCancelButton")))
+            cancel->click();
           return;
         }
-        if (QCheckBox *ack = box->checkBox()) ack->setChecked(true);
-        if (QAbstractButton *ok = box->button(QMessageBox::Ok)) ok->click();
+        auto *ack = dialog->findChild<QAbstractButton *>(QStringLiteral("glassAckToggle"));
+        auto *confirm = dialog->findChild<QAbstractButton *>(
+            QStringLiteral("glassConfirmButton"));
+        if (!ack || !confirm) return;
+        ack->click();
+        confirm->click();
       });
     };
 
@@ -1017,6 +1030,206 @@ private slots:
 
     composer.setPermissions(true, false, true);
     QCOMPARE(chip->accessibleName(), QStringLiteral("Permissions: Custom"));
+  }
+
+  static void dropFiles(Composer &composer, const QStringList &paths)
+  {
+    QMimeData mime;
+    QList<QUrl> urls;
+    for (const QString &path : paths) urls << QUrl::fromLocalFile(path);
+    mime.setUrls(urls);
+    const QPoint at(composer.width() / 2, composer.height() / 2);
+    QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&composer, &enter);
+    QDropEvent event(QPointF(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&composer, &event);
+  }
+
+  // Extreme files (1TB sparse stand-ins) stay path-only metadata records:
+  // attaching and submitting them must not read their contents into memory.
+  void extremePathOnlyAttachmentsNeverReadIntoMemory()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString pdfPath = dir.path() + QStringLiteral("/huge-1tb.pdf");
+    const QString imagePath = dir.path() + QStringLiteral("/huge-1tb.png");
+    {
+      QFile pdf(pdfPath);
+      QVERIFY(pdf.open(QIODevice::WriteOnly));
+      QVERIFY(pdf.resize(1024LL * 1024 * 1024 * 1024));
+    }
+    {
+      QFile image(imagePath);
+      QVERIFY(image.open(QIODevice::WriteOnly));
+      QVERIFY(image.resize(1024LL * 1024 * 1024 * 1024));
+    }
+
+    Composer composer;
+    composer.resize(700, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    QPlainTextEdit *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input);
+    QSignalSpy submitted(&composer, &Composer::submitted);
+
+    composer.setText(QStringLiteral("inspect these"));
+    dropFiles(composer, {pdfPath, imagePath});
+    input->setFocus();
+    input->moveCursor(QTextCursor::End);
+    QTest::keyClick(input, Qt::Key_Return);
+    QTest::qWait(120);
+    QCOMPARE(submitted.count(), 1);
+
+    const QString content = submitted.at(0).at(0).toString();
+    QVERIFY(content.size() < 4096);
+    QVERIFY(content.contains(pdfPath));
+    QVERIFY(content.contains(QStringLiteral("not inlined")));
+    QVERIFY(!content.contains(imagePath));
+
+    const QJsonArray files = qvariant_cast<QJsonArray>(submitted.at(0).at(2));
+    QCOMPARE(files.size(), 2);
+    const QJsonObject pdfRecord = files.at(0).toObject();
+    QCOMPARE(pdfRecord.value(QStringLiteral("name")).toString(), QStringLiteral("huge-1tb.pdf"));
+    QCOMPARE(pdfRecord.value(QStringLiteral("path")).toString(), pdfPath);
+    QCOMPARE(qint64(pdfRecord.value(QStringLiteral("size")).toDouble()),
+             1024LL * 1024 * 1024 * 1024);
+    QVERIFY(!pdfRecord.contains(QStringLiteral("dataUrl")));
+
+    const QJsonObject imageRecord = files.at(1).toObject();
+    QCOMPARE(imageRecord.value(QStringLiteral("name")).toString(), QStringLiteral("huge-1tb.png"));
+    QCOMPARE(imageRecord.value(QStringLiteral("path")).toString(), imagePath);
+    QCOMPARE(imageRecord.value(QStringLiteral("mime")).toString(), QStringLiteral("image/png"));
+    QCOMPARE(qint64(imageRecord.value(QStringLiteral("size")).toDouble()),
+             1024LL * 1024 * 1024 * 1024);
+    QVERIFY(!imageRecord.contains(QStringLiteral("dataUrl")));
+  }
+
+  // Large-but-valid images (over the inline cap) are content-addressed into
+  // the attachment store and still show a thumbnail card.
+  void largeImageAttachmentExternalizesToStore()
+  {
+    if (memory::pressure() != memory::Pressure::Normal)
+      QSKIP("externalization test expects normal memory pressure");
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+    const auto restore = qScopeGuard([&previous] {
+      if (previous.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previous);
+    });
+
+    QImage image(900, 900, QImage::Format_RGB32);
+    for (int y = 0; y < image.height(); ++y) {
+      QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+      for (int x = 0; x < image.width(); ++x) {
+        const quint32 v = quint32(x) * 2654435761u ^ quint32(y) * 2246822519u;
+        line[x] = qRgb((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+      }
+    }
+    const QString sourcePath = temp.path() + QStringLiteral("/large.png");
+    QVERIFY(image.save(sourcePath, "PNG"));
+    QFile source(sourcePath);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    const QByteArray sourceBytes = source.readAll();
+    QVERIFY(sourceBytes.size() > 512 * 1024);
+    QVERIFY(sourceBytes.size() <= 5 * 1024 * 1024);
+    source.close();
+
+    Composer composer;
+    composer.resize(700, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    QPlainTextEdit *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input);
+    QSignalSpy submitted(&composer, &Composer::submitted);
+
+    composer.setText(QStringLiteral("describe"));
+    dropFiles(composer, {sourcePath});
+    QTest::qWait(80);
+    bool sawThumb = false;
+    for (QWidget *widget : composer.findChildren<QWidget *>()) {
+      if (widget->toolTip() == QStringLiteral("large.png") && widget->height() >= 60) {
+        sawThumb = true;
+        break;
+      }
+    }
+    QVERIFY2(sawThumb, "large stored image should render a thumbnail card");
+
+    input->setFocus();
+    input->moveCursor(QTextCursor::End);
+    QTest::keyClick(input, Qt::Key_Return);
+    QTest::qWait(100);
+    QCOMPARE(submitted.count(), 1);
+    const QJsonArray files = qvariant_cast<QJsonArray>(submitted.at(0).at(2));
+    QCOMPARE(files.size(), 1);
+    const QJsonObject record = files.at(0).toObject();
+    const QString storedPath = record.value(QStringLiteral("path")).toString();
+    QVERIFY(storedPath != sourcePath);
+    QVERIFY(attachments::isStorePath(storedPath));
+    QVERIFY(!record.contains(QStringLiteral("dataUrl")));
+    QCOMPARE(qint64(record.value(QStringLiteral("size")).toDouble()), sourceBytes.size());
+    QString error;
+    QCOMPARE(attachments::loadBytes(storedPath, 16LL * 1024 * 1024, &error), sourceBytes);
+    QVERIFY(error.isEmpty());
+  }
+
+  // Pasted clipboard images are bounded by the adaptive dimension budget and
+  // large PNGs go to the attachment store instead of a giant inline dataUrl.
+  void pastedLargeImageIsBoundedAndStored()
+  {
+    if (memory::pressure() != memory::Pressure::Normal)
+      QSKIP("paste externalization test expects normal memory pressure");
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+    const auto restore = qScopeGuard([&previous] {
+      if (previous.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previous);
+    });
+
+    QImage image(5000, 400, QImage::Format_RGB32);
+    for (int y = 0; y < image.height(); ++y) {
+      QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+      for (int x = 0; x < image.width(); ++x) {
+        const quint32 v = quint32(x) * 2654435761u ^ quint32(y) * 2246822519u;
+        line[x] = qRgb((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+      }
+    }
+    QGuiApplication::clipboard()->setImage(image);
+
+    Composer composer;
+    composer.resize(700, 220);
+    composer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&composer));
+    QPlainTextEdit *input = composer.findChild<QPlainTextEdit *>();
+    QVERIFY(input);
+    QSignalSpy submitted(&composer, &Composer::submitted);
+    input->setFocus();
+    input->moveCursor(QTextCursor::End);
+    QTest::keyClick(input, Qt::Key_V, Qt::ControlModifier);
+    QTest::qWait(200);
+    QVERIFY(input->toPlainText().contains(QStringLiteral("lazycoder-context://")));
+
+    input->moveCursor(QTextCursor::End);
+    QTest::keyClick(input, Qt::Key_Return);
+    QTest::qWait(120);
+    QCOMPARE(submitted.count(), 1);
+    const QJsonArray files = qvariant_cast<QJsonArray>(submitted.at(0).at(2));
+    QCOMPARE(files.size(), 1);
+    const QJsonObject record = files.at(0).toObject();
+    QCOMPARE(record.value(QStringLiteral("mime")).toString(), QStringLiteral("image/png"));
+    const QString storedPath = record.value(QStringLiteral("path")).toString();
+    QVERIFY(attachments::isStorePath(storedPath));
+    QVERIFY(!record.contains(QStringLiteral("dataUrl")));
+    QString error;
+    const QByteArray stored = attachments::loadBytes(storedPath, 16LL * 1024 * 1024, &error);
+    QVERIFY(error.isEmpty());
+    QImage decoded;
+    QVERIFY(decoded.loadFromData(stored, "PNG"));
+    QVERIFY(decoded.width() <= memory::maxPastedImageDimension());
+    QVERIFY(decoded.height() <= memory::maxPastedImageDimension());
   }
 };
 

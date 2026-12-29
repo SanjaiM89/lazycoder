@@ -41,6 +41,7 @@ int main(int argc, char *argv[])
   }
 
   lazycoder::service::ServiceCore core(dbPath);
+  core.setDetachedNotifications(true);
   QString error;
   if (!core.start(&error)) {
     QTextStream(stderr) << "lazycoderd: " << error << "\n";

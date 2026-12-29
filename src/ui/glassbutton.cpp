@@ -44,6 +44,12 @@ void GlassButton::setDestructive(bool d)
   update();
 }
 
+void GlassButton::setPrimary(bool primary)
+{
+  primary_ = primary;
+  update();
+}
+
 QSize GlassButton::sizeHint() const
 {
   const int tw = fontMetrics().horizontalAdvance(text());
@@ -117,7 +123,19 @@ void GlassButton::paintEvent(QPaintEvent *)
   const qreal radius = r.height() / 2;
 
   // fill
-  if (backdrop::surface(this, p, r, radius, backdrop::Level::Control)) {
+  if (primary_ && !destructive_) {
+    const auto mix = [](const QColor &a, const QColor &b, qreal t) {
+      return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t,
+                              a.greenF() + (b.greenF() - a.greenF()) * t,
+                              a.blueF() + (b.blueF() - a.blueF()) * t,
+                              a.alphaF() + (b.alphaF() - a.alphaF()) * t);
+    };
+    QColor fill = mix(t.violet, t.violetHover, qBound<qreal>(0.0, hover_ + press * 0.5, 1.0));
+    if (isDown()) fill = fill.darker(106);
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRoundedRect(r, radius, radius);
+  } else if (backdrop::surface(this, p, r, radius, backdrop::Level::Control)) {
     // Custom appearance: translucent ink control wash, with accent/danger
     // feedback so the button still reads as pressable.
     QColor overlay = destructive_ ? t.danger : QColor(255, 255, 255);
@@ -164,7 +182,7 @@ void GlassButton::paintEvent(QPaintEvent *)
   QFont f = font();
   f.setWeight(QFont::Medium);
   p.setFont(f);
-  p.setPen(destructive_ ? t.danger : t.textPrimary);
+  p.setPen(destructive_ ? t.danger : (primary_ ? t.violetFg : t.textPrimary));
   p.drawText(r, Qt::AlignCenter | Qt::TextSingleLine, text());
 
   // keyboard focus ring

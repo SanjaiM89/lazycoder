@@ -21,9 +21,24 @@ namespace {
 constexpr qint64 kPairingTtlMs = 10 * 60 * 1000;
 const char *kTokenKey = "telegramBotToken";
 
+QString telegramBase()
+{
+  QString value = QString::fromUtf8(qgetenv("LAZYCODER_TELEGRAM_API_URL")).trimmed();
+  if (value.isEmpty()) value = QStringLiteral("https://api.telegram.org");
+  while (value.endsWith(QLatin1Char('/'))) value.chop(1);
+  return value;
+}
+
+int telegramPollMs(int fallback)
+{
+  bool ok = false;
+  const int value = QString::fromUtf8(qgetenv("LAZYCODER_TELEGRAM_POLL_MS")).toInt(&ok);
+  return ok && value >= 20 ? value : fallback;
+}
+
 QString apiUrl(const QString &token, const QString &method)
 {
-  return QStringLiteral("https://api.telegram.org/bot%1/%2").arg(token, method);
+  return telegramBase() + QStringLiteral("/bot%1/%2").arg(token, method);
 }
 
 QJsonObject inlineKeyboard(const QJsonArray &rows)
@@ -39,19 +54,75 @@ TelegramConnector::TelegramConnector(ServiceStore *store, QObject *parent)
 {
   pollTimer_->setSingleShot(true);
   connect(pollTimer_, &QTimer::timeout, this, &TelegramConnector::poll);
-  const QString savedOffset = store_ ? store_->meta(QStringLiteral("telegram_offset")) : QString();
+  const QString savedOffset = store_ ? store_->meta(scopedMeta(QStringLiteral("telegram_offset"))) : QString();
   offset_ = savedOffset.toLongLong();
+}
+
+void TelegramConnector::setAccountId(const QString &accountId)
+{
+  accountId_ = accountId.trimmed();
+  offset_ = store_ ? store_->meta(scopedMeta(QStringLiteral("telegram_offset"))).toLongLong() : 0;
+}
+
+QString TelegramConnector::scopedMeta(const QString &base) const
+{
+  return accountId_.isEmpty() ? base : base + QLatin1Char('_') + accountId_;
 }
 
 QString TelegramConnector::token() const
 {
-  return SecretStore::get(QString::fromLatin1(kTokenKey), paths::secretsFile());
+  const QString key = accountId_.isEmpty() ? QString::fromLatin1(kTokenKey)
+                                           : QString::fromLatin1(kTokenKey) + QLatin1Char('_') + accountId_;
+  return SecretStore::get(key, paths::secretsFile());
 }
 
 void TelegramConnector::setToken(const QString &token)
 {
-  SecretStore::put(QString::fromLatin1(kTokenKey), token.trimmed(), paths::secretsFile());
+  const QString key = accountId_.isEmpty() ? QString::fromLatin1(kTokenKey)
+                                           : QString::fromLatin1(kTokenKey) + QLatin1Char('_') + accountId_;
+  SecretStore::put(key, token.trimmed(), paths::secretsFile());
   if (token.trimmed().isEmpty()) stop();
+  emit statusChanged();
+}
+
+QVector<QJsonObject> TelegramConnector::chats() const
+{
+  if (!store_) return {};
+  if (accountId_.isEmpty()) return store_->telegramChats();
+  const QJsonArray array = QJsonDocument::fromJson(
+      store_->meta(scopedMeta(QStringLiteral("telegram_chats"))).toUtf8()).array();
+  QVector<QJsonObject> out;
+  for (const QJsonValue &value : array) {
+    const QJsonObject row = value.toObject();
+    if (!row.value(QStringLiteral("chat_id")).toString().isEmpty()) out.append(row);
+  }
+  return out;
+}
+
+bool TelegramConnector::addChat(const QString &chatId, const QString &label)
+{
+  if (!store_) return false;
+  if (accountId_.isEmpty()) return store_->addTelegramChat(chatId, label);
+  QJsonArray array;
+  for (const QJsonObject &row : chats()) {
+    if (row.value(QStringLiteral("chat_id")).toString() == chatId) continue;
+    array.append(row);
+  }
+  array.append(QJsonObject{{QStringLiteral("chat_id"), chatId},
+                           {QStringLiteral("label"), label},
+                           {QStringLiteral("added_at"), double(QDateTime::currentMSecsSinceEpoch())}});
+  store_->setMeta(scopedMeta(QStringLiteral("telegram_chats")),
+                  QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+  return true;
+}
+
+void TelegramConnector::clearConfig()
+{
+  setToken(QString());
+  clearPairing();
+  if (store_ && !accountId_.isEmpty())
+    store_->setMeta(scopedMeta(QStringLiteral("telegram_chats")), QString());
+  stop();
   emit statusChanged();
 }
 
@@ -59,8 +130,8 @@ QString TelegramConnector::generatePairingCode()
 {
   const int code = QRandomGenerator::global()->bounded(100000, 1000000);
   const QString text = QString::number(code);
-  store_->setMeta(QStringLiteral("telegram_pair_code"), text);
-  store_->setMeta(QStringLiteral("telegram_pair_expires"),
+  store_->setMeta(scopedMeta(QStringLiteral("telegram_pair_code")), text);
+  store_->setMeta(scopedMeta(QStringLiteral("telegram_pair_expires")),
                   QString::number(QDateTime::currentMSecsSinceEpoch() + kPairingTtlMs));
   emit statusChanged();
   return text;
@@ -68,50 +139,70 @@ QString TelegramConnector::generatePairingCode()
 
 void TelegramConnector::clearPairing()
 {
-  store_->setMeta(QStringLiteral("telegram_pair_code"), QString());
-  store_->setMeta(QStringLiteral("telegram_pair_expires"), QString());
+  if (!store_) return;
+  store_->setMeta(scopedMeta(QStringLiteral("telegram_pair_code")), QString());
+  store_->setMeta(scopedMeta(QStringLiteral("telegram_pair_expires")), QString());
   emit statusChanged();
 }
 
 bool TelegramConnector::pairWithCode(const QString &code, const QString &chatId, const QString &label)
 {
-  const QString expected = store_->meta(QStringLiteral("telegram_pair_code"));
-  const qint64 expires = store_->meta(QStringLiteral("telegram_pair_expires")).toLongLong();
+  const QString expected = store_->meta(scopedMeta(QStringLiteral("telegram_pair_code")));
+  const qint64 expires = store_->meta(scopedMeta(QStringLiteral("telegram_pair_expires"))).toLongLong();
   if (expected.isEmpty() || code.trimmed() != expected) return false;
   if (expires > 0 && QDateTime::currentMSecsSinceEpoch() > expires) {
     clearPairing();
     return false;
   }
-  const bool ok = store_->addTelegramChat(chatId, label);
+  const bool ok = addChat(chatId, label);
   if (ok) clearPairing();
   return ok;
 }
 
 bool TelegramConnector::removeChat(const QString &chatId)
 {
-  const bool ok = store_->removeTelegramChat(chatId);
+  if (!store_) return false;
+  bool ok = false;
+  if (accountId_.isEmpty()) {
+    ok = store_->removeTelegramChat(chatId);
+  } else {
+    QJsonArray array;
+    for (const QJsonObject &row : chats()) {
+      if (row.value(QStringLiteral("chat_id")).toString() == chatId) {
+        ok = true;
+        continue;
+      }
+      array.append(row);
+    }
+    if (ok)
+      store_->setMeta(scopedMeta(QStringLiteral("telegram_chats")),
+                      QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+  }
   emit statusChanged();
   return ok;
 }
 
 bool TelegramConnector::chatAllowed(const QString &chatId) const
 {
-  for (const QJsonObject &row : store_->telegramChats())
+  for (const QJsonObject &row : chats())
     if (row.value(QStringLiteral("chat_id")).toString() == chatId) return true;
   return false;
 }
 
 QJsonObject TelegramConnector::status() const
 {
-  QJsonArray chats;
-  for (const QJsonObject &row : store_->telegramChats()) chats.append(row);
-  const QString code = store_->meta(QStringLiteral("telegram_pair_code"));
-  const qint64 expires = store_->meta(QStringLiteral("telegram_pair_expires")).toLongLong();
+  QJsonArray chatsArray;
+  for (const QJsonObject &row : chats()) chatsArray.append(row);
+  const QString code = store_ ? store_->meta(scopedMeta(QStringLiteral("telegram_pair_code"))) : QString();
+  const qint64 expires = store_ ? store_->meta(scopedMeta(QStringLiteral("telegram_pair_expires"))).toLongLong() : 0;
   const bool codeValid = !code.isEmpty() &&
                          (expires <= 0 || QDateTime::currentMSecsSinceEpoch() <= expires);
-  return QJsonObject{{QStringLiteral("configured"), configured()},
+  return QJsonObject{{QStringLiteral("id"), accountId_},
+                     {QStringLiteral("name"), displayName_},
+                     {QStringLiteral("platform"), QStringLiteral("telegram")},
+                     {QStringLiteral("configured"), configured()},
                      {QStringLiteral("polling"), polling_},
-                     {QStringLiteral("chats"), chats},
+                     {QStringLiteral("chats"), chatsArray},
                      {QStringLiteral("pairing_code"), codeValid ? code : QString()},
                      {QStringLiteral("pairing_expires"), codeValid ? double(expires) : 0}};
 }
@@ -134,7 +225,7 @@ void TelegramConnector::sendMessage(const QString &chatId, const QString &text,
 void TelegramConnector::broadcast(const QString &text, const QJsonArray &keyboard)
 {
   if (!configured()) return;
-  for (const QJsonObject &row : store_->telegramChats())
+  for (const QJsonObject &row : chats())
     sendMessage(row.value(QStringLiteral("chat_id")).toString(), text, keyboard);
 }
 
@@ -144,7 +235,7 @@ bool TelegramConnector::sendTestMessage(QString *error)
     if (error) *error = QStringLiteral("No Telegram bot token saved");
     return false;
   }
-  if (store_->telegramChats().isEmpty()) {
+  if (chats().isEmpty()) {
     if (error) *error = QStringLiteral("No paired chats yet — pair with the code first");
     return false;
   }
@@ -161,7 +252,7 @@ void TelegramConnector::start()
   }
   polling_ = true;
   emit statusChanged();
-  pollTimer_->start(100);
+  pollTimer_->start(telegramPollMs(100));
 }
 
 void TelegramConnector::stop()
@@ -201,10 +292,10 @@ void TelegramConnector::onPollFinished(const QByteArray &data)
       if (id >= offset_) offset_ = id + 1;
       processUpdate(update);
     }
-    if (offset_ > 0) store_->setMeta(QStringLiteral("telegram_offset"), QString::number(offset_));
-    pollTimer_->start(200);
+    if (offset_ > 0) store_->setMeta(scopedMeta(QStringLiteral("telegram_offset")), QString::number(offset_));
+    pollTimer_->start(telegramPollMs(200));
   } else {
-    pollTimer_->start(5000);
+    pollTimer_->start(telegramPollMs(5000));
   }
 }
 

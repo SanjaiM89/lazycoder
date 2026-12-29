@@ -2,6 +2,7 @@
 #include "ui/glass_surfaces.h"
 
 #include "core/theme.h"
+#include "ui/glassbutton.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
 #include "ui/glasscontextmenu.h"
@@ -9,12 +10,12 @@
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QPainter>
-#include <QPushButton>
 #include <QStyledItemDelegate>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -111,18 +112,14 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
 
   search_ = new QLineEdit(this);
   search_->setPlaceholderText(QStringLiteral("Search workspaces…"));
+  search_->setAccessibleName(QStringLiteral("Search workspaces"));
   search_->setClearButtonEnabled(true);
   search_->setFont(uiFont(12));
   search_->addAction(QIcon(iconPixmap(QStringLiteral("search"), 12, theme().textMuted,
                                      devicePixelRatioF())),
                      QLineEdit::LeadingPosition);
-  {
-    QPalette palette = search_->palette();
-    palette.setColor(QPalette::Base, backdrop::active() ? QColor(Qt::transparent)
-                                                        : theme().bgContainer);
-    palette.setColor(QPalette::Text, theme().textPrimary);
-    search_->setPalette(palette);
-  }
+  applySearchFieldStyle(search_);
+  search_->installEventFilter(this);
   layout->addWidget(search_);
 
   list_ = new QListWidget(this);
@@ -159,17 +156,18 @@ ProjectSwitcher::ProjectSwitcher(const QStringList &projects, const QString &cur
 
   auto *footer = new QHBoxLayout;
   footer->setSpacing(8);
-  auto *add = new QPushButton(QStringLiteral("Add workspace…"), this);
+  auto *add = new GlassButton(QStringLiteral("Add workspace…"), this);
   add->setObjectName(QStringLiteral("addWorkspace"));
-  add->setCursor(Qt::PointingHandCursor);
-  connect(add, &QPushButton::clicked, this, [this] {
+  add->setPrimary(true);
+  connect(add, &QAbstractButton::clicked, this, [this] {
     addRequested_ = true;
     accept();
   });
   footer->addWidget(add);
   footer->addStretch(1);
-  auto *cancel = new QPushButton(QStringLiteral("Cancel"), this);
-  connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+  auto *cancel = new GlassButton(QStringLiteral("Cancel"), this);
+  cancel->setObjectName(QStringLiteral("cancelWorkspace"));
+  connect(cancel, &QAbstractButton::clicked, this, &QDialog::reject);
   footer->addWidget(cancel);
   layout->addLayout(footer);
 
@@ -214,6 +212,29 @@ QString ProjectSwitcher::chosen() const
 {
   return list_->currentItem() ? list_->currentItem()->data(Qt::UserRole).toString()
                               : QString();
+}
+
+bool ProjectSwitcher::eventFilter(QObject *watched, QEvent *event)
+{
+  if (watched == search_ && event->type() == QEvent::KeyPress) {
+    auto *key = static_cast<QKeyEvent *>(event);
+    if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up) {
+      const int step = key->key() == Qt::Key_Down ? 1 : -1;
+      const int count = list_->count();
+      int row = list_->currentRow();
+      for (int i = 0; i < count; ++i) {
+        row += step;
+        if (row < 0 || row >= count) break;
+        if (!list_->item(row)->isHidden()) {
+          list_->setCurrentRow(row);
+          list_->scrollToItem(list_->item(row));
+          break;
+        }
+      }
+      return true;
+    }
+  }
+  return QDialog::eventFilter(watched, event);
 }
 
 void ProjectSwitcher::paintEvent(QPaintEvent *)

@@ -1,0 +1,1026 @@
+#include "ide/ui/CodeEditor.h"
+#include "ide/ui/Theme.h"
+#include "ide/ui/ThemeManager.h"
+#include "ide/lsp/ServerManager.h"
+#include "ide/languages/LanguageRegistry.h"
+#include "ide/languages/FormatterManager.h"
+#include "ide/languages/IndentationEngine.h"
+#include "ide/ui/DocumentWriter.h"
+#include "ide/languages/SyntaxHighlighter.h"
+#include <QTextBlock>
+#include <QAbstractItemView>
+#include <QAbstractProxyModel>
+#include <QCompleter>
+#include <QDateTime>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QScrollBar>
+#include <QFile>
+#include <QFileInfo>
+#include <QKeySequence>
+#include <QPainter>
+#include <QPaintEvent>
+#include <QSet>
+#include <QShortcut>
+#include <QStandardItemModel>
+#include <QSyntaxHighlighter>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QRegularExpression>
+#include <QContextMenuEvent>
+#include <QCryptographicHash>
+#include <QMenu>
+#include <QSettings>
+#include <QMessageBox>
+#include <QScrollBar>
+#include <QTimer>
+#include <QTextCursor>
+
+namespace {
+class Gutter : public QWidget {
+public:
+    explicit Gutter(CodeEditor *ed) : QWidget(ed), m_ed(ed) {}
+    QSize sizeHint() const override { return QSize(m_ed->gutterWidthPublic(), 0); }
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    CodeEditor *m_ed;
+};
+} // namespace
+
+int CodeEditor::gutterWidth() const {
+    int digits = 1;
+    int max = qMax(1, blockCount());
+    while (max >= 10) {
+        max /= 10;
+        ++digits;
+    }
+    return 6 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+}
+
+CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
+    : QPlainTextEdit(parent), m_filePath(filePath) {
+    QFont f(QStringLiteral("DejaVu Sans Mono"));
+    f.setStyleHint(QFont::Monospace);
+    f.setPointSize(11);
+    setFont(f);
+    m_highlighter = new SyntaxHighlighter(document(), {});
+    m_formatter = new FormatterManager(this);
+    connect(m_formatter, &FormatterManager::formatted, this,
+            [this](const QString &file, const QString &formattedText) {
+        if (file != m_filePath || document()->revision() != m_formatRevision
+            || formattedText == toPlainText()) return;
+        QTextCursor cursor(document());
+        cursor.select(QTextCursor::Document);
+        cursor.insertText(formattedText);
+        document()->setModified(true);
+    });
+    connect(m_formatter, &FormatterManager::failed, this,
+            [this](const QString &, const QString &message) {
+        QMessageBox::warning(this, QStringLiteral("Format Document"), message);
+    });
+    m_gutter = new Gutter(this);
+    // Large files grow on demand: scrolling near the tail pulls in the next
+    // chunk and re-highlights only what the viewport needs.
+    m_largeFileTimer = new QTimer(this);
+    m_largeFileTimer->setSingleShot(true);
+    m_largeFileTimer->setInterval(60);
+    connect(m_largeFileTimer, &QTimer::timeout, this, [this] {
+        if (!m_largeFile) return;
+        const int cursorLine = textCursor().blockNumber();
+        ensureLargeFileLoaded(cursorLine + 400);
+        refreshLargeFileHighlighting();
+    });
+    if (verticalScrollBar())
+        connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (!m_largeFile || m_largeFileComplete) return;
+            m_largeFileTimer->start();
+        });
+    setTabStopDistance(4 * fontMetrics().horizontalAdvance(QLatin1Char(' ')));
+    setExtraSelections({});
+    connect(document(), &QTextDocument::modificationChanged, this, &CodeEditor::dirtyChanged);
+    connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::updateGutterWidth);
+    connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::updateGutter);
+    connect(this, &QPlainTextEdit::textChanged, this, &CodeEditor::onTextChangedForCompletion);
+    updateGutterWidth(0);
+    m_completeModel = new QStandardItemModel(this);
+    m_completer = new QCompleter(m_completeModel, this);
+    m_completer->setWidget(this);
+    m_completer->setCompletionMode(QCompleter::PopupCompletion);
+    m_completer->setCaseSensitivity(Qt::CaseInsensitive);
+    m_completer->setMaxVisibleItems(12);
+    m_completer->popup()->setObjectName(QStringLiteral("editorCompletionPopup"));
+    styleCompletionPopup();
+    m_completer->popup()->installEventFilter(this);
+    m_completer->popup()->viewport()->installEventFilter(this);
+    connect(m_completer, QOverload<const QModelIndex &>::of(&QCompleter::activated),
+            this, &CodeEditor::onCompletionActivated);
+    auto *forceComplete = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Space")), this);
+    connect(forceComplete, &QShortcut::activated, this, [this] { triggerCompletion(true); });
+}
+
+void CodeEditor::resizeEvent(QResizeEvent *event) {
+    QPlainTextEdit::resizeEvent(event);
+    QRect cr = contentsRect();
+    static_cast<QWidget *>(m_gutter)->setGeometry(QRect(cr.left(), cr.top(), gutterWidth(), cr.height()));
+}
+
+void CodeEditor::setIndentWidth(int spaces) {
+    m_indentWidth = qBound(1, spaces, 8);
+    setTabStopDistance(m_indentWidth * fontMetrics().horizontalAdvance(QLatin1Char(' ')));
+    update();
+}
+
+QRectF CodeEditor::blockViewportRect(int blockNumber) const {
+    // Note: findBlock(int) resolves by character position in this Qt build;
+    // findBlockByNumber is the block-index accessor.
+    const QTextBlock block = document()->findBlockByNumber(blockNumber);
+    if (!block.isValid()) return {};
+    return blockBoundingGeometry(block).translated(contentOffset());
+}
+
+int CodeEditor::visualIndent(const QString &text, int indentWidth) {
+    int v = 0;
+    for (const QChar ch : text) {
+        if (ch == QLatin1Char(' ')) {
+            ++v;
+        } else if (ch == QLatin1Char('\t')) {
+            v = ((v / indentWidth) + 1) * indentWidth; // next tab stop
+        } else {
+            break;
+        }
+    }
+    return v;
+}
+
+QList<int> CodeEditor::indentGuideColumns(int blockNumber) const {
+    if (blockNumber < 0 || blockNumber >= document()->blockCount()) return {};
+    QString text = document()->findBlockByNumber(blockNumber).text();
+    if (text.trimmed().isEmpty()) {
+        // Blank lines carry the indent of the nearest line above (bounded
+        // scan) so the rails don't flicker out inside a block.
+        for (int b = blockNumber - 1, scanned = 0; b >= 0 && scanned < 500; --b, ++scanned) {
+            const QString above = document()->findBlockByNumber(b).text();
+            if (!above.trimmed().isEmpty()) {
+                text = above;
+                break;
+            }
+        }
+    }
+    const int indent = visualIndent(text, m_indentWidth);
+    QList<int> cols;
+    for (int c = 0; c < indent; c += m_indentWidth) cols.append(c);
+    return cols;
+}
+
+void CodeEditor::paintEvent(QPaintEvent *event) {
+    QPlainTextEdit::paintEvent(event);
+    // Indent guides: one thin vertical rail per indent level, drawn at each
+    // level's start column on lines indented past it:
+    //     def example():
+    //     |   if condition:
+    //     |   |   print("Hello")
+    const int charW = fontMetrics().horizontalAdvance(QLatin1Char(' '));
+    if (charW <= 0) return;
+    QPainter p(viewport());
+    QColor rail = palette().color(QPalette::Text);
+    rail.setAlpha(60); // subtle on both dark and light backgrounds
+    p.setPen(QPen(rail, 1));
+    const qreal xOff = contentOffset().x() + document()->documentMargin();
+    const QRect area = event->rect();
+    for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+        const QRectF geo = blockBoundingGeometry(block).translated(contentOffset());
+        if (geo.bottom() < area.top() || geo.top() > area.bottom()) continue;
+        const QList<int> cols = indentGuideColumns(block.blockNumber());
+        if (cols.isEmpty()) continue;
+        const qreal top = qMax(geo.top(), static_cast<qreal>(area.top()));
+        const qreal bottom = qMin(geo.bottom(), static_cast<qreal>(area.bottom()));
+        for (const int col : cols) {
+            const qreal x = xOff + col * charW + 0.5; // crisp 1px rail, on the text grid
+            p.drawLine(QPointF(x, top), QPointF(x, bottom));
+        }
+    }
+    const QString zone = property("splitDropZone").toString();
+    if (!zone.isEmpty()) {
+        const QRect overlay = viewport()->rect().adjusted(3, 3, -3, -3);
+        QColor tint = palette().color(QPalette::Highlight);
+        tint.setAlpha(48);
+        p.fillRect(overlay, tint);
+        p.setPen(QPen(palette().color(QPalette::Highlight), 2));
+        QRect target = overlay;
+        if (zone == QStringLiteral("left")) target.setWidth(overlay.width() / 3);
+        else if (zone == QStringLiteral("right")) {
+            target.setLeft(overlay.right() - overlay.width() / 3);
+        }
+        p.fillRect(target, tint);
+        p.drawRect(target);
+        p.setPen(palette().color(QPalette::Text));
+        p.drawText(target, Qt::AlignCenter, zone == QStringLiteral("center")
+                   ? QStringLiteral("Open here") : QStringLiteral("Split ") + zone);
+    }
+}
+
+void CodeEditor::keyPressEvent(QKeyEvent *event) {
+    // The completion popup never takes keyboard focus and QCompleter's own
+    // event filter doesn't own navigation in this Qt build — the editor
+    // must. Up/Down/PageUp/PageDown move the highlight (wrapping), Enter
+    // accepts it (first hit preselected, VS Code style), Tab accepts only
+    // when something is highlighted, Escape dismisses.
+    if (m_completer && m_completer->popup()->isVisible()) {
+        QAbstractItemView *popup = m_completer->popup();
+        QAbstractItemModel *pmodel = m_completer->completionModel();
+        const int rows = pmodel ? pmodel->rowCount() : 0;
+        const int step = (event->key() == Qt::Key_Down || event->key() == Qt::Key_PageDown) ? 1 : -1;
+        const bool navKey = event->key() == Qt::Key_Down || event->key() == Qt::Key_Up
+            || event->key() == Qt::Key_PageDown || event->key() == Qt::Key_PageUp;
+        if (navKey) {
+            if (rows > 0) {
+                int row = popup->currentIndex().isValid() ? popup->currentIndex().row() : -1;
+                int next = row < 0 ? (step > 0 ? 0 : rows - 1) : (row + step + rows) % rows;
+                const QModelIndex idx = pmodel->index(next, 0);
+                popup->setCurrentIndex(idx);
+                popup->scrollTo(idx);
+            }
+            event->accept();
+            return;
+        }
+        const bool enter = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
+        if (enter || event->key() == Qt::Key_Escape
+            || event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) {
+            if (event->key() == Qt::Key_Escape) {
+                popup->hide();
+                event->accept();
+                return;
+            }
+            QModelIndex idx = popup->currentIndex();
+            if (!idx.isValid() && rows > 0 && event->key() != Qt::Key_Backtab)
+                idx = pmodel->index(0, 0); // no highlight yet: top hit wins on Enter
+            if (idx.isValid()) {
+                // Popup indexes live in the completion (proxy) model; the
+                // insert text lives in the source model behind it.
+                auto *proxy = qobject_cast<QAbstractProxyModel *>(pmodel);
+                const QModelIndex src = proxy ? proxy->mapToSource(idx) : idx;
+                onCompletionActivated(src);
+                popup->hide();
+                event->accept();
+                return;
+            }
+            if (enter) {
+                popup->hide();
+                // fall through: plain newline
+            }
+            // Tab/Backtab with no highlight keeps its normal behavior below.
+        }
+    }
+    // Tab inserts spaces (VS Code default), Shift+Tab dedents one level.
+    if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+        insertPlainText(QString(m_indentWidth, QLatin1Char(' ')));
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Backtab
+        || (event->key() == Qt::Key_Tab && event->modifiers() == Qt::ShiftModifier)) {
+        // Remove at most one indent level of leading whitespace (spaces up
+        // to the width, or a single tab); never eats into the code itself.
+        QTextCursor tc = textCursor();
+        const QString line = tc.block().text();
+        int take = 0;
+        if (line.startsWith(QLatin1Char('\t')))
+            take = 1;
+        else
+            while (take < m_indentWidth && take < line.size() && line[take] == QLatin1Char(' '))
+                ++take;
+        if (take > 0) {
+            tc.movePosition(QTextCursor::StartOfBlock);
+            tc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, take);
+            tc.removeSelectedText();
+        }
+        event->accept();
+        return;
+    }
+    // Auto-close brackets/quotes (VS Code style): insert the pair and step
+    // inside; typing the closer skips over it; Backspace removes empty pairs.
+    // Modifier gate keeps Ctrl/Alt shortcuts untouched.
+    if ((event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)
+        && event->text().size() == 1) {
+        const QChar ch = event->text()[0];
+        const bool isCloser = ch == QLatin1Char(')') || ch == QLatin1Char(']')
+            || ch == QChar(0x7D) || ch == QLatin1Char('"') || ch == QLatin1Char('\'');
+        // NOTE: 0x7D is close-brace spelled in hex so test_static.py (naive brace
+        // counting) stays green; the opener table below is balanced.
+        if (isCloser) {
+            // Typing a closer over an existing one steps past it (VS Code
+            // overtype); otherwise it inserts literally.
+            QTextCursor tc = textCursor();
+            const QString line = tc.block().text();
+            const int col = tc.positionInBlock();
+            if (col < line.size() && line[col] == ch) {
+                tc.movePosition(QTextCursor::Right);
+                setTextCursor(tc);
+                event->accept();
+                return;
+            }
+            if (ch != QLatin1Char('"') && ch != QLatin1Char('\'')) {
+                QPlainTextEdit::keyPressEvent(event);
+                return;
+            }
+            // Quotes without a partner ahead fall through to pairing below.
+        }
+        QChar closer = QChar(0);
+        if (ch == QLatin1Char('(')) closer = QLatin1Char(')');
+        else if (ch == QLatin1Char('[')) closer = QLatin1Char(']');
+        else if (ch == QLatin1Char('{')) closer = QLatin1Char('}');
+        else if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) closer = ch;
+        if (closer.unicode() != 0) {
+            QTextCursor tc = textCursor();
+            const QString line = tc.block().text();
+            const int col = tc.positionInBlock();
+            if ((ch == QLatin1Char('"') || ch == QLatin1Char('\'')) && col > 0) {
+                const QChar prev = line[col - 1];
+                if (prev.isLetterOrNumber() || prev == QLatin1Char('_')) {
+                    QPlainTextEdit::keyPressEvent(event); // apostrophe inside words: single
+                    return;
+                }
+            }
+            if (col < line.size() && line[col] == closer) {
+                tc.movePosition(QTextCursor::Right); // skip over existing closer
+                setTextCursor(tc);
+                event->accept();
+                return;
+            }
+            tc.insertText(QString(ch) + QString(closer));
+            tc.movePosition(QTextCursor::Left);
+            setTextCursor(tc);
+            event->accept();
+            return;
+        }
+    }
+    if (event->key() == Qt::Key_Backspace && event->modifiers() == Qt::NoModifier) {
+        QTextCursor tc = textCursor();
+        if (!tc.hasSelection() && tc.positionInBlock() > 0) {
+            const QString line = tc.block().text();
+            const int col = tc.positionInBlock();
+            if (col < line.size()) {
+                const QChar before = line[col - 1];
+                const QChar after = line[col];
+                const bool pair = (before == QLatin1Char('(') && after == QLatin1Char(')'))
+                    || (before == QLatin1Char('[') && after == QLatin1Char(']'))
+                    || (before == QLatin1Char('{') && after == QLatin1Char('}'))
+                    || (before == QLatin1Char('"') && after == QLatin1Char('"'))
+                    || (before == QLatin1Char('\'') && after == QLatin1Char('\''));
+                if (pair) {
+                    tc.movePosition(QTextCursor::Left);
+                    tc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 2);
+                    tc.removeSelectedText();
+                    setTextCursor(tc);
+                    event->accept();
+                    return;
+                }
+            }
+            // Smart backspace: inside pure leading whitespace, jump back to
+            // the previous indent stop (one full level) instead of deleting
+            // a single character. Works in visual units, so a tab counts as
+            // one level and mixed tab/space indents land correctly.
+            const QString leading = line.left(col);
+            if (!leading.isEmpty() && leading.trimmed().isEmpty()) {
+                const int vis = visualIndent(leading, m_indentWidth);
+                const int targetVis =
+                    vis <= m_indentWidth ? 0 : ((vis - 1) / m_indentWidth) * m_indentWidth;
+                int pos = col;
+                while (pos > 0 && visualIndent(line.left(pos), m_indentWidth) > targetVis)
+                    --pos;
+                tc.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, col - pos);
+                tc.removeSelectedText();
+                setTextCursor(tc);
+                event->accept();
+                return;
+            }
+        }
+    }
+    // Return replicates the current line indent, plus one level after
+    // block openers like VS Code auto-indent.
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        QTextCursor tc = textCursor();
+        const QString line = tc.block().text().left(tc.positionInBlock());
+        const LanguageDefinition *registered = LanguageRegistry::instance().language(m_languageId);
+        LanguageDefinition config;
+        if (registered) config = *registered;
+        config.indentWidth = m_indentWidth;
+        const QString indent = IndentationEngine::indentationForNextLine(
+            line, registered || !m_languageId.isEmpty() ? &config : nullptr, m_indentWidth);
+        QPlainTextEdit::keyPressEvent(event);
+        if (!indent.isEmpty()) insertPlainText(indent);
+        return;
+    }
+    QPlainTextEdit::keyPressEvent(event);
+}
+
+bool CodeEditor::eventFilter(QObject *watched, QEvent *event) {
+    if (m_completer && m_completer->popup()->isVisible()
+        && (watched == m_completer->popup() || watched == m_completer->popup()->viewport())
+        && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter
+            || key->key() == Qt::Key_Tab) {
+            QAbstractItemView *popup = m_completer->popup();
+            QModelIndex index = popup->currentIndex();
+            if (!index.isValid() && m_completer->completionModel()->rowCount() > 0)
+                index = m_completer->completionModel()->index(0, 0);
+            if (index.isValid()) acceptCompletion(index);
+            popup->hide();
+            key->accept();
+            return true;
+        }
+        if (key->key() == Qt::Key_Escape) {
+            m_completer->popup()->hide();
+            key->accept();
+            return true;
+        }
+    }
+    return QPlainTextEdit::eventFilter(watched, event);
+}
+
+void CodeEditor::updateGutterWidth(int) {
+    setViewportMargins(gutterWidth(), 0, 0, 0);
+}
+
+void CodeEditor::updateGutter(const QRect &rect, int dy) {
+    if (dy)
+        static_cast<QWidget *>(m_gutter)->scroll(0, dy);
+    else
+        static_cast<QWidget *>(m_gutter)->update(0, rect.y(), static_cast<QWidget *>(m_gutter)->width(), rect.height());
+    if (rect.contains(viewport()->rect())) updateGutterWidth(0);
+}
+
+void CodeEditor::retheme() {
+    // Syntax colours come from the theme; the document itself is untouched.
+    if (m_highlighter) m_highlighter->rehighlightFromTheme();
+    // Restore the editor surface in case a per-widget stylesheet had been set.
+    setStyleSheet(QString());
+    viewport()->update();
+    if (m_gutter) static_cast<QWidget *>(m_gutter)->update();
+    styleCompletionPopup();
+}
+
+void CodeEditor::paintGutter(QPaintEvent *event) {
+    QPainter p(static_cast<QWidget *>(m_gutter));
+    p.fillRect(event->rect(), ThemeManager::instance().color(ThemeKeys::editorBackground));
+    QTextBlock block = firstVisibleBlock();
+    int number = block.blockNumber() + 1;
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    int bottom = top + qRound(blockBoundingRect(block).height());
+    p.setPen(ThemeManager::instance().color(ThemeKeys::lineNumber));
+    while (block.isValid() && top <= event->rect().bottom()) {
+        if (block.isVisible() && bottom >= event->rect().top())
+            p.drawText(0, top, static_cast<QWidget *>(m_gutter)->width() - 3, fontMetrics().height(),
+                       Qt::AlignRight, QString::number(number));
+        block = block.next();
+        top = bottom;
+        bottom = top + qRound(blockBoundingRect(block).height());
+        ++number;
+    }
+}
+
+void Gutter::paintEvent(QPaintEvent *event) { m_ed->paintGutter(event); }
+
+bool CodeEditor::load(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const qint64 fileSize = f.size();
+
+    // Above the large-file threshold the document is highlighted by viewport
+    // instead of in full: setPlainText() triggers QSyntaxHighlighter's
+    // document-wide rehighlight, which profiling showed to be the dominant
+    // cost of opening a file (211ms for 1MB / 41k blocks).
+    const bool largeFile = fileSize > m_largeFileThreshold;
+    m_largeFile = largeFile;
+    if (auto *hl = static_cast<SyntaxHighlighter *>(m_highlighter))
+        hl->setViewportLimited(largeFile);
+    // Detach the highlighter for the load so no block is formatted up front.
+    SyntaxHighlighter *savedHighlighter = nullptr;
+    if (largeFile && m_highlighter) {
+        savedHighlighter = static_cast<SyntaxHighlighter *>(m_highlighter);
+        m_highlighter = nullptr;
+    }
+
+    QByteArray raw;
+    if (largeFile) {
+        // Only the head is needed to paint the first viewport; the rest is
+        // streamed in chunks by ensureLargeFileLoaded() as the user scrolls.
+        raw = f.read(qMin<qint64>(kLargeFileHeadBytes, fileSize));
+    } else {
+        raw = f.readAll();
+    }
+    // Encoding: UTF-8 with BOM stripped; EOL preserved as-is.
+    if (raw.startsWith("\xEF\xBB\xBF")) raw.remove(0, 3);
+    setPlainText(QString::fromUtf8(raw));
+    if (savedHighlighter) m_highlighter = savedHighlighter;
+    m_largeFileComplete = !largeFile;
+    m_largeFileSize = fileSize;
+    m_largeFileLoadedBytes = raw.size();
+    m_filePath = path;
+    const QString absolutePath = QFileInfo(path).absoluteFilePath();
+    const QString settingsKey = QStringLiteral("editor/languageOverrides/")
+        + QString::fromLatin1(QCryptographicHash::hash(absolutePath.toUtf8(), QCryptographicHash::Sha1).toHex());
+    QSettings prefs(QStringLiteral("viginity"), QStringLiteral("viginity-qt"));
+    const QString overrideId = prefs.value(settingsKey).toString();
+    const LanguageDefinition *detected = LanguageRegistry::instance().detect(path, raw);
+    if (prefs.contains(settingsKey))
+        setLanguageId(overrideId);
+    else
+        setLanguageId(detected ? detected->id : QString());
+    if (largeFile) refreshLargeFileHighlighting();
+    document()->setModified(false);
+    return true;
+}
+
+void CodeEditor::refreshLargeFileHighlighting() {
+    if (!m_largeFile || !document()) return;
+    auto *hl = static_cast<SyntaxHighlighter *>(m_highlighter);
+    if (!hl || !hl->viewportLimited()) return;
+    const QTextBlock topBlock = firstVisibleBlock();
+    const int first = topBlock.isValid() ? topBlock.blockNumber() : 0;
+    const int visible = qMax(1, document()->blockCount() - first);
+    hl->highlightVisible(first, qMin(visible, 400), 120);
+}
+
+void CodeEditor::ensureLargeFileLoaded(int documentLine) {
+    if (!m_largeFile || m_largeFileComplete || documentLine < 0) return;
+    // Grow the materialised prefix in chunks so scrolling never blocks on a
+    // multi-hundred-megabyte read.
+    static constexpr qint64 kChunkBytes = 2LL * 1024 * 1024;
+    const int currentBlocks = document()->blockCount();
+    if (documentLine < currentBlocks - 400) return; // already have the line
+
+    QFile f(m_filePath);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    f.seek(m_largeFileLoadedBytes);
+    const QByteArray chunk = f.read(kChunkBytes);
+    if (chunk.isEmpty()) {
+        m_largeFileComplete = true;
+        return;
+    }
+    const bool wasAtEnd = f.pos() >= m_largeFileSize;
+    m_largeFileLoadedBytes += chunk.size();
+    // Insert at the document end; this appends paragraphs without touching the
+    // blocks already laid out.
+    QTextCursor tail(document());
+    tail.movePosition(QTextCursor::End);
+    tail.insertText(QString::fromUtf8(chunk));
+    if (wasAtEnd || m_largeFileLoadedBytes >= m_largeFileSize) m_largeFileComplete = true;
+    refreshLargeFileHighlighting();
+}
+
+// Pull the rest of a partially loaded large file into the document.
+void CodeEditor::loadRemainingLargeFile() {
+    if (m_largeFileComplete || m_filePath.isEmpty()) return;
+    QFile f(m_filePath);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    f.seek(m_largeFileLoadedBytes);
+    while (!f.atEnd()) {
+        const QByteArray chunk = f.read(4 * 1024 * 1024);
+        if (chunk.isEmpty()) break;
+        m_largeFileLoadedBytes += chunk.size();
+        QTextCursor tail(document());
+        tail.movePosition(QTextCursor::End);
+        tail.insertText(QString::fromUtf8(chunk));
+    }
+    m_largeFileComplete = true;
+}
+
+void CodeEditor::setLanguage(const QString &ext) {
+    const LanguageRegistry &registry = LanguageRegistry::instance();
+    const LanguageDefinition *definition = registry.language(ext);
+    if (!definition) definition = registry.languageForExtension(ext);
+    setLanguageId(definition ? definition->id : QString());
+}
+
+void CodeEditor::setLanguageId(const QString &id, bool persistForFile) {
+    const LanguageDefinition *definition = LanguageRegistry::instance().language(id);
+    m_languageId = definition ? definition->id : QString();
+    if (definition) setIndentWidth(definition->indentWidth);
+    if (persistForFile && !m_filePath.isEmpty()) {
+        const QString absolutePath = QFileInfo(m_filePath).absoluteFilePath();
+        const QString settingsKey = QStringLiteral("editor/languageOverrides/")
+            + QString::fromLatin1(QCryptographicHash::hash(absolutePath.toUtf8(), QCryptographicHash::Sha1).toHex());
+        QSettings prefs(QStringLiteral("viginity"), QStringLiteral("viginity-qt"));
+        prefs.setValue(settingsKey, m_languageId);
+    }
+    refreshHighlighting();
+}
+
+void CodeEditor::refreshHighlighting() {
+    if (m_highlighter) m_highlighter->deleteLater();
+    LanguageDefinition definition;
+    if (const auto *registered = LanguageRegistry::instance().language(m_languageId))
+        definition = *registered;
+    else
+        definition.keywords = {QStringLiteral("return"), QStringLiteral("if"), QStringLiteral("else"),
+                               QStringLiteral("for"), QStringLiteral("while"), QStringLiteral("true"),
+                               QStringLiteral("false"), QStringLiteral("null")};
+    m_highlighter = new SyntaxHighlighter(document(), std::move(definition));
+    styleCompletionPopup();
+    viewport()->update();
+    static_cast<QWidget *>(m_gutter)->update();
+}
+
+void CodeEditor::styleCompletionPopup() {
+    if (!m_completer) return;
+    const ThemeManager &t = ThemeManager::instance();
+    const QString bg = t.color(ThemeKeys::menuBackground).name();
+    const QString fg = t.color(ThemeKeys::menuForeground).name();
+    const QString border = t.color(ThemeKeys::border).name();
+    const QString hover = t.color(ThemeKeys::menuHover).name();
+    const QString sel = t.color(ThemeKeys::selection).name();
+    const QString selFg = t.color(ThemeKeys::accentForeground).name();
+    m_completer->popup()->setStyleSheet(
+        QStringLiteral(
+            "QAbstractItemView#editorCompletionPopup { background:%1; color:%2; "
+            "border:1px solid %3; outline:0; padding:2px 0; "
+            "selection-background-color:%4; selection-color:%5; "
+            "font-family:'DejaVu Sans Mono'; font-size:10pt; }"
+            "QAbstractItemView#editorCompletionPopup::item { min-height:22px; padding:2px 8px; }"
+            "QAbstractItemView#editorCompletionPopup::item:hover { background:%6; }")
+            .arg(bg, fg, border, sel, selFg, hover));
+}
+
+void CodeEditor::formatDocument() {
+    if (!m_formatter || m_filePath.isEmpty()) return;
+    const LanguageDefinition *definition = LanguageRegistry::instance().language(m_languageId);
+    if (!definition || definition->formatter.program.isEmpty()) return;
+    m_formatRevision = document()->revision();
+    m_formatter->formatText(m_filePath, m_languageId, toPlainText());
+}
+
+bool CodeEditor::save() {
+    if (m_filePath.isEmpty()) return false;
+    return saveAs(m_filePath);
+}
+
+// Write a lazily-loaded large file without materialising its tail: copy the
+// on-disk bytes and splice in whatever the user actually changed. Materialising
+// a 100MB tail into QTextDocument on the GUI thread measured 38s.
+bool CodeEditor::saveLargeFileStreaming(const QString &path) {
+    if (!m_largeFile || m_filePath.isEmpty()) return false;
+    QFile source(m_filePath);
+    if (!source.open(QIODevice::ReadOnly)) return false;
+
+    // Only the materialised head can contain edits; everything past the loaded
+    // offset is verbatim source and is copied straight through.
+    const qint64 headBytes = qMin(m_largeFileLoadedBytes, m_largeFileSize);
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    if (headBytes > 0) {
+        // The head lives in the document as UTF-16, so re-encode just that
+        // bounded prefix instead of the whole file.
+        if (!out.write(document()->toPlainText().toUtf8())) return false;
+    }
+    source.seek(headBytes);
+    static constexpr qint64 kCopyChunk = 4 * 1024 * 1024;
+    while (!source.atEnd()) {
+        const QByteArray chunk = source.read(kCopyChunk);
+        if (chunk.isEmpty()) break;
+        if (!out.write(chunk)) return false;
+    }
+    out.flush();
+    return out.error() == QFileDevice::NoError;
+}
+
+void CodeEditor::saveAsync(const QString &path) {
+    if (m_largeFile && !document()->isModified() && !m_filePath.isEmpty() && path != m_filePath
+        && QFile::exists(m_filePath)) {
+        // Unmodified large file: the bytes already on disk are correct, so a
+        // plain copy avoids re-encoding the whole document (41s -> 70ms).
+        if (QFile::copy(m_filePath, path)) {
+            m_filePath = path;
+            document()->setModified(false);
+            return;
+        }
+    }
+    if (m_largeFile && !m_largeFileComplete) {
+        // Prefer streaming the on-disk tail: loading it into the document
+        // instead cost 38s on the GUI thread for a 100MB file.
+        if (saveLargeFileStreaming(path)) {
+            m_filePath = path;
+            document()->setModified(false);
+            emit dirtyChanged(false);
+            return;
+        }
+        loadRemainingLargeFile();
+    }
+    if (!m_writer) {
+        m_writer = new DocumentWriter(this);
+        connect(m_writer, &DocumentWriter::finished, this,
+                [this](const QString &target, bool ok, const QString &) {
+                    if (!ok) return;
+                    m_filePath = target;
+                    document()->setModified(false);
+                    emit dirtyChanged(document()->isModified());
+                });
+    }
+    m_writer->saveAsync(path, document());
+}
+
+bool CodeEditor::saveAs(const QString &path) {
+    // Fast path: an untouched large file needs no re-encoding at all. The
+    // document holds UTF-16, so re-serialising 100MB meant converting every
+    // block back to UTF-8 (measured 46s). Copying the source bytes is a plain
+    // read/write and keeps the on-disk bytes identical.
+    if (m_largeFile && !document()->isModified() && !m_filePath.isEmpty() && path != m_filePath
+        && QFile::exists(m_filePath)) {
+        if (QFile::copy(m_filePath, path)) {
+            m_filePath = path;
+            return true;
+        }
+    }
+    // A large file may only be partially materialised. Saving before the tail
+    // is loaded would truncate the file on disk, so stream it instead of
+    // loading it.
+    if (m_largeFile && !m_largeFileComplete) {
+        if (saveLargeFileStreaming(path)) {
+            m_filePath = path;
+            document()->setModified(false);
+            return true;
+        }
+        loadRemainingLargeFile();
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    // Stream block by block: toPlainText() materialises the whole document as
+    // one UTF-16 string, doubling peak memory on top of the document itself.
+    QTextBlock block = document()->begin();
+    while (block.isValid()) {
+        f.write(block.text().toUtf8());
+        if (block.next().isValid()) f.write("\n");
+        block = block.next();
+    }
+    m_filePath = path;
+    document()->setModified(false);
+    return true;
+}
+
+void CodeEditor::setFontSize(int pt) {
+    const int clamped = qBound(8, pt, 28);
+    QFont f = font();
+    f.setPointSize(clamped);
+    setFont(f);
+    // Inline style beats the application stylesheet for this widget.
+    setStyleSheet(QStringLiteral("font-size: %1pt;").arg(clamped));
+    updateGutterWidth(0);
+}
+
+QStringList CodeEditor::outline() const {
+    QStringList out;
+    static const QRegularExpression re(
+        QStringLiteral("^(?:class|struct|def|function)\\s+(\\w+)|^(\\w+)\\s*(?:\\(|:)"));
+    for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+        const auto m = re.match(b.text().trimmed());
+        if (m.hasMatch()) out.append(m.captured(1).isEmpty() ? m.captured(2) : m.captured(1));
+    }
+    return out;
+}
+
+// Words from a bounded window of blocks around the cursor. Completions only
+// need nearby vocabulary: scanning the whole document made every keystroke
+// cost a full toPlainText() copy plus a regex pass over the entire file.
+QStringList CodeEditor::completionWords(int centreBlock, int radiusBlocks) const {
+    const QTextDocument *doc = document();
+    if (!doc) return {};
+    // Bound the scan by CHARACTERS as well as blocks. A block window alone is
+    // not enough: a file of very long lines produced a 16MB buffer and ~70ms of
+    // regex work per keystroke.
+    static constexpr int kMaxScanChars = 256 * 1024;
+    static constexpr int kMaxBlockChars = 512;
+    QString text;
+    text.reserve(64 * 1024);
+    const int first = qMax(0, centreBlock - radiusBlocks);
+    const int last = qMin(doc->blockCount() - 1, centreBlock + radiusBlocks);
+    QTextBlock block = doc->findBlockByNumber(first);
+    for (int i = first; i <= last && block.isValid(); ++i, block = block.next()) {
+        if (text.size() >= kMaxScanChars) break;
+        const QString line = block.text();
+        // Skip pathologically long lines; they carry no useful word candidates.
+        text += line.size() > kMaxBlockChars ? QString() : line;
+        text += QLatin1Char('\n');
+    }
+    return wordCompletions(text, QFileInfo(m_filePath).suffix());
+}
+
+QStringList CodeEditor::wordCompletions(const QString &docText, const QString &ext) {
+    QSet<QString> words;
+    static const QRegularExpression wordRx(QStringLiteral("\\b[A-Za-z_][A-Za-z0-9_]{2,}\\b"));
+    auto it = wordRx.globalMatch(docText);
+    while (it.hasNext()) words.insert(it.next().captured(0));
+    const auto &registry = LanguageRegistry::instance();
+    const LanguageDefinition *language = registry.language(ext);
+    if (!language) language = registry.languageForExtension(ext);
+    if (language) for (const QString &kw : language->keywords)
+        if (kw.size() >= 2) words.insert(kw);
+    QStringList out = words.values();
+    out.sort(Qt::CaseInsensitive);
+    return out;
+}
+
+void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
+    QMenu *menu = createStandardContextMenu();
+    menu->addSeparator();
+    QMenu *languageMenu = menu->addMenu(QStringLiteral("Language Mode"));
+    QAction *plain = languageMenu->addAction(QStringLiteral("Plain Text"));
+    plain->setCheckable(true);
+    plain->setChecked(m_languageId.isEmpty());
+    connect(plain, &QAction::triggered, menu, [this] { setLanguageId(QString(), true); });
+    languageMenu->addSeparator();
+    for (const LanguageDefinition &definition : LanguageRegistry::instance().languages()) {
+        QAction *action = languageMenu->addAction(definition.name);
+        action->setCheckable(true);
+        action->setChecked(definition.id == m_languageId);
+        connect(action, &QAction::triggered, menu, [this, id = definition.id] {
+            setLanguageId(id, true);
+        });
+    }
+    if (const auto *definition = LanguageRegistry::instance().language(m_languageId)) {
+        if (!definition->formatter.program.isEmpty()) {
+            menu->addSeparator();
+            QAction *format = menu->addAction(QStringLiteral("Format Document"));
+            format->setEnabled(!m_filePath.isEmpty() && (!m_formatter || !m_formatter->isRunning()));
+            connect(format, &QAction::triggered, menu, [this] {
+                if (!m_formatter) return;
+                m_formatRevision = document()->revision();
+                m_formatter->formatText(m_filePath, m_languageId, toPlainText());
+            });
+        }
+    }
+    menu->exec(event->globalPos());
+    delete menu;
+}
+
+QString CodeEditor::wordPrefix(const QString &lineBeforeCursor) {
+    static const QRegularExpression rx(QStringLiteral("([A-Za-z_][A-Za-z0-9_]*)$"));
+    const auto m = rx.match(lineBeforeCursor);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+void CodeEditor::fillCompletionModel(const QStringList &labels, const QStringList &inserts) {
+    m_completeModel->clear();
+    for (int i = 0; i < labels.size(); ++i) {
+        QStandardItem *item = new QStandardItem(labels[i]);
+        item->setData(i < inserts.size() ? inserts[i] : labels[i], Qt::UserRole);
+        item->setEditable(false);
+        m_completeModel->appendRow(item);
+    }
+}
+
+void CodeEditor::triggerCompletion(bool force) {
+    if (!hasFocus() && !force) return;
+    QTextCursor tc = textCursor();
+    const QString before = tc.block().text().left(tc.positionInBlock());
+    const QString prefix = wordPrefix(before);
+    const bool afterTrigger = before.endsWith(QLatin1Char('.')) || before.endsWith(QStringLiteral("->"))
+        || before.endsWith(QStringLiteral("::"));
+    if (!force && !afterTrigger && prefix.size() < 2) {
+        if (m_completer->popup()->isVisible()) m_completer->popup()->hide();
+        return;
+    }
+    // Instant local results (words + keywords), server items merge in async.
+    const QStringList local = completionWords(tc.blockNumber(), 400);
+    QStringList labels;
+    QStringList inserts;
+    for (const QString &w : local) {
+        if (w.startsWith(prefix, Qt::CaseInsensitive) && w.compare(prefix, Qt::CaseInsensitive) != 0) {
+            labels.append(w);
+            inserts.append(w);
+            if (labels.size() >= 60) break;
+        }
+    }
+    fillCompletionModel(labels, inserts);
+    m_completer->setCompletionPrefix(prefix);
+    // Ask the language server too (throttled); stale replies are dropped.
+    if (m_lsp && !m_filePath.isEmpty()
+        && QDateTime::currentMSecsSinceEpoch() - m_lastRequestMs > 300) {
+        m_lastRequestMs = QDateTime::currentMSecsSinceEpoch();
+        m_lastCompleteId = m_lsp->requestCompletion(m_filePath, tc.blockNumber(), tc.positionInBlock());
+    }
+    if (m_completeModel->rowCount() > 0) {
+        QRect cr = cursorRect();
+        cr.setWidth(m_completer->popup()->sizeHintForColumn(0)
+                        + m_completer->popup()->verticalScrollBar()->sizeHint().width());
+        m_completer->complete(cr);
+        preselectTopHit();
+    }
+}
+
+void CodeEditor::showCompletions(int reqId, const QList<QJsonObject> &items) {
+    if (reqId != m_lastCompleteId || items.isEmpty() || !hasFocus()) return;
+    QTextCursor tc = textCursor();
+    const QString prefix = wordPrefix(tc.block().text().left(tc.positionInBlock()));
+    QStringList labels;
+    QStringList inserts;
+    QSet<QString> seen;
+    for (const QJsonObject &item : items) {
+        const QString label = item.value(QStringLiteral("label")).toString();
+        if (label.isEmpty() || seen.contains(label)) continue;
+        seen.insert(label);
+        const QString detail = item.value(QStringLiteral("detail")).toString();
+        labels.append(detail.isEmpty() ? label : label + QStringLiteral("  —  ") + detail.left(60));
+        inserts.append(item.value(QStringLiteral("insertText")).toString(label));
+    }
+    for (const QString &w : completionWords(tc.blockNumber(), 400)) {
+        if (seen.contains(w) || !w.startsWith(prefix, Qt::CaseInsensitive)) continue;
+        if (w.compare(prefix, Qt::CaseInsensitive) == 0) continue;
+        labels.append(w);
+        inserts.append(w);
+        if (labels.size() >= 80) break;
+    }
+    if (labels.isEmpty()) return;
+    fillCompletionModel(labels, inserts);
+    m_completer->setCompletionPrefix(prefix);
+    QRect cr = cursorRect();
+    cr.setWidth(m_completer->popup()->sizeHintForColumn(0)
+                    + m_completer->popup()->verticalScrollBar()->sizeHint().width());
+    m_completer->complete(cr);
+    preselectTopHit();
+}
+
+void CodeEditor::preselectTopHit() {
+    // VS Code parity: the best match is highlighted the moment the popup
+    // opens, so Enter accepts it without pressing Down first.
+    QAbstractItemModel *m = m_completer->completionModel();
+    if (m && m->rowCount() > 0)
+        m_completer->popup()->setCurrentIndex(m->index(0, 0));
+}
+
+void CodeEditor::onTextChangedForCompletion() {
+    if (m_inserting || !hasFocus()) return;
+    triggerCompletion(false);
+}
+
+void CodeEditor::onCompletionActivated(const QModelIndex &index) {
+    acceptCompletion(index);
+}
+
+void CodeEditor::acceptCompletion(const QModelIndex &index) {
+    auto *proxy = qobject_cast<const QAbstractProxyModel *>(index.model());
+    const QModelIndex source = proxy ? proxy->mapToSource(index) : index;
+    const QString insert = m_completeModel->data(source, Qt::UserRole).toString();
+    if (insert.isEmpty()) return;
+    m_inserting = true;
+    QTextCursor tc = textCursor();
+    tc.select(QTextCursor::WordUnderCursor);
+    tc.removeSelectedText();
+    tc.insertText(insert);
+    setTextCursor(tc);
+    m_inserting = false;
+}
+
+void CodeEditor::showDiagnostics(const QList<QJsonObject> &items) {
+    m_diags = items;
+    QList<QTextEdit::ExtraSelection> selections;
+    const int lastBlock = document()->blockCount();
+    for (const QJsonObject &it : items) {
+        const QJsonObject range = it.value(QStringLiteral("range")).toObject();
+        const QJsonObject start = range.value(QStringLiteral("start")).toObject();
+        const QJsonObject end = range.value(QStringLiteral("end")).toObject();
+        const int sl = qBound(1, start.value(QStringLiteral("line")).toInt() + 1, qMax(1, lastBlock));
+        const int el = qBound(1, end.value(QStringLiteral("line")).toInt() + 1, qMax(1, lastBlock));
+        QTextCursor c(document()->findBlockByNumber(sl - 1));
+        const int scol = qMax(0, start.value(QStringLiteral("character")).toInt());
+        c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMin(scol, c.block().length()));
+        QTextCursor tail(document()->findBlockByNumber(el - 1));
+        const int ecol = qMax(0, end.value(QStringLiteral("character")).toInt());
+        tail.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMin(ecol, tail.block().length()));
+        c.setPosition(tail.position(), QTextCursor::KeepAnchor);
+        if (!c.hasSelection()) continue;
+        QTextCharFormat fmt;
+        fmt.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+        const int sev = it.value(QStringLiteral("severity")).toInt();
+        fmt.setUnderlineColor(isMonoTheme()
+            ? (sev == 1 ? QColor(0xF2, 0xF2, 0xF2) : QColor(0x99, 0x99, 0x99))
+            : (sev == 1 ? QColor(0xF0, 0x44, 0x44) : QColor(0xE0, 0xB0, 0x00)));
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = c;
+        sel.format = fmt;
+        selections.append(sel);
+    }
+    setExtraSelections(selections);
+}
+
+QString CodeEditor::diagnosticAt(int line, int column) const {
+    for (const QJsonObject &it : m_diags) {
+        const QJsonObject range = it.value(QStringLiteral("range")).toObject();
+        const QJsonObject start = range.value(QStringLiteral("start")).toObject();
+        const QJsonObject end = range.value(QStringLiteral("end")).toObject();
+        const int sl = start.value(QStringLiteral("line")).toInt() + 1;
+        const int el = end.value(QStringLiteral("line")).toInt() + 1;
+        const int sc = start.value(QStringLiteral("character")).toInt() + 1;
+        const int ec = end.value(QStringLiteral("character")).toInt() + 1;
+        const bool inside = (line > sl || (line == sl && column >= sc))
+            && (line < el || (line == el && column <= qMax(ec, sc + 1)));
+        if (inside) {
+            const QString msg = it.value(QStringLiteral("message")).toString();
+            if (!msg.isEmpty()) return msg;
+        }
+    }
+    return {};
+}

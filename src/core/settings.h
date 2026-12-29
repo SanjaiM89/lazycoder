@@ -159,6 +159,7 @@ public:
   int dockerPanelHeight = 280;
   bool onboarded = false;
   bool signedIn = false;
+  bool loginSkipped = false;
   QString lastWorkspace;
   QString updateUrl = QStringLiteral("https://lazychatapp.lazyconverter.space/updates/manifest.json");
 

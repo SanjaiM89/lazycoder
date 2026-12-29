@@ -1,0 +1,135 @@
+#pragma once
+#include <QJsonObject>
+#include <QPlainTextEdit>
+#include <QString>
+
+class QContextMenuEvent;
+
+// Editor tab with file backing, dirty tracking, keyword highlighting,
+// line-number gutter, current-line highlight, and VSCodium-style autocomplete
+// (local words + keywords instantly, LSP items merged in async).
+class CodeEditor : public QPlainTextEdit {
+    Q_OBJECT
+public:
+    explicit CodeEditor(const QString &filePath = {}, QWidget *parent = nullptr);
+
+    QString filePath() const { return m_filePath; }
+    // Retarget the tab after the file was moved in the explorer: keeps saving
+    // (and LSP/auto-save) writing to the new location, not the old path.
+    void setFilePath(const QString &path) { m_filePath = path; }
+    bool isDirty() const { return document()->isModified(); }
+    bool load(const QString &path);
+
+    // Large-file handling. Above the threshold the document is highlighted by
+    // viewport instead of in full, and only the head is materialised up front.
+    // Measured: the whole-document rehighlight triggered by setPlainText() was
+    // the dominant cost of opening a file (211ms for 1MB / 41k blocks).
+    static constexpr qint64 kLargeFileThresholdBytes = 8LL * 1024 * 1024;
+    // Enough to paint many viewports of a normal-density file.
+    static constexpr qint64 kLargeFileHeadBytes = 4LL * 1024 * 1024;
+    bool isLargeFile() const { return m_largeFile; }
+    // True once the whole file is present in the document.
+    bool isLargeFileComplete() const { return m_largeFileComplete; }
+    void setLargeFileThreshold(qint64 bytes) { m_largeFileThreshold = bytes; }
+    qint64 largeFileThreshold() const { return m_largeFileThreshold; }
+    // Pull in more of the file so the given document line exists. Off-GUI.
+    void ensureLargeFileLoaded(int documentLine);
+    // Load everything that is still missing (used before saving).
+    void loadRemainingLargeFile();
+    // Highlight the visible region (large files only).
+    void refreshLargeFileHighlighting();
+    // Re-read theme colours and repaint. Connected to ThemeManager::themeChanged,
+    // so switching theme updates open editors without reloading a document.
+    void retheme();
+    bool save();
+    bool saveAs(const QString &path);
+    void formatDocument();
+    // Start a background save; returns immediately. See DocumentWriter.
+    void saveAsync(const QString &path);
+    // Save a lazily-loaded large file without materialising its tail.
+    bool saveLargeFileStreaming(const QString &path);
+    void setLanguage(const QString &ext);
+    void setLanguageId(const QString &id, bool persistForFile = false);
+    QString languageId() const { return m_languageId; }
+    // Rebuild highlighting + popup style for the active theme (call after
+    // applyTheme so open editors follow immediately).
+    void refreshHighlighting();
+    void setFontSize(int pt);
+    void setLsp(class LspServerManager *servers) { m_lsp = servers; }
+    // Show server results for a previous requestCompletion call; stale ids ignored.
+    void showCompletions(int reqId, const QList<QJsonObject> &items);
+    // Pure helper (tested): sorted unique words from doc + language keywords.
+    static QStringList wordCompletions(const QString &docText, const QString &ext);
+    // Words from a bounded block window around the cursor (keystroke path).
+    QStringList completionWords(int centreBlock, int radiusBlocks) const;
+    // Show server diagnostics (VS Code squiggles) + hover lookup.
+    void showDiagnostics(const QList<QJsonObject> &items);
+    // 1-based message at position, or empty.
+    QString diagnosticAt(int line, int column) const;
+    // Outline: top-level symbols via lightweight regex (class/def/function).
+    QStringList outline() const;
+    int gutterWidthPublic() const { return gutterWidth(); }
+    void paintGutter(QPaintEvent *event);
+    // Indent level width in spaces (VS Code editor.tabSize). Drives Tab,
+    // Shift+Tab, auto-indent, smart backspace and the indent guides.
+    void setIndentWidth(int spaces);
+    int indentWidth() const { return m_indentWidth; }
+    // Visual guide columns (0-based, space units) for a block: every
+    // indent-level boundary left of the line's first non-blank character.
+    // Whitespace-only blocks inherit the nearest non-blank line above so a
+    // blank line inside a block keeps its rails. (tested)
+    QList<int> indentGuideColumns(int blockNumber) const;
+    // Viewport-space rect of a block (includes the current scroll offset).
+    // (tested)
+    QRectF blockViewportRect(int blockNumber) const;
+
+signals:
+    void dirtyChanged(bool dirty);
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
+
+private slots:
+    void updateGutterWidth(int newBlockCount);
+    void updateGutter(const QRect &rect, int dy);
+    void onTextChangedForCompletion();
+    void onCompletionActivated(const QModelIndex &index);
+
+private:
+    int gutterWidth() const;
+    static QString wordPrefix(const QString &lineBeforeCursor);
+    // Visual width of `text`'s leading whitespace (tabs advance to the next
+    // indent stop); stops at the first non-blank character.
+    static int visualIndent(const QString &text, int indentWidth);
+    void fillCompletionModel(const QStringList &labels, const QStringList &inserts);
+    void styleCompletionPopup();
+    void triggerCompletion(bool force);
+    void preselectTopHit();
+    void acceptCompletion(const QModelIndex &index);
+
+    QString m_filePath;
+    QString m_languageId;
+    class QWidget *m_gutter = nullptr;
+    class SyntaxHighlighter *m_highlighter = nullptr;
+    class LspServerManager *m_lsp = nullptr;
+    QList<QJsonObject> m_diags;
+    class QCompleter *m_completer = nullptr;
+    class QStandardItemModel *m_completeModel = nullptr;
+    int m_lastCompleteId = 0;
+    qint64 m_lastRequestMs = 0;
+    bool m_inserting = false;
+    int m_indentWidth = 4;
+    class FormatterManager *m_formatter = nullptr;
+    int m_formatRevision = -1;
+    bool m_largeFile = false;
+    bool m_largeFileComplete = true;
+    qint64 m_largeFileSize = 0;
+    qint64 m_largeFileLoadedBytes = 0;
+    qint64 m_largeFileThreshold = kLargeFileThresholdBytes;
+    class QTimer *m_largeFileTimer = nullptr;
+    class DocumentWriter *m_writer = nullptr; // background save
+};

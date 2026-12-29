@@ -156,49 +156,81 @@ struct ZipDirectory {
   bool valid = false;
 };
 
+quint16 zipU16(const QByteArray &bytes, qsizetype off)
+{
+  if (off < 0 || off + 2 > bytes.size()) return 0;
+  return quint16(quint8(bytes.at(off)) | (quint16(quint8(bytes.at(off + 1))) << 8));
+}
+
+quint32 zipU32(const QByteArray &bytes, qsizetype off)
+{
+  if (off < 0 || off + 4 > bytes.size()) return 0;
+  return quint32(quint8(bytes.at(off))) | (quint32(quint8(bytes.at(off + 1))) << 8)
+      | (quint32(quint8(bytes.at(off + 2))) << 16)
+      | (quint32(quint8(bytes.at(off + 3))) << 24);
+}
+
+// Locate the end-of-central-directory record by reading only the archive
+// tail (max 64 KiB + 22 bytes). Never loads the whole archive.
+bool findZipEocd(QFile &file, qint64 fileSize, qint64 *tailStart, QByteArray *tail,
+                 qsizetype *eocd)
+{
+  if (fileSize < 22) return false;
+  const qint64 tailLen = qMin<qint64>(fileSize, 65557);
+  const qint64 start = fileSize - tailLen;
+  if (!file.seek(start)) return false;
+  const QByteArray bytes = file.read(tailLen);
+  if (bytes.size() < 22) return false;
+  for (qsizetype i = bytes.size() - 22; i >= 0; --i) {
+    if (zipU32(bytes, i) == 0x06054b50) {
+      if (tailStart) *tailStart = start;
+      if (tail) *tail = bytes;
+      if (eocd) *eocd = i;
+      return true;
+    }
+  }
+  return false;
+}
+
 ZipDirectory readZipDirectory(const QString &path, int maxEntries)
 {
   ZipDirectory dir;
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) return dir;
-  if (file.size() > 512LL * 1024 * 1024) return dir;
-  const QByteArray all = file.readAll();
-  if (all.size() < 22) return dir;
-  const auto u16 = [&all](qsizetype off) {
-    return quint16(quint8(all.at(off)) | (quint16(quint8(all.at(off + 1))) << 8));
-  };
-  const auto u32 = [&all](qsizetype off) {
-    return quint32(quint8(all.at(off))) | (quint32(quint8(all.at(off + 1))) << 8)
-        | (quint32(quint8(all.at(off + 2))) << 16) | (quint32(quint8(all.at(off + 3))) << 24);
-  };
+  const qint64 fileSize = file.size();
+  QByteArray tail;
   qsizetype eocd = -1;
-  for (qsizetype i = all.size() - 22; i >= qMax<qsizetype>(0, all.size() - 65557); --i) {
-    if (u32(i) == 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) return dir;
-  qsizetype cd = u32(eocd + 16);
-  const int count = u16(eocd + 10);
+  if (!findZipEocd(file, fileSize, nullptr, &tail, &eocd)) return dir;
+  const qint64 cdOffset = zipU32(tail, eocd + 16);
+  const int count = zipU16(tail, eocd + 10);
+  const qint64 cdSize = zipU32(tail, eocd + 12);
   dir.valid = true;
+  if (cdOffset < 0 || cdOffset >= fileSize || count <= 0) return dir;
+  qint64 readLen = cdSize > 0 ? cdSize : fileSize - cdOffset;
+  readLen = qMin<qint64>(readLen, fileSize - cdOffset);
+  constexpr qint64 kMaxCentralDirectory = 16LL * 1024 * 1024;
+  readLen = qMin<qint64>(readLen, kMaxCentralDirectory);
+  if (readLen <= 0 || !file.seek(cdOffset)) return dir;
+  const QByteArray cdBytes = file.read(readLen);
+  if (cdBytes.size() < 46) return dir;
+  qsizetype cd = 0;
   for (int e = 0; e < count; ++e) {
     if (dir.entries.size() >= maxEntries) {
       dir.truncated = true;
       break;
     }
-    if (cd + 46 > all.size() || u32(cd) != 0x02014b50) break;
+    if (cd + 46 > cdBytes.size() || zipU32(cdBytes, cd) != 0x02014b50) break;
     ZipCentralEntry entry;
-    entry.flags = u16(cd + 8);
-    entry.method = u16(cd + 10);
-    entry.compSize = u32(cd + 20);
-    entry.uncompSize = u32(cd + 24);
-    const quint16 nameLen = u16(cd + 28);
-    const quint16 extraLen = u16(cd + 30);
-    const quint16 commentLen = u16(cd + 32);
-    entry.localOffset = u32(cd + 42);
-    if (cd + 46 + nameLen > all.size()) break;
-    entry.name = QString::fromUtf8(all.mid(cd + 46, nameLen));
+    entry.flags = zipU16(cdBytes, cd + 8);
+    entry.method = zipU16(cdBytes, cd + 10);
+    entry.compSize = zipU32(cdBytes, cd + 20);
+    entry.uncompSize = zipU32(cdBytes, cd + 24);
+    const quint16 nameLen = zipU16(cdBytes, cd + 28);
+    const quint16 extraLen = zipU16(cdBytes, cd + 30);
+    const quint16 commentLen = zipU16(cdBytes, cd + 32);
+    entry.localOffset = zipU32(cdBytes, cd + 42);
+    if (cd + 46 + nameLen > cdBytes.size()) break;
+    entry.name = QString::fromUtf8(cdBytes.mid(cd + 46, nameLen));
     cd += 46 + nameLen + extraLen + commentLen;
     dir.entries.append(entry);
   }
@@ -236,60 +268,65 @@ ArchiveContents readZipBounded(const QString &path, qint64 maxTotalBytes, int ma
     result.error = QStringLiteral("Could not open the file.");
     return result;
   }
-  if (file.size() > 256LL * 1024 * 1024) {
+  const qint64 fileSize = file.size();
+  if (fileSize > 256LL * 1024 * 1024) {
     result.error = QStringLiteral("The archive is too large to preview.");
     return result;
   }
-  const QByteArray all = file.readAll();
-  if (all.size() < 22) {
-    result.error = QStringLiteral("This is not a valid ZIP archive.");
-    return result;
-  }
-  const auto u16 = [&all](qsizetype off) {
-    return quint16(quint8(all.at(off)) | (quint16(quint8(all.at(off + 1))) << 8));
-  };
-  const auto u32 = [&all](qsizetype off) {
-    return quint32(quint8(all.at(off))) | (quint32(quint8(all.at(off + 1))) << 8)
-        | (quint32(quint8(all.at(off + 2))) << 16) | (quint32(quint8(all.at(off + 3))) << 24);
-  };
+  QByteArray tail;
   qsizetype eocd = -1;
-  for (qsizetype i = all.size() - 22; i >= qMax<qsizetype>(0, all.size() - 65557); --i) {
-    if (u32(i) == 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) {
+  if (!findZipEocd(file, fileSize, nullptr, &tail, &eocd)) {
     result.error = QStringLiteral("This is not a valid ZIP archive.");
     return result;
   }
-  qsizetype cd = u32(eocd + 16);
-  const int count = u16(eocd + 10);
+  const qint64 cdOffset = zipU32(tail, eocd + 16);
+  const int count = zipU16(tail, eocd + 10);
+  const qint64 cdSize = zipU32(tail, eocd + 12);
+  if (cdOffset < 0 || cdOffset >= fileSize) {
+    result.error = QStringLiteral("This is not a valid ZIP archive.");
+    return result;
+  }
+  if (count <= 0) {
+    result.listing = listZip(path, maxEntries);
+    return result;
+  }
+  qint64 cdReadLen = cdSize > 0 ? cdSize : fileSize - cdOffset;
+  cdReadLen = qMin<qint64>(cdReadLen, fileSize - cdOffset);
+  cdReadLen = qMin<qint64>(cdReadLen, 16LL * 1024 * 1024);
+  if (cdReadLen < 46 || !file.seek(cdOffset)) {
+    result.error = QStringLiteral("This is not a valid ZIP archive.");
+    return result;
+  }
+  const QByteArray cdBytes = file.read(cdReadLen);
+  qsizetype cd = 0;
   qint64 totalInflated = 0;
   int processed = 0;
   for (int e = 0; e < count; ++e) {
     if (processed >= maxEntries) break;
     ++processed;
-    if (cd + 46 > all.size() || u32(cd) != 0x02014b50) break;
-    const quint16 method = u16(cd + 10);
-    const quint32 compSize = u32(cd + 20);
-    const quint32 uncompSize = u32(cd + 24);
-    const quint16 nameLen = u16(cd + 28);
-    const quint16 extraLen = u16(cd + 30);
-    const quint16 commentLen = u16(cd + 32);
-    const quint32 localOffset = u32(cd + 42);
-    if (cd + 46 + nameLen > all.size()) break;
-    const QString name = QString::fromUtf8(all.mid(cd + 46, nameLen));
+    if (cd + 46 > cdBytes.size() || zipU32(cdBytes, cd) != 0x02014b50) break;
+    const quint16 method = zipU16(cdBytes, cd + 10);
+    const quint32 compSize = zipU32(cdBytes, cd + 20);
+    const quint32 uncompSize = zipU32(cdBytes, cd + 24);
+    const quint16 nameLen = zipU16(cdBytes, cd + 28);
+    const quint16 extraLen = zipU16(cdBytes, cd + 30);
+    const quint16 commentLen = zipU16(cdBytes, cd + 32);
+    const quint32 localOffset = zipU32(cdBytes, cd + 42);
+    if (cd + 46 + nameLen > cdBytes.size()) break;
+    const QString name = QString::fromUtf8(cdBytes.mid(cd + 46, nameLen));
     cd += 46 + nameLen + extraLen + commentLen;
     if (uncompSize > quint32(maxTotalBytes) || totalInflated + uncompSize > maxTotalBytes)
       continue;
-    if (localOffset + 30 > quint32(all.size()) || u32(localOffset) != 0x04034b50)
-      continue;
-    const qsizetype dataOff =
-        qsizetype(localOffset) + 30 + u16(localOffset + 26) + u16(localOffset + 28);
-    if (dataOff + compSize > all.size())
-      continue;
-    const QByteArray comp = all.mid(dataOff, compSize);
+    if (compSize > quint32(maxTotalBytes)) continue;
+    if (qint64(localOffset) + 30 > fileSize) continue;
+    if (!file.seek(localOffset)) continue;
+    const QByteArray local = file.read(30);
+    if (local.size() < 30 || zipU32(local, 0) != 0x04034b50) continue;
+    const qint64 dataOff = qint64(localOffset) + 30 + zipU16(local, 26) + zipU16(local, 28);
+    if (dataOff < 0 || dataOff + qint64(compSize) > fileSize) continue;
+    if (!file.seek(dataOff)) continue;
+    const QByteArray comp = file.read(compSize);
+    if (comp.size() != qsizetype(compSize)) continue;
     QByteArray data;
     if (method == 0) {
       data = comp.left(int(qMin<qint64>(comp.size(), maxTotalBytes - totalInflated)));

@@ -2,6 +2,7 @@
 
 #include "agent/mcpauth.h"
 #include "agent/mcpclient.h"
+#include "agent/mcpregistry.h"
 #include "agent/memorystore.h"
 #include "agent/skilldraft.h"
 #include "core/backgroundstore.h"
@@ -1401,6 +1402,74 @@ private slots:
     QVERIFY(!savedApi.contains(QStringLiteral("apiKey")));
     QCOMPARE(savedApi.value(QStringLiteral("authType")).toString(), QStringLiteral("api-key"));
     restore();
+  }
+
+  void mcpDiscoverShowsBundledBrandLogos()
+  {
+    McpRegistryClient registry;
+    QString registryError;
+    QVERIFY2(registry.loadBundled(&registryError), qPrintable(registryError));
+    QVERIFY(registry.entries().size() >= 34);
+    for (const McpRegistryEntry &entry : registry.entries()) {
+      QVERIFY2(!entry.icon.isEmpty(), qPrintable(entry.id));
+      const QString svg = QStringLiteral(":/resources/mcp-logos/%1.svg").arg(entry.icon);
+      const QString png = QStringLiteral(":/resources/mcp-logos/%1.png").arg(entry.icon);
+      QVERIFY2(QFile::exists(svg) || QFile::exists(png),
+               qPrintable(QStringLiteral("missing logo for %1 (%2)").arg(entry.id, entry.icon)));
+      const QImage logo(QFile::exists(svg) ? svg : png);
+      QVERIFY2(!logo.isNull(), qPrintable(QStringLiteral("unreadable logo for %1").arg(entry.id)));
+    }
+
+    QTemporaryDir userData;
+    QVERIFY(userData.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", userData.path().toUtf8());
+    const auto restoreEnv = qScopeGuard([&] {
+      if (previous.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previous);
+    });
+    Q_UNUSED(restoreEnv);
+
+    AppSettings settings;
+    SettingsDialog dialog(&settings, QString());
+    dialog.setMcpRegistryBaseUrl(QStringLiteral("http://127.0.0.1:1"));
+    dialog.resize(900, 780);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    dialog.setTab(QStringLiteral("mcp"));
+    QCoreApplication::processEvents();
+    QWidget *switcher = nullptr;
+    for (QWidget *widget : dialog.findChildren<QWidget *>()) {
+      if (widget->property("mcpModeSwitcher").toBool()) {
+        switcher = widget;
+        break;
+      }
+    }
+    QVERIFY(switcher);
+    QPushButton *discoverButton = nullptr;
+    for (QPushButton *button : switcher->findChildren<QPushButton *>()) {
+      if (button->text() == QStringLiteral("Discover")) {
+        discoverButton = button;
+        break;
+      }
+    }
+    QVERIFY(discoverButton);
+    discoverButton->click();
+    QCoreApplication::processEvents();
+    auto *list = dialog.findChild<QListView *>(QStringLiteral("mcpDiscoverList"));
+    auto *category = dialog.findChild<QComboBox *>(QStringLiteral("mcpDiscoverCategory"));
+    QVERIFY(list && category);
+    QAbstractItemModel *model = list->model();
+    QTRY_VERIFY_WITH_TIMEOUT(model->rowCount() >= 34, 8000);
+    const int editors = category->findData(QStringLiteral("3D & game editors"));
+    QVERIFY(editors >= 0);
+    category->setCurrentIndex(editors);
+    QCoreApplication::processEvents();
+    QVERIFY(model->rowCount() >= 5);
+    QTest::qWait(80);
+    const QPixmap shot = list->grab();
+    QVERIFY(!shot.isNull());
+    shot.save(QStringLiteral("/tmp/opencode/mcp-discover-logos.png"));
   }
 
   void mcpDiscoverOfflineCatalogAddTestAndDetails()

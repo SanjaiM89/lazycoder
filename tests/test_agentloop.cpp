@@ -1,11 +1,15 @@
 #include "agent/agentloop.h"
+#include "core/attachmentstore.h"
 #include "core/settings.h"
 #include "agent/memorystore.h"
 #include "fake_summary_server.h"
 
 #include <QtTest>
+#include <QBuffer>
 #include <QDateTime>
 #include <QDir>
+#include <QImage>
+#include <QScopeGuard>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -717,6 +721,106 @@ private slots:
     QCOMPARE(failedRequests, (QStringList{QStringLiteral("req-first"), QStringLiteral("req-second")}));
     QVERIFY(allAborted);
     QVERIFY(!loop.isRunning(id));
+  }
+
+  // Path-only huge attachments travel as path references in the model
+  // request; only small app-store images are loaded back into image blocks.
+  void attachmentPathsReachRequestWithoutReadingHugeFiles()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray previous = qgetenv("LAZYCODER_USER_DATA");
+    const QString userData = dir.path() + QStringLiteral("/userdata");
+    qputenv("LAZYCODER_USER_DATA", userData.toUtf8());
+    const auto restore = qScopeGuard([&previous] {
+      if (previous.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previous);
+    });
+
+    const QString hugePdf = dir.path() + QStringLiteral("/huge-1tb.pdf");
+    const QString hugeImage = dir.path() + QStringLiteral("/huge-1tb.png");
+    {
+      QFile pdf(hugePdf);
+      QVERIFY(pdf.open(QIODevice::WriteOnly));
+      QVERIFY(pdf.resize(1024LL * 1024 * 1024 * 1024));
+    }
+    {
+      QFile image(hugeImage);
+      QVERIFY(image.open(QIODevice::WriteOnly));
+      QVERIFY(image.resize(1024LL * 1024 * 1024 * 1024));
+    }
+
+    QImage source(64, 48, QImage::Format_RGB32);
+    source.fill(QColor(QStringLiteral("#8b5cf6")));
+    QByteArray png;
+    {
+      QBuffer buffer(&png);
+      buffer.open(QIODevice::WriteOnly);
+      QVERIFY(source.save(&buffer, "PNG"));
+    }
+    const QString stored = attachments::storeBytes(png, QStringLiteral("stored.png"),
+                                                    QStringLiteral("image/png"));
+    QVERIFY(!stored.isEmpty());
+    QVERIFY(attachments::isStorePath(stored));
+
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(),
+                                    QStringLiteral("agent")).id;
+
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QByteArray captured;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &captured] {
+      QTcpSocket *socket = server.nextPendingConnection();
+      QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &captured] {
+        captured += socket->readAll();
+        if (!captured.contains("\r\n\r\n")) return;
+        const int headerEnd = captured.indexOf("\r\n\r\n") + 4;
+        const int lengthAt = captured.indexOf("Content-Length:");
+        if (lengthAt < 0) return;
+        const int lengthEnd = captured.indexOf("\r\n", lengthAt);
+        const int bodyLength = captured.mid(lengthAt + 15, lengthEnd - lengthAt - 15).trimmed().toInt();
+        if (captured.size() - headerEnd < bodyLength) return;
+        const QByteArray reply =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+            "data: [DONE]\n\n";
+        socket->write(reply);
+        socket->disconnectFromHost();
+      });
+    });
+
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-attachments");
+    request.content = QStringLiteral("inspect the attachments");
+    request.model.baseUrl = QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort());
+    request.model.model = QStringLiteral("mock-model");
+    request.attachments = QJsonArray{
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("huge-1tb.pdf")},
+                    {QStringLiteral("path"), hugePdf},
+                    {QStringLiteral("size"), double(1024LL * 1024 * 1024 * 1024)}},
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("huge-1tb.png")},
+                    {QStringLiteral("path"), hugeImage},
+                    {QStringLiteral("mime"), QStringLiteral("image/png")},
+                    {QStringLiteral("size"), double(1024LL * 1024 * 1024 * 1024)}},
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("stored.png")},
+                    {QStringLiteral("path"), stored},
+                    {QStringLiteral("mime"), QStringLiteral("image/png")},
+                    {QStringLiteral("size"), double(png.size())}}};
+    QVERIFY(loop.start(request));
+    QTRY_VERIFY_WITH_TIMEOUT(captured.contains("\r\n\r\n"), 10000);
+    QVERIFY2(captured.size() < 2 * 1024 * 1024, "huge attachment bytes must not enter the request");
+    QVERIFY(captured.contains(hugePdf.toUtf8()));
+    QVERIFY(captured.contains(hugeImage.toUtf8()));
+    QVERIFY(captured.contains("Attached file paths"));
+    QVERIFY(captured.contains("data:image/png;base64,"));
+    QVERIFY(captured.contains(png.toBase64()));
+    for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(50);
   }
 
   void markerGoalInHumanTurnAutoContinues()

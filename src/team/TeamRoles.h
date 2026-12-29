@@ -16,9 +16,11 @@ struct Role {
     QString id, name, prompt, modelId, modelLabel, effort;
     RoleKind kind = RoleKind::Junior;
     QString createdBy = QStringLiteral("user");
+    QString parentId; // set when another bot/PM created this sub-bot
     int iterationCreated = 0;
     bool active = true;
     QString permissions = QStringLiteral("project");
+    bool isSubBot() const { return !parentId.trimmed().isEmpty(); }
 };
 
 inline QString roleKindName(RoleKind k) {
@@ -60,6 +62,7 @@ inline QJsonArray toJson(const QVector<Role>& roles) {
         o[QStringLiteral("modelLabel")] = r.modelLabel;
         o[QStringLiteral("effort")] = r.effort;
         o[QStringLiteral("createdBy")] = r.createdBy;
+        o[QStringLiteral("parentId")] = r.parentId;
         o[QStringLiteral("iterationCreated")] = r.iterationCreated;
         o[QStringLiteral("active")] = r.active;
         o[QStringLiteral("permissions")] = r.permissions;
@@ -81,6 +84,7 @@ inline QVector<Role> fromJson(const QJsonArray& arr) {
         r.modelLabel = o.value(QStringLiteral("modelLabel")).toString();
         r.effort = o.value(QStringLiteral("effort")).toString();
         r.createdBy = o.value(QStringLiteral("createdBy")).toString(QStringLiteral("user"));
+        r.parentId = o.value(QStringLiteral("parentId")).toString();
         r.iterationCreated = o.value(QStringLiteral("iterationCreated")).toInt();
         r.active = o.value(QStringLiteral("active")).toBool(true);
         r.permissions = o.value(QStringLiteral("permissions")).toString(QStringLiteral("project"));

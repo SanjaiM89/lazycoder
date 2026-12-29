@@ -186,6 +186,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.dockerPanelHeight = integer(raw, "dockerPanelHeight", settings.dockerPanelHeight);
   settings.onboarded = boolean(raw, "onboarded", settings.onboarded);
   settings.signedIn = boolean(raw, "signedIn", settings.signedIn);
+  settings.loginSkipped = boolean(raw, "loginSkipped", settings.loginSkipped);
   settings.lastWorkspace = str(raw, "lastWorkspace", settings.lastWorkspace);
   settings.updateUrl = str(raw, "updateUrl", settings.updateUrl);
 
@@ -619,6 +620,7 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("dockerPanelHeight")] = dockerPanelHeight;
   raw[QStringLiteral("onboarded")] = onboarded;
   raw[QStringLiteral("signedIn")] = signedIn;
+  raw[QStringLiteral("loginSkipped")] = loginSkipped;
   raw[QStringLiteral("lastWorkspace")] = lastWorkspace;
   raw[QStringLiteral("updateUrl")] = updateUrl;
 

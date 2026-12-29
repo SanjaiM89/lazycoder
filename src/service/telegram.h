@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <functional>
 
@@ -22,10 +23,16 @@ class TelegramConnector : public QObject {
 public:
   explicit TelegramConnector(ServiceStore *store, QObject *parent = nullptr);
 
+  void setAccountId(const QString &accountId);
+  QString accountId() const { return accountId_; }
+  void setDisplayName(const QString &name) { displayName_ = name; }
+  QString displayName() const { return displayName_; }
   QString token() const;
   void setToken(const QString &token);
   bool configured() const { return !token().isEmpty(); }
 
+  QVector<QJsonObject> chats() const;
+  void clearConfig();
   QString generatePairingCode();
   void clearPairing();
   bool pairWithCode(const QString &code, const QString &chatId, const QString &label);
@@ -55,10 +62,14 @@ private:
   void poll();
   void onPollFinished(const QByteArray &data);
   void handleCallback(const QJsonObject &callback);
+  QString scopedMeta(const QString &base) const;
+  bool addChat(const QString &chatId, const QString &label);
 
   ServiceStore *store_ = nullptr;
   QNetworkAccessManager *network_ = nullptr;
   QTimer *pollTimer_ = nullptr;
+  QString accountId_;
+  QString displayName_;
   bool polling_ = false;
   qint64 offset_ = 0;
 };

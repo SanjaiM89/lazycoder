@@ -7,6 +7,7 @@
 #include "ui/glisseloader.h"
 #include "ui/icons.h"
 #include "core/diff.h"
+#include "core/memory.h"
 #include "core/tokens.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
@@ -43,6 +44,7 @@
 #include <QToolTip>
 #include <QBuffer>
 #include <QImage>
+#include <QtMath>
 #include <QImageReader>
 #include <QVBoxLayout>
 
@@ -912,9 +914,21 @@ QImage loadImageScaledFromData(const QByteArray &data, int maxDim)
   if (!buffer.open(QIODevice::ReadOnly)) return {};
   QImageReader reader(&buffer);
   const QSize size = reader.size();
-  if (size.isValid() && (size.width() > maxDim || size.height() > maxDim)) {
-    const QSize scaled = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
-    if (scaled.isValid() && scaled != size) reader.setScaledSize(scaled);
+  if (size.isValid() && maxDim > 0) {
+    const qint64 pixels = qint64(size.width()) * qint64(size.height());
+    const qint64 maxPixels = memory::maxDecodePixels();
+    if (size.width() > maxDim || size.height() > maxDim || pixels > maxPixels) {
+      QSize target = size.scaled(maxDim, maxDim, Qt::KeepAspectRatio);
+      if (pixels > maxPixels) {
+        const qreal factor = qSqrt(qreal(maxPixels) / qreal(pixels));
+        const QSize pixelTarget(qMax(1, int(size.width() * factor)),
+                                qMax(1, int(size.height() * factor)));
+        if (qint64(pixelTarget.width()) * pixelTarget.height()
+            < qint64(target.width()) * target.height())
+          target = pixelTarget;
+      }
+      if (target.isValid() && target != size) reader.setScaledSize(target);
+    }
   }
   return reader.read();
 }
@@ -2233,7 +2247,6 @@ public:
     workingLine_->setElapsed(qMax<qint64>(0, nowMs() - startedAt_));
     workingLine_->show();
     refreshSteps();
-    applyTrailing();
     footer_->setActions(false, false);
   }
 
@@ -2289,11 +2302,20 @@ public:
 
   void toolUpdated(const ToolCall &call)
   {
+    bool changed = false;
     for (ToolCall &tool : tools_) {
-      if (tool.id == call.id) { tool = call; break; }
+      if (tool.id != call.id) continue;
+      if (tool.status != call.status || tool.name != call.name || tool.input != call.input
+          || tool.extra != call.extra || tool.output != call.output
+          || tool.startedAt != call.startedAt || tool.finishedAt != call.finishedAt) {
+        tool = call;
+        changed = true;
+      }
+      break;
     }
+    if (!changed) return;
     thinking_->updateTool(call);
-    refreshSteps();
+    refreshWorkingLineForTools();
   }
 
   void toolOutput(const QString &callId, const QString &chunk)
@@ -2364,15 +2386,15 @@ private:
   void refreshSteps()
   {
     partsBuffer_.flush(parts_);
+    const QVector<MsgPart> parsed = parseMsgParts(parts_);
     QHash<QString, ToolCall> toolsById;
     for (const ToolCall &tool : tools_) toolsById.insert(tool.id, tool);
-    const QVector<MsgStep> steps = thinkingStepsOf(parseMsgParts(parts_), toolsById);
+    const QVector<MsgStep> steps = thinkingStepsOf(parsed, toolsById);
     thinking_->setSteps(toThinkingParts(steps), tools_);
     thinking_->setVisible(running_ || !steps.isEmpty());
     if (workingLine_) {
       QString heading = reasoningHeading(reasoning_);
       if (heading.isEmpty()) {
-        const QVector<MsgPart> parsed = parseMsgParts(parts_);
         for (int i = parsed.size() - 1; i >= 0; --i) {
           if (parsed[i].type == QStringLiteral("reasoning")) {
             heading = reasoningHeading(parsed[i].text);
@@ -2386,7 +2408,6 @@ private:
         if (tool.status == QStringLiteral("running")) { status = QStringLiteral("Working"); break; }
       }
       if (status == QStringLiteral("Thinking")) {
-        const QVector<MsgPart> parsed = parseMsgParts(parts_);
         QString lastType;
         for (int i = parsed.size() - 1; i >= 0; --i) {
           if (!parsed[i].text.trimmed().isEmpty() || parsed[i].type != QStringLiteral("text")) {
@@ -2400,12 +2421,37 @@ private:
     }
     // Text that stopped being trailing becomes a note step; the body only
     // ever shows the current trailing text.
-    applyTrailing();
+    applyTrailing(parsed);
   }
 
-  void applyTrailing()
+  void refreshWorkingLineForTools()
   {
-    const QString trailing = trailingTextOf(parseMsgParts(parts_));
+    if (!workingLine_) return;
+    workingLine_->setHeading(reasoningHeading(reasoning_));
+    bool anyRunning = false;
+    for (const ToolCall &tool : tools_) {
+      if (tool.status == QStringLiteral("running")) { anyRunning = true; break; }
+    }
+    QString status = anyRunning ? QStringLiteral("Working") : QStringLiteral("Thinking");
+    if (!anyRunning) {
+      QString lastType;
+      for (int i = parts_.size() - 1; i >= 0; --i) {
+        const QJsonObject obj = parts_.at(i).toObject();
+        const QString type = obj.value(QStringLiteral("type")).toString();
+        const QString text = obj.value(QStringLiteral("text")).toString();
+        if (!text.trimmed().isEmpty() || type != QStringLiteral("text")) {
+          lastType = type;
+          break;
+        }
+      }
+      if (!lastType.isEmpty() && lastType != QStringLiteral("reasoning")) status = QStringLiteral("Working");
+    }
+    workingLine_->setStatus(status);
+  }
+
+  void applyTrailing(const QVector<MsgPart> &parsed)
+  {
+    const QString trailing = trailingTextOf(parsed);
     if (trailing == bodyText_) return;
     const bool wasEmpty = bodyText_.isEmpty();
     bodyText_ = trailing;
@@ -2667,13 +2713,36 @@ bool ThreadView::eventFilter(QObject *watched, QEvent *event)
     layoutSyncPending_ = true;
     QTimer::singleShot(0, this, [this] {
       layoutSyncPending_ = false;
-      if (!scroll_ || !content_) return;
-      if (layout_) layout_->activate();
+      if (!scroll_ || !content_ || !layout_) return;
+      const int viewportW = scroll_->viewport()->width();
+      const int viewportH = scroll_->viewport()->height();
+      if (viewportW <= 0) return;
       // Child rows can change height without the scroll area noticing (a
       // wrapped note shrinking after its first layout, or a work group
-      // expanding). Re-run QScrollArea's heightForWidth pass so the content
-      // keeps its true height and no blank gap appears at the bottom.
-      scroll_->setWidgetResizable(true);
+      // expanding). Read the activated layout's item geometries instead of
+      // re-running QScrollArea's sizeHint pass (which walked every message
+      // and made each open/close animation frame O(history)).
+      const QMargins m = layout_->contentsMargins();
+      int total = m.top() + m.bottom();
+      int visible = 0;
+      for (int i = 0; i < layout_->count(); ++i) {
+        QLayoutItem *item = layout_->itemAt(i);
+        QWidget *w = item ? item->widget() : nullptr;
+        if (!w || w->isHidden()) continue;
+        ++visible;
+        total += qMax(item->geometry().height(), w->minimumHeight());
+      }
+      if (visible > 1) total += (visible - 1) * layout_->spacing();
+      const int targetH = qMax(total, viewportH);
+      if (content_->width() != viewportW || content_->height() != targetH)
+        content_->resize(viewportW, targetH);
+      if (QScrollBar *bar = scroll_->verticalScrollBar()) {
+        const int max = qMax(0, total - viewportH);
+        if (bar->maximum() != max || bar->pageStep() != viewportH) {
+          bar->setPageStep(viewportH);
+          bar->setRange(0, max);
+        }
+      }
     });
   }
   return QWidget::eventFilter(watched, event);
@@ -2851,7 +2920,6 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   const auto mix = [&h](quint64 v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
   mix(qHash(session.id));
   mix(quint64(session.messages.size()));
-  mix(quint64(session.updatedAt));
   for (const Message &m : session.messages) {
     mix(qHash(m.id));
     mix(qHash(m.role));
@@ -2876,13 +2944,42 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
   if (signature == lastSessionSignature_) return;
   const bool wasLive = !live_.isEmpty();
   const bool cacheEligible = !live && !wasLive && !session.id.isEmpty();
+  const memory::Pressure memPressure = memory::pressure();
+  const int cacheLimit = qMax(1, memory::sessionCacheLimit());
+
+  // Adaptive cache budget: under Critical pressure drop every cached widget
+  // tree (never the one currently on screen) so the foreground chat keeps
+  // memory; under lighter pressure trim to the current session limit.
+  if (memPressure == memory::Pressure::Critical) {
+    for (auto it = sessionCache_.begin(); it != sessionCache_.end(); ++it) {
+      if (it.value().content && it.value().content != content_)
+        it.value().content->deleteLater();
+    }
+    sessionCache_.clear();
+    sessionCacheOrder_.clear();
+  } else {
+    while (sessionCacheOrder_.size() > cacheLimit) {
+      int evictIdx = 0;
+      if (sessionCacheOrder_.at(0) == activeCacheKey_ && sessionCacheOrder_.size() > 1)
+        evictIdx = 1;
+      const QString evict = sessionCacheOrder_.takeAt(evictIdx);
+      auto it = sessionCache_.find(evict);
+      if (it != sessionCache_.end()) {
+        if (it.value().content && it.value().content != content_)
+          it.value().content->deleteLater();
+        sessionCache_.erase(it);
+      }
+    }
+  }
 
   // Save current completed content widget into RAM cache before switching.
-  if (!activeCacheKey_.isEmpty() && !wasLive && content_ && layout_ && empty_) {
+  if (!activeCacheKey_.isEmpty() && !wasLive && content_ && layout_ && empty_
+      && memPressure != memory::Pressure::Critical
+      && memory::canAdmit(8LL * 1024 * 1024, memory::Priority::Background)) {
     if (!sessionCache_.contains(activeCacheKey_)) {
       sessionCache_.insert(activeCacheKey_, {content_, layout_, empty_, lastSessionSignature_});
       sessionCacheOrder_.append(activeCacheKey_);
-      while (sessionCacheOrder_.size() > 6) {
+      while (sessionCacheOrder_.size() > cacheLimit) {
         int evictIdx = 0;
         if (sessionCacheOrder_.at(evictIdx) == session.id && sessionCacheOrder_.size() > 1)
           evictIdx = 1;

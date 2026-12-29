@@ -1,3 +1,4 @@
+#include "service/botconnectors.h"
 #include "service/serviceclient.h"
 #include "service/servicecore.h"
 #include "service/servicestore.h"
@@ -17,6 +18,9 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
+#include <algorithm>
+#include <QUrl>
+#include <QUrlQuery>
 
 using namespace lazycoder::service;
 
@@ -95,6 +99,92 @@ private:
   QHash<QTcpSocket *, QByteArray> buffers_;
   QSet<QTcpSocket *> answered_;
   int count_ = 0;
+};
+
+struct RecordedHttpRequest {
+  QByteArray method;
+  QByteArray target;
+  QByteArray authorization;
+  QByteArray body;
+};
+
+// Tiny scripted HTTP stub for Slack/Discord/Arattai connectors. All requests
+// are handled on the test's event loop; responses are JSON.
+class MockBotHttpServer : public QObject {
+public:
+  struct Reply {
+    int status = 200;
+    QByteArray body = "{}";
+  };
+
+  explicit MockBotHttpServer(QObject *parent = nullptr) : QObject(parent)
+  {
+    connect(&server_, &QTcpServer::newConnection, this, [this] {
+      while (QTcpSocket *socket = server_.nextPendingConnection()) {
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket] { read(socket); });
+        connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+          buffers_.remove(socket);
+          answered_.remove(socket);
+          socket->deleteLater();
+        });
+      }
+    });
+  }
+
+  bool listen() { return server_.listen(QHostAddress::LocalHost); }
+  QString baseUrl() const { return QStringLiteral("http://127.0.0.1:%1").arg(server_.serverPort()); }
+
+  std::function<Reply(const QByteArray &method, const QByteArray &target,
+                      const QByteArray &authorization, const QByteArray &body)> handler;
+  QVector<RecordedHttpRequest> requests;
+
+private:
+  void read(QTcpSocket *socket)
+  {
+    if (answered_.contains(socket)) {
+      socket->readAll();
+      return;
+    }
+    QByteArray &buffer = buffers_[socket];
+    buffer += socket->readAll();
+    const int headerEnd = buffer.indexOf("\r\n\r\n");
+    if (headerEnd < 0) return;
+    const QByteArray head = buffer.left(headerEnd);
+    const QList<QByteArray> lines = head.split('\n');
+    if (lines.isEmpty()) return;
+    const QList<QByteArray> requestLine = lines.first().trimmed().split(' ');
+    if (requestLine.size() < 2) return;
+    int contentLength = 0;
+    QByteArray authorization;
+    for (int i = 1; i < lines.size(); ++i) {
+      const QByteArray line = lines.at(i).trimmed();
+      const int colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      const QByteArray name = line.left(colon).trimmed().toLower();
+      const QByteArray value = line.mid(colon + 1).trimmed();
+      if (name == "content-length") contentLength = value.toInt();
+      else if (name == "authorization") authorization = value;
+    }
+    const int bodyStart = headerEnd + 4;
+    if (buffer.size() - bodyStart < contentLength) return;
+    const QByteArray body = buffer.mid(bodyStart, contentLength);
+    answered_.insert(socket);
+    RecordedHttpRequest recorded{requestLine.at(0), requestLine.at(1), authorization, body};
+    requests.append(recorded);
+    Reply reply;
+    if (handler) reply = handler(recorded.method, recorded.target, recorded.authorization, recorded.body);
+    const QByteArray statusText = reply.status == 200 ? "OK" : "Error";
+    const QByteArray response = "HTTP/1.1 " + QByteArray::number(reply.status) + " " + statusText
+        + "\r\nContent-Type: application/json\r\nContent-Length: "
+        + QByteArray::number(reply.body.size()) + "\r\nConnection: close\r\n\r\n" + reply.body;
+    socket->write(response);
+    socket->flush();
+    socket->disconnectFromHost();
+  }
+
+  QTcpServer server_;
+  QHash<QTcpSocket *, QByteArray> buffers_;
+  QSet<QTcpSocket *> answered_;
 };
 
 QJsonObject waitForTask(ServiceCore &core, const QString &id, int timeoutMs = 8000)
@@ -334,6 +424,707 @@ private slots:
     QVERIFY(connector.removeChat(QStringLiteral("555")));
   }
 
+
+  void slackBotPollsRepliesAndRunsCommands()
+  {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    qputenv("LAZYCODER_USER_DATA", tmp.path().toUtf8());
+    MockBotHttpServer server;
+    int historyCalls = 0;
+    QVector<QJsonObject> posted;
+    server.handler = [&](const QByteArray &method, const QByteArray &target,
+                         const QByteArray &, const QByteArray &body) -> MockBotHttpServer::Reply {
+      if (method == "GET" && target.startsWith("/conversations.history")) {
+        ++historyCalls;
+        if (historyCalls == 1)
+          return {200, R"({"ok":true,"messages":[{"ts":"100.0","text":"old"}]})"};
+        return {200, R"({"ok":true,"messages":[{"ts":"101.0","text":"<@U1> /run fix the build"},{"ts":"100.0","text":"old"}]})"};
+      }
+      if (method == "POST" && target.startsWith("/chat.postMessage")) {
+        posted.append(QJsonDocument::fromJson(body).object());
+        return {200, R"({"ok":true,"ts":"101.1"})"};
+      }
+      return {404, R"({"ok":false,"error":"not_found"})"};
+    };
+    QVERIFY(server.listen());
+    qputenv("LAZYCODER_SLACK_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_SLACK_POLL_MS", "50");
+
+    ServiceStore store(tmp.path() + QStringLiteral("/slack.sqlite"));
+    QVERIFY(store.open());
+    SlackConnector connector(&store);
+    QVERIFY(!connector.configured());
+    connector.setToken(QStringLiteral("xoxb-test"));
+    connector.setChannels({QStringLiteral("C1")});
+    QVERIFY(connector.configured());
+    QCOMPARE(connector.channels(), QStringList{QStringLiteral("C1")});
+    QVERIFY(connector.status().value(QStringLiteral("configured")).toBool());
+
+    int runs = 0;
+    QString lastPrompt, lastProject, lastOrigin;
+    connector.hooks.onRunTask = [&](const QString &prompt, const QString &project, const QString &origin) {
+      ++runs;
+      lastPrompt = prompt;
+      lastProject = project;
+      lastOrigin = origin;
+      return QJsonObject{{QStringLiteral("ok"), true},
+                         {QStringLiteral("task"), QJsonObject{{QStringLiteral("id"), QStringLiteral("task-abcd")}}}};
+    };
+    connector.hooks.onStatusText = [] { return QStringLiteral("No tasks yet."); };
+    connector.hooks.onProjectsText = [] { return QStringLiteral("/tmp/slack-project"); };
+    connector.hooks.onStopAll = [] { return QStringLiteral("Stopped 1 task."); };
+    QString approvedId;
+    bool approved = false;
+    connector.hooks.onApproval = [&](const QString &id, bool value, const QString &) {
+      approvedId = id;
+      approved = value;
+      return true;
+    };
+
+    store.setMeta(QStringLiteral("last_project"), QStringLiteral("/tmp/default"));
+    connector.start();
+    QVERIFY(connector.status().value(QStringLiteral("running")).toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!posted.isEmpty(), 4000);
+    QCOMPARE(runs, 1);
+    QCOMPARE(lastPrompt, QStringLiteral("fix the build"));
+    QCOMPARE(lastOrigin, QStringLiteral("slack"));
+    QCOMPARE(lastProject, QStringLiteral("/tmp/default"));
+    QVERIFY(posted.first().value(QStringLiteral("text")).toString().contains(QStringLiteral("abcd")));
+    QCOMPARE(posted.first().value(QStringLiteral("channel")).toString(), QStringLiteral("C1"));
+    QCOMPARE(store.meta(QStringLiteral("slack_last_C1")), QStringLiteral("101.0"));
+    bool sawBearer = false;
+    for (const RecordedHttpRequest &req : server.requests) {
+      if (req.authorization == "Bearer xoxb-test") sawBearer = true;
+    }
+    QVERIFY(sawBearer);
+
+    // Already-processed history must not trigger duplicate runs.
+    QTest::qWait(180);
+    QCOMPARE(runs, 1);
+
+    QCOMPARE(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/status")),
+             QStringLiteral("No tasks yet."));
+    QCOMPARE(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/projects")),
+             QStringLiteral("/tmp/slack-project"));
+    QCOMPARE(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/stop")),
+             QStringLiteral("Stopped 1 task."));
+    QCOMPARE(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/approve ap-7")),
+             QStringLiteral("Approved."));
+    QCOMPARE(approvedId, QStringLiteral("ap-7"));
+    QVERIFY(approved);
+    QCOMPARE(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/deny ap-8")),
+             QStringLiteral("Denied."));
+    QCOMPARE(approvedId, QStringLiteral("ap-8"));
+    QVERIFY(!approved);
+    QVERIFY(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/help"))
+                .contains(QStringLiteral("/run")));
+    QVERIFY(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("/nope"))
+                .contains(QStringLiteral("Unknown command")));
+    QVERIFY(connector.handleMessage(QStringLiteral("C1"), QStringLiteral("plain prompt"))
+                .contains(QStringLiteral("Task #")));
+    QCOMPARE(runs, 2);
+    QCOMPARE(lastPrompt, QStringLiteral("plain prompt"));
+
+    QString error;
+    QVERIFY(connector.sendTestMessage(&error));
+    QTRY_VERIFY_WITH_TIMEOUT(posted.size() >= 2, 3000);
+    QCOMPARE(posted.last().value(QStringLiteral("text")).toString(),
+             QStringLiteral("LazyCoder is connected to Slack."));
+    QTRY_VERIFY_WITH_TIMEOUT(connector.status().value(QStringLiteral("last_send_ok")).toBool(), 3000);
+    connector.stop();
+    connector.clearConfig();
+    QVERIFY(!connector.configured());
+    QVERIFY(connector.channels().isEmpty());
+    qunsetenv("LAZYCODER_SLACK_API_URL");
+    qunsetenv("LAZYCODER_SLACK_POLL_MS");
+  }
+
+  void discordBotPollsRepliesAndRunsCommands()
+  {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    qputenv("LAZYCODER_USER_DATA", tmp.path().toUtf8());
+    MockBotHttpServer server;
+    QVector<QJsonObject> posted;
+    server.handler = [&](const QByteArray &method, const QByteArray &target,
+                         const QByteArray &, const QByteArray &body) -> MockBotHttpServer::Reply {
+      if (method == "GET" && target.startsWith("/channels/D1/messages")) {
+        if (target.contains("after=1000"))
+          return {200, R"([{"id":"1001","content":"<@123> /run ship discord","author":{"bot":false}},{"id":"1002","content":"bot echo","author":{"bot":true}}])"};
+        return {200, R"([{"id":"1000","content":"old","author":{"bot":false}},{"id":"999","content":"older","author":{"bot":false}}])"};
+      }
+      if (method == "POST" && target.startsWith("/channels/D1/messages")) {
+        posted.append(QJsonDocument::fromJson(body).object());
+        return {200, R"({"id":"1003"})"};
+      }
+      return {404, R"({"message":"not found"})"};
+    };
+    QVERIFY(server.listen());
+    qputenv("LAZYCODER_DISCORD_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_DISCORD_POLL_MS", "50");
+
+    ServiceStore store(tmp.path() + QStringLiteral("/discord.sqlite"));
+    QVERIFY(store.open());
+    DiscordConnector connector(&store);
+    connector.setToken(QStringLiteral("discord-secret"));
+    connector.setChannels({QStringLiteral("D1")});
+    QVERIFY(connector.configured());
+
+    int runs = 0;
+    QString lastPrompt, lastOrigin;
+    connector.hooks.onRunTask = [&](const QString &prompt, const QString &, const QString &origin) {
+      ++runs;
+      lastPrompt = prompt;
+      lastOrigin = origin;
+      return QJsonObject{{QStringLiteral("ok"), true},
+                         {QStringLiteral("task"), QJsonObject{{QStringLiteral("id"), QStringLiteral("task-1234")}}}};
+    };
+    connector.hooks.onStatusText = [] { return QStringLiteral("Discord status"); };
+    connector.start();
+    QTRY_VERIFY_WITH_TIMEOUT(!posted.isEmpty(), 4000);
+    QCOMPARE(runs, 1);
+    QCOMPARE(lastPrompt, QStringLiteral("ship discord"));
+    QCOMPARE(lastOrigin, QStringLiteral("discord"));
+    QCOMPARE(posted.first().value(QStringLiteral("content")).toString(),
+             QStringLiteral("Task #1234 started."));
+    QCOMPARE(store.meta(QStringLiteral("discord_last_D1")), QStringLiteral("1002"));
+    bool sawBotAuth = false;
+    for (const RecordedHttpRequest &req : server.requests) {
+      if (req.authorization == "Bot discord-secret") sawBotAuth = true;
+    }
+    QVERIFY(sawBotAuth);
+    QTest::qWait(180);
+    QCOMPARE(runs, 1);
+    QCOMPARE(connector.handleMessage(QStringLiteral("D1"), QStringLiteral("/status")),
+             QStringLiteral("Discord status"));
+    QVERIFY(connector.handleMessage(QStringLiteral("D1"), QStringLiteral("/run another"))
+                .contains(QStringLiteral("Task #")));
+    QCOMPARE(runs, 2);
+
+    QString error;
+    QVERIFY(connector.sendTestMessage(&error));
+    QTRY_VERIFY_WITH_TIMEOUT(posted.size() >= 2, 3000);
+    QCOMPARE(posted.last().value(QStringLiteral("content")).toString(),
+             QStringLiteral("LazyCoder is connected to Discord."));
+    QTRY_VERIFY_WITH_TIMEOUT(connector.status().value(QStringLiteral("last_send_ok")).toBool(), 3000);
+    connector.stop();
+    connector.clearConfig();
+    QVERIFY(!connector.configured());
+    qunsetenv("LAZYCODER_DISCORD_API_URL");
+    qunsetenv("LAZYCODER_DISCORD_POLL_MS");
+  }
+
+  void arattaiBotRefreshesTokenAndBroadcasts()
+  {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    qputenv("LAZYCODER_USER_DATA", tmp.path().toUtf8());
+    MockBotHttpServer server;
+    int tokenRequests = 0;
+    QVector<QPair<QString, QString>> posted;
+    server.handler = [&](const QByteArray &method, const QByteArray &target,
+                         const QByteArray &auth, const QByteArray &body) -> MockBotHttpServer::Reply {
+      if (method == "POST" && target.startsWith("/oauth/token")) {
+        ++tokenRequests;
+        if (!target.contains("client_id=client-id") || !target.contains("grant_type=client_credentials"))
+          return {400, R"({"error":"bad_request"})"};
+        return {200, R"({"access_token":"arattai-token","expires_in":3600})"};
+      }
+      if (method == "POST" && target.startsWith("/channels/")) {
+        const QByteArray encoded = target.mid(10);
+        const int slash = encoded.indexOf('/');
+        const QString channel = QUrl::fromPercentEncoding(encoded.left(slash));
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        posted.append({channel, obj.value(QStringLiteral("text")).toString()});
+        if (auth != "Bearer arattai-token" && auth != "Bearer direct-token")
+          return {401, R"({"error":"unauthorized"})"};
+        return {200, R"({"id":"msg-1"})"};
+      }
+      return {404, R"({"error":"not_found"})"};
+    };
+    QVERIFY(server.listen());
+    qputenv("LAZYCODER_ARATTAI_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_ARATTAI_TOKEN_URL", (server.baseUrl() + QStringLiteral("/oauth/token")).toUtf8());
+
+    ServiceStore store(tmp.path() + QStringLiteral("/arattai.sqlite"));
+    QVERIFY(store.open());
+    ArattaiConnector connector(&store);
+    QVERIFY(!connector.configured());
+    connector.setClientCredentials(QStringLiteral("client-id"), QStringLiteral("client-secret"));
+    connector.setChannels({QStringLiteral("CT_1"), QStringLiteral("design")});
+    QVERIFY(connector.configured());
+    QVERIFY(connector.status().value(QStringLiteral("has_client_credentials")).toBool());
+    QCOMPARE(connector.status().value(QStringLiteral("mode")).toString(), QStringLiteral("broadcast"));
+    connector.start();
+    QVERIFY(connector.status().value(QStringLiteral("running")).toBool());
+
+    QString error;
+    QVERIFY(connector.sendTestMessage(&error));
+    QTRY_VERIFY_WITH_TIMEOUT(posted.size() >= 2, 4000);
+    QCOMPARE(tokenRequests, 1);
+    QCOMPARE(posted.at(0).first, QStringLiteral("CT_1"));
+    QCOMPARE(posted.at(1).first, QStringLiteral("design"));
+    QCOMPARE(posted.at(0).second, QStringLiteral("LazyCoder is connected to Arattai."));
+    QTRY_VERIFY_WITH_TIMEOUT(connector.status().value(QStringLiteral("last_send_ok")).toBool(), 3000);
+    QVERIFY(connector.status().value(QStringLiteral("last_error")).toString().isEmpty());
+
+    // A directly supplied access token skips the OAuth exchange.
+    connector.clearConfig();
+    QVERIFY(!connector.configured());
+    connector.setAccessToken(QStringLiteral("direct-token"));
+    connector.setChannels({QStringLiteral("CT_2")});
+    QVERIFY(connector.configured());
+    connector.sendMessage(QStringLiteral("CT_2"), QStringLiteral("direct broadcast"));
+    QTRY_VERIFY_WITH_TIMEOUT(posted.size() >= 3, 3000);
+    QCOMPARE(tokenRequests, 1);
+    QCOMPARE(posted.last().first, QStringLiteral("CT_2"));
+    QCOMPARE(posted.last().second, QStringLiteral("direct broadcast"));
+
+    // Failed token exchange records an error and clears the queue.
+    connector.clearConfig();
+    connector.setClientCredentials(QStringLiteral("bad"), QStringLiteral("creds"));
+    connector.setChannels({QStringLiteral("CT_3")});
+    connector.sendMessage(QStringLiteral("CT_3"), QStringLiteral("will fail"));
+    QTRY_VERIFY_WITH_TIMEOUT(!connector.status().value(QStringLiteral("last_error")).toString().isEmpty(), 3000);
+    QVERIFY(!connector.status().value(QStringLiteral("last_send_ok")).toBool());
+    QCOMPARE(posted.size(), 3);
+    connector.stop();
+    qunsetenv("LAZYCODER_ARATTAI_API_URL");
+    qunsetenv("LAZYCODER_ARATTAI_TOKEN_URL");
+  }
+
+  void integrationOpsManageBots()
+  {
+    QCOMPARE(parseChannelIds(QStringLiteral("C1, C2; C3 C1")),
+             QStringList({QStringLiteral("C1"), QStringLiteral("C2"), QStringLiteral("C3")}));
+    QCOMPARE(parseChannelIds(QJsonArray{QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("A")}),
+             QStringList({QStringLiteral("A"), QStringLiteral("B")}));
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    qputenv("LAZYCODER_USER_DATA", tmp.path().toUtf8());
+    MockBotHttpServer server;
+    QVector<QJsonObject> posted;
+    server.handler = [&](const QByteArray &method, const QByteArray &target,
+                         const QByteArray &, const QByteArray &body) -> MockBotHttpServer::Reply {
+      if (target.startsWith("/conversations.history")) return {200, R"({"ok":true,"messages":[]})"};
+      if (target.startsWith("/chat.postMessage")) {
+        posted.append(QJsonDocument::fromJson(body).object());
+        return {200, R"({"ok":true,"ts":"1.0"})"};
+      }
+      if (target.startsWith("/channels/D1/messages")) {
+        if (method == "GET") return {200, R"([])"};
+        posted.append(QJsonDocument::fromJson(body).object());
+        return {200, R"({"id":"2000"})"};
+      }
+      if (target.startsWith("/oauth/token")) return {200, R"({"access_token":"tok","expires_in":3600})"};
+      if (target.startsWith("/channels/CT_1/messages")) {
+        posted.append(QJsonDocument::fromJson(body).object());
+        return {200, R"({"id":"msg-1"})"};
+      }
+      return {404, R"({"error":"not_found"})"};
+    };
+    QVERIFY(server.listen());
+    qputenv("LAZYCODER_SLACK_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_SLACK_POLL_MS", "50");
+    qputenv("LAZYCODER_DISCORD_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_DISCORD_POLL_MS", "50");
+    qputenv("LAZYCODER_ARATTAI_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_ARATTAI_TOKEN_URL", (server.baseUrl() + QStringLiteral("/oauth/token")).toUtf8());
+
+    ServiceCore core(tmp.path() + QStringLiteral("/integrations.sqlite"));
+    QString startError;
+    QVERIFY2(core.start(&startError), qPrintable(startError));
+
+    const QJsonObject status = core.handleOp(QStringLiteral("integrations_status"), {});
+    QVERIFY(status.value(QStringLiteral("ok")).toBool());
+    const QJsonObject integrations = status.value(QStringLiteral("integrations")).toObject();
+    for (const QString &platform : {QStringLiteral("telegram"), QStringLiteral("slack"),
+                                    QStringLiteral("discord"), QStringLiteral("arattai")}) {
+      QVERIFY2(integrations.contains(platform), qPrintable(platform));
+      QVERIFY(!integrations.value(platform).toObject().value(QStringLiteral("configured")).toBool());
+    }
+
+    QVERIFY(!core.handleOp(QStringLiteral("integration_save"),
+                           QJsonObject{{QStringLiteral("platform"), QStringLiteral("nope")}})
+                 .value(QStringLiteral("ok")).toBool());
+    QVERIFY(!core.handleOp(QStringLiteral("integration_test"),
+                           QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")}})
+                 .value(QStringLiteral("ok")).toBool());
+
+    QJsonObject saved = core.handleOp(
+        QStringLiteral("integration_save"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")},
+                    {QStringLiteral("token"), QStringLiteral("xoxb-core")},
+                    {QStringLiteral("channels"), QStringLiteral("C1, C2")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    QJsonObject slack = saved.value(QStringLiteral("integrations")).toObject()
+                            .value(QStringLiteral("slack")).toObject();
+    QVERIFY(slack.value(QStringLiteral("configured")).toBool());
+    QVERIFY(slack.value(QStringLiteral("running")).toBool());
+    QCOMPARE(slack.value(QStringLiteral("channels")).toArray().size(), 2);
+    QVERIFY(core.handleOp(QStringLiteral("integration_test"),
+                          QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")}})
+                .value(QStringLiteral("ok")).toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!posted.isEmpty(), 4000);
+
+    // Saving without a token preserves the stored token, updates channels.
+    saved = core.handleOp(
+        QStringLiteral("integration_save"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")},
+                    {QStringLiteral("channels"), QStringLiteral("C3")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    slack = saved.value(QStringLiteral("integrations")).toObject()
+                .value(QStringLiteral("slack")).toObject();
+    QVERIFY(slack.value(QStringLiteral("configured")).toBool());
+    QVERIFY(slack.value(QStringLiteral("has_token")).toBool());
+    QCOMPARE(slack.value(QStringLiteral("channels")).toArray().size(), 1);
+    QCOMPARE(slack.value(QStringLiteral("channels")).toArray().at(0).toString(), QStringLiteral("C3"));
+    saved = core.handleOp(QStringLiteral("integration_disconnect"),
+                          QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    slack = saved.value(QStringLiteral("integrations")).toObject()
+                .value(QStringLiteral("slack")).toObject();
+    QVERIFY(!slack.value(QStringLiteral("configured")).toBool());
+    QVERIFY(!slack.value(QStringLiteral("has_token")).toBool());
+    QVERIFY(slack.value(QStringLiteral("channels")).toArray().isEmpty());
+
+    saved = core.handleOp(
+        QStringLiteral("integration_save"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("discord")},
+                    {QStringLiteral("token"), QStringLiteral("discord-core")},
+                    {QStringLiteral("channels"), QStringLiteral("D1")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    QJsonObject discord = saved.value(QStringLiteral("integrations")).toObject()
+                              .value(QStringLiteral("discord")).toObject();
+    QVERIFY(discord.value(QStringLiteral("configured")).toBool());
+    QVERIFY(core.handleOp(QStringLiteral("integration_test"),
+                          QJsonObject{{QStringLiteral("platform"), QStringLiteral("discord")}})
+                .value(QStringLiteral("ok")).toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(posted.begin(), posted.end(), [](const QJsonObject &item) {
+      return item.value(QStringLiteral("content")).toString()
+          == QStringLiteral("LazyCoder is connected to Discord.");
+    }), 4000);
+    saved = core.handleOp(QStringLiteral("integration_disconnect"),
+                          QJsonObject{{QStringLiteral("platform"), QStringLiteral("discord")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    QVERIFY(!saved.value(QStringLiteral("integrations")).toObject()
+                 .value(QStringLiteral("discord")).toObject()
+                 .value(QStringLiteral("configured")).toBool());
+
+    saved = core.handleOp(
+        QStringLiteral("integration_save"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("arattai")},
+                    {QStringLiteral("client_id"), QStringLiteral("cid")},
+                    {QStringLiteral("client_secret"), QStringLiteral("sec")},
+                    {QStringLiteral("channels"), QStringLiteral("CT_1")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    QJsonObject arattai = saved.value(QStringLiteral("integrations")).toObject()
+                              .value(QStringLiteral("arattai")).toObject();
+    QVERIFY(arattai.value(QStringLiteral("configured")).toBool());
+    QVERIFY(arattai.value(QStringLiteral("has_client_credentials")).toBool());
+    QVERIFY(core.handleOp(QStringLiteral("integration_test"),
+                          QJsonObject{{QStringLiteral("platform"), QStringLiteral("arattai")}})
+                .value(QStringLiteral("ok")).toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(posted.begin(), posted.end(), [](const QJsonObject &item) {
+      return item.value(QStringLiteral("text")).toString()
+          == QStringLiteral("LazyCoder is connected to Arattai.");
+    }), 4000);
+    QTRY_VERIFY_WITH_TIMEOUT(core.handleOp(QStringLiteral("integrations_status"), {})
+                                 .value(QStringLiteral("integrations")).toObject()
+                                 .value(QStringLiteral("arattai")).toObject()
+                                 .value(QStringLiteral("last_send_ok")).toBool(),
+                             3000);
+    saved = core.handleOp(QStringLiteral("integration_disconnect"),
+                          QJsonObject{{QStringLiteral("platform"), QStringLiteral("arattai")}});
+    QVERIFY(saved.value(QStringLiteral("ok")).toBool());
+    arattai = saved.value(QStringLiteral("integrations")).toObject()
+                  .value(QStringLiteral("arattai")).toObject();
+    QVERIFY(!arattai.value(QStringLiteral("configured")).toBool());
+    QVERIFY(!arattai.value(QStringLiteral("has_client_credentials")).toBool());
+    core.stop();
+
+    qunsetenv("LAZYCODER_SLACK_API_URL");
+    qunsetenv("LAZYCODER_SLACK_POLL_MS");
+    qunsetenv("LAZYCODER_DISCORD_API_URL");
+    qunsetenv("LAZYCODER_DISCORD_POLL_MS");
+    qunsetenv("LAZYCODER_ARATTAI_API_URL");
+    qunsetenv("LAZYCODER_ARATTAI_TOKEN_URL");
+  }
+
+  void multiBotVerificationConnectsMultipleBots()
+  {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    qputenv("LAZYCODER_USER_DATA", tmp.path().toUtf8());
+    MockBotHttpServer server;
+    QString pairingCode;
+    bool telegramUpdateSent = false;
+    QVector<QJsonObject> slackPosts;
+    QVector<QJsonObject> discordPosts;
+    QVector<QJsonObject> arattaiPosts;
+    QVector<QJsonObject> telegramPosts;
+    server.handler = [&](const QByteArray &method, const QByteArray &target,
+                         const QByteArray &auth, const QByteArray &body) -> MockBotHttpServer::Reply {
+      if (target.startsWith("/auth.test")) {
+        if (auth == "Bearer xoxb-one" || auth == "Bearer xoxb-two")
+          return {200, "{\"ok\":true,\"user\":\"lazybot\"}"};
+        return {200, "{\"ok\":false,\"error\":\"invalid_auth\"}"};
+      }
+      if (target.startsWith("/chat.postMessage")) {
+        slackPosts.append(QJsonDocument::fromJson(body).object());
+        return {200, "{\"ok\":true,\"ts\":\"1.0\"}"};
+      }
+      if (target.startsWith("/conversations.history")) return {200, "{\"ok\":true,\"messages\":[]}"};
+      if (target.startsWith("/users/@me")) {
+        if (auth == "Bot discord-one") return {200, "{\"id\":\"bot-1\",\"username\":\"lazy\"}"};
+        return {401, "{\"message\":\"401: Unauthorized\"}"};
+      }
+      if (target == "/channels/D1") return {200, "{\"id\":\"D1\",\"type\":0}"};
+      if (target.startsWith("/channels/D1/messages")) {
+        if (method == "GET") return {200, "[]"};
+        discordPosts.append(QJsonDocument::fromJson(body).object());
+        return {200, "{\"id\":\"2000\"}"};
+      }
+      if (target.startsWith("/oauth/token"))
+        return {200, "{\"access_token\":\"arattai-token\",\"expires_in\":3600}"};
+      if (target.startsWith("/channels/CT_1/messages")) {
+        arattaiPosts.append(QJsonDocument::fromJson(body).object());
+        return {200, "{\"id\":\"m1\"}"};
+      }
+      if (target.startsWith("/bot123:abc/getMe"))
+        return {200, QByteArray("{\"ok\":true,\"result\":{\"id\":1,\"username\":\"lazy_test_bot\"}}")};
+      if (target.startsWith("/bot123:abc/getUpdates")) {
+        if (!pairingCode.isEmpty() && !telegramUpdateSent) {
+          telegramUpdateSent = true;
+          const QString update = QStringLiteral(
+              "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"chat\":{\"id\":555},\"text\":\"/pair %1\",\"from\":{\"username\":\"tester\"}}}]}")
+              .arg(pairingCode);
+          return {200, update.toUtf8()};
+        }
+        return {200, "{\"ok\":true,\"result\":[]}"};
+      }
+      if (target.startsWith("/bot123:abc/sendMessage")) {
+        telegramPosts.append(QJsonDocument::fromJson(body).object());
+        return {200, "{\"ok\":true,\"result\":{\"message_id\":1}}"};
+      }
+      return {404, "{\"error\":\"not_found\"}"};
+    };
+    QVERIFY(server.listen());
+    qputenv("LAZYCODER_SLACK_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_SLACK_POLL_MS", "60");
+    qputenv("LAZYCODER_DISCORD_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_DISCORD_POLL_MS", "60");
+    qputenv("LAZYCODER_ARATTAI_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_ARATTAI_TOKEN_URL", (server.baseUrl() + QStringLiteral("/oauth/token")).toUtf8());
+    qputenv("LAZYCODER_TELEGRAM_API_URL", server.baseUrl().toUtf8());
+    qputenv("LAZYCODER_TELEGRAM_POLL_MS", "40");
+
+    const QString dbPath = tmp.path() + QStringLiteral("/multi-bots.sqlite");
+    ServiceCore core(dbPath);
+    QString startError;
+    QVERIFY2(core.start(&startError), qPrintable(startError));
+
+    const auto waitVerify = [&](const QString &jobId, bool stopOnPairing = false) {
+      QElapsedTimer clock;
+      clock.start();
+      QJsonObject job;
+      while (clock.elapsed() < 8000) {
+        const QJsonObject reply = core.handleOp(QStringLiteral("integration_bot_verify_status"),
+                                                QJsonObject{{QStringLiteral("verification_id"), jobId}});
+        job = reply.value(QStringLiteral("job")).toObject();
+        const QString state = job.value(QStringLiteral("state")).toString();
+        if (state == QStringLiteral("success") || state == QStringLiteral("failed")) break;
+        if (stopOnPairing && state == QStringLiteral("pairing")) break;
+        QTest::qWait(40);
+      }
+      return job;
+    };
+
+    QCOMPARE(core.handleOp(QStringLiteral("integration_bots_list"), {})
+                 .value(QStringLiteral("bots")).toArray().size(), 0);
+    QVERIFY(!core.handleOp(QStringLiteral("integration_bot_verify_start"),
+                           QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")},
+                                       {QStringLiteral("channels"), QStringLiteral("C1")}})
+                 .value(QStringLiteral("ok")).toBool());
+
+    // Slack bot 1
+    QJsonObject start = core.handleOp(
+        QStringLiteral("integration_bot_verify_start"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")},
+                    {QStringLiteral("name"), QStringLiteral("Support")},
+                    {QStringLiteral("token"), QStringLiteral("xoxb-one")},
+                    {QStringLiteral("channels"), QStringLiteral("C1, C2")},
+                    {QStringLiteral("starter_message"), QStringLiteral("Hello Slack")}});
+    QVERIFY(start.value(QStringLiteral("ok")).toBool());
+    const QString slackOneJob = start.value(QStringLiteral("verification_id")).toString();
+    QJsonObject job = waitVerify(slackOneJob);
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("success"));
+    QCOMPARE(job.value(QStringLiteral("step")).toString(), QStringLiteral("Successfully connected"));
+    QCOMPARE(job.value(QStringLiteral("starter_message")).toString(), QStringLiteral("Hello Slack"));
+    const QString slackOneId = job.value(QStringLiteral("bot_id")).toString();
+    QVERIFY(!slackOneId.isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(slackPosts.begin(), slackPosts.end(), [](const QJsonObject &o) {
+      return o.value(QStringLiteral("channel")).toString() == QStringLiteral("C1")
+          && o.value(QStringLiteral("text")).toString() == QStringLiteral("Hello Slack");
+    }), 3000);
+    QVERIFY(std::any_of(slackPosts.begin(), slackPosts.end(), [](const QJsonObject &o) {
+      return o.value(QStringLiteral("channel")).toString() == QStringLiteral("C2")
+          && o.value(QStringLiteral("text")).toString() == QStringLiteral("Hello Slack");
+    }));
+
+    // Slack bot 2 on the same app
+    start = core.handleOp(
+        QStringLiteral("integration_bot_verify_start"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")},
+                    {QStringLiteral("name"), QStringLiteral("Alerts")},
+                    {QStringLiteral("token"), QStringLiteral("xoxb-two")},
+                    {QStringLiteral("channels"), QStringLiteral("C2")},
+                    {QStringLiteral("starter_message"), QStringLiteral("Hello Alerts")}});
+    QVERIFY(start.value(QStringLiteral("ok")).toBool());
+    job = waitVerify(start.value(QStringLiteral("verification_id")).toString());
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("success"));
+    const QString slackTwoId = job.value(QStringLiteral("bot_id")).toString();
+    QVERIFY(!slackTwoId.isEmpty());
+    QVERIFY(slackTwoId != slackOneId);
+
+    // Invalid token reports a failure without adding a bot.
+    start = core.handleOp(
+        QStringLiteral("integration_bot_verify_start"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("slack")},
+                    {QStringLiteral("name"), QStringLiteral("Bad")},
+                    {QStringLiteral("token"), QStringLiteral("xoxb-bad")},
+                    {QStringLiteral("channels"), QStringLiteral("C1")}});
+    QVERIFY(start.value(QStringLiteral("ok")).toBool());
+    job = waitVerify(start.value(QStringLiteral("verification_id")).toString());
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("failed"));
+    QVERIFY(job.value(QStringLiteral("error")).toString().contains(QStringLiteral("invalid_auth")));
+
+    // Discord
+    start = core.handleOp(
+        QStringLiteral("integration_bot_verify_start"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("discord")},
+                    {QStringLiteral("name"), QStringLiteral("Discord Bot")},
+                    {QStringLiteral("token"), QStringLiteral("discord-one")},
+                    {QStringLiteral("channels"), QStringLiteral("D1")},
+                    {QStringLiteral("starter_message"), QStringLiteral("Hello Discord")}});
+    QVERIFY(start.value(QStringLiteral("ok")).toBool());
+    job = waitVerify(start.value(QStringLiteral("verification_id")).toString());
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("success"));
+    const QString discordId = job.value(QStringLiteral("bot_id")).toString();
+    QVERIFY(std::any_of(discordPosts.begin(), discordPosts.end(), [](const QJsonObject &o) {
+      return o.value(QStringLiteral("content")).toString() == QStringLiteral("Hello Discord");
+    }));
+
+    // Arattai with client credentials
+    start = core.handleOp(
+        QStringLiteral("integration_bot_verify_start"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("arattai")},
+                    {QStringLiteral("name"), QStringLiteral("Arattai Bot")},
+                    {QStringLiteral("client_id"), QStringLiteral("cid")},
+                    {QStringLiteral("client_secret"), QStringLiteral("sec")},
+                    {QStringLiteral("channels"), QStringLiteral("CT_1")},
+                    {QStringLiteral("starter_message"), QStringLiteral("Hello Arattai")}});
+    QVERIFY(start.value(QStringLiteral("ok")).toBool());
+    job = waitVerify(start.value(QStringLiteral("verification_id")).toString());
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("success"));
+    const QString arattaiId = job.value(QStringLiteral("bot_id")).toString();
+    QVERIFY(std::any_of(arattaiPosts.begin(), arattaiPosts.end(), [](const QJsonObject &o) {
+      return o.value(QStringLiteral("text")).toString() == QStringLiteral("Hello Arattai");
+    }));
+
+    // Telegram pairing flow
+    start = core.handleOp(
+        QStringLiteral("integration_bot_verify_start"),
+        QJsonObject{{QStringLiteral("platform"), QStringLiteral("telegram")},
+                    {QStringLiteral("name"), QStringLiteral("Telegram Bot")},
+                    {QStringLiteral("token"), QStringLiteral("123:abc")},
+                    {QStringLiteral("starter_message"), QStringLiteral("Hello Telegram")}});
+    QVERIFY(start.value(QStringLiteral("ok")).toBool());
+    const QString telegramJob = start.value(QStringLiteral("verification_id")).toString();
+    job = waitVerify(telegramJob, true);
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("pairing"));
+    pairingCode = job.value(QStringLiteral("pairing_code")).toString();
+    QCOMPARE(pairingCode.size(), 6);
+    QVERIFY(job.value(QStringLiteral("step")).toString().contains(pairingCode));
+    job = waitVerify(telegramJob);
+    QCOMPARE(job.value(QStringLiteral("state")).toString(), QStringLiteral("success"));
+    const QString telegramId = job.value(QStringLiteral("bot_id")).toString();
+    QVERIFY(std::any_of(telegramPosts.begin(), telegramPosts.end(), [](const QJsonObject &o) {
+      return o.value(QStringLiteral("chat_id")).toString() == QStringLiteral("555")
+          && o.value(QStringLiteral("text")).toString() == QStringLiteral("Hello Telegram");
+    }));
+
+    QJsonArray bots = core.handleOp(QStringLiteral("integration_bots_list"), {})
+                          .value(QStringLiteral("bots")).toArray();
+    QCOMPARE(bots.size(), 5);
+    int slackCount = 0;
+    for (const QJsonValue &value : bots) {
+      const QJsonObject bot = value.toObject();
+      if (bot.value(QStringLiteral("platform")).toString() == QStringLiteral("slack")) ++slackCount;
+      QVERIFY(bot.value(QStringLiteral("connected")).toBool());
+    }
+    QCOMPARE(slackCount, 2);
+
+    // Toggle, test and delete one bot without disturbing the other.
+    QJsonObject toggled = core.handleOp(QStringLiteral("integration_bot_toggle"),
+                                        QJsonObject{{QStringLiteral("id"), slackOneId},
+                                                    {QStringLiteral("enabled"), false}});
+    QVERIFY(toggled.value(QStringLiteral("ok")).toBool());
+    QVERIFY(!toggled.value(QStringLiteral("bot")).toObject().value(QStringLiteral("enabled")).toBool());
+    QVERIFY(!toggled.value(QStringLiteral("bot")).toObject().value(QStringLiteral("connected")).toBool());
+    QVERIFY(core.handleOp(QStringLiteral("integration_bot_toggle"),
+                          QJsonObject{{QStringLiteral("id"), slackOneId},
+                                      {QStringLiteral("enabled"), true}})
+                .value(QStringLiteral("ok")).toBool());
+    QVERIFY(core.handleOp(QStringLiteral("integration_bot_test"),
+                          QJsonObject{{QStringLiteral("id"), slackOneId}})
+                .value(QStringLiteral("ok")).toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(slackPosts.begin(), slackPosts.end(), [](const QJsonObject &o) {
+      return o.value(QStringLiteral("text")).toString() == QStringLiteral("LazyCoder is connected to Slack.");
+    }), 3000);
+    QVERIFY(core.handleOp(QStringLiteral("integration_bot_delete"),
+                          QJsonObject{{QStringLiteral("id"), slackOneId}})
+                .value(QStringLiteral("ok")).toBool());
+    bots = core.handleOp(QStringLiteral("integration_bots_list"), {})
+               .value(QStringLiteral("bots")).toArray();
+    QCOMPARE(bots.size(), 4);
+    for (const QJsonValue &value : bots) {
+      const QJsonObject bot = value.toObject();
+      QVERIFY(bot.value(QStringLiteral("id")).toString() != slackOneId);
+      if (bot.value(QStringLiteral("id")).toString() == slackTwoId) {
+        QVERIFY(bot.value(QStringLiteral("connected")).toBool());
+        QVERIFY(bot.value(QStringLiteral("has_token")).toBool());
+      }
+    }
+    QVERIFY(!discordId.isEmpty());
+    QVERIFY(!arattaiId.isEmpty());
+    QVERIFY(!telegramId.isEmpty());
+    core.stop();
+
+    // Managed bots survive a daemon restart.
+    ServiceCore reloaded(dbPath);
+    QVERIFY2(reloaded.start(&startError), qPrintable(startError));
+    bots = reloaded.handleOp(QStringLiteral("integration_bots_list"), {})
+               .value(QStringLiteral("bots")).toArray();
+    QCOMPARE(bots.size(), 4);
+    for (const QJsonValue &value : bots) {
+      const QJsonObject bot = value.toObject();
+      QVERIFY(bot.value(QStringLiteral("connected")).toBool());
+      QVERIFY(bot.value(QStringLiteral("running")).toBool() || bot.value(QStringLiteral("platform")).toString() == QStringLiteral("telegram"));
+    }
+    reloaded.stop();
+
+    qunsetenv("LAZYCODER_SLACK_API_URL");
+    qunsetenv("LAZYCODER_SLACK_POLL_MS");
+    qunsetenv("LAZYCODER_DISCORD_API_URL");
+    qunsetenv("LAZYCODER_DISCORD_POLL_MS");
+    qunsetenv("LAZYCODER_ARATTAI_API_URL");
+    qunsetenv("LAZYCODER_ARATTAI_TOKEN_URL");
+    qunsetenv("LAZYCODER_TELEGRAM_API_URL");
+    qunsetenv("LAZYCODER_TELEGRAM_POLL_MS");
+  }
 
   void backgroundTaskPausesForApprovalAndPassesCheck()
   {

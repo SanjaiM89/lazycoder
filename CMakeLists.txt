@@ -51,6 +51,16 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/core/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/debug/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/ext/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/languages/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/lsp/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/settings/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/tasks/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/terminal/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/ui/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl_randombytes.c
 )
@@ -58,6 +68,8 @@ list(APPEND LAZYCODER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamWidgets.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamPage.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamPage.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamChatWorkspace.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamChatWorkspace.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamNetworkView.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamNetworkView.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamModelField.h
@@ -135,6 +147,7 @@ set(LAZYCODER_SERVICE_SOURCES
   src/service/servicecore.cpp
   src/service/serviceclient.cpp
   src/service/telegram.cpp
+  src/service/botconnectors.cpp
 )
 add_library(lazycoder_service STATIC ${LAZYCODER_SERVICE_SOURCES})
 target_include_directories(lazycoder_service PUBLIC src)
@@ -150,6 +163,10 @@ else()
   target_compile_options(lazycoder_service PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+file(GLOB LAZYCODER_MCP_LOGO_FILES CONFIGURE_DEPENDS
+  RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/mcp-logos/*)
+file(GLOB LAZYCODER_INTEGRATION_LOGO_FILES CONFIGURE_DEPENDS
+  RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/integrations/*)
 qt_add_resources(lazycoder_core "assets"
   PREFIX "/"
   FILES
@@ -174,6 +191,8 @@ qt_add_resources(lazycoder_core "assets"
     resources/prompts/P7.md
     resources/registry/manifest.json
     resources/registry/v1/catalog.json
+    ${LAZYCODER_MCP_LOGO_FILES}
+    ${LAZYCODER_INTEGRATION_LOGO_FILES}
 )
 file(GLOB_RECURSE LAZYCODER_SKILL_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false
   RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} resources/skills/*)
@@ -182,11 +201,19 @@ qt_add_resources(lazycoder_core "skills"
   FILES ${LAZYCODER_SKILL_FILES}
 )
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  set(LAZYCODER_CORE_SERVICE_LIBS "$<LINK_GROUP:RESCAN,lazycoder_core,lazycoder_service>")
+  set(LAZYCODER_CLI_CORE_SERVICE_LIBS "$<LINK_GROUP:RESCAN,lazycoder_cli_core,lazycoder_service>")
+else()
+  set(LAZYCODER_CORE_SERVICE_LIBS lazycoder_core lazycoder_service)
+  set(LAZYCODER_CLI_CORE_SERVICE_LIBS lazycoder_cli_core lazycoder_service)
+endif()
+
 qt_add_executable(lazycoder src/main.cpp)
-target_link_libraries(lazycoder PRIVATE lazycoder_core lazycoder_service)
+target_link_libraries(lazycoder PRIVATE ${LAZYCODER_CORE_SERVICE_LIBS})
 
 qt_add_executable(lazycoderd src/service/daemon_main.cpp)
-target_link_libraries(lazycoderd PRIVATE lazycoder_core lazycoder_service)
+target_link_libraries(lazycoderd PRIVATE ${LAZYCODER_CORE_SERVICE_LIBS})
 if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(lazycoderd PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
   target_link_options(lazycoderd PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
@@ -255,7 +282,7 @@ if(LAZYCODER_BUILD_CLI)
     cli/plainfrontend.cpp
     cli/terminal.cpp
   )
-  target_link_libraries(lazycoder-cli PRIVATE lazycoder_cli_core lazycoder_service)
+  target_link_libraries(lazycoder-cli PRIVATE ${LAZYCODER_CLI_CORE_SERVICE_LIBS})
   if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(lazycoder-cli PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
     target_link_options(lazycoder-cli PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
@@ -271,9 +298,9 @@ foreach(test_source ${LAZYCODER_TEST_SOURCES})
   if(LAZYCODER_BUILD_CLI AND "${test_name}" MATCHES "^test_cli")
     # CLI-core already contains the shared core/agent/platform sources;
     # linking lazycoder_core too would duplicate every symbol.
-    target_link_libraries(${test_name} PRIVATE lazycoder_cli_core lazycoder_service Qt6::Test)
+    target_link_libraries(${test_name} PRIVATE ${LAZYCODER_CLI_CORE_SERVICE_LIBS} Qt6::Test)
   else()
-    target_link_libraries(${test_name} PRIVATE lazycoder_core lazycoder_service Qt6::Test)
+    target_link_libraries(${test_name} PRIVATE ${LAZYCODER_CORE_SERVICE_LIBS} Qt6::Test)
   endif()
   add_test(NAME ${test_name} COMMAND ${test_name})
   set_tests_properties(${test_name} PROPERTIES

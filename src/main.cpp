@@ -187,14 +187,24 @@ int main(int argc, char *argv[])
   const bool hasWebsiteToken =
       !lazycoder::SecretStore::get(QStringLiteral("websiteToken"), lazycoder::paths::secretsFile()).isEmpty();
   if ((!settings.signedIn || !hasWebsiteToken) && screenshot.isEmpty()) {
-    // Every user signs in with the LazyCoder website account before the
-    // shell opens. There is no offline/local-user bypass; a legacy
-    // signedIn flag without a website token does not count.
-    lazycoder::AuthWindow auth(&settings);
-    if (auth.exec() != QDialog::Accepted) return 0;
-    settings.signedIn = true;
-    settings.onboarded = true;
-    settings.save(lazycoder::paths::settingsFile());
+    // Website-token sign-in is offered on first launch but is optional: the
+    // shell and the embedded IDE work signed out, and the same sign-in flow
+    // stays reachable from the account button/menu at any time.
+    if (settings.loginSkipped && !hasWebsiteToken) {
+      settings.signedIn = false;
+    } else {
+      lazycoder::AuthWindow auth(&settings);
+      if (auth.exec() != QDialog::Accepted) return 0;
+      if (auth.skipped()) {
+        settings.signedIn = false;
+        settings.loginSkipped = true;
+      } else {
+        settings.signedIn = true;
+        settings.loginSkipped = false;
+      }
+      settings.onboarded = true;
+      settings.save(lazycoder::paths::settingsFile());
+    }
   }
 
   if (settings.signedIn && hasWebsiteToken) {

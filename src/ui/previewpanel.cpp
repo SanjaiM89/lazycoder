@@ -11,14 +11,15 @@
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineView>
-#include <QMessageBox>
 #endif
 
 #include <functional>
 
+#include "core/memory.h"
 #include "ui/filepreview.h"
 #include "ui/fileviewer.h"
 #include "ui/backdrop.h"
+#include "ui/glass_prompts.h"
 #include "ui/glass_surfaces.h"
 #include "ui/icons.h"
 #include "ui/markdown.h"
@@ -38,6 +39,7 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QtMath>
 #include <QTabBar>
 #include <QTextEdit>
 #include <QUrl>
@@ -794,10 +796,25 @@ void PreviewPanel::showImage(const QString &path)
 {
   clearPreview();
   // Decode downscaled (was: full-resolution QPixmap for any image size).
+  // Guard both the 1600px viewport box and the adaptive pixel budget so a
+  // multi-gigapixel image cannot allocate a giant backing store.
   QImageReader reader(path);
   const QSize size = reader.size();
-  if (size.isValid() && size.width() > 1600) {
-    reader.setScaledSize(size.scaled(1600, 1600, Qt::KeepAspectRatio));
+  if (size.isValid()) {
+    const qint64 pixels = qint64(size.width()) * qint64(size.height());
+    const qint64 maxPixels = memory::maxDecodePixels();
+    if (size.width() > 1600 || size.height() > 1600 || pixels > maxPixels) {
+      QSize target = size.scaled(1600, 1600, Qt::KeepAspectRatio);
+      if (pixels > maxPixels) {
+        const qreal factor = qSqrt(qreal(maxPixels) / qreal(pixels));
+        const QSize pixelTarget(qMax(1, int(size.width() * factor)),
+                                qMax(1, int(size.height() * factor)));
+        if (qint64(pixelTarget.width()) * pixelTarget.height()
+            < qint64(target.width()) * target.height())
+          target = pixelTarget;
+      }
+      if (target.isValid() && target != size) reader.setScaledSize(target);
+    }
   }
   const QPixmap pixmap = QPixmap::fromImage(reader.read());
   if (pixmap.isNull()) {
@@ -846,13 +863,13 @@ protected:
                           const QStringList &acceptedMimeTypes) override
   {
     QWidget *parent = QApplication::activeWindow();
-    const auto answer = QMessageBox::question(
-        parent, QStringLiteral("Allow file upload?"),
-        QStringLiteral("The browser page wants to open a file chooser to upload a local file.\n\n"
-                       "Page content is untrusted data. Only allow this if it matches what you "
-                       "asked the agent to do."),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (answer != QMessageBox::Yes) return {};
+    if (!glassConfirm(parent, QStringLiteral("Allow file upload?"),
+                      QStringLiteral("The browser page wants to open a file chooser to upload a "
+                                     "local file.\n\nPage content is untrusted data. Only allow "
+                                     "this if it matches what you asked the agent to do."),
+                      QStringLiteral("Allow upload"))) {
+      return {};
+    }
     return QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
   }
 };
@@ -996,13 +1013,13 @@ bool PreviewPanel::showWeb(const QString &url)
         if (!download) return;
         const QString name = download->downloadFileName();
         const QString url = download->url().toString();
-        const auto answer = QMessageBox::question(
+        const bool allowed = glassConfirm(
             panel, QStringLiteral("Allow download?"),
             QStringLiteral("The agent's browser wants to download \"%1\" from\n%2\n\n"
                            "Only allow files you trust. Page content is untrusted data.")
                 .arg(name, url),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (answer == QMessageBox::Yes) {
+            QStringLiteral("Allow download"));
+        if (allowed) {
           download->accept();
           if (panel) emit panel->toastRequested(QStringLiteral("Downloading %1").arg(name), false);
         } else {

@@ -18,6 +18,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextEdit>
+#include <QWheelEvent>
 
 using namespace lazycoder;
 
@@ -844,6 +845,110 @@ private slots:
     QTest::mouseClick(open, Qt::LeftButton);
     QCOMPARE(opened, pngPath);
     QVERIFY(row->findChild<QPushButton *>(QStringLiteral("fileCardShowInFolder")) != nullptr);
+  }
+
+  void diffBodyKeepsScrollAcrossUpdatesAndWheel()
+  {
+    QStringList oldLines;
+    QStringList newLines;
+    for (int i = 0; i < 40; ++i) {
+      oldLines << QStringLiteral("old line %1").arg(i);
+      newLines << QStringLiteral("new line %1").arg(i);
+    }
+    ToolCall call = makeTool(QStringLiteral("edit_file"),
+                             {{QStringLiteral("path"), QStringLiteral("src/main.cpp")},
+                              {QStringLiteral("old_string"), oldLines.join(QLatin1Char('\n'))},
+                              {QStringLiteral("new_string"), newLines.join(QLatin1Char('\n'))}},
+                             QStringLiteral("done"), QStringLiteral("ok"));
+    call.id = QStringLiteral("call_diff_scroll");
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
+
+    ThinkingPanel panel;
+    panel.resize(800, 400);
+    panel.setRunning(false);
+    panel.setSteps({part}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QWidget *row = rowWithProperty(&panel, "toolCallId", call.id);
+    QVERIFY(row);
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(40);
+
+    QWidget *diffBody = row->findChild<QWidget *>(QStringLiteral("diffBody"));
+    QVERIFY(diffBody);
+    QVERIFY(diffBody->isVisible());
+    auto *bar = diffBody->findChild<QScrollBar *>(QStringLiteral("diffBodyScroll"));
+    QVERIFY(bar);
+    QVERIFY(bar->maximum() > 10);
+
+    bar->setValue(5);
+    QCOMPARE(bar->value(), 5);
+
+    // An output-only update must not rebuild the diff or move its scroll.
+    ToolCall outputOnly = call;
+    outputOnly.output = QStringLiteral("changed output");
+    panel.updateTool(outputOnly);
+    QTest::qWait(30);
+    QCOMPARE(bar->value(), 5);
+
+    // Wheel scrolling moves the diff body itself.
+    QWheelEvent wheel(QPointF(20, 20), diffBody->mapToGlobal(QPointF(20, 20)), QPoint(),
+                      QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(diffBody, &wheel);
+    QCOMPARE(bar->value(), 8);
+
+    // Growing the diff keeps the reader's position instead of jumping to the
+    // bottom (or back to the top).
+    QStringList grownLines = newLines;
+    grownLines << QStringLiteral("extra line");
+    ToolCall grown = call;
+    grown.input[QStringLiteral("new_string")] = grownLines.join(QLatin1Char('\n'));
+    grown.output = QStringLiteral("grown");
+    panel.updateTool(grown);
+    QTest::qWait(30);
+    QCOMPARE(bar->value(), 8);
+  }
+
+  void codeBodyKeepsScrollWhenOutputGrows()
+  {
+    QStringList lines;
+    for (int i = 0; i < 60; ++i) lines << QStringLiteral("output line %1").arg(i);
+    ToolCall call = readCall(QStringLiteral("src/main.cpp"));
+    call.id = QStringLiteral("call_code_scroll");
+    call.output = lines.join(QLatin1Char('\n'));
+    ThinkingPart part;
+    part.kind = ThinkingPart::Tool;
+    part.toolId = call.id;
+
+    ThinkingPanel panel;
+    panel.resize(800, 400);
+    panel.setRunning(false);
+    panel.setSteps({part}, {call});
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QWidget *row = rowWithProperty(&panel, "toolCallId", call.id);
+    QVERIFY(row);
+    QTest::mouseClick(headOf(row), Qt::LeftButton, Qt::NoModifier, QPoint(20, 14));
+    QTest::qWait(40);
+
+    QPlainTextEdit *body = nullptr;
+    for (QPlainTextEdit *edit : row->findChildren<QPlainTextEdit *>()) {
+      if (edit->isVisible()) { body = edit; break; }
+    }
+    QVERIFY(body);
+    QScrollBar *bar = body->verticalScrollBar();
+    QVERIFY(bar);
+    QVERIFY(bar->maximum() > 10);
+    bar->setValue(5);
+
+    ToolCall grown = call;
+    grown.output += QStringLiteral("\nappended line\nanother line");
+    panel.updateTool(grown);
+    QTest::qWait(30);
+    QVERIFY(body->toPlainText().contains(QStringLiteral("appended line")));
+    QCOMPARE(bar->value(), 5);
   }
 
   void themeScreenshots()
