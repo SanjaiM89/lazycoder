@@ -1079,12 +1079,19 @@ private slots:
         QTRY_VERIFY(toast->x() > page.width() / 2);
         QVERIFY(toast->y() > page.height() / 2);
         QTRY_VERIFY_WITH_TIMEOUT(toast->isHidden(), 3000);
+        auto *hint = page.findChild<QToolButton *>(QStringLiteral("ideLanguageInstallHint"));
+        QVERIFY(hint);
+        QVERIFY(hint->isVisible());
         const QString secondFile = project + QStringLiteral("/other.py");
         writeTextFile(secondFile, QStringLiteral("x = 1\n"));
         page.openFilePath(secondFile);
         QCoreApplication::processEvents();
         QTest::qWait(80);
         QVERIFY(!toast->isVisible());
+        hint->click();
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isVisible(), 1000);
+        QCOMPARE(toast->currentId(), QStringLiteral("python"));
+        toast->dismiss();
     }
 
     void extensionSuggestionShowsForRestoredActiveFileOnStartup()
@@ -1116,7 +1123,13 @@ private slots:
         CodeEditor *editor = page.activeEditor();
         QVERIFY(editor);
         QCOMPARE(QFileInfo(editor->filePath()).absoluteFilePath(), QFileInfo(jsFile).absoluteFilePath());
+        auto *hint = page.findChild<QToolButton *>(QStringLiteral("ideLanguageInstallHint"));
+        QVERIFY(hint);
+        QVERIFY(hint->isVisible());
+        QVERIFY(hint->text().contains(QStringLiteral("JavaScript")));
         toast->dismiss();
+        QCoreApplication::processEvents();
+        QVERIFY(!hint->isVisible());
     }
 
     void extensionSuggestionToastInstallsWithProgressAndAutoCloses()

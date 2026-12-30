@@ -252,6 +252,8 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QWidget#ideEditorArea { background: %1; }\n").arg(N(editor));
     s += QStringLiteral("QWidget#ideStatusBar { background: %1; border-top: 1px solid %2; }\n").arg(N(statusBg), N(divider));
     s += QStringLiteral("QWidget#ideStatusBar QLabel { color: %1; font-size: %2px; padding: 0 2px; }\n").arg(N(statusFg)).arg(tiny);
+    s += QStringLiteral("QToolButton#ideLanguageInstallHint { background: transparent; border: 1px solid %1; border-radius: 5px; color: %1; font-size: %2px; padding: 0 6px; }\n").arg(N(accent)).arg(tiny);
+    s += QStringLiteral("QToolButton#ideLanguageInstallHint:hover { background: %1; color: %2; }\n").arg(N(accent), N(accentFg));
     s += QStringLiteral("QToolButton#ideActivityButton { background: transparent; color: %1; border: none; border-left: 2px solid transparent; border-radius: 0; padding: 8px 0; }\n").arg(N(activityFg));
     s += QStringLiteral("QToolButton#ideActivityButton:hover { color: %1; background: %2; }\n").arg(N(text), N(tabHover));
     s += QStringLiteral("QToolButton#ideActivityButton:checked { color: %1; border-left: 2px solid %1; background: %2; }\n").arg(N(activityActive), N(tabHover));

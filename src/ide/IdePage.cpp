@@ -166,6 +166,7 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
         if (!id.isEmpty()) {
             m_promptedExtensions.insert(id);
             m_autoDismissedAtMs.remove(id);
+            updateStatusBar();
         }
     });
     connect(m_extToast, &ExtensionSuggestionToast::autoDismissed, this, [this](const QString &id) {
@@ -723,6 +724,19 @@ void IdePage::buildStatusBar()
     m_taskStatusLabel->setObjectName(QStringLiteral("ideTaskStatus"));
     m_languageLabel = new QLabel(bar);
     m_languageLabel->setObjectName(QStringLiteral("ideLanguageStatus"));
+    m_languageInstallHint = new QToolButton(bar);
+    m_languageInstallHint->setObjectName(QStringLiteral("ideLanguageInstallHint"));
+    m_languageInstallHint->setCursor(Qt::PointingHandCursor);
+    m_languageInstallHint->setAutoRaise(true);
+    m_languageInstallHint->setFocusPolicy(Qt::NoFocus);
+    m_languageInstallHint->hide();
+    connect(m_languageInstallHint, &QToolButton::clicked, this, [this] {
+        if (!m_extHost) return;
+        auto *ed = activeEditor();
+        if (!ed) return;
+        const ExtensionCatalogEntry *entry = m_extHost->suggestionForFile(ed->filePath(), ed->toPlainText().left(8192));
+        if (entry && !m_extHost->isInstalled(entry->id)) showExtensionSuggestion(*entry);
+    });
     m_cursorLabel = new QLabel(bar);
     m_cursorLabel->setObjectName(QStringLiteral("ideCursorStatus"));
     layout->addWidget(m_branchLabel);
@@ -730,6 +744,7 @@ void IdePage::buildStatusBar()
     layout->addStretch(1);
     layout->addWidget(m_taskStatusLabel);
     layout->addWidget(m_languageLabel);
+    layout->addWidget(m_languageInstallHint);
     layout->addWidget(m_cursorLabel);
 }
 
@@ -803,6 +818,7 @@ void IdePage::setupConnections()
     connect(m_extHost, &ZedExtensionHost::installed, this, [this](const QString &id) {
         if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("installed ") + id);
         reloadExtensionContributions();
+        updateStatusBar();
         if (m_extToast && m_extToast->currentId() == id) m_extToast->showSuccess(id);
     });
     connect(m_extHost, &ZedExtensionHost::uninstalled, this, [this](const QString &id) {
@@ -1834,9 +1850,24 @@ void IdePage::updateStatusBar()
             m_languageLabel->setText(def ? def->name : (ed->languageId().isEmpty() ? QStringLiteral("Plain Text")
                                                                                   : ed->languageId()));
         }
+        bool showInstallHint = false;
+        if (m_languageInstallHint && m_extHost && ed->languageId().isEmpty()
+            && !ed->filePath().isEmpty()) {
+            const QString content = ed->isLargeFile() ? QString() : ed->toPlainText().left(8192);
+            const ExtensionCatalogEntry *entry = m_extHost->suggestionForFile(ed->filePath(), content);
+            if (entry && !m_extHost->isInstalled(entry->id)
+                && !m_promptedExtensions.contains(entry->id)) {
+                m_languageInstallHint->setText(QStringLiteral("Install %1 extension").arg(entry->name));
+                m_languageInstallHint->setToolTip(entry->description);
+                m_languageInstallHint->show();
+                showInstallHint = true;
+            }
+        }
+        if (m_languageInstallHint && !showInstallHint) m_languageInstallHint->hide();
     } else {
         if (m_cursorLabel) m_cursorLabel->clear();
         if (m_languageLabel) m_languageLabel->clear();
+        if (m_languageInstallHint) m_languageInstallHint->hide();
     }
 }
 
@@ -2661,6 +2692,9 @@ bool IdePage::eventFilter(QObject *watched, QEvent *event)
             e->accept();
             return true;
         }
+    }
+    if (dropEditor && event->type() == QEvent::MouseButtonPress) {
+        maybeSuggestExtension(dropEditor->filePath(), dropEditor);
     }
     if (event->type() == QEvent::FocusIn) {
         if (dropEditor) {

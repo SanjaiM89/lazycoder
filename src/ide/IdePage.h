@@ -291,6 +291,7 @@ private:
     QLabel *m_problemsLabel = nullptr;
     QLabel *m_cursorLabel = nullptr;
     QLabel *m_languageLabel = nullptr;
+    QToolButton *m_languageInstallHint = nullptr;
     QLabel *m_taskStatusLabel = nullptr;
     QWidget *m_statusBar = nullptr;
 
