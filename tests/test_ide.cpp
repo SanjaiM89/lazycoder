@@ -57,6 +57,7 @@
 #include <QTextCursor>
 #include <QTimer>
 #include <QTreeView>
+#include <QVBoxLayout>
 
 namespace {
 
@@ -1165,6 +1166,10 @@ private slots:
         QVERIFY(toast);
         QTRY_VERIFY_WITH_TIMEOUT(toast->isVisible(), 1000);
         QCOMPARE(toast->currentId(), QStringLiteral("javascript"));
+        QTRY_VERIFY_WITH_TIMEOUT(toast->x() > page.width() / 2, 1000);
+        QVERIFY(toast->y() > page.height() / 2);
+        QVERIFY(toast->geometry().right() <= page.width() - 12);
+        QVERIFY(toast->geometry().bottom() <= page.height() - 12);
         CodeEditor *editor = page.activeEditor();
         QVERIFY(editor);
         QCOMPARE(QFileInfo(editor->filePath()).absoluteFilePath(), QFileInfo(jsFile).absoluteFilePath());
@@ -1271,6 +1276,45 @@ private slots:
         else qputenv("LAZYCODER_USER_DATA", oldData);
     }
 
+
+    void embeddedAiChatComposerFillsDockAfterShow()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QByteArray oldData = qgetenv("LAZYCODER_USER_DATA");
+        qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+        const QString projectA = temp.path() + QStringLiteral("/project-a");
+        const QString projectB = temp.path() + QStringLiteral("/project-b");
+        QDir().mkpath(projectA);
+        QDir().mkpath(projectB);
+        {
+            lazycoder::MainWindow window;
+            QWidget hostA;
+            auto *layoutA = new QVBoxLayout(&hostA);
+            layoutA->setContentsMargins(0, 0, 0, 0);
+            lazycoder::ChatView *viewA = window.createIdeChatView(projectA, &hostA);
+            QVERIFY(viewA);
+            QVERIFY(viewA->composer());
+            layoutA->addWidget(viewA);
+            // Creation while the dock is hidden pins the composer to the
+            // tiny pre-layout width until the view updates its own widths.
+            viewA->applyConversationWidths();
+            QVERIFY(viewA->composer()->maximumWidth() <= 150);
+
+            QWidget hostB;
+            lazycoder::ChatView *viewB = window.createIdeChatView(projectB, &hostB);
+            QVERIFY(viewB);
+            QVERIFY(viewB->composer());
+
+            hostA.resize(500, 760);
+            hostA.show();
+            QTRY_VERIFY_WITH_TIMEOUT(viewA->composer()->width() >= 400, 2000);
+            QVERIFY(viewA->composer()->maximumWidth() >= 450);
+            QVERIFY(viewA->composer()->width() <= hostA.width());
+        }
+        if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+        else qputenv("LAZYCODER_USER_DATA", oldData);
+    }
 
     void embeddedAiChatRunsTurnInOpenProject()
     {
