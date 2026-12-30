@@ -2,7 +2,9 @@
 
 #include "ide/ext/ZedExtensionHost.h"
 #include "ide/ui/Icons.h"
+#include "ide/ui/ThemeManager.h"
 
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
@@ -18,11 +20,14 @@
 #include <QPainterPath>
 #include <QProgressBar>
 #include <QStyle>
+#include <QStyledItemDelegate>
+#include <QStyleOptionViewItem>
 #include <QPushButton>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTextBrowser>
+#include <QTextDocument>
 #include <QFont>
 #include <QVBoxLayout>
 
@@ -94,6 +99,116 @@ QIcon extensionBadge(const ExtensionCatalogEntry &entry)
     return QIcon(pm);
 }
 
+enum ExtensionItemRole {
+    TitleRole = Qt::UserRole + 10,
+    VersionRole,
+    DescriptionRole,
+    MetaRole,
+    StatusRole,
+    StatusKindRole,
+};
+
+class ExtensionItemDelegate : public QStyledItemDelegate {
+public:
+    explicit ExtensionItemDelegate(bool installedList, QObject *parent = nullptr)
+        : QStyledItemDelegate(parent), m_installed(installedList) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override
+    {
+        return QSize(0, m_installed ? 56 : 66);
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const ThemeManager &theme = ThemeManager::instance();
+        const QRect row = option.rect.adjusted(3, 2, -3, -2);
+        if (option.state & QStyle::State_Selected) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(theme.color(ThemeKeys::treeSelected));
+            painter->drawRoundedRect(row, 6, 6);
+        } else if (option.state & QStyle::State_MouseOver) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(theme.color(ThemeKeys::treeHover));
+            painter->drawRoundedRect(row, 6, 6);
+        }
+
+        const QColor textColor = theme.color(ThemeKeys::text);
+        const QColor secondary = theme.color(ThemeKeys::secondaryText);
+        const QColor muted = theme.color(ThemeKeys::disabledText);
+        const QColor accent = theme.color(ThemeKeys::accent);
+        const QColor accentFg = theme.color(ThemeKeys::accentForeground);
+
+        const int iconSize = m_installed ? 32 : 36;
+        const QRect iconRect(row.left() + 8, row.top() + (row.height() - iconSize) / 2,
+                             iconSize, iconSize);
+        const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
+        if (!icon.isNull()) icon.paint(painter, iconRect);
+
+        const int textLeft = iconRect.right() + 10;
+        const int textRight = row.right() - 10;
+        const QRect textRect(textLeft, row.top() + 6, qMax(20, textRight - textLeft),
+                             row.height() - 12);
+
+        QFont titleFont = option.font;
+        titleFont.setPixelSize(13);
+        titleFont.setBold(true);
+        QFont smallFont = option.font;
+        smallFont.setPixelSize(11);
+        QFont metaFont = option.font;
+        metaFont.setPixelSize(10);
+
+        const QString title = index.data(TitleRole).toString();
+        const QString version = index.data(VersionRole).toString();
+        const QString description = index.data(DescriptionRole).toString();
+        const QString meta = index.data(MetaRole).toString();
+        const QString status = index.data(StatusRole).toString();
+        const int statusKind = index.data(StatusKindRole).toInt();
+
+        const int titleHeight = 17;
+        painter->setFont(titleFont);
+        painter->setPen(textColor);
+        painter->drawText(QRect(textRect.left(), textRect.top(), textRect.width(), titleHeight),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          QFontMetrics(titleFont).elidedText(title, Qt::ElideRight, textRect.width()));
+
+        painter->setFont(smallFont);
+        painter->setPen(secondary);
+        const QRect descRect(textRect.left(), textRect.top() + 17, textRect.width(), 16);
+        painter->drawText(descRect, Qt::AlignLeft | Qt::AlignVCenter,
+                          QFontMetrics(smallFont).elidedText(description, Qt::ElideRight, descRect.width()));
+
+        int metaWidth = textRect.width();
+        if (!status.isEmpty()) {
+            QFont pillFont = option.font;
+            pillFont.setPixelSize(9);
+            pillFont.setBold(true);
+            const QFontMetrics pillMetrics(pillFont);
+            const int pillWidth = qMin(76, pillMetrics.horizontalAdvance(status) + 12);
+            const QRect pillRect(textRight - pillWidth, textRect.top() + 35, pillWidth, 15);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(statusKind == 1 ? accent : theme.color(ThemeKeys::buttonBackground));
+            painter->drawRoundedRect(pillRect, 7, 7);
+            painter->setFont(pillFont);
+            painter->setPen(statusKind == 1 ? accentFg : secondary);
+            painter->drawText(pillRect, Qt::AlignCenter,
+                              pillMetrics.elidedText(status, Qt::ElideRight, pillWidth - 6));
+            metaWidth = qMax(20, pillRect.left() - 6 - textRect.left());
+        }
+        painter->setFont(metaFont);
+        painter->setPen(muted);
+        const QRect metaRect(textRect.left(), textRect.top() + 34, metaWidth, 15);
+        painter->drawText(metaRect, Qt::AlignLeft | Qt::AlignVCenter,
+                          QFontMetrics(metaFont).elidedText(meta, Qt::ElideRight, metaRect.width()));
+        painter->restore();
+    }
+
+private:
+    bool m_installed = false;
+};
+
 } // namespace
 
 ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
@@ -101,34 +216,15 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
 {
     setObjectName(QStringLiteral("zedExtensionsPanel"));
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(12, 12, 12, 10);
-    layout->setSpacing(9);
-
-    auto *headingRow = new QHBoxLayout;
-    headingRow->setSpacing(8);
-    auto *headingIcon = new QLabel(this);
-    headingIcon->setPixmap(iconFor(QStringLiteral("extensions")).pixmap(16, 16));
-    headingRow->addWidget(headingIcon);
-    auto *heading = new QLabel(QStringLiteral("EXTENSIONS"), this);
-    heading->setObjectName(QStringLiteral("ideSectionTitle"));
-    headingRow->addWidget(heading);
-    headingRow->addStretch(1);
-    m_marketCount = new QLabel(this);
-    m_marketCount->setObjectName(QStringLiteral("zedMarketplaceCount"));
-    headingRow->addWidget(m_marketCount);
-    layout->addLayout(headingRow);
-
-    auto *subtitle = new QLabel(
-        QStringLiteral("Languages & frameworks from GitHub Releases · installed on demand"),
-        this);
-    subtitle->setObjectName(QStringLiteral("ideMuted"));
-    subtitle->setWordWrap(true);
-    layout->addWidget(subtitle);
+    layout->setContentsMargins(10, 6, 10, 10);
+    layout->setSpacing(8);
 
     m_tabs = new QTabBar(this);
     m_tabs->setObjectName(QStringLiteral("zedExtensionsTabs"));
     m_tabs->setDrawBase(false);
-    m_tabs->setExpanding(false);
+    m_tabs->setExpanding(true);
+    m_tabs->setUsesScrollButtons(false);
+    m_tabs->setElideMode(Qt::ElideNone);
     m_tabs->addTab(QStringLiteral("Marketplace"));
     m_tabs->addTab(QStringLiteral("Installed"));
     layout->addWidget(m_tabs);
@@ -144,37 +240,54 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
     marketLayout->setContentsMargins(0, 0, 0, 0);
     marketLayout->setSpacing(8);
 
-    auto *searchRow = new QHBoxLayout;
-    searchRow->setSpacing(6);
     m_search = new QLineEdit(marketPage);
     m_search->setObjectName(QStringLiteral("zedMarketplaceSearch"));
-    m_search->setPlaceholderText(QStringLiteral("Search…"));
+    m_search->setPlaceholderText(QStringLiteral("Search extensions in Marketplace"));
     m_search->setClearButtonEnabled(true);
     m_search->addAction(iconFor(QStringLiteral("search")), QLineEdit::LeadingPosition);
-    searchRow->addWidget(m_search, 1);
+    m_search->setMinimumHeight(30);
+    marketLayout->addWidget(m_search);
+
+    auto *filterRow = new QHBoxLayout;
+    filterRow->setSpacing(8);
     m_category = new QComboBox(marketPage);
     m_category->setObjectName(QStringLiteral("zedCategoryFilter"));
     m_category->addItems({QStringLiteral("All"), QStringLiteral("Languages"),
                           QStringLiteral("Frameworks"), QStringLiteral("Tools")});
-    m_category->setFixedWidth(112);
-    searchRow->addWidget(m_category);
-    marketLayout->addLayout(searchRow);
+    m_category->setMinimumWidth(110);
+    m_category->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    filterRow->addWidget(m_category, 1);
+    m_marketCount = new QLabel(marketPage);
+    m_marketCount->setObjectName(QStringLiteral("zedMarketplaceCount"));
+    m_marketCount->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    filterRow->addWidget(m_marketCount);
+    marketLayout->addLayout(filterRow);
 
     auto *marketSplit = new QSplitter(Qt::Vertical, marketPage);
     marketSplit->setObjectName(QStringLiteral("zedMarketplaceSplit"));
+    marketSplit->setChildrenCollapsible(false);
+    marketSplit->setHandleWidth(4);
     m_marketList = new QListWidget(marketSplit);
     m_marketList->setObjectName(QStringLiteral("zedMarketplaceList"));
     m_marketList->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_marketList->setSpacing(2);
-    m_marketList->setWordWrap(true);
+    m_marketList->setSpacing(0);
+    m_marketList->setUniformItemSizes(true);
+    m_marketList->setMouseTracking(true);
+    m_marketList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_marketList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_marketList->setItemDelegate(new ExtensionItemDelegate(false, m_marketList));
     m_marketDetail = new QTextBrowser(marketSplit);
     m_marketDetail->setObjectName(QStringLiteral("zedMarketplaceDetail"));
     m_marketDetail->setOpenExternalLinks(true);
     m_marketDetail->setPlaceholderText(QStringLiteral("Select an extension to see its features and install it."));
+    m_marketDetail->document()->setDefaultStyleSheet(QStringLiteral(
+        "h3 { margin: 0 0 4px 0; font-size: 14px; }"
+        "p { margin: 4px 0; } ul { margin: 4px 0 4px 14px; } li { margin: 2px 0; }"));
     marketSplit->addWidget(m_marketList);
     marketSplit->addWidget(m_marketDetail);
     marketSplit->setStretchFactor(0, 3);
     marketSplit->setStretchFactor(1, 2);
+    marketSplit->setSizes({330, 170});
     marketLayout->addWidget(marketSplit, 1);
 
     m_marketStatus = new QLabel(marketPage);
@@ -189,19 +302,20 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
     m_marketProgress->setValue(0);
     m_marketProgress->setFormat(QStringLiteral("%p%"));
     m_marketProgress->setTextVisible(true);
-    m_marketProgress->setFixedHeight(18);
+    m_marketProgress->setFixedHeight(16);
     m_marketProgress->hide();
     marketLayout->addWidget(m_marketProgress);
 
     auto *marketActions = new QHBoxLayout;
     marketActions->setSpacing(6);
-    auto *marketHint = new QLabel(QStringLiteral("From GitHub Releases"), marketPage);
+    auto *marketHint = new QLabel(QStringLiteral("GitHub Releases"), marketPage);
     marketHint->setObjectName(QStringLiteral("ideMuted"));
     marketActions->addWidget(marketHint, 1);
     m_marketInstall = new QPushButton(QStringLiteral("Install"), marketPage);
     m_marketInstall->setObjectName(QStringLiteral("zedMarketplaceInstallButton"));
     m_marketInstall->setCursor(Qt::PointingHandCursor);
     m_marketInstall->setEnabled(false);
+    m_marketInstall->setMinimumHeight(28);
     marketActions->addWidget(m_marketInstall);
     marketLayout->addLayout(marketActions);
 
@@ -216,27 +330,25 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
 
     auto *installRow = new QHBoxLayout;
     installRow->setSpacing(6);
-    m_installFolder = new QPushButton(QStringLiteral("Install folder…"), installedPage);
+    m_installFolder = new QPushButton(QStringLiteral("Folder…"), installedPage);
     m_installFolder->setObjectName(QStringLiteral("zedInstallFolderButton"));
+    m_installFolder->setIcon(iconFor(QStringLiteral("folder")));
     m_installFolder->setToolTip(QStringLiteral("Install a folder containing extension.toml and extension.wasm"));
-    m_installFolder->setMinimumWidth(0);
-    m_installFolder->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_installWasm = new QPushButton(QStringLiteral("Install .wasm…"), installedPage);
+    m_installFolder->setMinimumHeight(28);
+    m_installWasm = new QPushButton(QStringLiteral(".wasm…"), installedPage);
     m_installWasm->setObjectName(QStringLiteral("zedInstallWasmButton"));
+    m_installWasm->setIcon(iconFor(QStringLiteral("file")));
     m_installWasm->setToolTip(QStringLiteral("Install an extension.wasm binary with its extension.toml manifest"));
-    m_installWasm->setMinimumWidth(0);
-    m_installWasm->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_installWasm->setMinimumHeight(28);
+    m_rescan = new QPushButton(installedPage);
+    m_rescan->setObjectName(QStringLiteral("zedRescanButton"));
+    m_rescan->setIcon(iconFor(QStringLiteral("refresh")));
+    m_rescan->setToolTip(QStringLiteral("Rescan installed extensions"));
+    m_rescan->setFixedSize(28, 28);
     installRow->addWidget(m_installFolder, 1);
     installRow->addWidget(m_installWasm, 1);
+    installRow->addWidget(m_rescan);
     installedLayout->addLayout(installRow);
-
-    auto *rescanRow = new QHBoxLayout;
-    rescanRow->setSpacing(6);
-    m_rescan = new QPushButton(QStringLiteral("Rescan"), installedPage);
-    m_rescan->setObjectName(QStringLiteral("zedRescanButton"));
-    rescanRow->addWidget(m_rescan);
-    rescanRow->addStretch(1);
-    installedLayout->addLayout(rescanRow);
 
     m_status = new QLabel(installedPage);
     m_status->setObjectName(QStringLiteral("zedExtensionsStatus"));
@@ -247,23 +359,34 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
     m_errors = new QLabel(installedPage);
     m_errors->setObjectName(QStringLiteral("zedExtensionsErrors"));
     m_errors->setWordWrap(true);
-    m_errors->setStyleSheet(QStringLiteral("color:#e06c75; font-size:11px;"));
     m_errors->hide();
     installedLayout->addWidget(m_errors);
 
     auto *split = new QSplitter(Qt::Vertical, installedPage);
+    split->setChildrenCollapsible(false);
+    split->setHandleWidth(4);
     m_list = new QListWidget(split);
     m_list->setObjectName(QStringLiteral("zedExtensionsList"));
     m_list->setAlternatingRowColors(false);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_list->setSpacing(0);
+    m_list->setUniformItemSizes(true);
+    m_list->setMouseTracking(true);
+    m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_list->setItemDelegate(new ExtensionItemDelegate(true, m_list));
     m_detail = new QTextBrowser(split);
     m_detail->setObjectName(QStringLiteral("zedExtensionDetail"));
     m_detail->setOpenExternalLinks(true);
-    m_detail->setPlaceholderText(QStringLiteral("Select an installed Zed extension to inspect its manifest and binary."));
+    m_detail->setPlaceholderText(QStringLiteral("Select an installed extension to inspect its manifest and binary."));
+    m_detail->document()->setDefaultStyleSheet(QStringLiteral(
+        "h3 { margin: 0 0 4px 0; font-size: 14px; }"
+        "p { margin: 4px 0; } ul { margin: 4px 0 4px 14px; } li { margin: 2px 0; }"));
     split->addWidget(m_list);
     split->addWidget(m_detail);
     split->setStretchFactor(0, 2);
     split->setStretchFactor(1, 3);
+    split->setSizes({220, 180});
     installedLayout->addWidget(split, 1);
 
     auto *actionRow = new QHBoxLayout;
@@ -271,9 +394,11 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
     m_toggle = new QPushButton(QStringLiteral("Disable"), installedPage);
     m_toggle->setObjectName(QStringLiteral("zedToggleButton"));
     m_toggle->setEnabled(false);
+    m_toggle->setMinimumHeight(28);
     m_uninstall = new QPushButton(QStringLiteral("Uninstall"), installedPage);
     m_uninstall->setObjectName(QStringLiteral("zedUninstallButton"));
     m_uninstall->setEnabled(false);
+    m_uninstall->setMinimumHeight(28);
     actionRow->addWidget(m_toggle);
     actionRow->addStretch(1);
     actionRow->addWidget(m_uninstall);
@@ -306,7 +431,8 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
         connect(m_host, &ZedExtensionHost::catalogChanged, this, [this] { refreshMarketplace(); });
         connect(m_host, &ZedExtensionHost::installed, this, [this](const QString &id) {
             refresh();
-            m_status->setText(QStringLiteral("Installed %1").arg(id));
+            const ExtensionCatalogEntry *entry = m_host ? m_host->catalogEntry(id) : nullptr;
+            m_status->setText(QStringLiteral("Installed %1").arg(entry ? entry->name : id));
             m_status->show();
             if (m_installingId == id) {
                 setMarketplaceProgress(100, QStringLiteral("Installed"));
@@ -314,7 +440,8 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
         });
         connect(m_host, &ZedExtensionHost::uninstalled, this, [this](const QString &id) {
             refresh();
-            m_status->setText(QStringLiteral("Uninstalled %1").arg(id));
+            const ExtensionCatalogEntry *entry = m_host ? m_host->catalogEntry(id) : nullptr;
+            m_status->setText(QStringLiteral("Uninstalled %1").arg(entry ? entry->name : id));
             m_status->show();
         });
         connect(m_host, &ZedExtensionHost::installError, this, [this](const QString &id, const QString &error) {
@@ -325,6 +452,7 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
         connect(m_host, &ZedExtensionHost::installStarted, this, [this](const QString &id) {
             m_installingId = id;
             setMarketplaceProgress(0, QStringLiteral("Starting download…"));
+            refreshMarketplace();
             updateMarketplaceInstallState();
         });
         connect(m_host, &ZedExtensionHost::installProgress, this,
@@ -405,6 +533,12 @@ void ZedExtensionsPanel::refreshInstalled()
                                                           : iconFor(QStringLiteral("extensions")),
                                              label, m_list);
             item->setData(Qt::UserRole, ext.id);
+            item->setData(TitleRole, ext.name);
+            item->setData(VersionRole, QStringLiteral("v") + ext.version);
+            item->setData(DescriptionRole, ext.description.isEmpty() ? ext.id : ext.description);
+            item->setData(MetaRole, ext.enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled"));
+            item->setData(StatusRole, QString());
+            item->setData(StatusKindRole, 0);
             item->setToolTip(ext.description.isEmpty()
                                  ? QStringLiteral("%1 · %2").arg(ext.id, ext.wasmPath)
                                  : ext.description);
@@ -414,6 +548,9 @@ void ZedExtensionsPanel::refreshInstalled()
     if (restoreRow >= 0) m_list->setCurrentRow(restoreRow);
     else if (m_list->count() > 0) m_list->setCurrentRow(0);
     m_list->blockSignals(false);
+    const bool hasInstalled = m_list->count() > 0;
+    m_list->setVisible(hasInstalled);
+    m_list->setFixedHeight(hasInstalled ? qMin(m_list->count(), 8) * 56 + 2 : 0);
 
     if (m_host && !m_host->errors().isEmpty()) {
         m_errors->setText(QStringLiteral("Skipped entries:\n• ") + m_host->errors().join(QStringLiteral("\n• ")));
@@ -465,6 +602,14 @@ void ZedExtensionsPanel::refreshMarketplace()
             auto *item = new QListWidgetItem(extensionBadge(entry), label, m_marketList);
             item->setData(Qt::UserRole, entry.id);
             item->setData(Qt::UserRole + 1, categoryGroup(entry));
+            item->setData(TitleRole, entry.name);
+            item->setData(VersionRole, QStringLiteral("v") + entry.version);
+            item->setData(DescriptionRole, entry.description);
+            const QString publisher = entry.publisher.isEmpty() ? QStringLiteral("LazyCoder") : entry.publisher;
+            item->setData(MetaRole, QStringLiteral("%1 · %2").arg(publisher, categoryGroup(entry)));
+            item->setData(StatusRole, installed ? QStringLiteral("Installed")
+                                                : (installing ? QStringLiteral("Installing…") : QString()));
+            item->setData(StatusKindRole, installed ? 1 : (installing ? 2 : 0));
             item->setToolTip(entry.description);
             if (entry.id == keep) restoreRow = m_marketList->count() - 1;
             ++shown;
@@ -506,43 +651,45 @@ void ZedExtensionsPanel::updateDetail()
     if (!found) return;
     const ZedExtension &ext = *found;
     auto esc = [](const QString &s) { return s.toHtmlEscaped(); };
+    const ExtensionCatalogEntry *catalog = m_host->catalogEntry(ext.id);
     QString html;
-    html += QStringLiteral("<h3 style='margin:0 0 4px 0'>%1 <span style='font-weight:400'>v%2</span></h3>")
+    html += QStringLiteral("<h3>%1 <span style='font-weight:400'>v%2</span></h3>")
                 .arg(esc(ext.name), esc(ext.version));
     if (!ext.description.isEmpty())
         html += QStringLiteral("<p>%1</p>").arg(esc(ext.description));
-    html += QStringLiteral("<p><b>Id:</b> %1<br><b>Status:</b> %2<br><b>Path:</b> %3<br><b>Repository:</b> %4</p>")
-                .arg(esc(ext.id),
-                     ext.enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled"),
-                     esc(ext.path),
-                     ext.repository.isEmpty() ? QStringLiteral("—") : esc(ext.repository));
+    html += QStringLiteral("<p><b>Status:</b> %1")
+                .arg(ext.enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled"));
     if (!ext.authors.isEmpty())
-        html += QStringLiteral("<p><b>Authors:</b> %1</p>").arg(esc(ext.authors.join(QStringLiteral(", "))));
-    html += QStringLiteral("<p><b>Binary:</b> %1 WebAssembly (%2 bytes)<br><b>Metadata section:</b> %3<br><b>Exports:</b> %4</p>")
+        html += QStringLiteral("<br><b>Publisher:</b> %1").arg(esc(ext.authors.join(QStringLiteral(", "))));
+    if (!ext.repository.isEmpty())
+        html += QStringLiteral("<br><b>Repository:</b> <a href='%1'>%1</a>").arg(esc(ext.repository));
+    html += QStringLiteral("<br><b>Package:</b> %1 WebAssembly · %2 bytes</p>")
                 .arg(ext.component ? QStringLiteral("component-model") : QStringLiteral("core"),
-                     QString::number(ext.wasm.size),
-                     ext.hasMetadata ? QStringLiteral("yes") : QStringLiteral("none"),
-                     ext.wasm.exports.isEmpty() ? QStringLiteral("—") : esc(ext.wasm.exports.join(QStringLiteral(", "))));
-    if (!ext.wasm.customSections.isEmpty())
-        html += QStringLiteral("<p><b>Custom sections:</b> %1</p>").arg(esc(ext.wasm.customSections.join(QStringLiteral(", "))));
-    html += QStringLiteral("<p><b>Provides:</b> %1</p>").arg(esc(ext.provides.join(QStringLiteral(", "))));
-    if (!ext.features.isEmpty())
-        html += QStringLiteral("<p><b>Features:</b> %1</p>").arg(esc(ext.features.join(QStringLiteral(" · "))));
+                     QString::number(ext.wasm.size));
+    if (!ext.features.isEmpty()) {
+        html += QStringLiteral("<p><b>Features</b></p><ul>");
+        for (const QString &feature : ext.features)
+            html += QStringLiteral("<li>%1</li>").arg(esc(feature));
+        html += QStringLiteral("</ul>");
+    }
+    if (!ext.provides.isEmpty())
+        html += QStringLiteral("<p><b>Provides:</b> %1</p>").arg(esc(ext.provides.join(QStringLiteral(", "))));
     if (!ext.languagePaths.isEmpty())
         html += QStringLiteral("<p><b>Languages:</b> %1</p>").arg(esc(ext.languagePaths.join(QStringLiteral(", "))));
-    if (!ext.themePaths.isEmpty())
-        html += QStringLiteral("<p><b>Themes:</b> %1</p>").arg(esc(ext.themePaths.join(QStringLiteral(", "))));
     if (!ext.snippetPaths.isEmpty())
         html += QStringLiteral("<p><b>Snippets:</b> %1</p>").arg(esc(ext.snippetPaths.join(QStringLiteral(", "))));
-    if (!ext.grammarNames.isEmpty())
-        html += QStringLiteral("<p><b>Grammars:</b> %1</p>").arg(esc(ext.grammarNames.join(QStringLiteral(", "))));
     if (!ext.languageServerNames.isEmpty())
         html += QStringLiteral("<p><b>Language servers:</b> %1</p>").arg(esc(ext.languageServerNames.join(QStringLiteral(", "))));
-    if (!ext.capabilityKinds.isEmpty())
-        html += QStringLiteral("<p><b>Capabilities:</b> %1</p>").arg(esc(ext.capabilityKinds.join(QStringLiteral(", "))));
-    if (ext.hasMetadata)
-        html += QStringLiteral("<p><b>Embedded metadata:</b> %1</p>")
-                    .arg(esc(QString::fromUtf8(QJsonDocument(ext.wasm.metadata).toJson(QJsonDocument::Compact)).left(1200)));
+    if (!ext.themePaths.isEmpty())
+        html += QStringLiteral("<p><b>Themes:</b> %1</p>").arg(esc(ext.themePaths.join(QStringLiteral(", "))));
+    if (!ext.grammarNames.isEmpty())
+        html += QStringLiteral("<p><b>Grammars:</b> %1</p>").arg(esc(ext.grammarNames.join(QStringLiteral(", "))));
+    html += QStringLiteral("<p style='color:%1'><b>Identifier:</b> %2<br><b>Location:</b> %3<br><b>Metadata section:</b> %4</p>")
+                .arg(ThemeManager::instance().color(ThemeKeys::secondaryText).name(),
+                     esc(ext.id), esc(ext.path),
+                     ext.hasMetadata ? QStringLiteral("yes") : QStringLiteral("none"));
+    if (catalog && !catalog->downloadUrl.isEmpty())
+        html += QStringLiteral("<p><a href='%1'>Open GitHub Release</a></p>").arg(esc(catalog->downloadUrl));
     m_detail->setHtml(html);
 }
 

@@ -208,7 +208,7 @@ void IdePage::buildUi()
     buildAiChatDock();
     m_mainSplit->setStretchFactor(0, 0);
     m_mainSplit->setStretchFactor(1, 1);
-    m_mainSplit->setSizes({280, 1000});
+    m_mainSplit->setSizes({300, 1000});
     outer->addWidget(body, 1);
 
     buildStatusBar();
@@ -468,7 +468,7 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
 {
     m_sideWrap = new QWidget(mainSplit);
     m_sideWrap->setObjectName(QStringLiteral("ideSidebar"));
-    m_sideWrap->setMinimumWidth(180);
+    m_sideWrap->setMinimumWidth(280);
     auto *layout = new QVBoxLayout(m_sideWrap);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -554,7 +554,15 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
             [this](const QString &f, int ln) { openPathAt(f, ln); });
 
     m_scmTabs = new QTabWidget(m_sidebar);
+    m_scmTabs->setObjectName(QStringLiteral("scmTabs"));
     m_scmTabs->setDocumentMode(true);
+    if (auto *scmBar = m_scmTabs->tabBar()) {
+        scmBar->setObjectName(QStringLiteral("scmTabBar"));
+        scmBar->setExpanding(true);
+        scmBar->setUsesScrollButtons(false);
+        scmBar->setElideMode(Qt::ElideNone);
+        scmBar->setDrawBase(false);
+    }
     m_git = new GitPanel(m_scmTabs);
     m_git->setRoot(m_projectRoot);
     connect(m_git, &GitPanel::changed, this, &IdePage::refreshGitStatusMap);

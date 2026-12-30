@@ -678,6 +678,10 @@ private slots:
         auto *changes = page.findChild<QListWidget *>(QStringLiteral("changesList"));
         QVERIFY(changes);
         QTRY_VERIFY_WITH_TIMEOUT(changes->count() >= 1, 2000);
+        QVERIFY(changes->updatesEnabled());
+        QVERIFY(changes->isVisibleTo(&page));
+        QWidget *row = changes->itemWidget(changes->item(0));
+        QVERIFY(row && row->isVisibleTo(changes));
 
         auto *tree = page.findChild<QTreeView *>(QStringLiteral("explorer"));
         QVERIFY(tree);
@@ -699,6 +703,28 @@ private slots:
         }(), 3000);
     }
 
+
+    void sourceControlShowsVsCodeStyleEmptyStateOutsideRepository()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString folder = temp.path() + QStringLiteral("/plain");
+        QDir().mkpath(folder);
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(folder);
+        page.showSourceControl();
+        auto *empty = page.findChild<QWidget *>(QStringLiteral("scmEmptyState"));
+        auto *init = page.findChild<QPushButton *>(QStringLiteral("scmInitButton"));
+        auto *commitBox = page.findChild<QWidget *>(QStringLiteral("scmCommitBox"));
+        QVERIFY(empty && init && commitBox);
+        QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible(), 1000);
+        QVERIFY(init->isVisible());
+        QVERIFY(!commitBox->isVisible());
+    }
 
     void extensionSnippetsExpandInEditor()
     {
