@@ -1,3 +1,4 @@
+#include "core/crashguard.h"
 #include "core/paths.h"
 #include "core/settings.h"
 #include "core/theme.h"
@@ -17,6 +18,8 @@
 
 #include <QDir>
 #include <QProcess>
+
+#include <exception>
 #include <QScreen>
 
 #ifdef Q_OS_UNIX
@@ -95,6 +98,7 @@ int main(int argc, char *argv[])
   QApplication::setDesktopFileName(QStringLiteral("lazycoder"));
   QApplication::setWindowIcon(lazycoder::appIcon());
   QApplication::setFont(lazycoder::uiFont(13));
+  lazycoder::CrashGuard::install(lazycoder::paths::userDataDir());
   // Automatic UI scale: the real screen is only known once QApplication
   // exists, while Qt fixes QT_SCALE_FACTOR at construction. If the cached
   // screen was stale (first run, monitor or resolution change), relaunch once
@@ -220,8 +224,20 @@ int main(int argc, char *argv[])
   }
 
   lazycoder::snow::setEnabled(settings.snowTheme);
+  const bool recoveredPreviousSession =
+      lazycoder::CrashGuard::beginSession(lazycoder::paths::userDataDir());
+  int exitCode = 0;
+  try {
   lazycoder::MainWindow window(parser.value(workspaceOption));
   window.show();
+  if (recoveredPreviousSession) {
+    QTimer::singleShot(1200, &window, [&window] {
+      window.notifyUser(
+          QStringLiteral("Recovered previous session"),
+          QStringLiteral("LazyCode reopened after an unexpected exit. Interrupted turns and unsaved work were restored where available."),
+          QStringLiteral("success"));
+    });
+  }
   // Debug aid: LAZYCODER_SCREENSHOT=<file> renders the window once and exits.
   // LAZYCODER_SCREENSHOT_TAB=general|models|permissions|secrets|about opens
   // the settings overlay first so its layout can be captured too.
@@ -299,6 +315,15 @@ int main(int argc, char *argv[])
       QApplication::quit();
     });
   }
-  return app.exec();
+  exitCode = app.exec();
+  } catch (const std::exception &error) {
+    lazycoder::CrashGuard::recordException(QString::fromUtf8(error.what()));
+    return 1;
+  } catch (...) {
+    lazycoder::CrashGuard::recordCrash(QStringLiteral("unknown unhandled exception"));
+    return 1;
+  }
+  lazycoder::CrashGuard::endSession();
+  return exitCode;
 }
 

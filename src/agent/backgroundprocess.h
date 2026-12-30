@@ -66,6 +66,7 @@ private:
     bool hasExitCode = false;
     qint64 startedAt = 0;
     bool adopted = false;
+    bool stopRequested = false;
   };
 
   QString startImpl(const QString &sessionId, const QString &command, const QString &workingDir,

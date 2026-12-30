@@ -234,6 +234,9 @@ private:
     void removeEmptyEditorPane(QTabWidget *pane);
     QTabWidget *lastTabPane() const;
     void collectSidebarFiles();
+    void snapshotEditor(CodeEditor *ed);
+    void saveRecoverySnapshots();
+    void restoreRecoverySnapshots();
 
     AppSettings *m_settings = nullptr;
     QString m_projectRoot;
@@ -313,6 +316,7 @@ private:
     CommandPalette *m_palette = nullptr;
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_autoSaveTimer = nullptr;
+    QTimer *m_recoveryTimer = nullptr;
     TaskRunner *m_tasks = nullptr;
     DapClient *m_dap = nullptr;
 

@@ -1,5 +1,7 @@
 #include "ide/IdePage.h"
 
+#include "core/editorrecovery.h"
+#include "core/logger.h"
 #include "core/paths.h"
 #include "core/theme.h"
 #include "ui/icons.h"
@@ -134,6 +136,10 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
     m_autoSaveTimer = new QTimer(this);
     m_autoSaveTimer->setSingleShot(true);
     connect(m_autoSaveTimer, &QTimer::timeout, this, &IdePage::saveDirtyEditors);
+    m_recoveryTimer = new QTimer(this);
+    m_recoveryTimer->setSingleShot(true);
+    m_recoveryTimer->setInterval(1200);
+    connect(m_recoveryTimer, &QTimer::timeout, this, &IdePage::saveRecoverySnapshots);
 
     m_gitStatus = new GitStatus(this);
     m_servers = new LspServerManager(this);
@@ -175,10 +181,15 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
     });
 
     restoreWorkbenchState();
+    restoreRecoverySnapshots();
     showWelcomeIfEmpty();
 }
 
-IdePage::~IdePage() = default;
+IdePage::~IdePage()
+{
+    if (m_recoveryTimer) m_recoveryTimer->stop();
+    saveRecoverySnapshots();
+}
 
 void IdePage::buildUi()
 {
@@ -1103,6 +1114,7 @@ void IdePage::openFilePath(const QString &path)
         if (lspTrackable && !ed->filePath().isEmpty() && m_servers)
             m_servers->changeDocument(ed->filePath(), ed->toPlainText());
         if (m_settings->filesAutoSave() == QStringLiteral("afterDelay")) m_autoSaveTimer->start();
+        if (m_recoveryTimer) m_recoveryTimer->start();
         maybeSuggestExtension(ed->filePath(), ed);
     });
     connect(ed, &CodeEditor::dirtyChanged, this, [this, ed](bool dirty) {
@@ -1113,6 +1125,11 @@ void IdePage::openFilePath(const QString &path)
         QString title = owner->tabText(index);
         if (dirty && !title.endsWith(QLatin1Char('*'))) owner->setTabText(index, title + QLatin1Char('*'));
         else if (!dirty && title.endsWith(QLatin1Char('*'))) owner->setTabText(index, title.chopped(1));
+        if (dirty) {
+            if (m_recoveryTimer) m_recoveryTimer->start();
+        } else if (!ed->filePath().isEmpty()) {
+            lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), ed->filePath());
+        }
     });
     connect(ed, &QPlainTextEdit::cursorPositionChanged, this, [this, pane] {
         m_activeEditorPane = pane;
@@ -1208,6 +1225,11 @@ void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
             if (!anotherView && m_servers) m_servers->closeDocument(ed->filePath());
         }
         if (widget == m_welcome) m_welcome = nullptr;
+        if (auto *ed = qobject_cast<CodeEditor *>(widget)) {
+            if (ed->isDirty()) snapshotEditor(ed);
+            else if (!ed->filePath().isEmpty())
+                lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), ed->filePath());
+        }
         delete widget;
         if (pane->count() == 0) removeEmptyEditorPane(pane);
         updateBreadcrumb();
@@ -1545,8 +1567,10 @@ void IdePage::saveCurrentTab()
     if (!ed) return;
     if (!ed->save())
         QMessageBox::warning(this, QStringLiteral("Save"), QStringLiteral("Cannot save (no path or permission)."));
-    else if (!ed->filePath().isEmpty() && m_servers)
-        m_servers->saveDocument(ed->filePath(), ed->toPlainText());
+    else {
+        if (!ed->filePath().isEmpty()) lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), ed->filePath());
+        if (m_servers) m_servers->saveDocument(ed->filePath(), ed->toPlainText());
+    }
     refreshGit();
 }
 
@@ -1555,12 +1579,15 @@ void IdePage::saveAsCurrentTab()
     auto *ed = activeEditor();
     if (!ed) return;
     const QString start = ed->filePath().isEmpty() ? m_projectRoot : ed->filePath();
+    const QString oldPath = ed->filePath();
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save As"), start);
     if (path.isEmpty()) return;
     if (!ed->saveAs(path)) {
         QMessageBox::warning(this, QStringLiteral("Save As"), QStringLiteral("Cannot save to %1").arg(path));
         return;
     }
+    if (!oldPath.isEmpty()) lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), oldPath);
+    lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), path);
     QTabWidget *pane = paneForWidget(ed);
     if (pane) {
         const int idx = pane->indexOf(ed);
@@ -1589,7 +1616,7 @@ void IdePage::saveDirtyEditors()
         if (workspaceOnly && !root.isEmpty() && ed->filePath() != root && !ed->filePath().startsWith(rootSlash))
             continue;
         if (whenNoErrors && m_problems && m_problems->hasErrors(ed->filePath())) continue;
-        ed->save();
+        if (ed->save()) lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), ed->filePath());
     }
     refreshGit();
 }
@@ -3016,6 +3043,77 @@ bool IdePage::eventFilter(QObject *watched, QEvent *event)
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void IdePage::snapshotEditor(CodeEditor *ed)
+{
+    if (!ed || !ed->isDirty() || ed->filePath().isEmpty() || ed->isLargeFile()) return;
+    lazycoder::EditorSnapshot snapshot;
+    snapshot.filePath = QFileInfo(ed->filePath()).absoluteFilePath();
+    snapshot.text = ed->toPlainText();
+    const QTextCursor cursor = ed->textCursor();
+    snapshot.line = cursor.blockNumber() + 1;
+    snapshot.column = cursor.positionInBlock() + 1;
+    snapshot.savedAt = QDateTime::currentMSecsSinceEpoch();
+    lazycoder::EditorRecovery::write(lazycoder::EditorRecovery::directory(), snapshot);
+}
+
+void IdePage::saveRecoverySnapshots()
+{
+    const QString dir = lazycoder::EditorRecovery::directory();
+    for (CodeEditor *ed : openEditors()) {
+        if (!ed || ed->filePath().isEmpty()) continue;
+        if (ed->isDirty()) snapshotEditor(ed);
+        else lazycoder::EditorRecovery::remove(dir, ed->filePath());
+    }
+}
+
+void IdePage::restoreRecoverySnapshots()
+{
+    const QString dir = lazycoder::EditorRecovery::directory();
+    lazycoder::EditorRecovery::prune(dir);
+    const QVector<lazycoder::EditorSnapshot> snapshots = lazycoder::EditorRecovery::loadAll(dir);
+    int recovered = 0;
+    for (const lazycoder::EditorSnapshot &snapshot : snapshots) {
+        const QString path = snapshot.filePath;
+        if (!QFileInfo(path).isFile()) {
+            lazycoder::EditorRecovery::remove(dir, path);
+            continue;
+        }
+        QFile disk(path);
+        if (!disk.open(QIODevice::ReadOnly)) continue;
+        if (QString::fromUtf8(disk.readAll()) == snapshot.text) {
+            lazycoder::EditorRecovery::remove(dir, path);
+            continue;
+        }
+        openFilePath(path);
+        CodeEditor *ed = nullptr;
+        const QString normalized = QFileInfo(path).absoluteFilePath();
+        for (CodeEditor *candidate : openEditors()) {
+            if (QFileInfo(candidate->filePath()).absoluteFilePath() == normalized) {
+                ed = candidate;
+                break;
+            }
+        }
+        if (!ed) continue;
+        ed->setPlainText(snapshot.text);
+        ed->document()->setModified(true);
+        const int line = qBound(1, snapshot.line, qMax(1, ed->document()->blockCount()));
+        const QTextBlock block = ed->document()->findBlockByNumber(line - 1);
+        const int column = qBound(1, snapshot.column, qMax(1, block.length()));
+        QTextCursor cursor(block);
+        cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, column - 1);
+        ed->setTextCursor(cursor);
+        ed->ensureCursorVisible();
+        ++recovered;
+    }
+    if (recovered > 0) {
+        lazycoder::logInfo(QStringLiteral("editor recovery restored %1 unsaved file(s)").arg(recovered));
+        if (m_output)
+            m_output->append(QStringLiteral("recovery"),
+                             QStringLiteral("Recovered unsaved changes for %1 file(s)").arg(recovered));
+        updateStatusBar();
+    }
 }
 
 void IdePage::collectWorkbenchState()
