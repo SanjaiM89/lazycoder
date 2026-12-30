@@ -1,6 +1,6 @@
 # LazyCoder Studio — native C++ / Qt6 architecture editor
 
-`pascal/` is LazyCoder's native C++ / Qt6 rewrite of the Pascal Editor
+`MiniApps/pascal/` is LazyCoder's native C++ / Qt6 rewrite of the Pascal Editor
 (<https://github.com/pascalorg/editor>), branded as **LazyCoder Studio — 3D
 Architecture & Planning** and embedded directly in the LazyCoder desktop app.
 
@@ -34,6 +34,7 @@ is available on Linux, macOS and Windows wherever LazyCoder builds.
 | **Templates & AI Planner** | Nine procedural templates — family house, city apartment, luxury villa, modern office, boutique cafe, medical clinic, school, retail store, creative studio. Natural-language planner generates a complete furnished plan and applies short follow-up edits such as *add a bedroom*, *add a pool*, *add a garage*, *add a floor*, *remove roof*, *make it bigger*, *brick walls*, *wood floors*, *single storey*, etc. |
 | **Levels** | Multi-storey support with active drawing level, per-level visibility, add/remove level, automatic stair generation and upper-floor duplication. |
 | **Materials** | 21 named materials (plaster, beige, sage, slate blue, terracotta, charcoal, concrete, oak, walnut, marble, brick, glass, roof tile, slate, asphalt, grass, water, fabrics, black metal, stainless) applied through the Paint tool or Inspector. |
+| **Location & OpenMap** | **Map** tab with OpenStreetMap / OpenMap search (Nominatim geocoding), interactive tile map (click to drop a pin, drag to pan, scroll or +/− to zoom), reverse geocoding of dropped pins, building-footprint preview at true map scale, and **Visualize building here**. The chosen location is stored in the scene and renders real map tiles as the ground in both 3D and Floor Plan views, with site boundary, building and garden placed in that location. Includes tile disk caching, attribution and offline fallback. |
 | **Environment** | Sun time/azimuth/altitude, exposure, ambient, sky preset, ground material, grid, snap, show walls below, cutaway, X-Ray, exploded levels, roof/labels/dimensions toggles. |
 | **Editing** | Full Inspector (name, level, material, position, rotation, width/depth/height/thickness/sill, visibility, lock, duplicate/delete), Scene tree grouped by level, undo/redo history (80 steps), keyboard Delete/Esc. |
 | **Files & export** | Scene save/load as `lazycoder-pascal-scene` JSON, OBJ 3D model export, SVG floor plan export, PNG viewport export. |
@@ -47,8 +48,10 @@ is available on Linux, macOS and Windows wherever LazyCoder builds.
 | `PascalDocument.h/.cpp` | `QObject` scene model: CRUD, selection, levels, undo/redo snapshots, JSON serialization (`lazycoder-pascal-scene` v1), OBJ/SVG export, statistics and summary text. |
 | `PascalPlanGenerator.h/.cpp` | Intent detection (`detectPascalIntent`), item catalog, procedural layout + shell + furnishing generator for all templates, site extras and natural-language prompt edits (`generatePlan`, `applyPromptEdit`). |
 | `PascalViewport.h/.cpp` | Native `QWidget` renderer: camera, 3D projection/clipping, painter's-algorithm face sorting, wall/opening geometry, procedural furniture, 2D floor plan symbols, dimensions, labels, hit-testing, all drawing tools and mouse/keyboard interaction. |
-| `PascalPage.h/.cpp` | The branded Studio application shell: top bar, icon rail, Build/Items/Site/Paint/Levels/Scenes/AI panels, view bar, floating tool dock, status bar, right-hand Inspector/Scene/Environment/Plan tabs, save/load/export dialogs, LazyCoder theme integration. |
-| `tests/test_pascal.cpp` | Intent detection, plan generation, document undo/redo/roundtrip/exports, prompt edits, page/UI/tool interaction, and MainWindow auto-open/new-chat integration. |
+| `PascalOpenMap.h/.cpp` | OpenMap / OpenStreetMap client: Web Mercator tile math, asynchronous tile loading with memory + disk cache and concurrency limiting, Nominatim place search and reverse geocoding, configurable endpoints/API key, attribution. |
+| `PascalMapWidget.h/.cpp` | Interactive native `QWidget` map: OSM tile rendering, pan/zoom/click-to-pick, selection pin, true-scale building footprint overlay, zoom controls, attribution and offline/loading fallback. |
+| `PascalPage.h/.cpp` | The branded Studio application shell: top bar, icon rail, Build/Items/Site/Paint/Levels/Scenes/AI panels, view bar, floating tool dock, status bar, right-hand Inspector/Scene/Environment/Map/Plan tabs, save/load/export dialogs, LazyCoder theme integration. |
+| `tests/test_pascal.cpp` | Intent detection, plan generation, document undo/redo/roundtrip/exports, prompt edits, OpenMap math/geocoding parsing/map context, page/UI/tool interaction, and MainWindow auto-open/new-chat integration. |
 
 ### Scene format
 
@@ -61,8 +64,9 @@ is available on Linux, macOS and Windows wherever LazyCoder builds.
   "app": "LazyCoder Studio",
   "name": "Modern 3-family house",
   "buildingType": "house",
+  "location": { "name": "Gateway of India", "latitude": 18.9219661, "longitude": 72.8345657, "zoom": 17, "provider": "OpenStreetMap" },
   "levels": [{ "id": "level-1", "name": "Ground floor", "elevation": 0, "height": 3 }],
-  "environment": { "sunTime": 14, "snapSize": 0.25, "showGrid": true },
+  "environment": { "sunTime": 14, "snapSize": 0.25, "showGrid": true, "showMapContext": true },
   "nodes": [
     { "id": "room-1", "type": "room", "name": "Living room", "width": 6, "depth": 4.6, "area": 27.6 }
   ]
@@ -72,6 +76,26 @@ is available on Linux, macOS and Windows wherever LazyCoder builds.
 Nodes reference their level via `levelId`; doors and windows reference their
 host wall through `extra.wallId`, which lets both 2D and 3D views cut the wall
 around openings.
+
+## OpenMap / location setup
+
+LazyCoder Studio uses the open OpenStreetMap stack by default (no API key needed):
+
+- **Tiles**: `https://tile.openstreetmap.org/{z}/{x}/{y}.png` (cached under the app cache directory `openmap-tiles/<z>/<x>/<y>.png`, max 6 concurrent requests, required LazyCoder User-Agent).
+- **Search / reverse geocoding**: Nominatim `https://nominatim.openstreetmap.org/search` and `/reverse` with `format=jsonv2`, `addressdetails=1`.
+- **Attribution**: “© OpenStreetMap contributors · ODbL” is shown on the map widget and viewport whenever map context is active.
+
+To point at another OpenMap-compatible tile/geocoding provider or an API key, set any of these environment variables before launching LazyCoder:
+
+| Variable | Purpose |
+| --- | --- |
+| `LAZYCODER_OPENMAP_TILE_URL` | Tile URL template with `{z}`, `{x}`, `{y}` and optional `{s}` / `{key}` placeholders. |
+| `LAZYCODER_OPENMAP_SEARCH_URL` | Geocoding search endpoint (Nominatim-compatible JSON response). |
+| `LAZYCODER_OPENMAP_REVERSE_URL` | Reverse geocoding endpoint. |
+| `LAZYCODER_OPENMAP_API_KEY` | Optional key: replaces `{key}` in the tile URL and adds `apikey=` to search/reverse requests. |
+| `LAZYCODER_OPENMAP_CACHE_DIR` | Override the tile cache directory (used by tests and offline bundles). |
+
+When the network is unavailable, cached tiles still render and missing tiles show a clear offline fallback; coordinates can still be applied and stored in the scene.
 
 ## Controls
 
@@ -91,11 +115,14 @@ around openings.
 | Furniture | Pick in Items panel, click in viewport |
 | Measure | Click two points |
 | Paint | Pick material in Paint panel, click element |
+| Choose location | Right panel **Map** tab: search a place, click the map to drop a pin, or drag/scroll the map; then **Visualize building here** |
+| Clear location | **Clear** in the Map tab (or toggle **Show map as ground** off to keep the location but hide the map ground) |
 
 ## Building and testing
 
-The folder is part of `lazycoder_core` (`CMakeLists.txt` globs `pascal/*.cpp`
-and adds `pascal` to the public include path). Build with the rest of LazyCoder:
+The app lives in `MiniApps/pascal/` and is part of `lazycoder_core`
+(`CMakeLists.txt` globs `MiniApps/*/*.cpp` and adds `MiniApps` to the public
+include path, so existing `pascal/...` includes keep working). Build with the rest of LazyCoder:
 
 ```bash
 cmake -S . -B build -G Ninja
@@ -104,8 +131,10 @@ QT_QPA_PLATFORM=offscreen LAZYCODER_USER_DATA=/tmp/lc-pascal-test ./build/test_p
 ```
 
 Set `PASCAL_SHOT_DIR=/tmp/pascal-shots` when running `test_pascal` to also
-capture 3D, floor plan, Items, Paint, Scenes and AI panel screenshots for visual
-review.
+capture 3D, floor plan, Items, Paint, Scenes, AI, Map tab and map-context
+screenshots for visual review. The OpenMap test uses local cached test tiles
+under a temporary cache directory and does not depend on external network
+access.
 
 ## Upstream relationship and licensing
 

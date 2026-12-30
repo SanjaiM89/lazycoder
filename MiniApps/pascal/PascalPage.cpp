@@ -1,4 +1,5 @@
 #include "PascalPage.h"
+#include "PascalMapWidget.h"
 #include "PascalPlanGenerator.h"
 #include "PascalViewport.h"
 #include "core/theme.h"
@@ -1152,6 +1153,7 @@ QWidget* PascalPage::buildRightPanel()
     rightTabs_->addTab(buildInspectorTab(), QStringLiteral("Inspect"));
     rightTabs_->addTab(buildSceneTab(), QStringLiteral("Scene"));
     rightTabs_->addTab(buildEnvironmentTab(), QStringLiteral("Env"));
+    rightTabs_->addTab(buildMapTab(), QStringLiteral("Map"));
     rightTabs_->addTab(buildPlanTab(), QStringLiteral("Plan"));
     layout->addWidget(rightTabs_);
     return panel;
@@ -1464,6 +1466,180 @@ QWidget* PascalPage::buildEnvironmentTab()
     return scroll;
 }
 
+QWidget* PascalPage::buildMapTab()
+{
+    auto* w = new QWidget();
+    w->setObjectName(QStringLiteral("pascalMapTab"));
+    auto* layout = new QVBoxLayout(w);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(8);
+
+    auto* title = new QLabel(QStringLiteral("Location"), w);
+    title->setObjectName(QStringLiteral("pascalPanelTitle"));
+    layout->addWidget(title);
+    auto* subtitle = makeSectionSubtitle(QStringLiteral("Choose where your building sits. Search an address or click the map — LazyCoder Studio uses the OpenStreetMap / OpenMap API for tiles and place search."), w);
+    layout->addWidget(subtitle);
+
+    openMap_ = new OpenMapClient(this);
+    if (viewport_) viewport_->setOpenMapClient(openMap_);
+
+    auto* searchRow = new QHBoxLayout();
+    searchRow->setSpacing(6);
+    mapSearchEdit_ = new QLineEdit(w);
+    mapSearchEdit_->setObjectName(QStringLiteral("pascalMapSearch"));
+    mapSearchEdit_->setPlaceholderText(QStringLiteral("Search place, address or landmark…"));
+    mapSearchEdit_->setClearButtonEnabled(true);
+    connect(mapSearchEdit_, &QLineEdit::returnPressed, this, &PascalPage::onMapSearch);
+    mapSearchButton_ = new QPushButton(QStringLiteral("Search"), w);
+    mapSearchButton_->setObjectName(QStringLiteral("pascalMapSearchButton"));
+    mapSearchButton_->setCursor(Qt::PointingHandCursor);
+    setThemedIcon(mapSearchButton_, QStringLiteral("search"));
+    connect(mapSearchButton_, &QPushButton::clicked, this, &PascalPage::onMapSearch);
+    searchRow->addWidget(mapSearchEdit_, 1);
+    searchRow->addWidget(mapSearchButton_);
+    layout->addLayout(searchRow);
+
+    mapResultsList_ = new QListWidget(w);
+    mapResultsList_->setObjectName(QStringLiteral("pascalMapResults"));
+    mapResultsList_->setMaximumHeight(108);
+    mapResultsList_->setVisible(false);
+    mapResultsList_->setSelectionMode(QAbstractItemView::SingleSelection);
+    connect(mapResultsList_, &QListWidget::itemClicked, this, [this](QListWidgetItem*) { onMapResultSelected(); });
+    connect(mapResultsList_, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (updatingUi_ || row < 0) return;
+        onMapResultSelected();
+    });
+    layout->addWidget(mapResultsList_);
+
+    mapWidget_ = new PascalMapWidget(openMap_, w);
+    mapWidget_->setObjectName(QStringLiteral("pascalMapWidget"));
+    mapWidget_->setMinimumHeight(210);
+    mapWidget_->setAccentColor(studioAccent());
+    mapWidget_->setDarkTheme(studioTheme().dark);
+    layout->addWidget(mapWidget_, 1);
+
+    connect(mapWidget_, &PascalMapWidget::locationClicked, this, &PascalPage::onMapClicked);
+    connect(mapWidget_, &PascalMapWidget::statusMessage, this, [this](const QString& message) {
+        if (mapStatusLabel_) mapStatusLabel_->setText(message);
+        setStatus(message);
+    });
+
+    mapCoordsLabel_ = new QLabel(QStringLiteral("No location selected — search for a place or click the map."), w);
+    mapCoordsLabel_->setObjectName(QStringLiteral("pascalMapCoords"));
+    mapCoordsLabel_->setWordWrap(true);
+    layout->addWidget(mapCoordsLabel_);
+
+    mapStatusLabel_ = new QLabel(QStringLiteral("Search for a place or click the map to choose where your building sits."), w);
+    mapStatusLabel_->setObjectName(QStringLiteral("pascalMapStatus"));
+    mapStatusLabel_->setWordWrap(true);
+    layout->addWidget(mapStatusLabel_);
+
+    auto* providerLabel = new QLabel(QStringLiteral("Map tiles & geocoding: OpenStreetMap / Nominatim (OpenMap API)."), w);
+    providerLabel->setObjectName(QStringLiteral("pascalMapProvider"));
+    providerLabel->setWordWrap(true);
+    layout->addWidget(providerLabel);
+
+    auto* buttonRow = new QHBoxLayout();
+    buttonRow->setSpacing(7);
+    mapApplyButton_ = new QPushButton(QStringLiteral("Visualize building here"), w);
+    mapApplyButton_->setObjectName(QStringLiteral("pascalMapApplyButton"));
+    mapApplyButton_->setProperty("primaryButton", true);
+    mapApplyButton_->setCursor(Qt::PointingHandCursor);
+    mapApplyButton_->setEnabled(false);
+    setThemedIcon(mapApplyButton_, QStringLiteral("site"), QStringLiteral("onAccent"));
+    connect(mapApplyButton_, &QPushButton::clicked, this, &PascalPage::onMapApplyLocation);
+    mapClearButton_ = new QPushButton(QStringLiteral("Clear"), w);
+    mapClearButton_->setObjectName(QStringLiteral("pascalMapClearButton"));
+    mapClearButton_->setProperty("toolButton", true);
+    mapClearButton_->setCursor(Qt::PointingHandCursor);
+    mapClearButton_->setEnabled(false);
+    connect(mapClearButton_, &QPushButton::clicked, this, &PascalPage::onMapClearLocation);
+    buttonRow->addWidget(mapApplyButton_, 1);
+    buttonRow->addWidget(mapClearButton_);
+    layout->addLayout(buttonRow);
+
+    mapShowContextCheck_ = new QCheckBox(QStringLiteral("Show map as ground in 3D & Floor Plan"), w);
+    mapShowContextCheck_->setObjectName(QStringLiteral("pascalMapShowContext"));
+    connect(mapShowContextCheck_, &QCheckBox::toggled, this, &PascalPage::onMapContextToggled);
+    layout->addWidget(mapShowContextCheck_);
+
+    connect(openMap_, &OpenMapClient::searchFinished, this, [this](const QVector<OpenMapPlace>& places) {
+        if (mapSearchButton_) mapSearchButton_->setEnabled(true);
+        mapSearchResults_ = places;
+        const bool previous = updatingUi_;
+        updatingUi_ = true;
+        if (mapResultsList_) {
+            mapResultsList_->clear();
+            for (int i = 0; i < places.size(); ++i) {
+                const OpenMapPlace& place = places.at(i);
+                auto* item = new QListWidgetItem(QStringLiteral("%1\n%2").arg(place.name, place.displayName));
+                item->setData(Qt::UserRole, i);
+                item->setToolTip(place.displayName);
+                mapResultsList_->addItem(item);
+            }
+            mapResultsList_->setVisible(!places.isEmpty());
+            if (!places.isEmpty()) mapResultsList_->setCurrentRow(0);
+        }
+        updatingUi_ = previous;
+        if (!places.isEmpty()) {
+            const OpenMapPlace& place = places.first();
+            pendingLocation_ = PascalGeoLocation();
+            pendingLocation_.valid = true;
+            pendingLocation_.name = place.name;
+            pendingLocation_.displayName = place.displayName;
+            pendingLocation_.provider = openMap_ ? openMap_->providerLabel() : QStringLiteral("OpenStreetMap");
+            pendingLocation_.latitude = place.latitude;
+            pendingLocation_.longitude = place.longitude;
+            pendingLocation_.zoom = 18;
+            hasPendingLocation_ = true;
+            if (mapWidget_) {
+                mapWidget_->setCenter(place.latitude, place.longitude, 18);
+                mapWidget_->setSelected(place.latitude, place.longitude, true, place.name);
+            }
+            updateMapPanel();
+            if (mapStatusLabel_) {
+                mapStatusLabel_->setText(places.size() == 1
+                    ? QStringLiteral("Found %1 on OpenStreetMap — press Visualize building here.").arg(place.name)
+                    : QStringLiteral("Found %1 places on OpenStreetMap — choose one, then press Visualize building here.").arg(places.size()));
+            }
+            setStatus(QStringLiteral("Location selected: %1").arg(place.name));
+        } else {
+            if (mapStatusLabel_) mapStatusLabel_->setText(QStringLiteral("No places matched your search."));
+        }
+    });
+    connect(openMap_, &OpenMapClient::searchFailed, this, [this](const QString& error) {
+        if (mapSearchButton_) mapSearchButton_->setEnabled(true);
+        if (mapStatusLabel_) mapStatusLabel_->setText(error);
+        setStatus(error);
+    });
+    connect(openMap_, &OpenMapClient::reverseFinished, this, [this](const OpenMapPlace& place) {
+        if (!hasPendingLocation_ || !pendingLocation_.valid) return;
+        if (std::abs(pendingLocation_.latitude - place.latitude) > 0.05
+            || std::abs(pendingLocation_.longitude - place.longitude) > 0.05) return;
+        pendingLocation_.name = place.name;
+        pendingLocation_.displayName = place.displayName;
+        if (mapWidget_) mapWidget_->setSelected(pendingLocation_.latitude, pendingLocation_.longitude, true, pendingLocation_.name);
+        updateMapPanel();
+        if (mapStatusLabel_) {
+            mapStatusLabel_->setText(QStringLiteral("Selected %1 — press Visualize building here.").arg(place.name));
+        }
+    });
+    connect(openMap_, &OpenMapClient::reverseFailed, this, [this](const QString&) {
+        if (!hasPendingLocation_ || !pendingLocation_.valid) return;
+        if (pendingLocation_.name.isEmpty()) {
+            pendingLocation_.name = OpenMapClient::formatCoordinates(pendingLocation_.latitude, pendingLocation_.longitude);
+            if (mapWidget_) mapWidget_->setSelected(pendingLocation_.latitude, pendingLocation_.longitude, true, pendingLocation_.name);
+        }
+        updateMapPanel();
+        if (mapStatusLabel_) {
+            mapStatusLabel_->setText(QStringLiteral("Selected %1 — place name lookup unavailable, coordinates will be used.").arg(pendingLocation_.name));
+        }
+    });
+
+    updateMapPanel();
+    return w;
+}
+
 QWidget* PascalPage::buildPlanTab()
 {
     auto* w = new QWidget();
@@ -1693,6 +1869,12 @@ QLabel#pascalInspectorType { font-size: 13px; font-weight: 700; color: @text; }
 QLabel#pascalInspectorSubType, QLabel#pascalInspectorInfo, QLabel#pascalInspectorEmpty, QLabel#pascalItemDetail, QLabel#pascalBuildHint, QLabel#pascalLevelStats, QLabel#pascalSceneStats, QLabel#pascalAiStatus, QLabel#pascalAiOutput { font-size: 11px; color: @textMuted; }
 QLabel#pascalAiStatus { color: @textSecondary; font-weight: 600; }
 QLabel#pascalPaintCurrent { font-size: 11px; color: @textSecondary; }
+QLabel#pascalMapCoords { font-size: 11px; font-weight: 600; color: @text; }
+QLabel#pascalMapStatus { font-size: 10px; color: @textSecondary; }
+QLabel#pascalMapProvider { font-size: 9px; color: @textMuted; }
+QListWidget#pascalMapResults { background: @bgInset; border: 1px solid @border; border-radius: 7px; padding: 3px; }
+QListWidget#pascalMapResults::item { padding: 4px 5px; border-radius: 5px; }
+QListWidget#pascalMapResults::item:selected { background: @accentSoft; color: @text; }
 QLabel#pascalCoords, QLabel#pascalHint, QLabel#pascalMeasure, QLabel#pascalViewStats { font-size: 10px; color: @textMuted; }
 QLabel#pascalViewBarLabel { font-size: 10px; font-weight: 600; color: @textMuted; }
 QLabel#pascalSliderValue { font-size: 10px; color: @textSecondary; }
@@ -1723,6 +1905,10 @@ QMenu::item:selected { background: @accentSoft; }
         .replace(QStringLiteral("@danger"), dangerCss);
     setStyleSheet(qss);
     if (viewport_) viewport_->setAccentColor(accent);
+    if (mapWidget_) {
+        mapWidget_->setAccentColor(accent);
+        mapWidget_->setDarkTheme(t.dark);
+    }
     refreshThemedIcons();
 }
 
@@ -1752,6 +1938,7 @@ void PascalPage::onDocumentChanged()
     updateUndoRedo();
     updateViewBarToggles();
     updateEnvironmentControls();
+    updateMapPanel();
     if (!updatingInspector_) updateInspector();
 }
 
@@ -1902,6 +2089,191 @@ void PascalPage::onEnvironmentEdited()
         viewport_->update();
     }
     updateViewBarToggles();
+}
+
+void PascalPage::onMapSearch()
+{
+    if (!openMap_ || !mapSearchEdit_) return;
+    const QString query = mapSearchEdit_->text().trimmed();
+    if (query.isEmpty()) {
+        if (mapStatusLabel_) mapStatusLabel_->setText(QStringLiteral("Enter a place, address or landmark to search."));
+        mapSearchEdit_->setFocus();
+        return;
+    }
+    if (mapSearchButton_) mapSearchButton_->setEnabled(false);
+    if (mapStatusLabel_) mapStatusLabel_->setText(QStringLiteral("Searching OpenStreetMap for “%1”…").arg(query));
+    setStatus(QStringLiteral("Searching OpenStreetMap for “%1”…").arg(query));
+    openMap_->search(query);
+}
+
+void PascalPage::onMapResultSelected()
+{
+    if (updatingUi_ || !mapResultsList_ || !mapWidget_) return;
+    QListWidgetItem* item = mapResultsList_->currentItem();
+    if (!item) return;
+    const int index = item->data(Qt::UserRole).toInt();
+    if (index < 0 || index >= mapSearchResults_.size()) return;
+    const OpenMapPlace& place = mapSearchResults_.at(index);
+    pendingLocation_ = PascalGeoLocation();
+    pendingLocation_.valid = true;
+    pendingLocation_.name = place.name;
+    pendingLocation_.displayName = place.displayName;
+    pendingLocation_.provider = openMap_ ? openMap_->providerLabel() : QStringLiteral("OpenStreetMap");
+    pendingLocation_.latitude = place.latitude;
+    pendingLocation_.longitude = place.longitude;
+    pendingLocation_.zoom = 18;
+    hasPendingLocation_ = true;
+    mapWidget_->setCenter(place.latitude, place.longitude, 18);
+    mapWidget_->setSelected(place.latitude, place.longitude, true, place.name);
+    updateMapPanel();
+    if (mapStatusLabel_) {
+        mapStatusLabel_->setText(QStringLiteral("Selected %1 — press Visualize building here.").arg(place.name));
+    }
+    setStatus(QStringLiteral("Location selected: %1").arg(place.name));
+}
+
+void PascalPage::onMapClicked(double latitude, double longitude)
+{
+    if (!mapWidget_ || !openMap_) return;
+    pendingLocation_ = PascalGeoLocation();
+    pendingLocation_.valid = true;
+    pendingLocation_.name = OpenMapClient::formatCoordinates(latitude, longitude);
+    pendingLocation_.displayName = pendingLocation_.name;
+    pendingLocation_.provider = openMap_->providerLabel();
+    pendingLocation_.latitude = latitude;
+    pendingLocation_.longitude = longitude;
+    pendingLocation_.zoom = mapWidget_->zoom();
+    hasPendingLocation_ = true;
+    mapWidget_->setSelected(latitude, longitude, true, pendingLocation_.name);
+    updateMapPanel();
+    if (mapStatusLabel_) mapStatusLabel_->setText(QStringLiteral("Looking up this location on OpenStreetMap…"));
+    openMap_->reverse(latitude, longitude);
+}
+
+void PascalPage::onMapApplyLocation()
+{
+    if (!doc_ || !hasPendingLocation_ || !pendingLocation_.valid) return;
+    PascalGeoLocation loc = pendingLocation_;
+    if (loc.name.trimmed().isEmpty()) loc.name = OpenMapClient::formatCoordinates(loc.latitude, loc.longitude);
+    if (loc.provider.trimmed().isEmpty()) loc.provider = QStringLiteral("OpenStreetMap");
+    loc.zoom = mapWidget_ ? qBound(12, mapWidget_->zoom(), 19) : loc.zoom;
+    doc_->setLocation(loc, true);
+    PascalEnvironment env = doc_->environment();
+    if (!env.showMapContext) {
+        env.showMapContext = true;
+        doc_->setEnvironment(env, false);
+    }
+    if (viewport_) viewport_->fitView();
+    updateMapPanel();
+    const QString label = loc.name.isEmpty() ? OpenMapClient::formatCoordinates(loc.latitude, loc.longitude) : loc.name;
+    if (mapStatusLabel_) mapStatusLabel_->setText(QStringLiteral("Building placed at %1 — showing OpenStreetMap context in the viewport.").arg(label));
+    setStatus(QStringLiteral("Building placed at %1").arg(label));
+}
+
+void PascalPage::onMapClearLocation()
+{
+    if (!doc_) return;
+    doc_->setLocation(PascalGeoLocation(), true);
+    hasPendingLocation_ = false;
+    pendingLocation_ = PascalGeoLocation();
+    if (mapWidget_) mapWidget_->setSelected(0.0, 0.0, false);
+    if (viewport_) viewport_->fitView();
+    updateMapPanel();
+    if (mapStatusLabel_) mapStatusLabel_->setText(QStringLiteral("Location cleared — using local site terrain."));
+    setStatus(QStringLiteral("Location cleared"));
+}
+
+void PascalPage::onMapContextToggled(bool enabled)
+{
+    if (updatingUi_ || !doc_) return;
+    PascalEnvironment env = doc_->environment();
+    if (env.showMapContext == enabled) return;
+    env.showMapContext = enabled;
+    doc_->setEnvironment(env, false);
+    if (viewport_) {
+        viewport_->update();
+        if (doc_->location().valid) viewport_->fitView();
+    }
+    setStatus(enabled ? QStringLiteral("Map ground shown in 3D & Floor Plan") : QStringLiteral("Map ground hidden — using local site terrain"));
+}
+
+void PascalPage::updateMapPanel()
+{
+    if (!doc_ || !mapWidget_) return;
+    const bool previous = updatingUi_;
+    updatingUi_ = true;
+    const PascalGeoLocation& loc = doc_->location();
+    const QString key = loc.valid
+        ? QStringLiteral("%1|%2|%3|%4|%5").arg(loc.latitude, 0, 'f', 6).arg(loc.longitude, 0, 'f', 6)
+              .arg(loc.name, loc.displayName).arg(loc.zoom)
+        : QStringLiteral("none");
+    if (key != syncedLocationKey_) {
+        syncedLocationKey_ = key;
+        if (loc.valid) {
+            pendingLocation_ = loc;
+            hasPendingLocation_ = true;
+            mapWidget_->setSelected(loc.latitude, loc.longitude, true, loc.name);
+            mapWidget_->setCenter(loc.latitude, loc.longitude, qBound(12, loc.zoom, 19));
+        } else {
+            pendingLocation_ = PascalGeoLocation();
+            hasPendingLocation_ = false;
+            mapWidget_->setSelected(0.0, 0.0, false);
+        }
+        if (mapResultsList_) mapResultsList_->setVisible(false);
+    }
+
+    double minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    bool any = false;
+    auto includeNode = [&](const PascalNode& n) {
+        if (!n.footprint.isEmpty()) {
+            for (const QPointF& p : n.footprint) {
+                minX = qMin(minX, p.x()); maxX = qMax(maxX, p.x());
+                minZ = qMin(minZ, p.y()); maxZ = qMax(maxZ, p.y());
+                any = true;
+            }
+        } else if (n.type == PascalNodeType::Wall) {
+            minX = qMin(minX, qMin(n.start.x(), n.end.x()));
+            maxX = qMax(maxX, qMax(n.start.x(), n.end.x()));
+            minZ = qMin(minZ, qMin(n.start.y(), n.end.y()));
+            maxZ = qMax(maxZ, qMax(n.start.y(), n.end.y()));
+            any = true;
+        }
+    };
+    for (const PascalNode& n : doc_->nodes()) {
+        if (n.type == PascalNodeType::Room || n.type == PascalNodeType::Wall || n.type == PascalNodeType::Roof)
+            includeNode(n);
+    }
+    if (!any) {
+        for (const PascalNode& n : doc_->nodes()) {
+            if (n.type == PascalNodeType::Slab && !n.extra.value(QStringLiteral("site")).toBool()) includeNode(n);
+        }
+    }
+    const double footprintW = any ? qMax(6.0, maxX - minX) : 14.0;
+    const double footprintD = any ? qMax(6.0, maxZ - minZ) : 10.0;
+    mapWidget_->setBuildingFootprint(footprintW, footprintD);
+
+    if (mapShowContextCheck_) {
+        const QSignalBlocker blocker(mapShowContextCheck_);
+        mapShowContextCheck_->setChecked(doc_->environment().showMapContext);
+    }
+    if (mapCoordsLabel_) {
+        if (hasPendingLocation_ && pendingLocation_.valid) {
+            const QString coordsText = OpenMapClient::formatCoordinates(pendingLocation_.latitude, pendingLocation_.longitude);
+            const QString name = pendingLocation_.name.trimmed().isEmpty() || pendingLocation_.name == coordsText
+                ? QStringLiteral("Pinned location") : pendingLocation_.name;
+            mapCoordsLabel_->setText(QStringLiteral("Selected: %1\n%2").arg(name, coordsText));
+            mapCoordsLabel_->setToolTip(pendingLocation_.displayName);
+        } else {
+            mapCoordsLabel_->setText(QStringLiteral("No location selected — search for a place or click the map."));
+            mapCoordsLabel_->setToolTip(QString());
+        }
+    }
+    if (mapApplyButton_) mapApplyButton_->setEnabled(hasPendingLocation_ && pendingLocation_.valid);
+    if (mapClearButton_) mapClearButton_->setEnabled(loc.valid);
+    if (mapStatusLabel_ && !hasPendingLocation_) {
+        mapStatusLabel_->setText(QStringLiteral("Search for a place or click the map to choose where your building sits."));
+    }
+    updatingUi_ = previous;
 }
 
 void PascalPage::onLevelSelected(int row)
@@ -2351,6 +2723,7 @@ void PascalPage::updateAll()
     updateLevelCombo();
     updateInspector();
     updateEnvironmentControls();
+    updateMapPanel();
     updateToolButtons();
     updateViewModeButtons();
     updateUndoRedo();

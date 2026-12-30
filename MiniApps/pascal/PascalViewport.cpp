@@ -1,4 +1,5 @@
 #include "PascalViewport.h"
+#include "PascalOpenMap.h"
 #include "PascalPlanGenerator.h"
 
 #include <QFontMetricsF>
@@ -152,6 +153,67 @@ void PascalViewport::setAccentColor(const QColor& color)
     update();
 }
 
+void PascalViewport::setOpenMapClient(OpenMapClient* client)
+{
+    if (mapClient_ == client) return;
+    if (mapClient_) disconnect(mapClient_, nullptr, this, nullptr);
+    mapClient_ = client;
+    if (mapClient_) {
+        connect(mapClient_, &OpenMapClient::tileReady, this, [this](int, int, int) { update(); });
+        connect(mapClient_, &OpenMapClient::tileFailed, this, [this](int, int, int, const QString&) { update(); });
+    }
+    update();
+}
+
+bool PascalViewport::mapContextActive() const
+{
+    return doc_ && mapClient_ && doc_->scene().location.valid && doc_->environment().showMapContext;
+}
+
+QPointF PascalViewport::mapAnchorPlan(const PascalSceneData& scene) const
+{
+    for (const PascalNode& n : scene.nodes) {
+        if (n.type != PascalNodeType::Site || !n.visible || n.footprint.size() < 3) continue;
+        double minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+        for (const QPointF& p : n.footprint) {
+            minX = qMin(minX, p.x()); maxX = qMax(maxX, p.x());
+            minZ = qMin(minZ, p.y()); maxZ = qMax(maxZ, p.y());
+        }
+        return QPointF((minX + maxX) / 2.0, (minZ + maxZ) / 2.0);
+    }
+    double minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    bool any = false;
+    for (const PascalNode& n : scene.nodes) {
+        if (n.type == PascalNodeType::Site || !n.visible) continue;
+        if (!n.footprint.isEmpty()) {
+            for (const QPointF& p : n.footprint) {
+                minX = qMin(minX, p.x()); maxX = qMax(maxX, p.x());
+                minZ = qMin(minZ, p.y()); maxZ = qMax(maxZ, p.y());
+                any = true;
+            }
+        } else if (n.type == PascalNodeType::Wall) {
+            minX = qMin(minX, qMin(n.start.x(), n.end.x()));
+            maxX = qMax(maxX, qMax(n.start.x(), n.end.x()));
+            minZ = qMin(minZ, qMin(n.start.y(), n.end.y()));
+            maxZ = qMax(maxZ, qMax(n.start.y(), n.end.y()));
+            any = true;
+        }
+    }
+    return any ? QPointF((minX + maxX) / 2.0, (minZ + maxZ) / 2.0) : QPointF(0.0, 0.0);
+}
+
+double PascalViewport::mapGroundPlaneY(const PascalSceneData& scene) const
+{
+    for (const PascalNode& n : scene.nodes) {
+        if (n.type != PascalNodeType::Site || !n.visible || n.footprint.size() < 3) continue;
+        double base = 0.0;
+        for (const PascalLevel& l : scene.levels)
+            if (l.id == n.levelId) { base = l.elevation; break; }
+        return base + n.elevation + 0.012;
+    }
+    return 0.012;
+}
+
 Vec3 PascalViewport::cameraEye() const
 {
     const double yawRad = degToRad(camera_.yaw);
@@ -292,6 +354,13 @@ void PascalViewport::fitView()
     if (!any) {
         minX = -6.0; maxX = 6.0; minZ = -4.0; maxZ = 4.0;
     }
+    if (mapContextActive()) {
+        const QPointF anchor = mapAnchorPlan(doc_->scene());
+        const double halfW = 55.0;
+        const double halfD = 45.0;
+        includePoint(anchor.x() - halfW, anchor.y() - halfD);
+        includePoint(anchor.x() + halfW, anchor.y() + halfD);
+    }
     const double W = qMax(2.0, maxX - minX);
     const double D = qMax(2.0, maxZ - minZ);
     const double cx = (minX + maxX) / 2.0;
@@ -306,7 +375,8 @@ void PascalViewport::fitView()
     camera_.yaw = -35.0;
     camera_.pitch = 31.0;
     const double radius = std::sqrt(W * W + D * D + maxH * maxH) * 0.5 + 2.5;
-    camera_.distance = qBound(5.0, radius / std::sin(degToRad(camera_.fov / 2.0)) * 1.02, 160.0);
+    const double maxDistance = mapContextActive() ? 280.0 : 160.0;
+    camera_.distance = qBound(5.0, radius / std::sin(degToRad(camera_.fov / 2.0)) * 1.02, maxDistance);
     update();
 }
 
@@ -1102,6 +1172,7 @@ void PascalViewport::paintEvent(QPaintEvent* event)
     }
     if (is3D()) paintScene3D(painter);
     else paintScene2D(painter);
+    if (mapContextActive()) drawMapBadge(painter, doc_->scene());
 }
 
 QRectF PascalViewport::pillBounds(const QPointF& center, const QString& title, const QString& subtitle, bool compact) const
@@ -1167,6 +1238,8 @@ void PascalViewport::paintScene3D(QPainter& painter)
     const bool ortho = camera_.ortho || viewMode_ == QStringLiteral("ortho");
     const double focal = (height() / 2.0) / std::tan(degToRad(camera_.fov / 2.0));
     const double orthoScale = focal / qMax(1.0, camera_.distance);
+    const bool mapActive = mapContextActive();
+    if (mapActive) drawMapContext3D(painter, scene);
 
     auto toCam = [&](const Vec3& p) {
         const Vec3 v = p - eye;
@@ -1245,10 +1318,16 @@ void PascalViewport::paintScene3D(QPainter& painter)
         for (const QPointF& p : n.footprint) pts.append(Vec3(p.x(), topY, p.y()));
         QPolygonF poly;
         if (!projectPoly(pts, &poly, nullptr)) continue;
-        const QColor grass = shadeColor(materialColor(n.material), 0.62);
-        painter.setPen(QPen(QColor(255, 255, 255, 20), 1.0));
-        painter.setBrush(grass);
-        painter.drawPolygon(poly);
+        if (mapActive) {
+            painter.setPen(QPen(QColor(252, 199, 115, 150), 1.3, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPolygon(poly);
+        } else {
+            const QColor grass = shadeColor(materialColor(n.material), 0.62);
+            painter.setPen(QPen(QColor(255, 255, 255, 20), 1.0));
+            painter.setBrush(grass);
+            painter.drawPolygon(poly);
+        }
         drewSite = true;
         gridY = topY + 0.01;
         for (const QPointF& p : n.footprint) {
@@ -1273,7 +1352,7 @@ void PascalViewport::paintScene3D(QPainter& painter)
         gridMinX -= 8; gridMaxX += 8; gridMinZ -= 8; gridMaxZ += 8;
         gridY = 0.0;
     }
-    if (gridVisible_) {
+    if (gridVisible_ && !mapActive) {
         const double span = qMax(gridMaxX - gridMinX, gridMaxZ - gridMinZ);
         const double step = span > 42.0 ? 2.0 : 1.0;
         const double sx0 = std::floor(gridMinX / step) * step;
@@ -2122,19 +2201,27 @@ void PascalViewport::paintScene2D(QPainter& painter)
     const double S = scale2D_;
 
     auto toS = [&](const QPointF& plan) { return projectPlan(plan); };
+    const bool mapActive = mapContextActive();
+    if (mapActive) drawMapContext2D(painter, scene);
 
     // site terrain
     for (const PascalNode& n : scene.nodes) {
         if (n.type != PascalNodeType::Site || !n.visible || n.footprint.size() < 3) continue;
         QPolygonF poly;
         for (const QPointF& p : n.footprint) poly << toS(p);
-        painter.setPen(QPen(QColor(255, 255, 255, 22), 1.0));
-        painter.setBrush(shadeColor(materialColor(n.material), 0.58));
-        painter.drawPolygon(poly);
+        if (mapActive) {
+            painter.setPen(QPen(QColor(252, 199, 115, 185), 1.4, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPolygon(poly);
+        } else {
+            painter.setPen(QPen(QColor(255, 255, 255, 22), 1.0));
+            painter.setBrush(shadeColor(materialColor(n.material), 0.58));
+            painter.drawPolygon(poly);
+        }
     }
 
     // grid
-    if (gridVisible_) {
+    if (gridVisible_ && !mapActive) {
         const double xMin = target2D_.x() - width() / (2.0 * S);
         const double xMax = target2D_.x() + width() / (2.0 * S);
         const double zMin = target2D_.y() - height() / (2.0 * S);
@@ -2905,6 +2992,154 @@ void PascalViewport::paintScene2D(QPainter& painter)
         painter.drawText(QRectF(0, height() / 2.0 + 2, width(), 22), Qt::AlignCenter,
                          QStringLiteral("Pick a tool on the left, describe your project with AI, or choose a template."));
     }
+}
+
+
+void PascalViewport::drawMapContext2D(QPainter& painter, const PascalSceneData& scene)
+{
+    if (!mapClient_ || !scene.location.valid || width() <= 0 || height() <= 0) return;
+    const int zoom = 19;
+    const double lat = scene.location.latitude;
+    const double lon = scene.location.longitude;
+    const double mpp = OpenMapClient::metersPerPixel(lat, zoom);
+    if (mpp <= 1e-9) return;
+    const QPointF anchor = mapAnchorPlan(scene);
+    const double anchorWx = OpenMapClient::lonToWorldX(lon, zoom);
+    const double anchorWy = OpenMapClient::latToWorldY(lat, zoom);
+    const double S = scale2D_;
+    const double xMin = target2D_.x() - width() / (2.0 * S);
+    const double xMax = target2D_.x() + width() / (2.0 * S);
+    const double zMin = target2D_.y() - height() / (2.0 * S);
+    const double zMax = target2D_.y() + height() / (2.0 * S);
+    const double worldLeft = anchorWx + (xMin - anchor.x()) / mpp;
+    const double worldRight = anchorWx + (xMax - anchor.x()) / mpp;
+    const double worldTop = anchorWy + (zMin - anchor.y()) / mpp;
+    const double worldBottom = anchorWy + (zMax - anchor.y()) / mpp;
+    const int maxTile = 1 << zoom;
+    const int tx0 = qMax(0, int(std::floor(worldLeft / 256.0)));
+    const int tx1 = qMin(maxTile - 1, int(std::floor(worldRight / 256.0)));
+    const int ty0 = qMax(0, int(std::floor(worldTop / 256.0)));
+    const int ty1 = qMin(maxTile - 1, int(std::floor(worldBottom / 256.0)));
+    const double tileMeters = 256.0 * mpp;
+    painter.save();
+    painter.setClipRect(rect());
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const QPointF planTL = anchor + QPointF((tx * 256.0 - anchorWx) * mpp, (ty * 256.0 - anchorWy) * mpp);
+            const QRectF target(projectPlan(planTL), QSizeF(tileMeters * S, tileMeters * S));
+            const QImage image = mapClient_->cachedTile(zoom, tx, ty);
+            if (image.isNull()) {
+                mapClient_->requestTile(zoom, tx, ty);
+                painter.fillRect(target, QColor(27, 33, 44));
+                painter.setPen(QPen(QColor(255, 255, 255, 16), 1.0));
+                painter.drawRect(target.adjusted(0.5, 0.5, -0.5, -0.5));
+            } else {
+                painter.drawImage(target, image);
+            }
+        }
+    }
+    painter.fillRect(rect(), QColor(8, 10, 14, 26));
+    painter.restore();
+}
+
+void PascalViewport::drawMapContext3D(QPainter& painter, const PascalSceneData& scene)
+{
+    if (!mapClient_ || !scene.location.valid || width() <= 0 || height() <= 0) return;
+    const int zoom = 19;
+    const double lat = scene.location.latitude;
+    const double lon = scene.location.longitude;
+    const double mpp = OpenMapClient::metersPerPixel(lat, zoom);
+    if (mpp <= 1e-9) return;
+    const QPointF anchor = mapAnchorPlan(scene);
+    const double anchorWx = OpenMapClient::lonToWorldX(lon, zoom);
+    const double anchorWy = OpenMapClient::latToWorldY(lat, zoom);
+    const double planeY = mapGroundPlaneY(scene);
+    Vec3 forward, right, up;
+    cameraBasis(forward, right, up);
+    const Vec3 eye = cameraEye();
+    const bool ortho = camera_.ortho || viewMode_ == QStringLiteral("ortho");
+    const double focal = (height() / 2.0) / std::tan(degToRad(camera_.fov / 2.0));
+    const double scale = focal / qMax(1.0, camera_.distance);
+    const int step = 2;
+    const int lw = qMax(1, (width() + step - 1) / step);
+    const int lh = qMax(1, (height() + step - 1) / step);
+    QImage layer(lw, lh, QImage::Format_ARGB32_Premultiplied);
+    layer.fill(Qt::transparent);
+    const int maxTile = 1 << zoom;
+    QHash<int, QImage> tileLookup;
+    const QRgb placeholder = qRgb(27, 33, 44);
+    bool anyPainted = false;
+    for (int iy = 0; iy < lh; ++iy) {
+        QRgb* row = reinterpret_cast<QRgb*>(layer.scanLine(iy));
+        const double sy = iy * step + step * 0.5;
+        for (int ix = 0; ix < lw; ++ix) {
+            const double sx = ix * step + step * 0.5;
+            Vec3 origin;
+            Vec3 rayDir;
+            if (ortho) {
+                const double cx = (sx - width() / 2.0) / scale;
+                const double cy = (height() / 2.0 - sy) / scale;
+                origin = eye + right * cx + up * cy;
+                rayDir = forward;
+            } else {
+                const double cx = (sx - width() / 2.0) / focal;
+                const double cy = (height() / 2.0 - sy) / focal;
+                origin = eye;
+                rayDir = (forward + right * cx + up * cy).normalized();
+            }
+            if (rayDir.y >= -1e-6) continue;
+            const double t = (planeY - origin.y) / rayDir.y;
+            if (t <= 0.0) continue;
+            const Vec3 hit = origin + rayDir * t;
+            const double wx = anchorWx + (hit.x - anchor.x()) / mpp;
+            const double wy = anchorWy + (hit.z - anchor.y()) / mpp;
+            const int tx = int(std::floor(wx / 256.0));
+            const int ty = int(std::floor(wy / 256.0));
+            if (tx < 0 || ty < 0 || tx >= maxTile || ty >= maxTile) continue;
+            const int tileIndex = ty * maxTile + tx;
+            auto it = tileLookup.find(tileIndex);
+            if (it == tileLookup.end()) {
+                QImage image = mapClient_->cachedTile(zoom, tx, ty);
+                if (image.isNull()) mapClient_->requestTile(zoom, tx, ty);
+                else if (image.format() != QImage::Format_RGB32) image = image.convertToFormat(QImage::Format_RGB32);
+                it = tileLookup.insert(tileIndex, image);
+            }
+            const QImage& image = it.value();
+            if (image.isNull()) {
+                row[ix] = placeholder;
+                anyPainted = true;
+                continue;
+            }
+            const int px = qBound(0, int(wx - tx * 256.0), image.width() - 1);
+            const int py = qBound(0, int(wy - ty * 256.0), image.height() - 1);
+            const QRgb c = reinterpret_cast<const QRgb*>(image.constScanLine(py))[px];
+            row[ix] = qRgb(int(qRed(c) * 0.84), int(qGreen(c) * 0.86), int(qBlue(c) * 0.88));
+            anyPainted = true;
+        }
+    }
+    if (anyPainted) {
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(QRectF(0.0, 0.0, width(), height()), layer);
+        painter.restore();
+    }
+}
+
+void PascalViewport::drawMapBadge(QPainter& painter, const PascalSceneData& scene)
+{
+    if (!scene.location.valid || !mapClient_) return;
+    painter.save();
+    const QString sub = OpenMapClient::formatCoordinates(scene.location.latitude, scene.location.longitude);
+    QString name = scene.location.name.trimmed();
+    if (name.isEmpty() || name == sub) name = QStringLiteral("Pinned location");
+    if (name.size() > 34) name = name.left(33) + QStringLiteral("…");
+    const QRectF b = pillBounds(QPointF(0.0, 0.0), name, sub, true);
+    drawPill(painter, QPointF(12.0 + b.width() / 2.0, 12.0 + b.height() / 2.0), name, sub, false, true);
+    const QString attr = mapClient_->attribution();
+    const QRectF ab = pillBounds(QPointF(0.0, 0.0), attr, QString(), true);
+    drawPill(painter, QPointF(width() - 12.0 - ab.width() / 2.0, height() - 12.0 - ab.height() / 2.0),
+             attr, QString(), false, true);
+    painter.restore();
 }
 
 } // namespace lazycoder::pascal

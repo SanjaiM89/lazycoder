@@ -61,6 +61,7 @@ QJsonObject environmentToJson(const PascalEnvironment& e)
     o[QStringLiteral("showRoomLabels")] = e.showRoomLabels;
     o[QStringLiteral("showFurniture")] = e.showFurniture;
     o[QStringLiteral("showRoof")] = e.showRoof;
+    o[QStringLiteral("showMapContext")] = e.showMapContext;
     return o;
 }
 
@@ -86,7 +87,35 @@ PascalEnvironment environmentFromJson(const QJsonObject& o)
     e.showRoomLabels = o.value(QStringLiteral("showRoomLabels")).toBool(e.showRoomLabels);
     e.showFurniture = o.value(QStringLiteral("showFurniture")).toBool(e.showFurniture);
     e.showRoof = o.value(QStringLiteral("showRoof")).toBool(e.showRoof);
+    e.showMapContext = o.value(QStringLiteral("showMapContext")).toBool(e.showMapContext);
     return e;
+}
+
+QJsonObject locationToJson(const PascalGeoLocation& l)
+{
+    if (!l.valid) return QJsonObject();
+    QJsonObject o;
+    o[QStringLiteral("name")] = l.name;
+    o[QStringLiteral("displayName")] = l.displayName;
+    o[QStringLiteral("provider")] = l.provider;
+    o[QStringLiteral("latitude")] = l.latitude;
+    o[QStringLiteral("longitude")] = l.longitude;
+    o[QStringLiteral("zoom")] = l.zoom;
+    return o;
+}
+
+PascalGeoLocation locationFromJson(const QJsonObject& o)
+{
+    PascalGeoLocation l;
+    if (o.isEmpty()) return l;
+    l.valid = o.contains(QStringLiteral("latitude")) && o.contains(QStringLiteral("longitude"));
+    l.name = o.value(QStringLiteral("name")).toString();
+    l.displayName = o.value(QStringLiteral("displayName")).toString();
+    l.provider = o.value(QStringLiteral("provider")).toString(QStringLiteral("OpenStreetMap"));
+    l.latitude = o.value(QStringLiteral("latitude")).toDouble();
+    l.longitude = o.value(QStringLiteral("longitude")).toDouble();
+    l.zoom = qBound(2, o.value(QStringLiteral("zoom")).toInt(17), 19);
+    return l;
 }
 
 QJsonObject nodeToJson(const PascalNode& n)
@@ -483,6 +512,14 @@ void PascalDocument::setEnvironment(const PascalEnvironment& env, bool recordUnd
     emit historyChanged();
 }
 
+void PascalDocument::setLocation(const PascalGeoLocation& location, bool recordUndo)
+{
+    if (recordUndo) pushUndo();
+    scene_.location = location;
+    emit changed();
+    emit historyChanged();
+}
+
 void PascalDocument::pushUndo(const QString&)
 {
     undoStack_.append(scene_);
@@ -533,6 +570,7 @@ QJsonObject PascalDocument::toJson() const
     root[QStringLiteral("units")] = scene_.units;
     root[QStringLiteral("activeLevel")] = scene_.activeLevel;
     root[QStringLiteral("environment")] = environmentToJson(scene_.environment);
+    if (scene_.location.valid) root[QStringLiteral("location")] = locationToJson(scene_.location);
     root[QStringLiteral("metadata")] = scene_.metadata;
     QJsonArray levels;
     for (const PascalLevel& l : scene_.levels) levels.append(levelToJson(l));
@@ -562,6 +600,7 @@ bool PascalDocument::fromJson(const QJsonObject& root, QString* error)
     data.units = root.value(QStringLiteral("units")).toString(QStringLiteral("m"));
     data.activeLevel = root.value(QStringLiteral("activeLevel")).toInt();
     data.environment = environmentFromJson(root.value(QStringLiteral("environment")).toObject());
+    data.location = locationFromJson(root.value(QStringLiteral("location")).toObject());
     data.metadata = root.value(QStringLiteral("metadata")).toObject();
     for (const QJsonValue& v : root.value(QStringLiteral("levels")).toArray())
         data.levels.append(levelFromJson(v.toObject()));
@@ -659,6 +698,12 @@ QString PascalDocument::summaryText() const
         if (rooms.size() >= 8) break;
     }
     if (!rooms.isEmpty()) lines << QStringLiteral("Rooms: ") + rooms.join(QStringLiteral(", "));
+    if (scene_.location.valid) {
+        lines << QStringLiteral("Location: %1 (%2, %3)")
+                     .arg(scene_.location.name.isEmpty() ? QStringLiteral("Pinned location") : scene_.location.name)
+                     .arg(scene_.location.latitude, 0, 'f', 5)
+                     .arg(scene_.location.longitude, 0, 'f', 5);
+    }
     if (!scene_.prompt.trimmed().isEmpty())
         lines << QStringLiteral("Brief: ") + scene_.prompt.trimmed().left(180);
     return lines.join(QLatin1Char('\n'));

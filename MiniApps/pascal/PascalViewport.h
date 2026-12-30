@@ -12,6 +12,7 @@ class QPainter;
 
 namespace lazycoder::pascal {
 
+class OpenMapClient;
 class PascalViewport : public QWidget {
     Q_OBJECT
 public:
@@ -34,6 +35,9 @@ public:
     bool gridVisible() const { return gridVisible_; }
     void setAccentColor(const QColor& color);
     QColor accentColor() const { return accent_; }
+    void setOpenMapClient(OpenMapClient* client);
+    OpenMapClient* openMapClient() const { return mapClient_; }
+    bool mapContextActive() const;
 
     void fitView();
     void resetView();
@@ -120,8 +124,14 @@ private:
     void drawPill(QPainter& painter, const QPointF& center, const QString& title, const QString& subtitle, bool accent = false, bool compact = false);
     QRectF pillBounds(const QPointF& center, const QString& title, const QString& subtitle, bool compact = false) const;
     QPointF planToScreen3D(const QPointF& plan, double y) const;
+    QPointF mapAnchorPlan(const PascalSceneData& scene) const;
+    double mapGroundPlaneY(const PascalSceneData& scene) const;
+    void drawMapContext2D(QPainter& painter, const PascalSceneData& scene);
+    void drawMapContext3D(QPainter& painter, const PascalSceneData& scene);
+    void drawMapBadge(QPainter& painter, const PascalSceneData& scene);
 
     PascalDocument* doc_ = nullptr;
+    OpenMapClient* mapClient_ = nullptr;
     QString tool_ = QStringLiteral("select");
     QString viewMode_ = QStringLiteral("3d");
     QString furnitureItem_ = QStringLiteral("sofa");

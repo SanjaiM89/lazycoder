@@ -1633,6 +1633,7 @@ QString generatePlan(PascalDocument* doc, const QString& prompt)
     const bool two = wantsUpperStorey(type, l);
 
     PascalSceneData scene;
+    scene.location = doc->scene().location;
     scene.name = makeProjectName(type, style, l);
     scene.prompt = prompt.trimmed();
     scene.buildingType = type;

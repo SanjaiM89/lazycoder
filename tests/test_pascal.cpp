@@ -8,7 +8,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLineEdit>
+#include <QImage>
+#include <QLabel>
 #include <QListWidget>
+#include <QPainter>
+#include <QTabWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -22,6 +26,8 @@
 #include "core/settings.h"
 #include "core/theme.h"
 #include "pascal/PascalDocument.h"
+#include "pascal/PascalMapWidget.h"
+#include "pascal/PascalOpenMap.h"
 #include "pascal/PascalPage.h"
 #include "pascal/PascalPlanGenerator.h"
 #include "pascal/PascalViewport.h"
@@ -77,6 +83,51 @@ void saveShot(QWidget* widget, const QString& name)
     if (dir.isEmpty() || !widget) return;
     QDir().mkpath(dir);
     widget->grab().save(dir + QLatin1Char('/') + name);
+}
+
+
+void writeFakeMapTile(const QString& cacheDir, int zoom, int x, int y)
+{
+    const QString dir = QDir(cacheDir).filePath(QStringLiteral("%1/%2").arg(zoom).arg(x));
+    QDir().mkpath(dir);
+    QImage image(256, 256, QImage::Format_RGB32);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.fillRect(image.rect(), ((x + y) % 2 == 0) ? QColor(QStringLiteral("#e8e4d8")) : QColor(QStringLiteral("#e2ded2")));
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(QStringLiteral("#cfe3c4")));
+    p.drawRoundedRect(QRectF(16, 22, 86, 72), 7, 7);
+    p.drawRoundedRect(QRectF(152, 150, 82, 66), 7, 7);
+    p.setBrush(QColor(QStringLiteral("#b9daee")));
+    p.drawRect(QRectF(0, 206, 256, 22));
+    p.setPen(QPen(QColor(QStringLiteral("#ffffff")), 16, Qt::SolidLine, Qt::SquareCap));
+    p.drawLine(QPointF(0, 128), QPointF(256, 128));
+    p.drawLine(QPointF(128, 0), QPointF(128, 256));
+    p.setPen(QPen(QColor(QStringLiteral("#f2c96d")), 6));
+    p.drawLine(QPointF(0, 128), QPointF(256, 128));
+    p.setPen(QPen(QColor(QStringLiteral("#ffffff")), 8));
+    p.drawLine(QPointF(0, 64), QPointF(256, 64));
+    p.drawLine(QPointF(0, 192), QPointF(256, 192));
+    p.drawLine(QPointF(64, 0), QPointF(64, 256));
+    p.drawLine(QPointF(192, 0), QPointF(192, 256));
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(QStringLiteral("#d5d0c3")));
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 2; ++col)
+            p.drawRoundedRect(QRectF(72 + col * 64, 70 + row * 64, 42, 44), 3, 3);
+    }
+    p.setBrush(QColor(QStringLiteral("#c9c3b5")));
+    p.drawRoundedRect(QRectF(28, 116, 28, 24), 2, 2);
+    p.drawRoundedRect(QRectF(200, 116, 28, 24), 2, 2);
+    QFont f = p.font();
+    f.setPixelSize(12);
+    f.setWeight(QFont::DemiBold);
+    p.setFont(f);
+    p.setPen(QColor(QStringLiteral("#525866")));
+    p.drawText(QRectF(10, 8, 236, 20), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("OpenMap tile %1/%2/%3").arg(zoom).arg(x).arg(y));
+    p.end();
+    image.save(QDir(dir).filePath(QStringLiteral("%1.png").arg(y)), "PNG");
 }
 
 } // namespace
@@ -546,6 +597,163 @@ private slots:
         QVERIFY2(page2.loadSceneFrom(scenePath, &error), qPrintable(error));
         QCOMPARE(page2.document()->stats().rooms, doc->stats().rooms);
         QCOMPARE(page2.document()->stats().levels, doc->stats().levels);
+    }
+
+    void openMapLocationAndMapContext()
+    {
+        QTemporaryDir cacheDir;
+        QVERIFY(cacheDir.isValid());
+        const QByteArray previousCache = qgetenv("LAZYCODER_OPENMAP_CACHE_DIR");
+        const QByteArray previousTile = qgetenv("LAZYCODER_OPENMAP_TILE_URL");
+        const QByteArray previousSearch = qgetenv("LAZYCODER_OPENMAP_SEARCH_URL");
+        const QByteArray previousReverse = qgetenv("LAZYCODER_OPENMAP_REVERSE_URL");
+        qputenv("LAZYCODER_OPENMAP_CACHE_DIR", cacheDir.path().toUtf8());
+        qputenv("LAZYCODER_OPENMAP_TILE_URL", "http://127.0.0.1:1/{z}/{x}/{y}.png");
+        qputenv("LAZYCODER_OPENMAP_SEARCH_URL", "http://127.0.0.1:1/search");
+        qputenv("LAZYCODER_OPENMAP_REVERSE_URL", "http://127.0.0.1:1/reverse");
+        const auto restoreEnv = QScopeGuard([&] {
+            if (previousCache.isEmpty()) qunsetenv("LAZYCODER_OPENMAP_CACHE_DIR"); else qputenv("LAZYCODER_OPENMAP_CACHE_DIR", previousCache);
+            if (previousTile.isEmpty()) qunsetenv("LAZYCODER_OPENMAP_TILE_URL"); else qputenv("LAZYCODER_OPENMAP_TILE_URL", previousTile);
+            if (previousSearch.isEmpty()) qunsetenv("LAZYCODER_OPENMAP_SEARCH_URL"); else qputenv("LAZYCODER_OPENMAP_SEARCH_URL", previousSearch);
+            if (previousReverse.isEmpty()) qunsetenv("LAZYCODER_OPENMAP_REVERSE_URL"); else qputenv("LAZYCODER_OPENMAP_REVERSE_URL", previousReverse);
+        });
+
+        const double lat = 18.9219661;
+        const double lon = 72.8345657;
+        QVERIFY(std::abs(OpenMapClient::worldXToLon(OpenMapClient::lonToWorldX(lon, 19), 19) - lon) < 1e-6);
+        QVERIFY(std::abs(OpenMapClient::worldYToLat(OpenMapClient::latToWorldY(lat, 19), 19) - lat) < 1e-6);
+        QVERIFY(OpenMapClient::metersPerPixel(lat, 19) > 0.0);
+        QVERIFY(OpenMapClient::formatCoordinates(lat, lon).contains(QStringLiteral("N")));
+
+        const QByteArray searchJson = R"JSON([
+            {"name":"Gateway of India","display_name":"Gateway of India, Colaba, Mumbai, Maharashtra, India","lat":"18.9219661","lon":"72.8345657","category":"tourism","type":"attraction"},
+            {"name":"Taj Mahal Palace","display_name":"Taj Mahal Palace, Colaba, Mumbai, India","lat":"18.9217","lon":"72.8332","category":"tourism","type":"hotel"}
+        ])JSON";
+        const QVector<OpenMapPlace> parsed = OpenMapClient::parseSearchResults(searchJson);
+        QCOMPARE(parsed.size(), 2);
+        QCOMPARE(parsed.first().name, QStringLiteral("Gateway of India"));
+        QVERIFY(std::abs(parsed.first().latitude - lat) < 1e-6);
+        const OpenMapPlace reversed = OpenMapClient::parseReverseResult(
+            R"JSON({"name":"Gateway of India","display_name":"Gateway of India, Mumbai","lat":"18.9219661","lon":"72.8345657","category":"tourism"})JSON");
+        QVERIFY(reversed.isValid());
+        QCOMPARE(reversed.name, QStringLiteral("Gateway of India"));
+
+        for (int z : {17, 19}) {
+            const int tx = int(OpenMapClient::lonToWorldX(lon, z) / 256.0);
+            const int ty = int(OpenMapClient::latToWorldY(lat, z) / 256.0);
+            const int radius = z == 17 ? 2 : 6;
+            for (int dx = -radius; dx <= radius; ++dx)
+                for (int dy = -radius; dy <= radius; ++dy)
+                    writeFakeMapTile(cacheDir.path(), z, tx + dx, ty + dy);
+        }
+        OpenMapClient probeClient;
+        probeClient.setCacheDirectory(cacheDir.path());
+        QVERIFY(probeClient.hasCachedTile(19, int(OpenMapClient::lonToWorldX(lon, 19) / 256.0), int(OpenMapClient::latToWorldY(lat, 19) / 256.0)));
+        QVERIFY(!probeClient.cachedTile(19, int(OpenMapClient::lonToWorldX(lon, 19) / 256.0), int(OpenMapClient::latToWorldY(lat, 19) / 256.0)).isNull());
+
+        PascalDocument doc;
+        generatePlan(&doc, QStringLiteral("Design a modern 3-bedroom family house with a garden, patio and pool"));
+        PascalGeoLocation location;
+        location.valid = true;
+        location.name = QStringLiteral("Gateway of India");
+        location.displayName = QStringLiteral("Gateway of India, Colaba, Mumbai, India");
+        location.provider = QStringLiteral("OpenStreetMap");
+        location.latitude = lat;
+        location.longitude = lon;
+        location.zoom = 17;
+        doc.setLocation(location, true);
+        QVERIFY(doc.toJson().value(QStringLiteral("location")).toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Gateway of India"));
+        QVERIFY(doc.summaryText().contains(QStringLiteral("Location: Gateway of India")));
+        PascalDocument loadedDoc;
+        QVERIFY(loadedDoc.fromJson(doc.toJson()));
+        QVERIFY(loadedDoc.location().valid);
+        QVERIFY(std::abs(loadedDoc.location().latitude - lat) < 1e-6);
+        QVERIFY(doc.undo());
+        QVERIFY(!doc.location().valid);
+        QVERIFY(doc.redo());
+        QVERIFY(doc.location().valid);
+
+        PascalPage page;
+        page.resize(1440, 900);
+        page.show();
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        page.openFromPrompt(QStringLiteral("Design a modern 3-bedroom family house with a garden, patio and pool"));
+        QCoreApplication::processEvents();
+        QTest::qWait(80);
+
+        auto* tabs = page.findChild<QTabWidget*>(QStringLiteral("pascalRightTabs"));
+        auto* mapTab = page.findChild<QWidget*>(QStringLiteral("pascalMapTab"));
+        auto* mapWidget = page.findChild<PascalMapWidget*>(QStringLiteral("pascalMapWidget"));
+        auto* searchEdit = page.findChild<QLineEdit*>(QStringLiteral("pascalMapSearch"));
+        auto* coords = page.findChild<QLabel*>(QStringLiteral("pascalMapCoords"));
+        auto* applyButton = page.findChild<QPushButton*>(QStringLiteral("pascalMapApplyButton"));
+        auto* clearButton = page.findChild<QPushButton*>(QStringLiteral("pascalMapClearButton"));
+        auto* showContext = page.findChild<QCheckBox*>(QStringLiteral("pascalMapShowContext"));
+        QVERIFY(tabs && mapTab && mapWidget && searchEdit && coords && applyButton && clearButton && showContext);
+        mapWidget->setCenter(lat, lon, 17);
+        tabs->setCurrentWidget(mapTab);
+        QCoreApplication::processEvents();
+        QTest::qWait(80);
+        const QPointF centerScreen = mapWidget->screenFor(lat, lon);
+        QVERIFY((centerScreen - QPointF(mapWidget->rect().center())).manhattanLength() < 3.0);
+        const QPointF centerGeo = mapWidget->latLonForScreen(mapWidget->rect().center());
+        QVERIFY(std::abs(centerGeo.x() - lat) < 1e-4);
+        QVERIFY(std::abs(centerGeo.y() - lon) < 1e-4);
+        saveShot(&page, QStringLiteral("pascal-studio-map-tab.png"));
+
+        QTest::mouseClick(mapWidget, Qt::LeftButton, Qt::NoModifier, mapWidget->rect().center());
+        QCoreApplication::processEvents();
+        QTest::qWait(60);
+        QVERIFY(applyButton->isEnabled());
+        QVERIFY(coords->text().contains(QStringLiteral("Selected:")));
+        QTest::mouseClick(applyButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QTest::qWait(120);
+        PascalDocument* pageDoc = page.document();
+        QVERIFY(pageDoc->location().valid);
+        QVERIFY(std::abs(pageDoc->location().latitude - lat) < 0.002);
+        QVERIFY(std::abs(pageDoc->location().longitude - lon) < 0.002);
+        QVERIFY(!pageDoc->location().name.isEmpty());
+        QVERIFY(page.viewport()->mapContextActive());
+        QVERIFY(showContext->isChecked());
+
+        page.setViewMode(QStringLiteral("3d"));
+        page.fitView();
+        QCoreApplication::processEvents();
+        QTest::qWait(120);
+        saveShot(&page, QStringLiteral("pascal-studio-map-3d.png"));
+        page.setViewMode(QStringLiteral("2d"));
+        page.fitView();
+        QCoreApplication::processEvents();
+        QTest::qWait(120);
+        saveShot(&page, QStringLiteral("pascal-studio-map-2d.png"));
+
+        showContext->setChecked(false);
+        QCoreApplication::processEvents();
+        QVERIFY(!page.viewport()->mapContextActive());
+        QVERIFY(!pageDoc->environment().showMapContext);
+        showContext->setChecked(true);
+        QCoreApplication::processEvents();
+        QVERIFY(page.viewport()->mapContextActive());
+
+        QTemporaryDir outDir;
+        const QString scenePath = outDir.filePath(QStringLiteral("located-scene.json"));
+        QVERIFY(page.saveSceneTo(scenePath));
+        PascalPage loadedPage;
+        QVERIFY(loadedPage.loadSceneFrom(scenePath));
+        QVERIFY(loadedPage.document()->location().valid);
+        QCOMPARE(loadedPage.document()->location().name, pageDoc->location().name);
+
+        page.setViewMode(QStringLiteral("3d"));
+        tabs->setCurrentWidget(mapTab);
+        QCoreApplication::processEvents();
+        QTest::mouseClick(clearButton, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QTest::qWait(80);
+        QVERIFY(!pageDoc->location().valid);
+        QVERIFY(!page.viewport()->mapContextActive());
+        QVERIFY(!clearButton->isEnabled());
     }
 
     void responsiveLayoutAndLightTheme()

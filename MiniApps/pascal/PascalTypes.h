@@ -159,6 +159,16 @@ struct PascalLevel {
     bool locked = false;
 };
 
+struct PascalGeoLocation {
+    bool valid = false;
+    QString name;
+    QString displayName;
+    QString provider = QStringLiteral("OpenStreetMap");
+    double latitude = 0.0;
+    double longitude = 0.0;
+    int zoom = 17;
+};
+
 struct PascalEnvironment {
     double sunTime = 14.0;      // 6..20 hours
     double sunAzimuth = 135.0;  // degrees
@@ -179,6 +189,7 @@ struct PascalEnvironment {
     bool showRoomLabels = true;
     bool showFurniture = true;
     bool showRoof = true;
+    bool showMapContext = true;
 };
 
 struct PascalSceneData {
@@ -189,6 +200,7 @@ struct PascalSceneData {
     int activeLevel = 0;
     QVector<PascalLevel> levels;
     QVector<PascalNode> nodes;
+    PascalGeoLocation location;
     PascalEnvironment environment;
     QJsonObject metadata;
 };

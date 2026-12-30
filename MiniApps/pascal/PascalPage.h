@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PascalDocument.h"
+#include "PascalOpenMap.h"
 
 #include <QIcon>
 #include <QString>
@@ -27,6 +28,7 @@ class QVBoxLayout;
 
 namespace lazycoder::pascal {
 
+class PascalMapWidget;
 class PascalViewport;
 
 class PascalPage : public QWidget {
@@ -84,6 +86,7 @@ private:
     QWidget* buildInspectorTab();
     QWidget* buildSceneTab();
     QWidget* buildEnvironmentTab();
+    QWidget* buildMapTab();
     QWidget* buildPlanTab();
 
     void connectDocument();
@@ -101,6 +104,12 @@ private:
     void onItemSelectionChanged();
     void onInspectorEdited();
     void onEnvironmentEdited();
+    void onMapSearch();
+    void onMapResultSelected();
+    void onMapClicked(double latitude, double longitude);
+    void onMapApplyLocation();
+    void onMapClearLocation();
+    void onMapContextToggled(bool enabled);
     void onLevelSelected(int row);
     void onSceneTreeClicked();
     void onPanelButton(const QString& panel);
@@ -130,6 +139,7 @@ private:
     void updateLevelCombo();
     void updateInspector();
     void updateEnvironmentControls();
+    void updateMapPanel();
     void updateToolButtons();
     void updateViewModeButtons();
     void updateUndoRedo();
@@ -263,6 +273,22 @@ private:
     QPlainTextEdit* planSummary_ = nullptr;
     QLineEdit* planEdit_ = nullptr;
     QPushButton* planApplyButton_ = nullptr;
+
+    // map / location tab
+    OpenMapClient* openMap_ = nullptr;
+    PascalMapWidget* mapWidget_ = nullptr;
+    QLineEdit* mapSearchEdit_ = nullptr;
+    QPushButton* mapSearchButton_ = nullptr;
+    QListWidget* mapResultsList_ = nullptr;
+    QLabel* mapCoordsLabel_ = nullptr;
+    QLabel* mapStatusLabel_ = nullptr;
+    QPushButton* mapApplyButton_ = nullptr;
+    QPushButton* mapClearButton_ = nullptr;
+    QCheckBox* mapShowContextCheck_ = nullptr;
+    QVector<OpenMapPlace> mapSearchResults_;
+    PascalGeoLocation pendingLocation_;
+    bool hasPendingLocation_ = false;
+    QString syncedLocationKey_;
 
     bool updatingUi_ = false;
     bool updatingInspector_ = false;

@@ -35,6 +35,7 @@ public:
     const QVector<PascalNode>& nodes() const { return scene_.nodes; }
     const QVector<PascalLevel>& levels() const { return scene_.levels; }
     const PascalEnvironment& environment() const { return scene_.environment; }
+    const PascalGeoLocation& location() const { return scene_.location; }
     const PascalLevel& activeLevel() const;
     QString activeLevelId() const;
     int activeLevelIndex() const { return scene_.activeLevel; }
@@ -58,6 +59,7 @@ public:
     void setLevelVisible(int index, bool visible);
     void setLevelName(int index, const QString& name);
     void setEnvironment(const PascalEnvironment& env, bool recordUndo = true);
+    void setLocation(const PascalGeoLocation& location, bool recordUndo = true);
 
     bool undo();
     bool redo();
