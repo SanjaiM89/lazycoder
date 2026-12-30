@@ -171,6 +171,9 @@ void ExtensionSuggestionToast::showSuggestion(const ExtensionCatalogEntry &entry
     raise();
     adjustSize();
     reposition();
+    QTimer::singleShot(0, this, [this] {
+        if (!isHidden()) reposition();
+    });
     if (m_autoDismissMs > 0) m_autoDismiss->start(m_autoDismissMs);
 }
 
@@ -253,7 +256,7 @@ void ExtensionSuggestionToast::dismissAuto()
 void ExtensionSuggestionToast::reposition()
 {
     QWidget *p = parentWidget();
-    if (!p) return;
+    if (!p || p->width() <= 0 || p->height() <= 0) return;
     adjustSize();
     const int x = qMax(12, p->width() - width() - 20);
     const int y = qMax(12, p->height() - height() - 20);
@@ -261,9 +264,26 @@ void ExtensionSuggestionToast::reposition()
     raise();
 }
 
+void ExtensionSuggestionToast::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    reposition();
+    QTimer::singleShot(0, this, [this] {
+        if (!isHidden()) reposition();
+    });
+}
+
 bool ExtensionSuggestionToast::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == parentWidget() && event->type() == QEvent::Resize && isVisible())
-        reposition();
+    if (watched == parentWidget() && !isHidden()) {
+        if (event->type() == QEvent::Show) {
+            reposition();
+            QTimer::singleShot(0, this, [this] {
+                if (!isHidden()) reposition();
+            });
+        } else if (event->type() == QEvent::Resize) {
+            reposition();
+        }
+    }
     return QWidget::eventFilter(watched, event);
 }

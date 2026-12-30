@@ -9034,16 +9034,7 @@ void MainWindow::applyPanelWidths()
 // it, so the input, goal bar, usage bar and queue line up with the messages.
 void MainWindow::applyConversationWidths()
 {
-  if (!thread_) return;
-  const int column = thread_->contentWidth() > 0
-      ? thread_->contentWidth()
-      : metrics::chatContentWidth(thread_->width(), settings_.conversationWidth);
-  const int card = column + metrics::chatContentExtra;
-  if (taskComposer_) taskComposer_->setMaximumWidth(card);
-  if (goalBar_) goalBar_->setMaximumWidth(card);
-  if (usageBar_) usageBar_->setMaximumWidth(card);
-  if (queuedPanel_) queuedPanel_->setMaximumWidth(card);
-  if (backgroundBar_) backgroundBar_->setMaximumWidth(card);
+  if (ChatView *view = activeChatView()) view->applyConversationWidths();
 }
 
 void MainWindow::toggleTerminal()

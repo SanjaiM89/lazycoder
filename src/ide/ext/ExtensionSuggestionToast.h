@@ -6,6 +6,7 @@ class ExtensionCatalogEntry;
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QShowEvent;
 class QTimer;
 class QToolButton;
 
@@ -36,6 +37,7 @@ signals:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     void dismissAuto();

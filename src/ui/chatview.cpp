@@ -674,9 +674,10 @@ void ChatView::connectThread(ThreadView *view, bool side)
   connect(view, &ThreadView::contentWidthChanged, this, [this](int width) {
     mw_->settings_.conversationWidth = width;
     mw_->saveSettings();
+    applyConversationWidths();
     mw_->applyConversationWidths();
   });
-  connect(view, &ThreadView::columnWidthChanged, this, [this](int) { mw_->applyConversationWidths(); });
+  connect(view, &ThreadView::columnWidthChanged, this, [this](int) { applyConversationWidths(); });
   connect(view, &ThreadView::openChangeRequested, this, [this](const QString &path) {
     activate();
     if (embedded_) mw_->openIdeChatPath(sessionId_, path);
@@ -839,24 +840,28 @@ void ChatView::setComposerMode(const QString &mode)
 
 void ChatView::applyConversationWidths()
 {
-  const int column = thread_ && thread_->contentWidth() > 0
+  if (!thread_ || !mw_) return;
+  const int viewport = thread_->width() > 0 ? thread_->width() : width();
+  const int column = thread_->contentWidth() > 0
       ? thread_->contentWidth()
-      : metrics::chatContentWidth(width(), mw_->settings_.conversationWidth);
-  if (taskComposer_) taskComposer_->setMaximumWidth(column);
-  if (goalBar_) goalBar_->setMaximumWidth(column);
-  if (usageBar_) usageBar_->setMaximumWidth(column);
-  if (queuedPanel_) queuedPanel_->setMaximumWidth(column);
-  if (backgroundBar_) backgroundBar_->setMaximumWidth(column);
+      : metrics::chatContentWidth(viewport, mw_->settings_.conversationWidth);
+  const int card = column + metrics::chatContentExtra;
+  if (taskComposer_) taskComposer_->setMaximumWidth(card);
+  if (goalBar_) goalBar_->setMaximumWidth(card);
+  if (usageBar_) usageBar_->setMaximumWidth(card);
+  if (queuedPanel_) queuedPanel_->setMaximumWidth(card);
+  if (backgroundBar_) backgroundBar_->setMaximumWidth(card);
 }
 
 void ChatView::showEvent(QShowEvent *event)
 {
   QWidget::showEvent(event);
-  if (loaded_ && !dirty_) return;
+  applyConversationWidths();
   // Defer until the widget has real geometry/screen association; restoring
   // a restored tab/pane builds its transcript once here, not on every token.
   QTimer::singleShot(0, this, [this] {
     if (!isVisible()) return;
+    applyConversationWidths();
     if (!loaded_ || dirty_) refreshFromStore();
   });
 }
