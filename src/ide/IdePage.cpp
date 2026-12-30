@@ -8,6 +8,7 @@
 #include "ide/debug/DapClient.h"
 #include "ide/ext/ZedExtensionHost.h"
 #include "ide/ext/ZedExtensionsPanel.h"
+#include "ide/ext/ExtensionSuggestionToast.h"
 #include "ide/languages/FormatterManager.h"
 #include "ide/languages/LanguageRegistry.h"
 #include "ide/lsp/ServerManager.h"
@@ -156,6 +157,14 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
         openFolderPath(m_projectRoot);
     else
         m_sideWrap->hide();
+
+    m_extToast = new ExtensionSuggestionToast(this);
+    connect(m_extToast, &ExtensionSuggestionToast::installRequested, this, [this](const QString &id) {
+        if (m_extHost && !m_extHost->isInstalled(id)) m_extHost->installFromCatalog(id);
+    });
+    connect(m_extToast, &ExtensionSuggestionToast::dismissed, this, [this](const QString &id) {
+        if (!id.isEmpty()) m_promptedExtensions.insert(id);
+    });
 
     restoreWorkbenchState();
     showWelcomeIfEmpty();
@@ -417,11 +426,10 @@ void IdePage::buildActivityBar()
     m_aiChatActivity->setProperty("ideAiChatActivity", true);
     m_aiChatActivity->setIcon(iconFor(QStringLiteral("sparkles")));
     m_aiChatActivity->setIconSize(QSize(20, 20));
-    m_aiChatActivity->setToolTip(QStringLiteral("AI Chat (LazyCoder AI Chat extension)"));
+    m_aiChatActivity->setToolTip(QStringLiteral("AI Chat (built in)"));
     m_aiChatActivity->setCheckable(true);
     m_aiChatActivity->setAutoRaise(true);
     m_aiChatActivity->setFixedSize(46, 42);
-    m_aiChatActivity->hide();
     layout->addWidget(m_aiChatActivity);
     connect(m_aiChatActivity, &QToolButton::clicked, this, [this] {
         setAiChatPanelVisible(m_aiChatActivity && m_aiChatActivity->isChecked());
@@ -789,6 +797,7 @@ void IdePage::setupConnections()
     connect(m_extHost, &ZedExtensionHost::installed, this, [this](const QString &id) {
         if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("installed ") + id);
         reloadExtensionContributions();
+        if (m_extToast && m_extToast->currentId() == id) m_extToast->showSuccess(id);
     });
     connect(m_extHost, &ZedExtensionHost::uninstalled, this, [this](const QString &id) {
         if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("uninstalled ") + id);
@@ -796,7 +805,17 @@ void IdePage::setupConnections()
     });
     connect(m_extHost, &ZedExtensionHost::installError, this, [this](const QString &id, const QString &error) {
         if (m_output) m_output->append(QStringLiteral("extensions"), id + QStringLiteral(": ") + error);
+        if (m_extToast && m_extToast->isInstalling() && id == m_extToast->currentId())
+            m_extToast->showError(id, error);
     });
+    connect(m_extHost, &ZedExtensionHost::installStarted, this, [this](const QString &id) {
+        if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("installing ") + id);
+    });
+    connect(m_extHost, &ZedExtensionHost::installProgress, this,
+            [this](const QString &id, int percent, const QString &stage) {
+                if (m_extToast && m_extToast->isInstalling() && id == m_extToast->currentId())
+                    m_extToast->showProgress(id, percent, stage);
+            });
     connect(m_extHost, &ZedExtensionHost::contributionsChanged, this,
             [this] { updateAiChatAvailability(); });
     connect(m_tasks, &TaskRunner::output, this, [this](const QString &text) {
@@ -1006,6 +1025,7 @@ void IdePage::openFilePath(const QString &path)
         if (lspTrackable && !ed->filePath().isEmpty() && m_servers)
             m_servers->changeDocument(ed->filePath(), ed->toPlainText());
         if (m_settings->filesAutoSave() == QStringLiteral("afterDelay")) m_autoSaveTimer->start();
+        maybeSuggestExtension(ed->filePath(), ed);
     });
     connect(ed, &CodeEditor::dirtyChanged, this, [this, ed](bool dirty) {
         QTabWidget *owner = paneForWidget(ed);
@@ -1023,6 +1043,7 @@ void IdePage::openFilePath(const QString &path)
     });
     updateBreadcrumb();
     updateStatusBar();
+    maybeSuggestExtension(path, ed);
 }
 
 void IdePage::openPathAt(const QString &file, int line, int column)
@@ -1911,8 +1932,32 @@ void IdePage::reloadExtensionContributions()
     if (m_snippets) m_snippets->scan();
     m_extHost->applyContributions();
     if (m_servers) m_servers->reloadFromRegistry();
-    for (CodeEditor *ed : openEditors()) ed->refreshHighlighting();
+    for (CodeEditor *ed : openEditors()) {
+        ed->reloadLanguageFromRegistry();
+        ed->refreshHighlighting();
+    }
     updateAiChatAvailability();
+}
+
+void IdePage::maybeSuggestExtension(const QString &path, CodeEditor *editor)
+{
+    if (!m_extHost || !m_extToast || path.isEmpty() || !editor) return;
+    if (m_extToast->isInstalling()) return;
+    if (!editor->languageId().isEmpty()) return;
+    const QString content = editor->toPlainText().left(8192);
+    const ExtensionCatalogEntry *entry = m_extHost->suggestionForFile(path, content);
+    if (!entry) return;
+    if (m_promptedExtensions.contains(entry->id)) return;
+    if (m_extHost->isInstalled(entry->id)) return;
+    if (m_extToast->isVisible() && m_extToast->currentId() == entry->id) return;
+    showExtensionSuggestion(*entry);
+}
+
+void IdePage::showExtensionSuggestion(const ExtensionCatalogEntry &entry)
+{
+    if (!m_extToast) return;
+    m_promptedExtensions.insert(entry.id);
+    m_extToast->showSuggestion(entry);
 }
 
 void IdePage::buildAiChatDock()
@@ -1974,19 +2019,19 @@ void IdePage::buildAiChatDock()
     emptyIcon->setPixmap(iconFor(QStringLiteral("sparkles")).pixmap(34, 34));
     emptyIcon->setAlignment(Qt::AlignCenter);
     emptyLayout->addWidget(emptyIcon);
-    auto *emptyTitle = new QLabel(QStringLiteral("Chat with LazyCoder AI"), m_aiChatEmpty);
-    emptyTitle->setObjectName(QStringLiteral("ideAiChatEmptyTitle"));
-    emptyTitle->setAlignment(Qt::AlignCenter);
-    emptyTitle->setWordWrap(true);
-    emptyLayout->addWidget(emptyTitle);
-    auto *emptySub = new QLabel(
+    m_aiChatEmptyTitle = new QLabel(QStringLiteral("Chat with LazyCoder AI"), m_aiChatEmpty);
+    m_aiChatEmptyTitle->setObjectName(QStringLiteral("ideAiChatEmptyTitle"));
+    m_aiChatEmptyTitle->setAlignment(Qt::AlignCenter);
+    m_aiChatEmptyTitle->setWordWrap(true);
+    emptyLayout->addWidget(m_aiChatEmptyTitle);
+    m_aiChatEmptySub = new QLabel(
         QStringLiteral("Open a project folder in the IDE to chat about its code with the same agent, "
                        "models, tools, and theme as the LazyCoder desktop app."),
         m_aiChatEmpty);
-    emptySub->setObjectName(QStringLiteral("ideAiChatEmptySub"));
-    emptySub->setAlignment(Qt::AlignCenter);
-    emptySub->setWordWrap(true);
-    emptyLayout->addWidget(emptySub);
+    m_aiChatEmptySub->setObjectName(QStringLiteral("ideAiChatEmptySub"));
+    m_aiChatEmptySub->setAlignment(Qt::AlignCenter);
+    m_aiChatEmptySub->setWordWrap(true);
+    emptyLayout->addWidget(m_aiChatEmptySub);
     emptyLayout->addStretch(1);
 
     m_aiChatHost = new QWidget(m_aiChatStack);
@@ -2011,7 +2056,7 @@ void IdePage::setAiChatFactory(AiChatFactory factory)
 
 bool IdePage::aiChatAvailable() const
 {
-    return m_extHost && m_extHost->hasEnabledAiChat();
+    return true;
 }
 
 bool IdePage::aiChatPanelVisible() const
@@ -2041,33 +2086,27 @@ void IdePage::refreshAiChatPanel()
 void IdePage::updateAiChatAvailability()
 {
     if (!m_aiChatDock) return;
-    const bool available = aiChatAvailable();
-    if (m_aiChatActivity) m_aiChatActivity->setVisible(available);
-    if (m_aiChatViewAction) m_aiChatViewAction->setVisible(available);
-    if (!available) {
-        destroyAiChatWidget();
-        m_aiChatDock->hide();
-        if (m_aiChatActivity) {
-            QSignalBlocker blocker(m_aiChatActivity);
-            m_aiChatActivity->setChecked(false);
-        }
-        m_aiChatRootBuilt.clear();
-        m_aiChatWasEnabled = false;
-        return;
-    }
-    const bool newlyEnabled = !m_aiChatWasEnabled;
-    m_aiChatWasEnabled = true;
+    if (m_aiChatActivity) m_aiChatActivity->setVisible(true);
+    if (m_aiChatViewAction) m_aiChatViewAction->setVisible(true);
     const bool hasProject = !m_projectRoot.isEmpty() && QDir(m_projectRoot).exists();
     if (m_aiChatSubtitle) {
         m_aiChatSubtitle->setText(hasProject ? QFileInfo(m_projectRoot).fileName()
                                              : QStringLiteral("No project open"));
+    }
+    if (m_aiChatEmptyTitle && m_aiChatEmptySub) {
+        if (hasProject) {
+            m_aiChatEmptyTitle->setText(QStringLiteral("AI Chat is ready"));
+            m_aiChatEmptySub->setText(QStringLiteral("The built-in project-scoped chat view is supplied by the LazyCoder desktop shell."));
+        } else {
+            m_aiChatEmptyTitle->setText(QStringLiteral("Chat with LazyCoder AI"));
+            m_aiChatEmptySub->setText(QStringLiteral("Open a project folder in the IDE to chat about its code with the same agent, models, tools, and theme as the LazyCoder desktop app."));
+        }
     }
     if (!hasProject) {
         if (m_aiChatRootBuilt != QStringLiteral("<no-project>") || m_aiChatWidget) {
             destroyAiChatWidget();
             m_aiChatRootBuilt = QStringLiteral("<no-project>");
         }
-        if (newlyEnabled) setAiChatPanelVisible(false);
         return;
     }
     const bool rootChanged = m_aiChatRootBuilt != m_projectRoot;
@@ -2084,13 +2123,12 @@ void IdePage::updateAiChatAvailability()
             m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
         }
     }
-    if (newlyEnabled || rootChanged) setAiChatPanelVisible(true);
+    if (rootChanged) setAiChatPanelVisible(true);
 }
 
 void IdePage::setAiChatPanelVisible(bool visible)
 {
     if (!m_aiChatDock) return;
-    if (visible && !aiChatAvailable()) visible = false;
     m_aiChatDock->setVisible(visible);
     if (m_aiChatActivity) {
         QSignalBlocker blocker(m_aiChatActivity);

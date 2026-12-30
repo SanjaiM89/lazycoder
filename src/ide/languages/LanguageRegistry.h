@@ -42,6 +42,7 @@ public:
     static LanguageRegistry &instance();
 
     void registerLanguage(LanguageDefinition definition);
+    void clear();
     bool loadManifest(const QString &filePath, QString *error = nullptr);
     int loadDirectory(const QString &directory, QStringList *errors = nullptr);
     const LanguageDefinition *language(const QString &id) const;

@@ -22,6 +22,7 @@
 #include <QFileInfo>
 #include <QKeySequence>
 #include <QPainter>
+#include <QProcess>
 #include <QPaintEvent>
 #include <QSet>
 #include <QShortcut>
@@ -643,16 +644,31 @@ void CodeEditor::setLanguageId(const QString &id, bool persistForFile) {
 void CodeEditor::refreshHighlighting() {
     if (m_highlighter) m_highlighter->deleteLater();
     LanguageDefinition definition;
-    if (const auto *registered = LanguageRegistry::instance().language(m_languageId))
-        definition = *registered;
-    else
-        definition.keywords = {QStringLiteral("return"), QStringLiteral("if"), QStringLiteral("else"),
-                               QStringLiteral("for"), QStringLiteral("while"), QStringLiteral("true"),
-                               QStringLiteral("false"), QStringLiteral("null")};
+    if (!m_languageId.isEmpty()) {
+        if (const auto *registered = LanguageRegistry::instance().language(m_languageId))
+            definition = *registered;
+    }
     m_highlighter = new SyntaxHighlighter(document(), std::move(definition));
     styleCompletionPopup();
     viewport()->update();
     static_cast<QWidget *>(m_gutter)->update();
+}
+
+void CodeEditor::reloadLanguageFromRegistry() {
+    if (m_filePath.isEmpty()) return;
+    if (!m_languageId.isEmpty() && LanguageRegistry::instance().language(m_languageId)) return;
+    QFile f(m_filePath);
+    QByteArray head;
+    if (f.open(QIODevice::ReadOnly)) head = f.read(512);
+    const LanguageDefinition *detected = LanguageRegistry::instance().detect(m_filePath, head);
+    setLanguageId(detected ? detected->id : QString());
+}
+
+void CodeEditor::runLanguageTool(const LanguageDefinition::ExternalTool &tool) {
+    if (tool.program.isEmpty() || m_filePath.isEmpty()) return;
+    QStringList args = tool.arguments;
+    for (QString &arg : args) arg.replace(QStringLiteral("{file}"), m_filePath);
+    QProcess::startDetached(tool.program, args, QFileInfo(m_filePath).absolutePath());
 }
 
 void CodeEditor::styleCompletionPopup() {
@@ -879,6 +895,15 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
                 m_formatRevision = document()->revision();
                 m_formatter->formatText(m_filePath, m_languageId, toPlainText());
             });
+        }
+        if (!definition->run.program.isEmpty()) {
+            menu->addSeparator();
+            QAction *run = menu->addAction(QStringLiteral("Run File"));
+            connect(run, &QAction::triggered, menu, [this, tool = definition->run] { runLanguageTool(tool); });
+        }
+        if (!definition->build.program.isEmpty()) {
+            QAction *build = menu->addAction(QStringLiteral("Build Project"));
+            connect(build, &QAction::triggered, menu, [this, tool = definition->build] { runLanguageTool(tool); });
         }
     }
     menu->exec(event->globalPos());

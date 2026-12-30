@@ -1,0 +1,74 @@
+{
+  "main": {
+    "prefix": "main",
+    "body": [
+      "fn main() {",
+      "    ${1:println!(\"Hello, world!\");}",
+      "}"
+    ]
+  },
+  "fn": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:args}) -> ${3:()} {",
+      "    ${4:todo!()}",
+      "}"
+    ]
+  },
+  "struct": {
+    "prefix": "struct",
+    "body": [
+      "#[derive(Debug, Clone)]",
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:String},",
+      "}"
+    ]
+  },
+  "enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:Variant},",
+      "}"
+    ]
+  },
+  "impl": {
+    "prefix": "impl",
+    "body": [
+      "impl ${1:Type} {",
+      "    ${2:fn new() -> Self { todo!() }}",
+      "}"
+    ]
+  },
+  "trait": {
+    "prefix": "trait",
+    "body": [
+      "trait ${1:Name} {",
+      "    fn ${2:method}(&self);",
+      "}"
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "#[test]",
+      "fn ${1:name}() {",
+      "    assert_eq!(${2:left}, ${3:right});",
+      "}"
+    ]
+  },
+  "match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "    ${2:pattern} => ${3:todo!()},",
+      "}"
+    ]
+  },
+  "use": {
+    "prefix": "use",
+    "body": [
+      "use ${1:std::collections::HashMap};"
+    ]
+  }
+}

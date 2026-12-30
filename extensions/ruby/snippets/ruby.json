@@ -1,0 +1,52 @@
+{
+  "class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name}",
+      "  def initialize(${2:args})",
+      "    ${3:}",
+      "  end",
+      "end"
+    ]
+  },
+  "def": {
+    "prefix": "def",
+    "body": [
+      "def ${1:name}(${2:args})",
+      "  ${3:}",
+      "end"
+    ]
+  },
+  "module": {
+    "prefix": "module",
+    "body": [
+      "module ${1:Name}",
+      "  ${2:}",
+      "end"
+    ]
+  },
+  "each": {
+    "prefix": "each",
+    "body": [
+      "${1:items}.each do |${2:item}|",
+      "  ${3:}",
+      "end"
+    ]
+  },
+  "require": {
+    "prefix": "require",
+    "body": [
+      "require \"${1:library}\""
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "RSpec.describe ${1:ClassName} do",
+      "  it \"${2:does something}\" do",
+      "    expect(${3:value}).to eq(${4:expected})",
+      "  end",
+      "end"
+    ]
+  }
+}

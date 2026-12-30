@@ -1,0 +1,18 @@
+name = "Python (Django)"
+grammar = "python"
+path_suffixes = ["py", "pyw", "pyi"]
+shebang_patterns = ["python", "pypy"]
+line_comments = ["#"]
+tab_size = 4
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+indent_after = [":"]
+keywords = ["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "False", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return", "True", "try", "while", "with", "yield", "match", "case"]
+
+[formatter]
+program = "ruff"
+args = ["format", "--stdin-filename", "{file}", "-"]
+
+[run]
+program = "python"
+args = ["{file}"]

@@ -54,11 +54,14 @@ class TimelinePanel;
 class WelcomePage;
 class ZedExtensionHost;
 class ZedExtensionsPanel;
+class ExtensionSuggestionToast;
+struct ExtensionCatalogEntry;
 
 // Full editor workbench embedded in the LazyCoder shell. The workbench is a
-// LazyCoder IDE workbench with all AI/agent surfaces removed; themes,
+// LazyCoder IDE workbench with built-in project-scoped AI Chat; themes,
 // typography and optional website-token sign-in follow the desktop app, and
-// extensions use the Zed binary format (extension.toml + extension.wasm).
+// language/framework extensions use the Zed binary format
+// (extension.toml + extension.wasm).
 class IdePage : public QWidget {
     Q_OBJECT
 public:
@@ -78,9 +81,9 @@ public:
     void setAccountButtonText(const QString &text, const QString &tooltip);
     void focusWorkbench();
 
-    // AI Chat extension surface: the extension host declares the capability,
-    // while MainWindow supplies the embedded desktop chat view bound to the
-    // folder currently open in the workbench.
+    // Built-in AI Chat surface: MainWindow supplies the embedded desktop chat
+    // view bound to the folder currently open in the workbench. AI Chat is a
+    // native IDE feature and is always available, independent of extensions.
     using AiChatFactory = std::function<QWidget *(const QString &workspaceRoot, QWidget *parent)>;
     void setAiChatFactory(AiChatFactory factory);
     void refreshAiChatPanel();
@@ -89,6 +92,7 @@ public:
     QWidget *aiChatWidget() const { return m_aiChatWidget; }
     void showAiChatPanel();
     void toggleAiChatPanel();
+    ExtensionSuggestionToast *extensionSuggestionToast() const { return m_extToast; }
 
     // Editor panes/tabs.
     QTabWidget *createEditorPane(int insertionIndex = -1);
@@ -193,6 +197,8 @@ private:
     void updateAiChatAvailability();
     void setAiChatPanelVisible(bool visible);
     void destroyAiChatWidget();
+    void maybeSuggestExtension(const QString &path, CodeEditor *editor);
+    void showExtensionSuggestion(const ExtensionCatalogEntry &entry);
     void setupShortcuts();
     void setupConnections();
     void configureEditorPane(QTabWidget *pane, bool primary);
@@ -305,6 +311,8 @@ private:
 
     AiChatFactory m_aiChatFactory;
     QPointer<QWidget> m_aiChatWidget;
+    ExtensionSuggestionToast *m_extToast = nullptr;
+    QSet<QString> m_promptedExtensions;
     QWidget *m_aiChatDock = nullptr;
     QWidget *m_aiChatHeader = nullptr;
     QLabel *m_aiChatSubtitle = nullptr;
@@ -312,9 +320,10 @@ private:
     QWidget *m_aiChatHost = nullptr;
     QVBoxLayout *m_aiChatHostLayout = nullptr;
     QWidget *m_aiChatEmpty = nullptr;
+    QLabel *m_aiChatEmptyTitle = nullptr;
+    QLabel *m_aiChatEmptySub = nullptr;
     QToolButton *m_aiChatActivity = nullptr;
     QAction *m_aiChatViewAction = nullptr;
     QString m_aiChatRootBuilt;
-    bool m_aiChatWasEnabled = false;
     QList<QMetaObject::Connection> m_themeConnections;
 };

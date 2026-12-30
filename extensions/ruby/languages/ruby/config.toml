@@ -1,0 +1,14 @@
+name = "Ruby"
+grammar = "ruby"
+path_suffixes = ["rb", "rake", "gemspec", "ru"]
+file_names = ["Gemfile", "Rakefile", "Guardfile", "Podfile"]
+shebang_patterns = ["ruby"]
+line_comments = ["#"]
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["alias", "and", "begin", "break", "case", "class", "def", "defined", "do", "else", "elsif", "end", "ensure", "false", "for", "if", "in", "module", "next", "nil", "not", "or", "redo", "rescue", "retry", "return", "self", "super", "then", "true", "undef", "unless", "until", "when", "while", "yield"]
+
+[run]
+program = "ruby"
+args = ["{file}"]

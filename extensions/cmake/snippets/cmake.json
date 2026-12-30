@@ -1,0 +1,53 @@
+{
+  "project": {
+    "prefix": "project",
+    "body": [
+      "cmake_minimum_required(VERSION 3.20)",
+      "project(${1:Project} LANGUAGES CXX)",
+      "",
+      "set(CMAKE_CXX_STANDARD 20)",
+      "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
+      ""
+    ]
+  },
+  "exe": {
+    "prefix": "exe",
+    "body": [
+      "add_executable(${1:app}",
+      "    ${2:src/main.cpp}",
+      ")"
+    ]
+  },
+  "lib": {
+    "prefix": "lib",
+    "body": [
+      "add_library(${1:lib} STATIC",
+      "    ${2:src/lib.cpp}",
+      ")"
+    ]
+  },
+  "link": {
+    "prefix": "link",
+    "body": [
+      "target_link_libraries(${1:app} PRIVATE ${2:lib})"
+    ]
+  },
+  "find": {
+    "prefix": "find",
+    "body": [
+      "find_package(${1:Package} REQUIRED)"
+    ]
+  },
+  "option": {
+    "prefix": "option",
+    "body": [
+      "option(${1:OPTION} \"${2:Description}\" ${3:OFF})"
+    ]
+  },
+  "install": {
+    "prefix": "install",
+    "body": [
+      "install(TARGETS ${1:app} RUNTIME DESTINATION bin)"
+    ]
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "rfc": {
+    "prefix": "rfc",
+    "body": [
+      "import React from \"react\";",
+      "",
+      "export default function ${1:Component}() {",
+      "    return (",
+      "        <div>${2:${1:Component}}</div>",
+      "    );",
+      "}"
+    ]
+  },
+  "rafce": {
+    "prefix": "rafce",
+    "body": [
+      "import React from \"react\";",
+      "",
+      "const ${1:Component} = () => {",
+      "    return <div>${2:${1:Component}}</div>;",
+      "};",
+      "",
+      "export default ${1:Component};"
+    ]
+  },
+  "usestate": {
+    "prefix": "usestate",
+    "body": [
+      "const [${1:state}, set${2:State}] = useState(${3:initial});"
+    ]
+  },
+  "useeffect": {
+    "prefix": "useeffect",
+    "body": [
+      "useEffect(() => {",
+      "    ${1:}",
+      "    return () => {",
+      "        ${2:}",
+      "    };",
+      "}, [${3:}]);"
+    ]
+  },
+  "usememo": {
+    "prefix": "usememo",
+    "body": [
+      "const ${1:value} = useMemo(() => ${2:compute()}, [${3:deps}]);"
+    ]
+  },
+  "usecallback": {
+    "prefix": "usecallback",
+    "body": [
+      "const ${1:handler} = useCallback((${2:args}) => {",
+      "    ${3:}",
+      "}, [${4:deps}]);"
+    ]
+  },
+  "usecontext": {
+    "prefix": "usecontext",
+    "body": [
+      "const ${1:value} = useContext(${2:Context});"
+    ]
+  },
+  "memo": {
+    "prefix": "memo",
+    "body": [
+      "export default React.memo(${1:Component});"
+    ]
+  }
+}

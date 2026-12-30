@@ -1,0 +1,21 @@
+name = "Go"
+grammar = "go"
+path_suffixes = ["go"]
+line_comments = ["//"]
+block_comment = { start = "/*", end = "*/" }
+tab_size = 4
+hard_tabs = true
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var"]
+
+[formatter]
+program = "gofmt"
+args = []
+
+[run]
+program = "go"
+args = ["run", "{file}"]
+
+[build]
+program = "go"
+args = ["build", "./..."]

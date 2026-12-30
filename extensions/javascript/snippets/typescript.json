@@ -1,0 +1,40 @@
+{
+  "interface": {
+    "prefix": "interface",
+    "body": [
+      "interface ${1:Name} {",
+      "    ${2:field}: ${3:string};",
+      "}"
+    ]
+  },
+  "type": {
+    "prefix": "type",
+    "body": [
+      "type ${1:Name} = ${2:string};"
+    ]
+  },
+  "enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:Value},",
+      "}"
+    ]
+  },
+  "generic": {
+    "prefix": "generic",
+    "body": [
+      "function ${1:name}<T>(${2:value}: T): T {",
+      "    return ${2:value};",
+      "}"
+    ]
+  },
+  "async": {
+    "prefix": "async",
+    "body": [
+      "async function ${1:name}(${2:args}): Promise<${3:void}> {",
+      "    ${4:}",
+      "}"
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "from": {
+    "prefix": "from",
+    "body": [
+      "FROM ${1:ubuntu:24.04}"
+    ]
+  },
+  "run": {
+    "prefix": "run",
+    "body": [
+      "RUN ${1:apt-get update && apt-get install -y ${2:package}}"
+    ]
+  },
+  "copy": {
+    "prefix": "copy",
+    "body": [
+      "COPY ${1:.} ${2:/app}"
+    ]
+  },
+  "workdir": {
+    "prefix": "workdir",
+    "body": [
+      "WORKDIR ${1:/app}"
+    ]
+  },
+  "expose": {
+    "prefix": "expose",
+    "body": [
+      "EXPOSE ${1:8080}"
+    ]
+  },
+  "cmd": {
+    "prefix": "cmd",
+    "body": [
+      "CMD [\"${1:node}\", \"${2:index.js}\"]"
+    ]
+  },
+  "multistage": {
+    "prefix": "multistage",
+    "body": [
+      "FROM ${1:node:22} AS build",
+      "WORKDIR /app",
+      "COPY . .",
+      "RUN ${2:npm ci && npm run build}",
+      "",
+      "FROM ${3:nginx:alpine}",
+      "COPY --from=build /app/dist /usr/share/nginx/html"
+    ]
+  }
+}

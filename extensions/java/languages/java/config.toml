@@ -1,0 +1,21 @@
+name = "Java"
+grammar = "java"
+path_suffixes = ["java"]
+line_comments = ["//"]
+block_comment = { start = "/*", end = "*/" }
+tab_size = 4
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default", "do", "double", "else", "enum", "extends", "final", "finally", "float", "for", "goto", "if", "implements", "import", "instanceof", "int", "interface", "long", "native", "new", "package", "private", "protected", "public", "return", "short", "static", "strictfp", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "void", "volatile", "while", "record", "sealed", "permits", "var"]
+
+[formatter]
+program = "google-java-format"
+args = ["-"]
+
+[run]
+program = "java"
+args = ["{file}"]
+
+[build]
+program = "javac"
+args = ["{file}"]

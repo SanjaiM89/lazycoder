@@ -1,4 +1,5 @@
 #pragma once
+#include "ide/languages/LanguageRegistry.h"
 #include <QJsonObject>
 #include <QPlainTextEdit>
 #include <QString>
@@ -50,6 +51,8 @@ public:
     bool saveLargeFileStreaming(const QString &path);
     void setLanguage(const QString &ext);
     void setLanguageId(const QString &id, bool persistForFile = false);
+    // Re-detect language after extensions are installed/enabled/removed.
+    void reloadLanguageFromRegistry();
     QString languageId() const { return m_languageId; }
     // Rebuild highlighting + popup style for the active theme (call after
     // applyTheme so open editors follow immediately).
@@ -111,6 +114,7 @@ private:
     void triggerCompletion(bool force);
     void preselectTopHit();
     void acceptCompletion(const QModelIndex &index);
+    void runLanguageTool(const LanguageDefinition::ExternalTool &tool);
 
     QString m_filePath;
     QString m_languageId;

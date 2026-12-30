@@ -95,7 +95,7 @@ public:
   void openUsage() { showUsage(); }
   void openIde();
   bool ideActive() const { return ideActive_; }
-  // Embedded chat view for the IDE's AI Chat extension. The session is
+  // Embedded chat view for the IDE's built-in AI Chat dock. The session is
   // archived (hidden from the desktop task list) and scoped to workspaceRoot.
   ChatView *createIdeChatView(const QString &workspaceRoot, QWidget *parent);
   void openPascal();

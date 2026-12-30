@@ -1,0 +1,30 @@
+{
+  "object": {
+    "prefix": "object",
+    "body": [
+      "{",
+      "    \"${1:key}\": \"${2:value}\"",
+      "}"
+    ]
+  },
+  "array": {
+    "prefix": "array",
+    "body": [
+      "[",
+      "    ${1:}",
+      "]"
+    ]
+  },
+  "package": {
+    "prefix": "package",
+    "body": [
+      "{",
+      "    \"name\": \"${1:package}\",",
+      "    \"version\": \"0.1.0\",",
+      "    \"scripts\": {",
+      "        \"start\": \"${2:node index.js}\"",
+      "    }",
+      "}"
+    ]
+  }
+}

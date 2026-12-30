@@ -1,0 +1,51 @@
+{
+  "model": {
+    "prefix": "model",
+    "body": [
+      "class ${1:Name}(models.Model):",
+      "    ${2:field} = models.CharField(max_length=${3:255})",
+      "",
+      "    def __str__(self) -> str:",
+      "        return self.${2:field}"
+    ]
+  },
+  "view": {
+    "prefix": "view",
+    "body": [
+      "def ${1:view_name}(request):",
+      "    ${2:context = {}}",
+      "    return render(request, \"${3:template.html}\", ${2:context})"
+    ]
+  },
+  "url": {
+    "prefix": "url",
+    "body": [
+      "path(\"${1:route}/\", views.${2:view}, name=\"${3:name}\"),"
+    ]
+  },
+  "form": {
+    "prefix": "form",
+    "body": [
+      "class ${1:Name}Form(forms.ModelForm):",
+      "    class Meta:",
+      "        model = ${2:Model}",
+      "        fields = [\"${3:field}\"]"
+    ]
+  },
+  "admin": {
+    "prefix": "admin",
+    "body": [
+      "@admin.register(${1:Model})",
+      "class ${1:Model}Admin(admin.ModelAdmin):",
+      "    list_display = (\"${2:field}\",)"
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "class ${1:Name}Tests(TestCase):",
+      "    def test_${2:name}(self):",
+      "        self.assertEqual(${3:1}, ${4:1})"
+    ]
+  }
+}

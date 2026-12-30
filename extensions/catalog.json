@@ -1,0 +1,1195 @@
+{
+  "schema_version": 1,
+  "release": "ide-extensions-v1",
+  "extensions": [
+    {
+      "id": "angular",
+      "name": "Angular",
+      "version": "1.0.0",
+      "description": "Angular framework support with TypeScript/HTML template syntax, Angular Language Service, snippets and CLI tasks.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/angular-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/angular",
+      "source": "nathansbradshaw/zed-angular \u2014 https://github.com/nathansbradshaw/zed-angular",
+      "categories": [
+        "Frameworks"
+      ],
+      "tags": [
+        "angular",
+        "typescript",
+        "html",
+        "ngserver",
+        "framework"
+      ],
+      "languages": [
+        "TypeScript (Angular)",
+        "HTML (Angular)"
+      ],
+      "pathSuffixes": [
+        "component.ts",
+        "component.html",
+        "service.ts",
+        "module.ts",
+        "directive.ts",
+        "pipe.ts",
+        "guard.ts",
+        "component.scss",
+        "component.css"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [
+        "ts",
+        "html",
+        "htm"
+      ],
+      "contentMarkers": [
+        "@angular/",
+        "@component(",
+        "@injectable(",
+        "@ngmodule(",
+        "*ngif",
+        "*ngfor",
+        "*ngswitch",
+        "[(ngmodel)]",
+        "[ngclass]",
+        "[ngstyle]",
+        "<router-outlet",
+        "ngoninit",
+        "formcontrol",
+        "formgroup",
+        "routerlink",
+        "| async"
+      ],
+      "features": [
+        "TypeScript + Angular HTML syntax highlighting",
+        "Angular component/service/template snippets",
+        "Angular Language Service + TypeScript LSP",
+        "Prettier formatting",
+        "Angular CLI run/build tasks"
+      ],
+      "provides": [
+        "TypeScript + Angular HTML syntax highlighting",
+        "Angular component/service/template snippets",
+        "Angular Language Service + TypeScript LSP",
+        "Prettier formatting",
+        "Angular CLI run/build tasks"
+      ],
+      "priority": 20,
+      "featured": true,
+      "size": 4322
+    },
+    {
+      "id": "cmake",
+      "name": "CMake",
+      "version": "1.0.0",
+      "description": "CMake language support with cmake-language-server, cmake-format, configure/build tasks and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/cmake-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/cmake",
+      "source": "Zed CMake support \u2014 https://zed.dev/docs/languages/cmake",
+      "categories": [
+        "Tools"
+      ],
+      "tags": [
+        "cmake",
+        "build",
+        "language"
+      ],
+      "languages": [
+        "CMake"
+      ],
+      "pathSuffixes": [
+        "cmake"
+      ],
+      "fileNames": [
+        "CMakeLists.txt"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "CMake syntax highlighting",
+        "CMake snippets",
+        "cmake-language-server IntelliSense",
+        "cmake-format formatting",
+        "Configure & build tasks"
+      ],
+      "provides": [
+        "CMake syntax highlighting",
+        "CMake snippets",
+        "cmake-language-server IntelliSense",
+        "cmake-format formatting",
+        "Configure & build tasks"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2589
+    },
+    {
+      "id": "cpp",
+      "name": "C/C++",
+      "version": "1.0.0",
+      "description": "C and C++ language support with clangd IntelliSense, clang-format, CMake builds and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/cpp-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/cpp",
+      "source": "Zed C/C++ language support (clangd) \u2014 https://zed.dev/docs/languages/cpp",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "c",
+        "cpp",
+        "c++",
+        "clangd",
+        "cmake",
+        "language"
+      ],
+      "languages": [
+        "C/C++"
+      ],
+      "pathSuffixes": [
+        "c",
+        "cc",
+        "cpp",
+        "cxx",
+        "h",
+        "hh",
+        "hpp",
+        "hxx",
+        "ixx",
+        "inl"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Syntax highlighting",
+        "Snippets",
+        "clangd IntelliSense",
+        "clang-format formatting",
+        "CMake build task"
+      ],
+      "provides": [
+        "Syntax highlighting",
+        "Snippets",
+        "clangd IntelliSense",
+        "clang-format formatting",
+        "CMake build task"
+      ],
+      "priority": 10,
+      "featured": true,
+      "size": 2691
+    },
+    {
+      "id": "django",
+      "name": "Django",
+      "version": "1.0.0",
+      "description": "Django framework support with Django template syntax, template/Python snippets, Django Language Server and project detection.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/django-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/django",
+      "source": "joshuadavidthomas/zed-django \u2014 https://github.com/joshuadavidthomas/zed-django",
+      "categories": [
+        "Frameworks"
+      ],
+      "tags": [
+        "django",
+        "python",
+        "templates",
+        "djls",
+        "framework"
+      ],
+      "languages": [
+        "Python (Django)",
+        "HTML (Django)"
+      ],
+      "pathSuffixes": [
+        "djhtml",
+        "django",
+        "djt",
+        "dj.html",
+        "dj.md",
+        "dj.txt"
+      ],
+      "fileNames": [
+        "manage.py",
+        "settings.py",
+        "urls.py",
+        "wsgi.py",
+        "asgi.py",
+        "models.py",
+        "views.py",
+        "admin.py",
+        "forms.py",
+        "serializers.py",
+        "apps.py"
+      ],
+      "contentSuffixes": [
+        "py",
+        "html",
+        "htm",
+        "md",
+        "txt"
+      ],
+      "contentMarkers": [
+        "from django",
+        "import django",
+        "django.",
+        "{% extends",
+        "{% load",
+        "{% block",
+        "{% url",
+        "{% csrf_token",
+        "{% include",
+        "{% for",
+        "{% if",
+        "{% static",
+        "get_object_or_404",
+        "models.model",
+        "models.charfield",
+        "render(request",
+        "django.conf",
+        "django.db"
+      ],
+      "features": [
+        "Django template syntax highlighting",
+        "Django template & Python snippets",
+        "Django Language Server (djls)",
+        "Django project/file detection",
+        "Python + HTML support"
+      ],
+      "provides": [
+        "Django template syntax highlighting",
+        "Django template & Python snippets",
+        "Django Language Server (djls)",
+        "Django project/file detection",
+        "Python + HTML support"
+      ],
+      "priority": 20,
+      "featured": true,
+      "size": 4021
+    },
+    {
+      "id": "dockerfile",
+      "name": "Dockerfile",
+      "version": "1.0.0",
+      "description": "Dockerfile and Containerfile support with syntax highlighting, docker-langserver and container snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/dockerfile-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/dockerfile",
+      "source": "Zed Dockerfile support \u2014 https://zed.dev/docs/languages/dockerfile",
+      "categories": [
+        "Tools"
+      ],
+      "tags": [
+        "docker",
+        "dockerfile",
+        "containers",
+        "language"
+      ],
+      "languages": [
+        "Dockerfile"
+      ],
+      "pathSuffixes": [
+        "dockerfile"
+      ],
+      "fileNames": [
+        "Dockerfile",
+        "Containerfile"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Dockerfile syntax highlighting",
+        "Dockerfile snippets",
+        "Docker Language Server",
+        "Multi-stage build snippets"
+      ],
+      "provides": [
+        "Dockerfile syntax highlighting",
+        "Dockerfile snippets",
+        "Docker Language Server",
+        "Multi-stage build snippets"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2397
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "version": "1.0.0",
+      "description": "Go language support with gopls, gofmt, go run/build and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/go-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/go",
+      "source": "Zed Go language support (gopls) \u2014 https://zed.dev/docs/languages/go",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "go",
+        "golang",
+        "gopls",
+        "language"
+      ],
+      "languages": [
+        "Go"
+      ],
+      "pathSuffixes": [
+        "go"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Syntax highlighting",
+        "Snippets",
+        "gopls IntelliSense",
+        "gofmt formatting",
+        "Go run & build"
+      ],
+      "provides": [
+        "Syntax highlighting",
+        "Snippets",
+        "gopls IntelliSense",
+        "gofmt formatting",
+        "Go run & build"
+      ],
+      "priority": 10,
+      "featured": true,
+      "size": 2399
+    },
+    {
+      "id": "html-css",
+      "name": "HTML, CSS & SCSS",
+      "version": "1.0.0",
+      "description": "HTML, CSS, SCSS, Sass and Less language support with HTML/CSS language servers, Prettier and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/html-css-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/html-css",
+      "source": "Zed HTML/CSS language support \u2014 https://zed.dev/docs/languages/html",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "html",
+        "css",
+        "scss",
+        "sass",
+        "less",
+        "language"
+      ],
+      "languages": [
+        "HTML",
+        "CSS / SCSS / Less"
+      ],
+      "pathSuffixes": [
+        "html",
+        "htm",
+        "xhtml",
+        "css",
+        "scss",
+        "sass",
+        "less"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "HTML/CSS/SCSS syntax highlighting",
+        "HTML & CSS snippets",
+        "HTML/CSS language servers",
+        "Prettier formatting",
+        "Emmet-friendly HTML editing"
+      ],
+      "provides": [
+        "HTML/CSS/SCSS syntax highlighting",
+        "HTML & CSS snippets",
+        "HTML/CSS language servers",
+        "Prettier formatting",
+        "Emmet-friendly HTML editing"
+      ],
+      "priority": 10,
+      "featured": true,
+      "size": 3631
+    },
+    {
+      "id": "java",
+      "name": "Java",
+      "version": "1.0.0",
+      "description": "Java language support with Eclipse JDT LS, google-java-format, runner and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/java-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/java",
+      "source": "zed-extensions/java \u2014 https://github.com/zed-extensions/java",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "java",
+        "jdtls",
+        "language"
+      ],
+      "languages": [
+        "Java"
+      ],
+      "pathSuffixes": [
+        "java"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Syntax highlighting",
+        "Snippets",
+        "Eclipse JDT LS IntelliSense",
+        "google-java-format formatting",
+        "Java runner & compiler"
+      ],
+      "provides": [
+        "Syntax highlighting",
+        "Snippets",
+        "Eclipse JDT LS IntelliSense",
+        "google-java-format formatting",
+        "Java runner & compiler"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2503
+    },
+    {
+      "id": "javascript",
+      "name": "JavaScript & TypeScript",
+      "version": "1.0.0",
+      "description": "JavaScript and TypeScript support with TypeScript Language Server, Prettier, Node runner and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/javascript-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/javascript",
+      "source": "Zed JavaScript/TypeScript support (typescript-language-server) \u2014 https://zed.dev/docs/languages/javascript",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "javascript",
+        "typescript",
+        "node",
+        "prettier",
+        "language"
+      ],
+      "languages": [
+        "JavaScript",
+        "TypeScript"
+      ],
+      "pathSuffixes": [
+        "js",
+        "mjs",
+        "cjs",
+        "ts",
+        "mts",
+        "cts"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Syntax highlighting",
+        "Snippets",
+        "TypeScript Language Server IntelliSense",
+        "Prettier formatting",
+        "Node & tsx runners"
+      ],
+      "provides": [
+        "Syntax highlighting",
+        "Snippets",
+        "TypeScript Language Server IntelliSense",
+        "Prettier formatting",
+        "Node & tsx runners"
+      ],
+      "priority": 10,
+      "featured": true,
+      "size": 3714
+    },
+    {
+      "id": "json",
+      "name": "JSON",
+      "version": "1.0.0",
+      "description": "JSON, JSONC and JSON5 language support with JSON language server, jq formatting and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/json-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/json",
+      "source": "Zed JSON support \u2014 https://zed.dev/docs/languages/json",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "json",
+        "jsonc",
+        "language"
+      ],
+      "languages": [
+        "JSON"
+      ],
+      "pathSuffixes": [
+        "json",
+        "jsonc",
+        "json5",
+        "geojson",
+        "webmanifest"
+      ],
+      "fileNames": [
+        "package.json",
+        "tsconfig.json",
+        "composer.json"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "JSON syntax highlighting",
+        "JSON snippets",
+        "JSON Language Server schema validation",
+        "jq formatting"
+      ],
+      "provides": [
+        "JSON syntax highlighting",
+        "JSON snippets",
+        "JSON Language Server schema validation",
+        "jq formatting"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2184
+    },
+    {
+      "id": "markdown",
+      "name": "Markdown",
+      "version": "1.0.0",
+      "description": "Markdown and MDX support with Marksman LSP, Prettier formatting and documentation snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/markdown-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/markdown",
+      "source": "Zed Markdown support (marksman) \u2014 https://zed.dev/docs/languages/markdown",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "markdown",
+        "mdx",
+        "docs",
+        "language"
+      ],
+      "languages": [
+        "Markdown"
+      ],
+      "pathSuffixes": [
+        "md",
+        "markdown",
+        "mdx"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Markdown syntax highlighting",
+        "Documentation snippets",
+        "Marksman IntelliSense",
+        "Prettier formatting"
+      ],
+      "provides": [
+        "Markdown syntax highlighting",
+        "Documentation snippets",
+        "Marksman IntelliSense",
+        "Prettier formatting"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2261
+    },
+    {
+      "id": "php",
+      "name": "PHP",
+      "version": "1.0.0",
+      "description": "PHP language support with Intelephense IntelliSense, PHP runner and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/php-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/php",
+      "source": "Zed PHP support (intelephense) \u2014 https://zed.dev/docs/languages/php",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "php",
+        "laravel",
+        "intelephense",
+        "language"
+      ],
+      "languages": [
+        "PHP"
+      ],
+      "pathSuffixes": [
+        "php",
+        "phtml",
+        "php5",
+        "phps"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "PHP syntax highlighting",
+        "PHP snippets",
+        "Intelephense IntelliSense",
+        "PHP runner"
+      ],
+      "provides": [
+        "PHP syntax highlighting",
+        "PHP snippets",
+        "Intelephense IntelliSense",
+        "PHP runner"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2445
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "version": "1.0.0",
+      "description": "Python language support with basedpyright/Pyright IntelliSense, Ruff formatting, snippets and runner.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/python-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/python",
+      "source": "Zed Python language support (basedpyright, Ruff, ty, Pyrefly, PyLSP) \u2014 https://zed.dev/docs/languages/python",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "python",
+        "pyright",
+        "basedpyright",
+        "ruff",
+        "language"
+      ],
+      "languages": [
+        "Python"
+      ],
+      "pathSuffixes": [
+        "py",
+        "pyw",
+        "pyi"
+      ],
+      "fileNames": [
+        "SConstruct",
+        "wscript"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Syntax highlighting",
+        "Snippets",
+        "Pyright / basedpyright IntelliSense",
+        "Ruff formatting",
+        "Python runner"
+      ],
+      "provides": [
+        "Syntax highlighting",
+        "Snippets",
+        "Pyright / basedpyright IntelliSense",
+        "Ruff formatting",
+        "Python runner"
+      ],
+      "priority": 10,
+      "featured": true,
+      "size": 2540
+    },
+    {
+      "id": "react",
+      "name": "React",
+      "version": "1.0.0",
+      "description": "React JSX/TSX language support with hooks snippets, TypeScript/ESLint IntelliSense and Prettier.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/react-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/react",
+      "source": "zed-extensions/react-snippets \u2014 https://github.com/zed-industries/extensions",
+      "categories": [
+        "Frameworks"
+      ],
+      "tags": [
+        "react",
+        "jsx",
+        "tsx",
+        "hooks",
+        "framework"
+      ],
+      "languages": [
+        "JavaScript React (JSX)",
+        "TypeScript React (TSX)",
+        "JavaScript",
+        "TypeScript"
+      ],
+      "pathSuffixes": [
+        "jsx",
+        "tsx"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [
+        "js",
+        "mjs",
+        "cjs",
+        "ts",
+        "mts",
+        "cts"
+      ],
+      "contentMarkers": [
+        "from 'react'",
+        "from \"react\"",
+        "from 'react/",
+        "from \"react/",
+        "require('react')",
+        "require(\"react\")",
+        "react.",
+        "usestate(",
+        "useeffect(",
+        "usememo(",
+        "usecallback(",
+        "usecontext(",
+        "createroot(",
+        "reactdom"
+      ],
+      "features": [
+        "JSX/TSX syntax highlighting",
+        "React hooks & component snippets",
+        "TypeScript Language Server IntelliSense",
+        "Prettier formatting",
+        "React content detection"
+      ],
+      "provides": [
+        "JSX/TSX syntax highlighting",
+        "React hooks & component snippets",
+        "TypeScript Language Server IntelliSense",
+        "Prettier formatting",
+        "React content detection"
+      ],
+      "priority": 20,
+      "featured": true,
+      "size": 5955
+    },
+    {
+      "id": "ruby",
+      "name": "Ruby",
+      "version": "1.0.0",
+      "description": "Ruby language support with Solargraph IntelliSense, Ruby runner and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/ruby-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/ruby",
+      "source": "Zed Ruby support (solargraph) \u2014 https://zed.dev/docs/languages/ruby",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "ruby",
+        "rails",
+        "solargraph",
+        "language"
+      ],
+      "languages": [
+        "Ruby"
+      ],
+      "pathSuffixes": [
+        "rb",
+        "rake",
+        "gemspec",
+        "ru"
+      ],
+      "fileNames": [
+        "Gemfile",
+        "Rakefile",
+        "Guardfile",
+        "Podfile"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Ruby syntax highlighting",
+        "Ruby snippets",
+        "Solargraph IntelliSense",
+        "Ruby runner"
+      ],
+      "provides": [
+        "Ruby syntax highlighting",
+        "Ruby snippets",
+        "Solargraph IntelliSense",
+        "Ruby runner"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2366
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "version": "1.0.0",
+      "description": "Rust language support with rust-analyzer, rustfmt, Cargo run/build and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/rust-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/rust",
+      "source": "Zed Rust language support (rust-analyzer) \u2014 https://zed.dev/docs/languages/rust",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "rust",
+        "rust-analyzer",
+        "cargo",
+        "language"
+      ],
+      "languages": [
+        "Rust"
+      ],
+      "pathSuffixes": [
+        "rs"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Syntax highlighting",
+        "Snippets",
+        "rust-analyzer IntelliSense",
+        "rustfmt formatting",
+        "Cargo run & build"
+      ],
+      "provides": [
+        "Syntax highlighting",
+        "Snippets",
+        "rust-analyzer IntelliSense",
+        "rustfmt formatting",
+        "Cargo run & build"
+      ],
+      "priority": 10,
+      "featured": true,
+      "size": 2485
+    },
+    {
+      "id": "shell",
+      "name": "Shell Script",
+      "version": "1.0.0",
+      "description": "Bash, Zsh and POSIX shell support with bash-language-server, shfmt, syntax checks and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/shell-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/shell",
+      "source": "Zed shell support (bash-language-server) \u2014 https://zed.dev/docs/languages/shell",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "shell",
+        "bash",
+        "zsh",
+        "sh",
+        "language"
+      ],
+      "languages": [
+        "Shell Script"
+      ],
+      "pathSuffixes": [
+        "sh",
+        "bash",
+        "zsh",
+        "ksh"
+      ],
+      "fileNames": [
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".bash_profile"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "Shell syntax highlighting",
+        "Shell snippets",
+        "bash-language-server IntelliSense",
+        "shfmt formatting",
+        "Run & syntax check"
+      ],
+      "provides": [
+        "Shell syntax highlighting",
+        "Shell snippets",
+        "bash-language-server IntelliSense",
+        "shfmt formatting",
+        "Run & syntax check"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2414
+    },
+    {
+      "id": "sql",
+      "name": "SQL",
+      "version": "1.0.0",
+      "description": "SQL language support with sqls IntelliSense, formatting and query snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/sql-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/sql",
+      "source": "Zed SQL support \u2014 https://zed.dev/docs/languages/sql",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "sql",
+        "database",
+        "language"
+      ],
+      "languages": [
+        "SQL"
+      ],
+      "pathSuffixes": [
+        "sql"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "SQL syntax highlighting",
+        "SQL snippets",
+        "sqls IntelliSense",
+        "sqlformat formatting"
+      ],
+      "provides": [
+        "SQL syntax highlighting",
+        "SQL snippets",
+        "sqls IntelliSense",
+        "sqlformat formatting"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2478
+    },
+    {
+      "id": "toml",
+      "name": "TOML",
+      "version": "1.0.0",
+      "description": "TOML language support with Taplo LSP, formatting and configuration snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/toml-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/toml",
+      "source": "Zed TOML support (taplo) \u2014 https://zed.dev/docs/languages/toml",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "toml",
+        "cargo",
+        "taplo",
+        "language"
+      ],
+      "languages": [
+        "TOML"
+      ],
+      "pathSuffixes": [
+        "toml"
+      ],
+      "fileNames": [
+        "Cargo.toml",
+        "pyproject.toml",
+        "Cargo.lock",
+        "extensions.toml"
+      ],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "TOML syntax highlighting",
+        "TOML snippets",
+        "Taplo LSP schema validation",
+        "Taplo formatting"
+      ],
+      "provides": [
+        "TOML syntax highlighting",
+        "TOML snippets",
+        "Taplo LSP schema validation",
+        "Taplo formatting"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2109
+    },
+    {
+      "id": "xml",
+      "name": "XML",
+      "version": "1.0.0",
+      "description": "XML, XSL, XSD and SVG support with syntax highlighting, LemMinX language server and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/xml-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/xml",
+      "source": "Zed XML support (lemminx) \u2014 https://zed.dev/docs/languages/xml",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "xml",
+        "xsl",
+        "xsd",
+        "lemminx",
+        "language"
+      ],
+      "languages": [
+        "XML"
+      ],
+      "pathSuffixes": [
+        "xml",
+        "xsl",
+        "xslt",
+        "xsd",
+        "xhtml",
+        "plist",
+        "svg"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "XML syntax highlighting",
+        "XML snippets",
+        "LemMinX IntelliSense",
+        "Schema validation"
+      ],
+      "provides": [
+        "XML syntax highlighting",
+        "XML snippets",
+        "LemMinX IntelliSense",
+        "Schema validation"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2209
+    },
+    {
+      "id": "yaml",
+      "name": "YAML",
+      "version": "1.0.0",
+      "description": "YAML language support with YAML Language Server schema validation and snippets.",
+      "publisher": "LazyCoder",
+      "authors": [
+        "LazyCoder"
+      ],
+      "repository": "https://github.com/SanjaiM89/lazycoder",
+      "downloadUrl": "https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/yaml-1.0.0.zip",
+      "homepage": "https://github.com/SanjaiM89/lazycoder/tree/main/extensions/yaml",
+      "source": "Zed YAML support \u2014 https://zed.dev/docs/languages/yaml",
+      "categories": [
+        "Programming Languages"
+      ],
+      "tags": [
+        "yaml",
+        "yml",
+        "language"
+      ],
+      "languages": [
+        "YAML"
+      ],
+      "pathSuffixes": [
+        "yaml",
+        "yml"
+      ],
+      "fileNames": [],
+      "contentSuffixes": [],
+      "contentMarkers": [],
+      "features": [
+        "YAML syntax highlighting",
+        "YAML snippets",
+        "YAML Language Server schema validation",
+        "Prettier formatting"
+      ],
+      "provides": [
+        "YAML syntax highlighting",
+        "YAML snippets",
+        "YAML Language Server schema validation",
+        "Prettier formatting"
+      ],
+      "priority": 10,
+      "featured": false,
+      "size": 2204
+    }
+  ]
+}

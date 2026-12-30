@@ -1,0 +1,21 @@
+schema_version = 1
+id = "cmake"
+name = "CMake"
+version = "1.0.0"
+description = "CMake language support with cmake-language-server, cmake-format, configure/build tasks and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["CMake syntax highlighting", "CMake snippets", "cmake-language-server IntelliSense", "cmake-format formatting", "Configure & build tasks"]
+languages = ["languages/cmake"]
+snippets = ["snippets/cmake.json"]
+
+[grammars.cmake]
+repository = "https://github.com/uyha/tree-sitter-cmake"
+rev = "main"
+
+[language_servers.cmake_language_server]
+command = "cmake-language-server"
+args = []
+language = "cmake"
+name = "CMake Language Server"

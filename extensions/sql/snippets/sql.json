@@ -1,0 +1,51 @@
+{
+  "select": {
+    "prefix": "select",
+    "body": [
+      "SELECT ${1:columns}",
+      "FROM ${2:table}",
+      "WHERE ${3:condition};"
+    ]
+  },
+  "create": {
+    "prefix": "create",
+    "body": [
+      "CREATE TABLE ${1:table} (",
+      "    id INTEGER PRIMARY KEY,",
+      "    ${2:name} TEXT NOT NULL",
+      ");"
+    ]
+  },
+  "insert": {
+    "prefix": "insert",
+    "body": [
+      "INSERT INTO ${1:table} (${2:columns})",
+      "VALUES (${3:values});"
+    ]
+  },
+  "update": {
+    "prefix": "update",
+    "body": [
+      "UPDATE ${1:table}",
+      "SET ${2:column} = ${3:value}",
+      "WHERE ${4:condition};"
+    ]
+  },
+  "join": {
+    "prefix": "join",
+    "body": [
+      "SELECT *",
+      "FROM ${1:left_table} l",
+      "JOIN ${2:right_table} r ON r.${3:id} = l.${4:left_id};"
+    ]
+  },
+  "cte": {
+    "prefix": "with",
+    "body": [
+      "WITH ${1:cte} AS (",
+      "    SELECT ${2:columns} FROM ${3:table}",
+      ")",
+      "SELECT * FROM ${1:cte};"
+    ]
+  }
+}

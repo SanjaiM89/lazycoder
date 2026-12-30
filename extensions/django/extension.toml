@@ -1,0 +1,31 @@
+schema_version = 1
+id = "django"
+name = "Django"
+version = "1.0.0"
+description = "Django framework support with Django template syntax, template/Python snippets, Django Language Server and project detection."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Django template syntax highlighting", "Django template & Python snippets", "Django Language Server (djls)", "Django project/file detection", "Python + HTML support"]
+languages = ["languages/python", "languages/html"]
+snippets = ["snippets/python.json", "snippets/html.json"]
+
+[grammars.html]
+repository = "https://github.com/joshuadavidthomas/tree-sitter-htmldjango"
+rev = "main"
+
+[grammars.python]
+repository = "https://github.com/tree-sitter/tree-sitter-python"
+rev = "main"
+
+[language_servers.django_language_server]
+command = "djls"
+args = []
+language = "html"
+name = "Django Language Server"
+
+[language_servers.typescript_language_server]
+command = "basedpyright-langserver"
+args = ["--stdio"]
+language = "python"
+name = "Python Language Server"

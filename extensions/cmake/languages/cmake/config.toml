@@ -1,0 +1,21 @@
+name = "CMake"
+grammar = "cmake"
+path_suffixes = ["cmake"]
+file_names = ["CMakeLists.txt"]
+line_comments = ["#"]
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["and", "break", "build_command", "build_name", "case", "cmake_host_system_information", "cmake_minimum_required", "continue", "else", "elseif", "enable_language", "endforeach", "endfunction", "endif", "endmacro", "endwhile", "execute_process", "file", "find_package", "foreach", "function", "if", "include", "list", "macro", "message", "option", "project", "return", "set", "string", "target_link_libraries", "while"]
+
+[formatter]
+program = "cmake-format"
+args = ["-"]
+
+[run]
+program = "cmake"
+args = ["--build", "build"]
+
+[build]
+program = "cmake"
+args = ["-S", ".", "-B", "build"]

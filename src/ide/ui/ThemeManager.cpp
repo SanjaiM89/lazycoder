@@ -281,6 +281,53 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QLabel#ideAiChatEmptyTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(text)).arg(big);
     s += QStringLiteral("QLabel#ideAiChatEmptySub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
 
+    // Modern extensions marketplace + bottom-right suggestion toast.
+    s += QStringLiteral("QToolButton#ideActivityButton { margin: 2px 4px; padding: 0; border: none; border-radius: 10px; }\n");
+    s += QStringLiteral("QToolButton#ideActivityButton:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QToolButton#ideActivityButton:checked { background: %1; border-left: none; }\n").arg(N(treeSel));
+    s += QStringLiteral("QWidget#zedExtensionsPanel { background: transparent; }\n");
+    s += QStringLiteral("QTabBar#zedExtensionsTabs { background: transparent; border: none; qproperty-drawBase: 0; }\n");
+    s += QStringLiteral("QTabBar#zedExtensionsTabs::tab { background: %1; color: %2; padding: 6px 13px; min-width: 0; border: 1px solid %3; border-radius: 8px; margin-right: 6px; font-weight: 500; font-size: %4px; }\n")
+             .arg(N(btn), N(secondary), N(border)).arg(small);
+    s += QStringLiteral("QTabBar#zedExtensionsTabs::tab:selected { background: %1; color: %2; border-color: %1; font-weight: 600; }\n")
+             .arg(N(accent), N(accentFg));
+    s += QStringLiteral("QTabBar#zedExtensionsTabs::tab:hover:!selected { background: %1; color: %2; }\n").arg(N(btnHover), N(text));
+    s += QStringLiteral("QLineEdit#zedMarketplaceSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 9px; padding: 6px 10px; }\n")
+             .arg(N(inputBg), N(inputFg), N(inputBorder));
+    s += QStringLiteral("QLineEdit#zedMarketplaceSearch:focus { border-color: %1; }\n").arg(N(focus));
+    s += QStringLiteral("QComboBox#zedCategoryFilter { padding: 5px 8px; border-radius: 8px; }\n");
+    s += QStringLiteral("QListWidget#zedMarketplaceList, QListWidget#zedExtensionsList { background: %1; border: 1px solid %2; border-radius: 10px; padding: 4px; }\n")
+             .arg(N(tree), N(border));
+    s += QStringLiteral("QListWidget#zedMarketplaceList::item { padding: 8px 9px; border-radius: 8px; margin: 2px 1px; color: %1; }\n").arg(N(treeFg));
+    s += QStringLiteral("QListWidget#zedMarketplaceList::item:hover { background: %1; }\n").arg(N(treeHover));
+    s += QStringLiteral("QListWidget#zedMarketplaceList::item:selected { background: %1; color: %2; }\n").arg(N(treeSel), N(text));
+    s += QStringLiteral("QTextBrowser#zedMarketplaceDetail, QTextBrowser#zedExtensionDetail { background: %1; color: %2; border: 1px solid %3; border-radius: 10px; padding: 8px 10px; }\n")
+             .arg(N(tree), N(treeFg), N(border));
+    s += QStringLiteral("QPushButton#zedMarketplaceInstallButton, QPushButton#extensionSuggestionInstall { background: %1; color: %2; border: none; border-radius: 8px; padding: 6px 14px; font-weight: 600; }\n")
+             .arg(N(accent), N(accentFg));
+    s += QStringLiteral("QPushButton#zedMarketplaceInstallButton:hover, QPushButton#extensionSuggestionInstall:hover { background: %1; }\n")
+             .arg(N(color(ThemeKeys::accentHover)));
+    s += QStringLiteral("QPushButton#zedMarketplaceInstallButton:disabled, QPushButton#extensionSuggestionInstall:disabled { background: %1; color: %2; }\n")
+             .arg(N(btn), N(disabled));
+    s += QStringLiteral("QPushButton#extensionSuggestionDismiss { background: transparent; border: 1px solid %1; color: %2; border-radius: 8px; padding: 6px 12px; }\n")
+             .arg(N(border), N(secondary));
+    s += QStringLiteral("QPushButton#extensionSuggestionDismiss:hover { background: %1; color: %2; }\n").arg(N(btnHover), N(text));
+    s += QStringLiteral("QWidget#extensionSuggestionToast { background: %1; border: 1px solid %2; border-radius: 14px; }\n")
+             .arg(N(menuBg), N(border));
+    s += QStringLiteral("QLabel#extensionSuggestionTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(text)).arg(big);
+    s += QStringLiteral("QLabel#extensionSuggestionBody { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#extensionSuggestionStatus { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#extensionSuggestionStatus[error=\"true\"] { color: #e06c75; }\n");
+    s += QStringLiteral("QToolButton#extensionSuggestionClose { border-radius: 6px; }\n");
+    s += QStringLiteral("QToolButton#extensionSuggestionClose:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QProgressBar#extensionSuggestionProgress, QProgressBar#zedMarketplaceProgress { background: %1; border: 1px solid %2; border-radius: 6px; text-align: center; color: %3; font-size: %4px; }\n")
+             .arg(N(inputBg), N(border), N(text)).arg(tiny);
+    s += QStringLiteral("QProgressBar#extensionSuggestionProgress::chunk, QProgressBar#zedMarketplaceProgress::chunk { background: %1; border-radius: 5px; }\n")
+             .arg(N(accent));
+    s += QStringLiteral("QLabel#zedMarketplaceStatus { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#zedMarketplaceStatus[error=\"true\"] { color: #e06c75; }\n");
+    s += QStringLiteral("QLabel#zedMarketplaceCount { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);
+
     m_sheetCache.insert(key, s);
     return s;
 }

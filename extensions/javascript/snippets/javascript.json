@@ -1,0 +1,63 @@
+{
+  "log": {
+    "prefix": "log",
+    "body": [
+      "console.log(${1:value});"
+    ]
+  },
+  "fn": {
+    "prefix": "fn",
+    "body": [
+      "function ${1:name}(${2:args}) {",
+      "    ${3:}",
+      "}"
+    ]
+  },
+  "arrow": {
+    "prefix": "arrow",
+    "body": [
+      "const ${1:name} = (${2:args}) => {",
+      "    ${3:}",
+      "};"
+    ]
+  },
+  "class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name} {",
+      "    constructor(${2:args}) {",
+      "        ${3:}",
+      "    }",
+      "}"
+    ]
+  },
+  "async": {
+    "prefix": "async",
+    "body": [
+      "async function ${1:name}(${2:args}) {",
+      "    ${3:await Promise.resolve();}",
+      "}"
+    ]
+  },
+  "import": {
+    "prefix": "import",
+    "body": [
+      "import { ${1:name} } from \"${2:module}\";"
+    ]
+  },
+  "foreach": {
+    "prefix": "foreach",
+    "body": [
+      "${1:items}.forEach((item) => {",
+      "    ${2:}",
+      "});"
+    ]
+  },
+  "fetch": {
+    "prefix": "fetch",
+    "body": [
+      "const response = await fetch(\"${1:url}\");",
+      "const data = await response.json();"
+    ]
+  }
+}

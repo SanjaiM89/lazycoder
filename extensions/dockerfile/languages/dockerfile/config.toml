@@ -1,0 +1,9 @@
+name = "Dockerfile"
+grammar = "dockerfile"
+path_suffixes = ["dockerfile"]
+file_names = ["Dockerfile", "Containerfile"]
+line_comments = ["#"]
+tab_size = 4
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["FROM", "RUN", "CMD", "LABEL", "MAINTAINER", "EXPOSE", "ENV", "ADD", "COPY", "ENTRYPOINT", "VOLUME", "USER", "WORKDIR", "ARG", "ONBUILD", "STOPSIGNAL", "HEALTHCHECK", "SHELL", "AS"]

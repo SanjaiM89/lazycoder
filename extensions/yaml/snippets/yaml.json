@@ -1,0 +1,38 @@
+{
+  "key": {
+    "prefix": "key",
+    "body": [
+      "${1:key}: ${2:value}"
+    ]
+  },
+  "list": {
+    "prefix": "list",
+    "body": [
+      "${1:key}:",
+      "  - ${2:item}"
+    ]
+  },
+  "compose": {
+    "prefix": "compose",
+    "body": [
+      "services:",
+      "  ${1:app}:",
+      "    image: ${2:image:latest}",
+      "    ports:",
+      "      - \"${3:8080}:8080\""
+    ]
+  },
+  "workflow": {
+    "prefix": "workflow",
+    "body": [
+      "name: ${1:CI}",
+      "on: [push]",
+      "jobs:",
+      "  build:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "      - run: ${2:make test}"
+    ]
+  }
+}

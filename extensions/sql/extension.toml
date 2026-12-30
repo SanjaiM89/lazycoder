@@ -1,0 +1,21 @@
+schema_version = 1
+id = "sql"
+name = "SQL"
+version = "1.0.0"
+description = "SQL language support with sqls IntelliSense, formatting and query snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["SQL syntax highlighting", "SQL snippets", "sqls IntelliSense", "sqlformat formatting"]
+languages = ["languages/sql"]
+snippets = ["snippets/sql.json"]
+
+[grammars.sql]
+repository = "https://github.com/DerekStride/tree-sitter-sql"
+rev = "main"
+
+[language_servers.sqls]
+command = "sqls"
+args = []
+language = "sql"
+name = "sqls"

@@ -1,0 +1,50 @@
+{
+  "class": {
+    "prefix": "class",
+    "body": [
+      "public class ${1:Name} {",
+      "    ${2:}",
+      "}"
+    ]
+  },
+  "main": {
+    "prefix": "main",
+    "body": [
+      "public static void main(String[] args) {",
+      "    ${1:System.out.println(\"Hello, world!\");}",
+      "}"
+    ]
+  },
+  "interface": {
+    "prefix": "interface",
+    "body": [
+      "public interface ${1:Name} {",
+      "    ${2:void method();}",
+      "}"
+    ]
+  },
+  "record": {
+    "prefix": "record",
+    "body": [
+      "public record ${1:Name}(${2:String value}) {}"
+    ]
+  },
+  "try": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "    ${1:}",
+      "} catch (${2:Exception} e) {",
+      "    ${3:}",
+      "}"
+    ]
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for (${1:var item} : ${2:items}) {",
+      "    ${3:}",
+      "}"
+    ]
+  }
+}

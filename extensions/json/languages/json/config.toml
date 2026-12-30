@@ -1,0 +1,11 @@
+name = "JSON"
+grammar = "json"
+path_suffixes = ["json", "jsonc", "json5", "geojson", "webmanifest"]
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["false", "null", "true"]
+
+[formatter]
+program = "jq"
+args = ["."]

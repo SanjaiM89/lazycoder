@@ -1,0 +1,53 @@
+{
+  "html5": {
+    "prefix": "html5",
+    "body": [
+      "<!DOCTYPE html>",
+      "<html lang=\"en\">",
+      "<head>",
+      "    <meta charset=\"UTF-8\" />",
+      "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />",
+      "    <title>${1:Document}</title>",
+      "</head>",
+      "<body>",
+      "    ${2:}",
+      "</body>",
+      "</html>"
+    ]
+  },
+  "div": {
+    "prefix": "div",
+    "body": [
+      "<div class=\"${1:class}\">",
+      "    ${2:}",
+      "</div>"
+    ]
+  },
+  "link": {
+    "prefix": "link",
+    "body": [
+      "<link rel=\"stylesheet\" href=\"${1:style.css}\" />"
+    ]
+  },
+  "script": {
+    "prefix": "script",
+    "body": [
+      "<script src=\"${1:script.js}\" defer></script>"
+    ]
+  },
+  "img": {
+    "prefix": "img",
+    "body": [
+      "<img src=\"${1:image.png}\" alt=\"${2:description}\" />"
+    ]
+  },
+  "form": {
+    "prefix": "form",
+    "body": [
+      "<form action=\"${1:/submit}\" method=\"post\">",
+      "    ${2:}",
+      "    <button type=\"submit\">${3:Submit}</button>",
+      "</form>"
+    ]
+  }
+}

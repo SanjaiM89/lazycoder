@@ -1,0 +1,12 @@
+name = "HTML (Django)"
+grammar = "html"
+path_suffixes = ["html", "htm", "djhtml", "dj.html"]
+block_comment = { start = "{#", end = "#}" }
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }, { start = "<", end = ">" }]
+keywords = ["doctype", "html", "head", "body", "script", "style", "div", "span", "a", "img", "input", "button", "form", "table", "ul", "ol", "li", "section", "article", "header", "footer", "nav", "main", "template", "meta", "link", "title", "label", "select", "option", "textarea", "canvas", "video", "audio", "source", "iframe", "block", "extends", "include", "load", "url", "csrf_token", "if", "elif", "else", "endif", "for", "endfor", "with", "endwith", "static", "trans", "endtrans", "comment", "endcomment", "autoescape", "endautoescape", "empty", "endifequal", "ifequal", "endwith", "cache", "endcache"]
+
+[formatter]
+program = "prettier"
+args = ["--stdin-filepath={file}"]

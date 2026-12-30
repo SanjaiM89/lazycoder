@@ -1,0 +1,21 @@
+schema_version = 1
+id = "xml"
+name = "XML"
+version = "1.0.0"
+description = "XML, XSL, XSD and SVG support with syntax highlighting, LemMinX language server and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["XML syntax highlighting", "XML snippets", "LemMinX IntelliSense", "Schema validation"]
+languages = ["languages/xml"]
+snippets = ["snippets/xml.json"]
+
+[grammars.xml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-xml"
+rev = "main"
+
+[language_servers.lemminx]
+command = "lemminx"
+args = []
+language = "xml"
+name = "LemMinX"

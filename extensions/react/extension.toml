@@ -1,0 +1,17 @@
+schema_version = 1
+id = "react"
+name = "React"
+version = "1.0.0"
+description = "React JSX/TSX language support with hooks snippets, TypeScript/ESLint IntelliSense and Prettier."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["JSX/TSX syntax highlighting", "React hooks & component snippets", "TypeScript Language Server IntelliSense", "Prettier formatting", "React content detection"]
+languages = ["languages/javascriptreact", "languages/typescriptreact", "languages/javascript", "languages/typescript"]
+snippets = ["snippets/javascriptreact.json", "snippets/typescriptreact.json", "snippets/javascript.json", "snippets/typescript.json"]
+
+[language_servers.typescript_language_server]
+command = "typescript-language-server"
+args = ["--stdio"]
+languages = ["javascriptreact", "typescriptreact", "javascript", "typescript"]
+name = "TypeScript Language Server"

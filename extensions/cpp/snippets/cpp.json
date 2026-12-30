@@ -1,0 +1,69 @@
+{
+  "main": {
+    "prefix": "main",
+    "body": [
+      "#include <iostream>",
+      "",
+      "int main() {",
+      "    std::cout << \"Hello, world!\" << std::endl;",
+      "    return 0;",
+      "}"
+    ]
+  },
+  "include": {
+    "prefix": "include",
+    "body": [
+      "#include <${1:iostream}>"
+    ]
+  },
+  "class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name} {",
+      "public:",
+      "    ${1:Name}();",
+      "    ~${1:Name}();",
+      "private:",
+      "    ${2:};",
+      "};"
+    ]
+  },
+  "struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:};",
+      "};"
+    ]
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for (int ${1:i} = 0; ${1:i} < ${2:n}; ++${1:i}) {",
+      "    ${3:}",
+      "}"
+    ]
+  },
+  "vector": {
+    "prefix": "vector",
+    "body": [
+      "std::vector<${1:int}> ${2:values};"
+    ]
+  },
+  "guard": {
+    "prefix": "guard",
+    "body": [
+      "#pragma once",
+      "",
+      "${1:}"
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "TEST(${1:Suite}, ${2:Name}) {",
+      "    EXPECT_EQ(${3:1}, ${4:1});",
+      "}"
+    ]
+  }
+}

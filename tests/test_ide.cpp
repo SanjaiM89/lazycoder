@@ -8,6 +8,7 @@
 #include "ide/ext/WasmBinary.h"
 #include "ide/ext/ZedExtensionHost.h"
 #include "ide/ext/ZedExtensionsPanel.h"
+#include "ide/ext/ExtensionSuggestionToast.h"
 #include "ide/languages/LanguageRegistry.h"
 #include "ide/lsp/ServerManager.h"
 #include "ide/settings/SettingsPage.h"
@@ -38,16 +39,23 @@
 #include <QSpinBox>
 #include <QDir>
 #include <QFile>
+#include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTextCursor>
+#include <QTimer>
 #include <QTreeView>
 
 namespace {
@@ -155,6 +163,82 @@ QString makeAcmeExtension(const QString &root, bool component = false)
               "\"border\":\"#333333\",\"syntax\":{\"keyword\":{\"color\":\"#ffcc00\"}}}}]}");
     return dir;
 }
+
+QByteArray readWholeFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return f.readAll();
+}
+
+QString distZip(const QString &id)
+{
+    return QStringLiteral(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/extensions/dist/") + id
+        + QStringLiteral("-1.0.0.zip");
+}
+
+QString writeSingleCatalog(const QString &dir, const QString &id, const QString &downloadUrl,
+                           const QString &extraJson = {})
+{
+    QJsonObject entry{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), id.left(1).toUpper() + id.mid(1)},
+        {QStringLiteral("version"), QStringLiteral("1.0.0")},
+        {QStringLiteral("description"), QStringLiteral("Test extension package")},
+        {QStringLiteral("publisher"), QStringLiteral("LazyCoder")},
+        {QStringLiteral("downloadUrl"), downloadUrl},
+        {QStringLiteral("pathSuffixes"), QJsonArray{QStringLiteral("py"), QStringLiteral("rs")}},
+        {QStringLiteral("features"), QJsonArray{QStringLiteral("Syntax highlighting"), QStringLiteral("Snippets")}},
+    };
+    if (!extraJson.isEmpty()) {
+        const QJsonObject extra = QJsonDocument::fromJson(extraJson.toUtf8()).object();
+        for (auto it = extra.begin(); it != extra.end(); ++it) entry.insert(it.key(), it.value());
+    }
+    QJsonObject root{
+        {QStringLiteral("schema_version"), 1},
+        {QStringLiteral("extensions"), QJsonArray{entry}},
+    };
+    const QString path = dir + QStringLiteral("/catalog.json");
+    writeTextFile(path, QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented)));
+    return path;
+}
+
+class ZipHttpServer : public QObject {
+    Q_OBJECT
+public:
+    explicit ZipHttpServer(const QByteArray &data, QObject *parent = nullptr)
+        : QObject(parent), m_data(data) {
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+                    if (socket->property("served").toBool()) return;
+                    const QByteArray request = socket->readAll();
+                    if (!request.contains("GET ")) return;
+                    socket->setProperty("served", true);
+                    QByteArray headers = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: "
+                        + QByteArray::number(m_data.size()) + "\r\nConnection: close\r\n\r\n";
+                    socket->write(headers);
+                    const int half = m_data.size() / 2;
+                    socket->write(m_data.left(half));
+                    socket->flush();
+                    QTimer::singleShot(90, socket, [socket, data = m_data, half]() {
+                        socket->write(data.mid(half));
+                        socket->flush();
+                        socket->disconnectFromHost();
+                    });
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+    }
+    bool listen() { return m_server.listen(QHostAddress::LocalHost); }
+    QString url(const QString &path) const {
+        return QStringLiteral("http://127.0.0.1:%1/%2").arg(m_server.serverPort()).arg(path);
+    }
+private:
+    QTcpServer m_server;
+    QByteArray m_data;
+};
 
 } // namespace
 
@@ -640,35 +724,37 @@ private slots:
     }
 
 
-    void bundledAiChatExtensionExposesCapability()
+    void builtInAiChatNeedsNoExtension()
     {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
         ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
         QVERIFY(host.discovered().isEmpty());
-        QString error;
-        QVERIFY2(host.installBundled(QStringLiteral("lazycoder-ai-chat"), &error), qPrintable(error));
-        QCOMPARE(host.discovered(), QStringList{QStringLiteral("lazycoder-ai-chat")});
-        QVERIFY(host.extensions().first().hasAiChat);
-        QVERIFY(host.extensions().first().capabilityKinds.contains(QStringLiteral("ai_chat")));
-        QVERIFY(host.extensions().first().provides.contains(QStringLiteral("AI chat")));
-        QVERIFY(host.extensions().first().hasMetadata);
-        QCOMPARE(host.extensions().first().wasm.metadata.value(QStringLiteral("id")).toString(),
-                 QStringLiteral("lazycoder-ai-chat"));
-        QJsonObject config;
-        QVERIFY(host.hasEnabledAiChat(&config));
-        QCOMPARE(config.value(QStringLiteral("scope")).toString(), QStringLiteral("workspace"));
-        QCOMPARE(config.value(QStringLiteral("theme")).toString(), QStringLiteral("desktop"));
-        QVERIFY(QFile::exists(temp.path() + QStringLiteral("/extensions/lazycoder-ai-chat/extension.toml")));
-        QVERIFY(QFile::exists(temp.path() + QStringLiteral("/extensions/lazycoder-ai-chat/extension.wasm")));
-        host.setEnabled(QStringLiteral("lazycoder-ai-chat"), false);
-        QVERIFY(!host.hasEnabledAiChat());
-        host.setEnabled(QStringLiteral("lazycoder-ai-chat"), true);
-        QVERIFY(host.hasEnabledAiChat());
+        QVERIFY(!QDir(temp.path() + QStringLiteral("/extensions")).exists()
+                || QDir(temp.path() + QStringLiteral("/extensions")).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());
+        QVERIFY(host.catalog().size() >= 20);
+        QStringList ids;
+        for (const ExtensionCatalogEntry &entry : host.catalog()) {
+            ids.append(entry.id);
+            QVERIFY2(entry.downloadUrl.startsWith(QStringLiteral("https://github.com/SanjaiM89/lazycoder/releases/download/ide-extensions-v1/")),
+                     qPrintable(entry.id));
+            QVERIFY(!entry.features.isEmpty());
+        }
+        for (const QString &required : {QStringLiteral("python"), QStringLiteral("rust"), QStringLiteral("go"),
+                                        QStringLiteral("cpp"), QStringLiteral("django"), QStringLiteral("react"),
+                                        QStringLiteral("angular"), QStringLiteral("javascript"), QStringLiteral("html-css"),
+                                        QStringLiteral("java"), QStringLiteral("shell"), QStringLiteral("sql"),
+                                        QStringLiteral("json"), QStringLiteral("yaml"), QStringLiteral("markdown"),
+                                        QStringLiteral("cmake"), QStringLiteral("ruby"), QStringLiteral("php"),
+                                        QStringLiteral("toml"), QStringLiteral("dockerfile")}) {
+            QVERIFY2(ids.contains(required), qPrintable(required));
+        }
+        QVERIFY(!ids.contains(QStringLiteral("lazycoder-ai-chat")));
+        QVERIFY(!host.catalogEntry(QStringLiteral("lazycoder-ai-chat")));
     }
 
-    void aiChatExtensionDockFollowsWorkspaceAndToggle()
+    void builtInAiChatDockFollowsWorkspaceAndToggle()
     {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -687,22 +773,15 @@ private slots:
             lastFake = w;
             return w;
         });
-        QVERIFY(page.findChild<QToolButton *>(QStringLiteral("ideActivityButton")));
+        QVERIFY(page.extensionHost()->extensions().isEmpty());
+        QVERIFY(page.aiChatAvailable());
         QToolButton *aiButton = nullptr;
         for (QToolButton *b : page.findChildren<QToolButton *>(QStringLiteral("ideActivityButton"))) {
             if (b->property("ideAiChatActivity").toBool()) aiButton = b;
         }
         QVERIFY(aiButton);
-        QVERIFY(aiButton->isHidden());
-        QString error;
-        QVERIFY2(page.extensionHost()->installBundled(QStringLiteral("lazycoder-ai-chat"), &error),
-                 qPrintable(error));
-        QVERIFY(page.aiChatAvailable());
         QVERIFY(!aiButton->isHidden());
         QVERIFY(requestedRoots.isEmpty());
-        QVERIFY(!page.aiChatWidget());
-        page.showAiChatPanel();
-        QVERIFY(page.aiChatPanelVisible());
         QVERIFY(!page.aiChatWidget());
 
         page.openFolderPath(projectA);
@@ -718,20 +797,340 @@ private slots:
         QCoreApplication::processEvents();
         QVERIFY(widgetA.isNull() || !widgetA->isVisible());
 
-        page.extensionHost()->setEnabled(QStringLiteral("lazycoder-ai-chat"), false);
-        QVERIFY(!page.aiChatAvailable());
-        QVERIFY(aiButton->isHidden());
+        aiButton->click();
         QVERIFY(!page.aiChatPanelVisible());
-        QVERIFY(!page.aiChatWidget());
-        page.extensionHost()->setEnabled(QStringLiteral("lazycoder-ai-chat"), true);
-        QVERIFY(page.aiChatAvailable());
-        QVERIFY(!aiButton->isHidden());
-        QVERIFY(page.aiChatWidget());
+        aiButton->click();
         QVERIFY(page.aiChatPanelVisible());
-        QVERIFY(page.extensionHost()->uninstall(QStringLiteral("lazycoder-ai-chat")));
-        QVERIFY(!page.aiChatAvailable());
-        QVERIFY(!page.aiChatWidget());
-        QVERIFY(aiButton->isHidden());
+        page.toggleAiChatPanel();
+        QVERIFY(!page.aiChatPanelVisible());
+        page.showAiChatPanel();
+        QVERIFY(page.aiChatPanelVisible());
+        QVERIFY(page.extensionHost()->extensions().isEmpty());
+    }
+
+    void extensionCatalogCoversLanguagesAndDetection()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        auto idFor = [&host](const QString &path, const QString &content = QString()) {
+            const ExtensionCatalogEntry *entry = host.suggestionForFile(path, content);
+            return entry ? entry->id : QString();
+        };
+        QCOMPARE(idFor(QStringLiteral("/tmp/main.py")), QStringLiteral("python"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/main.rs")), QStringLiteral("rust"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/main.go")), QStringLiteral("go"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/main.cpp")), QStringLiteral("cpp"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/main.c")), QStringLiteral("cpp"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/App.jsx")), QStringLiteral("react"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/App.tsx")), QStringLiteral("react"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/app.component.ts")), QStringLiteral("angular"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/app.component.html")), QStringLiteral("angular"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/index.html")), QStringLiteral("html-css"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/index.html"), QStringLiteral("{% extends \"base.html\" %}")), QStringLiteral("django"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/index.html"), QStringLiteral("<div *ngIf=\"ready\">x</div>")), QStringLiteral("angular"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/manage.py")), QStringLiteral("django"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/app.js")), QStringLiteral("javascript"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/app.js"), QStringLiteral("import React from 'react'")), QStringLiteral("react"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/app.ts")), QStringLiteral("javascript"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/app.ts"), QStringLiteral("@Component({ selector: 'x' })")), QStringLiteral("angular"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/README.md")), QStringLiteral("markdown"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/CMakeLists.txt")), QStringLiteral("cmake"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/Dockerfile")), QStringLiteral("dockerfile"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/query.sql")), QStringLiteral("sql"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/Main.java")), QStringLiteral("java"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/run.sh")), QStringLiteral("shell"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/package.json")), QStringLiteral("json"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/ci.yml")), QStringLiteral("yaml"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/Cargo.toml")), QStringLiteral("toml"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/model.rb")), QStringLiteral("ruby"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/index.php")), QStringLiteral("php"));
+        QCOMPARE(idFor(QStringLiteral("/tmp/data.xml")), QStringLiteral("xml"));
+    }
+
+    void extensionArchiveInstallAppliesContributions()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        SnippetStore snippets;
+        host.setSnippetStore(&snippets);
+        const QString zip = distZip(QStringLiteral("python"));
+        QVERIFY2(QFile::exists(zip), qPrintable(zip));
+        QString error;
+        QVERIFY2(host.installFromArchive(zip, QStringLiteral("python"), &error), qPrintable(error));
+        QVERIFY(host.isInstalled(QStringLiteral("python")));
+        const ZedExtension *ext = host.extension(QStringLiteral("python"));
+        QVERIFY(ext);
+        QVERIFY(ext->hasBinary);
+        QVERIFY(ext->hasMetadata);
+        QVERIFY(ext->provides.contains(QStringLiteral("languages")));
+        QVERIFY(ext->provides.contains(QStringLiteral("snippets")));
+        QVERIFY(ext->provides.contains(QStringLiteral("language servers")));
+        QCOMPARE(ext->wasm.metadata.value(QStringLiteral("id")).toString(), QStringLiteral("python"));
+        const LanguageDefinition *py = LanguageRegistry::instance().language(QStringLiteral("python"));
+        QVERIFY(py);
+        QVERIFY(py->keywords.contains(QStringLiteral("def")));
+        QCOMPARE(py->lineComment, QStringLiteral("#"));
+        QCOMPARE(py->languageServer.program, QStringLiteral("basedpyright-langserver"));
+        QCOMPARE(py->languageServer.arguments, QStringList{QStringLiteral("--stdio")});
+        QCOMPARE(py->formatter.program, QStringLiteral("ruff"));
+        QCOMPARE(py->run.program, QStringLiteral("python"));
+        QCOMPARE(py->lspLanguageId, QStringLiteral("python"));
+        const LanguageDefinition *detected = LanguageRegistry::instance().detect(QStringLiteral("/tmp/main.py"));
+        QVERIFY(detected);
+        QCOMPARE(detected->id, QStringLiteral("python"));
+        QVERIFY(snippets.prefixes(QStringLiteral("python")).contains(QStringLiteral("def")));
+        const QString expandedDef = snippets.expand(QStringLiteral("python"), QStringLiteral("def"));
+        QVERIFY(expandedDef.contains(QStringLiteral("def name(args) -> None:")));
+        QVERIFY(!expandedDef.contains(QStringLiteral("${")));
+        QVERIFY(host.languageServerCommands().contains(QStringLiteral("python")));
+        QCOMPARE(host.languageServerCommands().value(QStringLiteral("python")).first,
+                 QStringLiteral("basedpyright-langserver"));
+        QVERIFY(host.suggestionForFile(QStringLiteral("/tmp/main.py")) == nullptr);
+        QVERIFY(host.uninstall(QStringLiteral("python")));
+        QVERIFY(!LanguageRegistry::instance().language(QStringLiteral("python")));
+        QVERIFY(LanguageRegistry::instance().detect(QStringLiteral("/tmp/main.py")) == nullptr);
+        QVERIFY(host.languageServerCommands().isEmpty());
+        QVERIFY(snippets.prefixes(QStringLiteral("python")).isEmpty());
+        QVERIFY(host.suggestionForFile(QStringLiteral("/tmp/main.py")) != nullptr);
+
+        const QString angularZip = distZip(QStringLiteral("angular"));
+        QVERIFY2(QFile::exists(angularZip), qPrintable(angularZip));
+        QVERIFY2(host.installFromArchive(angularZip, QStringLiteral("angular"), &error), qPrintable(error));
+        QVERIFY(LanguageRegistry::instance().language(QStringLiteral("typescript")));
+        QVERIFY(LanguageRegistry::instance().language(QStringLiteral("html")));
+        const LanguageDefinition *html = LanguageRegistry::instance().language(QStringLiteral("html"));
+        QVERIFY(html && html->keywords.contains(QStringLiteral("ngIf")));
+        QVERIFY(host.extension(QStringLiteral("angular"))->languageServerNames.size() >= 2);
+        QVERIFY(host.languageServerCommands().contains(QStringLiteral("html")));
+        QCOMPARE(host.languageServerCommands().value(QStringLiteral("html")).first, QStringLiteral("ngserver"));
+        QVERIFY(snippets.prefixes(QStringLiteral("typescript")).contains(QStringLiteral("component")));
+        QVERIFY(snippets.prefixes(QStringLiteral("html")).contains(QStringLiteral("ngif")));
+    }
+
+    void allCatalogExtensionsInstallAndContribute()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost catalogHost(nullptr, temp.path() + QStringLiteral("/catalog-settings.ini"));
+        QVERIFY(catalogHost.catalog().size() >= 20);
+        for (const ExtensionCatalogEntry &entry : catalogHost.catalog()) {
+            const QString zip = distZip(entry.id);
+            QVERIFY2(QFile::exists(zip), qPrintable(zip));
+            const QString base = temp.path() + QStringLiteral("/ext-") + entry.id;
+            ZedExtensionHost::setBaseDirOverride(base);
+            ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/settings-") + entry.id + QStringLiteral(".ini"));
+            SnippetStore snippets;
+            host.setSnippetStore(&snippets);
+            QString error;
+            QVERIFY2(host.installFromArchive(zip, entry.id, &error), qPrintable(entry.id + QStringLiteral(": ") + error));
+            const ZedExtension *ext = host.extension(entry.id);
+            QVERIFY2(ext, qPrintable(entry.id));
+            QVERIFY(ext->hasBinary);
+            QVERIFY(ext->binaryValid);
+            QVERIFY(ext->hasMetadata);
+            QVERIFY2(!ext->languagePaths.isEmpty(), qPrintable(entry.id));
+            QVERIFY2(!ext->snippetPaths.isEmpty(), qPrintable(entry.id));
+            QVERIFY2(!ext->languageServerNames.isEmpty(), qPrintable(entry.id));
+            QVERIFY2(!host.languageServerCommands().isEmpty(), qPrintable(entry.id));
+            int languageCount = 0;
+            for (const QString &rel : ext->languagePaths) {
+                QFile cfgFile(ext->path + QLatin1Char('/') + rel + QStringLiteral("/config.toml"));
+                QVERIFY2(cfgFile.open(QIODevice::ReadOnly), qPrintable(entry.id + QStringLiteral("/") + rel));
+                QString tomlError;
+                const QJsonObject cfg = parseMiniToml(cfgFile.readAll(), &tomlError);
+                QVERIFY2(!cfg.isEmpty(), qPrintable(entry.id + QStringLiteral(": ") + tomlError));
+                const QString grammar = cfg.value(QStringLiteral("grammar")).toString();
+                const QString name = cfg.value(QStringLiteral("name")).toString();
+                QVERIFY2(!name.isEmpty(), qPrintable(entry.id));
+                const QString id = grammar.isEmpty() ? name.toLower() : grammar.toLower();
+                const LanguageDefinition *def = LanguageRegistry::instance().language(id);
+                QVERIFY2(def, qPrintable(entry.id + QStringLiteral(" missing language ") + id));
+                QVERIFY2(!def->extensions.isEmpty(), qPrintable(entry.id + QStringLiteral(" no suffixes")));
+                if (id != QStringLiteral("markdown"))
+                    QVERIFY2(!def->keywords.isEmpty(), qPrintable(entry.id + QStringLiteral(" no keywords")));
+                ++languageCount;
+            }
+            QVERIFY(languageCount > 0);
+            for (const QString &rel : ext->snippetPaths) {
+                QFile snippetFile(ext->path + QLatin1Char('/') + rel);
+                QVERIFY2(snippetFile.open(QIODevice::ReadOnly), qPrintable(entry.id + QStringLiteral("/") + rel));
+                const QJsonObject root = QJsonDocument::fromJson(snippetFile.readAll()).object();
+                QVERIFY2(!root.isEmpty(), qPrintable(entry.id + QStringLiteral("/") + rel));
+                const QString lang = QFileInfo(rel).completeBaseName();
+                QVERIFY2(!snippets.prefixes(lang).isEmpty(), qPrintable(entry.id + QStringLiteral(" missing snippets for ") + lang));
+            }
+            QVERIFY2(host.uninstall(entry.id), qPrintable(entry.id));
+            QVERIFY(!host.isInstalled(entry.id));
+            QVERIFY(LanguageRegistry::instance().languages().isEmpty());
+        }
+    }
+
+    void extensionCatalogDownloadReportsProgressAndInstalls()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        const QByteArray data = readWholeFile(distZip(QStringLiteral("python")));
+        QVERIFY(!data.isEmpty());
+        ZipHttpServer server(data);
+        QVERIFY(server.listen());
+        const QString catalogPath = writeSingleCatalog(temp.path(), QStringLiteral("python"), server.url(QStringLiteral("python.zip")));
+        host.setCatalogOverride(catalogPath);
+        QCOMPARE(host.catalog().size(), 1);
+        QSignalSpy started(&host, &ZedExtensionHost::installStarted);
+        QSignalSpy progress(&host, &ZedExtensionHost::installProgress);
+        QSignalSpy finished(&host, &ZedExtensionHost::installFinished);
+        QSignalSpy installed(&host, &ZedExtensionHost::installed);
+        host.installFromCatalog(QStringLiteral("python"));
+        QTRY_VERIFY_WITH_TIMEOUT(finished.count() >= 1, 8000);
+        QCOMPARE(started.count(), 1);
+        QCOMPARE(installed.count(), 1);
+        QVERIFY(finished.first().at(1).toBool());
+        QVERIFY(host.isInstalled(QStringLiteral("python")));
+        QVERIFY(LanguageRegistry::instance().language(QStringLiteral("python")));
+        QVERIFY(progress.count() >= 3);
+        bool sawIntermediate = false;
+        int lastPercent = -1;
+        for (const QList<QVariant> &args : progress) {
+            const int percent = args.at(1).toInt();
+            QVERIFY2(percent >= lastPercent, qPrintable(QStringLiteral("progress went backwards: %1 -> %2").arg(lastPercent).arg(percent)));
+            lastPercent = percent;
+            if (percent > 0 && percent < 100) sawIntermediate = true;
+        }
+        QVERIFY(sawIntermediate);
+        QCOMPARE(lastPercent, 100);
+    }
+
+    void extensionPanelMarketplaceSearchesAndInstalls()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        ZedExtensionsPanel panel(&host);
+        auto *marketList = panel.findChild<QListWidget *>(QStringLiteral("zedMarketplaceList"));
+        auto *search = panel.findChild<QLineEdit *>(QStringLiteral("zedMarketplaceSearch"));
+        auto *category = panel.findChild<QComboBox *>(QStringLiteral("zedCategoryFilter"));
+        auto *install = panel.findChild<QPushButton *>(QStringLiteral("zedMarketplaceInstallButton"));
+        auto *progress = panel.findChild<QProgressBar *>(QStringLiteral("zedMarketplaceProgress"));
+        auto *detail = panel.findChild<QTextBrowser *>(QStringLiteral("zedMarketplaceDetail"));
+        auto *installedList = panel.findChild<QListWidget *>(QStringLiteral("zedExtensionsList"));
+        QVERIFY(marketList && search && category && install && progress && detail && installedList);
+        QCOMPARE(marketList->count(), host.catalog().size());
+        QCOMPARE(installedList->count(), 0);
+        search->setText(QStringLiteral("Django"));
+        QCoreApplication::processEvents();
+        QCOMPARE(marketList->count(), 1);
+        QVERIFY(marketList->item(0)->text().contains(QStringLiteral("Django")));
+        search->clear();
+        category->setCurrentText(QStringLiteral("Frameworks"));
+        QCoreApplication::processEvents();
+        QCOMPARE(marketList->count(), 3);
+        category->setCurrentText(QStringLiteral("All"));
+        QCoreApplication::processEvents();
+
+        const QByteArray data = readWholeFile(distZip(QStringLiteral("python")));
+        ZipHttpServer server(data);
+        QVERIFY(server.listen());
+        const QString catalogPath = writeSingleCatalog(temp.path(), QStringLiteral("python"), server.url(QStringLiteral("python.zip")));
+        host.setCatalogOverride(catalogPath);
+        panel.refresh();
+        QCOMPARE(marketList->count(), 1);
+        marketList->setCurrentRow(0);
+        QCoreApplication::processEvents();
+        QVERIFY(detail->toPlainText().contains(QStringLiteral("Syntax highlighting")));
+        QVERIFY(install->isEnabled());
+        QCOMPARE(install->text(), QStringLiteral("Install"));
+        install->click();
+        QTRY_VERIFY_WITH_TIMEOUT(host.isInstalled(QStringLiteral("python")), 8000);
+        QTRY_COMPARE(install->text(), QStringLiteral("Installed ✓"));
+        QCOMPARE(progress->value(), 100);
+        QCOMPARE(installedList->count(), 1);
+    }
+
+    void extensionSuggestionToastAppearsBottomRightAndAutoCloses()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString pyFile = project + QStringLiteral("/main.py");
+        writeTextFile(pyFile, QStringLiteral("print('hello')\n"));
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        ExtensionSuggestionToast *toast = page.extensionSuggestionToast();
+        QVERIFY(toast);
+        QVERIFY(toast->isHidden());
+        toast->setAutoDismissMs(180);
+        page.openFolderPath(project);
+        page.openFilePath(pyFile);
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isVisible(), 1000);
+        QCOMPARE(toast->currentId(), QStringLiteral("python"));
+        auto *title = toast->findChild<QLabel *>(QStringLiteral("extensionSuggestionTitle"));
+        QVERIFY(title && title->text().contains(QStringLiteral("Python")));
+        QTRY_VERIFY(toast->x() > page.width() / 2);
+        QVERIFY(toast->y() > page.height() / 2);
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isHidden(), 3000);
+        const QString secondFile = project + QStringLiteral("/other.py");
+        writeTextFile(secondFile, QStringLiteral("x = 1\n"));
+        page.openFilePath(secondFile);
+        QCoreApplication::processEvents();
+        QTest::qWait(80);
+        QVERIFY(!toast->isVisible());
+    }
+
+    void extensionSuggestionToastInstallsWithProgressAndAutoCloses()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString pyFile = project + QStringLiteral("/main.py");
+        writeTextFile(pyFile, QStringLiteral("print('hello')\n"));
+        const QByteArray data = readWholeFile(distZip(QStringLiteral("python")));
+        QVERIFY(!data.isEmpty());
+        ZipHttpServer server(data);
+        QVERIFY(server.listen());
+        const QString catalogPath = writeSingleCatalog(temp.path(), QStringLiteral("python"), server.url(QStringLiteral("python.zip")));
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.extensionHost()->setCatalogOverride(catalogPath);
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(project);
+        QSignalSpy progressSpy(page.extensionHost(), &ZedExtensionHost::installProgress);
+        page.openFilePath(pyFile);
+        ExtensionSuggestionToast *toast = page.extensionSuggestionToast();
+        QVERIFY(toast);
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isVisible(), 1000);
+        QCOMPARE(toast->currentId(), QStringLiteral("python"));
+        auto *install = toast->findChild<QPushButton *>(QStringLiteral("extensionSuggestionInstall"));
+        auto *bar = toast->findChild<QProgressBar *>(QStringLiteral("extensionSuggestionProgress"));
+        auto *status = toast->findChild<QLabel *>(QStringLiteral("extensionSuggestionStatus"));
+        QVERIFY(install && bar && status);
+        QVERIFY(install->isEnabled());
+        install->click();
+        QTRY_VERIFY_WITH_TIMEOUT(progressSpy.count() > 0, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar->isVisible(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(page.extensionHost()->isInstalled(QStringLiteral("python")), 8000);
+        CodeEditor *editor = page.activeEditor();
+        QVERIFY(editor);
+        QCOMPARE(editor->languageId(), QStringLiteral("python"));
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isHidden(), 4000);
+        QCOMPARE(bar->value(), 100);
+        QVERIFY(status->text().contains(QStringLiteral("Installed")));
+        int maxPercent = 0;
+        for (const QList<QVariant> &args : progressSpy) maxPercent = qMax(maxPercent, args.at(1).toInt());
+        QCOMPARE(maxPercent, 100);
     }
 
     void mainWindowEmbedsProjectScopedAiChatView()
@@ -850,6 +1249,23 @@ private slots:
         QString all;
         for (const QList<QVariant> &args : output) all += args.at(0).toString();
         QVERIFY(all.contains(QStringLiteral("hello-task")));
+    }
+
+    void legacyAiChatExtensionIsRemovedOnUpgrade()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString base = temp.path() + QStringLiteral("/extensions");
+        ZedExtensionHost::setBaseDirOverride(base);
+        const QString legacyDir = base + QStringLiteral("/lazycoder-ai-chat");
+        writeFile(legacyDir + QStringLiteral("/extension.toml"),
+                  "schema_version = 1\nid = \"lazycoder-ai-chat\"\nname = \"LazyCoder AI Chat\"\nversion = \"0.1.0\"\n"
+                  "capabilities = [{ kind = \"ai_chat\" }]\n");
+        writeFile(legacyDir + QStringLiteral("/extension.wasm"), makeWasm(QByteArrayLiteral("{\"id\":\"lazycoder-ai-chat\"}")));
+        ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        QVERIFY(host.discovered().isEmpty());
+        QVERIFY(!QDir(legacyDir).exists());
+        QVERIFY(!host.catalogEntry(QStringLiteral("lazycoder-ai-chat")));
     }
 };
 
