@@ -1087,6 +1087,38 @@ private slots:
         QVERIFY(!toast->isVisible());
     }
 
+    void extensionSuggestionShowsForRestoredActiveFileOnStartup()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString mjsFile = project + QStringLiteral("/module.mjs");
+        const QString jsFile = project + QStringLiteral("/app.js");
+        writeTextFile(mjsFile, QStringLiteral("export const x = 1;\n"));
+        writeTextFile(jsFile, QStringLiteral("const x = 1;\n"));
+        const QString settingsFile = temp.path() + QStringLiteral("/ide-settings.ini");
+        {
+            AppSettings settings(nullptr, settingsFile);
+            settings.setLastFolder(project);
+            settings.setWorkbenchOpenFiles({mjsFile, jsFile});
+            settings.setWorkbenchActiveFile(jsFile);
+        }
+        IdePage page(nullptr, settingsFile);
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        ExtensionSuggestionToast *toast = page.extensionSuggestionToast();
+        QVERIFY(toast);
+        QTRY_VERIFY_WITH_TIMEOUT(toast->isVisible(), 1000);
+        QCOMPARE(toast->currentId(), QStringLiteral("javascript"));
+        CodeEditor *editor = page.activeEditor();
+        QVERIFY(editor);
+        QCOMPARE(QFileInfo(editor->filePath()).absoluteFilePath(), QFileInfo(jsFile).absoluteFilePath());
+        toast->dismiss();
+    }
+
     void extensionSuggestionToastInstallsWithProgressAndAutoCloses()
     {
         QTemporaryDir temp;

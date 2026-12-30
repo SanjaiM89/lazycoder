@@ -32,11 +32,13 @@ public:
 signals:
     void installRequested(const QString &id);
     void dismissed(const QString &id);
+    void autoDismissed(const QString &id);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void dismissAuto();
     void stopTimers();
     void setProgressVisible(bool visible);
     void updateInstallButtons(bool installing);

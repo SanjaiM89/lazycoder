@@ -94,10 +94,10 @@ ExtensionSuggestionToast::ExtensionSuggestionToast(QWidget *parent)
 
     m_autoDismiss = new QTimer(this);
     m_autoDismiss->setSingleShot(true);
-    connect(m_autoDismiss, &QTimer::timeout, this, &ExtensionSuggestionToast::dismiss);
+    connect(m_autoDismiss, &QTimer::timeout, this, &ExtensionSuggestionToast::dismissAuto);
     m_successTimer = new QTimer(this);
     m_successTimer->setSingleShot(true);
-    connect(m_successTimer, &QTimer::timeout, this, &ExtensionSuggestionToast::dismiss);
+    connect(m_successTimer, &QTimer::timeout, this, &ExtensionSuggestionToast::dismissAuto);
 
     connect(m_install, &QPushButton::clicked, this, [this] {
         if (m_id.isEmpty() || m_installing) return;
@@ -238,6 +238,16 @@ void ExtensionSuggestionToast::dismiss()
     m_installing = false;
     hide();
     if (!id.isEmpty()) emit dismissed(id);
+}
+
+void ExtensionSuggestionToast::dismissAuto()
+{
+    if (!isVisible()) return;
+    const QString id = m_id;
+    stopTimers();
+    m_installing = false;
+    hide();
+    if (!id.isEmpty()) emit autoDismissed(id);
 }
 
 void ExtensionSuggestionToast::reposition()

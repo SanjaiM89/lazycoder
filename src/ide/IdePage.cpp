@@ -163,7 +163,13 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
         if (m_extHost && !m_extHost->isInstalled(id)) m_extHost->installFromCatalog(id);
     });
     connect(m_extToast, &ExtensionSuggestionToast::dismissed, this, [this](const QString &id) {
-        if (!id.isEmpty()) m_promptedExtensions.insert(id);
+        if (!id.isEmpty()) {
+            m_promptedExtensions.insert(id);
+            m_autoDismissedAtMs.remove(id);
+        }
+    });
+    connect(m_extToast, &ExtensionSuggestionToast::autoDismissed, this, [this](const QString &id) {
+        if (!id.isEmpty()) m_autoDismissedAtMs.insert(id, QDateTime::currentMSecsSinceEpoch());
     });
 
     restoreWorkbenchState();
@@ -1086,6 +1092,8 @@ void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
         m_activeEditorPane = pane;
         updateBreadcrumb();
         updateStatusBar();
+        if (auto *ed = qobject_cast<CodeEditor *>(pane->currentWidget()))
+            maybeSuggestExtension(ed->filePath(), ed);
     });
     connect(pane, &QTabWidget::tabCloseRequested, this, [this, pane](int index) {
         QWidget *widget = pane->widget(index);
@@ -1950,13 +1958,17 @@ void IdePage::maybeSuggestExtension(const QString &path, CodeEditor *editor)
     if (m_promptedExtensions.contains(entry->id)) return;
     if (m_extHost->isInstalled(entry->id)) return;
     if (m_extToast->isVisible() && m_extToast->currentId() == entry->id) return;
+    const qint64 autoDismissedAt = m_autoDismissedAtMs.value(entry->id, 0);
+    if (autoDismissedAt > 0
+        && QDateTime::currentMSecsSinceEpoch() - autoDismissedAt < 15000)
+        return;
     showExtensionSuggestion(*entry);
 }
 
 void IdePage::showExtensionSuggestion(const ExtensionCatalogEntry &entry)
 {
     if (!m_extToast) return;
-    m_promptedExtensions.insert(entry.id);
+    m_autoDismissedAtMs.remove(entry.id);
     m_extToast->showSuggestion(entry);
 }
 
@@ -2653,6 +2665,7 @@ bool IdePage::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::FocusIn) {
         if (dropEditor) {
             if (QTabWidget *owner = paneForWidget(dropEditor)) m_activeEditorPane = owner;
+            maybeSuggestExtension(dropEditor->filePath(), dropEditor);
         }
         if (auto *widget = qobject_cast<QWidget *>(watched)) {
             if (QTabWidget *pane = paneForWidget(widget)) {

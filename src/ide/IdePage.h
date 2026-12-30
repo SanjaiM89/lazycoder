@@ -313,6 +313,7 @@ private:
     QPointer<QWidget> m_aiChatWidget;
     ExtensionSuggestionToast *m_extToast = nullptr;
     QSet<QString> m_promptedExtensions;
+    QMap<QString, qint64> m_autoDismissedAtMs;
     QWidget *m_aiChatDock = nullptr;
     QWidget *m_aiChatHeader = nullptr;
     QLabel *m_aiChatSubtitle = nullptr;
