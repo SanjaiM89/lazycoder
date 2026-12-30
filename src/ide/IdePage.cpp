@@ -8,6 +8,7 @@
 #include "ide/debug/DapClient.h"
 #include "ide/ext/ZedExtensionHost.h"
 #include "ide/ext/ZedExtensionsPanel.h"
+#include "ide/ext/ExtensionSuggestionToast.h"
 #include "ide/languages/FormatterManager.h"
 #include "ide/languages/LanguageRegistry.h"
 #include "ide/lsp/ServerManager.h"
@@ -70,6 +71,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -85,23 +87,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWindow>
 
 namespace {
-
-bool pathIsInside(const QString &rootPath, const QString &candidatePath)
-{
-    const QString root = QFileInfo(rootPath).canonicalFilePath();
-    const QString candidate = QFileInfo(candidatePath).canonicalFilePath();
-    if (root.isEmpty() || candidate.isEmpty()) return false;
-    if (candidate == root) return true;
-    QString prefix = root;
-    if (!prefix.endsWith(QDir::separator())) prefix += QDir::separator();
-#ifdef Q_OS_WIN
-    return candidate.startsWith(prefix, Qt::CaseInsensitive);
-#else
-    return candidate.startsWith(prefix, Qt::CaseSensitive);
-#endif
-}
 
 const char kExplorerMime[] = "application/x-lazycoder-explorer-paths";
 const char kTabMime[] = "application/x-lazycoder-tab-path";
@@ -125,11 +113,6 @@ bool explorerIsEditing(QTreeView *view)
     for (QLineEdit *e : edits)
         if (e->isVisible()) return true;
     return false;
-}
-
-QString shortcutText(const QString &text)
-{
-    return QKeySequence(text).toString(QKeySequence::NativeText);
 }
 
 } // namespace
@@ -175,6 +158,21 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
     else
         m_sideWrap->hide();
 
+    m_extToast = new ExtensionSuggestionToast(this);
+    connect(m_extToast, &ExtensionSuggestionToast::installRequested, this, [this](const QString &id) {
+        if (m_extHost && !m_extHost->isInstalled(id)) m_extHost->installFromCatalog(id);
+    });
+    connect(m_extToast, &ExtensionSuggestionToast::dismissed, this, [this](const QString &id) {
+        if (!id.isEmpty()) {
+            m_promptedExtensions.insert(id);
+            m_autoDismissedAtMs.remove(id);
+            updateStatusBar();
+        }
+    });
+    connect(m_extToast, &ExtensionSuggestionToast::autoDismissed, this, [this](const QString &id) {
+        if (!id.isEmpty()) m_autoDismissedAtMs.insert(id, QDateTime::currentMSecsSinceEpoch());
+    });
+
     restoreWorkbenchState();
     showWelcomeIfEmpty();
 }
@@ -207,9 +205,10 @@ void IdePage::buildUi()
 
     buildSidebar(m_mainSplit);
     buildEditorArea(m_mainSplit);
+    buildAiChatDock();
     m_mainSplit->setStretchFactor(0, 0);
     m_mainSplit->setStretchFactor(1, 1);
-    m_mainSplit->setSizes({280, 1000});
+    m_mainSplit->setSizes({300, 1000});
     outer->addWidget(body, 1);
 
     buildStatusBar();
@@ -224,14 +223,6 @@ void IdePage::buildMenus()
     auto *layout = new QHBoxLayout(m_topBar);
     layout->setContentsMargins(8, 0, 8, 0);
     layout->setSpacing(6);
-
-    m_backButton = new QPushButton(QStringLiteral("← LazyCoder"), m_topBar);
-    m_backButton->setObjectName(QStringLiteral("ideBackButton"));
-    m_backButton->setFlat(true);
-    m_backButton->setCursor(Qt::PointingHandCursor);
-    m_backButton->setToolTip(QStringLiteral("Return to LazyCoder"));
-    connect(m_backButton, &QPushButton::clicked, this, &IdePage::backRequested);
-    layout->addWidget(m_backButton);
 
     m_workspaceLabel = new QLabel(QStringLiteral("No folder opened"), m_topBar);
     m_workspaceLabel->setObjectName(QStringLiteral("ideWorkspaceLabel"));
@@ -261,7 +252,7 @@ void IdePage::buildMenus()
     m_fileMenu->addAction(QStringLiteral("Settings…"), this, &IdePage::showSettings);
     m_fileMenu->addAction(QStringLiteral("Keyboard Shortcuts…"), this, &IdePage::showKeybindings);
     m_fileMenu->addSeparator();
-    m_fileMenu->addAction(QStringLiteral("Back to LazyCoder"), this, &IdePage::backRequested);
+    m_fileMenu->addAction(QStringLiteral("Open Agent Panel"), this, &IdePage::backRequested);
 
     m_editMenu = bar->addMenu(QStringLiteral("&Edit"));
     const auto editAction = [this](const QString &label, const char *slot, const QString &shortcut = {}) {
@@ -306,6 +297,9 @@ void IdePage::buildMenus()
     m_viewMenu->addAction(QStringLiteral("Output"), this, &IdePage::showOutput);
     m_viewMenu->addAction(QStringLiteral("Terminal"), this, &IdePage::showTerminal);
     m_viewMenu->addAction(QStringLiteral("Extensions"), this, &IdePage::showExtensionsPanel);
+    m_aiChatViewAction = m_viewMenu->addAction(QStringLiteral("AI Chat"));
+    connect(m_aiChatViewAction, &QAction::triggered, this, &IdePage::toggleAiChatPanel);
+    m_aiChatViewAction->setVisible(false);
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(QStringLiteral("Increase Text Size"), this, &IdePage::zoomTextIn);
     m_viewMenu->addAction(QStringLiteral("Decrease Text Size"), this, &IdePage::zoomTextOut);
@@ -353,7 +347,7 @@ void IdePage::buildMenus()
     m_helpMenu->addAction(QStringLiteral("Keyboard Shortcuts"), this, &IdePage::showKeybindings);
     m_helpMenu->addAction(QStringLiteral("About LazyCoder IDE"), this, [this] {
         QMessageBox::information(this, QStringLiteral("About LazyCoder IDE"),
-            QStringLiteral("LazyCoder IDE\n\nQt 6 workbench ported from Viginity with the AI/agent surfaces removed. "
+            QStringLiteral("LazyCoder IDE\n\nNative Qt 6 editor workbench. "
                            "Themes and optional website-token sign-in follow the LazyCoder desktop app. "
                            "Extensions use the Zed binary format: extension.toml + extension.wasm."));
     });
@@ -368,6 +362,39 @@ void IdePage::buildMenus()
     m_accountButton->setToolTip(QStringLiteral("Sign in with your LazyCoder website account"));
     connect(m_accountButton, &QPushButton::clicked, this, &IdePage::signInRequested);
     layout->addWidget(m_accountButton);
+
+    m_openAgentPanelButton = new QPushButton(QStringLiteral("Open Agent Panel"), m_topBar);
+    m_openAgentPanelButton->setObjectName(QStringLiteral("ideOpenAgentPanelButton"));
+    m_openAgentPanelButton->setCursor(Qt::PointingHandCursor);
+    m_openAgentPanelButton->setToolTip(QStringLiteral("Open Agent Panel (Ctrl+Shift+I)"));
+    connect(m_openAgentPanelButton, &QPushButton::clicked, this, &IdePage::backRequested);
+    layout->addWidget(m_openAgentPanelButton);
+
+    const auto makeWindowButton = [this](const QString &iconName, const QString &tip) {
+        auto *button = new QToolButton(m_topBar);
+        button->setObjectName(QStringLiteral("ideWindowButton"));
+        button->setIcon(iconFor(iconName));
+        button->setIconSize(QSize(12, 12));
+        button->setFixedSize(28, 28);
+        button->setAutoRaise(true);
+        button->setToolTip(tip);
+        return button;
+    };
+    auto *minButton = makeWindowButton(QStringLiteral("window-minimize"), QStringLiteral("Minimize"));
+    connect(minButton, &QToolButton::clicked, this, [this] { if (window()) window()->showMinimized(); });
+    layout->addWidget(minButton);
+    auto *maxButton = makeWindowButton(QStringLiteral("window-restore"), QStringLiteral("Maximize / Restore"));
+    connect(maxButton, &QToolButton::clicked, this, [this] {
+        if (!window()) return;
+        if (window()->isMaximized()) window()->showNormal(); else window()->showMaximized();
+    });
+    layout->addWidget(maxButton);
+    auto *closeButton = makeWindowButton(QStringLiteral("window-close"), QStringLiteral("Close"));
+    connect(closeButton, &QToolButton::clicked, this, [this] { if (window()) window()->close(); });
+    layout->addWidget(closeButton);
+
+    m_topBar->installEventFilter(this);
+    m_workspaceLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 }
 
 void IdePage::buildActivityBar()
@@ -400,6 +427,19 @@ void IdePage::buildActivityBar()
         m_activityButtons.append(button);
         connect(button, &QToolButton::clicked, this, [this, act] { showActivityPage(act.page); });
     }
+    m_aiChatActivity = new QToolButton(m_activityBar);
+    m_aiChatActivity->setObjectName(QStringLiteral("ideActivityButton"));
+    m_aiChatActivity->setProperty("ideAiChatActivity", true);
+    m_aiChatActivity->setIcon(iconFor(QStringLiteral("sparkles")));
+    m_aiChatActivity->setIconSize(QSize(20, 20));
+    m_aiChatActivity->setToolTip(QStringLiteral("AI Chat (built in)"));
+    m_aiChatActivity->setCheckable(true);
+    m_aiChatActivity->setAutoRaise(true);
+    m_aiChatActivity->setFixedSize(46, 42);
+    layout->addWidget(m_aiChatActivity);
+    connect(m_aiChatActivity, &QToolButton::clicked, this, [this] {
+        setAiChatPanelVisible(m_aiChatActivity && m_aiChatActivity->isChecked());
+    });
     layout->addStretch(1);
 
     m_problemsActivity = new QToolButton(m_activityBar);
@@ -427,7 +467,7 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
 {
     m_sideWrap = new QWidget(mainSplit);
     m_sideWrap->setObjectName(QStringLiteral("ideSidebar"));
-    m_sideWrap->setMinimumWidth(180);
+    m_sideWrap->setMinimumWidth(280);
     auto *layout = new QVBoxLayout(m_sideWrap);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -513,7 +553,15 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
             [this](const QString &f, int ln) { openPathAt(f, ln); });
 
     m_scmTabs = new QTabWidget(m_sidebar);
+    m_scmTabs->setObjectName(QStringLiteral("scmTabs"));
     m_scmTabs->setDocumentMode(true);
+    if (auto *scmBar = m_scmTabs->tabBar()) {
+        scmBar->setObjectName(QStringLiteral("scmTabBar"));
+        scmBar->setExpanding(true);
+        scmBar->setUsesScrollButtons(false);
+        scmBar->setElideMode(Qt::ElideNone);
+        scmBar->setDrawBase(false);
+    }
     m_git = new GitPanel(m_scmTabs);
     m_git->setRoot(m_projectRoot);
     connect(m_git, &GitPanel::changed, this, &IdePage::refreshGitStatusMap);
@@ -683,6 +731,19 @@ void IdePage::buildStatusBar()
     m_taskStatusLabel->setObjectName(QStringLiteral("ideTaskStatus"));
     m_languageLabel = new QLabel(bar);
     m_languageLabel->setObjectName(QStringLiteral("ideLanguageStatus"));
+    m_languageInstallHint = new QToolButton(bar);
+    m_languageInstallHint->setObjectName(QStringLiteral("ideLanguageInstallHint"));
+    m_languageInstallHint->setCursor(Qt::PointingHandCursor);
+    m_languageInstallHint->setAutoRaise(true);
+    m_languageInstallHint->setFocusPolicy(Qt::NoFocus);
+    m_languageInstallHint->hide();
+    connect(m_languageInstallHint, &QToolButton::clicked, this, [this] {
+        if (!m_extHost) return;
+        auto *ed = activeEditor();
+        if (!ed) return;
+        const ExtensionCatalogEntry *entry = m_extHost->suggestionForFile(ed->filePath(), ed->toPlainText().left(8192));
+        if (entry && !m_extHost->isInstalled(entry->id)) showExtensionSuggestion(*entry);
+    });
     m_cursorLabel = new QLabel(bar);
     m_cursorLabel->setObjectName(QStringLiteral("ideCursorStatus"));
     layout->addWidget(m_branchLabel);
@@ -690,6 +751,7 @@ void IdePage::buildStatusBar()
     layout->addStretch(1);
     layout->addWidget(m_taskStatusLabel);
     layout->addWidget(m_languageLabel);
+    layout->addWidget(m_languageInstallHint);
     layout->addWidget(m_cursorLabel);
 }
 
@@ -763,6 +825,8 @@ void IdePage::setupConnections()
     connect(m_extHost, &ZedExtensionHost::installed, this, [this](const QString &id) {
         if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("installed ") + id);
         reloadExtensionContributions();
+        updateStatusBar();
+        if (m_extToast && m_extToast->currentId() == id) m_extToast->showSuccess(id);
     });
     connect(m_extHost, &ZedExtensionHost::uninstalled, this, [this](const QString &id) {
         if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("uninstalled ") + id);
@@ -770,7 +834,19 @@ void IdePage::setupConnections()
     });
     connect(m_extHost, &ZedExtensionHost::installError, this, [this](const QString &id, const QString &error) {
         if (m_output) m_output->append(QStringLiteral("extensions"), id + QStringLiteral(": ") + error);
+        if (m_extToast && m_extToast->isInstalling() && id == m_extToast->currentId())
+            m_extToast->showError(id, error);
     });
+    connect(m_extHost, &ZedExtensionHost::installStarted, this, [this](const QString &id) {
+        if (m_output) m_output->append(QStringLiteral("extensions"), QStringLiteral("installing ") + id);
+    });
+    connect(m_extHost, &ZedExtensionHost::installProgress, this,
+            [this](const QString &id, int percent, const QString &stage) {
+                if (m_extToast && m_extToast->isInstalling() && id == m_extToast->currentId())
+                    m_extToast->showProgress(id, percent, stage);
+            });
+    connect(m_extHost, &ZedExtensionHost::contributionsChanged, this,
+            [this] { updateAiChatAvailability(); });
     connect(m_tasks, &TaskRunner::output, this, [this](const QString &text) {
         if (m_output) m_output->append(QStringLiteral("tasks"), text);
     });
@@ -847,6 +923,8 @@ void IdePage::showEvent(QShowEvent *event)
     updateTheme();
     updateBreadcrumb();
     updateStatusBar();
+    if (m_fsModel && m_explorer && !m_projectRoot.isEmpty())
+        hideDotGitRows(m_fsModel->index(m_projectRoot));
 }
 
 void IdePage::openFolder()
@@ -891,6 +969,9 @@ void IdePage::openFolderPath(const QString &dir)
 
     if (m_fsModel) m_fsModel->setRootPath(m_projectRoot);
     if (m_explorer) m_explorer->setRootIndex(m_fsModel->index(m_projectRoot));
+    QTimer::singleShot(0, this, [this] {
+        if (m_fsModel && m_explorer) hideDotGitRows(m_fsModel->index(m_projectRoot));
+    });
     if (m_search) m_search->setRoot(m_projectRoot);
     if (m_timeline) {
         m_timeline->setRoot(m_projectRoot);
@@ -905,6 +986,7 @@ void IdePage::openFolderPath(const QString &dir)
     loadTasks();
     if (m_welcome) m_welcome->setRecent(m_settings->recentFolders());
     updateStatusBar();
+    updateAiChatAvailability();
     emit workspaceRootChanged(m_projectRoot);
 }
 
@@ -945,6 +1027,7 @@ void IdePage::openFilePath(const QString &path)
     dropWelcome();
     ed->setFontSize(m_editorFontSize);
     ed->setIndentWidth(m_editorIndentSize);
+    ed->setSnippetStore(m_snippets);
     ed->viewport()->setMouseTracking(true);
     ed->setAcceptDrops(true);
     ed->viewport()->setAcceptDrops(true);
@@ -971,6 +1054,7 @@ void IdePage::openFilePath(const QString &path)
         if (lspTrackable && !ed->filePath().isEmpty() && m_servers)
             m_servers->changeDocument(ed->filePath(), ed->toPlainText());
         if (m_settings->filesAutoSave() == QStringLiteral("afterDelay")) m_autoSaveTimer->start();
+        maybeSuggestExtension(ed->filePath(), ed);
     });
     connect(ed, &CodeEditor::dirtyChanged, this, [this, ed](bool dirty) {
         QTabWidget *owner = paneForWidget(ed);
@@ -988,6 +1072,7 @@ void IdePage::openFilePath(const QString &path)
     });
     updateBreadcrumb();
     updateStatusBar();
+    maybeSuggestExtension(path, ed);
 }
 
 void IdePage::openPathAt(const QString &file, int line, int column)
@@ -1030,6 +1115,8 @@ void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
         m_activeEditorPane = pane;
         updateBreadcrumb();
         updateStatusBar();
+        if (auto *ed = qobject_cast<CodeEditor *>(pane->currentWidget()))
+            maybeSuggestExtension(ed->filePath(), ed);
     });
     connect(pane, &QTabWidget::tabCloseRequested, this, [this, pane](int index) {
         QWidget *widget = pane->widget(index);
@@ -1454,8 +1541,8 @@ void IdePage::movePanelTo(Qt::DockWidgetArea area)
     }
     m_workspaceSplit->setStretchFactor(first ? 0 : 1, 0);
     m_workspaceSplit->setStretchFactor(first ? 1 : 0, 1);
+    Q_UNUSED(wasVisible);
     m_panelWidget->show();
-    m_panelWidget->setVisible(wasVisible || true);
 }
 
 void IdePage::moveSidebarRight(bool right)
@@ -1568,7 +1655,7 @@ void IdePage::showPalette()
          }},
         {QStringLiteral("settings.open"), QStringLiteral("Preferences: Settings…"), [this] { showSettings(); }},
         {QStringLiteral("settings.keys"), QStringLiteral("Preferences: Keyboard Shortcuts…"), [this] { showKeybindings(); }},
-        {QStringLiteral("app.back"), QStringLiteral("LazyCoder: Back to App"), [this] { emit backRequested(); }},
+        {QStringLiteral("app.back"), QStringLiteral("LazyCoder: Open Agent Panel"), [this] { emit backRequested(); }},
     };
     m_palette->setCommands(cmds);
     m_palette->showForCommands();
@@ -1679,7 +1766,7 @@ void IdePage::formatDocument()
 {
     CodeEditor *ed = activeEditor();
     if (!ed) return;
-    QMetaObject::invokeMethod(ed, "formatDocument");
+    ed->formatDocument();
 }
 
 void IdePage::zoomTextIn()
@@ -1770,9 +1857,24 @@ void IdePage::updateStatusBar()
             m_languageLabel->setText(def ? def->name : (ed->languageId().isEmpty() ? QStringLiteral("Plain Text")
                                                                                   : ed->languageId()));
         }
+        bool showInstallHint = false;
+        if (m_languageInstallHint && m_extHost && ed->languageId().isEmpty()
+            && !ed->filePath().isEmpty()) {
+            const QString content = ed->isLargeFile() ? QString() : ed->toPlainText().left(8192);
+            const ExtensionCatalogEntry *entry = m_extHost->suggestionForFile(ed->filePath(), content);
+            if (entry && !m_extHost->isInstalled(entry->id)
+                && !m_promptedExtensions.contains(entry->id)) {
+                m_languageInstallHint->setText(QStringLiteral("Install %1 extension").arg(entry->name));
+                m_languageInstallHint->setToolTip(entry->description);
+                m_languageInstallHint->show();
+                showInstallHint = true;
+            }
+        }
+        if (m_languageInstallHint && !showInstallHint) m_languageInstallHint->hide();
     } else {
         if (m_cursorLabel) m_cursorLabel->clear();
         if (m_languageLabel) m_languageLabel->clear();
+        if (m_languageInstallHint) m_languageInstallHint->hide();
     }
 }
 
@@ -1873,10 +1975,236 @@ void IdePage::refreshGit()
 void IdePage::reloadExtensionContributions()
 {
     if (!m_extHost) return;
+    if (m_snippets) m_snippets->scan();
     m_extHost->applyContributions();
     if (m_servers) m_servers->reloadFromRegistry();
-    if (m_snippets) m_snippets->scan();
-    for (CodeEditor *ed : openEditors()) ed->refreshHighlighting();
+    for (CodeEditor *ed : openEditors()) {
+        ed->reloadLanguageFromRegistry();
+        ed->refreshHighlighting();
+    }
+    updateAiChatAvailability();
+}
+
+void IdePage::maybeSuggestExtension(const QString &path, CodeEditor *editor)
+{
+    if (!m_extHost || !m_extToast || path.isEmpty() || !editor) return;
+    if (m_extToast->isInstalling()) return;
+    if (!editor->languageId().isEmpty()) return;
+    const QString content = editor->toPlainText().left(8192);
+    const ExtensionCatalogEntry *entry = m_extHost->suggestionForFile(path, content);
+    if (!entry) return;
+    if (m_promptedExtensions.contains(entry->id)) return;
+    if (m_extHost->isInstalled(entry->id)) return;
+    if (m_extToast->isVisible() && m_extToast->currentId() == entry->id) return;
+    const qint64 autoDismissedAt = m_autoDismissedAtMs.value(entry->id, 0);
+    if (autoDismissedAt > 0
+        && QDateTime::currentMSecsSinceEpoch() - autoDismissedAt < 15000)
+        return;
+    showExtensionSuggestion(*entry);
+}
+
+void IdePage::showExtensionSuggestion(const ExtensionCatalogEntry &entry)
+{
+    if (!m_extToast) return;
+    m_autoDismissedAtMs.remove(entry.id);
+    m_extToast->showSuggestion(entry);
+}
+
+void IdePage::buildAiChatDock()
+{
+    if (!m_mainSplit || m_aiChatDock) return;
+    m_aiChatDock = new QWidget(m_mainSplit);
+    m_aiChatDock->setObjectName(QStringLiteral("ideAiChatDock"));
+    m_aiChatDock->setMinimumWidth(360);
+    auto *outer = new QVBoxLayout(m_aiChatDock);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    m_aiChatHeader = new QWidget(m_aiChatDock);
+    m_aiChatHeader->setObjectName(QStringLiteral("ideAiChatHeader"));
+    auto *headerLayout = new QHBoxLayout(m_aiChatHeader);
+    headerLayout->setContentsMargins(12, 8, 8, 8);
+    headerLayout->setSpacing(8);
+    auto *icon = new QLabel(m_aiChatHeader);
+    icon->setPixmap(iconFor(QStringLiteral("sparkles")).pixmap(18, 18));
+    headerLayout->addWidget(icon);
+    auto *titles = new QWidget(m_aiChatHeader);
+    auto *titleLayout = new QVBoxLayout(titles);
+    titleLayout->setContentsMargins(0, 0, 0, 0);
+    titleLayout->setSpacing(0);
+    auto *title = new QLabel(QStringLiteral("AI CHAT"), titles);
+    title->setObjectName(QStringLiteral("ideSectionTitle"));
+    m_aiChatSubtitle = new QLabel(QStringLiteral("No project open"), titles);
+    m_aiChatSubtitle->setObjectName(QStringLiteral("ideAiChatSub"));
+    titleLayout->addWidget(title);
+    titleLayout->addWidget(m_aiChatSubtitle);
+    headerLayout->addWidget(titles, 1);
+    auto *newChat = new QPushButton(QStringLiteral("New"), m_aiChatHeader);
+    newChat->setObjectName(QStringLiteral("ideAiChatAction"));
+    newChat->setFlat(true);
+    newChat->setCursor(Qt::PointingHandCursor);
+    newChat->setToolTip(QStringLiteral("Start a new chat for this project"));
+    connect(newChat, &QPushButton::clicked, this, [this] {
+        if (!m_projectRoot.isEmpty()) emit newAiChatRequested(m_projectRoot);
+    });
+    headerLayout->addWidget(newChat);
+    auto *closeButton = new QToolButton(m_aiChatHeader);
+    closeButton->setObjectName(QStringLiteral("ideAiChatClose"));
+    closeButton->setIcon(iconFor(QStringLiteral("close")));
+    closeButton->setIconSize(QSize(14, 14));
+    closeButton->setAutoRaise(true);
+    closeButton->setFixedSize(26, 26);
+    closeButton->setToolTip(QStringLiteral("Hide AI Chat"));
+    connect(closeButton, &QToolButton::clicked, this, [this] { setAiChatPanelVisible(false); });
+    headerLayout->addWidget(closeButton);
+    outer->addWidget(m_aiChatHeader);
+
+    m_aiChatStack = new QStackedWidget(m_aiChatDock);
+    m_aiChatEmpty = new QWidget(m_aiChatStack);
+    auto *emptyLayout = new QVBoxLayout(m_aiChatEmpty);
+    emptyLayout->setContentsMargins(24, 24, 24, 24);
+    emptyLayout->setSpacing(8);
+    emptyLayout->addStretch(1);
+    auto *emptyIcon = new QLabel(m_aiChatEmpty);
+    emptyIcon->setPixmap(iconFor(QStringLiteral("sparkles")).pixmap(34, 34));
+    emptyIcon->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(emptyIcon);
+    m_aiChatEmptyTitle = new QLabel(QStringLiteral("Chat with LazyCoder AI"), m_aiChatEmpty);
+    m_aiChatEmptyTitle->setObjectName(QStringLiteral("ideAiChatEmptyTitle"));
+    m_aiChatEmptyTitle->setAlignment(Qt::AlignCenter);
+    m_aiChatEmptyTitle->setWordWrap(true);
+    emptyLayout->addWidget(m_aiChatEmptyTitle);
+    m_aiChatEmptySub = new QLabel(
+        QStringLiteral("Open a project folder in the IDE to chat about its code with the same agent, "
+                       "models, tools, and theme as the LazyCoder desktop app."),
+        m_aiChatEmpty);
+    m_aiChatEmptySub->setObjectName(QStringLiteral("ideAiChatEmptySub"));
+    m_aiChatEmptySub->setAlignment(Qt::AlignCenter);
+    m_aiChatEmptySub->setWordWrap(true);
+    emptyLayout->addWidget(m_aiChatEmptySub);
+    emptyLayout->addStretch(1);
+
+    m_aiChatHost = new QWidget(m_aiChatStack);
+    m_aiChatHostLayout = new QVBoxLayout(m_aiChatHost);
+    m_aiChatHostLayout->setContentsMargins(0, 0, 0, 0);
+    m_aiChatHostLayout->setSpacing(0);
+    m_aiChatStack->addWidget(m_aiChatEmpty);
+    m_aiChatStack->addWidget(m_aiChatHost);
+    m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
+    outer->addWidget(m_aiChatStack, 1);
+
+    m_aiChatDock->hide();
+    m_mainSplit->addWidget(m_aiChatDock);
+    m_mainSplit->setStretchFactor(m_mainSplit->indexOf(m_aiChatDock), 0);
+}
+
+void IdePage::setAiChatFactory(AiChatFactory factory)
+{
+    m_aiChatFactory = std::move(factory);
+    if (aiChatAvailable()) refreshAiChatPanel();
+}
+
+bool IdePage::aiChatAvailable() const
+{
+    return true;
+}
+
+bool IdePage::aiChatPanelVisible() const
+{
+    return m_aiChatDock && !m_aiChatDock->isHidden();
+}
+
+void IdePage::destroyAiChatWidget()
+{
+    if (m_aiChatWidget) {
+        QWidget *widget = m_aiChatWidget;
+        m_aiChatWidget = nullptr;
+        if (m_aiChatHostLayout) m_aiChatHostLayout->removeWidget(widget);
+        widget->hide();
+        widget->deleteLater();
+    }
+    if (m_aiChatStack && m_aiChatEmpty) m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
+}
+
+void IdePage::refreshAiChatPanel()
+{
+    destroyAiChatWidget();
+    m_aiChatRootBuilt.clear();
+    updateAiChatAvailability();
+}
+
+void IdePage::updateAiChatAvailability()
+{
+    if (!m_aiChatDock) return;
+    if (m_aiChatActivity) m_aiChatActivity->setVisible(true);
+    if (m_aiChatViewAction) m_aiChatViewAction->setVisible(true);
+    const bool hasProject = !m_projectRoot.isEmpty() && QDir(m_projectRoot).exists();
+    if (m_aiChatSubtitle) {
+        m_aiChatSubtitle->setText(hasProject ? QFileInfo(m_projectRoot).fileName()
+                                             : QStringLiteral("No project open"));
+    }
+    if (m_aiChatEmptyTitle && m_aiChatEmptySub) {
+        if (hasProject) {
+            m_aiChatEmptyTitle->setText(QStringLiteral("AI Chat is ready"));
+            m_aiChatEmptySub->setText(QStringLiteral("The built-in project-scoped chat view is supplied by the LazyCoder desktop shell."));
+        } else {
+            m_aiChatEmptyTitle->setText(QStringLiteral("Chat with LazyCoder AI"));
+            m_aiChatEmptySub->setText(QStringLiteral("Open a project folder in the IDE to chat about its code with the same agent, models, tools, and theme as the LazyCoder desktop app."));
+        }
+    }
+    if (!hasProject) {
+        if (m_aiChatRootBuilt != QStringLiteral("<no-project>") || m_aiChatWidget) {
+            destroyAiChatWidget();
+            m_aiChatRootBuilt = QStringLiteral("<no-project>");
+        }
+        return;
+    }
+    const bool rootChanged = m_aiChatRootBuilt != m_projectRoot;
+    if (rootChanged || !m_aiChatWidget) {
+        destroyAiChatWidget();
+        m_aiChatRootBuilt = m_projectRoot;
+        QWidget *widget = m_aiChatFactory ? m_aiChatFactory(m_projectRoot, m_aiChatHost) : nullptr;
+        if (widget) {
+            m_aiChatWidget = widget;
+            if (m_aiChatHostLayout) m_aiChatHostLayout->addWidget(widget);
+            widget->show();
+            if (m_aiChatStack) m_aiChatStack->setCurrentWidget(m_aiChatHost);
+        } else if (m_aiChatStack && m_aiChatEmpty) {
+            m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
+        }
+    }
+    if (rootChanged) setAiChatPanelVisible(true);
+}
+
+void IdePage::setAiChatPanelVisible(bool visible)
+{
+    if (!m_aiChatDock) return;
+    m_aiChatDock->setVisible(visible);
+    if (m_aiChatActivity) {
+        QSignalBlocker blocker(m_aiChatActivity);
+        m_aiChatActivity->setChecked(visible);
+    }
+    if (!visible || !m_mainSplit) return;
+    QList<int> sizes = m_mainSplit->sizes();
+    if (sizes.size() < 3) return;
+    int total = sizes.at(0) + sizes.at(1) + sizes.at(2);
+    if (total <= 0) total = m_mainSplit->width();
+    if (total <= 0) return;
+    int side = sizes.at(0) > 0 ? sizes.at(0) : 280;
+    if (m_sideWrap && !m_sideWrap->isVisible()) side = 0;
+    const int chat = qBound(420, qMin(520, total * 2 / 5), 620);
+    const int editor = qMax(240, total - side - chat);
+    m_mainSplit->setSizes({side, editor, chat});
+}
+
+void IdePage::showAiChatPanel()
+{
+    setAiChatPanelVisible(true);
+}
+
+void IdePage::toggleAiChatPanel()
+{
+    setAiChatPanelVisible(!aiChatPanelVisible());
 }
 
 void IdePage::hideDotGitRows(const QModelIndex &parent)
@@ -1885,7 +2213,7 @@ void IdePage::hideDotGitRows(const QModelIndex &parent)
     const int rows = m_fsModel->rowCount(parent);
     for (int r = 0; r < rows; ++r) {
         const QModelIndex idx = m_fsModel->index(r, 0, parent);
-        if (m_fsModel->fileName(idx) == QStringLiteral(".git") && m_fsModel->isDir(idx))
+        if (m_fsModel->fileName(idx) == QStringLiteral(".git"))
             m_explorer->setRowHidden(r, parent, true);
     }
 }
@@ -2216,6 +2544,19 @@ bool IdePage::explorerEventFilter(QEvent *event)
 
 bool IdePage::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_topBar && event->type() == QEvent::MouseButtonPress) {
+        auto *press = static_cast<QMouseEvent *>(event);
+        if (press->button() == Qt::LeftButton && window() && window()->windowHandle()) {
+            window()->windowHandle()->startSystemMove();
+            return true;
+        }
+    }
+    if (watched == m_topBar && event->type() == QEvent::MouseButtonDblClick) {
+        if (window()) {
+            if (window()->isMaximized()) window()->showNormal(); else window()->showMaximized();
+        }
+        return true;
+    }
     if (auto *bar = qobject_cast<QTabBar *>(watched);
         bar && m_editorPanes.contains(bar->parentWidget()) && event->type() == QEvent::MouseButtonPress) {
         auto *press = static_cast<QMouseEvent *>(event);
@@ -2359,9 +2700,13 @@ bool IdePage::eventFilter(QObject *watched, QEvent *event)
             return true;
         }
     }
+    if (dropEditor && event->type() == QEvent::MouseButtonPress) {
+        maybeSuggestExtension(dropEditor->filePath(), dropEditor);
+    }
     if (event->type() == QEvent::FocusIn) {
         if (dropEditor) {
             if (QTabWidget *owner = paneForWidget(dropEditor)) m_activeEditorPane = owner;
+            maybeSuggestExtension(dropEditor->filePath(), dropEditor);
         }
         if (auto *widget = qobject_cast<QWidget *>(watched)) {
             if (QTabWidget *pane = paneForWidget(widget)) {

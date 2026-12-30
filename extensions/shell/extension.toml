@@ -1,0 +1,21 @@
+schema_version = 1
+id = "shell"
+name = "Shell Script"
+version = "1.0.0"
+description = "Bash, Zsh and POSIX shell support with bash-language-server, shfmt, syntax checks and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Shell syntax highlighting", "Shell snippets", "bash-language-server IntelliSense", "shfmt formatting", "Run & syntax check"]
+languages = ["languages/shell"]
+snippets = ["snippets/shell.json"]
+
+[grammars.shell]
+repository = "https://github.com/tree-sitter/tree-sitter-bash"
+rev = "main"
+
+[language_servers.bash_language_server]
+command = "bash-language-server"
+args = ["start"]
+language = "shell"
+name = "Bash Language Server"

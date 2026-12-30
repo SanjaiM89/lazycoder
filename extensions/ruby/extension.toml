@@ -1,0 +1,21 @@
+schema_version = 1
+id = "ruby"
+name = "Ruby"
+version = "1.0.0"
+description = "Ruby language support with Solargraph IntelliSense, Ruby runner and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Ruby syntax highlighting", "Ruby snippets", "Solargraph IntelliSense", "Ruby runner"]
+languages = ["languages/ruby"]
+snippets = ["snippets/ruby.json"]
+
+[grammars.ruby]
+repository = "https://github.com/tree-sitter/tree-sitter-ruby"
+rev = "main"
+
+[language_servers.solargraph]
+command = "solargraph"
+args = ["stdio"]
+language = "ruby"
+name = "Solargraph"

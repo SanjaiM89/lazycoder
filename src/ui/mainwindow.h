@@ -39,6 +39,7 @@ class QShortcut;
 namespace lazycoder {
 
 namespace service { class ServiceClient; }
+namespace pascal { class PascalPage; }
 
 class Composer;
 class ContextPanel;
@@ -94,6 +95,11 @@ public:
   void openUsage() { showUsage(); }
   void openIde();
   bool ideActive() const { return ideActive_; }
+  // Embedded chat view for the IDE's built-in AI Chat dock. The session is
+  // archived (hidden from the desktop task list) and scoped to workspaceRoot.
+  ChatView *createIdeChatView(const QString &workspaceRoot, QWidget *parent);
+  void openPascal();
+  bool pascalActive() const { return pascalActive_; }
   void notifyUser(const QString &title, const QString &detail,
                   const QString &kind = QStringLiteral("info"),
                   const QString &actionText = QString(), const QString &actionId = QString(),
@@ -201,6 +207,19 @@ private:
   void showSettingsTab(const QString &tab);
   void showIde();
   void leaveIde();
+  void activateEmbeddedChatView(ChatView *view);
+  QString ensureIdeChatSession(const QString &workspaceRoot);
+  bool isIdeChatSession(const QString &sessionId) const;
+  void submitForSession(const QString &sessionId, const QString &content, const QString &mode,
+                        const QJsonArray &attachments, bool allowDesktopShortcuts = true);
+  void retrySession(const QString &sessionId);
+  void continueSession(const QString &sessionId, const Message &message);
+  void resetIdeChatSession(const QString &sessionId);
+  void resetIdeChatForRoot(const QString &workspaceRoot);
+  void openIdeChatPath(const QString &sessionId, const QString &path);
+  void showPascal();
+  void leavePascal();
+  bool maybeOpenPascalForPrompt(const QString &content);
   void promptWebsiteSignIn();
   void updateIdeAccount();
   void showUsage();
@@ -354,6 +373,7 @@ private:
   AgentLoop *agent_ = nullptr;
   WorkspaceService workspace_;
   QString activeSessionId_;
+  QString ideDesktopReturnSessionId_;
   QHash<QString, LiveStream> live_;        // requestId -> streaming state
   QHash<QString, QString> requestSession_; // requestId -> sessionId
   QHash<QString, UsageRecovery> usageRecovery_; // sessionId -> limit recovery
@@ -413,12 +433,21 @@ private:
   TeamRunner *teamRunner_ = nullptr;
   IdePage *idePage_ = nullptr;
   QWidget *ideReturnPage_ = nullptr;
+  pascal::PascalPage *pascalPage_ = nullptr;
+  QWidget *pascalReturnPage_ = nullptr;
+  bool pascalActive_ = false;
+  bool pascalRestoreContext_ = false;
+  bool pascalRestoreSwarm_ = false;
+  bool pascalRestorePreview_ = false;
+  bool pascalRestoreTerminal_ = false;
+  bool pascalRestoreActivity_ = false;
   QVector<QShortcut *> shellShortcuts_;
   bool ideActive_ = false;
   bool ideRestoreContext_ = false;
   bool ideRestoreSwarm_ = false;
   bool ideRestorePreview_ = false;
   bool ideRestoreTerminal_ = false;
+  bool ideRestoreActivity_ = false;
   QHash<QString, QString> teamProjectTitles_; // team project id -> workspace name (sidebar)
   QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;

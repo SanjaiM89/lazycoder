@@ -1,0 +1,17 @@
+schema_version = 1
+id = "java"
+name = "Java"
+version = "1.0.0"
+description = "Java language support with Eclipse JDT LS, google-java-format, runner and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Syntax highlighting", "Snippets", "Eclipse JDT LS IntelliSense", "google-java-format formatting", "Java runner & compiler"]
+languages = ["languages/java"]
+snippets = ["snippets/java.json"]
+
+[language_servers.jdtls]
+command = "jdtls"
+args = []
+language = "java"
+name = "Eclipse JDT LS"

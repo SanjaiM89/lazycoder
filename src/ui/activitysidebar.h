@@ -96,6 +96,7 @@ public:
   bool hasContent() const;
 
   void attachOrbHost(QWidget *host);
+  void setOverlaysSuppressed(bool suppressed);
   void repositionOverlays();
   void setTopInset(int px) { topInset_ = px; repositionOverlays(); }
   void notifyEvent(ActivityEventKind kind, const QString &label = QString());
@@ -132,6 +133,7 @@ private:
   int targetWidth_ = 292;
   int topInset_ = 40;
   bool hasInitializedState_ = false;
+  bool overlaysSuppressed_ = false;
   QString activeTerminalKey_;
 
   QLabel *branchLabel_ = nullptr;

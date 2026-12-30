@@ -1,0 +1,17 @@
+schema_version = 1
+id = "python"
+name = "Python"
+version = "1.0.0"
+description = "Python language support with basedpyright/Pyright IntelliSense, Ruff formatting, snippets and runner."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Syntax highlighting", "Snippets", "Pyright / basedpyright IntelliSense", "Ruff formatting", "Python runner"]
+languages = ["languages/python"]
+snippets = ["snippets/python.json"]
+
+[language_servers.pyright]
+command = "basedpyright-langserver"
+args = ["--stdio"]
+language = "python"
+name = "basedpyright"

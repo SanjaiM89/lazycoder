@@ -24,7 +24,7 @@ bool LspClient::start(const QString &server, const QStringList &args) {
     // Resolve the program first. QProcess::start() with a bare name fails when
     // the server is not installed, which used to look like a silent no-op: no
     // completion, no diagnostics and no message saying the server was missing.
-    // The same nvm lookup the agent uses is applied, because several language
+    // The same nvm lookup the desktop app uses is applied, because several language
     // servers (typescript-language-server, vtsls) are npm-installed.
     QString program = QStandardPaths::findExecutable(server);
     if (program.isEmpty()) {

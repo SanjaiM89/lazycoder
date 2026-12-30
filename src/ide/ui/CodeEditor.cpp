@@ -1,4 +1,6 @@
 #include "ide/ui/CodeEditor.h"
+#include "core/paths.h"
+#include "core/theme.h"
 #include "ide/ui/Theme.h"
 #include "ide/ui/ThemeManager.h"
 #include "ide/lsp/ServerManager.h"
@@ -6,6 +8,7 @@
 #include "ide/languages/FormatterManager.h"
 #include "ide/languages/IndentationEngine.h"
 #include "ide/ui/DocumentWriter.h"
+#include "ide/ui/Snippets.h"
 #include "ide/languages/SyntaxHighlighter.h"
 #include <QTextBlock>
 #include <QAbstractItemView>
@@ -19,6 +22,7 @@
 #include <QFileInfo>
 #include <QKeySequence>
 #include <QPainter>
+#include <QProcess>
 #include <QPaintEvent>
 #include <QSet>
 #include <QShortcut>
@@ -62,7 +66,7 @@ int CodeEditor::gutterWidth() const {
 
 CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
     : QPlainTextEdit(parent), m_filePath(filePath) {
-    QFont f(QStringLiteral("DejaVu Sans Mono"));
+    QFont f = lazycoder::codeFont(11);
     f.setStyleHint(QFont::Monospace);
     f.setPointSize(11);
     setFont(f);
@@ -274,8 +278,34 @@ void CodeEditor::keyPressEvent(QKeyEvent *event) {
             // Tab/Backtab with no highlight keeps its normal behavior below.
         }
     }
-    // Tab inserts spaces (VS Code default), Shift+Tab dedents one level.
+    // Tab expands a snippet prefix when one matches, else inserts spaces
+    // (VS Code default); Shift+Tab dedents one level.
     if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+        if (m_snippets) {
+            QTextCursor tc = textCursor();
+            if (!tc.hasSelection()) {
+                const QString line = tc.block().text();
+                const int col = tc.positionInBlock();
+                int start = col;
+                while (start > 0) {
+                    const QChar c = line.at(start - 1);
+                    if (c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('-')) --start;
+                    else break;
+                }
+                const QString prefix = line.mid(start, col - start);
+                if (!prefix.isEmpty()) {
+                    QString body = m_snippets->expand(m_languageId, prefix);
+                    if (body.isEmpty()) body = m_snippets->expand(QStringLiteral("*"), prefix);
+                    if (!body.isEmpty()) {
+                        tc.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, prefix.length());
+                        tc.insertText(body);
+                        setTextCursor(tc);
+                        event->accept();
+                        return;
+                    }
+                }
+            }
+        }
         insertPlainText(QString(m_indentWidth, QLatin1Char(' ')));
         event->accept();
         return;
@@ -524,7 +554,7 @@ bool CodeEditor::load(const QString &path) {
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
     const QString settingsKey = QStringLiteral("editor/languageOverrides/")
         + QString::fromLatin1(QCryptographicHash::hash(absolutePath.toUtf8(), QCryptographicHash::Sha1).toHex());
-    QSettings prefs(QStringLiteral("viginity"), QStringLiteral("viginity-qt"));
+    QSettings prefs(lazycoder::paths::userDataDir() + QStringLiteral("/ide-settings.ini"), QSettings::IniFormat);
     const QString overrideId = prefs.value(settingsKey).toString();
     const LanguageDefinition *detected = LanguageRegistry::instance().detect(path, raw);
     if (prefs.contains(settingsKey))
@@ -605,7 +635,7 @@ void CodeEditor::setLanguageId(const QString &id, bool persistForFile) {
         const QString absolutePath = QFileInfo(m_filePath).absoluteFilePath();
         const QString settingsKey = QStringLiteral("editor/languageOverrides/")
             + QString::fromLatin1(QCryptographicHash::hash(absolutePath.toUtf8(), QCryptographicHash::Sha1).toHex());
-        QSettings prefs(QStringLiteral("viginity"), QStringLiteral("viginity-qt"));
+        QSettings prefs(lazycoder::paths::userDataDir() + QStringLiteral("/ide-settings.ini"), QSettings::IniFormat);
         prefs.setValue(settingsKey, m_languageId);
     }
     refreshHighlighting();
@@ -614,16 +644,31 @@ void CodeEditor::setLanguageId(const QString &id, bool persistForFile) {
 void CodeEditor::refreshHighlighting() {
     if (m_highlighter) m_highlighter->deleteLater();
     LanguageDefinition definition;
-    if (const auto *registered = LanguageRegistry::instance().language(m_languageId))
-        definition = *registered;
-    else
-        definition.keywords = {QStringLiteral("return"), QStringLiteral("if"), QStringLiteral("else"),
-                               QStringLiteral("for"), QStringLiteral("while"), QStringLiteral("true"),
-                               QStringLiteral("false"), QStringLiteral("null")};
+    if (!m_languageId.isEmpty()) {
+        if (const auto *registered = LanguageRegistry::instance().language(m_languageId))
+            definition = *registered;
+    }
     m_highlighter = new SyntaxHighlighter(document(), std::move(definition));
     styleCompletionPopup();
     viewport()->update();
     static_cast<QWidget *>(m_gutter)->update();
+}
+
+void CodeEditor::reloadLanguageFromRegistry() {
+    if (m_filePath.isEmpty()) return;
+    if (!m_languageId.isEmpty() && LanguageRegistry::instance().language(m_languageId)) return;
+    QFile f(m_filePath);
+    QByteArray head;
+    if (f.open(QIODevice::ReadOnly)) head = f.read(512);
+    const LanguageDefinition *detected = LanguageRegistry::instance().detect(m_filePath, head);
+    setLanguageId(detected ? detected->id : QString());
+}
+
+void CodeEditor::runLanguageTool(const LanguageDefinition::ExternalTool &tool) {
+    if (tool.program.isEmpty() || m_filePath.isEmpty()) return;
+    QStringList args = tool.arguments;
+    for (QString &arg : args) arg.replace(QStringLiteral("{file}"), m_filePath);
+    QProcess::startDetached(tool.program, args, QFileInfo(m_filePath).absolutePath());
 }
 
 void CodeEditor::styleCompletionPopup() {
@@ -640,10 +685,10 @@ void CodeEditor::styleCompletionPopup() {
             "QAbstractItemView#editorCompletionPopup { background:%1; color:%2; "
             "border:1px solid %3; outline:0; padding:2px 0; "
             "selection-background-color:%4; selection-color:%5; "
-            "font-family:'DejaVu Sans Mono'; font-size:10pt; }"
+            "font-family:'%7'; font-size:10pt; }"
             "QAbstractItemView#editorCompletionPopup::item { min-height:22px; padding:2px 8px; }"
             "QAbstractItemView#editorCompletionPopup::item:hover { background:%6; }")
-            .arg(bg, fg, border, sel, selFg, hover));
+            .arg(bg, fg, border, sel, selFg, hover, font().family()));
 }
 
 void CodeEditor::formatDocument() {
@@ -850,6 +895,15 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
                 m_formatRevision = document()->revision();
                 m_formatter->formatText(m_filePath, m_languageId, toPlainText());
             });
+        }
+        if (!definition->run.program.isEmpty()) {
+            menu->addSeparator();
+            QAction *run = menu->addAction(QStringLiteral("Run File"));
+            connect(run, &QAction::triggered, menu, [this, tool = definition->run] { runLanguageTool(tool); });
+        }
+        if (!definition->build.program.isEmpty()) {
+            QAction *build = menu->addAction(QStringLiteral("Build Project"));
+            connect(build, &QAction::triggered, menu, [this, tool = definition->build] { runLanguageTool(tool); });
         }
     }
     menu->exec(event->globalPos());

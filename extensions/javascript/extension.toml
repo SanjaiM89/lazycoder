@@ -1,0 +1,17 @@
+schema_version = 1
+id = "javascript"
+name = "JavaScript & TypeScript"
+version = "1.0.0"
+description = "JavaScript and TypeScript support with TypeScript Language Server, Prettier, Node runner and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Syntax highlighting", "Snippets", "TypeScript Language Server IntelliSense", "Prettier formatting", "Node & tsx runners"]
+languages = ["languages/javascript", "languages/typescript"]
+snippets = ["snippets/javascript.json", "snippets/typescript.json"]
+
+[language_servers.typescript_language_server]
+command = "typescript-language-server"
+args = ["--stdio"]
+languages = ["javascript", "typescript"]
+name = "TypeScript Language Server"

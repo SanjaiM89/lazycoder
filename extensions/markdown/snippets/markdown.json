@@ -1,0 +1,53 @@
+{
+  "heading": {
+    "prefix": "h1",
+    "body": [
+      "# ${1:Heading}",
+      ""
+    ]
+  },
+  "link": {
+    "prefix": "link",
+    "body": [
+      "[${1:label}](${2:https://example.com})"
+    ]
+  },
+  "image": {
+    "prefix": "img",
+    "body": [
+      "![${1:alt}](${2:image.png})"
+    ]
+  },
+  "code": {
+    "prefix": "code",
+    "body": [
+      "```${1:language}",
+      "${2:}",
+      "```"
+    ]
+  },
+  "table": {
+    "prefix": "table",
+    "body": [
+      "| ${1:Column} | ${2:Column} |",
+      "| --- | --- |",
+      "| ${3:Value} | ${4:Value} |"
+    ]
+  },
+  "todo": {
+    "prefix": "todo",
+    "body": [
+      "- [ ] ${1:Task}"
+    ]
+  },
+  "frontmatter": {
+    "prefix": "frontmatter",
+    "body": [
+      "---",
+      "title: ${1:Title}",
+      "description: ${2:Description}",
+      "---",
+      ""
+    ]
+  }
+}

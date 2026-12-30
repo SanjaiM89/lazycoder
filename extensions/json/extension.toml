@@ -1,0 +1,21 @@
+schema_version = 1
+id = "json"
+name = "JSON"
+version = "1.0.0"
+description = "JSON, JSONC and JSON5 language support with JSON language server, jq formatting and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["JSON syntax highlighting", "JSON snippets", "JSON Language Server schema validation", "jq formatting"]
+languages = ["languages/json"]
+snippets = ["snippets/json.json"]
+
+[grammars.json]
+repository = "https://github.com/tree-sitter/tree-sitter-json"
+rev = "main"
+
+[language_servers.json_language_server]
+command = "vscode-json-language-server"
+args = ["--stdio"]
+language = "json"
+name = "JSON Language Server"

@@ -17,7 +17,7 @@ QSettings AppSettings::makeSettings() const {
 
 QString AppSettings::lastFolder() const {
     QSettings s = makeSettings();
-    return s.value(QStringLiteral("lastFolder"), QStandardPaths::writableLocation(QStandardPaths::HomeLocation)).toString();
+    return s.value(QStringLiteral("lastFolder")).toString();
 }
 
 void AppSettings::setLastFolder(const QString &path) {

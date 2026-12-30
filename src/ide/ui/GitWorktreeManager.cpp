@@ -21,6 +21,17 @@ QString normalizedPath(const QString &path) {
 
 GitWorktreeManager::GitWorktreeManager(QObject *parent) : QObject(parent) {}
 
+GitWorktreeManager::~GitWorktreeManager() {
+    cancelRefreshProcesses();
+    for (QProcess *process : findChildren<QProcess *>()) {
+        process->disconnect(this);
+        if (process->state() != QProcess::NotRunning) {
+            process->kill();
+            process->waitForFinished(300);
+        }
+    }
+}
+
 void GitWorktreeManager::setRepositoryPath(const QString &path) {
     m_requestedPath = path;
     refresh();

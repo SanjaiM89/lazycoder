@@ -1,0 +1,69 @@
+{
+  "extends": {
+    "prefix": "extends",
+    "body": [
+      "{% extends \"${1:base.html}\" %}",
+      "",
+      "{% block ${2:content} %}",
+      "    ${3:}",
+      "{% endblock ${2:content} %}"
+    ]
+  },
+  "block": {
+    "prefix": "block",
+    "body": [
+      "{% block ${1:content} %}",
+      "    ${2:}",
+      "{% endblock ${1:content} %}"
+    ]
+  },
+  "url": {
+    "prefix": "url",
+    "body": [
+      "{% url '${1:view_name}' ${2:arg} %}"
+    ]
+  },
+  "static": {
+    "prefix": "static",
+    "body": [
+      "{% load static %}",
+      "<link rel=\"stylesheet\" href=\"{% static '${1:css/style.css}' %}\">"
+    ]
+  },
+  "csrf": {
+    "prefix": "csrf",
+    "body": [
+      "<form method=\"post\">",
+      "    {% csrf_token %}",
+      "    {{ form.as_p }}",
+      "    <button type=\"submit\">${1:Save}</button>",
+      "</form>"
+    ]
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "{% for ${1:item} in ${2:items} %}",
+      "    {{ ${1:item} }}",
+      "{% empty %}",
+      "    ${3:No items.}",
+      "{% endfor %}"
+    ]
+  },
+  "if": {
+    "prefix": "if",
+    "body": [
+      "{% if ${1:condition} %}",
+      "    ${2:}",
+      "{% else %}",
+      "    ${3:}",
+      "{% endif %}"
+    ]
+  },
+  "include": {
+    "prefix": "include",
+    "body": [
+      "{% include \"${1:partial.html}\" %}"
+    ]
+  }
+}

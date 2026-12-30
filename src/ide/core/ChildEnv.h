@@ -3,7 +3,7 @@
 #include <QProcessEnvironment>
 
 // Environment for processes the IDE spawns (shells, git, clangd, node, MCP
-// servers, debug adapters...). When Viginity runs as an AppImage, AppRun
+// servers, debug adapters...). When the IDE runs inside an AppImage, AppRun
 // prepends the image's private /tmp/.mount_*/usr/lib to LD_LIBRARY_PATH.
 // Every child inherits that, which makes system binaries resolve THEIR
 // libraries from the bundle first: a bundled libcrypto.so.3 (OpenSSL 3.0)

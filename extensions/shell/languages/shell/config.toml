@@ -1,0 +1,21 @@
+name = "Shell Script"
+grammar = "shell"
+path_suffixes = ["sh", "bash", "zsh", "ksh"]
+shebang_patterns = ["/sh", "bash", "zsh"]
+line_comments = ["#"]
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "select", "then", "time", "until", "while", "export", "local", "readonly"]
+
+[formatter]
+program = "shfmt"
+args = []
+
+[run]
+program = "bash"
+args = ["{file}"]
+
+[build]
+program = "bash"
+args = ["-n", "{file}"]

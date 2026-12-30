@@ -1,0 +1,17 @@
+schema_version = 1
+id = "go"
+name = "Go"
+version = "1.0.0"
+description = "Go language support with gopls, gofmt, go run/build and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Syntax highlighting", "Snippets", "gopls IntelliSense", "gofmt formatting", "Go run & build"]
+languages = ["languages/go"]
+snippets = ["snippets/go.json"]
+
+[language_servers.gopls]
+command = "gopls"
+args = []
+language = "go"
+name = "gopls"

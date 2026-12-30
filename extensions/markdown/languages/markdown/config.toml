@@ -1,0 +1,11 @@
+name = "Markdown"
+grammar = "markdown"
+path_suffixes = ["md", "markdown", "mdx"]
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = []
+
+[formatter]
+program = "prettier"
+args = ["--stdin-filepath={file}"]

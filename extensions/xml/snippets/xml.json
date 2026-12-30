@@ -1,0 +1,34 @@
+{
+  "decl": {
+    "prefix": "decl",
+    "body": [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    ]
+  },
+  "element": {
+    "prefix": "element",
+    "body": [
+      "<${1:element}>${2:}</${1:element}>"
+    ]
+  },
+  "comment": {
+    "prefix": "comment",
+    "body": [
+      "<!-- ${1:comment} -->"
+    ]
+  },
+  "cdata": {
+    "prefix": "cdata",
+    "body": [
+      "<![CDATA[${1:data}]]>"
+    ]
+  },
+  "schema": {
+    "prefix": "schema",
+    "body": [
+      "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">",
+      "    ${1:}",
+      "</xs:schema>"
+    ]
+  }
+}

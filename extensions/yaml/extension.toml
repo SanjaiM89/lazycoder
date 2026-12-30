@@ -1,0 +1,21 @@
+schema_version = 1
+id = "yaml"
+name = "YAML"
+version = "1.0.0"
+description = "YAML language support with YAML Language Server schema validation and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["YAML syntax highlighting", "YAML snippets", "YAML Language Server schema validation", "Prettier formatting"]
+languages = ["languages/yaml"]
+snippets = ["snippets/yaml.json"]
+
+[grammars.yaml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-yaml"
+rev = "main"
+
+[language_servers.yaml_language_server]
+command = "yaml-language-server"
+args = ["--stdio"]
+language = "yaml"
+name = "YAML Language Server"

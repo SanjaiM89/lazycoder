@@ -1,0 +1,73 @@
+{
+  "component": {
+    "prefix": "component",
+    "body": [
+      "import { Component } from \"@angular/core\";",
+      "",
+      "@Component({",
+      "    selector: \"app-${1:name}\",",
+      "    templateUrl: \"./${1:name}.component.html\",",
+      "    styleUrls: [\"./${1:name}.component.css\"],",
+      "})",
+      "export class ${2:Name}Component {",
+      "    ${3:}",
+      "}"
+    ]
+  },
+  "service": {
+    "prefix": "service",
+    "body": [
+      "import { Injectable } from \"@angular/core\";",
+      "",
+      "@Injectable({ providedIn: \"root\" })",
+      "export class ${1:Name}Service {",
+      "    ${2:}",
+      "}"
+    ]
+  },
+  "module": {
+    "prefix": "module",
+    "body": [
+      "import { NgModule } from \"@angular/core\";",
+      "",
+      "@NgModule({",
+      "    declarations: [${1:}],",
+      "    imports: [${2:}],",
+      "    exports: [${3:}],",
+      "})",
+      "export class ${4:Name}Module {}"
+    ]
+  },
+  "input": {
+    "prefix": "input",
+    "body": [
+      "@Input() ${1:name}: ${2:string} = \"\";"
+    ]
+  },
+  "output": {
+    "prefix": "output",
+    "body": [
+      "@Output() ${1:changed} = new EventEmitter<${2:string}>();"
+    ]
+  },
+  "ngoninit": {
+    "prefix": "ngoninit",
+    "body": [
+      "ngOnInit(): void {",
+      "    ${1:}",
+      "}"
+    ]
+  },
+  "signal": {
+    "prefix": "signal",
+    "body": [
+      "readonly ${1:count} = signal(${2:0});"
+    ]
+  },
+  "inject": {
+    "prefix": "inject",
+    "body": [
+      "private readonly ${1:service} = inject(${2:Service});"
+    ]
+  }
+}

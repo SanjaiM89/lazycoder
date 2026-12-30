@@ -61,6 +61,7 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/tasks/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/terminal/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/ui/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MiniApps/*/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl_randombytes.c
 )
@@ -82,7 +83,7 @@ list(APPEND LAZYCODER_SOURCES
 )
 
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})
-target_include_directories(lazycoder_core PUBLIC src)
+target_include_directories(lazycoder_core PUBLIC src MiniApps)
 target_link_libraries(lazycoder_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql
 )
@@ -179,6 +180,8 @@ qt_add_resources(lazycoder_core "assets"
     resources/logo.svg
     resources/github.svg
     resources/app-icon.svg
+    resources/tab-close.png
+    resources/tab-close-hover.png
     resources/brand-claude.svg
     resources/brand-opencode.svg
     resources/brand-antigravity.svg
@@ -191,6 +194,7 @@ qt_add_resources(lazycoder_core "assets"
     resources/prompts/P7.md
     resources/registry/manifest.json
     resources/registry/v1/catalog.json
+    extensions/catalog.json
     ${LAZYCODER_MCP_LOGO_FILES}
     ${LAZYCODER_INTEGRATION_LOGO_FILES}
 )

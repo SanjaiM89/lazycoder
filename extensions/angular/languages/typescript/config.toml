@@ -1,0 +1,21 @@
+name = "TypeScript (Angular)"
+grammar = "typescript"
+path_suffixes = ["ts", "mts", "cts", "component.ts", "service.ts", "module.ts", "directive.ts", "pipe.ts", "guard.ts"]
+line_comments = ["//"]
+block_comment = { start = "/*", end = "*/" }
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export", "extends", "false", "finally", "for", "from", "function", "if", "import", "in", "instanceof", "let", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "undefined", "var", "void", "while", "with", "yield", "of", "static", "get", "set", "abstract", "any", "as", "asserts", "boolean", "constructor", "declare", "enum", "implements", "infer", "interface", "is", "keyof", "namespace", "never", "number", "object", "private", "protected", "public", "readonly", "string", "symbol", "type", "unique", "unknown", "Component", "Directive", "Injectable", "NgModule", "Input", "Output", "ViewChild", "HostListener", "OnInit", "OnDestroy", "signal", "computed", "effect", "inject", "resource"]
+
+[formatter]
+program = "prettier"
+args = ["--stdin-filepath={file}"]
+
+[run]
+program = "npx"
+args = ["ng", "serve"]
+
+[build]
+program = "npx"
+args = ["ng", "build"]

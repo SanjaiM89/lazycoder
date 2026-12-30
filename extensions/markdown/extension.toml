@@ -1,0 +1,21 @@
+schema_version = 1
+id = "markdown"
+name = "Markdown"
+version = "1.0.0"
+description = "Markdown and MDX support with Marksman LSP, Prettier formatting and documentation snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Markdown syntax highlighting", "Documentation snippets", "Marksman IntelliSense", "Prettier formatting"]
+languages = ["languages/markdown"]
+snippets = ["snippets/markdown.json"]
+
+[grammars.markdown]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-markdown"
+rev = "main"
+
+[language_servers.marksman]
+command = "marksman"
+args = ["server"]
+language = "markdown"
+name = "Marksman"

@@ -9,7 +9,7 @@ class QWidget;
 
 // One left-to-right highlight sweep drawn across a running tool-call row.
 //
-// dsh draws a single shared sweep across the running atomic row's title,
+// The running row's title uses a single shared sweep,
 // separators, summary and suffixes so a running call reads as one motion
 // rather than several blinking bits. Settled rows stay static, so the sweep
 // stops as soon as the call completes.

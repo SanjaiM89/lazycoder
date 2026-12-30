@@ -1,0 +1,17 @@
+schema_version = 1
+id = "cpp"
+name = "C/C++"
+version = "1.0.0"
+description = "C and C++ language support with clangd IntelliSense, clang-format, CMake builds and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Syntax highlighting", "Snippets", "clangd IntelliSense", "clang-format formatting", "CMake build task"]
+languages = ["languages/cpp"]
+snippets = ["snippets/cpp.json"]
+
+[language_servers.clangd]
+command = "clangd"
+args = ["--background-index"]
+language = "cpp"
+name = "clangd"

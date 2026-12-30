@@ -1,4 +1,5 @@
 #include "ide/terminal/TerminalWidget.h"
+#include "core/theme.h"
 #include "ide/ui/Theme.h"
 #include "ide/ui/ThemeManager.h"
 #include <QApplication>
@@ -31,13 +32,22 @@ TerminalWidget::TerminalWidget(QWidget *parent) : QPlainTextEdit(parent) {
     setLineWrapMode(QPlainTextEdit::NoWrap);
     setTabChangesFocus(false);
     setMaximumBlockCount(12000);
-    QFont f(QStringLiteral("Monospace"));
+    QFont f = lazycoder::codeFont(11);
     f.setStyleHint(QFont::Monospace);
     f.setPointSize(10);
     setFont(f);
-    setStyleSheet(QStringLiteral(
-        "QPlainTextEdit { background:#111318; color:#e4e4e7; border:0; "
-        "selection-background-color:#264f78; padding:8px; }"));
+    auto applyStyle = [this] {
+        const ThemeManager &t = ThemeManager::instance();
+        setStyleSheet(QStringLiteral(
+            "QPlainTextEdit { background:%1; color:%2; border:0; "
+            "selection-background-color:%3; selection-color:%4; padding:8px; }")
+            .arg(t.color(ThemeKeys::terminalBackground).name(),
+                 t.color(ThemeKeys::terminalForeground).name(),
+                 t.color(ThemeKeys::terminalSelection).name(),
+                 t.color(ThemeKeys::text).name()));
+    };
+    applyStyle();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [applyStyle](const QString &) { applyStyle(); });
     m_pty = new PtyProcess(this);
     m_shell = textCursor(); // shell cursor starts at the prompt
     connect(m_pty, &PtyProcess::output, this, &TerminalWidget::onPtyOutput);

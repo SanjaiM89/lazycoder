@@ -1,0 +1,19 @@
+{
+  "usestate": {
+    "prefix": "usestate",
+    "body": [
+      "const [${1:state}, set${2:State}] = useState<${3:string}>(${4:\"\"});"
+    ]
+  },
+  "useeffect": {
+    "prefix": "useeffect",
+    "body": [
+      "useEffect(() => {",
+      "    ${1:}",
+      "    return () => {",
+      "        ${2:}",
+      "    };",
+      "}, [${3:}]);"
+    ]
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "class": {
+    "prefix": "class",
+    "body": [
+      "<?php",
+      "",
+      "class ${1:Name}",
+      "{",
+      "    public function __construct(${2:args})",
+      "    {",
+      "        ${3:}",
+      "    }",
+      "}"
+    ]
+  },
+  "function": {
+    "prefix": "function",
+    "body": [
+      "function ${1:name}(${2:args}): ${3:void}",
+      "{",
+      "    ${4:}",
+      "}"
+    ]
+  },
+  "echo": {
+    "prefix": "echo",
+    "body": [
+      "echo ${1:\"Hello, world!\"};"
+    ]
+  },
+  "foreach": {
+    "prefix": "foreach",
+    "body": [
+      "foreach (${1:$items} as ${2:$item}) {",
+      "    ${3:}",
+      "}"
+    ]
+  },
+  "namespace": {
+    "prefix": "namespace",
+    "body": [
+      "namespace ${1:App};"
+    ]
+  },
+  "try": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "    ${1:}",
+      "} catch (\\${2:Throwable} $e) {",
+      "    ${3:}",
+      "}"
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "ngif": {
+    "prefix": "ngif",
+    "body": [
+      "<div *ngIf=\"${1:condition}\">",
+      "    ${2:}",
+      "</div>"
+    ]
+  },
+  "ngfor": {
+    "prefix": "ngfor",
+    "body": [
+      "<div *ngFor=\"let ${1:item} of ${2:items}\">",
+      "    {{ ${1:item} }}",
+      "</div>"
+    ]
+  },
+  "ngmodel": {
+    "prefix": "ngmodel",
+    "body": [
+      "<input [(ngModel)]=\"${1:value}\" name=\"${2:name}\" />"
+    ]
+  },
+  "router": {
+    "prefix": "router",
+    "body": [
+      "<router-outlet />"
+    ]
+  },
+  "async": {
+    "prefix": "async",
+    "body": [
+      "<ng-container *ngIf=\"${1:obs$} | async as ${2:value}\">",
+      "    {{ ${2:value} }}",
+      "</ng-container>"
+    ]
+  },
+  "form": {
+    "prefix": "form",
+    "body": [
+      "<form [formGroup]=\"${1:form}\" (ngSubmit)=\"${2:onSubmit}()\">",
+      "    ${3:}",
+      "</form>"
+    ]
+  }
+}

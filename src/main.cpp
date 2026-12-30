@@ -5,6 +5,7 @@
 #include "ui/icons.h"
 #include "agent/mcpbridge.h"
 #include "ui/mainwindow.h"
+#include "ide/IdePage.h"
 #include "ui/snow.h"
 #include "agent/skillrequirements.h"
 #include "agent/skills.h"
@@ -261,11 +262,39 @@ int main(int argc, char *argv[])
   if (qEnvironmentVariableIsSet("LAZYCODER_OPEN_TASK_MENU")) {
     QTimer::singleShot(1200, &window, [&window] { window.debugShowTaskMenu(); });
   }
+  if (qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT_IDE")) {
+    const QString ideFolder = qEnvironmentVariable("LAZYCODER_IDE_FOLDER");
+    const QString ideFile = qEnvironmentVariable("LAZYCODER_IDE_FILE");
+    const QString idePanel = qEnvironmentVariable("LAZYCODER_IDE_PANEL");
+    QTimer::singleShot(300, &window, [&window, ideFolder, ideFile, idePanel] {
+      window.openIde();
+      if (auto *ide = window.findChild<IdePage *>()) {
+        if (!ideFolder.isEmpty()) ide->openFolderPath(ideFolder);
+        if (!ideFile.isEmpty()) ide->openFilePath(ideFile);
+        if (idePanel == QStringLiteral("search")) ide->showSearchPanel();
+        else if (idePanel == QStringLiteral("scm")) ide->showSourceControl();
+        else if (idePanel == QStringLiteral("extensions")) ide->showExtensionsPanel();
+        else if (idePanel == QStringLiteral("problems")) ide->showProblems();
+        else if (idePanel == QStringLiteral("output")) ide->showOutput();
+        else if (idePanel == QStringLiteral("terminal")) ide->showTerminal();
+      }
+    });
+  }
+  if (const QString shotTheme = qEnvironmentVariable("LAZYCODER_SCREENSHOT_THEME"); !shotTheme.isEmpty()) {
+    QTimer::singleShot(200, &window, [shotTheme] {
+      lazycoder::ThemeManager::instance().setTheme(
+          shotTheme == QStringLiteral("light") ? QStringLiteral("charcoal-light")
+                                               : QStringLiteral("charcoal-dark"));
+    });
+  }
   if (qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT_USAGE")) {
     QTimer::singleShot(400, &window, [&window] { window.openUsage(); });
   }
   if (!screenshot.isEmpty()) {
-    QTimer::singleShot(1600, &app, [&window, screenshot] {
+    const int delay = qEnvironmentVariableIsSet("LAZYCODER_SCREENSHOT_DELAY_MS")
+                          ? qEnvironmentVariableIntValue("LAZYCODER_SCREENSHOT_DELAY_MS")
+                          : 1600;
+    QTimer::singleShot(delay, &app, [&window, screenshot] {
       window.grab().save(screenshot);
       QApplication::quit();
     });

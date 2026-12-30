@@ -1,0 +1,11 @@
+name = "YAML"
+grammar = "yaml"
+path_suffixes = ["yaml", "yml"]
+line_comments = ["#"]
+tab_size = 2
+hard_tabs = false
+keywords = ["false", "null", "true", "yes", "no", "on", "off"]
+
+[formatter]
+program = "prettier"
+args = ["--stdin-filepath={file}"]

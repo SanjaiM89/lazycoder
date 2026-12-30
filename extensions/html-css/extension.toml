@@ -1,0 +1,31 @@
+schema_version = 1
+id = "html-css"
+name = "HTML, CSS & SCSS"
+version = "1.0.0"
+description = "HTML, CSS, SCSS, Sass and Less language support with HTML/CSS language servers, Prettier and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["HTML/CSS/SCSS syntax highlighting", "HTML & CSS snippets", "HTML/CSS language servers", "Prettier formatting", "Emmet-friendly HTML editing"]
+languages = ["languages/html", "languages/css"]
+snippets = ["snippets/html.json", "snippets/css.json"]
+
+[grammars.html]
+repository = "https://github.com/tree-sitter/tree-sitter-html"
+rev = "main"
+
+[grammars.css]
+repository = "https://github.com/tree-sitter/tree-sitter-css"
+rev = "main"
+
+[language_servers.html_language_server]
+command = "vscode-html-language-server"
+args = ["--stdio"]
+language = "html"
+name = "HTML Language Server"
+
+[language_servers.css_language_server]
+command = "vscode-css-language-server"
+args = ["--stdio"]
+language = "css"
+name = "CSS Language Server"

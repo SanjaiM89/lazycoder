@@ -1,0 +1,69 @@
+{
+  "main": {
+    "prefix": "ifmain",
+    "body": [
+      "if __name__ == \"__main__\":",
+      "    main()",
+      ""
+    ]
+  },
+  "class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Name}:",
+      "    \"\"\"${2:Docstring}.\"\"\"",
+      "",
+      "    def __init__(self) -> None:",
+      "        ${3:pass}",
+      ""
+    ]
+  },
+  "def": {
+    "prefix": "def",
+    "body": [
+      "def ${1:name}(${2:args}) -> ${3:None}:",
+      "    ${4:pass}",
+      ""
+    ]
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:items}:",
+      "    ${3:pass}"
+    ]
+  },
+  "with": {
+    "prefix": "with",
+    "body": [
+      "with ${1:open(path) as f}:",
+      "    ${2:pass}"
+    ]
+  },
+  "try": {
+    "prefix": "try",
+    "body": [
+      "try:",
+      "    ${1:pass}",
+      "except ${2:Exception} as exc:",
+      "    ${3:pass}"
+    ]
+  },
+  "dataclass": {
+    "prefix": "dataclass",
+    "body": [
+      "@dataclass",
+      "class ${1:Name}:",
+      "    ${2:field}: ${3:str}",
+      ""
+    ]
+  },
+  "asyncdef": {
+    "prefix": "async def",
+    "body": [
+      "async def ${1:name}(${2:args}) -> ${3:None}:",
+      "    ${4:pass}",
+      ""
+    ]
+  }
+}

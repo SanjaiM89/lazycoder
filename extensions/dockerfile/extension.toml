@@ -1,0 +1,21 @@
+schema_version = 1
+id = "dockerfile"
+name = "Dockerfile"
+version = "1.0.0"
+description = "Dockerfile and Containerfile support with syntax highlighting, docker-langserver and container snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Dockerfile syntax highlighting", "Dockerfile snippets", "Docker Language Server", "Multi-stage build snippets"]
+languages = ["languages/dockerfile"]
+snippets = ["snippets/dockerfile.json"]
+
+[grammars.dockerfile]
+repository = "https://github.com/camdencheek/tree-sitter-dockerfile"
+rev = "main"
+
+[language_servers.docker_language_server]
+command = "docker-langserver"
+args = ["--stdio"]
+language = "dockerfile"
+name = "Docker Language Server"

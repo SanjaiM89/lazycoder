@@ -23,6 +23,7 @@ signals:
 
 private slots:
     void stageAll();
+    void initRepository();
     void commit();
     void pull();
     void push();
@@ -52,6 +53,12 @@ private:
     void openDiff(const QString &absPath, bool staged);
 
     QString m_root;
+    class QWidget *m_header = nullptr;
+    class QWidget *m_commitBox = nullptr;
+    class QWidget *m_emptyState = nullptr;
+    class QLabel *m_emptyTitle = nullptr;
+    class QLabel *m_emptyText = nullptr;
+    class QPushButton *m_initButton = nullptr;
     class QLabel *m_branchLabel = nullptr;
     class QLabel *m_statusLabel = nullptr;
     mutable QString m_sheetCache;
@@ -69,7 +76,7 @@ private:
     bool m_busy = false;
     bool m_hasStaged = false;
     QStringList m_busyLines;
-    class QPushButton *m_stageAllButton = nullptr;
+    class QToolButton *m_stageAllButton = nullptr;
     class QLabel *m_changesHeaderCount = nullptr;
     class QWidget *m_stagedHead = nullptr;
     class QLabel *m_stagedHeaderCount = nullptr;

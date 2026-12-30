@@ -1,0 +1,34 @@
+{
+  "table": {
+    "prefix": "table",
+    "body": [
+      "[${1:table}]",
+      "${2:key} = \"${3:value}\""
+    ]
+  },
+  "array_table": {
+    "prefix": "arraytable",
+    "body": [
+      "[[${1:items}]]",
+      "${2:key} = \"${3:value}\""
+    ]
+  },
+  "key": {
+    "prefix": "key",
+    "body": [
+      "${1:key} = \"${2:value}\""
+    ]
+  },
+  "array": {
+    "prefix": "array",
+    "body": [
+      "${1:key} = [\"${2:item}\"]"
+    ]
+  },
+  "inline": {
+    "prefix": "inline",
+    "body": [
+      "${1:key} = { ${2:name} = \"${3:value}\" }"
+    ]
+  }
+}

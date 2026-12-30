@@ -399,8 +399,8 @@ TitleBar::TitleBar(QWidget *parent) : QWidget(parent)
 
   auto *idePill = new TitlePill(this);
   idePill_ = idePill;
-  idePill->setPill(QStringLiteral("accent"), QStringLiteral("Code IDE"));
-  idePill->setToolTip(QStringLiteral("Open Code IDE (Ctrl+Shift+I)"));
+  idePill->setPill(QStringLiteral("accent"), QStringLiteral("Open Code Editor"));
+  idePill->setToolTip(QStringLiteral("Open Code Editor (Ctrl+Shift+I)"));
   connect(idePill, &QAbstractButton::clicked, this, &TitleBar::ideRequested);
   layout->addWidget(idePill, 0, Qt::AlignVCenter);
 
@@ -446,7 +446,7 @@ void TitleBar::setIdeActive(bool active)
   ideActive_ = active;
   if (auto *pill = static_cast<TitlePill *>(idePill_))
     pill->setPill(active ? QStringLiteral("success") : QStringLiteral("accent"),
-                  active ? QStringLiteral("Code IDE active") : QStringLiteral("Code IDE"));
+                  active ? QStringLiteral("Code Editor Active") : QStringLiteral("Open Code Editor"));
 }
 
 void TitleBar::setCanGoBack(bool) {}

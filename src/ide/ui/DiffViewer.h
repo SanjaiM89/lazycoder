@@ -2,7 +2,7 @@
 #include "ide/ui/CodeEditor.h"
 #include <QWidget>
 
-// Two-pane diff viewer for git + agent-proposed edits.
+// Two-pane diff viewer for git and file comparisons.
 // setTexts() highlights differing lines (simple prefix-diff, no Myers).
 class DiffViewer : public QWidget {
     Q_OBJECT

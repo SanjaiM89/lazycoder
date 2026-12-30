@@ -8,7 +8,12 @@
 
 namespace {
 
-QString N(const QColor &c) { return c.name(QColor::HexRgb); }
+QString N(const QColor &c)
+{
+    if (c.alpha() < 255)
+        return QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+    return c.name(QColor::HexRgb);
+}
 
 QColor lift(const QColor &c, int amount = 10)
 {
@@ -182,13 +187,13 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QTabWidget::pane { border: none; background: %1; }\n").arg(N(editor));
     s += QStringLiteral("QTabWidget { border: none; background: %1; }\n").arg(N(win));
     s += QStringLiteral("QTabBar { background: %1; border: none; }\n").arg(N(tabBg));
-    s += QStringLiteral("QTabBar::tab { background: %1; color: %2; padding: 6px 12px; border: none; border-bottom: 2px solid transparent; font-size: %3px; }\n")
+    s += QStringLiteral("QTabBar::tab { background: %1; color: %2; padding: 6px 10px; min-width: 108px; border: none; border-bottom: 2px solid transparent; font-size: %3px; }\n")
              .arg(N(tabBg), N(tabFg)).arg(small);
     s += QStringLiteral("QTabBar::tab:selected { background: %1; color: %2; border-bottom: 2px solid %3; }\n")
              .arg(N(tabActiveBg), N(tabActiveFg), N(accent));
     s += QStringLiteral("QTabBar::tab:hover:!selected { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
-    s += QStringLiteral("QTabBar::close-button { background: transparent; border: none; border-radius: 5px; padding: 3px; }\n");
-    s += QStringLiteral("QTabBar::close-button:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QTabBar::close-button { image: url(:/resources/tab-close.png); background: transparent; border: none; border-radius: 5px; padding: 2px; }\n");
+    s += QStringLiteral("QTabBar::close-button:hover { image: url(:/resources/tab-close-hover.png); background: %1; }\n").arg(N(tabHover));
 
     s += QStringLiteral("QTreeView, QListView, QListWidget, QTableView, QTableWidget { background: %1; color: %2; border: none; outline: none; }\n")
              .arg(N(tree), N(treeFg));
@@ -245,10 +250,91 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QWidget#ideSidebar { background: %1; border-right: 1px solid %2; }\n").arg(N(sidebar), N(border));
     s += QStringLiteral("QWidget#ideTopBar { background: %1; border-bottom: 1px solid %2; }\n").arg(N(win), N(divider));
     s += QStringLiteral("QWidget#ideEditorArea { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QWidget#ideStatusBar { background: %1; border-top: 1px solid %2; }\n").arg(N(statusBg), N(divider));
+    s += QStringLiteral("QWidget#ideStatusBar QLabel { color: %1; font-size: %2px; padding: 0 2px; }\n").arg(N(statusFg)).arg(tiny);
+    s += QStringLiteral("QToolButton#ideLanguageInstallHint { background: transparent; border: 1px solid %1; border-radius: 5px; color: %1; font-size: %2px; padding: 0 6px; }\n").arg(N(accent)).arg(tiny);
+    s += QStringLiteral("QToolButton#ideLanguageInstallHint:hover { background: %1; color: %2; }\n").arg(N(accent), N(accentFg));
+    s += QStringLiteral("QToolButton#ideActivityButton { background: transparent; color: %1; border: none; border-left: 2px solid transparent; border-radius: 0; padding: 8px 0; }\n").arg(N(activityFg));
+    s += QStringLiteral("QToolButton#ideActivityButton:hover { color: %1; background: %2; }\n").arg(N(text), N(tabHover));
+    s += QStringLiteral("QToolButton#ideActivityButton:checked { color: %1; border-left: 2px solid %1; background: %2; }\n").arg(N(activityActive), N(tabHover));
+    s += QStringLiteral("QPushButton#ideAccountButton { background: transparent; border: none; color: %1; padding: 4px 8px; border-radius: 6px; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QPushButton#ideOpenAgentPanelButton { background: transparent; border: 1px solid %1; color: %1; padding: 4px 10px; border-radius: 6px; font-size: %2px; font-weight: 500; }\n").arg(N(accent)).arg(small);
+    s += QStringLiteral("QToolButton#ideWindowButton { background: transparent; border: none; border-radius: 8px; padding: 4px; }\n");
+    s += QStringLiteral("QToolButton#ideWindowButton:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QPushButton#ideAccountButton:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QPushButton#ideOpenAgentPanelButton:hover { background: %1; color: %2; }\n").arg(N(accent), N(accentFg));
+    s += QStringLiteral("QLabel#ideWorkspaceLabel { color: %1; font-weight: 600; font-size: %2px; padding-left: 4px; }\n").arg(N(text)).arg(small);
+    s += QStringLiteral("QWidget#ideSidebarHeader { background: %1; }\n").arg(N(sidebar));
+    s += QStringLiteral("QWidget#ideTopBar QMenuBar { background: transparent; border: none; padding: 0; }\n");
+    s += QStringLiteral("QTabWidget#panelTabs::pane { border-top: 1px solid %1; background: %2; }\n").arg(N(divider), N(sidebar));
+    s += QStringLiteral("QWidget#ideWelcome { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QLabel#welcomeTitle { color: %1; }\n").arg(N(text));
+    s += QStringLiteral("QLabel#welcomeSub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#shortcutKey { font-size: %1px; }\n").arg(tiny);
     s += QStringLiteral("QWidget#idePanel { background: %1; border-top: 1px solid %2; }\n").arg(N(sidebar), N(border));
     s += QStringLiteral("QLabel#ideSectionTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(secondary)).arg(small);
     s += QStringLiteral("QLabel#ideMuted { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);
     s += QStringLiteral("QFrame#ideCard { background: %1; border: 1px solid %2; border-radius: 10px; }\n").arg(N(btn), N(border));
+    s += QStringLiteral("QWidget#ideAiChatDock { background: %1; border-left: 1px solid %2; }\n").arg(N(editor), N(border));
+    s += QStringLiteral("QWidget#ideAiChatHeader { background: %1; border-bottom: 1px solid %2; }\n").arg(N(sidebar), N(divider));
+    s += QStringLiteral("QLabel#ideAiChatSub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(tiny);
+    s += QStringLiteral("QPushButton#ideAiChatAction { background: transparent; border: 1px solid %1; border-radius: 6px; padding: 3px 9px; color: %2; font-size: %3px; }\n").arg(N(border), N(secondary)).arg(small);
+    s += QStringLiteral("QPushButton#ideAiChatAction:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QToolButton#ideAiChatClose { background: transparent; border: none; border-radius: 6px; padding: 4px; }\n");
+    s += QStringLiteral("QToolButton#ideAiChatClose:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QLabel#ideAiChatEmptyTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(text)).arg(big);
+    s += QStringLiteral("QLabel#ideAiChatEmptySub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+
+    // VS Code-style sidebar tabs, marketplace, and bottom-right suggestion toast.
+    s += QStringLiteral("QToolButton#ideActivityButton { margin: 2px 4px; padding: 0; border: none; border-radius: 10px; }\n");
+    s += QStringLiteral("QToolButton#ideActivityButton:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QToolButton#ideActivityButton:checked { background: %1; border-left: none; }\n").arg(N(treeSel));
+    s += QStringLiteral("QTabWidget#scmTabs::pane { border: none; background: transparent; }\n");
+    s += QStringLiteral("QTabBar#scmTabBar, QTabBar#zedExtensionsTabs { background: transparent; border: none; qproperty-drawBase: 0; }\n");
+    s += QStringLiteral("QTabBar#scmTabBar::tab, QTabBar#zedExtensionsTabs::tab { background: transparent; color: %1; padding: 7px 6px; min-width: 0; border: none; border-bottom: 2px solid transparent; font-weight: 500; font-size: %2px; }\n")
+             .arg(N(secondary)).arg(small);
+    s += QStringLiteral("QTabBar#scmTabBar::tab:selected, QTabBar#zedExtensionsTabs::tab:selected { color: %1; border-bottom: 2px solid %2; font-weight: 600; }\n")
+             .arg(N(text), N(accent));
+    s += QStringLiteral("QTabBar#scmTabBar::tab:hover:!selected, QTabBar#zedExtensionsTabs::tab:hover:!selected { color: %1; background: %2; }\n")
+             .arg(N(text), N(tabHover));
+    s += QStringLiteral("QWidget#zedExtensionsPanel { background: transparent; }\n");
+    s += QStringLiteral("QLineEdit#zedMarketplaceSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 5px 8px; font-size: %4px; }\n")
+             .arg(N(inputBg), N(inputFg), N(inputBorder)).arg(small);
+    s += QStringLiteral("QLineEdit#zedMarketplaceSearch:focus { border-color: %1; }\n").arg(N(focus));
+    s += QStringLiteral("QComboBox#zedCategoryFilter { padding: 4px 8px; border-radius: 6px; font-size: %1px; }\n").arg(small);
+    s += QStringLiteral("QListWidget#zedMarketplaceList, QListWidget#zedExtensionsList { background: transparent; border: none; outline: 0; padding: 0; }\n");
+    s += QStringLiteral("QListWidget#zedMarketplaceList::item, QListWidget#zedExtensionsList::item { border: none; padding: 0; margin: 0; background: transparent; color: %1; }\n")
+             .arg(N(treeFg));
+    s += QStringLiteral("QTextBrowser#zedMarketplaceDetail, QTextBrowser#zedExtensionDetail { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 8px; font-size: %4px; }\n")
+             .arg(N(tree), N(treeFg), N(border)).arg(small);
+    s += QStringLiteral("QPushButton#zedMarketplaceInstallButton, QPushButton#extensionSuggestionInstall { background: %1; color: %2; border: none; border-radius: 6px; padding: 5px 14px; font-weight: 600; font-size: %3px; }\n")
+             .arg(N(accent), N(accentFg)).arg(small);
+    s += QStringLiteral("QPushButton#zedMarketplaceInstallButton:hover, QPushButton#extensionSuggestionInstall:hover { background: %1; }\n")
+             .arg(N(color(ThemeKeys::accentHover)));
+    s += QStringLiteral("QPushButton#zedMarketplaceInstallButton:disabled, QPushButton#extensionSuggestionInstall:disabled { background: %1; color: %2; }\n")
+             .arg(N(btn), N(disabled));
+    s += QStringLiteral("QPushButton#zedInstallFolderButton, QPushButton#zedInstallWasmButton, QPushButton#zedToggleButton, QPushButton#zedUninstallButton { padding: 4px 8px; border-radius: 6px; font-size: %1px; }\n").arg(small);
+    s += QStringLiteral("QPushButton#zedRescanButton { padding: 0; border-radius: 6px; }\n");
+    s += QStringLiteral("QLabel#zedExtensionsStatus, QLabel#zedMarketplaceStatus { color: %1; font-size: %2px; }\n")
+             .arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#zedMarketplaceStatus[error=\"true\"] { color: #e06c75; }\n");
+    s += QStringLiteral("QLabel#zedExtensionsErrors { color: #e06c75; font-size: 11px; }\n");
+    s += QStringLiteral("QLabel#zedMarketplaceCount { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);
+    s += QStringLiteral("QPushButton#extensionSuggestionDismiss { background: transparent; border: 1px solid %1; color: %2; border-radius: 8px; padding: 6px 12px; }\n")
+             .arg(N(border), N(secondary));
+    s += QStringLiteral("QPushButton#extensionSuggestionDismiss:hover { background: %1; color: %2; }\n").arg(N(btnHover), N(text));
+    s += QStringLiteral("QWidget#extensionSuggestionToast { background: %1; border: 1px solid %2; border-radius: 14px; }\n")
+             .arg(N(menuBg), N(border));
+    s += QStringLiteral("QLabel#extensionSuggestionTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(text)).arg(big);
+    s += QStringLiteral("QLabel#extensionSuggestionBody { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#extensionSuggestionStatus { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#extensionSuggestionStatus[error=\"true\"] { color: #e06c75; }\n");
+    s += QStringLiteral("QToolButton#extensionSuggestionClose { border-radius: 6px; }\n");
+    s += QStringLiteral("QToolButton#extensionSuggestionClose:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QProgressBar#extensionSuggestionProgress, QProgressBar#zedMarketplaceProgress { background: %1; border: 1px solid %2; border-radius: 6px; text-align: center; color: %3; font-size: %4px; }\n")
+             .arg(N(inputBg), N(border), N(text)).arg(tiny);
+    s += QStringLiteral("QProgressBar#extensionSuggestionProgress::chunk, QProgressBar#zedMarketplaceProgress::chunk { background: %1; border-radius: 5px; }\n")
+             .arg(N(accent));
 
     m_sheetCache.insert(key, s);
     return s;

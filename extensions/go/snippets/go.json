@@ -1,0 +1,73 @@
+{
+  "main": {
+    "prefix": "main",
+    "body": [
+      "package main",
+      "",
+      "import \"fmt\"",
+      "",
+      "func main() {",
+      "    fmt.Println(${1:\"Hello, world!\"})",
+      "}"
+    ]
+  },
+  "func": {
+    "prefix": "func",
+    "body": [
+      "func ${1:name}(${2:args}) ${3:error} {",
+      "    ${4:return nil}",
+      "}"
+    ]
+  },
+  "struct": {
+    "prefix": "struct",
+    "body": [
+      "type ${1:Name} struct {",
+      "    ${2:Field} ${3:string}",
+      "}"
+    ]
+  },
+  "interface": {
+    "prefix": "interface",
+    "body": [
+      "type ${1:Name} interface {",
+      "    ${2:Method}(${3:args}) ${4:error}",
+      "}"
+    ]
+  },
+  "iferr": {
+    "prefix": "iferr",
+    "body": [
+      "if err != nil {",
+      "    return ${1:err}",
+      "}"
+    ]
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i} := 0; ${1:i} < ${2:n}; ${1:i}++ {",
+      "    ${3:}",
+      "}"
+    ]
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "func Test${1:Name}(t *testing.T) {",
+      "    ${2:}",
+      "}"
+    ]
+  },
+  "switch": {
+    "prefix": "switch",
+    "body": [
+      "switch ${1:value} {",
+      "case ${2:caseValue}:",
+      "    ${3:}",
+      "default:",
+      "    ${4:}",
+      "}"
+    ]
+  }
+}

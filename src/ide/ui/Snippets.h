@@ -4,7 +4,7 @@
 #include <QString>
 
 // Snippets: prefix -> body with $1/$0 tab stops (subset).
-// Loaded from ~/.viginity/snippets/<lang>.json {prefix: body}.
+// Loaded from <LazyCoder user data>/ide-snippets/<lang>.json {prefix: body}.
 class SnippetStore : public QObject {
     Q_OBJECT
 public:

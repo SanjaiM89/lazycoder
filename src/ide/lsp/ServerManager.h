@@ -29,7 +29,7 @@ public:
     // definitionTarget/hoverResult (no id; callers must use them sequentially).
     int requestDefinition(const QString &filePath, int line, int column);
     int requestHover(const QString &filePath, int line, int column);
-    // Synchronous definition/hover for model tools (dsh tool-lsp analogue).
+    // Synchronous definition/hover helpers.
     // 1-based line/column in; definition yields "file:line:col" (1-based),
     // hover yields markdown/text. Opens the file for the server first.
     // Bounded by timeoutMs; false + error when unsupported, missing, or slow.

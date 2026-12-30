@@ -1,0 +1,12 @@
+name = "TOML"
+grammar = "toml"
+path_suffixes = ["toml"]
+line_comments = ["#"]
+tab_size = 2
+hard_tabs = false
+brackets = [{ start = "(", end = ")" }, { start = "[", end = "]" }, { start = "{", end = "}" }]
+keywords = ["true", "false"]
+
+[formatter]
+program = "taplo"
+args = ["format", "-"]

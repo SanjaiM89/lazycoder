@@ -1,0 +1,17 @@
+schema_version = 1
+id = "rust"
+name = "Rust"
+version = "1.0.0"
+description = "Rust language support with rust-analyzer, rustfmt, Cargo run/build and snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["Syntax highlighting", "Snippets", "rust-analyzer IntelliSense", "rustfmt formatting", "Cargo run & build"]
+languages = ["languages/rust"]
+snippets = ["snippets/rust.json"]
+
+[language_servers.rust_analyzer]
+command = "rust-analyzer"
+args = []
+language = "rust"
+name = "rust-analyzer"

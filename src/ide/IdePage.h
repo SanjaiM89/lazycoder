@@ -7,11 +7,15 @@
 #include <QList>
 #include <QMap>
 #include <QPoint>
+#include <QPointer>
 #include <QPixmap>
 #include <QSet>
 #include <QString>
 #include <QWidget>
 
+#include <functional>
+
+class QAction;
 class AppSettings;
 class QDir;
 class QEvent;
@@ -50,11 +54,14 @@ class TimelinePanel;
 class WelcomePage;
 class ZedExtensionHost;
 class ZedExtensionsPanel;
+class ExtensionSuggestionToast;
+struct ExtensionCatalogEntry;
 
 // Full editor workbench embedded in the LazyCoder shell. The workbench is a
-// port of the Viginity Qt IDE with all AI/agent surfaces removed; themes,
+// LazyCoder IDE workbench with built-in project-scoped AI Chat; themes,
 // typography and optional website-token sign-in follow the desktop app, and
-// extensions use the Zed binary format (extension.toml + extension.wasm).
+// language/framework extensions use the Zed binary format
+// (extension.toml + extension.wasm).
 class IdePage : public QWidget {
     Q_OBJECT
 public:
@@ -73,6 +80,19 @@ public:
     void setAccountInfo(const QString &name, const QString &detail, bool signedIn);
     void setAccountButtonText(const QString &text, const QString &tooltip);
     void focusWorkbench();
+
+    // Built-in AI Chat surface: MainWindow supplies the embedded desktop chat
+    // view bound to the folder currently open in the workbench. AI Chat is a
+    // native IDE feature and is always available, independent of extensions.
+    using AiChatFactory = std::function<QWidget *(const QString &workspaceRoot, QWidget *parent)>;
+    void setAiChatFactory(AiChatFactory factory);
+    void refreshAiChatPanel();
+    bool aiChatAvailable() const;
+    bool aiChatPanelVisible() const;
+    QWidget *aiChatWidget() const { return m_aiChatWidget; }
+    void showAiChatPanel();
+    void toggleAiChatPanel();
+    ExtensionSuggestionToast *extensionSuggestionToast() const { return m_extToast; }
 
     // Editor panes/tabs.
     QTabWidget *createEditorPane(int insertionIndex = -1);
@@ -149,6 +169,7 @@ signals:
     void signInRequested();
     void workspaceRootChanged(const QString &root);
     void statusMessage(const QString &message);
+    void newAiChatRequested(const QString &workspaceRoot);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -171,7 +192,13 @@ private:
     void buildSidebar(QSplitter *mainSplit);
     void buildEditorArea(QSplitter *mainSplit);
     void buildPanel();
+    void buildAiChatDock();
     void buildStatusBar();
+    void updateAiChatAvailability();
+    void setAiChatPanelVisible(bool visible);
+    void destroyAiChatWidget();
+    void maybeSuggestExtension(const QString &path, CodeEditor *editor);
+    void showExtensionSuggestion(const ExtensionCatalogEntry &entry);
     void setupShortcuts();
     void setupConnections();
     void configureEditorPane(QTabWidget *pane, bool primary);
@@ -213,7 +240,7 @@ private:
     QFileSystemModel *m_fsModel = nullptr;
     ExplorerDelegate *m_explorerDelegate = nullptr;
     GitStatus *m_gitStatus = nullptr;
-    ViginityIconProvider m_icons;
+    IdeIconProvider m_icons;
     QWidget *m_activityBar = nullptr;
     QStackedWidget *m_sidebar = nullptr;
     QTreeView *m_explorer = nullptr;
@@ -222,7 +249,7 @@ private:
     QList<QToolButton *> m_activityButtons;
     QToolButton *m_problemsActivity = nullptr;
     QToolButton *m_settingsActivity = nullptr;
-    QPushButton *m_backButton = nullptr;
+    QPushButton *m_openAgentPanelButton = nullptr;
     QPushButton *m_accountButton = nullptr;
     QLabel *m_workspaceLabel = nullptr;
     QMenu *m_fileMenu = nullptr;
@@ -264,6 +291,7 @@ private:
     QLabel *m_problemsLabel = nullptr;
     QLabel *m_cursorLabel = nullptr;
     QLabel *m_languageLabel = nullptr;
+    QToolButton *m_languageInstallHint = nullptr;
     QLabel *m_taskStatusLabel = nullptr;
     QWidget *m_statusBar = nullptr;
 
@@ -281,5 +309,23 @@ private:
     QTimer *m_autoSaveTimer = nullptr;
     TaskRunner *m_tasks = nullptr;
     DapClient *m_dap = nullptr;
+
+    AiChatFactory m_aiChatFactory;
+    QPointer<QWidget> m_aiChatWidget;
+    ExtensionSuggestionToast *m_extToast = nullptr;
+    QSet<QString> m_promptedExtensions;
+    QMap<QString, qint64> m_autoDismissedAtMs;
+    QWidget *m_aiChatDock = nullptr;
+    QWidget *m_aiChatHeader = nullptr;
+    QLabel *m_aiChatSubtitle = nullptr;
+    QStackedWidget *m_aiChatStack = nullptr;
+    QWidget *m_aiChatHost = nullptr;
+    QVBoxLayout *m_aiChatHostLayout = nullptr;
+    QWidget *m_aiChatEmpty = nullptr;
+    QLabel *m_aiChatEmptyTitle = nullptr;
+    QLabel *m_aiChatEmptySub = nullptr;
+    QToolButton *m_aiChatActivity = nullptr;
+    QAction *m_aiChatViewAction = nullptr;
+    QString m_aiChatRootBuilt;
     QList<QMetaObject::Connection> m_themeConnections;
 };

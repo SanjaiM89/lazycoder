@@ -118,6 +118,12 @@ void SyntaxHighlighter::highlightBlock(const QString &text) {
 }
 
 void SyntaxHighlighter::highlightLine(const QString &text) {
+    // Uninstalled/plain-text files stay visually plain until a language
+    // extension contributes syntax metadata.
+    if (m_language.id.isEmpty()) {
+        setCurrentBlockState(0);
+        return;
+    }
     // Comments and strings win over keywords, so they are collected first and
     // the identifier pass skips anything inside them. Previously every keyword
     // ran its own regex over the whole block.

@@ -1,0 +1,63 @@
+{
+  "rfc": {
+    "prefix": "rfc",
+    "body": [
+      "import React from \"react\";",
+      "",
+      "type ${1:Props} = {",
+      "    ${2:title}: string;",
+      "};",
+      "",
+      "export default function ${3:Component}({ ${2:title} }: ${1:Props}) {",
+      "    return <div>{${2:title}}</div>;",
+      "}"
+    ]
+  },
+  "rafce": {
+    "prefix": "rafce",
+    "body": [
+      "import React from \"react\";",
+      "",
+      "const ${1:Component}: React.FC = () => {",
+      "    return <div>${2:${1:Component}}</div>;",
+      "};",
+      "",
+      "export default ${1:Component};"
+    ]
+  },
+  "usestate": {
+    "prefix": "usestate",
+    "body": [
+      "const [${1:state}, set${2:State}] = useState<${3:string}>(${4:\"\"});"
+    ]
+  },
+  "useeffect": {
+    "prefix": "useeffect",
+    "body": [
+      "useEffect(() => {",
+      "    ${1:}",
+      "    return () => {",
+      "        ${2:}",
+      "    };",
+      "}, [${3:}]);"
+    ]
+  },
+  "props": {
+    "prefix": "props",
+    "body": [
+      "interface ${1:Props} {",
+      "    ${2:title}: ${3:string};",
+      "}",
+      "",
+      "export function ${4:Component}({ ${2:title} }: ${1:Props}) {",
+      "    return <div>{${2:title}}</div>;",
+      "}"
+    ]
+  },
+  "usecontext": {
+    "prefix": "usecontext",
+    "body": [
+      "const ${1:value} = useContext(${2:Context});"
+    ]
+  }
+}

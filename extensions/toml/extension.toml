@@ -1,0 +1,21 @@
+schema_version = 1
+id = "toml"
+name = "TOML"
+version = "1.0.0"
+description = "TOML language support with Taplo LSP, formatting and configuration snippets."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["TOML syntax highlighting", "TOML snippets", "Taplo LSP schema validation", "Taplo formatting"]
+languages = ["languages/toml"]
+snippets = ["snippets/toml.json"]
+
+[grammars.toml]
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-toml"
+rev = "main"
+
+[language_servers.taplo]
+command = "taplo"
+args = ["lsp", "stdio"]
+language = "toml"
+name = "Taplo"

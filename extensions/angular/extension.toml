@@ -1,0 +1,31 @@
+schema_version = 1
+id = "angular"
+name = "Angular"
+version = "1.0.0"
+description = "Angular framework support with TypeScript/HTML template syntax, Angular Language Service, snippets and CLI tasks."
+publisher = "LazyCoder"
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+features = ["TypeScript + Angular HTML syntax highlighting", "Angular component/service/template snippets", "Angular Language Service + TypeScript LSP", "Prettier formatting", "Angular CLI run/build tasks"]
+languages = ["languages/typescript", "languages/html"]
+snippets = ["snippets/typescript.json", "snippets/html.json"]
+
+[grammars.typescript]
+repository = "https://github.com/tree-sitter/tree-sitter-typescript"
+rev = "main"
+
+[grammars.html]
+repository = "https://github.com/tree-sitter/tree-sitter-html"
+rev = "main"
+
+[language_servers.angular_language_server]
+command = "ngserver"
+args = ["--stdio"]
+language = "html"
+name = "Angular Language Service"
+
+[language_servers.typescript_language_server]
+command = "typescript-language-server"
+args = ["--stdio"]
+language = "typescript"
+name = "TypeScript Language Server"

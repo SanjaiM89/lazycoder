@@ -1,4 +1,5 @@
 #include "ide/ui/CommandPalette.h"
+#include "ide/ui/ThemeManager.h"
 #include <QDirIterator>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -10,15 +11,10 @@
 CommandPalette::CommandPalette(QWidget *parent) : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint) {
     setWindowTitle(QStringLiteral("Quick Open"));
     resize(640, 400);
-    setStyleSheet(QStringLiteral(
-        "QDialog { background: #1e1e24; border: 1px solid #3f3f46; border-radius: 8px; }"
-        "QLineEdit { background: #26262d; border: 1px solid #3f3f46; border-radius: 6px; padding: 10px 14px; font-size: 13px; color: #f4f4f5; }"
-        "QLineEdit:focus { border: 1px solid #007acc; }"
-        "QListWidget { background: #1e1e24; border: none; outline: none; }"
-        "QListWidget::item { padding: 8px 12px; border-radius: 5px; margin: 1px 4px; color: #e4e4e7; font-size: 13px; }"
-        "QListWidget::item:selected { background: #007acc; color: #ffffff; }"
-        "QListWidget::item:hover:!selected { background: #272730; }"
-    ));
+    setObjectName(QStringLiteral("commandPalette"));
+    auto applyStyle = [this] { setStyleSheet(ThemeManager::instance().styleSheet()); };
+    applyStyle();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [applyStyle](const QString &) { applyStyle(); });
     auto *l = new QVBoxLayout(this);
     l->setContentsMargins(10, 10, 10, 10);
     l->setSpacing(8);
@@ -80,11 +76,12 @@ void CommandPalette::keyPressEvent(QKeyEvent *e) {
 
 void CommandPalette::positionPalette() {
     if (parentWidget()) {
-        const QRect pr = parentWidget()->geometry();
+        const QRect pr = parentWidget()->rect();
+        const QPoint origin = parentWidget()->mapToGlobal(QPoint(0, 0));
         const int w = qMin(640, pr.width() - 40);
         const int h = qMin(420, pr.height() - 80);
-        const int x = pr.x() + (pr.width() - w) / 2;
-        const int y = pr.y() + qMax(40, pr.height() / 10);
+        const int x = origin.x() + (pr.width() - w) / 2;
+        const int y = origin.y() + qMax(40, pr.height() / 10);
         setGeometry(x, y, w, h);
     }
 }

@@ -11,10 +11,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPainter>
+#include <QStyleOption>
 #include <QAbstractButton>
 #include <QProcess>
 #include <QPushButton>
@@ -23,6 +26,28 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QShortcut>
+
+namespace {
+
+class ElidedLabel : public QLabel {
+public:
+    explicit ElidedLabel(QWidget *parent = nullptr) : QLabel(parent) {}
+    Qt::TextElideMode elideMode = Qt::ElideRight;
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        QStyleOption option;
+        option.initFrom(this);
+        painter.setPen(option.palette.color(QPalette::WindowText));
+        painter.setFont(font());
+        const QRect area = contentsRect();
+        const QString shown = fontMetrics().elidedText(text(), elideMode, area.width());
+        painter.drawText(area, int(Qt::AlignVCenter | Qt::AlignLeft), shown);
+    }
+};
+
+} // namespace
 
 // The Source Control view follows the active theme rather than carrying its own
 // palette, so switching theme restyles it with everything else. Built once per
@@ -33,47 +58,52 @@ QString GitPanel::scmStyleSheet() const {
     const ThemeManager &t = ThemeManager::instance();
     auto N = [&t](const QString &k) { return t.color(k).name(); };
     QString s;
-    s += QStringLiteral("#scmView { background:transparent; }\n");
-    s += QStringLiteral(
-             "#scmView QPushButton { padding:2px 6px; border:0; background:transparent;"
-             " color:%1; font-size:12px; border-radius:4px; }\n").arg(N(ThemeKeys::text));
-    s += QStringLiteral(
-             "#scmView QPushButton:hover { background:%1; }\n").arg(N(ThemeKeys::sidebarHover));
-    s += QStringLiteral(
-             "#scmView QToolButton { border:0; background:transparent; color:%1;"
-             " font-size:12px; padding:2px 6px; border-radius:4px; }\n")
+    s += QStringLiteral("#scmView { background: transparent; }\n");
+    s += QStringLiteral("#scmView QLabel { color: %1; background: transparent; font-size: 12px; }\n")
              .arg(N(ThemeKeys::text));
-    s += QStringLiteral("#scmView QToolButton:hover { background:%1; }\n")
-             .arg(N(ThemeKeys::sidebarHover));
-    s += QStringLiteral("#scmView QToolButton:disabled { color:%1; }\n")
-             .arg(N(ThemeKeys::disabledText));
-    s += QStringLiteral(
-             "#scmView QListWidget { background:transparent; border:0; outline:0; padding:0; }\n");
-    // The row background must stay visible: the row widget is translucent so
-    // these states are not painted over by the item's own widget.
-    s += QStringLiteral(
-             "#scmView QListWidget::item { height:22px; line-height:22px; border:0;"
-             " padding:0 12px 0 8px; margin:0; color:%1; background:transparent; }\n")
+    s += QStringLiteral("#scmView QLabel#branchLabel { font-weight: 600; font-size: 12px; }\n");
+    s += QStringLiteral("#scmView QLabel#scmBranchCount, #scmView QLabel#scmPath { color: %1; font-size: 11px; }\n")
+             .arg(N(ThemeKeys::secondaryText));
+    s += QStringLiteral("#scmView QLabel#scmGroupTitle { color: %1; font-size: 11px; font-weight: 700; }\n")
+             .arg(N(ThemeKeys::text));
+    s += QStringLiteral("#scmView QLabel#scmChevron { color: %1; font-size: 10px; }\n")
+             .arg(N(ThemeKeys::secondaryText));
+    s += QStringLiteral("#scmView QLabel#count { color: %1; font-size: 11px; background: %2; border-radius: 8px; padding: 0 6px; }\n")
+             .arg(N(ThemeKeys::secondaryText), N(ThemeKeys::buttonBackground));
+    s += QStringLiteral("#scmView QLabel#scmBusy { color: %1; font-size: 11px; padding: 2px 10px; }\n")
+             .arg(N(ThemeKeys::secondaryText));
+    s += QStringLiteral("#scmView QLabel#scmEmptyTitle { color: %1; font-size: 13px; font-weight: 600; }\n")
+             .arg(N(ThemeKeys::text));
+    s += QStringLiteral("#scmView QLabel#scmEmptyText { color: %1; font-size: 12px; }\n")
+             .arg(N(ThemeKeys::secondaryText));
+    s += QStringLiteral("#scmView QToolButton { border: 0; background: transparent; color: %1; padding: 2px; border-radius: 5px; }\n")
+             .arg(N(ThemeKeys::text));
+    s += QStringLiteral("#scmView QToolButton:hover { background: %1; }\n").arg(N(ThemeKeys::sidebarHover));
+    s += QStringLiteral("#scmView QToolButton:disabled { color: %1; }\n").arg(N(ThemeKeys::disabledText));
+    s += QStringLiteral("#scmView QPushButton { padding: 3px 8px; border: 1px solid %1; background: transparent; color: %2; font-size: 12px; border-radius: 6px; }\n")
+             .arg(N(ThemeKeys::border), N(ThemeKeys::text));
+    s += QStringLiteral("#scmView QPushButton:hover { background: %1; }\n").arg(N(ThemeKeys::sidebarHover));
+    s += QStringLiteral("#scmView QPushButton#scmCommitButton, #scmView QPushButton#scmInitButton { background: %1; color: %2; border: none; border-radius: 6px; padding: 5px 16px; font-weight: 600; font-size: 12px; }\n")
+             .arg(N(ThemeKeys::accent), N(ThemeKeys::accentForeground));
+    s += QStringLiteral("#scmView QPushButton#scmCommitButton:hover, #scmView QPushButton#scmInitButton:hover { background: %1; }\n")
+             .arg(N(ThemeKeys::accentHover));
+    s += QStringLiteral("#scmView QPushButton#scmCommitButton:disabled { background: %1; color: %2; }\n")
+             .arg(N(ThemeKeys::buttonBackground), N(ThemeKeys::disabledText));
+    s += QStringLiteral("#scmView QPushButton#scmRowAction { padding: 0; border: none; background: transparent; border-radius: 4px; }\n");
+    s += QStringLiteral("#scmView QPushButton#scmRowAction:hover { background: %1; }\n").arg(N(ThemeKeys::sidebarHover));
+    s += QStringLiteral("#scmView QListWidget { background: transparent; border: 0; outline: 0; padding: 0; }\n");
+    s += QStringLiteral("#scmView QListWidget::item { border: 0; padding: 0; margin: 0; background: transparent; color: %1; }\n")
              .arg(N(ThemeKeys::treeForeground));
-    s += QStringLiteral("#scmView QListWidget::item:hover { background:%1; }\n")
-             .arg(N(ThemeKeys::treeHover));
-    s += QStringLiteral("#scmView QListWidget::item:selected { background:%1; color:%2; }\n")
+    s += QStringLiteral("#scmView QListWidget::item:hover { background: %1; }\n").arg(N(ThemeKeys::treeHover));
+    s += QStringLiteral("#scmView QListWidget::item:selected { background: %1; color: %2; }\n")
              .arg(N(ThemeKeys::treeSelected), N(ThemeKeys::accentForeground));
-    s += QStringLiteral(
-             "#scmView QPlainTextEdit { background:%1; color:%2; border:1px solid %3;"
-             " border-radius:4px; padding:4px 6px; font-size:12px; }\n")
-             .arg(N(ThemeKeys::inputBackground), N(ThemeKeys::inputForeground),
-                  N(ThemeKeys::inputBorder));
-    s += QStringLiteral("#scmView QPlainTextEdit:focus { border-color:%1; }\n")
-             .arg(N(ThemeKeys::inputFocus));
-    s += QStringLiteral("#scmView QCheckBox { color:%1; font-size:12px; spacing:6px; }\n")
-             .arg(N(ThemeKeys::text));
-    s += QStringLiteral("#scmView QLabel { color:%1; background:transparent; }\n")
-             .arg(N(ThemeKeys::text));
-    s += QStringLiteral("#scmBusy { color:%1; background:transparent; font-size:11px;"
-                        " padding:2px 8px; }\n").arg(N(ThemeKeys::secondaryText));
-    s += QStringLiteral("#scmStatus { color:%1; background:transparent; font-size:12px;"
-                        " border-top:1px solid %2; padding:4px 8px; }\n")
+    s += QStringLiteral("#scmView QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 8px; font-size: 12px; }\n")
+             .arg(N(ThemeKeys::inputBackground), N(ThemeKeys::inputForeground), N(ThemeKeys::inputBorder));
+    s += QStringLiteral("#scmView QPlainTextEdit:focus { border-color: %1; }\n").arg(N(ThemeKeys::inputFocus));
+    s += QStringLiteral("#scmView QCheckBox { color: %1; font-size: 12px; spacing: 5px; }\n").arg(N(ThemeKeys::text));
+    s += QStringLiteral("#scmView QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid %1; border-radius: 3px; background: %2; }\n").arg(N(ThemeKeys::border), N(ThemeKeys::inputBackground));
+    s += QStringLiteral("#scmView QCheckBox::indicator:checked { background: %1; border-color: %1; }\n").arg(N(ThemeKeys::accent));
+    s += QStringLiteral("#scmStatus { color: %1; background: transparent; font-size: 11px; border-top: 1px solid %2; padding: 4px 10px; }\n")
              .arg(N(ThemeKeys::secondaryText), N(ThemeKeys::divider));
     m_sheetCache = s;
     m_sheetForTheme = key;
@@ -85,89 +115,105 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent) {
     auto *l = new QVBoxLayout(this);
     l->setContentsMargins(0, 0, 0, 0);
     l->setSpacing(0);
-    // Metrics transcribed from VS Code's own scm.css
-    // (src/vs/workbench/contrib/scm/browser/media/scm.css):
-    //   .monaco-list-row { line-height: 22px } and
-    //   .monaco-icon-label-container { height: 22px }
-    //   .monaco-tl-contents > div { padding-right: 12px }
-    //   .count { font-size:12px; margin-left:4px }
-    //   .scm-input { padding-left: 11px }
     setStyleSheet(scmStyleSheet());
 
-    // VS Code scm-provider header: branch name, count, then Sync/Pull/Push.
-    auto *header = new QWidget(this);
-    header->setObjectName(QStringLiteral("scmProviderHeader"));
-    auto *hl = new QHBoxLayout(header);
-    hl->setContentsMargins(8, 6, 8, 6);
-    hl->setSpacing(4);
-    m_branchLabel = new QLabel(QStringLiteral("\u2014"), header);
-    m_branchLabel->setStyleSheet(QStringLiteral("font-weight:600; font-size:12px;"));
-    m_branchCount = new QLabel(header);
-    m_branchCount->setStyleSheet(QStringLiteral("color:#8b8b8b; font-size:12px; padding-left:4px;"));
+    // Provider header, mirroring VS Code's SCM view: branch, then compact
+    // sync/pull/push/refresh actions.
+    m_header = new QWidget(this);
+    m_header->setObjectName(QStringLiteral("scmProviderHeader"));
+    auto *hl = new QHBoxLayout(m_header);
+    hl->setContentsMargins(10, 6, 8, 4);
+    hl->setSpacing(3);
+    auto *branchIcon = new QLabel(m_header);
+    branchIcon->setObjectName(QStringLiteral("scmBranchIcon"));
+    branchIcon->setPixmap(iconFor(QStringLiteral("git")).pixmap(14, 14));
+    hl->addWidget(branchIcon);
+    m_branchLabel = new ElidedLabel(m_header);
+    m_branchLabel->setObjectName(QStringLiteral("branchLabel"));
+    m_branchLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_branchLabel->setMinimumWidth(40);
+    hl->addWidget(m_branchLabel, 1);
+    m_branchCount = new QLabel(m_header);
+    m_branchCount->setObjectName(QStringLiteral("scmBranchCount"));
     m_branchCount->hide();
-    hl->addWidget(m_branchLabel);
     hl->addWidget(m_branchCount);
-    hl->addStretch(1);
 
-    auto addAction = [header, hl, this](const QString &text, const QString &tip,
-                                          void (GitPanel::*slot)()) {
-        auto *b = new QToolButton(header);
-        b->setText(text);
+    auto addAction = [this, hl](const QString &text, const QIcon &icon, const QString &tip,
+                                void (GitPanel::*slot)()) {
+        auto *b = new QToolButton(m_header);
+        b->setObjectName(QStringLiteral("scmHeaderAction"));
+        if (!text.isEmpty()) b->setText(text);
+        if (!icon.isNull()) {
+            b->setIcon(icon);
+            b->setIconSize(QSize(15, 15));
+        }
         b->setToolTip(tip);
         b->setAutoRaise(true);
         b->setCursor(Qt::PointingHandCursor);
+        b->setFixedHeight(24);
+        if (!text.isEmpty()) b->setMinimumWidth(36);
+        else b->setFixedWidth(24);
         hl->addWidget(b);
         connect(b, &QToolButton::clicked, this, slot);
         return b;
     };
-    m_syncButton = addAction(QStringLiteral("Sync"), QStringLiteral("Pull then push"),
+    m_syncButton = addAction(QStringLiteral("Sync"), QIcon(), QStringLiteral("Sync Changes (Pull then Push)"),
                              &GitPanel::sync);
-    m_pullButton = addAction(QStringLiteral("Pull"), QStringLiteral("Pull (git pull)"),
+    m_pullButton = addAction(QString(), iconFor(QStringLiteral("arrow-down")), QStringLiteral("Pull"),
                              &GitPanel::pull);
-    m_pushButton = addAction(QStringLiteral("Push"), QStringLiteral("Push (git push)"),
+    m_pushButton = addAction(QString(), iconFor(QStringLiteral("arrow-up")), QStringLiteral("Push"),
                              &GitPanel::push);
-    m_refreshButton = addAction(QStringLiteral("Refresh"),
+    m_refreshButton = addAction(QString(), iconFor(QStringLiteral("refresh")),
                                 QStringLiteral("Refresh Source Control"), &GitPanel::refresh);
-    l->addWidget(header);
+    l->addWidget(m_header);
 
-    // VS Code order: Amend + Commit, then the message box.
-    auto *commitRow = new QWidget(this);
-    auto *cl = new QHBoxLayout(commitRow);
-    cl->setContentsMargins(8, 4, 8, 0);
-    cl->setSpacing(6);
-    m_amend = new QCheckBox(QStringLiteral("Amend"), commitRow);
-    m_amend->setToolTip(QStringLiteral("Amend the previous commit"));
-    m_commitButton = new QPushButton(QStringLiteral("Commit"), commitRow);
-    m_commitButton->setToolTip(QStringLiteral("Commit (Ctrl+Enter)"));
-    cl->addWidget(m_amend);
-    cl->addStretch(1);
-    cl->addWidget(m_commitButton);
-    l->addWidget(commitRow);
-    connect(m_commitButton, &QPushButton::clicked, this, &GitPanel::commit);
-
-    m_message = new QPlainTextEdit(this);
-    m_message->setPlaceholderText(QStringLiteral("Message (Ctrl+Enter to commit)"));
-    m_message->setFixedHeight(52);
-    auto *inputWrap = new QWidget(this);
+    // Commit box: message first, then Amend + primary Commit button.
+    m_commitBox = new QWidget(this);
+    m_commitBox->setObjectName(QStringLiteral("scmCommitBox"));
+    auto *cbl = new QVBoxLayout(m_commitBox);
+    cbl->setContentsMargins(0, 0, 0, 0);
+    cbl->setSpacing(0);
+    auto *inputWrap = new QWidget(m_commitBox);
     auto *iw = new QVBoxLayout(inputWrap);
-    iw->setContentsMargins(8, 4, 8, 4);
+    iw->setContentsMargins(10, 2, 10, 4);
+    iw->setSpacing(0);
+    m_message = new QPlainTextEdit(inputWrap);
+    m_message->setObjectName(QStringLiteral("scmMessageInput"));
+    m_message->setPlaceholderText(QStringLiteral("Message (Ctrl+Enter to commit)"));
+    m_message->setFixedHeight(64);
+    m_message->setTabChangesFocus(true);
     iw->addWidget(m_message);
-    l->addWidget(inputWrap);
+    cbl->addWidget(inputWrap);
     auto *commitShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), m_message);
     commitShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(commitShortcut, &QShortcut::activated, this, &GitPanel::commit);
 
-    // Busy strip: shows a spinner plus the live git output while a command
-    // runs, so long push/pull operations are visible instead of looking dead.
-    m_busyLabel = new QLabel(this);
+    auto *commitRow = new QWidget(m_commitBox);
+    auto *cl = new QHBoxLayout(commitRow);
+    cl->setContentsMargins(10, 0, 10, 6);
+    cl->setSpacing(6);
+    m_amend = new QCheckBox(QStringLiteral("Amend"), commitRow);
+    m_amend->setObjectName(QStringLiteral("scmAmend"));
+    m_amend->setToolTip(QStringLiteral("Amend the previous commit"));
+    m_commitButton = new QPushButton(QStringLiteral("Commit"), commitRow);
+    m_commitButton->setObjectName(QStringLiteral("scmCommitButton"));
+    m_commitButton->setToolTip(QStringLiteral("Commit (Ctrl+Enter)"));
+    m_commitButton->setCursor(Qt::PointingHandCursor);
+    m_commitButton->setMinimumHeight(28);
+    cl->addWidget(m_amend);
+    cl->addStretch(1);
+    cl->addWidget(m_commitButton);
+    cbl->addWidget(commitRow);
+    connect(m_commitButton, &QPushButton::clicked, this, &GitPanel::commit);
+
+    m_busyLabel = new QLabel(m_commitBox);
     m_busyLabel->setObjectName(QStringLiteral("scmBusy"));
     m_busyLabel->setWordWrap(true);
-    m_busyLabel->setStyleSheet(QStringLiteral(
-        "color:#8b8b8b; font-size:11px; background:transparent; padding:2px 8px;"));
     m_busyLabel->hide();
-    l->addWidget(m_busyLabel);
     m_spinner = new ToolSweep(m_busyLabel);
     m_spinner->hide();
+    cbl->addWidget(m_busyLabel);
+    l->addWidget(m_commitBox);
 
     m_actions = new QWidget(this);
     auto *al = new QVBoxLayout(m_actions);
@@ -178,49 +224,94 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent) {
         auto *head = new QWidget(m_actions);
         head->setObjectName(objectName);
         auto *lay = new QHBoxLayout(head);
-        lay->setContentsMargins(8, 4, 8, 4);
+        lay->setContentsMargins(10, 6, 6, 2);
         lay->setSpacing(4);
         auto *chevron = new QLabel(head);
+        chevron->setObjectName(QStringLiteral("scmChevron"));
         chevron->setText(QStringLiteral("\u25be"));
-        chevron->setStyleSheet(QStringLiteral("color:#cccccc; font-size:10px;"));
         auto *label = new QLabel(title, head);
-        label->setStyleSheet(QStringLiteral("font-weight:700; font-size:11px; color:#cccccc;"));
+        label->setObjectName(QStringLiteral("scmGroupTitle"));
         auto *count = new QLabel(head);
         count->setObjectName(QStringLiteral("count"));
-        count->setStyleSheet(QStringLiteral("color:#8b8b8b; font-size:12px; padding-left:4px;"));
         count->hide();
         lay->addWidget(chevron);
         lay->addWidget(label);
         lay->addWidget(count);
+        lay->addStretch(1);
         al->addWidget(head);
         return head;
     };
-    m_changesHead = makeGroupHead(QStringLiteral("Changes"), QStringLiteral("changesHead"));
+    m_changesHead = makeGroupHead(QStringLiteral("CHANGES"), QStringLiteral("changesHead"));
     m_changesHeaderCount = m_changesHead->findChild<QLabel *>(QStringLiteral("count"));
-    m_stageAllButton = new QPushButton(QStringLiteral("Stage all"), m_changesHead);
+    m_stageAllButton = new QToolButton(m_changesHead);
+    m_stageAllButton->setObjectName(QStringLiteral("scmStageAllButton"));
+    m_stageAllButton->setIcon(iconFor(QStringLiteral("plus")));
+    m_stageAllButton->setIconSize(QSize(14, 14));
+    m_stageAllButton->setToolTip(QStringLiteral("Stage All Changes"));
     m_stageAllButton->setCursor(Qt::PointingHandCursor);
+    m_stageAllButton->setFixedSize(22, 22);
     if (auto *lay = qobject_cast<QHBoxLayout *>(m_changesHead->layout()))
         lay->addWidget(m_stageAllButton);
-    connect(m_stageAllButton, &QPushButton::clicked, this, &GitPanel::stageAll);
+    connect(m_stageAllButton, &QToolButton::clicked, this, &GitPanel::stageAll);
+
     m_changes = new QListWidget(m_actions);
     m_changes->setObjectName(QStringLiteral("changesList"));
-    al->addWidget(m_changes, 1);
+    m_changes->setFrameShape(QFrame::NoFrame);
+    m_changes->setSpacing(0);
+    m_changes->setMouseTracking(true);
+    m_changes->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_changes->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_changes->setSelectionMode(QAbstractItemView::SingleSelection);
+    al->addWidget(m_changes);
 
-    m_stagedHead = makeGroupHead(QStringLiteral("Staged Changes"), QStringLiteral("stagedHead"));
+    m_stagedHead = makeGroupHead(QStringLiteral("STAGED CHANGES"), QStringLiteral("stagedHead"));
     m_stagedHeaderCount = m_stagedHead->findChild<QLabel *>(QStringLiteral("count"));
     m_staged = new QListWidget(m_actions);
     m_staged->setObjectName(QStringLiteral("stagedList"));
+    m_staged->setFrameShape(QFrame::NoFrame);
+    m_staged->setSpacing(0);
+    m_staged->setMouseTracking(true);
+    m_staged->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_staged->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_staged->setSelectionMode(QAbstractItemView::SingleSelection);
     al->addWidget(m_stagedHead);
-    al->addWidget(m_staged, 1);
+    al->addWidget(m_staged);
+    al->addStretch(1);
     l->addWidget(m_actions, 1);
+
+    // Empty state for folders that are not a Git repository (VS Code shows
+    // the same explanation and Initialize Repository action).
+    m_emptyState = new QWidget(this);
+    m_emptyState->setObjectName(QStringLiteral("scmEmptyState"));
+    auto *emptyLayout = new QVBoxLayout(m_emptyState);
+    emptyLayout->setContentsMargins(24, 28, 24, 24);
+    emptyLayout->setSpacing(8);
+    auto *emptyIcon = new QLabel(m_emptyState);
+    emptyIcon->setObjectName(QStringLiteral("scmEmptyIcon"));
+    emptyIcon->setPixmap(iconFor(QStringLiteral("git")).pixmap(28, 28));
+    emptyLayout->addWidget(emptyIcon, 0, Qt::AlignHCenter);
+    m_emptyTitle = new QLabel(m_emptyState);
+    m_emptyTitle->setObjectName(QStringLiteral("scmEmptyTitle"));
+    m_emptyTitle->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(m_emptyTitle);
+    m_emptyText = new QLabel(m_emptyState);
+    m_emptyText->setObjectName(QStringLiteral("scmEmptyText"));
+    m_emptyText->setWordWrap(true);
+    m_emptyText->setAlignment(Qt::AlignHCenter);
+    emptyLayout->addWidget(m_emptyText);
+    m_initButton = new QPushButton(QStringLiteral("Initialize Repository"), m_emptyState);
+    m_initButton->setObjectName(QStringLiteral("scmInitButton"));
+    m_initButton->setCursor(Qt::PointingHandCursor);
+    m_initButton->setMinimumHeight(28);
+    emptyLayout->addWidget(m_initButton, 0, Qt::AlignHCenter);
+    emptyLayout->addStretch(1);
+    connect(m_initButton, &QPushButton::clicked, this, &GitPanel::initRepository);
+    l->addWidget(m_emptyState, 1);
+    m_emptyState->hide();
 
     m_statusLabel = new QLabel(this);
     m_statusLabel->setObjectName(QStringLiteral("scmStatus"));
     m_statusLabel->setWordWrap(true);
-    // VS Code: .scm-provider > .status { border-color: sideBar.border }
-    m_statusLabel->setStyleSheet(QStringLiteral(
-        "color:#8b8b8b; font-size:12px; background:transparent;"
-        "border-top:1px solid #2a2a2a; padding:4px 8px;"));
     l->addWidget(m_statusLabel);
 
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
@@ -365,20 +456,36 @@ void GitPanel::setStatus(const QString &text) {
 void GitPanel::refresh() {
     m_changes->clear();
     m_staged->clear();
+    auto showEmpty = [this](const QString &title, const QString &text, bool offerInit) {
+        m_header->hide();
+        m_commitBox->hide();
+        m_actions->hide();
+        m_statusLabel->hide();
+        m_emptyTitle->setText(title);
+        m_emptyText->setText(text);
+        m_initButton->setVisible(offerInit);
+        m_emptyState->show();
+    };
     if (m_root.isEmpty()) {
         m_branchLabel->setText(QStringLiteral("—"));
-        setStatus(QStringLiteral("No folder open."));
-        m_actions->setVisible(false);
+        showEmpty(QStringLiteral("No folder open"),
+                  QStringLiteral("Open a folder to use Source Control."), false);
         return;
     }
     const bool repo = isRepo();
     if (!repo) {
         m_branchLabel->setText(QStringLiteral("—"));
-        setStatus(QStringLiteral("Not a git repository."));
-        m_actions->setVisible(false);
+        showEmpty(QStringLiteral("No Git repository"),
+                  QStringLiteral("The folder currently open doesn't have a Git repository. "
+                                 "Initialize a repository to enable source control features."),
+                  true);
         return;
     }
-    m_actions->setVisible(true);
+    m_emptyState->hide();
+    m_header->show();
+    m_commitBox->show();
+    m_actions->show();
+    m_statusLabel->show();
     // -unormal (not -uall): a working tree with build/ or node_modules/ can hold
     // tens of thousands of untracked files, and one widget row each made
     // refresh() quadratic (2000 files measured 4.8s) and froze the panel.
@@ -388,6 +495,14 @@ void GitPanel::refresh() {
                          QStringLiteral("-b"), QStringLiteral("-unormal")}));
 }
 
+void GitPanel::initRepository() {
+    if (m_root.isEmpty()) return;
+    QString out;
+    if (!runGitOk({QStringLiteral("init")}, &out)) setStatus(out);
+    refresh();
+    emit changed();
+}
+
 void GitPanel::rebuildLists(const QString &porcelain) {
     int changes = 0, staged = 0;
     bool truncated = false;
@@ -395,9 +510,9 @@ void GitPanel::rebuildLists(const QString &porcelain) {
     // is real. Bounding it keeps refresh() fast on any working tree.
     static constexpr int kMaxRenderedRows = 300;
     m_branchLabel->setText(QStringLiteral("—"));
+    QString branchName = QStringLiteral("HEAD");
     // Adding one row at a time re-lays out the whole list on every insert, so
     // freeze updates for the duration and lay out once at the end.
-    const bool updatesWere = m_changes->updatesEnabled();
     m_changes->setUpdatesEnabled(false);
     m_staged->setUpdatesEnabled(false);
     for (const QString &rawLine : porcelain.split(QLatin1Char('\n'))) {
@@ -415,7 +530,9 @@ void GitPanel::rebuildLists(const QString &porcelain) {
             if (aheadAt >= 0) extra += QStringLiteral(" ↑") + head.mid(aheadAt + 6).split(QLatin1Char(',')).first().split(QLatin1Char(']')).first().trimmed();
             const int behindAt = head.indexOf(QStringLiteral("behind "));
             if (behindAt >= 0) extra += QStringLiteral(" ↓") + head.mid(behindAt + 7).split(QLatin1Char(',')).first().split(QLatin1Char(']')).first().trimmed();
+            branchName = branch;
             m_branchLabel->setText(branch + extra);
+            m_branchLabel->setToolTip(branch + extra);
             continue;
         }
         if (line.size() < 4) continue;
@@ -457,6 +574,9 @@ void GitPanel::rebuildLists(const QString &porcelain) {
         }
     }
     // VS Code shows the count as a muted badge beside the group title.
+    if (m_message) {
+        m_message->setPlaceholderText(QStringLiteral("Message (Ctrl+Enter to commit on '%1')").arg(branchName));
+    }
     if (m_changesHeaderCount) {
         m_changesHeaderCount->setText(QString::number(changes));
         m_changesHeaderCount->setVisible(changes > 0);
@@ -465,6 +585,10 @@ void GitPanel::rebuildLists(const QString &porcelain) {
         m_stagedHeaderCount->setText(QString::number(staged));
         m_stagedHeaderCount->setVisible(staged > 0);
     }
+    const int rowHeight = 26;
+    const int maxVisibleRows = 8;
+    m_changes->setFixedHeight(changes > 0 ? qMin(changes, maxVisibleRows) * rowHeight + 2 : 0);
+    m_staged->setFixedHeight(staged > 0 ? qMin(staged, maxVisibleRows) * rowHeight + 2 : 0);
     m_changes->setVisible(changes > 0);
     m_changesHead->setVisible(changes > 0);
     m_staged->setVisible(staged > 0);
@@ -477,12 +601,10 @@ void GitPanel::rebuildLists(const QString &porcelain) {
         m_commitButton->setEnabled(m_hasStaged);
         m_amend->setEnabled(m_hasStaged);
     }
-    m_changes->setUpdatesEnabled(updatesWere);
-    m_staged->setUpdatesEnabled(updatesWere);
-    if (updatesWere) {
-        if (m_changes->layout()) m_changes->layout()->activate();
-        if (m_staged->layout()) m_staged->layout()->activate();
-    }
+    m_changes->setUpdatesEnabled(true);
+    m_staged->setUpdatesEnabled(true);
+    if (m_changes->layout()) m_changes->layout()->activate();
+    if (m_staged->layout()) m_staged->layout()->activate();
     if (changes == 0 && staged == 0) setStatus(QStringLiteral("Working tree clean."));
 }
 
@@ -503,34 +625,38 @@ QListWidgetItem *GitPanel::addFileRow(QListWidget *list, const QString &badge, c
                                       const QString &relPath, const QString &absPath, bool staged) {
     auto *item = new QListWidgetItem(list);
     auto *row = new QWidget(list);
-    // Transparent so the QListWidget::item hover/selection background shows
-    // through instead of being painted over by the row widget.
     row->setAttribute(Qt::WA_TranslucentBackground, true);
     auto *hl = new QHBoxLayout(row);
-    hl->setContentsMargins(4, 2, 4, 2);
+    hl->setContentsMargins(8, 0, 4, 0);
     hl->setSpacing(6);
     auto *mark = new QLabel(badge.isEmpty() ? QStringLiteral("·") : badge, row);
-    mark->setFixedWidth(16);
-    QFont f = mark->font();
-    f.setBold(true);
-    mark->setFont(f);
+    mark->setObjectName(QStringLiteral("scmStatusBadge"));
+    mark->setFixedWidth(14);
+    mark->setAlignment(Qt::AlignCenter);
+    QFont markFont = mark->font();
+    markFont.setBold(true);
+    markFont.setPixelSize(11);
+    mark->setFont(markFont);
     if (color.isValid()) {
-        mark->setStyleSheet(QStringLiteral("color: %1; background:transparent;").arg(color.name()));
+        mark->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(color.name()));
         mark->setToolTip(statusWordFor(badge));
     }
-    auto *name = new QLabel(relPath, row);
+    auto *name = new ElidedLabel(row);
+    name->setObjectName(QStringLiteral("scmPath"));
+    name->setText(relPath);
     name->setToolTip(absPath);
+    name->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     name->setMinimumWidth(20);
-    // Deliberately NOT TextSelectableByMouse: that flag makes QLabel render as
-    // rich text and paint an opaque fill over its whole rect, which covered the
-    // list item's background so the row looked blank until hovered. The row is
-    // clickable, so selection text bought nothing here.
+    name->elideMode = Qt::ElideMiddle;
     hl->addWidget(mark);
     hl->addWidget(name, 1);
     auto *act = new QPushButton(row);
+    act->setObjectName(QStringLiteral("scmRowAction"));
     act->setIcon(iconFor(staged ? QStringLiteral("close") : QStringLiteral("plus")));
+    act->setIconSize(QSize(12, 12));
     act->setToolTip(staged ? QStringLiteral("Unstage") : QStringLiteral("Stage"));
-    act->setFixedSize(28, 28);
+    act->setFixedSize(20, 20);
+    act->setCursor(Qt::PointingHandCursor);
     connect(act, &QPushButton::clicked, this, [this, absPath, staged] {
         QString out;
         const bool ok = staged ? runGitOk({QStringLiteral("restore"), QStringLiteral("--staged"),
@@ -543,10 +669,12 @@ QListWidgetItem *GitPanel::addFileRow(QListWidget *list, const QString &badge, c
     hl->addWidget(act);
     if (!staged) {
         auto *discard = new QPushButton(row);
+        discard->setObjectName(QStringLiteral("scmRowAction"));
         discard->setIcon(iconFor(QStringLiteral("trash")));
+        discard->setIconSize(QSize(12, 12));
         discard->setToolTip(QStringLiteral("Discard changes"));
-        discard->setFixedSize(28, 28);
-        discard->setToolTip(QStringLiteral("Throw away local changes (deleted files are removed)"));
+        discard->setFixedSize(20, 20);
+        discard->setCursor(Qt::PointingHandCursor);
         connect(discard, &QPushButton::clicked, this, [this, absPath] {
             const bool tracked = QFileInfo(absPath).exists()
                 && runGitOk({QStringLiteral("ls-files"), QStringLiteral("--error-unmatch"),
@@ -578,7 +706,7 @@ QListWidgetItem *GitPanel::addFileRow(QListWidget *list, const QString &badge, c
     }
     item->setData(Qt::UserRole, absPath);
     item->setData(Qt::UserRole + 1, staged);
-    item->setSizeHint(QSize(0, 32));
+    item->setSizeHint(QSize(0, 26));
     list->setItemWidget(item, row);
     return item;
 }
