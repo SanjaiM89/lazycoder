@@ -310,10 +310,10 @@ CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
     setLineWrapMode(QPlainTextEdit::NoWrap);
     document()->setDocumentMargin(8);
     QFont f = lazycoder::codeFont(11);
-    f.setStyleHint(QFont::Monospace);
     f.setPointSize(11);
     m_fontSizePt = f.pointSize();
     setFont(f);
+    setCursorWidth(2);
     m_highlighter = new SyntaxHighlighter(document(), {});
     m_formatter = new FormatterManager(this);
     connect(m_formatter, &FormatterManager::formatted, this,
@@ -357,6 +357,7 @@ CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditor::onTextChangedForCompletion);
     connect(this, &QPlainTextEdit::textChanged, this, [this] {
         if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
+        updateCurrentLineHighlight();
     });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::updateCurrentLineHighlight);
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
@@ -453,15 +454,112 @@ void CodeEditor::setMinimapVisible(bool visible) {
     update();
 }
 
+void CodeEditor::updateBracketHighlight() {
+    m_bracketSelections.clear();
+    const QTextCursor tc = textCursor();
+    if (tc.hasSelection()) return;
+    const QTextBlock block = tc.block();
+    const QString line = block.text();
+    const int col = tc.positionInBlock();
+    auto isOpen = [](QChar c) {
+        return c == QLatin1Char('(') || c == QLatin1Char('[') || c == QLatin1Char('{');
+    };
+    auto isClose = [](QChar c) {
+        return c == QLatin1Char(')') || c == QLatin1Char(']') || c == QLatin1Char('}');
+    };
+    auto closerFor = [](QChar c) {
+        if (c == QLatin1Char('(')) return QLatin1Char(')');
+        if (c == QLatin1Char('[')) return QLatin1Char(']');
+        return QLatin1Char('}');
+    };
+    auto openerFor = [](QChar c) {
+        if (c == QLatin1Char(')')) return QLatin1Char('(');
+        if (c == QLatin1Char(']')) return QLatin1Char('[');
+        return QLatin1Char('{');
+    };
+
+    // VS Code matches the bracket immediately before the caret first, then
+    // the one under it.
+    QChar bracket;
+    int bracketPos = -1;
+    if (col > 0 && (isOpen(line.at(col - 1)) || isClose(line.at(col - 1)))) {
+        bracket = line.at(col - 1);
+        bracketPos = tc.position() - 1;
+    } else if (col < line.size() && (isOpen(line.at(col)) || isClose(line.at(col)))) {
+        bracket = line.at(col);
+        bracketPos = tc.position();
+    } else {
+        return;
+    }
+
+    const bool forward = isOpen(bracket);
+    const QChar open = forward ? bracket : openerFor(bracket);
+    const QChar close = forward ? closerFor(bracket) : bracket;
+    const int bracketCol = bracketPos - block.position();
+    int depth = 1;
+    int matchPos = -1;
+    int scanned = 0;
+    static constexpr int kMaxBracketScan = 20000;
+    if (forward) {
+        QTextBlock b = block;
+        int startCol = bracketCol + 1;
+        while (b.isValid() && scanned < kMaxBracketScan && matchPos < 0) {
+            const QString t = b.text();
+            for (int k = startCol; k < t.size() && scanned < kMaxBracketScan; ++k, ++scanned) {
+                if (t.at(k) == open) ++depth;
+                else if (t.at(k) == close && --depth == 0) {
+                    matchPos = b.position() + k;
+                    break;
+                }
+            }
+            b = b.next();
+            startCol = 0;
+        }
+    } else {
+        QTextBlock b = block;
+        int startCol = bracketCol - 1;
+        while (b.isValid() && scanned < kMaxBracketScan && matchPos < 0) {
+            const QString t = b.text();
+            for (int k = startCol; k >= 0 && scanned < kMaxBracketScan; --k, ++scanned) {
+                if (t.at(k) == close) ++depth;
+                else if (t.at(k) == open && --depth == 0) {
+                    matchPos = b.position() + k;
+                    break;
+                }
+            }
+            b = b.previous();
+            startCol = b.isValid() ? b.text().size() - 1 : 0;
+        }
+    }
+    if (matchPos < 0) return;
+
+    const ThemeManager &theme = ThemeManager::instance();
+    QColor bg = theme.color(ThemeKeys::accent);
+    bg.setAlpha(theme.isDark() ? 58 : 42);
+    QTextCharFormat fmt;
+    fmt.setBackground(bg);
+    for (int pos : {bracketPos, matchPos}) {
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = QTextCursor(document());
+        sel.cursor.setPosition(pos);
+        sel.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
+        sel.format = fmt;
+        m_bracketSelections.append(sel);
+    }
+}
+
 void CodeEditor::updateCurrentLineHighlight() {
-    if (isReadOnly()) return;
+    updateBracketHighlight();
     QList<QTextEdit::ExtraSelection> selections;
-    QTextEdit::ExtraSelection current;
-    current.format.setBackground(ThemeManager::instance().color(ThemeKeys::currentLine));
-    current.format.setProperty(QTextFormat::FullWidthSelection, true);
-    current.cursor = textCursor();
-    current.cursor.clearSelection();
-    selections.append(current);
+    if (!isReadOnly()) {
+        QTextEdit::ExtraSelection current;
+        current.format.setBackground(ThemeManager::instance().color(ThemeKeys::currentLine));
+        current.format.setProperty(QTextFormat::FullWidthSelection, true);
+        current.cursor = textCursor();
+        current.cursor.clearSelection();
+        selections.append(current);
+    }
+    selections.append(m_bracketSelections);
     selections.append(m_diagSelections);
     setExtraSelections(selections);
 }
@@ -832,7 +930,11 @@ void CodeEditor::updateGutter(const QRect &rect, int dy) {
 
 void CodeEditor::applyEditorStyle() {
     const ThemeManager &t = ThemeManager::instance();
-    const QString family = QString(font().family()).replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    // The app-wide QWidget stylesheet pins the UI font, so the editor must
+    // repeat its own family/size here. Qt keeps the QFont's hinting,
+    // grayscale antialiasing and OpenType features when only family/size
+    // come from the stylesheet.
+    const QString family = lazycoder::codeFont(11).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
     const int pt = qBound(8, m_fontSizePt, 28);
     setStyleSheet(QStringLiteral(
         "QPlainTextEdit { background:%1; color:%2; border:none; border-radius:0; padding:0; "
@@ -1053,6 +1155,10 @@ void CodeEditor::styleCompletionPopup() {
     const QString hover = t.color(ThemeKeys::menuHover).name();
     const QString sel = t.color(ThemeKeys::selection).name();
     const QString selFg = t.color(ThemeKeys::accentForeground).name();
+    const QString family = lazycoder::codeFont(10).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    QFont popupFont = lazycoder::codeFont(10);
+    popupFont.setPointSizeF(10.0);
+    m_completer->popup()->setFont(popupFont);
     m_completer->popup()->setStyleSheet(
         QStringLiteral(
             "QAbstractItemView#editorCompletionPopup { background:%1; color:%2; "
@@ -1061,7 +1167,7 @@ void CodeEditor::styleCompletionPopup() {
             "font-family:'%7'; font-size:10pt; }"
             "QAbstractItemView#editorCompletionPopup::item { min-height:22px; padding:2px 8px; }"
             "QAbstractItemView#editorCompletionPopup::item:hover { background:%6; }")
-            .arg(bg, fg, border, sel, selFg, hover, font().family()));
+            .arg(bg, fg, border, sel, selFg, hover, family));
 }
 
 void CodeEditor::formatDocument() {
@@ -1437,8 +1543,7 @@ void CodeEditor::showDiagnostics(const QList<QJsonObject> &items) {
         sel.format = fmt;
         m_diagSelections.append(sel);
     }
-    if (isReadOnly()) setExtraSelections(m_diagSelections);
-    else updateCurrentLineHighlight();
+    updateCurrentLineHighlight();
 }
 
 QString CodeEditor::diagnosticAt(int line, int column) const {

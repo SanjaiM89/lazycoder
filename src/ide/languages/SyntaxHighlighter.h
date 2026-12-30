@@ -56,6 +56,7 @@ public:
     QTextCharFormat m_tag;
     QTextCharFormat m_attribute;
     QTextCharFormat m_builtin;
+    QTextCharFormat m_escapeSequence;
     // Lower-cased keyword set for the fast path that tokenizes a line once and
     // looks identifiers up, instead of running one regex per keyword.
     QSet<QString> m_keywordSet;

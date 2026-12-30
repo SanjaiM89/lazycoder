@@ -33,18 +33,20 @@ TerminalWidget::TerminalWidget(QWidget *parent) : QPlainTextEdit(parent) {
     setTabChangesFocus(false);
     setMaximumBlockCount(12000);
     QFont f = lazycoder::codeFont(11);
-    f.setStyleHint(QFont::Monospace);
     f.setPointSize(10);
     setFont(f);
     auto applyStyle = [this] {
         const ThemeManager &t = ThemeManager::instance();
+        const QString family = lazycoder::codeFont(10).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
         setStyleSheet(QStringLiteral(
             "QPlainTextEdit { background:%1; color:%2; border:0; "
+            "font-family:'%5'; font-size:10pt; "
             "selection-background-color:%3; selection-color:%4; padding:8px; }")
             .arg(t.color(ThemeKeys::terminalBackground).name(),
                  t.color(ThemeKeys::terminalForeground).name(),
                  t.color(ThemeKeys::terminalSelection).name(),
-                 t.color(ThemeKeys::text).name()));
+                 t.color(ThemeKeys::text).name(),
+                 family));
     };
     applyStyle();
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [applyStyle](const QString &) { applyStyle(); });

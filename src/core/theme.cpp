@@ -65,7 +65,7 @@ Theme Theme::charcoalDark()
   t.codeBg = QColor(QStringLiteral("#202020"));
   // Blue text selection with white foreground (pinned HighlightedText in the
   // text widgets so selected text never falls back to charcoal).
-  t.selection = QColor(QStringLiteral("#1f6feb"));
+  t.selection = QColor(QStringLiteral("#264f78"));
   t.scrollbar = QColor(255, 255, 255, 28);
   t.heroTint = QColor(QStringLiteral("#161616"));
   t.statusBg = QColor(QStringLiteral("#161616"));
@@ -263,6 +263,15 @@ static QString sansFamily()
 static QString monoFamily()
 {
   static const QString family = [] {
+    if (QGuiApplication::instance()) {
+      // JetBrains Mono ships in the bundled canvas fonts; registering it here
+      // gives every code surface the same crisp programming font even when
+      // the host has no developer fonts installed.
+      QFontDatabase::addApplicationFont(
+          QStringLiteral(":/resources/skills/canvas-design/canvas-fonts/JetBrainsMono-Regular.ttf"));
+      QFontDatabase::addApplicationFont(
+          QStringLiteral(":/resources/skills/canvas-design/canvas-fonts/JetBrainsMono-Bold.ttf"));
+    }
     const QString picked = pickFamily({QStringLiteral("JetBrains Mono"), QStringLiteral("Cascadia Code"),
                                        QStringLiteral("Fira Code"), QStringLiteral("SF Mono"),
                                        QStringLiteral("Menlo"), QStringLiteral("Noto Sans Mono"),
@@ -374,15 +383,27 @@ static QFont makeFont(bool mono, qreal pixelSize, int weight, bool italic, qreal
 
   QFont font(mono ? monoFamily() : sansFamily());
   setFractionalPixelSize(font, pixelSize, dpi, mono);
-  // Match Electron/Chromium (Antigravity) smooth Inter rendering instead of
-  // harsh full-pixel stem snapping on Linux FreeType.
-  font.setHintingPreference(QFont::PreferNoHinting);
-  font.setStyleStrategy(QFont::PreferAntialias);
   if (!mono) {
+    // Match Electron/Chromium (Antigravity) smooth Inter rendering instead of
+    // harsh full-pixel stem snapping on Linux FreeType.
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setStyleStrategy(QFont::PreferAntialias);
     font.setWeight(QFont::Weight(weight));
     font.setItalic(italic);
   } else {
+    // VS Code-style code text: grayscale antialiasing (no RGB fringing),
+    // vertical hinting for crisp stems at 1x, and ligatures off by default.
+    // setStyleHint resets the strategy, so set the strategy afterwards.
+    font.setHintingPreference(QFont::PreferVerticalHinting);
     font.setStyleHint(QFont::Monospace);
+    font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    font.setWeight(QFont::Weight(weight));
+    font.setItalic(italic);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    font.setFeature(QFont::Tag("liga"), 0);
+    font.setFeature(QFont::Tag("calt"), 0);
+    font.setFeature(QFont::Tag("dlig"), 0);
+#endif
   }
   if (cache.size() > 256) cache.clear();
   cache.insert(key, font);

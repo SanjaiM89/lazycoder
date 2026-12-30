@@ -274,7 +274,11 @@ private slots:
     QVERIFY(!font.family().isEmpty());
     QVERIFY(font.pointSizeF() > 9.0 && font.pointSizeF() < 10.5);
     QVERIFY(uiFont(12.5).pointSizeF() < uiFont(13).pointSizeF());
-    QVERIFY(!codeFont(12).family().isEmpty());
+    const QFont code = codeFont(12);
+    QCOMPARE(code.family(), QStringLiteral("JetBrains Mono"));
+    QVERIFY(code.styleStrategy() & QFont::NoSubpixelAntialias);
+    QCOMPARE(code.hintingPreference(), QFont::PreferVerticalHinting);
+    QCOMPARE(code.featureValue(QFont::Tag("liga")), 0u);
   }
 };
 
