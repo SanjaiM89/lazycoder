@@ -11,7 +11,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
@@ -20,6 +22,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -30,6 +33,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QtConcurrent>
 
 namespace lazycoder {
 
@@ -443,6 +447,9 @@ public:
 
   explicit DiffCodeLine(const Info &info, QWidget *parent = nullptr) : QWidget(parent), info_(info)
   {
+    setObjectName(QStringLiteral("reviewDiffLine"));
+    setProperty("reviewDiffLine", true);
+    setProperty("reviewLineText", info.text);
     setFixedHeight(21);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
@@ -530,9 +537,6 @@ public:
                     const QVector<ReviewComment> &comments, QWidget *parent = nullptr)
       : QWidget(parent), change_(change), collapsed_(collapsed), comments_(comments)
   {
-    diff_ = computeDiffRows(change.before, change.after);
-    initVisibility();
-
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
@@ -588,19 +592,25 @@ public:
       hl->addStretch(1);
     }
 
-    auto *addLbl = new QLabel(QStringLiteral("+%1").arg(diff_.additions), head_);
-    addLbl->setFont(codeFont(10.5));
+    const bool hasStats = change.extra.contains(QStringLiteral("additions"))
+        || change.extra.contains(QStringLiteral("deletions"));
+    addLbl_ = new QLabel(hasStats ? QStringLiteral("+%1").arg(change.extra.value(QStringLiteral("additions")).toInt())
+                                  : QStringLiteral("+…"), head_);
+    addLbl_->setObjectName(QStringLiteral("reviewAddCount"));
+    addLbl_->setFont(codeFont(10.5));
     QPalette ap;
     ap.setColor(QPalette::WindowText, t.success);
-    addLbl->setPalette(ap);
-    hl->addWidget(addLbl);
+    addLbl_->setPalette(ap);
+    hl->addWidget(addLbl_);
 
-    auto *delLbl = new QLabel(QStringLiteral("-%1").arg(diff_.deletions), head_);
-    delLbl->setFont(codeFont(10.5));
+    delLbl_ = new QLabel(hasStats ? QStringLiteral("-%1").arg(change.extra.value(QStringLiteral("deletions")).toInt())
+                                  : QStringLiteral("-…"), head_);
+    delLbl_->setObjectName(QStringLiteral("reviewDelCount"));
+    delLbl_->setFont(codeFont(10.5));
     QPalette dp;
     dp.setColor(QPalette::WindowText, t.danger);
-    delLbl->setPalette(dp);
-    hl->addWidget(delLbl);
+    delLbl_->setPalette(dp);
+    hl->addWidget(delLbl_);
 
     chevron_ = new QLabel(head_);
     chevron_->setFixedSize(14, 14);
@@ -617,8 +627,9 @@ public:
     root->addWidget(bodyHost_);
 
     applyHeadTheme();
-    rebuildLines();
     bodyHost_->setVisible(!collapsed_);
+    if (!hasStats) startStatsLoad();
+    if (!collapsed_) startLoad();
   }
 
   const QString &path() const { return change_.path; }
@@ -630,26 +641,71 @@ public:
     collapsed_ = collapsed;
     bodyHost_->setVisible(!collapsed_);
     updateChevron();
+    if (!collapsed_) {
+      if (!diffReady_) startLoad();
+      else if (commentsDirty_ || (lineWidgets_.isEmpty() && visibleCount_ > 0)) rebuildLines();
+    }
     if (onToggleCollapsed) onToggleCollapsed(change_.path, collapsed_);
   }
 
   void setComments(const QVector<ReviewComment> &comments)
   {
     comments_ = comments;
-    rebuildLines();
+    if (diffReady_ && !collapsed_) rebuildLines();
+    else commentsDirty_ = true;
   }
 
   QVector<DiffCodeLine *> lineWidgets() const { return lineWidgets_; }
 
+  bool diffReady() const { return diffReady_; }
+  const DiffRows &diff() const { return diff_; }
+  bool isRowVisible(int rowIndex) const
+  {
+    return rowIndex >= 0 && rowIndex < visible_.size() && visible_[rowIndex];
+  }
+  void ensureDiffLoaded()
+  {
+    if (!diffReady_ && !loading_) startLoad();
+  }
+  DiffCodeLine *lineForRow(int rowIndex) const { return rowWidgets_.value(rowIndex, nullptr); }
+
+  void revealRow(int rowIndex)
+  {
+    if (!diffReady_ || rowIndex < 0 || rowIndex >= diff_.rows.size()) return;
+    bool becameVisible = false;
+    if (!visible_[rowIndex]) {
+      visible_[rowIndex] = true;
+      ++visibleCount_;
+      becameVisible = true;
+    }
+    if (becameVisible || !rowWidgets_.contains(rowIndex)) {
+      int ordinal = 0;
+      for (int i = 0; i <= rowIndex; ++i)
+        if (visible_[i]) ++ordinal;
+      renderLimit_ = qMax(renderLimit_, qMin(visibleCount_ + 64, ordinal + 64));
+      rebuildLines();
+      if (!rowWidgets_.contains(rowIndex)) {
+        renderLimit_ = visibleCount_ + 64;
+        rebuildLines();
+      }
+    }
+  }
+
+  void setSearchHighlight(int rowIndex, int start, int len, bool active)
+  {
+    if (DiffCodeLine *lw = rowWidgets_.value(rowIndex, nullptr)) lw->setSearchMatch(start, len, active);
+  }
+
   void clearSearchHighlights()
   {
-    for (DiffCodeLine *lw : lineWidgets_) lw->setSearchMatch(-1, 0, false);
+    for (DiffCodeLine *lw : rowWidgets_) lw->setSearchMatch(-1, 0, false);
   }
 
   std::function<void(const QString &, bool)> onToggleCollapsed;
   std::function<void(const QString &, int, const QString &, const QString &)> onAddComment;
   std::function<void(const QString &)> onDeleteComment;
   std::function<void(const ReviewComment &)> onSendComment;
+  std::function<void()> onDiffReady;
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override
@@ -665,6 +721,9 @@ protected:
   }
 
 private:
+  static constexpr int kInitialRows = 120;
+  static constexpr int kChunkRows = 120;
+
   void initVisibility()
   {
     constexpr int kCtx = 3;
@@ -679,6 +738,67 @@ private:
       }
     }
     if (!anyChange) visible_.fill(true, diff_.rows.size());
+    visibleCount_ = 0;
+    for (bool v : visible_) if (v) ++visibleCount_;
+  }
+
+  void startStatsLoad()
+  {
+    auto *watcher = new QFutureWatcher<QPair<int, int>>(this);
+    connect(watcher, &QFutureWatcher<QPair<int, int>>::finished, this, [this, watcher]() {
+      const QPair<int, int> stats = watcher->result();
+      watcher->deleteLater();
+      if (diffReady_ || !addLbl_ || !delLbl_) return;
+      addLbl_->setText(QStringLiteral("+%1").arg(stats.first));
+      delLbl_->setText(QStringLiteral("-%1").arg(stats.second));
+    });
+    const QString before = change_.before;
+    const QString after = change_.after;
+    watcher->setFuture(QtConcurrent::run([before, after]() { return diffStats(before, after); }));
+  }
+
+  void startLoad()
+  {
+    if (diffReady_) {
+      rebuildLines();
+      return;
+    }
+    if (loading_) return;
+    loading_ = true;
+    if (!loadingRow_) {
+      loadingRow_ = new QLabel(QStringLiteral("Loading diff…"), bodyHost_);
+      loadingRow_->setObjectName(QStringLiteral("reviewLoadingRow"));
+      loadingRow_->setFixedHeight(30);
+      loadingRow_->setFont(uiFont(11));
+      loadingRow_->setContentsMargins(12, 0, 0, 0);
+      QPalette lp;
+      lp.setColor(QPalette::WindowText, theme().textMuted);
+      loadingRow_->setPalette(lp);
+      bodyLayout_->addWidget(loadingRow_);
+      loadingRow_->show();
+    }
+    auto *watcher = new QFutureWatcher<DiffRows>(this);
+    connect(watcher, &QFutureWatcher<DiffRows>::finished, this, [this, watcher]() {
+      const DiffRows result = watcher->result();
+      watcher->deleteLater();
+      loading_ = false;
+      diff_ = result;
+      diffReady_ = true;
+      initVisibility();
+      if (addLbl_) addLbl_->setText(QStringLiteral("+%1").arg(diff_.additions));
+      if (delLbl_) delLbl_->setText(QStringLiteral("-%1").arg(diff_.deletions));
+      if (loadingRow_) {
+        bodyLayout_->removeWidget(loadingRow_);
+        loadingRow_->deleteLater();
+        loadingRow_ = nullptr;
+      }
+      renderLimit_ = kInitialRows;
+      if (!collapsed_) rebuildLines();
+      if (onDiffReady) onDiffReady();
+    });
+    const QString before = change_.before;
+    const QString after = change_.after;
+    watcher->setFuture(QtConcurrent::run([before, after]() { return computeDiffRows(before, after); }));
   }
 
   void applyHeadTheme()
@@ -706,12 +826,18 @@ private:
 
   void rebuildLines()
   {
+    commentsDirty_ = false;
     lineWidgets_.clear();
+    rowWidgets_.clear();
     while (bodyLayout_->count() > 0) {
       QLayoutItem *item = bodyLayout_->takeAt(0);
-      if (QWidget *w = item->widget()) w->deleteLater();
+      if (QWidget *w = item->widget()) {
+        w->hide();
+        w->deleteLater();
+      }
       delete item;
     }
+    if (!diffReady_) return;
 
     // Precompute intra-line word-diff highlights for adjacent - / + runs.
     QVector<QPair<int, int>> hl(diff_.rows.size(), {-1, -1});
@@ -733,27 +859,44 @@ private:
       }
     }
 
+    int renderedWidgets = 0;
+    bool hitLimit = false;
     i = 0;
     while (i < diff_.rows.size()) {
       if (!visible_[i]) {
         const int gStart = i;
         while (i < diff_.rows.size() && !visible_[i]) ++i;
         const int gEnd = i;
+        if (renderedWidgets >= renderLimit_) {
+          hitLimit = true;
+          break;
+        }
         auto *gap = new HunkGapRow(gEnd - gStart, bodyHost_);
         gap->onExpandAll = [this, gStart, gEnd] {
           for (int k = gStart; k < gEnd; ++k) visible_[k] = true;
+          visibleCount_ += gEnd - gStart;
           rebuildLines();
         };
         gap->onExpandTop = [this, gStart, gEnd](int n) {
-          for (int k = gStart; k < qMin(gEnd, gStart + n); ++k) visible_[k] = true;
+          const int end = qMin(gEnd, gStart + n);
+          for (int k = gStart; k < end; ++k) visible_[k] = true;
+          visibleCount_ += end - gStart;
           rebuildLines();
         };
         gap->onExpandBottom = [this, gStart, gEnd](int n) {
-          for (int k = qMax(gStart, gEnd - n); k < gEnd; ++k) visible_[k] = true;
+          const int start = qMax(gStart, gEnd - n);
+          for (int k = start; k < gEnd; ++k) visible_[k] = true;
+          visibleCount_ += gEnd - start;
           rebuildLines();
         };
         bodyLayout_->addWidget(gap);
+        gap->show();
+        ++renderedWidgets;
         continue;
+      }
+      if (renderedWidgets >= renderLimit_) {
+        hitLimit = true;
+        break;
       }
 
       const DiffRow &row = diff_.rows[i];
@@ -772,7 +915,10 @@ private:
         rebuildLines();
       };
       lineWidgets_.append(lw);
+      rowWidgets_.insert(rowIndex, lw);
       bodyLayout_->addWidget(lw);
+      lw->show();
+      ++renderedWidgets;
 
       // Existing comments anchored to this line
       for (const ReviewComment &c : comments_) {
@@ -806,6 +952,28 @@ private:
       ++i;
     }
 
+    if (hitLimit) {
+      int remaining = 0;
+      for (int k = i; k < diff_.rows.size(); ++k)
+        if (visible_[k]) ++remaining;
+      auto *more = new QPushButton(
+          QStringLiteral("Show %1 more lines (%2 remaining)").arg(qMin(kChunkRows, remaining)).arg(remaining),
+          bodyHost_);
+      more->setObjectName(QStringLiteral("reviewShowMore"));
+      more->setCursor(Qt::PointingHandCursor);
+      more->setFont(uiFont(11, QFont::Medium));
+      more->setFixedHeight(32);
+      more->setStyleSheet(QStringLiteral("QPushButton { border: none; background: transparent; color: %1; }"
+                                         "QPushButton:hover { color: %2; }")
+                              .arg(theme().textSecondary.name(), theme().textPrimary.name()));
+      connect(more, &QPushButton::clicked, this, [this] {
+        renderLimit_ += kChunkRows;
+        rebuildLines();
+      });
+      bodyLayout_->addWidget(more);
+      more->show();
+    }
+
     if (diff_.truncated) {
       auto *note = new QLabel(QStringLiteral("  Diff truncated for a very large file."), bodyHost_);
       note->setFixedHeight(26);
@@ -819,20 +987,30 @@ private:
 
   Change change_;
   DiffRows diff_;
+  bool diffReady_ = false;
+  bool loading_ = false;
   QVector<bool> visible_;
+  int visibleCount_ = 0;
+  int renderLimit_ = kInitialRows;
   bool collapsed_ = false;
+  bool commentsDirty_ = false;
   int commentingRow_ = -1;
   QVector<ReviewComment> comments_;
   QWidget *head_ = nullptr;
   QLabel *chevron_ = nullptr;
+  QLabel *addLbl_ = nullptr;
+  QLabel *delLbl_ = nullptr;
   QWidget *bodyHost_ = nullptr;
   QVBoxLayout *bodyLayout_ = nullptr;
+  QWidget *loadingRow_ = nullptr;
   QVector<DiffCodeLine *> lineWidgets_;
+  QHash<int, DiffCodeLine *> rowWidgets_;
 };
 
 // ------------------------------------------------------------ ReviewPanel
 ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
 {
+  setObjectName(QStringLiteral("reviewPanel"));
   setFocusPolicy(Qt::ClickFocus);
   repaintOnThemeChange(this);
 
@@ -955,6 +1133,7 @@ ReviewPanel::ReviewPanel(QWidget *parent) : QWidget(parent)
   fl->addWidget(regexBtn_);
 
   findCount_ = new QLabel(QStringLiteral("No Results"), findBar_);
+  findCount_->setObjectName(QStringLiteral("reviewFindCount"));
   findCount_->setFont(uiFont(11));
   findCount_->setMinimumWidth(62);
   findCount_->setAlignment(Qt::AlignCenter);
@@ -1141,6 +1320,7 @@ void ReviewPanel::setChanges(const QVector<Change> &allChanges,
   turnChanges_ = turnChanges;
   turnLabel_ = turnLabel;
   filterTurnOnly_ = !turnChanges_.isEmpty();
+  pendingFocusPath_ = focusPath;
   turnTag_->setText(filterTurnOnly_ ? QStringLiteral("For Turn") : QStringLiteral("All Changes"));
   turnText_->setText(filterTurnOnly_ ? turnLabel_.simplified() : QStringLiteral("%1 file%2").arg(allChanges_.size()).arg(allChanges_.size() == 1 ? QString() : QStringLiteral("s")));
   turnClose_->setVisible(!turnChanges_.isEmpty());
@@ -1167,12 +1347,16 @@ void ReviewPanel::rebuildView()
   sections_.clear();
   while (sectionsLayout_->count() > 1) {
     QLayoutItem *item = sectionsLayout_->takeAt(0);
-    if (QWidget *w = item->widget()) w->deleteLater();
+    if (QWidget *w = item->widget()) {
+      w->hide();
+      w->deleteLater();
+    }
     delete item;
   }
 
   const QVector<Change> &list = filterTurnOnly_ ? turnChanges_ : allChanges_;
   if (list.isEmpty()) {
+    pendingFocusPath_.clear();
     auto *empty = new QLabel(QStringLiteral("No changes to review."), sectionsHost_);
     empty->setAlignment(Qt::AlignCenter);
     empty->setFont(uiFont(12));
@@ -1185,8 +1369,17 @@ void ReviewPanel::rebuildView()
     return;
   }
 
+  const QString focusPath = pendingFocusPath_;
+  pendingFocusPath_.clear();
+  bool hasFocus = false;
+  if (!focusPath.isEmpty()) {
+    for (const Change &ch : list) {
+      if (ch.path == focusPath) { hasFocus = true; break; }
+    }
+  }
   for (const Change &ch : list) {
-    auto *sec = new FileSectionWidget(ch, collapsedPaths_.contains(ch.path), comments_, sectionsHost_);
+    const bool collapsed = hasFocus ? (ch.path != focusPath) : collapsedPaths_.contains(ch.path);
+    auto *sec = new FileSectionWidget(ch, collapsed, comments_, sectionsHost_);
     sec->onToggleCollapsed = [this](const QString &path, bool collapsed) {
       if (collapsed) collapsedPaths_.insert(path);
       else collapsedPaths_.remove(path);
@@ -1196,11 +1389,16 @@ void ReviewPanel::rebuildView()
     };
     sec->onDeleteComment = [this](const QString &id) { deleteComment(id); };
     sec->onSendComment = [this](const ReviewComment &c) { sendCommentToChat(c); };
+    sec->onDiffReady = [this]() {
+      if (findBar_->isVisible() && !findEdit_->text().isEmpty()) runSearch();
+    };
     sections_.append(sec);
     sectionsLayout_->insertWidget(sectionsLayout_->count() - 1, sec);
+    sec->show();
   }
   rebuildSidebar();
   if (findBar_->isVisible() && !findEdit_->text().isEmpty()) runSearch();
+  if (hasFocus) focusFile(focusPath);
 }
 
 void ReviewPanel::rebuildSidebar()
@@ -1253,6 +1451,10 @@ void ReviewPanel::focusFile(const QString &path)
     if (sec->path() == path) {
       sec->setCollapsed(false);
       scroll_->ensureWidgetVisible(sec, 0, 20);
+      QPointer<FileSectionWidget> guard(sec);
+      QTimer::singleShot(0, this, [this, guard]() {
+        if (guard && sections_.contains(guard.data())) scroll_->ensureWidgetVisible(guard.data(), 0, 20);
+      });
       break;
     }
   }
@@ -1305,19 +1507,25 @@ void ReviewPanel::runSearch()
     return;
   }
 
+  bool anyPending = false;
   for (FileSectionWidget *sec : sections_) {
-    const QVector<DiffCodeLine *> lines = sec->lineWidgets();
-    for (int i = 0; i < lines.size(); ++i) {
-      const auto m = rx.match(lines[i]->info().text);
+    if (!sec->diffReady()) {
+      sec->ensureDiffLoaded();
+      anyPending = true;
+      continue;
+    }
+    const DiffRows &rows = sec->diff();
+    for (int i = 0; i < rows.rows.size(); ++i) {
+      if (!sec->isRowVisible(i)) continue;
+      const auto m = rx.match(rows.rows[i].text);
       if (m.hasMatch()) {
-        lines[i]->setSearchMatch(int(m.capturedStart(0)), int(m.capturedLength(0)), false);
-        searchHits_.append({sec, i});
+        searchHits_.append({sec, i, int(m.capturedStart(0)), int(m.capturedLength(0))});
       }
     }
   }
 
   if (searchHits_.isEmpty()) {
-    findCount_->setText(QStringLiteral("No Results"));
+    findCount_->setText(anyPending ? QStringLiteral("Searching…") : QStringLiteral("No Results"));
     return;
   }
   searchIndex_ = 0;
@@ -1329,20 +1537,19 @@ void ReviewPanel::jumpSearch(int delta)
   if (searchHits_.isEmpty()) return;
   if (searchIndex_ >= 0 && searchIndex_ < searchHits_.size()) {
     const SearchHit &prev = searchHits_[searchIndex_];
-    const auto prevLines = prev.section->lineWidgets();
-    if (prev.rowIndex >= 0 && prev.rowIndex < prevLines.size()) {
-      prevLines[prev.rowIndex]->setSearchMatch(prevLines[prev.rowIndex]->info().searchStart,
-                                               prevLines[prev.rowIndex]->info().searchLen, false);
-    }
+    prev.section->setSearchHighlight(prev.rowIndex, prev.start, prev.len, false);
   }
   searchIndex_ = (searchIndex_ + delta + int(searchHits_.size())) % int(searchHits_.size());
   const SearchHit &hit = searchHits_[searchIndex_];
   hit.section->setCollapsed(false);
-  const auto lines = hit.section->lineWidgets();
-  if (hit.rowIndex >= 0 && hit.rowIndex < lines.size()) {
-    DiffCodeLine *target = lines[hit.rowIndex];
-    target->setSearchMatch(target->info().searchStart, target->info().searchLen, true);
+  hit.section->revealRow(hit.rowIndex);
+  hit.section->setSearchHighlight(hit.rowIndex, hit.start, hit.len, true);
+  if (DiffCodeLine *target = hit.section->lineForRow(hit.rowIndex)) {
     scroll_->ensureWidgetVisible(target, 0, 60);
+    QPointer<DiffCodeLine> guard(target);
+    QTimer::singleShot(0, this, [this, guard]() {
+      if (guard) scroll_->ensureWidgetVisible(guard.data(), 0, 60);
+    });
   }
   findCount_->setText(QStringLiteral("%1 of %2").arg(searchIndex_ + 1).arg(searchHits_.size()));
 }

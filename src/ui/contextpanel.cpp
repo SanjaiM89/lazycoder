@@ -723,10 +723,13 @@ void ContextPanel::buildDiffBody(Tab &tab)
     if (hasOld && hasNew) break;
   }
   const bool singlePane = !hasOld || !hasNew;
+  constexpr int kMaxTableRows = 400;
 
   if (singlePane) {
     const bool allAdded = !hasOld;
-    auto *table = new QTableWidget(diff.rows.size() + (diff.truncated ? 1 : 0), 2);
+    const int shownRows = qMin(int(diff.rows.size()), kMaxTableRows);
+    const bool viewTruncated = diff.truncated || shownRows < diff.rows.size();
+    auto *table = new QTableWidget(shownRows + (viewTruncated ? 1 : 0), 2);
     table->setFont(codeFont(11));
     table->setFrameShape(QFrame::NoFrame);
     table->setShowGrid(false);
@@ -747,7 +750,7 @@ void ContextPanel::buildDiffBody(Tab &tab)
     }
     const QColor tintBg = allAdded ? t.alpha(t.success, 0.12) : t.alpha(t.danger, 0.12);
     const QColor numFg = allAdded ? t.success : t.danger;
-    for (int r = 0; r < diff.rows.size(); ++r) {
+    for (int r = 0; r < shownRows; ++r) {
       const DiffRow &dr = diff.rows[r];
       const int lineNo = allAdded ? dr.newNo : dr.oldNo;
       auto *numItem = new QTableWidgetItem(lineNo > 0 ? QString::number(lineNo) : QString());
@@ -761,8 +764,8 @@ void ContextPanel::buildDiffBody(Tab &tab)
       table->setItem(r, 1, codeItem);
       table->setRowHeight(r, 22);
     }
-    if (diff.truncated) {
-      const int r = diff.rows.size();
+    if (viewTruncated) {
+      const int r = shownRows;
       auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
       note->setForeground(t.textTertiary);
       if (!backdrop::active()) note->setBackground(t.bgSubtle);
@@ -831,7 +834,9 @@ void ContextPanel::buildDiffBody(Tab &tab)
   }
 
   // Side-by-side diff table (old# | old | new# | new), matching Antigravity Review.
-  auto *table = new QTableWidget(split.size() + (diff.truncated ? 1 : 0), 4);
+  const int shownSplitRows = qMin(int(split.size()), kMaxTableRows);
+  const bool splitViewTruncated = diff.truncated || shownSplitRows < split.size();
+  auto *table = new QTableWidget(shownSplitRows + (splitViewTruncated ? 1 : 0), 4);
   table->setFont(codeFont(11));
   table->setFrameShape(QFrame::NoFrame);
   table->setShowGrid(false);
@@ -862,7 +867,7 @@ void ContextPanel::buildDiffBody(Tab &tab)
   const QColor emptyBg = glassTable ? QColor(Qt::transparent) : t.alpha(t.bgMuted, 0.35);
   const QColor gapBg = glassTable ? QColor(Qt::transparent) : t.bgSubtle;
 
-  for (int r = 0; r < split.size(); ++r) {
+  for (int r = 0; r < shownSplitRows; ++r) {
     const SplitRow &sr = split[r];
     if (sr.isGap) {
       auto *gap = new QTableWidgetItem(
@@ -903,8 +908,8 @@ void ContextPanel::buildDiffBody(Tab &tab)
     table->setItem(r, 3, newCode);
     table->setRowHeight(r, 22);
   }
-  if (diff.truncated) {
-    const int r = split.size();
+  if (splitViewTruncated) {
+    const int r = shownSplitRows;
     auto *note = new QTableWidgetItem(QStringLiteral("Diff truncated for a very large file."));
     note->setForeground(t.textTertiary);
     note->setBackground(gapBg);
@@ -1354,18 +1359,6 @@ void ContextPanel::showReview(const QString &workspace,
                               const QString &focusPath)
 {
   workspace_ = workspace;
-  if (!reviewPanel_) {
-    QWidget *bodyHost = body_->parentWidget() ? body_->parentWidget() : this;
-    reviewPanel_ = new ReviewPanel(bodyHost);
-    reviewPanel_->hide();
-    connect(reviewPanel_, &ReviewPanel::toastRequested, this, &ContextPanel::toastRequested);
-    connect(reviewPanel_, &ReviewPanel::sendCommentRequested, this, &ContextPanel::reviewCommentRequested);
-  }
-  reviewPanel_->setUpdatesEnabled(false);
-  reviewPanel_->setWorkspace(workspace);
-  reviewPanel_->setChanges(allChanges, turnChanges, turnLabel, focusPath);
-  reviewPanel_->setUpdatesEnabled(true);
-
   const QString key = QStringLiteral("review");
   if (!findTab(key)) {
     Tab tab;
@@ -1376,6 +1369,9 @@ void ContextPanel::showReview(const QString &workspace,
     tabs_.prepend(tab);
   }
   activateTab(key, false);
+  if (!reviewPanel_) return;
+  reviewPanel_->setWorkspace(workspace);
+  reviewPanel_->setChanges(allChanges, turnChanges, turnLabel, focusPath);
 }
 
 void ContextPanel::showDocker(const QString &workspace)

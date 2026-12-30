@@ -3,9 +3,12 @@
 #include "ui/fileviewer.h"
 
 #include <QAbstractItemModel>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -170,6 +173,103 @@ private slots:
     QCOMPARE(model->index(0, 0).data().toString(), QStringLiteral("name"));
     QCOMPARE(model->index(1, 0).data().toString(), QStringLiteral("alpha"));
     QCOMPARE(model->index(2, 1).data().toString(), QStringLiteral("2"));
+  }
+  void reviewPanelOpensLargeDiffWithoutBlocking()
+  {
+    QStringList before;
+    QStringList after;
+    for (int i = 0; i < 844; ++i) {
+      const QString line = QStringLiteral("line %1 /home/sanjaim/worktree/file_%1.cpp").arg(i);
+      before << line;
+      after << ((i % 7 == 0) ? line + QStringLiteral(" changed") : line);
+    }
+    Change parse1;
+    parse1.id = QStringLiteral("c1");
+    parse1.path = QStringLiteral("build-we/CMakeFiles/lazycoder_cli_core_autogen.dir/ParseCache.txt");
+    parse1.before = before.join(QLatin1Char('\n'));
+    parse1.after = after.join(QLatin1Char('\n'));
+    Change parse2 = parse1;
+    parse2.id = QStringLiteral("c2");
+    parse2.path = QStringLiteral("build-we/CMakeFiles/lazycoder_cli_autogen.dir/ParseCache.txt");
+    Change logChange;
+    logChange.id = QStringLiteral("c3");
+    logChange.path = QStringLiteral("build-we/.ninja_log");
+    logChange.before = QStringLiteral("start end name\n1 2 app\n");
+    logChange.after = QStringLiteral("start end name\n1 3 app\n");
+    QVector<Change> all{parse1, parse2, logChange};
+    const QString focus = parse1.path;
+
+    ContextPanel panel;
+    panel.resize(720, 520);
+    panel.show();
+    QCoreApplication::processEvents();
+
+    QElapsedTimer timer;
+    timer.start();
+    panel.showReview(QStringLiteral("/tmp/ws"), all, all, QStringLiteral("turn"), focus);
+    const qint64 openMs = timer.elapsed();
+    QVERIFY2(openMs < 250, qPrintable(QStringLiteral("Review panel blocked for %1 ms").arg(openMs)));
+
+    // The panel is visible immediately with a loader while diff work happens off-thread.
+    auto *review = panel.findChild<QWidget *>(QStringLiteral("reviewPanel"));
+    QVERIFY(review && review->isVisible());
+    auto *loading = panel.findChild<QLabel *>(QStringLiteral("reviewLoadingRow"));
+    QVERIFY(loading != nullptr);
+    QVERIFY(loading->isVisible());
+    QVERIFY(loading->text().contains(QStringLiteral("Loading")));
+
+    auto visibleLines = [&panel]() {
+      int count = 0;
+      for (QWidget *w : panel.findChildren<QWidget *>(QStringLiteral("reviewDiffLine"))) {
+        if (w->isVisible()) ++count;
+      }
+      return count;
+    };
+    auto visibleShowMore = [&panel]() -> QPushButton * {
+      for (QPushButton *b : panel.findChildren<QPushButton *>(QStringLiteral("reviewShowMore"))) {
+        if (b->isVisible()) return b;
+      }
+      return nullptr;
+    };
+
+    QTRY_VERIFY_WITH_TIMEOUT(visibleShowMore() != nullptr, 5000);
+    const int initialLines = visibleLines();
+    QVERIFY2(initialLines > 0 && initialLines <= 140,
+             qPrintable(QStringLiteral("Rendered %1 line widgets for a large diff").arg(initialLines)));
+    QVERIFY(panel.findChild<QLabel *>(QStringLiteral("reviewLoadingRow")) == nullptr
+            || !panel.findChild<QLabel *>(QStringLiteral("reviewLoadingRow"))->isVisible());
+
+    QTest::mouseClick(visibleShowMore(), Qt::LeftButton);
+    QCoreApplication::processEvents();
+    const int expandedLines = visibleLines();
+    QVERIFY(expandedLines > initialLines);
+    QVERIFY(expandedLines <= 280);
+
+    // Search still finds and reveals a line beyond the initially rendered chunk.
+    QLineEdit *findEdit = nullptr;
+    for (QLineEdit *edit : panel.findChildren<QLineEdit *>()) {
+      if (edit->placeholderText() == QStringLiteral("Find")) { findEdit = edit; break; }
+    }
+    QVERIFY(findEdit);
+    parse1.after.replace(QStringLiteral("line 840 /home/sanjaim/worktree/file_840.cpp changed"),
+                         QStringLiteral("line 840 /home/sanjaim/worktree/file_840.cpp UNIQUE_MARKER"));
+    all[0] = parse1;
+    panel.showReview(QStringLiteral("/tmp/ws"), all, all, QStringLiteral("turn"), focus);
+    review->setFocus();
+    QTest::keyClick(review, Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(findEdit->isVisible(), 2000);
+    findEdit->setText(QStringLiteral("UNIQUE_MARKER"));
+    QTRY_VERIFY_WITH_TIMEOUT(panel.findChild<QLabel *>(QStringLiteral("reviewFindCount"))
+                                 && panel.findChild<QLabel *>(QStringLiteral("reviewFindCount"))->text() == QStringLiteral("1 of 1"),
+                             5000);
+    bool revealed = false;
+    for (QWidget *w : panel.findChildren<QWidget *>(QStringLiteral("reviewDiffLine"))) {
+      if (w->isVisible() && w->property("reviewLineText").toString().contains(QStringLiteral("UNIQUE_MARKER"))) {
+        revealed = true;
+        break;
+      }
+    }
+    QVERIFY2(revealed, "Search did not reveal the matching line in the large diff");
   }
 };
 

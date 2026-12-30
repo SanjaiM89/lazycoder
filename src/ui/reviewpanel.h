@@ -61,6 +61,8 @@ private:
   struct SearchHit {
     FileSectionWidget *section = nullptr;
     int rowIndex = -1;
+    int start = 0;
+    int len = 0;
   };
 
   void rebuildView();
@@ -87,6 +89,7 @@ private:
   QString turnLabel_;
   bool filterTurnOnly_ = false;
   bool sideBySide_ = false;
+  QString pendingFocusPath_;
   QSet<QString> collapsedPaths_;
   QVector<ReviewComment> comments_;
 
