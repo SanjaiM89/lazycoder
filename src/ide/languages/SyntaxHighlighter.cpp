@@ -146,24 +146,54 @@ void SyntaxHighlighter::highlightLine(const QString &text) {
     }
 
     if (!m_language.blockCommentStart.isEmpty() && !m_language.blockCommentEnd.isEmpty()) {
-        const bool continueComment = previousBlockState() == 1;
-        int start = continueComment ? 0 : text.indexOf(m_language.blockCommentStart);
-        while (start >= 0) {
-            const int from = continueComment ? 0 : start + m_language.blockCommentStart.size();
+        int pos = 0;
+        bool endsInsideComment = false;
+        if (previousBlockState() == 1) {
+            const int end = text.indexOf(m_language.blockCommentEnd, 0);
+            if (end < 0) {
+                if (!text.isEmpty()) {
+                    setFormat(0, text.size(), m_comment);
+                    spans.append({0, text.size()});
+                }
+                setCurrentBlockState(1);
+                endsInsideComment = true;
+            } else {
+                const int length = end + m_language.blockCommentEnd.size();
+                if (length > 0) {
+                    setFormat(0, length, m_comment);
+                    spans.append({0, length});
+                }
+                pos = length;
+            }
+        }
+        int guard = 0;
+        while (!endsInsideComment && pos <= text.size() && guard++ <= text.size() + 1) {
+            const int start = text.indexOf(m_language.blockCommentStart, pos);
+            if (start < 0) break;
+            const int from = start + m_language.blockCommentStart.size();
             const int end = text.indexOf(m_language.blockCommentEnd, from);
             if (end < 0) {
-                setCurrentBlockState(1);
                 const int length = text.size() - start;
-                setFormat(start, length, m_comment);
-                spans.append({start, length});
+                if (length > 0) {
+                    setFormat(start, length, m_comment);
+                    spans.append({start, length});
+                }
+                setCurrentBlockState(1);
+                endsInsideComment = true;
                 break;
             }
             const int length = end + m_language.blockCommentEnd.size() - start;
-            setFormat(start, length, m_comment);
-            spans.append({start, length});
-            start = text.indexOf(m_language.blockCommentStart, end + m_language.blockCommentEnd.size());
-            setCurrentBlockState(0);
+            if (length > 0) {
+                setFormat(start, length, m_comment);
+                spans.append({start, length});
+            }
+            const int next = end + m_language.blockCommentEnd.size();
+            if (next <= pos) break;
+            pos = next;
         }
+        if (!endsInsideComment) setCurrentBlockState(0);
+    } else {
+        setCurrentBlockState(0);
     }
 
     // Skip ranges already claimed by strings/comments.
