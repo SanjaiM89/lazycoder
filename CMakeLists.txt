@@ -61,6 +61,7 @@ file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/tasks/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/terminal/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/ui/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/pascal/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/third_party/tweetnacl_randombytes.c
 )
@@ -82,7 +83,7 @@ list(APPEND LAZYCODER_SOURCES
 )
 
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})
-target_include_directories(lazycoder_core PUBLIC src)
+target_include_directories(lazycoder_core PUBLIC src pascal)
 target_link_libraries(lazycoder_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql
 )

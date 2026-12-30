@@ -39,6 +39,7 @@ class QShortcut;
 namespace lazycoder {
 
 namespace service { class ServiceClient; }
+namespace pascal { class PascalPage; }
 
 class Composer;
 class ContextPanel;
@@ -94,6 +95,8 @@ public:
   void openUsage() { showUsage(); }
   void openIde();
   bool ideActive() const { return ideActive_; }
+  void openPascal();
+  bool pascalActive() const { return pascalActive_; }
   void notifyUser(const QString &title, const QString &detail,
                   const QString &kind = QStringLiteral("info"),
                   const QString &actionText = QString(), const QString &actionId = QString(),
@@ -201,6 +204,9 @@ private:
   void showSettingsTab(const QString &tab);
   void showIde();
   void leaveIde();
+  void showPascal();
+  void leavePascal();
+  bool maybeOpenPascalForPrompt(const QString &content);
   void promptWebsiteSignIn();
   void updateIdeAccount();
   void showUsage();
@@ -413,6 +419,14 @@ private:
   TeamRunner *teamRunner_ = nullptr;
   IdePage *idePage_ = nullptr;
   QWidget *ideReturnPage_ = nullptr;
+  pascal::PascalPage *pascalPage_ = nullptr;
+  QWidget *pascalReturnPage_ = nullptr;
+  bool pascalActive_ = false;
+  bool pascalRestoreContext_ = false;
+  bool pascalRestoreSwarm_ = false;
+  bool pascalRestorePreview_ = false;
+  bool pascalRestoreTerminal_ = false;
+  bool pascalRestoreActivity_ = false;
   QVector<QShortcut *> shellShortcuts_;
   bool ideActive_ = false;
   bool ideRestoreContext_ = false;

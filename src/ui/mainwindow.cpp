@@ -74,6 +74,8 @@
 #include "ui/notificationcenter.h"
 #include "ui/widgets.h"
 #include "ide/IdePage.h"
+#include "pascal/PascalPage.h"
+#include "pascal/PascalPlanGenerator.h"
 #include "team/TeamPage.h"
 #include "team/TeamProjects.h"
 #include "team/TeamRunner.h"
@@ -3057,7 +3059,14 @@ void MainWindow::buildUi()
   connect(idePage_, &IdePage::statusMessage, this, [this](const QString &message) {
     if (!message.isEmpty()) toast(message);
   });
+  pascalPage_ = new pascal::PascalPage(pages_);
+  pages_->addWidget(pascalPage_);
+  connect(pascalPage_, &pascal::PascalPage::backRequested, this, &MainWindow::leavePascal);
+  connect(pascalPage_, &pascal::PascalPage::statusMessage, this, [this](const QString &message) {
+    if (!message.isEmpty()) toast(message);
+  });
   connect(sidebar_, &Sidebar::teamRequested, this, [this] {
+    if (pascalActive_) leavePascal();
     if (pages_->currentWidget() != teamPage_)
       teamReturnPage_ = pages_->currentWidget();
     if (sidebar_) sidebar_->setTeamModeActive(true);
@@ -3082,6 +3091,7 @@ void MainWindow::buildUi()
    // workspace (the board stays one click away from the header/sidebar).
    connect(sidebar_, &Sidebar::teamProjectClicked, this, [this](const QString &key) {
     if (!teamRunner_ || !teamPage_) return;
+    if (pascalActive_) leavePascal();
     QString projectId;
     QString root;
     for (const TeamProject &project : teamRunner_->projects()) {
@@ -4121,6 +4131,129 @@ void MainWindow::leaveIde()
   if (idePage_) idePage_->collectWorkbenchState();
 }
 
+void MainWindow::openPascal()
+{
+  showPascal();
+}
+
+void MainWindow::showPascal()
+{
+  if (!pascalPage_ || !pages_) return;
+  if (pages_->currentWidget() != pascalPage_) pascalReturnPage_ = pages_->currentWidget();
+  pascalActive_ = true;
+  if (sidebar_) sidebar_->hide();
+  if (titleBar_) titleBar_->hide();
+  if (activitySidebar_) {
+    pascalRestoreActivity_ = activitySidebar_->isVisible();
+    activitySidebar_->hide();
+    if (activitySidebar_->isMinimized()) {
+      const auto orbs = findChildren<ActivitySplashOrb *>();
+      for (ActivitySplashOrb *orb : orbs) orb->hide();
+    }
+  } else {
+    pascalRestoreActivity_ = false;
+  }
+  if (context_ && context_->isVisible()) {
+    pascalRestoreContext_ = true;
+    context_->hide();
+    if (contextHandle_) contextHandle_->hide();
+  } else {
+    pascalRestoreContext_ = false;
+  }
+  if (swarmPanel_ && swarmPanel_->isVisible()) {
+    pascalRestoreSwarm_ = true;
+    swarmPanel_->hide();
+  } else {
+    pascalRestoreSwarm_ = false;
+  }
+  if (preview_ && preview_->isVisible()) {
+    pascalRestorePreview_ = true;
+    preview_->hide();
+    if (previewHandle_) previewHandle_->hide();
+  } else {
+    pascalRestorePreview_ = false;
+  }
+  if (terminal_ && terminal_->isVisible()) {
+    pascalRestoreTerminal_ = true;
+    terminal_->hide();
+  } else {
+    pascalRestoreTerminal_ = false;
+  }
+  for (QShortcut *shortcut : shellShortcuts_) shortcut->setEnabled(false);
+  pages_->setCurrentWidget(pascalPage_);
+  pascalPage_->focusViewport();
+}
+
+void MainWindow::leavePascal()
+{
+  if (!pascalPage_ || !pascalActive_) return;
+  pascalActive_ = false;
+  if (pages_ && pages_->currentWidget() == pascalPage_) {
+    QWidget *target = pascalReturnPage_;
+    if (!target || target == pascalPage_ || pages_->indexOf(target) < 0) target = home_;
+    pages_->setCurrentWidget(target);
+    if (target == teamPage_ && sidebar_) sidebar_->setTeamModeActive(true);
+  }
+  if (sidebar_) sidebar_->show();
+  if (titleBar_) titleBar_->show();
+  for (QShortcut *shortcut : shellShortcuts_) shortcut->setEnabled(true);
+  if (activitySidebar_) {
+    if (pascalRestoreActivity_ && pascalReturnPage_ == taskView_) activitySidebar_->show();
+    if (activitySidebar_->isMinimized()) {
+      const auto orbs = findChildren<ActivitySplashOrb *>();
+      for (ActivitySplashOrb *orb : orbs) {
+        if (!orb->isVisible()) {
+          orb->repositionInParent();
+          orb->show();
+          orb->raise();
+        }
+      }
+    }
+  }
+  if (pascalRestoreContext_ && context_) {
+    context_->show();
+    if (contextHandle_) contextHandle_->show();
+  }
+  if (pascalRestoreSwarm_ && swarmPanel_) swarmPanel_->show();
+  if (pascalRestorePreview_ && preview_) {
+    preview_->show();
+    if (previewHandle_) previewHandle_->show();
+  }
+  if (pascalRestoreTerminal_ && terminal_) terminal_->show();
+}
+
+bool MainWindow::maybeOpenPascalForPrompt(const QString &content)
+{
+  if (!pascalPage_ || !store_ || content.trimmed().isEmpty()) return false;
+  const lazycoder::pascal::PascalIntentResult intent = lazycoder::pascal::detectPascalIntent(content);
+  if (!intent.matched) return false;
+  const QString title = titleFrom(content);
+  Session &session = store_->create(title, workspace_.root(), QStringLiteral("agent"), sessionModelFor(settings_));
+  const QString sessionId = session.id;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  Message user;
+  user.role = QStringLiteral("user");
+  user.content = content;
+  user.createdAt = now;
+  lazycoder::appendMessageTextPart(user.parts, content);
+  store_->append(sessionId, user);
+  const QString summary = pascalPage_->openFromPrompt(content);
+  const QString assistantText = QStringLiteral("Opened **LazyCoder Studio — 3D Architecture & Planning** for this brief.\n\n%1\n\nUse the **Back** button in Studio to return to this chat. Keep refining the plan with the AI Planner or directly in the viewport.").arg(summary);
+  Message assistant;
+  assistant.role = QStringLiteral("assistant");
+  assistant.content = assistantText;
+  assistant.createdAt = now + 1;
+  lazycoder::appendMessageTextPart(assistant.parts, assistantText);
+  assistant.extra[QStringLiteral("pascalStudio")] = true;
+  assistant.extra[QStringLiteral("pascalTemplate")] = intent.suggestedTemplate;
+  store_->append(sessionId, assistant);
+  store_->save();
+  openSession(sessionId);
+  showPascal();
+  refreshSidebar();
+  return true;
+}
+
 void MainWindow::updateIdeAccount()
 {
   if (!idePage_) return;
@@ -4152,6 +4285,7 @@ void MainWindow::promptWebsiteSignIn()
 
 void MainWindow::leaveTeamModeForNavigation()
 {
+  if (pascalActive_) leavePascal();
   if (ideActive_) leaveIde();
   if (sidebar_) sidebar_->setTeamModeActive(false);
   if (!teamPage_ || pages_->currentWidget() != teamPage_) return;
@@ -5748,6 +5882,7 @@ bool MainWindow::ensureModelReady()
 void MainWindow::submitFromHome(const QString &content, const QString &mode, const QJsonArray &attachments)
 {
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
+  if (maybeOpenPascalForPrompt(content)) return;
   if (!ensureModelReady()) return;
   if (workspace_.root().isEmpty() || !QFileInfo(workspace_.root()).isDir()) {
     openProject();
@@ -5765,6 +5900,7 @@ void MainWindow::submitFromTask(const QString &content, const QString &mode, con
 {
   if (activeSessionId_.isEmpty()) return;
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
+  if (maybeOpenPascalForPrompt(content)) return;
   if (attachments.isEmpty() && isMakeSkillRequest(content)) {
     makeSkillFromChat();
     return;
@@ -8517,6 +8653,10 @@ void MainWindow::recordView(const QString &sessionId)
 
 void MainWindow::goBack()
 {
+  if (pascalActive_) {
+    leavePascal();
+    return;
+  }
   if (ideActive_) {
     leaveIde();
     return;
@@ -9236,6 +9376,10 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
   }
   if (command == QStringLiteral("/terminal")) {
     toggleTerminal();
+    return;
+  }
+  if (command == QStringLiteral("/studio") || command == QStringLiteral("/pascal")) {
+    showPascal();
     return;
   }
   if (command == QStringLiteral("/files")) {
@@ -10649,6 +10793,8 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
         [this] { openProject(); });
     add(QStringLiteral("Open Code IDE"), QStringLiteral("code"), QStringLiteral("Ctrl+Shift+I"),
         [this] { showIde(); });
+    add(QStringLiteral("Open LazyCoder Studio (3D Architecture)"), QStringLiteral("cube"), QString(),
+        [this] { showPascal(); });
     separator();
     add(QStringLiteral("Settings…"), QStringLiteral("settings"), QStringLiteral("Ctrl+,"),
         [this] { showSettings(); });
@@ -10670,6 +10816,8 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
         [this] { sidebar_->setCollapsed(!sidebar_->isCollapsed()); });
     add(QStringLiteral("Open Code IDE"), QStringLiteral("code"), QStringLiteral("Ctrl+Shift+I"),
         [this] { showIde(); });
+    add(QStringLiteral("Open LazyCoder Studio (3D Architecture)"), QStringLiteral("cube"), QString(),
+        [this] { showPascal(); });
     add(QStringLiteral("Toggle terminal"), QStringLiteral("terminal"), QStringLiteral("Ctrl+`"),
         [this] { toggleTerminal(); });
     add(QStringLiteral("Open changed files"), QStringLiteral("diff"), QStringLiteral("Ctrl+Shift+G"),
@@ -10764,6 +10912,7 @@ void MainWindow::handleNotificationAction(const QString &actionId)
 {
   if (actionId == QStringLiteral("team:chat") || actionId == QStringLiteral("team:board")) {
     if (!teamPage_) return;
+    if (pascalActive_) leavePascal();
     if (pages_ && pages_->currentWidget() != teamPage_) teamReturnPage_ = pages_->currentWidget();
     if (sidebar_) sidebar_->setTeamModeActive(true);
     if (pages_) pages_->setCurrentWidget(teamPage_);
