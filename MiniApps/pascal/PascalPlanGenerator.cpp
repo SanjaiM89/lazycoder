@@ -2356,6 +2356,23 @@ bool addFurnitureEdit(PascalSceneData& scene, const QString& itemId, const QStri
 QString furnitureKeywordToId(const QString& prompt)
 {
     const QString l = lowerPrompt(prompt);
+    if (l.contains(QStringLiteral("wall art")) || l.contains(QStringLiteral("art frame")) || l.contains(QStringLiteral("painting")))
+        return QStringLiteral("art_frame");
+    if (l.contains(QStringLiteral("pendant"))) return QStringLiteral("pendant");
+    if (l.contains(QStringLiteral("nightstand")) || l.contains(QStringLiteral("bedside table"))) return QStringLiteral("nightstand");
+    if (l.contains(QStringLiteral("side table"))) return QStringLiteral("side_table");
+    if (l.contains(QStringLiteral("stool"))) return QStringLiteral("stool");
+    if (l.contains(QStringLiteral("bean bag"))) return QStringLiteral("bean_bag");
+    if (l.contains(QStringLiteral("sideboard"))) return QStringLiteral("sideboard");
+    if (l.contains(QStringLiteral("tv unit"))) return QStringLiteral("tv_unit");
+    if (l.contains(QStringLiteral("cabinet"))) return QStringLiteral("cabinet");
+    if (l.contains(QStringLiteral("sink unit")) || l.contains(QStringLiteral("kitchen sink"))) return QStringLiteral("sink_unit");
+    if (l.contains(QStringLiteral("wash basin")) || l.contains(QStringLiteral("basin"))) return QStringLiteral("sink");
+    if (l.contains(QStringLiteral("stove"))) return QStringLiteral("stove");
+    if (l.contains(QStringLiteral("printer"))) return QStringLiteral("printer");
+    if (l.contains(QStringLiteral("whiteboard"))) return QStringLiteral("whiteboard");
+    if (l.contains(QStringLiteral("patio umbrella")) || l.contains(QStringLiteral("umbrella"))) return QStringLiteral("patio_umbrella");
+    if (l.contains(QStringLiteral("sun lounger")) || l.contains(QStringLiteral("lounger"))) return QStringLiteral("sun_lounger");
     if (l.contains(QStringLiteral("coffee table"))) return QStringLiteral("coffee_table");
     if (l.contains(QStringLiteral("dining table"))) return QStringLiteral("dining_table");
     if (l.contains(QStringLiteral("meeting table")) || l.contains(QStringLiteral("conference table"))) return QStringLiteral("meeting_table");
@@ -2428,6 +2445,273 @@ QSizeF roomSizeFromKeyword(const QString& kw)
     if (kw == QStringLiteral("workspace")) return QSizeF(5.0, 4.5);
     if (kw == QStringLiteral("studio")) return QSizeF(4.5, 4.5);
     return QSizeF(3.6, 4.0);
+}
+
+bool pointInFootprint(const QPointF& p, const PascalNode& room)
+{
+    if (room.footprint.size() >= 3) {
+        bool inside = false;
+        for (int i = 0, j = room.footprint.size() - 1; i < room.footprint.size(); j = i++) {
+            const QPointF& a = room.footprint.at(i);
+            const QPointF& b = room.footprint.at(j);
+            if (((a.y() > p.y()) != (b.y() > p.y()))
+                && (p.x() < (b.x() - a.x()) * (p.y() - a.y()) / (b.y() - a.y() + 1e-12) + a.x()))
+                inside = !inside;
+        }
+        return inside;
+    }
+    return qAbs(p.x() - room.position.x) <= room.width / 2.0
+        && qAbs(p.y() - room.position.z) <= room.depth / 2.0;
+}
+
+double distanceToRoom(const QPointF& p, const PascalNode& room)
+{
+    if (pointInFootprint(p, room)) return 0.0;
+    double minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    if (room.footprint.size() >= 3) {
+        for (const QPointF& f : room.footprint) {
+            minX = qMin(minX, f.x()); maxX = qMax(maxX, f.x());
+            minZ = qMin(minZ, f.y()); maxZ = qMax(maxZ, f.y());
+        }
+    } else {
+        minX = room.position.x - room.width / 2.0; maxX = room.position.x + room.width / 2.0;
+        minZ = room.position.z - room.depth / 2.0; maxZ = room.position.z + room.depth / 2.0;
+    }
+    const double dx = p.x() < minX ? minX - p.x() : (p.x() > maxX ? p.x() - maxX : 0.0);
+    const double dz = p.y() < minZ ? minZ - p.y() : (p.y() > maxZ ? p.y() - maxZ : 0.0);
+    return std::hypot(dx, dz);
+}
+
+const PascalNode* roomNearPoint(const PascalSceneData& scene, const QString& levelId, const QPointF& p, double maxDistance = 3.0)
+{
+    const PascalNode* best = nullptr;
+    double bestDist = maxDistance + 1e-6;
+    for (const PascalNode& n : scene.nodes) {
+        if (n.type != PascalNodeType::Room || !n.visible) continue;
+        if (!levelId.isEmpty() && n.levelId != levelId) continue;
+        const double d = distanceToRoom(p, n);
+        if (d < bestDist) { bestDist = d; best = &n; }
+    }
+    if (best) return best;
+    for (const PascalNode& n : scene.nodes) {
+        if (n.type != PascalNodeType::Room || !n.visible) continue;
+        const double d = distanceToRoom(p, n);
+        if (d < bestDist) { bestDist = d; best = &n; }
+    }
+    return best;
+}
+
+struct RoomBounds { double minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9; bool valid = false; };
+
+RoomBounds boundsOfRoom(const PascalNode& room)
+{
+    RoomBounds b;
+    if (room.footprint.size() >= 3) {
+        for (const QPointF& p : room.footprint) {
+            b.minX = qMin(b.minX, p.x()); b.maxX = qMax(b.maxX, p.x());
+            b.minZ = qMin(b.minZ, p.y()); b.maxZ = qMax(b.maxZ, p.y());
+        }
+        b.valid = b.maxX > b.minX + 0.2 && b.maxZ > b.minZ + 0.2;
+    } else if (room.width > 0.2 && room.depth > 0.2) {
+        b.minX = room.position.x - room.width / 2.0; b.maxX = room.position.x + room.width / 2.0;
+        b.minZ = room.position.z - room.depth / 2.0; b.maxZ = room.position.z + room.depth / 2.0;
+        b.valid = true;
+    }
+    return b;
+}
+
+const PascalNode* nearestWallTo(const PascalSceneData& scene, const QString& levelId, const QPointF& p,
+                               QPointF* projection = nullptr, double* distanceOut = nullptr)
+{
+    const PascalNode* best = nullptr;
+    double bestDist = 1e9;
+    QPointF bestProj = p;
+    for (const PascalNode& n : scene.nodes) {
+        if (n.type != PascalNodeType::Wall || !n.visible) continue;
+        if (!levelId.isEmpty() && n.levelId != levelId) continue;
+        const QPointF ab = n.end - n.start;
+        const double len2 = ab.x() * ab.x() + ab.y() * ab.y();
+        if (len2 < 1e-6) continue;
+        double t = ((p.x() - n.start.x()) * ab.x() + (p.y() - n.start.y()) * ab.y()) / len2;
+        t = qBound(0.0, t, 1.0);
+        const QPointF proj = n.start + ab * t;
+        const double d = std::hypot(p.x() - proj.x(), p.y() - proj.y());
+        if (d < bestDist) { bestDist = d; best = &n; bestProj = proj; }
+    }
+    if (projection) *projection = bestProj;
+    if (distanceOut) *distanceOut = bestDist;
+    return best;
+}
+
+QString materialForColorWords(const QString& l)
+{
+    if (l.contains(QStringLiteral("brick"))) return QStringLiteral("brick");
+    if (l.contains(QStringLiteral("oak")) || l.contains(QStringLiteral("wood")) || l.contains(QStringLiteral("timber")))
+        return QStringLiteral("oak_wood");
+    if (l.contains(QStringLiteral("walnut"))) return QStringLiteral("walnut");
+    if (l.contains(QStringLiteral("marble"))) return QStringLiteral("marble");
+    if (l.contains(QStringLiteral("stainless")) || l.contains(QStringLiteral("steel")) || l.contains(QStringLiteral("silver")))
+        return QStringLiteral("stainless");
+    if (l.contains(QStringLiteral("white"))) return QStringLiteral("plaster_white");
+    if (l.contains(QStringLiteral("beige")) || l.contains(QStringLiteral("warm")) || l.contains(QStringLiteral("cream")))
+        return QStringLiteral("warm_beige");
+    if (l.contains(QStringLiteral("sage")) || l.contains(QStringLiteral("green"))) return QStringLiteral("sage_green");
+    if (l.contains(QStringLiteral("blue")) || l.contains(QStringLiteral("slate")) || l.contains(QStringLiteral("navy")))
+        return QStringLiteral("slate_blue");
+    if (l.contains(QStringLiteral("terracotta")) || l.contains(QStringLiteral("orange")) || l.contains(QStringLiteral("rust")))
+        return QStringLiteral("terracotta");
+    if (l.contains(QStringLiteral("charcoal")) || l.contains(QStringLiteral("black")) || l.contains(QStringLiteral("dark")))
+        return QStringLiteral("charcoal");
+    if (l.contains(QStringLiteral("concrete")) || l.contains(QStringLiteral("grey")) || l.contains(QStringLiteral("gray")))
+        return QStringLiteral("concrete");
+    return QString();
+}
+
+QString addMarkedFurniture(PascalSceneData& scene, const QString& itemId, const PascalMarkedSpot& mark,
+                           const PascalNode* room, const QString& levelId)
+{
+    const PascalCatalogItem* item = pascalCatalogItem(itemId);
+    if (!item) return QString();
+    double px = mark.plan.x(), pz = mark.plan.y();
+    const RoomBounds roomBounds = room ? boundsOfRoom(*room) : RoomBounds{};
+    auto clampToRoom = [&](double& x, double& z) {
+        if (!roomBounds.valid) return;
+        const double minPx = roomBounds.minX + item->width / 2.0 + 0.12;
+        const double maxPx = roomBounds.maxX - item->width / 2.0 - 0.12;
+        const double minPz = roomBounds.minZ + item->depth / 2.0 + 0.12;
+        const double maxPz = roomBounds.maxZ - item->depth / 2.0 - 0.12;
+        if (minPx <= maxPx) x = qBound(minPx, x, maxPx);
+        if (minPz <= maxPz) z = qBound(minPz, z, maxPz);
+    };
+    clampToRoom(px, pz);
+    double rotation = 0.0;
+    QPointF wallProj;
+    double wallDist = 1e9;
+    const PascalNode* wall = nearestWallTo(scene, levelId, QPointF(px, pz), &wallProj, &wallDist);
+    const bool wallItem = itemId == QStringLiteral("tv") || itemId == QStringLiteral("whiteboard")
+        || itemId == QStringLiteral("mirror") || itemId == QStringLiteral("art_frame")
+        || itemId == QStringLiteral("bookshelf") || itemId == QStringLiteral("wardrobe")
+        || itemId == QStringLiteral("sideboard") || itemId == QStringLiteral("tv_unit")
+        || itemId == QStringLiteral("cabinet");
+    const bool alignToWall = wall && wallDist < 1.5
+        && (wallItem || itemId == QStringLiteral("sofa") || itemId == QStringLiteral("desk")
+            || itemId == QStringLiteral("bed_double") || itemId == QStringLiteral("bed_single")
+            || itemId == QStringLiteral("dining_table") || itemId == QStringLiteral("sideboard"));
+    if (alignToWall) {
+        rotation = radToDeg(std::atan2(wall->end.y() - wall->start.y(), wall->end.x() - wall->start.x()));
+        if (wallItem) {
+            const QPointF normal(-(wall->end.y() - wall->start.y()), wall->end.x() - wall->start.x());
+            const double nlen = std::hypot(normal.x(), normal.y());
+            if (nlen > 1e-6) {
+                QPointF n(normal.x() / nlen, normal.y() / nlen);
+                QPointF centroid = room ? QPointF(room->position.x, room->position.z) : QPointF(px, pz);
+                if (room && room->footprint.size() >= 3) {
+                    centroid = QPointF(0, 0);
+                    for (const QPointF& fp : room->footprint) centroid += fp;
+                    centroid /= double(room->footprint.size());
+                }
+                if ((centroid.x() - wallProj.x()) * n.x() + (centroid.y() - wallProj.y()) * n.y() < 0.0)
+                    n = -n;
+                px = wallProj.x() + n.x() * (item->depth / 2.0 + 0.08);
+                pz = wallProj.y() + n.y() * (item->depth / 2.0 + 0.08);
+            }
+        }
+    } else {
+        auto overlapsExisting = [&](double cx, double cz) {
+            for (const PascalNode& n : scene.nodes) {
+                if (n.type != PascalNodeType::Furniture || !n.visible) continue;
+                if (!levelId.isEmpty() && n.levelId != levelId) continue;
+                const double minDist = qMax(0.3, (qMin(item->width, item->depth) + qMin(n.width, n.depth)) * 0.5);
+                if (std::hypot(cx - n.position.x, cz - n.position.z) < minDist) return true;
+            }
+            return false;
+        };
+        if (overlapsExisting(px, pz)) {
+            const QVector<QPointF> offsets = {
+                QPointF(0.55, 0.0), QPointF(-0.55, 0.0), QPointF(0.0, 0.55), QPointF(0.0, -0.55),
+                QPointF(0.5, 0.5), QPointF(-0.5, 0.5), QPointF(0.5, -0.5), QPointF(-0.5, -0.5)
+            };
+            for (const QPointF& off : offsets) {
+                double nx = px + off.x(), nz = pz + off.y();
+                clampToRoom(nx, nz);
+                if (!overlapsExisting(nx, nz)) { px = nx; pz = nz; break; }
+            }
+        }
+    }
+    double baseOffset = 0.0;
+    if (itemId == QStringLiteral("tv") || itemId == QStringLiteral("mirror")
+        || itemId == QStringLiteral("art_frame") || itemId == QStringLiteral("whiteboard"))
+        baseOffset = 0.9;
+    else if (itemId == QStringLiteral("pendant")) {
+        double lh = 3.0;
+        for (const PascalLevel& l : scene.levels)
+            if (l.id == levelId) { lh = l.height; break; }
+        baseOffset = qMax(0.6, lh - 0.55);
+    }
+    SceneBuilder b{scene, QString()};
+    b.levelId = levelId;
+    return b.addItem(itemId, px, pz, rotation, baseOffset, levelId);
+}
+
+bool addMarkedOpening(PascalSceneData& scene, const PascalMarkedSpot& mark, bool door, const QString& l)
+{
+    const QString levelId = mark.levelId.isEmpty() ? levelIdFor(scene) : mark.levelId;
+    const PascalNode* wall = nullptr;
+    if (!mark.targetId.isEmpty()) {
+        for (const PascalNode& n : scene.nodes)
+            if (n.id == mark.targetId && n.type == PascalNodeType::Wall) { wall = &n; break; }
+    }
+    QPointF proj = mark.plan;
+    if (!wall) {
+        double dist = 1e9;
+        wall = nearestWallTo(scene, levelId, mark.plan, &proj, &dist);
+        if (wall && dist > 5.0) wall = nullptr;
+    }
+    if (!wall || wall->locked) return false;
+    const QPointF a = wall->start, b = wall->end;
+    const double length = std::hypot(b.x() - a.x(), b.y() - a.y());
+    if (length < 0.6) return false;
+    const bool large = l.contains(QStringLiteral("large")) || l.contains(QStringLiteral("big"))
+        || l.contains(QStringLiteral("wide")) || l.contains(QStringLiteral("sliding"))
+        || l.contains(QStringLiteral("floor to ceiling")) || l.contains(QStringLiteral("floor-to-ceiling"));
+    const bool small = l.contains(QStringLiteral("small")) || l.contains(QStringLiteral("narrow"));
+    double width = door ? 0.95 : (large ? 2.2 : (small ? 0.9 : 1.4));
+    double height = door ? 2.1 : (large ? 1.9 : (small ? 1.1 : 1.4));
+    width = qMin(width, qMax(0.6, length - 0.5));
+    if (width < 0.5) return false;
+    const QPointF u((b.x() - a.x()) / length, (b.y() - a.y()) / length);
+    double s = (mark.plan.x() - a.x()) * u.x() + (mark.plan.y() - a.y()) * u.y();
+    s = qBound(width / 2.0 + 0.25, s, length - width / 2.0 - 0.25);
+    const QPointF pos(a.x() + u.x() * s, a.y() + u.y() * s);
+    const double angle = radToDeg(std::atan2(u.y(), u.x()));
+    const double sill = door ? 0.0 : (l.contains(QStringLiteral("tall")) ? 0.45 : 0.9);
+    if (!door) height = qMin(height, qMax(0.6, wall->height - sill - 0.2));
+    const QString wallId = wall->id;
+    const QString wallLevelId = wall->levelId;
+    const QString wallType = wall->wallType;
+    addSceneOpening(scene, wallLevelId, door ? PascalNodeType::Door : PascalNodeType::Window, wallId,
+                    pos, angle, width, height, sill, door ? QStringLiteral("oak_wood") : QStringLiteral("glass"),
+                    door ? QStringLiteral("Door") : QStringLiteral("Window"), wallType == QStringLiteral("exterior"));
+    for (int i = scene.nodes.size() - 1; i >= 0; --i) {
+        const PascalNode& n = scene.nodes.at(i);
+        if (n.type != PascalNodeType::Furniture || !n.visible) continue;
+        if (n.itemType != QStringLiteral("tv") && n.itemType != QStringLiteral("art_frame")
+            && n.itemType != QStringLiteral("mirror") && n.itemType != QStringLiteral("whiteboard"))
+            continue;
+        if (!n.levelId.isEmpty() && !wallLevelId.isEmpty() && n.levelId != wallLevelId) continue;
+        const QPointF rel(n.position.x - a.x(), n.position.z - a.y());
+        const double along = rel.x() * u.x() + rel.y() * u.y();
+        const double perp = std::abs(rel.x() * u.y() - rel.y() * u.x());
+        if (perp > 0.6) continue;
+        if (along < s - width / 2.0 - n.width / 2.0 - 0.15
+            || along > s + width / 2.0 + n.width / 2.0 + 0.15)
+            continue;
+        const double ny0 = n.position.y;
+        const double ny1 = n.position.y + n.height;
+        if (ny1 < sill - 0.1 || ny0 > sill + height + 0.1) continue;
+        scene.nodes.removeAt(i);
+    }
+    return true;
 }
 
 QString displayRoomName(const QString& kw, int count)
@@ -2635,6 +2919,256 @@ QString applyPromptEdit(PascalDocument* doc, const QString& prompt)
     }
     doc->setScene(scene, true);
     return QStringLiteral("Updated the plan: %1.\n%2").arg(changes.join(QStringLiteral(", ")), doc->summaryText());
+}
+
+QString applyPromptEditAt(PascalDocument* doc, const QString& prompt, const PascalMarkedSpot& mark)
+{
+    if (!doc) return QString();
+    if (doc->nodes().isEmpty()) return generatePlan(doc, prompt);
+    if (!mark.active) return applyPromptEdit(doc, prompt);
+    const QString l = lowerPrompt(prompt);
+    if (l.isEmpty()) return doc->summaryText();
+
+    const bool rebuildWord = QRegularExpression(QStringLiteral("\\b(rebuild|regenerate|start over|from scratch|new design|completely redesign|redesign the (?:whole|entire)|reset the design|new plan)\\b")).match(l).hasMatch();
+    if (rebuildWord) return generatePlan(doc, prompt);
+
+    PascalSceneData scene = doc->scene();
+    QString levelId = mark.levelId;
+    bool levelExists = false;
+    for (const PascalLevel& lv : scene.levels)
+        if (lv.id == levelId) { levelExists = true; break; }
+    if (!levelExists) levelId = levelIdFor(scene);
+
+    const PascalNode* room = nullptr;
+    if (!mark.roomId.isEmpty()) {
+        for (const PascalNode& n : scene.nodes)
+            if (n.id == mark.roomId && n.type == PascalNodeType::Room) { room = &n; break; }
+    }
+    if (!room) room = roomNearPoint(scene, levelId, mark.plan, 3.0);
+    const QString where = room ? room->name : (mark.roomName.isEmpty() ? QStringLiteral("marked spot") : mark.roomName);
+
+    int targetIndex = -1;
+    if (!mark.targetId.isEmpty()) {
+        for (int i = 0; i < scene.nodes.size(); ++i)
+            if (scene.nodes.at(i).id == mark.targetId) { targetIndex = i; break; }
+    }
+    if (targetIndex < 0 && (mark.targetType == QStringLiteral("item") || mark.targetType == QStringLiteral("floor"))) {
+        double bestDist = 1.4;
+        for (int i = 0; i < scene.nodes.size(); ++i) {
+            const PascalNode& n = scene.nodes.at(i);
+            if (n.type != PascalNodeType::Furniture || !n.visible) continue;
+            if (!levelId.isEmpty() && n.levelId != levelId) continue;
+            const double d = std::hypot(n.position.x - mark.plan.x(), n.position.z - mark.plan.y());
+            if (d < bestDist) { bestDist = d; targetIndex = i; }
+        }
+    }
+    auto targetNode = [&]() -> const PascalNode* {
+        return (targetIndex >= 0 && targetIndex < scene.nodes.size()) ? &scene.nodes.at(targetIndex) : nullptr;
+    };
+
+    auto finish = [&](const QStringList& changes) {
+        doc->setScene(scene, true);
+        return QStringLiteral("Updated at marked spot (%1): %2.\n%3")
+            .arg(where, changes.join(QStringLiteral(", ")), doc->summaryText());
+    };
+
+    // Openings at the marked wall or nearest wall.
+    const bool addWindowRe = QRegularExpression(QStringLiteral("\\b(add|put|place|install|include|want|need|give|more|extra|another)\\b.{0,30}\\bwindows?\\b")).match(l).hasMatch();
+    if (addWindowRe && !QRegularExpression(QStringLiteral("\\b(remove|delete|no|without)\\b")).match(l).hasMatch()) {
+        const bool plural = l.contains(QStringLiteral("windows")) || l.contains(QStringLiteral("more windows"));
+        int added = addMarkedOpening(scene, mark, false, l) ? 1 : 0;
+        if (plural && addMarkedOpening(scene, mark, false, l)) ++added;
+        if (added > 0)
+            return finish({QStringLiteral("added %1 window%2").arg(added).arg(added == 1 ? QString() : QStringLiteral("s"))});
+    }
+    const bool addDoorRe = QRegularExpression(QStringLiteral("\\b(add|put|place|install|include|want|need|give|another|extra)\\b.{0,30}\\bdoors?\\b")).match(l).hasMatch();
+    if (addDoorRe && !QRegularExpression(QStringLiteral("\\b(remove|delete|no|without)\\b")).match(l).hasMatch()) {
+        if (addMarkedOpening(scene, mark, true, l))
+            return finish({QStringLiteral("added a door")});
+    }
+
+    // Furniture placed exactly at the mark.
+    const bool addVerb = QRegularExpression(QStringLiteral("^\\s*(add|put|place|install|include|bring|give|hang|set)\\b")).match(l).hasMatch()
+        || QRegularExpression(QStringLiteral("\\b(here|right here|at this spot|at the mark|in this spot|at this location|this spot)\\b")).match(l).hasMatch();
+    const QString itemId = furnitureKeywordToId(l);
+    if (addVerb && !itemId.isEmpty()
+        && !QRegularExpression(QStringLiteral("\\b(window|door|pool|garage|garden|tree|trees|patio|balcony|roof|room|bedroom|kitchen|bathroom|office|storey|story)\\b")).match(l).hasMatch()) {
+        const QString added = addMarkedFurniture(scene, itemId, mark, room, levelId);
+        if (!added.isEmpty()) {
+            const PascalCatalogItem* ci = pascalCatalogItem(itemId);
+            return finish({QStringLiteral("added %1").arg(ci ? ci->name : itemId)});
+        }
+    }
+    if (addVerb && (itemId == QStringLiteral("floor_lamp") || itemId == QStringLiteral("pendant") || itemId == QStringLiteral("table_lamp"))) {
+        const QString added = addMarkedFurniture(scene, itemId, mark, room, levelId);
+        if (!added.isEmpty()) {
+            const PascalCatalogItem* ci = pascalCatalogItem(itemId);
+            return finish({QStringLiteral("added %1").arg(ci ? ci->name : itemId)});
+        }
+    }
+
+    // Lighting at the mark.
+    if (QRegularExpression(QStringLiteral("\\b(brighter|brighten|more light|more lights|add lights?|add lighting|lighting|illuminat\\w*|well lit)\\b")).match(l).hasMatch()) {
+        double lh = levelHeightFor(scene, levelId);
+        SceneBuilder b{scene, prompt};
+        b.levelId = levelId;
+        if (room) {
+            QPointF center(room->position.x, room->position.z);
+            if (room->footprint.size() >= 3) {
+                center = QPointF(0, 0);
+                for (const QPointF& fp : room->footprint) center += fp;
+                center /= double(room->footprint.size());
+            }
+            const RoomBounds rb = boundsOfRoom(*room);
+            const bool wide = rb.valid && qMax(rb.maxX - rb.minX, rb.maxZ - rb.minZ) > 4.6;
+            const double base = qMax(0.45, lh - 0.55);
+            if (wide) {
+                const bool alongX = (rb.maxX - rb.minX) >= (rb.maxZ - rb.minZ);
+                const double off = alongX ? (rb.maxX - rb.minX) * 0.22 : (rb.maxZ - rb.minZ) * 0.22;
+                b.addItem(QStringLiteral("pendant"), center.x() - (alongX ? off : 0.0), center.y() - (alongX ? 0.0 : off), 0.0, base, levelId);
+                b.addItem(QStringLiteral("pendant"), center.x() + (alongX ? off : 0.0), center.y() + (alongX ? 0.0 : off), 0.0, base, levelId);
+            } else {
+                b.addItem(QStringLiteral("pendant"), center.x(), center.y(), 0.0, base, levelId);
+            }
+            return finish({QStringLiteral("added ceiling lighting")});
+        }
+        b.addItem(QStringLiteral("floor_lamp"), mark.plan.x(), mark.plan.y(), 0.0, 0.0, levelId);
+        return finish({QStringLiteral("added a floor lamp")});
+    }
+
+    // Paint / finish at the marked element.
+    const QString material = materialForColorWords(l);
+    const bool paintVerb = QRegularExpression(QStringLiteral("\\b(paint|painted|colour|color|finish|stain|turn|make it|change|repaint|refinish)\\b")).match(l).hasMatch();
+    if (!material.isEmpty() && paintVerb) {
+        const bool wallWord = l.contains(QStringLiteral("wall"));
+        const bool floorWord = QRegularExpression(QStringLiteral("\\bfloor|flooring|tiles?\\b")).match(l).hasMatch();
+        if (wallWord || (!floorWord && (mark.targetType == QStringLiteral("wall") || l.contains(QStringLiteral("room"))))) {
+            const bool allRoomWalls = QRegularExpression(QStringLiteral("\\b(walls|this room|the room|whole room|entire room)\\b")).match(l).hasMatch();
+            int painted = 0;
+            if (allRoomWalls && room) {
+                const RoomBounds rb = boundsOfRoom(*room);
+                for (PascalNode& n : scene.nodes) {
+                    if (n.type != PascalNodeType::Wall || n.levelId != room->levelId || !n.visible) continue;
+                    const QPointF mid((n.start.x() + n.end.x()) / 2.0, (n.start.y() + n.end.y()) / 2.0);
+                    if (!rb.valid || (mid.x() >= rb.minX - 0.7 && mid.x() <= rb.maxX + 0.7
+                                      && mid.y() >= rb.minZ - 0.7 && mid.y() <= rb.maxZ + 0.7)) {
+                        n.material = material;
+                        ++painted;
+                    }
+                }
+            }
+            if (painted == 0) {
+                const PascalNode* wall = nullptr;
+                if (const PascalNode* tn = targetNode())
+                    if (tn->type == PascalNodeType::Wall) wall = tn;
+                if (!wall) wall = nearestWallTo(scene, levelId, mark.plan);
+                if (wall) {
+                    for (PascalNode& n : scene.nodes)
+                        if (n.id == wall->id) { n.material = material; ++painted; break; }
+                }
+            }
+            if (painted > 0)
+                return finish({QStringLiteral("painted %1 wall%2 %3").arg(painted).arg(painted == 1 ? QString() : QStringLiteral("s"), material)});
+        }
+        if (floorWord && room) {
+            for (PascalNode& n : scene.nodes)
+                if (n.id == room->id) { n.material = material; break; }
+            return finish({QStringLiteral("set %1 floor to %2").arg(where, material)});
+        }
+        if (const PascalNode* tn = targetNode()) {
+            if (tn->type == PascalNodeType::Furniture || tn->type == PascalNodeType::Door
+                || tn->type == PascalNodeType::Window || tn->type == PascalNodeType::Wall
+                || tn->type == PascalNodeType::Roof) {
+                const QString name = tn->name;
+                for (PascalNode& n : scene.nodes)
+                    if (n.id == tn->id) { n.material = material; break; }
+                return finish({QStringLiteral("changed %1 finish to %2").arg(name, material)});
+            }
+        }
+    }
+
+    // Resize / duplicate / remove the marked element.
+    if (const PascalNode* tn = targetNode()) {
+        const bool bigger = QRegularExpression(QStringLiteral("\\b(make it bigger|make it larger|bigger|larger|expand|increase the size|double the size|wider)\\b")).match(l).hasMatch();
+        const bool smaller = QRegularExpression(QStringLiteral("\\b(make it smaller|smaller|compact|shrink|reduce the size|narrower)\\b")).match(l).hasMatch();
+        if ((bigger || smaller) && (tn->type == PascalNodeType::Furniture || tn->type == PascalNodeType::Door
+                                    || tn->type == PascalNodeType::Window || tn->type == PascalNodeType::Column)) {
+            const double f = bigger ? 1.15 : 0.88;
+            const QString name = tn->name;
+            for (PascalNode& n : scene.nodes) {
+                if (n.id != tn->id) continue;
+                n.width = qMax(0.15, n.width * f);
+                if (n.type == PascalNodeType::Furniture) {
+                    n.depth = qMax(0.15, n.depth * f);
+                    n.height = qMax(0.1, n.height * f);
+                } else if (n.type == PascalNodeType::Window) {
+                    n.height = qMax(0.4, n.height * f);
+                }
+                break;
+            }
+            return finish({QStringLiteral("%1 %2").arg(bigger ? QStringLiteral("enlarged") : QStringLiteral("shrunk"), name)});
+        }
+        if (QRegularExpression(QStringLiteral("\\b(duplicate|copy|clone)\\b")).match(l).hasMatch()
+            && (tn->type == PascalNodeType::Furniture || tn->type == PascalNodeType::Door || tn->type == PascalNodeType::Window)) {
+            PascalNode copy = *tn;
+            copy.id.clear();
+            copy.position.x += qMax(0.35, copy.width * 0.65);
+            if (copy.type == PascalNodeType::Door || copy.type == PascalNodeType::Window) copy.name += QStringLiteral(" copy");
+            addSceneNode(scene, copy);
+            return finish({QStringLiteral("duplicated %1").arg(tn->name)});
+        }
+        if (QRegularExpression(QStringLiteral("\\b(remove|delete|get rid of|take out|clear)\\b")).match(l).hasMatch()
+            && (tn->type == PascalNodeType::Furniture || tn->type == PascalNodeType::Door || tn->type == PascalNodeType::Window)) {
+            const QString name = tn->name;
+            scene.nodes.removeAt(targetIndex);
+            return finish({QStringLiteral("removed %1").arg(name)});
+        }
+    }
+
+    // "Make this room bigger / smaller" scales the marked room footprint around its centre.
+    if (room && QRegularExpression(QStringLiteral("\\b(make this room bigger|make this room larger|bigger room|larger room|expand this room|make this room smaller|smaller room|shrink this room|compact this room)\\b")).match(l).hasMatch()) {
+        const double f = l.contains(QStringLiteral("smaller")) || l.contains(QStringLiteral("shrink")) || l.contains(QStringLiteral("compact")) ? 0.9 : 1.1;
+        const QString roomId = room->id;
+        QPointF center(room->position.x, room->position.z);
+        if (room->footprint.size() >= 3) {
+            center = QPointF(0, 0);
+            for (const QPointF& fp : room->footprint) center += fp;
+            center /= double(room->footprint.size());
+        }
+        for (PascalNode& n : scene.nodes) {
+            if (n.id != roomId) continue;
+            for (QPointF& fp : n.footprint) fp = center + (fp - center) * f;
+            n.width *= f; n.depth *= f; n.area *= f * f;
+            n.position = Vec3(center.x(), n.position.y, center.y());
+            break;
+        }
+        return finish({QStringLiteral("%1 room %2").arg(where, f > 1.0 ? QStringLiteral("expanded") : QStringLiteral("reduced"))});
+    }
+
+    const QString fallback = applyPromptEdit(doc, prompt);
+    if (fallback.startsWith(QStringLiteral("No direct edit matched"))) {
+        return QStringLiteral("No direct edit matched \"%1\" at the marked spot in %2. Try \"add a plant here\", \"add a floor lamp here\", \"add a window here\", \"paint this wall sage green\", or \"make this room brighter\".")
+            .arg(prompt.trimmed(), where);
+    }
+    return QStringLiteral("At marked spot (%1): %2").arg(where, fallback);
+}
+
+QStringList pascalMarkSuggestions(const PascalMarkedSpot& mark, const PascalDocument* doc)
+{
+    Q_UNUSED(doc);
+    if (!mark.active) return {};
+    const QString type = mark.targetType;
+    if (type == QStringLiteral("wall"))
+        return {QStringLiteral("Add a window here"), QStringLiteral("Paint this wall sage green"),
+                QStringLiteral("Add wall art here"), QStringLiteral("Make this room brighter")};
+    if (type == QStringLiteral("item"))
+        return {QStringLiteral("Make it bigger"), QStringLiteral("Change its colour blue"),
+                QStringLiteral("Duplicate it"), QStringLiteral("Remove it")};
+    if (type == QStringLiteral("door") || type == QStringLiteral("window"))
+        return {QStringLiteral("Make it bigger"), QStringLiteral("Change its colour oak wood"),
+                QStringLiteral("Duplicate it"), QStringLiteral("Remove it")};
+    return {QStringLiteral("Add a plant here"), QStringLiteral("Add a floor lamp here"),
+            QStringLiteral("Add a window here"), QStringLiteral("Make this room brighter")};
 }
 
 } // namespace lazycoder::pascal

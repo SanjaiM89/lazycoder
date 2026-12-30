@@ -192,6 +192,42 @@ struct PascalEnvironment {
     bool showMapContext = true;
 };
 
+struct PascalMarkedSpot {
+    bool active = false;
+    QPointF plan;
+    Vec3 hitPoint;
+    Vec3 normal = Vec3(0.0, 1.0, 0.0);
+    QString levelId;
+    QString levelName;
+    QString roomId;
+    QString roomName;
+    QString targetId;
+    QString targetName;
+    QString targetType = QStringLiteral("floor");
+    double floorY = 0.0;
+
+    QString label() const
+    {
+        const QString where = roomName.isEmpty() ? levelName : roomName;
+        if ((targetType == QStringLiteral("item") || targetType == QStringLiteral("wall")
+             || targetType == QStringLiteral("door") || targetType == QStringLiteral("window"))
+            && !targetName.isEmpty()) {
+            return where.isEmpty() ? targetName : QStringLiteral("%1 · %2").arg(targetName, where);
+        }
+        return where.isEmpty() ? QStringLiteral("Marked spot") : where;
+    }
+
+    QString detail() const
+    {
+        QString kind = QStringLiteral("Floor spot");
+        if (targetType == QStringLiteral("wall")) kind = QStringLiteral("Wall");
+        else if (targetType == QStringLiteral("door")) kind = QStringLiteral("Door");
+        else if (targetType == QStringLiteral("window")) kind = QStringLiteral("Window");
+        else if (targetType == QStringLiteral("item")) kind = targetName.isEmpty() ? QStringLiteral("Item") : targetName;
+        return QStringLiteral("%1 · %2 m, %3 m").arg(kind).arg(plan.x(), 0, 'f', 2).arg(plan.y(), 0, 'f', 2);
+    }
+};
+
 struct PascalSceneData {
     QString name = QStringLiteral("Untitled Studio Project");
     QString prompt;
@@ -217,7 +253,7 @@ struct PascalMaterial {
 inline QVector<PascalMaterial> pascalMaterials()
 {
     return {
-        {QStringLiteral("plaster_white"), QStringLiteral("Plaster White"), QColor(QStringLiteral("#e9e5dc")), QStringLiteral("wall"), 0.85, 0.0},
+        {QStringLiteral("plaster_white"), QStringLiteral("Plaster White"), QColor(QStringLiteral("#e4dfd3")), QStringLiteral("wall"), 0.85, 0.0},
         {QStringLiteral("warm_beige"), QStringLiteral("Warm Beige"), QColor(QStringLiteral("#d8c3a5")), QStringLiteral("wall"), 0.8, 0.0},
         {QStringLiteral("sage_green"), QStringLiteral("Sage Green"), QColor(QStringLiteral("#9caf88")), QStringLiteral("wall"), 0.8, 0.0},
         {QStringLiteral("slate_blue"), QStringLiteral("Slate Blue"), QColor(QStringLiteral("#71869b")), QStringLiteral("wall"), 0.8, 0.0},

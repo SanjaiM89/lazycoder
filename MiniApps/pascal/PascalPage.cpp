@@ -37,6 +37,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTabWidget>
 #include <QResizeEvent>
 #include <QTimer>
@@ -257,6 +258,25 @@ QIcon studioIcon(const QString& kind, const QColor& color, int size = 18)
         rect(10, 2.5, 5.5, 5.5);
         rect(2.5, 10, 5.5, 5.5);
         rect(10, 10, 5.5, 5.5);
+    } else if (kind == QStringLiteral("pin") || kind == QStringLiteral("mark")) {
+        QPainterPath pin;
+        pin.moveTo(9.0, 16.2);
+        pin.cubicTo(6.4, 12.6, 4.2, 10.0, 4.2, 7.1);
+        pin.cubicTo(4.2, 4.4, 6.3, 2.4, 9.0, 2.4);
+        pin.cubicTo(11.7, 2.4, 13.8, 4.4, 13.8, 7.1);
+        pin.cubicTo(13.8, 10.0, 11.6, 12.6, 9.0, 16.2);
+        p.drawPath(pin);
+        p.drawEllipse(QPointF(9.0, 7.1), 1.7, 1.7);
+    } else if (kind == QStringLiteral("walk")) {
+        p.drawEllipse(QPointF(9.2, 3.0), 1.7, 1.7);
+        p.drawLine(QPointF(9.0, 5.0), QPointF(8.5, 10.0));
+        p.drawPolyline(QPolygonF() << QPointF(5.2, 7.6) << QPointF(8.8, 6.6) << QPointF(12.4, 7.8));
+        p.drawPolyline(QPolygonF() << QPointF(8.5, 10.0) << QPointF(6.0, 15.6));
+        p.drawPolyline(QPolygonF() << QPointF(8.5, 10.0) << QPointF(11.6, 15.6));
+    } else if (kind == QStringLiteral("fly")) {
+        p.drawPolygon(QPolygonF() << QPointF(2.5, 9.8) << QPointF(15.5, 3.4) << QPointF(11.6, 15.2)
+                                  << QPointF(8.4, 10.4));
+        p.drawLine(QPointF(8.4, 10.4), QPointF(15.5, 3.4));
     } else {
         p.drawEllipse(QPointF(9, 9), 5.5, 5.5);
     }
@@ -906,6 +926,55 @@ QWidget* PascalPage::buildAiPanel()
     layout->addWidget(makeSectionTitle(QStringLiteral("AI Planner"), w));
     layout->addWidget(makeSectionSubtitle(QStringLiteral("Describe your project in plain language. LazyCoder Studio creates a furnished plan you can refine with short follow-ups."), w));
 
+    aiMarkCard_ = new QFrame(w);
+    aiMarkCard_->setObjectName(QStringLiteral("pascalAiMarkCard"));
+    aiMarkCard_->setProperty("markCard", true);
+    auto* markLayout = new QVBoxLayout(aiMarkCard_);
+    markLayout->setContentsMargins(9, 8, 9, 8);
+    markLayout->setSpacing(6);
+    auto* markHeader = new QHBoxLayout();
+    markHeader->setSpacing(6);
+    aiMarkLabel_ = new QLabel(aiMarkCard_);
+    aiMarkLabel_->setObjectName(QStringLiteral("pascalAiMarkLabel"));
+    aiMarkLabel_->setWordWrap(true);
+    aiMarkClearButton_ = new QPushButton(QStringLiteral("Clear"), aiMarkCard_);
+    aiMarkClearButton_->setObjectName(QStringLiteral("pascalAiMarkClear"));
+    aiMarkClearButton_->setProperty("toolButton", true);
+    aiMarkClearButton_->setCursor(Qt::PointingHandCursor);
+    aiMarkClearButton_->setFixedHeight(26);
+    connect(aiMarkClearButton_, &QPushButton::clicked, this, [this]() {
+        if (viewport_) viewport_->clearMark();
+    });
+    markHeader->addWidget(aiMarkLabel_, 1);
+    markHeader->addWidget(aiMarkClearButton_);
+    markLayout->addLayout(markHeader);
+    aiMarkDetail_ = new QLabel(aiMarkCard_);
+    aiMarkDetail_->setObjectName(QStringLiteral("pascalAiMarkDetail"));
+    aiMarkDetail_->setWordWrap(true);
+    markLayout->addWidget(aiMarkDetail_);
+    auto* markGrid = new QGridLayout();
+    markGrid->setContentsMargins(0, 0, 0, 0);
+    markGrid->setHorizontalSpacing(5);
+    markGrid->setVerticalSpacing(5);
+    for (int i = 0; i < 4; ++i) {
+        auto* chip = new QPushButton(aiMarkCard_);
+        chip->setObjectName(QStringLiteral("pascalAiMarkSuggestion%1").arg(i));
+        chip->setProperty("chipButton", true);
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setMinimumHeight(28);
+        chip->setVisible(false);
+        connect(chip, &QPushButton::clicked, this, [this, chip]() {
+            if (!aiPromptEdit_) return;
+            aiPromptEdit_->setPlainText(chip->text());
+            onAiSend();
+        });
+        aiMarkSuggestionButtons_.append(chip);
+        markGrid->addWidget(chip, i, 0);
+    }
+    markLayout->addLayout(markGrid);
+    aiMarkCard_->setVisible(false);
+    layout->addWidget(aiMarkCard_);
+
     aiPromptEdit_ = new QPlainTextEdit(w);
     aiPromptEdit_->setObjectName(QStringLiteral("pascalAiPrompt"));
     aiPromptEdit_->setPlaceholderText(QStringLiteral("e.g. Design a modern 3-bedroom house with a garden, patio and pool"));
@@ -1001,6 +1070,7 @@ QWidget* PascalPage::buildCenter()
         {QStringLiteral("delete"), QStringLiteral("Delete"), QStringLiteral("delete")},
         {QStringLiteral("measure"), QStringLiteral("Measure"), QStringLiteral("measure")},
         {QStringLiteral("paint"), QStringLiteral("Paint"), QStringLiteral("paint")},
+        {QStringLiteral("mark"), QStringLiteral("Mark"), QStringLiteral("pin")},
         {QStringLiteral("orbit"), QStringLiteral("Orbit"), QStringLiteral("orbit")},
         {QStringLiteral("pan"), QStringLiteral("Pan"), QStringLiteral("pan")},
     };
@@ -1019,6 +1089,39 @@ QWidget* PascalPage::buildCenter()
         dockButtons_.insert(def.tool, btn);
         dockLayout->addWidget(btn);
     }
+    auto* cameraDivider = new QFrame(dock_);
+    cameraDivider->setObjectName(QStringLiteral("pascalVerticalDivider"));
+    cameraDivider->setFixedSize(1, 20);
+    dockLayout->addSpacing(3);
+    dockLayout->addWidget(cameraDivider);
+    dockLayout->addSpacing(3);
+    auto makeCameraDockButton = [&](const QString& label, const QString& objectName, const QString& icon, const QString& tip) {
+        auto* btn = new QPushButton(label, dock_);
+        btn->setObjectName(objectName);
+        btn->setProperty("dockButton", true);
+        btn->setCheckable(true);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setIconSize(QSize(16, 16));
+        btn->setMinimumHeight(32);
+        btn->setToolTip(tip);
+        setThemedIcon(btn, icon);
+        dockLayout->addWidget(btn);
+        return btn;
+    };
+    walkButton_ = makeCameraDockButton(QStringLiteral("Walk"), QStringLiteral("pascalWalkButton"), QStringLiteral("walk"),
+                                       QStringLiteral("First-person walk through the house (WASD, drag to look, M to mark)"));
+    flyButton_ = makeCameraDockButton(QStringLiteral("Roam"), QStringLiteral("pascalFlyButton"), QStringLiteral("fly"),
+                                      QStringLiteral("Free-roam fly camera through the house (WASD, Q/E or Space/Ctrl, M to mark)"));
+    connect(walkButton_, &QPushButton::clicked, this, [this](bool checked) {
+        if (!viewport_) return;
+        if (checked) viewport_->setCameraMode(QStringLiteral("walk"));
+        else if (viewport_->cameraMode() == QStringLiteral("walk")) viewport_->setCameraMode(QStringLiteral("orbit"));
+    });
+    connect(flyButton_, &QPushButton::clicked, this, [this](bool checked) {
+        if (!viewport_) return;
+        if (checked) viewport_->setCameraMode(QStringLiteral("fly"));
+        else if (viewport_->cameraMode() == QStringLiteral("fly")) viewport_->setCameraMode(QStringLiteral("orbit"));
+    });
     dock_->adjustSize();
     dock_->raise();
     return center;
@@ -1707,6 +1810,8 @@ void PascalPage::connectSignals()
 {
     connect(viewport_, &PascalViewport::toolChanged, this, &PascalPage::onToolChanged);
     connect(viewport_, &PascalViewport::viewModeChanged, this, &PascalPage::onViewModeChanged);
+    connect(viewport_, &PascalViewport::cameraModeChanged, this, &PascalPage::onCameraModeChanged);
+    connect(viewport_, &PascalViewport::markedSpotChanged, this, &PascalPage::onMarkedSpotChanged);
     connect(viewport_, &PascalViewport::statusMessage, this, &PascalPage::onStatusMessage);
     connect(viewport_, &PascalViewport::cursorMoved, this, &PascalPage::onCursorMoved);
     connect(viewport_, &PascalViewport::measurementChanged, this, [this](const QString& text) {
@@ -1837,7 +1942,12 @@ QPushButton[viewToggle="true"]:checked { background: @accentSoft; border-color: 
 QPushButton[dockButton="true"] { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 5px 9px; font-size: 11px; color: @textSecondary; }
 QPushButton[dockButton="true"]:hover { background: @bgHover; color: @text; }
 QPushButton[dockButton="true"]:checked { background: @accent; color: @accentFg; border-color: @accent; }
+QFrame#pascalDock[compactDock="true"] QPushButton[dockButton="true"] { padding: 5px 5px; }
 QFrame#pascalDock { background: @bgContainer; border: 1px solid @border; border-radius: 12px; }
+QFrame#pascalAiMarkCard { background: @bgInset; border: 1px solid @border; border-radius: 10px; }
+QLabel#pascalAiMarkLabel { font-size: 11px; font-weight: 700; color: @text; }
+QLabel#pascalAiMarkDetail { font-size: 10px; color: @textMuted; }
+QPushButton#pascalAiMarkClear { padding: 3px 8px; font-size: 10px; }
 QPushButton[swatchButton="true"] { text-align: left; padding: 5px 7px; font-size: 11px; background: @bgElevated; border-radius: 7px; }
 QPushButton[swatchButton="true"]:checked { background: @accentSoft; border-color: @accent; }
 QPushButton[templateCard="true"] { text-align: left; padding: 9px 10px; font-size: 12px; font-weight: 600; border-radius: 10px; background: @bgElevated; }
@@ -1962,6 +2072,74 @@ void PascalPage::onViewModeChanged(const QString& mode)
     updateViewModeButtons();
     if (hintLabel_ && viewport_) hintLabel_->setText(viewport_->hintText());
     Q_UNUSED(mode);
+}
+
+void PascalPage::onCameraModeChanged(const QString& mode)
+{
+    Q_UNUSED(mode);
+    updateCameraModeButtons();
+    if (hintLabel_ && viewport_) hintLabel_->setText(viewport_->hintText());
+    if (viewport_ && viewport_->isFirstPerson() && aiMarkCard_ && !aiMarkCard_->isVisible()) updateMarkCard();
+}
+
+void PascalPage::updateCameraModeButtons()
+{
+    if (!viewport_) return;
+    const QString mode = viewport_->cameraMode();
+    if (walkButton_) {
+        const QSignalBlocker blocker(walkButton_);
+        walkButton_->setChecked(mode == QStringLiteral("walk"));
+    }
+    if (flyButton_) {
+        const QSignalBlocker blocker(flyButton_);
+        flyButton_->setChecked(mode == QStringLiteral("fly"));
+    }
+}
+
+void PascalPage::onMarkedSpotChanged()
+{
+    updateMarkCard();
+    if (!viewport_) return;
+    if (viewport_->hasMarkedSpot()) {
+        if (activePanel_ != QStringLiteral("ai")) setActivePanel(QStringLiteral("ai"));
+        if (aiPromptEdit_) aiPromptEdit_->setFocus();
+        setStatus(QStringLiteral("Marked %1 — describe what the AI should do here").arg(viewport_->markedSpot().label()));
+    } else {
+        setStatus(QStringLiteral("Marked spot cleared"));
+    }
+    if (hintLabel_) hintLabel_->setText(viewport_->hintText());
+}
+
+void PascalPage::updateMarkCard()
+{
+    if (!aiMarkCard_ || !viewport_) return;
+    const PascalMarkedSpot mark = viewport_->markedSpot();
+    if (!mark.active) {
+        aiMarkCard_->setVisible(false);
+        if (aiPromptEdit_) aiPromptEdit_->setPlaceholderText(QStringLiteral("e.g. Design a modern 3-bedroom house with a garden, patio and pool"));
+        if (aiSendButton_) aiSendButton_->setText(QStringLiteral("Generate plan"));
+        return;
+    }
+    aiMarkCard_->setVisible(true);
+    if (aiMarkLabel_) aiMarkLabel_->setText(QStringLiteral("Marked · %1").arg(mark.label()));
+    if (aiMarkDetail_) aiMarkDetail_->setText(mark.detail());
+    const QStringList suggestions = pascalMarkSuggestions(mark, doc_);
+    for (int i = 0; i < aiMarkSuggestionButtons_.size(); ++i) {
+        QPushButton* chip = aiMarkSuggestionButtons_.at(i);
+        if (i < suggestions.size()) {
+            chip->setText(suggestions.at(i));
+            chip->setVisible(true);
+        } else {
+            chip->setVisible(false);
+        }
+    }
+    const bool hasScene = doc_ && !doc_->nodes().isEmpty();
+    if (aiPromptEdit_) {
+        aiPromptEdit_->setPlaceholderText(hasScene
+            ? QStringLiteral("Describe the work at this marked spot…")
+            : QStringLiteral("e.g. Design a modern 3-bedroom house with a garden, patio and pool"));
+    }
+    if (aiSendButton_) aiSendButton_->setText(hasScene ? QStringLiteral("Apply at marked spot") : QStringLiteral("Generate plan"));
 }
 
 void PascalPage::onCursorMoved(double x, double z)
@@ -2334,12 +2512,16 @@ void PascalPage::onAiSend()
     }
     const QString l = prompt.toLower();
     const bool editIntent = QRegularExpression(QStringLiteral("^\\s*(add|include|put|install|remove|delete|paint|change|turn|make it|give it|move|attach|bigger|smaller|expand|shrink|single storey|two storey|add a floor|add another floor)\\b")).match(l).hasMatch();
-    if (doc_->nodes().isEmpty() || !editIntent) {
+    const bool markActive = viewport_ && viewport_->hasMarkedSpot();
+    if (doc_->nodes().isEmpty()) {
         openFromPrompt(prompt);
         if (aiStatusLabel_) aiStatusLabel_->setText(QStringLiteral("Generated from your brief"));
-    } else {
+    } else if (markActive || editIntent) {
         applyPrompt(prompt);
-        if (aiStatusLabel_) aiStatusLabel_->setText(QStringLiteral("Plan refined"));
+        if (aiStatusLabel_) aiStatusLabel_->setText(markActive ? QStringLiteral("Applied at marked spot") : QStringLiteral("Plan refined"));
+    } else {
+        openFromPrompt(prompt);
+        if (aiStatusLabel_) aiStatusLabel_->setText(QStringLiteral("Generated from your brief"));
     }
 }
 
@@ -2482,6 +2664,7 @@ void PascalPage::onOpen()
 void PascalPage::onNewBlank()
 {
     if (!doc_) return;
+    if (viewport_) viewport_->clearMark();
     doc_->reset();
     lastSummary_.clear();
     currentPrompt_.clear();
@@ -2549,6 +2732,7 @@ void PascalPage::onExportPng()
 QString PascalPage::openFromPrompt(const QString& prompt)
 {
     if (!doc_) return QString();
+    if (viewport_) viewport_->clearMark();
     currentPrompt_ = prompt.trimmed();
     lastSummary_ = generatePlan(doc_, currentPrompt_);
     doc_->clearSelection();
@@ -2568,12 +2752,14 @@ QString PascalPage::applyPrompt(const QString& prompt)
     const QString trimmed = prompt.trimmed();
     if (trimmed.isEmpty()) return lastSummary_;
     if (doc_->nodes().isEmpty()) return openFromPrompt(trimmed);
+    const PascalMarkedSpot mark = viewport_ ? viewport_->markedSpot() : PascalMarkedSpot();
     currentPrompt_ = trimmed;
-    lastSummary_ = applyPromptEdit(doc_, trimmed);
+    lastSummary_ = mark.active ? applyPromptEditAt(doc_, trimmed, mark) : applyPromptEdit(doc_, trimmed);
     updateAll();
-    fitView();
+    if (!viewport_ || !viewport_->isFirstPerson()) fitView();
+    if (mark.active && viewport_) viewport_->refreshMarkedSpot();
     if (aiOutputLabel_) aiOutputLabel_->setText(lastSummary_);
-    if (aiStatusLabel_) aiStatusLabel_->setText(QStringLiteral("Plan updated"));
+    if (aiStatusLabel_) aiStatusLabel_->setText(mark.active ? QStringLiteral("Applied at marked spot") : QStringLiteral("Plan updated"));
     emit planGenerated(trimmed, lastSummary_);
     emit statusMessage(QStringLiteral("LazyCoder Studio: %1").arg(lastSummary_.section(QLatin1Char('\n'), 0, 0)));
     return lastSummary_;
@@ -2592,6 +2778,7 @@ bool PascalPage::loadSceneFrom(const QString& path, QString* error)
     if (!doc_) return false;
     const bool ok = doc_->loadFromFile(path, error);
     if (ok) {
+        if (viewport_) viewport_->clearMark();
         lastSummary_ = doc_->summaryText();
         currentPrompt_ = doc_->scene().prompt;
         updateAll();
@@ -2665,7 +2852,14 @@ void PascalPage::setViewMode(const QString& mode)
     if (!viewport_) return;
     viewport_->setViewMode(mode);
     updateViewModeButtons();
+    updateCameraModeButtons();
     if (hintLabel_) hintLabel_->setText(viewport_->hintText());
+}
+
+void PascalPage::setCameraMode(const QString& mode)
+{
+    if (!viewport_) return;
+    viewport_->setCameraMode(mode);
 }
 
 void PascalPage::fitView()
@@ -2681,6 +2875,7 @@ void PascalPage::focusViewport()
 bool PascalPage::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == viewport_ && event->type() == QEvent::Resize && dock_) {
+        updateDockDensity();
         dock_->adjustSize();
         const int x = (viewport_->width() - dock_->width()) / 2;
         const int y = viewport_->height() - dock_->height() - 16;
@@ -2697,6 +2892,7 @@ void PascalPage::showEvent(QShowEvent* event)
         setProperty("pascalInitialFit", true);
         QTimer::singleShot(0, this, [this]() {
             if (viewport_ && dock_) {
+                updateDockDensity();
                 dock_->adjustSize();
                 dock_->move(qMax(8, (viewport_->width() - dock_->width()) / 2),
                             qMax(8, viewport_->height() - dock_->height() - 16));
@@ -2712,6 +2908,7 @@ void PascalPage::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
     updateViewBarDensity();
+    updateDockDensity();
 }
 
 void PascalPage::updateAll()
@@ -2730,6 +2927,8 @@ void PascalPage::updateAll()
     updateItemsList();
     updatePaintSwatches();
     updateViewBarToggles();
+    updateCameraModeButtons();
+    updateMarkCard();
     if (hintLabel_ && viewport_) hintLabel_->setText(viewport_->hintText());
 }
 
@@ -3143,6 +3342,27 @@ void PascalPage::updateViewBarDensity()
             btn->setText(btn->property("fullText").toString());
         }
     }
+}
+
+void PascalPage::updateDockDensity()
+{
+    if (!dock_ || !viewport_) return;
+    const bool compact = viewport_->width() < 690;
+    if (dock_->property("compactDock").toBool() == compact && dock_->property("compactDock").isValid()) return;
+    dock_->setProperty("compactDock", compact);
+    if (auto* box = qobject_cast<QHBoxLayout*>(dock_->layout())) {
+        const int side = compact ? 4 : 6;
+        box->setContentsMargins(side, 5, side, 5);
+        box->setSpacing(compact ? 2 : 3);
+    }
+    dock_->style()->unpolish(dock_);
+    dock_->style()->polish(dock_);
+    const QList<QPushButton*> buttons = dock_->findChildren<QPushButton*>();
+    for (QPushButton* btn : buttons) {
+        btn->style()->unpolish(btn);
+        btn->style()->polish(btn);
+    }
+    dock_->adjustSize();
 }
 
 void PascalPage::updateViewBarToggles()

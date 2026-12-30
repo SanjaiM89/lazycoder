@@ -53,6 +53,7 @@ public:
     void setActivePanel(const QString& panel);
     void setActiveTool(const QString& tool);
     void setViewMode(const QString& mode);
+    void setCameraMode(const QString& mode);
     void fitView();
     void focusViewport();
 
@@ -99,6 +100,10 @@ private:
     void onSelectionChanged();
     void onToolChanged(const QString& tool);
     void onViewModeChanged(const QString& mode);
+    void onCameraModeChanged(const QString& mode);
+    void onMarkedSpotChanged();
+    void updateMarkCard();
+    void updateCameraModeButtons();
     void onCursorMoved(double x, double z);
     void onStatusMessage(const QString& message);
     void onItemSelectionChanged();
@@ -147,6 +152,7 @@ private:
     void updatePaintSwatches();
     void updateViewBarToggles();
     void updateViewBarDensity();
+    void updateDockDensity();
     void setStatus(const QString& message);
     void setInspectorEnabled(bool enabled);
     QString defaultSaveDir() const;
@@ -208,6 +214,11 @@ private:
     QPushButton* aiEditButton_ = nullptr;
     QLabel* aiOutputLabel_ = nullptr;
     QLabel* aiStatusLabel_ = nullptr;
+    QFrame* aiMarkCard_ = nullptr;
+    QLabel* aiMarkLabel_ = nullptr;
+    QLabel* aiMarkDetail_ = nullptr;
+    QPushButton* aiMarkClearButton_ = nullptr;
+    QVector<QPushButton*> aiMarkSuggestionButtons_;
 
     // center view bar
     QComboBox* levelCombo_ = nullptr;
@@ -218,6 +229,8 @@ private:
     QPushButton* toggleRoof_ = nullptr;
     QPushButton* toggleLabels_ = nullptr;
     QPushButton* toggleDims_ = nullptr;
+    QPushButton* walkButton_ = nullptr;
+    QPushButton* flyButton_ = nullptr;
     QToolButton* fitButton_ = nullptr;
     QToolButton* zoomInButton_ = nullptr;
     QToolButton* zoomOutButton_ = nullptr;

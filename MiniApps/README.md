@@ -7,7 +7,7 @@ Each mini app lives in its own folder and is picked up automatically by the
 
 | MiniApp | Folder | What it does |
 | --- | --- | --- |
-| **LazyCoder Studio — 3D Architecture & Planning** | [`pascal/`](pascal/README.md) | Native Qt6 rewrite of the Pascal Editor: procedural architectural plan generation, 3D/orthographic/2D floor plan editing, levels, materials, site elements, OBJ/SVG/PNG export and OpenStreetMap location context (choose a place on the map and visualize the building there). |
+| **LazyCoder Studio — 3D Architecture & Planning** | [`pascal/`](pascal/README.md) | Native Qt6 rewrite of the Pascal Editor: procedural architectural plan generation, 3D/orthographic/2D floor plan editing, first-person Walk and free-roam Fly cameras, marked-spot AI edits, levels, materials, site elements, OBJ/SVG/PNG export and OpenStreetMap location context (choose a place on the map and visualize the building there). |
 
 ## Adding a MiniApp
 

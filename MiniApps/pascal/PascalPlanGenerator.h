@@ -35,5 +35,7 @@ QString pascalTemplateLabel(const QString& id);
 
 QString generatePlan(PascalDocument* doc, const QString& prompt);
 QString applyPromptEdit(PascalDocument* doc, const QString& prompt);
+QString applyPromptEditAt(PascalDocument* doc, const QString& prompt, const PascalMarkedSpot& mark);
+QStringList pascalMarkSuggestions(const PascalMarkedSpot& mark, const PascalDocument* doc = nullptr);
 
 } // namespace lazycoder::pascal

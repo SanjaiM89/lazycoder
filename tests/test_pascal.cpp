@@ -16,6 +16,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSet>
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <QTemporaryDir>
@@ -756,6 +757,263 @@ private slots:
         QVERIFY(!clearButton->isEnabled());
     }
 
+    void walkthroughFlyAndMarkedSpotAi()
+    {
+        PascalPage page;
+        page.setObjectName(QStringLiteral("pascalPage"));
+        page.resize(1440, 900);
+        page.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&page));
+        QCoreApplication::processEvents();
+        page.openFromPrompt(QStringLiteral("Design a modern 3-bedroom family house with a garden, patio and pool"));
+        QCoreApplication::processEvents();
+        QTest::qWait(80);
+
+        PascalViewport* vp = page.viewport();
+        PascalDocument* doc = page.document();
+        QVERIFY(vp && doc);
+        auto countItems = [&](const QString& itemType) {
+            int count = 0;
+            for (const PascalNode& n : doc->nodes())
+                if (n.type == PascalNodeType::Furniture && n.itemType == itemType) ++count;
+            return count;
+        };
+
+        const PascalNode* living = nullptr;
+        for (const PascalNode& n : doc->nodes()) {
+            if (n.type == PascalNodeType::Room && n.name.contains(QStringLiteral("Living"), Qt::CaseInsensitive)) {
+                living = &n;
+                break;
+            }
+        }
+        QVERIFY(living);
+        const PascalNode livingCopy = *living;
+        QPointF livingCenter(0, 0);
+        if (livingCopy.footprint.size() >= 3) {
+            for (const QPointF& p : livingCopy.footprint) livingCenter += p;
+            livingCenter /= double(livingCopy.footprint.size());
+        } else {
+            livingCenter = QPointF(livingCopy.position.x, livingCopy.position.z);
+        }
+
+        // Mark a floor spot and ask the AI to add a floor lamp exactly there.
+        const QPointF markPlan = livingCenter + QPointF(1.4, -1.1);
+        QVERIFY(vp->placeMarkAtPlan(markPlan));
+        QCoreApplication::processEvents();
+        QVERIFY(vp->hasMarkedSpot());
+        const PascalMarkedSpot floorMark = vp->markedSpot();
+        QVERIFY(floorMark.roomName.contains(QStringLiteral("Living"), Qt::CaseInsensitive));
+        auto* markCard = page.findChild<QWidget*>(QStringLiteral("pascalAiMarkCard"));
+        auto* markLabel = page.findChild<QLabel*>(QStringLiteral("pascalAiMarkLabel"));
+        auto* markDetail = page.findChild<QLabel*>(QStringLiteral("pascalAiMarkDetail"));
+        auto* aiPrompt = page.findChild<QPlainTextEdit*>(QStringLiteral("pascalAiPrompt"));
+        auto* aiSend = page.findChild<QPushButton*>(QStringLiteral("pascalAiSend"));
+        QVERIFY(markCard && markLabel && markDetail && aiPrompt && aiSend);
+        QVERIFY(markCard->isVisible());
+        QVERIFY(markLabel->text().contains(QStringLiteral("Living"), Qt::CaseInsensitive));
+        QVERIFY(markDetail->text().contains(QStringLiteral("floor"), Qt::CaseInsensitive));
+        QVERIFY(aiPrompt->placeholderText().contains(QStringLiteral("marked"), Qt::CaseInsensitive));
+        QCOMPARE(aiSend->text(), QStringLiteral("Apply at marked spot"));
+
+        const int lampsBefore = countItems(QStringLiteral("floor_lamp"));
+        QPushButton* lampChip = nullptr;
+        for (int i = 0; i < 4; ++i) {
+            auto* chip = page.findChild<QPushButton*>(QStringLiteral("pascalAiMarkSuggestion%1").arg(i));
+            QVERIFY(chip);
+            if (chip->isVisible() && chip->text().contains(QStringLiteral("floor lamp"), Qt::CaseInsensitive))
+                lampChip = chip;
+        }
+        QVERIFY(lampChip);
+        QTest::mouseClick(lampChip, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        QCOMPARE(countItems(QStringLiteral("floor_lamp")), lampsBefore + 1);
+        double lampDist = 1e9;
+        for (const PascalNode& n : doc->nodes()) {
+            if (n.type != PascalNodeType::Furniture || n.itemType != QStringLiteral("floor_lamp")) continue;
+            lampDist = qMin(lampDist, std::hypot(n.position.x - floorMark.plan.x(), n.position.z - floorMark.plan.y()));
+        }
+        QVERIFY2(lampDist < 1.6, qPrintable(QStringLiteral("Lamp landed %1 m from the mark").arg(lampDist)));
+        QVERIFY(page.lastSummary().contains(QStringLiteral("marked spot"), Qt::CaseInsensitive));
+        QVERIFY(page.lastSummary().contains(QStringLiteral("Living"), Qt::CaseInsensitive));
+        QVERIFY(vp->hasMarkedSpot());
+        QVERIFY(aiSend->text().contains(QStringLiteral("marked spot"), Qt::CaseInsensitive));
+
+        // Free-text request at the marked floor spot.
+        const int plantsBefore = countItems(QStringLiteral("plant"));
+        aiPrompt->setPlainText(QStringLiteral("add a plant here"));
+        QTest::mouseClick(aiSend, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        QCOMPARE(countItems(QStringLiteral("plant")), plantsBefore + 1);
+        saveShot(&page, QStringLiteral("pascal-studio-mark.png"));
+
+        vp->clearMark();
+        QCoreApplication::processEvents();
+        QVERIFY(!vp->hasMarkedSpot());
+        QVERIFY(!markCard->isVisible());
+
+        // Walk mode: enter the house, move, and take a first-person screenshot.
+        auto* walkBtn = page.findChild<QPushButton*>(QStringLiteral("pascalWalkButton"));
+        auto* flyBtn = page.findChild<QPushButton*>(QStringLiteral("pascalFlyButton"));
+        QVERIFY(walkBtn && flyBtn);
+        QTest::mouseClick(walkBtn, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(vp->cameraMode(), QStringLiteral("walk"));
+        QCOMPARE(vp->viewMode(), QStringLiteral("3d"));
+        QVERIFY(walkBtn->isChecked());
+        const Vec3 spawn = vp->firstPersonPosition();
+        QVERIFY2(std::abs(spawn.y - 1.7) < 0.35, qPrintable(QStringLiteral("Unexpected eye height %1").arg(spawn.y)));
+        QVERIFY(page.findChild<QLabel*>(QStringLiteral("pascalHint"))->text().contains(QStringLiteral("WASD")));
+        QTest::qWait(60);
+
+        vp->setFocus();
+        QTest::keyPress(vp, Qt::Key_W);
+        QTest::qWait(320);
+        QTest::keyRelease(vp, Qt::Key_W);
+        QCoreApplication::processEvents();
+        const Vec3 walked = vp->firstPersonPosition();
+        QVERIFY2(std::hypot(walked.x - spawn.x, walked.z - spawn.z) > 0.2, "Walk mode did not move with W");
+
+        // Mark a clear wall from inside the living room via the crosshair and M hotkey.
+        const double floorY = doc->levels().first().elevation + 0.025;
+        vp->setFirstPersonPose(1.0, floorY + 1.68, 6.0, 142.0, -2.0);
+        QCoreApplication::processEvents();
+        QTest::qWait(40);
+        saveShot(&page, QStringLiteral("pascal-studio-walk.png"));
+        QString markedWallId;
+        QString markedWallMaterialBefore;
+        for (const PascalNode& wall : doc->nodes()) {
+            if (wall.type != PascalNodeType::Wall || !wall.visible || wall.levelId != livingCopy.levelId) continue;
+            const double len = std::hypot(wall.end.x() - wall.start.x(), wall.end.y() - wall.start.y());
+            if (len < 1.4) continue;
+            const QPointF u((wall.end.x() - wall.start.x()) / len, (wall.end.y() - wall.start.y()) / len);
+            const QPointF wallMid((wall.start.x() + wall.end.x()) / 2.0, (wall.start.y() + wall.end.y()) / 2.0);
+            if (std::hypot(wallMid.x() - livingCenter.x(), wallMid.y() - livingCenter.y()) > 7.5) continue;
+            QPointF toRoom(livingCenter.x() - wallMid.x(), livingCenter.y() - wallMid.y());
+            const double along = toRoom.x() * u.x() + toRoom.y() * u.y();
+            QPointF perp(toRoom.x() - u.x() * along, toRoom.y() - u.y() * along);
+            const double perpLen = std::hypot(perp.x(), perp.y());
+            if (perpLen < 0.6) continue;
+            perp /= perpLen;
+            for (double frac : {0.5, 0.35, 0.65, 0.25, 0.75}) {
+                const QPointF wp(wall.start.x() + u.x() * len * frac, wall.start.y() + u.y() * len * frac);
+                bool blocked = false;
+                for (const PascalNode& op : doc->nodes()) {
+                    if ((op.type != PascalNodeType::Door && op.type != PascalNodeType::Window) || !op.visible) continue;
+                    if (op.extra.value(QStringLiteral("wallId")).toString() != wall.id) continue;
+                    const double s = (op.position.x - wall.start.x()) * u.x() + (op.position.z - wall.start.y()) * u.y();
+                    if (std::abs(s - len * frac) < op.width / 2.0 + 0.35) { blocked = true; break; }
+                }
+                if (blocked) continue;
+                const QPointF stand = wp + perp * 1.25;
+                const QPointF dir = wp - stand;
+                const double yaw = radToDeg(std::atan2(dir.x(), -dir.y()));
+                vp->setFirstPersonPose(stand.x(), floorY + 1.68, stand.y(), yaw, 0.0);
+                QCoreApplication::processEvents();
+                vp->setFocus();
+                QTest::keyClick(vp, Qt::Key_M);
+                QCoreApplication::processEvents();
+                if (vp->hasMarkedSpot() && vp->markedSpot().targetType == QStringLiteral("wall")
+                    && vp->markedSpot().targetId == wall.id) {
+                    markedWallId = wall.id;
+                    markedWallMaterialBefore = wall.material;
+                    break;
+                }
+            }
+            if (!markedWallId.isEmpty()) break;
+        }
+        QVERIFY2(!markedWallId.isEmpty(), "Could not mark a wall from walkthrough crosshair");
+        QVERIFY(markCard->isVisible());
+        QVERIFY(markLabel->text().contains(QStringLiteral("Wall"), Qt::CaseInsensitive));
+
+        QSet<QString> windowIdsBefore;
+        for (const PascalNode& n : doc->nodes())
+            if (n.type == PascalNodeType::Window) windowIdsBefore.insert(n.id);
+        const int windowsBefore = windowIdsBefore.size();
+        aiPrompt->setPlainText(QStringLiteral("add a window here"));
+        QTest::mouseClick(aiSend, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QTest::qWait(60);
+        QCOMPARE(countType(*doc, PascalNodeType::Window), windowsBefore + 1);
+        bool windowOnMarkedWall = false;
+        for (const PascalNode& n : doc->nodes()) {
+            if (n.type == PascalNodeType::Window && !windowIdsBefore.contains(n.id)
+                && n.extra.value(QStringLiteral("wallId")).toString() == markedWallId) {
+                windowOnMarkedWall = true;
+            }
+        }
+        QVERIFY(windowOnMarkedWall);
+        QVERIFY(page.lastSummary().contains(QStringLiteral("marked spot"), Qt::CaseInsensitive));
+
+        aiPrompt->setPlainText(QStringLiteral("paint this wall sage green"));
+        QTest::mouseClick(aiSend, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        QVERIFY(doc->node(markedWallId) && doc->node(markedWallId)->material == QStringLiteral("sage_green"));
+        QVERIFY(doc->node(markedWallId)->material != markedWallMaterialBefore);
+
+        // Wall collision keeps the walker inside the room.
+        const PascalNode* markedWall = doc->node(markedWallId);
+        QVERIFY(markedWall);
+        const double wallLen = std::hypot(markedWall->end.x() - markedWall->start.x(), markedWall->end.y() - markedWall->start.y());
+        const QPointF wallU((markedWall->end.x() - markedWall->start.x()) / wallLen, (markedWall->end.y() - markedWall->start.y()) / wallLen);
+        const QPointF wallMid((markedWall->start.x() + markedWall->end.x()) / 2.0, (markedWall->start.y() + markedWall->end.y()) / 2.0);
+        QPointF toLiving(livingCenter.x() - wallMid.x(), livingCenter.y() - wallMid.y());
+        const double alongLiving = toLiving.x() * wallU.x() + toLiving.y() * wallU.y();
+        QPointF inward(toLiving.x() - wallU.x() * alongLiving, toLiving.y() - wallU.y() * alongLiving);
+        const double inwardLen = std::hypot(inward.x(), inward.y());
+        QVERIFY(inwardLen > 0.4);
+        inward /= inwardLen;
+        const QPointF stand = wallMid + inward * 0.55;
+        const double yawToWall = radToDeg(std::atan2(-inward.x(), inward.y()));
+        vp->setFirstPersonPose(stand.x(), floorY + 1.68, stand.y(), yawToWall, 0.0);
+        vp->setFocus();
+        QTest::keyPress(vp, Qt::Key_W);
+        QTest::qWait(360);
+        QTest::keyRelease(vp, Qt::Key_W);
+        QCoreApplication::processEvents();
+        const Vec3 blockedPos = vp->firstPersonPosition();
+        const double signedDist = (blockedPos.x - wallMid.x()) * inward.x() + (blockedPos.z - wallMid.y()) * inward.y();
+        QVERIFY2(signedDist > 0.22, qPrintable(QStringLiteral("Walker crossed wall; inward distance %1").arg(signedDist)));
+        QVERIFY(std::abs(blockedPos.y - (floorY + 1.68)) < 0.1);
+
+        vp->clearMark();
+        QCoreApplication::processEvents();
+        vp->setFocus();
+        QTest::keyClick(vp, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+        QCOMPARE(vp->cameraMode(), QStringLiteral("orbit"));
+        QVERIFY(!walkBtn->isChecked());
+
+        // Free-roam Fly camera: move in 3D and take an interior screenshot.
+        QTest::mouseClick(flyBtn, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(vp->cameraMode(), QStringLiteral("fly"));
+        QVERIFY(flyBtn->isChecked());
+        vp->setFirstPersonPose(livingCenter.x() - 0.8, floorY + 1.85, livingCenter.y() - 1.7, 170.0, -14.0);
+        QCoreApplication::processEvents();
+        QTest::qWait(60);
+        saveShot(&page, QStringLiteral("pascal-studio-roam.png"));
+        vp->setFocus();
+        const Vec3 flyStart = vp->firstPersonPosition();
+        QTest::keyPress(vp, Qt::Key_E);
+        QTest::qWait(220);
+        QTest::keyRelease(vp, Qt::Key_E);
+        QTest::keyPress(vp, Qt::Key_W);
+        QTest::qWait(260);
+        QTest::keyRelease(vp, Qt::Key_W);
+        QCoreApplication::processEvents();
+        const Vec3 flyMoved = vp->firstPersonPosition();
+        QVERIFY2(flyMoved.y > flyStart.y + 0.2, "Fly mode did not ascend with E");
+        QVERIFY2(std::hypot(flyMoved.x - flyStart.x, flyMoved.z - flyStart.z) > 0.2, "Fly mode did not move with W");
+        vp->setFocus();
+        QTest::keyClick(vp, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+        QCOMPARE(vp->cameraMode(), QStringLiteral("orbit"));
+        QVERIFY(!flyBtn->isChecked());
+    }
+
     void responsiveLayoutAndLightTheme()
     {
         const QString previousTheme = ThemeManager::instance().theme().name;
@@ -778,6 +1036,15 @@ private slots:
         QVERIFY(cutaway->text().isEmpty());
         QVERIFY2(bar->rect().contains(cutaway->geometry()), "Compact view toggle overflows the view bar");
         QVERIFY2(bar->rect().contains(fit->geometry()), "Fit button overflows the view bar");
+        auto* dock = page.findChild<QWidget*>(QStringLiteral("pascalDock"));
+        auto* walkDock = page.findChild<QPushButton*>(QStringLiteral("pascalWalkButton"));
+        auto* roamDock = page.findChild<QPushButton*>(QStringLiteral("pascalFlyButton"));
+        QVERIFY(dock && walkDock && roamDock);
+        QVERIFY2(dock->parentWidget() && dock->geometry().left() >= 0
+                     && dock->geometry().right() <= dock->parentWidget()->width(),
+                 "Floating tool dock overflows the viewport at 1280px");
+        QVERIFY2(dock->rect().contains(walkDock->geometry()), "Walk button is clipped by the dock");
+        QVERIFY2(dock->rect().contains(roamDock->geometry()), "Roam button is clipped by the dock");
 
         ThemeManager::instance().setTheme(QStringLiteral("charcoal-light"));
         QCoreApplication::processEvents();

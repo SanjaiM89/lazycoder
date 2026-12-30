@@ -2,13 +2,16 @@
 
 #include "PascalDocument.h"
 
+#include <QElapsedTimer>
 #include <QPainterPath>
 #include <QPointF>
+#include <QSet>
 #include <QString>
 #include <QVector>
 #include <QWidget>
 
 class QPainter;
+class QTimer;
 
 namespace lazycoder::pascal {
 
@@ -25,6 +28,20 @@ public:
     QString tool() const { return tool_; }
     void setViewMode(const QString& mode);
     QString viewMode() const { return viewMode_; }
+    void setCameraMode(const QString& mode);
+    QString cameraMode() const { return cameraMode_; }
+    bool isFirstPerson() const { return cameraMode_ != QStringLiteral("orbit"); }
+    void setFirstPersonPose(double x, double y, double z, double yaw, double pitch);
+    Vec3 firstPersonPosition() const { return fpPos_; }
+    double firstPersonYaw() const { return fpYaw_; }
+    double firstPersonPitch() const { return fpPitch_; }
+    void stepFirstPerson(double dtSeconds);
+    const PascalMarkedSpot& markedSpot() const { return mark_; }
+    bool hasMarkedSpot() const { return mark_.active; }
+    void clearMark();
+    bool placeMarkAtPlan(const QPointF& plan, double y = -1.0);
+    bool markAtCrosshair();
+    void refreshMarkedSpot();
     void setFurnitureItem(const QString& itemId);
     QString furnitureItem() const { return furnitureItem_; }
     void setPaintMaterial(const QString& materialId);
@@ -62,6 +79,8 @@ public:
 signals:
     void toolChanged(const QString& tool);
     void viewModeChanged(const QString& mode);
+    void cameraModeChanged(const QString& mode);
+    void markedSpotChanged();
     void statusMessage(const QString& message);
     void cursorMoved(double x, double z);
     void selectionChanged(const QString& id);
@@ -76,6 +95,8 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
@@ -129,6 +150,20 @@ private:
     void drawMapContext2D(QPainter& painter, const PascalSceneData& scene);
     void drawMapContext3D(QPainter& painter, const PascalSceneData& scene);
     void drawMapBadge(QPainter& painter, const PascalSceneData& scene);
+    void drawMarkedSpot2D(QPainter& painter);
+    void paintWalkthroughHud(QPainter& painter);
+    Vec3 screenRayOrigin(const QPointF& screen) const;
+    Vec3 screenRayDirection(const QPointF& screen) const;
+    bool raycastScene(const Vec3& origin, const Vec3& dir, Vec3* hitPoint, Vec3* hitNormal,
+                      QString* nodeId, QString* nodeType, double* distance = nullptr) const;
+    bool placeMarkFromRay(const Vec3& origin, const Vec3& dir);
+    void resolveMarkContext(PascalMarkedSpot& spot) const;
+    QString roomNameAtPlan(const QPointF& plan, const QString& levelId, QString* roomId = nullptr) const;
+    double floorHeightAt(double x, double z, double currentFloorY) const;
+    QPointF collideWalkPosition(const QPointF& from, const QPointF& to, double floorY) const;
+    void advanceFirstPerson(double dt);
+    void startFirstPersonTimer();
+    void stopFirstPersonTimer();
 
     PascalDocument* doc_ = nullptr;
     OpenMapClient* mapClient_ = nullptr;
@@ -141,6 +176,19 @@ private:
     QColor accent_ = QColor(QStringLiteral("#8b5cf6"));
 
     Camera camera_;
+    QString cameraMode_ = QStringLiteral("orbit");
+    Vec3 fpPos_;
+    double fpYaw_ = 0.0;
+    double fpPitch_ = 0.0;
+    double fpFloorY_ = 0.0;
+    double walkBobPhase_ = 0.0;
+    QTimer* moveTimer_ = nullptr;
+    QElapsedTimer moveClock_;
+    QSet<int> keysDown_;
+    bool firstPersonLooking_ = false;
+    bool firstPersonDragged_ = false;
+    bool firstPersonTimerActive_ = false;
+    PascalMarkedSpot mark_;
     double scale2D_ = 24.0;
     QPointF target2D_ = QPointF(7.0, 5.0);
 
