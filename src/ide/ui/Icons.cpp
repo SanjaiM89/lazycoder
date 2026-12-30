@@ -60,10 +60,15 @@ QIcon iconFor(const QString &name)
 
     const QString mapped = mappedName(name);
     const QColor tint = theme.textSecondary;
+    const QColor activeTint = theme.textPrimary;
     QIcon icon;
     for (int size : {16, 20, 24, 32}) {
         const QPixmap pm = lazycoder::iconPixmap(mapped, size, tint, 2.0);
-        if (!pm.isNull()) icon.addPixmap(pm);
+        if (!pm.isNull()) {
+            icon.addPixmap(pm, QIcon::Normal, QIcon::Off);
+            const QPixmap active = lazycoder::iconPixmap(mapped, size, activeTint, 2.0);
+            icon.addPixmap(active.isNull() ? pm : active, QIcon::Normal, QIcon::On);
+        }
     }
     cache.insert(key, icon);
     return icon;

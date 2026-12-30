@@ -13,6 +13,8 @@ DiffViewer::DiffViewer(QWidget *parent) : QWidget(parent) {
     m_right = new CodeEditor({}, this);
     m_left->setReadOnly(true);
     m_right->setReadOnly(true);
+    m_left->setMinimapVisible(false);
+    m_right->setMinimapVisible(false);
     l->addWidget(m_left);
     l->addWidget(m_right);
 }

@@ -271,7 +271,6 @@ private:
     QTabWidget *m_tabs = nullptr;
     QTabWidget *m_activeEditorPane = nullptr;
     CloseIconStyle *m_closeIconStyle = nullptr;
-    QLabel *m_breadcrumb = nullptr;
     WelcomePage *m_welcome = nullptr;
     bool m_closingAllEditors = false;
     QString m_tabDragPath;

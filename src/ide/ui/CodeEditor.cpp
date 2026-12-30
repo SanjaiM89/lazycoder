@@ -3,6 +3,7 @@
 #include "core/theme.h"
 #include "ide/ui/Theme.h"
 #include "ide/ui/ThemeManager.h"
+#include "ide/ui/FileIcons.h"
 #include "ide/lsp/ServerManager.h"
 #include "ide/languages/LanguageRegistry.h"
 #include "ide/languages/FormatterManager.h"
@@ -15,6 +16,7 @@
 #include <QAbstractProxyModel>
 #include <QCompleter>
 #include <QDateTime>
+#include <QDir>
 #include <QEvent>
 #include <QKeyEvent>
 #include <QScrollBar>
@@ -34,6 +36,9 @@
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QTextFragment>
+#include <QWheelEvent>
 #include <QSettings>
 #include <QMessageBox>
 #include <QScrollBar>
@@ -41,6 +46,9 @@
 #include <QTextCursor>
 
 namespace {
+constexpr int kMinimapWidth = 64;
+constexpr int kBreadcrumbHeight = 24;
+
 class Gutter : public QWidget {
 public:
     explicit Gutter(CodeEditor *ed) : QWidget(ed), m_ed(ed) {}
@@ -48,6 +56,228 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+
+private:
+    CodeEditor *m_ed;
+};
+
+// A VS Code-style minimap: a miniature of the document with syntax colours
+// and a draggable viewport slider. Sampling is bounded so huge files stay
+// cheap to paint.
+class EditorMinimap : public QWidget {
+public:
+    explicit EditorMinimap(CodeEditor *ed) : QWidget(ed), m_ed(ed) {
+        setObjectName(QStringLiteral("editorMinimap"));
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setMouseTracking(true);
+    }
+    QSize sizeHint() const override { return QSize(kMinimapWidth, 0); }
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+
+private:
+    QRect sliderRect() const;
+    void scrollToY(int y);
+
+    CodeEditor *m_ed;
+    bool m_dragging = false;
+    int m_dragOffset = 0;
+};
+
+QRect EditorMinimap::sliderRect() const {
+    const QTextDocument *doc = m_ed ? m_ed->document() : nullptr;
+    const int total = doc ? qMax(1, doc->blockCount()) : 1;
+    const QScrollBar *sb = m_ed ? m_ed->verticalScrollBar() : nullptr;
+    const int lineHeight = qMax(1, m_ed ? m_ed->fontMetrics().lineSpacing() : 1);
+    const int visible = m_ed ? qMax(1, m_ed->viewport()->height() / lineHeight) : 1;
+    const int h = height();
+    const int sliderH = total <= visible ? h : qBound(18, int(qRound(double(h) * visible / total)), h);
+    const int max = sb ? sb->maximum() : 0;
+    const int value = sb ? sb->value() : 0;
+    const int track = qMax(0, h - sliderH);
+    const int y = max <= 0 ? 0 : int(qRound(double(value) / max * track));
+    return QRect(0, qBound(0, y, track), width(), sliderH);
+}
+
+void EditorMinimap::scrollToY(int y) {
+    if (!m_ed) return;
+    QScrollBar *sb = m_ed->verticalScrollBar();
+    if (!sb || sb->maximum() <= 0) return;
+    const QRect sr = sliderRect();
+    const int track = qMax(1, height() - sr.height());
+    const int top = qBound(0, y - m_dragOffset, track);
+    sb->setValue(int(qRound(double(top) / track * sb->maximum())));
+}
+
+void EditorMinimap::paintEvent(QPaintEvent *) {
+    QPainter p(this);
+    const ThemeManager &theme = ThemeManager::instance();
+    p.fillRect(rect(), theme.color(ThemeKeys::editorBackground));
+    const QTextDocument *doc = m_ed ? m_ed->document() : nullptr;
+    if (!doc) return;
+    const int total = doc->blockCount();
+    const int w = width();
+    const int h = height();
+    if (total <= 0 || w <= 0 || h <= 0) return;
+    const qreal rowH = qMin<qreal>(2.0, qreal(h) / qMax(1, total));
+    const int step = qMax(1, total / 1200);
+    const qreal charW = qMax<qreal>(0.5, qreal(w - 8) / 110.0);
+    const qreal barH = qMax<qreal>(1.0, rowH);
+    QColor fallback = theme.color(ThemeKeys::secondaryText);
+    fallback.setAlpha(80);
+    const qreal maxX = w - 4;
+    QTextBlock block = doc->begin();
+    for (int i = 0; block.isValid(); ++i, block = block.next()) {
+        if (i % step != 0) continue;
+        const qreal y = i * rowH;
+        if (y > h) break;
+        const QString text = block.text();
+        if (text.trimmed().isEmpty()) continue;
+        qreal x = 4.0;
+        int fragments = 0;
+        for (QTextBlock::iterator it = block.begin(); !it.atEnd() && fragments < 24; ++it, ++fragments) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid()) continue;
+            const QString ft = frag.text();
+            if (ft.isEmpty()) continue;
+            QColor c = fallback;
+            if (frag.charFormat().hasProperty(QTextFormat::ForegroundBrush)) {
+                const QColor fg = frag.charFormat().foreground().color();
+                if (fg.isValid()) {
+                    c = fg;
+                    c.setAlpha(145);
+                }
+            }
+            int runStart = -1;
+            for (int k = 0; k <= ft.size(); ++k) {
+                const bool atEnd = k == ft.size();
+                const bool space = atEnd || ft.at(k).isSpace();
+                if (!space) {
+                    if (runStart < 0) runStart = k;
+                    continue;
+                }
+                if (runStart >= 0) {
+                    const qreal x0 = x + runStart * charW;
+                    qreal x1 = x + k * charW;
+                    if (x0 < maxX) {
+                        x1 = qMin(x1, maxX);
+                        p.fillRect(QRectF(x0, y, qMax<qreal>(1.0, x1 - x0), barH), c);
+                    }
+                    runStart = -1;
+                }
+            }
+            x += ft.size() * charW;
+            if (x >= maxX) break;
+        }
+    }
+    const QRect sr = sliderRect();
+    QColor slider = theme.color(ThemeKeys::scrollbarHandle);
+    slider.setAlpha(m_dragging ? 75 : 30);
+    p.fillRect(sr, slider);
+}
+
+void EditorMinimap::mousePressEvent(QMouseEvent *event) {
+    if (event->button() != Qt::LeftButton) return;
+    const QRect sr = sliderRect();
+    const QPoint pos = event->position().toPoint();
+    m_dragging = true;
+    m_dragOffset = sr.contains(pos) ? pos.y() - sr.top() : sr.height() / 2;
+    if (!sr.contains(pos)) scrollToY(pos.y());
+    update();
+}
+
+void EditorMinimap::mouseMoveEvent(QMouseEvent *event) {
+    if (m_dragging) {
+        scrollToY(event->position().toPoint().y());
+        return;
+    }
+    setCursor(sliderRect().contains(event->position().toPoint()) ? Qt::PointingHandCursor
+                                                                 : Qt::ArrowCursor);
+}
+
+void EditorMinimap::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() != Qt::LeftButton) return;
+    m_dragging = false;
+    update();
+}
+
+void EditorMinimap::wheelEvent(QWheelEvent *event) {
+    if (m_ed && m_ed->verticalScrollBar()) {
+        QScrollBar *sb = m_ed->verticalScrollBar();
+        sb->setValue(sb->value() - event->angleDelta().y() / 2);
+        event->accept();
+        return;
+    }
+    QWidget::wheelEvent(event);
+}
+// Breadcrumb row sits below the editor tab bar, inside the editor surface.
+class EditorBreadcrumb : public QWidget {
+public:
+    explicit EditorBreadcrumb(CodeEditor *ed) : QWidget(ed), m_ed(ed) {
+        setObjectName(QStringLiteral("editorBreadcrumb"));
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    }
+    QSize sizeHint() const override { return QSize(0, kBreadcrumbHeight); }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        const ThemeManager &theme = ThemeManager::instance();
+        QPainter p(this);
+        p.fillRect(rect(), theme.color(ThemeKeys::editorBackground));
+        const QStringList segments = m_ed->breadcrumbSegments();
+        if (segments.isEmpty()) return;
+        QFont font = lazycoder::uiFont(11);
+        p.setFont(font);
+        const QFontMetrics fm(font);
+        const QColor fgLast = theme.color(ThemeKeys::text);
+        const QColor fg = theme.color(ThemeKeys::secondaryText);
+        const QColor sep = theme.color(ThemeKeys::disabledText);
+        const int iconSize = 14;
+        const int sepW = fm.horizontalAdvance(QStringLiteral("›")) + 10;
+        const int avail = width() - 24;
+        int total = 0;
+        for (int i = 0; i < segments.size(); ++i) {
+            total += iconSize + 5 + fm.horizontalAdvance(segments.at(i));
+            if (i > 0) total += sepW;
+        }
+        int start = 0;
+        bool clipped = false;
+        while (start < segments.size() - 1 && total > avail) {
+            total -= iconSize + 5 + fm.horizontalAdvance(segments.at(start));
+            if (start + 1 < segments.size()) total -= sepW;
+            ++start;
+            clipped = true;
+        }
+        int x = 12;
+        const int cy = height() / 2;
+        if (clipped) {
+            p.setPen(sep);
+            p.drawText(QRect(x, 0, 14, height()), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("…"));
+            x += 16;
+        }
+        for (int i = start; i < segments.size(); ++i) {
+            const bool last = i == segments.size() - 1;
+            if (i > start || clipped) {
+                p.setPen(sep);
+                p.drawText(QRect(x, 0, sepW, height()), Qt::AlignCenter, QStringLiteral("›"));
+                x += sepW;
+            }
+            const QString seg = segments.at(i);
+            const QIcon icon = last ? FileIcons::iconForFile(seg) : FileIcons::folderIcon(false);
+            icon.paint(&p, QRect(x, cy - iconSize / 2, iconSize, iconSize));
+            x += iconSize + 5;
+            p.setPen(last ? fgLast : fg);
+            const int tw = fm.horizontalAdvance(seg);
+            p.drawText(QRect(x, 0, tw + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, seg);
+            x += tw;
+        }
+    }
 
 private:
     CodeEditor *m_ed;
@@ -61,14 +291,27 @@ int CodeEditor::gutterWidth() const {
         max /= 10;
         ++digits;
     }
-    return 6 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    return qMax(34, 18 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits);
+}
+
+int CodeEditor::minimapWidth() const {
+    return m_minimapVisible && width() >= 320 ? kMinimapWidth : 0;
+}
+
+int CodeEditor::topMargin() const {
+    return m_breadcrumbSegments.isEmpty() ? 0 : kBreadcrumbHeight;
 }
 
 CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
     : QPlainTextEdit(parent), m_filePath(filePath) {
+    setObjectName(QStringLiteral("codeEditor"));
+    setFrameShape(QFrame::NoFrame);
+    setLineWrapMode(QPlainTextEdit::NoWrap);
+    document()->setDocumentMargin(8);
     QFont f = lazycoder::codeFont(11);
     f.setStyleHint(QFont::Monospace);
     f.setPointSize(11);
+    m_fontSizePt = f.pointSize();
     setFont(f);
     m_highlighter = new SyntaxHighlighter(document(), {});
     m_formatter = new FormatterManager(this);
@@ -86,6 +329,9 @@ CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
         QMessageBox::warning(this, QStringLiteral("Format Document"), message);
     });
     m_gutter = new Gutter(this);
+    m_minimap = new EditorMinimap(this);
+    m_breadcrumbBar = new EditorBreadcrumb(this);
+    static_cast<QWidget *>(m_breadcrumbBar)->hide();
     // Large files grow on demand: scrolling near the tail pulls in the next
     // chunk and re-highlights only what the viewport needs.
     m_largeFileTimer = new QTimer(this);
@@ -108,7 +354,28 @@ CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
     connect(this, &QPlainTextEdit::blockCountChanged, this, &CodeEditor::updateGutterWidth);
     connect(this, &QPlainTextEdit::updateRequest, this, &CodeEditor::updateGutter);
     connect(this, &QPlainTextEdit::textChanged, this, &CodeEditor::onTextChangedForCompletion);
+    connect(this, &QPlainTextEdit::textChanged, this, [this] {
+        if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
+    });
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::updateCurrentLineHighlight);
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        if (m_gutter) static_cast<QWidget *>(m_gutter)->update();
+        if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
+    });
+    if (verticalScrollBar()) {
+        connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
+        });
+        connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] {
+            updateEditorGeometry();
+        });
+    }
+    connect(document(), &QTextDocument::blockCountChanged, this, [this] {
+        if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
+    });
+    applyEditorStyle();
     updateGutterWidth(0);
+    updateCurrentLineHighlight();
     m_completeModel = new QStandardItemModel(this);
     m_completer = new QCompleter(m_completeModel, this);
     m_completer->setWidget(this);
@@ -127,9 +394,77 @@ CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
 
 void CodeEditor::resizeEvent(QResizeEvent *event) {
     QPlainTextEdit::resizeEvent(event);
-    QRect cr = contentsRect();
-    static_cast<QWidget *>(m_gutter)->setGeometry(QRect(cr.left(), cr.top(), gutterWidth(), cr.height()));
+    updateViewportMargins();
 }
+
+void CodeEditor::updateEditorGeometry() {
+    const QRect cr = contentsRect();
+    const int top = cr.top() + topMargin();
+    const int bodyHeight = qMax(0, cr.height() - topMargin());
+    if (m_gutter) {
+        static_cast<QWidget *>(m_gutter)->setGeometry(
+            QRect(cr.left(), top, gutterWidth(), bodyHeight));
+    }
+    if (m_minimap) {
+        const int mw = minimapWidth();
+        int right = cr.right() + 1;
+        if (verticalScrollBar() && verticalScrollBar()->isVisible())
+            right -= verticalScrollBar()->width();
+        static_cast<QWidget *>(m_minimap)->setGeometry(
+            QRect(right - mw, top, mw, bodyHeight));
+        static_cast<QWidget *>(m_minimap)->setVisible(mw > 0);
+    }
+    if (m_breadcrumbBar) {
+        const int tm = topMargin();
+        int right = cr.right() + 1;
+        if (verticalScrollBar() && verticalScrollBar()->isVisible())
+            right -= verticalScrollBar()->width();
+        static_cast<QWidget *>(m_breadcrumbBar)->setGeometry(
+            QRect(cr.left(), cr.top(), qMax(0, right - cr.left()), tm));
+        static_cast<QWidget *>(m_breadcrumbBar)->setVisible(tm > 0);
+    }
+    if (QScrollBar *sb = verticalScrollBar()) {
+        const int sbTop = cr.top() + topMargin();
+        const int sbHeight = qMax(0, cr.height() - topMargin());
+        if (sb->isVisible() && (sb->y() != sbTop || sb->height() != sbHeight))
+            sb->setGeometry(sb->x(), sbTop, sb->width(), sbHeight);
+    }
+}
+
+void CodeEditor::updateViewportMargins() {
+    setViewportMargins(gutterWidth(), topMargin(), minimapWidth(), 0);
+    updateEditorGeometry();
+}
+
+void CodeEditor::setBreadcrumbPath(const QString &relativePath) {
+    const QString normalized = QDir::fromNativeSeparators(relativePath);
+    if (m_breadcrumbPath == normalized) return;
+    m_breadcrumbPath = normalized;
+    m_breadcrumbSegments = normalized.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    updateViewportMargins();
+    update();
+}
+
+void CodeEditor::setMinimapVisible(bool visible) {
+    if (m_minimapVisible == visible) return;
+    m_minimapVisible = visible;
+    updateViewportMargins();
+    update();
+}
+
+void CodeEditor::updateCurrentLineHighlight() {
+    if (isReadOnly()) return;
+    QList<QTextEdit::ExtraSelection> selections;
+    QTextEdit::ExtraSelection current;
+    current.format.setBackground(ThemeManager::instance().color(ThemeKeys::currentLine));
+    current.format.setProperty(QTextFormat::FullWidthSelection, true);
+    current.cursor = textCursor();
+    current.cursor.clearSelection();
+    selections.append(current);
+    selections.append(m_diagSelections);
+    setExtraSelections(selections);
+}
+
 
 void CodeEditor::setIndentWidth(int spaces) {
     m_indentWidth = qBound(1, spaces, 8);
@@ -189,9 +524,10 @@ void CodeEditor::paintEvent(QPaintEvent *event) {
     const int charW = fontMetrics().horizontalAdvance(QLatin1Char(' '));
     if (charW <= 0) return;
     QPainter p(viewport());
-    QColor rail = palette().color(QPalette::Text);
-    rail.setAlpha(60); // subtle on both dark and light backgrounds
-    p.setPen(QPen(rail, 1));
+    const ThemeManager &theme = ThemeManager::instance();
+    const QColor rail = theme.color(ThemeKeys::indentGuide);
+    const QColor activeRail = theme.color(ThemeKeys::indentGuideActive);
+    const int currentBlock = textCursor().blockNumber();
     const qreal xOff = contentOffset().x() + document()->documentMargin();
     const QRect area = event->rect();
     for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
@@ -201,6 +537,7 @@ void CodeEditor::paintEvent(QPaintEvent *event) {
         if (cols.isEmpty()) continue;
         const qreal top = qMax(geo.top(), static_cast<qreal>(area.top()));
         const qreal bottom = qMin(geo.bottom(), static_cast<qreal>(area.bottom()));
+        p.setPen(QPen(block.blockNumber() == currentBlock ? activeRail : rail, 1));
         for (const int col : cols) {
             const qreal x = xOff + col * charW + 0.5; // crisp 1px rail, on the text grid
             p.drawLine(QPointF(x, top), QPointF(x, bottom));
@@ -224,6 +561,14 @@ void CodeEditor::paintEvent(QPaintEvent *event) {
         p.drawText(target, Qt::AlignCenter, zone == QStringLiteral("center")
                    ? QStringLiteral("Open here") : QStringLiteral("Split ") + zone);
     }
+}
+
+void CodeEditor::mousePressEvent(QMouseEvent *event) {
+    if (topMargin() > 0 && event->position().y() < topMargin()) {
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::mousePressEvent(event);
 }
 
 void CodeEditor::keyPressEvent(QKeyEvent *event) {
@@ -473,7 +818,7 @@ bool CodeEditor::eventFilter(QObject *watched, QEvent *event) {
 }
 
 void CodeEditor::updateGutterWidth(int) {
-    setViewportMargins(gutterWidth(), 0, 0, 0);
+    updateViewportMargins();
 }
 
 void CodeEditor::updateGutter(const QRect &rect, int dy) {
@@ -484,31 +829,58 @@ void CodeEditor::updateGutter(const QRect &rect, int dy) {
     if (rect.contains(viewport()->rect())) updateGutterWidth(0);
 }
 
+void CodeEditor::applyEditorStyle() {
+    const ThemeManager &t = ThemeManager::instance();
+    const QString family = QString(font().family()).replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    const int pt = qBound(8, m_fontSizePt, 28);
+    setStyleSheet(QStringLiteral(
+        "QPlainTextEdit { background:%1; color:%2; border:none; border-radius:0; padding:0; "
+        "font-family:'%3'; font-size:%4pt; selection-background-color:%5; selection-color:%6; }")
+        .arg(t.color(ThemeKeys::editorBackground).name(),
+             t.color(ThemeKeys::editorForeground).name(),
+             family)
+        .arg(pt)
+        .arg(t.color(ThemeKeys::selection).name(),
+             t.color(ThemeKeys::text).name()));
+}
+
 void CodeEditor::retheme() {
     // Syntax colours come from the theme; the document itself is untouched.
     if (m_highlighter) m_highlighter->rehighlightFromTheme();
-    // Restore the editor surface in case a per-widget stylesheet had been set.
-    setStyleSheet(QString());
+    applyEditorStyle();
+    updateCurrentLineHighlight();
     viewport()->update();
     if (m_gutter) static_cast<QWidget *>(m_gutter)->update();
+    if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
+    if (m_breadcrumbBar) static_cast<QWidget *>(m_breadcrumbBar)->update();
+    update();
     styleCompletionPopup();
 }
 
 void CodeEditor::paintGutter(QPaintEvent *event) {
     QPainter p(static_cast<QWidget *>(m_gutter));
-    p.fillRect(event->rect(), ThemeManager::instance().color(ThemeKeys::editorBackground));
+    const ThemeManager &theme = ThemeManager::instance();
+    p.fillRect(event->rect(), theme.color(ThemeKeys::editorBackground));
+    const QColor normal = theme.color(ThemeKeys::lineNumber);
+    const QColor active = theme.color(ThemeKeys::activeLineNumber);
+    const int currentLine = textCursor().blockNumber() + 1;
+    const int w = static_cast<QWidget *>(m_gutter)->width();
+    QFont gutterFont = font();
+    gutterFont.setStyleStrategy(QFont::NoSubpixelAntialias);
+    p.setFont(gutterFont);
+    const QPointF offset = contentOffset();
     QTextBlock block = firstVisibleBlock();
+    if (!block.isValid()) return;
     int number = block.blockNumber() + 1;
-    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
-    int bottom = top + qRound(blockBoundingRect(block).height());
-    p.setPen(ThemeManager::instance().color(ThemeKeys::lineNumber));
-    while (block.isValid() && top <= event->rect().bottom()) {
-        if (block.isVisible() && bottom >= event->rect().top())
-            p.drawText(0, top, static_cast<QWidget *>(m_gutter)->width() - 3, fontMetrics().height(),
-                       Qt::AlignRight, QString::number(number));
+    while (block.isValid()) {
+        const QRectF geo = blockBoundingGeometry(block).translated(offset);
+        if (geo.top() > event->rect().bottom()) break;
+        if (block.isVisible() && geo.bottom() >= event->rect().top()) {
+            p.setPen(number == currentLine ? active : normal);
+            p.drawText(QRectF(0, geo.top(), w - 10, geo.height()),
+                       Qt::AlignRight | Qt::AlignVCenter, QString::number(number));
+        }
         block = block.next();
-        top = bottom;
-        bottom = top + qRound(blockBoundingRect(block).height());
         ++number;
     }
 }
@@ -808,11 +1180,11 @@ bool CodeEditor::saveAs(const QString &path) {
 
 void CodeEditor::setFontSize(int pt) {
     const int clamped = qBound(8, pt, 28);
+    m_fontSizePt = clamped;
     QFont f = font();
     f.setPointSize(clamped);
     setFont(f);
-    // Inline style beats the application stylesheet for this widget.
-    setStyleSheet(QStringLiteral("font-size: %1pt;").arg(clamped));
+    applyEditorStyle();
     updateGutterWidth(0);
 }
 
@@ -1030,7 +1402,7 @@ void CodeEditor::acceptCompletion(const QModelIndex &index) {
 
 void CodeEditor::showDiagnostics(const QList<QJsonObject> &items) {
     m_diags = items;
-    QList<QTextEdit::ExtraSelection> selections;
+    m_diagSelections.clear();
     const int lastBlock = document()->blockCount();
     for (const QJsonObject &it : items) {
         const QJsonObject range = it.value(QStringLiteral("range")).toObject();
@@ -1055,9 +1427,10 @@ void CodeEditor::showDiagnostics(const QList<QJsonObject> &items) {
         QTextEdit::ExtraSelection sel;
         sel.cursor = c;
         sel.format = fmt;
-        selections.append(sel);
+        m_diagSelections.append(sel);
     }
-    setExtraSelections(selections);
+    if (isReadOnly()) setExtraSelections(m_diagSelections);
+    else updateCurrentLineHighlight();
 }
 
 QString CodeEditor::diagnosticAt(int line, int column) const {

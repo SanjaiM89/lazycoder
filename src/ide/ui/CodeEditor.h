@@ -3,8 +3,11 @@
 #include <QJsonObject>
 #include <QPlainTextEdit>
 #include <QString>
+#include <QStringList>
+#include <QTextEdit>
 
 class QContextMenuEvent;
+class QMouseEvent;
 
 // Editor tab with file backing, dirty tracking, keyword highlighting,
 // line-number gutter, current-line highlight, and VSCodium-style autocomplete
@@ -74,6 +77,16 @@ public:
     QStringList outline() const;
     int gutterWidthPublic() const { return gutterWidth(); }
     void paintGutter(QPaintEvent *event);
+    // VS Code-style editor chrome: breadcrumb bar painted in the top margin
+    // and a minimap on the right. Both are opt-in for IDE editors so other
+    // CodeEditor surfaces (diff panes, embedded viewers) stay compact.
+    void setBreadcrumbPath(const QString &relativePath);
+    QString breadcrumbPath() const { return m_breadcrumbPath; }
+    QStringList breadcrumbSegments() const { return m_breadcrumbSegments; }
+    void setMinimapVisible(bool visible);
+    bool minimapVisible() const { return m_minimapVisible; }
+    int minimapWidthPublic() const { return minimapWidth(); }
+    int topMarginPublic() const { return topMargin(); }
     // Indent level width in spaces (VS Code editor.tabSize). Drives Tab,
     // Shift+Tab, auto-indent, smart backspace and the indent guides.
     void setIndentWidth(int spaces);
@@ -96,15 +109,22 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
 
 private slots:
     void updateGutterWidth(int newBlockCount);
     void updateGutter(const QRect &rect, int dy);
+    void updateCurrentLineHighlight();
     void onTextChangedForCompletion();
     void onCompletionActivated(const QModelIndex &index);
 
 private:
     int gutterWidth() const;
+    int minimapWidth() const;
+    int topMargin() const;
+    void updateViewportMargins();
+    void applyEditorStyle();
+    void updateEditorGeometry();
     static QString wordPrefix(const QString &lineBeforeCursor);
     // Visual width of `text`'s leading whitespace (tabs advance to the next
     // indent stop); stops at the first non-blank character.
@@ -118,11 +138,18 @@ private:
 
     QString m_filePath;
     QString m_languageId;
+    QString m_breadcrumbPath;
+    QStringList m_breadcrumbSegments;
+    bool m_minimapVisible = true;
+    int m_fontSizePt = 11;
     class QWidget *m_gutter = nullptr;
+    class QWidget *m_minimap = nullptr;
+    class QWidget *m_breadcrumbBar = nullptr;
     class SyntaxHighlighter *m_highlighter = nullptr;
     class LspServerManager *m_lsp = nullptr;
     class SnippetStore *m_snippets = nullptr;
     QList<QJsonObject> m_diags;
+    QList<QTextEdit::ExtraSelection> m_diagSelections;
     class QCompleter *m_completer = nullptr;
     class QStandardItemModel *m_completeModel = nullptr;
     int m_lastCompleteId = 0;

@@ -52,6 +52,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -523,6 +524,50 @@ private slots:
         QSignalSpy signIn(&page, &IdePage::signInRequested);
         account->click();
         QCOMPARE(signIn.count(), 1);
+    }
+
+    void ideEditorChromeMatchesVsCodeLayout()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project + QStringLiteral("/src"));
+        const QString file = project + QStringLiteral("/src/demo.cpp");
+        writeTextFile(file, QStringLiteral("int main() { return 0; }\n"));
+
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(project);
+        page.openFilePath(file);
+        QCoreApplication::processEvents();
+
+        CodeEditor *editor = page.activeEditor();
+        QVERIFY(editor);
+        QCOMPARE(editor->breadcrumbPath(), QStringLiteral("src/demo.cpp"));
+        QVERIFY(editor->topMarginPublic() > 0);
+        QVERIFY(editor->minimapVisible());
+        QVERIFY(editor->minimapWidthPublic() > 0);
+
+        auto *pane = page.findChild<QTabWidget *>(QStringLiteral("editorTabs"));
+        QVERIFY(pane);
+        QVERIFY(pane->tabBar());
+        QCOMPARE(pane->tabBar()->objectName(), QStringLiteral("editorTabBar"));
+        QVERIFY(!pane->tabIcon(0).isNull());
+        QCOMPARE(pane->tabText(0), QStringLiteral("demo.cpp"));
+
+        auto *crumb = editor->findChild<QWidget *>(QStringLiteral("editorBreadcrumb"));
+        QVERIFY(crumb);
+        QVERIFY(crumb->isVisible());
+        const int tabBottom = pane->tabBar()->mapTo(&page, QPoint(0, pane->tabBar()->height())).y();
+        const int crumbTop = crumb->mapTo(&page, QPoint(0, 0)).y();
+        QVERIFY(crumbTop >= tabBottom - 1);
+        QVERIFY(page.findChild<QWidget *>(QStringLiteral("editorCornerActions")));
+        auto *minimap = editor->findChild<QWidget *>(QStringLiteral("editorMinimap"));
+        QVERIFY(minimap);
+        QVERIFY(minimap->isVisible());
     }
 
     void ideThemeFollowsDesktopTheme()
