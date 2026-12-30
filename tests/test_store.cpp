@@ -1,6 +1,10 @@
 #include "core/conversationstore.h"
 #include "core/settings.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
 #include <QtTest>
 #include <QTemporaryDir>
 
@@ -389,6 +393,88 @@ private slots:
     reloaded.remove(id);
     reloaded.save();
     QVERIFY(!QFileInfo::exists(dir.path() + QStringLiteral("/changes/") + id + QStringLiteral(".json")));
+  }
+
+  void recoversCorruptStoreFromBackup()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QString id;
+    {
+      ConversationStore store(dir.path());
+      id = store.create(QStringLiteral("Recovered"), dir.path(), QStringLiteral("agent")).id;
+      Message user;
+      user.role = QStringLiteral("user");
+      user.content = QStringLiteral("still here");
+      store.append(id, user);
+      store.save();
+    }
+    const QString primary = dir.path() + QStringLiteral("/conversations.json");
+    QVERIFY(QFileInfo::exists(primary + QStringLiteral(".bak")));
+    {
+      QFile corrupt(primary);
+      QVERIFY(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      corrupt.write("{\"sessions\": [truncated");
+    }
+    ConversationStore recovered(dir.path());
+    const Session *session = recovered.find(id);
+    QVERIFY(session != nullptr);
+    QCOMPARE(session->messages.size(), 1);
+    QCOMPARE(session->messages.first().content, QStringLiteral("still here"));
+
+    QFile restored(primary);
+    QVERIFY(restored.open(QIODevice::ReadOnly));
+    QVERIFY(QJsonDocument::fromJson(restored.readAll()).isObject());
+    const QStringList quarantined =
+        QDir(dir.path()).entryList(QStringList{QStringLiteral("conversations.corrupt-*.json")}, QDir::Files);
+    QVERIFY(!quarantined.isEmpty());
+  }
+
+  void corruptStoreWithoutBackupIsQuarantined()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString primary = dir.path() + QStringLiteral("/conversations.json");
+    {
+      QFile corrupt(primary);
+      QVERIFY(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      corrupt.write("not json");
+    }
+    ConversationStore store(dir.path());
+    QVERIFY(store.sessions().isEmpty());
+    QVERIFY(!QFileInfo::exists(primary));
+    const QStringList quarantined =
+        QDir(dir.path()).entryList(QStringList{QStringLiteral("conversations.corrupt-*.json")}, QDir::Files);
+    QCOMPARE(quarantined.size(), 1);
+  }
+
+  void recoversCorruptChangesSidecarFromBackup()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QString id;
+    {
+      ConversationStore store(dir.path());
+      id = store.create(QStringLiteral("Sidecar recovery"), dir.path(), QStringLiteral("agent")).id;
+      store.addChange(id, QStringLiteral("a.txt"), QStringLiteral("old"), QStringLiteral("new"));
+      store.save();
+    }
+    const QString sidecar = dir.path() + QStringLiteral("/changes/") + id + QStringLiteral(".json");
+    QVERIFY(QFileInfo::exists(sidecar));
+    QVERIFY(QFileInfo::exists(sidecar + QStringLiteral(".bak")));
+    {
+      QFile corrupt(sidecar);
+      QVERIFY(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      corrupt.write("{broken");
+    }
+    ConversationStore reloaded(dir.path());
+    const Session *session = reloaded.find(id);
+    QVERIFY(session != nullptr);
+    QCOMPARE(session->changes.size(), 1);
+    QCOMPARE(session->changes.first().before, QStringLiteral("old"));
+    QFile restored(sidecar);
+    QVERIFY(restored.open(QIODevice::ReadOnly));
+    QVERIFY(QJsonDocument::fromJson(restored.readAll()).isArray());
   }
 };
 

@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QMutex>
+#include <QSaveFile>
 #include <QMutexLocker>
 #include <QRunnable>
 #include <QThreadPool>
@@ -27,8 +28,8 @@ public:
         QString error;
         bool ok = false;
         {
-            QFile file(m_path);
-            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QSaveFile file(m_path);
+            if (!file.open(QIODevice::WriteOnly)) {
                 error = file.errorString();
             } else {
                 ok = true;
@@ -37,14 +38,14 @@ public:
                 const qsizetype step = 4096;
                 for (qsizetype i = 0; i < m_text.size(); i += step) {
                     const qsizetype n = qMin(step, m_text.size() - i);
-                    if (file.write(m_text.mid(i, n).toUtf8()) < 0) {
+                    const QByteArray chunk = m_text.mid(i, n).toUtf8();
+                    if (file.write(chunk) != chunk.size()) {
                         ok = false;
                         error = file.errorString();
                         break;
                     }
                 }
-                file.flush();
-                if (ok && !file.flush()) { ok = false; error = file.errorString(); }
+                if (ok && !file.commit()) { ok = false; error = file.errorString(); }
             }
         }
         m_text.clear();

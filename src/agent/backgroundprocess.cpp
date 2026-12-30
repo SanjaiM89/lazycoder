@@ -233,6 +233,12 @@ void BackgroundProcessManager::wireProcess(const QString &id, QProcess *process)
       it.value().process = nullptr;
       p->deleteLater();
     }
+    if (it.value().adopted && it.value().stopRequested) {
+      const QString sessionId = it.value().sessionId;
+      entries_.erase(it);
+      emit processChanged(sessionId);
+      return;
+    }
     if (it.value().adopted) emit processChanged(it.value().sessionId);
   });
   connect(process, &QProcess::errorOccurred, this, [this, id](QProcess::ProcessError error) {
@@ -316,6 +322,7 @@ bool BackgroundProcessManager::stopImpl(const QString &id)
     if (adopted) emit processChanged(sessionId);
     return true;
   }
+  entry.stopRequested = true;
   killGroup(entry, false);
   // Escalate to SIGKILL if the tree ignores TERM for 3 s (receiver-bound:
   // cancelled if the manager is destroyed first).

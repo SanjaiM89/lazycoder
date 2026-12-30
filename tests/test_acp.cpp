@@ -306,7 +306,7 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(manager.list(QStringLiteral("s1")).first().tail.contains(QStringLiteral("bg-line")), 5000);
 
     QVERIFY(manager.stop(id));
-    QTRY_VERIFY_WITH_TIMEOUT(!manager.list(QStringLiteral("s1")).first().running, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(manager.list(QStringLiteral("s1")).isEmpty(), 5000);
   }
 
   // End to end through AgentLoop: an ACP turn that leaves a terminal running
@@ -359,8 +359,8 @@ private slots:
     request.content = user.content;
     QVERIFY(loop.start(request));
 
+    QTRY_VERIFY_WITH_TIMEOUT(!loop.isRunning(id), 20000);
     QTRY_VERIFY_WITH_TIMEOUT(!loop.backgroundProcesses(id).isEmpty(), 20000);
-    QVERIFY(!loop.isRunning(id));
     const QVector<BackgroundProcessInfo> adopted = loop.backgroundProcesses(id);
     QCOMPARE(adopted.size(), 1);
     QVERIFY(adopted.first().adopted);

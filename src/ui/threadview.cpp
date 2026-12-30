@@ -208,6 +208,16 @@ protected:
     syncHeight();
   }
 
+  void showEvent(QShowEvent *event) override
+  {
+    QTextEdit::showEvent(event);
+    if (!text_.isEmpty() && renderedWidth_ == 0) {
+      QTimer::singleShot(0, this, [this] {
+        if (!text_.isEmpty() && renderedWidth_ == 0) renderMarkdown();
+      });
+    }
+  }
+
   void hideEvent(QHideEvent *event) override
   {
     resizeTimer_.stop();
@@ -326,6 +336,15 @@ private:
 
   void renderMarkdown()
   {
+    // Widgets are constructed before the message column has a real width
+    // (QTextEdit's fallback viewport is ~98px). Rendering there is thrown
+    // away when the layout assigns the real width and re-renders every
+    // message: on a 500-message thread that doubled startup work. Defer
+    // until the first real layout pass instead.
+    if (!isVisible() && viewport()->width() < 120) {
+      renderedWidth_ = 0;
+      return;
+    }
     hasFence_ = containsFenceLine(text_);
     const int w = qMax(80, viewport()->width());
     const bool frostedBox = backdrop::active();
@@ -2818,7 +2837,10 @@ void ThreadView::clearMessages()
   live_.clear();
   while (layout_->count() > 2) { // keep the empty widget and the stretch
     QLayoutItem *item = layout_->takeAt(1);
-    if (QWidget *widget = item->widget()) widget->deleteLater();
+    if (QWidget *widget = item->widget()) {
+      widget->hide();
+      widget->deleteLater();
+    }
     delete item;
   }
 }
@@ -3071,6 +3093,12 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
     content_->installEventFilter(this);
   }
 
+  // Mark this signature active before any nested event loop below: the
+  // loader's processEvents() can dispatch a queued refreshTask(), which used
+  // to re-enter setSession() and build the whole history twice.
+  lastSessionSignature_ = signature;
+  activeCacheKey_ = cacheEligible ? session.id : QString();
+
   // Show Glisse Apple-style loader on first uncached load of large chats.
   const bool showLoader = loader_ && isVisible() && session.messages.size() >= 12;
   QElapsedTimer loaderTimer;
@@ -3079,9 +3107,6 @@ void ThreadView::setSession(const Session &session, const LiveStream *live)
     loaderTimer.start();
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 8);
   }
-
-  lastSessionSignature_ = signature;
-  activeCacheKey_ = cacheEligible ? session.id : QString();
 
   const bool timing = qEnvironmentVariableIsSet("LAZYCODER_DEBUG_TIMING");
   QElapsedTimer phaseTimer;

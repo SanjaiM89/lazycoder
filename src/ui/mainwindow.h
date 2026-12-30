@@ -23,6 +23,7 @@
 #include <QMainWindow>
 #include <QPixmap>
 #include <QPointer>
+#include <QProcess>
 
 #include <memory>
 
@@ -616,6 +617,7 @@ private:
   bool effortsFetchStarted_ = false;
   QHash<QString, QPair<qint64, QStringList>> detectedCache_;
   QSet<QString> detectedInFlight_; // providers with a `<cli> models` spawn running
+  QVector<QPointer<QProcess>> detectedProcesses_;
   qint64 endpointModelsFetchedMs_ = 0; // picker-open /models fetch TTL anchor
   QHash<QString, int> agentPreviewTabs_;
   QHash<QString, QHash<QString, QString>> agentPreviewRefs_;

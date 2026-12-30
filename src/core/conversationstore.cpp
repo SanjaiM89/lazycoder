@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonParseError>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSaveFile>
@@ -34,6 +35,101 @@ bool isSafeSessionId(const QString &id)
 QString changesSidecarPath(const QString &directory, const QString &sessionId)
 {
   return directory + QStringLiteral("/changes/") + sessionId + QStringLiteral(".json");
+}
+
+QString storeBackupPath(const QString &directory)
+{
+  return directory + QStringLiteral("/conversations.json.bak");
+}
+
+QString corruptStorePath(const QString &directory)
+{
+  const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+  QString path = directory + QStringLiteral("/conversations.corrupt-%1.json").arg(stamp);
+  for (int n = 1; QFileInfo::exists(path); ++n)
+    path = directory + QStringLiteral("/conversations.corrupt-%1-%2.json").arg(stamp).arg(n);
+  return path;
+}
+
+bool parseStoreBytes(const QByteArray &bytes, QJsonDocument *document, QString *error)
+{
+  QJsonParseError parseError{};
+  const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
+  if (parseError.error != QJsonParseError::NoError) {
+    if (error) *error = parseError.errorString();
+    return false;
+  }
+  if (!doc.isObject()) {
+    if (error) *error = QStringLiteral("store root is not an object");
+    return false;
+  }
+  if (!doc.object().value(QStringLiteral("sessions")).isArray()) {
+    if (error) *error = QStringLiteral("store has no sessions array");
+    return false;
+  }
+  if (document) *document = doc;
+  return true;
+}
+
+bool writeStoreBytesAtomically(const QString &path, const QByteArray &bytes, QString *error)
+{
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly)) {
+    if (error) *error = out.errorString();
+    return false;
+  }
+  out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  if (out.write(bytes) != bytes.size() || !out.commit()) {
+    if (error) *error = out.errorString();
+    return false;
+  }
+  return true;
+}
+
+void quarantineCorruptStore(const QString &directory, const QString &primaryPath)
+{
+  if (!QFileInfo::exists(primaryPath)) return;
+  const QString quarantine = corruptStorePath(directory);
+  if (QFile::rename(primaryPath, quarantine)) {
+    logWarn(QStringLiteral("conversations.json: corrupt store preserved at ") + quarantine);
+    return;
+  }
+  if (QFile::copy(primaryPath, quarantine)) {
+    QFile::remove(primaryPath);
+    logWarn(QStringLiteral("conversations.json: corrupt store preserved at ") + quarantine);
+  } else {
+    logWarn(QStringLiteral("conversations.json: could not quarantine corrupt store"));
+  }
+}
+
+void refreshBackupFile(const QString &backupPath, const QByteArray &bytes)
+{
+  const QFileInfo backupInfo(backupPath);
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const bool missing = !backupInfo.exists() || backupInfo.size() <= 0;
+  const bool stale = backupInfo.exists()
+      && (now - backupInfo.lastModified().toMSecsSinceEpoch()) > 60 * 1000;
+  if (!missing && !stale) return;
+  QString error;
+  if (!writeStoreBytesAtomically(backupPath, bytes, &error))
+    logWarn(QStringLiteral("backup save failed for ") + backupPath + QStringLiteral(": ") + error);
+}
+
+void refreshStoreBackup(const QString &directory, const QByteArray &bytes)
+{
+  refreshBackupFile(storeBackupPath(directory), bytes);
+}
+
+bool parseChangeArray(const QByteArray &bytes, QVector<Change> *out)
+{
+  const QJsonDocument doc = QJsonDocument::fromJson(bytes);
+  if (!doc.isArray()) return false;
+  QVector<Change> changes;
+  for (const QJsonValue &cv : doc.array()) {
+    if (cv.isObject()) changes.append(Change::fromJson(cv.toObject()));
+  }
+  if (out) *out = changes;
+  return true;
 }
 
 void appendMergedPart(QJsonArray &parts, const QString &type, const QString &delta)
@@ -400,10 +496,58 @@ void ConversationStore::flushAsync()
 void ConversationStore::load()
 {
   sessions_.clear();
-  QFile handle(directory_ + QStringLiteral("/conversations.json"));
-  if (!handle.open(QIODevice::ReadOnly)) return;
-  const QJsonDocument doc = QJsonDocument::fromJson(handle.readAll());
-  if (!doc.isObject()) return;
+  const QString primaryPath = directory_ + QStringLiteral("/conversations.json");
+  const QString backupPath = storeBackupPath(directory_);
+  QJsonDocument doc;
+  const bool hadPrimary = QFileInfo::exists(primaryPath);
+  bool primaryValid = false;
+  QString primaryError;
+  if (hadPrimary) {
+    QFile handle(primaryPath);
+    if (handle.open(QIODevice::ReadOnly)) {
+      const QByteArray bytes = handle.readAll();
+      primaryValid = parseStoreBytes(bytes, &doc, &primaryError);
+      if (primaryValid) {
+        bool backupValid = false;
+        QFile backup(backupPath);
+        if (backup.open(QIODevice::ReadOnly))
+          backupValid = parseStoreBytes(backup.readAll(), nullptr, nullptr);
+        if (!backupValid) {
+          QString error;
+          if (!writeStoreBytesAtomically(backupPath, bytes, &error))
+            logWarn(QStringLiteral("conversations.json: backup repair failed: ") + error);
+        }
+      }
+    } else {
+      primaryError = handle.errorString();
+    }
+  }
+  if (!primaryValid) {
+    if (hadPrimary)
+      logWarn(QStringLiteral("conversations.json: unreadable store: ") + primaryError);
+    QByteArray backupBytes;
+    QJsonDocument backupDoc;
+    bool backupValid = false;
+    QFile backup(backupPath);
+    if (backup.open(QIODevice::ReadOnly)) {
+      backupBytes = backup.readAll();
+      backupValid = parseStoreBytes(backupBytes, &backupDoc, nullptr);
+    }
+    if (backupValid) {
+      if (hadPrimary) quarantineCorruptStore(directory_, primaryPath);
+      QString restoreError;
+      if (!writeStoreBytesAtomically(primaryPath, backupBytes, &restoreError))
+        logWarn(QStringLiteral("conversations.json: could not restore backup: ") + restoreError);
+      else
+        logInfo(QStringLiteral("conversations.json: recovered from backup"));
+      doc = backupDoc;
+    } else {
+      if (hadPrimary) quarantineCorruptStore(directory_, primaryPath);
+      if (hadPrimary || QFileInfo::exists(backupPath))
+        logWarn(QStringLiteral("conversations.json: no valid backup available; starting with an empty store"));
+      return;
+    }
+  }
   for (const QJsonValue &value : doc.object().value(QStringLiteral("sessions")).toArray()) {
     if (!value.isObject()) continue;
     // Bound startup work/memory against a bloated or crafted store file:
@@ -412,13 +556,27 @@ void ConversationStore::load()
     Session session = Session::fromJson(value.toObject());
     const bool useSidecar = session.extra.take(QStringLiteral("changesSidecar")).toBool();
     if (useSidecar && isSafeSessionId(session.id)) {
-      QFile sidecar(changesSidecarPath(directory_, session.id));
+      const QString sidecarPath = changesSidecarPath(directory_, session.id);
+      bool sidecarValid = false;
+      QFile sidecar(sidecarPath);
       if (sidecar.open(QIODevice::ReadOnly)) {
-        const QJsonDocument sideDoc = QJsonDocument::fromJson(sidecar.readAll());
-        if (sideDoc.isArray()) {
-          session.changes.clear();
-          for (const QJsonValue &cv : sideDoc.array()) {
-            if (cv.isObject()) session.changes.append(Change::fromJson(cv.toObject()));
+        QVector<Change> loadedChanges;
+        sidecarValid = parseChangeArray(sidecar.readAll(), &loadedChanges);
+        if (sidecarValid) session.changes = loadedChanges;
+      }
+      if (!sidecarValid) {
+        QFile backup(sidecarPath + QStringLiteral(".bak"));
+        QByteArray backupBytes;
+        QVector<Change> recoveredChanges;
+        if (backup.open(QIODevice::ReadOnly)) {
+          backupBytes = backup.readAll();
+          if (parseChangeArray(backupBytes, &recoveredChanges)) {
+            session.changes = recoveredChanges;
+            QString error;
+            if (writeStoreBytesAtomically(sidecarPath, backupBytes, &error))
+              logInfo(QStringLiteral("changes sidecar recovered from backup for ") + session.id);
+            else
+              logWarn(QStringLiteral("changes sidecar restore failed for ") + session.id + QStringLiteral(": ") + error);
           }
         }
       }
@@ -517,6 +675,7 @@ void ConversationStore::writeStoreFile(const QString &directory, const QVector<S
             sc.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
             if (sc.write(changeBytes) == changeBytes.size() && sc.commit()) {
               sidecarHashes.insert(sidecarPath, hash);
+              refreshBackupFile(sidecarPath + QStringLiteral(".bak"), changeBytes);
               obj[QStringLiteral("changes")] = QJsonArray();
               obj[QStringLiteral("changesSidecar")] = true;
             } else {
@@ -531,6 +690,8 @@ void ConversationStore::writeStoreFile(const QString &directory, const QVector<S
         }
       } else {
         if (QFileInfo::exists(sidecarPath)) QFile::remove(sidecarPath);
+        if (QFileInfo::exists(sidecarPath + QStringLiteral(".bak")))
+          QFile::remove(sidecarPath + QStringLiteral(".bak"));
         sidecarHashes.remove(sidecarPath);
         obj.remove(QStringLiteral("changesSidecar"));
       }
@@ -551,6 +712,8 @@ void ConversationStore::writeStoreFile(const QString &directory, const QVector<S
   const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
   if (out.write(bytes) != bytes.size() || !out.commit()) {
     logWarn(QStringLiteral("conversations.json: save failed: ") + out.errorString());
+  } else {
+    refreshStoreBackup(directory, bytes);
   }
 }
 
@@ -800,12 +963,11 @@ bool restoreChangeFile(const Session &session, const Change &change)
   if (change.extra.value(QStringLiteral("created")).toBool(false)) {
     return !QFileInfo::exists(target) || QFile::remove(target);
   }
-  QFile file(target);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+  QSaveFile file(target);
+  if (!file.open(QIODevice::WriteOnly)) return false;
   const QByteArray bytes = change.before.toUtf8();
-  const bool ok = file.write(bytes) == bytes.size();
-  file.close();
-  return ok;
+  if (file.write(bytes) != bytes.size() || !file.commit()) return false;
+  return true;
 }
 } // namespace
 

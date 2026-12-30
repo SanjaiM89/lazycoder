@@ -22,6 +22,7 @@
 #include <QScrollBar>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QKeySequence>
 #include <QPainter>
 #include <QProcess>
@@ -1085,24 +1086,25 @@ bool CodeEditor::saveLargeFileStreaming(const QString &path) {
     if (!source.open(QIODevice::ReadOnly)) return false;
 
     // Only the materialised head can contain edits; everything past the loaded
-    // offset is verbatim source and is copied straight through.
+    // offset is verbatim source and is copied straight through. QSaveFile keeps
+    // the old file intact until the whole stream has been written.
     const qint64 headBytes = qMin(m_largeFileLoadedBytes, m_largeFileSize);
-    QFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) return false;
     if (headBytes > 0) {
         // The head lives in the document as UTF-16, so re-encode just that
         // bounded prefix instead of the whole file.
-        if (!out.write(document()->toPlainText().toUtf8())) return false;
+        const QByteArray head = document()->toPlainText().toUtf8();
+        if (out.write(head) != head.size()) return false;
     }
     source.seek(headBytes);
     static constexpr qint64 kCopyChunk = 4 * 1024 * 1024;
     while (!source.atEnd()) {
         const QByteArray chunk = source.read(kCopyChunk);
         if (chunk.isEmpty()) break;
-        if (!out.write(chunk)) return false;
+        if (out.write(chunk) != chunk.size()) return false;
     }
-    out.flush();
-    return out.error() == QFileDevice::NoError;
+    return out.commit();
 }
 
 void CodeEditor::saveAsync(const QString &path) {
@@ -1158,23 +1160,29 @@ bool CodeEditor::saveAs(const QString &path) {
     if (m_largeFile && !m_largeFileComplete) {
         if (saveLargeFileStreaming(path)) {
             m_filePath = path;
+            const bool wasDirty = document()->isModified();
             document()->setModified(false);
+            if (wasDirty) emit dirtyChanged(false);
             return true;
         }
         loadRemainingLargeFile();
     }
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
     // Stream block by block: toPlainText() materialises the whole document as
     // one UTF-16 string, doubling peak memory on top of the document itself.
     QTextBlock block = document()->begin();
     while (block.isValid()) {
-        f.write(block.text().toUtf8());
-        if (block.next().isValid()) f.write("\n");
+        const QByteArray line = block.text().toUtf8();
+        if (f.write(line) != line.size()) return false;
+        if (block.next().isValid() && f.write("\n", 1) != 1) return false;
         block = block.next();
     }
+    if (!f.commit()) return false;
     m_filePath = path;
+    const bool wasDirty = document()->isModified();
     document()->setModified(false);
+    if (wasDirty) emit dirtyChanged(false);
     return true;
 }
 

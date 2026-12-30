@@ -158,6 +158,21 @@ namespace {
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
+// Start the background daemon without inheriting our stdio descriptors.
+// Inherited pipes keep terminals, test runners and ctest blocked waiting for
+// EOF long after the desktop process has exited.
+void startDetachedService()
+{
+  const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/lazycoderd");
+  const QString program = QFileInfo::exists(beside) ? beside : QStringLiteral("lazycoderd");
+  QProcess process;
+  process.setProgram(program);
+  process.setStandardInputFile(QProcess::nullDevice());
+  process.setStandardOutputFile(QProcess::nullDevice());
+  process.setStandardErrorFile(QProcess::nullDevice());
+  if (!process.startDetached()) logWarn(QStringLiteral("lazycoderd: could not start: ") + process.errorString());
+}
+
 // Live token estimation: output chars are text + reasoning + tool arguments.
 qint64 liveToolArgumentChars(const QVector<ToolCall> &calls)
 {
@@ -2398,6 +2413,15 @@ void accumulateComposerMessage(MainWindow::ComposerTotalsCache &cache, const Mes
 
 MainWindow::~MainWindow()
 {
+  for (QPointer<QProcess> &process : detectedProcesses_) {
+    if (!process) continue;
+    if (process->state() != QProcess::NotRunning) {
+      process->kill();
+      process->waitForFinished(500);
+    }
+    delete process.data();
+  }
+  detectedProcesses_.clear();
   // ServiceClient emits connectedChanged(false) from its destructor; during
   // window teardown the title bar/status widgets may already be gone, so cut
   // the signal before child destruction walks the service client.
@@ -6953,6 +6977,7 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
     // lambdas below touch detectedCache_ through a stale `this`.
     const QString providerId = spec.id;
     auto *process = new QProcess(qApp);
+    detectedProcesses_.append(process);
     process->setProgram(executable);
     if (providerId == QStringLiteral("opencode"))
       process->setArguments({QStringLiteral("--standalone"), QStringLiteral("models")});
@@ -6961,7 +6986,7 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
     const qint64 ttl = spec.ttlMs;
     const QPointer<MainWindow> alive(this);
     const auto settled = std::make_shared<bool>(false);
-    connect(process, &QProcess::finished, this,
+    connect(process, &QProcess::finished, process,
             [alive, process, providerId, ttl, pushDetected, settled](int, QProcess::ExitStatus status) {
       if (*settled) return;
       *settled = true;
@@ -7008,7 +7033,7 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
       pushDetected(providerId, models, note);
       process->deleteLater();
     });
-    connect(process, &QProcess::errorOccurred, this,
+    connect(process, &QProcess::errorOccurred, process,
             [alive, process, providerId, pushDetected, settled](QProcess::ProcessError error) {
       // Only FailedToStart is terminal here: a crash/timeout kill is
       // reported through finished() above (settled guards double pushes).
@@ -7023,8 +7048,12 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
                        ? QStringLiteral("The Antigravity CLI was not detected on this machine.")
                        : QStringLiteral("The OpenCode CLI was not detected on this machine."));
     });
+    connect(process, &QProcess::finished, process, &QObject::deleteLater);
     connect(qApp, &QApplication::aboutToQuit, process, [process] {
-      if (process->state() != QProcess::NotRunning) process->kill();
+      if (process->state() != QProcess::NotRunning) {
+        process->kill();
+        process->waitForFinished(500);
+      }
     });
     process->start();
     QTimer::singleShot(spec.timeoutMs, process, [process] {
@@ -11811,15 +11840,15 @@ void MainWindow::initService()
     if (!serviceClient_ || serviceClient_->isConnected()) return;
     if (!serviceSpawnTried_) {
       serviceSpawnTried_ = true;
-      const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/lazycoderd");
-      if (QFileInfo::exists(beside)) QProcess::startDetached(beside, {});
-      else QProcess::startDetached(QStringLiteral("lazycoderd"), {});
+      startDetachedService();
     }
     ++serviceConnectTries_;
     serviceClient_->connectAsync();
     if (serviceConnectTries_ == 7) updateServiceState(QStringLiteral("error"));
   });
-  serviceTimer_->start();
+  // Tests construct MainWindow in-process with the QtTest app name; never
+  // leave background lazycoderd daemons behind for every test binary.
+  if (QCoreApplication::applicationName() == QStringLiteral("LazyCoder")) serviceTimer_->start();
   updateServiceState(serviceClient_->isConnected() ? QStringLiteral("running")
                                                    : QStringLiteral("stopped"));
   if (serviceClient_->isConnected()) refreshInbox(inboxFilter_, false);
@@ -11837,9 +11866,7 @@ void MainWindow::showServiceMenu(const QPoint &globalPosition)
   menu->addAction(QStringLiteral("Start service"), this, [this] {
     serviceSpawnTried_ = true;
     serviceConnectTries_ = 0;
-    const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/lazycoderd");
-    if (QFileInfo::exists(beside)) QProcess::startDetached(beside, {});
-    else QProcess::startDetached(QStringLiteral("lazycoderd"), {});
+    startDetachedService();
     QTimer::singleShot(500, this, [this] {
       if (!serviceClient_) return;
       serviceClient_->connectAsync();
