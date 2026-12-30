@@ -408,8 +408,8 @@ void IdePage::buildActivityBar()
     m_activityBar->setObjectName(QStringLiteral("ideActivityBar"));
     m_activityBar->setFixedWidth(48);
     auto *layout = new QVBoxLayout(m_activityBar);
-    layout->setContentsMargins(0, 6, 0, 6);
-    layout->setSpacing(2);
+    layout->setContentsMargins(0, 4, 0, 4);
+    layout->setSpacing(0);
 
     struct Act { const char *icon; const char *tip; int page; };
     const Act acts[] = {
@@ -422,11 +422,11 @@ void IdePage::buildActivityBar()
         auto *button = new QToolButton(m_activityBar);
         button->setObjectName(QStringLiteral("ideActivityButton"));
         button->setIcon(iconFor(QString::fromLatin1(act.icon)));
-        button->setIconSize(QSize(20, 20));
+        button->setIconSize(QSize(24, 24));
         button->setToolTip(QString::fromLatin1(act.tip));
         button->setCheckable(true);
         button->setAutoRaise(true);
-        button->setFixedSize(46, 42);
+        button->setFixedSize(48, 48);
         button->setProperty("idePageIndex", act.page);
         layout->addWidget(button);
         m_activityButtons.append(button);
@@ -443,11 +443,11 @@ void IdePage::buildActivityBar()
     m_aiChatActivity->setObjectName(QStringLiteral("ideActivityButton"));
     m_aiChatActivity->setProperty("ideAiChatActivity", true);
     m_aiChatActivity->setIcon(iconFor(QStringLiteral("sparkles")));
-    m_aiChatActivity->setIconSize(QSize(20, 20));
+    m_aiChatActivity->setIconSize(QSize(24, 24));
     m_aiChatActivity->setToolTip(QStringLiteral("AI Chat (built in)"));
     m_aiChatActivity->setCheckable(true);
     m_aiChatActivity->setAutoRaise(true);
-    m_aiChatActivity->setFixedSize(46, 42);
+    m_aiChatActivity->setFixedSize(48, 48);
     layout->addWidget(m_aiChatActivity);
     connect(m_aiChatActivity, &QToolButton::clicked, this, [this] {
         setAiChatPanelVisible(m_aiChatActivity && m_aiChatActivity->isChecked());
@@ -457,20 +457,20 @@ void IdePage::buildActivityBar()
     m_problemsActivity = new QToolButton(m_activityBar);
     m_problemsActivity->setObjectName(QStringLiteral("ideActivityButton"));
     m_problemsActivity->setIcon(iconFor(QStringLiteral("problems")));
-    m_problemsActivity->setIconSize(QSize(20, 20));
+    m_problemsActivity->setIconSize(QSize(24, 24));
     m_problemsActivity->setToolTip(QStringLiteral("Problems"));
     m_problemsActivity->setAutoRaise(true);
-    m_problemsActivity->setFixedSize(46, 42);
+    m_problemsActivity->setFixedSize(48, 48);
     layout->addWidget(m_problemsActivity);
     connect(m_problemsActivity, &QToolButton::clicked, this, &IdePage::showProblems);
 
     m_settingsActivity = new QToolButton(m_activityBar);
     m_settingsActivity->setObjectName(QStringLiteral("ideActivityButton"));
     m_settingsActivity->setIcon(iconFor(QStringLiteral("settings")));
-    m_settingsActivity->setIconSize(QSize(20, 20));
+    m_settingsActivity->setIconSize(QSize(24, 24));
     m_settingsActivity->setToolTip(QStringLiteral("Settings"));
     m_settingsActivity->setAutoRaise(true);
-    m_settingsActivity->setFixedSize(46, 42);
+    m_settingsActivity->setFixedSize(48, 48);
     layout->addWidget(m_settingsActivity);
     connect(m_settingsActivity, &QToolButton::clicked, this, &IdePage::showSettings);
 }
@@ -534,7 +534,10 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
     m_explorer->setModel(m_fsModel);
     m_explorerDelegate = new ExplorerDelegate(m_explorer);
     m_explorer->setItemDelegate(m_explorerDelegate);
-    m_explorer->setIconSize(QSize(18, 18));
+    m_explorer->setIconSize(QSize(16, 16));
+    m_explorer->setIndentation(12);
+    m_explorer->setUniformRowHeights(true);
+    m_explorer->setAnimated(false);
     m_explorer->setRootIndex(m_projectRoot.isEmpty() ? QModelIndex() : m_fsModel->index(m_projectRoot));
     m_explorer->setHeaderHidden(true);
     m_explorer->setEditTriggers(QAbstractItemView::EditKeyPressed);
@@ -652,16 +655,10 @@ void IdePage::buildEditorArea(QSplitter *mainSplit)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
-    m_breadcrumb = new QLabel(m_editorArea);
-    m_breadcrumb->setObjectName(QStringLiteral("breadcrumb"));
-    m_breadcrumb->setContentsMargins(10, 4, 10, 4);
-    m_breadcrumb->hide();
-    layout->addWidget(m_breadcrumb);
-
     m_editorSplit = new QSplitter(Qt::Horizontal, m_editorArea);
     m_editorSplit->setObjectName(QStringLiteral("editorPaneSplit"));
     m_editorSplit->setChildrenCollapsible(false);
-    m_editorSplit->setHandleWidth(6);
+    m_editorSplit->setHandleWidth(1);
     layout->addWidget(m_editorSplit, 1);
 
     m_tabs = new QTabWidget(m_editorSplit);
@@ -764,7 +761,7 @@ void IdePage::buildStatusBar()
     auto *bar = new QWidget(this);
     m_statusBar = bar;
     bar->setObjectName(QStringLiteral("ideStatusBar"));
-    bar->setFixedHeight(24);
+    bar->setFixedHeight(22);
     auto *layout = new QHBoxLayout(bar);
     layout->setContentsMargins(10, 0, 8, 0);
     layout->setSpacing(10);
@@ -795,9 +792,9 @@ void IdePage::buildStatusBar()
     layout->addWidget(m_problemsLabel);
     layout->addStretch(1);
     layout->addWidget(m_taskStatusLabel);
-    layout->addWidget(m_languageLabel);
-    layout->addWidget(m_languageInstallHint);
     layout->addWidget(m_cursorLabel);
+    layout->addWidget(m_languageInstallHint);
+    layout->addWidget(m_languageLabel);
 }
 
 void IdePage::setupShortcuts()
@@ -1085,7 +1082,8 @@ void IdePage::openFilePath(const QString &path)
     ed->installEventFilter(this);
     ed->viewport()->installEventFilter(this);
     const QString name = QFileInfo(path).fileName();
-    pane->addTab(ed, name);
+    const int tabIndex = pane->addTab(ed, FileIcons::iconForFile(name), name);
+    pane->setTabToolTip(tabIndex, path);
     pane->setCurrentWidget(ed);
     m_activeEditorPane = pane;
     bool documentAlreadyTracked = false;
@@ -1145,22 +1143,54 @@ void IdePage::openPathAt(const QString &file, int line, int column)
 void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
 {
     if (!pane) return;
-    configureEditorTabBar(pane);
     pane->setObjectName(primary ? QStringLiteral("editorTabs")
                                 : QStringLiteral("editorTabs_%1").arg(m_editorPanes.size() + 1));
+    pane->setProperty("editorPane", true);
+    pane->setAttribute(Qt::WA_StyledBackground, true);
     pane->setDocumentMode(true);
     pane->setTabsClosable(true);
     pane->setMovable(true);
     pane->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    configureEditorTabBar(pane);
     m_editorPanes.append(pane);
+    auto *corner = new QWidget(pane);
+    corner->setObjectName(QStringLiteral("editorCornerActions"));
+    corner->setAttribute(Qt::WA_StyledBackground, true);
+    auto *cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setContentsMargins(0, 0, 4, 0);
+    cornerLayout->setSpacing(0);
+    auto makeAction = [corner, cornerLayout](const QString &iconName, const QString &tip) {
+        auto *button = new QToolButton(corner);
+        button->setObjectName(QStringLiteral("editorActionButton"));
+        button->setIcon(iconFor(iconName));
+        button->setIconSize(QSize(16, 16));
+        button->setFixedSize(26, 26);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setToolTip(tip);
+        cornerLayout->addWidget(button);
+        return button;
+    };
+    auto *splitButton = makeAction(QStringLiteral("split"), QStringLiteral("Split Editor Right"));
+    connect(splitButton, &QToolButton::clicked, this, [this, pane] {
+        if (pane != activeEditorPane()) m_activeEditorPane = pane;
+        splitEditor();
+    });
+    auto *moreButton = makeAction(QStringLiteral("more"), QStringLiteral("More Actions..."));
+    auto *moreMenu = new QMenu(moreButton);
+    moreMenu->addAction(QStringLiteral("Split Editor Right"), this, &IdePage::splitEditor);
+    moreMenu->addAction(QStringLiteral("Close All Tabs"), this, &IdePage::closeAllEditorTabs);
     if (!primary) {
-        auto *closePane = new QToolButton(pane);
-        closePane->setText(QStringLiteral("×"));
-        closePane->setToolTip(QStringLiteral("Close editor group"));
-        closePane->setAutoRaise(true);
-        pane->setCornerWidget(closePane, Qt::TopRightCorner);
+        moreMenu->addSeparator();
+        moreMenu->addAction(QStringLiteral("Close Editor Group"), this, [this, pane] { closeEditorPane(pane); });
+    }
+    moreButton->setMenu(moreMenu);
+    moreButton->setPopupMode(QToolButton::InstantPopup);
+    if (!primary) {
+        auto *closePane = makeAction(QStringLiteral("close"), QStringLiteral("Close Editor Group"));
         connect(closePane, &QToolButton::clicked, this, [this, pane] { closeEditorPane(pane); });
     }
+    pane->setCornerWidget(corner, Qt::TopRightCorner);
     if (!m_activeEditorPane) m_activeEditorPane = pane;
     connect(pane, &QTabWidget::currentChanged, this, [this, pane] {
         m_activeEditorPane = pane;
@@ -1203,10 +1233,13 @@ void IdePage::configureEditorTabBar(QTabWidget *pane)
 {
     QTabBar *bar = pane->tabBar();
     if (!bar) return;
+    bar->setObjectName(QStringLiteral("editorTabBar"));
     bar->setMovable(true);
-    bar->setElideMode(Qt::ElideMiddle);
+    bar->setExpanding(false);
+    bar->setDrawBase(false);
+    bar->setElideMode(Qt::ElideRight);
     bar->setUsesScrollButtons(true);
-    bar->setIconSize(QSize(14, 14));
+    bar->setIconSize(QSize(16, 16));
     bar->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(bar, &QTabBar::customContextMenuRequested, this, [this, pane, bar](const QPoint &pos) {
         const int index = bar->tabAt(pos);
@@ -1348,8 +1381,9 @@ void IdePage::moveTabToPane(QTabWidget *target, const QString &filePath)
             const int from = before->indexOf(opened);
             if (from >= 0) {
                 const QString text = before->tabText(from);
+                const QIcon icon = before->tabIcon(from);
                 before->removeTab(from);
-                target->addTab(opened, text);
+                target->addTab(opened, icon, text);
             }
         }
         if (target && target->count() > 0) {
@@ -1407,8 +1441,9 @@ void IdePage::closeEditorPane(QTabWidget *pane)
     while (pane->count() > 0) {
         QWidget *widget = pane->widget(0);
         const QString label = pane->tabText(0);
+        const QIcon icon = pane->tabIcon(0);
         pane->removeTab(0);
-        destination->addTab(widget, label);
+        destination->addTab(widget, icon, label);
     }
     if (m_activeEditorPane == pane) m_activeEditorPane = destination;
     m_editorPanes.removeOne(pane);
@@ -1501,7 +1536,7 @@ void IdePage::showWelcomeIfEmpty()
     connect(m_welcome, &WelcomePage::openFolderRequested, this, &IdePage::openFolder);
     connect(m_welcome, &WelcomePage::openPaletteRequested, this, &IdePage::showPalette);
     connect(m_welcome, &WelcomePage::openRecentRequested, this, &IdePage::openFolderPath);
-    m_tabs->addTab(m_welcome, QStringLiteral("Welcome"));
+    m_tabs->addTab(m_welcome, iconFor(QStringLiteral("sparkles")), QStringLiteral("Welcome"));
 }
 
 void IdePage::saveCurrentTab()
@@ -1527,7 +1562,13 @@ void IdePage::saveAsCurrentTab()
         return;
     }
     QTabWidget *pane = paneForWidget(ed);
-    if (pane) pane->setTabText(pane->indexOf(ed), QFileInfo(path).fileName());
+    if (pane) {
+        const int idx = pane->indexOf(ed);
+        const QString fileName = QFileInfo(path).fileName();
+        pane->setTabText(idx, fileName);
+        pane->setTabIcon(idx, FileIcons::iconForFile(fileName));
+        pane->setTabToolTip(idx, path);
+    }
     if (m_servers) {
         m_servers->closeDocument(path);
         m_servers->trackDocument(path, ed->toPlainText());
@@ -1809,7 +1850,10 @@ void IdePage::showGitDiff()
     QTabWidget *pane = activeEditorPane();
     auto *diff = new DiffViewer(pane);
     diff->setTexts(head, ed->toPlainText(), QStringLiteral("HEAD"), ed->filePath());
-    pane->addTab(diff, QStringLiteral("diff: ") + QFileInfo(ed->filePath()).fileName());
+    const QString diffName = QFileInfo(ed->filePath()).fileName();
+    const int diffIndex = pane->addTab(diff, FileIcons::iconForFile(diffName),
+                                       QStringLiteral("diff: ") + diffName);
+    pane->setTabToolTip(diffIndex, ed->filePath());
     pane->setCurrentWidget(diff);
 }
 
@@ -1892,7 +1936,9 @@ void IdePage::openGitDiffTab(const QString &absPath, bool staged, bool untracked
     auto *diff = new DiffViewer(pane);
     diff->setProperty("gitDiffKey", key);
     diff->setTexts(left, right, leftTitle, rightTitle);
-    pane->addTab(diff, QStringLiteral("diff: ") + fileName);
+    const int diffIndex = pane->addTab(diff, FileIcons::iconForFile(fileName),
+                                       QStringLiteral("diff: ") + fileName);
+    pane->setTabToolTip(diffIndex, absPath);
     pane->setCurrentWidget(diff);
     m_activeEditorPane = pane;
 }
@@ -1945,7 +1991,9 @@ void IdePage::openGitHistoryDiffTab(const QString &commit, const QString &parent
     diff->setProperty("gitDiffKey", key);
     diff->setTexts(leftOk || parent.isEmpty() ? left : QString(), rightOk ? right : QString(),
                    leftTitle, rightTitle);
-    pane->addTab(diff, QStringLiteral("diff: %1 @ %2").arg(fileName, commit.left(7)));
+    const int diffIndex = pane->addTab(diff, FileIcons::iconForFile(fileName),
+                                       QStringLiteral("diff: %1 @ %2").arg(fileName, commit.left(7)));
+    pane->setTabToolTip(diffIndex, relPath);
     pane->setCurrentWidget(diff);
     m_activeEditorPane = pane;
 }
@@ -1994,7 +2042,7 @@ void IdePage::updateScmBadge(int count)
     m_scmBadge->adjustSize();
     const int w = qMax(16, m_scmBadge->sizeHint().width());
     m_scmBadge->setFixedSize(w, 16);
-    m_scmBadge->move(44 - w, 2);
+    m_scmBadge->move(48 - w - 5, 5);
     m_scmBadge->show();
     m_scmBadge->raise();
 }
@@ -2056,25 +2104,20 @@ void IdePage::applyUiScale()
 
 void IdePage::updateBreadcrumb()
 {
-    auto *ed = activeEditor();
-    if (!ed || ed->filePath().isEmpty()) {
-        if (m_breadcrumb) {
-            m_breadcrumb->setText(QString());
-            m_breadcrumb->hide();
+    const QString root = m_projectRoot.isEmpty() ? QString() : QDir(m_projectRoot).absolutePath();
+    for (CodeEditor *ed : openEditors()) {
+        if (!ed) continue;
+        if (ed->filePath().isEmpty()) {
+            ed->setBreadcrumbPath(QString());
+            continue;
         }
-        return;
-    }
-    const QString full = ed->filePath();
-    QString rel = full;
-    if (!m_projectRoot.isEmpty() && full.startsWith(m_projectRoot)) {
-        rel = full.mid(m_projectRoot.size());
-        if (rel.startsWith(QLatin1Char('/'))) rel = rel.mid(1);
-    }
-    QString formatted = QDir::fromNativeSeparators(rel);
-    formatted.replace(QLatin1Char('/'), QStringLiteral("  ›  "));
-    if (m_breadcrumb) {
-        m_breadcrumb->setText(formatted);
-        m_breadcrumb->show();
+        const QString full = QFileInfo(ed->filePath()).absoluteFilePath();
+        QString rel = full;
+        if (!root.isEmpty() && full.startsWith(root + QLatin1Char('/')))
+            rel = full.mid(root.size() + 1);
+        else
+            rel = QFileInfo(full).fileName();
+        ed->setBreadcrumbPath(QDir::fromNativeSeparators(rel));
     }
     updateStatusBar();
 }
@@ -2085,7 +2128,7 @@ void IdePage::updateStatusBar()
     if (ed) {
         const QTextCursor c = ed->textCursor();
         if (m_cursorLabel)
-            m_cursorLabel->setText(QStringLiteral("Ln %1, Col %2   UTF-8   Spaces: %3")
+            m_cursorLabel->setText(QStringLiteral("Ln %1, Col %2    Spaces: %3    UTF-8")
                                        .arg(c.blockNumber() + 1)
                                        .arg(c.positionInBlock() + 1)
                                        .arg(m_editorIndentSize));
