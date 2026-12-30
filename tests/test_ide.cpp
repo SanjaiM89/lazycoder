@@ -40,6 +40,7 @@
 #include <QToolButton>
 #include <QSpinBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -1044,6 +1045,42 @@ private slots:
         checkout->click();
         QTRY_VERIFY_WITH_TIMEOUT(gitOutput({QStringLiteral("branch"), QStringLiteral("--show-current")})
                                  == QStringLiteral("feature/demo"), 3000);
+    }
+
+    void openAgentPanelClickDoesNotHangOnBlockComments()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QByteArray oldData = qgetenv("LAZYCODER_USER_DATA");
+        qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString file = project + QStringLiteral("/comment.cpp");
+        writeTextFile(file, QStringLiteral("/*\n*/ /*\n*/\nint main() { return 0; }\n"));
+        {
+            lazycoder::MainWindow window;
+            window.resize(1200, 800);
+            window.show();
+            QCoreApplication::processEvents();
+            window.openIde();
+            auto *ide = window.findChild<IdePage *>();
+            QVERIFY(ide);
+            ide->openFolderPath(project);
+            QElapsedTimer timer;
+            timer.start();
+            ide->openFilePath(file);
+            QVERIFY2(timer.elapsed() < 2000,
+                     qPrintable(QStringLiteral("Opening file took %1 ms").arg(timer.elapsed())));
+            QCoreApplication::processEvents();
+            auto *button = ide->findChild<QPushButton *>(QStringLiteral("ideOpenAgentPanelButton"));
+            QVERIFY(button);
+            button->click();
+            QCoreApplication::processEvents();
+            QTRY_VERIFY_WITH_TIMEOUT(!ide->isVisible(), 1500);
+        }
+        if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+        else qputenv("LAZYCODER_USER_DATA", oldData);
     }
 
     void extensionSnippetsExpandInEditor()
