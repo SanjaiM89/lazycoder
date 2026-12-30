@@ -125,6 +125,7 @@ private:
     void updateViewportMargins();
     void applyEditorStyle();
     void updateEditorGeometry();
+    void updateBracketHighlight();
     static QString wordPrefix(const QString &lineBeforeCursor);
     // Visual width of `text`'s leading whitespace (tabs advance to the next
     // indent stop); stops at the first non-blank character.
@@ -150,6 +151,7 @@ private:
     class SnippetStore *m_snippets = nullptr;
     QList<QJsonObject> m_diags;
     QList<QTextEdit::ExtraSelection> m_diagSelections;
+    QList<QTextEdit::ExtraSelection> m_bracketSelections;
     class QCompleter *m_completer = nullptr;
     class QStandardItemModel *m_completeModel = nullptr;
     int m_lastCompleteId = 0;

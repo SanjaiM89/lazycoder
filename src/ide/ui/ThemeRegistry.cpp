@@ -121,13 +121,15 @@ ThemeDefinition buildFromLazyCoder(bool dark)
     put(ThemeKeys::information, t.info);
     put(ThemeKeys::hint, t.textMuted);
 
-    const QColor comment = t.textMuted;
+    const QColor comment = dark ? QColor(QStringLiteral("#858585")) : QColor(QStringLiteral("#6b7280"));
     const QColor keyword = dark ? QColor(QStringLiteral("#fcc773")) : QColor(QStringLiteral("#9a5b00"));
     const QColor string = dark ? QColor(QStringLiteral("#a5d6a7")) : QColor(QStringLiteral("#1b7f3b"));
     const QColor number = dark ? QColor(QStringLiteral("#f08a3c")) : QColor(QStringLiteral("#b45309"));
     const QColor function = dark ? QColor(QStringLiteral("#7cc4ff")) : QColor(QStringLiteral("#1d4ed8"));
-    const QColor type = dark ? QColor(QStringLiteral("#e6c07b")) : QColor(QStringLiteral("#7c3aed"));
+    const QColor type = dark ? QColor(QStringLiteral("#4ec9b0")) : QColor(QStringLiteral("#267f99"));
     const QColor tag = dark ? QColor(QStringLiteral("#ff7b72")) : QColor(QStringLiteral("#b91c1c"));
+    const QColor preprocessor = dark ? QColor(QStringLiteral("#c586c0")) : QColor(QStringLiteral("#8b3fb8"));
+    const QColor builtin = dark ? QColor(QStringLiteral("#569cd6")) : QColor(QStringLiteral("#0550ae"));
     put(ThemeKeys::comment, comment);
     put(ThemeKeys::keyword, keyword);
     put(ThemeKeys::string, string);
@@ -142,10 +144,10 @@ ThemeDefinition buildFromLazyCoder(bool dark)
     put(ThemeKeys::parameter, t.textPrimary);
     put(ThemeKeys::operator_, t.textSecondary);
     put(ThemeKeys::punctuation, t.textTertiary);
-    put(ThemeKeys::preprocessor, keyword);
+    put(ThemeKeys::preprocessor, preprocessor);
     put(ThemeKeys::annotation, keyword);
     put(ThemeKeys::decorator, keyword);
-    put(ThemeKeys::builtin, function);
+    put(ThemeKeys::builtin, builtin);
     put(ThemeKeys::regex, string);
     put(ThemeKeys::escapeSequence, number);
     put(ThemeKeys::tag, tag);

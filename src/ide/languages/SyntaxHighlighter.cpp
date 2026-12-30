@@ -18,20 +18,52 @@ const QRegularExpression &numberRx() {
     return rx;
 }
 
-const QRegularExpression &typeRx() {
-    static const QRegularExpression rx(QStringLiteral("\\b[A-Z][A-Za-z0-9_]*\\b"));
-    return rx;
-}
-
 const QRegularExpression &functionRx() {
     static const QRegularExpression rx(QStringLiteral("\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"));
     return rx;
 }
 
-const QRegularExpression &stringRx() {
-    static const QRegularExpression rx(
-        QStringLiteral("(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*')"));
-    return rx;
+const QSet<QString> &builtinTypes() {
+    static const QSet<QString> types = {
+        QStringLiteral("auto"), QStringLiteral("bool"), QStringLiteral("char"),
+        QStringLiteral("char8_t"), QStringLiteral("char16_t"), QStringLiteral("char32_t"),
+        QStringLiteral("double"), QStringLiteral("float"), QStringLiteral("int"),
+        QStringLiteral("long"), QStringLiteral("short"), QStringLiteral("signed"),
+        QStringLiteral("unsigned"), QStringLiteral("void"), QStringLiteral("wchar_t"),
+        QStringLiteral("size_t"), QStringLiteral("ssize_t"), QStringLiteral("int8_t"),
+        QStringLiteral("int16_t"), QStringLiteral("int32_t"), QStringLiteral("int64_t"),
+        QStringLiteral("uint8_t"), QStringLiteral("uint16_t"), QStringLiteral("uint32_t"),
+        QStringLiteral("uint64_t"), QStringLiteral("intptr_t"), QStringLiteral("uintptr_t"),
+        QStringLiteral("nullptr_t")
+    };
+    return types;
+}
+
+const QSet<QString> &literalWords() {
+    static const QSet<QString> words = {
+        QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("nullptr"),
+        QStringLiteral("NULL"), QStringLiteral("None"), QStringLiteral("True"),
+        QStringLiteral("False")
+    };
+    return words;
+}
+
+bool isAllCapsConstant(const QString &word) {
+    if (word.size() < 2) return false;
+    bool hasUpper = false;
+    for (const QChar ch : word) {
+        if (ch.isLower()) return false;
+        if (ch.isUpper()) hasUpper = true;
+        else if (!ch.isDigit() && ch != QLatin1Char('_')) return false;
+    }
+    return hasUpper;
+}
+
+bool isCFamily(const LanguageDefinition &language) {
+    const QString id = language.id.toLower();
+    return id == QStringLiteral("cpp") || id == QStringLiteral("c++") || id == QStringLiteral("c")
+        || id == QStringLiteral("cuda") || id == QStringLiteral("objc")
+        || id == QStringLiteral("objective-c") || id == QStringLiteral("objective-cpp");
 }
 
 } // namespace
@@ -50,7 +82,7 @@ void SyntaxHighlighter::applyThemeColors() {
     const auto c = [&theme](const QString &key) { return theme.color(key); };
 
     m_keyword.setForeground(c(ThemeKeys::keyword));
-    m_keyword.setFontWeight(QFont::Bold);
+    m_keyword.setFontWeight(QFont::Normal);
     m_string.setForeground(c(ThemeKeys::string));
     m_comment.setForeground(c(ThemeKeys::comment));
     m_number.setForeground(c(ThemeKeys::number));
@@ -66,6 +98,7 @@ void SyntaxHighlighter::applyThemeColors() {
     m_tag.setForeground(c(ThemeKeys::tag));
     m_attribute.setForeground(c(ThemeKeys::attribute));
     m_builtin.setForeground(c(ThemeKeys::builtin));
+    m_escapeSequence.setForeground(c(ThemeKeys::escapeSequence));
 
     // Re-run so existing blocks pick the new colours up. Only blocks that are
     // actually present are touched, so this stays cheap on large files (the
@@ -124,86 +157,165 @@ void SyntaxHighlighter::highlightLine(const QString &text) {
         setCurrentBlockState(0);
         return;
     }
-    // Comments and strings win over keywords, so they are collected first and
-    // the identifier pass skips anything inside them. Previously every keyword
-    // ran its own regex over the whole block.
-    QVector<QPair<int, int>> spans; // comment/string ranges to protect
-    spans.reserve(4);
 
-    auto strings = stringRx().globalMatch(text);
-    while (strings.hasNext()) {
-        const auto match = strings.next();
-        setFormat(match.capturedStart(), match.capturedLength(), m_string);
-        spans.append({match.capturedStart(), match.capturedLength()});
-    }
+    // Comments and strings win over keywords, so scan them first in one pass
+    // and let every later pass skip their ranges. A scanner (instead of
+    // independent regexes) keeps comment markers inside strings and string
+    // markers inside comments from corrupting the rest of the line.
+    QVector<QPair<int, int>> spans; // comment/string/preprocessor ranges to protect
+    spans.reserve(6);
 
-    if (!m_language.lineComment.isEmpty()) {
-        const int commentStart = text.indexOf(m_language.lineComment);
-        if (commentStart >= 0) {
-            setFormat(commentStart, text.size() - commentStart, m_comment);
-            spans.append({commentStart, text.size() - commentStart});
-        }
-    }
+    const QString lineComment = m_language.lineComment;
+    const QString blockStart = m_language.blockCommentStart;
+    const QString blockEnd = m_language.blockCommentEnd;
+    bool inBlockComment = previousBlockState() == 1;
 
-    if (!m_language.blockCommentStart.isEmpty() && !m_language.blockCommentEnd.isEmpty()) {
-        int pos = 0;
-        bool endsInsideComment = false;
-        if (previousBlockState() == 1) {
-            const int end = text.indexOf(m_language.blockCommentEnd, 0);
-            if (end < 0) {
-                if (!text.isEmpty()) {
-                    setFormat(0, text.size(), m_comment);
-                    spans.append({0, text.size()});
+    auto matchesAt = [&text](int pos, const QString &needle) {
+        if (pos + needle.size() > text.size()) return false;
+        for (int k = 0; k < needle.size(); ++k)
+            if (text.at(pos + k) != needle.at(k)) return false;
+        return true;
+    };
+
+    auto formatEscapes = [this, &text](int start, int end) {
+        for (int k = start; k < end - 1; ++k) {
+            if (text.at(k) != QLatin1Char('\\')) continue;
+            const QChar next = text.at(k + 1);
+            int len = 2;
+            if (next == QLatin1Char('x')) {
+                int digits = 0;
+                while (k + 2 + digits < end && digits < 2) {
+                    const QChar c = text.at(k + 2 + digits).toLower();
+                    if (!c.isDigit() && (c < QLatin1Char('a') || c > QLatin1Char('f'))) break;
+                    ++digits;
                 }
-                setCurrentBlockState(1);
-                endsInsideComment = true;
-            } else {
-                const int length = end + m_language.blockCommentEnd.size();
-                if (length > 0) {
-                    setFormat(0, length, m_comment);
-                    spans.append({0, length});
+                len = 2 + digits;
+            } else if (next == QLatin1Char('u') || next == QLatin1Char('U')) {
+                const int want = next == QLatin1Char('u') ? 4 : 8;
+                int digits = 0;
+                while (k + 2 + digits < end && digits < want) {
+                    const QChar c = text.at(k + 2 + digits).toLower();
+                    if (!c.isDigit() && (c < QLatin1Char('a') || c > QLatin1Char('f'))) break;
+                    ++digits;
                 }
-                pos = length;
+                len = 2 + digits;
             }
+            setFormat(k, len, m_escapeSequence);
+            k += len - 1;
         }
-        int guard = 0;
-        while (!endsInsideComment && pos <= text.size() && guard++ <= text.size() + 1) {
-            const int start = text.indexOf(m_language.blockCommentStart, pos);
-            if (start < 0) break;
-            const int from = start + m_language.blockCommentStart.size();
-            const int end = text.indexOf(m_language.blockCommentEnd, from);
-            if (end < 0) {
-                const int length = text.size() - start;
-                if (length > 0) {
-                    setFormat(start, length, m_comment);
-                    spans.append({start, length});
-                }
-                setCurrentBlockState(1);
-                endsInsideComment = true;
+    };
+
+    int i = 0;
+    while (i < text.size()) {
+        if (inBlockComment) {
+            if (blockEnd.isEmpty()) {
+                setFormat(i, text.size() - i, m_comment);
+                spans.append({i, text.size() - i});
+                i = text.size();
                 break;
             }
-            const int length = end + m_language.blockCommentEnd.size() - start;
-            if (length > 0) {
-                setFormat(start, length, m_comment);
-                spans.append({start, length});
+            const int end = text.indexOf(blockEnd, i);
+            if (end < 0) {
+                setFormat(i, text.size() - i, m_comment);
+                spans.append({i, text.size() - i});
+                i = text.size();
+                break;
             }
-            const int next = end + m_language.blockCommentEnd.size();
-            if (next <= pos) break;
-            pos = next;
+            const int len = end + blockEnd.size() - i;
+            setFormat(i, len, m_comment);
+            spans.append({i, len});
+            i += len;
+            inBlockComment = false;
+            continue;
         }
-        if (!endsInsideComment) setCurrentBlockState(0);
-    } else {
-        setCurrentBlockState(0);
+        if (!lineComment.isEmpty() && matchesAt(i, lineComment)) {
+            setFormat(i, text.size() - i, m_comment);
+            spans.append({i, text.size() - i});
+            break;
+        }
+        if (!blockStart.isEmpty() && !blockEnd.isEmpty() && matchesAt(i, blockStart)) {
+            const int end = text.indexOf(blockEnd, i + blockStart.size());
+            if (end < 0) {
+                setFormat(i, text.size() - i, m_comment);
+                spans.append({i, text.size() - i});
+                inBlockComment = true;
+                break;
+            }
+            const int len = end + blockEnd.size() - i;
+            setFormat(i, len, m_comment);
+            spans.append({i, len});
+            i += len;
+            continue;
+        }
+        const QChar ch = text.at(i);
+        if (ch == QLatin1Char('\'') && i > 0 && text.at(i - 1).isDigit()) {
+            // C++14 digit separator (1'000'000), not a character literal.
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'') || ch == QLatin1Char('`')) {
+            int j = i + 1;
+            while (j < text.size()) {
+                if (text.at(j) == QLatin1Char('\\') && j + 1 < text.size()) {
+                    j += 2;
+                    continue;
+                }
+                if (text.at(j) == ch) {
+                    ++j;
+                    break;
+                }
+                ++j;
+            }
+            const int end = qMin(j, text.size());
+            setFormat(i, end - i, m_string);
+            formatEscapes(i, end);
+            spans.append({i, end - i});
+            i = end;
+            continue;
+        }
+        ++i;
     }
+    setCurrentBlockState(inBlockComment ? 1 : 0);
 
-    // Skip ranges already claimed by strings/comments.
     auto inProtected = [&spans](int position) {
         for (const auto &span : spans)
             if (position >= span.first && position < span.first + span.second) return true;
         return false;
     };
 
-    // Single pass over identifiers: one regex, then a hash lookup, instead of
+    // Preprocessor directives (C/C++ family): colour the directive itself and
+    // the angle-bracket header path of #include like VS Code, while keeping
+    // keywords inside directives from overwriting the directive colour.
+    if (isCFamily(m_language)) {
+        int p = 0;
+        while (p < text.size() && text.at(p).isSpace()) ++p;
+        if (p < text.size() && text.at(p) == QLatin1Char('#') && !inProtected(p)) {
+            int d = p + 1;
+            while (d < text.size() && text.at(d).isSpace()) ++d;
+            int nameEnd = d;
+            while (nameEnd < text.size()
+                   && (text.at(nameEnd).isLetterOrNumber() || text.at(nameEnd) == QLatin1Char('_'))) {
+                ++nameEnd;
+            }
+            if (nameEnd > d) {
+                setFormat(p, nameEnd - p, m_preprocessor);
+                spans.append({p, nameEnd - p});
+                if (text.mid(d, nameEnd - d) == QStringLiteral("include")) {
+                    int lt = nameEnd;
+                    while (lt < text.size() && text.at(lt).isSpace()) ++lt;
+                    if (lt < text.size() && text.at(lt) == QLatin1Char('<')) {
+                        const int gt = text.indexOf(QLatin1Char('>'), lt + 1);
+                        if (gt > lt) {
+                            setFormat(lt, gt - lt + 1, m_string);
+                            spans.append({lt, gt - lt + 1});
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Single pass over identifiers: one regex, then hash lookups, instead of
     // one compiled regex per keyword.
     auto identifiers = identifierRx().globalMatch(text);
     while (identifiers.hasNext()) {
@@ -211,7 +323,16 @@ void SyntaxHighlighter::highlightLine(const QString &text) {
         const int start = match.capturedStart();
         if (inProtected(start)) continue;
         const QString word = match.captured(0);
-        if (m_keywordSet.contains(word.toLower())) {
+        const QString lower = word.toLower();
+        if (literalWords().contains(word) || isAllCapsConstant(word)) {
+            setFormat(start, match.capturedLength(), m_constant);
+            continue;
+        }
+        if (builtinTypes().contains(lower)) {
+            setFormat(start, match.capturedLength(), m_builtin);
+            continue;
+        }
+        if (m_keywordSet.contains(lower)) {
             setFormat(start, match.capturedLength(), m_keyword);
             continue;
         }
@@ -229,7 +350,16 @@ void SyntaxHighlighter::highlightLine(const QString &text) {
     auto functions = functionRx().globalMatch(text);
     while (functions.hasNext()) {
         const auto match = functions.next();
-        if (!inProtected(match.capturedStart()))
-            setFormat(match.capturedStart(), match.capturedLength(), m_function);
+        const int start = match.capturedStart();
+        if (inProtected(start)) continue;
+        const QString word = match.captured(0);
+        const QString lower = word.toLower();
+        // Control keywords, builtin types, literals and types (constructors)
+        // keep their own colour; only real function/method names get function.
+        if (m_keywordSet.contains(lower) || builtinTypes().contains(lower)
+            || literalWords().contains(word) || isAllCapsConstant(word))
+            continue;
+        if (!word.isEmpty() && word.at(0).isUpper()) continue;
+        setFormat(start, match.capturedLength(), m_function);
     }
 }
