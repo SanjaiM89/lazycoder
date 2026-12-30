@@ -51,8 +51,8 @@ QString sessionModelFor(const AppSettings &settings)
 }
 } // namespace
 
-ChatView::ChatView(MainWindow *window, const QString &sessionId, QWidget *parent)
-    : QWidget(parent), mw_(window), sessionId_(sessionId)
+ChatView::ChatView(MainWindow *window, const QString &sessionId, QWidget *parent, bool embedded)
+    : QWidget(parent), mw_(window), sessionId_(sessionId), embedded_(embedded)
 {
   setObjectName(QStringLiteral("chatView"));
   setProperty("lazycoderSessionId", sessionId);
@@ -69,7 +69,12 @@ ChatView::~ChatView() = default;
 
 void ChatView::activate()
 {
-  if (mw_ && mw_->activeSessionId_ != sessionId_) mw_->setActiveChatView(this);
+  if (!mw_) return;
+  if (embedded_) {
+    mw_->activateEmbeddedChatView(this);
+    return;
+  }
+  if (mw_->activeSessionId_ != sessionId_) mw_->setActiveChatView(this);
 }
 
 void ChatView::build()
@@ -203,6 +208,7 @@ void ChatView::build()
   headLayout->addWidget(contextButton);
 
   layout->addWidget(header);
+  if (embedded_) header->hide();
 
   subagentBanner_ = new QWidget(this);
   subagentBanner_->setFixedHeight(32);
@@ -639,6 +645,8 @@ void ChatView::connectThread(ThreadView *view, bool side)
     if (side) {
       if (sideSessionId_.isEmpty() || mw_->agent_->isRunning(sideSessionId_)) return;
       mw_->startTurn(sideSessionId_, QString(), QStringLiteral("ask"), QJsonArray(), true);
+    } else if (embedded_) {
+      mw_->retrySession(sessionId_);
     } else {
       mw_->retryActive();
     }
@@ -649,6 +657,8 @@ void ChatView::connectThread(ThreadView *view, bool side)
       if (sideSessionId_.isEmpty() || mw_->agent_->isRunning(sideSessionId_)) return;
       mw_->startTurn(sideSessionId_, QStringLiteral("Continue from where you left off."),
                      QStringLiteral("ask"), QJsonArray());
+    } else if (embedded_) {
+      mw_->continueSession(sessionId_, message);
     } else {
       mw_->onContinueMessage(message);
     }
@@ -669,15 +679,18 @@ void ChatView::connectThread(ThreadView *view, bool side)
   connect(view, &ThreadView::columnWidthChanged, this, [this](int) { mw_->applyConversationWidths(); });
   connect(view, &ThreadView::openChangeRequested, this, [this](const QString &path) {
     activate();
-    mw_->openChangePath(path);
+    if (embedded_) mw_->openIdeChatPath(sessionId_, path);
+    else mw_->openChangePath(path);
   });
   connect(view, &ThreadView::reviewRequested, this, [this](const QString &path) {
     activate();
-    mw_->openChangePath(path);
+    if (embedded_) mw_->openIdeChatPath(sessionId_, path);
+    else mw_->openChangePath(path);
   });
   connect(view, &ThreadView::fileOpenRequested, this, [this](const QString &path) {
     activate();
-    mw_->openChatPath(path);
+    if (embedded_) mw_->openIdeChatPath(sessionId_, path);
+    else mw_->openChatPath(path);
   });
   connect(view, &ThreadView::undoRequested, this, [this] {
     activate();
@@ -702,6 +715,9 @@ void ChatView::connectComposer(Composer *composer, bool side)
             activate();
             if (side) {
               mw_->submitBtw(content, attachments);
+            } else if (embedded_) {
+              mw_->submitForSession(sessionId_, content, mode, attachments, false);
+              if (Session *session = mw_->store_->find(sessionId_)) setComposerMode(session->mode);
             } else {
               mw_->submitFromTask(content, mode, attachments);
               if (Session *session = mw_->store_->find(sessionId_)) setComposerMode(session->mode);
@@ -711,6 +727,7 @@ void ChatView::connectComposer(Composer *composer, bool side)
           [this, side](const QString &command, const QString &argument) {
             activate();
             if (side && command == QStringLiteral("/btw")) mw_->submitBtw(argument, QJsonArray());
+            else if (embedded_ && command == QStringLiteral("/new")) mw_->resetIdeChatSession(sessionId_);
             else mw_->handleCommand(command, argument);
           });
   connect(composer, &Composer::skillRequested, this,
@@ -722,6 +739,9 @@ void ChatView::connectComposer(Composer *composer, bool side)
     activate();
     if (side) {
       if (!sideSessionId_.isEmpty()) mw_->agent_->cancelSession(sideSessionId_);
+    } else if (embedded_) {
+      mw_->agent_->cancelSession(sessionId_);
+      mw_->toast(QStringLiteral("Stopping…"), false);
     } else {
       mw_->stopActive();
     }
@@ -732,15 +752,43 @@ void ChatView::connectComposer(Composer *composer, bool side)
   });
   connect(composer, &Composer::modelRequested, this,
           [this] { mw_->showSettingsTab(QStringLiteral("models")); });
-  connect(composer, &Composer::permissionsChanged, mw_, &MainWindow::updatePermissions);
   connect(composer, &Composer::settingsRequested, this,
           [this] { mw_->showSettingsTab(QStringLiteral("permissions")); });
-  connect(composer, &Composer::modelSelected, mw_, &MainWindow::selectModel);
-  connect(composer, &Composer::providerModelSelected, mw_, &MainWindow::selectProviderModel);
-  connect(composer, &Composer::reasoningChanged, mw_, &MainWindow::onReasoningLevel);
   connect(composer, &Composer::modelSettingsRequested, this,
           [this] { mw_->showSettingsTab(QStringLiteral("models")); });
-  connect(composer, &Composer::modelPickerOpened, mw_, &MainWindow::fetchPickerModels);
+  if (embedded_) {
+    connect(composer, &Composer::permissionsChanged, this,
+            [this](bool read, bool write, bool commands) {
+              activate();
+              mw_->updatePermissions(read, write, commands);
+              updateComposerForSelf();
+            });
+    connect(composer, &Composer::modelSelected, this, [this](const QString &model) {
+      activate();
+      mw_->selectModel(model);
+      updateComposerForSelf();
+    });
+    connect(composer, &Composer::providerModelSelected, this,
+            [this](const QString &provider, const QString &model) {
+              activate();
+              mw_->selectProviderModel(provider, model);
+              updateComposerForSelf();
+            });
+    connect(composer, &Composer::reasoningChanged, this, [this](const QString &level) {
+      activate();
+      mw_->onReasoningLevel(level);
+    });
+    connect(composer, &Composer::modelPickerOpened, this, [this] {
+      activate();
+      mw_->fetchPickerModels();
+    });
+  } else {
+    connect(composer, &Composer::permissionsChanged, mw_, &MainWindow::updatePermissions);
+    connect(composer, &Composer::modelSelected, mw_, &MainWindow::selectModel);
+    connect(composer, &Composer::providerModelSelected, mw_, &MainWindow::selectProviderModel);
+    connect(composer, &Composer::reasoningChanged, mw_, &MainWindow::onReasoningLevel);
+    connect(composer, &Composer::modelPickerOpened, mw_, &MainWindow::fetchPickerModels);
+  }
   connect(composer, &Composer::favouritesChanged, this, [this](const QStringList &favourites) {
     mw_->settings_.favoriteModels = favourites;
     mw_->catalog_.setFavorites(favourites);
@@ -832,7 +880,7 @@ void ChatView::updateHeaderForSelf()
                           + QStringLiteral("  ▾"));
   }
   if (pinButton_) pinButton_->setActive(session->pinned);
-  mw_->setSessionTitle(session->id, session->title);
+  if (!embedded_) mw_->setSessionTitle(session->id, session->title);
 }
 
 void ChatView::updateComposerForSelf()

@@ -7,11 +7,15 @@
 #include <QList>
 #include <QMap>
 #include <QPoint>
+#include <QPointer>
 #include <QPixmap>
 #include <QSet>
 #include <QString>
 #include <QWidget>
 
+#include <functional>
+
+class QAction;
 class AppSettings;
 class QDir;
 class QEvent;
@@ -73,6 +77,18 @@ public:
     void setAccountInfo(const QString &name, const QString &detail, bool signedIn);
     void setAccountButtonText(const QString &text, const QString &tooltip);
     void focusWorkbench();
+
+    // AI Chat extension surface: the extension host declares the capability,
+    // while MainWindow supplies the embedded desktop chat view bound to the
+    // folder currently open in the workbench.
+    using AiChatFactory = std::function<QWidget *(const QString &workspaceRoot, QWidget *parent)>;
+    void setAiChatFactory(AiChatFactory factory);
+    void refreshAiChatPanel();
+    bool aiChatAvailable() const;
+    bool aiChatPanelVisible() const;
+    QWidget *aiChatWidget() const { return m_aiChatWidget; }
+    void showAiChatPanel();
+    void toggleAiChatPanel();
 
     // Editor panes/tabs.
     QTabWidget *createEditorPane(int insertionIndex = -1);
@@ -149,6 +165,7 @@ signals:
     void signInRequested();
     void workspaceRootChanged(const QString &root);
     void statusMessage(const QString &message);
+    void newAiChatRequested(const QString &workspaceRoot);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -171,7 +188,11 @@ private:
     void buildSidebar(QSplitter *mainSplit);
     void buildEditorArea(QSplitter *mainSplit);
     void buildPanel();
+    void buildAiChatDock();
     void buildStatusBar();
+    void updateAiChatAvailability();
+    void setAiChatPanelVisible(bool visible);
+    void destroyAiChatWidget();
     void setupShortcuts();
     void setupConnections();
     void configureEditorPane(QTabWidget *pane, bool primary);
@@ -281,5 +302,19 @@ private:
     QTimer *m_autoSaveTimer = nullptr;
     TaskRunner *m_tasks = nullptr;
     DapClient *m_dap = nullptr;
+
+    AiChatFactory m_aiChatFactory;
+    QPointer<QWidget> m_aiChatWidget;
+    QWidget *m_aiChatDock = nullptr;
+    QWidget *m_aiChatHeader = nullptr;
+    QLabel *m_aiChatSubtitle = nullptr;
+    QStackedWidget *m_aiChatStack = nullptr;
+    QWidget *m_aiChatHost = nullptr;
+    QVBoxLayout *m_aiChatHostLayout = nullptr;
+    QWidget *m_aiChatEmpty = nullptr;
+    QToolButton *m_aiChatActivity = nullptr;
+    QAction *m_aiChatViewAction = nullptr;
+    QString m_aiChatRootBuilt;
+    bool m_aiChatWasEnabled = false;
     QList<QMetaObject::Connection> m_themeConnections;
 };

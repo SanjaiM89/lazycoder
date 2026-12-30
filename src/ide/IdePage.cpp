@@ -70,6 +70,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -188,6 +189,7 @@ void IdePage::buildUi()
 
     buildSidebar(m_mainSplit);
     buildEditorArea(m_mainSplit);
+    buildAiChatDock();
     m_mainSplit->setStretchFactor(0, 0);
     m_mainSplit->setStretchFactor(1, 1);
     m_mainSplit->setSizes({280, 1000});
@@ -287,6 +289,9 @@ void IdePage::buildMenus()
     m_viewMenu->addAction(QStringLiteral("Output"), this, &IdePage::showOutput);
     m_viewMenu->addAction(QStringLiteral("Terminal"), this, &IdePage::showTerminal);
     m_viewMenu->addAction(QStringLiteral("Extensions"), this, &IdePage::showExtensionsPanel);
+    m_aiChatViewAction = m_viewMenu->addAction(QStringLiteral("AI Chat"));
+    connect(m_aiChatViewAction, &QAction::triggered, this, &IdePage::toggleAiChatPanel);
+    m_aiChatViewAction->setVisible(false);
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(QStringLiteral("Increase Text Size"), this, &IdePage::zoomTextIn);
     m_viewMenu->addAction(QStringLiteral("Decrease Text Size"), this, &IdePage::zoomTextOut);
@@ -407,6 +412,20 @@ void IdePage::buildActivityBar()
         m_activityButtons.append(button);
         connect(button, &QToolButton::clicked, this, [this, act] { showActivityPage(act.page); });
     }
+    m_aiChatActivity = new QToolButton(m_activityBar);
+    m_aiChatActivity->setObjectName(QStringLiteral("ideActivityButton"));
+    m_aiChatActivity->setProperty("ideAiChatActivity", true);
+    m_aiChatActivity->setIcon(iconFor(QStringLiteral("sparkles")));
+    m_aiChatActivity->setIconSize(QSize(20, 20));
+    m_aiChatActivity->setToolTip(QStringLiteral("AI Chat (LazyCoder AI Chat extension)"));
+    m_aiChatActivity->setCheckable(true);
+    m_aiChatActivity->setAutoRaise(true);
+    m_aiChatActivity->setFixedSize(46, 42);
+    m_aiChatActivity->hide();
+    layout->addWidget(m_aiChatActivity);
+    connect(m_aiChatActivity, &QToolButton::clicked, this, [this] {
+        setAiChatPanelVisible(m_aiChatActivity && m_aiChatActivity->isChecked());
+    });
     layout->addStretch(1);
 
     m_problemsActivity = new QToolButton(m_activityBar);
@@ -778,6 +797,8 @@ void IdePage::setupConnections()
     connect(m_extHost, &ZedExtensionHost::installError, this, [this](const QString &id, const QString &error) {
         if (m_output) m_output->append(QStringLiteral("extensions"), id + QStringLiteral(": ") + error);
     });
+    connect(m_extHost, &ZedExtensionHost::contributionsChanged, this,
+            [this] { updateAiChatAvailability(); });
     connect(m_tasks, &TaskRunner::output, this, [this](const QString &text) {
         if (m_output) m_output->append(QStringLiteral("tasks"), text);
     });
@@ -917,6 +938,7 @@ void IdePage::openFolderPath(const QString &dir)
     loadTasks();
     if (m_welcome) m_welcome->setRecent(m_settings->recentFolders());
     updateStatusBar();
+    updateAiChatAvailability();
     emit workspaceRootChanged(m_projectRoot);
 }
 
@@ -1890,6 +1912,211 @@ void IdePage::reloadExtensionContributions()
     m_extHost->applyContributions();
     if (m_servers) m_servers->reloadFromRegistry();
     for (CodeEditor *ed : openEditors()) ed->refreshHighlighting();
+    updateAiChatAvailability();
+}
+
+void IdePage::buildAiChatDock()
+{
+    if (!m_mainSplit || m_aiChatDock) return;
+    m_aiChatDock = new QWidget(m_mainSplit);
+    m_aiChatDock->setObjectName(QStringLiteral("ideAiChatDock"));
+    m_aiChatDock->setMinimumWidth(360);
+    auto *outer = new QVBoxLayout(m_aiChatDock);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    m_aiChatHeader = new QWidget(m_aiChatDock);
+    m_aiChatHeader->setObjectName(QStringLiteral("ideAiChatHeader"));
+    auto *headerLayout = new QHBoxLayout(m_aiChatHeader);
+    headerLayout->setContentsMargins(12, 8, 8, 8);
+    headerLayout->setSpacing(8);
+    auto *icon = new QLabel(m_aiChatHeader);
+    icon->setPixmap(iconFor(QStringLiteral("sparkles")).pixmap(18, 18));
+    headerLayout->addWidget(icon);
+    auto *titles = new QWidget(m_aiChatHeader);
+    auto *titleLayout = new QVBoxLayout(titles);
+    titleLayout->setContentsMargins(0, 0, 0, 0);
+    titleLayout->setSpacing(0);
+    auto *title = new QLabel(QStringLiteral("AI CHAT"), titles);
+    title->setObjectName(QStringLiteral("ideSectionTitle"));
+    m_aiChatSubtitle = new QLabel(QStringLiteral("No project open"), titles);
+    m_aiChatSubtitle->setObjectName(QStringLiteral("ideAiChatSub"));
+    titleLayout->addWidget(title);
+    titleLayout->addWidget(m_aiChatSubtitle);
+    headerLayout->addWidget(titles, 1);
+    auto *newChat = new QPushButton(QStringLiteral("New"), m_aiChatHeader);
+    newChat->setObjectName(QStringLiteral("ideAiChatAction"));
+    newChat->setFlat(true);
+    newChat->setCursor(Qt::PointingHandCursor);
+    newChat->setToolTip(QStringLiteral("Start a new chat for this project"));
+    connect(newChat, &QPushButton::clicked, this, [this] {
+        if (!m_projectRoot.isEmpty()) emit newAiChatRequested(m_projectRoot);
+    });
+    headerLayout->addWidget(newChat);
+    auto *closeButton = new QToolButton(m_aiChatHeader);
+    closeButton->setObjectName(QStringLiteral("ideAiChatClose"));
+    closeButton->setIcon(iconFor(QStringLiteral("close")));
+    closeButton->setIconSize(QSize(14, 14));
+    closeButton->setAutoRaise(true);
+    closeButton->setFixedSize(26, 26);
+    closeButton->setToolTip(QStringLiteral("Hide AI Chat"));
+    connect(closeButton, &QToolButton::clicked, this, [this] { setAiChatPanelVisible(false); });
+    headerLayout->addWidget(closeButton);
+    outer->addWidget(m_aiChatHeader);
+
+    m_aiChatStack = new QStackedWidget(m_aiChatDock);
+    m_aiChatEmpty = new QWidget(m_aiChatStack);
+    auto *emptyLayout = new QVBoxLayout(m_aiChatEmpty);
+    emptyLayout->setContentsMargins(24, 24, 24, 24);
+    emptyLayout->setSpacing(8);
+    emptyLayout->addStretch(1);
+    auto *emptyIcon = new QLabel(m_aiChatEmpty);
+    emptyIcon->setPixmap(iconFor(QStringLiteral("sparkles")).pixmap(34, 34));
+    emptyIcon->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(emptyIcon);
+    auto *emptyTitle = new QLabel(QStringLiteral("Chat with LazyCoder AI"), m_aiChatEmpty);
+    emptyTitle->setObjectName(QStringLiteral("ideAiChatEmptyTitle"));
+    emptyTitle->setAlignment(Qt::AlignCenter);
+    emptyTitle->setWordWrap(true);
+    emptyLayout->addWidget(emptyTitle);
+    auto *emptySub = new QLabel(
+        QStringLiteral("Open a project folder in the IDE to chat about its code with the same agent, "
+                       "models, tools, and theme as the LazyCoder desktop app."),
+        m_aiChatEmpty);
+    emptySub->setObjectName(QStringLiteral("ideAiChatEmptySub"));
+    emptySub->setAlignment(Qt::AlignCenter);
+    emptySub->setWordWrap(true);
+    emptyLayout->addWidget(emptySub);
+    emptyLayout->addStretch(1);
+
+    m_aiChatHost = new QWidget(m_aiChatStack);
+    m_aiChatHostLayout = new QVBoxLayout(m_aiChatHost);
+    m_aiChatHostLayout->setContentsMargins(0, 0, 0, 0);
+    m_aiChatHostLayout->setSpacing(0);
+    m_aiChatStack->addWidget(m_aiChatEmpty);
+    m_aiChatStack->addWidget(m_aiChatHost);
+    m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
+    outer->addWidget(m_aiChatStack, 1);
+
+    m_aiChatDock->hide();
+    m_mainSplit->addWidget(m_aiChatDock);
+    m_mainSplit->setStretchFactor(m_mainSplit->indexOf(m_aiChatDock), 0);
+}
+
+void IdePage::setAiChatFactory(AiChatFactory factory)
+{
+    m_aiChatFactory = std::move(factory);
+    if (aiChatAvailable()) refreshAiChatPanel();
+}
+
+bool IdePage::aiChatAvailable() const
+{
+    return m_extHost && m_extHost->hasEnabledAiChat();
+}
+
+bool IdePage::aiChatPanelVisible() const
+{
+    return m_aiChatDock && !m_aiChatDock->isHidden();
+}
+
+void IdePage::destroyAiChatWidget()
+{
+    if (m_aiChatWidget) {
+        QWidget *widget = m_aiChatWidget;
+        m_aiChatWidget = nullptr;
+        if (m_aiChatHostLayout) m_aiChatHostLayout->removeWidget(widget);
+        widget->hide();
+        widget->deleteLater();
+    }
+    if (m_aiChatStack && m_aiChatEmpty) m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
+}
+
+void IdePage::refreshAiChatPanel()
+{
+    destroyAiChatWidget();
+    m_aiChatRootBuilt.clear();
+    updateAiChatAvailability();
+}
+
+void IdePage::updateAiChatAvailability()
+{
+    if (!m_aiChatDock) return;
+    const bool available = aiChatAvailable();
+    if (m_aiChatActivity) m_aiChatActivity->setVisible(available);
+    if (m_aiChatViewAction) m_aiChatViewAction->setVisible(available);
+    if (!available) {
+        destroyAiChatWidget();
+        m_aiChatDock->hide();
+        if (m_aiChatActivity) {
+            QSignalBlocker blocker(m_aiChatActivity);
+            m_aiChatActivity->setChecked(false);
+        }
+        m_aiChatRootBuilt.clear();
+        m_aiChatWasEnabled = false;
+        return;
+    }
+    const bool newlyEnabled = !m_aiChatWasEnabled;
+    m_aiChatWasEnabled = true;
+    const bool hasProject = !m_projectRoot.isEmpty() && QDir(m_projectRoot).exists();
+    if (m_aiChatSubtitle) {
+        m_aiChatSubtitle->setText(hasProject ? QFileInfo(m_projectRoot).fileName()
+                                             : QStringLiteral("No project open"));
+    }
+    if (!hasProject) {
+        if (m_aiChatRootBuilt != QStringLiteral("<no-project>") || m_aiChatWidget) {
+            destroyAiChatWidget();
+            m_aiChatRootBuilt = QStringLiteral("<no-project>");
+        }
+        if (newlyEnabled) setAiChatPanelVisible(false);
+        return;
+    }
+    const bool rootChanged = m_aiChatRootBuilt != m_projectRoot;
+    if (rootChanged || !m_aiChatWidget) {
+        destroyAiChatWidget();
+        m_aiChatRootBuilt = m_projectRoot;
+        QWidget *widget = m_aiChatFactory ? m_aiChatFactory(m_projectRoot, m_aiChatHost) : nullptr;
+        if (widget) {
+            m_aiChatWidget = widget;
+            if (m_aiChatHostLayout) m_aiChatHostLayout->addWidget(widget);
+            widget->show();
+            if (m_aiChatStack) m_aiChatStack->setCurrentWidget(m_aiChatHost);
+        } else if (m_aiChatStack && m_aiChatEmpty) {
+            m_aiChatStack->setCurrentWidget(m_aiChatEmpty);
+        }
+    }
+    if (newlyEnabled || rootChanged) setAiChatPanelVisible(true);
+}
+
+void IdePage::setAiChatPanelVisible(bool visible)
+{
+    if (!m_aiChatDock) return;
+    if (visible && !aiChatAvailable()) visible = false;
+    m_aiChatDock->setVisible(visible);
+    if (m_aiChatActivity) {
+        QSignalBlocker blocker(m_aiChatActivity);
+        m_aiChatActivity->setChecked(visible);
+    }
+    if (!visible || !m_mainSplit) return;
+    QList<int> sizes = m_mainSplit->sizes();
+    if (sizes.size() < 3) return;
+    int total = sizes.at(0) + sizes.at(1) + sizes.at(2);
+    if (total <= 0) total = m_mainSplit->width();
+    if (total <= 0) return;
+    int side = sizes.at(0) > 0 ? sizes.at(0) : 280;
+    if (m_sideWrap && !m_sideWrap->isVisible()) side = 0;
+    const int chat = qBound(420, qMin(520, total * 2 / 5), 620);
+    const int editor = qMax(240, total - side - chat);
+    m_mainSplit->setSizes({side, editor, chat});
+}
+
+void IdePage::showAiChatPanel()
+{
+    setAiChatPanelVisible(true);
+}
+
+void IdePage::toggleAiChatPanel()
+{
+    setAiChatPanelVisible(!aiChatPanelVisible());
 }
 
 void IdePage::hideDotGitRows(const QModelIndex &parent)

@@ -95,6 +95,9 @@ public:
   void openUsage() { showUsage(); }
   void openIde();
   bool ideActive() const { return ideActive_; }
+  // Embedded chat view for the IDE's AI Chat extension. The session is
+  // archived (hidden from the desktop task list) and scoped to workspaceRoot.
+  ChatView *createIdeChatView(const QString &workspaceRoot, QWidget *parent);
   void openPascal();
   bool pascalActive() const { return pascalActive_; }
   void notifyUser(const QString &title, const QString &detail,
@@ -204,6 +207,16 @@ private:
   void showSettingsTab(const QString &tab);
   void showIde();
   void leaveIde();
+  void activateEmbeddedChatView(ChatView *view);
+  QString ensureIdeChatSession(const QString &workspaceRoot);
+  bool isIdeChatSession(const QString &sessionId) const;
+  void submitForSession(const QString &sessionId, const QString &content, const QString &mode,
+                        const QJsonArray &attachments, bool allowDesktopShortcuts = true);
+  void retrySession(const QString &sessionId);
+  void continueSession(const QString &sessionId, const Message &message);
+  void resetIdeChatSession(const QString &sessionId);
+  void resetIdeChatForRoot(const QString &workspaceRoot);
+  void openIdeChatPath(const QString &sessionId, const QString &path);
   void showPascal();
   void leavePascal();
   bool maybeOpenPascalForPrompt(const QString &content);
@@ -360,6 +373,7 @@ private:
   AgentLoop *agent_ = nullptr;
   WorkspaceService workspace_;
   QString activeSessionId_;
+  QString ideDesktopReturnSessionId_;
   QHash<QString, LiveStream> live_;        // requestId -> streaming state
   QHash<QString, QString> requestSession_; // requestId -> sessionId
   QHash<QString, UsageRecovery> usageRecovery_; // sessionId -> limit recovery

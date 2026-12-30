@@ -139,6 +139,7 @@ void applyZedThemeFile(const QString &path, const QString &extId)
 ZedExtensionHost::ZedExtensionHost(QObject *parent, const QString &settingsFile)
     : QObject(parent), m_settingsFile(settingsFile)
 {
+    if (g_baseOverride.isEmpty()) seedBundledExtensions();
     scan();
 }
 
@@ -278,9 +279,46 @@ bool ZedExtensionHost::parseExtensionDir(const QString &dir, ZedExtension *out, 
     for (auto it = servers.constBegin(); it != servers.constEnd(); ++it) ext.languageServerNames.append(it.key());
     const QJsonObject debuggers = manifest.value(QStringLiteral("debug_adapters")).toObject();
     for (auto it = debuggers.constBegin(); it != debuggers.constEnd(); ++it) ext.debugAdapterNames.append(it.key());
-    for (const QJsonValue &cv : manifest.value(QStringLiteral("capabilities")).toArray()) {
-        const QString kind = cv.toObject().value(QStringLiteral("kind")).toString();
-        if (!kind.isEmpty()) ext.capabilityKinds.append(kind);
+    auto collectCapability = [&ext](const QJsonObject &cap) {
+        const QString kind = cap.value(QStringLiteral("kind")).toString().trimmed();
+        if (kind.isEmpty()) return;
+        if (!ext.capabilityKinds.contains(kind)) ext.capabilityKinds.append(kind);
+        if (kind.compare(QStringLiteral("ai_chat"), Qt::CaseInsensitive) == 0) {
+            ext.hasAiChat = true;
+            ext.aiChat = cap;
+        }
+    };
+    for (const QJsonValue &cv : manifest.value(QStringLiteral("capabilities")).toArray())
+        collectCapability(cv.toObject());
+    const QJsonValue manifestAiChat = manifest.value(QStringLiteral("ai_chat"));
+    if (manifestAiChat.isBool() && manifestAiChat.toBool()) {
+        ext.hasAiChat = true;
+        if (ext.aiChat.isEmpty()) ext.aiChat = QJsonObject{{QStringLiteral("kind"), QStringLiteral("ai_chat")}};
+    } else if (manifestAiChat.isObject()) {
+        QJsonObject cap = manifestAiChat.toObject();
+        cap.insert(QStringLiteral("kind"), QStringLiteral("ai_chat"));
+        ext.hasAiChat = true;
+        ext.aiChat = cap;
+        if (!ext.capabilityKinds.contains(QStringLiteral("ai_chat")))
+            ext.capabilityKinds.append(QStringLiteral("ai_chat"));
+    }
+    const QJsonArray metaCaps = wasm.metadata.value(QStringLiteral("capabilities")).toArray();
+    for (const QJsonValue &cv : metaCaps) {
+        const QJsonObject cap = cv.toObject();
+        if (cap.value(QStringLiteral("kind")).toString().compare(QStringLiteral("ai_chat"), Qt::CaseInsensitive) == 0) {
+            ext.hasAiChat = true;
+            if (ext.aiChat.isEmpty()) ext.aiChat = cap;
+        }
+        collectCapability(cap);
+    }
+    const QJsonObject metaContributes = wasm.metadata.value(QStringLiteral("contributes")).toObject();
+    if (metaContributes.contains(QStringLiteral("ai_chat")) && !ext.hasAiChat) {
+        QJsonObject cap = metaContributes.value(QStringLiteral("ai_chat")).toObject();
+        cap.insert(QStringLiteral("kind"), QStringLiteral("ai_chat"));
+        ext.hasAiChat = true;
+        ext.aiChat = cap;
+        if (!ext.capabilityKinds.contains(QStringLiteral("ai_chat")))
+            ext.capabilityKinds.append(QStringLiteral("ai_chat"));
     }
     if (!ext.languagePaths.isEmpty()) ext.provides.append(QStringLiteral("languages"));
     if (!ext.grammarNames.isEmpty()) ext.provides.append(QStringLiteral("grammars"));
@@ -289,9 +327,65 @@ bool ZedExtensionHost::parseExtensionDir(const QString &dir, ZedExtension *out, 
     if (!ext.languageServerNames.isEmpty()) ext.provides.append(QStringLiteral("language servers"));
     if (!ext.debugAdapterNames.isEmpty()) ext.provides.append(QStringLiteral("debug adapters"));
     if (!stringList(manifest.value(QStringLiteral("icon_themes"))).isEmpty()) ext.provides.append(QStringLiteral("icon themes"));
+    if (ext.hasAiChat) ext.provides.append(QStringLiteral("AI chat"));
     if (ext.provides.isEmpty()) ext.provides.append(QStringLiteral("binary"));
     if (out) *out = ext;
     return true;
+}
+
+void ZedExtensionHost::seedBundledExtensions()
+{
+    QSettings s(makeSettingsFile(), QSettings::IniFormat);
+    if (s.value(QStringLiteral("extensions/bundledSeeded"), false).toBool()) return;
+    const QString id = QStringLiteral("lazycoder-ai-chat");
+    const QString target = baseDir() + QLatin1Char('/') + id;
+    if (!QDir(target).exists()) {
+        QString error;
+        if (!installBundled(id, &error)) return;
+    }
+    s.setValue(QStringLiteral("extensions/bundledSeeded"), true);
+}
+
+bool ZedExtensionHost::installBundled(const QString &id, QString *error)
+{
+    const QString resourceDir = QStringLiteral(":/extensions/") + id;
+    QFile manifestSrc(resourceDir + QStringLiteral("/extension.toml"));
+    QFile wasmSrc(resourceDir + QStringLiteral("/extension.wasm"));
+    if (!manifestSrc.exists() || !wasmSrc.exists()) {
+        if (error) *error = QStringLiteral("bundled extension %1 is not embedded").arg(id);
+        return false;
+    }
+    const QString target = extensionsDir() + QLatin1Char('/') + id;
+    QDir(target).removeRecursively();
+    if (!QDir().mkpath(target)) {
+        if (error) *error = QStringLiteral("cannot create bundled extension directory");
+        return false;
+    }
+    auto copyResource = [&target](QFile &src, const QString &name) -> bool {
+        if (!src.open(QIODevice::ReadOnly)) return false;
+        QFile out(target + QLatin1Char('/') + name);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        return out.write(src.readAll()) >= 0;
+    };
+    if (!copyResource(manifestSrc, QStringLiteral("extension.toml"))
+        || !copyResource(wasmSrc, QStringLiteral("extension.wasm"))) {
+        if (error) *error = QStringLiteral("cannot extract bundled extension files");
+        return false;
+    }
+    scan();
+    applyContributions();
+    emit installed(id);
+    return true;
+}
+
+bool ZedExtensionHost::hasEnabledAiChat(QJsonObject *config) const
+{
+    for (const ZedExtension &ext : m_extensions) {
+        if (!ext.enabled || !ext.hasAiChat) continue;
+        if (config) *config = ext.aiChat;
+        return true;
+    }
+    return false;
 }
 
 void ZedExtensionHost::scan()
@@ -496,4 +590,5 @@ void ZedExtensionHost::applyContributions()
         for (const auto &add : m_snippetAdds)
             m_snippetStore->addSnippet(add.lang, add.prefix, add.body);
     }
+    emit contributionsChanged();
 }

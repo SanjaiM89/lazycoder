@@ -271,6 +271,15 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QLabel#ideSectionTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(secondary)).arg(small);
     s += QStringLiteral("QLabel#ideMuted { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);
     s += QStringLiteral("QFrame#ideCard { background: %1; border: 1px solid %2; border-radius: 10px; }\n").arg(N(btn), N(border));
+    s += QStringLiteral("QWidget#ideAiChatDock { background: %1; border-left: 1px solid %2; }\n").arg(N(editor), N(border));
+    s += QStringLiteral("QWidget#ideAiChatHeader { background: %1; border-bottom: 1px solid %2; }\n").arg(N(sidebar), N(divider));
+    s += QStringLiteral("QLabel#ideAiChatSub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(tiny);
+    s += QStringLiteral("QPushButton#ideAiChatAction { background: transparent; border: 1px solid %1; border-radius: 6px; padding: 3px 9px; color: %2; font-size: %3px; }\n").arg(N(border), N(secondary)).arg(small);
+    s += QStringLiteral("QPushButton#ideAiChatAction:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QToolButton#ideAiChatClose { background: transparent; border: none; border-radius: 6px; padding: 4px; }\n");
+    s += QStringLiteral("QToolButton#ideAiChatClose:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QLabel#ideAiChatEmptyTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(text)).arg(big);
+    s += QStringLiteral("QLabel#ideAiChatEmptySub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
 
     m_sheetCache.insert(key, s);
     return s;

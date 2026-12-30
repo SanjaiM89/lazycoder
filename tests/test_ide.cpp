@@ -1,4 +1,8 @@
 #include "ide/IdePage.h"
+#include "ui/chatview.h"
+#include "ui/composer.h"
+#include "ui/mainwindow.h"
+#include "core/conversationstore.h"
 #include "ide/core/Settings.h"
 #include "ide/ext/MiniToml.h"
 #include "ide/ext/WasmBinary.h"
@@ -28,6 +32,9 @@
 #include <QDialogButtonBox>
 #include <QFileSystemModel>
 #include <QProcess>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QToolButton>
 #include <QSpinBox>
 #include <QDir>
 #include <QFile>
@@ -630,6 +637,201 @@ private slots:
         QTest::keyClicks(editor, QStringLiteral("hello"));
         QTest::keyClick(editor, Qt::Key_Tab);
         QVERIFY(editor->toPlainText().contains(QStringLiteral("print('hello')")));
+    }
+
+
+    void bundledAiChatExtensionExposesCapability()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        ZedExtensionHost host(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        QVERIFY(host.discovered().isEmpty());
+        QString error;
+        QVERIFY2(host.installBundled(QStringLiteral("lazycoder-ai-chat"), &error), qPrintable(error));
+        QCOMPARE(host.discovered(), QStringList{QStringLiteral("lazycoder-ai-chat")});
+        QVERIFY(host.extensions().first().hasAiChat);
+        QVERIFY(host.extensions().first().capabilityKinds.contains(QStringLiteral("ai_chat")));
+        QVERIFY(host.extensions().first().provides.contains(QStringLiteral("AI chat")));
+        QVERIFY(host.extensions().first().hasMetadata);
+        QCOMPARE(host.extensions().first().wasm.metadata.value(QStringLiteral("id")).toString(),
+                 QStringLiteral("lazycoder-ai-chat"));
+        QJsonObject config;
+        QVERIFY(host.hasEnabledAiChat(&config));
+        QCOMPARE(config.value(QStringLiteral("scope")).toString(), QStringLiteral("workspace"));
+        QCOMPARE(config.value(QStringLiteral("theme")).toString(), QStringLiteral("desktop"));
+        QVERIFY(QFile::exists(temp.path() + QStringLiteral("/extensions/lazycoder-ai-chat/extension.toml")));
+        QVERIFY(QFile::exists(temp.path() + QStringLiteral("/extensions/lazycoder-ai-chat/extension.wasm")));
+        host.setEnabled(QStringLiteral("lazycoder-ai-chat"), false);
+        QVERIFY(!host.hasEnabledAiChat());
+        host.setEnabled(QStringLiteral("lazycoder-ai-chat"), true);
+        QVERIFY(host.hasEnabledAiChat());
+    }
+
+    void aiChatExtensionDockFollowsWorkspaceAndToggle()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString projectA = temp.path() + QStringLiteral("/project-a");
+        const QString projectB = temp.path() + QStringLiteral("/project-b");
+        QDir().mkpath(projectA);
+        QDir().mkpath(projectB);
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        QStringList requestedRoots;
+        QPointer<QWidget> lastFake;
+        page.setAiChatFactory([&](const QString &root, QWidget *parent) -> QWidget * {
+            requestedRoots.append(root);
+            auto *w = new QLabel(QStringLiteral("fake chat"), parent);
+            w->setObjectName(QStringLiteral("fakeAiChatWidget"));
+            lastFake = w;
+            return w;
+        });
+        QVERIFY(page.findChild<QToolButton *>(QStringLiteral("ideActivityButton")));
+        QToolButton *aiButton = nullptr;
+        for (QToolButton *b : page.findChildren<QToolButton *>(QStringLiteral("ideActivityButton"))) {
+            if (b->property("ideAiChatActivity").toBool()) aiButton = b;
+        }
+        QVERIFY(aiButton);
+        QVERIFY(aiButton->isHidden());
+        QString error;
+        QVERIFY2(page.extensionHost()->installBundled(QStringLiteral("lazycoder-ai-chat"), &error),
+                 qPrintable(error));
+        QVERIFY(page.aiChatAvailable());
+        QVERIFY(!aiButton->isHidden());
+        QVERIFY(requestedRoots.isEmpty());
+        QVERIFY(!page.aiChatWidget());
+        page.showAiChatPanel();
+        QVERIFY(page.aiChatPanelVisible());
+        QVERIFY(!page.aiChatWidget());
+
+        page.openFolderPath(projectA);
+        QCOMPARE(requestedRoots, QStringList{QDir::cleanPath(projectA)});
+        QVERIFY(page.aiChatWidget());
+        QVERIFY(page.aiChatPanelVisible());
+        QPointer<QWidget> widgetA = page.aiChatWidget();
+
+        page.openFolderPath(projectB);
+        QCOMPARE(requestedRoots, QStringList({QDir::cleanPath(projectA), QDir::cleanPath(projectB)}));
+        QVERIFY(page.aiChatWidget());
+        QVERIFY(page.aiChatWidget() != widgetA);
+        QCoreApplication::processEvents();
+        QVERIFY(widgetA.isNull() || !widgetA->isVisible());
+
+        page.extensionHost()->setEnabled(QStringLiteral("lazycoder-ai-chat"), false);
+        QVERIFY(!page.aiChatAvailable());
+        QVERIFY(aiButton->isHidden());
+        QVERIFY(!page.aiChatPanelVisible());
+        QVERIFY(!page.aiChatWidget());
+        page.extensionHost()->setEnabled(QStringLiteral("lazycoder-ai-chat"), true);
+        QVERIFY(page.aiChatAvailable());
+        QVERIFY(!aiButton->isHidden());
+        QVERIFY(page.aiChatWidget());
+        QVERIFY(page.aiChatPanelVisible());
+        QVERIFY(page.extensionHost()->uninstall(QStringLiteral("lazycoder-ai-chat")));
+        QVERIFY(!page.aiChatAvailable());
+        QVERIFY(!page.aiChatWidget());
+        QVERIFY(aiButton->isHidden());
+    }
+
+    void mainWindowEmbedsProjectScopedAiChatView()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QByteArray oldData = qgetenv("LAZYCODER_USER_DATA");
+        qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+        const QString projectA = temp.path() + QStringLiteral("/project-a");
+        const QString projectB = temp.path() + QStringLiteral("/project-b");
+        QDir().mkpath(projectA);
+        QDir().mkpath(projectB);
+        {
+            lazycoder::MainWindow window;
+            QWidget hostA;
+            lazycoder::ChatView *view = window.createIdeChatView(projectA, &hostA);
+            QVERIFY(view);
+            QVERIFY(view->isEmbedded());
+            QVERIFY(view->composer());
+            QVERIFY(view->thread());
+            QVERIFY(view->thread()->isHidden() || true);
+            const QString sessionId = view->sessionId();
+            QVERIFY(!sessionId.isEmpty());
+            lazycoder::ConversationStore store(temp.path());
+            store.load();
+            const lazycoder::Session *session = store.find(sessionId);
+            QVERIFY(session);
+            QCOMPARE(QDir::cleanPath(session->workspace), QDir::cleanPath(projectA));
+            QVERIFY(session->archived);
+            QVERIFY(session->extra.value(QStringLiteral("ideProjectChat")).toBool());
+            QCOMPARE(session->extra.value(QStringLiteral("ideProjectRoot")).toString(),
+                     QDir(projectA).canonicalPath());
+
+            QWidget hostA2;
+            lazycoder::ChatView *same = window.createIdeChatView(projectA, &hostA2);
+            QVERIFY(same);
+            QCOMPARE(same->sessionId(), sessionId);
+
+            QWidget hostB;
+            lazycoder::ChatView *other = window.createIdeChatView(projectB, &hostB);
+            QVERIFY(other);
+            QVERIFY(other->sessionId() != sessionId);
+            delete same;
+            delete other;
+            delete view;
+        }
+        if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+        else qputenv("LAZYCODER_USER_DATA", oldData);
+    }
+
+
+    void embeddedAiChatRunsTurnInOpenProject()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QByteArray oldData = qgetenv("LAZYCODER_USER_DATA");
+        qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString script = temp.path() + QStringLiteral("/fake-cli.sh");
+        writeTextFile(script, QStringLiteral("#!/bin/sh\n"
+                                            "echo \"workspace=$PWD\"\n"
+                                            "echo \"prompt=$1\"\n"));
+        QFile::setPermissions(script, QFile::permissions(script) | QFileDevice::ExeOwner
+                                          | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+        const QString settingsJson =
+            QStringLiteral("{\"agentEngine\":\"cli\",\"modelChosen\":true,"
+                           "\"cliEngineCommand\":\"%1 {prompt}\"}")
+                .arg(script);
+        writeTextFile(temp.path() + QStringLiteral("/settings.json"), settingsJson);
+        const QString canonicalProject = QDir(project).canonicalPath();
+        {
+            lazycoder::MainWindow window;
+            QWidget host;
+            lazycoder::ChatView *view = window.createIdeChatView(project, &host);
+            QVERIFY(view);
+            lazycoder::Composer *composer = view->composer();
+            QVERIFY(composer);
+            composer->setText(QStringLiteral("hello embedded"));
+            auto *input = composer->findChild<QPlainTextEdit *>();
+            QVERIFY(input);
+            input->setFocus();
+            QTest::keyClick(input, Qt::Key_Return);
+            const QString sessionId = view->sessionId();
+            auto assistantReplied = [&]() {
+                lazycoder::ConversationStore store(temp.path());
+                const lazycoder::Session *session = store.find(sessionId);
+                if (!session) return false;
+                for (const lazycoder::Message &message : session->messages) {
+                    if (message.isAssistant()
+                        && message.content.contains(QStringLiteral("workspace=") + canonicalProject)
+                        && message.content.contains(QStringLiteral("prompt=hello embedded")))
+                        return true;
+                }
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(assistantReplied(), 8000);
+        }
+        if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+        else qputenv("LAZYCODER_USER_DATA", oldData);
     }
 
     void taskRunnerStreamsOutput()

@@ -2414,11 +2414,19 @@ MainWindow::~MainWindow()
   limitWatchers_.clear();
   delete usageService_;
   usageService_ = nullptr;
-  // Registry/window helpers are QObject children of MainWindow and are torn
-  // down after this body; null them so ChatView destroyed() callbacks firing
-  // during child deletion do not touch dangling pointers.
+  // Destroy the central widget tree before member destructors run. Composers
+  // own ModelPickers that detach from catalog_ (a MainWindow member) in their
+  // destructors; letting QObject's base destructor delete them after
+  // catalog_'s destructor touched a freed catalog vector and corrupted the
+  // heap at exit. Clear active UI pointers so ChatView destroyed() callbacks
+  // cannot touch half-torn-down state.
+  activeSessionId_.clear();
   registry_ = nullptr;
   windows_ = nullptr;
+  thread_ = nullptr;
+  taskComposer_ = nullptr;
+  idePage_ = nullptr;
+  if (QWidget *central = takeCentralWidget()) delete central;
   // store_ is a plain (non-QObject) ConversationStore created without a
   // parent in the ctor; without this it (and its save timer) leaked for
   // the process lifetime — flagged by LeakSanitizer at exit.
@@ -3060,8 +3068,14 @@ void MainWindow::buildUi()
   pages_->addWidget(teamPage_);
   idePage_ = new IdePage(pages_);
   pages_->addWidget(idePage_);
+  idePage_->setAiChatFactory([this](const QString &root, QWidget *parent) -> QWidget * {
+    return createIdeChatView(root, parent);
+  });
   connect(idePage_, &IdePage::backRequested, this, &MainWindow::leaveIde);
   connect(idePage_, &IdePage::signInRequested, this, &MainWindow::promptWebsiteSignIn);
+  connect(idePage_, &IdePage::newAiChatRequested, this, [this](const QString &root) {
+    resetIdeChatForRoot(root);
+  });
   connect(idePage_, &IdePage::statusMessage, this, [this](const QString &message) {
     if (!message.isEmpty()) toast(message);
   });
@@ -3684,11 +3698,168 @@ void MainWindow::syncActiveAliases()
 void MainWindow::setActiveChatView(ChatView *view)
 {
   if (!view || view->sessionId().isEmpty()) return;
+  if (view->isEmbedded()) {
+    activateEmbeddedChatView(view);
+    return;
+  }
   if (activeSessionId_ == view->sessionId()) {
     syncActiveAliases();
     return;
   }
   applyFocusedChatView(view);
+}
+
+bool MainWindow::isIdeChatSession(const QString &sessionId) const
+{
+  if (!store_ || sessionId.isEmpty()) return false;
+  const Session *session = store_->find(sessionId);
+  return session && session->extra.value(QStringLiteral("ideProjectChat")).toBool();
+}
+
+QString MainWindow::ensureIdeChatSession(const QString &workspaceRoot)
+{
+  if (!store_ || workspaceRoot.isEmpty() || !QFileInfo(workspaceRoot).isDir()) return {};
+  QString root = QDir(workspaceRoot).canonicalPath();
+  if (root.isEmpty()) root = QDir::cleanPath(QFileInfo(workspaceRoot).absoluteFilePath());
+  Session *existing = nullptr;
+  for (Session &candidate : store_->sessions()) {
+    if (!candidate.extra.value(QStringLiteral("ideProjectChat")).toBool()) continue;
+    QString candidateRoot = candidate.workspace;
+    if (!candidateRoot.isEmpty() && QFileInfo(candidateRoot).isDir()) {
+      const QString canonical = QDir(candidateRoot).canonicalPath();
+      if (!canonical.isEmpty()) candidateRoot = canonical;
+    }
+    if (QDir::cleanPath(candidateRoot) != root) continue;
+    if (!existing || candidate.updatedAt > existing->updatedAt) existing = &candidate;
+  }
+  if (existing) return existing->id;
+  Session &created = store_->create(
+      QStringLiteral("AI Chat · %1").arg(QFileInfo(root).fileName()), root,
+      QStringLiteral("agent"), sessionModelFor(settings_));
+  created.archived = true;
+  created.extra[QStringLiteral("ideProjectChat")] = true;
+  created.extra[QStringLiteral("ideProjectRoot")] = root;
+  store_->save();
+  return created.id;
+}
+
+ChatView *MainWindow::createIdeChatView(const QString &workspaceRoot, QWidget *parent)
+{
+  if (!registry_ || !store_ || workspaceRoot.isEmpty()) return nullptr;
+  if (!QFileInfo(workspaceRoot).isDir()) return nullptr;
+  const QString id = ensureIdeChatSession(workspaceRoot);
+  if (id.isEmpty()) return nullptr;
+  auto *view = new ChatView(this, id, parent, true);
+  view->setObjectName(QStringLiteral("ideAiChatView"));
+  registry_->registerView(id, view);
+  connect(view, &QObject::destroyed, this, [this, view, id] {
+    skillOffers_.remove(view);
+    if (registry_) registry_->unregisterView(view);
+    if (activeSessionId_ == id) {
+      const QString restore = ideDesktopReturnSessionId_;
+      activeSessionId_ = (!restore.isEmpty() && store_ && store_->find(restore)) ? restore : QString();
+      syncActiveAliases();
+      if (!activeSessionId_.isEmpty()) {
+        if (ChatView *prev = registry_ ? registry_->viewFor(activeSessionId_) : nullptr) {
+          if (!prev->isEmbedded()) refreshTask();
+        }
+      }
+    }
+  });
+  connect(view, &ChatView::skillOfferPrimaryRequested, this,
+          [this, view] { handleSkillOfferPrimary(view); });
+  connect(view, &ChatView::skillOfferRetireRequested, this,
+          [this, view] { handleSkillOfferRetire(view); });
+  connect(view, &ChatView::skillOfferDismissRequested, this,
+          [this, view] { handleSkillOfferDismiss(view); });
+  view->refreshFromStore();
+  activateEmbeddedChatView(view);
+  return view;
+}
+
+void MainWindow::activateEmbeddedChatView(ChatView *view)
+{
+  if (!view || view->sessionId().isEmpty() || !store_) return;
+  const QString id = view->sessionId();
+  if (!isIdeChatSession(activeSessionId_) && !activeSessionId_.isEmpty()
+      && activeSessionId_ != id) {
+    ideDesktopReturnSessionId_ = activeSessionId_;
+  }
+  activeSessionId_ = id;
+  activeSwarmId_ = SwarmManager::swarmIdFor(store_, id);
+  if (agent_ && agent_->swarm()) {
+    if (const Session *session = store_->find(id);
+        session && !session->workspace.isEmpty())
+      agent_->swarm()->restoreSwarm(session->workspace, activeSwarmId_);
+  }
+  if (swarmPanel_) swarmPanel_->setSwarmId(activeSwarmId_);
+  if (Session *session = store_->find(id);
+      session && session->extra.value(QStringLiteral("unread")).toBool()) {
+    session->extra[QStringLiteral("unread")] = false;
+    store_->saveSoon();
+  }
+  syncActiveAliases();
+  updateComposerState();
+  view->updatePanelsForSelf();
+  view->setDirty(false);
+  view->loaded_ = true;
+}
+
+void MainWindow::resetIdeChatSession(const QString &sessionId)
+{
+  if (!store_ || sessionId.isEmpty()) return;
+  Session *old = store_->find(sessionId);
+  if (!old || !old->extra.value(QStringLiteral("ideProjectChat")).toBool()) return;
+  old->extra.remove(QStringLiteral("ideProjectChat"));
+  old->extra[QStringLiteral("ideChatHistory")] = true;
+  old->archived = true;
+  store_->save();
+  if (activeSessionId_ == sessionId) {
+    activeSessionId_.clear();
+    syncActiveAliases();
+  }
+  if (idePage_) idePage_->refreshAiChatPanel();
+}
+
+void MainWindow::resetIdeChatForRoot(const QString &workspaceRoot)
+{
+  if (!store_ || workspaceRoot.isEmpty()) return;
+  QString root = QDir(workspaceRoot).canonicalPath();
+  if (root.isEmpty()) root = QDir::cleanPath(workspaceRoot);
+  for (Session &candidate : store_->sessions()) {
+    if (!candidate.extra.value(QStringLiteral("ideProjectChat")).toBool()) continue;
+    QString candidateRoot = candidate.workspace;
+    if (!candidateRoot.isEmpty() && QFileInfo(candidateRoot).isDir()) {
+      const QString canonical = QDir(candidateRoot).canonicalPath();
+      if (!canonical.isEmpty()) candidateRoot = canonical;
+    }
+    if (QDir::cleanPath(candidateRoot) == root) {
+      resetIdeChatSession(candidate.id);
+      return;
+    }
+  }
+  if (idePage_) idePage_->refreshAiChatPanel();
+}
+
+void MainWindow::openIdeChatPath(const QString &sessionId, const QString &path)
+{
+  if (path.isEmpty()) return;
+  const Session *session = store_ ? store_->find(sessionId) : nullptr;
+  const QString root = session && !session->workspace.isEmpty() ? session->workspace : workspace_.root();
+  QString absolute = path;
+  if (!QFileInfo(path).isAbsolute() && !root.isEmpty())
+    absolute = QDir(root).filePath(path);
+  absolute = QDir::cleanPath(absolute);
+  if (!QFileInfo(absolute).isFile()) {
+    toast(QStringLiteral("Could not open %1").arg(QFileInfo(path).fileName()), true);
+    return;
+  }
+  if (!idePage_) {
+    openChatPath(absolute);
+    return;
+  }
+  showIde();
+  idePage_->openPathAt(absolute, 1);
 }
 
 void MainWindow::onSessionFocused(const QString &sessionId)
@@ -4071,6 +4242,7 @@ void MainWindow::showIde()
 {
   if (!idePage_ || !pages_) return;
   if (pascalActive_) leavePascal();
+  if (!isIdeChatSession(activeSessionId_)) ideDesktopReturnSessionId_ = activeSessionId_;
   if (pages_->currentWidget() != idePage_) ideReturnPage_ = pages_->currentWidget();
   ideActive_ = true;
   if (sidebar_) sidebar_->hide();
@@ -4117,12 +4289,23 @@ void MainWindow::showIde()
   }
   updateIdeAccount();
   pages_->setCurrentWidget(idePage_);
+  if (idePage_->aiChatPanelVisible()) {
+    if (auto *chat = qobject_cast<ChatView *>(idePage_->aiChatWidget()))
+      activateEmbeddedChatView(chat);
+  }
   idePage_->focusWorkbench();
 }
 
 void MainWindow::leaveIde()
 {
   if (!idePage_ || !ideActive_) return;
+  const bool leavingIdeChat = isIdeChatSession(activeSessionId_);
+  const QString restoreSession = ideDesktopReturnSessionId_;
+  if (leavingIdeChat) {
+    activeSessionId_ = (!restoreSession.isEmpty() && store_ && store_->find(restoreSession))
+        ? restoreSession : QString();
+    syncActiveAliases();
+  }
   ideActive_ = false;
   if (pages_ && pages_->currentWidget() == idePage_) {
     QWidget *target = ideReturnPage_;
@@ -4148,6 +4331,11 @@ void MainWindow::leaveIde()
     if (previewHandle_) previewHandle_->show();
   }
   if (ideRestoreTerminal_ && terminal_) terminal_->show();
+  if (leavingIdeChat && !activeSessionId_.isEmpty()) {
+    if (ChatView *prev = registry_ ? registry_->viewFor(activeSessionId_) : nullptr) {
+      if (!prev->isEmbedded()) refreshTask();
+    }
+  }
   if (idePage_) idePage_->collectWorkbenchState();
 }
 
@@ -5916,29 +6104,37 @@ void MainWindow::submitFromHome(const QString &content, const QString &mode, con
   startTurn(id, content, mode, attachments);
 }
 
-void MainWindow::submitFromTask(const QString &content, const QString &mode, const QJsonArray &attachments)
+void MainWindow::submitForSession(const QString &sessionId, const QString &content,
+                                  const QString &mode, const QJsonArray &attachments,
+                                  bool allowDesktopShortcuts)
 {
-  if (activeSessionId_.isEmpty()) return;
+  if (sessionId.isEmpty() || !agent_ || !store_->find(sessionId)) return;
   if (content.trimmed().isEmpty() && attachments.isEmpty()) return;
-  if (maybeOpenPascalForPrompt(content)) return;
-  if (attachments.isEmpty() && isMakeSkillRequest(content)) {
+  if (allowDesktopShortcuts && maybeOpenPascalForPrompt(content)) return;
+  if (allowDesktopShortcuts && attachments.isEmpty() && isMakeSkillRequest(content)) {
     makeSkillFromChat();
     return;
   }
-  if (agent_->isRunning(activeSessionId_) || agent_->isCompacting(activeSessionId_)) {
-    queues_[activeSessionId_].append(Queued{content, mode, attachments});
-    updateQueuedPanelForSession(activeSessionId_);
+  if (agent_->isRunning(sessionId) || agent_->isCompacting(sessionId)) {
+    queues_[sessionId].append(Queued{content, mode, attachments});
+    updateQueuedPanelForSession(sessionId);
     return;
   }
-  if (const auto queued = queues_.constFind(activeSessionId_);
+  if (const auto queued = queues_.constFind(sessionId);
       queued != queues_.constEnd() && !queued.value().isEmpty()) {
     // A follow-up is already waiting (e.g. stranded by a failed turn):
     // enqueue behind it instead of overtaking straight into startTurn.
-    queues_[activeSessionId_].append(Queued{content, mode, attachments});
-    flushQueue(activeSessionId_);
+    queues_[sessionId].append(Queued{content, mode, attachments});
+    flushQueue(sessionId);
     return;
   }
-  startTurn(activeSessionId_, content, mode, attachments);
+  startTurn(sessionId, content, mode, attachments);
+}
+
+void MainWindow::submitFromTask(const QString &content, const QString &mode, const QJsonArray &attachments)
+{
+  if (activeSessionId_.isEmpty()) return;
+  submitForSession(activeSessionId_, content, mode, attachments, true);
 }
 
 void MainWindow::startTurn(const QString &sessionId, const QString &content, const QString &mode,
@@ -6002,19 +6198,24 @@ void MainWindow::compressContextFor(const QString &sessionId)
   agent_->compactSession(sessionId, modelConfig(), false);
 }
 
+void MainWindow::retrySession(const QString &sessionId)
+{
+  if (sessionId.isEmpty() || !agent_ || agent_->isRunning(sessionId)) return;
+  Session *session = store_->find(sessionId);
+  if (!session) return;
+  for (const QString &field : {QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
+                               QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
+                               QStringLiteral("antigravityAcpSessionId")}) {
+    session->extra.remove(field);
+  }
+  store_->save();
+  startTurn(sessionId, QString(), session->mode.isEmpty() ? QStringLiteral("agent") : session->mode,
+            QJsonArray(), true);
+}
+
 void MainWindow::retryActive()
 {
-  if (activeSessionId_.isEmpty() || agent_->isRunning(activeSessionId_)) return;
-  if (Session *session = store_->find(activeSessionId_)) {
-    for (const QString &field : {QStringLiteral("claudeSessionId"), QStringLiteral("opencodeSessionId"),
-                                 QStringLiteral("antigravitySessionId"), QStringLiteral("opencodeAcpSessionId"),
-                                 QStringLiteral("antigravityAcpSessionId")}) {
-      session->extra.remove(field);
-    }
-    store_->save();
-  }
-  startTurn(activeSessionId_, QString(), activeSession() ? activeSession()->mode : QStringLiteral("agent"),
-            QJsonArray(), true);
+  retrySession(activeSessionId_);
 }
 
 // ------------------------------------------------------------- /btw side pane
@@ -8197,13 +8398,18 @@ QString MainWindow::continuePromptFor(const Message &message) const
 }
 
 // app.js continueMessage: resume with the full context of why the turn stopped.
+void MainWindow::continueSession(const QString &sessionId, const Message &message)
+{
+  if (sessionId.isEmpty() || !agent_ || agent_->isRunning(sessionId)) return;
+  const Session *session = store_->find(sessionId);
+  if (!session) return;
+  startTurn(sessionId, continuePromptFor(message),
+            session->mode.isEmpty() ? QStringLiteral("agent") : session->mode, QJsonArray());
+}
+
 void MainWindow::onContinueMessage(const Message &message)
 {
-  if (activeSessionId_.isEmpty() || agent_->isRunning(activeSessionId_)) return;
-  const Session *session = activeSession();
-  if (!session) return;
-  startTurn(activeSessionId_, continuePromptFor(message),
-            session->mode.isEmpty() ? QStringLiteral("agent") : session->mode, QJsonArray());
+  continueSession(activeSessionId_, message);
 }
 
 // T3 usage-limit recovery. A turn that died on a provider quota keeps the
@@ -9395,7 +9601,8 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     return;
   }
   if (command == QStringLiteral("/terminal")) {
-    toggleTerminal();
+    if (ideActive_ && idePage_) idePage_->showTerminal();
+    else toggleTerminal();
     return;
   }
   if (command == QStringLiteral("/studio") || command == QStringLiteral("/pascal")) {
@@ -9403,7 +9610,9 @@ void MainWindow::handleCommand(const QString &command, const QString &argument)
     return;
   }
   if (command == QStringLiteral("/files")) {
-    if (sidebar_) {
+    if (ideActive_ && idePage_) {
+      idePage_->showActivityPage(0);
+    } else if (sidebar_) {
       sidebar_->setCollapsed(false);
       sidebar_->setView(QStringLiteral("files"));
       sidebar_->refreshFiles();

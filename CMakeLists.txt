@@ -194,6 +194,8 @@ qt_add_resources(lazycoder_core "assets"
     resources/prompts/P7.md
     resources/registry/manifest.json
     resources/registry/v1/catalog.json
+    extensions/lazycoder-ai-chat/extension.toml
+    extensions/lazycoder-ai-chat/extension.wasm
     ${LAZYCODER_MCP_LOGO_FILES}
     ${LAZYCODER_INTEGRATION_LOGO_FILES}
 )
@@ -315,6 +317,7 @@ install(TARGETS lazycoder lazycoderd RUNTIME DESTINATION bin)
 if(LAZYCODER_BUILD_CLI)
   install(TARGETS lazycoder-cli RUNTIME DESTINATION bin)
 endif()
+install(DIRECTORY extensions/lazycoder-ai-chat DESTINATION share/lazycoder/extensions)
 install(FILES resources/app.png DESTINATION share/icons/hicolor/512x512/apps RENAME lazycoder.png)
 install(FILES resources/app-icon.svg DESTINATION share/icons/hicolor/scalable/apps RENAME lazycoder.svg)
 install(FILES packaging/lazycoder.desktop DESTINATION share/applications)

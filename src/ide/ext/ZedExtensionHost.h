@@ -40,6 +40,8 @@ struct ZedExtension {
     QStringList languageServerNames;
     QStringList debugAdapterNames;
     QStringList capabilityKinds;
+    bool hasAiChat = false;
+    QJsonObject aiChat;
     QJsonObject manifest;
     WasmInfo wasm;
 };
@@ -62,7 +64,9 @@ public:
     void scan();
     bool installFromDirectory(const QString &dir, QString *error = nullptr);
     bool installFromWasm(const QString &wasmPath, const QString &manifestPath, QString *error = nullptr);
+    bool installBundled(const QString &id, QString *error = nullptr);
     bool uninstall(const QString &id);
+    bool hasEnabledAiChat(QJsonObject *config = nullptr) const;
 
     // Applies enabled extensions' declarative contributions (languages,
     // snippets, themes, language-server commands) to the workbench registries.
@@ -75,11 +79,13 @@ signals:
     void installed(const QString &id);
     void uninstalled(const QString &id);
     void installError(const QString &id, const QString &error);
+    void contributionsChanged();
 
 private:
     QStringList disabledIds() const;
     void setDisabledIds(const QStringList &ids);
     QString makeSettingsFile() const;
+    void seedBundledExtensions();
     bool parseExtensionDir(const QString &dir, ZedExtension *out, QString *error) const;
 
     QString m_settingsFile;

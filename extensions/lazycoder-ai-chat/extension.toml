@@ -1,0 +1,13 @@
+schema_version = 1
+id = "lazycoder-ai-chat"
+name = "LazyCoder AI Chat"
+version = "0.1.0"
+description = "Project-scoped AI chat with the desktop LazyCoder agent, models, tools, and theme."
+authors = ["LazyCoder"]
+repository = "https://github.com/SanjaiM89/lazycoder"
+capabilities = [{ kind = "ai_chat", placement = "right-dock", scope = "workspace", theme = "desktop" }]
+
+[ai_chat]
+placement = "right-dock"
+scope = "workspace"
+theme = "desktop"

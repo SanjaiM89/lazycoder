@@ -32,8 +32,11 @@ class IconButton;
 class ChatView : public QWidget {
   Q_OBJECT
 public:
-  explicit ChatView(MainWindow *window, const QString &sessionId, QWidget *parent = nullptr);
+  explicit ChatView(MainWindow *window, const QString &sessionId, QWidget *parent = nullptr,
+                    bool embedded = false);
   ~ChatView() override;
+
+  bool isEmbedded() const { return embedded_; }
 
   QString sessionId() const { return sessionId_; }
   void setSessionId(const QString &id) { sessionId_ = id; }
@@ -118,6 +121,7 @@ private:
 
   MainWindow *mw_ = nullptr;
   QString sessionId_;
+  bool embedded_ = false;
   bool dirty_ = false;
   bool loaded_ = false;
   QString presentedApprovalId_;
