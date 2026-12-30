@@ -249,7 +249,7 @@ private:
     QList<QToolButton *> m_activityButtons;
     QToolButton *m_problemsActivity = nullptr;
     QToolButton *m_settingsActivity = nullptr;
-    QPushButton *m_backButton = nullptr;
+    QPushButton *m_openAgentPanelButton = nullptr;
     QPushButton *m_accountButton = nullptr;
     QLabel *m_workspaceLabel = nullptr;
     QMenu *m_fileMenu = nullptr;

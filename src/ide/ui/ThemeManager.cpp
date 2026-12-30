@@ -257,10 +257,12 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QToolButton#ideActivityButton { background: transparent; color: %1; border: none; border-left: 2px solid transparent; border-radius: 0; padding: 8px 0; }\n").arg(N(activityFg));
     s += QStringLiteral("QToolButton#ideActivityButton:hover { color: %1; background: %2; }\n").arg(N(text), N(tabHover));
     s += QStringLiteral("QToolButton#ideActivityButton:checked { color: %1; border-left: 2px solid %1; background: %2; }\n").arg(N(activityActive), N(tabHover));
-    s += QStringLiteral("QPushButton#ideBackButton, QPushButton#ideAccountButton { background: transparent; border: none; color: %1; padding: 4px 8px; border-radius: 6px; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QPushButton#ideAccountButton { background: transparent; border: none; color: %1; padding: 4px 8px; border-radius: 6px; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QPushButton#ideOpenAgentPanelButton { background: transparent; border: 1px solid %1; color: %1; padding: 4px 10px; border-radius: 6px; font-size: %2px; font-weight: 500; }\n").arg(N(accent)).arg(small);
     s += QStringLiteral("QToolButton#ideWindowButton { background: transparent; border: none; border-radius: 8px; padding: 4px; }\n");
     s += QStringLiteral("QToolButton#ideWindowButton:hover { background: %1; }\n").arg(N(tabHover));
-    s += QStringLiteral("QPushButton#ideBackButton:hover, QPushButton#ideAccountButton:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QPushButton#ideAccountButton:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QPushButton#ideOpenAgentPanelButton:hover { background: %1; color: %2; }\n").arg(N(accent), N(accentFg));
     s += QStringLiteral("QLabel#ideWorkspaceLabel { color: %1; font-weight: 600; font-size: %2px; padding-left: 4px; }\n").arg(N(text)).arg(small);
     s += QStringLiteral("QWidget#ideSidebarHeader { background: %1; }\n").arg(N(sidebar));
     s += QStringLiteral("QWidget#ideTopBar QMenuBar { background: transparent; border: none; padding: 0; }\n");

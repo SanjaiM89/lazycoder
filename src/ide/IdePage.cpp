@@ -224,14 +224,6 @@ void IdePage::buildMenus()
     layout->setContentsMargins(8, 0, 8, 0);
     layout->setSpacing(6);
 
-    m_backButton = new QPushButton(QStringLiteral("← LazyCoder"), m_topBar);
-    m_backButton->setObjectName(QStringLiteral("ideBackButton"));
-    m_backButton->setFlat(true);
-    m_backButton->setCursor(Qt::PointingHandCursor);
-    m_backButton->setToolTip(QStringLiteral("Return to LazyCoder"));
-    connect(m_backButton, &QPushButton::clicked, this, &IdePage::backRequested);
-    layout->addWidget(m_backButton);
-
     m_workspaceLabel = new QLabel(QStringLiteral("No folder opened"), m_topBar);
     m_workspaceLabel->setObjectName(QStringLiteral("ideWorkspaceLabel"));
     m_workspaceLabel->setMinimumWidth(100);
@@ -260,7 +252,7 @@ void IdePage::buildMenus()
     m_fileMenu->addAction(QStringLiteral("Settings…"), this, &IdePage::showSettings);
     m_fileMenu->addAction(QStringLiteral("Keyboard Shortcuts…"), this, &IdePage::showKeybindings);
     m_fileMenu->addSeparator();
-    m_fileMenu->addAction(QStringLiteral("Back to LazyCoder"), this, &IdePage::backRequested);
+    m_fileMenu->addAction(QStringLiteral("Open Agent Panel"), this, &IdePage::backRequested);
 
     m_editMenu = bar->addMenu(QStringLiteral("&Edit"));
     const auto editAction = [this](const QString &label, const char *slot, const QString &shortcut = {}) {
@@ -370,6 +362,13 @@ void IdePage::buildMenus()
     m_accountButton->setToolTip(QStringLiteral("Sign in with your LazyCoder website account"));
     connect(m_accountButton, &QPushButton::clicked, this, &IdePage::signInRequested);
     layout->addWidget(m_accountButton);
+
+    m_openAgentPanelButton = new QPushButton(QStringLiteral("Open Agent Panel"), m_topBar);
+    m_openAgentPanelButton->setObjectName(QStringLiteral("ideOpenAgentPanelButton"));
+    m_openAgentPanelButton->setCursor(Qt::PointingHandCursor);
+    m_openAgentPanelButton->setToolTip(QStringLiteral("Open Agent Panel (Ctrl+Shift+I)"));
+    connect(m_openAgentPanelButton, &QPushButton::clicked, this, &IdePage::backRequested);
+    layout->addWidget(m_openAgentPanelButton);
 
     const auto makeWindowButton = [this](const QString &iconName, const QString &tip) {
         auto *button = new QToolButton(m_topBar);
@@ -1656,7 +1655,7 @@ void IdePage::showPalette()
          }},
         {QStringLiteral("settings.open"), QStringLiteral("Preferences: Settings…"), [this] { showSettings(); }},
         {QStringLiteral("settings.keys"), QStringLiteral("Preferences: Keyboard Shortcuts…"), [this] { showKeybindings(); }},
-        {QStringLiteral("app.back"), QStringLiteral("LazyCoder: Back to App"), [this] { emit backRequested(); }},
+        {QStringLiteral("app.back"), QStringLiteral("LazyCoder: Open Agent Panel"), [this] { emit backRequested(); }},
     };
     m_palette->setCommands(cmds);
     m_palette->showForCommands();

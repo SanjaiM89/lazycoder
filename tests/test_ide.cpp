@@ -704,6 +704,25 @@ private slots:
     }
 
 
+    void ideTopBarUsesOpenAgentPanelAction()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        QVERIFY(!page.findChild<QPushButton *>(QStringLiteral("ideBackButton")));
+        auto *button = page.findChild<QPushButton *>(QStringLiteral("ideOpenAgentPanelButton"));
+        QVERIFY(button);
+        QCOMPARE(button->text(), QStringLiteral("Open Agent Panel"));
+        QVERIFY(button->isVisible());
+        QSignalSpy spy(&page, &IdePage::backRequested);
+        button->click();
+        QCOMPARE(spy.count(), 1);
+    }
+
     void sourceControlShowsVsCodeStyleEmptyStateOutsideRepository()
     {
         QTemporaryDir temp;

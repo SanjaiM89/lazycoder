@@ -11020,7 +11020,7 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
     add(QStringLiteral("New task"), QStringLiteral("plus"), QStringLiteral("Ctrl+N"), [this] { newTask(); });
     add(QStringLiteral("Open project folder…"), QStringLiteral("folder"), QStringLiteral("Ctrl+O"),
         [this] { openProject(); });
-    add(QStringLiteral("Open Code IDE"), QStringLiteral("code"), QStringLiteral("Ctrl+Shift+I"),
+    add(QStringLiteral("Open Code Editor"), QStringLiteral("code"), QStringLiteral("Ctrl+Shift+I"),
         [this] { showIde(); });
     add(QStringLiteral("Open LazyCoder Studio (3D Architecture)"), QStringLiteral("cube"), QString(),
         [this] { showPascal(); });
@@ -11043,7 +11043,7 @@ void MainWindow::showMenu(const QString &name, const QPoint &position)
   } else if (name == QStringLiteral("View")) {
     add(QStringLiteral("Toggle sidebar"), QStringLiteral("sidebar"), QStringLiteral("Ctrl+B"),
         [this] { sidebar_->setCollapsed(!sidebar_->isCollapsed()); });
-    add(QStringLiteral("Open Code IDE"), QStringLiteral("code"), QStringLiteral("Ctrl+Shift+I"),
+    add(QStringLiteral("Open Code Editor"), QStringLiteral("code"), QStringLiteral("Ctrl+Shift+I"),
         [this] { showIde(); });
     add(QStringLiteral("Open LazyCoder Studio (3D Architecture)"), QStringLiteral("cube"), QString(),
         [this] { showPascal(); });
