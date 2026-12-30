@@ -1,24 +1,36 @@
 #pragma once
+#include <QString>
 #include <QWidget>
 
-// Timeline: commit graph (`git log --graph`) rendered with colored graph
-// glyphs in a monospace view, VSCodium git-graph style.
+#include <memory>
+
+// VS Code-style Source Control Graph / Timeline: branch header with refresh,
+// fetch, pull, push and list/tree toggles; colored swimlane commit graph;
+// ref badges; expandable changed-files tree (folder-compressed) or flat list;
+// commit and file context actions.
 class TimelinePanel : public QWidget {
     Q_OBJECT
 public:
     explicit TimelinePanel(QWidget *parent = nullptr);
-    void setRoot(const QString &path) { m_root = path; }
+    ~TimelinePanel() override;
+
+    void setRoot(const QString &path);
     void refresh();
+    bool isTreeMode() const;
+
     // One raw `git log --graph` line -> HTML: leading graph run (*, |, /, \)
     // colored, the rest escaped commit text. Pure/static for tests.
     static QString graphLineHtml(const QString &line, bool mono);
 
+signals:
+    void commitDiffRequested(const QString &commit, const QString &parent, const QString &relPath);
+    void repositoryChanged();
+
 protected:
-    // The tab content was always empty until Refresh was pressed: reload
-    // whenever the page becomes visible.
+    // The tab content reloads whenever the page becomes visible.
     void showEvent(QShowEvent *event) override;
 
 private:
-    QString m_root;
-    class QTextBrowser *m_browser = nullptr;
+    struct Impl;
+    std::unique_ptr<Impl> d;
 };

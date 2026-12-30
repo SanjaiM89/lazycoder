@@ -13,7 +13,9 @@
 #include "ide/lsp/ServerManager.h"
 #include "ide/settings/SettingsPage.h"
 #include "ide/ui/CommandPalette.h"
+#include "ide/ui/GitArtifactPanel.h"
 #include "ide/ui/GitPanel.h"
+#include "ide/ui/TimelinePanel.h"
 #include "ide/ui/GitStatus.h"
 #include "ide/ui/SearchPanel.h"
 #include "ide/tasks/TaskRunner.h"
@@ -57,6 +59,7 @@
 #include <QTextCursor>
 #include <QTimer>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace {
@@ -744,6 +747,303 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(empty->isVisible(), 1000);
         QVERIFY(init->isVisible());
         QVERIFY(!commitBox->isVisible());
+    }
+
+    void sourceControlGroupsTreeAndStageActions()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString repo = temp.path() + QStringLiteral("/repo");
+        QDir().mkpath(repo);
+        auto git = [&repo](const QStringList &args) {
+            QProcess p;
+            p.setWorkingDirectory(repo);
+            p.start(QStringLiteral("git"), args);
+            return p.waitForFinished(10000) && p.exitCode() == 0;
+        };
+        QVERIFY(git({QStringLiteral("init"), QStringLiteral("-b"), QStringLiteral("main")}));
+        QVERIFY(git({QStringLiteral("config"), QStringLiteral("user.email"), QStringLiteral("test@example.com")}));
+        QVERIFY(git({QStringLiteral("config"), QStringLiteral("user.name"), QStringLiteral("Test")}));
+        QDir().mkpath(repo + QStringLiteral("/src/ui"));
+        QDir().mkpath(repo + QStringLiteral("/src/core"));
+        QDir().mkpath(repo + QStringLiteral("/docs"));
+        writeTextFile(repo + QStringLiteral("/README.md"), QStringLiteral("one\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/button.cpp"), QStringLiteral("button\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/layout.cpp"), QStringLiteral("layout\n"));
+        writeTextFile(repo + QStringLiteral("/src/core/engine.cpp"), QStringLiteral("engine\n"));
+        writeTextFile(repo + QStringLiteral("/docs/guide.md"), QStringLiteral("guide\n"));
+        QVERIFY(git({QStringLiteral("add"), QStringLiteral("-A")}));
+        QVERIFY(git({QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("initial")}));
+
+        writeTextFile(repo + QStringLiteral("/README.md"), QStringLiteral("one changed\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/button.cpp"), QStringLiteral("button changed\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/layout.cpp"), QStringLiteral("layout changed\n"));
+        writeTextFile(repo + QStringLiteral("/src/core/engine.cpp"), QStringLiteral("engine changed\n"));
+        QVERIFY(git({QStringLiteral("add"), QStringLiteral("src/ui/button.cpp")}));
+        QVERIFY(QFile::remove(repo + QStringLiteral("/docs/guide.md")));
+        QDir().mkpath(repo + QStringLiteral("/deep/nested/dir"));
+        writeTextFile(repo + QStringLiteral("/deep/nested/dir/file.cpp"), QStringLiteral("deep\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/panel.cpp"), QStringLiteral("panel\n"));
+
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(repo);
+        page.showSourceControl();
+
+        auto *changes = page.findChild<QListWidget *>(QStringLiteral("changesList"));
+        auto *staged = page.findChild<QListWidget *>(QStringLiteral("stagedList"));
+        auto *changesTree = page.findChild<QTreeWidget *>(QStringLiteral("changesTree"));
+        auto *stagedTree = page.findChild<QTreeWidget *>(QStringLiteral("stagedTree"));
+        auto *viewMode = page.findChild<QToolButton *>(QStringLiteral("scmViewModeButton"));
+        QVERIFY(changes && staged && changesTree && stagedTree && viewMode);
+        QTRY_VERIFY_WITH_TIMEOUT(changes->count() == 6, 2000);
+        QCOMPARE(staged->count(), 1);
+        QVERIFY(changes->isVisibleTo(&page));
+        QVERIFY(!changesTree->isVisibleTo(&page));
+        // Stage README.md through the row's inline Stage action.
+        QWidget *readmeRow = nullptr;
+        for (int i = 0; i < changes->count(); ++i) {
+            QWidget *row = changes->itemWidget(changes->item(i));
+            if (!row) continue;
+            bool matches = false;
+            for (QLabel *label : row->findChildren<QLabel *>())
+                if (label->text() == QStringLiteral("README.md")) matches = true;
+            if (matches) { readmeRow = row; break; }
+        }
+        QVERIFY(readmeRow);
+        QToolButton *stageAction = nullptr;
+        for (QToolButton *b : readmeRow->findChildren<QToolButton *>())
+            if (b->toolTip() == QStringLiteral("Stage Changes")) stageAction = b;
+        QVERIFY(stageAction);
+        stageAction->click();
+        QTRY_VERIFY_WITH_TIMEOUT(staged->count() == 2 && changes->count() == 5, 3000);
+
+        // Switch to VS Code's tree view and verify folder compression and
+        // expand/collapse of folder rows.
+        viewMode->click();
+        QTRY_VERIFY_WITH_TIMEOUT(changesTree->isVisibleTo(&page), 1500);
+        QVERIFY(!changes->isVisibleTo(&page));
+        QVERIFY(changesTree->topLevelItemCount() >= 1);
+        QVERIFY(stagedTree->topLevelItemCount() >= 1);
+        QStringList folderNames;
+        std::function<void(QTreeWidget *, QTreeWidgetItem *)> collectFolders =
+            [&](QTreeWidget *tree, QTreeWidgetItem *item) {
+                QWidget *row = tree->itemWidget(item, 0);
+                if (row) {
+                    if (auto *folder = row->findChild<QLabel *>(QStringLiteral("scmFolderName")))
+                        folderNames.append(folder->text());
+                }
+                for (int i = 0; i < item->childCount(); ++i)
+                    collectFolders(tree, item->child(i));
+            };
+        for (QTreeWidget *tree : {stagedTree, changesTree})
+            for (int i = 0; i < tree->topLevelItemCount(); ++i)
+                collectFolders(tree, tree->topLevelItem(i));
+        QVERIFY2(folderNames.contains(QStringLiteral("src/ui")), qPrintable(folderNames.join(QLatin1Char(','))));
+        QVERIFY2(folderNames.contains(QStringLiteral("deep/nested/dir")), qPrintable(folderNames.join(QLatin1Char(','))));
+
+        QTreeWidgetItem *compressed = nullptr;
+        for (int i = 0; i < stagedTree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *item = stagedTree->topLevelItem(i);
+            QWidget *row = stagedTree->itemWidget(item, 0);
+            if (row && row->findChild<QLabel *>(QStringLiteral("scmFolderName"))
+                && row->findChild<QLabel *>(QStringLiteral("scmFolderName"))->text() == QStringLiteral("src/ui")) {
+                compressed = item;
+                break;
+            }
+        }
+        QVERIFY(compressed);
+        QVERIFY(compressed->isExpanded());
+        QToolButton *chevron = stagedTree->itemWidget(compressed, 0)->findChild<QToolButton *>(QStringLiteral("scmTreeChevron"));
+        QVERIFY(chevron);
+        chevron->click();
+        QVERIFY(!compressed->isExpanded());
+        chevron->click();
+        QVERIFY(compressed->isExpanded());
+        viewMode->click();
+        QTRY_VERIFY_WITH_TIMEOUT(changes->isVisibleTo(&page), 1500);
+        QVERIFY(!changesTree->isVisibleTo(&page));
+    }
+
+    void sourceControlHistoryAndArtifactTrees()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString repo = temp.path() + QStringLiteral("/repo");
+        QDir().mkpath(repo);
+        auto git = [&repo](const QStringList &args) {
+            QProcess p;
+            p.setWorkingDirectory(repo);
+            p.start(QStringLiteral("git"), args);
+            return p.waitForFinished(15000) && p.exitCode() == 0;
+        };
+        auto gitOutput = [&repo](const QStringList &args) {
+            QProcess p;
+            p.setWorkingDirectory(repo);
+            p.start(QStringLiteral("git"), args);
+            p.waitForFinished(15000);
+            return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+        };
+        QVERIFY(git({QStringLiteral("init"), QStringLiteral("-b"), QStringLiteral("main")}));
+        QVERIFY(git({QStringLiteral("config"), QStringLiteral("user.email"), QStringLiteral("test@example.com")}));
+        QVERIFY(git({QStringLiteral("config"), QStringLiteral("user.name"), QStringLiteral("Test")}));
+        QDir().mkpath(repo + QStringLiteral("/src/ui"));
+        QDir().mkpath(repo + QStringLiteral("/docs"));
+        writeTextFile(repo + QStringLiteral("/README.md"), QStringLiteral("readme\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/button.cpp"), QStringLiteral("button\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/layout.cpp"), QStringLiteral("layout\n"));
+        writeTextFile(repo + QStringLiteral("/docs/guide.md"), QStringLiteral("guide\n"));
+        QVERIFY(git({QStringLiteral("add"), QStringLiteral("-A")}));
+        QVERIFY(git({QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("initial commit")}));
+        QVERIFY(git({QStringLiteral("branch"), QStringLiteral("feature/demo")}));
+        QVERIFY(git({QStringLiteral("tag"), QStringLiteral("v1.0")}));
+
+        writeTextFile(repo + QStringLiteral("/README.md"), QStringLiteral("readme changed\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/button.cpp"), QStringLiteral("button changed\n"));
+        writeTextFile(repo + QStringLiteral("/src/ui/layout.cpp"), QStringLiteral("layout changed\n"));
+        writeTextFile(repo + QStringLiteral("/docs/guide.md"), QStringLiteral("guide changed\n"));
+        QVERIFY(git({QStringLiteral("add"), QStringLiteral("-A")}));
+        QVERIFY(git({QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("second commit")}));
+        writeTextFile(repo + QStringLiteral("/README.md"), QStringLiteral("stashed change\n"));
+        QVERIFY(git({QStringLiteral("stash"), QStringLiteral("push"), QStringLiteral("-m"), QStringLiteral("demo stash")}));
+        const QString worktreePath = temp.path() + QStringLiteral("/wt-demo");
+        QVERIFY(git({QStringLiteral("worktree"), QStringLiteral("add"), QStringLiteral("-b"), QStringLiteral("wt-branch"),
+                     worktreePath, QStringLiteral("HEAD")}));
+
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(repo);
+        page.showSourceControl();
+
+        auto *timeline = page.findChild<TimelinePanel *>();
+        auto *artifacts = page.findChild<GitArtifactPanel *>();
+        auto *tabs = page.findChild<QTabWidget *>(QStringLiteral("scmTabs"));
+        QVERIFY(timeline && artifacts && tabs);
+        tabs->setCurrentWidget(timeline);
+        QCoreApplication::processEvents();
+        timeline->refresh();
+
+        auto *historyTree = timeline->findChild<QTreeWidget *>(QStringLiteral("historyTree"));
+        QVERIFY(historyTree);
+        QTRY_VERIFY_WITH_TIMEOUT(historyTree->topLevelItemCount() >= 2, 3000);
+        QTreeWidgetItem *topCommit = historyTree->topLevelItem(0);
+        QWidget *topRow = historyTree->itemWidget(topCommit, 0);
+        QVERIFY(topRow);
+        bool sawSubject = false;
+        bool sawMainBadge = false;
+        for (QLabel *label : topRow->findChildren<QLabel *>()) {
+            if (label->text() == QStringLiteral("second commit")) sawSubject = true;
+            if (label->text() == QStringLiteral("main")) sawMainBadge = true;
+        }
+        QVERIFY(sawSubject);
+        QVERIFY(sawMainBadge);
+
+        QToolButton *commitChevron = nullptr;
+        for (QToolButton *b : topRow->findChildren<QToolButton *>())
+            if (b->objectName() == QStringLiteral("historyChevron")) commitChevron = b;
+        QVERIFY(commitChevron);
+        commitChevron->click();
+        QTRY_VERIFY_WITH_TIMEOUT(topCommit->isExpanded() && topCommit->childCount() >= 3, 3000);
+
+        QSignalSpy diffSpy(timeline, &TimelinePanel::commitDiffRequested);
+        QTreeWidgetItem *firstFile = nullptr;
+        for (int i = 0; i < topCommit->childCount(); ++i) {
+            if (topCommit->child(i)->data(0, Qt::UserRole).toInt() == 1) {
+                firstFile = topCommit->child(i);
+                break;
+            }
+        }
+        QVERIFY(firstFile);
+        QWidget *fileRow = historyTree->itemWidget(firstFile, 0);
+        QVERIFY(fileRow);
+        QTest::mouseClick(fileRow, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        QTRY_VERIFY_WITH_TIMEOUT(diffSpy.count() >= 1, 1500);
+
+        QToolButton *historyViewMode = timeline->findChild<QToolButton *>(QStringLiteral("historyViewModeButton"));
+        QVERIFY(historyViewMode);
+        historyViewMode->click();
+        QTRY_VERIFY_WITH_TIMEOUT(timeline->isTreeMode(), 1500);
+        QStringList historyFolders;
+        std::function<void(QTreeWidgetItem *)> collectHistoryFolders = [&](QTreeWidgetItem *item) {
+            QWidget *row = historyTree->itemWidget(item, 0);
+            if (row) {
+                if (auto *folder = row->findChild<QLabel *>(QStringLiteral("historyFolderName")))
+                    historyFolders.append(folder->text());
+            }
+            for (int i = 0; i < item->childCount(); ++i) collectHistoryFolders(item->child(i));
+        };
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            historyFolders.clear();
+            for (int i = 0; i < historyTree->topLevelItemCount(); ++i)
+                collectHistoryFolders(historyTree->topLevelItem(i));
+            return historyFolders.contains(QStringLiteral("src/ui"))
+                && historyFolders.contains(QStringLiteral("docs"));
+        }(), 3000);
+
+        tabs->setCurrentWidget(artifacts);
+        QCoreApplication::processEvents();
+        artifacts->refresh();
+        auto *artifactTree = artifacts->findChild<QTreeWidget *>(QStringLiteral("artifactTree"));
+        QVERIFY(artifactTree);
+        QTRY_VERIFY_WITH_TIMEOUT(artifactTree->topLevelItemCount() == 4, 3000);
+        QStringList groupTitles;
+        QStringList artifactLabels;
+        QStringList artifactFolders;
+        std::function<void(QTreeWidgetItem *)> collectArtifacts = [&](QTreeWidgetItem *item) {
+            QWidget *row = artifactTree->itemWidget(item, 0);
+            if (row) {
+                if (auto *title = row->findChild<QLabel *>(QStringLiteral("artifactGroupTitle")))
+                    groupTitles.append(title->text());
+                if (auto *name = row->findChild<QLabel *>(QStringLiteral("artifactName")))
+                    artifactLabels.append(name->text());
+                if (auto *folder = row->findChild<QLabel *>(QStringLiteral("artifactFolderName")))
+                    artifactFolders.append(folder->text());
+            }
+            for (int i = 0; i < item->childCount(); ++i) collectArtifacts(item->child(i));
+        };
+        for (int i = 0; i < artifactTree->topLevelItemCount(); ++i)
+            collectArtifacts(artifactTree->topLevelItem(i));
+        QCOMPARE(groupTitles.size(), 4);
+        QVERIFY(groupTitles.contains(QStringLiteral("Branches")));
+        QVERIFY(groupTitles.contains(QStringLiteral("Stashes")));
+        QVERIFY(groupTitles.contains(QStringLiteral("Tags")));
+        QVERIFY(groupTitles.contains(QStringLiteral("Worktrees")));
+        QVERIFY2(artifactFolders.contains(QStringLiteral("feature")), qPrintable(artifactFolders.join(QLatin1Char(','))));
+        QVERIFY(artifactLabels.contains(QStringLiteral("main")));
+        QVERIFY(artifactLabels.contains(QStringLiteral("demo")));
+        QVERIFY(artifactLabels.contains(QStringLiteral("v1.0")));
+        QVERIFY(artifactLabels.contains(QStringLiteral("wt-demo")));
+        bool sawStash = false;
+        for (const QString &label : artifactLabels)
+            if (label.contains(QStringLiteral("demo stash"))) sawStash = true;
+        QVERIFY(sawStash);
+
+        // Checkout feature/demo through the branch row's inline action.
+        QWidget *demoRow = nullptr;
+        std::function<void(QTreeWidgetItem *)> findDemoRow = [&](QTreeWidgetItem *item) {
+            QWidget *row = artifactTree->itemWidget(item, 0);
+            if (row) {
+                for (QLabel *label : row->findChildren<QLabel *>())
+                    if (label->text() == QStringLiteral("demo")) demoRow = row;
+            }
+            for (int i = 0; i < item->childCount(); ++i) findDemoRow(item->child(i));
+        };
+        for (int i = 0; i < artifactTree->topLevelItemCount(); ++i)
+            findDemoRow(artifactTree->topLevelItem(i));
+        QVERIFY(demoRow);
+        QToolButton *checkout = nullptr;
+        for (QToolButton *b : demoRow->findChildren<QToolButton *>())
+            if (b->toolTip() == QStringLiteral("Checkout Branch")) checkout = b;
+        QVERIFY(checkout);
+        checkout->click();
+        QTRY_VERIFY_WITH_TIMEOUT(gitOutput({QStringLiteral("branch"), QStringLiteral("--show-current")})
+                                 == QStringLiteral("feature/demo"), 3000);
     }
 
     void extensionSnippetsExpandInEditor()

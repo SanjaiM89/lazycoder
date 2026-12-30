@@ -21,6 +21,7 @@
 #include "ide/ui/CommandPalette.h"
 #include "ide/ui/DiffViewer.h"
 #include "ide/ui/ExplorerDelegate.h"
+#include "ide/ui/GitArtifactPanel.h"
 #include "ide/ui/GitPanel.h"
 #include "ide/ui/GitStatus.h"
 #include "ide/ui/GitWorktreePanel.h"
@@ -323,6 +324,10 @@ void IdePage::buildMenus()
         showSourceControl();
         if (m_scmTabs) m_scmTabs->setCurrentWidget(m_timeline);
     });
+    m_gitMenu->addAction(QStringLiteral("Branches"), this, [this] {
+        showSourceControl();
+        if (m_scmTabs && m_artifactPanel) m_scmTabs->setCurrentWidget(m_artifactPanel);
+    });
     m_gitMenu->addAction(QStringLiteral("Worktrees"), this, [this] {
         showSourceControl();
         if (m_scmTabs) m_scmTabs->setCurrentWidget(m_worktreePanel);
@@ -425,6 +430,13 @@ void IdePage::buildActivityBar()
         button->setProperty("idePageIndex", act.page);
         layout->addWidget(button);
         m_activityButtons.append(button);
+        if (act.page == 2) {
+            m_scmBadge = new QLabel(button);
+            m_scmBadge->setObjectName(QStringLiteral("scmActivityBadge"));
+            m_scmBadge->setAlignment(Qt::AlignCenter);
+            m_scmBadge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+            m_scmBadge->hide();
+        }
         connect(button, &QToolButton::clicked, this, [this, act] { showActivityPage(act.page); });
     }
     m_aiChatActivity = new QToolButton(m_activityBar);
@@ -565,8 +577,40 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
     m_git = new GitPanel(m_scmTabs);
     m_git->setRoot(m_projectRoot);
     connect(m_git, &GitPanel::changed, this, &IdePage::refreshGitStatusMap);
+    connect(m_git, &GitPanel::diffRequested, this, [this](const QString &absPath, bool staged, bool untracked) {
+        openGitDiffTab(absPath, staged, untracked);
+    });
+    connect(m_git, &GitPanel::openFileRequested, this, [this](const QString &absPath) {
+        openFilePath(absPath);
+    });
+    connect(m_git, &GitPanel::revealInExplorerRequested, this, [this](const QString &absPath) {
+        revealInExplorer(absPath);
+    });
+    connect(m_git, &GitPanel::countChanged, this, [this](int count) {
+        updateScmBadge(count);
+    });
     m_timeline = new TimelinePanel(m_scmTabs);
     m_timeline->setRoot(m_projectRoot);
+    connect(m_timeline, &TimelinePanel::commitDiffRequested, this,
+            [this](const QString &commit, const QString &parent, const QString &relPath) {
+                openGitHistoryDiffTab(commit, parent, relPath);
+            });
+    connect(m_timeline, &TimelinePanel::repositoryChanged, this, [this] {
+        refreshGitStatusMap();
+        if (m_git) m_git->refresh();
+        if (m_worktreePanel) m_worktreePanel->manager()->refresh();
+        if (m_artifactPanel) m_artifactPanel->refresh();
+    });
+    m_artifactPanel = new GitArtifactPanel(m_scmTabs);
+    m_artifactPanel->setRoot(m_projectRoot);
+    connect(m_artifactPanel, &GitArtifactPanel::repositoryChanged, this, [this] {
+        refreshGitStatusMap();
+        if (m_git) m_git->refresh();
+        if (m_worktreePanel) m_worktreePanel->manager()->refresh();
+        if (m_timeline) m_timeline->refresh();
+    });
+    connect(m_artifactPanel, &GitArtifactPanel::openWorktreeRequested, this,
+            [this](const QString &path) { openFolderPath(path); });
     m_worktreePanel = new GitWorktreePanel(m_scmTabs);
     m_worktreePanel->setRepositoryPath(m_projectRoot);
     connect(m_git, &GitPanel::changed, m_worktreePanel->manager(), &GitWorktreeManager::refresh);
@@ -579,6 +623,7 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
     });
     m_scmTabs->addTab(m_git, QStringLiteral("Git"));
     m_scmTabs->addTab(m_timeline, QStringLiteral("Timeline"));
+    m_scmTabs->addTab(m_artifactPanel, QStringLiteral("Branches"));
     m_scmTabs->addTab(m_worktreePanel, QStringLiteral("Worktrees"));
 
     m_extPanel = new ZedExtensionsPanel(m_extHost, m_sidebar);
@@ -886,6 +931,7 @@ void IdePage::updateTheme()
     for (CodeEditor *ed : openEditors()) ed->retheme();
     updateBreadcrumb();
     updateStatusBar();
+    updateScmBadge(m_git ? m_git->changeCount() : 0);
 }
 
 void IdePage::setAccountInfo(const QString &name, const QString &detail, bool signedIn)
@@ -977,10 +1023,15 @@ void IdePage::openFolderPath(const QString &dir)
         m_timeline->setRoot(m_projectRoot);
         m_timeline->refresh();
     }
+    if (m_artifactPanel) {
+        m_artifactPanel->setRoot(m_projectRoot);
+        m_artifactPanel->refresh();
+    }
     if (m_worktreePanel) m_worktreePanel->setRepositoryPath(m_projectRoot);
     if (m_git) {
         m_git->setRoot(m_projectRoot);
         m_git->refresh();
+        updateScmBadge(m_git->changeCount());
     }
     refreshGitStatusMap();
     loadTasks();
@@ -1762,6 +1813,192 @@ void IdePage::showGitDiff()
     pane->setCurrentWidget(diff);
 }
 
+void IdePage::openGitDiffTab(const QString &absPath, bool staged, bool untracked)
+{
+    if (absPath.isEmpty()) return;
+    const QString fileName = QFileInfo(absPath).fileName();
+    const QString startDir = QFileInfo(absPath).absolutePath();
+    QString repoRoot = m_projectRoot;
+    auto runGit = [](const QString &dir, const QStringList &args, bool *ok = nullptr) {
+        QProcess p;
+        p.setProcessEnvironment(ChildEnv::sanitized());
+        p.setWorkingDirectory(dir);
+        p.start(QStringLiteral("git"), args);
+        const bool finished = p.waitForFinished(15000);
+        if (!finished) {
+            p.kill();
+            p.waitForFinished(1000);
+        }
+        if (ok) *ok = finished && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+        return QString::fromUtf8(p.readAllStandardOutput());
+    };
+    bool topOk = false;
+    const QString top = runGit(startDir, {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")}, &topOk).trimmed();
+    if (topOk && !top.isEmpty()) repoRoot = QDir::cleanPath(top);
+    if (repoRoot.isEmpty()) repoRoot = startDir;
+    const QString rel = QDir(repoRoot).relativeFilePath(absPath);
+
+    QString current;
+    const QFileInfo fi(absPath);
+    if (fi.exists() && fi.isFile() && fi.size() <= 5 * 1024 * 1024) {
+        QFile f(absPath);
+        if (f.open(QIODevice::ReadOnly)) current = QString::fromUtf8(f.readAll());
+    }
+    auto gitShow = [&](const QString &spec) {
+        bool ok = false;
+        const QString text = runGit(repoRoot, {QStringLiteral("show"), spec}, &ok);
+        return ok ? text : QString();
+    };
+    const QString headText = gitShow(QStringLiteral("HEAD:") + rel);
+    const QString indexText = gitShow(QStringLiteral(":") + rel);
+
+    QString left;
+    QString right;
+    QString leftTitle;
+    QString rightTitle;
+    if (untracked) {
+        left = QString();
+        right = current;
+        leftTitle = QStringLiteral("Empty");
+        rightTitle = fileName;
+    } else if (staged) {
+        left = headText;
+        right = indexText;
+        leftTitle = QStringLiteral("HEAD");
+        rightTitle = QStringLiteral("Index");
+    } else {
+        bool indexOk = false;
+        runGit(repoRoot, {QStringLiteral("cat-file"), QStringLiteral("-e"), QStringLiteral(":") + rel}, &indexOk);
+        left = indexOk ? indexText : headText;
+        right = current;
+        leftTitle = indexOk ? QStringLiteral("Index") : QStringLiteral("HEAD");
+        rightTitle = QStringLiteral("Working Tree");
+    }
+    const QString key = rel + QLatin1Char('|') + (staged ? QStringLiteral("staged")
+                                                         : untracked ? QStringLiteral("untracked")
+                                                                     : QStringLiteral("working"));
+    QTabWidget *pane = activeEditorPane();
+    if (!pane) pane = m_tabs;
+    if (!pane) return;
+    for (int i = 0; i < pane->count(); ++i) {
+        auto *existing = qobject_cast<DiffViewer *>(pane->widget(i));
+        if (existing && existing->property("gitDiffKey").toString() == key) {
+            existing->setTexts(left, right, leftTitle, rightTitle);
+            pane->setCurrentWidget(existing);
+            return;
+        }
+    }
+    dropWelcome();
+    auto *diff = new DiffViewer(pane);
+    diff->setProperty("gitDiffKey", key);
+    diff->setTexts(left, right, leftTitle, rightTitle);
+    pane->addTab(diff, QStringLiteral("diff: ") + fileName);
+    pane->setCurrentWidget(diff);
+    m_activeEditorPane = pane;
+}
+
+void IdePage::openGitHistoryDiffTab(const QString &commit, const QString &parent, const QString &relPath)
+{
+    if (commit.isEmpty() || relPath.isEmpty()) return;
+    QString repoRoot = m_projectRoot;
+    auto runGit = [](const QString &dir, const QStringList &args, bool *ok = nullptr) {
+        QProcess p;
+        p.setProcessEnvironment(ChildEnv::sanitized());
+        p.setWorkingDirectory(dir);
+        p.start(QStringLiteral("git"), args);
+        const bool finished = p.waitForFinished(15000);
+        if (!finished) {
+            p.kill();
+            p.waitForFinished(1000);
+        }
+        if (ok) *ok = finished && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+        return QString::fromUtf8(p.readAllStandardOutput());
+    };
+    bool topOk = false;
+    const QString top = runGit(repoRoot, {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")}, &topOk).trimmed();
+    if (topOk && !top.isEmpty()) repoRoot = QDir::cleanPath(top);
+    auto show = [&](const QString &spec, bool *ok = nullptr) {
+        return runGit(repoRoot, {QStringLiteral("show"), spec}, ok);
+    };
+    bool leftOk = false;
+    const QString left = parent.isEmpty() ? QString() : show(parent + QLatin1Char(':') + relPath, &leftOk);
+    bool rightOk = false;
+    const QString right = show(commit + QLatin1Char(':') + relPath, &rightOk);
+    const QString fileName = QFileInfo(relPath).fileName();
+    const QString leftTitle = parent.isEmpty() ? QStringLiteral("Empty") : parent.left(7);
+    const QString rightTitle = commit.left(7);
+    const QString key = QStringLiteral("history|") + commit + QLatin1Char('|') + relPath;
+    QTabWidget *pane = activeEditorPane();
+    if (!pane) pane = m_tabs;
+    if (!pane) return;
+    for (int i = 0; i < pane->count(); ++i) {
+        auto *existing = qobject_cast<DiffViewer *>(pane->widget(i));
+        if (existing && existing->property("gitDiffKey").toString() == key) {
+            existing->setTexts(leftOk || parent.isEmpty() ? left : QString(), rightOk ? right : QString(),
+                               leftTitle, rightTitle);
+            pane->setCurrentWidget(existing);
+            return;
+        }
+    }
+    dropWelcome();
+    auto *diff = new DiffViewer(pane);
+    diff->setProperty("gitDiffKey", key);
+    diff->setTexts(leftOk || parent.isEmpty() ? left : QString(), rightOk ? right : QString(),
+                   leftTitle, rightTitle);
+    pane->addTab(diff, QStringLiteral("diff: %1 @ %2").arg(fileName, commit.left(7)));
+    pane->setCurrentWidget(diff);
+    m_activeEditorPane = pane;
+}
+
+void IdePage::revealInExplorer(const QString &absPath)
+{
+    if (!m_explorer || !m_fsModel || m_projectRoot.isEmpty()) return;
+    QString target = absPath;
+    if (target.isEmpty() || !QFileInfo::exists(target))
+        target = QFileInfo(target).absolutePath();
+    if (!QFileInfo::exists(target)) target = m_projectRoot;
+    showActivityPage(0);
+    if (!m_explorer) return;
+    m_fsModel->setRootPath(m_projectRoot);
+    const QModelIndex root = m_fsModel->index(m_projectRoot);
+    m_explorer->setRootIndex(root);
+    auto reveal = [this, target] {
+        if (!m_explorer || !m_fsModel) return;
+        const QModelIndex idx = m_fsModel->index(target);
+        if (!idx.isValid()) return;
+        QModelIndex parent = idx.parent();
+        while (parent.isValid() && parent != m_explorer->rootIndex()) {
+            m_explorer->expand(parent);
+            parent = parent.parent();
+        }
+        m_explorer->setCurrentIndex(idx);
+        m_explorer->scrollTo(idx);
+        m_explorer->setFocus(Qt::OtherFocusReason);
+    };
+    reveal();
+    QTimer::singleShot(160, this, reveal);
+}
+
+void IdePage::updateScmBadge(int count)
+{
+    if (!m_scmBadge) return;
+    if (count <= 0) {
+        m_scmBadge->hide();
+        return;
+    }
+    const ThemeManager &t = ThemeManager::instance();
+    m_scmBadge->setStyleSheet(QStringLiteral("QLabel { background: %1; color: %2; border-radius: 8px; font-size: 9px; font-weight: 700; padding: 0 3px; }")
+                                  .arg(t.color(ThemeKeys::accent).name(),
+                                       t.color(ThemeKeys::accentForeground).name()));
+    m_scmBadge->setText(count > 99 ? QStringLiteral("99+") : QString::number(count));
+    m_scmBadge->adjustSize();
+    const int w = qMax(16, m_scmBadge->sizeHint().width());
+    m_scmBadge->setFixedSize(w, 16);
+    m_scmBadge->move(44 - w, 2);
+    m_scmBadge->show();
+    m_scmBadge->raise();
+}
+
 void IdePage::formatDocument()
 {
     CodeEditor *ed = activeEditor();
@@ -1969,6 +2206,7 @@ void IdePage::refreshGit()
     refreshGitStatusMap();
     if (m_git) m_git->refresh();
     if (m_timeline) m_timeline->refresh();
+    if (m_artifactPanel) m_artifactPanel->refresh();
     if (m_worktreePanel) m_worktreePanel->manager()->refresh();
 }
 

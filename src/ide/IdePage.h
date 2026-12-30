@@ -27,6 +27,7 @@ class CommandPalette;
 class DapClient;
 class DiffViewer;
 class ExplorerDelegate;
+class GitArtifactPanel;
 class GitPanel;
 class GitStatus;
 class GitWorktreePanel;
@@ -138,6 +139,8 @@ public:
     void showSettings();
     void showKeybindings();
     void showGitDiff();
+    void openGitDiffTab(const QString &absPath, bool staged = false, bool untracked = false);
+    void openGitHistoryDiffTab(const QString &commit, const QString &parent, const QString &relPath);
     void formatDocument();
     void goToLine();
     void runTask();
@@ -161,6 +164,8 @@ public:
     void retargetOpenEditors(const QString &oldPath, const QString &newPath);
 
     void refreshGitStatusMap();
+    void revealInExplorer(const QString &absPath);
+    void updateScmBadge(int count);
     void refreshGit();
     void reloadExtensionContributions();
 
@@ -248,6 +253,7 @@ private:
     QLabel *m_sideHeader = nullptr;
     QList<QToolButton *> m_activityButtons;
     QToolButton *m_problemsActivity = nullptr;
+    QLabel *m_scmBadge = nullptr;
     QToolButton *m_settingsActivity = nullptr;
     QPushButton *m_openAgentPanelButton = nullptr;
     QPushButton *m_accountButton = nullptr;
@@ -298,6 +304,7 @@ private:
     SearchPanel *m_search = nullptr;
     GitPanel *m_git = nullptr;
     TimelinePanel *m_timeline = nullptr;
+    GitArtifactPanel *m_artifactPanel = nullptr;
     GitWorktreePanel *m_worktreePanel = nullptr;
     QTabWidget *m_scmTabs = nullptr;
     ZedExtensionHost *m_extHost = nullptr;
