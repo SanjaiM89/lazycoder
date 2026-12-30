@@ -1,6 +1,8 @@
 #include "ide/ui/TimelinePanel.h"
 #include "ide/core/ChildEnv.h"
+#include "core/theme.h"
 #include "ide/ui/Theme.h"
+#include "ide/ui/ThemeManager.h"
 #include <QProcess>
 #include <QPushButton>
 #include <QShowEvent>
@@ -12,10 +14,11 @@ TimelinePanel::TimelinePanel(QWidget *parent) : QWidget(parent) {
     m_browser = new QTextBrowser(this);
     m_browser->setOpenExternalLinks(false);
     m_browser->setReadOnly(true);
-    QFont font(QStringLiteral("DejaVu Sans Mono"));
+    QFont font = lazycoder::codeFont(11);
     font.setStyleHint(QFont::Monospace);
     font.setPointSize(11);
     m_browser->setFont(font);
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this](const QString &) { refresh(); });
     auto *refr = new QPushButton(QStringLiteral("Refresh"), this);
     l->addWidget(m_browser, 1);
     l->addWidget(refr);
@@ -23,8 +26,10 @@ TimelinePanel::TimelinePanel(QWidget *parent) : QWidget(parent) {
 }
 
 QString TimelinePanel::graphLineHtml(const QString &line, bool mono) {
-    const QString dot = mono ? QStringLiteral("#f2f2f2") : QStringLiteral("#38bdf8");
-    const QString wire = mono ? QStringLiteral("#8a8a8a") : QStringLiteral("#55606e");
+    const QString dot = mono ? QStringLiteral("#f2f2f2")
+                             : ThemeManager::instance().color(ThemeKeys::accent).name();
+    const QString wire = mono ? QStringLiteral("#8a8a8a")
+                              : ThemeManager::instance().color(ThemeKeys::secondaryText).name();
     QString html;
     int i = 0;
     while (i < line.size()) {

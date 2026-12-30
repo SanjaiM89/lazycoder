@@ -19,9 +19,9 @@ private:
 
 // QFileSystemModel icon source: language badges for files, material
 // folders for directories.
-class ViginityIconProvider : public QFileIconProvider {
+class IdeIconProvider : public QFileIconProvider {
 public:
-    ViginityIconProvider() = default;
+    IdeIconProvider() = default;
     QIcon icon(const QFileInfo &info) const override;
     QIcon icon(IconType type) const override;
 };

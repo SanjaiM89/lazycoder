@@ -1,8 +1,11 @@
 #include "ide/ui/Snippets.h"
+#include "core/paths.h"
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QJsonValue>
 #include <QStandardPaths>
 
 SnippetStore::SnippetStore(QObject *parent) : QObject(parent) { scan(); }
@@ -20,14 +23,32 @@ QString SnippetStore::expand(const QString &lang, const QString &prefix) const {
 
 void SnippetStore::scan() {
     m_data.clear();
-    const QString base =
-        QStandardPaths::writableLocation(QStandardPaths::HomeLocation) + QStringLiteral("/.viginity/snippets");
+    const QString base = lazycoder::paths::userDataDir() + QStringLiteral("/ide-snippets");
     for (const QString &file : QDir(base).entryList({QStringLiteral("*.json")})) {
         const QString lang = file.chopped(5);
         QFile f(base + QLatin1Char('/') + file);
         if (!f.open(QIODevice::ReadOnly)) continue;
         const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-        for (auto it = o.begin(); it != o.end(); ++it) m_data[lang].insert(it.key(), it.value().toString());
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            QString prefix = it.key();
+            QString body;
+            if (it.value().isString()) {
+                body = it.value().toString();
+            } else if (it.value().isObject()) {
+                const QJsonObject entry = it.value().toObject();
+                const QJsonValue pv = entry.value(QStringLiteral("prefix"));
+                if (pv.isString()) prefix = pv.toString();
+                else if (pv.isArray() && !pv.toArray().isEmpty()) prefix = pv.toArray().first().toString();
+                const QJsonValue bv = entry.value(QStringLiteral("body"));
+                if (bv.isString()) body = bv.toString();
+                else if (bv.isArray()) {
+                    QStringList lines;
+                    for (const QJsonValue &line : bv.toArray()) lines << line.toString();
+                    body = lines.join(QLatin1Char('\n'));
+                }
+            }
+            if (!prefix.isEmpty() && !body.isEmpty()) m_data[lang].insert(prefix, body);
+        }
     }
 }
 

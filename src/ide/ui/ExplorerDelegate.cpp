@@ -1,4 +1,6 @@
 #include "ide/ui/ExplorerDelegate.h"
+#include "ide/ui/Theme.h"
+#include "ide/ui/ThemeManager.h"
 #include "ide/ui/GitStatus.h"
 #include "ide/ui/Theme.h"
 #include <QDir>
@@ -31,7 +33,7 @@ void ExplorerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opti
                 const QChar b = GitStatus::badgeFor(code);
                 if (b.isNull()) {
                     // Ignored (.gitignore): dim the name, no badge.
-                    opt.palette.setColor(QPalette::Text, QColor(0x73, 0x73, 0x73));
+                    opt.palette.setColor(QPalette::Text, ThemeManager::instance().color(ThemeKeys::disabledText));
                 } else {
                     badge = QString(b);
                     badgeColor = GitStatus::badgeColor(code, isMonoTheme());
@@ -39,7 +41,7 @@ void ExplorerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opti
             } else if (m_gitDirs.contains(path)) {
                 // Folder with changes beneath: tinted name, no letter.
                 opt.palette.setColor(QPalette::Text, isMonoTheme()
-                    ? QColor(0xE8, 0xE8, 0xE8) : QColor(0xD2, 0x99, 0x5C));
+                    ? QColor(0xE8, 0xE8, 0xE8) : ThemeManager::instance().color(ThemeKeys::gitModified));
             }
         }
     }
@@ -68,8 +70,12 @@ void ExplorerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opti
     const QRectF r = QRectF(option.rect).adjusted(2.0, 1.0, -2.0, -1.0);
     QPainterPath zone;
     zone.addRoundedRect(r, 4.0, 4.0);
-    painter->fillPath(zone, desaturate(QColor(0, 122, 204, 60)));
-    painter->setPen(QPen(desaturate(QColor(77, 163, 255, 230)), 1.0));
+    QColor drop = ThemeManager::instance().color(ThemeKeys::accent);
+    drop.setAlpha(60);
+    QColor dropBorder = ThemeManager::instance().color(ThemeKeys::accent);
+    dropBorder.setAlpha(230);
+    painter->fillPath(zone, desaturate(drop));
+    painter->setPen(QPen(desaturate(dropBorder), 1.0));
     painter->drawPath(zone);
     painter->restore();
 }

@@ -433,6 +433,7 @@ private:
   bool ideRestoreSwarm_ = false;
   bool ideRestorePreview_ = false;
   bool ideRestoreTerminal_ = false;
+  bool ideRestoreActivity_ = false;
   QHash<QString, QString> teamProjectTitles_; // team project id -> workspace name (sidebar)
   QWidget *teamReturnPage_ = nullptr;
   QLabel *taskTitle_ = nullptr;

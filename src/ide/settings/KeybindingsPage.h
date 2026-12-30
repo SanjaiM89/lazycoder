@@ -2,7 +2,7 @@
 #include <QDialog>
 
 // Keybindings editor: lists commands + shortcuts, edit via QKeySequenceEdit,
-// persisted in QSettings (viginity-qt/keybindings/<id>).
+// persisted in ide-settings.ini (keybindings/<id>).
 struct KeyBinding {
     QString id;
     QString title;

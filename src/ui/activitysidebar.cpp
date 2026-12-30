@@ -693,9 +693,22 @@ void ActivitySidebar::updateOrbBadge()
   orb_->setBadgeCount(active);
 }
 
+void ActivitySidebar::setOverlaysSuppressed(bool suppressed)
+{
+  overlaysSuppressed_ = suppressed;
+  if (!orb_) return;
+  if (suppressed) {
+    orb_->hide();
+  } else if (minimized_) {
+    orb_->repositionInParent();
+    orb_->show();
+    orb_->raise();
+  }
+}
+
 void ActivitySidebar::notifyEvent(ActivityEventKind, const QString &label)
 {
-  if (minimized_ && orb_) {
+  if (minimized_ && orb_ && !overlaysSuppressed_) {
     orb_->setSplashLabel(label);
     orb_->show();
     orb_->repositionInParent();
@@ -725,13 +738,15 @@ void ActivitySidebar::setMinimized(bool minimized, bool animate)
   if (minimized) {
     hide();
     if (orb_) {
-      orb_->repositionInParent();
-      orb_->show();
-      orb_->raise();
-      if (animate) {
-        orb_->triggerSplash(true);
-        const QPointF globalCenter = orb_->mapToGlobal(QPoint(orb_->width() - 32, orb_->height() - 32));
-        showSplashBurst(globalCenter);
+      if (!overlaysSuppressed_) {
+        orb_->repositionInParent();
+        orb_->show();
+        orb_->raise();
+        if (animate) {
+          orb_->triggerSplash(true);
+          const QPointF globalCenter = orb_->mapToGlobal(QPoint(orb_->width() - 32, orb_->height() - 32));
+          showSplashBurst(globalCenter);
+        }
       }
     }
   } else {

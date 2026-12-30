@@ -85,23 +85,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWindow>
 
 namespace {
-
-bool pathIsInside(const QString &rootPath, const QString &candidatePath)
-{
-    const QString root = QFileInfo(rootPath).canonicalFilePath();
-    const QString candidate = QFileInfo(candidatePath).canonicalFilePath();
-    if (root.isEmpty() || candidate.isEmpty()) return false;
-    if (candidate == root) return true;
-    QString prefix = root;
-    if (!prefix.endsWith(QDir::separator())) prefix += QDir::separator();
-#ifdef Q_OS_WIN
-    return candidate.startsWith(prefix, Qt::CaseInsensitive);
-#else
-    return candidate.startsWith(prefix, Qt::CaseSensitive);
-#endif
-}
 
 const char kExplorerMime[] = "application/x-lazycoder-explorer-paths";
 const char kTabMime[] = "application/x-lazycoder-tab-path";
@@ -125,11 +111,6 @@ bool explorerIsEditing(QTreeView *view)
     for (QLineEdit *e : edits)
         if (e->isVisible()) return true;
     return false;
-}
-
-QString shortcutText(const QString &text)
-{
-    return QKeySequence(text).toString(QKeySequence::NativeText);
 }
 
 } // namespace
@@ -353,7 +334,7 @@ void IdePage::buildMenus()
     m_helpMenu->addAction(QStringLiteral("Keyboard Shortcuts"), this, &IdePage::showKeybindings);
     m_helpMenu->addAction(QStringLiteral("About LazyCoder IDE"), this, [this] {
         QMessageBox::information(this, QStringLiteral("About LazyCoder IDE"),
-            QStringLiteral("LazyCoder IDE\n\nQt 6 workbench ported from Viginity with the AI/agent surfaces removed. "
+            QStringLiteral("LazyCoder IDE\n\nNative Qt 6 editor workbench. "
                            "Themes and optional website-token sign-in follow the LazyCoder desktop app. "
                            "Extensions use the Zed binary format: extension.toml + extension.wasm."));
     });
@@ -368,6 +349,32 @@ void IdePage::buildMenus()
     m_accountButton->setToolTip(QStringLiteral("Sign in with your LazyCoder website account"));
     connect(m_accountButton, &QPushButton::clicked, this, &IdePage::signInRequested);
     layout->addWidget(m_accountButton);
+
+    const auto makeWindowButton = [this](const QString &iconName, const QString &tip) {
+        auto *button = new QToolButton(m_topBar);
+        button->setObjectName(QStringLiteral("ideWindowButton"));
+        button->setIcon(iconFor(iconName));
+        button->setIconSize(QSize(12, 12));
+        button->setFixedSize(28, 28);
+        button->setAutoRaise(true);
+        button->setToolTip(tip);
+        return button;
+    };
+    auto *minButton = makeWindowButton(QStringLiteral("window-minimize"), QStringLiteral("Minimize"));
+    connect(minButton, &QToolButton::clicked, this, [this] { if (window()) window()->showMinimized(); });
+    layout->addWidget(minButton);
+    auto *maxButton = makeWindowButton(QStringLiteral("window-restore"), QStringLiteral("Maximize / Restore"));
+    connect(maxButton, &QToolButton::clicked, this, [this] {
+        if (!window()) return;
+        if (window()->isMaximized()) window()->showNormal(); else window()->showMaximized();
+    });
+    layout->addWidget(maxButton);
+    auto *closeButton = makeWindowButton(QStringLiteral("window-close"), QStringLiteral("Close"));
+    connect(closeButton, &QToolButton::clicked, this, [this] { if (window()) window()->close(); });
+    layout->addWidget(closeButton);
+
+    m_topBar->installEventFilter(this);
+    m_workspaceLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 }
 
 void IdePage::buildActivityBar()
@@ -847,6 +854,8 @@ void IdePage::showEvent(QShowEvent *event)
     updateTheme();
     updateBreadcrumb();
     updateStatusBar();
+    if (m_fsModel && m_explorer && !m_projectRoot.isEmpty())
+        hideDotGitRows(m_fsModel->index(m_projectRoot));
 }
 
 void IdePage::openFolder()
@@ -891,6 +900,9 @@ void IdePage::openFolderPath(const QString &dir)
 
     if (m_fsModel) m_fsModel->setRootPath(m_projectRoot);
     if (m_explorer) m_explorer->setRootIndex(m_fsModel->index(m_projectRoot));
+    QTimer::singleShot(0, this, [this] {
+        if (m_fsModel && m_explorer) hideDotGitRows(m_fsModel->index(m_projectRoot));
+    });
     if (m_search) m_search->setRoot(m_projectRoot);
     if (m_timeline) {
         m_timeline->setRoot(m_projectRoot);
@@ -945,6 +957,7 @@ void IdePage::openFilePath(const QString &path)
     dropWelcome();
     ed->setFontSize(m_editorFontSize);
     ed->setIndentWidth(m_editorIndentSize);
+    ed->setSnippetStore(m_snippets);
     ed->viewport()->setMouseTracking(true);
     ed->setAcceptDrops(true);
     ed->viewport()->setAcceptDrops(true);
@@ -1454,8 +1467,8 @@ void IdePage::movePanelTo(Qt::DockWidgetArea area)
     }
     m_workspaceSplit->setStretchFactor(first ? 0 : 1, 0);
     m_workspaceSplit->setStretchFactor(first ? 1 : 0, 1);
+    Q_UNUSED(wasVisible);
     m_panelWidget->show();
-    m_panelWidget->setVisible(wasVisible || true);
 }
 
 void IdePage::moveSidebarRight(bool right)
@@ -1679,7 +1692,7 @@ void IdePage::formatDocument()
 {
     CodeEditor *ed = activeEditor();
     if (!ed) return;
-    QMetaObject::invokeMethod(ed, "formatDocument");
+    ed->formatDocument();
 }
 
 void IdePage::zoomTextIn()
@@ -1873,9 +1886,9 @@ void IdePage::refreshGit()
 void IdePage::reloadExtensionContributions()
 {
     if (!m_extHost) return;
+    if (m_snippets) m_snippets->scan();
     m_extHost->applyContributions();
     if (m_servers) m_servers->reloadFromRegistry();
-    if (m_snippets) m_snippets->scan();
     for (CodeEditor *ed : openEditors()) ed->refreshHighlighting();
 }
 
@@ -1885,7 +1898,7 @@ void IdePage::hideDotGitRows(const QModelIndex &parent)
     const int rows = m_fsModel->rowCount(parent);
     for (int r = 0; r < rows; ++r) {
         const QModelIndex idx = m_fsModel->index(r, 0, parent);
-        if (m_fsModel->fileName(idx) == QStringLiteral(".git") && m_fsModel->isDir(idx))
+        if (m_fsModel->fileName(idx) == QStringLiteral(".git"))
             m_explorer->setRowHidden(r, parent, true);
     }
 }
@@ -2216,6 +2229,19 @@ bool IdePage::explorerEventFilter(QEvent *event)
 
 bool IdePage::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_topBar && event->type() == QEvent::MouseButtonPress) {
+        auto *press = static_cast<QMouseEvent *>(event);
+        if (press->button() == Qt::LeftButton && window() && window()->windowHandle()) {
+            window()->windowHandle()->startSystemMove();
+            return true;
+        }
+    }
+    if (watched == m_topBar && event->type() == QEvent::MouseButtonDblClick) {
+        if (window()) {
+            if (window()->isMaximized()) window()->showNormal(); else window()->showMaximized();
+        }
+        return true;
+    }
     if (auto *bar = qobject_cast<QTabBar *>(watched);
         bar && m_editorPanes.contains(bar->parentWidget()) && event->type() == QEvent::MouseButtonPress) {
         auto *press = static_cast<QMouseEvent *>(event);

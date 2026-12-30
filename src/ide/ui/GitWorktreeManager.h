@@ -29,6 +29,7 @@ class GitWorktreeManager : public QObject {
     Q_OBJECT
 public:
     explicit GitWorktreeManager(QObject *parent = nullptr);
+    ~GitWorktreeManager() override;
 
     QString repositoryRoot() const { return m_repositoryRoot; }
     void setRepositoryPath(const QString &path);

@@ -8,7 +8,12 @@
 
 namespace {
 
-QString N(const QColor &c) { return c.name(QColor::HexRgb); }
+QString N(const QColor &c)
+{
+    if (c.alpha() < 255)
+        return QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+    return c.name(QColor::HexRgb);
+}
 
 QColor lift(const QColor &c, int amount = 10)
 {
@@ -182,13 +187,13 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QTabWidget::pane { border: none; background: %1; }\n").arg(N(editor));
     s += QStringLiteral("QTabWidget { border: none; background: %1; }\n").arg(N(win));
     s += QStringLiteral("QTabBar { background: %1; border: none; }\n").arg(N(tabBg));
-    s += QStringLiteral("QTabBar::tab { background: %1; color: %2; padding: 6px 12px; border: none; border-bottom: 2px solid transparent; font-size: %3px; }\n")
+    s += QStringLiteral("QTabBar::tab { background: %1; color: %2; padding: 6px 10px; min-width: 108px; border: none; border-bottom: 2px solid transparent; font-size: %3px; }\n")
              .arg(N(tabBg), N(tabFg)).arg(small);
     s += QStringLiteral("QTabBar::tab:selected { background: %1; color: %2; border-bottom: 2px solid %3; }\n")
              .arg(N(tabActiveBg), N(tabActiveFg), N(accent));
     s += QStringLiteral("QTabBar::tab:hover:!selected { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
-    s += QStringLiteral("QTabBar::close-button { background: transparent; border: none; border-radius: 5px; padding: 3px; }\n");
-    s += QStringLiteral("QTabBar::close-button:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QTabBar::close-button { image: url(:/resources/tab-close.png); background: transparent; border: none; border-radius: 5px; padding: 2px; }\n");
+    s += QStringLiteral("QTabBar::close-button:hover { image: url(:/resources/tab-close-hover.png); background: %1; }\n").arg(N(tabHover));
 
     s += QStringLiteral("QTreeView, QListView, QListWidget, QTableView, QTableWidget { background: %1; color: %2; border: none; outline: none; }\n")
              .arg(N(tree), N(treeFg));
@@ -245,6 +250,23 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QWidget#ideSidebar { background: %1; border-right: 1px solid %2; }\n").arg(N(sidebar), N(border));
     s += QStringLiteral("QWidget#ideTopBar { background: %1; border-bottom: 1px solid %2; }\n").arg(N(win), N(divider));
     s += QStringLiteral("QWidget#ideEditorArea { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QWidget#ideStatusBar { background: %1; border-top: 1px solid %2; }\n").arg(N(statusBg), N(divider));
+    s += QStringLiteral("QWidget#ideStatusBar QLabel { color: %1; font-size: %2px; padding: 0 2px; }\n").arg(N(statusFg)).arg(tiny);
+    s += QStringLiteral("QToolButton#ideActivityButton { background: transparent; color: %1; border: none; border-left: 2px solid transparent; border-radius: 0; padding: 8px 0; }\n").arg(N(activityFg));
+    s += QStringLiteral("QToolButton#ideActivityButton:hover { color: %1; background: %2; }\n").arg(N(text), N(tabHover));
+    s += QStringLiteral("QToolButton#ideActivityButton:checked { color: %1; border-left: 2px solid %1; background: %2; }\n").arg(N(activityActive), N(tabHover));
+    s += QStringLiteral("QPushButton#ideBackButton, QPushButton#ideAccountButton { background: transparent; border: none; color: %1; padding: 4px 8px; border-radius: 6px; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QToolButton#ideWindowButton { background: transparent; border: none; border-radius: 8px; padding: 4px; }\n");
+    s += QStringLiteral("QToolButton#ideWindowButton:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QPushButton#ideBackButton:hover, QPushButton#ideAccountButton:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QLabel#ideWorkspaceLabel { color: %1; font-weight: 600; font-size: %2px; padding-left: 4px; }\n").arg(N(text)).arg(small);
+    s += QStringLiteral("QWidget#ideSidebarHeader { background: %1; }\n").arg(N(sidebar));
+    s += QStringLiteral("QWidget#ideTopBar QMenuBar { background: transparent; border: none; padding: 0; }\n");
+    s += QStringLiteral("QTabWidget#panelTabs::pane { border-top: 1px solid %1; background: %2; }\n").arg(N(divider), N(sidebar));
+    s += QStringLiteral("QWidget#ideWelcome { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QLabel#welcomeTitle { color: %1; }\n").arg(N(text));
+    s += QStringLiteral("QLabel#welcomeSub { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#shortcutKey { font-size: %1px; }\n").arg(tiny);
     s += QStringLiteral("QWidget#idePanel { background: %1; border-top: 1px solid %2; }\n").arg(N(sidebar), N(border));
     s += QStringLiteral("QLabel#ideSectionTitle { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(secondary)).arg(small);
     s += QStringLiteral("QLabel#ideMuted { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);

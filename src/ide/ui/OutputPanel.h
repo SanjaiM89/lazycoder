@@ -2,7 +2,7 @@
 #include <QMap>
 #include <QWidget>
 
-// Output channels (one per tool/LSP/agent). Append-only per channel.
+// Output channels (one per tool/LSP/task). Append-only per channel.
 class OutputPanel : public QWidget {
     Q_OBJECT
 public:

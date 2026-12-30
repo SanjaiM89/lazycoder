@@ -716,13 +716,22 @@ void AuthWindow::paintEvent(QPaintEvent *)
                    kCaretSize),
             t.textSecondary, 1.5);
 
-  // .auth-links — space-between row of two 12px links.
+  // .auth-links — space-between row of two 12px links; step down a point
+  // when the localized labels would otherwise collide in the narrow column.
   const QRectF feedback = feedbackRect();
-  painter.setFont(uiFont(12));
+  const QRectF network = networkRect();
+  const qreal columnWidth = kCardWidth - kLeftPadding - kRightPadding - kArtWidth;
+  QFont feedbackFont = uiFont(12);
+  QFont networkFont = uiFont(12, QFont::Medium);
+  if (QFontMetrics(feedbackFont).horizontalAdvance(labels.feedback)
+          + QFontMetrics(networkFont).horizontalAdvance(labels.networkSettings) > columnWidth) {
+    feedbackFont = uiFont(11);
+    networkFont = uiFont(11, QFont::Medium);
+  }
+  painter.setFont(feedbackFont);
   painter.setPen(t.textSecondary);
   painter.drawText(feedback, Qt::AlignLeft | Qt::AlignVCenter, labels.feedback);
-  const QRectF network = networkRect();
-  painter.setFont(uiFont(12, QFont::Medium));
+  painter.setFont(networkFont);
   painter.drawText(network, Qt::AlignRight | Qt::AlignVCenter, labels.networkSettings);
 
   // .auth-art-frame — 8px radius, fill-secondary, poster with object-fit cover.

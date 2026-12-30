@@ -17,7 +17,6 @@ QString mappedName(const QString &name)
         {QStringLiteral("source-control"), QStringLiteral("git-branch")},
         {QStringLiteral("problems"), QStringLiteral("circle-alert")},
         {QStringLiteral("extensions"), QStringLiteral("grid")},
-        {QStringLiteral("agent"), QStringLiteral("sparkles")},
         {QStringLiteral("terminal"), QStringLiteral("terminal")},
         {QStringLiteral("settings"), QStringLiteral("settings")},
         {QStringLiteral("history"), QStringLiteral("history")},

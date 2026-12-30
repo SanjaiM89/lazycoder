@@ -78,6 +78,7 @@ public:
   void showNotice(bool visible);
   bool noticeVisible() const { return notice_; }
   bool skipped() const { return skipped_; }
+  QRectF skipButtonRect() const { return skipRect(); }
 
 protected:
   void paintEvent(QPaintEvent *event) override;

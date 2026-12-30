@@ -24,10 +24,6 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
     layout->setContentsMargins(10, 10, 10, 10);
     layout->setSpacing(8);
 
-    auto *title = new QLabel(QStringLiteral("EXTENSIONS"), this);
-    title->setObjectName(QStringLiteral("ideSectionTitle"));
-    layout->addWidget(title);
-
     auto *subtitle = new QLabel(QStringLiteral("Zed binary extensions · extension.toml + extension.wasm"), this);
     subtitle->setObjectName(QStringLiteral("ideMuted"));
     subtitle->setWordWrap(true);
@@ -38,16 +34,24 @@ ZedExtensionsPanel::ZedExtensionsPanel(ZedExtensionHost *host, QWidget *parent)
     m_installFolder = new QPushButton(QStringLiteral("Install folder…"), this);
     m_installFolder->setObjectName(QStringLiteral("zedInstallFolderButton"));
     m_installFolder->setToolTip(QStringLiteral("Install a folder containing extension.toml and extension.wasm"));
+    m_installFolder->setMinimumWidth(0);
+    m_installFolder->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_installWasm = new QPushButton(QStringLiteral("Install .wasm…"), this);
     m_installWasm->setObjectName(QStringLiteral("zedInstallWasmButton"));
     m_installWasm->setToolTip(QStringLiteral("Install an extension.wasm binary with its extension.toml manifest"));
+    m_installWasm->setMinimumWidth(0);
+    m_installWasm->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    installRow->addWidget(m_installFolder, 1);
+    installRow->addWidget(m_installWasm, 1);
+    layout->addLayout(installRow);
+
+    auto *rescanRow = new QHBoxLayout;
+    rescanRow->setSpacing(6);
     m_rescan = new QPushButton(QStringLiteral("Rescan"), this);
     m_rescan->setObjectName(QStringLiteral("zedRescanButton"));
-    installRow->addWidget(m_installFolder);
-    installRow->addWidget(m_installWasm);
-    installRow->addStretch(1);
-    installRow->addWidget(m_rescan);
-    layout->addLayout(installRow);
+    rescanRow->addWidget(m_rescan);
+    rescanRow->addStretch(1);
+    layout->addLayout(rescanRow);
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("zedExtensionsStatus"));

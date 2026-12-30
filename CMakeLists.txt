@@ -180,6 +180,8 @@ qt_add_resources(lazycoder_core "assets"
     resources/logo.svg
     resources/github.svg
     resources/app-icon.svg
+    resources/tab-close.png
+    resources/tab-close-hover.png
     resources/brand-claude.svg
     resources/brand-opencode.svg
     resources/brand-antigravity.svg

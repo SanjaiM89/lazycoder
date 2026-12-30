@@ -56,6 +56,7 @@ public:
     void refreshHighlighting();
     void setFontSize(int pt);
     void setLsp(class LspServerManager *servers) { m_lsp = servers; }
+    void setSnippetStore(class SnippetStore *store) { m_snippets = store; }
     // Show server results for a previous requestCompletion call; stale ids ignored.
     void showCompletions(int reqId, const QList<QJsonObject> &items);
     // Pure helper (tested): sorted unique words from doc + language keywords.
@@ -116,6 +117,7 @@ private:
     class QWidget *m_gutter = nullptr;
     class SyntaxHighlighter *m_highlighter = nullptr;
     class LspServerManager *m_lsp = nullptr;
+    class SnippetStore *m_snippets = nullptr;
     QList<QJsonObject> m_diags;
     class QCompleter *m_completer = nullptr;
     class QStandardItemModel *m_completeModel = nullptr;

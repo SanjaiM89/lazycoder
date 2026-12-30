@@ -103,7 +103,8 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent) {
     m_branchLabel = new QLabel(QStringLiteral("\u2014"), header);
     m_branchLabel->setStyleSheet(QStringLiteral("font-weight:600; font-size:12px;"));
     m_branchCount = new QLabel(header);
-    m_branchCount->setStyleSheet(QStringLiteral("color:#8b8b8b; font-size:12px; padding-left:4px;"));
+    m_branchCount->setStyleSheet(QStringLiteral("color:%1; font-size:12px; padding-left:4px;")
+                                     .arg(ThemeManager::instance().color(ThemeKeys::secondaryText).name()));
     m_branchCount->hide();
     hl->addWidget(m_branchLabel);
     hl->addWidget(m_branchCount);
@@ -163,7 +164,8 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent) {
     m_busyLabel->setObjectName(QStringLiteral("scmBusy"));
     m_busyLabel->setWordWrap(true);
     m_busyLabel->setStyleSheet(QStringLiteral(
-        "color:#8b8b8b; font-size:11px; background:transparent; padding:2px 8px;"));
+        "color:%1; font-size:11px; background:transparent; padding:2px 8px;")
+        .arg(ThemeManager::instance().color(ThemeKeys::secondaryText).name()));
     m_busyLabel->hide();
     l->addWidget(m_busyLabel);
     m_spinner = new ToolSweep(m_busyLabel);
@@ -182,12 +184,15 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent) {
         lay->setSpacing(4);
         auto *chevron = new QLabel(head);
         chevron->setText(QStringLiteral("\u25be"));
-        chevron->setStyleSheet(QStringLiteral("color:#cccccc; font-size:10px;"));
+        chevron->setStyleSheet(QStringLiteral("color:%1; font-size:10px;")
+                                   .arg(ThemeManager::instance().color(ThemeKeys::text).name()));
         auto *label = new QLabel(title, head);
-        label->setStyleSheet(QStringLiteral("font-weight:700; font-size:11px; color:#cccccc;"));
+        label->setStyleSheet(QStringLiteral("font-weight:700; font-size:11px; color:%1;")
+                                 .arg(ThemeManager::instance().color(ThemeKeys::text).name()));
         auto *count = new QLabel(head);
         count->setObjectName(QStringLiteral("count"));
-        count->setStyleSheet(QStringLiteral("color:#8b8b8b; font-size:12px; padding-left:4px;"));
+        count->setStyleSheet(QStringLiteral("color:%1; font-size:12px; padding-left:4px;")
+                                 .arg(ThemeManager::instance().color(ThemeKeys::secondaryText).name()));
         count->hide();
         lay->addWidget(chevron);
         lay->addWidget(label);
@@ -219,8 +224,10 @@ GitPanel::GitPanel(QWidget *parent) : QWidget(parent) {
     m_statusLabel->setWordWrap(true);
     // VS Code: .scm-provider > .status { border-color: sideBar.border }
     m_statusLabel->setStyleSheet(QStringLiteral(
-        "color:#8b8b8b; font-size:12px; background:transparent;"
-        "border-top:1px solid #2a2a2a; padding:4px 8px;"));
+        "color:%1; font-size:12px; background:transparent;"
+        "border-top:1px solid %2; padding:4px 8px;")
+        .arg(ThemeManager::instance().color(ThemeKeys::secondaryText).name(),
+             ThemeManager::instance().color(ThemeKeys::divider).name()));
     l->addWidget(m_statusLabel);
 
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {

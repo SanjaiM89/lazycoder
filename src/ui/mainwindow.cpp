@@ -2398,6 +2398,10 @@ void accumulateComposerMessage(MainWindow::ComposerTotalsCache &cache, const Mes
 
 MainWindow::~MainWindow()
 {
+  // ServiceClient emits connectedChanged(false) from its destructor; during
+  // window teardown the title bar/status widgets may already be gone, so cut
+  // the signal before child destruction walks the service client.
+  if (serviceClient_) QObject::disconnect(serviceClient_, nullptr, this, nullptr);
   // Let any in-flight usage provider scans finish before deleting the
   // service they captured (raw pointer in the QtConcurrent lambdas).
   for (QFutureWatcher<UsageProviderResult> *watcher : usageProviderWatchers_) {
@@ -2839,7 +2843,9 @@ void MainWindow::buildUi()
   titleBar_ = new TitleBar(central);
   connect(titleBar_, &TitleBar::backRequested, this, &MainWindow::goBack);
   connect(titleBar_, &TitleBar::forwardRequested, this, &MainWindow::goForward);
-  connect(titleBar_, &TitleBar::ideRequested, this, &MainWindow::showIde);
+  connect(titleBar_, &TitleBar::ideRequested, this, [this] {
+    if (ideActive_) leaveIde(); else showIde();
+  });
   connect(titleBar_, &TitleBar::menuRequested, this, &MainWindow::showMenu);
   connect(titleBar_, &TitleBar::sidebarToggleRequested, this, [this] {
     if (sidebar_) sidebar_->setCollapsed(!sidebar_->isCollapsed());
@@ -4064,9 +4070,18 @@ void MainWindow::openIde()
 void MainWindow::showIde()
 {
   if (!idePage_ || !pages_) return;
+  if (pascalActive_) leavePascal();
   if (pages_->currentWidget() != idePage_) ideReturnPage_ = pages_->currentWidget();
   ideActive_ = true;
   if (sidebar_) sidebar_->hide();
+  if (titleBar_) titleBar_->hide();
+  if (activitySidebar_) {
+    ideRestoreActivity_ = activitySidebar_->isVisible();
+    activitySidebar_->setOverlaysSuppressed(true);
+    activitySidebar_->hide();
+  } else {
+    ideRestoreActivity_ = false;
+  }
   if (context_ && context_->isVisible()) {
     ideRestoreContext_ = true;
     context_->hide();
@@ -4116,8 +4131,13 @@ void MainWindow::leaveIde()
     if (target == teamPage_ && sidebar_) sidebar_->setTeamModeActive(true);
   }
   if (sidebar_) sidebar_->show();
+  if (titleBar_) titleBar_->show();
   for (QShortcut *shortcut : shellShortcuts_) shortcut->setEnabled(true);
   if (titleBar_) titleBar_->setIdeActive(false);
+  if (activitySidebar_) {
+    activitySidebar_->setOverlaysSuppressed(false);
+    if (ideRestoreActivity_ && ideReturnPage_ == taskView_) activitySidebar_->show();
+  }
   if (ideRestoreContext_ && context_) {
     context_->show();
     if (contextHandle_) contextHandle_->show();
@@ -4271,7 +4291,7 @@ void MainWindow::promptWebsiteSignIn()
 {
   if (settings_.signedIn) {
     updateIdeAccount();
-    if (sidebar_) showProfileMenu(sidebar_->profileRowWidget());
+    showSettingsTab(QStringLiteral("account"));
     return;
   }
   if (!lazycoder::promptForWebsiteToken(this, settings_)) return;
@@ -9919,7 +9939,7 @@ void MainWindow::openFile(const QString &relativePath)
   if (absolute.isEmpty()) return;
   if (!QFileInfo(absolute).isFile()) return;
   // Ensure the context panel is visible and sized before showing the file,
-  // mirroring viginity's openFilePath which always lands in a visible pane.
+  // openFilePath always lands in a visible pane.
   if (context_ && !context_->isVisible()) context_->show();
   context_->showFile(absolute);
   if (context_) applyPanelWidths();

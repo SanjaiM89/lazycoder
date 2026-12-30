@@ -52,7 +52,7 @@ class ZedExtensionHost;
 class ZedExtensionsPanel;
 
 // Full editor workbench embedded in the LazyCoder shell. The workbench is a
-// port of the Viginity Qt IDE with all AI/agent surfaces removed; themes,
+// LazyCoder IDE workbench with all AI/agent surfaces removed; themes,
 // typography and optional website-token sign-in follow the desktop app, and
 // extensions use the Zed binary format (extension.toml + extension.wasm).
 class IdePage : public QWidget {
@@ -213,7 +213,7 @@ private:
     QFileSystemModel *m_fsModel = nullptr;
     ExplorerDelegate *m_explorerDelegate = nullptr;
     GitStatus *m_gitStatus = nullptr;
-    ViginityIconProvider m_icons;
+    IdeIconProvider m_icons;
     QWidget *m_activityBar = nullptr;
     QStackedWidget *m_sidebar = nullptr;
     QTreeView *m_explorer = nullptr;

@@ -1,6 +1,7 @@
 #include "ide/terminal/TerminalPanel.h"
 #include "ide/terminal/TermTab.h"
 #include "ide/ui/Icons.h"
+#include "ide/ui/ThemeManager.h"
 #include <QAction>
 #include <QDir>
 #include <QHBoxLayout>
@@ -28,11 +29,22 @@ TerminalPanel::TerminalPanel(QWidget *parent, const QString &workingDirectory)
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setFocusPolicy(Qt::NoFocus);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_list->setStyleSheet(QStringLiteral(
-        "QListWidget{background:#0d0d0d;border:none;border-left:1px solid #2e2e2e;}"
-        "QListWidget::item{padding:7px 9px;}"
-        "QListWidget::item:hover{background:rgba(255,255,255,14);}"
-        "QListWidget::item:selected{background:rgba(255,255,255,24);}"));
+    auto applyListStyle = [this] {
+        const ThemeManager &t = ThemeManager::instance();
+        m_list->setStyleSheet(QStringLiteral(
+            "QListWidget{background:%1;border:none;border-left:1px solid %2;}"
+            "QListWidget::item{padding:7px 9px; color:%3;}"
+            "QListWidget::item:hover{background:%4;}"
+            "QListWidget::item:selected{background:%5; color:%6;}")
+            .arg(t.color(ThemeKeys::terminalBackground).name(),
+                 t.color(ThemeKeys::border).name(),
+                 t.color(ThemeKeys::secondaryText).name(),
+                 t.color(ThemeKeys::sidebarHover).name(),
+                 t.color(ThemeKeys::treeSelected).name(),
+                 t.color(ThemeKeys::text).name()));
+    };
+    applyListStyle();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [applyListStyle](const QString &) { applyListStyle(); });
     l->addWidget(m_list);
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0 && row < m_stack->count() && m_stack->currentIndex() != row)

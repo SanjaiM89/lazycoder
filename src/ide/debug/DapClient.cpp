@@ -18,7 +18,7 @@ bool DapClient::start(const QString &adapter, const QStringList &args) {
     m_proc->start(adapter, args);
     if (!m_proc->waitForStarted(5000)) return false;
     QJsonObject argsObj;
-    argsObj[QStringLiteral("adapterID")] = QStringLiteral("viginity");
+    argsObj[QStringLiteral("adapterID")] = QStringLiteral("lazycoder");
     QJsonObject initObj;
     initObj[QStringLiteral("command")] = QStringLiteral("initialize");
     initObj[QStringLiteral("arguments")] = argsObj;

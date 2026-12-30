@@ -230,12 +230,12 @@ QIcon FileIcons::folderIcon(bool open) {
     return open ? opened : closed;
 }
 
-QIcon ViginityIconProvider::icon(const QFileInfo &info) const {
+QIcon IdeIconProvider::icon(const QFileInfo &info) const {
     if (info.isDir()) return FileIcons::folderIcon(false);
     return FileIcons::iconForFile(info.fileName());
 }
 
-QIcon ViginityIconProvider::icon(IconType type) const {
+QIcon IdeIconProvider::icon(IconType type) const {
     if (type == Folder) return FileIcons::folderIcon(false);
     return QFileIconProvider::icon(type);
 }
