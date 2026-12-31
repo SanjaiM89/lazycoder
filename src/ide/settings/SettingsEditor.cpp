@@ -236,6 +236,14 @@ void SettingsEditor::buildCatalog()
     addDef(boolDef(QStringLiteral("editor.mouseWheelZoom"), QStringLiteral("Mouse Wheel Zoom"),
                    QStringLiteral("Zoom the editor font when holding Ctrl and using the mouse wheel."), te,
                    QStringLiteral("Scrolling"), false, false, {QStringLiteral("zoom"), QStringLiteral("wheel")}));
+    addDef(boolDef(QStringLiteral("editor.find.seedSearchStringFromSelection"),
+                   QStringLiteral("Seed Find from Selection"),
+                   QStringLiteral("Seed the Find input with the editor's current selection."), te,
+                   QStringLiteral("Find"), true, false, {QStringLiteral("find"), QStringLiteral("search"), QStringLiteral("selection")}));
+    addDef(boolDef(QStringLiteral("editor.find.loop"), QStringLiteral("Find Loops"),
+                   QStringLiteral("Wrap around when reaching the end or start of the document while searching."),
+                   te, QStringLiteral("Find"), true, false,
+                   {QStringLiteral("find"), QStringLiteral("search"), QStringLiteral("wrap")}));
 
     // Workbench.
     QStringList themeIds, themeNames;

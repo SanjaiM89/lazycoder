@@ -7,6 +7,8 @@
 #include "agent/mcpbridge.h"
 #include "ui/mainwindow.h"
 #include "ide/IdePage.h"
+#include "ide/ui/CodeEditor.h"
+#include "ide/ui/FindReplaceBar.h"
 #include "ui/snow.h"
 #include "agent/skillrequirements.h"
 #include "agent/skills.h"
@@ -282,7 +284,8 @@ int main(int argc, char *argv[])
     const QString ideFolder = qEnvironmentVariable("LAZYCODER_IDE_FOLDER");
     const QString ideFile = qEnvironmentVariable("LAZYCODER_IDE_FILE");
     const QString idePanel = qEnvironmentVariable("LAZYCODER_IDE_PANEL");
-    QTimer::singleShot(300, &window, [&window, ideFolder, ideFile, idePanel] {
+    const QString ideAction = qEnvironmentVariable("LAZYCODER_IDE_ACTION");
+    QTimer::singleShot(300, &window, [&window, ideFolder, ideFile, idePanel, ideAction] {
       window.openIde();
       if (auto *ide = window.findChild<IdePage *>()) {
         if (!ideFolder.isEmpty()) ide->openFolderPath(ideFolder);
@@ -296,6 +299,15 @@ int main(int argc, char *argv[])
         else if (idePanel == QStringLiteral("settings")) ide->showSettings();
         else if (idePanel.startsWith(QStringLiteral("settings:")))
             ide->showSettingsCategory(idePanel.mid(9));
+        if (CodeEditor *editor = ide->activeEditor()) {
+          if (ideAction == QStringLiteral("find") || ideAction == QStringLiteral("replace")) {
+            editor->showFindWidget(ideAction == QStringLiteral("replace"));
+            if (FindReplaceBar *bar = editor->findReplaceBar())
+              bar->setSearchText(QStringLiteral("value"));
+          } else if (ideAction == QStringLiteral("foldAll")) {
+            editor->foldAll();
+          }
+        }
       }
     });
   }

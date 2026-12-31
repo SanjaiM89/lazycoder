@@ -21,6 +21,7 @@
 #include "ide/ui/SearchPanel.h"
 #include "ide/tasks/TaskRunner.h"
 #include "ide/ui/CodeEditor.h"
+#include "ide/ui/FindReplaceBar.h"
 #include "ide/ui/Snippets.h"
 #include "ide/ui/ThemeManager.h"
 #include "ide/ui/ThemeRegistry.h"
@@ -51,6 +52,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -63,6 +65,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTextBrowser>
+#include <QTextBlock>
 #include <QTextCursor>
 #include <QTimer>
 #include <QTreeView>
@@ -917,6 +920,336 @@ private slots:
         }
         if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
         else qputenv("LAZYCODER_USER_DATA", oldData);
+    }
+
+    void editorFindReplaceHighlightsAndReplaces()
+    {
+        CodeEditor editor;
+        editor.resize(800, 600);
+        editor.setPlainText(QStringLiteral("alpha beta\nAlpha beta\ngamma alpha\n"));
+        editor.show();
+        QCoreApplication::processEvents();
+        editor.showFindWidget(false);
+        auto *bar = editor.findReplaceBar();
+        QVERIFY(bar);
+        QVERIFY(editor.findWidgetVisible());
+        QVERIFY(bar->findChild<QLineEdit *>(QStringLiteral("findSearchEdit")));
+        auto *count = bar->findChild<QLabel *>(QStringLiteral("findCountLabel"));
+        QVERIFY(count);
+
+        bar->setSearchText(QStringLiteral("alpha"));
+        QCOMPARE(bar->matchCount(), 3);
+        QCOMPARE(bar->currentMatchIndex(), 0);
+        QVERIFY(count->text().contains(QStringLiteral("1 of 3")));
+        QCOMPARE(editor.textCursor().selectedText(), QStringLiteral("alpha"));
+
+        bar->findNext();
+        QCOMPARE(bar->currentMatchIndex(), 1);
+        QCOMPARE(editor.textCursor().selectedText(), QStringLiteral("Alpha"));
+        bar->findNext();
+        QCOMPARE(bar->currentMatchIndex(), 2);
+        bar->findNext();
+        QCOMPARE(bar->currentMatchIndex(), 0);
+        bar->findPrevious();
+        QCOMPARE(bar->currentMatchIndex(), 2);
+
+        auto *caseButton = bar->findChild<QToolButton *>(QStringLiteral("findCaseButton"));
+        QVERIFY(caseButton);
+        caseButton->setChecked(true);
+        QCOMPARE(bar->matchCount(), 2);
+        caseButton->setChecked(false);
+        QCOMPARE(bar->matchCount(), 3);
+
+        auto *wordButton = bar->findChild<QToolButton *>(QStringLiteral("findWordButton"));
+        QVERIFY(wordButton);
+        bar->setSearchText(QStringLiteral("alp"));
+        QCOMPARE(bar->matchCount(), 3);
+        wordButton->setChecked(true);
+        QCOMPARE(bar->matchCount(), 0);
+        QVERIFY(count->text().contains(QStringLiteral("No results")));
+        wordButton->setChecked(false);
+
+        auto *regexButton = bar->findChild<QToolButton *>(QStringLiteral("findRegexButton"));
+        QVERIFY(regexButton);
+        regexButton->setChecked(true);
+        bar->setSearchText(QStringLiteral("alpha|gamma"));
+        QCOMPARE(bar->matchCount(), 4);
+        QVERIFY(bar->regexValid());
+        bar->setSearchText(QStringLiteral("["));
+        QVERIFY(!bar->regexValid());
+        QVERIFY(count->text().contains(QStringLiteral("Invalid")));
+        regexButton->setChecked(false);
+
+        auto *replaceEdit = bar->findChild<QLineEdit *>(QStringLiteral("findReplaceEdit"));
+        QVERIFY(replaceEdit);
+        QTextCursor startCursor(editor.document());
+        startCursor.setPosition(0);
+        editor.setTextCursor(startCursor);
+        bar->setSearchText(QStringLiteral("alpha"));
+        replaceEdit->setText(QStringLiteral("omega"));
+        QCOMPARE(bar->matchCount(), 3);
+        bar->replaceCurrent();
+        QVERIFY(editor.toPlainText().startsWith(QStringLiteral("omega beta\n")));
+        QCOMPARE(bar->matchCount(), 2);
+        bar->replaceAll();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("omega beta\nomega beta\ngamma omega\n"));
+        QCOMPARE(bar->matchCount(), 0);
+
+        editor.setPlainText(QStringLiteral("foo=1\nbar=2\n"));
+        regexButton->setChecked(true);
+        bar->setSearchText(QStringLiteral("(\\w+)=(\\d+)"));
+        replaceEdit->setText(QStringLiteral("$2:$1"));
+        QCOMPARE(bar->matchCount(), 2);
+        bar->replaceAll();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("1:foo\n2:bar\n"));
+
+        editor.hideFindWidget();
+        QVERIFY(!editor.findWidgetVisible());
+        editor.close();
+    }
+
+    void editorVsCodeEditingCommands()
+    {
+        LanguageDefinition tempLang;
+        tempLang.id = QStringLiteral("test-comment-lang");
+        tempLang.name = QStringLiteral("Test Comment Lang");
+        tempLang.lineComment = QStringLiteral("//");
+        tempLang.blockCommentStart = QStringLiteral("/*");
+        tempLang.blockCommentEnd = QStringLiteral("*/");
+        LanguageRegistry::instance().registerLanguage(tempLang);
+
+        CodeEditor editor;
+        editor.resize(800, 600);
+        editor.setLanguageId(tempLang.id);
+        editor.setPlainText(QStringLiteral("int main() {\n    int x = 1;   \n}\n"));
+        QTextCursor c = editor.textCursor();
+        c.setPosition(editor.document()->findBlockByNumber(1).position() + 4);
+        editor.setTextCursor(c);
+        editor.toggleLineComment();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("    // int x = 1;   \n")));
+        editor.toggleLineComment();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("    int x = 1;   \n")));
+
+        QTextCursor selectLines(editor.document());
+        selectLines.setPosition(editor.document()->findBlockByNumber(0).position());
+        selectLines.setPosition(editor.document()->findBlockByNumber(1).position()
+                                    + editor.document()->findBlockByNumber(1).length() - 1,
+                                QTextCursor::KeepAnchor);
+        editor.setTextCursor(selectLines);
+        editor.toggleLineComment();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("// int main() {\n")));
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("    // int x = 1;")));
+        editor.toggleLineComment();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("int main() {\n")));
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("    int x = 1;")));
+
+        const int xStart = editor.toPlainText().indexOf(QStringLiteral("int x"));
+        QTextCursor blockSel(editor.document());
+        blockSel.setPosition(xStart);
+        blockSel.setPosition(xStart + int(QStringLiteral("int x = 1;").size()), QTextCursor::KeepAnchor);
+        editor.setTextCursor(blockSel);
+        editor.toggleBlockComment();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("/*int x = 1;*/")));
+        editor.toggleBlockComment();
+        QVERIFY(editor.toPlainText().contains(QStringLiteral("    int x = 1;   ")));
+        QVERIFY(!editor.toPlainText().contains(QStringLiteral("/*")));
+
+        editor.setPlainText(QStringLiteral("one\ntwo\nthree\n"));
+        c = editor.textCursor();
+        c.setPosition(editor.document()->findBlockByNumber(1).position());
+        editor.setTextCursor(c);
+        editor.duplicateSelection(true);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("one\ntwo\ntwo\nthree\n"));
+        editor.setPlainText(QStringLiteral("one\ntwo\nthree\n"));
+        c = editor.textCursor();
+        c.setPosition(editor.document()->findBlockByNumber(1).position());
+        editor.setTextCursor(c);
+        editor.moveLines(false);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("two\none\nthree\n"));
+        editor.moveLines(true);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("one\ntwo\nthree\n"));
+
+        editor.setPlainText(QStringLiteral("one\ntwo\nthree"));
+        c = editor.textCursor();
+        c.setPosition(editor.document()->findBlockByNumber(1).position());
+        editor.setTextCursor(c);
+        editor.deleteLines();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("one\nthree"));
+        c = editor.textCursor();
+        c.setPosition(editor.document()->findBlockByNumber(1).position());
+        editor.setTextCursor(c);
+        editor.deleteLines();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("one"));
+
+        editor.setPlainText(QStringLiteral("    foo"));
+        c = editor.textCursor();
+        c.setPosition(3);
+        editor.setTextCursor(c);
+        editor.insertLineBelow();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("    foo\n    "));
+        editor.setPlainText(QStringLiteral("    foo"));
+        c = editor.textCursor();
+        c.setPosition(3);
+        editor.setTextCursor(c);
+        editor.insertLineAbove();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("    \n    foo"));
+
+        editor.setPlainText(QStringLiteral("(abc)"));
+        c = editor.textCursor();
+        c.setPosition(0);
+        editor.setTextCursor(c);
+        editor.goToMatchingBracket();
+        QCOMPARE(editor.textCursor().position(), 4);
+        c = editor.textCursor();
+        c.setPosition(5);
+        editor.setTextCursor(c);
+        editor.goToMatchingBracket();
+        QCOMPARE(editor.textCursor().position(), 0);
+
+        editor.setPlainText(QStringLiteral("hello world"));
+        QTextCursor all(editor.document());
+        all.select(QTextCursor::Document);
+        editor.setTextCursor(all);
+        editor.transformSelection(QStringLiteral("upper"));
+        QCOMPARE(editor.toPlainText(), QStringLiteral("HELLO WORLD"));
+        editor.transformSelection(QStringLiteral("lower"));
+        QCOMPARE(editor.toPlainText(), QStringLiteral("hello world"));
+        editor.transformSelection(QStringLiteral("title"));
+        QCOMPARE(editor.toPlainText(), QStringLiteral("Hello World"));
+
+        editor.setPlainText(QStringLiteral("c\na\nb\n"));
+        all = QTextCursor(editor.document());
+        all.select(QTextCursor::Document);
+        editor.setTextCursor(all);
+        editor.sortSelectedLines(true);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("a\nb\nc\n"));
+        editor.sortSelectedLines(false);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("c\nb\na\n"));
+
+        editor.setPlainText(QStringLiteral("a   \nb\t\nc"));
+        editor.trimTrailingWhitespace();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("a\nb\nc"));
+
+        editor.setPlainText(QStringLiteral("hello"));
+        all = QTextCursor(editor.document());
+        all.select(QTextCursor::Document);
+        editor.setTextCursor(all);
+        QKeyEvent openParen(QEvent::KeyPress, Qt::Key_ParenLeft, Qt::ShiftModifier, QStringLiteral("("));
+        QCoreApplication::sendEvent(&editor, &openParen);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("(hello)"));
+        QCOMPARE(editor.textCursor().selectedText(), QStringLiteral("hello"));
+    }
+
+    void editorIndentationFolding()
+    {
+        CodeEditor editor;
+        editor.resize(800, 600);
+        editor.setPlainText(QStringLiteral(
+            "void f() {\n"
+            "    if (x) {\n"
+            "        a();\n"
+            "    }\n"
+            "    b();\n"
+            "}\n"
+            "int main() { return 0; }\n"));
+        editor.show();
+        QCoreApplication::processEvents();
+        editor.updateFolding();
+
+        QVERIFY(editor.isFoldableBlock(0));
+        QCOMPARE(editor.foldRangeEnd(0), 5);
+        QVERIFY(editor.isFoldableBlock(1));
+        QCOMPARE(editor.foldRangeEnd(1), 3);
+        QVERIFY(!editor.isFoldableBlock(2));
+        QVERIFY(!editor.isFoldableBlock(4));
+        QVERIFY(!editor.isFoldableBlock(6));
+
+        editor.toggleFoldAtBlock(0);
+        QVERIFY(editor.isBlockFolded(0));
+        for (int i = 1; i <= 5; ++i)
+            QVERIFY(!editor.document()->findBlockByNumber(i).isVisible());
+        QVERIFY(editor.document()->findBlockByNumber(6).isVisible());
+        editor.toggleFoldAtBlock(0);
+        QVERIFY(!editor.isBlockFolded(0));
+        for (int i = 1; i <= 6; ++i)
+            QVERIFY(editor.document()->findBlockByNumber(i).isVisible());
+
+        QTextCursor c(editor.document());
+        c.setPosition(editor.document()->findBlockByNumber(2).position());
+        editor.setTextCursor(c);
+        editor.foldAtCursor();
+        QVERIFY(editor.isBlockFolded(1));
+        QVERIFY(!editor.document()->findBlockByNumber(2).isVisible());
+        QVERIFY(!editor.document()->findBlockByNumber(3).isVisible());
+        QVERIFY(editor.document()->findBlockByNumber(4).isVisible());
+        editor.unfoldAtCursor();
+        QVERIFY(!editor.isBlockFolded(1));
+        QVERIFY(editor.document()->findBlockByNumber(2).isVisible());
+
+        editor.foldAll();
+        QVERIFY(editor.isBlockFolded(0));
+        QVERIFY(editor.isBlockFolded(1));
+        QVERIFY(!editor.document()->findBlockByNumber(5).isVisible());
+        QCOMPARE(editor.textCursor().blockNumber(), 0);
+        editor.unfoldAll();
+        QVERIFY(!editor.isBlockFolded(0));
+        QVERIFY(!editor.isBlockFolded(1));
+        QVERIFY(editor.document()->findBlockByNumber(5).isVisible());
+
+        QTextCursor blockOne(editor.document());
+        blockOne.setPosition(editor.document()->findBlockByNumber(1).position());
+        const QRect blockRect = editor.cursorRect(blockOne);
+        editor.handleGutterClick(QPoint(6, blockRect.center().y()));
+        QVERIFY(editor.isBlockFolded(1));
+        editor.handleGutterClick(QPoint(6, blockRect.center().y()));
+        QVERIFY(!editor.isBlockFolded(1));
+
+        c = editor.textCursor();
+        c.setPosition(editor.document()->findBlockByNumber(2).position());
+        editor.setTextCursor(c);
+        QTest::keyClick(&editor, Qt::Key_BracketLeft, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(editor.isBlockFolded(1));
+        QTest::keyClick(&editor, Qt::Key_BracketRight, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(!editor.isBlockFolded(1));
+        editor.close();
+    }
+
+    void editorExpandAndShrinkSelection()
+    {
+        CodeEditor editor;
+        editor.resize(800, 600);
+        editor.setPlainText(QStringLiteral("int foo(int bar) {\n    return bar + 1;\n}\n"));
+        auto selected = [&editor]() {
+            QString text = editor.textCursor().selectedText();
+            text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+            return text;
+        };
+        QTextCursor c(editor.document());
+        c.setPosition(editor.toPlainText().indexOf(QStringLiteral("bar +")));
+        editor.setTextCursor(c);
+
+        editor.expandSelection();
+        QCOMPARE(selected(), QStringLiteral("bar"));
+        editor.expandSelection();
+        QCOMPARE(selected(), QStringLiteral("    return bar + 1;"));
+        editor.expandSelection();
+        QCOMPARE(selected(), QStringLiteral("    return bar + 1;\n"));
+        editor.expandSelection();
+        QCOMPARE(selected(), QStringLiteral("{\n    return bar + 1;\n}"));
+        editor.expandSelection();
+        QCOMPARE(selected(), QStringLiteral("int foo(int bar) {\n    return bar + 1;\n}"));
+
+        editor.shrinkSelection();
+        QCOMPARE(selected(), QStringLiteral("{\n    return bar + 1;\n}"));
+        editor.shrinkSelection();
+        QCOMPARE(selected(), QStringLiteral("    return bar + 1;\n"));
+        editor.shrinkSelection();
+        QCOMPARE(selected(), QStringLiteral("    return bar + 1;"));
+        editor.shrinkSelection();
+        QCOMPARE(selected(), QStringLiteral("bar"));
+        editor.shrinkSelection();
+        QVERIFY(!editor.textCursor().hasSelection());
+        editor.close();
     }
 
     void ideAutoSaveZoomSearchAndPalette()
