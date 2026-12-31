@@ -77,6 +77,45 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(labelVisible(&window, QStringLiteral("agy-model-a")), 15000);
   }
 
+  void modelsArriveWhenCliWaitsForStdinEof()
+  {
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+
+    // OpenCode's `models` command prints its list and then waits for stdin
+    // EOF before exiting. The probe must close stdin or it times out and the
+    // catalog is discarded.
+    const QString fakeOc = dataDir.path() + QStringLiteral("/fake-opencode");
+    QVERIFY(writeScript(fakeOc, "#!/bin/sh\n"
+                                 "printf 'opencode/fake-one\nopencode/fake-two\n'\n"
+                                 "cat >/dev/null\n"));
+    const QString fakeAgy = dataDir.path() + QStringLiteral("/fake-agy");
+    QVERIFY(writeScript(fakeAgy, "#!/bin/sh\nprintf 'agy-model-a\tFast\n'\n"));
+
+    {
+      QFile settings(paths::settingsFile());
+      QVERIFY(settings.open(QIODevice::WriteOnly));
+      const QJsonObject raw{{QStringLiteral("opencodePath"), fakeOc},
+                            {QStringLiteral("antigravityPath"), fakeAgy},
+                            {QStringLiteral("onboarded"), true},
+                            {QStringLiteral("signedIn"), true}};
+      settings.write(QJsonDocument(raw).toJson());
+    }
+
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    MainWindow window(workspace.path());
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *composer = window.findChild<Composer *>();
+    QVERIFY(composer != nullptr);
+    composer->showModelPopover();
+
+    QTRY_VERIFY_WITH_TIMEOUT(labelVisible(&window, QStringLiteral("opencode/fake-one")), 10000);
+  }
+
   void signedOutAntigravityExplainsItself()
   {
     QTemporaryDir dataDir;
