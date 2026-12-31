@@ -187,3 +187,23 @@ void AppSettings::setTrusted(const QString &path, bool trusted) {
     QSettings s = makeSettings();
     s.setValue(QStringLiteral("trust/") + path, trusted);
 }
+
+QVariant AppSettings::setting(const QString &key, const QVariant &fallback) const {
+    QSettings s = makeSettings();
+    return s.value(QStringLiteral("settings/") + key, fallback);
+}
+
+void AppSettings::setSetting(const QString &key, const QVariant &value) {
+    QSettings s = makeSettings();
+    s.setValue(QStringLiteral("settings/") + key, value);
+}
+
+void AppSettings::resetSetting(const QString &key) {
+    QSettings s = makeSettings();
+    s.remove(QStringLiteral("settings/") + key);
+}
+
+bool AppSettings::hasSetting(const QString &key) const {
+    QSettings s = makeSettings();
+    return s.contains(QStringLiteral("settings/") + key);
+}

@@ -23,6 +23,10 @@ public:
     void restart();
     bool isRunning() const;
     PtyProcess *pty() const { return m_pty; }
+    void setTerminalFontSize(int pt);
+    void setTerminalFontFamily(const QString &family);
+    void setScrollbackLines(int lines);
+    int terminalFontSize() const { return m_fontSize; }
 
 signals:
     void exited(int code);
@@ -56,7 +60,12 @@ private:
     };
     SavedSelection saveSelection() const;
     void restoreSelection(const SavedSelection &sel);
+    void applyTerminalFont();
+    void applyTerminalStyle();
 
+    int m_fontSize = 10;
+    QString m_fontFamily;
+    int m_scrollbackLines = 12000;
     PtyProcess *m_pty = nullptr;
     TermProfile m_profile = {QStringLiteral("bash"), QStringLiteral("/bin/bash"), {}};
     QString m_workingDirectory;

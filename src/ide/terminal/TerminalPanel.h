@@ -18,6 +18,9 @@ public:
     void killCurrent();
     void setWorkingDirectory(const QString &directory);
     QStringList profileNames() const;
+    void setTerminalFontSize(int pt);
+    void setTerminalFontFamily(const QString &family);
+    void setScrollbackLines(int lines);
 
 signals:
     void terminalAdded();
@@ -34,6 +37,9 @@ private:
     class QStackedWidget *m_stack = nullptr;
     class QListWidget *m_list = nullptr; // right-side session rail
     int m_nextTerminal = 1;
+    int m_fontSize = 10;
+    int m_scrollbackLines = 12000;
+    QString m_fontFamily;
     QString m_workingDirectory;
 #ifdef Q_OS_WIN
     QList<TermProfile> m_profiles = {

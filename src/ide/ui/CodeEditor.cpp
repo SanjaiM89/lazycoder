@@ -45,6 +45,9 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QTextCursor>
+#include <QTextOption>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
 
 namespace {
 constexpr int kMinimapWidth = 64;
@@ -286,6 +289,7 @@ private:
 } // namespace
 
 int CodeEditor::gutterWidth() const {
+    if (!m_lineNumbersVisible) return 12;
     int digits = 1;
     int max = qMax(1, blockCount());
     while (max >= 10) {
@@ -300,7 +304,7 @@ int CodeEditor::minimapWidth() const {
 }
 
 int CodeEditor::topMargin() const {
-    return m_breadcrumbSegments.isEmpty() ? 0 : kBreadcrumbHeight;
+    return (!m_breadcrumbsVisible || m_breadcrumbSegments.isEmpty()) ? 0 : kBreadcrumbHeight;
 }
 
 CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
@@ -309,10 +313,8 @@ CodeEditor::CodeEditor(const QString &filePath, QWidget *parent)
     setFrameShape(QFrame::NoFrame);
     setLineWrapMode(QPlainTextEdit::NoWrap);
     document()->setDocumentMargin(8);
-    QFont f = lazycoder::codeFont(11);
-    f.setPointSize(11);
-    m_fontSizePt = f.pointSize();
-    setFont(f);
+    m_fontSizePt = 11;
+    setFont(buildEditorFont());
     setCursorWidth(2);
     m_highlighter = new SyntaxHighlighter(document(), {});
     m_formatter = new FormatterManager(this);
@@ -454,8 +456,116 @@ void CodeEditor::setMinimapVisible(bool visible) {
     update();
 }
 
+void CodeEditor::setBreadcrumbVisible(bool visible) {
+    if (m_breadcrumbsVisible == visible) return;
+    m_breadcrumbsVisible = visible;
+    updateViewportMargins();
+    update();
+}
+
+void CodeEditor::setFontFamily(const QString &family) {
+    const QString trimmed = family.trimmed();
+    if (m_fontFamily == trimmed) return;
+    m_fontFamily = trimmed;
+    applyEditorFont();
+}
+
+void CodeEditor::setFontWeight(const QString &weight) {
+    const QString w = weight.trimmed().toLower();
+    if (m_fontWeight == w) return;
+    m_fontWeight = w;
+    applyEditorFont();
+}
+
+void CodeEditor::setFontLigatures(bool enabled) {
+    if (m_fontLigatures == enabled) return;
+    m_fontLigatures = enabled;
+    applyEditorFont();
+}
+
+void CodeEditor::setLetterSpacing(int px) {
+    const int clamped = qBound(-2, px, 8);
+    if (m_letterSpacing == clamped) return;
+    m_letterSpacing = clamped;
+    applyEditorFont();
+}
+
+void CodeEditor::setInsertSpaces(bool spaces) {
+    m_insertSpaces = spaces;
+}
+
+void CodeEditor::setAutoIndentEnabled(bool enabled) {
+    m_autoIndent = enabled;
+}
+
+void CodeEditor::setWordWrapEnabled(bool enabled) {
+    setLineWrapMode(enabled ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+    if (enabled) setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    updateViewportMargins();
+    update();
+}
+
+void CodeEditor::setRenderWhitespace(const QString &mode) {
+    QTextOption option = document()->defaultTextOption();
+    if (mode == QStringLiteral("none"))
+        option.setFlags(option.flags() & ~QTextOption::ShowTabsAndSpaces);
+    else
+        option.setFlags(option.flags() | QTextOption::ShowTabsAndSpaces);
+    document()->setDefaultTextOption(option);
+    viewport()->update();
+}
+
+void CodeEditor::setLineNumbersMode(const QString &mode) {
+    m_lineNumbersVisible = mode != QStringLiteral("off");
+    m_relativeLineNumbers = mode == QStringLiteral("relative");
+    updateViewportMargins();
+    if (m_gutter) static_cast<QWidget *>(m_gutter)->update();
+    update();
+}
+
+void CodeEditor::setRenderLineHighlight(const QString &mode) {
+    m_lineHighlightMode = mode.isEmpty() ? QStringLiteral("line") : mode;
+    updateCurrentLineHighlight();
+    if (m_gutter) static_cast<QWidget *>(m_gutter)->update();
+}
+
+void CodeEditor::setBracketMatchingEnabled(bool enabled) {
+    m_bracketMatchingEnabled = enabled;
+    updateCurrentLineHighlight();
+}
+
+void CodeEditor::setIndentGuidesVisible(bool visible) {
+    m_indentGuidesVisible = visible;
+    viewport()->update();
+}
+
+void CodeEditor::setAutoClosingBrackets(bool enabled) {
+    m_autoClosingBrackets = enabled;
+}
+
+void CodeEditor::setQuickSuggestions(bool enabled) {
+    m_quickSuggestions = enabled;
+}
+
+void CodeEditor::setSmoothScrolling(bool enabled) {
+    m_smoothScrolling = enabled;
+}
+
+void CodeEditor::setMouseWheelZoom(bool enabled) {
+    m_mouseWheelZoom = enabled;
+}
+
+void CodeEditor::setTrimTrailingWhitespace(bool on) {
+    m_trimTrailingWhitespace = on;
+}
+
+void CodeEditor::setInsertFinalNewline(bool on) {
+    m_insertFinalNewline = on;
+}
+
 void CodeEditor::updateBracketHighlight() {
     m_bracketSelections.clear();
+    if (!m_bracketMatchingEnabled) return;
     const QTextCursor tc = textCursor();
     if (tc.hasSelection()) return;
     const QTextBlock block = tc.block();
@@ -551,7 +661,9 @@ void CodeEditor::updateBracketHighlight() {
 void CodeEditor::updateCurrentLineHighlight() {
     updateBracketHighlight();
     QList<QTextEdit::ExtraSelection> selections;
-    if (!isReadOnly()) {
+    const bool drawLine = m_lineHighlightMode == QStringLiteral("line")
+        || m_lineHighlightMode == QStringLiteral("all");
+    if (!isReadOnly() && drawLine) {
         QTextEdit::ExtraSelection current;
         current.format.setBackground(ThemeManager::instance().color(ThemeKeys::currentLine));
         current.format.setProperty(QTextFormat::FullWidthSelection, true);
@@ -621,25 +733,26 @@ void CodeEditor::paintEvent(QPaintEvent *event) {
     //     |   if condition:
     //     |   |   print("Hello")
     const int charW = fontMetrics().horizontalAdvance(QLatin1Char(' '));
-    if (charW <= 0) return;
     QPainter p(viewport());
     const ThemeManager &theme = ThemeManager::instance();
-    const QColor rail = theme.color(ThemeKeys::indentGuide);
-    const QColor activeRail = theme.color(ThemeKeys::indentGuideActive);
-    const int currentBlock = textCursor().blockNumber();
-    const qreal xOff = contentOffset().x() + document()->documentMargin();
-    const QRect area = event->rect();
-    for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
-        const QRectF geo = blockBoundingGeometry(block).translated(contentOffset());
-        if (geo.bottom() < area.top() || geo.top() > area.bottom()) continue;
-        const QList<int> cols = indentGuideColumns(block.blockNumber());
-        if (cols.isEmpty()) continue;
-        const qreal top = qMax(geo.top(), static_cast<qreal>(area.top()));
-        const qreal bottom = qMin(geo.bottom(), static_cast<qreal>(area.bottom()));
-        p.setPen(QPen(block.blockNumber() == currentBlock ? activeRail : rail, 1));
-        for (const int col : cols) {
-            const qreal x = xOff + col * charW + 0.5; // crisp 1px rail, on the text grid
-            p.drawLine(QPointF(x, top), QPointF(x, bottom));
+    if (m_indentGuidesVisible && charW > 0) {
+        const QColor rail = theme.color(ThemeKeys::indentGuide);
+        const QColor activeRail = theme.color(ThemeKeys::indentGuideActive);
+        const int currentBlock = textCursor().blockNumber();
+        const qreal xOff = contentOffset().x() + document()->documentMargin();
+        const QRect area = event->rect();
+        for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+            const QRectF geo = blockBoundingGeometry(block).translated(contentOffset());
+            if (geo.bottom() < area.top() || geo.top() > area.bottom()) continue;
+            const QList<int> cols = indentGuideColumns(block.blockNumber());
+            if (cols.isEmpty()) continue;
+            const qreal top = qMax(geo.top(), static_cast<qreal>(area.top()));
+            const qreal bottom = qMin(geo.bottom(), static_cast<qreal>(area.bottom()));
+            p.setPen(QPen(block.blockNumber() == currentBlock ? activeRail : rail, 1));
+            for (const int col : cols) {
+                const qreal x = xOff + col * charW + 0.5; // crisp 1px rail, on the text grid
+                p.drawLine(QPointF(x, top), QPointF(x, bottom));
+            }
         }
     }
     const QString zone = property("splitDropZone").toString();
@@ -668,6 +781,35 @@ void CodeEditor::mousePressEvent(QMouseEvent *event) {
         return;
     }
     QPlainTextEdit::mousePressEvent(event);
+}
+
+void CodeEditor::wheelEvent(QWheelEvent *event) {
+    if (m_mouseWheelZoom && (event->modifiers() & Qt::ControlModifier)
+        && event->angleDelta().y() != 0) {
+        emit zoomRequested(event->angleDelta().y() > 0 ? 1 : -1);
+        event->accept();
+        return;
+    }
+    QScrollBar *sb = verticalScrollBar();
+    if (m_smoothScrolling && sb && sb->maximum() > sb->minimum()
+        && event->angleDelta().y() != 0
+        && !(event->modifiers() & Qt::ControlModifier)) {
+        if (!m_scrollAnimation) {
+            m_scrollAnimation = new QPropertyAnimation(sb, "value", this);
+            m_scrollAnimation->setDuration(120);
+            m_scrollAnimation->setEasingCurve(QEasingCurve::OutCubic);
+        }
+        m_scrollAnimation->stop();
+        const int lines = qMax(1, qAbs(event->angleDelta().y()) / 120);
+        const int step = lines * qMax(1, fontMetrics().lineSpacing()) * 3;
+        const int delta = event->angleDelta().y() > 0 ? -step : step;
+        m_scrollAnimation->setStartValue(sb->value());
+        m_scrollAnimation->setEndValue(qBound(sb->minimum(), sb->value() + delta, sb->maximum()));
+        m_scrollAnimation->start();
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::wheelEvent(event);
 }
 
 void CodeEditor::keyPressEvent(QKeyEvent *event) {
@@ -750,7 +892,8 @@ void CodeEditor::keyPressEvent(QKeyEvent *event) {
                 }
             }
         }
-        insertPlainText(QString(m_indentWidth, QLatin1Char(' ')));
+        if (m_insertSpaces) insertPlainText(QString(m_indentWidth, QLatin1Char(' ')));
+        else insertPlainText(QStringLiteral("\t"));
         event->accept();
         return;
     }
@@ -777,7 +920,8 @@ void CodeEditor::keyPressEvent(QKeyEvent *event) {
     // Auto-close brackets/quotes (VS Code style): insert the pair and step
     // inside; typing the closer skips over it; Backspace removes empty pairs.
     // Modifier gate keeps Ctrl/Alt shortcuts untouched.
-    if ((event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)
+    if (m_autoClosingBrackets
+        && (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::ShiftModifier)
         && event->text().size() == 1) {
         const QChar ch = event->text()[0];
         const bool isCloser = ch == QLatin1Char(')') || ch == QLatin1Char(']')
@@ -831,7 +975,7 @@ void CodeEditor::keyPressEvent(QKeyEvent *event) {
             return;
         }
     }
-    if (event->key() == Qt::Key_Backspace && event->modifiers() == Qt::NoModifier) {
+    if (m_autoClosingBrackets && event->key() == Qt::Key_Backspace && event->modifiers() == Qt::NoModifier) {
         QTextCursor tc = textCursor();
         if (!tc.hasSelection() && tc.positionInBlock() > 0) {
             const QString line = tc.block().text();
@@ -876,12 +1020,17 @@ void CodeEditor::keyPressEvent(QKeyEvent *event) {
     // Return replicates the current line indent, plus one level after
     // block openers like VS Code auto-indent.
     if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if (!m_autoIndent) {
+            QPlainTextEdit::keyPressEvent(event);
+            return;
+        }
         QTextCursor tc = textCursor();
         const QString line = tc.block().text().left(tc.positionInBlock());
         const LanguageDefinition *registered = LanguageRegistry::instance().language(m_languageId);
         LanguageDefinition config;
         if (registered) config = *registered;
         config.indentWidth = m_indentWidth;
+        config.useTabs = !m_insertSpaces;
         const QString indent = IndentationEngine::indentationForNextLine(
             line, registered || !m_languageId.isEmpty() ? &config : nullptr, m_indentWidth);
         QPlainTextEdit::keyPressEvent(event);
@@ -928,13 +1077,43 @@ void CodeEditor::updateGutter(const QRect &rect, int dy) {
     if (rect.contains(viewport()->rect())) updateGutterWidth(0);
 }
 
+QString CodeEditor::editorFamily() const {
+    return m_fontFamily.isEmpty() ? lazycoder::codeFont(11).family() : m_fontFamily;
+}
+
+QFont CodeEditor::buildEditorFont() const {
+    QFont f = lazycoder::codeFont(m_fontSizePt);
+    if (!m_fontFamily.isEmpty()) f.setFamily(m_fontFamily);
+    f.setPointSizeF(m_fontSizePt);
+    QFont::Weight weight = QFont::Normal;
+    if (m_fontWeight == QStringLiteral("medium")) weight = QFont::Medium;
+    else if (m_fontWeight == QStringLiteral("bold")) weight = QFont::Bold;
+    f.setWeight(weight);
+    f.setLetterSpacing(QFont::AbsoluteSpacing, m_letterSpacing);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    const quint32 lig = m_fontLigatures ? 1 : 0;
+    f.setFeature(QFont::Tag("liga"), lig);
+    f.setFeature(QFont::Tag("calt"), lig);
+    f.setFeature(QFont::Tag("dlig"), lig);
+#endif
+    return f;
+}
+
+void CodeEditor::applyEditorFont() {
+    setFont(buildEditorFont());
+    setTabStopDistance(m_indentWidth * fontMetrics().horizontalAdvance(QLatin1Char(' ')));
+    applyEditorStyle();
+    updateViewportMargins();
+    viewport()->update();
+}
+
 void CodeEditor::applyEditorStyle() {
     const ThemeManager &t = ThemeManager::instance();
     // The app-wide QWidget stylesheet pins the UI font, so the editor must
     // repeat its own family/size here. Qt keeps the QFont's hinting,
     // grayscale antialiasing and OpenType features when only family/size
     // come from the stylesheet.
-    const QString family = lazycoder::codeFont(11).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    const QString family = editorFamily().replace(QLatin1Char('\''), QStringLiteral("\\'"));
     const int pt = qBound(8, m_fontSizePt, 28);
     setStyleSheet(QStringLiteral(
         "QPlainTextEdit { background:%1; color:%2; border:none; border-radius:0; padding:0; "
@@ -964,6 +1143,7 @@ void CodeEditor::paintGutter(QPaintEvent *event) {
     QPainter p(static_cast<QWidget *>(m_gutter));
     const ThemeManager &theme = ThemeManager::instance();
     p.fillRect(event->rect(), theme.color(ThemeKeys::editorBackground));
+    if (!m_lineNumbersVisible) return;
     const QColor normal = theme.color(ThemeKeys::lineNumber);
     const QColor active = theme.color(ThemeKeys::activeLineNumber);
     const int currentLine = textCursor().blockNumber() + 1;
@@ -979,9 +1159,12 @@ void CodeEditor::paintGutter(QPaintEvent *event) {
         const QRectF geo = blockBoundingGeometry(block).translated(offset);
         if (geo.top() > event->rect().bottom()) break;
         if (block.isVisible() && geo.bottom() >= event->rect().top()) {
-            p.setPen(number == currentLine ? active : normal);
+            const bool isCurrent = number == currentLine;
+            p.setPen(isCurrent ? active : normal);
+            const int shown = (m_relativeLineNumbers && !isCurrent)
+                ? qAbs(number - currentLine) : number;
             p.drawText(QRectF(0, geo.top(), w - 10, geo.height()),
-                       Qt::AlignRight | Qt::AlignVCenter, QString::number(number));
+                       Qt::AlignRight | Qt::AlignVCenter, QString::number(shown));
         }
         block = block.next();
         ++number;
@@ -1279,9 +1462,21 @@ bool CodeEditor::saveAs(const QString &path) {
     // one UTF-16 string, doubling peak memory on top of the document itself.
     QTextBlock block = document()->begin();
     while (block.isValid()) {
-        const QByteArray line = block.text().toUtf8();
+        QString text = block.text();
+        if (m_trimTrailingWhitespace) {
+            int end = text.size();
+            while (end > 0 && (text.at(end - 1) == QLatin1Char(' ') || text.at(end - 1) == QLatin1Char('\t')))
+                --end;
+            text.truncate(end);
+        }
+        const bool hasNext = block.next().isValid();
+        const QByteArray line = text.toUtf8();
         if (f.write(line) != line.size()) return false;
-        if (block.next().isValid() && f.write("\n", 1) != 1) return false;
+        if (hasNext) {
+            if (f.write("\n", 1) != 1) return false;
+        } else if (m_insertFinalNewline && !block.text().isEmpty()) {
+            if (f.write("\n", 1) != 1) return false;
+        }
         block = block.next();
     }
     if (!f.commit()) return false;
@@ -1295,10 +1490,7 @@ bool CodeEditor::saveAs(const QString &path) {
 void CodeEditor::setFontSize(int pt) {
     const int clamped = qBound(8, pt, 28);
     m_fontSizePt = clamped;
-    QFont f = font();
-    f.setPointSize(clamped);
-    setFont(f);
-    applyEditorStyle();
+    applyEditorFont();
     updateGutterWidth(0);
 }
 
@@ -1413,6 +1605,7 @@ void CodeEditor::fillCompletionModel(const QStringList &labels, const QStringLis
 }
 
 void CodeEditor::triggerCompletion(bool force) {
+    if (!m_quickSuggestions && !force) return;
     if (!hasFocus() && !force) return;
     QTextCursor tc = textCursor();
     const QString before = tc.block().text().left(tc.positionInBlock());

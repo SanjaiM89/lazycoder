@@ -79,6 +79,9 @@ void TerminalPanel::newTerminal(const QString &profileName) {
         if (p.name == profileName) prof = p;
     }
     auto *tab = new TermTab(prof, m_workingDirectory, m_stack);
+    tab->setTerminalFontSize(m_fontSize);
+    tab->setTerminalFontFamily(m_fontFamily);
+    tab->setScrollbackLines(m_scrollbackLines);
     for (TerminalWidget *t : tab->terms()) connect(t, &TerminalWidget::exited, this, &TerminalPanel::onTermExited);
     const int i = m_stack->addWidget(tab);
     // No shell name in the entry (user preference): the rail is only for
@@ -99,6 +102,27 @@ void TerminalPanel::setWorkingDirectory(const QString &directory) {
         auto *tab = qobject_cast<TermTab *>(m_stack->widget(i));
         if (!tab) continue;
         for (TerminalWidget *terminal : tab->terms()) terminal->changeDirectory(m_workingDirectory);
+    }
+}
+
+void TerminalPanel::setTerminalFontSize(int pt) {
+    m_fontSize = qBound(6, pt, 32);
+    for (int i = 0; i < m_stack->count(); ++i) {
+        if (auto *tab = qobject_cast<TermTab *>(m_stack->widget(i))) tab->setTerminalFontSize(m_fontSize);
+    }
+}
+
+void TerminalPanel::setTerminalFontFamily(const QString &family) {
+    m_fontFamily = family;
+    for (int i = 0; i < m_stack->count(); ++i) {
+        if (auto *tab = qobject_cast<TermTab *>(m_stack->widget(i))) tab->setTerminalFontFamily(m_fontFamily);
+    }
+}
+
+void TerminalPanel::setScrollbackLines(int lines) {
+    m_scrollbackLines = qBound(100, lines, 200000);
+    for (int i = 0; i < m_stack->count(); ++i) {
+        if (auto *tab = qobject_cast<TermTab *>(m_stack->widget(i))) tab->setScrollbackLines(m_scrollbackLines);
     }
 }
 

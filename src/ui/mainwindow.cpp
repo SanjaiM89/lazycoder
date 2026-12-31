@@ -3097,6 +3097,10 @@ void MainWindow::buildUi()
   });
   connect(idePage_, &IdePage::backRequested, this, &MainWindow::leaveIde);
   connect(idePage_, &IdePage::signInRequested, this, &MainWindow::promptWebsiteSignIn);
+  connect(idePage_, &IdePage::signOutRequested, this, &MainWindow::signOutAndRestart);
+  connect(idePage_, &IdePage::agentSettingsRequested, this, [this] {
+    showSettingsTab(QStringLiteral("general"));
+  });
   connect(idePage_, &IdePage::newAiChatRequested, this, [this](const QString &root) {
     resetIdeChatForRoot(root);
   });
