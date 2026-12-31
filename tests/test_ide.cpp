@@ -24,14 +24,18 @@
 #include "ide/ui/FindReplaceBar.h"
 #include "ide/ui/Snippets.h"
 #include "ide/ui/ThemeManager.h"
+#include "ide/ui/Theme.h"
 #include "ide/ui/ThemeRegistry.h"
 #include "ide/ui/WelcomePage.h"
+#include "ui/fileviewer.h"
 #include "core/settings.h"
 #include "core/theme.h"
 #include "ui/authwindow.h"
 #include "ui/settingsdialog.h"
 
 #include <QtTest>
+
+#include <functional>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -48,6 +52,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QAction>
+#include <QImage>
+#include <QMenu>
 #include <QMenuBar>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -529,9 +536,27 @@ private slots:
         auto *account = page.findChild<QPushButton *>(QStringLiteral("ideAccountButton"));
         QVERIFY(account);
         QCOMPARE(account->text(), QStringLiteral("Alice"));
-        QSignalSpy signIn(&page, &IdePage::signInRequested);
         account->click();
+        QCoreApplication::processEvents();
+        auto *menu = page.findChild<QMenu *>(QStringLiteral("ideAccountMenu"));
+        QVERIFY(menu);
+        QVERIFY(menu->isVisible());
+        QAction *settingsAction = nullptr;
+        for (QAction *action : menu->actions())
+            if (action->objectName() == QStringLiteral("accountMenuSettingsAction")) settingsAction = action;
+        QVERIFY(settingsAction);
+        menu->hide();
+        QSignalSpy signIn(&page, &IdePage::signInRequested);
+        page.setAccountInfo(QString(), QString(), false);
+        account->click();
+        QCoreApplication::processEvents();
+        QAction *signInAction = nullptr;
+        for (QAction *action : menu->actions())
+            if (action->objectName() == QStringLiteral("accountMenuSignInAction")) signInAction = action;
+        QVERIFY(signInAction);
+        signInAction->trigger();
         QCOMPARE(signIn.count(), 1);
+        menu->hide();
     }
 
     void ideEditorChromeMatchesVsCodeLayout()
@@ -1250,6 +1275,345 @@ private slots:
         editor.shrinkSelection();
         QVERIFY(!editor.textCursor().hasSelection());
         editor.close();
+    }
+
+    void ideTitleBarLayoutTogglesAndCenteredFolder()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/my-project");
+        QDir().mkpath(project);
+        writeTextFile(project + QStringLiteral("/main.cpp"), QStringLiteral("int main() { return 0; }\n"));
+
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(project);
+        QCoreApplication::processEvents();
+
+        auto *topBar = page.findChild<QWidget *>(QStringLiteral("ideTopBar"));
+        QVERIFY(topBar);
+        auto *label = page.findChild<QLabel *>(QStringLiteral("ideWorkspaceLabel"));
+        QVERIFY(label);
+        QCOMPARE(label->text(), QStringLiteral("my-project"));
+        QVERIFY(qAbs(label->geometry().center().x() - topBar->width() / 2) <= 2);
+        auto *menuBar = page.findChild<QMenuBar *>();
+        QVERIFY(menuBar);
+        QVERIFY(!menuBar->actions().isEmpty());
+        QVERIFY(menuBar->actions().first()->text().remove(QLatin1Char('&')).startsWith(QStringLiteral("File")));
+        QVERIFY(menuBar->geometry().left() <= 12);
+        QVERIFY(menuBar->geometry().left() < label->geometry().left());
+
+        auto *primary = page.findChild<QToolButton *>(QStringLiteral("ideLayoutPrimaryButton"));
+        auto *panel = page.findChild<QToolButton *>(QStringLiteral("ideLayoutPanelButton"));
+        auto *secondary = page.findChild<QToolButton *>(QStringLiteral("ideLayoutSecondaryButton"));
+        QVERIFY(primary && panel && secondary);
+        QVERIFY(primary->toolTip().contains(QStringLiteral("Toggle Primary Side Bar")));
+        QVERIFY(primary->toolTip().contains(QStringLiteral("Ctrl+B")));
+        QVERIFY(panel->toolTip().contains(QStringLiteral("Toggle Panel")));
+        QVERIFY(panel->toolTip().contains(QStringLiteral("Ctrl+J")));
+        QVERIFY(secondary->toolTip().contains(QStringLiteral("Toggle Secondary Side Bar")));
+        QVERIFY(secondary->toolTip().contains(QStringLiteral("Ctrl+Alt+B")));
+
+        auto *sidebar = page.findChild<QWidget *>(QStringLiteral("ideSidebar"));
+        auto *panelWidget = page.findChild<QWidget *>(QStringLiteral("idePanel"));
+        auto *chatDock = page.findChild<QWidget *>(QStringLiteral("ideAiChatDock"));
+        QVERIFY(sidebar && panelWidget && chatDock);
+        QVERIFY(primary->isChecked());
+        QVERIFY(!panel->isChecked());
+        QVERIFY(!sidebar->isHidden());
+        QVERIFY(panelWidget->isHidden());
+        QCOMPARE(secondary->isChecked(), !chatDock->isHidden());
+
+        const int sidebarWidth = sidebar->width();
+        QVERIFY(sidebarWidth > 50);
+        const QImage visibleIcon = primary->icon().pixmap(18, 18).toImage();
+        primary->click();
+        QCoreApplication::processEvents();
+        QVERIFY(sidebar->isHidden());
+        QVERIFY(!primary->isChecked());
+        const QImage hiddenIcon = primary->icon().pixmap(18, 18).toImage();
+        QVERIFY(visibleIcon != hiddenIcon);
+        primary->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!sidebar->isHidden());
+        QVERIFY(primary->isChecked());
+        QVERIFY(qAbs(sidebar->width() - sidebarWidth) <= 4);
+
+        panel->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!panelWidget->isHidden());
+        QVERIFY(panel->isChecked());
+        const int panelHeight = panelWidget->height();
+        QVERIFY(panelHeight > 50);
+        panel->click();
+        QCoreApplication::processEvents();
+        QVERIFY(panelWidget->isHidden());
+        QVERIFY(!panel->isChecked());
+        panel->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!panelWidget->isHidden());
+        QVERIFY(qAbs(panelWidget->height() - panelHeight) <= 6);
+
+        if (chatDock->isHidden()) secondary->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!chatDock->isHidden());
+        QVERIFY(secondary->isChecked());
+        const int chatWidth = chatDock->width();
+        QVERIFY(chatWidth > 100);
+        secondary->click();
+        QCoreApplication::processEvents();
+        QVERIFY(chatDock->isHidden());
+        QVERIFY(!secondary->isChecked());
+        secondary->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!chatDock->isHidden());
+        QVERIFY(secondary->isChecked());
+        QVERIFY(qAbs(chatDock->width() - chatWidth) <= 6);
+        page.close();
+    }
+
+    void ideAccountMenuAndAppearanceInAccounts()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        applyTheme(QStringLiteral("lazycoder-dark"));
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(project);
+        page.setAccountInfo(QStringLiteral("Alice"), QStringLiteral("alice@example.com"), true);
+        QCoreApplication::processEvents();
+
+        auto *account = page.findChild<QPushButton *>(QStringLiteral("ideAccountButton"));
+        QVERIFY(account);
+        std::function<QAction *(QMenu *, const QString &)> findAction =
+            [&findAction](QMenu *menu, const QString &name) -> QAction * {
+                if (!menu) return nullptr;
+                for (QAction *action : menu->actions()) {
+                    if (action->objectName() == name) return action;
+                    if (action->menu()) {
+                        if (QAction *nested = findAction(action->menu(), name)) return nested;
+                    }
+                }
+                return nullptr;
+            };
+        account->click();
+        QCoreApplication::processEvents();
+        auto *menu = page.findChild<QMenu *>(QStringLiteral("ideAccountMenu"));
+        QVERIFY(menu && menu->isVisible());
+        QVERIFY(findAction(menu, QStringLiteral("accountMenuSettingsAction")));
+        QVERIFY(findAction(menu, QStringLiteral("accountMenuAppearanceMenu")));
+        QVERIFY(findAction(menu, QStringLiteral("accountMenuManageAccountAction")));
+        QVERIFY(findAction(menu, QStringLiteral("accountMenuSignOutAction")));
+        QVERIFY(findAction(menu, QStringLiteral("accountMenuTheme_lazycoder-light")));
+        QAction *settingsAction = findAction(menu, QStringLiteral("accountMenuSettingsAction"));
+        settingsAction->trigger();
+        menu->hide();
+        QCoreApplication::processEvents();
+        SettingsEditor *settings = page.settingsEditor();
+        QVERIFY(settings);
+        QCOMPARE(settings->currentCategory(), QStringLiteral("commonlyUsed"));
+
+        account->click();
+        QCoreApplication::processEvents();
+        QAction *appearanceSettings = findAction(menu, QStringLiteral("accountMenuAppearanceSettingsAction"));
+        QVERIFY(appearanceSettings);
+        appearanceSettings->trigger();
+        menu->hide();
+        QCoreApplication::processEvents();
+        QCOMPARE(settings->currentCategory(), QStringLiteral("accounts"));
+        QVERIFY(settings->findChild<QWidget *>(QStringLiteral("settingsAccountPage")));
+        QVERIFY(settings->findChild<QWidget *>(QStringLiteral("setting_workbench.colorTheme")));
+        QVERIFY(settings->findChild<QWidget *>(QStringLiteral("setting_window.zoomLevel")));
+
+        account->click();
+        QCoreApplication::processEvents();
+        QAction *light = findAction(menu, QStringLiteral("accountMenuTheme_lazycoder-light"));
+        QVERIFY(light);
+        light->trigger();
+        menu->hide();
+        QCoreApplication::processEvents();
+        QCOMPARE(ThemeManager::instance().themeId(), QStringLiteral("lazycoder-light"));
+        account->click();
+        QCoreApplication::processEvents();
+        QAction *dark = findAction(menu, QStringLiteral("accountMenuTheme_lazycoder-dark"));
+        QVERIFY(dark);
+        dark->trigger();
+        menu->hide();
+        QCoreApplication::processEvents();
+        QCOMPARE(ThemeManager::instance().themeId(), QStringLiteral("lazycoder-dark"));
+
+        account->click();
+        QCoreApplication::processEvents();
+        QSignalSpy signOutSpy(&page, &IdePage::signOutRequested);
+        QAction *signOut = findAction(menu, QStringLiteral("accountMenuSignOutAction"));
+        QVERIFY(signOut);
+        signOut->trigger();
+        QCOMPARE(signOutSpy.count(), 1);
+        menu->hide();
+        page.close();
+    }
+
+    void ideReusesFileViewersForNonCodeFiles()
+    {
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.png")));
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.pdf")));
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.mp4")));
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.docx")));
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.xlsx")));
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.pptx")));
+        QVERIFY(IdePage::shouldOpenWithFileViewer(QStringLiteral("a.csv")));
+        QVERIFY(!IdePage::shouldOpenWithFileViewer(QStringLiteral("a.cpp")));
+        QVERIFY(!IdePage::shouldOpenWithFileViewer(QStringLiteral("a.md")));
+        QVERIFY(!IdePage::shouldOpenWithFileViewer(QStringLiteral("a.json")));
+        QVERIFY(!IdePage::shouldOpenWithFileViewer(QStringLiteral("a.html")));
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString png = project + QStringLiteral("/image.png");
+        QImage image(32, 32, QImage::Format_ARGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(png));
+        const QString csv = project + QStringLiteral("/data.csv");
+        writeTextFile(csv, QStringLiteral("name,value\nalpha,1\nbeta,2\n"));
+        const QString cpp = project + QStringLiteral("/main.cpp");
+        writeTextFile(cpp, QStringLiteral("int main() { return 0; }\n"));
+
+        IdePage page(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(project);
+        page.openFilePath(png);
+        QCoreApplication::processEvents();
+        QVERIFY(page.activeEditor() == nullptr);
+        QVERIFY(page.isPathOpen(png));
+        QCOMPARE(page.tabCount(), 1);
+        auto *viewer = page.findChild<lazycoder::FileViewer *>();
+        QVERIFY(viewer);
+        QCOMPARE(viewer->path(), QFileInfo(png).absoluteFilePath());
+        auto *pane = page.findChild<QTabWidget *>(QStringLiteral("editorTabs"));
+        QVERIFY(pane);
+        QCOMPARE(pane->currentWidget(), viewer);
+
+        page.openFilePath(png);
+        QCoreApplication::processEvents();
+        QCOMPARE(page.tabCount(), 1);
+        page.openFilePath(csv);
+        QCoreApplication::processEvents();
+        QCOMPARE(page.tabCount(), 2);
+        QVERIFY(page.isPathOpen(csv));
+        page.openFilePath(cpp);
+        QCoreApplication::processEvents();
+        QVERIFY(page.activeEditor() != nullptr);
+        QCOMPARE(page.tabCount(), 3);
+        QVERIFY(page.isPathOpen(cpp));
+        page.closeAllEditorTabs();
+        QVERIFY(page.findChild<WelcomePage *>());
+        page.close();
+    }
+
+    void ideNoFolderShowsOpenFolderWelcome()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString settingsFile = temp.path() + QStringLiteral("/ide-settings.ini");
+        AppSettings settings(nullptr, settingsFile);
+        settings.setSetting(QStringLiteral("window.restoreWindows"), QStringLiteral("none"));
+        IdePage page(nullptr, settingsFile);
+        page.resize(1000, 700);
+        page.show();
+        QCoreApplication::processEvents();
+        QVERIFY(page.projectRoot().isEmpty());
+        QVERIFY(page.findChild<WelcomePage *>());
+        auto *open = page.findChild<QPushButton *>(QStringLiteral("welcomeOpenFolderButton"));
+        QVERIFY(open);
+        QVERIFY(open->text().contains(QStringLiteral("Open Folder")));
+        page.close();
+    }
+
+    void ideAndAgentPanelShareProjectContext()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QByteArray oldData = qgetenv("LAZYCODER_USER_DATA");
+        qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+        const QString projectA = temp.path() + QStringLiteral("/project-a");
+        const QString projectB = temp.path() + QStringLiteral("/project-b");
+        QDir().mkpath(projectA);
+        QDir().mkpath(projectB);
+        const QString canonicalA = QDir(projectA).canonicalPath();
+        const QString canonicalB = QDir(projectB).canonicalPath();
+        {
+            lazycoder::MainWindow window(projectA);
+            window.resize(1200, 800);
+            window.show();
+            QCoreApplication::processEvents();
+            window.openIde();
+            QCoreApplication::processEvents();
+            auto *ide = window.findChild<IdePage *>();
+            QVERIFY(ide);
+            QCOMPARE(QDir(ide->projectRoot()).canonicalPath(), canonicalA);
+            auto *openAgent = ide->findChild<QPushButton *>(QStringLiteral("ideOpenAgentPanelButton"));
+            QVERIFY(openAgent);
+
+            ide->openFolderPath(projectB);
+            QCoreApplication::processEvents();
+            openAgent->click();
+            QCoreApplication::processEvents();
+            QVERIFY(!window.ideActive());
+
+            window.openIde();
+            QCoreApplication::processEvents();
+            QCOMPARE(QDir(ide->projectRoot()).canonicalPath(), canonicalB);
+
+            openAgent->click();
+            QCoreApplication::processEvents();
+            window.openIde();
+            QCoreApplication::processEvents();
+            QCOMPARE(QDir(ide->projectRoot()).canonicalPath(), canonicalB);
+
+            ide->closeFolder();
+            QCoreApplication::processEvents();
+            QVERIFY(ide->projectRoot().isEmpty());
+            QVERIFY(ide->findChild<WelcomePage *>());
+            QVERIFY(ide->findChild<QWidget *>(QStringLiteral("ideSidebar"))->isHidden());
+            openAgent->click();
+            QCoreApplication::processEvents();
+            auto *homeEmpty = window.findChild<QWidget *>(QStringLiteral("homeNoProject"));
+            QVERIFY(homeEmpty);
+            QVERIFY(!homeEmpty->isHidden());
+            QVERIFY(window.findChild<QPushButton *>(QStringLiteral("homeOpenFolderButton")));
+            window.openIde();
+            QCoreApplication::processEvents();
+            QVERIFY(ide->projectRoot().isEmpty());
+            QVERIFY(ide->findChild<WelcomePage *>());
+        }
+        {
+            lazycoder::MainWindow window(projectA);
+            window.resize(1200, 800);
+            window.show();
+            QCoreApplication::processEvents();
+            window.openIde();
+            QCoreApplication::processEvents();
+            auto *ide = window.findChild<IdePage *>();
+            QVERIFY(ide);
+            QCOMPARE(QDir(ide->projectRoot()).canonicalPath(), canonicalA);
+        }
+        if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+        else qputenv("LAZYCODER_USER_DATA", oldData);
     }
 
     void ideAutoSaveZoomSearchAndPalette()

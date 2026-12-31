@@ -58,6 +58,7 @@ public:
     void setAccountInfo(const QString &name, const QString &detail, bool signedIn);
     void setWorkspace(const QString &root);
     void retheme();
+    void refresh();
 
     // Test/diagnostic accessors.
     QString searchText() const;

@@ -299,6 +299,18 @@ int main(int argc, char *argv[])
         else if (idePanel == QStringLiteral("settings")) ide->showSettings();
         else if (idePanel.startsWith(QStringLiteral("settings:")))
             ide->showSettingsCategory(idePanel.mid(9));
+        if (ideAction == QStringLiteral("accountMenu")) {
+          QTimer::singleShot(500, ide, [ide] { ide->showAccountMenu(); });
+        } else if (ideAction == QStringLiteral("appearance")) {
+          ide->showSettingsCategory(QStringLiteral("accounts"));
+        } else if (ideAction == QStringLiteral("closeFolder")) {
+          ide->closeFolder();
+        } else if (ideAction == QStringLiteral("homeNoProject")) {
+          ide->closeFolder();
+          QTimer::singleShot(300, ide, [ide] {
+            QMetaObject::invokeMethod(ide, "backRequested");
+          });
+        }
         if (CodeEditor *editor = ide->activeEditor()) {
           if (ideAction == QStringLiteral("find") || ideAction == QStringLiteral("replace")) {
             editor->showFindWidget(ideAction == QStringLiteral("replace"));

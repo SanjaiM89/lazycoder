@@ -29,6 +29,7 @@ public:
 signals:
   void submitted(const QString &content, const QString &mode, const QJsonArray &attachments);
   void projectRequested();
+  void openFolderRequested();
   void modelRequested();
 
 protected:
@@ -45,6 +46,7 @@ private:
   QWidget *inner_ = nullptr;
   QWidget *metaProject_ = nullptr;
   QWidget *metaModel_ = nullptr;
+  QWidget *emptyFolder_ = nullptr;
   QImage maskedArt_;
   QImage backgroundSource_;
   QImage backgroundCover_;
