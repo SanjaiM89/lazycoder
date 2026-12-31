@@ -1,11 +1,14 @@
 #pragma once
 #include "ide/languages/LanguageRegistry.h"
+#include <QHash>
 #include <QJsonObject>
+#include <QPair>
 #include <QPlainTextEdit>
 #include <QString>
 #include <QStringList>
 #include <QTextEdit>
 
+class FindReplaceBar;
 class QContextMenuEvent;
 class QMouseEvent;
 
@@ -80,6 +83,49 @@ public:
     void setBreadcrumbVisible(bool visible);
     void setTrimTrailingWhitespace(bool on);
     void setInsertFinalNewline(bool on);
+    void setFindLoopEnabled(bool on) { m_findLoop = on; }
+    bool findLoopEnabled() const { return m_findLoop; }
+    void setSeedFindFromSelection(bool on) { m_seedFindFromSelection = on; }
+    bool seedFindFromSelection() const { return m_seedFindFromSelection; }
+
+    // In-editor find/replace (Ctrl+F / Ctrl+H / F3 / Shift+F3).
+    void showFindWidget(bool replace = false);
+    void hideFindWidget();
+    void findNext();
+    void findPrevious();
+    bool findWidgetVisible() const;
+    FindReplaceBar *findReplaceBar() const { return m_findBar; }
+    void setFindHighlights(const QList<QTextCursor> &matches, int currentIndex);
+    void clearFindHighlights();
+
+    // VS Code editing commands.
+    void toggleLineComment();
+    void toggleBlockComment();
+    void duplicateSelection(bool down = true);
+    void moveLines(bool down);
+    void deleteLines();
+    void insertLineBelow();
+    void insertLineAbove();
+    void goToMatchingBracket();
+    void transformSelection(const QString &mode);
+    void sortSelectedLines(bool ascending);
+    void trimTrailingWhitespace();
+    void expandSelection();
+    void shrinkSelection();
+
+    // Indentation-based code folding (VS Code Ctrl+Shift+[ / ]).
+    bool isFoldableBlock(int blockNumber) const;
+    bool isBlockFolded(int blockNumber) const;
+    int foldRangeEnd(int blockNumber) const;
+    void toggleFoldAtBlock(int blockNumber);
+    void toggleFoldAtCursor();
+    void foldAtCursor();
+    void unfoldAtCursor();
+    void foldAll();
+    void unfoldAll();
+    void updateFolding();
+    void handleGutterClick(const QPoint &pos);
+
     void setLsp(class LspServerManager *servers) { m_lsp = servers; }
     void setSnippetStore(class SnippetStore *store) { m_snippets = store; }
     // Show server results for a previous requestCompletion call; stale ids ignored.
@@ -150,6 +196,8 @@ private:
     QString editorFamily() const;
     void updateEditorGeometry();
     void updateBracketHighlight();
+    void updateFindBarGeometry();
+    QTextCursor lineSelectionCursor() const;
     static QString wordPrefix(const QString &lineBeforeCursor);
     // Visual width of `text`'s leading whitespace (tabs advance to the next
     // indent stop); stops at the first non-blank character.
@@ -180,6 +228,8 @@ private:
     bool m_fontLigatures = false;
     bool m_trimTrailingWhitespace = false;
     bool m_insertFinalNewline = false;
+    bool m_findLoop = true;
+    bool m_seedFindFromSelection = true;
     int m_letterSpacing = 0;
     int m_fontSizePt = 11;
     QString m_fontFamily;
@@ -195,6 +245,12 @@ private:
     QList<QJsonObject> m_diags;
     QList<QTextEdit::ExtraSelection> m_diagSelections;
     QList<QTextEdit::ExtraSelection> m_bracketSelections;
+    QList<QTextCursor> m_findMatches;
+    int m_findCurrent = -1;
+    FindReplaceBar *m_findBar = nullptr;
+    QHash<int, int> m_foldRanges;
+    QList<QPair<int, int>> m_selectionHistory;
+    class QTimer *m_foldTimer = nullptr;
     class QCompleter *m_completer = nullptr;
     class QStandardItemModel *m_completeModel = nullptr;
     int m_lastCompleteId = 0;

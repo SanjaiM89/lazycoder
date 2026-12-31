@@ -289,6 +289,91 @@ void IdePage::buildMenus()
     editAction(QStringLiteral("Paste"), "paste");
     editAction(QStringLiteral("Select All"), "selectAll");
     m_editMenu->addSeparator();
+    m_editMenu->addAction(QStringLiteral("Find"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->showFindWidget(false);
+    });
+    m_editMenu->addAction(QStringLiteral("Replace"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->showFindWidget(true);
+    });
+    m_editMenu->addAction(QStringLiteral("Find Next"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->findNext();
+    });
+    m_editMenu->addAction(QStringLiteral("Find Previous"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->findPrevious();
+    });
+    m_editMenu->addSeparator();
+    QMenu *editorActions = m_editMenu->addMenu(QStringLiteral("Editor Actions"));
+    editorActions->addAction(QStringLiteral("Toggle Line Comment"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->toggleLineComment();
+    });
+    editorActions->addAction(QStringLiteral("Toggle Block Comment"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->toggleBlockComment();
+    });
+    editorActions->addSeparator();
+    editorActions->addAction(QStringLiteral("Duplicate Line Down"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->duplicateSelection(true);
+    });
+    editorActions->addAction(QStringLiteral("Duplicate Line Up"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->duplicateSelection(false);
+    });
+    editorActions->addAction(QStringLiteral("Move Line Up"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->moveLines(false);
+    });
+    editorActions->addAction(QStringLiteral("Move Line Down"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->moveLines(true);
+    });
+    editorActions->addAction(QStringLiteral("Delete Line"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->deleteLines();
+    });
+    editorActions->addAction(QStringLiteral("Insert Line Below"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->insertLineBelow();
+    });
+    editorActions->addAction(QStringLiteral("Insert Line Above"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->insertLineAbove();
+    });
+    editorActions->addSeparator();
+    editorActions->addAction(QStringLiteral("Go to Matching Bracket"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->goToMatchingBracket();
+    });
+    editorActions->addAction(QStringLiteral("Transform to Uppercase"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->transformSelection(QStringLiteral("upper"));
+    });
+    editorActions->addAction(QStringLiteral("Transform to Lowercase"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->transformSelection(QStringLiteral("lower"));
+    });
+    editorActions->addAction(QStringLiteral("Transform to Title Case"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->transformSelection(QStringLiteral("title"));
+    });
+    editorActions->addAction(QStringLiteral("Sort Lines Ascending"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->sortSelectedLines(true);
+    });
+    editorActions->addAction(QStringLiteral("Sort Lines Descending"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->sortSelectedLines(false);
+    });
+    editorActions->addAction(QStringLiteral("Trim Trailing Whitespace"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->trimTrailingWhitespace();
+    });
+    editorActions->addSeparator();
+    editorActions->addAction(QStringLiteral("Fold Region"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->foldAtCursor();
+    });
+    editorActions->addAction(QStringLiteral("Unfold Region"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->unfoldAtCursor();
+    });
+    editorActions->addAction(QStringLiteral("Fold All"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->foldAll();
+    });
+    editorActions->addAction(QStringLiteral("Unfold All"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->unfoldAll();
+    });
+    editorActions->addSeparator();
+    editorActions->addAction(QStringLiteral("Expand Selection"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->expandSelection();
+    });
+    editorActions->addAction(QStringLiteral("Shrink Selection"), this, [this] {
+        if (CodeEditor *ed = activeEditor()) ed->shrinkSelection();
+    });
+    m_editMenu->addSeparator();
     m_editMenu->addAction(QStringLiteral("Find in Files…"), this, &IdePage::showSearchPanel);
     m_editMenu->addAction(QStringLiteral("Go to Line…"), this, &IdePage::goToLine);
 
@@ -859,6 +944,28 @@ void IdePage::setupShortcuts()
     add(QKeySequence(QStringLiteral("Ctrl+-")), [this] { zoomTextOut(); });
     add(QKeySequence(QStringLiteral("Ctrl+0")), [this] { resetZoom(); });
     add(QKeySequence(QStringLiteral("Ctrl+Shift+L")), [this] { goToLine(); });
+    add(QKeySequence::Find, [this] { if (CodeEditor *ed = activeEditor()) ed->showFindWidget(false); });
+    add(QKeySequence(QStringLiteral("Ctrl+H")), [this] { if (CodeEditor *ed = activeEditor()) ed->showFindWidget(true); });
+    add(QKeySequence(Qt::Key_F3), [this] { if (CodeEditor *ed = activeEditor()) ed->findNext(); });
+    add(QKeySequence(QStringLiteral("Shift+F3")), [this] { if (CodeEditor *ed = activeEditor()) ed->findPrevious(); });
+    add(QKeySequence(QStringLiteral("Ctrl+/")), [this] { if (CodeEditor *ed = activeEditor()) ed->toggleLineComment(); });
+    add(QKeySequence(QStringLiteral("Shift+Alt+A")), [this] { if (CodeEditor *ed = activeEditor()) ed->toggleBlockComment(); });
+    add(QKeySequence(QStringLiteral("Shift+Alt+Down")), [this] { if (CodeEditor *ed = activeEditor()) ed->duplicateSelection(true); });
+    add(QKeySequence(QStringLiteral("Shift+Alt+Up")), [this] { if (CodeEditor *ed = activeEditor()) ed->duplicateSelection(false); });
+    add(QKeySequence(QStringLiteral("Alt+Down")), [this] { if (CodeEditor *ed = activeEditor()) ed->moveLines(true); });
+    add(QKeySequence(QStringLiteral("Alt+Up")), [this] { if (CodeEditor *ed = activeEditor()) ed->moveLines(false); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+K")), [this] { if (CodeEditor *ed = activeEditor()) ed->deleteLines(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Return")), [this] { if (CodeEditor *ed = activeEditor()) ed->insertLineBelow(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+Return")), [this] { if (CodeEditor *ed = activeEditor()) ed->insertLineAbove(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Shift+\\")), [this] { if (CodeEditor *ed = activeEditor()) ed->goToMatchingBracket(); });
+    add(QKeySequence(QKeyCombination(Qt::CTRL | Qt::SHIFT, Qt::Key_BracketLeft)),
+        [this] { if (CodeEditor *ed = activeEditor()) ed->foldAtCursor(); });
+    add(QKeySequence(QKeyCombination(Qt::CTRL | Qt::SHIFT, Qt::Key_BracketRight)),
+        [this] { if (CodeEditor *ed = activeEditor()) ed->unfoldAtCursor(); });
+    add(QKeySequence(QKeyCombination(Qt::SHIFT | Qt::ALT, Qt::Key_Right)),
+        [this] { if (CodeEditor *ed = activeEditor()) ed->expandSelection(); });
+    add(QKeySequence(QKeyCombination(Qt::SHIFT | Qt::ALT, Qt::Key_Left)),
+        [this] { if (CodeEditor *ed = activeEditor()) ed->shrinkSelection(); });
     add(QKeySequence(Qt::Key_F5), [this] { runTask(); });
     add(QKeySequence(QStringLiteral("Ctrl+Shift+I")), [this] { emit backRequested(); });
 }
@@ -1796,6 +1903,85 @@ void IdePage::showPalette()
         {QStringLiteral("file.symbols"), QStringLiteral("File: Go to Symbol"), [this] { showSymbols(); }},
         {QStringLiteral("go.definition"), QStringLiteral("Go: Go to Definition"), [this] { goToDefinition(); }},
         {QStringLiteral("go.line"), QStringLiteral("Go: Go to Line…"), [this] { goToLine(); }},
+        {QStringLiteral("edit.find"), QStringLiteral("Edit: Find"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->showFindWidget(false);
+         }},
+        {QStringLiteral("edit.replace"), QStringLiteral("Edit: Replace"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->showFindWidget(true);
+         }},
+        {QStringLiteral("edit.findNext"), QStringLiteral("Edit: Find Next"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->findNext();
+         }},
+        {QStringLiteral("edit.findPrevious"), QStringLiteral("Edit: Find Previous"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->findPrevious();
+         }},
+        {QStringLiteral("edit.toggleLineComment"), QStringLiteral("Editor: Toggle Line Comment"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->toggleLineComment();
+         }},
+        {QStringLiteral("edit.toggleBlockComment"), QStringLiteral("Editor: Toggle Block Comment"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->toggleBlockComment();
+         }},
+        {QStringLiteral("edit.duplicateLineDown"), QStringLiteral("Editor: Duplicate Line Down"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->duplicateSelection(true);
+         }},
+        {QStringLiteral("edit.duplicateLineUp"), QStringLiteral("Editor: Duplicate Line Up"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->duplicateSelection(false);
+         }},
+        {QStringLiteral("edit.moveLineUp"), QStringLiteral("Editor: Move Line Up"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->moveLines(false);
+         }},
+        {QStringLiteral("edit.moveLineDown"), QStringLiteral("Editor: Move Line Down"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->moveLines(true);
+         }},
+        {QStringLiteral("edit.deleteLine"), QStringLiteral("Editor: Delete Line"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->deleteLines();
+         }},
+        {QStringLiteral("edit.insertLineBelow"), QStringLiteral("Editor: Insert Line Below"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->insertLineBelow();
+         }},
+        {QStringLiteral("edit.insertLineAbove"), QStringLiteral("Editor: Insert Line Above"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->insertLineAbove();
+         }},
+        {QStringLiteral("edit.matchingBracket"), QStringLiteral("Editor: Go to Matching Bracket"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->goToMatchingBracket();
+         }},
+        {QStringLiteral("edit.transformUpper"), QStringLiteral("Editor: Transform to Uppercase"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->transformSelection(QStringLiteral("upper"));
+         }},
+        {QStringLiteral("edit.transformLower"), QStringLiteral("Editor: Transform to Lowercase"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->transformSelection(QStringLiteral("lower"));
+         }},
+        {QStringLiteral("edit.transformTitle"), QStringLiteral("Editor: Transform to Title Case"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->transformSelection(QStringLiteral("title"));
+         }},
+        {QStringLiteral("edit.sortAscending"), QStringLiteral("Editor: Sort Lines Ascending"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->sortSelectedLines(true);
+         }},
+        {QStringLiteral("edit.sortDescending"), QStringLiteral("Editor: Sort Lines Descending"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->sortSelectedLines(false);
+         }},
+        {QStringLiteral("edit.trimWhitespace"), QStringLiteral("Editor: Trim Trailing Whitespace"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->trimTrailingWhitespace();
+         }},
+        {QStringLiteral("edit.fold"), QStringLiteral("Editor: Fold Region"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->foldAtCursor();
+         }},
+        {QStringLiteral("edit.unfold"), QStringLiteral("Editor: Unfold Region"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->unfoldAtCursor();
+         }},
+        {QStringLiteral("edit.foldAll"), QStringLiteral("Editor: Fold All"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->foldAll();
+         }},
+        {QStringLiteral("edit.unfoldAll"), QStringLiteral("Editor: Unfold All"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->unfoldAll();
+         }},
+        {QStringLiteral("edit.expandSelection"), QStringLiteral("Editor: Expand Selection"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->expandSelection();
+         }},
+        {QStringLiteral("edit.shrinkSelection"), QStringLiteral("Editor: Shrink Selection"), [this] {
+             if (CodeEditor *ed = activeEditor()) ed->shrinkSelection();
+         }},
+        {QStringLiteral("editor.formatDocument"), QStringLiteral("Format Document"), [this] { formatDocument(); }},
         {QStringLiteral("view.palette"), QStringLiteral("View: Command Palette"), [this] { showPalette(); }},
         {QStringLiteral("view.split"), QStringLiteral("View: Split Editor Right"), [this] { splitEditor(); }},
         {QStringLiteral("view.sidebar"), QStringLiteral("View: Toggle Sidebar"), [this] { toggleSidebar(); }},
@@ -1976,6 +2162,8 @@ void IdePage::applyEditorSettingsTo(CodeEditor *ed)
     ed->setBreadcrumbVisible(m_settings->setting(QStringLiteral("breadcrumbs.enabled"), true).toBool());
     ed->setTrimTrailingWhitespace(m_settings->setting(QStringLiteral("files.trimTrailingWhitespace"), false).toBool());
     ed->setInsertFinalNewline(m_settings->setting(QStringLiteral("files.insertFinalNewline"), false).toBool());
+    ed->setSeedFindFromSelection(m_settings->setting(QStringLiteral("editor.find.seedSearchStringFromSelection"), true).toBool());
+    ed->setFindLoopEnabled(m_settings->setting(QStringLiteral("editor.find.loop"), true).toBool());
 }
 
 void IdePage::applyWorkbenchSettings()
