@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QVBoxLayout>
+#include <algorithm>
 
 SearchPanel::SearchPanel(QWidget *parent) : QWidget(parent) {
     auto *l = new QVBoxLayout(this);
@@ -40,12 +41,19 @@ void SearchPanel::runSearch() {
     p.setProcessEnvironment(ChildEnv::sanitized());
     QString prog;
     QStringList args;
+    const bool hasUpper = std::any_of(q.cbegin(), q.cend(), [](QChar c) { return c.isUpper(); });
+    const bool ignoreCase = !m_smartCase || !hasUpper;
     if (!QStandardPaths::findExecutable(QStringLiteral("rg")).isEmpty()) {
         prog = QStringLiteral("rg");
-        args << QStringLiteral("--line-number") << QStringLiteral("--no-heading") << q << m_root;
+        args << QStringLiteral("--line-number") << QStringLiteral("--no-heading");
+        if (!m_useIgnoreFiles) args << QStringLiteral("--no-ignore");
+        if (ignoreCase) args << QStringLiteral("--ignore-case");
+        args << q << m_root;
     } else {
         prog = QStringLiteral("grep");
-        args << QStringLiteral("-rn") << q << m_root;
+        args << QStringLiteral("-rn");
+        if (ignoreCase) args << QStringLiteral("-i");
+        args << q << m_root;
     }
     p.start(prog, args);
     p.waitForFinished(15000);

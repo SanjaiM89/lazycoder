@@ -15,6 +15,7 @@
 #include "ide/languages/LanguageRegistry.h"
 #include "ide/lsp/ServerManager.h"
 #include "ide/settings/KeybindingsPage.h"
+#include "ide/settings/SettingsEditor.h"
 #include "ide/settings/SettingsPage.h"
 #include "ide/tasks/TaskRunner.h"
 #include "ide/terminal/TerminalPanel.h"
@@ -129,6 +130,8 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
 
     m_settings = new AppSettings(this, settingsFile);
     m_projectRoot = m_settings->lastFolder();
+    if (m_settings->setting(QStringLiteral("window.restoreWindows"), QStringLiteral("all")).toString()
+        == QStringLiteral("none")) m_projectRoot.clear();
     m_editorFontSize = m_settings->editorFontSize();
     m_editorIndentSize = m_settings->editorIndentSize();
     m_uiDelta = m_settings->uiFontDelta();
@@ -157,6 +160,7 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
     updateTheme();
     applyEditorFontSize();
     reconfigureAutoSave();
+    applyWorkbenchSettings();
     loadTasks();
     reloadExtensionContributions();
 
@@ -241,9 +245,10 @@ void IdePage::buildMenus()
     m_workspaceLabel->setMinimumWidth(100);
     layout->addWidget(m_workspaceLabel);
 
-    auto *bar = new QMenuBar(m_topBar);
-    bar->setNativeMenuBar(false);
-    bar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    m_menuBar = new QMenuBar(m_topBar);
+    m_menuBar->setNativeMenuBar(false);
+    m_menuBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    auto *bar = m_menuBar;
 
     m_fileMenu = bar->addMenu(QStringLiteral("&File"));
     m_fileMenu->addAction(QStringLiteral("Open Folder…"), this, &IdePage::openFolder);
@@ -475,8 +480,22 @@ void IdePage::buildActivityBar()
     layout->addWidget(m_problemsActivity);
     connect(m_problemsActivity, &QToolButton::clicked, this, &IdePage::showProblems);
 
+    m_accountActivity = new QToolButton(m_activityBar);
+    m_accountActivity->setObjectName(QStringLiteral("ideActivityButton"));
+    m_accountActivity->setProperty("ideAccountActivity", true);
+    m_accountActivity->setIcon(iconFor(QStringLiteral("user")));
+    m_accountActivity->setIconSize(QSize(24, 24));
+    m_accountActivity->setToolTip(QStringLiteral("Accounts & Settings"));
+    m_accountActivity->setAutoRaise(true);
+    m_accountActivity->setFixedSize(48, 48);
+    layout->addWidget(m_accountActivity);
+    connect(m_accountActivity, &QToolButton::clicked, this, [this] {
+        showSettingsCategory(QStringLiteral("accounts"));
+    });
+
     m_settingsActivity = new QToolButton(m_activityBar);
     m_settingsActivity->setObjectName(QStringLiteral("ideActivityButton"));
+    m_settingsActivity->setProperty("ideSettingsActivity", true);
     m_settingsActivity->setIcon(iconFor(QStringLiteral("settings")));
     m_settingsActivity->setIconSize(QSize(24, 24));
     m_settingsActivity->setToolTip(QStringLiteral("Settings"));
@@ -917,7 +936,7 @@ void IdePage::setupConnections()
         if (m_output) m_output->append(QStringLiteral("debug"), QStringLiteral("debug session terminated"));
     });
     connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
-        refreshGitStatusMap();
+        if (m_settings->setting(QStringLiteral("git.autorefresh"), true).toBool()) refreshGitStatusMap();
     });
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *) {
         if (m_settings->filesAutoSave() == QStringLiteral("onFocusChange")) saveDirtyEditors();
@@ -937,6 +956,26 @@ void IdePage::updateTheme()
     setStyleSheet(sheet);
     setPalette(ThemeManager::instance().palette());
     for (CodeEditor *ed : openEditors()) ed->retheme();
+    if (m_settingsEditor) m_settingsEditor->retheme();
+    for (QToolButton *button : m_activityButtons) {
+        switch (button->property("idePageIndex").toInt()) {
+        case 0: button->setIcon(iconFor(QStringLiteral("explorer"))); break;
+        case 1: button->setIcon(iconFor(QStringLiteral("search"))); break;
+        case 2: button->setIcon(iconFor(QStringLiteral("git"))); break;
+        case 3: button->setIcon(iconFor(QStringLiteral("extensions"))); break;
+        default: break;
+        }
+    }
+    if (m_aiChatActivity) m_aiChatActivity->setIcon(iconFor(QStringLiteral("sparkles")));
+    if (m_problemsActivity) m_problemsActivity->setIcon(iconFor(QStringLiteral("problems")));
+    if (m_accountActivity) m_accountActivity->setIcon(iconFor(QStringLiteral("user")));
+    if (m_settingsActivity) m_settingsActivity->setIcon(iconFor(QStringLiteral("settings")));
+    if (m_settingsEditor) {
+        if (QTabWidget *owner = paneForWidget(m_settingsEditor)) {
+            const int idx = owner->indexOf(m_settingsEditor);
+            if (idx >= 0) owner->setTabIcon(idx, iconFor(QStringLiteral("settings")));
+        }
+    }
     updateBreadcrumb();
     updateStatusBar();
     updateScmBadge(m_git ? m_git->changeCount() : 0);
@@ -945,6 +984,8 @@ void IdePage::updateTheme()
 void IdePage::setAccountInfo(const QString &name, const QString &detail, bool signedIn)
 {
     m_accountSignedIn = signedIn;
+    m_accountName = name;
+    m_accountDetail = detail;
     if (m_accountButton) {
         m_accountButton->setText(signedIn ? (name.isEmpty() ? QStringLiteral("Account") : name)
                                           : QStringLiteral("Sign in"));
@@ -953,6 +994,12 @@ void IdePage::setAccountInfo(const QString &name, const QString &detail, bool si
                                                     : QStringLiteral("Sign in with your LazyCoder website account"))
                                         : detail);
     }
+    if (m_accountActivity) {
+        m_accountActivity->setToolTip(signedIn
+            ? QStringLiteral("Account: %1 · Settings").arg(name.isEmpty() ? QStringLiteral("Signed in") : name)
+            : QStringLiteral("Accounts & Settings"));
+    }
+    if (m_settingsEditor) m_settingsEditor->setAccountInfo(name, detail, signedIn);
 }
 
 void IdePage::setAccountButtonText(const QString &text, const QString &tooltip)
@@ -997,6 +1044,7 @@ void IdePage::openFolderPath(const QString &dir)
     if (!QDir(cleaned).exists()) return;
     m_projectRoot = cleaned;
     m_settings->setLastFolder(m_projectRoot);
+    if (m_settingsEditor) m_settingsEditor->setWorkspace(m_projectRoot);
     if (m_workspaceLabel) m_workspaceLabel->setText(QFileInfo(m_projectRoot).fileName().isEmpty()
                                                        ? m_projectRoot : QFileInfo(m_projectRoot).fileName());
     if (m_sideWrap) m_sideWrap->show();
@@ -1084,8 +1132,7 @@ void IdePage::openFilePath(const QString &path)
         return;
     }
     dropWelcome();
-    ed->setFontSize(m_editorFontSize);
-    ed->setIndentWidth(m_editorIndentSize);
+    applyEditorSettingsTo(ed);
     ed->setSnippetStore(m_snippets);
     ed->viewport()->setMouseTracking(true);
     ed->setAcceptDrops(true);
@@ -1116,6 +1163,10 @@ void IdePage::openFilePath(const QString &path)
         if (m_settings->filesAutoSave() == QStringLiteral("afterDelay")) m_autoSaveTimer->start();
         if (m_recoveryTimer) m_recoveryTimer->start();
         maybeSuggestExtension(ed->filePath(), ed);
+    });
+    connect(ed, &CodeEditor::zoomRequested, this, [this](int delta) {
+        if (delta > 0) zoomTextIn();
+        else zoomTextOut();
     });
     connect(ed, &CodeEditor::dirtyChanged, this, [this, ed](bool dirty) {
         QTabWidget *owner = paneForWidget(ed);
@@ -1225,6 +1276,7 @@ void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
             if (!anotherView && m_servers) m_servers->closeDocument(ed->filePath());
         }
         if (widget == m_welcome) m_welcome = nullptr;
+        if (widget == m_settingsEditor) m_settingsEditor = nullptr;
         if (auto *ed = qobject_cast<CodeEditor *>(widget)) {
             if (ed->isDirty()) snapshotEditor(ed);
             else if (!ed->filePath().isEmpty())
@@ -1551,6 +1603,8 @@ void IdePage::dropWelcome()
 void IdePage::showWelcomeIfEmpty()
 {
     if (m_welcome || m_closingAllEditors) return;
+    if (m_settings->setting(QStringLiteral("workbench.startupEditor"), QStringLiteral("welcomePage")).toString()
+        == QStringLiteral("none")) return;
     for (QTabWidget *pane : m_editorPanes)
         if (pane && pane->count() > 0) return;
     m_welcome = new WelcomePage(m_tabs);
@@ -1819,11 +1873,157 @@ void IdePage::goToLine()
     updateStatusBar();
 }
 
+SettingsEditor *IdePage::settingsEditor() const
+{
+    return m_settingsEditor.data();
+}
+
 void IdePage::showSettings()
 {
-    SettingsPage dlg(m_settings, this);
-    if (dlg.exec() != QDialog::Accepted) return;
+    showSettingsCategory(QString());
+}
+
+void IdePage::showSettingsCategory(const QString &category)
+{
+    QTabWidget *pane = activeEditorPane();
+    if (!pane) pane = m_tabs;
+    if (!pane) return;
+    if (!m_settingsEditor) {
+        m_settingsEditor = new SettingsEditor(m_settings, pane);
+        m_settingsEditor->setAccountInfo(m_accountName, m_accountDetail, m_accountSignedIn);
+        m_settingsEditor->setWorkspace(m_projectRoot);
+        connect(m_settingsEditor, &SettingsEditor::settingChanged, this, &IdePage::onSettingChanged);
+        connect(m_settingsEditor, &SettingsEditor::signInRequested, this, &IdePage::signInRequested);
+        connect(m_settingsEditor, &SettingsEditor::signOutRequested, this, &IdePage::signOutRequested);
+        connect(m_settingsEditor, &SettingsEditor::agentSettingsRequested, this, &IdePage::agentSettingsRequested);
+        connect(m_settingsEditor, &SettingsEditor::openKeybindingsRequested, this, &IdePage::showKeybindings);
+        dropWelcome();
+        const int idx = pane->addTab(m_settingsEditor, iconFor(QStringLiteral("settings")), QStringLiteral("Settings"));
+        pane->setTabToolTip(idx, QStringLiteral("Settings"));
+        pane->setCurrentWidget(m_settingsEditor);
+        m_activeEditorPane = pane;
+        m_settingsEditor->selectCategory(category.isEmpty() ? QStringLiteral("commonlyUsed") : category);
+    } else {
+        if (QTabWidget *owner = paneForWidget(m_settingsEditor)) {
+            owner->setCurrentWidget(m_settingsEditor);
+            m_activeEditorPane = owner;
+        }
+        if (!category.isEmpty()) m_settingsEditor->selectCategory(category);
+    }
+    if (category.isEmpty()) m_settingsEditor->focusSearch();
+}
+
+void IdePage::onSettingChanged(const QString &id, const QVariant &value)
+{
+    Q_UNUSED(value);
+    if (id == QStringLiteral("workbench.colorTheme")) {
+        updateTheme();
+        return;
+    }
+    if (id == QStringLiteral("window.zoomLevel")) {
+        m_uiDelta = m_settings->uiFontDelta();
+        updateTheme();
+        return;
+    }
+    if (id == QStringLiteral("git.enabled")) {
+        const bool enabled = m_settings->setting(QStringLiteral("git.enabled"), true).toBool();
+        for (QToolButton *button : m_activityButtons) {
+            if (button->property("idePageIndex").toInt() == 2) button->setVisible(enabled);
+        }
+        if (!enabled && m_sidebar && m_sidebar->currentIndex() == 2) showActivityPage(0);
+        if (enabled) refreshGit();
+        else refreshGitStatusMap();
+        return;
+    }
+    if (id == QStringLiteral("git.autorefresh")) {
+        if (m_settings->setting(QStringLiteral("git.autorefresh"), true).toBool()) refreshGitStatusMap();
+        return;
+    }
+    if (id == QStringLiteral("workbench.editor.showTabs")) {
+        applyWorkbenchSettings();
+        return;
+    }
+    if (id == QStringLiteral("workbench.reduceMotion")) {
+        applyWorkbenchSettings();
+        return;
+    }
     applySettingsToWorkbench();
+}
+
+void IdePage::applyEditorSettingsTo(CodeEditor *ed)
+{
+    if (!ed) return;
+    ed->setFontSize(m_settings->editorFontSize());
+    ed->setIndentWidth(m_settings->editorIndentSize());
+    ed->setFontFamily(m_settings->setting(QStringLiteral("editor.fontFamily"), QStringLiteral("JetBrains Mono")).toString());
+    ed->setFontWeight(m_settings->setting(QStringLiteral("editor.fontWeight"), QStringLiteral("normal")).toString());
+    ed->setFontLigatures(m_settings->setting(QStringLiteral("editor.fontLigatures"), false).toBool());
+    ed->setLetterSpacing(m_settings->setting(QStringLiteral("editor.letterSpacing"), 0).toInt());
+    ed->setInsertSpaces(m_settings->setting(QStringLiteral("editor.insertSpaces"), true).toBool());
+    ed->setAutoIndentEnabled(m_settings->setting(QStringLiteral("editor.autoIndent"), true).toBool());
+    ed->setWordWrapEnabled(m_settings->setting(QStringLiteral("editor.wordWrap"), QStringLiteral("off")).toString()
+                           == QStringLiteral("on"));
+    ed->setRenderWhitespace(m_settings->setting(QStringLiteral("editor.renderWhitespace"), QStringLiteral("none")).toString());
+    ed->setLineNumbersMode(m_settings->setting(QStringLiteral("editor.lineNumbers"), QStringLiteral("on")).toString());
+    ed->setRenderLineHighlight(m_settings->setting(QStringLiteral("editor.renderLineHighlight"), QStringLiteral("line")).toString());
+    ed->setBracketMatchingEnabled(m_settings->setting(QStringLiteral("editor.matchBrackets"), true).toBool());
+    ed->setAutoClosingBrackets(m_settings->setting(QStringLiteral("editor.autoClosingBrackets"), true).toBool());
+    ed->setMinimapVisible(m_settings->setting(QStringLiteral("editor.minimap.enabled"), true).toBool());
+    ed->setIndentGuidesVisible(m_settings->setting(QStringLiteral("editor.guides.indentation"), true).toBool());
+    ed->setQuickSuggestions(m_settings->setting(QStringLiteral("editor.quickSuggestions"), true).toBool());
+    ed->setSmoothScrolling(m_settings->setting(QStringLiteral("editor.smoothScrolling"), true).toBool());
+    ed->setMouseWheelZoom(m_settings->setting(QStringLiteral("editor.mouseWheelZoom"), false).toBool());
+    ed->setBreadcrumbVisible(m_settings->setting(QStringLiteral("breadcrumbs.enabled"), true).toBool());
+    ed->setTrimTrailingWhitespace(m_settings->setting(QStringLiteral("files.trimTrailingWhitespace"), false).toBool());
+    ed->setInsertFinalNewline(m_settings->setting(QStringLiteral("files.insertFinalNewline"), false).toBool());
+}
+
+void IdePage::applyWorkbenchSettings()
+{
+    m_uiDelta = m_settings->uiFontDelta();
+    if (m_settingsEditor) m_settingsEditor->retheme();
+
+    const QString side = m_settings->setting(QStringLiteral("workbench.sideBar.location"), QStringLiteral("left")).toString();
+    if (m_mainSplit && m_sideWrap) {
+        const int desired = side == QStringLiteral("right") ? m_mainSplit->count() - 1 : 0;
+        if (m_mainSplit->indexOf(m_sideWrap) != desired) moveSidebarRight(side == QStringLiteral("right"));
+    }
+    if (m_activityBar) {
+        m_activityBar->setVisible(m_settings->setting(QStringLiteral("workbench.activityBar.location"),
+                                                      QStringLiteral("default")).toString() != QStringLiteral("hidden"));
+    }
+    if (m_statusBar) {
+        m_statusBar->setVisible(m_settings->setting(QStringLiteral("workbench.statusBar.visible"), true).toBool());
+    }
+    if (m_menuBar) {
+        m_menuBar->setVisible(m_settings->setting(QStringLiteral("window.menuBarVisibility"),
+                                                  QStringLiteral("visible")).toString() != QStringLiteral("hidden"));
+    }
+    const bool showTabs = m_settings->setting(QStringLiteral("workbench.editor.showTabs"),
+                                              QStringLiteral("multiple")).toString() != QStringLiteral("none");
+    for (QTabWidget *pane : m_editorPanes) {
+        if (pane && pane->tabBar()) pane->tabBar()->setVisible(showTabs);
+    }
+    if (m_explorer) {
+        m_explorer->setIndentation(qBound(4, m_settings->setting(QStringLiteral("workbench.tree.indent"), 12).toInt(), 32));
+    }
+    lazycoder::setUiAnimationsEnabled(m_settings->setting(QStringLiteral("workbench.reduceMotion"),
+                                                          QStringLiteral("auto")).toString() != QStringLiteral("on"));
+    if (m_terminal) {
+        m_terminal->setTerminalFontSize(m_settings->setting(QStringLiteral("terminal.integrated.fontSize"), 10).toInt());
+        m_terminal->setTerminalFontFamily(m_settings->setting(QStringLiteral("terminal.integrated.fontFamily"),
+                                                              QStringLiteral("JetBrains Mono")).toString());
+        m_terminal->setScrollbackLines(m_settings->setting(QStringLiteral("terminal.integrated.scrollback"), 12000).toInt());
+    }
+    if (m_search) {
+        m_search->setSmartCase(m_settings->setting(QStringLiteral("search.smartCase"), true).toBool());
+        m_search->setUseIgnoreFiles(m_settings->setting(QStringLiteral("search.useIgnoreFiles"), true).toBool());
+    }
+    const bool gitEnabled = m_settings->setting(QStringLiteral("git.enabled"), true).toBool();
+    for (QToolButton *button : m_activityButtons) {
+        if (button->property("idePageIndex").toInt() == 2) button->setVisible(gitEnabled);
+    }
+    if (!gitEnabled && m_sidebar && m_sidebar->currentIndex() == 2) showActivityPage(0);
 }
 
 void IdePage::applySettingsToWorkbench()
@@ -1831,11 +2031,11 @@ void IdePage::applySettingsToWorkbench()
     m_editorFontSize = m_settings->editorFontSize();
     m_editorIndentSize = m_settings->editorIndentSize();
     for (CodeEditor *ed : openEditors()) {
-        ed->setFontSize(m_editorFontSize);
-        ed->setIndentWidth(m_editorIndentSize);
+        applyEditorSettingsTo(ed);
         ed->refreshHighlighting();
     }
     reconfigureAutoSave();
+    applyWorkbenchSettings();
     updateTheme();
 }
 
@@ -2121,7 +2321,7 @@ void IdePage::resetZoom()
 
 void IdePage::applyEditorFontSize()
 {
-    for (CodeEditor *ed : openEditors()) ed->setFontSize(m_editorFontSize);
+    for (CodeEditor *ed : openEditors()) applyEditorSettingsTo(ed);
 }
 
 void IdePage::applyUiScale()
@@ -2267,12 +2467,19 @@ void IdePage::onHoverResult(const QString &text)
 void IdePage::refreshGitStatusMap()
 {
     if (!m_gitStatus || !m_explorerDelegate) return;
+    if (!m_settings->setting(QStringLiteral("git.enabled"), true).toBool()) {
+        m_gitStatus->refresh(QString());
+        m_explorerDelegate->setGitStatus({}, {});
+        updateScmBadge(0);
+        return;
+    }
     m_gitStatus->refresh(m_projectRoot);
     m_explorerDelegate->setGitStatus(m_gitStatus->files(), m_gitStatus->dirtyDirs());
 }
 
 void IdePage::refreshGit()
 {
+    if (!m_settings->setting(QStringLiteral("git.enabled"), true).toBool()) return;
     refreshGitStatusMap();
     if (m_git) m_git->refresh();
     if (m_timeline) m_timeline->refresh();
@@ -2296,6 +2503,7 @@ void IdePage::reloadExtensionContributions()
 void IdePage::maybeSuggestExtension(const QString &path, CodeEditor *editor)
 {
     if (!m_extHost || !m_extToast || path.isEmpty() || !editor) return;
+    if (m_settings->setting(QStringLiteral("extensions.ignoreRecommendations"), false).toBool()) return;
     if (m_extToast->isInstalling()) return;
     if (!editor->languageId().isEmpty()) return;
     const QString content = editor->toPlainText().left(8192);
@@ -2612,8 +2820,10 @@ void IdePage::explorerMenu(const QPoint &pos)
         m_explorer->setCurrentIndex(idx);
         m_explorer->edit(idx);
     } else if (del && chosen == del) {
-        if (QMessageBox::question(this, QStringLiteral("Delete"),
-                                  QStringLiteral("Delete \"%1\"?").arg(QFileInfo(base).fileName())) == QMessageBox::Yes) {
+        const bool confirm = m_settings->setting(QStringLiteral("explorer.confirmDelete"), true).toBool();
+        if (!confirm
+            || QMessageBox::question(this, QStringLiteral("Delete"),
+                                     QStringLiteral("Delete \"%1\"?").arg(QFileInfo(base).fileName())) == QMessageBox::Yes) {
             if (m_fsModel->isDir(idx)) QDir(base).removeRecursively();
             else QFile::remove(base);
             refreshGitStatusMap();
@@ -3146,6 +3356,8 @@ void IdePage::collectWorkbenchState()
 
 void IdePage::restoreWorkbenchState()
 {
+    if (m_settings->setting(QStringLiteral("window.restoreWindows"), QStringLiteral("all")).toString()
+        == QStringLiteral("none")) return;
     const QStringList files = m_settings->workbenchOpenFiles();
     if (!files.isEmpty()) {
         const QMap<QString, QPoint> cursors = m_settings->workbenchCursors();

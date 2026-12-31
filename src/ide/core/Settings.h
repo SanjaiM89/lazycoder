@@ -5,6 +5,7 @@
 #include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 
 // Editor-workbench settings. Stored beside the desktop profile
 // (<LazyCoder user data>/ide-settings.ini) so the IDE and chat share the same
@@ -43,6 +44,11 @@ public:
     QString sessionDir() const;
     bool isTrusted(const QString &path) const;
     void setTrusted(const QString &path, bool trusted);
+    // Generic VS Code-style preference storage (settings/<id> in the IDE ini).
+    QVariant setting(const QString &key, const QVariant &fallback = {}) const;
+    void setSetting(const QString &key, const QVariant &value);
+    void resetSetting(const QString &key);
+    bool hasSetting(const QString &key) const;
 
 private:
     QSettings makeSettings() const;

@@ -31,25 +31,10 @@ TerminalWidget::TerminalWidget(QWidget *parent) : QPlainTextEdit(parent) {
     setReadOnly(false); // keystrokes captured, echoed by the pty
     setLineWrapMode(QPlainTextEdit::NoWrap);
     setTabChangesFocus(false);
-    setMaximumBlockCount(12000);
-    QFont f = lazycoder::codeFont(11);
-    f.setPointSize(10);
-    setFont(f);
-    auto applyStyle = [this] {
-        const ThemeManager &t = ThemeManager::instance();
-        const QString family = lazycoder::codeFont(10).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
-        setStyleSheet(QStringLiteral(
-            "QPlainTextEdit { background:%1; color:%2; border:0; "
-            "font-family:'%5'; font-size:10pt; "
-            "selection-background-color:%3; selection-color:%4; padding:8px; }")
-            .arg(t.color(ThemeKeys::terminalBackground).name(),
-                 t.color(ThemeKeys::terminalForeground).name(),
-                 t.color(ThemeKeys::terminalSelection).name(),
-                 t.color(ThemeKeys::text).name(),
-                 family));
-    };
-    applyStyle();
-    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [applyStyle](const QString &) { applyStyle(); });
+    setMaximumBlockCount(m_scrollbackLines);
+    applyTerminalFont();
+    applyTerminalStyle();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this](const QString &) { applyTerminalStyle(); });
     m_pty = new PtyProcess(this);
     m_shell = textCursor(); // shell cursor starts at the prompt
     connect(m_pty, &PtyProcess::output, this, &TerminalWidget::onPtyOutput);
@@ -62,6 +47,53 @@ TerminalWidget::TerminalWidget(QWidget *parent) : QPlainTextEdit(parent) {
 
 bool TerminalWidget::isRunning() const {
     return m_pty && m_pty->isRunning();
+}
+
+void TerminalWidget::applyTerminalFont() {
+    QFont f = lazycoder::codeFont(m_fontSize);
+    if (!m_fontFamily.trimmed().isEmpty()) f.setFamily(m_fontFamily.trimmed());
+    f.setPointSize(m_fontSize);
+    setFont(f);
+}
+
+void TerminalWidget::applyTerminalStyle() {
+    const ThemeManager &t = ThemeManager::instance();
+    const QString family = (m_fontFamily.trimmed().isEmpty()
+                                ? lazycoder::codeFont(m_fontSize).family()
+                                : m_fontFamily.trimmed())
+                               .replace(QLatin1Char('\''), QStringLiteral("\\'"));
+    setStyleSheet(QStringLiteral(
+        "QPlainTextEdit { background:%1; color:%2; border:0; "
+        "font-family:'%5'; font-size:%6pt; "
+        "selection-background-color:%3; selection-color:%4; padding:8px; }")
+        .arg(t.color(ThemeKeys::terminalBackground).name(),
+             t.color(ThemeKeys::terminalForeground).name(),
+             t.color(ThemeKeys::terminalSelection).name(),
+             t.color(ThemeKeys::text).name(),
+             family,
+             QString::number(m_fontSize)));
+}
+
+void TerminalWidget::setTerminalFontSize(int pt) {
+    const int clamped = qBound(6, pt, 32);
+    if (m_fontSize == clamped) return;
+    m_fontSize = clamped;
+    applyTerminalFont();
+    applyTerminalStyle();
+}
+
+void TerminalWidget::setTerminalFontFamily(const QString &family) {
+    if (m_fontFamily == family) return;
+    m_fontFamily = family;
+    applyTerminalFont();
+    applyTerminalStyle();
+}
+
+void TerminalWidget::setScrollbackLines(int lines) {
+    const int clamped = qBound(100, lines, 200000);
+    if (m_scrollbackLines == clamped) return;
+    m_scrollbackLines = clamped;
+    setMaximumBlockCount(m_scrollbackLines);
 }
 
 void TerminalWidget::restart() {

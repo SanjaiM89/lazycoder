@@ -318,6 +318,50 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QToolButton#ideActivityButton { margin: 0; padding: 0; border: none; border-left: 2px solid transparent; border-radius: 0; background: transparent; color: %1; }\n").arg(N(activityFg));
     s += QStringLiteral("QToolButton#ideActivityButton:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
     s += QStringLiteral("QToolButton#ideActivityButton:checked { background: transparent; color: %1; border-left: 2px solid %1; }\n").arg(N(activityActive));
+    // VS Code-style embedded Settings editor.
+    s += QStringLiteral("QWidget#ideSettingsEditor { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QWidget#settingsHeader { background: %1; border-bottom: 1px solid %2; }\n").arg(N(editor), N(divider));
+    s += QStringLiteral("QLineEdit#settingsSearch { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 5px 10px; font-size: %4px; }\n")
+             .arg(N(inputBg), N(inputFg), N(inputBorder)).arg(small);
+    s += QStringLiteral("QLineEdit#settingsSearch:focus { border-color: %1; }\n").arg(N(focus));
+    s += QStringLiteral("QLabel#settingsScopeLabel { background: %1; color: %2; border-radius: 10px; padding: 3px 9px; font-size: %3px; }\n")
+             .arg(N(treeSel), N(text)).arg(tiny);
+    s += QStringLiteral("QToolButton#settingsHeaderButton { background: transparent; border: none; border-radius: 6px; padding: 4px; }\n");
+    s += QStringLiteral("QToolButton#settingsHeaderButton:hover, QToolButton#settingsHeaderButton:checked { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QWidget#settingsBody { background: %1; }\n").arg(N(editor));
+    s += QStringLiteral("QListWidget#settingsCategoryList { background: %1; border: none; border-right: 1px solid %2; padding: 8px 6px; outline: 0; font-size: %3px; }\n")
+             .arg(N(sidebar), N(border)).arg(small);
+    s += QStringLiteral("QListWidget#settingsCategoryList::item { color: %1; padding: 8px 10px; border-radius: 6px; margin: 1px 0; }\n").arg(N(secondary));
+    s += QStringLiteral("QListWidget#settingsCategoryList::item:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
+    s += QStringLiteral("QListWidget#settingsCategoryList::item:selected { background: %1; color: %2; border-left: 2px solid %3; }\n")
+             .arg(N(treeSel), N(text), N(accent));
+    s += QStringLiteral("QScrollArea#settingsScroll, QWidget#settingsContent, QWidget#settingsJsonPage { background: %1; border: none; }\n").arg(N(editor));
+    s += QStringLiteral("QLabel#settingsGroupHeader { color: %1; font-size: %2px; font-weight: 600; padding: 14px 0 4px 0; }\n")
+             .arg(N(text)).arg(base + 4);
+    s += QStringLiteral("QLabel#settingsSubHeader { color: %1; font-size: %2px; font-weight: 600; padding: 12px 0 2px 0; }\n")
+             .arg(N(secondary)).arg(small);
+    s += QStringLiteral("QWidget[settingRow=\"true\"] { border-bottom: 1px solid %1; }\n").arg(N(divider));
+    s += QStringLiteral("QLabel#settingTitle { color: %1; font-size: %2px; font-weight: 500; }\n").arg(N(text)).arg(base);
+    s += QStringLiteral("QLabel#settingDescription { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#settingIdLabel { color: %1; font-family: 'JetBrains Mono', monospace; font-size: %2px; }\n")
+             .arg(N(disabled)).arg(tiny);
+    s += QStringLiteral("QLabel#settingModifiedDot { color: %1; font-size: %2px; }\n").arg(N(accent)).arg(small);
+    s += QStringLiteral("QLabel#settingScopeBadge { color: %1; background: %2; border-radius: 5px; padding: 1px 5px; font-size: %3px; }\n")
+             .arg(N(secondary), N(btn)).arg(tiny);
+    s += QStringLiteral("QToolButton#settingResetButton { background: transparent; border: 1px solid %1; border-radius: 5px; padding: 2px; }\n").arg(N(border));
+    s += QStringLiteral("QToolButton#settingResetButton:hover { background: %1; border-color: %2; }\n").arg(N(tabHover), N(accent));
+    s += QStringLiteral("QLabel#settingsSearchSummary, QLabel#settingsEmptyState { color: %1; font-size: %2px; padding: 8px 0 4px 0; }\n")
+             .arg(N(secondary)).arg(small);
+    s += QStringLiteral("QFrame#settingsAccountCard { background: %1; border: 1px solid %2; border-radius: 10px; }\n").arg(N(btn), N(border));
+    s += QStringLiteral("QLabel#settingsAccountAvatar { background: %1; color: %2; border-radius: 22px; font-size: 18px; font-weight: 600; }\n")
+             .arg(N(accent), N(accentFg));
+    s += QStringLiteral("QLabel#settingsAccountName { color: %1; font-size: %2px; font-weight: 600; }\n").arg(N(text)).arg(base + 1);
+    s += QStringLiteral("QLabel#settingsAccountDetail { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QLabel#settingsSyncStatus { color: %1; font-size: %2px; }\n").arg(N(disabled)).arg(tiny);
+    s += QStringLiteral("QPlainTextEdit#settingsJsonEditor { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 8px; }\n")
+             .arg(N(inputBg), N(inputFg), N(inputBorder));
+    s += QStringLiteral("QLabel#settingsJsonStatus { color: %1; font-size: %2px; }\n").arg(N(secondary)).arg(small);
+    s += QStringLiteral("QWidget#ideSettingsEditor QCheckBox::indicator { width: 16px; height: 16px; }\n");
     // VS Code-style sidebar tabs, marketplace, and bottom-right suggestion toast.
     s += QStringLiteral("QTabWidget#scmTabs::pane { border: none; background: transparent; }\n");
     s += QStringLiteral("QTabBar#scmTabBar, QTabBar#zedExtensionsTabs { background: transparent; border: none; qproperty-drawBase: 0; }\n");

@@ -12,6 +12,7 @@
 #include "ide/languages/LanguageRegistry.h"
 #include "ide/lsp/ServerManager.h"
 #include "ide/settings/SettingsPage.h"
+#include "ide/settings/SettingsEditor.h"
 #include "ide/ui/CommandPalette.h"
 #include "ide/ui/GitArtifactPanel.h"
 #include "ide/ui/GitPanel.h"
@@ -27,10 +28,12 @@
 #include "core/settings.h"
 #include "core/theme.h"
 #include "ui/authwindow.h"
+#include "ui/settingsdialog.h"
 
 #include <QtTest>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileSystemModel>
@@ -42,7 +45,9 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
+#include <QMenuBar>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -636,6 +641,282 @@ private slots:
         QCOMPARE(settings.filesAutoSave(), QStringLiteral("afterDelay"));
         QCOMPARE(settings.filesAutoSaveDelay(), 300);
         lazycoder::ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
+    }
+
+    void settingsEditorCatalogSearchJsonAndAccountActions()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        AppSettings settings(nullptr, temp.path() + QStringLiteral("/ide-settings.ini"));
+        SettingsEditor editor(&settings);
+
+        const QStringList cats = editor.categories();
+        QCOMPARE(cats.size(), 9);
+        for (const QString &cat : {QStringLiteral("commonlyUsed"), QStringLiteral("editor"),
+                                   QStringLiteral("workbench"), QStringLiteral("window"),
+                                   QStringLiteral("features"), QStringLiteral("application"),
+                                   QStringLiteral("security"), QStringLiteral("extensions"),
+                                   QStringLiteral("accounts")}) {
+            QVERIFY2(cats.contains(cat), qPrintable(cat));
+        }
+        const QStringList ids = editor.settingIds();
+        QVERIFY(ids.size() >= 45);
+        for (const QString &id : {QStringLiteral("editor.fontSize"), QStringLiteral("editor.tabSize"),
+                                  QStringLiteral("editor.fontFamily"), QStringLiteral("editor.wordWrap"),
+                                  QStringLiteral("workbench.colorTheme"), QStringLiteral("workbench.sideBar.location"),
+                                  QStringLiteral("window.zoomLevel"), QStringLiteral("window.menuBarVisibility"),
+                                  QStringLiteral("files.autoSave"), QStringLiteral("terminal.integrated.fontSize"),
+                                  QStringLiteral("search.smartCase"), QStringLiteral("git.enabled"),
+                                  QStringLiteral("telemetry.telemetryLevel"),
+                                  QStringLiteral("security.workspace.trust.enabled"),
+                                  QStringLiteral("extensions.ignoreRecommendations")}) {
+            QVERIFY2(ids.contains(id), qPrintable(id));
+        }
+        QCOMPARE(editor.currentCategory(), QStringLiteral("commonlyUsed"));
+
+        QVERIFY(editor.setValue(QStringLiteral("editor.fontSize"), 16));
+        QCOMPARE(settings.editorFontSize(), 16);
+        QCOMPARE(editor.value(QStringLiteral("editor.fontSize")).toInt(), 16);
+        QWidget *row = editor.findChild<QWidget *>(QStringLiteral("setting_editor.fontSize"));
+        QVERIFY(row);
+        QLabel *dot = row->findChild<QLabel *>(QStringLiteral("settingModifiedDot"));
+        QToolButton *reset = row->findChild<QToolButton *>(QStringLiteral("settingResetButton"));
+        QVERIFY(dot && reset);
+        QVERIFY(!dot->isHidden());
+        QVERIFY(!reset->isHidden());
+        QVERIFY(editor.resetValue(QStringLiteral("editor.fontSize")));
+        QCOMPARE(settings.editorFontSize(), 11);
+        QVERIFY(dot->isHidden());
+        QVERIFY(reset->isHidden());
+
+        QVERIFY(editor.setValue(QStringLiteral("editor.insertSpaces"), false));
+        QCOMPARE(settings.setting(QStringLiteral("editor.insertSpaces"), true).toBool(), false);
+        QVERIFY(editor.resetValue(QStringLiteral("editor.insertSpaces")));
+        QCOMPARE(editor.value(QStringLiteral("editor.insertSpaces")).toBool(), true);
+
+        editor.setSearchText(QStringLiteral("terminal font"));
+        QVERIFY(editor.findChild<QWidget *>(QStringLiteral("setting_terminal.integrated.fontSize")));
+        QVERIFY(editor.findChild<QWidget *>(QStringLiteral("setting_terminal.integrated.fontFamily")));
+        QVERIFY(!editor.findChild<QWidget *>(QStringLiteral("setting_editor.fontSize")));
+        editor.setSearchText(QStringLiteral("no-such-setting-xyz"));
+        QVERIFY(editor.findChild<QLabel *>(QStringLiteral("settingsEmptyState")));
+
+        editor.selectCategory(QStringLiteral("editor"));
+        QVERIFY(editor.searchText().isEmpty());
+        QCOMPARE(editor.currentCategory(), QStringLiteral("editor"));
+        QVERIFY(editor.findChild<QWidget *>(QStringLiteral("setting_editor.wordWrap")));
+
+        QVERIFY(editor.applyJsonText(QStringLiteral(
+            "{\"editor.tabSize\": 2, \"editor.wordWrap\": \"on\", \"editor.quickSuggestions\": false}")));
+        QCOMPARE(settings.editorIndentSize(), 2);
+        QCOMPARE(editor.value(QStringLiteral("editor.wordWrap")).toString(), QStringLiteral("on"));
+        QCOMPARE(editor.value(QStringLiteral("editor.quickSuggestions")).toBool(), false);
+        QVERIFY(editor.jsonText().contains(QStringLiteral("editor.tabSize")));
+        QString error;
+        QVERIFY(!editor.applyJsonText(QStringLiteral("{invalid"), &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(settings.editorIndentSize(), 2);
+
+        editor.selectCategory(QStringLiteral("accounts"));
+        QCOMPARE(editor.currentCategory(), QStringLiteral("accounts"));
+        QVERIFY(editor.findChild<QWidget *>(QStringLiteral("settingsAccountPage")));
+        QSignalSpy jsonSpy(&editor, &SettingsEditor::openKeybindingsRequested);
+        editor.findChild<QPushButton *>(QStringLiteral("settingsOpenKeybindingsButton"))->click();
+        QCOMPARE(jsonSpy.count(), 1);
+        editor.findChild<QPushButton *>(QStringLiteral("settingsOpenJsonButton"))->click();
+        QVERIFY(editor.findChild<QPlainTextEdit *>(QStringLiteral("settingsJsonEditor")));
+        QSignalSpy signInSpy(&editor, &SettingsEditor::signInRequested);
+        QSignalSpy signOutSpy(&editor, &SettingsEditor::signOutRequested);
+        QSignalSpy agentSpy(&editor, &SettingsEditor::agentSettingsRequested);
+        editor.setAccountInfo(QStringLiteral("Alice"), QStringLiteral("alice@example.com"), true);
+        QCOMPARE(editor.findChild<QLabel *>(QStringLiteral("settingsAccountName"))->text(),
+                 QStringLiteral("Alice"));
+        auto *action = editor.findChild<QPushButton *>(QStringLiteral("settingsAccountActionButton"));
+        auto *signOut = editor.findChild<QPushButton *>(QStringLiteral("settingsAccountSignOutButton"));
+        QVERIFY(action && signOut);
+        QCOMPARE(action->text(), QStringLiteral("Manage Account"));
+        QVERIFY(!signOut->isHidden());
+        action->click();
+        QCOMPARE(signInSpy.count(), 1);
+        signOut->click();
+        QCOMPARE(signOutSpy.count(), 1);
+        editor.findChild<QPushButton *>(QStringLiteral("settingsOpenAgentButton"))->click();
+        QCOMPARE(agentSpy.count(), 1);
+
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        editor.setWorkspace(project);
+        auto *trust = editor.findChild<QPushButton *>(QStringLiteral("settingsTrustButton"));
+        QVERIFY(trust && !trust->isHidden());
+        QCOMPARE(trust->text(), QStringLiteral("Trust Workspace"));
+        trust->click();
+        QVERIFY(settings.isTrusted(project));
+        QCOMPARE(trust->text(), QStringLiteral("Revoke Trust"));
+        trust->click();
+        QVERIFY(!settings.isTrusted(project));
+
+        auto *syncNow = editor.findChild<QPushButton *>(QStringLiteral("settingsSyncNowButton"));
+        QVERIFY(syncNow);
+        syncNow->click();
+        QVERIFY(QFileInfo::exists(temp.path() + QStringLiteral("/settings-sync.json")));
+        QVERIFY(settings.setting(QStringLiteral("settings.sync.enabled"), false).toBool());
+        auto *syncToggle = editor.findChild<QCheckBox *>(QStringLiteral("settingsSyncToggle"));
+        QVERIFY(syncToggle && syncToggle->isChecked());
+        QVERIFY(editor.findChild<QLabel *>(QStringLiteral("settingsSyncStatus"))->text().contains(
+            QStringLiteral("Synced")));
+    }
+
+    void ideAccountIconOpensAccountsAndSettingsApplyLive()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QString settingsFile = temp.path() + QStringLiteral("/ide-settings.ini");
+        const QString project = temp.path() + QStringLiteral("/project");
+        QDir().mkpath(project);
+        const QString file = project + QStringLiteral("/demo.cpp");
+        writeTextFile(file, QStringLiteral("int main() { return 0; }\n"));
+
+        IdePage page(nullptr, settingsFile);
+        page.resize(1200, 800);
+        page.show();
+        QCoreApplication::processEvents();
+        page.openFolderPath(project);
+        page.openFilePath(file);
+        QCoreApplication::processEvents();
+        CodeEditor *editor = page.activeEditor();
+        QVERIFY(editor);
+
+        auto *activityBar = page.findChild<QWidget *>(QStringLiteral("ideActivityBar"));
+        QVERIFY(activityBar);
+        QToolButton *accountButton = nullptr;
+        QToolButton *settingsButton = nullptr;
+        for (QToolButton *b : activityBar->findChildren<QToolButton *>(QStringLiteral("ideActivityButton"))) {
+            if (b->property("ideAccountActivity").toBool()) accountButton = b;
+            if (b->property("ideSettingsActivity").toBool()) settingsButton = b;
+        }
+        QVERIFY(accountButton && settingsButton);
+        QVERIFY(accountButton->toolTip().contains(QStringLiteral("Accounts")));
+        QVERIFY(accountButton->geometry().top() < settingsButton->geometry().top());
+        QVERIFY(settingsButton->geometry().bottom() <= activityBar->height());
+        QVERIFY(!accountButton->icon().isNull());
+
+        settingsButton->click();
+        SettingsEditor *se = page.settingsEditor();
+        QVERIFY(se);
+        QCOMPARE(se->currentCategory(), QStringLiteral("commonlyUsed"));
+        QVERIFY(se->findChild<QWidget *>(QStringLiteral("setting_editor.fontSize")));
+        auto *pane = page.activeEditorPane();
+        QVERIFY(pane);
+        QVERIFY(pane->currentWidget() == se);
+        const int settingsTab = pane->indexOf(se);
+        QVERIFY(settingsTab >= 0);
+        QCOMPARE(pane->tabText(settingsTab), QStringLiteral("Settings"));
+
+        accountButton->click();
+        QVERIFY(page.settingsEditor() == se);
+        QCOMPARE(se->currentCategory(), QStringLiteral("accounts"));
+        QVERIFY(se->findChild<QWidget *>(QStringLiteral("settingsAccountPage")));
+        QVERIFY(pane->currentWidget() == se);
+
+        QVERIFY(se->setValue(QStringLiteral("editor.fontSize"), 16));
+        QCOMPARE(editor->font().pointSize(), 16);
+        QVERIFY(se->setValue(QStringLiteral("editor.wordWrap"), QStringLiteral("on")));
+        QCOMPARE(editor->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+        QVERIFY(se->setValue(QStringLiteral("editor.wordWrap"), QStringLiteral("off")));
+        QCOMPARE(editor->lineWrapMode(), QPlainTextEdit::NoWrap);
+        QVERIFY(se->setValue(QStringLiteral("breadcrumbs.enabled"), false));
+        QCOMPARE(editor->topMarginPublic(), 0);
+        QVERIFY(se->setValue(QStringLiteral("breadcrumbs.enabled"), true));
+        QVERIFY(editor->topMarginPublic() > 0);
+        QVERIFY(se->setValue(QStringLiteral("editor.minimap.enabled"), false));
+        QVERIFY(!editor->minimapVisible());
+        QVERIFY(se->setValue(QStringLiteral("editor.minimap.enabled"), true));
+        QVERIFY(editor->minimapVisible());
+
+        QVERIFY(se->setValue(QStringLiteral("files.trimTrailingWhitespace"), true));
+        QVERIFY(se->setValue(QStringLiteral("files.insertFinalNewline"), true));
+        QTextCursor cursor(editor->document());
+        cursor.select(QTextCursor::Document);
+        cursor.insertText(QStringLiteral("line with spaces   \nlast"));
+        QVERIFY(editor->save());
+        QFile saved(file);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(saved.readAll()), QStringLiteral("line with spaces\nlast\n"));
+
+        auto *statusBar = page.findChild<QWidget *>(QStringLiteral("ideStatusBar"));
+        QVERIFY(statusBar);
+        QVERIFY(se->setValue(QStringLiteral("workbench.statusBar.visible"), false));
+        QVERIFY(statusBar->isHidden());
+        QVERIFY(se->setValue(QStringLiteral("workbench.statusBar.visible"), true));
+        QVERIFY(!statusBar->isHidden());
+        auto *menuBar = page.findChild<QMenuBar *>();
+        QVERIFY(menuBar);
+        QVERIFY(se->setValue(QStringLiteral("window.menuBarVisibility"), QStringLiteral("hidden")));
+        QVERIFY(menuBar->isHidden());
+        QVERIFY(se->setValue(QStringLiteral("window.menuBarVisibility"), QStringLiteral("visible")));
+        QVERIFY(!menuBar->isHidden());
+        QVERIFY(pane->tabBar());
+        QVERIFY(se->setValue(QStringLiteral("workbench.editor.showTabs"), QStringLiteral("none")));
+        QVERIFY(pane->tabBar()->isHidden());
+        QVERIFY(se->setValue(QStringLiteral("workbench.editor.showTabs"), QStringLiteral("multiple")));
+        QVERIFY(!pane->tabBar()->isHidden());
+        QVERIFY(se->setValue(QStringLiteral("workbench.activityBar.location"), QStringLiteral("hidden")));
+        QVERIFY(activityBar->isHidden());
+        QVERIFY(se->setValue(QStringLiteral("workbench.activityBar.location"), QStringLiteral("default")));
+        QVERIFY(!activityBar->isHidden());
+
+        QSignalSpy agentSpy(&page, &IdePage::agentSettingsRequested);
+        auto *agentButton = se->findChild<QPushButton *>(QStringLiteral("settingsOpenAgentButton"));
+        QVERIFY(agentButton);
+        agentButton->click();
+        QCOMPARE(agentSpy.count(), 1);
+
+        QVERIFY(se->setValue(QStringLiteral("workbench.colorTheme"), QStringLiteral("lazycoder-light")));
+        QCOMPARE(ThemeManager::instance().themeId(), QStringLiteral("lazycoder-light"));
+        QVERIFY(se->setValue(QStringLiteral("workbench.colorTheme"), QStringLiteral("lazycoder-dark")));
+        QCOMPARE(ThemeManager::instance().themeId(), QStringLiteral("lazycoder-dark"));
+
+        AppSettings noRestore(nullptr, settingsFile);
+        noRestore.setLastFolder(project);
+        noRestore.setSetting(QStringLiteral("window.restoreWindows"), QStringLiteral("none"));
+        IdePage fresh(nullptr, settingsFile);
+        QVERIFY(fresh.projectRoot().isEmpty());
+    }
+
+    void ideAndAgentPanelSettingsStaySeparate()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        ZedExtensionHost::setBaseDirOverride(temp.path() + QStringLiteral("/extensions"));
+        const QByteArray oldData = qgetenv("LAZYCODER_USER_DATA");
+        qputenv("LAZYCODER_USER_DATA", temp.path().toUtf8());
+        {
+            lazycoder::MainWindow window;
+            window.resize(1200, 800);
+            window.show();
+            QCoreApplication::processEvents();
+            window.openIde();
+            auto *ide = window.findChild<IdePage *>();
+            QVERIFY(ide);
+            ide->showSettingsCategory(QStringLiteral("accounts"));
+            QCoreApplication::processEvents();
+            SettingsEditor *embedded = ide->settingsEditor();
+            QVERIFY(embedded);
+            QCOMPARE(embedded->currentCategory(), QStringLiteral("accounts"));
+            QVERIFY(!window.findChild<lazycoder::SettingsDialog *>());
+            auto *agentButton = embedded->findChild<QPushButton *>(QStringLiteral("settingsOpenAgentButton"));
+            QVERIFY(agentButton);
+            agentButton->click();
+            QCoreApplication::processEvents();
+            auto *dialog = window.findChild<lazycoder::SettingsDialog *>();
+            QVERIFY(dialog);
+            QVERIFY(static_cast<QWidget *>(dialog) != embedded);
+            QVERIFY(!ide->isAncestorOf(dialog));
+            QVERIFY(dialog->isVisible());
+        }
+        if (oldData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+        else qputenv("LAZYCODER_USER_DATA", oldData);
     }
 
     void ideAutoSaveZoomSearchAndPalette()

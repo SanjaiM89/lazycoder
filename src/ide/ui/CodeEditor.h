@@ -61,6 +61,25 @@ public:
     // applyTheme so open editors follow immediately).
     void refreshHighlighting();
     void setFontSize(int pt);
+    void setFontFamily(const QString &family);
+    void setFontWeight(const QString &weight);
+    void setFontLigatures(bool enabled);
+    void setLetterSpacing(int px);
+    void setInsertSpaces(bool spaces);
+    void setAutoIndentEnabled(bool enabled);
+    void setWordWrapEnabled(bool enabled);
+    void setRenderWhitespace(const QString &mode);
+    void setLineNumbersMode(const QString &mode);
+    void setRenderLineHighlight(const QString &mode);
+    void setBracketMatchingEnabled(bool enabled);
+    void setIndentGuidesVisible(bool visible);
+    void setAutoClosingBrackets(bool enabled);
+    void setQuickSuggestions(bool enabled);
+    void setSmoothScrolling(bool enabled);
+    void setMouseWheelZoom(bool enabled);
+    void setBreadcrumbVisible(bool visible);
+    void setTrimTrailingWhitespace(bool on);
+    void setInsertFinalNewline(bool on);
     void setLsp(class LspServerManager *servers) { m_lsp = servers; }
     void setSnippetStore(class SnippetStore *store) { m_snippets = store; }
     // Show server results for a previous requestCompletion call; stale ids ignored.
@@ -102,10 +121,12 @@ public:
 
 signals:
     void dirtyChanged(bool dirty);
+    void zoomRequested(int delta);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
@@ -124,6 +145,9 @@ private:
     int topMargin() const;
     void updateViewportMargins();
     void applyEditorStyle();
+    QFont buildEditorFont() const;
+    void applyEditorFont();
+    QString editorFamily() const;
     void updateEditorGeometry();
     void updateBracketHighlight();
     static QString wordPrefix(const QString &lineBeforeCursor);
@@ -142,7 +166,26 @@ private:
     QString m_breadcrumbPath;
     QStringList m_breadcrumbSegments;
     bool m_minimapVisible = true;
+    bool m_breadcrumbsVisible = true;
+    bool m_lineNumbersVisible = true;
+    bool m_relativeLineNumbers = false;
+    bool m_indentGuidesVisible = true;
+    bool m_bracketMatchingEnabled = true;
+    bool m_autoClosingBrackets = true;
+    bool m_autoIndent = true;
+    bool m_insertSpaces = true;
+    bool m_quickSuggestions = true;
+    bool m_smoothScrolling = true;
+    bool m_mouseWheelZoom = false;
+    bool m_fontLigatures = false;
+    bool m_trimTrailingWhitespace = false;
+    bool m_insertFinalNewline = false;
+    int m_letterSpacing = 0;
     int m_fontSizePt = 11;
+    QString m_fontFamily;
+    QString m_fontWeight = QStringLiteral("normal");
+    QString m_lineHighlightMode = QStringLiteral("line");
+    class QPropertyAnimation *m_scrollAnimation = nullptr;
     class QWidget *m_gutter = nullptr;
     class QWidget *m_minimap = nullptr;
     class QWidget *m_breadcrumbBar = nullptr;

@@ -13,7 +13,31 @@ TermTab::TermTab(const TermProfile &profile, const QString &workingDirectory, QW
     term->setWorkingDirectory(m_workingDirectory);
     term->restart();
     m_splitter->addWidget(term);
+    applyToTerms();
     l->addWidget(m_splitter);
+}
+
+void TermTab::applyToTerms() {
+    for (TerminalWidget *t : terms()) {
+        t->setTerminalFontSize(m_fontSize);
+        t->setTerminalFontFamily(m_fontFamily);
+        t->setScrollbackLines(m_scrollbackLines);
+    }
+}
+
+void TermTab::setTerminalFontSize(int pt) {
+    m_fontSize = qBound(6, pt, 32);
+    applyToTerms();
+}
+
+void TermTab::setTerminalFontFamily(const QString &family) {
+    m_fontFamily = family;
+    applyToTerms();
+}
+
+void TermTab::setScrollbackLines(int lines) {
+    m_scrollbackLines = qBound(100, lines, 200000);
+    applyToTerms();
 }
 
 QList<TerminalWidget *> TermTab::terms() const {
@@ -32,6 +56,7 @@ void TermTab::split() {
     term->setWorkingDirectory(m_workingDirectory);
     term->restart();
     m_splitter->addWidget(term);
+    applyToTerms();
     m_splitter->setSizes({m_splitter->width() / 2, m_splitter->width() / 2});
 }
 

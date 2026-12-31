@@ -11,6 +11,7 @@
 #include <QPixmap>
 #include <QSet>
 #include <QString>
+#include <QVariant>
 #include <QWidget>
 
 #include <functional>
@@ -38,6 +39,7 @@ class QFileSystemModel;
 class QFileSystemWatcher;
 class QLabel;
 class QMenu;
+class QMenuBar;
 class QModelIndex;
 class QPushButton;
 class QSplitter;
@@ -48,6 +50,7 @@ class QToolButton;
 class QTreeView;
 class QVBoxLayout;
 class SearchPanel;
+class SettingsEditor;
 class SnippetStore;
 class TaskRunner;
 class TerminalPanel;
@@ -137,7 +140,9 @@ public:
     void showSymbols();
     void goToDefinition();
     void showSettings();
+    void showSettingsCategory(const QString &category);
     void showKeybindings();
+    SettingsEditor *settingsEditor() const;
     void showGitDiff();
     void openGitDiffTab(const QString &absPath, bool staged = false, bool untracked = false);
     void openGitHistoryDiffTab(const QString &commit, const QString &parent, const QString &relPath);
@@ -172,6 +177,8 @@ public:
 signals:
     void backRequested();
     void signInRequested();
+    void signOutRequested();
+    void agentSettingsRequested();
     void workspaceRootChanged(const QString &root);
     void statusMessage(const QString &message);
     void newAiChatRequested(const QString &workspaceRoot);
@@ -183,6 +190,7 @@ protected:
 private slots:
     void openFolder();
     void openFile(const QModelIndex &index);
+    void onSettingChanged(const QString &id, const QVariant &value);
     void onLspDiagnostics(const QString &uri, const QList<QJsonObject> &items);
     void onHoverResult(const QString &text);
     void reconfigureAutoSave();
@@ -211,6 +219,8 @@ private:
     void updateWelcomeActions();
     void updateTheme();
     void applyEditorFontSize();
+    void applyEditorSettingsTo(CodeEditor *ed);
+    void applyWorkbenchSettings();
     void applyUiScale();
     void applySettingsToWorkbench();
     void loadTasks();
@@ -241,6 +251,10 @@ private:
     AppSettings *m_settings = nullptr;
     QString m_projectRoot;
     bool m_accountSignedIn = false;
+    QString m_accountName;
+    QString m_accountDetail;
+    QPointer<SettingsEditor> m_settingsEditor;
+    QMenuBar *m_menuBar = nullptr;
     int m_editorFontSize = 11;
     int m_editorIndentSize = 4;
     int m_uiDelta = 0;
@@ -258,6 +272,7 @@ private:
     QToolButton *m_problemsActivity = nullptr;
     QLabel *m_scmBadge = nullptr;
     QToolButton *m_settingsActivity = nullptr;
+    QToolButton *m_accountActivity = nullptr;
     QPushButton *m_openAgentPanelButton = nullptr;
     QPushButton *m_accountButton = nullptr;
     QLabel *m_workspaceLabel = nullptr;

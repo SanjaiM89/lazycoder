@@ -293,6 +293,9 @@ int main(int argc, char *argv[])
         else if (idePanel == QStringLiteral("problems")) ide->showProblems();
         else if (idePanel == QStringLiteral("output")) ide->showOutput();
         else if (idePanel == QStringLiteral("terminal")) ide->showTerminal();
+        else if (idePanel == QStringLiteral("settings")) ide->showSettings();
+        else if (idePanel.startsWith(QStringLiteral("settings:")))
+            ide->showSettingsCategory(idePanel.mid(9));
       }
     });
   }
