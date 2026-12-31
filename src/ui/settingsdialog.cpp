@@ -2692,7 +2692,7 @@ QWidget *SettingsDialog::buildAppearancePage()
   connect(snowTheme_, &QAbstractButton::toggled, this,
           [this](bool enabled) { emit snowThemeChanged(enabled); });
   addSettingRow(interfaceSection, 1, QStringLiteral("Snow theme"),
-                QStringLiteral("Snow drift on the prompt and light snowfall on Home"), snowTheme_);
+                QStringLiteral("Snow drift on the Home prompt and light snowfall on Home"), snowTheme_);
 
   QVBoxLayout *backgroundSection =
       addSection(layout, QStringLiteral("Background"),

@@ -1907,7 +1907,7 @@ Composer::Composer(QWidget *parent, bool compact)
   }
 
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, snow::enabled() ? snow::kCapRise : 0, 0, 0);
+  layout->setContentsMargins(0, (snowCapEnabled_ && snow::enabled()) ? snow::kCapRise : 0, 0, 0);
   layout->setSpacing(0);
 
   auto *cardLayout = new QVBoxLayout;
@@ -4738,13 +4738,20 @@ void Composer::paintEvent(QPaintEvent *)
     painter.drawText(pill, Qt::AlignCenter, hint);
   }
   // Last, so the drift sits over the border and focus ring.
-  snow::paintCap(painter, bounds, 16, t.dark);
+  if (snowCapEnabled_) snow::paintCap(painter, bounds, 16, t.dark);
 }
 
 void Composer::applySnow()
 {
-  layout()->setContentsMargins(0, snow::enabled() ? snow::kCapRise : 0, 0, 0);
+  layout()->setContentsMargins(0, (snowCapEnabled_ && snow::enabled()) ? snow::kCapRise : 0, 0, 0);
   update();
+}
+
+void Composer::setSnowCapEnabled(bool enabled)
+{
+  if (snowCapEnabled_ == enabled) return;
+  snowCapEnabled_ = enabled;
+  applySnow();
 }
 
 void Composer::openAttachDialog()
