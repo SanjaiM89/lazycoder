@@ -33,6 +33,7 @@ Theme Theme::charcoalDark()
   t.bgInset = QColor(QStringLiteral("#111111"));
   t.bgHover = QColor(255, 255, 255, 14);
   t.bgActive = QColor(QStringLiteral("#3a3a3a"));
+  t.composerBg = QColor(QStringLiteral("#000000"));
 
   t.textPrimary = QColor(QStringLiteral("#f5f5f5"));
   t.textSecondary = QColor(QStringLiteral("#c2c2c2"));
@@ -111,6 +112,7 @@ Theme Theme::charcoalLight()
   t.bgInset = QColor(QStringLiteral("#f4f4f4"));
   t.bgHover = QColor(0, 0, 0, 8);
   t.bgActive = QColor(QStringLiteral("#e5e5e5"));
+  t.composerBg = QColor(QStringLiteral("#f0f0f0"));
 
   t.textPrimary = QColor(QStringLiteral("#000000"));
   t.textSecondary = QColor(QStringLiteral("#666666"));

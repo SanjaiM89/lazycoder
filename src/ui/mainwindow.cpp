@@ -2608,6 +2608,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
     addPair(oldTheme.bgInset, newTheme.bgInset);
     addPair(oldTheme.bgHover, newTheme.bgHover);
     addPair(oldTheme.bgActive, newTheme.bgActive);
+    addPair(oldTheme.composerBg, newTheme.composerBg);
     addPair(oldTheme.fillSecondary, newTheme.fillSecondary);
     addPair(oldTheme.fillTertiary, newTheme.fillTertiary);
     addPair(oldTheme.codeBg, newTheme.codeBg);
