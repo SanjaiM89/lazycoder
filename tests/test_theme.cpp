@@ -49,6 +49,8 @@ private slots:
     QCOMPARE(light.primary.name(), QStringLiteral("#000000"));
     QCOMPARE(light.violet.name(), QStringLiteral("#a66200"));
     QCOMPARE(dark.bgLayout.name(), QStringLiteral("#161616"));
+    QCOMPARE(dark.composerBg.name(), QStringLiteral("#000000"));
+    QCOMPARE(light.composerBg.name(), QStringLiteral("#f0f0f0"));
     QCOMPARE(dark.primary.name(), QStringLiteral("#ffffff"));
     QCOMPARE(dark.violet.name(), QStringLiteral("#fcc773"));
     QVERIFY(!light.dark);

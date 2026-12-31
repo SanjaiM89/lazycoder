@@ -108,6 +108,9 @@ class ComposerInput : public QPlainTextEdit {
 public:
   explicit ComposerInput(QWidget *parent = nullptr) : QPlainTextEdit(parent)
   {
+    setObjectName(QStringLiteral("composerInput"));
+    setStyleSheet(QStringLiteral(
+        "QPlainTextEdit { background: transparent; border: none; border-radius: 0; padding: 0; }"));
     setFrameShape(QFrame::NoFrame);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -4697,8 +4700,8 @@ void Composer::paintEvent(QPaintEvent *)
   } else if (backdropActive_) {
     // Fallback for a standalone HomeView with a custom background.
     QLinearGradient glass(bounds.topLeft(), bounds.bottomLeft());
-    QColor top = t.bgElevated;
-    QColor bottom = t.bgElevated;
+    QColor top = t.composerBg;
+    QColor bottom = t.composerBg;
     top.setAlpha(t.dark ? 205 : 188);
     bottom.setAlpha(t.dark ? 172 : 158);
     glass.setColorAt(0.0, top);
@@ -4709,7 +4712,7 @@ void Composer::paintEvent(QPaintEvent *)
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(bounds.adjusted(1, 1, -1, -1), 15, 15);
   } else {
-    painter.setBrush(t.bgElevated);
+    painter.setBrush(t.composerBg);
     painter.drawRoundedRect(bounds, 16, 16);
   }
   if (dragOver_) {
@@ -4725,7 +4728,7 @@ void Composer::paintEvent(QPaintEvent *)
     const qreal pillW = fm.horizontalAdvance(hint) + 28;
     const QRectF pill(bounds.center().x() - pillW / 2.0, bounds.center().y() - 14, pillW, 28);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(t.alpha(t.bgElevated, 0.96));
+    painter.setBrush(t.alpha(t.composerBg, 0.96));
     painter.drawRoundedRect(pill, 14, 14);
     painter.setPen(QPen(t.violetFocus, 1));
     painter.setBrush(Qt::NoBrush);

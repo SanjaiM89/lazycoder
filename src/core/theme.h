@@ -24,6 +24,7 @@ struct Theme {
   QColor bgInset;
   QColor bgHover;
   QColor bgActive;
+  QColor composerBg;
 
   QColor textPrimary;
   QColor textSecondary;

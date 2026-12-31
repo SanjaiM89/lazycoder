@@ -2,6 +2,7 @@
 #include "ui/glassdialog.h"
 #include "core/attachmentstore.h"
 #include "core/memory.h"
+#include "core/theme.h"
 
 #include <QtTest>
 #include <QAbstractButton>
@@ -1230,6 +1231,32 @@ private slots:
     QVERIFY(decoded.loadFromData(stored, "PNG"));
     QVERIFY(decoded.width() <= memory::maxPastedImageDimension());
     QVERIFY(decoded.height() <= memory::maxPastedImageDimension());
+  }
+
+  void composerSurfaceIsBlackInDarkTheme()
+  {
+    ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
+    // The IDE applies a QPlainTextEdit rule to descendants; the composer
+    // input must stay transparent so the card's black surface shows through.
+    QWidget host;
+    host.setStyleSheet(QStringLiteral(
+        "QPlainTextEdit { background: #111111; border: 1px solid #303030; border-radius: 8px; padding: 4px 8px; }"));
+    auto *composer = new Composer(&host);
+    composer->setStatusRowVisible(false);
+    host.resize(500, 180);
+    composer->setGeometry(10, 10, 460, 150);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QCoreApplication::processEvents();
+    QImage image(composer->size(), QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    composer->render(&image);
+    auto *input = composer->findChild<QPlainTextEdit *>(QStringLiteral("composerInput"));
+    QVERIFY(input);
+    const QPoint inputPoint = input->mapTo(composer, QPoint(input->width() - 20, 12));
+    QCOMPARE(image.pixelColor(inputPoint), QColor(Qt::black));
+    const QPoint toolbarPoint(composer->width() / 2, composer->height() - 4);
+    QCOMPARE(image.pixelColor(toolbarPoint), QColor(Qt::black));
   }
 };
 
