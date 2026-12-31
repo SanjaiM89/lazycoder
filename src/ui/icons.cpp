@@ -604,6 +604,39 @@ void drawGlyph(QPainter &p, const QString &name)
   } else if (name == QStringLiteral("panel-left")) {
     rect(3, 4, 18, 16, 2.5);
     line(9, 4, 9, 20);
+  } else if (name == QStringLiteral("layout-left") || name == QStringLiteral("layout-left-filled")) {
+    rect(3, 4, 18, 16, 2.5);
+    line(9, 4, 9, 20);
+    if (name.endsWith(QStringLiteral("-filled"))) {
+      const QColor fill = p.pen().color();
+      p.save();
+      p.setPen(Qt::NoPen);
+      p.setBrush(fill);
+      p.drawRoundedRect(QRectF(4.2, 5.2, 4.1, 13.6), 1.0, 1.0);
+      p.restore();
+    }
+  } else if (name == QStringLiteral("layout-bottom") || name == QStringLiteral("layout-bottom-filled")) {
+    rect(3, 4, 18, 16, 2.5);
+    line(3, 14, 21, 14);
+    if (name.endsWith(QStringLiteral("-filled"))) {
+      const QColor fill = p.pen().color();
+      p.save();
+      p.setPen(Qt::NoPen);
+      p.setBrush(fill);
+      p.drawRoundedRect(QRectF(4.2, 14.8, 15.6, 4.0), 1.0, 1.0);
+      p.restore();
+    }
+  } else if (name == QStringLiteral("layout-right") || name == QStringLiteral("layout-right-filled")) {
+    rect(3, 4, 18, 16, 2.5);
+    line(15, 4, 15, 20);
+    if (name.endsWith(QStringLiteral("-filled"))) {
+      const QColor fill = p.pen().color();
+      p.save();
+      p.setPen(Qt::NoPen);
+      p.setBrush(fill);
+      p.drawRoundedRect(QRectF(15.7, 5.2, 4.1, 13.6), 1.0, 1.0);
+      p.restore();
+    }
   } else if (name == QStringLiteral("filter")) {
     p.drawPolyline(QPolygonF{QPointF(4, 5), QPointF(20, 5), QPointF(13.5, 13), QPointF(13.5, 20), QPointF(10.5, 20), QPointF(10.5, 13), QPointF(4, 5)});
   } else if (name == QStringLiteral("inbox")) {

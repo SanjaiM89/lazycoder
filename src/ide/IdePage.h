@@ -74,6 +74,7 @@ public:
 
     // Workbench entry points.
     void openFolderPath(const QString &dir);
+    void closeFolder();
     void openFilePath(const QString &path);
     void openPathAt(const QString &file, int line, int column = 1);
     QString projectRoot() const { return m_projectRoot; }
@@ -142,6 +143,7 @@ public:
     void showSettings();
     void showSettingsCategory(const QString &category);
     void showKeybindings();
+    void showAccountMenu();
     SettingsEditor *settingsEditor() const;
     void showGitDiff();
     void openGitDiffTab(const QString &absPath, bool staged = false, bool untracked = false);
@@ -161,6 +163,7 @@ public:
 
     // Explorer helpers (public for tests, same code paths the UI uses).
     static QString explorerDragMimeType();
+    static bool shouldOpenWithFileViewer(const QString &path);
     static bool explorerDropAllowed(const QString &srcPath, const QString &dstDirPath);
     static QString uniqueExplorerTarget(const QString &dstDirPath, const QString &fileName);
     static QPixmap explorerDragPixmap(const QIcon &icon, const QString &label);
@@ -222,6 +225,8 @@ private:
     void applyEditorSettingsTo(CodeEditor *ed);
     void applyWorkbenchSettings();
     void applyUiScale();
+    void updateLayoutToggleStates();
+    void updateWorkspaceLabelGeometry();
     void applySettingsToWorkbench();
     void loadTasks();
     void showTaskMenu();
@@ -275,6 +280,13 @@ private:
     QToolButton *m_accountActivity = nullptr;
     QPushButton *m_openAgentPanelButton = nullptr;
     QPushButton *m_accountButton = nullptr;
+    QMenu *m_accountMenu = nullptr;
+    QToolButton *m_toggleSidebarButton = nullptr;
+    QToolButton *m_togglePanelButton = nullptr;
+    QToolButton *m_toggleSecondaryButton = nullptr;
+    int m_savedSidebarWidth = 280;
+    int m_savedPanelHeight = 220;
+    int m_savedAiChatWidth = 480;
     QLabel *m_workspaceLabel = nullptr;
     QMenu *m_fileMenu = nullptr;
     QMenu *m_editMenu = nullptr;

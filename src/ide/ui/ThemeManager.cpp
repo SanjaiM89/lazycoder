@@ -289,9 +289,11 @@ QString ThemeManager::styleSheet(int uiDelta) const
     s += QStringLiteral("QPushButton#ideOpenAgentPanelButton { background: transparent; border: 1px solid %1; color: %1; padding: 4px 10px; border-radius: 6px; font-size: %2px; font-weight: 500; }\n").arg(N(accent)).arg(small);
     s += QStringLiteral("QToolButton#ideWindowButton { background: transparent; border: none; border-radius: 8px; padding: 4px; }\n");
     s += QStringLiteral("QToolButton#ideWindowButton:hover { background: %1; }\n").arg(N(tabHover));
+    s += QStringLiteral("QToolButton#ideLayoutPrimaryButton, QToolButton#ideLayoutPanelButton, QToolButton#ideLayoutSecondaryButton { background: transparent; border: none; border-radius: 5px; padding: 3px; }\n");
+    s += QStringLiteral("QToolButton#ideLayoutPrimaryButton:hover, QToolButton#ideLayoutPanelButton:hover, QToolButton#ideLayoutSecondaryButton:hover { background: %1; }\n").arg(N(tabHover));
     s += QStringLiteral("QPushButton#ideAccountButton:hover { background: %1; color: %2; }\n").arg(N(tabHover), N(text));
     s += QStringLiteral("QPushButton#ideOpenAgentPanelButton:hover { background: %1; color: %2; }\n").arg(N(accent), N(accentFg));
-    s += QStringLiteral("QLabel#ideWorkspaceLabel { color: %1; font-weight: 600; font-size: %2px; padding-left: 4px; }\n").arg(N(text)).arg(small);
+    s += QStringLiteral("QLabel#ideWorkspaceLabel { color: %1; font-weight: 600; font-size: %2px; }\n").arg(N(text)).arg(small);
     s += QStringLiteral("QWidget#ideSidebarHeader { background: %1; }\n").arg(N(sidebar));
     s += QStringLiteral("QWidget#ideTopBar QMenuBar { background: transparent; border: none; padding: 0; }\n");
     s += QStringLiteral("QTabWidget#panelTabs::pane { border-top: 1px solid %1; background: %2; }\n").arg(N(divider), N(sidebar));

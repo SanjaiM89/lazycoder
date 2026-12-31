@@ -139,6 +139,37 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
   column->setContentsMargins(0, 0, 0, 0);
   column->setSpacing(0);
 
+  emptyFolder_ = new QWidget(inner_);
+  emptyFolder_->setObjectName(QStringLiteral("homeNoProject"));
+  auto *emptyLayout = new QVBoxLayout(emptyFolder_);
+  emptyLayout->setContentsMargins(0, 0, 0, 0);
+  emptyLayout->setSpacing(12);
+  auto *emptyIcon = new QLabel(emptyFolder_);
+  emptyIcon->setAlignment(Qt::AlignCenter);
+  emptyIcon->setPixmap(iconPixmap(QStringLiteral("folder"), 56, theme().textSecondary, 2.0));
+  emptyLayout->addWidget(emptyIcon);
+  auto *emptyTitle = new QLabel(QStringLiteral("Open Folder"), emptyFolder_);
+  emptyTitle->setObjectName(QStringLiteral("homeNoProjectTitle"));
+  emptyTitle->setAlignment(Qt::AlignCenter);
+  emptyTitle->setFont(displayFont(24, QFont::Medium));
+  emptyLayout->addWidget(emptyTitle);
+  auto *emptySub = new QLabel(
+      QStringLiteral("Open a project folder to start working with LazyCoder."), emptyFolder_);
+  emptySub->setObjectName(QStringLiteral("homeNoProjectSub"));
+  emptySub->setAlignment(Qt::AlignCenter);
+  emptySub->setWordWrap(true);
+  emptyLayout->addWidget(emptySub);
+  auto *openFolder = new QPushButton(QStringLiteral("  Open Folder…"), emptyFolder_);
+  openFolder->setObjectName(QStringLiteral("homeOpenFolderButton"));
+  openFolder->setIcon(QIcon(iconPixmap(QStringLiteral("folder"), 16, theme().textSecondary, 2.0)));
+  openFolder->setCursor(Qt::PointingHandCursor);
+  openFolder->setMinimumHeight(38);
+  openFolder->setMinimumWidth(180);
+  connect(openFolder, &QPushButton::clicked, this, &HomeView::openFolderRequested);
+  emptyLayout->addWidget(openFolder, 0, Qt::AlignHCenter);
+  emptyFolder_->hide();
+  column->addWidget(emptyFolder_);
+
   hero_ = new HeroTitle(inner_);
   column->addWidget(hero_);
   column->addSpacing(12);
@@ -188,9 +219,16 @@ HomeView::HomeView(QWidget *parent) : QWidget(parent)
 
 void HomeView::setWorkspace(const QString &path)
 {
-  const QString name = path.isEmpty() ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
-  static_cast<MetaLink *>(metaProject_)->setLabel(path.isEmpty() ? QStringLiteral("Choose a project folder")
-                                                                : name);
+  const bool noProject = path.isEmpty();
+  const QString name = noProject ? QString() : QFileInfo(QDir::cleanPath(path)).fileName();
+  static_cast<MetaLink *>(metaProject_)->setLabel(noProject ? QStringLiteral("Open Folder") : name);
+  if (hero_) hero_->setVisible(!noProject);
+  if (composer_) composer_->setVisible(!noProject);
+  if (metaProject_) metaProject_->setVisible(!noProject);
+  if (metaModel_) metaModel_->setVisible(!noProject);
+  if (emptyFolder_) emptyFolder_->setVisible(noProject);
+  if (auto *snowfall = findChild<QWidget *>(QStringLiteral("snowfall")))
+    snowfall->setVisible(!noProject && snow::enabled());
 }
 
 void HomeView::setModel(const QString &label, bool connected)

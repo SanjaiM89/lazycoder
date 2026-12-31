@@ -159,6 +159,7 @@ void SettingsEditor::buildCatalog()
     const QString app = QStringLiteral("Application");
     const QString sec = QStringLiteral("Security");
     const QString ext = QStringLiteral("Extensions");
+    const QString acc = QStringLiteral("Accounts");
 
     // Text Editor > Font / Editor / Minimap.
     {
@@ -253,7 +254,7 @@ void SettingsEditor::buildCatalog()
     }
     {
         SettingDef d = enumDef(QStringLiteral("workbench.colorTheme"), QStringLiteral("Color Theme"),
-                               QStringLiteral("Specifies the color theme used in the workbench."), wb,
+                               QStringLiteral("Specifies the color theme used in the workbench."), acc,
                                QStringLiteral("Appearance"), themeIds, QStringLiteral("lazycoder-dark"), true,
                                {QStringLiteral("theme"), QStringLiteral("dark"), QStringLiteral("light")}, themeNames);
         d.getter = [](AppSettings *s) { return s->theme(); };
@@ -267,22 +268,22 @@ void SettingsEditor::buildCatalog()
         addDef(d);
     }
     addDef(enumDef(QStringLiteral("workbench.sideBar.location"), QStringLiteral("Side Bar Location"),
-                   QStringLiteral("Controls the location of the primary side bar."), wb,
+                   QStringLiteral("Controls the location of the primary side bar."), acc,
                    QStringLiteral("Appearance"), {QStringLiteral("left"), QStringLiteral("right")},
                    QStringLiteral("left"), true, {QStringLiteral("sidebar"), QStringLiteral("explorer")}));
     addDef(enumDef(QStringLiteral("workbench.activityBar.location"), QStringLiteral("Activity Bar Location"),
-                   QStringLiteral("Controls the visibility of the activity bar."), wb,
+                   QStringLiteral("Controls the visibility of the activity bar."), acc,
                    QStringLiteral("Appearance"), {QStringLiteral("default"), QStringLiteral("hidden")},
                    QStringLiteral("default"), false, {QStringLiteral("rail"), QStringLiteral("icons")}));
     addDef(boolDef(QStringLiteral("workbench.statusBar.visible"), QStringLiteral("Status Bar Visible"),
-                   QStringLiteral("Show or hide the bottom status bar."), wb,
+                   QStringLiteral("Show or hide the bottom status bar."), acc,
                    QStringLiteral("Appearance"), true, true));
     addDef(enumDef(QStringLiteral("workbench.editor.showTabs"), QStringLiteral("Show Tabs"),
                    QStringLiteral("Controls whether editor tabs are shown."), wb,
                    QStringLiteral("Editors"), {QStringLiteral("multiple"), QStringLiteral("none")},
                    QStringLiteral("multiple"), false, {QStringLiteral("tabs"), QStringLiteral("editor")}));
     addDef(intDef(QStringLiteral("workbench.tree.indent"), QStringLiteral("Tree Indent"),
-                  QStringLiteral("Controls the indentation of the explorer tree in pixels."), wb,
+                  QStringLiteral("Controls the indentation of the explorer tree in pixels."), acc,
                   QStringLiteral("Appearance"), 12, 4, 32, 1, QStringLiteral(" px"), false,
                   {QStringLiteral("explorer"), QStringLiteral("tree")}));
     addDef(enumDef(QStringLiteral("workbench.startupEditor"), QStringLiteral("Startup Editor"),
@@ -290,7 +291,7 @@ void SettingsEditor::buildCatalog()
                    wb, QStringLiteral("Editors"), {QStringLiteral("welcomePage"), QStringLiteral("none")},
                    QStringLiteral("welcomePage"), false, {QStringLiteral("welcome"), QStringLiteral("startup")}));
     addDef(enumDef(QStringLiteral("workbench.reduceMotion"), QStringLiteral("Reduce Motion"),
-                   QStringLiteral("Disable workbench animations when set to on."), wb,
+                   QStringLiteral("Disable workbench animations when set to on."), acc,
                    QStringLiteral("Appearance"), {QStringLiteral("auto"), QStringLiteral("on"), QStringLiteral("off")},
                    QStringLiteral("auto"), false, {QStringLiteral("animation"), QStringLiteral("accessibility")}));
     addDef(boolDef(QStringLiteral("breadcrumbs.enabled"), QStringLiteral("Breadcrumbs"),
@@ -299,7 +300,7 @@ void SettingsEditor::buildCatalog()
 
     // Window.
     addDef(enumDef(QStringLiteral("window.menuBarVisibility"), QStringLiteral("Menu Bar Visibility"),
-                   QStringLiteral("Controls the visibility of the menu bar."), win,
+                   QStringLiteral("Controls the visibility of the menu bar."), acc,
                    QStringLiteral("Appearance"), {QStringLiteral("visible"), QStringLiteral("hidden")},
                    QStringLiteral("visible"), false, {QStringLiteral("menu")}));
     addDef(enumDef(QStringLiteral("window.restoreWindows"), QStringLiteral("Restore Windows"),
@@ -308,7 +309,7 @@ void SettingsEditor::buildCatalog()
                    QStringLiteral("all"), false, {QStringLiteral("session"), QStringLiteral("restore")}));
     {
         SettingDef d = intDef(QStringLiteral("window.zoomLevel"), QStringLiteral("Zoom Level"),
-                              QStringLiteral("Adjust the zoom level of the workbench UI."), win,
+                              QStringLiteral("Adjust the zoom level of the workbench UI."), acc,
                               QStringLiteral("Appearance"), 0, -3, 8, 1, QString(), true,
                               {QStringLiteral("zoom"), QStringLiteral("scale"), QStringLiteral("ui")});
         d.getter = [](AppSettings *s) { return s->uiFontDelta(); };
@@ -1056,6 +1057,16 @@ void SettingsEditor::buildAccountPage()
     });
     moreRow->addWidget(json, 0, Qt::AlignLeft);
     pl->addLayout(moreRow);
+
+    QVector<int> appearanceIndices;
+    for (int i = 0; i < m_defs.size(); ++i)
+        if (m_defs.at(i).category == QStringLiteral("Accounts")) appearanceIndices.append(i);
+    if (!appearanceIndices.isEmpty()) {
+        auto *appearanceHeader = new QLabel(QStringLiteral("Appearance"), page);
+        appearanceHeader->setObjectName(QStringLiteral("settingsSubHeader"));
+        pl->addWidget(appearanceHeader);
+        for (int idx : appearanceIndices) pl->addWidget(buildRow(idx));
+    }
     pl->addStretch(1);
 
     m_contentLayout->addWidget(page);
@@ -1122,6 +1133,12 @@ void SettingsEditor::setWorkspace(const QString &root)
 {
     m_workspaceRoot = root;
     updateAccountUi();
+}
+
+void SettingsEditor::refresh()
+{
+    retheme();
+    rebuildContent();
 }
 
 void SettingsEditor::retheme()

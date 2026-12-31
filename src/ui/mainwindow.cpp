@@ -3035,6 +3035,7 @@ void MainWindow::buildUi()
   setTimelineDetailMode(settings_.timelineDetail);
   connect(home_, &HomeView::submitted, this, &MainWindow::submitFromHome);
   connect(home_, &HomeView::projectRequested, this, &MainWindow::showProjectSwitcher);
+  connect(home_, &HomeView::openFolderRequested, this, &MainWindow::openProject);
   connect(home_, &HomeView::modelRequested, this, [this] { showSettingsTab(QStringLiteral("models")); });
   if (Composer *composer = home_->composer()) {
     composer->setModelCatalog(&catalog_);
@@ -3097,6 +3098,15 @@ void MainWindow::buildUi()
     return createIdeChatView(root, parent);
   });
   connect(idePage_, &IdePage::backRequested, this, &MainWindow::leaveIde);
+  connect(idePage_, &IdePage::workspaceRootChanged, this, [this](const QString &root) {
+    if (root.isEmpty()) {
+      if (!workspace_.root().isEmpty()) setWorkspace(QString(), false);
+      return;
+    }
+    if (!workspace_.root().isEmpty()
+        && QDir::cleanPath(root) == QDir::cleanPath(workspace_.root())) return;
+    setWorkspace(root, true);
+  });
   connect(idePage_, &IdePage::signInRequested, this, &MainWindow::promptWebsiteSignIn);
   connect(idePage_, &IdePage::signOutRequested, this, &MainWindow::signOutAndRestart);
   connect(idePage_, &IdePage::agentSettingsRequested, this, [this] {
@@ -4311,10 +4321,13 @@ void MainWindow::showIde()
   }
   for (QShortcut *shortcut : shellShortcuts_) shortcut->setEnabled(false);
   if (titleBar_) titleBar_->setIdeActive(true);
-  if (!workspace_.root().isEmpty() && QDir(workspace_.root()).exists()) {
-    const QString ideRoot = idePage_->projectRoot();
-    if (ideRoot.isEmpty() || !QDir(ideRoot).exists() || ideRoot == QDir::homePath())
-      idePage_->openFolderPath(workspace_.root());
+  const QString workspaceRoot = workspace_.root();
+  const QString ideRoot = idePage_->projectRoot();
+  if (!workspaceRoot.isEmpty() && QDir(workspaceRoot).exists()) {
+    if (ideRoot.isEmpty() || QDir::cleanPath(ideRoot) != QDir::cleanPath(workspaceRoot))
+      idePage_->openFolderPath(workspaceRoot);
+  } else if (!ideRoot.isEmpty()) {
+    idePage_->closeFolder();
   }
   updateIdeAccount();
   pages_->setCurrentWidget(idePage_);
@@ -4365,7 +4378,18 @@ void MainWindow::leaveIde()
       if (!prev->isEmbedded()) refreshTask();
     }
   }
-  if (idePage_) idePage_->collectWorkbenchState();
+  if (idePage_) {
+    const QString ideRoot = idePage_->projectRoot();
+    if (!ideRoot.isEmpty() && QDir(ideRoot).exists()) {
+      if (workspace_.root().isEmpty()
+          || QDir::cleanPath(ideRoot) != QDir::cleanPath(workspace_.root())) {
+        setWorkspace(ideRoot, true);
+      }
+    } else if (!workspace_.root().isEmpty()) {
+      setWorkspace(QString(), false);
+    }
+    idePage_->collectWorkbenchState();
+  }
 }
 
 void MainWindow::openPascal()
