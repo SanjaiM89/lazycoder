@@ -7008,6 +7008,10 @@ const auto pushDetected = [this](const QString &provider, const QStringList &mod
     auto *process = new QProcess(qApp);
     detectedProcesses_.append(process);
     process->setProgram(executable);
+    // OpenCode's models command prints its catalog but does not exit until
+    // stdin reaches EOF. QProcess leaves the child's stdin pipe open, so the
+    // probe would sit until the timeout is killed and its output discarded.
+    process->setStandardInputFile(QProcess::nullDevice());
     if (providerId == QStringLiteral("opencode"))
       process->setArguments({QStringLiteral("--standalone"), QStringLiteral("models")});
     else
