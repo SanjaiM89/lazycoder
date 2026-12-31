@@ -49,6 +49,7 @@ endif()
 file(GLOB_RECURSE LAZYCODER_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/agent/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ide/*.cpp
@@ -82,11 +83,50 @@ list(APPEND LAZYCODER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/team/TeamRunner.cpp
 )
 
+# Optional on-device TinyASR speech recognizer (Rust C API, vendored under
+# third_party/tinyasr). Built with the local Rust toolchain when available;
+# without it the app still builds and voice input reports that the engine is
+# unavailable. No crates.io dependencies are needed.
+find_package(Threads REQUIRED)
+set(LAZYCODER_TINYASR_FOUND OFF)
+set(TINYASR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tinyasr)
+if(EXISTS "${TINYASR_DIR}/Cargo.toml")
+  find_program(TINYASR_CARGO NAMES cargo
+               HINTS "$ENV{HOME}/.cargo/bin" "$ENV{CARGO_HOME}/bin" /usr/local/bin /usr/bin)
+  if(TINYASR_CARGO)
+    set(LAZYCODER_TINYASR_FOUND ON)
+    set(TINYASR_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/tinyasr-target)
+    set(TINYASR_LIB ${TINYASR_TARGET_DIR}/release/libtinyasr.a)
+    file(GLOB_RECURSE TINYASR_RUST_SOURCES CONFIGURE_DEPENDS
+      ${TINYASR_DIR}/src/*.rs ${TINYASR_DIR}/Cargo.toml ${TINYASR_DIR}/Cargo.lock)
+    add_custom_command(
+      OUTPUT ${TINYASR_LIB}
+      COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${TINYASR_TARGET_DIR}
+              ${TINYASR_CARGO} build --release --locked --features c-api
+              --manifest-path ${TINYASR_DIR}/Cargo.toml --target-dir ${TINYASR_TARGET_DIR}
+      DEPENDS ${TINYASR_RUST_SOURCES}
+      COMMENT "Building TinyASR static library (Rust)"
+      VERBATIM)
+    add_custom_target(tinyasr_build DEPENDS ${TINYASR_LIB})
+    message(STATUS "TinyASR voice input: enabled (${TINYASR_CARGO})")
+  else()
+    message(STATUS "TinyASR voice input: Rust cargo not found; building without local ASR")
+  endif()
+else()
+  message(STATUS "TinyASR voice input: third_party/tinyasr missing; building without local ASR")
+endif()
+
 add_library(lazycoder_core STATIC ${LAZYCODER_SOURCES})
 target_include_directories(lazycoder_core PUBLIC src MiniApps)
 target_link_libraries(lazycoder_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql
 )
+if(LAZYCODER_TINYASR_FOUND)
+  add_dependencies(lazycoder_core tinyasr_build)
+  target_include_directories(lazycoder_core PUBLIC ${TINYASR_DIR}/include)
+  target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_TINYASR=1)
+  target_link_libraries(lazycoder_core PUBLIC ${TINYASR_LIB} Threads::Threads ${CMAKE_DL_LIBS})
+endif()
 if(UNIX)
   target_link_libraries(lazycoder_core PUBLIC Qt6::DBus)
 endif()

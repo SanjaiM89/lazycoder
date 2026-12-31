@@ -259,6 +259,11 @@ void GlassDialog::setContentWidget(QWidget *content)
   card_->setContentWidget(content);
 }
 
+void GlassDialog::setCardWidth(int width)
+{
+  cardWidth_ = qMax(320, width);
+}
+
 void GlassDialog::setActions(const QList<GlassButton *> &actions)
 {
   for (GlassButton *old : std::as_const(actions_))
@@ -312,9 +317,13 @@ void GlassDialog::prepare()
   dark_ = theme().dark;
   card_->applyTheme(dark_);
 
-  const int fullW = kCardWidth + 2 * kShadowMargin;
+  const int requestedWidth = cardWidth_ > 0 ? cardWidth_ : kCardWidth;
+  const int effectiveWidth = host_->width() > 0
+      ? qMin(requestedWidth, qMax(320, host_->width() - 2 * kShadowMargin))
+      : requestedWidth;
+  const int fullW = effectiveWidth + 2 * kShadowMargin;
   card_->setFixedWidth(fullW);
-  card_->setTextBlockHeight(card_->textBlockHeight(kCardWidth - 2 * kSide));
+  card_->setTextBlockHeight(card_->textBlockHeight(effectiveWidth - 2 * kSide));
   card_->layout()->activate();
   // totalHeightForWidth() is -1 here (no item's height depends on width —
   // the painted text height is already folded into the top margin), so use

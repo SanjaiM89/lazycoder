@@ -236,6 +236,11 @@ void drawGlyph(QPainter &p, const QString &name)
   } else if (name == QStringLiteral("send")) {
     line(12, 19, 12, 5);
     p.drawPolyline(QPolygonF{QPointF(6, 11), QPointF(12, 5), QPointF(18, 11)});
+  } else if (name == QStringLiteral("microphone") || name == QStringLiteral("mic")) {
+    p.drawRoundedRect(QRectF(9, 3, 6, 11), 3, 3);
+    p.drawArc(QRectF(5.5, 7.5, 13, 13), 180 * 16, 180 * 16);
+    line(12, 20.5, 12, 22);
+    line(8.5, 22, 15.5, 22);
   } else if (name == QStringLiteral("stop")) {
     p.save();
     p.setBrush(p.pen().color());

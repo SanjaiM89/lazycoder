@@ -42,6 +42,10 @@ public:
   // description and the actions. The dialog takes ownership.
   void setContentWidget(QWidget *content);
 
+  // Optional wider glass card for rich content (default 320 px glass).
+  // Clamped to the host width so it never overflows the window.
+  void setCardWidth(int width);
+
   // dismissible: whether Escape or a press outside closes it.
   // When it isn't, it's an alert dialog (an outside press just nudges the card).
   void setDismissible(bool dismissible) { dismissible_ = dismissible; }
@@ -102,6 +106,7 @@ private:
   QVariantAnimation *anim_ = nullptr;
   QVariantAnimation *pulse_ = nullptr;
   QPixmap snapshot_;
+  int cardWidth_ = 0;
   bool animating_ = false;
   qreal progress_ = 0;
   qreal pulseValue_ = 0;
