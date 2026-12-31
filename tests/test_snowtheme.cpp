@@ -1,6 +1,7 @@
 #include "core/paths.h"
 #include "core/settings.h"
 #include "ui/composer.h"
+#include "ui/chatview.h"
 #include "ui/mainwindow.h"
 #include "ui/settingsdialog.h"
 #include "ui/snow.h"
@@ -156,6 +157,47 @@ private slots:
     QCOMPARE(homeComposer->layout()->contentsMargins().top(), 0);
     QCOMPARE(extra.layout()->contentsMargins().top(), 0);
     QVERIFY(homeSnow->isHidden());
+  }
+
+  void chatAndIdeComposersOmitSnowCap()
+  {
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    const QByteArray previousData = qgetenv("LAZYCODER_USER_DATA");
+    qputenv("LAZYCODER_USER_DATA", dataDir.path().toUtf8());
+    const bool previousSnow = snow::enabled();
+    snow::setEnabled(true);
+    const auto restore = QScopeGuard([&] {
+      snow::setEnabled(previousSnow);
+      if (previousData.isEmpty()) qunsetenv("LAZYCODER_USER_DATA");
+      else qputenv("LAZYCODER_USER_DATA", previousData);
+    });
+    const QString project = dataDir.path() + QStringLiteral("/project");
+    QDir().mkpath(project);
+
+    MainWindow window;
+    window.resize(1280, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCoreApplication::processEvents();
+
+    Composer *homeComposer = window.modelComposer();
+    QVERIFY(homeComposer);
+    QCOMPARE(homeComposer->layout()->contentsMargins().top(), snow::kCapRise);
+
+    QWidget host;
+    ChatView *view = window.createIdeChatView(project, &host);
+    QVERIFY(view);
+    QVERIFY(view->composer());
+    QCOMPARE(view->composer()->layout()->contentsMargins().top(), 0);
+    if (view->sideComposer())
+      QCOMPARE(view->sideComposer()->layout()->contentsMargins().top(), 0);
+    view->composer()->applySnow();
+    QCOMPARE(view->composer()->layout()->contentsMargins().top(), 0);
+    if (view->sideComposer()) {
+      view->sideComposer()->applySnow();
+      QCOMPARE(view->sideComposer()->layout()->contentsMargins().top(), 0);
+    }
   }
 };
 

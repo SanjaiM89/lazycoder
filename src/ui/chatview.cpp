@@ -383,6 +383,7 @@ void ChatView::build()
   sideLayout->addWidget(sideUsageBar_);
 
   sideComposer_ = new Composer(sidePane_, true);
+  sideComposer_->setSnowCapEnabled(false);
   sideComposer_->setStatusRowVisible(false);
   sideComposer_->setModelCatalog(&mw_->catalog_);
   mw_->attachAttachmentResolver(sideComposer_);
@@ -532,6 +533,7 @@ void ChatView::build()
   shellLayout->addWidget(backgroundBar_, 0, Qt::AlignHCenter);
 
   taskComposer_ = new Composer(shell, true);
+  taskComposer_->setSnowCapEnabled(false);
   taskComposer_->setModelCatalog(&mw_->catalog_);
   mw_->attachAttachmentResolver(taskComposer_);
   taskComposer_->setPlaceholder(
