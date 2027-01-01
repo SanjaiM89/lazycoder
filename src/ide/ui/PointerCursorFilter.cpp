@@ -81,6 +81,10 @@ void PointerCursorFilter::applyToOne(QWidget *w) {
             combo->view()->viewport()->setCursor(Qt::PointingHandCursor);
         }
     }
+    if (auto *tab = qobject_cast<QTabBar *>(w)) {
+        if (tab->cursor().shape() == Qt::ArrowCursor)
+            tab->setCursor(Qt::PointingHandCursor);
+    }
 }
 
 void PointerCursorFilter::applyTo(QWidget *w) {

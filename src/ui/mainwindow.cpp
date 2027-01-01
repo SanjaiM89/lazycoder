@@ -3114,6 +3114,14 @@ void MainWindow::buildUi()
   connect(idePage_, &IdePage::newAiChatRequested, this, [this](const QString &root) {
     resetIdeChatForRoot(root);
   });
+  connect(idePage_, &IdePage::sendPromptToAiChatRequested, this,
+          [this](const QString &root, const QString &prompt) {
+            if (root.isEmpty() || prompt.trimmed().isEmpty()) return;
+            const QString id = ensureIdeChatSession(root);
+            if (id.isEmpty()) return;
+            if (idePage_) idePage_->showAiChatPanel();
+            submitForSession(id, prompt, QStringLiteral("agent"), {}, false);
+          });
   connect(idePage_, &IdePage::statusMessage, this, [this](const QString &message) {
     if (!message.isEmpty()) toast(message);
   });
@@ -6149,8 +6157,54 @@ void MainWindow::submitForSession(const QString &sessionId, const QString &conte
     makeSkillFromChat();
     return;
   }
+
+  // Built-in IDE AI chat: when in manual permission mode (no full access),
+  // if the workspace has active problems and the user has NOT mentioned fixing
+  // problems in this prompt, earlier in this chat, or in any previous chat for
+  // this workspace, attach the problems list so the agent informs and asks the
+  // user before making changes.
+  QString effectiveContent = content;
+  const bool manualMode = !(settings_.permissionWrite && settings_.permissionCommands);
+  if (manualMode && isIdeChatSession(sessionId) && idePage_) {
+    const QString summary = idePage_->currentProblemsSummary();
+    if (!summary.isEmpty()) {
+      auto mentionsProblems = [](const QString &text) -> bool {
+        static const QRegularExpression re(
+            QStringLiteral("\\b(fix(?:ing|ed)?\\s+(?:the\\s+)?(?:problems?|errors?|warnings?|issues?|bugs?)|"
+                           "problems?\\s+panel|syntax\\s+errors?|compil(?:e|er)\\s+errors?|"
+                           "build\\s+errors?|diagnostics?|linter\\s+errors?|workspace\\s+problems?)\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        return re.match(text).hasMatch();
+      };
+      bool alreadyMentioned = mentionsProblems(content);
+      if (!alreadyMentioned) {
+        const Session *currentSession = store_->find(sessionId);
+        const QString wsClean = currentSession ? QDir::cleanPath(currentSession->workspace) : QString();
+        for (const Session &s : store_->sessions()) {
+          if (s.id != sessionId && (wsClean.isEmpty() || QDir::cleanPath(s.workspace) != wsClean))
+            continue;
+          for (const Message &m : s.messages) {
+            if (m.isUser() && mentionsProblems(m.content)) {
+              alreadyMentioned = true;
+              break;
+            }
+          }
+          if (alreadyMentioned) break;
+        }
+      }
+      if (!alreadyMentioned) {
+        effectiveContent += QStringLiteral(
+            "\n\n[Workspace Problems Check — Manual Mode]\n"
+            "The user is in manual permission mode (not full access) and has not asked to fix "
+            "workspace problems yet. Answer their request above first, then briefly list these "
+            "detected problems and ask if they would like you to fix them:\n\n")
+            + summary;
+      }
+    }
+  }
+
   if (agent_->isRunning(sessionId) || agent_->isCompacting(sessionId)) {
-    queues_[sessionId].append(Queued{content, mode, attachments});
+    queues_[sessionId].append(Queued{effectiveContent, mode, attachments});
     updateQueuedPanelForSession(sessionId);
     return;
   }
@@ -6158,11 +6212,11 @@ void MainWindow::submitForSession(const QString &sessionId, const QString &conte
       queued != queues_.constEnd() && !queued.value().isEmpty()) {
     // A follow-up is already waiting (e.g. stranded by a failed turn):
     // enqueue behind it instead of overtaking straight into startTurn.
-    queues_[sessionId].append(Queued{content, mode, attachments});
+    queues_[sessionId].append(Queued{effectiveContent, mode, attachments});
     flushQueue(sessionId);
     return;
   }
-  startTurn(sessionId, content, mode, attachments);
+  startTurn(sessionId, effectiveContent, mode, attachments);
 }
 
 void MainWindow::submitFromTask(const QString &content, const QString &mode, const QJsonArray &attachments)

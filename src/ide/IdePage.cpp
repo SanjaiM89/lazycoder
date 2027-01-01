@@ -48,6 +48,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDrag>
@@ -69,6 +70,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -709,6 +711,8 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
     m_explorer->setIndentation(12);
     m_explorer->setUniformRowHeights(true);
     m_explorer->setAnimated(false);
+    m_explorer->setCursor(Qt::PointingHandCursor);
+    if (m_explorer->viewport()) m_explorer->viewport()->setCursor(Qt::PointingHandCursor);
     m_explorer->setRootIndex(m_projectRoot.isEmpty() ? QModelIndex() : m_fsModel->index(m_projectRoot));
     m_explorer->setHeaderHidden(true);
     m_explorer->setEditTriggers(QAbstractItemView::EditKeyPressed);
@@ -876,6 +880,7 @@ void IdePage::buildPanel()
             });
 
     m_problems = new ProblemsPanel(m_panelTabs);
+    m_problems->setWorkspaceRoot(m_projectRoot);
     m_output = new OutputPanel(m_panelTabs);
     m_terminal = new TerminalPanel(m_panelTabs, m_projectRoot);
     connect(m_terminal, &TerminalPanel::terminalAdded, this, [this] {
@@ -1074,6 +1079,8 @@ void IdePage::setupConnections()
         updateStatusBar();
     });
     connect(m_problems, &ProblemsPanel::reanalyzeRequested, this, &IdePage::analyzeActiveFile);
+    connect(m_problems, &ProblemsPanel::fixAllWithAgentRequested, this,
+            [this](const QList<Diagnostic> &items) { sendProblemsToAgent(items); });
     connect(m_servers, &LspServerManager::diagnostics, this, &IdePage::onLspDiagnostics);
     if (m_diagnostics) {
         connect(m_diagnostics, &BuiltInDiagnostics::diagnosticsReady, this,
@@ -1414,6 +1421,7 @@ void IdePage::openFolderPath(const QString &dir)
         if (m_fsModel && m_explorer) hideDotGitRows(m_fsModel->index(m_projectRoot));
     });
     if (m_search) m_search->setRoot(m_projectRoot);
+    if (m_problems) m_problems->setWorkspaceRoot(m_projectRoot);
     if (m_timeline) {
         m_timeline->setRoot(m_projectRoot);
         m_timeline->refresh();
@@ -1725,6 +1733,29 @@ void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
     });
 }
 
+void IdePage::equalizeEditorPanes()
+{
+    if (!m_editorSplit || m_editorSplit->count() <= 1) return;
+    const int n = m_editorSplit->count();
+    int total = m_editorSplit->width();
+    if (total <= n * 50) {
+        QList<int> current = m_editorSplit->sizes();
+        int sum = 0;
+        for (int s : current) sum += s;
+        total = qMax(sum, n * 400);
+    }
+    const int each = qMax(100, total / n);
+    QList<int> sizes;
+    sizes.reserve(n);
+    int used = 0;
+    for (int i = 0; i < n; ++i) {
+        const int w = (i == n - 1) ? qMax(100, total - used) : each;
+        sizes.append(w);
+        used += w;
+    }
+    m_editorSplit->setSizes(sizes);
+}
+
 QTabWidget *IdePage::createEditorPane(int insertionIndex)
 {
     if (!m_editorSplit || m_editorPanes.size() >= 3) return nullptr;
@@ -1734,7 +1765,9 @@ QTabWidget *IdePage::createEditorPane(int insertionIndex)
         m_editorSplit->insertWidget(insertionIndex, pane);
     else
         m_editorSplit->addWidget(pane);
-    m_editorSplit->setStretchFactor(m_editorSplit->indexOf(pane), 1);
+    for (int i = 0; i < m_editorSplit->count(); ++i)
+        m_editorSplit->setStretchFactor(i, 1);
+    equalizeEditorPanes();
     return pane;
 }
 
@@ -1749,19 +1782,48 @@ void IdePage::configureEditorTabBar(QTabWidget *pane)
     bar->setElideMode(Qt::ElideRight);
     bar->setUsesScrollButtons(true);
     bar->setIconSize(QSize(16, 16));
+    bar->setCursor(Qt::PointingHandCursor);
     bar->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(bar, &QTabBar::customContextMenuRequested, this, [this, pane, bar](const QPoint &pos) {
         const int index = bar->tabAt(pos);
         if (index < 0) return;
+        QWidget *widget = pane->widget(index);
+        QString filePath;
+        if (auto *ed = qobject_cast<CodeEditor *>(widget)) filePath = ed->filePath();
+        else if (auto *fv = qobject_cast<lazycoder::FileViewer *>(widget)) filePath = fv->path();
+
         QMenu menu(this);
+        menu.setCursor(Qt::PointingHandCursor);
         QAction *close = menu.addAction(QStringLiteral("Close"));
-        menu.addSeparator();
         QAction *closeOthers = menu.addAction(QStringLiteral("Close Others"));
         QAction *closeRight = menu.addAction(QStringLiteral("Close to the Right"));
-        menu.addSeparator();
+        QAction *closeSaved = menu.addAction(QStringLiteral("Close Saved"));
         QAction *closeAll = menu.addAction(QStringLiteral("Close All"));
         closeOthers->setEnabled(pane->count() > 1);
         closeRight->setEnabled(index < pane->count() - 1);
+
+        menu.addSeparator();
+        QAction *copyPath = menu.addAction(QStringLiteral("Copy Path"));
+        QAction *copyRel = menu.addAction(QStringLiteral("Copy Relative Path"));
+        QAction *reveal = menu.addAction(QStringLiteral("Reveal in File Explorer"));
+        copyPath->setEnabled(!filePath.isEmpty());
+        copyRel->setEnabled(!filePath.isEmpty() && !m_projectRoot.isEmpty());
+        reveal->setEnabled(!filePath.isEmpty());
+
+        menu.addSeparator();
+        QAction *openSide = menu.addAction(QStringLiteral("Open to the Side"));
+        QAction *openNewWin = menu.addAction(QStringLiteral("Open in New Window"));
+        QAction *splitRight = menu.addAction(QStringLiteral("Split Editor Right"));
+        openSide->setEnabled(!filePath.isEmpty() && m_editorPanes.size() < 3);
+        openNewWin->setEnabled(!filePath.isEmpty());
+        splitRight->setEnabled(m_editorPanes.size() < 3);
+
+        QAction *closeGroup = nullptr;
+        if (m_editorPanes.size() > 1) {
+            menu.addSeparator();
+            closeGroup = menu.addAction(QStringLiteral("Close Editor Group"));
+        }
+
         QAction *chosen = menu.exec(bar->mapToGlobal(pos));
         if (!chosen) return;
         if (chosen == close) {
@@ -1773,8 +1835,31 @@ void IdePage::configureEditorTabBar(QTabWidget *pane)
             if (pane->count() > 0) pane->setCurrentIndex(qMin(index, pane->count() - 1));
         } else if (chosen == closeRight) {
             for (int i = pane->count() - 1; i > index; --i) closeEditorTab(pane, i);
+        } else if (chosen == closeSaved) {
+            for (int i = pane->count() - 1; i >= 0; --i) {
+                auto *ed = qobject_cast<CodeEditor *>(pane->widget(i));
+                if (!ed || !ed->isDirty()) closeEditorTab(pane, i);
+            }
         } else if (chosen == closeAll) {
             closeAllEditorTabs();
+        } else if (chosen == copyPath && !filePath.isEmpty()) {
+            QApplication::clipboard()->setText(QDir::toNativeSeparators(filePath));
+            emit statusMessage(QStringLiteral("Copied path"));
+        } else if (chosen == copyRel && !filePath.isEmpty() && !m_projectRoot.isEmpty()) {
+            QApplication::clipboard()->setText(QDir(m_projectRoot).relativeFilePath(filePath));
+            emit statusMessage(QStringLiteral("Copied relative path"));
+        } else if (chosen == reveal && !filePath.isEmpty()) {
+            revealInOsFileManager(filePath);
+        } else if (chosen == openSide && !filePath.isEmpty()) {
+            openFileToSide(filePath);
+        } else if (chosen == openNewWin && !filePath.isEmpty()) {
+            openFileInNewWindow(filePath);
+        } else if (chosen == splitRight) {
+            m_activeEditorPane = pane;
+            pane->setCurrentIndex(index);
+            splitEditor();
+        } else if (closeGroup && chosen == closeGroup) {
+            closeEditorPane(pane);
         }
     });
     bar->setAcceptDrops(true);
@@ -1837,6 +1922,8 @@ void IdePage::splitEditor()
     if (!pane) return;
     m_activeEditorPane = pane;
     if (source && !source->filePath().isEmpty()) openFilePath(source->filePath());
+    equalizeEditorPanes();
+    QTimer::singleShot(0, this, [this] { equalizeEditorPanes(); });
     pane->setFocus(Qt::OtherFocusReason);
     if (m_output) m_output->append(QStringLiteral("workbench"), QStringLiteral("Added an editor pane"));
 }
@@ -1848,7 +1935,73 @@ void IdePage::splitEditorAt(QTabWidget *target, bool left)
     QTabWidget *pane = createEditorPane(qMax(0, targetIndex + (left ? 0 : 1)));
     if (!pane) return;
     m_activeEditorPane = pane;
+    equalizeEditorPanes();
+    QTimer::singleShot(0, this, [this] { equalizeEditorPanes(); });
     pane->setFocus(Qt::OtherFocusReason);
+}
+
+void IdePage::openFileToSide(const QString &path)
+{
+    if (path.isEmpty()) return;
+    QTabWidget *target = nullptr;
+    if (m_editorPanes.size() < 2) {
+        target = createEditorPane(m_editorPanes.size());
+    } else {
+        const int cur = m_editorPanes.indexOf(activeEditorPane());
+        target = m_editorPanes.at((cur + 1) % m_editorPanes.size());
+    }
+    if (!target) return;
+    m_activeEditorPane = target;
+    openFilePath(path);
+    equalizeEditorPanes();
+    QTimer::singleShot(0, this, [this] { equalizeEditorPanes(); });
+}
+
+void IdePage::openFileInNewWindow(const QString &path)
+{
+    if (path.isEmpty() || !QFileInfo(path).isFile()) return;
+    auto *win = new QMainWindow(nullptr);
+    win->setAttribute(Qt::WA_DeleteOnClose);
+    win->setWindowTitle(QStringLiteral("%1 — LazyCode").arg(QFileInfo(path).fileName()));
+    win->resize(960, 680);
+
+    auto *editor = new CodeEditor(path, win);
+    editor->load(path);
+    editor->setSnippetStore(m_snippets);
+    editor->setLsp(m_servers);
+    applyEditorSettingsTo(editor);
+    win->setCentralWidget(editor);
+
+    connect(editor, &CodeEditor::dirtyChanged, win, [win, path](bool dirty) {
+        win->setWindowTitle(QStringLiteral("%1%2 — LazyCode")
+                                .arg(QFileInfo(path).fileName(),
+                                     dirty ? QStringLiteral(" •") : QString()));
+    });
+    auto *saveSc = new QShortcut(QKeySequence::Save, win);
+    connect(saveSc, &QShortcut::activated, win, [editor] { editor->save(); });
+
+    win->show();
+    win->raise();
+    win->activateWindow();
+}
+
+void IdePage::revealInOsFileManager(const QString &path)
+{
+    if (path.isEmpty()) return;
+    const QFileInfo fi(path);
+    const QString dir = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+}
+
+void IdePage::openFolderInTerminal(const QString &dirPath)
+{
+    if (!m_terminal) return;
+    const QString clean = QDir::cleanPath(dirPath);
+    if (clean.isEmpty() || !QFileInfo(clean).isDir()) return;
+    showTerminal();
+    m_terminal->setWorkingDirectory(clean);
+    m_terminal->newTerminal();
+    if (!m_projectRoot.isEmpty()) m_terminal->setWorkingDirectory(m_projectRoot);
 }
 
 QString IdePage::pendingTabDragPath() const
@@ -1938,6 +2091,7 @@ void IdePage::removeEmptyEditorPane(QTabWidget *pane)
     }
     if (m_activeEditorPane == pane) m_activeEditorPane = m_tabs;
     pane->deleteLater();
+    equalizeEditorPanes();
 }
 
 void IdePage::closeEditorPane(QTabWidget *pane)
@@ -1957,6 +2111,7 @@ void IdePage::closeEditorPane(QTabWidget *pane)
     if (m_activeEditorPane == pane) m_activeEditorPane = destination;
     m_editorPanes.removeOne(pane);
     pane->deleteLater();
+    equalizeEditorPanes();
     destination->setFocus(Qt::OtherFocusReason);
     updateBreadcrumb();
     updateStatusBar();
@@ -3056,12 +3211,106 @@ void IdePage::onLspDiagnostics(const QString &uri, const QList<QJsonObject> &ite
         Diagnostic d{file, start.value(QStringLiteral("line")).toInt() + 1,
                      start.value(QStringLiteral("character")).toInt() + 1,
                      QString::number(it.value(QStringLiteral("severity")).toInt()),
-                     it.value(QStringLiteral("message")).toString()};
+                     it.value(QStringLiteral("message")).toString(),
+                     it.value(QStringLiteral("source")).toString()};
         diags.append(d);
     }
     m_problems->setFileDiagnostics(file, diags);
     for (CodeEditor *ed : openEditors())
         if (ed->filePath() == file) ed->showDiagnostics(items);
+}
+
+QString IdePage::formatProblemsContext(const QList<Diagnostic> &items) const
+{
+    if (items.isEmpty()) return {};
+    int errors = 0, warnings = 0;
+    QMap<QString, QList<Diagnostic>> byFile;
+    for (const auto &d : items) {
+        byFile[d.file].append(d);
+        const int sev = d.severity.toInt();
+        if (sev == 1) ++errors;
+        else if (sev == 2) ++warnings;
+    }
+
+    QString out;
+    out += QStringLiteral("Workspace problems detected: %1 error(s), %2 warning(s) across %3 file(s).\n")
+               .arg(errors)
+               .arg(warnings)
+               .arg(byFile.size());
+
+    int shownFiles = 0;
+    for (auto it = byFile.constBegin(); it != byFile.constEnd() && shownFiles < 12; ++it, ++shownFiles) {
+        const QString file = it.key();
+        const QString rel = (!m_projectRoot.isEmpty())
+            ? QDir(m_projectRoot).relativeFilePath(file)
+            : file;
+        out += QStringLiteral("\n### %1\n").arg(rel);
+
+        // Read lines once from open editor (preferred, includes unsaved changes) or disk.
+        QStringList fileLines;
+        bool loaded = false;
+        for (CodeEditor *ed : openEditors()) {
+            if (ed->filePath() == file) {
+                fileLines = ed->toPlainText().split(QLatin1Char('\n'));
+                loaded = true;
+                break;
+            }
+        }
+        if (!loaded) {
+            QFile f(file);
+            if (f.open(QIODevice::ReadOnly) && f.size() < 512 * 1024) {
+                fileLines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+            }
+        }
+
+        int shownDiags = 0;
+        for (const auto &d : it.value()) {
+            if (++shownDiags > 20) {
+                out += QStringLiteral("- …and %1 more problem(s) in this file\n")
+                           .arg(it.value().size() - 20);
+                break;
+            }
+            const QString sevLabel = d.severity == QStringLiteral("1") ? QStringLiteral("ERROR")
+                                   : d.severity == QStringLiteral("2") ? QStringLiteral("WARNING")
+                                                                       : QStringLiteral("INFO");
+            out += QStringLiteral("- [%1] line %2, col %3: %4\n")
+                       .arg(sevLabel)
+                       .arg(d.line)
+                       .arg(d.column)
+                       .arg(d.message);
+            if (!fileLines.isEmpty() && d.line >= 1 && d.line <= fileLines.size()) {
+                const int lo = qMax(0, d.line - 3);
+                const int hi = qMin(int(fileLines.size() - 1), d.line + 1);
+                out += QStringLiteral("  ```\n");
+                for (int ln = lo; ln <= hi; ++ln) {
+                    out += QStringLiteral("  %1%2: %3\n")
+                               .arg(ln + 1 == d.line ? QStringLiteral("> ") : QStringLiteral("  "))
+                               .arg(ln + 1)
+                               .arg(fileLines.at(ln));
+                }
+                out += QStringLiteral("  ```\n");
+            }
+        }
+    }
+    return out;
+}
+
+QString IdePage::currentProblemsSummary() const
+{
+    if (!m_problems) return {};
+    return formatProblemsContext(m_problems->allDiagnostics());
+}
+
+void IdePage::sendProblemsToAgent(const QList<Diagnostic> &items)
+{
+    if (items.isEmpty()) return;
+    showAiChatPanel();
+    const QString prompt = QStringLiteral(
+        "Please fix all of the following problems in the workspace. "
+        "Review each file and location carefully, make minimal accurate edits, "
+        "and verify there are no remaining syntax or build errors.\n\n")
+        + formatProblemsContext(items);
+    emit sendPromptToAiChatRequested(m_projectRoot, prompt);
 }
 
 void IdePage::onHoverResult(const QString &text)
@@ -3414,22 +3663,110 @@ void IdePage::explorerMenu(const QPoint &pos)
 {
     if (!m_explorer || !m_fsModel) return;
     const QModelIndex idx = m_explorer->indexAt(pos);
-    const QString base = idx.isValid() ? m_fsModel->filePath(idx) : m_fsModel->rootPath();
-    const QDir dir(m_fsModel->isDir(idx) ? base : QFileInfo(base).dir().absolutePath());
+    const bool valid = idx.isValid();
+    const QString base = valid ? m_fsModel->filePath(idx) : m_fsModel->rootPath();
+    const bool isDir = !valid || m_fsModel->isDir(idx);
+    const QDir dir(isDir ? base : QFileInfo(base).dir().absolutePath());
+
     QMenu menu(this);
-    QAction *mkFile = menu.addAction(QStringLiteral("New File"));
-    QAction *mkDir = menu.addAction(QStringLiteral("New Folder"));
+    menu.setCursor(Qt::PointingHandCursor);
+
+    QAction *openAct = nullptr;
+    QAction *openSide = nullptr;
+    QAction *openNewWin = nullptr;
+    if (valid && !isDir) {
+        openAct = menu.addAction(QStringLiteral("Open"));
+        openSide = menu.addAction(QStringLiteral("Open to the Side"));
+        openNewWin = menu.addAction(QStringLiteral("Open in New Window"));
+        openSide->setEnabled(m_editorPanes.size() < 3);
+        menu.addSeparator();
+    }
+
+    QAction *mkFile = menu.addAction(QStringLiteral("New File..."));
+    QAction *mkDir = menu.addAction(QStringLiteral("New Folder..."));
+    QAction *reveal = menu.addAction(QStringLiteral("Reveal in File Explorer"));
+    QAction *openTerm = menu.addAction(QStringLiteral("Open in Integrated Terminal"));
+
+    menu.addSeparator();
+    QAction *cut = nullptr;
+    QAction *copy = nullptr;
+    QAction *paste = menu.addAction(QStringLiteral("Paste"));
+    paste->setEnabled(!m_explorerClipboardPath.isEmpty() && QFileInfo::exists(m_explorerClipboardPath));
+    if (valid) {
+        cut = menu.addAction(QStringLiteral("Cut"));
+        copy = menu.addAction(QStringLiteral("Copy"));
+    }
+
+    menu.addSeparator();
+    QAction *copyPath = menu.addAction(QStringLiteral("Copy Path"));
+    QAction *copyRel = menu.addAction(QStringLiteral("Copy Relative Path"));
+    copyRel->setEnabled(!m_projectRoot.isEmpty());
+
     QAction *ren = nullptr;
     QAction *del = nullptr;
-    if (idx.isValid()) {
-        ren = menu.addAction(QStringLiteral("Rename"));
+    if (valid) {
+        menu.addSeparator();
+        ren = menu.addAction(QStringLiteral("Rename..."));
         del = menu.addAction(QStringLiteral("Delete"));
     }
+
+    auto copyPathRecursive = [](auto &&self, const QString &src, const QString &dst) -> bool {
+        const QFileInfo fi(src);
+        if (fi.isDir()) {
+            if (!QDir().mkpath(dst)) return false;
+            const QFileInfoList entries = QDir(src).entryInfoList(
+                QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+            for (const QFileInfo &entry : entries) {
+                if (!self(self, entry.absoluteFilePath(), dst + QLatin1Char('/') + entry.fileName()))
+                    return false;
+            }
+            return true;
+        }
+        return QFile::copy(src, dst);
+    };
+
     QAction *chosen = menu.exec(m_explorer->viewport()->mapToGlobal(pos));
-    if (chosen == mkFile) {
+    if (!chosen) return;
+    if (openAct && chosen == openAct) {
+        openFilePath(base);
+    } else if (openSide && chosen == openSide) {
+        openFileToSide(base);
+    } else if (openNewWin && chosen == openNewWin) {
+        openFileInNewWindow(base);
+    } else if (chosen == mkFile) {
         newFileInDir(dir);
     } else if (chosen == mkDir) {
         newFolderInDir(dir);
+    } else if (chosen == reveal) {
+        revealInOsFileManager(base);
+    } else if (chosen == openTerm) {
+        openFolderInTerminal(dir.absolutePath());
+    } else if (cut && chosen == cut) {
+        m_explorerClipboardPath = base;
+        m_explorerClipboardCut = true;
+        emit statusMessage(QStringLiteral("Cut %1").arg(QFileInfo(base).fileName()));
+    } else if (copy && chosen == copy) {
+        m_explorerClipboardPath = base;
+        m_explorerClipboardCut = false;
+        emit statusMessage(QStringLiteral("Copied %1").arg(QFileInfo(base).fileName()));
+    } else if (chosen == paste && !m_explorerClipboardPath.isEmpty()) {
+        const QString src = m_explorerClipboardPath;
+        const QString dst = uniqueExplorerTarget(dir.absolutePath(), QFileInfo(src).fileName());
+        if (m_explorerClipboardCut) {
+            if (moveExplorerItem(src, dir.absolutePath())) {
+                m_explorerClipboardPath.clear();
+                m_explorerClipboardCut = false;
+            }
+        } else if (copyPathRecursive(copyPathRecursive, src, dst)) {
+            refreshGitStatusMap();
+            emit statusMessage(QStringLiteral("Pasted %1").arg(QFileInfo(dst).fileName()));
+        }
+    } else if (chosen == copyPath) {
+        QApplication::clipboard()->setText(QDir::toNativeSeparators(base));
+        emit statusMessage(QStringLiteral("Copied path"));
+    } else if (chosen == copyRel && !m_projectRoot.isEmpty()) {
+        QApplication::clipboard()->setText(QDir(m_projectRoot).relativeFilePath(base));
+        emit statusMessage(QStringLiteral("Copied relative path"));
     } else if (ren && chosen == ren) {
         m_explorer->setCurrentIndex(idx);
         m_explorer->edit(idx);
@@ -3790,7 +4127,8 @@ bool IdePage::eventFilter(QObject *watched, QEvent *event)
             event->accept();
             return true;
         }
-        if (mime && (mime->hasFormat(explorerDragMimeType()) || mime->hasUrls())) {
+        if (mime && (mime->hasFormat(QString::fromLatin1(kTabMime))
+                     || mime->hasFormat(explorerDragMimeType()) || mime->hasUrls())) {
             if (watched != dropEditor->viewport()) pos = dropEditor->viewport()->mapFrom(qobject_cast<QWidget *>(watched), pos);
             const int w = dropEditor->viewport()->width();
             const QString zone = pos.x() < w / 4 ? QStringLiteral("left")

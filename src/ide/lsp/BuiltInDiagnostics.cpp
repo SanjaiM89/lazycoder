@@ -116,6 +116,34 @@ QList<QJsonObject> BuiltInDiagnostics::analyzeStatic(const QString &filePath, co
     const bool isPython = (sfx == QStringLiteral("py") || sfx == QStringLiteral("pyw"));
     if (!cLike && !hashComment) return out;
 
+    const bool isJsLike = (sfx == QStringLiteral("js") || sfx == QStringLiteral("mjs")
+                           || sfx == QStringLiteral("cjs") || sfx == QStringLiteral("jsx")
+                           || sfx == QStringLiteral("ts") || sfx == QStringLiteral("mts")
+                           || sfx == QStringLiteral("cts") || sfx == QStringLiteral("tsx"));
+
+    // Helper: after which previous non-space character can '/' start a JS regex literal?
+    auto canStartRegexAfter = [&](qsizetype pos) -> bool {
+        qsizetype j = pos - 1;
+        while (j >= 0 && text.at(j).isSpace() && text.at(j) != QLatin1Char('\n')) --j;
+        if (j < 0 || text.at(j) == QLatin1Char('\n')) return true;
+        const QChar prev = text.at(j);
+        static const QString regexPrev = QStringLiteral("(=,:;[!?&|{}~^+-*%<>");
+        if (regexPrev.contains(prev)) return true;
+        if (prev.isLetterOrNumber() || prev == QLatin1Char('_')) {
+            qsizetype start = j;
+            while (start > 0 && (text.at(start - 1).isLetterOrNumber() || text.at(start - 1) == QLatin1Char('_')))
+                --start;
+            const QString word = text.mid(start, j - start + 1);
+            static const QStringList kRegexKeywords{
+                QStringLiteral("return"), QStringLiteral("case"), QStringLiteral("throw"),
+                QStringLiteral("typeof"), QStringLiteral("void"), QStringLiteral("delete"),
+                QStringLiteral("new"),    QStringLiteral("in"),   QStringLiteral("of"),
+                QStringLiteral("yield"),  QStringLiteral("await"),QStringLiteral("else")};
+            return kRegexKeywords.contains(word);
+        }
+        return false;
+    };
+
     // Bracket/string/comment balance check.
     struct Frame {
         QChar ch;
@@ -125,6 +153,8 @@ QList<QJsonObject> BuiltInDiagnostics::analyzeStatic(const QString &filePath, co
     QVector<Frame> stack;
     bool inLineComment = false;
     bool inBlockComment = false;
+    bool inRegex = false;
+    bool inRegexCharClass = false;
     int blockCommentLine = 1, blockCommentCol = 1;
     QChar quote;
     bool inTripleQuote = false;
@@ -136,6 +166,10 @@ QList<QJsonObject> BuiltInDiagnostics::analyzeStatic(const QString &filePath, co
         const QChar next = (i + 1 < text.size()) ? text.at(i + 1) : QChar();
 
         if (c == QLatin1Char('\n')) {
+            if (inRegex) {
+                inRegex = false;
+                inRegexCharClass = false;
+            }
             if (!quote.isNull() && !inTripleQuote && sfx != QStringLiteral("go")) {
                 // Single-line string left open at EOL (skip shell/multiline templates).
                 if (quote != QLatin1Char('`') && !isHashCommentSuffix(sfx)) {
@@ -155,6 +189,18 @@ QList<QJsonObject> BuiltInDiagnostics::analyzeStatic(const QString &filePath, co
         }
 
         if (inLineComment) {
+            ++col;
+            continue;
+        }
+        if (inRegex) {
+            if (c == QLatin1Char('\\') && i + 1 < text.size()) {
+                ++i;
+                col += 2;
+                continue;
+            }
+            if (c == QLatin1Char('[')) inRegexCharClass = true;
+            else if (c == QLatin1Char(']')) inRegexCharClass = false;
+            else if (c == QLatin1Char('/') && !inRegexCharClass) inRegex = false;
             ++col;
             continue;
         }
@@ -201,6 +247,13 @@ QList<QJsonObject> BuiltInDiagnostics::analyzeStatic(const QString &filePath, co
             blockCommentCol = col;
             ++i;
             col += 2;
+            continue;
+        }
+        if (isJsLike && c == QLatin1Char('/') && next != QLatin1Char('/') && next != QLatin1Char('*')
+            && canStartRegexAfter(i)) {
+            inRegex = true;
+            inRegexCharClass = false;
+            ++col;
             continue;
         }
         if (hashComment && c == QLatin1Char('#')) {

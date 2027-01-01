@@ -103,9 +103,14 @@ public:
 
     // Editor panes/tabs.
     QTabWidget *createEditorPane(int insertionIndex = -1);
+    void equalizeEditorPanes();
     void splitEditor();
     void splitEditorPublic(bool left) { splitEditorAt(activeEditorPane(), left); }
     void splitEditorAt(QTabWidget *target, bool left);
+    void openFileInNewWindow(const QString &path);
+    void openFileToSide(const QString &path);
+    void revealInOsFileManager(const QString &path);
+    void openFolderInTerminal(const QString &dirPath);
     QTabWidget *paneForWidget(QWidget *widget) const;
     QTabWidget *activeEditorPane() const;
     CodeEditor *activeEditor() const;
@@ -183,6 +188,10 @@ public:
     void updateScmBadge(int count);
     void refreshGit();
     void reloadExtensionContributions();
+    QString formatProblemsContext(const QList<struct Diagnostic> &items) const;
+    QString currentProblemsSummary() const;
+    void sendProblemsToAgent(const QList<struct Diagnostic> &items);
+    ProblemsPanel *problemsPanel() const { return m_problems; }
 
 signals:
     void backRequested();
@@ -192,6 +201,7 @@ signals:
     void workspaceRootChanged(const QString &root);
     void statusMessage(const QString &message);
     void newAiChatRequested(const QString &workspaceRoot);
+    void sendPromptToAiChatRequested(const QString &workspaceRoot, const QString &prompt);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -312,6 +322,8 @@ private:
     bool m_closingAllEditors = false;
     QString m_tabDragPath;
     bool m_tabDragActive = false;
+    QString m_explorerClipboardPath;
+    bool m_explorerClipboardCut = false;
     QPoint m_tabPressPos;
     int m_tabPressIndex = -1;
 

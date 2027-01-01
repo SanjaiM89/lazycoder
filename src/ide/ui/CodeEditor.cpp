@@ -15,8 +15,11 @@
 #include <QTextBlock>
 #include <QAbstractItemView>
 #include <QAbstractProxyModel>
+#include <QApplication>
 #include <QCompleter>
 #include <QDateTime>
+#include <QScreen>
+#include <QStyledItemDelegate>
 #include <QDir>
 #include <QEvent>
 #include <QKeyEvent>
@@ -218,7 +221,11 @@ void EditorMinimap::mouseReleaseEvent(QMouseEvent *event) {
 void EditorMinimap::wheelEvent(QWheelEvent *event) {
     if (m_ed && m_ed->verticalScrollBar()) {
         QScrollBar *sb = m_ed->verticalScrollBar();
-        sb->setValue(sb->value() - event->angleDelta().y() / 2);
+        // VS Code default: 3 lines per standard 120-unit wheel notch.
+        const qreal deltaLines = -(event->angleDelta().y() / 120.0) * 3.0;
+        const int step = deltaLines > 0 ? qMax(1, qRound(deltaLines))
+                       : deltaLines < 0 ? qMin(-1, qRound(deltaLines)) : 0;
+        if (step != 0) sb->setValue(qBound(sb->minimum(), sb->value() + step, sb->maximum()));
         event->accept();
         return;
     }
@@ -291,6 +298,140 @@ protected:
 private:
     CodeEditor *m_ed;
 };
+constexpr int kRoleInsert = Qt::UserRole;
+constexpr int kRoleKind = Qt::UserRole + 1;
+constexpr int kRoleDetail = Qt::UserRole + 2;
+constexpr int kRolePrefix = Qt::UserRole + 3;
+
+class CompletionDelegate : public QStyledItemDelegate {
+public:
+    explicit CompletionDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const QString label = index.data(Qt::DisplayRole).toString();
+        const QString detail = index.data(kRoleDetail).toString();
+        const QFont f = lazycoder::codeFont(10.5);
+        QFontMetrics fm(f);
+        int w = 28 + fm.horizontalAdvance(label) + 18;
+        if (!detail.isEmpty()) w += fm.horizontalAdvance(detail) + 14;
+        return QSize(qBound(180, w, 460), qMax(24, option.fontMetrics.height() + 8));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const ThemeManager &tm = ThemeManager::instance();
+        const QRectF r = QRectF(option.rect);
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+
+        if (selected) {
+            QColor bg = tm.color(ThemeKeys::accent);
+            bg.setAlpha(tm.isDark() ? 56 : 42);
+            painter->fillRect(r, bg);
+            painter->fillRect(QRectF(r.left(), r.top() + 2, 2.5, r.height() - 4),
+                              tm.color(ThemeKeys::accent));
+        } else if (hovered) {
+            painter->fillRect(r, tm.color(ThemeKeys::menuHover));
+        }
+
+        const QString label = index.data(Qt::DisplayRole).toString();
+        const QString kind = index.data(kRoleKind).toString();
+        const QString detail = index.data(kRoleDetail).toString();
+        const QString prefix = index.data(kRolePrefix).toString();
+
+        // Kind badge (VS Code-style colored icon glyph).
+        QString badge = QStringLiteral("a");
+        QColor badgeColor = tm.color(ThemeKeys::secondaryText);
+        if (kind == QStringLiteral("keyword")) {
+            badge = QStringLiteral("K");
+            badgeColor = tm.isDark() ? QColor(0xC5, 0x86, 0xC0) : QColor(0xAF, 0x00, 0xDB);
+        } else if (kind == QStringLiteral("function") || kind == QStringLiteral("method")) {
+            badge = QStringLiteral("ƒ");
+            badgeColor = tm.isDark() ? QColor(0xDC, 0xDC, 0xAA) : QColor(0x79, 0x5E, 0x26);
+        } else if (kind == QStringLiteral("class") || kind == QStringLiteral("type")) {
+            badge = QStringLiteral("T");
+            badgeColor = tm.isDark() ? QColor(0x4E, 0xC9, 0xB0) : QColor(0x26, 0x7F, 0x99);
+        } else if (kind == QStringLiteral("snippet")) {
+            badge = QStringLiteral("S");
+            badgeColor = tm.isDark() ? QColor(0x6A, 0x99, 0x55) : QColor(0x00, 0x80, 0x00);
+        } else {
+            badge = QStringLiteral("v");
+            badgeColor = tm.isDark() ? QColor(0x9C, 0xDC, 0xFE) : QColor(0x00, 0x10, 0x80);
+        }
+
+        const QRectF badgeRect(r.left() + 8, r.center().y() - 8, 16, 16);
+        QColor badgeBg = badgeColor;
+        badgeBg.setAlpha(tm.isDark() ? 42 : 28);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(badgeBg);
+        painter->drawRoundedRect(badgeRect, 4, 4);
+        QFont badgeFont = lazycoder::codeFont(9);
+        badgeFont.setBold(true);
+        painter->setFont(badgeFont);
+        painter->setPen(badgeColor);
+        painter->drawText(badgeRect, Qt::AlignCenter, badge);
+
+        qreal x = badgeRect.right() + 8;
+        qreal rightEdge = r.right() - 10;
+
+        // Right-aligned muted detail / kind label.
+        const QString rightLabel = !detail.isEmpty() ? detail : kind;
+        if (!rightLabel.isEmpty()) {
+            QFont dFont = lazycoder::uiFont(9.5);
+            QFontMetrics dfm(dFont);
+            const qreal maxDW = qMin<qreal>(160.0, (rightEdge - x) * 0.42);
+            const QString elided = dfm.elidedText(rightLabel, Qt::ElideRight, int(maxDW));
+            const qreal dw = dfm.horizontalAdvance(elided);
+            painter->setFont(dFont);
+            painter->setPen(tm.color(ThemeKeys::disabledText));
+            painter->drawText(QRectF(rightEdge - dw, r.top(), dw, r.height()),
+                              Qt::AlignRight | Qt::AlignVCenter, elided);
+            rightEdge -= dw + 10;
+        }
+
+        // Syntax-colored label with matched prefix highlighted in accent color.
+        QFont codeF = lazycoder::codeFont(10.5);
+        QFontMetrics fm(codeF);
+        const qreal avail = qMax<qreal>(40, rightEdge - x);
+        const QString elidedLabel = fm.elidedText(label, Qt::ElideRight, int(avail));
+
+        QColor tokenColor = (kind == QStringLiteral("keyword"))
+            ? badgeColor
+            : (kind == QStringLiteral("function") || kind == QStringLiteral("class"))
+                ? badgeColor
+                : tm.color(ThemeKeys::text);
+
+        if (!prefix.isEmpty() && elidedLabel.startsWith(prefix, Qt::CaseInsensitive)) {
+            const int pLen = qMin(prefix.size(), elidedLabel.size());
+            const QString head = elidedLabel.left(pLen);
+            const QString tail = elidedLabel.mid(pLen);
+            QFont boldF = codeF;
+            boldF.setBold(true);
+            QFontMetrics bfm(boldF);
+            painter->setFont(boldF);
+            painter->setPen(tm.color(ThemeKeys::accent));
+            painter->drawText(QRectF(x, r.top(), bfm.horizontalAdvance(head) + 2, r.height()),
+                              Qt::AlignLeft | Qt::AlignVCenter, head);
+            x += bfm.horizontalAdvance(head);
+            painter->setFont(codeF);
+            painter->setPen(tokenColor);
+            painter->drawText(QRectF(x, r.top(), qMax<qreal>(0, rightEdge - x), r.height()),
+                              Qt::AlignLeft | Qt::AlignVCenter, tail);
+        } else {
+            painter->setFont(codeF);
+            painter->setPen(tokenColor);
+            painter->drawText(QRectF(x, r.top(), avail, r.height()),
+                              Qt::AlignLeft | Qt::AlignVCenter, elidedLabel);
+        }
+
+        painter->restore();
+    }
+};
+
 } // namespace
 
 namespace {
@@ -1708,23 +1849,44 @@ void CodeEditor::wheelEvent(QWheelEvent *event) {
         return;
     }
     QScrollBar *sb = verticalScrollBar();
-    if (m_smoothScrolling && sb && sb->maximum() > sb->minimum()
-        && event->angleDelta().y() != 0
-        && !(event->modifiers() & Qt::ControlModifier)) {
-        if (!m_scrollAnimation) {
-            m_scrollAnimation = new QPropertyAnimation(sb, "value", this);
-            m_scrollAnimation->setDuration(120);
-            m_scrollAnimation->setEasingCurve(QEasingCurve::OutCubic);
+    if (sb && sb->maximum() > sb->minimum() && !(event->modifiers() & Qt::ControlModifier)) {
+        // VS Code default scroll semantics:
+        //  - mouseWheelScrollSensitivity = 1 (~3 lines per 120-unit wheel notch)
+        //  - fastScrollSensitivity = 5 while holding Alt
+        //  - QPlainTextEdit's verticalScrollBar value is measured in LINES (blocks),
+        //    NOT pixels, so multiplying by lineSpacing previously jumped ~54 lines/notch!
+        const qreal multiplier = (event->modifiers() & Qt::AltModifier) ? 5.0 : 1.0;
+        qreal deltaLines = 0.0;
+        const int lineH = qMax(1, fontMetrics().lineSpacing());
+        if (!event->pixelDelta().isNull() && event->pixelDelta().y() != 0) {
+            deltaLines = -(qreal(event->pixelDelta().y()) / lineH) * multiplier;
+        } else if (event->angleDelta().y() != 0) {
+            deltaLines = -(qreal(event->angleDelta().y()) / 120.0) * 3.0 * multiplier;
         }
-        m_scrollAnimation->stop();
-        const int lines = qMax(1, qAbs(event->angleDelta().y()) / 120);
-        const int step = lines * qMax(1, fontMetrics().lineSpacing()) * 3;
-        const int delta = event->angleDelta().y() > 0 ? -step : step;
-        m_scrollAnimation->setStartValue(sb->value());
-        m_scrollAnimation->setEndValue(qBound(sb->minimum(), sb->value() + delta, sb->maximum()));
-        m_scrollAnimation->start();
-        event->accept();
-        return;
+        if (deltaLines != 0.0) {
+            m_scrollRemainder += deltaLines;
+            const int step = int(m_scrollRemainder);
+            if (step != 0) {
+                m_scrollRemainder -= step;
+                const int target = qBound(sb->minimum(), sb->value() + step, sb->maximum());
+                if (m_smoothScrolling && event->pixelDelta().isNull()) {
+                    if (!m_scrollAnimation) {
+                        m_scrollAnimation = new QPropertyAnimation(sb, "value", this);
+                        m_scrollAnimation->setDuration(90);
+                        m_scrollAnimation->setEasingCurve(QEasingCurve::OutCubic);
+                    }
+                    m_scrollAnimation->stop();
+                    m_scrollAnimation->setStartValue(sb->value());
+                    m_scrollAnimation->setEndValue(target);
+                    m_scrollAnimation->start();
+                } else {
+                    if (m_scrollAnimation) m_scrollAnimation->stop();
+                    sb->setValue(target);
+                }
+            }
+            event->accept();
+            return;
+        }
     }
     QPlainTextEdit::wheelEvent(event);
 }
@@ -2360,26 +2522,23 @@ void CodeEditor::runLanguageTool(const LanguageDefinition::ExternalTool &tool) {
 
 void CodeEditor::styleCompletionPopup() {
     if (!m_completer) return;
+    QAbstractItemView *popup = m_completer->popup();
     const ThemeManager &t = ThemeManager::instance();
     const QString bg = t.cssColor(ThemeKeys::menuBackground);
     const QString fg = t.cssColor(ThemeKeys::menuForeground);
     const QString border = t.cssColor(ThemeKeys::border);
-    const QString hover = t.cssColor(ThemeKeys::menuHover);
-    const QString sel = t.cssColor(ThemeKeys::selection);
-    const QString selFg = t.cssColor(ThemeKeys::text);
-    const QString family = lazycoder::codeFont(10).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
-    QFont popupFont = lazycoder::codeFont(10);
-    popupFont.setPointSizeF(10.0);
-    m_completer->popup()->setFont(popupFont);
-    m_completer->popup()->setStyleSheet(
+    QFont popupFont = lazycoder::codeFont(10.5);
+    popup->setFont(popupFont);
+    popup->setItemDelegate(new CompletionDelegate(popup));
+    popup->setMouseTracking(true);
+    popup->setCursor(Qt::PointingHandCursor);
+    if (popup->viewport()) popup->viewport()->setCursor(Qt::PointingHandCursor);
+    popup->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    popup->setStyleSheet(
         QStringLiteral(
             "QAbstractItemView#editorCompletionPopup { background:%1; color:%2; "
-            "border:1px solid %3; outline:0; padding:2px 0; "
-            "selection-background-color:%4; selection-color:%5; "
-            "font-family:'%7'; font-size:10pt; }"
-            "QAbstractItemView#editorCompletionPopup::item { min-height:22px; padding:2px 8px; }"
-            "QAbstractItemView#editorCompletionPopup::item:hover { background:%6; }")
-            .arg(bg, fg, border, sel, selFg, hover, family));
+            "border:1px solid %3; border-radius:6px; outline:0; padding:3px 0; }")
+            .arg(bg, fg, border));
 }
 
 void CodeEditor::formatDocument() {
@@ -2658,14 +2817,59 @@ QString CodeEditor::wordPrefix(const QString &lineBeforeCursor) {
     return m.hasMatch() ? m.captured(1) : QString();
 }
 
-void CodeEditor::fillCompletionModel(const QStringList &labels, const QStringList &inserts) {
+void CodeEditor::fillCompletionModel(const QStringList &labels, const QStringList &inserts,
+                                     const QStringList &kinds, const QStringList &details) {
     m_completeModel->clear();
+    const QTextCursor tc = textCursor();
+    const QString prefix = wordPrefix(tc.block().text().left(tc.positionInBlock()));
     for (int i = 0; i < labels.size(); ++i) {
         QStandardItem *item = new QStandardItem(labels[i]);
-        item->setData(i < inserts.size() ? inserts[i] : labels[i], Qt::UserRole);
+        item->setData(i < inserts.size() ? inserts[i] : labels[i], kRoleInsert);
+        item->setData(i < kinds.size() ? kinds[i] : QStringLiteral("variable"), kRoleKind);
+        item->setData(i < details.size() ? details[i] : QString(), kRoleDetail);
+        item->setData(prefix, kRolePrefix);
         item->setEditable(false);
         m_completeModel->appendRow(item);
     }
+}
+
+void CodeEditor::positionAndShowCompletionPopup() {
+    if (!m_completer || m_completeModel->rowCount() == 0) return;
+    QAbstractItemView *popup = m_completer->popup();
+    const QRect cr = cursorRect();
+    const int contentW = qBound(240,
+                                popup->sizeHintForColumn(0)
+                                    + popup->verticalScrollBar()->sizeHint().width() + 28,
+                                460);
+    // Use QCompleter to populate/filter the popup, then explicitly place it to
+    // the right & below the active line so it NEVER covers the word being typed!
+    QRect anchor = cr;
+    anchor.setWidth(contentW);
+    m_completer->complete(anchor);
+    preselectTopHit();
+
+    const int visibleRows = qMin(m_completer->maxVisibleItems(),
+                                 m_completer->completionModel()
+                                     ? m_completer->completionModel()->rowCount()
+                                     : 0);
+    const int rowH = qMax(24, popup->sizeHintForRow(0));
+    const int popupH = qBound(32, visibleRows * rowH + 8, 300);
+    popup->setFixedWidth(contentW);
+
+    // Offset slightly right (+10px) and below the caret line (+4px) in global coords.
+    QPoint globalPos = viewport()->mapToGlobal(QPoint(cr.right() + 10, cr.bottom() + 4));
+    if (QScreen *scr = QApplication::screenAt(globalPos)) {
+        const QRect avail = scr->availableGeometry();
+        if (globalPos.x() + contentW > avail.right() - 8) {
+            globalPos.setX(qMax(avail.left() + 8, avail.right() - contentW - 8));
+        }
+        if (globalPos.y() + popupH > avail.bottom() - 8) {
+            // Flip cleanly ABOVE the current line (never covering what is being typed).
+            const QPoint abovePos = viewport()->mapToGlobal(QPoint(cr.right() + 10, cr.top() - popupH - 4));
+            globalPos.setY(qMax(avail.top() + 8, abovePos.y()));
+        }
+    }
+    popup->move(globalPos);
 }
 
 void CodeEditor::triggerCompletion(bool force) {
@@ -2680,18 +2884,28 @@ void CodeEditor::triggerCompletion(bool force) {
         if (m_completer->popup()->isVisible()) m_completer->popup()->hide();
         return;
     }
+    const LanguageDefinition *langDef = LanguageRegistry::instance().language(m_languageId);
+    QSet<QString> keywords;
+    if (langDef) {
+        for (const QString &kw : langDef->keywords) keywords.insert(kw);
+    }
     // Instant local results (words + keywords), server items merge in async.
     const QStringList local = completionWords(tc.blockNumber(), 400);
     QStringList labels;
     QStringList inserts;
+    QStringList kinds;
+    QStringList details;
     for (const QString &w : local) {
         if (w.startsWith(prefix, Qt::CaseInsensitive) && w.compare(prefix, Qt::CaseInsensitive) != 0) {
             labels.append(w);
             inserts.append(w);
+            const bool isKw = keywords.contains(w);
+            kinds.append(isKw ? QStringLiteral("keyword") : QStringLiteral("variable"));
+            details.append(isKw ? QStringLiteral("keyword") : QString());
             if (labels.size() >= 60) break;
         }
     }
-    fillCompletionModel(labels, inserts);
+    fillCompletionModel(labels, inserts, kinds, details);
     m_completer->setCompletionPrefix(prefix);
     // Ask the language server too (throttled); stale replies are dropped.
     if (m_lsp && !m_filePath.isEmpty()
@@ -2700,11 +2914,9 @@ void CodeEditor::triggerCompletion(bool force) {
         m_lastCompleteId = m_lsp->requestCompletion(m_filePath, tc.blockNumber(), tc.positionInBlock());
     }
     if (m_completeModel->rowCount() > 0) {
-        QRect cr = cursorRect();
-        cr.setWidth(m_completer->popup()->sizeHintForColumn(0)
-                        + m_completer->popup()->verticalScrollBar()->sizeHint().width());
-        m_completer->complete(cr);
-        preselectTopHit();
+        positionAndShowCompletionPopup();
+    } else if (m_completer->popup()->isVisible()) {
+        m_completer->popup()->hide();
     }
 }
 
@@ -2712,32 +2924,45 @@ void CodeEditor::showCompletions(int reqId, const QList<QJsonObject> &items) {
     if (reqId != m_lastCompleteId || items.isEmpty() || !hasFocus()) return;
     QTextCursor tc = textCursor();
     const QString prefix = wordPrefix(tc.block().text().left(tc.positionInBlock()));
+    const LanguageDefinition *langDef = LanguageRegistry::instance().language(m_languageId);
+    QSet<QString> keywords;
+    if (langDef) {
+        for (const QString &kw : langDef->keywords) keywords.insert(kw);
+    }
     QStringList labels;
     QStringList inserts;
+    QStringList kinds;
+    QStringList details;
     QSet<QString> seen;
     for (const QJsonObject &item : items) {
         const QString label = item.value(QStringLiteral("label")).toString();
         if (label.isEmpty() || seen.contains(label)) continue;
         seen.insert(label);
-        const QString detail = item.value(QStringLiteral("detail")).toString();
-        labels.append(detail.isEmpty() ? label : label + QStringLiteral("  —  ") + detail.left(60));
+        const int lspKind = item.value(QStringLiteral("kind")).toInt();
+        QString kind = QStringLiteral("variable");
+        if (lspKind == 2 || lspKind == 3 || lspKind == 4) kind = QStringLiteral("function");
+        else if (lspKind == 7 || lspKind == 8 || lspKind == 22 || lspKind == 23) kind = QStringLiteral("class");
+        else if (lspKind == 14) kind = QStringLiteral("keyword");
+        else if (lspKind == 15) kind = QStringLiteral("snippet");
+        labels.append(label);
         inserts.append(item.value(QStringLiteral("insertText")).toString(label));
+        kinds.append(kind);
+        details.append(item.value(QStringLiteral("detail")).toString().left(48));
     }
     for (const QString &w : completionWords(tc.blockNumber(), 400)) {
         if (seen.contains(w) || !w.startsWith(prefix, Qt::CaseInsensitive)) continue;
         if (w.compare(prefix, Qt::CaseInsensitive) == 0) continue;
         labels.append(w);
         inserts.append(w);
+        const bool isKw = keywords.contains(w);
+        kinds.append(isKw ? QStringLiteral("keyword") : QStringLiteral("variable"));
+        details.append(isKw ? QStringLiteral("keyword") : QString());
         if (labels.size() >= 80) break;
     }
     if (labels.isEmpty()) return;
-    fillCompletionModel(labels, inserts);
+    fillCompletionModel(labels, inserts, kinds, details);
     m_completer->setCompletionPrefix(prefix);
-    QRect cr = cursorRect();
-    cr.setWidth(m_completer->popup()->sizeHintForColumn(0)
-                    + m_completer->popup()->verticalScrollBar()->sizeHint().width());
-    m_completer->complete(cr);
-    preselectTopHit();
+    positionAndShowCompletionPopup();
 }
 
 void CodeEditor::preselectTopHit() {
@@ -2781,20 +3006,50 @@ void CodeEditor::showDiagnostics(const QList<QJsonObject> &items) {
         const QJsonObject end = range.value(QStringLiteral("end")).toObject();
         const int sl = qBound(1, start.value(QStringLiteral("line")).toInt() + 1, qMax(1, lastBlock));
         const int el = qBound(1, end.value(QStringLiteral("line")).toInt() + 1, qMax(1, lastBlock));
-        QTextCursor c(document()->findBlockByNumber(sl - 1));
-        const int scol = qMax(0, start.value(QStringLiteral("character")).toInt());
-        c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMin(scol, c.block().length()));
-        QTextCursor tail(document()->findBlockByNumber(el - 1));
-        const int ecol = qMax(0, end.value(QStringLiteral("character")).toInt());
-        tail.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMin(ecol, tail.block().length()));
+        const QTextBlock startBlock = document()->findBlockByNumber(sl - 1);
+        const QTextBlock endBlock = document()->findBlockByNumber(el - 1);
+        if (!startBlock.isValid()) continue;
+        const int blockTextLen = startBlock.text().size();
+        const int scol = qBound(0, start.value(QStringLiteral("character")).toInt(), blockTextLen);
+        QTextCursor c(startBlock);
+        c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, scol);
+        QTextCursor tail(endBlock.isValid() ? endBlock : startBlock);
+        const int ecol = qBound(0, end.value(QStringLiteral("character")).toInt(),
+                                tail.block().text().size());
+        tail.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, ecol);
         c.setPosition(tail.position(), QTextCursor::KeepAnchor);
-        if (!c.hasSelection()) continue;
+
+        // Built-in static / compiler diagnostics often report a point range
+        // (start == end). Expand to cover the token/word at that column so
+        // red dashed error indicators are always clearly visible in the editor!
+        if (!c.hasSelection()) {
+            const QString lineText = startBlock.text();
+            if (lineText.isEmpty()) continue;
+            int from = qBound(0, scol, qMax(0, int(lineText.size() - 1)));
+            int to = from + 1;
+            if (lineText.at(from).isLetterOrNumber() || lineText.at(from) == QLatin1Char('_')) {
+                while (from > 0 && (lineText.at(from - 1).isLetterOrNumber()
+                                    || lineText.at(from - 1) == QLatin1Char('_')))
+                    --from;
+                while (to < lineText.size() && (lineText.at(to).isLetterOrNumber()
+                                                || lineText.at(to) == QLatin1Char('_')))
+                    ++to;
+            } else {
+                while (to < lineText.size() && !lineText.at(to).isSpace() && (to - from) < 8)
+                    ++to;
+            }
+            c.setPosition(startBlock.position() + from);
+            c.setPosition(startBlock.position() + to, QTextCursor::KeepAnchor);
+            if (!c.hasSelection()) continue;
+        }
         QTextCharFormat fmt;
-        fmt.setUnderlineStyle(QTextCharFormat::WaveUnderline);
         const int sev = it.value(QStringLiteral("severity")).toInt();
+        fmt.setUnderlineStyle(QTextCharFormat::DashUnderline);
         fmt.setUnderlineColor(isMonoTheme()
             ? (sev == 1 ? QColor(0xF2, 0xF2, 0xF2) : QColor(0x99, 0x99, 0x99))
-            : (sev == 1 ? QColor(0xF0, 0x44, 0x44) : QColor(0xE0, 0xB0, 0x00)));
+            : (sev == 1 ? QColor(0xF1, 0x4C, 0x4C)
+               : sev == 2 ? QColor(0xCC, 0xA7, 0x00)
+                          : QColor(0x37, 0x94, 0xFF)));
         QTextEdit::ExtraSelection sel;
         sel.cursor = c;
         sel.format = fmt;

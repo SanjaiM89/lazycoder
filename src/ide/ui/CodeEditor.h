@@ -202,7 +202,9 @@ private:
     // Visual width of `text`'s leading whitespace (tabs advance to the next
     // indent stop); stops at the first non-blank character.
     static int visualIndent(const QString &text, int indentWidth);
-    void fillCompletionModel(const QStringList &labels, const QStringList &inserts);
+    void fillCompletionModel(const QStringList &labels, const QStringList &inserts,
+                             const QStringList &kinds = {}, const QStringList &details = {});
+    void positionAndShowCompletionPopup();
     void styleCompletionPopup();
     void triggerCompletion(bool force);
     void preselectTopHit();
@@ -235,6 +237,7 @@ private:
     QString m_fontFamily;
     QString m_fontWeight = QStringLiteral("normal");
     QString m_lineHighlightMode = QStringLiteral("line");
+    qreal m_scrollRemainder = 0.0;
     class QPropertyAnimation *m_scrollAnimation = nullptr;
     class QWidget *m_gutter = nullptr;
     class QWidget *m_minimap = nullptr;
