@@ -310,7 +310,13 @@ public:
 
   void setFilter(const QString &text)
   {
+    const bool hadNeedle = proxy->hasNeedle();
     proxy->setNeedle(text);
+    if (proxy->hasNeedle()) {
+      table->clearSpans();
+    } else if (hadNeedle && !sorted_) {
+      applyMerges();
+    }
   }
 
   void setSort(int column, Qt::SortOrder order)
@@ -449,14 +455,12 @@ QWidget *makeSpreadsheetViewer(const SpreadsheetData &data, QWidget *parent)
   QObject::connect(filter, &QLineEdit::textChanged, root, [currentPage](const QString &text) {
     if (SheetPage *page = currentPage()) page->setFilter(text);
   });
-  auto applySort = [sortColumn, sortOrder, tabs, pages, currentPage] {
+  auto applySort = [sortColumn, sortOrder, pages] {
     const int col = sortColumn->currentData().toInt();
     const Qt::SortOrder order =
         sortOrder->isChecked() ? Qt::DescendingOrder : Qt::AscendingOrder;
     // Apply the same sort to every sheet so switching tabs keeps it.
-    Q_UNUSED(tabs);
     for (SheetPage *page : pages) page->setSort(col, order);
-    if (SheetPage *page = currentPage()) page->setSort(col, order);
   };
   QObject::connect(sortColumn, &QComboBox::currentIndexChanged, root, [applySort](int) { applySort(); });
   QObject::connect(sortOrder, &QToolButton::toggled, root, [applySort, sortOrder](bool on) {

@@ -66,10 +66,10 @@ void TerminalWidget::applyTerminalStyle() {
         "QPlainTextEdit { background:%1; color:%2; border:0; "
         "font-family:'%5'; font-size:%6pt; "
         "selection-background-color:%3; selection-color:%4; padding:8px; }")
-        .arg(t.color(ThemeKeys::terminalBackground).name(),
-             t.color(ThemeKeys::terminalForeground).name(),
-             t.color(ThemeKeys::terminalSelection).name(),
-             t.color(ThemeKeys::text).name(),
+        .arg(t.cssColor(ThemeKeys::terminalBackground),
+             t.cssColor(ThemeKeys::terminalForeground),
+             t.cssColor(ThemeKeys::terminalSelection),
+             t.cssColor(ThemeKeys::text),
              family,
              QString::number(m_fontSize)));
 }

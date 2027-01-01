@@ -19,6 +19,9 @@ public:
     QString themeId() const { return m_active.id; }
     const ThemeDefinition &theme() const { return m_active; }
     QColor color(const QString &key) const;
+    // CSS color string preserving alpha (rgba(...) when translucent, #rrggbb otherwise).
+    static QString cssColor(const QColor &c);
+    QString cssColor(const QString &key) const;
     template <typename T>
     T value(const QString &key) const {
         return static_cast<T>(color(key));

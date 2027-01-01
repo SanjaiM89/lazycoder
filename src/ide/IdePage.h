@@ -22,8 +22,10 @@ class QDir;
 class QEvent;
 class QMimeData;
 class QShowEvent;
+class BuiltInDiagnostics;
 class CloseIconStyle;
 class CodeEditor;
+class CodeRunner;
 class CommandPalette;
 class DapClient;
 class DiffViewer;
@@ -151,6 +153,9 @@ public:
     void formatDocument();
     void goToLine();
     void runTask();
+    void runActiveFile();
+    void stopRunningCode();
+    void analyzeActiveFile();
     void zoomTextIn();
     void zoomTextOut();
     void zoomUiIn();
@@ -160,6 +165,8 @@ public:
     // Session / persistence.
     void collectWorkbenchState();
     void restoreWorkbenchState();
+    void saveProjectSession(const QString &root);
+    void restoreProjectSession(const QString &root);
 
     // Explorer helpers (public for tests, same code paths the UI uses).
     static QString explorerDragMimeType();
@@ -344,8 +351,13 @@ private:
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_autoSaveTimer = nullptr;
     QTimer *m_recoveryTimer = nullptr;
+    QTimer *m_diagTimer = nullptr;
     TaskRunner *m_tasks = nullptr;
+    CodeRunner *m_codeRunner = nullptr;
+    BuiltInDiagnostics *m_diagnostics = nullptr;
+    QToolButton *m_runButton = nullptr;
     DapClient *m_dap = nullptr;
+    bool m_restoringSession = false;
 
     AiChatFactory m_aiChatFactory;
     QPointer<QWidget> m_aiChatWidget;

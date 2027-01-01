@@ -39,5 +39,11 @@ QWidget *makeSpreadsheetViewer(const SpreadsheetData &data, QWidget *parent = nu
 QWidget *makePresentationViewer(const PresentationData &data, QWidget *parent = nullptr);
 QWidget *makeWordViewer(const WordDocument &doc, QWidget *parent = nullptr);
 QWidget *makeZipViewer(const QVector<ZipEntryInfo> &entries, bool truncated, QWidget *parent = nullptr);
+// Fallback PDF viewer used when Qt6::Pdf is not compiled into the build.
+// Uses poppler's pdftoppm/pdftotext when available at runtime, otherwise the
+// built-in pure-Qt/zlib PdfDoc renderer. Returns nullptr and sets *errorOut on
+// failure (missing, corrupt, or password-protected PDF).
+QWidget *makeBuiltinPdfViewer(const QString &file, QString *errorOut = nullptr,
+                              QWidget *parent = nullptr);
 
 } // namespace lazycoder

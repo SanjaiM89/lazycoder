@@ -1,11 +1,13 @@
 #include "ide/ui/PointerCursorFilter.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QLabel>
 #include <QListView>
+#include <QMenu>
 #include <QMenuBar>
 #include <QScrollBar>
 #include <QSlider>
@@ -31,10 +33,7 @@ bool PointerCursorFilter::eventFilter(QObject *watched, QEvent *event) {
         break;
     }
     case QEvent::Enter: {
-        if (auto *w = qobject_cast<QWidget *>(watched)) {
-            if (isClickable(w) && w->cursor().shape() == Qt::ArrowCursor)
-                w->setCursor(Qt::PointingHandCursor);
-        }
+        if (auto *w = qobject_cast<QWidget *>(watched)) applyToOne(w);
         break;
     }
     default:
@@ -53,6 +52,7 @@ bool PointerCursorFilter::isClickable(const QObject *o) {
     if (qobject_cast<const QTabBar *>(o)) return true;
     if (qobject_cast<const QToolBar *>(o)) return true;
     if (qobject_cast<const QMenuBar *>(o)) return true;
+    if (qobject_cast<const QMenu *>(o)) return true;
     if (qobject_cast<const QSlider *>(o)) return true;
     if (qobject_cast<const QComboBox *>(o)) return true;
     if (qobject_cast<const QSpinBox *>(o)) return true;
@@ -69,6 +69,18 @@ void PointerCursorFilter::applyToOne(QWidget *w) {
     if (!w) return;
     if (isClickable(w) && w->cursor().shape() == Qt::ArrowCursor)
         w->setCursor(Qt::PointingHandCursor);
+    // In Qt, QAbstractItemView subclasses (QListView, QListWidget, QTreeView,
+    // QTableView) display the viewport's cursor over items, not the outer view's.
+    if (auto *view = qobject_cast<QAbstractItemView *>(w)) {
+        if (view->viewport() && view->viewport()->cursor().shape() == Qt::ArrowCursor)
+            view->viewport()->setCursor(Qt::PointingHandCursor);
+    }
+    if (auto *combo = qobject_cast<QComboBox *>(w)) {
+        if (combo->view() && combo->view()->viewport()
+            && combo->view()->viewport()->cursor().shape() == Qt::ArrowCursor) {
+            combo->view()->viewport()->setCursor(Qt::PointingHandCursor);
+        }
+    }
 }
 
 void PointerCursorFilter::applyTo(QWidget *w) {

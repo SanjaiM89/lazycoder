@@ -13,10 +13,12 @@
 #include "ide/ext/ExtensionSuggestionToast.h"
 #include "ide/languages/FormatterManager.h"
 #include "ide/languages/LanguageRegistry.h"
+#include "ide/lsp/BuiltInDiagnostics.h"
 #include "ide/lsp/ServerManager.h"
 #include "ide/settings/KeybindingsPage.h"
 #include "ide/settings/SettingsEditor.h"
 #include "ide/settings/SettingsPage.h"
+#include "ide/tasks/CodeRunner.h"
 #include "ide/tasks/TaskRunner.h"
 #include "ide/terminal/TerminalPanel.h"
 #include "ide/ui/CloseIconStyle.h"
@@ -146,15 +148,21 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
     m_recoveryTimer->setSingleShot(true);
     m_recoveryTimer->setInterval(1200);
     connect(m_recoveryTimer, &QTimer::timeout, this, &IdePage::saveRecoverySnapshots);
+    m_diagTimer = new QTimer(this);
+    m_diagTimer->setSingleShot(true);
+    m_diagTimer->setInterval(450);
+    connect(m_diagTimer, &QTimer::timeout, this, &IdePage::analyzeActiveFile);
 
     m_gitStatus = new GitStatus(this);
     m_servers = new LspServerManager(this);
+    m_diagnostics = new BuiltInDiagnostics(this);
     m_snippets = new SnippetStore(this);
     m_extHost = new ZedExtensionHost(this);
     m_extHost->setSnippetStore(m_snippets);
     m_palette = new CommandPalette(this);
     m_watcher = new QFileSystemWatcher(this);
     m_tasks = new TaskRunner(this);
+    m_codeRunner = new CodeRunner(this);
     m_dap = new DapClient(this);
 
     buildUi();
@@ -195,6 +203,9 @@ IdePage::IdePage(QWidget *parent, const QString &settingsFile)
 IdePage::~IdePage()
 {
     if (m_recoveryTimer) m_recoveryTimer->stop();
+    if (m_diagTimer) m_diagTimer->stop();
+    if (m_codeRunner) m_codeRunner->stop();
+    if (!m_projectRoot.isEmpty()) saveProjectSession(m_projectRoot);
     saveRecoverySnapshots();
 }
 
@@ -566,6 +577,7 @@ void IdePage::buildActivityBar()
         button->setCheckable(true);
         button->setAutoRaise(true);
         button->setFixedSize(48, 48);
+        button->setCursor(Qt::PointingHandCursor);
         button->setProperty("idePageIndex", act.page);
         layout->addWidget(button);
         m_activityButtons.append(button);
@@ -587,6 +599,7 @@ void IdePage::buildActivityBar()
     m_aiChatActivity->setCheckable(true);
     m_aiChatActivity->setAutoRaise(true);
     m_aiChatActivity->setFixedSize(48, 48);
+    m_aiChatActivity->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_aiChatActivity);
     connect(m_aiChatActivity, &QToolButton::clicked, this, [this] {
         setAiChatPanelVisible(m_aiChatActivity && m_aiChatActivity->isChecked());
@@ -600,6 +613,7 @@ void IdePage::buildActivityBar()
     m_problemsActivity->setToolTip(QStringLiteral("Problems"));
     m_problemsActivity->setAutoRaise(true);
     m_problemsActivity->setFixedSize(48, 48);
+    m_problemsActivity->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_problemsActivity);
     connect(m_problemsActivity, &QToolButton::clicked, this, &IdePage::showProblems);
 
@@ -611,6 +625,7 @@ void IdePage::buildActivityBar()
     m_accountActivity->setToolTip(QStringLiteral("Accounts & Settings"));
     m_accountActivity->setAutoRaise(true);
     m_accountActivity->setFixedSize(48, 48);
+    m_accountActivity->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_accountActivity);
     connect(m_accountActivity, &QToolButton::clicked, this, [this] {
         showSettingsCategory(QStringLiteral("accounts"));
@@ -624,6 +639,7 @@ void IdePage::buildActivityBar()
     m_settingsActivity->setToolTip(QStringLiteral("Settings"));
     m_settingsActivity->setAutoRaise(true);
     m_settingsActivity->setFixedSize(48, 48);
+    m_settingsActivity->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_settingsActivity);
     connect(m_settingsActivity, &QToolButton::clicked, this, &IdePage::showSettings);
 }
@@ -650,12 +666,14 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
     newFileButton->setToolTip(QStringLiteral("New File (Ctrl+N)"));
     newFileButton->setAutoRaise(true);
     newFileButton->setFixedSize(26, 26);
+    newFileButton->setCursor(Qt::PointingHandCursor);
     connect(newFileButton, &QToolButton::clicked, this, &IdePage::newFileHere);
     auto *newFolderButton = new QToolButton(headerRow);
     newFolderButton->setIcon(iconFor(QStringLiteral("folder-plus")));
     newFolderButton->setToolTip(QStringLiteral("New Folder (Ctrl+Shift+N)"));
     newFolderButton->setAutoRaise(true);
     newFolderButton->setFixedSize(26, 26);
+    newFolderButton->setCursor(Qt::PointingHandCursor);
     connect(newFolderButton, &QToolButton::clicked, this, &IdePage::newFolderHere);
     headerLayout->addWidget(newFileButton);
     headerLayout->addWidget(newFolderButton);
@@ -873,30 +891,65 @@ void IdePage::buildPanel()
     m_termActions = new QWidget(m_panelWidget);
     auto *actionsLayout = new QHBoxLayout(m_termActions);
     actionsLayout->setContentsMargins(0, 0, 6, 0);
-    actionsLayout->setSpacing(2);
-    auto *newTerm = new QToolButton(m_termActions);
-    newTerm->setObjectName(QStringLiteral("ideTermAction"));
+    actionsLayout->setSpacing(3);
+
+    // VS Code-style split button: separate "+" and "▾" halves so the dropdown
+    // arrow never overlaps the plus icon.
+    auto *splitGroup = new QWidget(m_termActions);
+    splitGroup->setObjectName(QStringLiteral("ideTermSplitGroup"));
+    auto *groupLayout = new QHBoxLayout(splitGroup);
+    groupLayout->setContentsMargins(0, 0, 0, 0);
+    groupLayout->setSpacing(0);
+    auto *newTerm = new QToolButton(splitGroup);
+    newTerm->setObjectName(QStringLiteral("ideTermSplitMain"));
     newTerm->setIcon(iconFor(QStringLiteral("plus")));
-    newTerm->setToolTip(QStringLiteral("New terminal"));
-    newTerm->setPopupMode(QToolButton::MenuButtonPopup);
-    auto *profiles = new QMenu(newTerm);
+    newTerm->setIconSize(QSize(14, 14));
+    newTerm->setFixedSize(22, 22);
+    newTerm->setAutoRaise(true);
+    newTerm->setCursor(Qt::PointingHandCursor);
+    newTerm->setToolTip(QStringLiteral("New Terminal"));
+    connect(newTerm, &QToolButton::clicked, this, [this] { m_terminal->newTerminal(); });
+
+    auto *termDrop = new QToolButton(splitGroup);
+    termDrop->setObjectName(QStringLiteral("ideTermSplitArrow"));
+    termDrop->setIcon(iconFor(QStringLiteral("chevron-down")));
+    termDrop->setIconSize(QSize(11, 11));
+    termDrop->setFixedSize(16, 22);
+    termDrop->setAutoRaise(true);
+    termDrop->setCursor(Qt::PointingHandCursor);
+    termDrop->setPopupMode(QToolButton::InstantPopup);
+    termDrop->setToolTip(QStringLiteral("Launch Profile…"));
+    auto *profiles = new QMenu(termDrop);
     for (const QString &profile : m_terminal->profileNames()) {
-        QAction *action = profiles->addAction(QStringLiteral("New ") + profile + QStringLiteral(" terminal"));
+        QAction *action = profiles->addAction(iconFor(QStringLiteral("terminal")),
+                                              QStringLiteral("New %1 terminal").arg(profile));
         connect(action, &QAction::triggered, this, [this, profile] { m_terminal->newTerminal(profile); });
     }
-    newTerm->setMenu(profiles);
-    connect(newTerm, &QToolButton::clicked, this, [this] { m_terminal->newTerminal(); });
+    termDrop->setMenu(profiles);
+    groupLayout->addWidget(newTerm);
+    groupLayout->addWidget(termDrop);
+
     auto *splitTerm = new QToolButton(m_termActions);
     splitTerm->setObjectName(QStringLiteral("ideTermAction"));
     splitTerm->setIcon(iconFor(QStringLiteral("split")));
-    splitTerm->setToolTip(QStringLiteral("Split terminal in two"));
+    splitTerm->setIconSize(QSize(14, 14));
+    splitTerm->setFixedSize(24, 22);
+    splitTerm->setAutoRaise(true);
+    splitTerm->setCursor(Qt::PointingHandCursor);
+    splitTerm->setToolTip(QStringLiteral("Split Terminal"));
     connect(splitTerm, &QToolButton::clicked, this, [this] { m_terminal->splitCurrent(); });
+
     auto *killTerm = new QToolButton(m_termActions);
     killTerm->setObjectName(QStringLiteral("ideTermAction"));
     killTerm->setIcon(iconFor(QStringLiteral("trash")));
-    killTerm->setToolTip(QStringLiteral("Kill active terminal"));
+    killTerm->setIconSize(QSize(14, 14));
+    killTerm->setFixedSize(24, 22);
+    killTerm->setAutoRaise(true);
+    killTerm->setCursor(Qt::PointingHandCursor);
+    killTerm->setToolTip(QStringLiteral("Kill Active Terminal"));
     connect(killTerm, &QToolButton::clicked, this, [this] { m_terminal->killCurrent(); });
-    actionsLayout->addWidget(newTerm);
+
+    actionsLayout->addWidget(splitGroup);
     actionsLayout->addWidget(splitTerm);
     actionsLayout->addWidget(killTerm);
     m_panelTabs->setCornerWidget(m_termActions, Qt::TopRightCorner);
@@ -922,6 +975,7 @@ void IdePage::buildStatusBar()
     m_branchLabel->setObjectName(QStringLiteral("branchLabel"));
     m_problemsLabel = new QLabel(bar);
     m_problemsLabel->setObjectName(QStringLiteral("ideProblemsStatus"));
+    m_problemsLabel->setCursor(Qt::PointingHandCursor);
     m_taskStatusLabel = new QLabel(bar);
     m_taskStatusLabel->setObjectName(QStringLiteral("ideTaskStatus"));
     m_languageLabel = new QLabel(bar);
@@ -1006,6 +1060,7 @@ void IdePage::setupShortcuts()
     add(QKeySequence(QKeyCombination(Qt::SHIFT | Qt::ALT, Qt::Key_Left)),
         [this] { if (CodeEditor *ed = activeEditor()) ed->shrinkSelection(); });
     add(QKeySequence(Qt::Key_F5), [this] { runTask(); });
+    add(QKeySequence(QStringLiteral("Ctrl+Alt+N")), [this] { runActiveFile(); });
     add(QKeySequence(QStringLiteral("Ctrl+Shift+I")), [this] { emit backRequested(); });
 }
 
@@ -1018,7 +1073,38 @@ void IdePage::setupConnections()
         if (m_problemsLabel) m_problemsLabel->setText(n > 0 ? QStringLiteral("⚠ %1").arg(n) : QString());
         updateStatusBar();
     });
+    connect(m_problems, &ProblemsPanel::reanalyzeRequested, this, &IdePage::analyzeActiveFile);
     connect(m_servers, &LspServerManager::diagnostics, this, &IdePage::onLspDiagnostics);
+    if (m_diagnostics) {
+        connect(m_diagnostics, &BuiltInDiagnostics::diagnosticsReady, this,
+                [this](const QString &file, const QList<QJsonObject> &items) {
+                    onLspDiagnostics(QUrl::fromLocalFile(file).toString(), items);
+                });
+    }
+    if (m_codeRunner) {
+        connect(m_codeRunner, &CodeRunner::started, this, [this](const QString &) {
+            if (m_output) m_output->setRunningStatus(true, QStringLiteral("Running…"));
+            if (m_taskStatusLabel) m_taskStatusLabel->setText(QStringLiteral("Running code…"));
+        });
+        connect(m_codeRunner, &CodeRunner::output, this, [this](const QString &text, bool isErr) {
+            if (!m_output) return;
+            if (isErr) m_output->appendError(QStringLiteral("Run"), text);
+            else m_output->append(QStringLiteral("Run"), text);
+        });
+        connect(m_codeRunner, &CodeRunner::finished, this, [this](bool ok, int code, qint64 ms) {
+            const QString summary = QStringLiteral("[Done] exited with code=%1 in %2 ms\n").arg(code).arg(ms);
+            if (m_output) {
+                if (ok) m_output->append(QStringLiteral("Run"), summary);
+                else m_output->appendError(QStringLiteral("Run"), summary);
+                m_output->setRunningStatus(false, QStringLiteral("Exit %1 · %2 ms").arg(code).arg(ms));
+            }
+            if (m_taskStatusLabel) m_taskStatusLabel->clear();
+        });
+        connect(m_codeRunner, &CodeRunner::diagnosticsParsed, this,
+                [this](const QString &file, const QList<QJsonObject> &items) {
+                    onLspDiagnostics(QUrl::fromLocalFile(file).toString(), items);
+                });
+    }
     connect(m_servers, &LspServerManager::serverError, this, [this](const QString &text) {
         if (m_output) m_output->append(QStringLiteral("lsp"), text);
     });
@@ -1282,6 +1368,13 @@ void IdePage::openFolderPath(const QString &dir)
     if (dir.isEmpty()) return;
     const QString cleaned = QDir::cleanPath(dir);
     if (!QDir(cleaned).exists()) return;
+    const QString previousRoot = m_projectRoot;
+    const bool switchingFolder = !previousRoot.isEmpty() && previousRoot != cleaned;
+    if (switchingFolder && !m_restoringSession) {
+        saveProjectSession(previousRoot);
+        if (m_problems) m_problems->clearAll();
+        closeAllEditorTabs();
+    }
     m_projectRoot = cleaned;
     m_settings->setLastFolder(m_projectRoot);
     if (m_settingsEditor) m_settingsEditor->setWorkspace(m_projectRoot);
@@ -1338,6 +1431,8 @@ void IdePage::openFolderPath(const QString &dir)
     refreshGitStatusMap();
     loadTasks();
     if (m_welcome) m_welcome->setRecent(m_settings->recentFolders());
+    if (switchingFolder && !m_restoringSession)
+        restoreProjectSession(m_projectRoot);
     updateStatusBar();
     updateAiChatAvailability();
     emit workspaceRootChanged(m_projectRoot);
@@ -1345,7 +1440,9 @@ void IdePage::openFolderPath(const QString &dir)
 
 void IdePage::closeFolder()
 {
+    if (!m_projectRoot.isEmpty()) saveProjectSession(m_projectRoot);
     m_projectRoot.clear();
+    if (m_problems) m_problems->clearAll();
     if (m_settings) m_settings->setLastFolder(QString());
     if (m_workspaceLabel) {
         m_workspaceLabel->setProperty("fullWorkspaceText", QStringLiteral("No Folder Opened"));
@@ -1487,8 +1584,11 @@ void IdePage::openFilePath(const QString &path)
             m_servers->changeDocument(ed->filePath(), ed->toPlainText());
         if (m_settings->filesAutoSave() == QStringLiteral("afterDelay")) m_autoSaveTimer->start();
         if (m_recoveryTimer) m_recoveryTimer->start();
+        if (m_diagTimer) m_diagTimer->start();
         maybeSuggestExtension(ed->filePath(), ed);
     });
+    if (m_diagnostics && !ed->isLargeFile())
+        m_diagnostics->analyzeFile(path, ed->toPlainText(), true);
     connect(ed, &CodeEditor::zoomRequested, this, [this](int delta) {
         if (delta > 0) zoomTextIn();
         else zoomTextOut();
@@ -1560,10 +1660,18 @@ void IdePage::configureEditorPane(QTabWidget *pane, bool primary)
         button->setFixedSize(26, 26);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
+        button->setCursor(Qt::PointingHandCursor);
         button->setToolTip(tip);
         cornerLayout->addWidget(button);
         return button;
     };
+    auto *runButton = makeAction(QStringLiteral("play"), QStringLiteral("Run Code (Ctrl+Alt+N)"));
+    runButton->setObjectName(QStringLiteral("editorRunButton"));
+    if (primary) m_runButton = runButton;
+    connect(runButton, &QToolButton::clicked, this, [this, pane] {
+        if (pane != activeEditorPane()) m_activeEditorPane = pane;
+        runActiveFile();
+    });
     auto *splitButton = makeAction(QStringLiteral("split"), QStringLiteral("Split Editor Right"));
     connect(splitButton, &QToolButton::clicked, this, [this, pane] {
         if (pane != activeEditorPane()) m_activeEditorPane = pane;
@@ -1960,6 +2068,8 @@ void IdePage::saveCurrentTab()
     else {
         if (!ed->filePath().isEmpty()) lazycoder::EditorRecovery::remove(lazycoder::EditorRecovery::directory(), ed->filePath());
         if (m_servers) m_servers->saveDocument(ed->filePath(), ed->toPlainText());
+        if (m_diagnostics && !ed->isLargeFile())
+            m_diagnostics->analyzeFile(ed->filePath(), ed->toPlainText(), true);
     }
     refreshGit();
 }
@@ -2267,6 +2377,9 @@ void IdePage::showPalette()
         {QStringLiteral("git.refresh"), QStringLiteral("Git: Refresh"), [this] { refreshGit(); }},
         {QStringLiteral("git.diff"), QStringLiteral("Git: Diff Current File"), [this] { showGitDiff(); }},
         {QStringLiteral("tasks.run"), QStringLiteral("Tasks: Run Task…"), [this] { runTask(); }},
+        {QStringLiteral("code.run"), QStringLiteral("Code: Run Active File"), [this] { runActiveFile(); }},
+        {QStringLiteral("code.stop"), QStringLiteral("Code: Stop Running Code"), [this] { stopRunningCode(); }},
+        {QStringLiteral("code.analyze"), QStringLiteral("Code: Analyze Active File for Problems"), [this] { analyzeActiveFile(); }},
         {QStringLiteral("ext.installFolder"), QStringLiteral("Extensions: Install Zed Extension Folder…"), [this] {
              showExtensionsPanel();
              QMetaObject::invokeMethod(m_extPanel, "installFolder");
@@ -2894,6 +3007,43 @@ void IdePage::runTask()
     m_tasks->run(chosen);
 }
 
+void IdePage::runActiveFile()
+{
+    if (!m_codeRunner) return;
+    CodeEditor *ed = activeEditor();
+    if (!ed || ed->filePath().isEmpty()) {
+        showOutput();
+        if (m_output) m_output->appendError(QStringLiteral("Run"), QStringLiteral("Open a source file to run it."));
+        return;
+    }
+    if (ed->isDirty()) ed->save();
+    showOutput();
+    if (m_output) {
+        m_output->showChannel(QStringLiteral("Run"));
+        m_output->clearChannel(QStringLiteral("Run"));
+    }
+    m_codeRunner->runFile(ed->filePath(), m_projectRoot);
+}
+
+void IdePage::stopRunningCode()
+{
+    if (!m_codeRunner) return;
+    m_codeRunner->stop();
+    if (m_output) {
+        m_output->append(QStringLiteral("Run"), QStringLiteral("[Stopped]\n"));
+        m_output->setRunningStatus(false, QStringLiteral("Stopped"));
+    }
+    if (m_taskStatusLabel) m_taskStatusLabel->clear();
+}
+
+void IdePage::analyzeActiveFile()
+{
+    if (!m_diagnostics) return;
+    CodeEditor *ed = activeEditor();
+    if (!ed || ed->filePath().isEmpty() || ed->isLargeFile()) return;
+    m_diagnostics->analyzeFile(ed->filePath(), ed->toPlainText(), !ed->isDirty());
+}
+
 void IdePage::onLspDiagnostics(const QString &uri, const QList<QJsonObject> &items)
 {
     if (!m_problems) return;
@@ -3025,6 +3175,7 @@ void IdePage::buildAiChatDock()
     closeButton->setIconSize(QSize(14, 14));
     closeButton->setAutoRaise(true);
     closeButton->setFixedSize(26, 26);
+    closeButton->setCursor(Qt::PointingHandCursor);
     closeButton->setToolTip(QStringLiteral("Hide AI Chat"));
     connect(closeButton, &QToolButton::clicked, this, [this] { setAiChatPanelVisible(false); });
     headerLayout->addWidget(closeButton);
@@ -3801,8 +3952,153 @@ void IdePage::restoreRecoverySnapshots()
     }
 }
 
+void IdePage::saveProjectSession(const QString &root)
+{
+    if (root.isEmpty() || !QDir(root).exists()) return;
+    const QString sessionDir = QDir(root).filePath(QStringLiteral(".lazycoder"));
+    const QString sessionPath = QDir(sessionDir).filePath(QStringLiteral("session.json"));
+    const QString cleanRoot = QDir::cleanPath(root);
+    const QString rootPrefix = cleanRoot.endsWith(QLatin1Char('/')) ? cleanRoot : cleanRoot + QLatin1Char('/');
+
+    auto toStored = [&](const QString &absPath) {
+        const QString clean = QDir::cleanPath(absPath);
+        if (clean.startsWith(rootPrefix)) return clean.mid(rootPrefix.size());
+        return clean;
+    };
+
+    QJsonArray openArr;
+    QJsonObject cursorsObj;
+    QStringList seen;
+    QString activePath;
+
+    if (QTabWidget *activePane = activeEditorPane()) {
+        if (QWidget *cur = activePane->currentWidget()) {
+            if (auto *ed = qobject_cast<CodeEditor *>(cur)) activePath = ed->filePath();
+            else if (cur->property("ideFilePreview").toBool())
+                activePath = cur->property("ideFilePath").toString();
+        }
+    }
+
+    for (QTabWidget *pane : m_editorPanes) {
+        if (!pane) continue;
+        for (int i = 0; i < pane->count(); ++i) {
+            QWidget *w = pane->widget(i);
+            if (!w || w == m_welcome) continue;
+            QString fp;
+            if (auto *ed = qobject_cast<CodeEditor *>(w)) {
+                fp = ed->filePath();
+                if (!fp.isEmpty()) {
+                    const QTextCursor c = ed->textCursor();
+                    QJsonObject pos{
+                        {QStringLiteral("line"), c.blockNumber() + 1},
+                        {QStringLiteral("column"), c.positionInBlock() + 1},
+                    };
+                    cursorsObj.insert(toStored(fp), pos);
+                }
+            } else if (w->property("ideFilePreview").toBool()) {
+                fp = w->property("ideFilePath").toString();
+            }
+            if (!fp.isEmpty() && !seen.contains(fp)) {
+                seen.append(fp);
+                openArr.append(toStored(fp));
+            }
+        }
+    }
+
+    if (openArr.isEmpty() && !QFileInfo::exists(sessionPath)) return;
+
+    QDir().mkpath(sessionDir);
+    QJsonObject rootObj;
+    rootObj.insert(QStringLiteral("openFiles"), openArr);
+    rootObj.insert(QStringLiteral("activeFile"), activePath.isEmpty() ? QString() : toStored(activePath));
+    rootObj.insert(QStringLiteral("cursors"), cursorsObj);
+
+    QFile f(sessionPath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(rootObj).toJson(QJsonDocument::Indented));
+    }
+}
+
+void IdePage::restoreProjectSession(const QString &root)
+{
+    if (root.isEmpty()) return;
+    if (m_settings && m_settings->setting(QStringLiteral("window.restoreWindows"), QStringLiteral("all")).toString()
+        == QStringLiteral("none")) {
+        return;
+    }
+    const QString sessionPath = QDir(root).filePath(QStringLiteral(".lazycoder/session.json"));
+    QFile f(sessionPath);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) return;
+
+    const QJsonObject obj = doc.object();
+    const QJsonArray openArr = obj.value(QStringLiteral("openFiles")).toArray();
+    const QString activeStored = obj.value(QStringLiteral("activeFile")).toString();
+    const QJsonObject cursorsObj = obj.value(QStringLiteral("cursors")).toObject();
+
+    auto toAbs = [&](const QString &stored) {
+        if (stored.isEmpty()) return QString();
+        if (QDir::isAbsolutePath(stored)) return QDir::cleanPath(stored);
+        return QDir::cleanPath(QDir(root).filePath(stored));
+    };
+
+    const bool prevRestoring = m_restoringSession;
+    m_restoringSession = true;
+    int opened = 0;
+    for (const QJsonValue &v : openArr) {
+        if (opened >= 50) break;
+        const QString stored = v.toString();
+        const QString absPath = toAbs(stored);
+        if (absPath.isEmpty() || !QFileInfo(absPath).isFile()) continue;
+        openFilePath(absPath);
+        ++opened;
+
+        const QJsonObject posObj = cursorsObj.value(stored).toObject();
+        if (!posObj.isEmpty()) {
+            const int wantLine = posObj.value(QStringLiteral("line")).toInt(1);
+            const int wantCol = posObj.value(QStringLiteral("column")).toInt(1);
+            for (CodeEditor *ed : openEditors()) {
+                if (!ed || QDir::cleanPath(ed->filePath()) != absPath) continue;
+                const int line = qBound(1, wantLine, qMax(1, ed->document()->blockCount()));
+                QTextBlock block = ed->document()->findBlockByNumber(line - 1);
+                const int col = qBound(1, wantCol, qMax(1, block.length()));
+                QTextCursor c(block);
+                c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, col - 1);
+                ed->setTextCursor(c);
+                ed->ensureCursorVisible();
+                break;
+            }
+        }
+    }
+
+    const QString activeAbs = toAbs(activeStored);
+    if (!activeAbs.isEmpty()) {
+        for (QTabWidget *pane : m_editorPanes) {
+            if (!pane) continue;
+            for (int i = 0; i < pane->count(); ++i) {
+                QWidget *w = pane->widget(i);
+                QString fp;
+                if (auto *ed = qobject_cast<CodeEditor *>(w)) fp = ed->filePath();
+                else if (w && w->property("ideFilePreview").toBool())
+                    fp = w->property("ideFilePath").toString();
+                if (!fp.isEmpty() && QDir::cleanPath(fp) == activeAbs) {
+                    pane->setCurrentWidget(w);
+                    m_activeEditorPane = pane;
+                    break;
+                }
+            }
+        }
+    }
+    m_restoringSession = prevRestoring;
+    updateBreadcrumb();
+    updateStatusBar();
+    showWelcomeIfEmpty();
+}
+
 void IdePage::collectWorkbenchState()
 {
+    if (!m_projectRoot.isEmpty()) saveProjectSession(m_projectRoot);
     QStringList files;
     QMap<QString, QPoint> cursors;
     QString active;
@@ -3833,38 +4129,43 @@ void IdePage::restoreWorkbenchState()
 {
     if (m_settings->setting(QStringLiteral("window.restoreWindows"), QStringLiteral("all")).toString()
         == QStringLiteral("none")) return;
-    const QStringList files = m_settings->workbenchOpenFiles();
-    if (!files.isEmpty()) {
-        const QMap<QString, QPoint> cursors = m_settings->workbenchCursors();
-        int opened = 0;
-        for (const QString &file : files) {
-            if (opened >= 50) break;
-            if (!QFileInfo(file).isFile()) continue;
-            openFilePath(file);
-            CodeEditor *ed = nullptr;
-            for (CodeEditor *candidate : openEditors())
-                if (candidate->filePath() == file) { ed = candidate; break; }
-            if (!ed || ed->filePath() != file) continue;
-            ++opened;
-            if (!cursors.contains(file)) continue;
-            const QPoint pos = cursors.value(file);
-            const int line = qBound(1, pos.y(), qMax(1, ed->document()->blockCount()));
-            QTextBlock block = ed->document()->findBlockByNumber(line - 1);
-            const int column = qBound(1, pos.x(), qMax(1, block.length()));
-            QTextCursor c(block);
-            c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, column - 1);
-            ed->setTextCursor(c);
-            ed->ensureCursorVisible();
-        }
-        const QString active = m_settings->workbenchActiveFile();
-        if (!active.isEmpty()) {
-            for (CodeEditor *ed : openEditors()) {
-                if (ed->filePath() != active) continue;
-                if (QTabWidget *pane = paneForWidget(ed)) {
-                    pane->setCurrentWidget(ed);
-                    m_activeEditorPane = pane;
+    if (!m_projectRoot.isEmpty()
+        && QFileInfo::exists(QDir(m_projectRoot).filePath(QStringLiteral(".lazycoder/session.json")))) {
+        restoreProjectSession(m_projectRoot);
+    } else {
+        const QStringList files = m_settings->workbenchOpenFiles();
+        if (!files.isEmpty()) {
+            const QMap<QString, QPoint> cursors = m_settings->workbenchCursors();
+            int opened = 0;
+            for (const QString &file : files) {
+                if (opened >= 50) break;
+                if (!QFileInfo(file).isFile()) continue;
+                openFilePath(file);
+                CodeEditor *ed = nullptr;
+                for (CodeEditor *candidate : openEditors())
+                    if (candidate->filePath() == file) { ed = candidate; break; }
+                if (!ed || ed->filePath() != file) continue;
+                ++opened;
+                if (!cursors.contains(file)) continue;
+                const QPoint pos = cursors.value(file);
+                const int line = qBound(1, pos.y(), qMax(1, ed->document()->blockCount()));
+                QTextBlock block = ed->document()->findBlockByNumber(line - 1);
+                const int column = qBound(1, pos.x(), qMax(1, block.length()));
+                QTextCursor c(block);
+                c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, column - 1);
+                ed->setTextCursor(c);
+                ed->ensureCursorVisible();
+            }
+            const QString active = m_settings->workbenchActiveFile();
+            if (!active.isEmpty()) {
+                for (CodeEditor *ed : openEditors()) {
+                    if (ed->filePath() != active) continue;
+                    if (QTabWidget *pane = paneForWidget(ed)) {
+                        pane->setCurrentWidget(ed);
+                        m_activeEditorPane = pane;
+                    }
+                    break;
                 }
-                break;
             }
         }
     }

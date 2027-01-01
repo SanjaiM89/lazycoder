@@ -15,3 +15,7 @@ args = ["--assume-filename={file}"]
 [build]
 program = "cmake"
 args = ["--build", "build"]
+
+[run]
+program = "g++"
+args = ["-std=c++20", "-Wall", "{file}", "-o", "/tmp/lazycoder_cpp_out"]

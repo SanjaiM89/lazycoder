@@ -72,6 +72,16 @@ QColor ThemeManager::color(const QString &key) const
     return c.isValid() ? c : QColor(0x80, 0x80, 0x80);
 }
 
+QString ThemeManager::cssColor(const QColor &c)
+{
+    return N(c);
+}
+
+QString ThemeManager::cssColor(const QString &key) const
+{
+    return N(color(key));
+}
+
 void ThemeManager::refresh(int uiDelta)
 {
     Q_UNUSED(uiDelta);
@@ -411,6 +421,22 @@ QString ThemeManager::styleSheet(int uiDelta) const
              .arg(N(inputBg), N(border), N(text)).arg(tiny);
     s += QStringLiteral("QProgressBar#extensionSuggestionProgress::chunk, QProgressBar#zedMarketplaceProgress::chunk { background: %1; border-radius: 5px; }\n")
              .arg(N(accent));
+
+    // VS Code-style panel toolbar controls (terminal split button, output, problems).
+    s += QStringLiteral("QToolButton#ideTermAction, QToolButton#ideTermDropBtn, QToolButton#panelToolbarButton { background: transparent; color: %1; border: none; border-radius: 4px; padding: 3px 4px; min-height: 20px; }\n")
+             .arg(N(secondary));
+    s += QStringLiteral("QToolButton#ideTermAction:hover, QToolButton#ideTermDropBtn:hover, QToolButton#panelToolbarButton:hover { background: %1; color: %2; }\n")
+             .arg(N(tabHover), N(text));
+    s += QStringLiteral("QToolButton#ideTermAction:checked, QToolButton#panelToolbarButton:checked { background: %1; color: %2; }\n")
+             .arg(N(treeSel), N(text));
+    s += QStringLiteral("QToolButton#ideTermDropBtn::menu-indicator { image: none; width: 0px; }\n");
+    s += QStringLiteral("QWidget#ideTermSplitGroup { background: transparent; border: none; }\n");
+    s += QStringLiteral("QWidget#ideTermSplitGroup:hover { background: %1; border-radius: 4px; }\n").arg(N(tabHover));
+    s += QStringLiteral("QToolButton#ideTermSplitMain, QToolButton#ideTermSplitArrow { background: transparent; border: none; border-radius: 4px; padding: 3px; min-height: 20px; }\n");
+    s += QStringLiteral("QToolButton#ideTermSplitMain:hover, QToolButton#ideTermSplitArrow:hover { background: %1; }\n").arg(N(btnHover));
+    s += QStringLiteral("QToolButton#ideTermSplitArrow::menu-indicator { image: none; width: 0px; }\n");
+    s += QStringLiteral("QToolButton#editorRunButton { background: transparent; border: none; border-radius: 4px; padding: 3px; }\n");
+    s += QStringLiteral("QToolButton#editorRunButton:hover { background: %1; }\n").arg(N(tabHover));
 
     m_sheetCache.insert(key, s);
     return s;

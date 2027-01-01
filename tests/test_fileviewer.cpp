@@ -234,27 +234,17 @@ private slots:
       FileViewer viewer(encrypted);
       const QString err = waitForErrorText(&viewer);
       QVERIFY2(!err.isEmpty(), "encrypted PDF must not open silently");
-#ifdef LAZYCODER_PDF
       QVERIFY2(err.contains(QStringLiteral("password-protected"), Qt::CaseInsensitive),
                qPrintable(err));
-#else
-      QVERIFY2(err.contains(QStringLiteral("PDF preview requires")), qPrintable(err));
-#endif
     }
 
     {
       const QString valid = dir.filePath(QStringLiteral("hello.pdf"));
       QVERIFY(writeBytes(valid, minimalPdf()));
       FileViewer viewer(valid);
-#ifdef LAZYCODER_PDF
       QVERIFY2(waitForState(&viewer, QStringLiteral("ready")),
                qPrintable(viewerErrorLabel(&viewer)));
       QVERIFY(viewer.findChild<QWidget *>(QStringLiteral("pdfViewer")) != nullptr);
-#else
-      const QString err = waitForErrorText(&viewer);
-      QVERIFY2(err.contains(QStringLiteral("PDF preview requires")), qPrintable(err));
-      QVERIFY(viewer.findChild<QWidget *>(QStringLiteral("pdfViewer")) == nullptr);
-#endif
     }
   }
 
@@ -458,12 +448,18 @@ private slots:
                qPrintable(viewerErrorLabel(&viewer)));
       if (!viewer.findChild<QWidget *>(QStringLiteral("pdfViewer"))) {
         QVERIFY(viewer.findChild<QWidget *>(QStringLiteral("presentationViewer")) != nullptr);
-        QVERIFY(viewer.findChild<QWidget *>(QStringLiteral("slideCanvas")) != nullptr);
+        auto *canvas = viewer.findChild<QWidget *>(QStringLiteral("slideCanvas"));
+        QVERIFY(canvas != nullptr);
         auto *thumbs = viewer.findChild<QListWidget *>(QStringLiteral("slideThumbs"));
         QVERIFY(thumbs);
         QCOMPARE(thumbs->count(), 1);
         auto *notes = viewer.findChild<QLabel *>(QStringLiteral("slideNotes"));
         QVERIFY(notes);
+        QVERIFY2(notes->text().contains(QStringLiteral("Speaker notes text")),
+                 qPrintable(notes->text()));
+        // Verify canvas holds owning PresentationData (no UAF after applyLoaded returns).
+        canvas->repaint();
+        thumbs->setCurrentRow(0);
         QVERIFY2(notes->text().contains(QStringLiteral("Speaker notes text")),
                  qPrintable(notes->text()));
       }

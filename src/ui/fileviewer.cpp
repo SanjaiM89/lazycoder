@@ -28,6 +28,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QSharedPointer>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -756,15 +757,13 @@ void FileViewer::applyLoaded(const Loaded &loaded, bool diskChange)
     break;
   }
   case FileKind::Document: {
-#ifdef LAZYCODER_PDF
     if (!loaded.pdfPath.isEmpty()) {
-      QWidget *pdf = buildPdfView(loaded.pdfPath, QString());
+      QWidget *pdf = buildPdfView(loaded.pdfPath, QString(), false);
       if (pdf) {
         contentLayout_->addWidget(pdf, 1);
         break;
       }
     }
-#endif
     const QString suffix = QFileInfo(path_).suffix().toLower();
     if (suffix == QStringLiteral("docx") && !loaded.word.html.isEmpty()) {
       if (!loaded.hint.isEmpty()) addBanner(loaded.hint);
@@ -831,7 +830,7 @@ void FileViewer::applyLoaded(const Loaded &loaded, bool diskChange)
 
 // --------------------------------------------------------------------- PDF
 
-QWidget *FileViewer::buildPdfView(const QString &file, const QString &message)
+QWidget *FileViewer::buildPdfView(const QString &file, const QString &message, bool showErrorOnFail)
 {
 #ifdef LAZYCODER_PDF
   Q_UNUSED(message);
@@ -849,10 +848,12 @@ QWidget *FileViewer::buildPdfView(const QString &file, const QString &message)
       else
         encrypted = head.contains("/Encrypt");
     }
-    showError(encrypted
-                  ? QStringLiteral("This PDF is password-protected. Open it externally to enter "
-                                   "the password.")
-                  : QStringLiteral("Could not open this PDF."));
+    if (showErrorOnFail) {
+      showError(encrypted
+                    ? QStringLiteral("This PDF is password-protected. Open it externally to enter "
+                                     "the password.")
+                    : QStringLiteral("Could not open this PDF."));
+    }
     delete doc;
     return nullptr;
   }
@@ -955,16 +956,16 @@ QWidget *FileViewer::buildPdfView(const QString &file, const QString &message)
                        thumbs->setCurrentRow(page);
                      }
                    });
-  double zoom = 1.0;
-  QObject::connect(zoomIn, &QToolButton::clicked, root, [view, &zoom] {
-    zoom = qMin(6.0, zoom * 1.25);
+  auto zoom = QSharedPointer<double>::create(1.0);
+  QObject::connect(zoomIn, &QToolButton::clicked, root, [view, zoom] {
+    *zoom = qMin(6.0, *zoom * 1.25);
     view->setZoomMode(QPdfView::ZoomMode::Custom);
-    view->setZoomFactor(zoom);
+    view->setZoomFactor(*zoom);
   });
-  QObject::connect(zoomOut, &QToolButton::clicked, root, [view, &zoom] {
-    zoom = qMax(0.25, zoom / 1.25);
+  QObject::connect(zoomOut, &QToolButton::clicked, root, [view, zoom] {
+    *zoom = qMax(0.25, *zoom / 1.25);
     view->setZoomMode(QPdfView::ZoomMode::Custom);
-    view->setZoomFactor(zoom);
+    view->setZoomFactor(*zoom);
   });
   QObject::connect(fitWidth, &QToolButton::clicked, root,
                    [view] { view->setZoomMode(QPdfView::ZoomMode::FitToWidth); });
@@ -987,11 +988,15 @@ QWidget *FileViewer::buildPdfView(const QString &file, const QString &message)
   Q_UNUSED(message);
   return root;
 #else
-  const QString why = message.isEmpty()
-      ? QStringLiteral("PDF preview requires the Qt PDF module, which isn't part of this build. "
-                       "Open the PDF in your default viewer.")
-      : message;
-  showError(why);
+  QString err;
+  QWidget *pdf = makeBuiltinPdfViewer(file, &err, contentHost_);
+  if (pdf) return pdf;
+  if (showErrorOnFail) {
+    const QString why = !message.isEmpty() ? message
+                        : !err.isEmpty()   ? err
+                                           : QStringLiteral("Could not open this PDF.");
+    showError(why);
+  }
   return nullptr;
 #endif
 }

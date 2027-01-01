@@ -533,6 +533,7 @@ EXTENSIONS = [
                 line_comments=["//"], block_comment={"start": "/*", "end": "*/"},
                 tab_size=4, brackets=C_BRACKETS,
                 formatter=tool("clang-format", ["--assume-filename={file}"]),
+                run=tool("g++", ["-std=c++20", "-Wall", "{file}", "-o", "/tmp/lazycoder_cpp_out"]),
                 build=tool("cmake", ["--build", "build"]),
             ),
         },

@@ -78,9 +78,11 @@ void WelcomePage::setRecent(const QStringList &folders) {
         delete child->widget();
         delete child;
     }
-    const QString accent = ThemeManager::instance().color(ThemeKeys::accent).name();
-    const QString hover = ThemeManager::instance().color(ThemeKeys::menuHover).name();
-    const QString text = ThemeManager::instance().color(ThemeKeys::text).name();
+    const ThemeManager &tm = ThemeManager::instance();
+    const QString accent = tm.cssColor(ThemeKeys::accent);
+    const QString hover = tm.cssColor(ThemeKeys::menuHover);
+    const QString text = tm.cssColor(ThemeKeys::text);
+    const QString border = tm.cssColor(ThemeKeys::border);
     for (const QString &f : folders) {
         if (f.trimmed().isEmpty()) continue;
         auto *b = new QPushButton(f, this);
@@ -90,9 +92,9 @@ void WelcomePage::setRecent(const QStringList &folders) {
         b->setCursor(Qt::PointingHandCursor);
         b->setMaximumWidth(460);
         b->setStyleSheet(QStringLiteral(
-            "QPushButton { text-align: left; color: %1; padding: 6px 10px; border-radius: 6px; background: transparent; font-size: 12px; }"
-            "QPushButton:hover { background: %2; color: %3; }")
-            .arg(accent, hover, text));
+            "QPushButton { text-align: left; color: %1; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-size: 12px; }"
+            "QPushButton:hover { background: %2; color: %3; border-color: %4; }")
+            .arg(accent, hover, text, border));
         connect(b, &QPushButton::clicked, this, [this, f] { emit openRecentRequested(f); });
         m_recentBox->addWidget(b, 0, Qt::AlignHCenter);
     }

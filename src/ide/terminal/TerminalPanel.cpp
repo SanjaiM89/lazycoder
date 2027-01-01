@@ -28,20 +28,23 @@ TerminalPanel::TerminalPanel(QWidget *parent, const QString &workingDirectory)
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setFocusPolicy(Qt::NoFocus);
+    m_list->setCursor(Qt::PointingHandCursor);
+    m_list->viewport()->setCursor(Qt::PointingHandCursor);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     auto applyListStyle = [this] {
         const ThemeManager &t = ThemeManager::instance();
         m_list->setStyleSheet(QStringLiteral(
-            "QListWidget{background:%1;border:none;border-left:1px solid %2;}"
-            "QListWidget::item{padding:7px 9px; color:%3;}"
-            "QListWidget::item:hover{background:%4;}"
-            "QListWidget::item:selected{background:%5; color:%6;}")
-            .arg(t.color(ThemeKeys::terminalBackground).name(),
-                 t.color(ThemeKeys::border).name(),
-                 t.color(ThemeKeys::secondaryText).name(),
-                 t.color(ThemeKeys::sidebarHover).name(),
-                 t.color(ThemeKeys::treeSelected).name(),
-                 t.color(ThemeKeys::text).name()));
+            "QListWidget{background:%1;border:none;border-left:1px solid %2;padding:4px 0;}"
+            "QListWidget::item{padding:6px 10px; margin:1px 4px; border-radius:4px; border-left:2px solid transparent; color:%3;}"
+            "QListWidget::item:hover{background:%4; color:%6;}"
+            "QListWidget::item:selected{background:%5; color:%6; border-left:2px solid %7;}")
+            .arg(t.cssColor(ThemeKeys::terminalBackground),
+                 t.cssColor(ThemeKeys::border),
+                 t.cssColor(ThemeKeys::secondaryText),
+                 t.cssColor(ThemeKeys::sidebarHover),
+                 t.cssColor(ThemeKeys::treeSelected),
+                 t.cssColor(ThemeKeys::text),
+                 t.cssColor(ThemeKeys::accent)));
     };
     applyListStyle();
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [applyListStyle](const QString &) { applyListStyle(); });

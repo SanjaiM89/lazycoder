@@ -57,7 +57,7 @@ private:
   void clearContent();
   void watchPath();
   void updateHeader();
-  QWidget *buildPdfView(const QString &file, const QString &message);
+  QWidget *buildPdfView(const QString &file, const QString &message, bool showErrorOnFail = true);
   QWidget *buildMediaView();
   QWidget *buildHtmlView(const QByteArray &raw);
   QWidget *buildMarkdownView(const QByteArray &raw);

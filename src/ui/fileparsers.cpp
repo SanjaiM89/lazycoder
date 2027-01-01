@@ -410,10 +410,9 @@ WordDocument parseDocx(const QString &path)
     }
     QString piece = escapeHtml(runText);
     if (!piece.isEmpty()) {
-      if (runBold && runItalic) piece = QStringLiteral("<b><i>%1</i></b>").arg(piece);
-      else if (runBold) piece = QStringLiteral("<b>%1</b>").arg(piece);
-      else if (runItalic) piece = QStringLiteral("<i>%1</i>").arg(piece);
-      else if (runUnderline) piece = QStringLiteral("<u>%1</u>").arg(piece);
+      if (runUnderline) piece = QStringLiteral("<u>%1</u>").arg(piece);
+      if (runItalic) piece = QStringLiteral("<i>%1</i>").arg(piece);
+      if (runBold) piece = QStringLiteral("<b>%1</b>").arg(piece);
       if (!runLink.isEmpty())
         piece = QStringLiteral("<a href=\"%1\">%2</a>").arg(escapeHtml(runLink), piece);
       if (inCell) cellHtml += piece;
@@ -568,15 +567,15 @@ WordDocument parseDocx(const QString &path)
       }
     }
   }
-  if (r.hasError() && !deepXmlOk(kMaxXmlDepth)) {
+  if (r.hasError() && body.isEmpty()) {
     doc.error = QStringLiteral("The document XML could not be parsed.");
     return doc;
   }
   closeList();
   const QString styles = QStringLiteral(
-      "<style>body{font-family:sans-serif;color:#ddd;background:transparent;}"
+      "<style>body{font-family:sans-serif;background:transparent;}"
       "h1,h2,h3,h4,h5,h6{margin:14px 0 6px;}p{margin:6px 0;}table{border-collapse:collapse;}"
-      "td,th{padding:4px 6px;border:1px solid #555;}a{color:#fcc773;}</style>");
+      "td,th{padding:4px 6px;border:1px solid #777;}</style>");
   doc.html = QStringLiteral("<html><head>%1</head><body>%2</body></html>")
                  .arg(styles, body.join(QLatin1Char('\n')));
   return doc;

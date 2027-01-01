@@ -226,9 +226,11 @@ void FindReplaceBar::applyTheme()
         " border-radius:4px; padding:4px 10px; }"
         "QPushButton:hover { background:%8; }"
         "QLabel#findCountLabel { color:%9; }")
-        .arg(panel.name(), border.name(), inputBg.name(), inputFg.name(),
-             inputBorder.name(), accent.name(), accentFg.name(), hover.name(),
-             muted.name()));
+        .arg(ThemeManager::cssColor(panel), ThemeManager::cssColor(border),
+             ThemeManager::cssColor(inputBg), ThemeManager::cssColor(inputFg),
+             ThemeManager::cssColor(inputBorder), ThemeManager::cssColor(accent),
+             ThemeManager::cssColor(accentFg), ThemeManager::cssColor(hover),
+             ThemeManager::cssColor(muted)));
     if (m_toggleReplace) {
         m_toggleReplace->setIcon(iconFor(m_replaceRow && m_replaceRow->isVisible()
                                              ? QStringLiteral("chevron-down")

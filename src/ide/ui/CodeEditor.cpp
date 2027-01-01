@@ -2361,12 +2361,12 @@ void CodeEditor::runLanguageTool(const LanguageDefinition::ExternalTool &tool) {
 void CodeEditor::styleCompletionPopup() {
     if (!m_completer) return;
     const ThemeManager &t = ThemeManager::instance();
-    const QString bg = t.color(ThemeKeys::menuBackground).name();
-    const QString fg = t.color(ThemeKeys::menuForeground).name();
-    const QString border = t.color(ThemeKeys::border).name();
-    const QString hover = t.color(ThemeKeys::menuHover).name();
-    const QString sel = t.color(ThemeKeys::selection).name();
-    const QString selFg = t.color(ThemeKeys::accentForeground).name();
+    const QString bg = t.cssColor(ThemeKeys::menuBackground);
+    const QString fg = t.cssColor(ThemeKeys::menuForeground);
+    const QString border = t.cssColor(ThemeKeys::border);
+    const QString hover = t.cssColor(ThemeKeys::menuHover);
+    const QString sel = t.cssColor(ThemeKeys::selection);
+    const QString selFg = t.cssColor(ThemeKeys::text);
     const QString family = lazycoder::codeFont(10).family().replace(QLatin1Char('\''), QStringLiteral("\\'"));
     QFont popupFont = lazycoder::codeFont(10);
     popupFont.setPointSizeF(10.0);

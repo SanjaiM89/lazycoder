@@ -8,16 +8,20 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QImageReader>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
+#include <QSharedPointer>
+#include <QSignalBlocker>
 #include <QTextBrowser>
 #include <QTextDocument>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <cmath>
+#include <functional>
 
 namespace lazycoder {
 
@@ -46,15 +50,17 @@ void paintSlide(QPainter &p, const SlideData &slide, double emuWidth, double emu
 
 class SlideCanvas : public QWidget {
 public:
-  SlideCanvas(const PresentationData *data, QWidget *parent = nullptr)
-      : QWidget(parent), data_(data)
+  SlideCanvas(QSharedPointer<PresentationData> data, QWidget *parent = nullptr)
+      : QWidget(parent), data_(std::move(data))
   {
     setMinimumHeight(220);
+    setFocusPolicy(Qt::StrongFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   }
   void setSlide(int index)
   {
-    index_ = index;
+    if (!data_ || data_->slides.isEmpty()) return;
+    index_ = qBound(0, index, int(data_->slides.size()) - 1);
     update();
     emitChanged();
   }
@@ -78,13 +84,25 @@ protected:
     p.setPen(QPen(QColor(0, 0, 0, 60), 1));
     paintSlide(p, data_->slides.at(index_), data_->emuWidth, data_->emuHeight, target);
   }
+  void keyPressEvent(QKeyEvent *event) override
+  {
+    if (event->key() == Qt::Key_Right || event->key() == Qt::Key_PageDown) {
+      setSlide(index_ + 1);
+      return;
+    }
+    if (event->key() == Qt::Key_Left || event->key() == Qt::Key_PageUp) {
+      setSlide(index_ - 1);
+      return;
+    }
+    QWidget::keyPressEvent(event);
+  }
   void emitChanged()
   {
     if (onSlideChanged) onSlideChanged(index_);
   }
 
 private:
-  const PresentationData *data_ = nullptr;
+  QSharedPointer<PresentationData> data_;
   int index_ = 0;
 };
 
@@ -138,12 +156,18 @@ QWidget *makeWordViewer(const WordDocument &doc, QWidget *parent)
   auto *browser = new WordBrowser(doc.media, parent);
   browser->setObjectName(QStringLiteral("wordViewer"));
   browser->setFrameShape(QFrame::NoFrame);
+  QPalette pal = browser->palette();
+  pal.setColor(QPalette::Base, theme().bgBase);
+  pal.setColor(QPalette::Text, theme().textPrimary);
+  browser->setPalette(pal);
+  browser->document()->setDefaultFont(uiFont(12));
   browser->setHtml(doc.html);
   return browser;
 }
 
 QWidget *makePresentationViewer(const PresentationData &data, QWidget *parent)
 {
+  auto shared = QSharedPointer<PresentationData>::create(data);
   auto *root = new QWidget(parent);
   root->setObjectName(QStringLiteral("presentationViewer"));
   auto *layout = new QHBoxLayout(root);
@@ -159,14 +183,14 @@ QWidget *makePresentationViewer(const PresentationData &data, QWidget *parent)
   thumbs->setFixedWidth(168);
   thumbs->setMovement(QListView::Static);
   thumbs->setResizeMode(QListView::Adjust);
-  const double aspect = data.emuWidth / qMax(1.0, data.emuHeight);
-  for (int i = 0; i < data.slides.size(); ++i) {
+  const double aspect = shared->emuWidth / qMax(1.0, shared->emuHeight);
+  for (int i = 0; i < shared->slides.size(); ++i) {
     const int w = 132;
     const int h = qBound(24, int(w / aspect), 180);
     QPixmap pix(w, h);
     pix.fill(Qt::white);
     QPainter p(&pix);
-    paintSlide(p, data.slides.at(i), data.emuWidth, data.emuHeight, QRectF(0, 0, w, h));
+    paintSlide(p, shared->slides.at(i), shared->emuWidth, shared->emuHeight, QRectF(0, 0, w, h));
     p.end();
     auto *item = new QListWidgetItem(QIcon(pix), QString::number(i + 1), thumbs);
     item->setSizeHint(QSize(150, h + 24));
@@ -177,7 +201,7 @@ QWidget *makePresentationViewer(const PresentationData &data, QWidget *parent)
   auto *rl = new QVBoxLayout(right);
   rl->setContentsMargins(8, 8, 8, 8);
   rl->setSpacing(6);
-  auto *canvas = new SlideCanvas(&data, right);
+  auto *canvas = new SlideCanvas(shared, right);
   canvas->setObjectName(QStringLiteral("slideCanvas"));
   rl->addWidget(canvas, 1);
   auto *nav = new QHBoxLayout;
@@ -203,18 +227,20 @@ QWidget *makePresentationViewer(const PresentationData &data, QWidget *parent)
   rl->addWidget(notes);
   layout->addWidget(right, 1);
 
-  auto update = [canvas, counter, notes, prev, next, &data, thumbs](int index) {
-    if (data.slides.isEmpty()) return;
-    index = qBound(0, index, int(data.slides.size()) - 1);
-    canvas->setSlide(index);
-    thumbs->setCurrentRow(index);
-    counter->setText(QStringLiteral("%1 / %2").arg(index + 1).arg(data.slides.size()));
-    const QString n = data.slides.at(index).notes;
+  const int slideCount = int(shared->slides.size());
+  canvas->onSlideChanged = [shared, thumbs, counter, notes, prev, next, slideCount](int index) {
+    if (slideCount <= 0) return;
+    index = qBound(0, index, slideCount - 1);
+    if (thumbs->currentRow() != index) {
+      QSignalBlocker block(thumbs);
+      thumbs->setCurrentRow(index);
+    }
+    counter->setText(QStringLiteral("%1 / %2").arg(index + 1).arg(slideCount));
+    const QString n = shared->slides.at(index).notes;
     notes->setText(n.isEmpty() ? QStringLiteral("(no notes)") : n);
     prev->setEnabled(index > 0);
-    next->setEnabled(index + 1 < data.slides.size());
+    next->setEnabled(index + 1 < slideCount);
   };
-  Q_UNUSED(aspect);
   QObject::connect(prev, &QPushButton::clicked, root, [canvas] {
     if (canvas->slideIndex() > 0) canvas->setSlide(canvas->slideIndex() - 1);
   });
@@ -224,29 +250,7 @@ QWidget *makePresentationViewer(const PresentationData &data, QWidget *parent)
   QObject::connect(thumbs, &QListWidget::currentRowChanged, root, [canvas](int row) {
     if (row >= 0) canvas->setSlide(row);
   });
-  auto *canvasPtr = canvas;
-  const int slideCount = int(data.slides.size());
-  auto *thumbsPtr = thumbs;
-  auto *counterPtr = counter;
-  auto *notesPtr = notes;
-  auto *prevPtr = prev;
-  auto *nextPtr = next;
-  const PresentationData *dataPtr = &data;
-  canvasPtr->onSlideChanged = [dataPtr, thumbsPtr, counterPtr, notesPtr, prevPtr, nextPtr,
-                               slideCount](int index) {
-    if (slideCount <= 0) return;
-    index = qBound(0, index, slideCount - 1);
-    if (thumbsPtr->currentRow() != index) {
-      QSignalBlocker block(thumbsPtr);
-      thumbsPtr->setCurrentRow(index);
-    }
-    counterPtr->setText(QStringLiteral("%1 / %2").arg(index + 1).arg(slideCount));
-    const QString n = dataPtr->slides.at(index).notes;
-    notesPtr->setText(n.isEmpty() ? QStringLiteral("(no notes)") : n);
-    prevPtr->setEnabled(index > 0);
-    nextPtr->setEnabled(index + 1 < slideCount);
-  };
-  update(0);
+  if (slideCount > 0) canvas->setSlide(0);
   return root;
 }
 
