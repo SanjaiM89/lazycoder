@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>LazyCoder Browser Spike OK</title>
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; font-family: sans-serif; }
+    body { display: flex; align-items: center; justify-content: center;
+           background: linear-gradient(135deg, #0f2b46 0%, #16506f 55%, #1f7a8c 100%); color: #f2f7fa; }
+    .card { padding: 36px 48px; border-radius: 18px; background: rgba(0,0,0,0.35);
+            border: 2px solid #6fd3e8; text-align: center; }
+    h1 { margin: 0 0 12px; font-size: 34px; color: #9fe8f7; }
+    p { margin: 6px 0; font-size: 18px; }
+    #status { color: #7dffb2; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>LazyCoder Browser Spike OK</h1>
+    <p>Qt WebEngine loaded from a downloaded plugin folder.</p>
+    <p id="status">waiting for JavaScript...</p>
+  </div>
+  <script>
+    document.getElementById('status').textContent =
+      'js-executed at ' + new Date().toISOString();
+  </script>
+</body>
+</html>
