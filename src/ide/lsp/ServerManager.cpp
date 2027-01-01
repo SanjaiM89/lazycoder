@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <functional>
@@ -17,6 +18,7 @@ LspServerManager::LspServerManager(QObject *parent) : QObject(parent) {
 
 void LspServerManager::reloadFromRegistry() {
     m_servers.clear();
+    m_missingServers.clear();
     for (const LanguageDefinition &definition : LanguageRegistry::instance().languages()) {
         if (definition.lspLanguageId.isEmpty() || definition.languageServer.program.isEmpty()) continue;
         m_servers.insert(definition.lspLanguageId,
@@ -34,10 +36,21 @@ LspClient *LspServerManager::clientFor(const QString &lang) {
     auto it = std::find_if(m_servers.begin(), m_servers.end(),
                             [&lang](const Server &s) { return s.languageId == lang; });
     if (it == m_servers.end()) return nullptr;
+    if (m_missingServers.contains(it->binary)) return nullptr;
+    if (QStandardPaths::findExecutable(it->binary).isEmpty()) {
+        m_missingServers.insert(it->binary);
+        emit serverError(QStringLiteral("%1 is not installed — using built-in analyzer for "
+                                        "Problems diagnostics.")
+                             .arg(it->binary));
+        return nullptr;
+    }
     auto *c = new LspClient(this);
     if (!c->start(it->binary, it->args)) {
         c->deleteLater();
-        emit serverError(QStringLiteral("cannot start ") + it->binary);
+        m_missingServers.insert(it->binary);
+        emit serverError(QStringLiteral("%1 could not be started — using built-in analyzer for "
+                                        "Problems diagnostics.")
+                             .arg(it->binary));
         return nullptr;
     }
     connect(c, &LspClient::diagnosticsReceived, this, &LspServerManager::diagnostics);

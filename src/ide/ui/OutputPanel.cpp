@@ -61,7 +61,14 @@ OutputPanel::OutputPanel(QWidget *parent) : QWidget(parent)
 
     m_scrollBtn = makeBtn(QStringLiteral("chevron-down"), QStringLiteral("Auto-scroll to end"), true);
     m_scrollBtn->setChecked(true);
-    m_wrapBtn = makeBtn(QStringLiteral("wrap"), QStringLiteral("Toggle word wrap"), true);
+    m_wrapBtn = new QToolButton(toolbar);
+    m_wrapBtn->setObjectName(QStringLiteral("panelToolbarButton"));
+    m_wrapBtn->setText(QStringLiteral("Wrap"));
+    m_wrapBtn->setToolTip(QStringLiteral("Toggle word wrap"));
+    m_wrapBtn->setCheckable(true);
+    m_wrapBtn->setCursor(Qt::PointingHandCursor);
+    m_wrapBtn->setAutoRaise(true);
+    hl->addWidget(m_wrapBtn);
     auto *copyBtn = makeBtn(QStringLiteral("copy"), QStringLiteral("Copy output"));
     auto *clearBtn = makeBtn(QStringLiteral("trash"), QStringLiteral("Clear output"));
 
@@ -75,6 +82,9 @@ OutputPanel::OutputPanel(QWidget *parent) : QWidget(parent)
     m_view->setMaximumBlockCount(10000);
     m_view->setFont(lazycoder::codeFont(10));
     root->addWidget(m_view, 1);
+
+    // Default to the clean "Run" channel so background LSP notices don't take over Output.
+    showChannel(QStringLiteral("Run"));
 
     auto applyStyle = [this, toolbar] {
         const ThemeManager &t = ThemeManager::instance();

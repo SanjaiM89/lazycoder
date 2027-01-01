@@ -520,7 +520,7 @@ EXTENSIONS = [
     {
         "id": "cpp",
         "name": "C/C++",
-        "description": "C and C++ language support with clangd IntelliSense, clang-format, CMake builds and snippets.",
+        "description": "C and C++ language support with clangd IntelliSense, clang-format, g++ runner, CMake builds and snippets.",
         "categories": ["Programming Languages"],
         "tags": ["c", "cpp", "c++", "clangd", "cmake", "language"],
         "priority": 10,
@@ -552,8 +552,8 @@ EXTENSIONS = [
         "servers": {
             "clangd": {"name": "clangd", "command": "clangd", "args": ["--background-index"], "language": "cpp"},
         },
-        "tools": ["clang-format (formatter)", "cmake --build build (build)"],
-        "features": ["Syntax highlighting", "Snippets", "clangd IntelliSense", "clang-format formatting", "CMake build task"],
+        "tools": ["clang-format (formatter)", "g++ -std=c++20 -Wall {file} (run)", "cmake --build build (build)"],
+        "features": ["Syntax highlighting", "Snippets", "clangd IntelliSense", "clang-format formatting", "C/C++ runner (g++/clang++)", "CMake build task"],
         "sources": [
             "Zed C/C++ language support (clangd) — https://zed.dev/docs/languages/cpp",
             "Zed extension registry — https://github.com/zed-industries/extensions",

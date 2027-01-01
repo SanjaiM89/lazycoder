@@ -72,5 +72,6 @@ private:
     QMap<int, QString> m_pendingCompletion; // reqId -> file path
     struct PendingMethod { QString file; QString method; };
     QMap<int, PendingMethod> m_pendingMethods;
-    QSet<QString> m_warnedExt; // unknown-extension hints, once per session
+    QSet<QString> m_warnedExt;      // unknown-extension hints, once per session
+    QSet<QString> m_missingServers; // binaries confirmed absent/failed, once per reload
 };

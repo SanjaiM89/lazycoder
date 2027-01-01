@@ -1,6 +1,6 @@
 # C/C++
 
-C and C++ language support with clangd IntelliSense, clang-format, CMake builds and snippets.
+C and C++ language support with clangd IntelliSense, clang-format, g++ runner, CMake builds and snippets.
 
 ## Features
 
@@ -8,6 +8,7 @@ C and C++ language support with clangd IntelliSense, clang-format, CMake builds 
 - Snippets
 - clangd IntelliSense
 - clang-format formatting
+- C/C++ runner (g++/clang++)
 - CMake build task
 
 ## Languages
@@ -25,6 +26,7 @@ C and C++ language support with clangd IntelliSense, clang-format, CMake builds 
 ## Formatter, run & build tools
 
 - clang-format (formatter)
+- g++ -std=c++20 -Wall {file} (run)
 - cmake --build build (build)
 
 ## Sources & inspiration
