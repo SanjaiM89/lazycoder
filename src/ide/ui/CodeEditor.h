@@ -138,6 +138,7 @@ public:
     void showDiagnostics(const QList<QJsonObject> &items);
     // 1-based message at position, or empty.
     QString diagnosticAt(int line, int column) const;
+    const QList<QJsonObject> &diagnostics() const { return m_diags; }
     // Outline: top-level symbols via lightweight regex (class/def/function).
     QStringList outline() const;
     int gutterWidthPublic() const { return gutterWidth(); }

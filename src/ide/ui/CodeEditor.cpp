@@ -50,13 +50,15 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QTextCursor>
+#include <QTextLayout>
 #include <QTextOption>
 #include <QPropertyAnimation>
 #include <QEasingCurve>
 #include <algorithm>
+#include <cmath>
 
 namespace {
-constexpr int kMinimapWidth = 64;
+constexpr int kMinimapWidth = 84;
 constexpr int kBreadcrumbHeight = 24;
 constexpr int kFoldedBit = 0x40000000;
 
@@ -108,7 +110,17 @@ QRect EditorMinimap::sliderRect() const {
     const int lineHeight = qMax(1, m_ed ? m_ed->fontMetrics().lineSpacing() : 1);
     const int visible = m_ed ? qMax(1, m_ed->viewport()->height() / lineHeight) : 1;
     const int h = height();
-    const int sliderH = total <= visible ? h : qBound(18, int(qRound(double(h) * visible / total)), h);
+    constexpr qreal kPitch = 3.0;
+    const qreal contentH = total * kPitch;
+    if (contentH <= h) {
+        const int sliderH = qBound(18, int(qRound(visible * kPitch)), h);
+        const int max = sb ? sb->maximum() : 0;
+        const int value = sb ? sb->value() : 0;
+        const int maxY = qMax(0, int(qRound(contentH)) - sliderH);
+        const int y = max <= 0 ? 0 : int(qRound(double(value) / max * maxY));
+        return QRect(0, qBound(0, y, qMax(0, h - sliderH)), width(), sliderH);
+    }
+    const int sliderH = qBound(24, int(qRound(double(h) * visible / total)), h);
     const int max = sb ? sb->maximum() : 0;
     const int value = sb ? sb->value() : 0;
     const int track = qMax(0, h - sliderH);
@@ -129,68 +141,147 @@ void EditorMinimap::scrollToY(int y) {
 void EditorMinimap::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const ThemeManager &theme = ThemeManager::instance();
-    p.fillRect(rect(), theme.color(ThemeKeys::editorBackground));
+    const QColor bg = theme.color(ThemeKeys::editorBackground);
+    p.fillRect(rect(), bg);
+
+    // Subtle VS Code-style left separator.
+    QColor sep = theme.color(ThemeKeys::divider);
+    sep.setAlpha(theme.isDark() ? 140 : 120);
+    p.fillRect(0, 0, 1, height(), sep);
+
     const QTextDocument *doc = m_ed ? m_ed->document() : nullptr;
     if (!doc) return;
     const int total = doc->blockCount();
     const int w = width();
     const int h = height();
     if (total <= 0 || w <= 0 || h <= 0) return;
-    const qreal rowH = qMin<qreal>(2.0, qreal(h) / qMax(1, total));
-    const int step = qMax(1, total / 1200);
-    const qreal charW = qMax<qreal>(0.5, qreal(w - 8) / 110.0);
-    const qreal barH = qMax<qreal>(1.0, rowH);
-    QColor fallback = theme.color(ThemeKeys::secondaryText);
-    fallback.setAlpha(80);
-    const qreal maxX = w - 4;
-    QTextBlock block = doc->begin();
-    for (int i = 0; block.isValid(); ++i, block = block.next()) {
-        if (i % step != 0) continue;
-        const qreal y = i * rowH;
+
+    constexpr qreal kPitch = 3.0; // 2px glyph bar + 1px clean row gap (VS Code feel)
+    constexpr qreal kBarH = 2.0;
+    constexpr qreal kCharW = 0.85;
+    constexpr qreal kPadLeft = 6.0;
+    constexpr qreal kPadRight = 8.0;
+    const qreal maxX = qMax(kPadLeft + 8.0, w - kPadRight);
+
+    const qreal contentH = total * kPitch;
+    const int maxVisibleLines = qMax(1, int(std::ceil(h / kPitch)) + 1);
+    const QScrollBar *sb = m_ed->verticalScrollBar();
+    const int scrollVal = sb ? sb->value() : 0;
+    const int scrollMax = sb ? sb->maximum() : 0;
+    // VS Code proportional minimap scrolling: keeps real 3px line spacing so
+    // code stays legible with syntax colors instead of squashing into a white wall!
+    int firstLine = 0;
+    if (contentH > h && scrollMax > 0) {
+        const qreal ratio = qBound<qreal>(0.0, qreal(scrollVal) / scrollMax, 1.0);
+        firstLine = qBound(0, int(qRound(ratio * qMax(0, total - maxVisibleLines))),
+                           qMax(0, total - 1));
+    }
+
+    QColor fallback = theme.color(ThemeKeys::text);
+    fallback.setAlpha(theme.isDark() ? 92 : 105);
+
+    const int activeLine = m_ed->textCursor().blockNumber();
+    QTextBlock block = doc->findBlockByNumber(firstLine);
+    for (int row = 0; block.isValid() && row < maxVisibleLines; ++row, block = block.next()) {
+        const int lineNum = firstLine + row;
+        const qreal y = row * kPitch + 2.0;
         if (y > h) break;
+
+        if (lineNum == activeLine) {
+            QColor cur = theme.color(ThemeKeys::currentLine);
+            cur.setAlpha(theme.isDark() ? 150 : 120);
+            p.fillRect(QRectF(1, y - 0.5, w - 1, kPitch), cur);
+        }
+
         const QString text = block.text();
-        if (text.trimmed().isEmpty()) continue;
-        qreal x = 4.0;
-        int fragments = 0;
-        for (QTextBlock::iterator it = block.begin(); !it.atEnd() && fragments < 24; ++it, ++fragments) {
-            const QTextFragment frag = it.fragment();
-            if (!frag.isValid()) continue;
-            const QString ft = frag.text();
-            if (ft.isEmpty()) continue;
-            QColor c = fallback;
-            if (frag.charFormat().hasProperty(QTextFormat::ForegroundBrush)) {
-                const QColor fg = frag.charFormat().foreground().color();
-                if (fg.isValid()) {
-                    c = fg;
-                    c.setAlpha(145);
+        if (text.isEmpty()) continue;
+
+        // Read REAL syntax highlight colors from QTextLayout::formats(),
+        // where QSyntaxHighlighter::setFormat() stores them in Qt!
+        QVector<QTextLayout::FormatRange> formats;
+        if (const QTextLayout *layout = block.layout()) {
+            formats = layout->formats();
+        }
+        const int len = qMin(int(text.size()), int((maxX - kPadLeft) / kCharW) + 1);
+        if (len <= 0) continue;
+
+        auto colorAt = [&](int col) -> QColor {
+            for (const QTextLayout::FormatRange &fr : formats) {
+                if (col >= fr.start && col < fr.start + fr.length
+                    && fr.format.hasProperty(QTextFormat::ForegroundBrush)) {
+                    QColor c = fr.format.foreground().color();
+                    if (c.isValid()) {
+                        c.setAlpha(theme.isDark() ? 175 : 185);
+                        return c;
+                    }
                 }
             }
-            int runStart = -1;
-            for (int k = 0; k <= ft.size(); ++k) {
-                const bool atEnd = k == ft.size();
-                const bool space = atEnd || ft.at(k).isSpace();
-                if (!space) {
-                    if (runStart < 0) runStart = k;
-                    continue;
-                }
+            return fallback;
+        };
+
+        int runStart = -1;
+        QColor runColor;
+        qreal visualCol = 0.0;
+        qreal runStartX = kPadLeft;
+        for (int k = 0; k < len; ++k) {
+            const QChar ch = text.at(k);
+            const qreal adv = (ch == QLatin1Char('\t')) ? 4.0 : 1.0;
+            if (ch.isSpace()) {
                 if (runStart >= 0) {
-                    const qreal x0 = x + runStart * charW;
-                    qreal x1 = x + k * charW;
-                    if (x0 < maxX) {
-                        x1 = qMin(x1, maxX);
-                        p.fillRect(QRectF(x0, y, qMax<qreal>(1.0, x1 - x0), barH), c);
-                    }
+                    const qreal x1 = qMin(maxX, kPadLeft + visualCol * kCharW);
+                    if (x1 > runStartX)
+                        p.fillRect(QRectF(runStartX, y, qMax<qreal>(1.0, x1 - runStartX), kBarH), runColor);
                     runStart = -1;
                 }
+                visualCol += adv;
+                if (kPadLeft + visualCol * kCharW >= maxX) break;
+                continue;
             }
-            x += ft.size() * charW;
-            if (x >= maxX) break;
+            const QColor c = colorAt(k);
+            if (runStart < 0) {
+                runStart = k;
+                runColor = c;
+                runStartX = kPadLeft + visualCol * kCharW;
+            } else if (c != runColor) {
+                const qreal x1 = qMin(maxX, kPadLeft + visualCol * kCharW);
+                if (x1 > runStartX)
+                    p.fillRect(QRectF(runStartX, y, qMax<qreal>(1.0, x1 - runStartX), kBarH), runColor);
+                runStart = k;
+                runColor = c;
+                runStartX = kPadLeft + visualCol * kCharW;
+            }
+            visualCol += adv;
+            if (kPadLeft + visualCol * kCharW >= maxX) break;
+        }
+        if (runStart >= 0) {
+            const qreal x1 = qMin(maxX, kPadLeft + visualCol * kCharW);
+            if (x1 > runStartX)
+                p.fillRect(QRectF(runStartX, y, qMax<qreal>(1.0, x1 - runStartX), kBarH), runColor);
         }
     }
+
+    // Draggable viewport slider (matches VS Code minimap slider translucency).
     const QRect sr = sliderRect();
     QColor slider = theme.color(ThemeKeys::scrollbarHandle);
-    slider.setAlpha(m_dragging ? 75 : 30);
+    slider.setAlpha(m_dragging ? 80 : underMouse() ? 46 : 26);
     p.fillRect(sr, slider);
+
+    // VS Code overview-ruler ticks on right edge for diagnostics.
+    const auto &diags = m_ed->diagnostics();
+    if (!diags.isEmpty()) {
+        for (const QJsonObject &it : diags) {
+            const int line = it.value(QStringLiteral("range")).toObject()
+                                 .value(QStringLiteral("start")).toObject()
+                                 .value(QStringLiteral("line")).toInt();
+            const int sev = it.value(QStringLiteral("severity")).toInt();
+            const qreal frac = total <= 1 ? 0.0 : qBound<qreal>(0.0, qreal(line) / (total - 1), 1.0);
+            const qreal ty = frac * qMax(0, h - 3);
+            QColor tick = (sev == 1) ? QColor(0xF1, 0x4C, 0x4C)
+                        : (sev == 2) ? QColor(0xCC, 0xA7, 0x00)
+                                     : QColor(0x37, 0x94, 0xFF);
+            p.fillRect(QRectF(w - 4.0, ty, 3.0, 2.5), tick);
+        }
+    }
 }
 
 void EditorMinimap::mousePressEvent(QMouseEvent *event) {

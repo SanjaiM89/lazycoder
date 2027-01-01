@@ -3550,8 +3550,15 @@ void IdePage::updateAiChatAvailability()
 void IdePage::setAiChatPanelVisible(bool visible)
 {
     if (!m_aiChatDock) return;
-    if (!visible && !m_aiChatDock->isHidden() && m_aiChatDock->width() > 100)
+    const bool alreadyVisible = !m_aiChatDock->isHidden();
+    if (!visible && alreadyVisible && m_aiChatDock->width() > 100)
         m_savedAiChatWidth = m_aiChatDock->width();
+    if (visible && alreadyVisible) {
+        // Keep the user's current dock width untouched (e.g. when clicking
+        // "Fix with Agent" while AI Chat is already open).
+        if (m_aiChatDock->width() > 100) m_savedAiChatWidth = m_aiChatDock->width();
+        return;
+    }
     m_aiChatDock->setVisible(visible);
     if (m_aiChatActivity) {
         QSignalBlocker blocker(m_aiChatActivity);
