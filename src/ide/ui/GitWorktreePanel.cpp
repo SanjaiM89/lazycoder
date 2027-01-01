@@ -1,5 +1,8 @@
 #include "ide/ui/GitWorktreePanel.h"
 
+#include "core/theme.h"
+#include "ide/ui/ThemeManager.h"
+
 #include <QAbstractListModel>
 #include <QComboBox>
 #include <QDesktopServices>
@@ -48,44 +51,108 @@ namespace {
 class WorktreeDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {250, 94}; }
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {250, 96}; }
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
         const GitWorktree item = index.data(Qt::UserRole).value<GitWorktree>();
+        const ThemeManager &tm = ThemeManager::instance();
         p->save();
-        const QRect r = option.rect.adjusted(5, 4, -5, -3);
-        QColor bg = option.state & QStyle::State_Selected ? option.palette.highlight().color()
-                                                           : option.palette.base().color();
-        if (item.isCurrent && !(option.state & QStyle::State_Selected)) bg = bg.lighter(115);
-        p->setPen(QPen(option.palette.mid().color(), 1)); p->setBrush(bg); p->drawRoundedRect(r, 5, 5);
-        const int x = r.left() + 11;
-        const QColor accent = item.isCurrent ? option.palette.highlight().color()
-            : (item.modifiedCount + item.stagedCount + item.untrackedCount ? QColor(220, 166, 55) : QColor(91, 174, 119));
-        p->setPen(Qt::NoPen); p->setBrush(accent); p->drawEllipse(QPoint(x + 4, r.top() + 17), 4, 4);
-        p->setPen(option.palette.text().color());
-        QFont f = option.font; f.setBold(true); p->setFont(f);
+        p->setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF r = QRectF(option.rect).adjusted(4, 3, -4, -3);
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+
+        const QColor textPrimary = tm.color(ThemeKeys::text);
+        const QColor textSecondary = tm.color(ThemeKeys::secondaryText);
+        const QColor textMuted = tm.color(ThemeKeys::disabledText);
+        const QColor accentColor = tm.color(ThemeKeys::accent);
+        const QColor cleanColor = tm.color(ThemeKeys::gitAdded);
+        const QColor dirtyColor = tm.color(ThemeKeys::gitModified);
+        const QColor errorColor = tm.color(ThemeKeys::error);
+
+        QColor bg = selected ? tm.color(ThemeKeys::treeSelected)
+                  : hovered  ? tm.color(ThemeKeys::treeHover)
+                             : tm.color(ThemeKeys::editorBackground);
+        QColor border = (item.isCurrent || selected) ? accentColor : tm.color(ThemeKeys::divider);
+        if (item.isCurrent && !selected) border.setAlpha(150);
+
+        p->setPen(QPen(border, 1));
+        p->setBrush(bg);
+        p->drawRoundedRect(r, 6, 6);
+
+        const bool isDirty = (item.modifiedCount + item.stagedCount + item.untrackedCount) > 0;
+        const QColor dotColor = !item.exists || !item.statusError.isEmpty() ? errorColor
+                              : item.isCurrent ? accentColor
+                              : isDirty ? dirtyColor : cleanColor;
+
+        const qreal x = r.left() + 11;
+        p->setPen(Qt::NoPen);
+        p->setBrush(dotColor);
+        p->drawEllipse(QPointF(x + 4, r.top() + 17), 3.8, 3.8);
+
+        // Right-aligned status flag pills (MAIN, CURRENT, DETACHED, LOCKED, PRUNABLE).
+        QStringList flagList;
+        if (item.isCurrent) flagList << QStringLiteral("CURRENT");
+        if (item.isMain) flagList << QStringLiteral("MAIN");
+        if (item.isDetached) flagList << QStringLiteral("DETACHED");
+        if (item.isLocked) flagList << QStringLiteral("LOCKED");
+        if (item.isPrunable) flagList << QStringLiteral("PRUNABLE");
+
+        qreal rightEdge = r.right() - 8;
+        QFont badgeFont = lazycoder::uiFont(8.5, QFont::DemiBold);
+        QFontMetrics badgeFm(badgeFont);
+        for (const QString &flag : flagList) {
+            const qreal bw = badgeFm.horizontalAdvance(flag) + 10;
+            if (rightEdge - bw < x + 70) break;
+            const QRectF br(rightEdge - bw, r.top() + 9, bw, 16);
+            QColor badgeBg = (flag == QStringLiteral("CURRENT")) ? accentColor : textSecondary;
+            badgeBg.setAlpha(flag == QStringLiteral("CURRENT") ? 46 : 30);
+            p->setPen(Qt::NoPen);
+            p->setBrush(badgeBg);
+            p->drawRoundedRect(br, 4, 4);
+            p->setFont(badgeFont);
+            p->setPen(flag == QStringLiteral("CURRENT") ? accentColor : textSecondary);
+            p->drawText(br, Qt::AlignCenter, flag);
+            rightEdge = br.left() - 4;
+        }
+
+        // Branch name (bold primary text).
+        QFont branchFont = lazycoder::uiFont(11.5, QFont::DemiBold);
+        p->setFont(branchFont);
+        p->setPen(textPrimary);
         const QString branch = item.branch.isEmpty() ? QStringLiteral("(unknown branch)") : item.branch;
-        const QString branchText = QFontMetrics(f).elidedText(branch, Qt::ElideRight, r.width() - 145);
-        p->drawText(x + 16, r.top() + 21, branchText);
-        f.setBold(false); f.setPointSize(qMax(8, f.pointSize() - 1)); p->setFont(f);
-        QString flags;
-        if (item.isMain) flags += QStringLiteral("MAIN  ");
-        if (item.isCurrent) flags += QStringLiteral("CURRENT  ");
-        if (item.isDetached) flags += QStringLiteral("DETACHED  ");
-        if (item.isLocked) flags += QStringLiteral("LOCKED  ");
-        if (item.isPrunable) flags += QStringLiteral("PRUNABLE  ");
-        if (!flags.isEmpty()) { p->setPen(option.palette.mid().color()); p->drawText(r.right() - 116, r.top() + 20, flags); }
-        p->setPen(option.palette.mid().color());
-        p->drawText(x, r.top() + 43, QFontMetrics(f).elidedText(item.path, Qt::ElideMiddle, r.width() - 20));
+        const qreal branchAvail = qMax<qreal>(40, rightEdge - (x + 15) - 4);
+        const QString branchText = QFontMetrics(branchFont).elidedText(branch, Qt::ElideRight, int(branchAvail));
+        p->drawText(QRectF(x + 15, r.top() + 6, branchAvail, 22), Qt::AlignLeft | Qt::AlignVCenter, branchText);
+
+        // Worktree path (clear secondary text).
+        QFont smallFont = lazycoder::uiFont(10);
+        p->setFont(smallFont);
+        p->setPen(textSecondary);
+        const qreal fullW = qMax<qreal>(40, r.width() - 22);
+        const QString elidedPath = QFontMetrics(smallFont).elidedText(item.path, Qt::ElideMiddle, int(fullW));
+        p->drawText(QRectF(x, r.top() + 30, fullW, 18), Qt::AlignLeft | Qt::AlignVCenter, elidedPath);
+
+        // Status summary.
         QString status;
         if (!item.exists) status = QStringLiteral("Directory missing");
         else if (!item.statusError.isEmpty()) status = item.statusError;
-        else if (item.modifiedCount + item.stagedCount + item.untrackedCount == 0) status = QStringLiteral("✓ Clean");
-        else status = QStringLiteral("%1 modified   %2 staged   %3 untracked")
+        else if (!isDirty) status = QStringLiteral("✓ Clean");
+        else status = QStringLiteral("%1 modified  ·  %2 staged  ·  %3 untracked")
                           .arg(item.modifiedCount).arg(item.stagedCount).arg(item.untrackedCount);
-        p->setPen(item.statusError.isEmpty() && item.exists ? accent : QColor(211, 91, 91));
-        p->drawText(x, r.top() + 65, QFontMetrics(f).elidedText(status, Qt::ElideRight, r.width() - 20));
-        p->setPen(option.palette.mid().color());
-        p->drawText(x, r.top() + 82, item.commit.left(8));
+        p->setFont(lazycoder::uiFont(10, QFont::Medium));
+        p->setPen(!item.exists || !item.statusError.isEmpty() ? errorColor : (isDirty ? dirtyColor : cleanColor));
+        p->drawText(QRectF(x, r.top() + 50, fullW, 18),
+                    Qt::AlignLeft | Qt::AlignVCenter,
+                    QFontMetrics(p->font()).elidedText(status, Qt::ElideRight, int(fullW)));
+
+        // Commit SHA (clear monospace muted text).
+        QFont shaFont = lazycoder::codeFont(9.5);
+        p->setFont(shaFont);
+        p->setPen(textMuted);
+        p->drawText(QRectF(x, r.top() + 69, fullW, 16),
+                    Qt::AlignLeft | Qt::AlignVCenter, item.commit.left(8));
+
         p->restore();
     }
 };
@@ -98,6 +165,7 @@ GitWorktreePanel::GitWorktreePanel(QWidget *parent) : QWidget(parent), m_manager
     auto *title = new QLabel(QStringLiteral("Git Worktrees"), this); QFont titleFont = title->font(); titleFont.setBold(true); title->setFont(titleFont);
     header->addWidget(title); header->addStretch();
     auto *refresh = new QToolButton(this); refresh->setText(QStringLiteral("↻")); refresh->setToolTip(QStringLiteral("Refresh worktrees"));
+    refresh->setCursor(Qt::PointingHandCursor); refresh->setAutoRaise(true);
     header->addWidget(refresh); layout->addLayout(header);
     m_repositoryLabel = new QLabel(QStringLiteral("No Git repository"), this); m_repositoryLabel->setObjectName(QStringLiteral("worktreeRepository"));
     m_pathLabel = new QLabel(this); m_pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse); m_pathLabel->setWordWrap(true);
@@ -105,16 +173,53 @@ GitWorktreePanel::GitWorktreePanel(QWidget *parent) : QWidget(parent), m_manager
     m_statusLabel->setWordWrap(true);
     layout->addWidget(m_repositoryLabel); layout->addWidget(m_pathLabel);
     m_list = new QListView(this); m_list->setModel(m_model); m_list->setItemDelegate(new WorktreeDelegate(m_list));
-    m_list->setSpacing(1); m_list->setSelectionMode(QAbstractItemView::SingleSelection); m_list->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_list->setSpacing(2); m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_list->setContextMenuPolicy(Qt::CustomContextMenu); m_list->setFrameShape(QFrame::NoFrame);
+    m_list->setMouseTracking(true); m_list->setCursor(Qt::PointingHandCursor);
+    if (m_list->viewport()) m_list->viewport()->setCursor(Qt::PointingHandCursor);
     layout->addWidget(m_list, 1);
     auto *buttons = new QHBoxLayout;
     m_addButton = new QPushButton(QStringLiteral("+ New Worktree"), this);
+    m_addButton->setCursor(Qt::PointingHandCursor);
     m_openButton = new QPushButton(QStringLiteral("Open"), this);
+    m_openButton->setCursor(Qt::PointingHandCursor);
     auto *more = new QToolButton(this); more->setText(QStringLiteral("More ▾")); more->setPopupMode(QToolButton::InstantPopup);
-    auto *menu = new QMenu(more); menu->addAction(QStringLiteral("Prune stale worktrees"), m_manager, &GitWorktreeManager::pruneWorktrees);
+    more->setCursor(Qt::PointingHandCursor);
+    auto *menu = new QMenu(more); menu->setCursor(Qt::PointingHandCursor);
+    menu->addAction(QStringLiteral("Prune stale worktrees"), m_manager, &GitWorktreeManager::pruneWorktrees);
     menu->addAction(QStringLiteral("Repair worktree links"), m_manager, &GitWorktreeManager::repairWorktrees); more->setMenu(menu);
     buttons->addWidget(m_addButton); buttons->addWidget(m_openButton); buttons->addWidget(more); layout->addLayout(buttons);
     layout->addWidget(m_statusLabel);
+
+    auto applyTheme = [this, title, refresh, more] {
+        const ThemeManager &tm = ThemeManager::instance();
+        const QString fg = tm.cssColor(ThemeKeys::text);
+        const QString sec = tm.cssColor(ThemeKeys::secondaryText);
+        const QString muted = tm.cssColor(ThemeKeys::disabledText);
+        const QString bg = tm.cssColor(ThemeKeys::sidebarBackground);
+        const QString hover = tm.cssColor(ThemeKeys::treeHover);
+        const QString border = tm.cssColor(ThemeKeys::divider);
+        title->setStyleSheet(QStringLiteral("color:%1; background:transparent;").arg(fg));
+        refresh->setStyleSheet(QStringLiteral("QToolButton{color:%1; border:none; border-radius:4px; padding:2px 5px;}"
+                                              "QToolButton:hover{background:%2; color:%3;}").arg(sec, hover, fg));
+        m_repositoryLabel->setStyleSheet(QStringLiteral("color:%1; font-weight:600; background:transparent;").arg(fg));
+        m_pathLabel->setStyleSheet(QStringLiteral("color:%1; font-size:11px; background:transparent;").arg(sec));
+        m_statusLabel->setStyleSheet(QStringLiteral("color:%1; font-size:11px; background:transparent;").arg(muted));
+        m_list->setStyleSheet(QStringLiteral("QListView{background:%1; border:none; outline:0;}").arg(bg));
+        const QString btnCss = QStringLiteral(
+            "QPushButton, QToolButton { color:%1; background:%2; border:1px solid %3;"
+            "  border-radius:4px; padding:4px 9px; font-size:11px; }"
+            "QPushButton:hover:enabled, QToolButton:hover:enabled { background:%4; }"
+            "QPushButton:disabled, QToolButton:disabled { color:%5; }")
+            .arg(fg, tm.cssColor(ThemeKeys::editorBackground), border, hover, muted);
+        m_addButton->setStyleSheet(btnCss);
+        m_openButton->setStyleSheet(btnCss);
+        more->setStyleSheet(btnCss);
+        if (m_list->viewport()) m_list->viewport()->update();
+    };
+    applyTheme();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
+            [applyTheme](const QString &) { applyTheme(); });
     connect(refresh, &QToolButton::clicked, m_manager, &GitWorktreeManager::refresh);
     connect(m_addButton, &QPushButton::clicked, this, &GitWorktreePanel::addWorktree);
     connect(m_openButton, &QPushButton::clicked, this, &GitWorktreePanel::openSelected);
