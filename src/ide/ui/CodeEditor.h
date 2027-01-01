@@ -239,6 +239,7 @@ private:
     QString m_fontWeight = QStringLiteral("normal");
     QString m_lineHighlightMode = QStringLiteral("line");
     qreal m_scrollRemainder = 0.0;
+    int m_scrollTarget = -1;
     class QPropertyAnimation *m_scrollAnimation = nullptr;
     class QWidget *m_gutter = nullptr;
     class QWidget *m_minimap = nullptr;

@@ -312,8 +312,7 @@ void EditorMinimap::mouseReleaseEvent(QMouseEvent *event) {
 void EditorMinimap::wheelEvent(QWheelEvent *event) {
     if (m_ed && m_ed->verticalScrollBar()) {
         QScrollBar *sb = m_ed->verticalScrollBar();
-        // VS Code default: 3 lines per standard 120-unit wheel notch.
-        const qreal deltaLines = -(event->angleDelta().y() / 120.0) * 3.0;
+        const qreal deltaLines = -(event->angleDelta().y() / 120.0) * 5.0;
         const int step = deltaLines > 0 ? qMax(1, qRound(deltaLines))
                        : deltaLines < 0 ? qMin(-1, qRound(deltaLines)) : 0;
         if (step != 0) sb->setValue(qBound(sb->minimum(), sb->value() + step, sb->maximum()));
@@ -1721,6 +1720,7 @@ void CodeEditor::updateFolding()
 
 void CodeEditor::toggleFoldAtBlock(int blockNumber)
 {
+    const int savedScroll = verticalScrollBar() ? verticalScrollBar()->value() : 0;
     updateFolding();
     QTextBlock block = document()->findBlockByNumber(blockNumber);
     if (!block.isValid() || !m_foldRanges.contains(blockNumber)) return;
@@ -1738,7 +1738,15 @@ void CodeEditor::toggleFoldAtBlock(int blockNumber)
         block.setUserState(block.userState() & ~kFoldedBit);
     }
     updateFolding();
-    ensureCursorVisible();
+    // Preserve the viewport scroll position — never jump back to the cursor
+    // (e.g. line 1) when clicking a fold arrow elsewhere in the file!
+    if (verticalScrollBar()) {
+        verticalScrollBar()->setValue(qBound(verticalScrollBar()->minimum(),
+                                             savedScroll,
+                                             verticalScrollBar()->maximum()));
+    }
+    if (m_gutter) static_cast<QWidget *>(m_gutter)->update();
+    if (m_minimap) static_cast<QWidget *>(m_minimap)->update();
 }
 
 void CodeEditor::foldAtCursor()
@@ -1814,7 +1822,7 @@ void CodeEditor::unfoldAll()
 
 void CodeEditor::handleGutterClick(const QPoint &pos)
 {
-    if (pos.x() > 14) return;
+    if (pos.x() > 18) return;
     const QPointF offset = contentOffset();
     for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
         const QRectF geo = blockBoundingGeometry(block).translated(offset);
@@ -1941,38 +1949,46 @@ void CodeEditor::wheelEvent(QWheelEvent *event) {
     }
     QScrollBar *sb = verticalScrollBar();
     if (sb && sb->maximum() > sb->minimum() && !(event->modifiers() & Qt::ControlModifier)) {
-        // VS Code default scroll semantics:
-        //  - mouseWheelScrollSensitivity = 1 (~3 lines per 120-unit wheel notch)
-        //  - fastScrollSensitivity = 5 while holding Alt
-        //  - QPlainTextEdit's verticalScrollBar value is measured in LINES (blocks),
-        //    NOT pixels, so multiplying by lineSpacing previously jumped ~54 lines/notch!
-        const qreal multiplier = (event->modifiers() & Qt::AltModifier) ? 5.0 : 1.0;
-        qreal deltaLines = 0.0;
+        // Snappy VS Code-feel scrolling:
+        //  - 5 lines per standard 120-unit mouse wheel notch (Alt = 4x fast scroll)
+        //  - Trackpad pixelDelta scales smoothly by line height with 1.4x feel
+        //  - Accumulates scroll target across rapid ticks so momentum is never lost
+        const qreal multiplier = (event->modifiers() & Qt::AltModifier) ? 4.0 : 1.0;
         const int lineH = qMax(1, fontMetrics().lineSpacing());
+        qreal deltaLines = 0.0;
         if (!event->pixelDelta().isNull() && event->pixelDelta().y() != 0) {
-            deltaLines = -(qreal(event->pixelDelta().y()) / lineH) * multiplier;
+            deltaLines = -(qreal(event->pixelDelta().y()) / lineH) * 1.4 * multiplier;
         } else if (event->angleDelta().y() != 0) {
-            deltaLines = -(qreal(event->angleDelta().y()) / 120.0) * 3.0 * multiplier;
+            deltaLines = -(qreal(event->angleDelta().y()) / 120.0) * 5.0 * multiplier;
         }
         if (deltaLines != 0.0) {
             m_scrollRemainder += deltaLines;
             const int step = int(m_scrollRemainder);
             if (step != 0) {
                 m_scrollRemainder -= step;
-                const int target = qBound(sb->minimum(), sb->value() + step, sb->maximum());
                 if (m_smoothScrolling && event->pixelDelta().isNull()) {
                     if (!m_scrollAnimation) {
                         m_scrollAnimation = new QPropertyAnimation(sb, "value", this);
-                        m_scrollAnimation->setDuration(90);
+                        m_scrollAnimation->setDuration(70);
                         m_scrollAnimation->setEasingCurve(QEasingCurve::OutCubic);
+                        connect(m_scrollAnimation, &QPropertyAnimation::finished, this, [this] {
+                            m_scrollTarget = -1;
+                        });
                     }
+                    const int base = (m_scrollAnimation->state() == QAbstractAnimation::Running
+                                      && m_scrollTarget >= 0)
+                        ? m_scrollTarget
+                        : sb->value();
+                    const int target = qBound(sb->minimum(), base + step, sb->maximum());
+                    m_scrollTarget = target;
                     m_scrollAnimation->stop();
                     m_scrollAnimation->setStartValue(sb->value());
                     m_scrollAnimation->setEndValue(target);
                     m_scrollAnimation->start();
                 } else {
                     if (m_scrollAnimation) m_scrollAnimation->stop();
-                    sb->setValue(target);
+                    m_scrollTarget = -1;
+                    sb->setValue(qBound(sb->minimum(), sb->value() + step, sb->maximum()));
                 }
             }
             event->accept();
