@@ -109,6 +109,7 @@ public:
     void splitEditorAt(QTabWidget *target, bool left);
     void openFileInNewWindow(const QString &path);
     void openFileToSide(const QString &path);
+    void openExtensionTab(const QString &extensionId);
     void revealInOsFileManager(const QString &path);
     void openFolderInTerminal(const QString &dirPath);
     QTabWidget *paneForWidget(QWidget *widget) const;

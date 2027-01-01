@@ -805,6 +805,9 @@ void IdePage::buildSidebar(QSplitter *mainSplit)
     m_scmTabs->addTab(m_worktreePanel, QStringLiteral("Worktrees"));
 
     m_extPanel = new ZedExtensionsPanel(m_extHost, m_sidebar);
+    m_extPanel->setEditorTabMode(true);
+    connect(m_extPanel, &ZedExtensionsPanel::openExtensionRequested,
+            this, &IdePage::openExtensionTab);
 
     m_sidebar->addWidget(m_explorer);
     m_sidebar->addWidget(m_search);
@@ -1955,6 +1958,42 @@ void IdePage::openFileToSide(const QString &path)
     openFilePath(path);
     equalizeEditorPanes();
     QTimer::singleShot(0, this, [this] { equalizeEditorPanes(); });
+}
+
+void IdePage::openExtensionTab(const QString &extensionId)
+{
+    if (!m_extHost || extensionId.isEmpty()) return;
+    QTabWidget *pane = activeEditorPane();
+    if (!pane) return;
+
+    // Focus existing tab if already open for this extension.
+    for (QTabWidget *p : m_editorPanes) {
+        if (!p) continue;
+        for (int i = 0; i < p->count(); ++i) {
+            if (auto *page = qobject_cast<ExtensionDetailPage *>(p->widget(i));
+                page && page->extensionId() == extensionId) {
+                page->refresh();
+                p->setCurrentIndex(i);
+                m_activeEditorPane = p;
+                page->setFocus(Qt::OtherFocusReason);
+                updateBreadcrumb();
+                updateStatusBar();
+                return;
+            }
+        }
+    }
+
+    const ExtensionCatalogEntry *cat = m_extHost->catalogEntry(extensionId);
+    const ZedExtension *inst = m_extHost->extension(extensionId);
+    const QString name = cat ? cat->name : (inst ? inst->name : extensionId);
+    auto *page = new ExtensionDetailPage(m_extHost, extensionId, pane);
+    const QIcon icon = extensionLogoIcon(extensionId, name, 16);
+    const int idx = pane->addTab(page, icon, QStringLiteral("Extension: %1").arg(name));
+    pane->setCurrentIndex(idx);
+    m_activeEditorPane = pane;
+    page->setFocus(Qt::OtherFocusReason);
+    updateBreadcrumb();
+    updateStatusBar();
 }
 
 void IdePage::openFileInNewWindow(const QString &path)
