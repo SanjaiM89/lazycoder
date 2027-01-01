@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QFile;
@@ -24,12 +25,14 @@ public:
   State state() const { return state_; }
   bool isBusy() const { return state_ == State::Downloading || state_ == State::Extracting; }
   QString packId() const { return packId_; }
+  QStringList packIds() const { return packIds_; }
   QString currentFile() const { return currentFile_; }
   QString errorString() const { return errorString_; }
   qint64 receivedBytes() const { return receivedBytes_; }
   qint64 totalBytes() const { return totalBytes_; }
 
   void install(const QString &packId);
+  void installPacks(const QStringList &packIds);
   void cancel();
 
 signals:
@@ -63,6 +66,7 @@ private:
   int retryCount_ = 0;
   Job currentJob_;
   QString packId_;
+  QStringList packIds_;
   QString currentFile_;
   QString errorString_;
   QString currentTempPath_;

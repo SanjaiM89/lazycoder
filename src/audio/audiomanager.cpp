@@ -37,22 +37,53 @@ void TinyAsrModelManager::setState(State state, const QString &message)
 
 void TinyAsrModelManager::install(const QString &packId)
 {
-  if (isBusy()) return;
-  const TinyAsrPack *pack = findTinyAsrPack(packId);
-  if (!pack) {
+  if (!findTinyAsrPack(packId)) {
+    if (isBusy()) return;
     errorString_ = QStringLiteral("Unknown TinyASR model pack: %1").arg(packId);
     setState(State::Failed, errorString_);
     emit failed(errorString_);
     return;
   }
+  installPacks({packId});
+}
+
+void TinyAsrModelManager::installPacks(const QStringList &packIds)
+{
+  if (isBusy()) return;
+  QStringList validIds;
+  for (const QString &raw : packIds) {
+    const QString id = raw.trimmed();
+    if (id.isEmpty()) continue;
+    if (!findTinyAsrPack(id)) {
+      errorString_ = QStringLiteral("Unknown TinyASR model pack: %1").arg(id);
+      setState(State::Failed, errorString_);
+      emit failed(errorString_);
+      return;
+    }
+    if (!validIds.contains(id)) validIds.append(id);
+  }
+  if (validIds.isEmpty()) {
+    errorString_ = QStringLiteral("Select at least one TinyASR language pack");
+    setState(State::Failed, errorString_);
+    emit failed(errorString_);
+    return;
+  }
+
   jobs_.clear();
-  if (!QFileInfo::exists(audioModelPath(packId))) {
-    Job job;
-    job.fileName = packId + QStringLiteral(".tzf");
-    job.remoteFile = pack->remoteFile;
-    job.finalPath = audioModelPath(packId);
-    job.compressedBytes = pack->compressedBytes;
-    jobs_.append(job);
+  int packJobCount = 0;
+  for (const QString &id : validIds) {
+    const TinyAsrPack *pack = findTinyAsrPack(id);
+    if (!pack) continue;
+    const QFileInfo modelInfo(audioModelPath(id));
+    if (!modelInfo.isFile() || modelInfo.size() <= 1024 * 1024) {
+      Job job;
+      job.fileName = id + QStringLiteral(".tzf");
+      job.remoteFile = pack->remoteFile;
+      job.finalPath = audioModelPath(id);
+      job.compressedBytes = pack->compressedBytes;
+      jobs_.append(job);
+      ++packJobCount;
+    }
   }
   for (const SupportModelFile &file : tinyAsrSupportFiles()) {
     const QString finalPath = audioSupportPath(file.fileName);
@@ -65,7 +96,8 @@ void TinyAsrModelManager::install(const QString &packId)
     job.compressedBytes = file.compressedBytes;
     jobs_.append(job);
   }
-  packId_ = packId;
+  packIds_ = validIds;
+  packId_ = validIds.first();
   cancelled_ = false;
   writingFailed_ = false;
   errorString_.clear();
@@ -91,7 +123,10 @@ void TinyAsrModelManager::install(const QString &packId)
     emit failed(errorString_);
     return;
   }
-  setState(State::Downloading, QStringLiteral("Downloading TinyASR model…"));
+  const QString msg = packJobCount > 1
+      ? QStringLiteral("Downloading %1 TinyASR language packs…").arg(packJobCount)
+      : QStringLiteral("Downloading TinyASR model…");
+  setState(State::Downloading, msg);
   emit progressChanged(0, totalBytes_, QString());
   startNextJob();
 }

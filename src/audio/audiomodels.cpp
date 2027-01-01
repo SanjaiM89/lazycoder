@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -244,10 +245,124 @@ bool isTinyAsrRuntimeInstalled()
       && lid.isFile() && lid.size() > 128 * 1024;
 }
 
+bool isAudioLanguageAuto(const QString &language)
+{
+  return language.trimmed().compare(QStringLiteral("auto"), Qt::CaseInsensitive) == 0;
+}
+
+QStringList normalizeAudioPackIds(const QStringList &packIds, const QString &fallback)
+{
+  QStringList out;
+  for (const QString &raw : packIds) {
+    const QString id = raw.trimmed();
+    if (!id.isEmpty() && findTinyAsrPack(id) && !out.contains(id)) out.append(id);
+  }
+  if (out.isEmpty() && !fallback.trimmed().isEmpty() && findTinyAsrPack(fallback.trimmed())) {
+    out.append(fallback.trimmed());
+  }
+  if (out.isEmpty()) {
+    if (const TinyAsrPack *def = defaultTinyAsrPack()) out.append(def->id);
+  }
+  return out;
+}
+
+QStringList languagesForPacks(const QStringList &packIds)
+{
+  QStringList out;
+  for (const QString &id : packIds) {
+    const TinyAsrPack *pack = findTinyAsrPack(id);
+    if (!pack) continue;
+    for (const ModelLanguage &lang : pack->languages) {
+      bool exists = false;
+      for (const QString &existing : out) {
+        if (existing.compare(lang.code, Qt::CaseInsensitive) == 0) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) out.append(lang.code);
+    }
+  }
+  return out;
+}
+
+QString packForLanguage(const QString &code, const QStringList &packIds)
+{
+  const QString target = code.trimmed();
+  if (target.isEmpty()) return {};
+  const QString base = target.section(QLatin1Char('-'), 0, 0);
+
+  auto findIn = [&](bool requireInstalled, bool exactOnly) -> QString {
+    for (const QString &id : packIds) {
+      const TinyAsrPack *pack = findTinyAsrPack(id);
+      if (!pack) continue;
+      if (requireInstalled && !isTinyAsrPackInstalled(id)) continue;
+      for (const ModelLanguage &lang : pack->languages) {
+        if (lang.code.compare(target, Qt::CaseInsensitive) == 0) return id;
+        if (!exactOnly) {
+          if (target.contains(QLatin1Char('-'))) {
+            if (lang.code.compare(base, Qt::CaseInsensitive) == 0
+                || lang.code.startsWith(base + QLatin1Char('-'), Qt::CaseInsensitive))
+              return id;
+          } else if (lang.code.startsWith(target + QLatin1Char('-'), Qt::CaseInsensitive)) {
+            return id;
+          }
+        }
+      }
+    }
+    return {};
+  };
+
+  if (const QString match = findIn(true, true); !match.isEmpty()) return match;
+  if (const QString match = findIn(true, false); !match.isEmpty()) return match;
+  if (const QString match = findIn(false, true); !match.isEmpty()) return match;
+  return findIn(false, false);
+}
+
+QStringList installedTinyAsrPackIds()
+{
+  QStringList out;
+  for (const TinyAsrPack &pack : tinyAsrPacks()) {
+    if (isTinyAsrPackInstalled(pack.id)) out.append(pack.id);
+  }
+  return out;
+}
+
+QStringList missingTinyAsrPackIds(const QStringList &packIds)
+{
+  QStringList out;
+  for (const QString &raw : packIds) {
+    const QString id = raw.trimmed();
+    if (!findTinyAsrPack(id) || out.contains(id)) continue;
+    const QFileInfo model(audioModelPath(id));
+    if (!model.isFile() || model.size() <= 1024 * 1024) out.append(id);
+  }
+  return out;
+}
+
+bool areAllTinyAsrPacksInstalled(const QStringList &packIds)
+{
+  const QStringList normalized = normalizeAudioPackIds(packIds);
+  if (normalized.isEmpty() || !isTinyAsrRuntimeInstalled()) return false;
+  for (const QString &id : normalized) {
+    if (!isTinyAsrPackInstalled(id)) return false;
+  }
+  return true;
+}
+
 qint64 tinyAsrPackDownloadBytes(const QString &packId)
 {
   const TinyAsrPack *pack = findTinyAsrPack(packId);
   return pack ? pack->compressedBytes : 0;
+}
+
+qint64 tinyAsrPacksDownloadBytes(const QStringList &packIds)
+{
+  qint64 total = 0;
+  for (const QString &id : missingTinyAsrPackIds(packIds)) {
+    total += tinyAsrPackDownloadBytes(id);
+  }
+  return total;
 }
 
 qint64 tinyAsrSupportDownloadBytes()
@@ -257,9 +372,25 @@ qint64 tinyAsrSupportDownloadBytes()
   return total;
 }
 
+qint64 tinyAsrSupportMissingDownloadBytes()
+{
+  qint64 total = 0;
+  for (const SupportModelFile &file : tinyAsrSupportFiles()) {
+    const QFileInfo info(audioSupportPath(file.fileName));
+    if (info.isFile() && info.size() > 64 * 1024) continue;
+    total += file.compressedBytes;
+  }
+  return total;
+}
+
 qint64 tinyAsrInstallDownloadBytes(const QString &packId)
 {
   return tinyAsrPackDownloadBytes(packId) + tinyAsrSupportDownloadBytes();
+}
+
+qint64 tinyAsrInstallDownloadBytes(const QStringList &packIds)
+{
+  return tinyAsrPacksDownloadBytes(packIds) + tinyAsrSupportMissingDownloadBytes();
 }
 
 qint64 tinyAsrInstalledBytes(const QString &packId)
@@ -284,6 +415,7 @@ QString formatAudioBytes(qint64 bytes)
 
 QString languageDisplayName(const QString &code)
 {
+  if (isAudioLanguageAuto(code)) return QStringLiteral("Auto-detect");
   for (const TinyAsrPack &pack : tinyAsrPacks()) {
     for (const ModelLanguage &lang : pack.languages) {
       if (lang.code.compare(code, Qt::CaseInsensitive) == 0) return lang.name;
@@ -301,19 +433,42 @@ AudioPreferences loadAudioPreferences()
   const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
   if (!doc.isObject()) return prefs;
   const QJsonObject obj = doc.object();
-  const QString packId = obj.value(QStringLiteral("pack")).toString(prefs.packId);
-  if (const TinyAsrPack *pack = findTinyAsrPack(packId)) {
-    prefs.packId = pack->id;
-    const QString language = obj.value(QStringLiteral("language")).toString();
-    for (const ModelLanguage &lang : pack->languages) {
-      if (lang.code.compare(language, Qt::CaseInsensitive) == 0) {
-        prefs.language = lang.code;
+
+  QStringList rawPacks;
+  const QJsonValue packsValue = obj.value(QStringLiteral("packs"));
+  if (packsValue.isArray()) {
+    for (const QJsonValue &entry : packsValue.toArray()) {
+      const QString id = entry.toString().trimmed();
+      if (!id.isEmpty()) rawPacks.append(id);
+    }
+  }
+  const QString legacyPackId = obj.value(QStringLiteral("pack")).toString(prefs.packId);
+  if (rawPacks.isEmpty() && !legacyPackId.isEmpty()) rawPacks.append(legacyPackId);
+
+  prefs.packIds = normalizeAudioPackIds(rawPacks, legacyPackId);
+  prefs.packId = prefs.packIds.isEmpty() ? QStringLiteral("en-ru-uk") : prefs.packIds.first();
+
+  const QString language = obj.value(QStringLiteral("language")).toString().trimmed();
+  const QStringList allLanguages = languagesForPacks(prefs.packIds);
+  if (isAudioLanguageAuto(language)) {
+    prefs.language = QStringLiteral("auto");
+  } else {
+    QString matched;
+    for (const QString &code : allLanguages) {
+      if (code.compare(language, Qt::CaseInsensitive) == 0) {
+        matched = code;
         break;
       }
     }
-    if (prefs.language.isEmpty() && !pack->languages.isEmpty())
-      prefs.language = pack->languages.first().code;
+    if (!matched.isEmpty()) {
+      prefs.language = matched;
+    } else if (prefs.packIds.size() > 1) {
+      prefs.language = QStringLiteral("auto");
+    } else if (!allLanguages.isEmpty()) {
+      prefs.language = allLanguages.first();
+    }
   }
+
   const QString mode = obj.value(QStringLiteral("compute")).toString(QStringLiteral("cpu")).toLower();
   prefs.computeMode = (mode == QStringLiteral("gpu") || mode == QStringLiteral("hybrid"))
       ? mode : QStringLiteral("cpu");
@@ -324,9 +479,20 @@ AudioPreferences loadAudioPreferences()
 bool saveAudioPreferences(const AudioPreferences &preferences)
 {
   if (!QDir().mkpath(audioDataDir())) return false;
+  QStringList ids = preferences.packIds;
+  if (!preferences.packId.trimmed().isEmpty() && !ids.contains(preferences.packId.trimmed())) {
+    if (ids.isEmpty()) ids.append(preferences.packId.trimmed());
+    else ids.prepend(preferences.packId.trimmed());
+  }
+  ids = normalizeAudioPackIds(ids, preferences.packId);
+  const QString primary = ids.isEmpty() ? preferences.packId : ids.first();
+  QJsonArray packsArray;
+  for (const QString &id : ids) packsArray.append(id);
+
   const QString path = audioDataDir() + QStringLiteral("/settings.json");
   const QJsonObject obj{
-      {QStringLiteral("pack"), preferences.packId},
+      {QStringLiteral("pack"), primary},
+      {QStringLiteral("packs"), packsArray},
       {QStringLiteral("language"), preferences.language},
       {QStringLiteral("compute"), preferences.computeMode},
       {QStringLiteral("accepted"), preferences.accepted},

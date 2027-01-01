@@ -8,15 +8,21 @@
 
 #include <QComboBox>
 #include <QDir>
+#include <QEvent>
 #include <QEventLoop>
 #include <QEnterEvent>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QStyle>
+#include <QStyledItemDelegate>
+#include <QStyleOptionViewItem>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -35,6 +41,16 @@ QColor mixColor(const QColor &from, const QColor &to, qreal t)
                           from.alphaF() + (to.alphaF() - from.alphaF()) * k);
 }
 
+QString cssColor(const QColor &c)
+{
+  if (c.alpha() == 255) return c.name();
+  return QStringLiteral("rgba(%1,%2,%3,%4)")
+      .arg(c.red())
+      .arg(c.green())
+      .arg(c.blue())
+      .arg(c.alpha());
+}
+
 QString comboStyle()
 {
   const Theme &t = theme();
@@ -47,6 +63,154 @@ QString comboStyle()
       .arg(t.bgElevated.name(), t.textPrimary.name(), t.borderStrong.name(),
            t.violet.name(), t.selectionFg.name());
 }
+
+QString searchStyle()
+{
+  const Theme &t = theme();
+  return QStringLiteral(
+      "QLineEdit{background:%1;color:%2;border:1px solid %3;border-radius:7px;"
+      "padding:5px 9px;font-size:11.5px;}"
+      "QLineEdit:focus{border-color:%4;}")
+      .arg(cssColor(t.bgElevated), cssColor(t.textPrimary), cssColor(t.borderTertiary),
+           cssColor(t.violetFocus));
+}
+
+QString packListStyle()
+{
+  const Theme &t = theme();
+  return QStringLiteral(
+      "QListWidget{background:%1;color:%2;border:1px solid %3;border-radius:8px;"
+      "padding:2px;outline:0;}"
+      "QScrollBar:vertical{width:6px;background:transparent;margin:2px 0;}"
+      "QScrollBar::handle:vertical{background:%4;border-radius:3px;min-height:24px;}"
+      "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}")
+      .arg(cssColor(t.bgElevated), cssColor(t.textPrimary), cssColor(t.borderStrong),
+           cssColor(t.borderStrong));
+}
+
+class PackListDelegate : public QStyledItemDelegate {
+public:
+  explicit PackListDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+
+  QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override
+  {
+    return QSize(option.rect.width(), 30);
+  }
+
+  void paint(QPainter *painter, const QStyleOptionViewItem &option,
+             const QModelIndex &index) const override
+  {
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    const Theme &t = theme();
+    const QRectF r = QRectF(option.rect).adjusted(2, 1, -2, -1);
+    const bool checked = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
+    const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+    const bool focused = option.state.testFlag(QStyle::State_HasFocus);
+
+    if (checked) {
+      painter->setPen(QPen(t.alpha(t.violet, hovered ? 0.55 : 0.30), 1));
+      painter->setBrush(t.alpha(t.violet, hovered ? 0.16 : 0.10));
+      painter->drawRoundedRect(r, 6, 6);
+    } else if (hovered) {
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(t.bgHover);
+      painter->drawRoundedRect(r, 6, 6);
+    } else if (focused) {
+      painter->setPen(QPen(t.violetFocus, 1));
+      painter->setBrush(Qt::NoBrush);
+      painter->drawRoundedRect(r, 6, 6);
+    }
+
+    const qreal boxSize = 15.0;
+    const QRectF box(r.left() + 8, r.center().y() - boxSize / 2.0, boxSize, boxSize);
+    if (checked) {
+      painter->setPen(QPen(t.violet, 1.2));
+      painter->setBrush(t.violet);
+      painter->drawRoundedRect(box, 4, 4);
+      QPainterPath check;
+      check.moveTo(box.left() + 3.6, box.center().y() + 0.2);
+      check.lineTo(box.left() + 6.4, box.bottom() - 4.0);
+      check.lineTo(box.right() - 3.3, box.top() + 4.0);
+      painter->setPen(QPen(t.violetFg, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      painter->setBrush(Qt::NoBrush);
+      painter->drawPath(check);
+    } else {
+      painter->setPen(QPen(hovered ? t.violetFocus : t.borderStrong, 1.2));
+      painter->setBrush(t.bgElevated);
+      painter->drawRoundedRect(box, 4, 4);
+    }
+
+    const QString title = index.data(Qt::UserRole + 2).toString();
+    const QString sizeText = index.data(Qt::UserRole + 3).toString();
+    const bool installed = index.data(Qt::UserRole + 4).toBool();
+
+    qreal rightEdge = r.right() - 9;
+    QFont badgeFont = uiFont(9.5, QFont::DemiBold);
+    QFontMetrics badgeFm(badgeFont);
+    if (installed) {
+      const QString badge = QStringLiteral("Installed");
+      const qreal bw = badgeFm.horizontalAdvance(badge) + 12;
+      const QRectF badgeRect(rightEdge - bw, r.center().y() - 8.5, bw, 17);
+      painter->setPen(QPen(t.alpha(t.violet, 0.45), 1));
+      painter->setBrush(t.alpha(t.violet, 0.14));
+      painter->drawRoundedRect(badgeRect, 8.5, 8.5);
+      painter->setFont(badgeFont);
+      painter->setPen(t.violetHover);
+      painter->drawText(badgeRect, Qt::AlignCenter, badge);
+      rightEdge = badgeRect.left() - 8;
+    }
+
+    QFont sizeFont = uiFont(10.5);
+    QFontMetrics sizeFm(sizeFont);
+    const qreal sizeW = sizeFm.horizontalAdvance(sizeText);
+    painter->setFont(sizeFont);
+    painter->setPen(t.textMuted);
+    painter->drawText(QRectF(rightEdge - sizeW, r.top(), sizeW, r.height()),
+                      Qt::AlignRight | Qt::AlignVCenter, sizeText);
+    rightEdge -= sizeW + 10;
+
+    QFont titleFont = uiFont(11.5, checked ? QFont::Medium : QFont::Normal);
+    QFontMetrics titleFm(titleFont);
+    const qreal titleLeft = box.right() + 9;
+    const qreal maxTitleW = qMax<qreal>(40, rightEdge - titleLeft);
+    painter->setFont(titleFont);
+    painter->setPen(checked ? t.textPrimary : t.textSecondary);
+    painter->drawText(QRectF(titleLeft, r.top(), maxTitleW, r.height()),
+                      Qt::AlignLeft | Qt::AlignVCenter,
+                      titleFm.elidedText(title, Qt::ElideRight, int(maxTitleW)));
+
+    painter->restore();
+  }
+};
+
+class RowToggleFilter : public QObject {
+public:
+  explicit RowToggleFilter(QListWidget *list) : QObject(list), list_(list) {}
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    if (!list_ || watched != list_->viewport() || event->type() != QEvent::MouseButtonRelease)
+      return QObject::eventFilter(watched, event);
+    auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() != Qt::LeftButton) return QObject::eventFilter(watched, event);
+    const QModelIndex index = list_->indexAt(mouse->pos());
+    if (!index.isValid()) return QObject::eventFilter(watched, event);
+    QListWidgetItem *item = list_->itemFromIndex(index);
+    if (!item || !(item->flags() & Qt::ItemIsUserCheckable)) return QObject::eventFilter(watched, event);
+    const QRect itemRect = list_->visualRect(index);
+    const QRect indicatorRect(itemRect.left() + 6, itemRect.top() + 2, 26, itemRect.height() - 4);
+    if (!indicatorRect.contains(mouse->pos())) {
+      item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+      return true;
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+private:
+  QListWidget *list_ = nullptr;
+};
 
 QLabel *mutedText(const QString &text, QWidget *parent, int size = 12)
 {
@@ -70,7 +234,7 @@ public:
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
     setFocusPolicy(Qt::StrongFocus);
-    setFixedHeight(46);
+    setFixedHeight(40);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setAccessibleName(title);
     setToolTip(description);
@@ -425,18 +589,18 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
   if (!host) return false;
 
   auto *dialog = new GlassDialog(host);
-  dialog->setCardWidth(560);
+  dialog->setCardWidth(620);
   dialog->setObjectName(QStringLiteral("audioSetupDialog"));
   dialog->setTitle(QStringLiteral("Enable voice input with TinyASR"));
   dialog->setDescription(QStringLiteral(
-      "TinyASR is a lightweight on-device speech recognition model from Telegram Messenger. "
-      "It downloads once and then transcribes your microphone locally — audio never leaves this device."));
+      "On-device speech recognition from Telegram Messenger. Select multiple language packs "
+      "to combine them — LazyCoder detects which language you speak locally."));
 
   auto *content = new QWidget(dialog);
-  content->setMinimumWidth(500);
+  content->setMinimumWidth(560);
   auto *layout = new QVBoxLayout(content);
-  layout->setContentsMargins(0, 4, 0, 0);
-  layout->setSpacing(9);
+  layout->setContentsMargins(0, 2, 0, 0);
+  layout->setSpacing(5);
 
   auto *links = new QLabel(
       QStringLiteral("<a href=\"%1\">Hugging Face model page</a> &nbsp;·&nbsp; "
@@ -446,7 +610,8 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
   links->setOpenExternalLinks(true);
   links->setTextFormat(Qt::RichText);
   links->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
-  links->setFont(uiFont(11));
+  links->setFont(uiFont(10.5));
+  links->setCursor(Qt::PointingHandCursor);
   {
     QPalette palette = links->palette();
     palette.setColor(QPalette::WindowText, theme().textSecondary);
@@ -455,89 +620,133 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
   }
   layout->addWidget(links);
 
-  auto *modelTitle = new QLabel(QStringLiteral("MODEL"), content);
-  modelTitle->setFont(uiFont(10, QFont::DemiBold));
+  auto *modelHeaderRow = new QHBoxLayout;
+  modelHeaderRow->setContentsMargins(0, 2, 0, 0);
+  auto *modelTitle = new QLabel(QStringLiteral("LANGUAGE PACKS (SELECT ONE OR MORE)"), content);
+  modelTitle->setFont(uiFont(9.5, QFont::DemiBold));
   {
     QPalette palette = modelTitle->palette();
     palette.setColor(QPalette::WindowText, theme().textMuted);
     modelTitle->setPalette(palette);
   }
-  layout->addWidget(modelTitle);
-
-  auto *packRow = new QHBoxLayout;
-  packRow->setContentsMargins(0, 0, 0, 0);
-  packRow->setSpacing(8);
-  auto *packLabel = mutedText(QStringLiteral("Language pack"), content, 11);
-  packLabel->setFixedWidth(108);
-  auto *packCombo = new QComboBox(content);
-  packCombo->setObjectName(QStringLiteral("audioModelPackCombo"));
-  packCombo->setFont(uiFont(12));
-  packCombo->setStyleSheet(comboStyle());
-  packCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  for (const TinyAsrPack &pack : tinyAsrPacks()) {
-    packCombo->addItem(QStringLiteral("%1 — %2").arg(pack.title, formatAudioBytes(pack.compressedBytes)),
-                       pack.id);
+  auto *selectedCountLabel = new QLabel(content);
+  selectedCountLabel->setFont(uiFont(10, QFont::Medium));
+  {
+    QPalette palette = selectedCountLabel->palette();
+    palette.setColor(QPalette::WindowText, theme().violetHover);
+    selectedCountLabel->setPalette(palette);
   }
-  const int prefPackIndex = packCombo->findData(preferences.packId);
-  packCombo->setCurrentIndex(prefPackIndex >= 0 ? prefPackIndex : 0);
-  packRow->addWidget(packLabel);
-  packRow->addWidget(packCombo, 1);
-  layout->addLayout(packRow);
+  modelHeaderRow->addWidget(modelTitle);
+  modelHeaderRow->addStretch(1);
+  modelHeaderRow->addWidget(selectedCountLabel);
+  layout->addLayout(modelHeaderRow);
+
+  auto *packSearch = new QLineEdit(content);
+  packSearch->setObjectName(QStringLiteral("audioPackSearch"));
+  packSearch->setPlaceholderText(QStringLiteral("Filter language packs or languages (e.g. Tamil, English, Hindi)…"));
+  packSearch->setClearButtonEnabled(true);
+  packSearch->setStyleSheet(searchStyle());
+  packSearch->setFont(uiFont(11));
+  layout->addWidget(packSearch);
+
+  auto *packList = new QListWidget(content);
+  packList->setObjectName(QStringLiteral("audioModelPackList"));
+  packList->setFont(uiFont(11.5));
+  packList->setStyleSheet(packListStyle());
+  packList->setItemDelegate(new PackListDelegate(packList));
+  packList->setFixedHeight(128);
+  packList->setUniformItemSizes(true);
+  packList->setMouseTracking(true);
+  packList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  packList->setSelectionMode(QAbstractItemView::NoSelection);
+  packList->setFocusPolicy(Qt::StrongFocus);
+  packList->viewport()->setCursor(Qt::PointingHandCursor);
+  packList->viewport()->installEventFilter(new RowToggleFilter(packList));
+
+  const QStringList initialPacks = normalizeAudioPackIds(preferences.packIds, preferences.packId);
+  for (const TinyAsrPack &pack : tinyAsrPacks()) {
+    const bool packOnDisk = isTinyAsrPackInstalled(pack.id);
+    const QString sizeStr = formatAudioBytes(pack.compressedBytes);
+    auto *item = new QListWidgetItem(pack.title, packList);
+    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+    item->setData(Qt::UserRole, pack.id);
+    QStringList searchTerms;
+    searchTerms.append(pack.id);
+    searchTerms.append(pack.title);
+    for (const ModelLanguage &lang : pack.languages) {
+      searchTerms.append(lang.name);
+      searchTerms.append(lang.code);
+    }
+    item->setData(Qt::UserRole + 1, searchTerms.join(QLatin1Char(' ')).toLower());
+    item->setData(Qt::UserRole + 2, pack.title);
+    item->setData(Qt::UserRole + 3, sizeStr);
+    item->setData(Qt::UserRole + 4, packOnDisk);
+    item->setCheckState(initialPacks.contains(pack.id) ? Qt::Checked : Qt::Unchecked);
+    item->setToolTip(QStringLiteral("%1 (%2%3)")
+                         .arg(pack.title, sizeStr,
+                              packOnDisk ? QStringLiteral(" · Installed") : QString()));
+  }
+  layout->addWidget(packList);
+
+  auto *selectedSummaryLabel = mutedText(QString(), content, 10);
+  selectedSummaryLabel->setObjectName(QStringLiteral("audioSelectedPacksLabel"));
+  layout->addWidget(selectedSummaryLabel);
 
   auto *langRow = new QHBoxLayout;
-  langRow->setContentsMargins(0, 0, 0, 0);
+  langRow->setContentsMargins(0, 1, 0, 0);
   langRow->setSpacing(8);
   auto *langLabel = mutedText(QStringLiteral("Spoken language"), content, 11);
-  langLabel->setFixedWidth(108);
+  langLabel->setFixedWidth(104);
   auto *languageCombo = new QComboBox(content);
   languageCombo->setObjectName(QStringLiteral("audioLanguageCombo"));
-  languageCombo->setFont(uiFont(12));
+  languageCombo->setFont(uiFont(11.5));
   languageCombo->setStyleSheet(comboStyle());
+  languageCombo->setCursor(Qt::PointingHandCursor);
+  languageCombo->view()->setCursor(Qt::PointingHandCursor);
   languageCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   langRow->addWidget(langLabel);
   langRow->addWidget(languageCombo, 1);
   layout->addLayout(langRow);
 
-  auto *sizeLabel = mutedText(QString(), content, 11);
+  auto *sizeLabel = mutedText(QString(), content, 10);
   sizeLabel->setObjectName(QStringLiteral("audioModelSizeLabel"));
   layout->addWidget(sizeLabel);
 
   auto *hardwareTitle = new QLabel(QStringLiteral("DETECTED HARDWARE"), content);
-  hardwareTitle->setFont(uiFont(10, QFont::DemiBold));
+  hardwareTitle->setFont(uiFont(9.5, QFont::DemiBold));
   {
     QPalette palette = hardwareTitle->palette();
     palette.setColor(QPalette::WindowText, theme().textMuted);
     hardwareTitle->setPalette(palette);
   }
-  layout->addSpacing(2);
+  layout->addSpacing(1);
   layout->addWidget(hardwareTitle);
   auto *hardwareLabel = mutedText(
       QStringList{hardware.cpuSummary(), hardware.memorySummary()}.join(QStringLiteral(" · ")),
-      content, 11);
+      content, 10.5);
   hardwareLabel->setObjectName(QStringLiteral("audioHardwareLabel"));
   layout->addWidget(hardwareLabel);
-  auto *gpuLabel = mutedText(QStringLiteral("GPU: %1").arg(hardware.gpuSummary()), content, 11);
+  auto *gpuLabel = mutedText(QStringLiteral("GPU: %1").arg(hardware.gpuSummary()), content, 10.5);
   gpuLabel->setObjectName(QStringLiteral("audioGpuLabel"));
   layout->addWidget(gpuLabel);
   if (!hardware.gpuDetected || !tinyAsrGpuSupported()) {
     auto *note = mutedText(
         hardware.gpuDetected
-            ? QStringLiteral("TinyASR upstream currently runs on CPU SIMD only. GPU and Hybrid modes "
-                             "are selectable and will use the CPU fallback with clear status.")
-            : QStringLiteral("No GPU was detected on this machine. TinyASR runs on CPU SIMD."),
-        content, 10.5);
+            ? QStringLiteral("TinyASR currently runs on CPU SIMD; GPU and Hybrid modes use CPU fallback.")
+            : QStringLiteral("No GPU detected — TinyASR runs on CPU SIMD."),
+        content, 10);
     note->setObjectName(QStringLiteral("audioHardwareNote"));
     layout->addWidget(note);
   }
 
   auto *computeTitle = new QLabel(QStringLiteral("COMPUTE MODE"), content);
-  computeTitle->setFont(uiFont(10, QFont::DemiBold));
+  computeTitle->setFont(uiFont(9.5, QFont::DemiBold));
   {
     QPalette palette = computeTitle->palette();
     palette.setColor(QPalette::WindowText, theme().textMuted);
     computeTitle->setPalette(palette);
   }
-  layout->addSpacing(2);
+  layout->addSpacing(1);
   layout->addWidget(computeTitle);
 
   QVector<ComputeOptionRow *> modeRows;
@@ -568,31 +777,121 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
   dialog->setControlled(true);
   QObject::connect(dialog, &GlassDialog::openChangeRequested, dialog, &GlassDialog::setOpen);
 
+  auto checkedPackIds = [packList] {
+    QStringList ids;
+    for (int i = 0; i < packList->count(); ++i) {
+      QListWidgetItem *item = packList->item(i);
+      if (item && item->checkState() == Qt::Checked) ids.append(item->data(Qt::UserRole).toString());
+    }
+    return ids;
+  };
+
+  int previousPackCount = initialPacks.size();
+  bool initialRefresh = true;
   auto refreshModelInfo = [&] {
-    const QString packId = packCombo->currentData().toString();
-    const TinyAsrPack *pack = findTinyAsrPack(packId);
-    const QString previousLanguage = languageCombo->currentData().toString();
+    const QStringList selectedPacks = checkedPackIds();
+    const QStringList combinedLanguages = languagesForPacks(selectedPacks);
+    const QString previousLanguage = initialRefresh
+        ? preferences.language
+        : languageCombo->currentData().toString();
+    const bool becameMultiPack = !initialRefresh && previousPackCount <= 1 && selectedPacks.size() > 1;
+    initialRefresh = false;
+    previousPackCount = selectedPacks.size();
+
     languageCombo->blockSignals(true);
     languageCombo->clear();
-    if (pack) {
-      for (const ModelLanguage &lang : pack->languages)
-        languageCombo->addItem(lang.name + QStringLiteral(" (") + lang.code + QLatin1Char(')'), lang.code);
+    if (combinedLanguages.size() > 1) {
+      const QString autoLabel = selectedPacks.size() > 1
+          ? QStringLiteral("Auto-detect from selected packs (recommended)")
+          : QStringLiteral("Auto-detect in this pack");
+      languageCombo->addItem(autoLabel, QStringLiteral("auto"));
     }
-    const int langIndex = languageCombo->findData(
-        packId == preferences.packId ? preferences.language : previousLanguage);
+    for (const QString &code : combinedLanguages) {
+      languageCombo->addItem(
+          QStringLiteral("%1 (%2)").arg(languageDisplayName(code), code), code);
+    }
+    int langIndex = -1;
+    if (becameMultiPack || (isAudioLanguageAuto(previousLanguage) && combinedLanguages.size() > 1)) {
+      langIndex = languageCombo->findData(QStringLiteral("auto"));
+    } else {
+      langIndex = languageCombo->findData(previousLanguage);
+    }
+    if (langIndex < 0 && selectedPacks.size() > 1) {
+      langIndex = languageCombo->findData(QStringLiteral("auto"));
+    }
     languageCombo->setCurrentIndex(langIndex >= 0 ? langIndex : 0);
+    languageCombo->setEnabled(!selectedPacks.isEmpty());
     languageCombo->blockSignals(false);
-    const qint64 total = tinyAsrInstallDownloadBytes(packId);
-    const bool packInstalled = isTinyAsrPackInstalled(packId) && isTinyAsrRuntimeInstalled();
-    sizeLabel->setText(
-        QStringLiteral("Download: %1 (model %2 + VAD, punctuation and language ID %3) · "
-                       "stored locally in %4")
-            .arg(formatAudioBytes(total), formatAudioBytes(tinyAsrPackDownloadBytes(packId)),
-                 formatAudioBytes(tinyAsrSupportDownloadBytes()), audioDataDir()));
-    if (packInstalled && !downloading) {
+
+    if (selectedPacks.isEmpty()) {
+      selectedCountLabel->setText(QStringLiteral("0 selected"));
+      selectedSummaryLabel->setText(QStringLiteral("Selected: none — pick at least one language pack."));
+      sizeLabel->setText(QStringLiteral("Stored locally in %1").arg(audioDataDir()));
+      accept->setText(QStringLiteral("Select a language pack"));
+      accept->setEnabled(false);
+      statusLabel->setText(QStringLiteral("Select at least one language pack to enable voice input."));
+      statusLabel->show();
+      return;
+    }
+
+    selectedCountLabel->setText(
+        selectedPacks.size() == 1
+            ? QStringLiteral("1 selected")
+            : QStringLiteral("%1 selected · Auto-ID").arg(selectedPacks.size()));
+    QStringList langNames;
+    for (const QString &code : combinedLanguages) langNames.append(languageDisplayName(code));
+    QString preview = langNames.join(QStringLiteral(", "));
+    if (preview.size() > 96) preview = preview.left(93) + QStringLiteral("…");
+    selectedSummaryLabel->setText(
+        QStringLiteral("Combined: %1 %2 · %3")
+            .arg(selectedPacks.size())
+            .arg(selectedPacks.size() == 1 ? QStringLiteral("pack") : QStringLiteral("packs"),
+                 preview));
+
+    const QStringList missingPacks = missingTinyAsrPackIds(selectedPacks);
+    const int alreadyInstalledCount = selectedPacks.size() - missingPacks.size();
+    const qint64 missingPackBytes = tinyAsrPacksDownloadBytes(selectedPacks);
+    const qint64 missingSupportBytes = tinyAsrSupportMissingDownloadBytes();
+    const qint64 totalDownload = missingPackBytes + missingSupportBytes;
+    const bool allInstalled = missingPacks.isEmpty() && isTinyAsrRuntimeInstalled();
+
+    if (allInstalled) {
+      sizeLabel->setText(
+          QStringLiteral("All %1 selected %2 installed locally in %3")
+              .arg(selectedPacks.size())
+              .arg(selectedPacks.size() == 1 ? QStringLiteral("pack is") : QStringLiteral("packs are"),
+                   audioDataDir()));
+    } else {
+      QStringList parts;
+      if (!missingPacks.isEmpty()) {
+        parts.append(QStringLiteral("%1 new %2 %3")
+                         .arg(missingPacks.size())
+                         .arg(missingPacks.size() == 1 ? QStringLiteral("pack") : QStringLiteral("packs"),
+                              formatAudioBytes(missingPackBytes)));
+      }
+      if (alreadyInstalledCount > 0) {
+        parts.append(QStringLiteral("%1 already installed").arg(alreadyInstalledCount));
+      }
+      if (missingSupportBytes > 0) {
+        parts.append(QStringLiteral("VAD, punctuation and language ID %1")
+                         .arg(formatAudioBytes(missingSupportBytes)));
+      } else {
+        parts.append(QStringLiteral("support files ready"));
+      }
+      sizeLabel->setText(QStringLiteral("Download: %1 (%2) · stored locally in %3")
+                             .arg(formatAudioBytes(totalDownload),
+                                  parts.join(QStringLiteral(" · ")),
+                                  audioDataDir()));
+    }
+
+    if (allInstalled && !downloading) {
       accept->setText(QStringLiteral("Save settings"));
       accept->setEnabled(true);
-      statusLabel->setText(QStringLiteral("Installed — TinyASR is ready for offline dictation."));
+      statusLabel->setText(
+          selectedPacks.size() > 1
+              ? QStringLiteral("Installed — TinyASR will combine all %1 packs with automatic language detection.")
+                    .arg(selectedPacks.size())
+              : QStringLiteral("Installed — TinyASR is ready for offline dictation."));
       statusLabel->show();
     } else if (downloading) {
       accept->setText(QStringLiteral("Downloading… %1%").arg(qRound(downloadProgress * 100.0)));
@@ -600,20 +899,32 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
       statusLabel->setText(QStringLiteral("Download in progress — close this dialog to let it continue."));
       statusLabel->show();
     } else {
-      accept->setText(QStringLiteral("Download & install"));
+      accept->setText(missingPacks.size() > 1
+                          ? QStringLiteral("Download & install (%1 packs)").arg(missingPacks.size())
+                          : QStringLiteral("Download & install"));
       accept->setEnabled(true);
       statusLabel->hide();
     }
   };
-  QObject::connect(packCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), content,
-                   [&refreshModelInfo](int) { refreshModelInfo(); });
+  QObject::connect(packList, &QListWidget::itemChanged, content,
+                   [&refreshModelInfo](QListWidgetItem *) { refreshModelInfo(); });
+  QObject::connect(packSearch, &QLineEdit::textChanged, content, [packList](const QString &text) {
+    const QString needle = text.trimmed().toLower();
+    for (int i = 0; i < packList->count(); ++i) {
+      QListWidgetItem *item = packList->item(i);
+      if (!item) continue;
+      const bool match = needle.isEmpty()
+          || item->data(Qt::UserRole + 1).toString().contains(needle);
+      item->setHidden(!match);
+    }
+  });
   refreshModelInfo();
   if (downloading) {
     accept->setEnabled(false);
     accept->setText(QStringLiteral("Downloading… %1%").arg(qRound(downloadProgress * 100.0)));
     statusLabel->setText(QStringLiteral("Download in progress — close this dialog to let it continue."));
     statusLabel->show();
-  } else if (installed) {
+  } else if (installed && missingTinyAsrPackIds(initialPacks).isEmpty()) {
     accept->setText(QStringLiteral("Save settings"));
   }
   dialog->setContentWidget(content);
@@ -622,13 +933,17 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
     dialog->setProperty("audioAccepted", false);
     dialog->setOpen(false);
   });
-  QObject::connect(accept, &QAbstractButton::clicked, dialog, [dialog, packCombo, languageCombo, &selectedMode] {
-    dialog->setProperty("audioAccepted", true);
-    dialog->setProperty("audioPack", packCombo->currentData().toString());
-    dialog->setProperty("audioLanguage", languageCombo->currentData().toString());
-    dialog->setProperty("audioMode", computeModeKey(selectedMode));
-    dialog->setOpen(false);
-  });
+  QObject::connect(accept, &QAbstractButton::clicked, dialog,
+                   [dialog, checkedPackIds, languageCombo, &selectedMode] {
+                     const QStringList selected = checkedPackIds();
+                     if (selected.isEmpty()) return;
+                     dialog->setProperty("audioAccepted", true);
+                     dialog->setProperty("audioPacks", selected);
+                     dialog->setProperty("audioPack", selected.first());
+                     dialog->setProperty("audioLanguage", languageCombo->currentData().toString());
+                     dialog->setProperty("audioMode", computeModeKey(selectedMode));
+                     dialog->setOpen(false);
+                   });
 
   QEventLoop loop;
   QObject::connect(dialog, &GlassDialog::openChanged, &loop, [&loop](bool open) {
@@ -639,7 +954,10 @@ bool showAudioSetupDialog(QWidget *parent, const HardwareInfo &hardware,
   loop.exec();
   result->accepted = dialog->property("audioAccepted").toBool();
   if (result->accepted) {
-    result->preferences.packId = dialog->property("audioPack").toString();
+    const QStringList packs = normalizeAudioPackIds(dialog->property("audioPacks").toStringList(),
+                                                      dialog->property("audioPack").toString());
+    result->preferences.packIds = packs;
+    result->preferences.packId = packs.isEmpty() ? dialog->property("audioPack").toString() : packs.first();
     result->preferences.language = dialog->property("audioLanguage").toString();
     result->preferences.computeMode = dialog->property("audioMode").toString();
     result->preferences.accepted = true;

@@ -44,15 +44,26 @@ QString audioLidPath();
 QString audioSupportPath(const QString &fileName);
 bool isTinyAsrPackInstalled(const QString &packId);
 bool isTinyAsrRuntimeInstalled();
+bool areAllTinyAsrPacksInstalled(const QStringList &packIds);
+QStringList normalizeAudioPackIds(const QStringList &packIds, const QString &fallback = QString());
+QStringList languagesForPacks(const QStringList &packIds);
+QString packForLanguage(const QString &code, const QStringList &packIds);
+bool isAudioLanguageAuto(const QString &language);
+QStringList installedTinyAsrPackIds();
+QStringList missingTinyAsrPackIds(const QStringList &packIds);
 qint64 tinyAsrPackDownloadBytes(const QString &packId);
+qint64 tinyAsrPacksDownloadBytes(const QStringList &packIds);
 qint64 tinyAsrSupportDownloadBytes();
+qint64 tinyAsrSupportMissingDownloadBytes();
 qint64 tinyAsrInstallDownloadBytes(const QString &packId);
+qint64 tinyAsrInstallDownloadBytes(const QStringList &packIds);
 qint64 tinyAsrInstalledBytes(const QString &packId);
 QString formatAudioBytes(qint64 bytes);
 QString languageDisplayName(const QString &code);
 
 struct AudioPreferences {
   QString packId = QStringLiteral("en-ru-uk");
+  QStringList packIds = {QStringLiteral("en-ru-uk")};
   QString language = QStringLiteral("en");
   QString computeMode = QStringLiteral("cpu");
   bool accepted = false;

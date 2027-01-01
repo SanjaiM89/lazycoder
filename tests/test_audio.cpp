@@ -13,6 +13,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -202,16 +204,70 @@ private slots:
 
     AudioPreferences prefs;
     prefs.packId = QStringLiteral("hi-mr-ur");
+    prefs.packIds = {QStringLiteral("hi-mr-ur")};
     prefs.language = QStringLiteral("hi");
     prefs.computeMode = QStringLiteral("hybrid");
     prefs.accepted = true;
     QVERIFY(saveAudioPreferences(prefs));
     const AudioPreferences loaded = loadAudioPreferences();
     QCOMPARE(loaded.packId, prefs.packId);
+    QCOMPARE(loaded.packIds, QStringList{QStringLiteral("hi-mr-ur")});
     QCOMPARE(loaded.language, prefs.language);
     QCOMPARE(loaded.computeMode, prefs.computeMode);
     QVERIFY(loaded.accepted);
     QVERIFY(QFile::exists(audioDataDir() + QStringLiteral("/settings.json")));
+
+    // Multi-pack persistence and auto-detect language
+    AudioPreferences multi;
+    multi.packIds = {QStringLiteral("en-ru-uk"), QStringLiteral("ta-te-kn-ml")};
+    multi.packId = QStringLiteral("en-ru-uk");
+    multi.language = QStringLiteral("auto");
+    multi.computeMode = QStringLiteral("hybrid");
+    multi.accepted = true;
+    QVERIFY(saveAudioPreferences(multi));
+    const AudioPreferences loadedMulti = loadAudioPreferences();
+    QCOMPARE(loadedMulti.packIds,
+             (QStringList{QStringLiteral("en-ru-uk"), QStringLiteral("ta-te-kn-ml")}));
+    QCOMPARE(loadedMulti.packId, QStringLiteral("en-ru-uk"));
+    QCOMPARE(loadedMulti.language, QStringLiteral("auto"));
+    QVERIFY(isAudioLanguageAuto(loadedMulti.language));
+
+    // Combined helpers
+    const QStringList combinedLangs = languagesForPacks(loadedMulti.packIds);
+    QVERIFY(combinedLangs.contains(QStringLiteral("en")));
+    QVERIFY(combinedLangs.contains(QStringLiteral("ta")));
+    QVERIFY(combinedLangs.contains(QStringLiteral("ml")));
+    QCOMPARE(packForLanguage(QStringLiteral("ta"), loadedMulti.packIds),
+             QStringLiteral("ta-te-kn-ml"));
+    QCOMPARE(packForLanguage(QStringLiteral("en"), loadedMulti.packIds),
+             QStringLiteral("en-ru-uk"));
+    QVERIFY(!areAllTinyAsrPacksInstalled(loadedMulti.packIds));
+    QCOMPARE(missingTinyAsrPackIds(loadedMulti.packIds).size(), 2);
+
+    // Download size skips already-installed packs
+    const qint64 bothBytes = tinyAsrInstallDownloadBytes(loadedMulti.packIds);
+    {
+      QVERIFY(QDir().mkpath(audioDataDir()));
+      QFile fakePack(audioModelPath(QStringLiteral("en-ru-uk")));
+      QVERIFY(fakePack.open(QIODevice::WriteOnly));
+      fakePack.resize(2 * 1024 * 1024);
+      fakePack.close();
+    }
+    QCOMPARE(missingTinyAsrPackIds(loadedMulti.packIds),
+             QStringList{QStringLiteral("ta-te-kn-ml")});
+    QVERIFY(tinyAsrInstallDownloadBytes(loadedMulti.packIds) < bothBytes);
+
+    // Legacy single-pack settings.json migration
+    {
+      QFile legacy(audioDataDir() + QStringLiteral("/settings.json"));
+      QVERIFY(legacy.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      legacy.write(R"({"pack":"ta-te-kn-ml","language":"ta","compute":"cpu","accepted":true})");
+      legacy.close();
+    }
+    const AudioPreferences migrated = loadAudioPreferences();
+    QCOMPARE(migrated.packId, QStringLiteral("ta-te-kn-ml"));
+    QCOMPARE(migrated.packIds, QStringList{QStringLiteral("ta-te-kn-ml")});
+    QCOMPARE(migrated.language, QStringLiteral("ta"));
   }
 
   void composerHasMicNearSendButton()
@@ -279,6 +335,7 @@ private slots:
     HardwareInfo hardware = detectHardware();
     AudioPreferences prefs;
     prefs.packId = QStringLiteral("en-ru-uk");
+    prefs.packIds = {QStringLiteral("en-ru-uk")};
     prefs.language = QStringLiteral("en");
     prefs.computeMode = QStringLiteral("cpu");
 
@@ -286,30 +343,52 @@ private slots:
     QTimer::singleShot(180, &host, [&] {
       GlassDialog *dialog = host.findChild<GlassDialog *>(QStringLiteral("audioSetupDialog"));
       if (!dialog) return;
-      auto *packCombo = dialog->findChild<QComboBox *>(QStringLiteral("audioModelPackCombo"));
+      auto *packList = dialog->findChild<QListWidget *>(QStringLiteral("audioModelPackList"));
+      auto *packSearch = dialog->findChild<QLineEdit *>(QStringLiteral("audioPackSearch"));
       auto *languageCombo = dialog->findChild<QComboBox *>(QStringLiteral("audioLanguageCombo"));
       auto *cpuRow = dialog->findChild<QAbstractButton *>(QStringLiteral("audioCompute_cpu"));
       auto *gpuRow = dialog->findChild<QAbstractButton *>(QStringLiteral("audioCompute_gpu"));
       auto *hybridRow = dialog->findChild<QAbstractButton *>(QStringLiteral("audioCompute_hybrid"));
       auto *accept = dialog->findChild<QAbstractButton *>(QStringLiteral("audioSetupAccept"));
       auto *cancel = dialog->findChild<QAbstractButton *>(QStringLiteral("audioSetupCancel"));
-      if (!packCombo || !languageCombo || !cpuRow || !gpuRow || !hybridRow || !accept || !cancel)
+      if (!packList || !packSearch || !languageCombo || !cpuRow || !gpuRow || !hybridRow || !accept || !cancel)
         return;
       if (!dialog->isVisible()) return;
       inspected = true;
-      QVERIFY(packCombo->count() >= 30);
+      QVERIFY(packList->count() >= 30);
       QVERIFY(languageCombo->count() >= 1);
       QVERIFY(cpuRow->isChecked());
       QVERIFY(accept->text().contains(QStringLiteral("Download")));
       QVERIFY(!dialog->grab().isNull());
       dialog->grab().save(QStringLiteral("/tmp/lc-audio-setup.png"));
-      const int hi = packCombo->findData(QStringLiteral("hi-mr-ur"));
-      QVERIFY(hi >= 0);
-      packCombo->setCurrentIndex(hi);
+
+      // Filter search finds Tamil pack cleanly
+      packSearch->setText(QStringLiteral("tamil"));
       QCoreApplication::processEvents();
-      const int hindi = languageCombo->findData(QStringLiteral("hi"));
-      QVERIFY(hindi >= 0);
-      languageCombo->setCurrentIndex(hindi);
+      QListWidgetItem *tamilItem = nullptr;
+      int visibleCount = 0;
+      for (int i = 0; i < packList->count(); ++i) {
+        QListWidgetItem *it = packList->item(i);
+        if (!it->isHidden()) ++visibleCount;
+        if (it->data(Qt::UserRole).toString() == QStringLiteral("ta-te-kn-ml")) tamilItem = it;
+      }
+      QVERIFY(tamilItem);
+      QVERIFY(visibleCount >= 1 && visibleCount < packList->count());
+      packSearch->clear();
+      QCoreApplication::processEvents();
+
+      // Checking a second pack combines them and switches language to Auto-detect
+      tamilItem->setCheckState(Qt::Checked);
+      QCoreApplication::processEvents();
+      QCOMPARE(languageCombo->currentData().toString(), QStringLiteral("auto"));
+      QVERIFY(languageCombo->findData(QStringLiteral("en")) >= 0);
+      QVERIFY(languageCombo->findData(QStringLiteral("ta")) >= 0);
+      QVERIFY(accept->text().contains(QStringLiteral("2 packs")));
+      packList->scrollToItem(tamilItem);
+      dialog->repaint();
+      QCoreApplication::processEvents();
+      dialog->grab().save(QStringLiteral("/tmp/lc-audio-setup-multi.png"));
+
       hybridRow->click();
       QVERIFY(hybridRow->isChecked());
       accept->click();
@@ -319,8 +398,10 @@ private slots:
     QVERIFY(inspected);
     QVERIFY(accepted);
     QVERIFY(result.accepted);
-    QCOMPARE(result.preferences.packId, QStringLiteral("hi-mr-ur"));
-    QCOMPARE(result.preferences.language, QStringLiteral("hi"));
+    QCOMPARE(result.preferences.packIds.size(), 2);
+    QVERIFY(result.preferences.packIds.contains(QStringLiteral("en-ru-uk")));
+    QVERIFY(result.preferences.packIds.contains(QStringLiteral("ta-te-kn-ml")));
+    QCOMPARE(result.preferences.language, QStringLiteral("auto"));
     QCOMPARE(result.preferences.computeMode, QStringLiteral("hybrid"));
 
     bool cancelled = false;

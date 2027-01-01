@@ -2,6 +2,7 @@
 
 #include "audio/audiomodels.h"
 
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -9,6 +10,7 @@
 
 #ifdef LAZYCODER_TINYASR
 #include "tinyasr.h"
+#include "tinylid.h"
 #endif
 
 namespace lazycoder::audio {
@@ -25,6 +27,7 @@ void TinyAsrEngine::clearSession()
     session_ = nullptr;
   }
 #endif
+  sessionLanguage_.clear();
   committed_.clear();
   partial_.clear();
 }
@@ -145,6 +148,7 @@ bool TinyAsrEngine::startSession(const QString &language, bool lowCpu, QString *
     if (error) *error = QString::fromUtf8(err[0] ? err : "TinyASR could not start a recognition session");
     return false;
   }
+  sessionLanguage_ = resolved;
   committed_.clear();
   partial_.clear();
   if (error) error->clear();
@@ -165,6 +169,7 @@ void TinyAsrEngine::finishSession()
     session_ = nullptr;
   }
 #endif
+  sessionLanguage_.clear();
   committed_.clear();
   partial_.clear();
 }
@@ -256,9 +261,101 @@ TinyAsrEvents TinyAsrEngine::finish()
     tinyasr_session_free(session_);
     session_ = nullptr;
   }
+  sessionLanguage_.clear();
   return events;
 #else
   return TinyAsrEvents{};
+#endif
+}
+
+TinyLidDetector::TinyLidDetector() = default;
+
+TinyLidDetector::~TinyLidDetector() { unload(); }
+
+void TinyLidDetector::unload()
+{
+#ifdef LAZYCODER_TINYASR
+  if (model_) {
+    tinylid_free(model_);
+    model_ = nullptr;
+  }
+#endif
+}
+
+bool TinyLidDetector::load(int threads, QString *error)
+{
+#ifdef LAZYCODER_TINYASR
+  unload();
+  const QString lidPath = audioLidPath();
+  QFile lidFile(lidPath);
+  if (!lidFile.open(QIODevice::ReadOnly)) {
+    if (error) *error = QStringLiteral("Language ID model (tinylid.bin) is not installed");
+    return false;
+  }
+  const QByteArray lidBytes = lidFile.readAll();
+  if (lidBytes.isEmpty()) {
+    if (error) *error = QStringLiteral("Language ID model (tinylid.bin) is empty");
+    return false;
+  }
+  model_ = tinylid_load(reinterpret_cast<const uint8_t *>(lidBytes.constData()),
+                        size_t(lidBytes.size()));
+  if (!model_) {
+    if (error) *error = QStringLiteral("Could not load language ID model (tinylid.bin)");
+    return false;
+  }
+  tinylid_set_threads(model_, uint32_t(qMax(1, threads)));
+  QFile vadFile(audioVadPath());
+  if (vadFile.open(QIODevice::ReadOnly)) {
+    const QByteArray vadBytes = vadFile.readAll();
+    if (!vadBytes.isEmpty()) {
+      tinylid_set_vad(model_, reinterpret_cast<const uint8_t *>(vadBytes.constData()),
+                      size_t(vadBytes.size()));
+    }
+  }
+  if (error) error->clear();
+  return true;
+#else
+  Q_UNUSED(threads);
+  if (error) *error = QStringLiteral("TinyASR support was not built into this binary");
+  return false;
+#endif
+}
+
+void TinyLidDetector::setThreads(int threads)
+{
+#ifdef LAZYCODER_TINYASR
+  if (model_) tinylid_set_threads(model_, uint32_t(qMax(1, threads)));
+#else
+  Q_UNUSED(threads);
+#endif
+}
+
+QString TinyLidDetector::detect(const float *samples, int count, const QStringList &candidates,
+                                float *confidence) const
+{
+  if (confidence) *confidence = 0.0f;
+#ifdef LAZYCODER_TINYASR
+  if (!model_ || !samples || count <= 0) return {};
+  QStringList filtered;
+  for (const QString &code : candidates) {
+    const QString trimmed = code.trimmed();
+    if (!trimmed.isEmpty() && !isAudioLanguageAuto(trimmed) && !filtered.contains(trimmed)) {
+      filtered.append(trimmed);
+    }
+  }
+  const QByteArray candidateUtf8 = filtered.join(QLatin1Char(',')).toUtf8();
+  const char *candPtr = candidateUtf8.isEmpty() ? nullptr : candidateUtf8.constData();
+  char out[64] = {0};
+  float prob = 0.0f;
+  const int32_t rc = tinylid_detect(model_, samples, size_t(count), candPtr, out, sizeof(out), &prob);
+  if (rc != 1) return {};
+  if (confidence) *confidence = prob;
+  return QString::fromUtf8(out).trimmed();
+#else
+  Q_UNUSED(samples);
+  Q_UNUSED(count);
+  Q_UNUSED(candidates);
+  return {};
 #endif
 }
 

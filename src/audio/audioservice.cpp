@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMetaObject>
 #include <QProcess>
 #include <QStandardPaths>
@@ -16,13 +17,20 @@
 #include <QVector>
 
 #include <cmath>
+#include <memory>
 
 namespace lazycoder::audio {
 
 namespace {
 
 constexpr int kSampleRate = 16000;
-constexpr int kFeedSamples = 1600; // 100 ms of 16 kHz mono audio
+constexpr int kFeedSamples = 1600;         // 100 ms of 16 kHz mono audio
+constexpr int kDetectMinSamples = 25600;   // 1.6 s before first language ID attempt
+constexpr int kDetectStepSamples = 12800;  // retry every 0.8 s until confident
+constexpr int kDetectCommitSamples = 51200;// 3.2 s: accept any valid LID hit
+constexpr int kDetectMaxBufferSamples = 30 * kSampleRate; // tinylid inspects at most 30 s
+constexpr float kDetectConfidenceThreshold = 0.35f;
+constexpr int kMaxCachedEngines = 4;
 constexpr int kIdleUnloadMs = 180000;
 
 struct CaptureCommand {
@@ -104,60 +112,114 @@ public:
     idleTimer_->setSingleShot(true);
     idleTimer_->setInterval(kIdleUnloadMs);
     connect(idleTimer_, &QTimer::timeout, this, [this] {
-      if (!listening_ && !finishing_) engine_.unload();
+      if (!listening_ && !finishing_) unloadAll();
     });
   }
 
   ~AudioDictationWorker() override
   {
     stopCapture();
-    engine_.unload();
+    unloadAll();
   }
 
-  void start(quint64 token, const QString &packId, const QString &language, const QString &computeMode,
-             const HardwareInfo &hardware)
+  void start(quint64 token, const QStringList &packIds, const QString &primaryPackId,
+             const QString &language, const QString &computeMode, const HardwareInfo &hardware)
   {
     activeToken_ = token;
     listening_ = false;
     finishing_ = false;
+    awaitingLanguage_ = false;
+    activeEngine_ = nullptr;
+    activePackId_.clear();
     lastStderr_.clear();
     pcmResidual_.clear();
     pendingSamples_.clear();
+    detectBuffer_.clear();
+    nextDetectAtSamples_ = kDetectMinSamples;
     lastCommitted_.clear();
     lastPartial_.clear();
     idleTimer_->stop();
-    if (!isTinyAsrPackInstalled(packId) || !isTinyAsrRuntimeInstalled()) {
-      postError(token, QStringLiteral("TinyASR model files are not installed yet"));
+
+    if (!isTinyAsrRuntimeInstalled()) {
+      postError(token, QStringLiteral("TinyASR runtime files are not installed yet"));
       return;
     }
-    postState(token, AudioService::DictationState::Loading, QStringLiteral("Loading TinyASR model…"));
+
+    QStringList usable;
+    const QStringList normalized = normalizeAudioPackIds(packIds, primaryPackId);
+    for (const QString &id : normalized) {
+      if (isTinyAsrPackInstalled(id)) usable.append(id);
+    }
+    if (usable.isEmpty()) {
+      postError(token, QStringLiteral("None of the selected TinyASR language packs are installed yet"));
+      return;
+    }
+
+    usablePacks_ = usable;
+    primaryPackId_ = usable.contains(primaryPackId) ? primaryPackId : usable.first();
+    candidateLanguages_ = languagesForPacks(usablePacks_);
+    currentCompute_ = computeMode;
     const ComputeMode mode = computeModeFromKey(computeMode);
-    const int threads = recommendedThreadCount(hardware, mode);
-    if (!engine_.isLoaded() || engine_.packId() != packId) {
+    currentThreads_ = recommendedThreadCount(hardware, mode);
+
+    const bool autoMode = isAudioLanguageAuto(language)
+        || (usablePacks_.size() > 1 && language.trimmed().isEmpty());
+
+    if (autoMode && candidateLanguages_.size() > 1) {
+      postState(token, AudioService::DictationState::Loading, QStringLiteral("Loading language detector…"));
+      if (!lidDetector_.isLoaded()) {
+        QString lidError;
+        if (!lidDetector_.load(currentThreads_, &lidError)) {
+          // Graceful fallback to primary pack's first language if tinylid cannot load.
+          const QString fallbackLang = fallbackLanguageForPrimary();
+          if (!startSessionForLanguage(fallbackLang, &lidError)) {
+            postError(token, lidError);
+            return;
+          }
+        } else {
+          awaitingLanguage_ = true;
+        }
+      } else {
+        lidDetector_.setThreads(currentThreads_);
+        awaitingLanguage_ = true;
+      }
+      if (awaitingLanguage_) {
+        currentLanguage_ = QStringLiteral("auto");
+        // Preload primary pack engine if nothing is cached yet so switching is snappier.
+        if (engines_.isEmpty()) {
+          QString ignored;
+          loadOrGetEngine(primaryPackId_, &ignored);
+        }
+      }
+    } else {
+      postState(token, AudioService::DictationState::Loading, QStringLiteral("Loading TinyASR model…"));
+      QString targetLang = isAudioLanguageAuto(language) ? fallbackLanguageForPrimary() : language;
       QString error;
-      if (!engine_.load(packId, threads, &error)) {
+      if (!startSessionForLanguage(targetLang, &error)) {
         postError(token, error);
         return;
       }
-    } else {
-      engine_.setThreads(threads);
     }
-    const bool lowCpu = false;
-    QString error;
-    if (!engine_.startSession(language, lowCpu, &error)) {
-      postError(token, error);
-      return;
-    }
-    currentLanguage_ = language;
-    currentCompute_ = computeMode;
+
     listening_ = true;
     if (!startCapture()) {
-      engine_.finishSession();
+      if (activeEngine_) activeEngine_->finishSession();
+      activeEngine_ = nullptr;
       listening_ = false;
+      awaitingLanguage_ = false;
+      detectBuffer_.clear();
       postError(token, captureError_.isEmpty() ? QStringLiteral("Could not open the microphone") : captureError_);
       return;
     }
-    postState(token, AudioService::DictationState::Listening, QStringLiteral("Listening…"));
+    if (awaitingLanguage_) {
+      postDetectedLanguage(token, QStringLiteral("auto"), QString());
+      postState(token, AudioService::DictationState::Listening,
+                QStringLiteral("Listening · Auto-detecting language…"));
+    } else {
+      postDetectedLanguage(token, currentLanguage_, activePackId_);
+      postState(token, AudioService::DictationState::Listening,
+                QStringLiteral("Listening · %1").arg(languageDisplayName(currentLanguage_)));
+    }
   }
 
   void stop(quint64 token)
@@ -172,16 +234,19 @@ public:
     stopCapture();
     listening_ = false;
     finishing_ = false;
+    awaitingLanguage_ = false;
     pcmResidual_.clear();
     pendingSamples_.clear();
-    engine_.finishSession();
+    detectBuffer_.clear();
+    if (activeEngine_) activeEngine_->finishSession();
+    activeEngine_ = nullptr;
     idleTimer_->stop();
   }
 
   void shutdown()
   {
     cancel();
-    engine_.unload();
+    unloadAll();
   }
 
 private:
@@ -190,6 +255,106 @@ private:
     QMetaObject::invokeMethod(service_, [service = service_, token, state, message] {
       service->workerState(token, state, message);
     }, Qt::QueuedConnection);
+  }
+
+  void postDetectedLanguage(quint64 token, const QString &languageCode, const QString &packId)
+  {
+    QMetaObject::invokeMethod(service_, [service = service_, token, languageCode, packId] {
+      service->workerDetectedLanguage(token, languageCode, packId);
+    }, Qt::QueuedConnection);
+  }
+
+  void unloadAll()
+  {
+    if (activeEngine_) {
+      activeEngine_->finishSession();
+      activeEngine_ = nullptr;
+    }
+    activePackId_.clear();
+    engines_.clear();
+    engineOrder_.clear();
+    lidDetector_.unload();
+  }
+
+  QString fallbackLanguageForPrimary() const
+  {
+    const QStringList langs = languagesForPacks({primaryPackId_});
+    if (!langs.isEmpty()) return langs.first();
+    return candidateLanguages_.isEmpty() ? QStringLiteral("en") : candidateLanguages_.first();
+  }
+
+  TinyAsrEngine *loadOrGetEngine(const QString &packId, QString *error)
+  {
+    auto it = engines_.find(packId);
+    if (it != engines_.end() && it.value() && it.value()->isLoaded()) {
+      it.value()->setThreads(currentThreads_);
+      engineOrder_.removeAll(packId);
+      engineOrder_.append(packId);
+      return it.value().get();
+    }
+    while (engines_.size() >= kMaxCachedEngines && !engineOrder_.isEmpty()) {
+      const QString oldest = engineOrder_.takeFirst();
+      if (engines_.value(oldest).get() == activeEngine_) {
+        activeEngine_->finishSession();
+        activeEngine_ = nullptr;
+      }
+      engines_.remove(oldest);
+    }
+    auto engine = std::make_shared<TinyAsrEngine>();
+    if (!engine->load(packId, currentThreads_, error)) return nullptr;
+    TinyAsrEngine *ptr = engine.get();
+    engines_.insert(packId, std::move(engine));
+    engineOrder_.removeAll(packId);
+    engineOrder_.append(packId);
+    return ptr;
+  }
+
+  bool startSessionForLanguage(const QString &language, QString *error)
+  {
+    QString targetPack = packForLanguage(language, usablePacks_);
+    if (targetPack.isEmpty()) targetPack = primaryPackId_;
+    TinyAsrEngine *engine = loadOrGetEngine(targetPack, error);
+    if (!engine) return false;
+    const QString resolved = engine->resolveLanguage(language);
+    const QString chosenLang = resolved.isEmpty()
+        ? (engine->languages().isEmpty() ? language : engine->languages().first())
+        : resolved;
+    if (!engine->startSession(chosenLang, false, error)) return false;
+    activeEngine_ = engine;
+    activePackId_ = targetPack;
+    currentLanguage_ = chosenLang;
+    return true;
+  }
+
+  bool commitDetectedLanguage(const QString &detectedCode)
+  {
+    QString chosen = detectedCode;
+    if (chosen.isEmpty()) chosen = fallbackLanguageForPrimary();
+    QString error;
+    if (!startSessionForLanguage(chosen, &error)) {
+      // Try primary fallback once if the matched pack failed to load.
+      const QString fallback = fallbackLanguageForPrimary();
+      if (chosen == fallback || !startSessionForLanguage(fallback, &error)) {
+        failCapture(error.isEmpty() ? QStringLiteral("Could not start recognition session") : error);
+        return false;
+      }
+    }
+    awaitingLanguage_ = false;
+    postDetectedLanguage(activeToken_, currentLanguage_, activePackId_);
+    postState(activeToken_, AudioService::DictationState::Listening,
+              QStringLiteral("Listening · %1").arg(languageDisplayName(currentLanguage_)));
+
+    // Replay buffered opening audio so no words spoken during detection are lost.
+    QVector<float> replay = std::move(detectBuffer_);
+    detectBuffer_.clear();
+    int offset = 0;
+    while (offset < replay.size() && activeEngine_ && activeEngine_->sessionActive()) {
+      const int chunkSize = qMin(kFeedSamples, int(replay.size() - offset));
+      const TinyAsrEvents events = activeEngine_->push(replay.constData() + offset, chunkSize);
+      publish(events);
+      offset += chunkSize;
+    }
+    return true;
   }
 
   void postError(quint64 token, const QString &error)
@@ -323,9 +488,12 @@ private:
     stopCapture();
     listening_ = false;
     finishing_ = false;
+    awaitingLanguage_ = false;
     pendingSamples_.clear();
+    detectBuffer_.clear();
     pcmResidual_.clear();
-    engine_.finishSession();
+    if (activeEngine_) activeEngine_->finishSession();
+    activeEngine_ = nullptr;
     idleTimer_->start();
     postError(activeToken_, error);
   }
@@ -355,6 +523,28 @@ private:
       postLevel(activeToken_, level);
     }
     pendingSamples_ += samples;
+    if (awaitingLanguage_) {
+      detectBuffer_ += pendingSamples_;
+      pendingSamples_.clear();
+      if (detectBuffer_.size() > kDetectMaxBufferSamples) {
+        detectBuffer_.remove(0, detectBuffer_.size() - kDetectMaxBufferSamples);
+        nextDetectAtSamples_ = qMin(nextDetectAtSamples_, int(detectBuffer_.size()));
+      }
+      if (detectBuffer_.size() >= nextDetectAtSamples_) {
+        float confidence = 0.0f;
+        const QString detected = lidDetector_.detect(detectBuffer_.constData(),
+                                                     int(detectBuffer_.size()),
+                                                     candidateLanguages_, &confidence);
+        if (!detected.isEmpty()
+            && (confidence >= kDetectConfidenceThreshold
+                || detectBuffer_.size() >= kDetectCommitSamples)) {
+          if (!commitDetectedLanguage(detected)) return;
+        } else {
+          nextDetectAtSamples_ = int(detectBuffer_.size()) + kDetectStepSamples;
+        }
+      }
+      return;
+    }
     while (pendingSamples_.size() >= kFeedSamples) {
       feedChunk(pendingSamples_.mid(0, kFeedSamples));
       pendingSamples_.remove(0, kFeedSamples);
@@ -363,8 +553,8 @@ private:
 
   void feedChunk(const QVector<float> &chunk)
   {
-    if (chunk.isEmpty() || !engine_.sessionActive()) return;
-    const TinyAsrEvents events = engine_.push(chunk.constData(), chunk.size());
+    if (chunk.isEmpty() || !activeEngine_ || !activeEngine_->sessionActive()) return;
+    const TinyAsrEvents events = activeEngine_->push(chunk.constData(), chunk.size());
     publish(events);
   }
 
@@ -379,7 +569,7 @@ private:
 
   void flushPending()
   {
-    if (!pendingSamples_.isEmpty() && engine_.sessionActive()) {
+    if (!pendingSamples_.isEmpty() && activeEngine_ && activeEngine_->sessionActive()) {
       feedChunk(pendingSamples_);
       pendingSamples_.clear();
     }
@@ -391,9 +581,24 @@ private:
     listening_ = false;
     finishing_ = true;
     stopCapture();
+    if (awaitingLanguage_) {
+      if (!pendingSamples_.isEmpty()) {
+        detectBuffer_ += pendingSamples_;
+        pendingSamples_.clear();
+      }
+      float confidence = 0.0f;
+      const QString detected = detectBuffer_.isEmpty()
+          ? QString()
+          : lidDetector_.detect(detectBuffer_.constData(), int(detectBuffer_.size()),
+                                candidateLanguages_, &confidence);
+      if (!commitDetectedLanguage(detected)) return;
+    }
     flushPending();
-    const TinyAsrEvents finalEvents = engine_.finish();
-    lastCommitted_ = finalEvents.committedText;
+    if (activeEngine_ && activeEngine_->sessionActive()) {
+      const TinyAsrEvents finalEvents = activeEngine_->finish();
+      lastCommitted_ = finalEvents.committedText;
+    }
+    activeEngine_ = nullptr;
     lastPartial_.clear();
     postTranscript(activeToken_, lastCommitted_, QString());
     postFinal(activeToken_, lastCommitted_);
@@ -404,13 +609,21 @@ private:
   }
 
   AudioService *service_ = nullptr;
-  TinyAsrEngine engine_;
+  QHash<QString, std::shared_ptr<TinyAsrEngine>> engines_;
+  QStringList engineOrder_;
+  TinyAsrEngine *activeEngine_ = nullptr;
+  TinyLidDetector lidDetector_;
   QProcess *process_ = nullptr;
   QTimer *simTimer_ = nullptr;
   QFile *simFile_ = nullptr;
   QTimer *idleTimer_ = nullptr;
   QByteArray pcmResidual_;
   QVector<float> pendingSamples_;
+  QVector<float> detectBuffer_;
+  QStringList usablePacks_;
+  QStringList candidateLanguages_;
+  QString primaryPackId_;
+  QString activePackId_;
   QString lastCommitted_;
   QString lastPartial_;
   QString lastStderr_;
@@ -419,6 +632,9 @@ private:
   QString currentCompute_;
   quint64 activeToken_ = 0;
   qint64 lastLevelMs_ = 0;
+  int currentThreads_ = 4;
+  int nextDetectAtSamples_ = kDetectMinSamples;
+  bool awaitingLanguage_ = false;
   bool listening_ = false;
   bool finishing_ = false;
 };
@@ -488,21 +704,32 @@ AudioPreferences AudioService::preferences() const { return prefs_; }
 void AudioService::setPreferences(const AudioPreferences &preferences)
 {
   AudioPreferences next = preferences;
-  const TinyAsrPack *pack = findTinyAsrPack(next.packId);
-  if (!pack) {
-    pack = defaultTinyAsrPack();
-    if (pack) next.packId = pack->id;
+  QStringList rawPacks = next.packIds;
+  if (!next.packId.trimmed().isEmpty() && !rawPacks.contains(next.packId.trimmed())) {
+    if (rawPacks.isEmpty()) rawPacks.append(next.packId.trimmed());
+    else rawPacks.prepend(next.packId.trimmed());
   }
-  if (pack) {
-    bool validLanguage = false;
-    for (const ModelLanguage &lang : pack->languages) {
-      if (lang.code.compare(next.language, Qt::CaseInsensitive) == 0) {
-        next.language = lang.code;
-        validLanguage = true;
+  next.packIds = normalizeAudioPackIds(rawPacks, next.packId);
+  if (!next.packIds.isEmpty()) next.packId = next.packIds.first();
+
+  const QStringList allLanguages = languagesForPacks(next.packIds);
+  if (isAudioLanguageAuto(next.language)) {
+    next.language = QStringLiteral("auto");
+  } else {
+    QString matched;
+    for (const QString &code : allLanguages) {
+      if (code.compare(next.language, Qt::CaseInsensitive) == 0) {
+        matched = code;
         break;
       }
     }
-    if (!validLanguage && !pack->languages.isEmpty()) next.language = pack->languages.first().code;
+    if (!matched.isEmpty()) {
+      next.language = matched;
+    } else if (next.packIds.size() > 1) {
+      next.language = QStringLiteral("auto");
+    } else if (!allLanguages.isEmpty()) {
+      next.language = allLanguages.first();
+    }
   }
   const QString mode = next.computeMode.toLower();
   next.computeMode = (mode == QStringLiteral("gpu") || mode == QStringLiteral("hybrid"))
@@ -513,14 +740,21 @@ void AudioService::setPreferences(const AudioPreferences &preferences)
 
 void AudioService::installModel(const QString &packId, const QString &language, const QString &computeMode)
 {
+  installModels({packId}, language, computeMode);
+}
+
+void AudioService::installModels(const QStringList &packIds, const QString &language,
+                                 const QString &computeMode)
+{
   AudioPreferences next;
-  next.packId = packId;
+  next.packIds = normalizeAudioPackIds(packIds);
+  next.packId = next.packIds.isEmpty() ? QStringLiteral("en-ru-uk") : next.packIds.first();
   next.language = language;
   next.computeMode = computeMode;
   next.accepted = true;
   setPreferences(next);
   if (manager_->isBusy()) return;
-  manager_->install(prefs_.packId);
+  manager_->installPacks(prefs_.packIds);
 }
 
 void AudioService::cancelInstall()
@@ -533,7 +767,19 @@ bool AudioService::isPackInstalled(const QString &packId) const
   return isTinyAsrPackInstalled(packId) && isTinyAsrRuntimeInstalled();
 }
 
-bool AudioService::isModelInstalled() const { return isPackInstalled(prefs_.packId); }
+bool AudioService::areSelectedPacksInstalled() const
+{
+  return areAllTinyAsrPacksInstalled(prefs_.packIds);
+}
+
+bool AudioService::isModelInstalled() const
+{
+  if (!isTinyAsrRuntimeInstalled()) return false;
+  for (const QString &id : normalizeAudioPackIds(prefs_.packIds, prefs_.packId)) {
+    if (isTinyAsrPackInstalled(id)) return true;
+  }
+  return false;
+}
 
 void AudioService::setDictationState(DictationState state, const QString &message)
 {
@@ -552,6 +798,8 @@ void AudioService::startDictation()
   ++dictationToken_;
   liveCommitted_.clear();
   livePartial_.clear();
+  detectedLanguage_.clear();
+  detectedPackId_.clear();
   level_ = 0.0;
   lastError_.clear();
   setDictationState(DictationState::Loading, QStringLiteral("Preparing TinyASR…"));
@@ -560,7 +808,7 @@ void AudioService::startDictation()
   const HardwareInfo hw = hardware();
   if (worker_) {
     QMetaObject::invokeMethod(worker_, [worker = worker_, token, prefs, hw] {
-      worker->start(token, prefs.packId, prefs.language, prefs.computeMode, hw);
+      worker->start(token, prefs.packIds, prefs.packId, prefs.language, prefs.computeMode, hw);
     }, Qt::QueuedConnection);
   }
 }
@@ -584,6 +832,8 @@ void AudioService::cancelDictation()
   }
   liveCommitted_.clear();
   livePartial_.clear();
+  detectedLanguage_.clear();
+  detectedPackId_.clear();
   level_ = 0.0;
   setDictationState(DictationState::Idle, QStringLiteral("Voice input cancelled"));
   emit dictationCancelled();
@@ -599,6 +849,15 @@ void AudioService::workerState(quint64 token, DictationState state, const QStrin
 {
   if (token != dictationToken_) return;
   setDictationState(state, message);
+}
+
+void AudioService::workerDetectedLanguage(quint64 token, const QString &languageCode,
+                                          const QString &packId)
+{
+  if (token != dictationToken_) return;
+  detectedLanguage_ = languageCode;
+  detectedPackId_ = packId;
+  emit detectedLanguageChanged(languageCode, packId);
 }
 
 void AudioService::workerTranscript(quint64 token, const QString &committed, const QString &partial)

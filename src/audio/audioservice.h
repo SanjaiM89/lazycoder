@@ -29,8 +29,10 @@ public:
   void setPreferences(const AudioPreferences &preferences);
 
   void installModel(const QString &packId, const QString &language, const QString &computeMode);
+  void installModels(const QStringList &packIds, const QString &language, const QString &computeMode);
   void cancelInstall();
   bool isModelInstalled() const;
+  bool areSelectedPacksInstalled() const;
   bool isPackInstalled(const QString &packId) const;
   TinyAsrModelManager *modelManager() const { return manager_; }
 
@@ -39,6 +41,8 @@ public:
   bool isListening() const { return dictationState_ == DictationState::Listening; }
   QString liveCommitted() const { return liveCommitted_; }
   QString livePartial() const { return livePartial_; }
+  QString detectedLanguage() const { return detectedLanguage_; }
+  QString detectedPackId() const { return detectedPackId_; }
   qreal level() const { return level_; }
   QString lastError() const { return lastError_; }
 
@@ -54,6 +58,7 @@ signals:
   void downloadFailed(const QString &error);
   void downloadCancelled();
   void dictationStateChanged(lazycoder::audio::AudioService::DictationState state, const QString &message);
+  void detectedLanguageChanged(const QString &languageCode, const QString &packId);
   void transcriptChanged(const QString &committed, const QString &partial);
   void finalTranscript(const QString &text);
   void levelChanged(qreal level);
@@ -68,6 +73,7 @@ private:
 
   void setDictationState(DictationState state, const QString &message);
   void workerState(quint64 token, DictationState state, const QString &message);
+  void workerDetectedLanguage(quint64 token, const QString &languageCode, const QString &packId);
   void workerTranscript(quint64 token, const QString &committed, const QString &partial);
   void workerFinal(quint64 token, const QString &text);
   void workerLevel(quint64 token, qreal level);
@@ -84,6 +90,8 @@ private:
   quint64 dictationToken_ = 0;
   QString liveCommitted_;
   QString livePartial_;
+  QString detectedLanguage_;
+  QString detectedPackId_;
   qreal level_ = 0.0;
   QString lastError_;
 };

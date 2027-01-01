@@ -2182,12 +2182,26 @@ Composer::Composer(QWidget *parent, bool compact)
   });
   connect(&audioService, &audio::AudioService::dictationStateChanged, this,
           [this](audio::AudioService::DictationState, const QString &) { updateAudioUi(); });
+  connect(&audioService, &audio::AudioService::detectedLanguageChanged, this,
+          [this](const QString &languageCode, const QString &) {
+            if (!audioRecording_ || !audioLiveLabel_) return;
+            if (audio::isAudioLanguageAuto(languageCode)) {
+              audioLiveLabel_->setText(QStringLiteral("Listening · Auto-detecting language…"));
+            } else {
+              const bool wasAuto = audio::isAudioLanguageAuto(
+                  audio::AudioService::instance().preferences().language);
+              audioLiveLabel_->setText(
+                  wasAuto ? QStringLiteral("Listening · %1 (auto)")
+                                .arg(audio::languageDisplayName(languageCode))
+                          : QStringLiteral("Listening · %1")
+                                .arg(audio::languageDisplayName(languageCode)));
+            }
+          });
   connect(&audioService, &audio::AudioService::transcriptChanged, this,
           [this](const QString &committed, const QString &partial) {
             if (!audioRecording_) return;
             audioLiveCommitted_ = committed;
             audioLivePartial_ = partial;
-            if (audioLiveLabel_) audioLiveLabel_->setText(QStringLiteral("Listening…"));
             applyLiveAudioText();
           });
   connect(&audioService, &audio::AudioService::finalTranscript, this,
@@ -2624,8 +2638,7 @@ void Composer::onAudioMicClicked()
     if (audioRecording_) service.stopDictation();
     return;
   }
-  const auto prefs = service.preferences();
-  if (!service.isPackInstalled(prefs.packId)) {
+  if (!service.isModelInstalled()) {
     showAudioSetup();
     return;
   }
@@ -2640,7 +2653,7 @@ void Composer::showAudioSetup()
     return;
   }
   const auto prefs = service.preferences();
-  const bool installed = service.isPackInstalled(prefs.packId);
+  const bool installed = service.areSelectedPacksInstalled();
   const audio::TinyAsrModelManager *manager = service.modelManager();
   const bool downloading = manager->isBusy();
   const qreal progress = manager->totalBytes() > 0
@@ -2653,8 +2666,8 @@ void Composer::showAudioSetup()
   if (!result.accepted) return;
   service.setPreferences(result.preferences);
   const auto next = service.preferences();
-  if (!service.isPackInstalled(next.packId))
-    service.installModel(next.packId, next.language, next.computeMode);
+  if (!service.areSelectedPacksInstalled())
+    service.installModels(next.packIds, next.language, next.computeMode);
   updateAudioUi();
 }
 
@@ -2677,8 +2690,11 @@ void Composer::beginAudioDictation()
   audioFinalReceived_ = false;
   if (audioLiveRow_) {
     if (audioLiveLabel_) {
-      audioLiveLabel_->setText(QStringLiteral("Listening · %1")
-                                   .arg(audio::languageDisplayName(service.preferences().language)));
+      const QString lang = service.preferences().language;
+      audioLiveLabel_->setText(
+          audio::isAudioLanguageAuto(lang)
+              ? QStringLiteral("Listening · Auto-detecting language…")
+              : QStringLiteral("Listening · %1").arg(audio::languageDisplayName(lang)));
       QPalette palette = audioLiveLabel_->palette();
       palette.setColor(QPalette::WindowText, theme().textMuted);
       audioLiveLabel_->setPalette(palette);
@@ -2750,8 +2766,13 @@ void Composer::updateAudioUi()
   QString tip;
   if (recording) tip = QStringLiteral("Stop voice input");
   else if (service.modelManager()->isBusy()) tip = QStringLiteral("TinyASR downloading…");
-  else if (service.isPackInstalled(service.preferences().packId))
-    tip = QStringLiteral("Voice input (TinyASR)");
+  else if (service.isModelInstalled()) {
+    const auto p = service.preferences();
+    if (p.packIds.size() > 1)
+      tip = QStringLiteral("Voice input (TinyASR · %1 packs combined)").arg(p.packIds.size());
+    else
+      tip = QStringLiteral("Voice input (TinyASR)");
+  }
   else tip = QStringLiteral("Voice input — set up TinyASR");
   mic_->setToolTip(tip);
   mic_->setAccessibleName(tip);
