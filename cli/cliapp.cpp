@@ -545,14 +545,14 @@ void CliApp::saveSettings()
 
 QString CliApp::endpointApiKey() const
 {
+  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
       || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
-    return SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
-  }
-  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
-  if (settings_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
-    const QString key = defaultFlyRouterApiKey();
+    const QString tok = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+    if (!tok.isEmpty()) return tok;
+    const QString key = defaultLazyCodeApiKey();
     if (!key.isEmpty()) return key;
+    return {};
   }
   return apiKey_;
 }
@@ -1395,15 +1395,15 @@ void CliApp::selectProviderModel(const QString &provider, const QString &model)
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
   QString toastText;
-  if (provider == QStringLiteral("website") || provider == QStringLiteral("flyrouter")) {
-    const QString target = defaultFlyRouterModel();
+  if (provider == QStringLiteral("website") || provider == QStringLiteral("lazycode")) {
+    const QString target = defaultLazyCodeModel();
     settings_.agentEngine = QStringLiteral("local");
-    settings_.baseUrl = defaultFlyRouterBaseUrl();
+    settings_.baseUrl = defaultLazyCodeBaseUrl();
     settings_.model = target;
     settings_.recentModels.removeAll(target);
     settings_.recentModels.prepend(target);
     while (settings_.recentModels.size() > 8) settings_.recentModels.removeLast();
-    toastText = QStringLiteral("FlyRouter model: %1").arg(target);
+    toastText = QStringLiteral("LazyCode model: %1").arg(target);
   } else if (provider == QStringLiteral("claude")) {
     settings_.agentEngine = QStringLiteral("claude");
     settings_.claudeModel = model;

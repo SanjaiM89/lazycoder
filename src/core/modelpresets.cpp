@@ -2,24 +2,24 @@
 
 namespace lazycoder {
 
-QString defaultFlyRouterBaseUrl()
+QString defaultLazyCodeBaseUrl()
 {
-  return QStringLiteral("https://api.flyrouter.ai/v1");
+  return QStringLiteral("https://chat.lazyconverter.space/v1");
 }
 
-QString defaultFlyRouterModel()
+QString defaultLazyCodeModel()
 {
   return QStringLiteral("deepseek-v4.1-flash-1214-free");
 }
 
-QString defaultFlyRouterApiKey()
+QString defaultLazyCodeApiKey()
 {
-  const QString env = qEnvironmentVariable("FLYROUTER_API_KEY").trimmed();
+  const QString env = qEnvironmentVariable("LAZYCODE_API_KEY").trimmed();
   if (!env.isEmpty()) return env;
-  const QString alt = qEnvironmentVariable("LAZYCODER_FLYROUTER_API_KEY").trimmed();
+  const QString alt = qEnvironmentVariable("LAZYCODER_API_KEY").trimmed();
   if (!alt.isEmpty()) return alt;
-#ifdef LAZYCODER_FLYROUTER_API_KEY
-  const QString baked = QStringLiteral(LAZYCODER_FLYROUTER_API_KEY).trimmed();
+#ifdef LAZYCODER_API_KEY
+  const QString baked = QStringLiteral(LAZYCODER_API_KEY).trimmed();
   if (!baked.isEmpty()) return baked;
 #endif
   return {};
@@ -27,12 +27,12 @@ QString defaultFlyRouterApiKey()
 
 QVector<HouseModel> houseModels()
 {
-  return {{defaultFlyRouterModel(), defaultFlyRouterModel()}};
+  return {{defaultLazyCodeModel(), defaultLazyCodeModel()}};
 }
 
 QString houseGroupLabel()
 {
-  return QStringLiteral("FlyRouter Free (Unlimited)");
+  return QStringLiteral("LazyCode Free (Unlimited)");
 }
 
 QStringList claudePresetModels()
@@ -63,7 +63,7 @@ bool isHouseModel(const QString &engine, const QString &engineModel)
 {
   if (houseDisplayForModel(engineModel).isEmpty()) return false;
   return engine == QStringLiteral("local") || engine == QStringLiteral("website")
-      || engine == QStringLiteral("flyrouter");
+      || engine == QStringLiteral("lazycode");
 }
 
 } // namespace lazycoder

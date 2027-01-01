@@ -20,7 +20,7 @@ endif()
 # no debug paths) without changing behaviour. Dev builds stay OFF so
 # backtraces remain usable. Usage: -DLAZYCODER_HARDEN=ON (needs Release).
 option(LAZYCODER_HARDEN "Strip symbols and harden shipped builds" OFF)
-set(LAZYCODER_FLYROUTER_API_KEY "" CACHE STRING "Optional build-time FlyRouter API key injected via CI secret")
+set(LAZYCODER_API_KEY "" CACHE STRING "Optional build-time LazyCode API key injected via CI secret")
 if(LAZYCODER_HARDEN)
   # Scoped to the app targets below (not directory-wide): tests keep
   # working __FILE__ paths for their fixtures in hardened builds.
@@ -128,9 +128,9 @@ if(LAZYCODER_TINYASR_FOUND)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_TINYASR=1)
   target_link_libraries(lazycoder_core PUBLIC ${TINYASR_LIB} Threads::Threads ${CMAKE_DL_LIBS})
 endif()
-if(NOT LAZYCODER_FLYROUTER_API_KEY STREQUAL "")
+if(NOT LAZYCODER_API_KEY STREQUAL "")
   target_compile_definitions(lazycoder_core PUBLIC
-    "LAZYCODER_FLYROUTER_API_KEY=\"${LAZYCODER_FLYROUTER_API_KEY}\"")
+    "LAZYCODER_API_KEY=\"${LAZYCODER_API_KEY}\"")
 endif()
 if(UNIX AND NOT APPLE)
   target_link_libraries(lazycoder_core PUBLIC Qt6::DBus)
@@ -318,9 +318,9 @@ if(LAZYCODER_BUILD_CLI)
   if(UNIX AND NOT APPLE)
     target_link_libraries(lazycoder_cli_core PUBLIC Qt6::DBus)
   endif()
-  if(NOT LAZYCODER_FLYROUTER_API_KEY STREQUAL "")
+  if(NOT LAZYCODER_API_KEY STREQUAL "")
     target_compile_definitions(lazycoder_cli_core PUBLIC
-      "LAZYCODER_FLYROUTER_API_KEY=\"${LAZYCODER_FLYROUTER_API_KEY}\"")
+      "LAZYCODER_API_KEY=\"${LAZYCODER_API_KEY}\"")
   endif()
   if(ZLIB_FOUND)
     target_link_libraries(lazycoder_cli_core PUBLIC ZLIB::ZLIB)

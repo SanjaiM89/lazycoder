@@ -84,14 +84,12 @@ AppSettings AppSettings::load(const QString &file)
   settings.backgroundImageBaseUrl = str(raw, "backgroundImageBaseUrl", settings.backgroundImageBaseUrl);
   settings.backgroundImagePrompt = str(raw, "backgroundImagePrompt", settings.backgroundImagePrompt);
   settings.baseUrl = str(raw, "baseUrl", settings.baseUrl);
-  // Default endpoint is FlyRouter (OpenAI-compatible) with the free unlimited
+  // Default endpoint is LazyCode (OpenAI-compatible) with the free unlimited
   // deepseek-v4.1-flash-1214-free model. Migrate old untouched defaults only;
   // customized endpoints are preserved.
   if (settings.baseUrl == QStringLiteral("https://api.openai.com/v1")
-      || settings.baseUrl == QStringLiteral("https://api.openai.com/v1/")
-      || settings.baseUrl == QStringLiteral("https://chat.lazyconverter.space/v1")
-      || settings.baseUrl == QStringLiteral("https://chat.lazyconverter.space/v1/")) {
-    settings.baseUrl = QStringLiteral("https://api.flyrouter.ai/v1");
+      || settings.baseUrl == QStringLiteral("https://api.openai.com/v1/")) {
+    settings.baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
   }
   settings.model = str(raw, "model", settings.model);
   if (settings.model == QStringLiteral("gpt-4o-mini")
@@ -319,10 +317,10 @@ void AppSettings::applyDefaultHouseModel()
     // only the retired LazyHarness engine migrates (handled in load()).
     return;
   }
-  // Fresh profile: FlyRouter OpenAI-compatible native loop with the free
+  // Fresh profile: LazyCode OpenAI-compatible native loop with the free
   // unlimited deepseek-v4.1-flash-1214-free model.
   agentEngine = QStringLiteral("local");
-  if (baseUrl.isEmpty()) baseUrl = QStringLiteral("https://api.flyrouter.ai/v1");
+  if (baseUrl.isEmpty()) baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
   if (model.isEmpty()) model = QStringLiteral("deepseek-v4.1-flash-1214-free");
   modelChosen = true;
 }

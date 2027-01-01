@@ -10,11 +10,11 @@ struct HouseModel {
   QString upstreamId;
 };
 
-QString defaultFlyRouterBaseUrl();
-QString defaultFlyRouterModel();
-// Resolves the FlyRouter API key from runtime env vars or optional build-time
-// secret (LAZYCODER_FLYROUTER_API_KEY). Never hardcoded in source control.
-QString defaultFlyRouterApiKey();
+QString defaultLazyCodeBaseUrl();
+QString defaultLazyCodeModel();
+// Resolves the LazyCode API key from runtime env vars or optional build-time
+// secret (LAZYCODER_API_KEY). Never hardcoded in source control.
+QString defaultLazyCodeApiKey();
 
 QVector<HouseModel> houseModels();
 QString houseGroupLabel();

@@ -1256,7 +1256,7 @@ void UsageOverlay::rebuild()
                                         || modelLower.contains(QStringLiteral("muse-ember-1.1"))
                                         || modelLower.contains(QStringLiteral("subq-savant-1.4")));
     const QString shownModel = houseModel
-        ? QStringLiteral("FlyRouter \u00b7 deepseek-v4.1-flash-1214-free")
+        ? QStringLiteral("LazyCode \u00b7 deepseek-v4.1-flash-1214-free")
         : modelText;
     auto *modelLabel = makeLabel(shownModel, header ? 8.5 : 10.5,
                                  header ? theme().textTertiary : theme().textSecondary, modelCell,

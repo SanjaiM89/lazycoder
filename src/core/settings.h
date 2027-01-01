@@ -45,8 +45,8 @@ public:
   QString backgroundImageBaseUrl;
   QString backgroundImagePrompt;
 
-  // Model endpoint (default: FlyRouter OpenAI-compatible, free unlimited model)
-  QString baseUrl = QStringLiteral("https://api.flyrouter.ai/v1");
+  // Model endpoint (default: LazyCode OpenAI-compatible gateway, free unlimited model)
+  QString baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
   QString model = QStringLiteral("deepseek-v4.1-flash-1214-free");
   double temperature = 0.7;
   int maxTokens = 0; // 0 = unlimited (omit max_tokens cap in OpenAI-compatible requests)

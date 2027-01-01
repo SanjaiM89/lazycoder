@@ -37,7 +37,7 @@ BrandingText "LazyChat — your AI, your workflow, without limits"
 !define MUI_TEXTCOLOR "F4F4F6"
 !define MUI_FINISHPAGE_TITLE "LazyCoder is installed"
 !define MUI_WELCOMEPAGE_TITLE "Welcome to LazyCoder"
-!define MUI_WELCOMEPAGE_TEXT "LazyCoder is a local-first AI coding workspace for Windows 10 and 11.$\r$\n$\r$\nPowered by FlyRouter (deepseek-v4.1-flash-1214-free, free & unlimited by default).$\r$\n$\r$\nClick Next to continue."
+!define MUI_WELCOMEPAGE_TEXT "LazyCoder is a local-first AI coding workspace for Windows 10 and 11.$\r$\n$\r$\nPowered by LazyCode (deepseek-v4.1-flash-1214-free, free & unlimited by default).$\r$\n$\r$\nClick Next to continue."
 
 Var TermsCheckBox
 Var TermsNextEnabled

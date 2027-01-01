@@ -261,7 +261,7 @@ QString sessionModelFor(const AppSettings &settings)
       || raw == QStringLiteral("muse-ember-1.1-free")
       || raw == QStringLiteral("opencode/subq-savant-1.4-free")
       || raw == QStringLiteral("subq-savant-1.4-free")) {
-    return defaultFlyRouterModel();
+    return defaultLazyCodeModel();
   }
   return raw;
 }
@@ -6055,14 +6055,14 @@ void MainWindow::saveModelLimitsCache()
 
 QString MainWindow::endpointApiKey() const
 {
+  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
       || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
-    return SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
-  }
-  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
-  if (settings_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
-    const QString key = defaultFlyRouterApiKey();
+    const QString tok = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+    if (!tok.isEmpty()) return tok;
+    const QString key = defaultLazyCodeApiKey();
     if (!key.isEmpty()) return key;
+    return {};
   }
   return apiKey_;
 }
@@ -6808,11 +6808,11 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
 {
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
-  if (provider == QStringLiteral("website") || provider == QStringLiteral("flyrouter")) {
-    // FlyRouter free unlimited model: runs through the native OpenAI-compatible C++ loop.
-    const QString target = defaultFlyRouterModel();
+  if (provider == QStringLiteral("website") || provider == QStringLiteral("lazycode")) {
+    // LazyCode free unlimited model: runs through the native OpenAI-compatible C++ loop.
+    const QString target = defaultLazyCodeModel();
     settings_.agentEngine = QStringLiteral("local");
-    settings_.baseUrl = defaultFlyRouterBaseUrl();
+    settings_.baseUrl = defaultLazyCodeBaseUrl();
     settings_.model = target;
     settings_.recentModels.removeAll(target);
     settings_.recentModels.prepend(target);
@@ -6821,7 +6821,7 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
     applySettings();
     refreshHome();
     refreshTask();
-    toast(QStringLiteral("FlyRouter model %1").arg(target));
+    toast(QStringLiteral("LazyCode model %1").arg(target));
     return;
   }
   if (provider == QStringLiteral("claude")) {

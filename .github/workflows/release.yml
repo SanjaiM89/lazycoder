@@ -6,7 +6,7 @@ name: Build & publish
 #   - Windows: .exe installer (NSIS x64)
 #
 # Optional secret:
-#   FLYROUTER_API_KEY — injected at compile time via -DLAZYCODER_FLYROUTER_API_KEY
+#   LAZYCODER_API_KEY — injected at compile time via -DLAZYCODER_API_KEY
 #                       so API keys are never committed to source control.
 # Tag pushes (vX.Y.Z) automatically create a GitHub Release with all artifacts.
 
@@ -56,10 +56,10 @@ jobs:
           cache: true
       - name: Configure & build (hardened lean)
         env:
-          FLYROUTER_KEY: ${{ secrets.FLYROUTER_API_KEY }}
+          LC_KEY: ${{ secrets.LAZYCODER_API_KEY }}
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON \
-            -DLAZYCODER_FLYROUTER_API_KEY="$FLYROUTER_KEY"
+            -DLAZYCODER_API_KEY="$LC_KEY"
           cmake --build build -j"$(nproc)"
       - name: Linuxdeploy (bundle Qt libs/plugins + AppImage)
         run: |
@@ -147,10 +147,10 @@ jobs:
         run: brew install ninja
       - name: Configure & build
         env:
-          FLYROUTER_KEY: ${{ secrets.FLYROUTER_API_KEY }}
+          LC_KEY: ${{ secrets.LAZYCODER_API_KEY }}
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=OFF \
-            -DLAZYCODER_FLYROUTER_API_KEY="$FLYROUTER_KEY"
+            -DLAZYCODER_API_KEY="$LC_KEY"
           cmake --build build -j"$(sysctl -n hw.ncpu)" --target lazycoder
       - name: Package .dmg
         run: |
@@ -190,10 +190,10 @@ jobs:
       - name: Configure & build (lean)
         shell: pwsh
         env:
-          FLYROUTER_KEY: ${{ secrets.FLYROUTER_API_KEY }}
+          LC_KEY: ${{ secrets.LAZYCODER_API_KEY }}
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=OFF `
-            -DLAZYCODER_FLYROUTER_API_KEY="$env:FLYROUTER_KEY"
+            -DLAZYCODER_API_KEY="$env:LC_KEY"
           cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS --target lazycoder
       - name: Deploy Qt runtime next to the exe
         shell: pwsh
@@ -237,7 +237,7 @@ jobs:
           V="${{ needs.version.outputs.version }}"
           if [ ! -f "release-notes/$V.md" ]; then
             mkdir -p release-notes
-            echo "LazyCoder $V — powered by FlyRouter (deepseek-v4.1-flash-1214-free)" > "release-notes/$V.md"
+            echo "LazyCoder $V — powered by LazyCode (deepseek-v4.1-flash-1214-free)" > "release-notes/$V.md"
           fi
       - uses: softprops/action-gh-release@v2
         with:

@@ -429,15 +429,15 @@ private slots:
     QVERIFY(rowFor(QStringLiteral("deepseek-v4.1-flash-1214-free"))->isEnabled());
 
     bool comingSoonVisible = false;
-    bool flyrouterLabelVisible = false;
+    bool lazycodeLabelVisible = false;
     for (const QLabel *label : composer.findChildren<QLabel *>()) {
       if (!label->isVisible()) continue;
       if (label->text() == QStringLiteral("Coming soon")) comingSoonVisible = true;
-      if (label->text().contains(QStringLiteral("FlyRouter"), Qt::CaseInsensitive))
-        flyrouterLabelVisible = true;
+      if (label->text().contains(QStringLiteral("LazyCode"), Qt::CaseInsensitive))
+        lazycodeLabelVisible = true;
     }
     QVERIFY(!comingSoonVisible);
-    QVERIFY(flyrouterLabelVisible);
+    QVERIFY(lazycodeLabelVisible);
   }
 
   void providerCatalogParsesEffortValues()

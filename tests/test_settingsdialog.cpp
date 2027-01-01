@@ -221,11 +221,11 @@ private slots:
 
   void defaultHouseModelOnlyForNeverChosen()
   {
-    // Never picked anything: default to FlyRouter free unlimited model.
+    // Never picked anything: default to LazyCode free unlimited model.
     AppSettings fresh;
     fresh.applyDefaultHouseModel();
     QCOMPARE(fresh.agentEngine, QStringLiteral("local"));
-    QCOMPARE(fresh.baseUrl, QStringLiteral("https://api.flyrouter.ai/v1"));
+    QCOMPARE(fresh.baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
     QCOMPARE(fresh.model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QCOMPARE(fresh.maxTokens, 0);
     QVERIFY(fresh.modelChosen);

@@ -399,7 +399,7 @@ private slots:
     QCOMPARE(houseDisplayForModel(QStringLiteral("gpt-4o")), QString());
     QCOMPARE(houseUpstreamForDisplay(QStringLiteral("deepseek-v4.1-flash-1214-free")),
              QStringLiteral("deepseek-v4.1-flash-1214-free"));
-    QVERIFY(houseGroupLabel().contains(QStringLiteral("FlyRouter")));
+    QVERIFY(houseGroupLabel().contains(QStringLiteral("LazyCode")));
     QVERIFY(houseGroupLabel().contains(QStringLiteral("Unlimited")));
     QVERIFY(isHouseModel(QStringLiteral("local"), QStringLiteral("deepseek-v4.1-flash-1214-free")));
     QVERIFY(!isHouseModel(QStringLiteral("claude"), QStringLiteral("deepseek-v4.1-flash-1214-free")));
@@ -468,12 +468,12 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY2(app.init(&error), qPrintable(error));
-    // Fresh profile: defaults to FlyRouter (native local loop) with free unlimited model.
+    // Fresh profile: defaults to LazyCode (native local loop) with free unlimited model.
     QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
     QCOMPARE(app.settings().model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QCOMPARE(app.settings().maxTokens, 0);
     QVERIFY(!app.effectiveModelDisplay().isEmpty());
-    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://api.flyrouter.ai/v1"));
+    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
   }
 
   void permissionsIncludeFullAccess()
@@ -611,15 +611,15 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY(app.init(&error));
-    // Default FlyRouter endpoint uses FLYROUTER_API_KEY env var when no key is set.
-    qunsetenv("FLYROUTER_API_KEY");
-    qunsetenv("LAZYCODER_FLYROUTER_API_KEY");
+    // Default LazyCode endpoint uses LAZYCODE_API_KEY env var when no key is set.
+    qunsetenv("LAZYCODE_API_KEY");
+    qunsetenv("LAZYCODER_API_KEY");
     QCOMPARE(app.endpointApiKey(), QString());
     QVERIFY(!app.endpointReady());
-    qputenv("FLYROUTER_API_KEY", QByteArrayLiteral("fr-test-123"));
-    QCOMPARE(app.endpointApiKey(), QStringLiteral("fr-test-123"));
+    qputenv("LAZYCODE_API_KEY", QByteArrayLiteral("lc-test-123"));
+    QCOMPARE(app.endpointApiKey(), QStringLiteral("lc-test-123"));
     QVERIFY(app.endpointReady());
-    qunsetenv("FLYROUTER_API_KEY");
+    qunsetenv("LAZYCODE_API_KEY");
     QVERIFY(!app.endpointReady());
   }
 
@@ -635,7 +635,7 @@ private slots:
 
     app.selectProviderModel(QStringLiteral("website"), QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
-    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://api.flyrouter.ai/v1"));
+    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
     QCOMPARE(app.settings().model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QVERIFY(app.settings().modelChosen);
 
@@ -685,7 +685,7 @@ private slots:
     QCOMPARE(toasts2.size(), 1);
     QVERIFY(toasts2.takeFirst().at(0).toString().contains(QStringLiteral("Unknown command")));
 
-    // /model with an explicit house display name routes to the FlyRouter free model.
+    // /model with an explicit house display name routes to the LazyCode free model.
     (void)app.dispatchSlash(QStringLiteral("/model"), QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
     QCOMPARE(app.settings().model, QStringLiteral("deepseek-v4.1-flash-1214-free"));

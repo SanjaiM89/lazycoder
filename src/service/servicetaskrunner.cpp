@@ -111,8 +111,8 @@ ModelConfig ServiceTaskRunner::modelConfig() const
                       ? SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile())
                       : SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
   if (config.apiKey.trimmed().isEmpty()
-      && settings_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
-    config.apiKey = defaultFlyRouterApiKey();
+      && settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))) {
+    config.apiKey = defaultLazyCodeApiKey();
   }
   config.model = settings_.model;
   config.providerHint = settings_.baseUrl.contains(QStringLiteral("anthropic"))
