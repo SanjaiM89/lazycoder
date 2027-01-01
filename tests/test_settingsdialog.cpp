@@ -221,11 +221,13 @@ private slots:
 
   void defaultHouseModelOnlyForNeverChosen()
   {
-    // Never picked anything: default to OpenCode with a free model.
+    // Never picked anything: default to FlyRouter free unlimited model.
     AppSettings fresh;
     fresh.applyDefaultHouseModel();
-    QCOMPARE(fresh.agentEngine, QStringLiteral("opencode"));
-    QCOMPARE(fresh.opencodeModel, QStringLiteral("opencode/deepseek-v4.1-flash-free"));
+    QCOMPARE(fresh.agentEngine, QStringLiteral("local"));
+    QCOMPARE(fresh.baseUrl, QStringLiteral("https://api.flyrouter.ai/v1"));
+    QCOMPARE(fresh.model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
+    QCOMPARE(fresh.maxTokens, 0);
     QVERIFY(fresh.modelChosen);
 
     // Legacy settings with a previous selection are preserved as-is.

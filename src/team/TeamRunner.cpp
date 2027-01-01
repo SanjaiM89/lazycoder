@@ -194,8 +194,8 @@ TeamRoleEngine resolveTeamRoleEngine(const Role& role, const ModelPickerData& ca
   const QString model = role.modelId.trimmed();
   if (model.isEmpty()) return {QStringLiteral("local"), QString()};
   if (const QString upstream = houseUpstreamForDisplay(model); !upstream.isEmpty())
-    return {QStringLiteral("opencode"), upstream};
-  if (catalog.websiteModels.contains(model)) return {QStringLiteral("opencode"), model};
+    return {QStringLiteral("local"), upstream};
+  if (catalog.websiteModels.contains(model)) return {QStringLiteral("local"), model};
   if (model.startsWith(QStringLiteral("opencode/"))) return {QStringLiteral("opencode"), model};
   if (catalog.detectedModels.value(QStringLiteral("opencode")).contains(model))
     return {QStringLiteral("opencode"), model};

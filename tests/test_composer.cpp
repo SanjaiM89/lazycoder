@@ -193,10 +193,10 @@ private slots:
     // (second) open; both printed for the record.
     Composer composer;
     composer.resize(900, 300);
-    composer.setEngineState(QStringLiteral("opencode"),
-                            QStringLiteral("opencode/muse-ember-1.1-free"),
-                            {QStringLiteral("muse-ember-1.1-free")}, QString(),
-                            QStringLiteral("opencode/muse-ember-1.1-free"), QString(), false,
+    composer.setEngineState(QStringLiteral("local"),
+                            QStringLiteral("deepseek-v4.1-flash-1214-free"),
+                            {QStringLiteral("deepseek-v4.1-flash-1214-free")}, QString(),
+                            QStringLiteral("deepseek-v4.1-flash-1214-free"), QString(), false,
                             QStringLiteral("max"));
     QStringList endpoint;
     for (int i = 0; i < 143; ++i)
@@ -258,9 +258,9 @@ private slots:
     // Max effort to Auto (chip lost "· Max", settings saved Auto).
     Composer composer;
     composer.resize(900, 300);
-    composer.setEngineState(QStringLiteral("opencode"),
-                            QStringLiteral("opencode/muse-ember-1.1-free"),
-                            {}, QString(), QStringLiteral("opencode/muse-ember-1.1-free"),
+    composer.setEngineState(QStringLiteral("local"),
+                            QStringLiteral("deepseek-v4.1-flash-1214-free"),
+                            {}, QString(), QStringLiteral("deepseek-v4.1-flash-1214-free"),
                             QString(), false, QStringLiteral("max"));
     composer.show();
     QVERIFY(QTest::qWaitForWindowExposed(&composer));
@@ -269,7 +269,7 @@ private slots:
     auto *search = composer.findChild<QLineEdit *>();
     QVERIFY(search != nullptr);
     QSignalSpy effort(&composer, &Composer::reasoningChanged);
-    // Ctrl+1 picks Muse Ember 1.1 (first deepseek-v4.1-flash row) with no catalog
+    // Ctrl+1 picks deepseek-v4.1-flash-1214-free (first row) with no catalog
     // loaded yet: Max must survive.
     QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
     QTRY_VERIFY(effort.count() == 0);
@@ -277,7 +277,7 @@ private slots:
     // Catalog lands reporting only low/high for this model: the NEXT
     // pick now legitimately resets Max -> Auto.
     composer.setProviderEfforts(
-        {{QStringLiteral("opencode/muse-ember-1.1-free"),
+        {{QStringLiteral("deepseek-v4.1-flash-1214-free"),
           {QStringLiteral("low"), QStringLiteral("high")}}});
     QCOMPARE(effort.count(), 0);
     QTest::keyClick(search, Qt::Key_1, Qt::ControlModifier);
@@ -425,26 +425,19 @@ private slots:
       }
       return nullptr;
     };
-    QTRY_VERIFY(rowFor(QStringLiteral("Muse Ember 1.1")) != nullptr);
-    QVERIFY(rowFor(QStringLiteral("Muse Ember 1.1"))->isEnabled());
-    QVERIFY(rowFor(QStringLiteral("SubQ Savant 1.4")) != nullptr);
-    QVERIFY(rowFor(QStringLiteral("SubQ Savant 1.4"))->isEnabled());
+    QTRY_VERIFY(rowFor(QStringLiteral("deepseek-v4.1-flash-1214-free")) != nullptr);
+    QVERIFY(rowFor(QStringLiteral("deepseek-v4.1-flash-1214-free"))->isEnabled());
 
     bool comingSoonVisible = false;
-    bool unlimitedVisible = false;
-    bool deepseekLabelVisible = false;
+    bool flyrouterLabelVisible = false;
     for (const QLabel *label : composer.findChildren<QLabel *>()) {
       if (!label->isVisible()) continue;
       if (label->text() == QStringLiteral("Coming soon")) comingSoonVisible = true;
-      if (label->text().contains(QStringLiteral("Unlimited"), Qt::CaseInsensitive)
-          || label->text().contains(QStringLiteral("LazyCode"), Qt::CaseInsensitive))
-        unlimitedVisible = true;
-      if (label->text().contains(QStringLiteral("deepseek-v4.1-flash"), Qt::CaseInsensitive))
-        deepseekLabelVisible = true;
+      if (label->text().contains(QStringLiteral("FlyRouter"), Qt::CaseInsensitive))
+        flyrouterLabelVisible = true;
     }
     QVERIFY(!comingSoonVisible);
-    QVERIFY(!unlimitedVisible);
-    QVERIFY(deepseekLabelVisible);
+    QVERIFY(flyrouterLabelVisible);
   }
 
   void providerCatalogParsesEffortValues()

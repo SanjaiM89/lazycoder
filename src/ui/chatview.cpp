@@ -44,9 +44,11 @@ QString sessionModelFor(const AppSettings &settings)
                                                                                 : QString();
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
   if (raw == QStringLiteral("opencode/muse-ember-1.1-free")
-      || raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
-  if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
-      || raw == QStringLiteral("subq-savant-1.4-free")) return QStringLiteral("SubQ Savant 1.4");
+      || raw == QStringLiteral("muse-ember-1.1-free")
+      || raw == QStringLiteral("opencode/subq-savant-1.4-free")
+      || raw == QStringLiteral("subq-savant-1.4-free")) {
+    return QStringLiteral("deepseek-v4.1-flash-1214-free");
+  }
   return raw;
 }
 } // namespace

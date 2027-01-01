@@ -1,5 +1,7 @@
 #include "service/servicetaskrunner.h"
 
+#include "core/modelpresets.h"
+
 #include "core/paths.h"
 #include "core/tokens.h"
 
@@ -108,6 +110,10 @@ ModelConfig ServiceTaskRunner::modelConfig() const
                           settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))
                       ? SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile())
                       : SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
+  if (config.apiKey.trimmed().isEmpty()
+      && settings_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
+    config.apiKey = defaultFlyRouterApiKey();
+  }
   config.model = settings_.model;
   config.providerHint = settings_.baseUrl.contains(QStringLiteral("anthropic"))
                             ? QStringLiteral("anthropic")

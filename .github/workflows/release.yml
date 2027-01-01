@@ -1,17 +1,14 @@
 name: Build & publish
 
-# Push to main builds everything (Linux deb/AppImage/tar.gz, Windows exe
-# installer) and uploads artifacts. Publishing to
-# lazychatchatapp.lazyconverter.space requires one-time setup (done):
-#   1. lazychatchat-app-host repo exists (private): SanjaiM89/lazychatchat-app-host.
-#   2. Repo secret HOST_REPO_TOKEN: token with Contents read on that repo
-#      (checkout only; the publish job never pushes back).
-#   3. Repo secrets CLOUDFLARE_REFRESH_TOKEN (wrangler OAuth refresh token
-#      from ~/.config/.wrangler/config/default.toml — exchanged per run for
-#      a short-lived API token) + CLOUDFLARE_ACCOUNT_ID.
-#   4. Repo variable ENABLE_HOST_PUBLISH=true.
-# Release notes live in release-notes/<version>.md (version from CMakeLists).
-# Tag pushes (vX.Y.Z) also create a GitHub Release with the artifacts attached.
+# Builds all desktop release artifacts:
+#   - Linux:   .AppImage, .deb, .tar.gz
+#   - macOS:   .dmg (Apple Silicon arm64)
+#   - Windows: .exe installer (NSIS x64)
+#
+# Optional secret:
+#   FLYROUTER_API_KEY — injected at compile time via -DLAZYCODER_FLYROUTER_API_KEY
+#                       so API keys are never committed to source control.
+# Tag pushes (vX.Y.Z) automatically create a GitHub Release with all artifacts.
 
 on:
   push:
@@ -41,8 +38,6 @@ jobs:
 
   linux:
     needs: version
-    # 22.04 (glibc 2.35) is the newest base linuxdeployqt accepts, so the
-    # AppImage/bundle stays runnable on older supported distros.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -59,17 +54,15 @@ jobs:
           target: desktop
           arch: linux_gcc_64
           cache: true
-      - name: Prepare bundled LangChain runtime (Python + packages)
-        run: python3 scripts/prepare-langchain-runtime.py --output "$PWD/langchain-runtime"
       - name: Configure & build (hardened lean)
+        env:
+          FLYROUTER_KEY: ${{ secrets.FLYROUTER_API_KEY }}
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=ON \
-            -DLAZYCODER_LANGCHAIN_RUNTIME_DIR="$PWD/langchain-runtime"
+            -DLAZYCODER_FLYROUTER_API_KEY="$FLYROUTER_KEY"
           cmake --build build -j"$(nproc)"
       - name: Linuxdeploy (bundle Qt libs/plugins + AppImage)
         run: |
-          # DB2/Oracle SQL drivers need vendor client libs that don't exist
-          # here; the app uses SQLite only — drop them so ldd resolution passes.
           rm -f "$QT_ROOT_DIR/plugins/sqldrivers/libqsqlmimer.so"* "$QT_ROOT_DIR/plugins/sqldrivers/libqsqloci.so"*
           mkdir -p /tmp/deploybin
           curl -fsSL -o /tmp/deploybin/linuxdeploy-x86_64.AppImage \
@@ -81,9 +74,6 @@ jobs:
           cp build/lazycoder AppDir/usr/bin/
           cp packaging/lazycoder.desktop AppDir/usr/share/applications/
           cp resources/app.png AppDir/usr/share/icons/hicolor/512x512/apps/lazycoder.png
-          # Bundle Wayland platform & shell-integration plugins alongside xcb so
-          # the AppImage launches cleanly on Wayland sessions without requiring
-          # host Qt plugins.
           EXTRA_PLATFORM_PLUGINS="libqwayland-egl.so;libqwayland-generic.so" \
           EXTRA_QT_PLUGINS="wayland-shell-integration;wayland-graphics-integration-client;wayland-decoration-client" \
           PATH="/tmp/deploybin:$PATH" /tmp/deploybin/linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
@@ -91,21 +81,12 @@ jobs:
             --executable "$PWD/AppDir/usr/bin/lazycoder" \
             --desktop-file "$PWD/packaging/lazycoder.desktop" \
             --plugin qt
-          # Bundle the LangChain wrapper + Python runtime into the AppImage and
-          # the tarball (the deb gets them through the CMake install rules).
-          mkdir -p AppDir/usr/share/lazycoder
-          cp scripts/langchain_wrapper.py scripts/langchain-requirements.txt \
-             scripts/langchain-runtime.json AppDir/usr/share/lazycoder/
-          cp -r langchain-runtime AppDir/usr/share/lazycoder/langchain-runtime
-          # Double-check Wayland plugins made it in; copy explicitly if missed.
           for sub in platforms wayland-shell-integration wayland-graphics-integration-client wayland-decoration-client; do
             if [ -d "$QT_ROOT_DIR/plugins/$sub" ]; then
               mkdir -p "AppDir/usr/plugins/$sub"
               cp -n "$QT_ROOT_DIR/plugins/$sub"/*.so "AppDir/usr/plugins/$sub/" 2>/dev/null || true
             fi
           done
-          ls -la AppDir/usr/plugins/platforms/
-          # Replace linuxdeploy's AppRun symlink with a real wrapper file (never write through the symlink!).
           rm -f AppDir/AppRun
           cat > AppDir/AppRun <<'EOF'
           #!/bin/sh
@@ -149,12 +130,54 @@ jobs:
             *.AppImage
             *.tar.gz
 
+  macos:
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt (macOS arm64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+      - name: Install build tools
+        run: brew install ninja
+      - name: Configure & build
+        env:
+          FLYROUTER_KEY: ${{ secrets.FLYROUTER_API_KEY }}
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=OFF \
+            -DLAZYCODER_FLYROUTER_API_KEY="$FLYROUTER_KEY"
+          cmake --build build -j"$(sysctl -n hw.ncpu)" --target lazycoder
+      - name: Package .dmg
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          APP="build/lazycoder.app"
+          if [ ! -d "$APP" ]; then
+            echo "lazycoder.app bundle not found"
+            exit 1
+          fi
+          "$QT_ROOT_DIR/bin/macdeployqt" "$APP" -always-overwrite
+          mkdir -p dmg-stage
+          cp -R "$APP" "dmg-stage/LazyCoder.app"
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "LazyCoder" -srcfolder dmg-stage -ov -format UDZO \
+            "LazyCoder-${V}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          if-no-files-found: error
+          path: LazyCoder-*-macos-arm64.dmg
+
   windows:
     needs: version
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Install Qt (MSVC, lean — no WebEngine)
+      - name: Install Qt (MSVC, lean)
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -164,18 +187,17 @@ jobs:
           cache: true
       - name: Install NSIS
         run: choco install nsis -y --no-progress
-      - name: Prepare bundled LangChain runtime (Python + packages)
-        shell: pwsh
-        run: python scripts/prepare-langchain-runtime.py --output "$env:GITHUB_WORKSPACE\langchain-runtime"
       - name: Configure & build (lean)
         shell: pwsh
+        env:
+          FLYROUTER_KEY: ${{ secrets.FLYROUTER_API_KEY }}
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=OFF
-          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLAZYCODER_HARDEN=OFF `
+            -DLAZYCODER_FLYROUTER_API_KEY="$env:FLYROUTER_KEY"
+          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS --target lazycoder
       - name: Deploy Qt runtime next to the exe
         shell: pwsh
         run: |
-          Write-Host "QT_ROOT_DIR=$env:QT_ROOT_DIR"
           $cmd = Get-Command windeployqt -ErrorAction SilentlyContinue
           if ($cmd) {
             & $cmd.Source --release --no-translations build\Release\lazycoder.exe
@@ -183,19 +205,11 @@ jobs:
             & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations build\Release\lazycoder.exe
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Bundle LangChain wrapper + runtime next to the exe
-        shell: pwsh
-        run: |
-          Copy-Item scripts\langchain_wrapper.py build\Release\
-          Copy-Item scripts\langchain-requirements.txt build\Release\
-          Copy-Item scripts\langchain-runtime.json build\Release\
-          Copy-Item -Recurse langchain-runtime build\Release\langchain-runtime
-      - name: Build branded installer (custom NSIS UI + terms gate)
+      - name: Build branded installer (NSIS)
         shell: pwsh
         run: |
           & "C:\Program Files (x86)\NSIS\makensis.exe" "/DDISTDIR=$env:GITHUB_WORKSPACE\build\Release" "/DVERSION=${{ needs.version.outputs.version }}" packaging\windows\LazyCoder.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # makensis writes OutFile next to the script; stage it at the root for upload.
           $exe = Get-ChildItem -Recurse -Filter 'LazyCoder-*-windows-x64-setup.exe' | Select-Object -First 1
           if (-not $exe) { Write-Host "installer exe not found"; exit 1 }
           Copy-Item $exe.FullName "$env:GITHUB_WORKSPACE\$($exe.Name)" -Force
@@ -206,13 +220,35 @@ jobs:
           if-no-files-found: error
           path: LazyCoder-*-windows-x64-setup.exe
 
+  github-release:
+    needs: [version, linux, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: artifacts
+      - name: Prepare release notes
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          if [ ! -f "release-notes/$V.md" ]; then
+            mkdir -p release-notes
+            echo "LazyCoder $V — powered by FlyRouter (deepseek-v4.1-flash-1214-free)" > "release-notes/$V.md"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', needs.version.outputs.version) }}
+          name: LazyCoder ${{ needs.version.outputs.version }}
+          body_path: release-notes/${{ needs.version.outputs.version }}.md
+          files: artifacts/*
+
   publish:
-    needs: [version, linux, windows, github-release]
-    # One publish per release: the Cloudflare OAuth refresh token is single-use
-    # and rotates on every exchange, so a main-push run and the tag run that
-    # follows it published back-to-back made the second exchange fail with 400.
-    # Tag runs publish after github-release, when every artifact URL exists.
-    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped') && vars.ENABLE_HOST_PUBLISH == 'true'
+    needs: [version, linux, macos, windows, github-release]
+    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped') && vars.ENABLE_HOST_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -252,8 +288,6 @@ jobs:
           CLOUDFLARE_REFRESH_TOKEN: ${{ secrets.CLOUDFLARE_REFRESH_TOKEN }}
           CLOUDFLARE_STATIC_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          # Preferred: a long-lived dashboard API token (no rotation). The
-          # refresh-token exchange below is the fallback chain.
           if [ -n "$CLOUDFLARE_STATIC_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN=$CLOUDFLARE_STATIC_TOKEN" >> "$GITHUB_ENV"
             echo "new_refresh=" >> "$GITHUB_OUTPUT"
@@ -276,10 +310,6 @@ jobs:
           GH_TOKEN: ${{ secrets.HOST_REPO_TOKEN }}
           NEW_REFRESH: ${{ steps.exchange.outputs.new_refresh }}
         run: |
-          # Cloudflare rotates refresh tokens per exchange; store the newest
-          # back so the next run's exchange starts from a live credential.
-          # Retry: the secrets API occasionally 500s, and losing the rotated
-          # token here strands the chain.
           for attempt in 1 2 3 4 5; do
             if printf %s "$NEW_REFRESH" | gh secret set CLOUDFLARE_REFRESH_TOKEN -R SanjaiM89/lazycoder; then
               exit 0
@@ -288,7 +318,6 @@ jobs:
             sleep 5
           done
           exit 1
-
       - name: Deploy update host
         working-directory: host
         env:
@@ -302,21 +331,3 @@ jobs:
           npm ci
           npm run build
           npx wrangler deploy
-  github-release:
-    needs: [version, linux, windows]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-          path: artifacts
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: LazyCoder ${{ needs.version.outputs.version }}
-          body_path: release-notes/${{ needs.version.outputs.version }}.md
-          files: artifacts/*

@@ -46,9 +46,9 @@ private slots:
       return resolveTeamRoleEngine(role, catalog);
     };
     QCOMPARE(engineFor(QStringLiteral("opencode/iceman-free")).engine, QStringLiteral("opencode"));
-    QCOMPARE(engineFor(QStringLiteral("SubQ Savant 1.4")).engine, QStringLiteral("opencode"));
-    QCOMPARE(engineFor(QStringLiteral("SubQ Savant 1.4")).model,
-             QStringLiteral("opencode/subq-savant-1.4-free"));
+    QCOMPARE(engineFor(QStringLiteral("deepseek-v4.1-flash-1214-free")).engine, QStringLiteral("local"));
+    QCOMPARE(engineFor(QStringLiteral("deepseek-v4.1-flash-1214-free")).model,
+             QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QCOMPARE(engineFor(QStringLiteral("gemini-3-pro")).engine, QStringLiteral("antigravity"));
     QCOMPARE(engineFor(QStringLiteral("claude-sonnet-4-5")).engine, QStringLiteral("claude"));
     QCOMPARE(engineFor(QStringLiteral("my-endpoint-model")).engine, QStringLiteral("local"));

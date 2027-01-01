@@ -2,15 +2,37 @@
 
 namespace lazycoder {
 
+QString defaultFlyRouterBaseUrl()
+{
+  return QStringLiteral("https://api.flyrouter.ai/v1");
+}
+
+QString defaultFlyRouterModel()
+{
+  return QStringLiteral("deepseek-v4.1-flash-1214-free");
+}
+
+QString defaultFlyRouterApiKey()
+{
+  const QString env = qEnvironmentVariable("FLYROUTER_API_KEY").trimmed();
+  if (!env.isEmpty()) return env;
+  const QString alt = qEnvironmentVariable("LAZYCODER_FLYROUTER_API_KEY").trimmed();
+  if (!alt.isEmpty()) return alt;
+#ifdef LAZYCODER_FLYROUTER_API_KEY
+  const QString baked = QStringLiteral(LAZYCODER_FLYROUTER_API_KEY).trimmed();
+  if (!baked.isEmpty()) return baked;
+#endif
+  return {};
+}
+
 QVector<HouseModel> houseModels()
 {
-  return {{QStringLiteral("Muse Ember 1.1"), QStringLiteral("opencode/muse-ember-1.1-free")},
-          {QStringLiteral("SubQ Savant 1.4"), QStringLiteral("opencode/subq-savant-1.4-free")}};
+  return {{defaultFlyRouterModel(), defaultFlyRouterModel()}};
 }
 
 QString houseGroupLabel()
 {
-  return QStringLiteral("deepseek-v4.1-flash Free Models");
+  return QStringLiteral("FlyRouter Free (Unlimited)");
 }
 
 QStringList claudePresetModels()
@@ -39,7 +61,9 @@ QString houseUpstreamForDisplay(const QString &displayName)
 
 bool isHouseModel(const QString &engine, const QString &engineModel)
 {
-  return engine == QStringLiteral("opencode") && !houseDisplayForModel(engineModel).isEmpty();
+  if (houseDisplayForModel(engineModel).isEmpty()) return false;
+  return engine == QStringLiteral("local") || engine == QStringLiteral("website")
+      || engine == QStringLiteral("flyrouter");
 }
 
 } // namespace lazycoder

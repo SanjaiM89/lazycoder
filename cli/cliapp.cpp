@@ -12,6 +12,7 @@
 #include "agent/tools.h"
 #include "authcli.h"
 #include "core/logger.h"
+#include "core/modelpresets.h"
 #include "core/paths.h"
 #include "agent/skills.h"
 #include "core/tokens.h"
@@ -547,6 +548,11 @@ QString CliApp::endpointApiKey() const
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
       || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
     return SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  }
+  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
+  if (settings_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
+    const QString key = defaultFlyRouterApiKey();
+    if (!key.isEmpty()) return key;
   }
   return apiKey_;
 }
@@ -1389,15 +1395,15 @@ void CliApp::selectProviderModel(const QString &provider, const QString &model)
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
   QString toastText;
-  if (provider == QStringLiteral("website")) {
-    const QString upstream = houseUpstreamForDisplay(model);
-    if (upstream.isEmpty()) {
-      emit toast(QStringLiteral("Unknown deepseek-v4.1-flash model: %1").arg(model), true);
-      return;
-    }
-    settings_.agentEngine = QStringLiteral("opencode");
-    settings_.opencodeModel = upstream;
-    toastText = QStringLiteral("deepseek-v4.1-flash model %1").arg(model);
+  if (provider == QStringLiteral("website") || provider == QStringLiteral("flyrouter")) {
+    const QString target = defaultFlyRouterModel();
+    settings_.agentEngine = QStringLiteral("local");
+    settings_.baseUrl = defaultFlyRouterBaseUrl();
+    settings_.model = target;
+    settings_.recentModels.removeAll(target);
+    settings_.recentModels.prepend(target);
+    while (settings_.recentModels.size() > 8) settings_.recentModels.removeLast();
+    toastText = QStringLiteral("FlyRouter model: %1").arg(target);
   } else if (provider == QStringLiteral("claude")) {
     settings_.agentEngine = QStringLiteral("claude");
     settings_.claudeModel = model;

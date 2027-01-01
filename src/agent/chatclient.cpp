@@ -302,8 +302,8 @@ void ChatClient::sendOpenAi(const QVector<ChatTurnMessage> &messages, const QVec
       {QStringLiteral("stream"), true},
       {QStringLiteral("stream_options"), QJsonObject{{QStringLiteral("include_usage"), true}}},
       {QStringLiteral("temperature"), temperature_},
-      {QStringLiteral("max_tokens"), maxTokens_},
   };
+  if (maxTokens_ > 0) body[QStringLiteral("max_tokens")] = maxTokens_;
   // Stable per-session routing hint so OpenAI's automatic prompt cache
   // keeps hitting the same machine for this conversation's prefix.
   if (!promptCacheKey_.isEmpty())
@@ -336,7 +336,7 @@ void ChatClient::sendAnthropic(const QVector<ChatTurnMessage> &messages, const Q
   QJsonObject body{
       {QStringLiteral("model"), model_},
       {QStringLiteral("messages"), converted},
-      {QStringLiteral("max_tokens"), maxTokens_},
+      {QStringLiteral("max_tokens"), maxTokens_ > 0 ? maxTokens_ : 8192},
       {QStringLiteral("temperature"), temperature_},
       {QStringLiteral("stream"), true},
   };

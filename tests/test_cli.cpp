@@ -394,27 +394,24 @@ private slots:
 
   void houseModelMapping()
   {
-    QCOMPARE(houseDisplayForModel(QStringLiteral("opencode/muse-ember-1.1-free")),
-             QStringLiteral("Muse Ember 1.1"));
-    QCOMPARE(houseDisplayForModel(QStringLiteral("muse-ember-1.1-free")),
-             QStringLiteral("Muse Ember 1.1"));
+    QCOMPARE(houseDisplayForModel(QStringLiteral("deepseek-v4.1-flash-1214-free")),
+             QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QCOMPARE(houseDisplayForModel(QStringLiteral("gpt-4o")), QString());
-    QCOMPARE(houseUpstreamForDisplay(QStringLiteral("SubQ Savant 1.4")),
-             QStringLiteral("opencode/subq-savant-1.4-free"));
-    QVERIFY(houseGroupLabel().contains(QStringLiteral("deepseek-v4.1-flash")));
-    QVERIFY(!houseGroupLabel().contains(QStringLiteral("LazyCode"), Qt::CaseInsensitive));
-    QVERIFY(!houseGroupLabel().contains(QStringLiteral("Unlimited"), Qt::CaseInsensitive));
-    QVERIFY(isHouseModel(QStringLiteral("opencode"), QStringLiteral("opencode/subq-savant-1.4-free")));
-    QVERIFY(!isHouseModel(QStringLiteral("local"), QStringLiteral("opencode/subq-savant-1.4-free")));
+    QCOMPARE(houseUpstreamForDisplay(QStringLiteral("deepseek-v4.1-flash-1214-free")),
+             QStringLiteral("deepseek-v4.1-flash-1214-free"));
+    QVERIFY(houseGroupLabel().contains(QStringLiteral("FlyRouter")));
+    QVERIFY(houseGroupLabel().contains(QStringLiteral("Unlimited")));
+    QVERIFY(isHouseModel(QStringLiteral("local"), QStringLiteral("deepseek-v4.1-flash-1214-free")));
+    QVERIFY(!isHouseModel(QStringLiteral("claude"), QStringLiteral("deepseek-v4.1-flash-1214-free")));
     QCOMPARE(claudePresetModels().size(), 3);
   }
 
   void effortsResolveForHouseAndEndpoint()
   {
-    QHash<QString, QStringList> provider{{QStringLiteral("opencode/muse-ember-1.1-free"),
+    QHash<QString, QStringList> provider{{QStringLiteral("deepseek-v4.1-flash-1214-free"),
                                           QStringList{QStringLiteral("low"), QStringLiteral("max")}}};
     QHash<QString, QStringList> endpoint{{QStringLiteral("ep-model"), QStringList{QStringLiteral("high")}}};
-    QCOMPARE(cliEffortsFor(QStringLiteral("website"), QStringLiteral("Muse Ember 1.1"), provider, endpoint),
+    QCOMPARE(cliEffortsFor(QStringLiteral("website"), QStringLiteral("deepseek-v4.1-flash-1214-free"), provider, endpoint),
              QStringList({QStringLiteral("low"), QStringLiteral("max")}));
     QCOMPARE(cliEffortsFor(QStringLiteral("local"), QStringLiteral("ep-model"), provider, endpoint),
              QStringList({QStringLiteral("high")}));
@@ -471,11 +468,12 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY2(app.init(&error), qPrintable(error));
-    // Fresh profile: defaults to OpenCode (ACP) with a free model.
-    QCOMPARE(app.settings().agentEngine, QStringLiteral("opencode"));
-    QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/deepseek-v4.1-flash-free"));
+    // Fresh profile: defaults to FlyRouter (native local loop) with free unlimited model.
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
+    QCOMPARE(app.settings().model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
+    QCOMPARE(app.settings().maxTokens, 0);
     QVERIFY(!app.effectiveModelDisplay().isEmpty());
-    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://chat.lazyconverter.space/v1"));
+    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://api.flyrouter.ai/v1"));
   }
 
   void permissionsIncludeFullAccess()
@@ -613,12 +611,15 @@ private slots:
     CliApp app(options);
     QString error;
     QVERIFY(app.init(&error));
-    // LazyCoder endpoint: Bearer is the website token, never a typed key.
+    // Default FlyRouter endpoint uses FLYROUTER_API_KEY env var when no key is set.
+    qunsetenv("FLYROUTER_API_KEY");
+    qunsetenv("LAZYCODER_FLYROUTER_API_KEY");
     QCOMPARE(app.endpointApiKey(), QString());
-    SecretStore::put(QStringLiteral("websiteToken"), QStringLiteral("tok-123"), paths::secretsFile());
-    QCOMPARE(app.endpointApiKey(), QStringLiteral("tok-123"));
+    QVERIFY(!app.endpointReady());
+    qputenv("FLYROUTER_API_KEY", QByteArrayLiteral("fr-test-123"));
+    QCOMPARE(app.endpointApiKey(), QStringLiteral("fr-test-123"));
     QVERIFY(app.endpointReady());
-    SecretStore::put(QStringLiteral("websiteToken"), QString(), paths::secretsFile());
+    qunsetenv("FLYROUTER_API_KEY");
     QVERIFY(!app.endpointReady());
   }
 
@@ -632,9 +633,10 @@ private slots:
     QString error;
     QVERIFY(app.init(&error));
 
-    app.selectProviderModel(QStringLiteral("website"), QStringLiteral("SubQ Savant 1.4"));
-    QCOMPARE(app.settings().agentEngine, QStringLiteral("opencode"));
-    QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/subq-savant-1.4-free"));
+    app.selectProviderModel(QStringLiteral("website"), QStringLiteral("deepseek-v4.1-flash-1214-free"));
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
+    QCOMPARE(app.settings().baseUrl, QStringLiteral("https://api.flyrouter.ai/v1"));
+    QCOMPARE(app.settings().model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
     QVERIFY(app.settings().modelChosen);
 
     app.selectProviderModel(QStringLiteral("claude"), QStringLiteral("claude-opus-4-5"));
@@ -683,9 +685,10 @@ private slots:
     QCOMPARE(toasts2.size(), 1);
     QVERIFY(toasts2.takeFirst().at(0).toString().contains(QStringLiteral("Unknown command")));
 
-    // /model with an explicit house display name routes to the website group.
-    (void)app.dispatchSlash(QStringLiteral("/model"), QStringLiteral("Muse Ember 1.1"));
-    QCOMPARE(app.settings().opencodeModel, QStringLiteral("opencode/muse-ember-1.1-free"));
+    // /model with an explicit house display name routes to the FlyRouter free model.
+    (void)app.dispatchSlash(QStringLiteral("/model"), QStringLiteral("deepseek-v4.1-flash-1214-free"));
+    QCOMPARE(app.settings().agentEngine, QStringLiteral("local"));
+    QCOMPARE(app.settings().model, QStringLiteral("deepseek-v4.1-flash-1214-free"));
 
     // Goal lifecycle on a real session.
     Session &session = app.store()->create(QStringLiteral("t"), workspace.path(), QStringLiteral("agent"));
@@ -751,11 +754,11 @@ private slots:
 
     // Case-insensitive token canonicalizes; argument keeps the rest of the line.
     const TrailingSlashCommand model = CliApp::splitTrailingSlashCommand(
-        QStringLiteral("draft\n  /MODEL Muse Ember 1.1  "));
+        QStringLiteral("draft\n  /MODEL deepseek-v4.1-flash-1214-free  "));
     QVERIFY(model.found);
     QCOMPARE(model.body, QStringLiteral("draft"));
     QCOMPARE(model.command, QStringLiteral("/model"));
-    QCOMPARE(model.argument, QStringLiteral("Muse Ember 1.1"));
+    QCOMPARE(model.argument, QStringLiteral("deepseek-v4.1-flash-1214-free"));
 
     const TrailingSlashCommand skill = CliApp::splitTrailingSlashCommand(
         QStringLiteral("draft\n/skill:notes do the thing"));
@@ -814,7 +817,7 @@ private slots:
     QVERIFY(doctor.contains(QStringLiteral("endpoint:")));
     QVERIFY(doctor.contains(QStringLiteral("engine:")));
     QVERIFY(app.settingsText().contains(QStringLiteral("Effective settings")));
-    QVERIFY(app.statusText().contains(QStringLiteral("OpenCode")));
+    QVERIFY(app.statusText().contains(QStringLiteral("deepseek-v4.1-flash-1214-free")));
     QVERIFY(app.toolsText().contains(QStringLiteral("read_file")));
   }
 };

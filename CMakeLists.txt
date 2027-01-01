@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LazyCoder VERSION 0.10.9 LANGUAGES CXX C)
+project(LazyCoder VERSION 0.10.10 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,7 @@ endif()
 # no debug paths) without changing behaviour. Dev builds stay OFF so
 # backtraces remain usable. Usage: -DLAZYCODER_HARDEN=ON (needs Release).
 option(LAZYCODER_HARDEN "Strip symbols and harden shipped builds" OFF)
+set(LAZYCODER_FLYROUTER_API_KEY "" CACHE STRING "Optional build-time FlyRouter API key injected via CI secret")
 if(LAZYCODER_HARDEN)
   # Scoped to the app targets below (not directory-wide): tests keep
   # working __FILE__ paths for their fixtures in hardened builds.
@@ -31,7 +32,7 @@ if(LAZYCODER_HARDEN)
 endif()
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network Concurrent Test Sql)
-if(UNIX)
+if(UNIX AND NOT APPLE)
   find_package(Qt6 REQUIRED COMPONENTS DBus)
 endif()
 qt_standard_project_setup(REQUIRES 6.5)
@@ -90,7 +91,7 @@ list(APPEND LAZYCODER_SOURCES
 find_package(Threads REQUIRED)
 set(LAZYCODER_TINYASR_FOUND OFF)
 set(TINYASR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tinyasr)
-if(EXISTS "${TINYASR_DIR}/Cargo.toml")
+if(EXISTS "${TINYASR_DIR}/Cargo.toml" AND NOT WIN32)
   find_program(TINYASR_CARGO NAMES cargo
                HINTS "$ENV{HOME}/.cargo/bin" "$ENV{CARGO_HOME}/bin" /usr/local/bin /usr/bin)
   if(TINYASR_CARGO)
@@ -127,7 +128,11 @@ if(LAZYCODER_TINYASR_FOUND)
   target_compile_definitions(lazycoder_core PUBLIC LAZYCODER_TINYASR=1)
   target_link_libraries(lazycoder_core PUBLIC ${TINYASR_LIB} Threads::Threads ${CMAKE_DL_LIBS})
 endif()
-if(UNIX)
+if(NOT LAZYCODER_FLYROUTER_API_KEY STREQUAL "")
+  target_compile_definitions(lazycoder_core PUBLIC
+    "LAZYCODER_FLYROUTER_API_KEY=\"${LAZYCODER_FLYROUTER_API_KEY}\"")
+endif()
+if(UNIX AND NOT APPLE)
   target_link_libraries(lazycoder_core PUBLIC Qt6::DBus)
 endif()
 if(WIN32)
@@ -269,6 +274,14 @@ if(LAZYCODER_HARDEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_COMPILE_FLAGS})
   target_link_options(lazycoder PRIVATE ${LAZYCODER_HARDEN_LINK_FLAGS})
 endif()
+if(APPLE)
+  set_target_properties(lazycoder PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_BUNDLE_NAME "LazyCoder"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "space.lazyconverter.lazycoder"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+endif()
 set_target_properties(lazycoder PROPERTIES OUTPUT_NAME lazycoder)
 
 # ------------------------------------------------------------- terminal CLI
@@ -302,8 +315,12 @@ if(LAZYCODER_BUILD_CLI)
   target_include_directories(lazycoder_cli_core PUBLIC src cli)
   target_link_libraries(lazycoder_cli_core PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Sql)
-  if(UNIX)
+  if(UNIX AND NOT APPLE)
     target_link_libraries(lazycoder_cli_core PUBLIC Qt6::DBus)
+  endif()
+  if(NOT LAZYCODER_FLYROUTER_API_KEY STREQUAL "")
+    target_compile_definitions(lazycoder_cli_core PUBLIC
+      "LAZYCODER_FLYROUTER_API_KEY=\"${LAZYCODER_FLYROUTER_API_KEY}\"")
   endif()
   if(ZLIB_FOUND)
     target_link_libraries(lazycoder_cli_core PUBLIC ZLIB::ZLIB)
@@ -354,6 +371,7 @@ foreach(test_source ${LAZYCODER_TEST_SOURCES})
   )
 endforeach()
 
+if(UNIX AND NOT APPLE)
 install(TARGETS lazycoder lazycoderd RUNTIME DESTINATION bin)
 if(LAZYCODER_BUILD_CLI)
   install(TARGETS lazycoder-cli RUNTIME DESTINATION bin)
@@ -518,3 +536,4 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.38), libstdc++6 (>= 14), libgcc-s1 (>= 3.0)")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 include(CPack)
+endif()

@@ -14,6 +14,7 @@
 #include "core/backgroundgenerator.h"
 #include "core/backgroundstore.h"
 #include "core/logger.h"
+#include "core/modelpresets.h"
 #include "core/hig.h"
 #include "core/paths.h"
 #include "core/permissions.h"
@@ -3014,6 +3015,9 @@ void SettingsDialog::startBackgroundGeneration()
   if (key.trimmed().isEmpty()) {
     key = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
   }
+  if (key.trimmed().isEmpty() && base.contains(QStringLiteral("api.flyrouter.ai"))) {
+    key = defaultFlyRouterApiKey();
+  }
 
   BackgroundGenerationRequest request;
   request.baseUrl = base;
@@ -3266,7 +3270,7 @@ QWidget *SettingsDialog::buildModelsPage()
   });
 
   baseUrl_ = new QLineEdit(draft_.baseUrl, page);
-  baseUrl_->setPlaceholderText(QStringLiteral("https://chat.lazyconverter.space/v1"));
+  baseUrl_->setPlaceholderText(QStringLiteral("https://api.flyrouter.ai/v1"));
   baseUrl_->setFont(codeFont(12));
   styleField(baseUrl_);
   baseUrl_->setFont(codeFont(12));
@@ -7623,6 +7627,9 @@ void SettingsDialog::configureIntegrationAssistantModel()
   if (draft_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
       || draft_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
     key = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  }
+  if (key.trimmed().isEmpty() && draft_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
+    key = defaultFlyRouterApiKey();
   }
   integrationAssistantClient_->configure(draft_.baseUrl, key, model, draft_.temperature, draft_.maxTokens);
   integrationAssistantClient_->setProviderHint(

@@ -7,11 +7,17 @@ namespace lazycoder {
 
 struct HouseModel {
   QString displayName;
-  QString upstreamId; // OpenCode engine id, e.g. opencode/muse-ember-1.1-free
+  QString upstreamId;
 };
 
+QString defaultFlyRouterBaseUrl();
+QString defaultFlyRouterModel();
+// Resolves the FlyRouter API key from runtime env vars or optional build-time
+// secret (LAZYCODER_FLYROUTER_API_KEY). Never hardcoded in source control.
+QString defaultFlyRouterApiKey();
+
 QVector<HouseModel> houseModels();
-QString houseGroupLabel(); // user-facing label: the models are deepseek-v4.1-flash free models
+QString houseGroupLabel();
 QStringList claudePresetModels();
 QString houseDisplayForModel(const QString &rawModel);
 QString houseUpstreamForDisplay(const QString &displayName);

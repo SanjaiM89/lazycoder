@@ -2,6 +2,8 @@
 #include "platform/usageservice.h"
 #include "ui/mainwindow.h"
 
+#include "core/modelpresets.h"
+
 
 #include <QRegularExpression>
 #include <QThread>
@@ -256,9 +258,11 @@ QString sessionModelFor(const AppSettings &settings)
   const QString raw = engineModel.trimmed().isEmpty() ? settings.model : engineModel.trimmed();
   // deepseek-v4.1-flash free models display under their product names.
   if (raw == QStringLiteral("opencode/muse-ember-1.1-free")
-      || raw == QStringLiteral("muse-ember-1.1-free")) return QStringLiteral("Muse Ember 1.1");
-  if (raw == QStringLiteral("opencode/subq-savant-1.4-free")
-      || raw == QStringLiteral("subq-savant-1.4-free")) return QStringLiteral("SubQ Savant 1.4");
+      || raw == QStringLiteral("muse-ember-1.1-free")
+      || raw == QStringLiteral("opencode/subq-savant-1.4-free")
+      || raw == QStringLiteral("subq-savant-1.4-free")) {
+    return defaultFlyRouterModel();
+  }
   return raw;
 }
 
@@ -6051,14 +6055,14 @@ void MainWindow::saveModelLimitsCache()
 
 QString MainWindow::endpointApiKey() const
 {
-  // The LazyCode proxy (chat.lazyconverter.space / local :8787) requires
-  // the signed-in Firebase ID token, which the endpoint key field does
-  // not hold — the loopback sign-in token lives in the vault instead.
   if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
       || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
-    // Proxy endpoints accept only the signed-in token — never a typed
-    // API key. Empty when signed out (requests then fail auth upstream).
     return SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  }
+  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
+  if (settings_.baseUrl.contains(QStringLiteral("api.flyrouter.ai"))) {
+    const QString key = defaultFlyRouterApiKey();
+    if (!key.isEmpty()) return key;
   }
   return apiKey_;
 }
@@ -6804,25 +6808,20 @@ void MainWindow::selectProviderModel(const QString &provider, const QString &mod
 {
   if (model.trimmed().isEmpty()) return;
   settings_.modelChosen = true;
-  if (provider == QStringLiteral("website")) {
-    // deepseek-v4.1-flash free models: executed through the OpenCode
-    // engine loop (deepseek-v4.1-flash's free tier), not the proxy endpoint.
-    const QString upstream = model == QStringLiteral("Muse Ember 1.1")
-        ? QStringLiteral("opencode/muse-ember-1.1-free")
-        : model == QStringLiteral("SubQ Savant 1.4")
-            ? QStringLiteral("opencode/subq-savant-1.4-free")
-            : QString();
-    if (upstream.isEmpty()) {
-      toast(QStringLiteral("Unknown deepseek-v4.1-flash model: %1").arg(model), true);
-      return;
-    }
-    settings_.agentEngine = QStringLiteral("opencode");
-    settings_.opencodeModel = upstream;
+  if (provider == QStringLiteral("website") || provider == QStringLiteral("flyrouter")) {
+    // FlyRouter free unlimited model: runs through the native OpenAI-compatible C++ loop.
+    const QString target = defaultFlyRouterModel();
+    settings_.agentEngine = QStringLiteral("local");
+    settings_.baseUrl = defaultFlyRouterBaseUrl();
+    settings_.model = target;
+    settings_.recentModels.removeAll(target);
+    settings_.recentModels.prepend(target);
+    while (settings_.recentModels.size() > 8) settings_.recentModels.removeLast();
     saveSettings();
     applySettings();
     refreshHome();
     refreshTask();
-    toast(QStringLiteral("deepseek-v4.1-flash model %1").arg(model));
+    toast(QStringLiteral("FlyRouter model %1").arg(target));
     return;
   }
   if (provider == QStringLiteral("claude")) {

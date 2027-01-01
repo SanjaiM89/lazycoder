@@ -45,11 +45,11 @@ public:
   QString backgroundImageBaseUrl;
   QString backgroundImagePrompt;
 
-  // Model endpoint
-  QString baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
-  QString model = QStringLiteral("gpt-4o-mini");
+  // Model endpoint (default: FlyRouter OpenAI-compatible, free unlimited model)
+  QString baseUrl = QStringLiteral("https://api.flyrouter.ai/v1");
+  QString model = QStringLiteral("deepseek-v4.1-flash-1214-free");
   double temperature = 0.7;
-  int maxTokens = 4096;
+  int maxTokens = 0; // 0 = unlimited (omit max_tokens cap in OpenAI-compatible requests)
   QString systemPrompt;
   bool workspaceInstructions = true; // AGENTS.md/rules chain injection
   bool readBeforeEdit = true; // fs observation guard for write/edit tools
@@ -102,7 +102,7 @@ public:
   int maxToolRounds = 100;
   int maxGoalRounds = 8;
   int goalBlockedAfterRounds = 3; // DSH blockedAfterConsecutiveRounds default
-  QString agentEngine = QStringLiteral("opencode");
+  QString agentEngine = QStringLiteral("local");
   QString cliEngineCommand;
   // Optional explicit CLI paths for the external agent engines.
   QString claudePath;

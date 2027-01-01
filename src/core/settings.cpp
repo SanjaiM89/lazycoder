@@ -84,14 +84,23 @@ AppSettings AppSettings::load(const QString &file)
   settings.backgroundImageBaseUrl = str(raw, "backgroundImageBaseUrl", settings.backgroundImageBaseUrl);
   settings.backgroundImagePrompt = str(raw, "backgroundImagePrompt", settings.backgroundImagePrompt);
   settings.baseUrl = str(raw, "baseUrl", settings.baseUrl);
-  // The shipped default endpoint is the LazyCode proxy (sign-in token
-  // auth). Migrate installs still carrying the old untouched OpenAI
-  // default; any customized endpoint is left alone.
+  // Default endpoint is FlyRouter (OpenAI-compatible) with the free unlimited
+  // deepseek-v4.1-flash-1214-free model. Migrate old untouched defaults only;
+  // customized endpoints are preserved.
   if (settings.baseUrl == QStringLiteral("https://api.openai.com/v1")
-      || settings.baseUrl == QStringLiteral("https://api.openai.com/v1/")) {
-    settings.baseUrl = QStringLiteral("https://chat.lazyconverter.space/v1");
+      || settings.baseUrl == QStringLiteral("https://api.openai.com/v1/")
+      || settings.baseUrl == QStringLiteral("https://chat.lazyconverter.space/v1")
+      || settings.baseUrl == QStringLiteral("https://chat.lazyconverter.space/v1/")) {
+    settings.baseUrl = QStringLiteral("https://api.flyrouter.ai/v1");
   }
   settings.model = str(raw, "model", settings.model);
+  if (settings.model == QStringLiteral("gpt-4o-mini")
+      || settings.model == QStringLiteral("opencode/muse-ember-1.1-free")
+      || settings.model == QStringLiteral("opencode/subq-savant-1.4-free")
+      || settings.model == QStringLiteral("muse-ember-1.1-free")
+      || settings.model == QStringLiteral("subq-savant-1.4-free")) {
+    settings.model = QStringLiteral("deepseek-v4.1-flash-1214-free");
+  }
   settings.proxyMode = str(raw, "proxyMode", settings.proxyMode);
   settings.proxyUrl = str(raw, "proxyUrl", settings.proxyUrl);
   settings.proxyBypass = str(raw, "proxyBypass", settings.proxyBypass);
@@ -295,11 +304,14 @@ AppSettings AppSettings::load(const QString &file)
 void AppSettings::applyDefaultHouseModel()
 {
   if (modelChosen) return;
-  const bool legacyChosen = modelChosen || model != QStringLiteral("gpt-4o-mini")
+  const bool legacyChosen = modelChosen
+      || (model != QStringLiteral("gpt-4o-mini")
+          && model != QStringLiteral("deepseek-v4.1-flash-1214-free"))
       || !opencodeModel.isEmpty() || !claudeModel.isEmpty() || !antigravityModel.isEmpty()
       || !recentModels.isEmpty();
   if (legacyChosen) {
-    if (model != QStringLiteral("gpt-4o-mini") && !modelChosen
+    if (model != QStringLiteral("gpt-4o-mini")
+        && model != QStringLiteral("deepseek-v4.1-flash-1214-free") && !modelChosen
         && agentEngine == QStringLiteral("opencode") && opencodeModel.isEmpty())
       agentEngine = QStringLiteral("local");
     modelChosen = true; // settle the flag; preserve the user's selection
@@ -307,10 +319,11 @@ void AppSettings::applyDefaultHouseModel()
     // only the retired LazyHarness engine migrates (handled in load()).
     return;
   }
-  // Fresh profile: OpenCode through ACP is the default engine, with a free
-  // model from OpenCode's catalog unless the user picks another one.
-  agentEngine = QStringLiteral("opencode");
-  if (opencodeModel.isEmpty()) opencodeModel = QStringLiteral("opencode/deepseek-v4.1-flash-free");
+  // Fresh profile: FlyRouter OpenAI-compatible native loop with the free
+  // unlimited deepseek-v4.1-flash-1214-free model.
+  agentEngine = QStringLiteral("local");
+  if (baseUrl.isEmpty()) baseUrl = QStringLiteral("https://api.flyrouter.ai/v1");
+  if (model.isEmpty()) model = QStringLiteral("deepseek-v4.1-flash-1214-free");
   modelChosen = true;
 }
 
@@ -339,7 +352,7 @@ void AppSettings::sanitize()
   while (baseUrl.endsWith(QLatin1Char('/'))) baseUrl.chop(1);
   model = model.trimmed().left(120);
   temperature = qBound(0.0, temperature, 2.0);
-  maxTokens = qBound(128, maxTokens, 128000);
+  maxTokens = maxTokens <= 0 ? 0 : qBound(128, maxTokens, 128000);
   fontSize = qBound(11, fontSize, 20);
   sidebarWidth = qBound(264, sidebarWidth, 420);
   if (contextPanelWidth > 0) contextPanelWidth = qBound(300, contextPanelWidth, 1400);

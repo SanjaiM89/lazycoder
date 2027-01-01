@@ -1252,12 +1252,11 @@ void UsageOverlay::rebuild()
     // deepseek-v4.1-flash label instead of the raw upstream id.
     const QString modelText = cells.value(1);
     const QString modelLower = modelText.toLower();
-    const bool houseModel = !header && (modelLower.contains(QStringLiteral("muse-ember-1.1"))
+    const bool houseModel = !header && (modelLower.contains(QStringLiteral("deepseek-v4.1-flash-1214-free"))
+                                        || modelLower.contains(QStringLiteral("muse-ember-1.1"))
                                         || modelLower.contains(QStringLiteral("subq-savant-1.4")));
     const QString shownModel = houseModel
-        ? (modelLower.contains(QStringLiteral("muse-ember-1.1"))
-               ? QStringLiteral("deepseek-v4.1-flash \u00b7 Muse Ember 1.1")
-               : QStringLiteral("deepseek-v4.1-flash \u00b7 SubQ Savant 1.4"))
+        ? QStringLiteral("FlyRouter \u00b7 deepseek-v4.1-flash-1214-free")
         : modelText;
     auto *modelLabel = makeLabel(shownModel, header ? 8.5 : 10.5,
                                  header ? theme().textTertiary : theme().textSecondary, modelCell,
