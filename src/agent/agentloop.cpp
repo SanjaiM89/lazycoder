@@ -2259,6 +2259,23 @@ void AgentLoop::runModel(const std::shared_ptr<Turn> &turn)
       swarm_->noteRateLimited(int(delayMs));
     }
   });
+  connect(client, &ChatClient::rateLimitWaiting, this,
+          [this, turn](const QString &, qint64 resetAtMs, const QString &message) {
+    if (turn->finalized) return;
+    if (resetAtMs <= 0) {
+      emit rateLimitStatus(turn->requestId, 0, QString());
+      return;
+    }
+    logInfo(QStringLiteral("turn %1 waiting for rate limit until %2: %3")
+                .arg(turn->requestId.left(8))
+                .arg(QDateTime::fromMSecsSinceEpoch(resetAtMs).toString(Qt::ISODate))
+                .arg(message));
+    emit rateLimitStatus(turn->requestId, resetAtMs, message);
+    const qint64 delayMs = resetAtMs - QDateTime::currentMSecsSinceEpoch();
+    if (delayMs > 0 && swarm_ && !swarmAgentIdForSession(turn->sessionId).isEmpty()) {
+      swarm_->noteRateLimited(int(qMin<qint64>(delayMs, 60 * 60 * 1000)));
+    }
+  });
   connect(client, &ChatClient::contextOverflow, this, [this, turn](const QString &, const QString &message) {
     if (turn->finalized) return;
     // DSH overflow recovery: compact/shrink and retry, bounded

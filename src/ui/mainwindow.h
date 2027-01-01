@@ -317,6 +317,7 @@ private:
   void onToolUpdated(const QString &requestId, const ToolCall &call);
   void onToolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void onRetryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
+  void onRateLimitStatus(const QString &requestId, qint64 resetAtMs, const QString &message);
   void onContinueMessage(const Message &message);
   void updateComposerStats();
   void resetComposerTotalsCache();

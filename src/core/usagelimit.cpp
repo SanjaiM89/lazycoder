@@ -98,6 +98,17 @@ UsageLimitInfo parseUsageLimit(const QString &message, qint64 nowMs)
     info.resetAtMs = nowMs + match.captured(1).toLongLong() * 1000;
     return info;
   }
+  // Window wording: "100000 tokens per 60 seconds per account".
+  static const QRegularExpression perWindowRe(
+      QStringLiteral("\\bper\\s+(\\d+)\\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b"),
+      kCaseInsensitive);
+  if (const auto match = perWindowRe.match(message); match.hasMatch()) {
+    const qint64 ms = durationMs(match.captured(1) + QLatin1Char(' ') + match.captured(2));
+    if (ms > 0) {
+      info.resetAtMs = nowMs + ms;
+      return info;
+    }
+  }
 
   // Absolute clock time: "Retry after 11:52 AM (Asia/Calcutta)",
   // "Resets 11:52 AM", "try again at 14:05".

@@ -68,7 +68,8 @@ private slots:
     stats.liveTokens = 200;
     composer.updateStats(stats);
     QTRY_VERIFY(speedPill->isVisible());
-    QVERIFY(speedPill->text().contains(QStringLiteral("~66.7")));
+    QVERIFY(speedPill->text().contains(QStringLiteral("66.7")));
+    QVERIFY(!speedPill->text().contains(QLatin1Char('~')));
     bool sawUnknownCost = false;
     for (const QLabel *label : composer.findChildren<QLabel *>()) {
       if (label->isVisible() && label->text() == QStringLiteral("—")) sawUnknownCost = true;
@@ -815,7 +816,7 @@ private slots:
     QVERIFY(statusRow->isVisible());
   }
 
-  void estimatedStatsUseTildesAndFreeCostShowsZero()
+  void estimatedStatsOmitTildesAndFreeCostShowsZero()
   {
     Composer composer;
     composer.resize(900, 220);
@@ -845,15 +846,16 @@ private slots:
     stats.sessionTokens = 1200;
     composer.updateStats(stats);
 
-    QVERIFY(hasLabel(QStringLiteral("↑ ~1k")));
-    QVERIFY(hasLabel(QStringLiteral("↓ ~200")));
+    QVERIFY(hasLabel(QStringLiteral("↑ 1k")));
+    QVERIFY(hasLabel(QStringLiteral("↓ 200")));
     QAbstractButton *speedPill = nullptr;
     for (QAbstractButton *button : composer.findChildren<QAbstractButton *>()) {
       if (button->toolTip() == QStringLiteral("Output speed")) speedPill = button;
     }
     QVERIFY(speedPill);
     QTRY_VERIFY(speedPill->isVisible());
-    QVERIFY(speedPill->text().contains(QStringLiteral("~42.0")));
+    QVERIFY(speedPill->text().contains(QStringLiteral("42.0")));
+    QVERIFY(!speedPill->text().contains(QLatin1Char('~')));
 
     // A reported free cost is $0.00, never treated as unknown.
     stats.hasSessionCost = true;

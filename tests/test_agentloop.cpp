@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSharedPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -540,6 +541,86 @@ private slots:
     QVERIFY(sawCall);
     QVERIFY(sawPairedResult);
     for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(50);
+  }
+
+  void rateLimitWaitsWithoutRetryPart()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    int requests = 0;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &requests] {
+      while (QTcpSocket *socket = server.nextPendingConnection()) {
+        auto buffer = QSharedPointer<QByteArray>::create();
+        auto process = [socket, buffer, &requests] {
+          if (socket->property("handled").toBool()) return;
+          *buffer += socket->readAll();
+          const int headerEnd = buffer->indexOf("\r\n\r\n");
+          if (headerEnd < 0) return;
+          const QByteArray head = buffer->left(headerEnd).toLower();
+          const int lengthAt = head.indexOf("content-length:");
+          if (lengthAt < 0) return;
+          const int lengthEnd = head.indexOf("\r\n", lengthAt);
+          const int bodyLength = head.mid(lengthAt + 15, lengthEnd - lengthAt - 15).trimmed().toInt();
+          if (buffer->size() - (headerEnd + 4) < bodyLength) return;
+          socket->setProperty("handled", true);
+          ++requests;
+          if (requests == 1) {
+            const QByteArray body =
+                "{\"error\":{\"message\":\"Free model limit reached: 100000 tokens per 60 seconds per account (request id: probe)\",\"type\":\"rate_limit_error\"}}";
+            const QByteArray reply =
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 1\r\nContent-Length: "
+                + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            socket->write(reply);
+            socket->disconnectFromHost();
+            return;
+          }
+          const QByteArray reply =
+              "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+              "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+              "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+              "data: [DONE]\n\n";
+          socket->write(reply);
+          socket->disconnectFromHost();
+        };
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, process);
+        if (socket->bytesAvailable() > 0) process();
+      }
+    });
+
+    QSignalSpy rateLimit(&loop, &AgentLoop::rateLimitStatus);
+    QSignalSpy retries(&loop, &AgentLoop::retryStatus);
+    QSignalSpy finished(&loop, &AgentLoop::turnFinished);
+    QSignalSpy failed(&loop, &AgentLoop::turnFailed);
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-rate-limit");
+    request.content = QStringLiteral("hi");
+    request.model.baseUrl = QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort());
+    request.model.model = QStringLiteral("mock-model");
+    const qint64 started = QDateTime::currentMSecsSinceEpoch();
+    QVERIFY(loop.start(request));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() + failed.count() > 0, 10000);
+    QVERIFY(failed.isEmpty());
+    QVERIFY(requests >= 2);
+    QVERIFY(rateLimit.count() >= 2);
+    QVERIFY(rateLimit.first().at(1).toLongLong() > started);
+    QCOMPARE(rateLimit.last().at(1).toLongLong(), qint64(0));
+    QVERIFY(retries.isEmpty());
+    const Session *stored = store.find(id);
+    QVERIFY(stored && !stored->messages.isEmpty());
+    const Message &assistant = stored->messages.last();
+    QCOMPARE(assistant.content, QStringLiteral("ok"));
+    for (const QJsonValue &part : assistant.parts) {
+      QVERIFY(part.toObject().value(QStringLiteral("type")).toString() != QStringLiteral("retry"));
+    }
   }
 
   void externalUsageSignalAndModelAttribution()

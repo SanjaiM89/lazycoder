@@ -3496,21 +3496,22 @@ public:
   explicit RetryStep(QWidget *parent = nullptr) : QWidget(parent)
   {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    repaintOnThemeChange(this);
     auto *layout = new QHBoxLayout(this);
     setProperty("spacingKind", QStringLiteral("notice"));
-    // The card's edge is what the reader sees; the rhythm keeps it 32pt from
-    // the agent's activity.
-    layout->setContentsMargins(10, 0, 10, 0);
+    layout->setContentsMargins(0, 2, 0, 2);
     layout->setSpacing(8);
     label_ = new QLabel(this);
     label_->setTextFormat(Qt::RichText);
     label_->setWordWrap(true);
     label_->setFont(uiFont(13));
-    QPalette palette;
-    palette.setColor(QPalette::WindowText, theme().textPrimary);
-    label_->setPalette(palette);
     layout->addWidget(label_, 1);
+    applyTheme();
+    connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] { applyTheme(); });
+  }
+
+  void applyTheme()
+  {
+    label_->setStyleSheet(QStringLiteral("color:%1;").arg(theme().danger.name()));
   }
 
   void setRetry(int attempt, const QString &message, qint64 delayMs)
@@ -3526,20 +3527,6 @@ public:
     QString html = QStringLiteral("<strong>Retrying (attempt %1)%2</strong>").arg(attempt).arg(delay.toHtmlEscaped());
     if (!message.isEmpty()) html += QLatin1Char(' ') + message.toHtmlEscaped();
     label_->setText(html);
-  }
-
-protected:
-  void paintEvent(QPaintEvent *) override
-  {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const Theme &t = theme();
-    const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (!backdrop::surface(this, painter, bounds, 9, backdrop::Level::Card)) {
-      painter.setPen(QPen(t.alpha(t.warning, 0.40), 1));
-      painter.setBrush(t.alpha(t.warning, 0.10));
-      painter.drawRoundedRect(bounds, 9, 9);
-    }
   }
 
 private:

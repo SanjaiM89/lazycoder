@@ -9,6 +9,7 @@
 #include "core/diff.h"
 #include "core/memory.h"
 #include "core/tokens.h"
+#include "core/usagelimit.h"
 #include "ui/markdown.h"
 #include "ui/widgets.h"
 
@@ -2045,6 +2046,17 @@ public:
     renderTimer_->setInterval(50);
     connect(renderTimer_, &QTimer::timeout, this, [this] { refreshSteps(); });
 
+    rateLimitTimer_ = new QTimer(this);
+    rateLimitTimer_->setInterval(1000);
+    connect(rateLimitTimer_, &QTimer::timeout, this, [this] {
+      if (rateLimitResetAtMs_ <= 0 || !running_) {
+        rateLimitTimer_->stop();
+        return;
+      }
+      if (workingLine_) workingLine_->setHeading(rateLimitHeading());
+      if (nowMs() >= rateLimitResetAtMs_) rateLimitTimer_->stop();
+    });
+
     connect(&ThemeManager::instance(), &ThemeManager::changed, this, [this] {
       if (!message_.content.isEmpty() || !message_.parts.isEmpty()) setMessage(message_);
       else if (!bodyText_.isEmpty()) body_->setMarkdown(bodyText_);
@@ -2256,6 +2268,8 @@ public:
     startedAt_ = live.startedAt > 0 ? live.startedAt : nowMs();
     reasoning_ = live.reasoning;
     running_ = true;
+    rateLimitResetAtMs_ = live.rateLimitResetAtMs;
+    if (rateLimitResetAtMs_ > 0 && rateLimitTimer_) rateLimitTimer_->start();
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, thinking_);
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, body_);
     blocksLayout_->insertWidget(blocksLayout_->count() - 1, workingLine_);
@@ -2274,6 +2288,8 @@ public:
     clearBlocks();
     startedAt_ = nowMs();
     running_ = true;
+    rateLimitResetAtMs_ = 0;
+    if (rateLimitTimer_) rateLimitTimer_->stop();
     content_.clear();
     parts_ = QJsonArray();
     tools_.clear();
@@ -2352,9 +2368,29 @@ public:
     refreshSteps();
   }
 
+  void rateLimitWaiting(qint64 resetAtMs, const QString &messageText)
+  {
+    Q_UNUSED(messageText);
+    if (resetAtMs <= 0) {
+      rateLimitResetAtMs_ = 0;
+      if (rateLimitTimer_) rateLimitTimer_->stop();
+      if (running_) refreshWorkingLineForTools();
+      return;
+    }
+    rateLimitResetAtMs_ = resetAtMs;
+    if (!workingLine_) return;
+    workingLine_->setStatus(QStringLiteral("Waiting"));
+    workingLine_->setHeading(rateLimitHeading());
+    workingLine_->setRunning(true);
+    workingLine_->show();
+    if (rateLimitTimer_ && !rateLimitTimer_->isActive()) rateLimitTimer_->start();
+  }
+
   void finish()
   {
     running_ = false;
+    rateLimitResetAtMs_ = 0;
+    if (rateLimitTimer_) rateLimitTimer_->stop();
     if (renderTimer_->isActive()) renderTimer_->stop();
     refreshSteps(); // flushes coalesced reasoning/text deltas (incl. applyTrailing)
     body_->finalizeStreaming(); // exact full render after incremental streaming
@@ -2371,6 +2407,8 @@ public:
   void fail(const QString &error)
   {
     running_ = false;
+    rateLimitResetAtMs_ = 0;
+    if (rateLimitTimer_) rateLimitTimer_->stop();
     if (renderTimer_->isActive()) renderTimer_->stop();
     refreshSteps();
     body_->finalizeStreaming();
@@ -2412,40 +2450,61 @@ private:
     thinking_->setSteps(toThinkingParts(steps), tools_);
     thinking_->setVisible(running_ || !steps.isEmpty());
     if (workingLine_) {
-      QString heading = reasoningHeading(reasoning_);
-      if (heading.isEmpty()) {
-        for (int i = parsed.size() - 1; i >= 0; --i) {
-          if (parsed[i].type == QStringLiteral("reasoning")) {
-            heading = reasoningHeading(parsed[i].text);
-            break;
+      if (rateLimitResetAtMs_ > 0) {
+        workingLine_->setStatus(QStringLiteral("Waiting"));
+        workingLine_->setHeading(rateLimitHeading());
+      } else {
+        QString heading = reasoningHeading(reasoning_);
+        if (heading.isEmpty()) {
+          for (int i = parsed.size() - 1; i >= 0; --i) {
+            if (parsed[i].type == QStringLiteral("reasoning")) {
+              heading = reasoningHeading(parsed[i].text);
+              break;
+            }
           }
         }
-      }
-      workingLine_->setHeading(heading);
-      QString status = QStringLiteral("Thinking");
-      for (const ToolCall &tool : tools_) {
-        if (tool.status == QStringLiteral("running")) { status = QStringLiteral("Working"); break; }
-      }
-      if (status == QStringLiteral("Thinking")) {
-        QString lastType;
-        for (int i = parsed.size() - 1; i >= 0; --i) {
-          if (!parsed[i].text.trimmed().isEmpty() || parsed[i].type != QStringLiteral("text")) {
-            lastType = parsed[i].type;
-            break;
-          }
+        workingLine_->setHeading(heading);
+        QString status = QStringLiteral("Thinking");
+        for (const ToolCall &tool : tools_) {
+          if (tool.status == QStringLiteral("running")) { status = QStringLiteral("Working"); break; }
         }
-        if (!lastType.isEmpty() && lastType != QStringLiteral("reasoning")) status = QStringLiteral("Working");
+        if (status == QStringLiteral("Thinking")) {
+          QString lastType;
+          for (int i = parsed.size() - 1; i >= 0; --i) {
+            if (!parsed[i].text.trimmed().isEmpty() || parsed[i].type != QStringLiteral("text")) {
+              lastType = parsed[i].type;
+              break;
+            }
+          }
+          if (!lastType.isEmpty() && lastType != QStringLiteral("reasoning")) status = QStringLiteral("Working");
+        }
+        workingLine_->setStatus(status);
       }
-      workingLine_->setStatus(status);
     }
     // Text that stopped being trailing becomes a note step; the body only
     // ever shows the current trailing text.
     applyTrailing(parsed);
   }
 
+  QString rateLimitHeading() const
+  {
+    if (rateLimitResetAtMs_ <= 0) return QString();
+    const qint64 now = nowMs();
+    const qint64 remaining = rateLimitResetAtMs_ - now;
+    if (remaining > 0 && remaining < 60 * 1000)
+      return QStringLiteral("Rate limit reached · Resets in %1s").arg((remaining + 999) / 1000);
+    return QStringLiteral("Rate limit reached · %1")
+        .arg(usageResetDescription(rateLimitResetAtMs_, now));
+  }
+
   void refreshWorkingLineForTools()
   {
     if (!workingLine_) return;
+    if (rateLimitResetAtMs_ > 0) {
+      workingLine_->setStatus(QStringLiteral("Waiting"));
+      workingLine_->setHeading(rateLimitHeading());
+      return;
+    }
     workingLine_->setHeading(reasoningHeading(reasoning_));
     bool anyRunning = false;
     for (const ToolCall &tool : tools_) {
@@ -2489,6 +2548,8 @@ private:
   WorkingLine *workingLine_ = nullptr;
   MessageFooter *footer_ = nullptr;
   QTimer *renderTimer_ = nullptr;
+  QTimer *rateLimitTimer_ = nullptr;
+  qint64 rateLimitResetAtMs_ = 0;
   Message message_;
   QString content_;
   QString bodyText_;
@@ -3216,6 +3277,11 @@ void ThreadView::toolOutput(const QString &requestId, const QString &callId, con
 void ThreadView::retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs)
 {
   if (auto *view = liveMessage(requestId)) view->retryStatus(attempt, message, delayMs);
+}
+
+void ThreadView::rateLimitStatus(const QString &requestId, qint64 resetAtMs, const QString &message)
+{
+  if (auto *view = liveMessage(requestId)) view->rateLimitWaiting(resetAtMs, message);
 }
 
 void ThreadView::finishAssistant(const QString &requestId)

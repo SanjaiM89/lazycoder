@@ -874,8 +874,7 @@ protected:
     painter.setFont(uiFont(13));
     painter.setPen(underMouse() ? t.textPrimary : t.textMuted);
     const QString text = known_
-        ? QString(estimated_ ? QStringLiteral("~") : QString()) + QString::number(percent_)
-              + QLatin1Char('%')
+        ? QString::number(percent_) + QLatin1Char('%')
         : QStringLiteral("--");
     painter.drawText(QRectF(20, 0, width() - 20, height()), Qt::AlignVCenter | Qt::AlignLeft, text);
     if (keyboardFocus_) {
@@ -964,9 +963,7 @@ protected:
       painter.setPen(color);
       painter.drawText(rect, flags, text);
     };
-    const auto estimate = [](bool estimated, const QString &text) {
-      return estimated ? QStringLiteral("~") + text : text;
-    };
+    const auto estimate = [](bool, const QString &text) { return text; };
     const auto elide = [&painter](const QRectF &rect, const QString &text, const QFont &font,
                                   const QColor &color, int flags = Qt::AlignVCenter | Qt::AlignLeft) {
       painter.setFont(font);
@@ -1096,9 +1093,8 @@ protected:
         painter.setPen(Qt::NoPen);
         painter.setBrush(shades[qMin(i, 3)]);
         painter.drawEllipse(QRectF(x, y + 8, 6, 6));
-        const QString prefix = m.estimated ? QStringLiteral("~") : QString();
-        QString numbers = QStringLiteral("%1%2 in · %3%4 out")
-                              .arg(prefix, formatTokens(m.input), prefix, formatTokens(m.output));
+        QString numbers = QStringLiteral("%1 in · %2 out")
+                              .arg(formatTokens(m.input), formatTokens(m.output));
         if (m.hasCost) numbers += QStringLiteral("   ") + formatUsd(m.cost);
         const QFont numFont = uiFont(12);
         const int nw = QFontMetrics(numFont).horizontalAdvance(numbers);
@@ -3484,8 +3480,7 @@ void Composer::updateStats(const ComposerStats &stats)
   speedPill_->setVisible(stats.live && speed > 0);
   if (speed > 0) {
     auto *pill = static_cast<StatPillButton *>(speedPill_);
-    pill->setText((stats.liveSpeedEstimated ? QStringLiteral("~") : QString())
-                  + QString::number(speed, 'f', 1) + QStringLiteral(" tok/s"));
+    pill->setText(QString::number(speed, 'f', 1) + QStringLiteral(" tok/s"));
     pill->setLiveDot(stats.live);
   }
 
@@ -3507,16 +3502,12 @@ void Composer::updateStats(const ComposerStats &stats)
   const bool showTokens = input > 0 || output > 0 || stats.live;
   if (statusInputLabel_) {
     statusInputLabel_->setText(showTokens
-                                   ? QStringLiteral("↑ ")
-                                         + (stats.inputEstimated ? QStringLiteral("~") : QString())
-                                         + formatTokens(input)
+                                   ? QStringLiteral("↑ ") + formatTokens(input)
                                    : QString());
   }
   if (statusOutputLabel_) {
     statusOutputLabel_->setText(showTokens
-                                    ? QStringLiteral("↓ ")
-                                          + (stats.outputEstimated ? QStringLiteral("~") : QString())
-                                          + formatTokens(output)
+                                    ? QStringLiteral("↓ ") + formatTokens(output)
                                     : QString());
   }
   if (statusCostLabel_) {

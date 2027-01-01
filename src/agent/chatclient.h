@@ -78,6 +78,8 @@ signals:
   void toolCallReady(const QString &requestId, const ChatToolCall &call);
   void usageReceived(const QString &requestId, const QJsonObject &usage);
   void retrying(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
+  // resetAtMs == 0 clears the waiting state (request resumed or ended).
+  void rateLimitWaiting(const QString &requestId, qint64 resetAtMs, const QString &message);
   void contextOverflow(const QString &requestId, const QString &message);
   void finished(const QString &requestId, const QString &finishReason);
   void failed(const QString &requestId, const QString &message, bool aborted);
@@ -106,6 +108,7 @@ private:
   void flushOpenAiCalls();
   bool tryJsonFallback();
   void scheduleRetry(int delayMs, const QString &message);
+  void scheduleRateLimitWait(int delayMs, qint64 resetAtMs, const QString &message);
 
   QNetworkAccessManager nam_;
   QPointer<QNetworkReply> reply_;

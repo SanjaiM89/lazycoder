@@ -57,6 +57,17 @@ private slots:
     QCOMPARE(info.resetAtMs, now + 900 * 1000);
   }
 
+  void providerWindowMessage()
+  {
+    const qint64 now = ist(11, 30);
+    const UsageLimitInfo info = parseUsageLimit(
+        QStringLiteral("Free model limit reached: 100000 tokens per 60 seconds per account "
+                       "(request id: 202701011125131397551558268d9d693OBQL04)"),
+        now);
+    QVERIFY(info.limited);
+    QCOMPARE(info.resetAtMs, now + 60 * 1000);
+  }
+
   void limitWithoutResetTime()
   {
     const UsageLimitInfo info = parseUsageLimit(

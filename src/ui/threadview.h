@@ -36,6 +36,8 @@ struct LiveStream {
   QJsonObject realUsage;
   qint64 contextTokens = 0;
   QString model;
+  // While > 0 the turn is waiting out a provider rate limit until this instant.
+  qint64 rateLimitResetAtMs = 0;
   int runningToolCount() const
   {
     int count = 0;
@@ -59,6 +61,7 @@ public:
   void toolFinished(const QString &requestId, const ToolCall &call);
   void toolOutput(const QString &requestId, const QString &callId, const QString &chunk);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs);
+  void rateLimitStatus(const QString &requestId, qint64 resetAtMs, const QString &message);
   void finishAssistant(const QString &requestId);
   void failAssistant(const QString &requestId, const QString &message);
   void appendUserMessage(const Message &message);

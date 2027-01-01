@@ -5,6 +5,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QBuffer>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QImage>
 #include <QLabel>
@@ -406,6 +407,32 @@ private slots:
 
     view.failAssistant(QStringLiteral("req-1"), QStringLiteral("Stopped"));
     QVERIFY(!view.hasLiveAssistant(QStringLiteral("req-1")));
+  }
+
+  void rateLimitWaitUsesWorkingLineWithoutRetryNotice()
+  {
+    ThreadView view;
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    view.beginAssistant(QStringLiteral("req-1"), QStringLiteral("msg-1"));
+    const qint64 resetAt = QDateTime::currentMSecsSinceEpoch() + 60 * 1000;
+    view.rateLimitStatus(QStringLiteral("req-1"), resetAt, QStringLiteral("Gateway rate limit exceeded"));
+    QTest::qWait(650);
+
+    QWidget *working = nullptr;
+    for (QWidget *widget : view.findChildren<QWidget *>()) {
+      if (widget->objectName() == QStringLiteral("workingLine") && widget->isVisible()) working = widget;
+    }
+    QVERIFY(working);
+    QCOMPARE(working->property("status").toString(), QStringLiteral("Waiting"));
+    QVERIFY(!hasLabelText(view, QStringLiteral("Retrying")));
+
+    view.rateLimitStatus(QStringLiteral("req-1"), 0, QString());
+    QTest::qWait(650);
+    QCOMPARE(working->property("status").toString(), QStringLiteral("Thinking"));
+    view.failAssistant(QStringLiteral("req-1"), QStringLiteral("Stopped"));
   }
 
   // A call left "running" when the turn dies must settle (no spinner, no

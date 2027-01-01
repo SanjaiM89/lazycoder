@@ -211,6 +211,8 @@ signals:
   // Compaction failed before touching history; the active transcript is intact.
   void compactionFailed(const QString &sessionId, bool automatic, const QString &error, int removed);
   void retryStatus(const QString &requestId, int attempt, const QString &message, qint64 delayMs = 0);
+  // Provider rate limit wait: resetAtMs == 0 clears the waiting state.
+  void rateLimitStatus(const QString &requestId, qint64 resetAtMs, const QString &message);
   void toolUpdated(const QString &requestId, const ToolCall &call);
   // questions: normalized UserQuestion JSON array for the panel above the composer.
   void questionAsked(const QString &sessionId, const QString &toolCallId, const QJsonArray &questions);

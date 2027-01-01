@@ -2556,6 +2556,7 @@ MainWindow::MainWindow(const QString &workspaceOverride, QWidget *parent) : QMai
   connect(agent_, &AgentLoop::toolUpdated, this, &MainWindow::onToolUpdated);
   connect(agent_, &AgentLoop::toolOutput, this, &MainWindow::onToolOutput);
   connect(agent_, &AgentLoop::retryStatus, this, &MainWindow::onRetryStatus);
+  connect(agent_, &AgentLoop::rateLimitStatus, this, &MainWindow::onRateLimitStatus);
   connect(agent_, &AgentLoop::turnFinished, this, &MainWindow::onTurnFinished);
   connect(agent_, &AgentLoop::turnFailed, this, &MainWindow::onTurnFailed);
   connect(agent_, &AgentLoop::sessionChanged, this, [this](const QString &) { refreshSidebar(); });
@@ -8473,6 +8474,15 @@ void MainWindow::onRetryStatus(const QString &requestId, int attempt, const QStr
   if (it == live_.end()) return;
   it->partsBuffer.flush(it->parts); appendMessageRetryPart(it->parts, attempt, message, delayMs);
   for (ThreadView *view : viewsForSession(it->sessionId)) view->retryStatus(requestId, attempt, message, delayMs);
+}
+
+void MainWindow::onRateLimitStatus(const QString &requestId, qint64 resetAtMs, const QString &message)
+{
+  auto it = live_.find(requestId);
+  if (it == live_.end()) return;
+  it->rateLimitResetAtMs = qMax<qint64>(0, resetAtMs);
+  for (ThreadView *view : viewsForSession(it->sessionId))
+    view->rateLimitStatus(requestId, resetAtMs, message);
 }
 
 QString MainWindow::continuePromptFor(const Message &message) const

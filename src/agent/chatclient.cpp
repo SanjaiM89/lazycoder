@@ -2,7 +2,9 @@
 
 #include "core/logger.h"
 #include "core/tokens.h"
+#include "core/usagelimit.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkReply>
@@ -418,6 +420,33 @@ void ChatClient::attachReply(QNetworkReply *reply)
           overflowSignalled_ = true;
           emit contextOverflow(requestId_, failure);
           settleSilently();
+        } else if (status == 429) {
+          const qint64 now = QDateTime::currentMSecsSinceEpoch();
+          const QString errorMessage = messageFromErrorBody(rawBody_);
+          const UsageLimitInfo limit = parseUsageLimit(
+              errorMessage.isEmpty() ? bodyText : errorMessage + QLatin1Char(' ') + bodyText, now);
+          qint64 resetAtMs = limit.resetAtMs > now ? limit.resetAtMs : 0;
+          const QByteArray retryAfter = reply->rawHeader(QByteArrayLiteral("Retry-After"));
+          if (!retryAfter.isEmpty()) {
+            bool afterOk = false;
+            const qint64 seconds = retryAfter.trimmed().toLongLong(&afterOk);
+            if (afterOk && seconds > 0) {
+              resetAtMs = now + seconds * 1000;
+            } else {
+              QDateTime retryAt = QDateTime::fromString(
+                  QString::fromLatin1(retryAfter).trimmed(), Qt::RFC2822Date);
+              if (!retryAt.isValid())
+                retryAt = QDateTime::fromString(QString::fromLatin1(retryAfter).trimmed(), Qt::ISODate);
+              if (retryAt.isValid() && retryAt.toMSecsSinceEpoch() > now)
+                resetAtMs = retryAt.toMSecsSinceEpoch();
+            }
+          }
+          qint64 delayMs = resetAtMs > now ? resetAtMs - now : 5000;
+          delayMs = qBound<qint64>(qint64(1000), delayMs + 250, qint64(60 * 60 * 1000));
+          if (resetAtMs <= now || resetAtMs > now + delayMs) resetAtMs = now + delayMs;
+          QString what = errorMessage;
+          if (what.isEmpty()) what = QStringLiteral("Rate limit reached");
+          scheduleRateLimitWait(int(delayMs), resetAtMs, what);
         } else if (retryable && retryAttempt_ < 4) {
           // DSH-classified retry budget: 4 retries, exponential backoff
           // 500ms -> 10s with jitter, Retry-After clamped to the same cap.
@@ -620,6 +649,28 @@ void ChatClient::scheduleRetry(int delayMs, const QString &message)
   const QString id = requestId_;
   QTimer::singleShot(delayMs, this, [this, id] {
     if (settled_ || aborted_ || requestId_ != id) return;
+    rawBody_.clear();
+    rawHead_.clear();
+    buffer_.clear();
+    parser_.reset();
+    openAiCalls_.clear();
+    anthropicBlocks_.clear();
+    usage_ = QJsonObject();
+    anthropicUsageRaw_ = QJsonObject();
+    stallTimer_.start(stallTimeout_);
+    if (isAnthropic()) sendAnthropic(lastMessages_, lastTools_);
+    else sendOpenAi(lastMessages_, lastTools_);
+  });
+}
+
+void ChatClient::scheduleRateLimitWait(int delayMs, qint64 resetAtMs, const QString &message)
+{
+  stallTimer_.stop();
+  emit rateLimitWaiting(requestId_, resetAtMs, message);
+  const QString id = requestId_;
+  QTimer::singleShot(delayMs, this, [this, id] {
+    if (settled_ || aborted_ || requestId_ != id) return;
+    emit rateLimitWaiting(id, 0, QString());
     rawBody_.clear();
     rawHead_.clear();
     buffer_.clear();
