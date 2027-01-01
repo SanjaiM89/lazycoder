@@ -2560,6 +2560,7 @@ QLabel#chatNoteKind[kind="goal"], QLabel#chatNoteKind[kind="checks"] { backgroun
 QLabel#chatNoteTask { color: @textMuted@; font-size: 10px; }
 QLabel#chatNoteBody { color: @textPrimary@; font-size: 12px; }
 QLabel#chatNoteMeta { color: @textSecondary@; font-size: 11px; }
+)") + QStringLiteral(R"(
 QFrame#chatEmptyState { background: @bgContainer@; border: 1px dashed @borderStrong@; border-radius: 12px; }
 QLabel#chatEmptyTitle { color: @textPrimary@; font-size: 14px; font-weight: 600; }
 QLabel#chatEmptyDesc { color: @textMuted@; font-size: 12px; }

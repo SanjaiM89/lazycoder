@@ -1,7 +1,7 @@
 #include "ide/IdePage.h"
 
 #include "core/editorrecovery.h"
-#include "core/logger.h"
+#include "../core/logger.h"
 #include "core/paths.h"
 #include "core/theme.h"
 #include "ui/icons.h"

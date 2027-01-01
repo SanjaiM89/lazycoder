@@ -1261,9 +1261,9 @@ void AcpAgent::failUnavailable(const QString &message)
   settled_ = true;
   closeConnection();
   QString detail = message;
-  const QString stderr = stderrTail_.trimmed();
-  if (!stderr.isEmpty() && !detail.contains(stderr.left(120))) {
-    detail += QStringLiteral(": ") + stderr.right(600);
+  const QString stderrText = stderrTail_.trimmed();
+  if (!stderrText.isEmpty() && !detail.contains(stderrText.left(120))) {
+    detail += QStringLiteral(": ") + stderrText.right(600);
   }
   emit unavailable(detail);
 }

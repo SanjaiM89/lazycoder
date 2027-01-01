@@ -2,7 +2,7 @@
 
 #include <QWidget>
 
-class ExtensionCatalogEntry;
+struct ExtensionCatalogEntry;
 class QLabel;
 class QProgressBar;
 class QPushButton;
