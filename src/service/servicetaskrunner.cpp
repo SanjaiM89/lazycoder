@@ -106,14 +106,11 @@ ModelConfig ServiceTaskRunner::modelConfig() const
 {
   ModelConfig config;
   config.baseUrl = settings_.baseUrl;
-  config.apiKey = settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space")) ||
-                          settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))
-                      ? SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile())
-                      : SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
-  if (config.apiKey.trimmed().isEmpty()
-      && settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))) {
-    config.apiKey = defaultLazyCodeApiKey();
-  }
+  const QString manual = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
+  const QString website = isLazyCodeGatewayBaseUrl(settings_.baseUrl)
+      ? SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile())
+      : QString();
+  config.apiKey = resolveEndpointApiKey(settings_.baseUrl, manual, website);
   config.model = settings_.model;
   config.providerHint = settings_.baseUrl.contains(QStringLiteral("anthropic"))
                             ? QStringLiteral("anthropic")

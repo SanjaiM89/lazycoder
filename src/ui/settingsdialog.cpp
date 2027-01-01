@@ -3007,17 +3007,10 @@ void SettingsDialog::startBackgroundGeneration()
     return;
   }
 
-  QString key = apiKey();
-  if (base.contains(QStringLiteral("chat.lazyconverter.space"))
-      || base.contains(QStringLiteral("127.0.0.1:8787"))) {
-    key = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
-  }
-  if (key.trimmed().isEmpty()) {
-    key = SecretStore::get(QStringLiteral("apiKey"), paths::secretsFile());
-  }
-  if (key.trimmed().isEmpty() && base.contains(QStringLiteral("chat.lazyconverter.space"))) {
-    key = defaultLazyCodeApiKey();
-  }
+  const QString website = isLazyCodeGatewayBaseUrl(base)
+      ? SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile())
+      : QString();
+  QString key = resolveEndpointApiKey(base, apiKey(), website);
 
   BackgroundGenerationRequest request;
   request.baseUrl = base;
@@ -7623,14 +7616,10 @@ void SettingsDialog::configureIntegrationAssistantModel()
     integrationAssistantClient_->setProviderHint(QStringLiteral("anthropic"));
     return;
   }
-  QString key = apiKey();
-  if (draft_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
-      || draft_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
-    key = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
-  }
-  if (key.trimmed().isEmpty() && draft_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))) {
-    key = defaultLazyCodeApiKey();
-  }
+  const QString website = isLazyCodeGatewayBaseUrl(draft_.baseUrl)
+      ? SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile())
+      : QString();
+  QString key = resolveEndpointApiKey(draft_.baseUrl, apiKey(), website);
   integrationAssistantClient_->configure(draft_.baseUrl, key, model, draft_.temperature, draft_.maxTokens);
   integrationAssistantClient_->setProviderHint(
       draft_.baseUrl.contains(QStringLiteral("anthropic")) ? QStringLiteral("anthropic")

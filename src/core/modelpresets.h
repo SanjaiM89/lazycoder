@@ -16,6 +16,16 @@ QString defaultLazyCodeModel();
 // secret (LAZYCODER_API_KEY). Never hardcoded in source control.
 QString defaultLazyCodeApiKey();
 
+// True for the hosted LazyCode gateway and the local Worker dev endpoint.
+bool isLazyCodeGatewayBaseUrl(const QString &baseUrl);
+// True when token is a JWT whose exp claim is still in the future.
+bool isUsableWebsiteToken(const QString &token);
+// Chooses the credential for a model endpoint. Custom endpoints use the
+// manually configured key; the LazyCode gateway prefers a fresh sign-in token,
+// then a manual lc- portal key / usable JWT, then the env/build default key.
+QString resolveEndpointApiKey(const QString &baseUrl, const QString &manualApiKey,
+                              const QString &websiteToken);
+
 QVector<HouseModel> houseModels();
 QString houseGroupLabel();
 QStringList claudePresetModels();

@@ -545,16 +545,9 @@ void CliApp::saveSettings()
 
 QString CliApp::endpointApiKey() const
 {
-  if (!apiKey_.trimmed().isEmpty()) return apiKey_.trimmed();
-  if (settings_.baseUrl.contains(QStringLiteral("chat.lazyconverter.space"))
-      || settings_.baseUrl.contains(QStringLiteral("127.0.0.1:8787"))) {
-    const QString tok = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
-    if (!tok.isEmpty()) return tok;
-    const QString key = defaultLazyCodeApiKey();
-    if (!key.isEmpty()) return key;
-    return {};
-  }
-  return apiKey_;
+  if (!isLazyCodeGatewayBaseUrl(settings_.baseUrl)) return apiKey_.trimmed();
+  const QString tok = SecretStore::get(QStringLiteral("websiteToken"), paths::secretsFile());
+  return resolveEndpointApiKey(settings_.baseUrl, apiKey_, tok);
 }
 
 bool CliApp::endpointReady() const
