@@ -9,7 +9,6 @@
 #include "ide/IdePage.h"
 #include "ide/ui/CodeEditor.h"
 #include "ide/ui/FindReplaceBar.h"
-#include "ui/snow.h"
 #include "agent/skillrequirements.h"
 #include "agent/skills.h"
 #include <cstdio>
@@ -225,7 +224,6 @@ int main(int argc, char *argv[])
     if (before != after) settings.save(lazycoder::paths::settingsFile());
   }
 
-  lazycoder::snow::setEnabled(settings.snowTheme);
   const bool recoveredPreviousSession =
       lazycoder::CrashGuard::beginSession(lazycoder::paths::userDataDir());
   int exitCode = 0;

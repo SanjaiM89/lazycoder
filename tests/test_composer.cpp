@@ -3,7 +3,6 @@
 #include "core/attachmentstore.h"
 #include "core/memory.h"
 #include "core/theme.h"
-#include "ui/snow.h"
 
 #include <QtTest>
 #include <QAbstractButton>
@@ -1258,27 +1257,6 @@ private slots:
     QCOMPARE(image.pixelColor(inputPoint), QColor(Qt::black));
     const QPoint toolbarPoint(composer->width() / 2, composer->height() - 4);
     QCOMPARE(image.pixelColor(toolbarPoint), QColor(Qt::black));
-  }
-
-  void snowCapCanBeDisabled()
-  {
-    const bool previous = snow::enabled();
-    const auto restore = qScopeGuard([&] { snow::setEnabled(previous); });
-    snow::setEnabled(true);
-    Composer composer;
-    composer.setStatusRowVisible(false);
-    composer.setSnowCapEnabled(false);
-    composer.resize(460, 150);
-    QCOMPARE(composer.layout()->contentsMargins().top(), 0);
-    composer.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&composer));
-    QCoreApplication::processEvents();
-    QImage image(composer.size(), QImage::Format_ARGB32);
-    image.fill(Qt::transparent);
-    composer.render(&image);
-    QCOMPARE(image.pixelColor(QPoint(30, 4)), QColor(Qt::black));
-    composer.setSnowCapEnabled(true);
-    QCOMPARE(composer.layout()->contentsMargins().top(), snow::kCapRise);
   }
 };
 

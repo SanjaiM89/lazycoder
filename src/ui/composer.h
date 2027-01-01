@@ -87,6 +87,12 @@ class IconButton;
 class ModelCatalog;
 class ModelPicker;
 
+namespace audio {
+class MicButton;
+class AudioWaveWidget;
+class AudioDownloadBar;
+}
+
 class Composer : public QWidget {
   Q_OBJECT
 public:
@@ -97,10 +103,6 @@ public:
   bool isBusy() const { return busy_; }
   // Translucent, frosted card over a custom Home background image.
   void setBackdropActive(bool active);
-  // Re-reads snow::enabled() after the setting changes.
-  void applySnow();
-  // Lets embedded chat surfaces opt out of the decorative snow drift.
-  void setSnowCapEnabled(bool enabled);
   void setPlaceholder(const QString &text);
   void setMode(const QString &mode);
   QString mode() const { return mode_; }
@@ -202,6 +204,13 @@ private:
   void updateStatusRow();
   void showUsagePanel();
   void placePopover(QWidget *card, QWidget *anchor, bool alignRight);
+  void onAudioMicClicked();
+  void showAudioSetup();
+  void beginAudioDictation();
+  void applyLiveAudioText();
+  void restoreAudioBaseText();
+  void finishAudioUi();
+  void updateAudioUi();
 
   QPlainTextEdit *input_ = nullptr;
   QWidget *attach_ = nullptr;
@@ -244,7 +253,6 @@ private:
   QString workspaceLocation_ = QStringLiteral("Local");
   QString workspaceBranch_;
   bool statusRowVisible_ = true;
-  bool snowCapEnabled_ = true;
   bool dragOver_ = false;
   motion::HoverTransition focusTransition_;
   qreal focusT_ = 0.0;
@@ -294,6 +302,18 @@ private:
   qint64 attachmentThumbBytes_ = 0;
   std::function<QJsonObject(const QString &, const QString &)> attachmentResolver_;
   QWidget *slash_ = nullptr;
+
+  audio::MicButton *mic_ = nullptr;
+  audio::AudioWaveWidget *audioWave_ = nullptr;
+  audio::AudioDownloadBar *audioDownloadBar_ = nullptr;
+  QWidget *audioLiveRow_ = nullptr;
+  QLabel *audioLiveLabel_ = nullptr;
+  bool audioRecording_ = false;
+  bool audioFinalReceived_ = false;
+  QString audioPrefix_;
+  QString audioSuffix_;
+  QString audioLiveCommitted_;
+  QString audioLivePartial_;
 };
 
 // Options for one picker instance. Chat uses defaults; Team passes compact

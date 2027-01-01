@@ -2686,14 +2686,6 @@ QWidget *SettingsDialog::buildAppearancePage()
   addSettingRow(interfaceSection, 1, QStringLiteral("Animations"),
                 QStringLiteral("Reduce if motion feels distracting"), animations_);
 
-  snowTheme_ = new SwitchButton(page);
-  snowTheme_->setObjectName(QStringLiteral("snowThemeSwitch"));
-  snowTheme_->initChecked(draft_.snowTheme);
-  connect(snowTheme_, &QAbstractButton::toggled, this,
-          [this](bool enabled) { emit snowThemeChanged(enabled); });
-  addSettingRow(interfaceSection, 1, QStringLiteral("Snow theme"),
-                QStringLiteral("Snow drift on the Home prompt and light snowfall on Home"), snowTheme_);
-
   QVBoxLayout *backgroundSection =
       addSection(layout, QStringLiteral("Background"),
                  QStringLiteral("A wallpaper shown sharp across the whole window, with frosted "
@@ -8539,7 +8531,6 @@ void SettingsDialog::applyTo(AppSettings *settings)
   if (fontSize_) settings->fontSize = fontSize_->value();
   if (uiScale_) settings->uiScale = uiScale_->currentData().toInt();
   if (animations_) settings->animations = animations_->isChecked();
-  if (snowTheme_) settings->snowTheme = snowTheme_->isChecked();
   settings->customBackground = draft_.customBackground;
   if (!pendingCustomBackground_.isEmpty()
       && settings->customBackground == pendingCustomBackground_)

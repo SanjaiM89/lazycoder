@@ -2,9 +2,12 @@
 
 #include <memory>
 
+#include "audio/audioservice.h"
+#include "audio/audiomodels.h"
 #include "core/attachmentstore.h"
 #include "core/memory.h"
 #include "core/permissions.h"
+#include "ui/audiowidgets.h"
 #include "ui/backdrop.h"
 #include "ui/glass_surfaces.h"
 #include "ui/glass_prompts.h"
@@ -13,7 +16,6 @@
 #include "ui/icons.h"
 #include "core/tokens.h"
 #include "ui/motion.h"
-#include "ui/snow.h"
 #include "ui/widgets.h"
 #include "ui/modelcatalog.h"
 
@@ -50,6 +52,7 @@
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QTextDocument>
+#include <QTimer>
 #include <QToolTip>
 #include <QAbstractTextDocumentLayout>
 #include <QUrl>
@@ -1907,7 +1910,7 @@ Composer::Composer(QWidget *parent, bool compact)
   }
 
   auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, (snowCapEnabled_ && snow::enabled()) ? snow::kCapRise : 0, 0, 0);
+  layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
 
   auto *cardLayout = new QVBoxLayout;
@@ -1922,6 +1925,27 @@ Composer::Composer(QWidget *parent, bool compact)
   attachmentLayout->setColumnStretch(3, 1);
   attachmentHost_->hide();
   cardLayout->addWidget(attachmentHost_);
+
+  audioDownloadBar_ = new audio::AudioDownloadBar(this);
+  cardLayout->addWidget(audioDownloadBar_);
+
+  audioLiveRow_ = new QWidget(this);
+  audioLiveRow_->setObjectName(QStringLiteral("audioLiveRow"));
+  auto *audioLiveLayout = new QHBoxLayout(audioLiveRow_);
+  audioLiveLayout->setContentsMargins(14, 0, 14, 0);
+  audioLiveLayout->setSpacing(8);
+  audioWave_ = new audio::AudioWaveWidget(audioLiveRow_);
+  audioLiveLayout->addWidget(audioWave_, 1);
+  audioLiveLabel_ = new QLabel(QStringLiteral("Listening…"), audioLiveRow_);
+  audioLiveLabel_->setFont(uiFont(11));
+  {
+    QPalette palette = audioLiveLabel_->palette();
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    audioLiveLabel_->setPalette(palette);
+  }
+  audioLiveLayout->addWidget(audioLiveLabel_, 0, Qt::AlignVCenter);
+  audioLiveRow_->hide();
+  cardLayout->addWidget(audioLiveRow_);
 
   auto *slash = new SlashMenu(this);
   slash_ = slash;
@@ -2085,7 +2109,16 @@ Composer::Composer(QWidget *parent, bool compact)
   access->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   access->onPressed = [this] { showAccessPopover(); };
   bar->addWidget(access, 0);
-  bar->addSpacing(7);
+  bar->addSpacing(6);
+
+  auto *mic = new audio::MicButton(this);
+  mic_ = mic;
+  connect(mic, &QAbstractButton::clicked, this, &Composer::onAudioMicClicked);
+  connect(mic, &audio::MicButton::settingsRequested, this, [this] {
+    if (!audioRecording_) showAudioSetup();
+  });
+  bar->addWidget(mic, 0);
+  bar->addSpacing(4);
 
   setAcceptDrops(true);
 
@@ -2099,10 +2132,101 @@ Composer::Composer(QWidget *parent, bool compact)
 
   cardLayout->addLayout(bar);
   layout->addWidget(statusRow_);
+
+  auto &audioService = audio::AudioService::instance();
+  connect(&audioService, &audio::AudioService::downloadProgress, this,
+          [this](qint64 received, qint64 total, const QString &fileName) {
+            if (audioDownloadBar_) audioDownloadBar_->showProgress(received, total, fileName);
+            updateAudioUi();
+          });
+  connect(&audioService, &audio::AudioService::downloadStateChanged, this,
+          [this](audio::TinyAsrModelManager::State state, const QString &message) {
+            if (!audioDownloadBar_) return;
+            if (state == audio::TinyAsrModelManager::State::Downloading) {
+              if (!audioDownloadBar_->isVisible())
+                audioDownloadBar_->showMessage(message.isEmpty() ? QStringLiteral("Downloading TinyASR…") : message);
+            } else if (state == audio::TinyAsrModelManager::State::Extracting) {
+              audioDownloadBar_->showMessage(message, false, false);
+            } else if (state == audio::TinyAsrModelManager::State::Installed) {
+              audioDownloadBar_->showMessage(
+                  QStringLiteral("TinyASR installed — click the mic to start dictating"), false, true);
+              QTimer::singleShot(6000, this, [this] {
+                if (!audioRecording_ && audioDownloadBar_
+                    && !audio::AudioService::instance().modelManager()->isBusy())
+                  audioDownloadBar_->hide();
+              });
+            } else if (state == audio::TinyAsrModelManager::State::Failed) {
+              audioDownloadBar_->showMessage(message, true, false);
+            } else if (state == audio::TinyAsrModelManager::State::Cancelled
+                       || state == audio::TinyAsrModelManager::State::Idle) {
+              audioDownloadBar_->hide();
+            }
+            updateAudioUi();
+          });
+  connect(&audioService, &audio::AudioService::downloadInstalled, this,
+          [this](const QString &) { updateAudioUi(); });
+  connect(&audioService, &audio::AudioService::downloadFailed, this,
+          [this](const QString &error) {
+            if (audioDownloadBar_) audioDownloadBar_->showMessage(error, true, false);
+            updateAudioUi();
+          });
+  connect(&audioService, &audio::AudioService::downloadCancelled, this, [this] {
+    if (audioDownloadBar_) audioDownloadBar_->hide();
+    updateAudioUi();
+  });
+  connect(audioDownloadBar_, &audio::AudioDownloadBar::closeRequested, this, [this] {
+    auto &service = audio::AudioService::instance();
+    if (service.modelManager()->isBusy()) service.cancelInstall();
+    else if (audioDownloadBar_) audioDownloadBar_->hide();
+    updateAudioUi();
+  });
+  connect(&audioService, &audio::AudioService::dictationStateChanged, this,
+          [this](audio::AudioService::DictationState, const QString &) { updateAudioUi(); });
+  connect(&audioService, &audio::AudioService::transcriptChanged, this,
+          [this](const QString &committed, const QString &partial) {
+            if (!audioRecording_) return;
+            audioLiveCommitted_ = committed;
+            audioLivePartial_ = partial;
+            if (audioLiveLabel_) audioLiveLabel_->setText(QStringLiteral("Listening…"));
+            applyLiveAudioText();
+          });
+  connect(&audioService, &audio::AudioService::finalTranscript, this,
+          [this](const QString &text) {
+            if (!audioRecording_) return;
+            audioFinalReceived_ = true;
+            audioLiveCommitted_ = text;
+            audioLivePartial_.clear();
+            if (text.trimmed().isEmpty()) restoreAudioBaseText();
+            else applyLiveAudioText();
+            finishAudioUi();
+          });
+  connect(&audioService, &audio::AudioService::levelChanged, this, [this](qreal level) {
+    if (audioWave_) audioWave_->setLevel(level);
+  });
+  connect(&audioService, &audio::AudioService::dictationCancelled, this, [this] {
+    if (!audioRecording_) return;
+    restoreAudioBaseText();
+    finishAudioUi();
+  });
+  connect(&audioService, &audio::AudioService::errorOccurred, this, [this](const QString &error) {
+    if (audioRecording_) {
+      restoreAudioBaseText();
+      finishAudioUi();
+    }
+    if (audioLiveRow_ && audioLiveLabel_) {
+      audioLiveLabel_->setText(QStringLiteral("Voice input: %1").arg(error));
+      audioLiveRow_->show();
+      QTimer::singleShot(4500, this, [this] {
+        if (!audioRecording_ && audioLiveRow_) audioLiveRow_->hide();
+      });
+    }
+  });
+
   grow();
   updateSend();
   updateStatusRow();
   updateResponsiveLayout();
+  updateAudioUi();
 }
 
 void Composer::grow()
@@ -2305,6 +2429,10 @@ void Composer::submit()
 
 Composer::~Composer()
 {
+  if (audioRecording_) {
+    audioRecording_ = false;
+    audio::AudioService::instance().cancelDictation();
+  }
   hidePopovers();
   delete picker_;
   picker_ = nullptr;
@@ -2317,6 +2445,14 @@ Composer::~Composer()
 
 void Composer::clear()
 {
+  if (audioRecording_) {
+    audioRecording_ = false;
+    audioFinalReceived_ = false;
+    audio::AudioService::instance().cancelDictation();
+    if (audioWave_) audioWave_->setActive(false);
+    if (audioLiveRow_) audioLiveRow_->hide();
+    updateAudioUi();
+  }
   input_->clear();
   attachments_ = QJsonArray();
   refreshAttachments();
@@ -2479,6 +2615,151 @@ void Composer::updateResponsiveLayout()
   }
   updateStatusRow();
   refreshPlaceholder();
+}
+
+void Composer::onAudioMicClicked()
+{
+  auto &service = audio::AudioService::instance();
+  if (audioRecording_ || service.isDictating()) {
+    if (audioRecording_) service.stopDictation();
+    return;
+  }
+  const auto prefs = service.preferences();
+  if (!service.isPackInstalled(prefs.packId)) {
+    showAudioSetup();
+    return;
+  }
+  beginAudioDictation();
+}
+
+void Composer::showAudioSetup()
+{
+  auto &service = audio::AudioService::instance();
+  if (service.isDictating()) {
+    if (audioRecording_) service.stopDictation();
+    return;
+  }
+  const auto prefs = service.preferences();
+  const bool installed = service.isPackInstalled(prefs.packId);
+  const audio::TinyAsrModelManager *manager = service.modelManager();
+  const bool downloading = manager->isBusy();
+  const qreal progress = manager->totalBytes() > 0
+      ? qBound<qreal>(0.0, qreal(manager->receivedBytes()) / qreal(manager->totalBytes()), 1.0)
+      : 0.0;
+  audio::AudioSetupResult result;
+  if (!audio::showAudioSetupDialog(this, service.hardware(), prefs, installed, downloading,
+                                   progress, &result))
+    return;
+  if (!result.accepted) return;
+  service.setPreferences(result.preferences);
+  const auto next = service.preferences();
+  if (!service.isPackInstalled(next.packId))
+    service.installModel(next.packId, next.language, next.computeMode);
+  updateAudioUi();
+}
+
+void Composer::beginAudioDictation()
+{
+  auto &service = audio::AudioService::instance();
+  if (!input_ || audioRecording_) return;
+  if (!service.isModelInstalled()) {
+    showAudioSetup();
+    return;
+  }
+  const QTextCursor cursor = input_->textCursor();
+  const QString current = input_->toPlainText();
+  const int position = qBound(0, cursor.position(), int(current.size()));
+  audioPrefix_ = current.left(position);
+  audioSuffix_ = current.mid(position);
+  audioLiveCommitted_.clear();
+  audioLivePartial_.clear();
+  audioRecording_ = true;
+  audioFinalReceived_ = false;
+  if (audioLiveRow_) {
+    if (audioLiveLabel_) {
+      audioLiveLabel_->setText(QStringLiteral("Listening · %1")
+                                   .arg(audio::languageDisplayName(service.preferences().language)));
+      QPalette palette = audioLiveLabel_->palette();
+      palette.setColor(QPalette::WindowText, theme().textMuted);
+      audioLiveLabel_->setPalette(palette);
+    }
+    audioLiveRow_->show();
+  }
+  if (audioWave_) audioWave_->setActive(true);
+  updateAudioUi();
+  service.startDictation();
+}
+
+void Composer::applyLiveAudioText()
+{
+  if (!input_) return;
+  QString live = audioLiveCommitted_;
+  if (!audioLivePartial_.isEmpty()) {
+    if (!live.isEmpty() && !live.endsWith(QLatin1Char(' ')) && !live.endsWith(QLatin1Char('\n')))
+      live += QLatin1Char(' ');
+    live += audioLivePartial_;
+  }
+  QString prefix = audioPrefix_;
+  if (!live.isEmpty() && !prefix.isEmpty() && !prefix.endsWith(QLatin1Char(' '))
+      && !prefix.endsWith(QLatin1Char('\n')))
+    prefix += QLatin1Char(' ');
+  const QString result = prefix + live + audioSuffix_;
+  if (result == input_->toPlainText()) return;
+  input_->setPlainText(result);
+  QTextCursor cursor = input_->textCursor();
+  cursor.setPosition(qMin(int(result.size()), int(prefix.size() + live.size())));
+  input_->setTextCursor(cursor);
+  hideSlashMenu();
+  grow();
+  updateSend();
+}
+
+void Composer::restoreAudioBaseText()
+{
+  if (!input_) return;
+  const QString restored = audioPrefix_ + audioSuffix_;
+  if (input_->toPlainText() != restored) input_->setPlainText(restored);
+  QTextCursor cursor = input_->textCursor();
+  cursor.setPosition(qMin(int(restored.size()), int(audioPrefix_.size())));
+  input_->setTextCursor(cursor);
+  grow();
+  updateSend();
+}
+
+void Composer::finishAudioUi()
+{
+  audioRecording_ = false;
+  audioFinalReceived_ = false;
+  if (audioWave_) audioWave_->setActive(false);
+  if (audioLiveRow_) audioLiveRow_->hide();
+  updateAudioUi();
+  if (input_) input_->setFocus(Qt::OtherFocusReason);
+  grow();
+  updateSend();
+}
+
+void Composer::updateAudioUi()
+{
+  if (!mic_) return;
+  auto &service = audio::AudioService::instance();
+  const bool recording = audioRecording_;
+  const bool busy = service.modelManager()->isBusy()
+      || service.dictationState() == audio::AudioService::DictationState::Loading;
+  mic_->setActive(recording);
+  mic_->setBusy(busy);
+  QString tip;
+  if (recording) tip = QStringLiteral("Stop voice input");
+  else if (service.modelManager()->isBusy()) tip = QStringLiteral("TinyASR downloading…");
+  else if (service.isPackInstalled(service.preferences().packId))
+    tip = QStringLiteral("Voice input (TinyASR)");
+  else tip = QStringLiteral("Voice input — set up TinyASR");
+  mic_->setToolTip(tip);
+  mic_->setAccessibleName(tip);
+  if (audioLiveLabel_) {
+    QPalette palette = audioLiveLabel_->palette();
+    palette.setColor(QPalette::WindowText, theme().textMuted);
+    audioLiveLabel_->setPalette(palette);
+  }
 }
 
 void Composer::setMode(const QString &mode)
@@ -4737,21 +5018,6 @@ void Composer::paintEvent(QPaintEvent *)
     painter.setPen(t.textPrimary);
     painter.drawText(pill, Qt::AlignCenter, hint);
   }
-  // Last, so the drift sits over the border and focus ring.
-  if (snowCapEnabled_) snow::paintCap(painter, bounds, 16, t.dark);
-}
-
-void Composer::applySnow()
-{
-  layout()->setContentsMargins(0, (snowCapEnabled_ && snow::enabled()) ? snow::kCapRise : 0, 0, 0);
-  update();
-}
-
-void Composer::setSnowCapEnabled(bool enabled)
-{
-  if (snowCapEnabled_ == enabled) return;
-  snowCapEnabled_ = enabled;
-  applySnow();
 }
 
 void Composer::openAttachDialog()

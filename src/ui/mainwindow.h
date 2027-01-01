@@ -152,7 +152,6 @@ private:
   void saveWindowState();
   void applySettings();
   void applyBackdropToUi();
-  void applySnowSetting(bool enabled);
   void saveSettings();
 
   void setWorkspace(const QString &root, bool persist = true);
