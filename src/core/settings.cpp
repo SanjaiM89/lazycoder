@@ -74,7 +74,6 @@ AppSettings AppSettings::load(const QString &file)
   settings.uiDensity = str(raw, "uiDensity", settings.uiDensity);
   settings.timelineDetail = str(raw, "timelineDetail", settings.timelineDetail);
   settings.animations = boolean(raw, "animations", settings.animations);
-  settings.snowTheme = boolean(raw, "snowTheme", settings.snowTheme);
   settings.language = str(raw, "language", settings.language);
   settings.backgroundImage = str(raw, "backgroundImage", settings.backgroundImage);
   settings.backgroundDim = integer(raw, "backgroundDim", settings.backgroundDim);
@@ -259,6 +258,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.extra_.remove(QStringLiteral("langchainTemperature"));
   settings.extra_.remove(QStringLiteral("langchainMaxTokens"));
   settings.extra_.remove(QStringLiteral("langchainApiKey"));
+  settings.extra_.remove(QStringLiteral("snowTheme"));
 
   settings.mcpServers = raw.value(QStringLiteral("mcpServers")).toObject();
   if (!settings.mcpServers.isEmpty()) {
@@ -286,6 +286,7 @@ AppSettings AppSettings::load(const QString &file)
   settings.extra_.remove(QStringLiteral("langchainBaseUrl"));
   settings.extra_.remove(QStringLiteral("langchainTemperature"));
   settings.extra_.remove(QStringLiteral("langchainMaxTokens"));
+  settings.extra_.remove(QStringLiteral("snowTheme"));
   settings.sanitize();
   return settings;
 }
@@ -539,7 +540,6 @@ bool AppSettings::save(const QString &file) const
   raw[QStringLiteral("uiDensity")] = uiDensity;
   raw[QStringLiteral("timelineDetail")] = timelineDetail;
   raw[QStringLiteral("animations")] = animations;
-  raw[QStringLiteral("snowTheme")] = snowTheme;
   raw[QStringLiteral("language")] = language;
   raw[QStringLiteral("backgroundImage")] = backgroundImage;
   raw[QStringLiteral("backgroundDim")] = backgroundDim;

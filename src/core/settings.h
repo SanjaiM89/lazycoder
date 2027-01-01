@@ -27,7 +27,6 @@ public:
   // searches/thoughts group) or "compact" (everything groups, collapsed).
   QString timelineDetail = QStringLiteral("detailed");
   bool animations = true;
-  bool snowTheme = true;
   QString language = QStringLiteral("en");
   // Home background: managed filename under backgrounds/ (empty = built-in),
   // overlay darkness percentage, and whether Welcome hides its heading and

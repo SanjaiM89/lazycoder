@@ -103,10 +103,6 @@ public:
   bool isBusy() const { return busy_; }
   // Translucent, frosted card over a custom Home background image.
   void setBackdropActive(bool active);
-  // Re-reads snow::enabled() after the setting changes.
-  void applySnow();
-  // Lets embedded chat surfaces opt out of the decorative snow drift.
-  void setSnowCapEnabled(bool enabled);
   void setPlaceholder(const QString &text);
   void setMode(const QString &mode);
   QString mode() const { return mode_; }
@@ -257,7 +253,6 @@ private:
   QString workspaceLocation_ = QStringLiteral("Local");
   QString workspaceBranch_;
   bool statusRowVisible_ = true;
-  bool snowCapEnabled_ = true;
   bool dragOver_ = false;
   motion::HoverTransition focusTransition_;
   qreal focusT_ = 0.0;

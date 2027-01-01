@@ -99,7 +99,6 @@ signals:
   void skillsChanged();
   void customBackgroundChanged(const QString &path);
   void backgroundLookChanged(int blurPercent, int dimPercent);
-  void snowThemeChanged(bool enabled);
   void mcpAuthRequested(const QString &server);
   void mcpServerAddRequested(const QString &server, const QJsonObject &config);
   void mcpConnectionTestRequested(const QString &server, const QJsonObject &config);
@@ -305,7 +304,6 @@ private:
   QSlider *sidebarWidth_ = nullptr;
   QComboBox *uiScale_ = nullptr;
   SwitchButton *animations_ = nullptr;
-  SwitchButton *snowTheme_ = nullptr;
   QComboBox *sendKey_ = nullptr;
   QLineEdit *baseUrl_ = nullptr;
   QLineEdit *model_ = nullptr;

@@ -60,7 +60,6 @@
 #include "ui/inboxpanel.h"
 #include "service/serviceclient.h"
 #include "ui/skilldialog.h"
-#include "ui/snow.h"
 #include "ui/previewpanel.h"
 #include "ui/shimmer.h"
 #include "ui/projectswitcher.h"
@@ -4049,7 +4048,6 @@ void MainWindow::applySettings()
     home_->setSendKey(settings_.sendKey);
   }
   setUiAnimationsEnabled(settings_.animations);
-  applySnowSetting(settings_.snowTheme);
   setTimelineDetailMode(settings_.timelineDetail);
   const QString previousBase = ThemeManager::instance().theme().name;
   backdrop::setLook(settings_.backgroundBlur, settings_.backgroundDim);
@@ -4146,23 +4144,6 @@ void MainWindow::applyBackdropToUi()
         composer->setBackdropActive(active);
       popout->update();
     }
-  }
-}
-
-void MainWindow::applySnowSetting(bool enabled)
-{
-  snow::setEnabled(enabled);
-  for (Composer *composer : findChildren<Composer *>()) composer->applySnow();
-  if (windows_) {
-    for (ChatWindow *popout : windows_->popouts()) {
-      if (!popout) continue;
-      for (Composer *composer : popout->findChildren<Composer *>())
-        composer->applySnow();
-    }
-  }
-  if (home_) {
-    if (QWidget *snowfall = home_->findChild<QWidget *>(QStringLiteral("snowfall")))
-      static_cast<snow::Snowfall *>(snowfall)->sync();
   }
 }
 
@@ -10573,8 +10554,7 @@ void MainWindow::showSettingsTab(const QString &tab)
     BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
                                                 settings_.backgroundFocused);
     applyBackdropToUi();
-    applySnowSetting(settings_.snowTheme);
-    settingsDialog_ = nullptr;
+      settingsDialog_ = nullptr;
     if (guard) guard->deleteLater();
   });
   connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
@@ -10601,8 +10581,6 @@ void MainWindow::showSettingsTab(const QString &tab)
             backdrop::setLook(blurPercent, dimPercent);
             applyBackdropToUi();
           });
-  connect(overlay, &SettingsDialog::snowThemeChanged, this,
-          [this](bool enabled) { applySnowSetting(enabled); });
   connect(overlay, &SettingsDialog::saved, this, [this, guard = QPointer<SettingsDialog>(overlay)] {
     if (!guard) return;
     SettingsDialog *dlg = guard;
@@ -10765,8 +10743,7 @@ void MainWindow::showSettings()
     BackgroundStore::instance().setFromSettings(settings_.backgroundImage, settings_.backgroundDim,
                                                 settings_.backgroundFocused);
     applyBackdropToUi();
-    applySnowSetting(settings_.snowTheme);
-    settingsDialog_ = nullptr;
+      settingsDialog_ = nullptr;
     if (guard) guard->deleteLater();
   });
   connect(overlay, &SettingsDialog::customBackgroundChanged, this, [this](const QString &path) {
@@ -10793,8 +10770,6 @@ void MainWindow::showSettings()
             backdrop::setLook(blurPercent, dimPercent);
             applyBackdropToUi();
           });
-  connect(overlay, &SettingsDialog::snowThemeChanged, this,
-          [this](bool enabled) { applySnowSetting(enabled); });
   connect(overlay, &SettingsDialog::saved, this, [this, guard = QPointer<SettingsDialog>(overlay)] {
     if (!guard) return;
     SettingsDialog *dlg = guard;
