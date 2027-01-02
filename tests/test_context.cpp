@@ -24,6 +24,21 @@ private slots:
     QCOMPARE(result.messages.size(), 4);
   }
 
+  void buildContextIgnoresUnsentReasoning()
+  {
+    QVector<Message> messages(2);
+    messages[0].role = QStringLiteral("user");
+    messages[0].content = QStringLiteral("question");
+    messages[1].role = QStringLiteral("assistant");
+    messages[1].content = QStringLiteral("answer");
+    messages[1].reasoning = QString(20000, QLatin1Char('r'));
+    ContextOptions options;
+    options.maxChars = 4000;
+    const ContextResult result = buildContext(messages, options);
+    QVERIFY(!result.compacted);
+    QCOMPARE(result.messages.size(), 2);
+  }
+
   void compactsLongHistoryKeepingFactsAndRecentTurns()
   {
     QVector<Message> messages;
@@ -335,6 +350,42 @@ private slots:
     QCOMPARE(cleared, 2); // turns 0-1 pruned, last two turns protected
     QCOMPARE(messages[1].toolCalls.first().output, QStringLiteral("[Old tool result content cleared]"));
     QCOMPARE(messages[7].toolCalls.first().output.size(), 5000);
+  }
+
+  void pruneToolOutputForModelKeepsHeadTailAndIsIdempotent()
+  {
+    const QString output = QStringLiteral("HEAD-") + QString(12000, QLatin1Char('h'))
+        + QStringLiteral("MIDDLE-SHOULD-GO") + QString(4000, QLatin1Char('t'))
+        + QStringLiteral("-TAIL");
+    const QString pruned = pruneToolOutputForModel(output);
+    QVERIFY(pruned.size() < output.size());
+    QVERIFY(pruned.startsWith(QStringLiteral("HEAD-")));
+    QVERIFY(pruned.endsWith(QStringLiteral("-TAIL")));
+    QVERIFY(pruned.contains(QStringLiteral("middle pruned")));
+    QVERIFY(!pruned.contains(QStringLiteral("MIDDLE-SHOULD-GO")));
+    QVERIFY(pruned.size() <= TOOL_OUTPUT_MODEL_HEAD_CHARS + TOOL_OUTPUT_MODEL_TAIL_CHARS + 256);
+    QCOMPARE(pruneToolOutputForModel(pruned), pruned);
+
+    const QString small = QString(2000, QLatin1Char('s'));
+    QCOMPARE(pruneToolOutputForModel(small), small);
+  }
+
+  void pruneModelToolOutputsTouchesOnlyModelCopy()
+  {
+    QVector<Message> stored;
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    ToolCall call;
+    call.id = QStringLiteral("c1");
+    call.output = QString(20000, QLatin1Char('z'));
+    assistant.toolCalls.append(call);
+    stored.append(assistant);
+
+    QVector<Message> modelCopy = stored;
+    QCOMPARE(pruneModelToolOutputs(modelCopy), 1);
+    QVERIFY(modelCopy.first().toolCalls.first().output.size() < 8000);
+    QVERIFY(modelCopy.first().toolCalls.first().output.contains(QStringLiteral("middle pruned")));
+    QCOMPARE(stored.first().toolCalls.first().output.size(), 20000);
   }
 
   void shrinkKeptMessagesCapsContentOutputsAndParts()

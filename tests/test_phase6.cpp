@@ -70,20 +70,43 @@ private slots:
     host.show();
     QCoreApplication::processEvents();
 
-    // Open 200 ms OutCubic, close 160 ms.
+    // Open 200 ms OutCubic with fade, close 160 ms.
     motion::animateBodyOpen(body);
     QVERIFY(body->findChild<QPropertyAnimation *>(QStringLiteral("motionBodyAnim")));
+    QVERIFY(body->graphicsEffect());
     QTRY_VERIFY_WITH_TIMEOUT(body->maximumHeight() == int(QWIDGETSIZE_MAX), 600);
+    QTRY_VERIFY_WITH_TIMEOUT(!body->graphicsEffect(), 400);
     motion::animateBodyClose(body);
     QVERIFY(body->isVisible());
+    QVERIFY(body->graphicsEffect());
     QTRY_VERIFY_WITH_TIMEOUT(!body->isVisible(), 600);
-    QVERIFY(!body->findChild<QPropertyAnimation *>());
+    QTRY_VERIFY_WITH_TIMEOUT(!body->findChild<QPropertyAnimation *>(), 400);
+    QVERIFY(!body->graphicsEffect());
 
-    // Hover transition animates 0 -> 1 and snaps to 0.
+    // Reversing mid-flight continues from the current height/opacity instead
+    // of snapping, and still settles cleanly.
+    motion::animateBodyOpen(body);
+    QTest::qWait(30);
+    motion::animateBodyClose(body);
+    QTest::qWait(20);
+    motion::animateBodyOpen(body);
+    QTRY_VERIFY_WITH_TIMEOUT(body->maximumHeight() == int(QWIDGETSIZE_MAX), 600);
+    QTRY_VERIFY_WITH_TIMEOUT(!body->graphicsEffect(), 400);
+    motion::animateBodyClose(body);
+    QTRY_VERIFY_WITH_TIMEOUT(!body->isVisible(), 600);
+    QTRY_VERIFY_WITH_TIMEOUT(!body->findChild<QPropertyAnimation *>(), 400);
+    QVERIFY(!body->graphicsEffect());
+
+    // Hover transition animates both in and out, and can snap when hidden.
     qreal value = 0.0;
     motion::HoverTransition hover([&value](qreal v) { value = v; });
     hover.setTarget(1.0, &host);
     QTRY_COMPARE_WITH_TIMEOUT(hover.value(), 1.0, 400);
+    hover.setTarget(0.0, &host);
+    QVERIFY(hover.value() > 0.0);
+    QTRY_COMPARE_WITH_TIMEOUT(hover.value(), 0.0, 400);
+    hover.snap(1.0);
+    QCOMPARE(value, 1.0);
     hover.snap(0.0);
     QCOMPARE(value, 0.0);
     QCOMPARE(hover.value(), 0.0);

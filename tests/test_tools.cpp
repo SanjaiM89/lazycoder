@@ -467,6 +467,40 @@ private slots:
     }
   }
 
+  void schemaPayloadIsCompactAndReadFileAdvertisesRanges()
+  {
+    QHash<QString, ToolSchema> schemas;
+    QJsonArray definitions;
+    for (const ToolSchema &schema : ToolRegistry::schemas()) {
+      schemas.insert(schema.name, schema);
+      definitions.append(QJsonObject{
+          {QStringLiteral("type"), QStringLiteral("function")},
+          {QStringLiteral("function"),
+           QJsonObject{{QStringLiteral("name"), schema.name},
+                       {QStringLiteral("description"), schema.description},
+                       {QStringLiteral("parameters"), schema.parameters}}}});
+    }
+    const ToolSchema read = schemas.value(QStringLiteral("read_file"));
+    const QJsonObject properties = read.parameters.value(QStringLiteral("properties")).toObject();
+    QVERIFY(properties.contains(QStringLiteral("offset")));
+    QVERIFY(properties.contains(QStringLiteral("limit")));
+    const int payloadBytes =
+        QJsonDocument(definitions).toJson(QJsonDocument::Compact).size();
+    QVERIFY2(payloadBytes < 20000,
+             qPrintable(QStringLiteral("tool schema payload %1 bytes").arg(payloadBytes)));
+
+    write(QStringLiteral("lines.txt"), QStringLiteral("one\ntwo\nthree\nfour"));
+    const ToolResult range = call(QStringLiteral("read_file"),
+                                  {{QStringLiteral("path"), QStringLiteral("lines.txt")},
+                                   {QStringLiteral("offset"), 2},
+                                   {QStringLiteral("limit"), 2}});
+    QVERIFY(range.ok);
+    QVERIFY(range.output.contains(QStringLiteral("2\ttwo")));
+    QVERIFY(range.output.contains(QStringLiteral("3\tthree")));
+    QVERIFY(!range.output.contains(QStringLiteral("4\tfour")));
+    QVERIFY(range.output.contains(QStringLiteral("offset=4")));
+  }
+
   void goalToolsReportData()
   {
     const ToolResult set = call(QStringLiteral("set_goal"), {{QStringLiteral("objective"), QStringLiteral("Do the thing")}});

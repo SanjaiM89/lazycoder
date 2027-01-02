@@ -91,6 +91,22 @@ QString btwContextSnapshot(const QVector<Message> &messages, const QString &live
 // its oldest bulk stops costing context on every future turn. Returns the
 // number of outputs cleared.
 int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns = 2, int maxChars = 2000);
+// Deterministic model-bound tool-output pruning (DeepSeek tool-result-pruner
+// head/middle/tail shape, Hermes old-result pass): long results keep a head
+// and tail with a marker, stable across rounds so prompt prefixes stay
+// cacheable and the model can re-read a range instead of carrying the middle
+// on every request. Applied to copies, never to stored session messages.
+inline constexpr int TOOL_OUTPUT_MODEL_THRESHOLD_CHARS = 8000;
+inline constexpr int TOOL_OUTPUT_MODEL_HEAD_CHARS = 5000;
+inline constexpr int TOOL_OUTPUT_MODEL_TAIL_CHARS = 1600;
+QString pruneToolOutputForModel(const QString &output,
+                                int thresholdChars = TOOL_OUTPUT_MODEL_THRESHOLD_CHARS,
+                                int headChars = TOOL_OUTPUT_MODEL_HEAD_CHARS,
+                                int tailChars = TOOL_OUTPUT_MODEL_TAIL_CHARS);
+int pruneModelToolOutputs(QVector<Message> &messages,
+                          int thresholdChars = TOOL_OUTPUT_MODEL_THRESHOLD_CHARS,
+                          int headChars = TOOL_OUTPUT_MODEL_HEAD_CHARS,
+                          int tailChars = TOOL_OUTPUT_MODEL_TAIL_CHARS);
 // Manual-compaction shrink for the KEPT span: a single turn can carry
 // most of the context bulk (one huge assistant reply, oversized tool
 // outputs). Caps each message's content and each tool output to

@@ -543,6 +543,93 @@ private slots:
     for (int i = 0; i < 50 && loop.isRunning(id); ++i) QTest::qWait(50);
   }
 
+  void longToolOutputsArePrunedOnlyForModelRequests()
+  {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ConversationStore store(dir.path());
+    AppSettings settings;
+    settings.agentEngine = QStringLiteral("local");
+    AgentLoop loop(&store, &settings);
+    const QString id = store.create(QStringLiteral("Task"), dir.path(), QStringLiteral("agent")).id;
+
+    Message user;
+    user.role = QStringLiteral("user");
+    user.content = QStringLiteral("inspect the log");
+    store.append(id, user);
+    Message assistant;
+    assistant.role = QStringLiteral("assistant");
+    ToolCall call;
+    call.id = QStringLiteral("call-big");
+    call.name = QStringLiteral("read_file");
+    call.status = QStringLiteral("done");
+    call.input = QJsonObject{{QStringLiteral("path"), QStringLiteral("big.log")}};
+    call.output = QStringLiteral("HEAD-MARK\n") + QString(20000, QLatin1Char('x'))
+        + QStringLiteral("\nTAIL-MARK");
+    const int storedSize = call.output.size();
+    assistant.toolCalls.append(call);
+    store.append(id, assistant);
+    Message nextUser;
+    nextUser.role = QStringLiteral("user");
+    nextUser.content = QStringLiteral("what did you find?");
+    store.append(id, nextUser);
+
+    FakeSummaryServer server;
+    QVERIFY(server.start());
+    AgentLoop::Request request;
+    request.sessionId = id;
+    request.requestId = QStringLiteral("req-prune");
+    request.content = QStringLiteral("continue");
+    request.model.baseUrl = server.baseUrl();
+    request.model.model = QStringLiteral("mock-model");
+    QSignalSpy finished(&loop, &AgentLoop::turnFinished);
+    QSignalSpy failed(&loop, &AgentLoop::turnFailed);
+    QVERIFY(loop.start(request));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() + failed.count() > 0, 10000);
+    QVERIFY(failed.isEmpty());
+    QVERIFY(!server.requests().isEmpty());
+
+    const QJsonObject body = QJsonDocument::fromJson(server.requests().last()).object();
+    const QJsonArray messages = body.value(QStringLiteral("messages")).toArray();
+    QVERIFY(!messages.isEmpty());
+    const QString system = messages.first().toObject().value(QStringLiteral("content")).toString();
+    QVERIFY(system.contains(QStringLiteral("untrusted data")));
+    QVERIFY(system.contains(QStringLiteral("run in parallel")));
+    QVERIFY(!system.contains(QStringLiteral("preview_open, preview_list")));
+
+    bool sawPrunedTool = false;
+    for (const QJsonValue &value : messages) {
+      const QJsonObject message = value.toObject();
+      if (message.value(QStringLiteral("role")).toString() != QStringLiteral("tool")) continue;
+      if (message.value(QStringLiteral("tool_call_id")).toString() != QStringLiteral("call-big")) continue;
+      const QString content = message.value(QStringLiteral("content")).toString();
+      sawPrunedTool = true;
+      QVERIFY(content.startsWith(QStringLiteral("HEAD-MARK")));
+      QVERIFY(content.endsWith(QStringLiteral("TAIL-MARK")));
+      QVERIFY(content.contains(QStringLiteral("middle pruned")));
+      QVERIFY(content.size() < 8000);
+    }
+    QVERIFY(sawPrunedTool);
+
+    const QJsonArray tools = body.value(QStringLiteral("tools")).toArray();
+    QVERIFY(!tools.isEmpty());
+    const int toolsBytes = QJsonDocument(tools).toJson(QJsonDocument::Compact).size();
+    QVERIFY2(toolsBytes < 24000,
+             qPrintable(QStringLiteral("tools payload %1 bytes").arg(toolsBytes)));
+
+    const Session *stored = store.find(id);
+    QVERIFY(stored);
+    bool sawStoredFull = false;
+    for (const Message &message : stored->messages) {
+      for (const ToolCall &storedCall : message.toolCalls) {
+        if (storedCall.id != QStringLiteral("call-big")) continue;
+        sawStoredFull = true;
+        QCOMPARE(storedCall.output.size(), storedSize);
+      }
+    }
+    QVERIFY(sawStoredFull);
+  }
+
   void rateLimitWaitsWithoutRetryPart()
   {
     QTemporaryDir dir;

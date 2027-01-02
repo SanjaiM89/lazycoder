@@ -943,7 +943,6 @@ public:
     setFixedHeight(28);
     setAttribute(Qt::WA_Hover);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    setProperty("hoverWash", true);
     repaintOnThemeChange(this);
     chevTimer_.setInterval(16);
     connect(&chevTimer_, &QTimer::timeout, this, [this] {
@@ -1036,8 +1035,8 @@ protected:
       hovered_ = true;
       update();
     } else if (e->type() == QEvent::HoverLeave) {
+      if (hovered_) hoverTransition_.setTarget(0.0, this);
       hovered_ = false;
-      hoverTransition_.snap(0.0);
       update();
     }
     return QWidget::event(e);
@@ -1047,11 +1046,6 @@ protected:
   {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    if (hoverT_ > 0.001) {
-      if (!backdrop::surface(this, p, QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6,
-                             backdrop::Level::Control))
-        p.fillRect(rect(), theme().alpha(theme().textPrimary, 0.05 * hoverT_));
-    }
     paintHead(p);
     // opencode's arrow: always laid out, fading in with the hover group (or
     // held lit while open), so the words never shift as it appears.
@@ -1103,8 +1097,8 @@ protected:
   void leaveEvent(QEvent *event) override
   {
     QWidget::leaveEvent(event);
+    if (hovered_) hoverTransition_.setTarget(0.0, this);
     hovered_ = false;
-    hoverTransition_.snap(0.0);
     update();
   }
   void showEvent(QShowEvent *event) override
@@ -2230,6 +2224,7 @@ protected:
     const QFontMetricsF subFm(subFont);
     const qreal gap = compact_ ? 6.0 : 8.0;
     const qreal lift = arrivalLift();
+    const qreal emphasis = stopped_ ? 0.0 : qBound<qreal>(0.0, lift + 0.55 * hoverT_, 1.0);
     int right = width() - chevronReserve();
     if (!tag_.isEmpty()) {
       const QFont tagFont = uiFont(11, QFont::Medium);
@@ -2299,8 +2294,8 @@ protected:
     const QRectF titleRect(left, 0, qMin<qreal>(titleW + 2, qMax<qreal>(0, right - left)), height());
     p.setFont(titleFont);
     // A failure reads from its tag and pip: the words keep their usual ink,
-    // lit briefly as the row lands.
-    const QColor titleColor = mixColor(stopped_ ? t.textMuted : t.textSecondary, t.textPrimary, lift);
+    // lit briefly as the row lands and lifted while the text is hovered.
+    const QColor titleColor = mixColor(stopped_ ? t.textMuted : t.textSecondary, t.textPrimary, emphasis);
     if (shimmer_) {
       paintShimmer(p, titleRect, shownTitle, titleColor, t.textPrimary,
                    QDateTime::currentMSecsSinceEpoch());
@@ -3225,12 +3220,13 @@ protected:
     const QFontMetricsF titleFm(titleFont);
     int right = width() - chevronReserve();
     const qreal titleW = titleFm.horizontalAdvance(title_);
+    const QColor titleColor = mixColor(t.textSecondary, t.textPrimary, 0.55 * hoverT_);
     p.setFont(titleFont);
     if (streaming_) {
-      paintShimmer(p, QRectF(0, 0, titleW + 2, height()), title_, t.textSecondary, t.textPrimary,
+      paintShimmer(p, QRectF(0, 0, titleW + 2, height()), title_, titleColor, t.textPrimary,
                    QDateTime::currentMSecsSinceEpoch());
     } else {
-      p.setPen(t.textSecondary);
+      p.setPen(titleColor);
       p.drawText(QRectF(0, 0, titleW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, title_);
     }
     qreal x = titleW;
@@ -3451,7 +3447,7 @@ protected:
     int right = width() - chevronReserve();
     const qreal titleW = titleFm.horizontalAdvance(title_);
     p.setFont(titleFont);
-    p.setPen(t.textSecondary);
+    p.setPen(mixColor(t.textSecondary, t.textPrimary, 0.55 * hoverT_));
     p.drawText(QRectF(0, 0, qMin<qreal>(titleW + 2, qMax(0, right)), height()),
                Qt::AlignVCenter | Qt::AlignLeft, title_);
     const qreal subX = titleW + 8;
@@ -3459,7 +3455,7 @@ protected:
     if (!summary_.isEmpty() && avail > 8) {
       const QString shown = subFm.elidedText(summary_, Qt::ElideRight, avail);
       p.setFont(subFont);
-      p.setPen(t.textMuted);
+      p.setPen(mixColor(t.textMuted, t.textSecondary, 0.4 * hoverT_));
       p.drawText(QRectF(subX, 0, avail, height()), Qt::AlignVCenter | Qt::AlignLeft, shown);
     }
   }

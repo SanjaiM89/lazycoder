@@ -17,6 +17,53 @@ qreal outCubic(qreal t)
   return 1.0 - std::pow(1.0 - clamped, 3.0);
 }
 
+namespace {
+
+const QLatin1String kBodyFadeName("motionBodyFade");
+
+qreal bodyFadeOpacity(const QWidget *body)
+{
+  if (!body) return -1.0;
+  if (auto *effect = qobject_cast<const QGraphicsOpacityEffect *>(body->graphicsEffect())) {
+    if (effect->objectName() == kBodyFadeName) return effect->opacity();
+  }
+  return -1.0;
+}
+
+void clearBodyFade(QWidget *body)
+{
+  if (!body) return;
+  if (auto *effect = qobject_cast<QGraphicsOpacityEffect *>(body->graphicsEffect())) {
+    if (effect->objectName() == kBodyFadeName) body->setGraphicsEffect(nullptr);
+  }
+}
+
+QGraphicsOpacityEffect *installBodyFade(QWidget *body, qreal opacity)
+{
+  auto *effect = new QGraphicsOpacityEffect(body);
+  effect->setObjectName(kBodyFadeName);
+  effect->setOpacity(opacity);
+  body->setGraphicsEffect(effect);
+  return effect;
+}
+
+void startBodyFade(QWidget *body, QGraphicsOpacityEffect *effect, qreal from, qreal to,
+                   int durationMs)
+{
+  auto *fade = new QPropertyAnimation(effect, "opacity", body);
+  fade->setObjectName(QStringLiteral("motionBodyAnim"));
+  fade->setDuration(durationMs);
+  fade->setStartValue(from);
+  fade->setEndValue(to);
+  fade->setEasingCurve(QEasingCurve::OutCubic);
+  QObject::connect(fade, &QPropertyAnimation::finished, body, [body, effect] {
+    if (body->graphicsEffect() == effect) body->setGraphicsEffect(nullptr);
+  });
+  fade->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+} // namespace
+
 bool bodyAnimating(const QWidget *body)
 {
   return body && body->property("motionBodyAnimating").toBool();
@@ -25,29 +72,41 @@ bool bodyAnimating(const QWidget *body)
 void stopBodyAnimation(QWidget *body)
 {
   if (!body) return;
-  if (auto *old = body->findChild<QPropertyAnimation *>(QStringLiteral("motionBodyAnim")))
-    old->stop();
+  const auto animations =
+      body->findChildren<QPropertyAnimation *>(QStringLiteral("motionBodyAnim"));
+  for (QPropertyAnimation *old : animations) old->stop();
   body->setProperty("motionBodyAnimating", false);
+  clearBodyFade(body);
 }
 
 void animateBodyOpen(QWidget *body, int durationMs)
 {
   if (!body) return;
-  stopBodyAnimation(body);
   const bool visibleParent = body->parentWidget() && body->parentWidget()->isVisible();
   if (!uiAnimationsEnabled() || !visibleParent) {
+    stopBodyAnimation(body);
     body->setMaximumHeight(QWIDGETSIZE_MAX);
     body->show();
     return;
   }
-  body->setMaximumHeight(0);
+  // Reversing mid-flight starts from the current height and opacity instead
+  // of snapping back to zero.
+  const bool midMotion = body->isVisible() && bodyAnimating(body);
+  const int currentHeight = qMax(0, body->height());
+  const qreal currentFade = bodyFadeOpacity(body);
+  const int startHeight = midMotion ? currentHeight : 0;
+  const qreal fadeStart = midMotion ? qBound<qreal>(0.0, currentFade < 0 ? 0.0 : currentFade, 1.0)
+                                    : 0.0;
+  stopBodyAnimation(body);
+  body->setMaximumHeight(startHeight);
   body->show();
   if (QLayout *layout = body->layout()) layout->activate();
   const int target = qMax(1, body->sizeHint().height());
+  const int growStart = qMin(startHeight, target);
   auto *animation = new QPropertyAnimation(body, "maximumHeight", body);
   animation->setObjectName(QStringLiteral("motionBodyAnim"));
   animation->setDuration(durationMs);
-  animation->setStartValue(0);
+  animation->setStartValue(growStart);
   animation->setEndValue(target);
   animation->setEasingCurve(QEasingCurve::OutCubic);
   body->setProperty("motionBodyAnimating", true);
@@ -56,18 +115,25 @@ void animateBodyOpen(QWidget *body, int durationMs)
     body->setMaximumHeight(QWIDGETSIZE_MAX);
   });
   animation->start(QAbstractAnimation::DeleteWhenStopped);
+  if (fadeStart < 0.999) {
+    QGraphicsOpacityEffect *effect = installBodyFade(body, fadeStart);
+    startBodyFade(body, effect, fadeStart, 1.0, durationMs);
+  }
 }
 
 void animateBodyClose(QWidget *body, int durationMs)
 {
   if (!body) return;
-  stopBodyAnimation(body);
   if (!uiAnimationsEnabled() || !body->isVisible()) {
+    stopBodyAnimation(body);
     body->hide();
     body->setMaximumHeight(QWIDGETSIZE_MAX);
     return;
   }
+  const qreal currentFade = bodyFadeOpacity(body);
+  const qreal fadeStart = qBound<qreal>(0.0, currentFade < 0 ? 1.0 : currentFade, 1.0);
   const int start = body->height() > 0 ? body->height() : body->sizeHint().height();
+  stopBodyAnimation(body);
   auto *animation = new QPropertyAnimation(body, "maximumHeight", body);
   animation->setObjectName(QStringLiteral("motionBodyAnim"));
   animation->setDuration(durationMs);
@@ -81,6 +147,10 @@ void animateBodyClose(QWidget *body, int durationMs)
     body->setMaximumHeight(QWIDGETSIZE_MAX);
   });
   animation->start(QAbstractAnimation::DeleteWhenStopped);
+  if (fadeStart > 0.001) {
+    QGraphicsOpacityEffect *effect = installBodyFade(body, fadeStart);
+    startBodyFade(body, effect, fadeStart, 0.0, durationMs);
+  }
 }
 
 void animateRowIn(QWidget *row, int durationMs, int risePx)

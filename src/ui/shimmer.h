@@ -1,4 +1,4 @@
-// Shared 33ms shimmer clock and the gradient text painter used by every live
+// Shared 16ms shimmer clock and the gradient text painter used by every live
 // label (working line, thought heading, running tool titles).
 #pragma once
 

@@ -16,7 +16,7 @@ namespace lazycoder {
 ShimmerClock::ShimmerClock(QObject *parent) : QObject(parent)
 {
   timer_ = new QTimer(this);
-  timer_->setInterval(33);
+  timer_->setInterval(16);
   connect(timer_, &QTimer::timeout, this, [this] {
     if (!uiAnimationsEnabled()) {
       timer_->stop();

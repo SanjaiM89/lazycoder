@@ -38,8 +38,13 @@ int estimateTokens(const QVector<Message> &messages)
   int total = 0;
   for (const Message &message : messages) {
     total += estimateTokens(message.content);
-    total += estimateTokens(message.reasoning);
-    for (const ToolCall &call : message.toolCalls) total += estimateTokens(call.output);
+    for (const ToolCall &call : message.toolCalls) {
+      total += estimateTokens(call.output);
+      const QString recorded = call.extra.value(QStringLiteral("argumentsText")).toString();
+      if (!recorded.isEmpty()) total += estimateTokens(recorded);
+      else if (!call.input.isEmpty())
+        total += estimateTokens(QString::fromUtf8(QJsonDocument(call.input).toJson(QJsonDocument::Compact)));
+    }
   }
   return total;
 }
@@ -375,6 +380,33 @@ int pruneOldToolOutputs(QVector<Message> &messages, int keepRecentTurns, int max
     }
   }
   return cleared;
+}
+
+QString pruneToolOutputForModel(const QString &output, int thresholdChars, int headChars,
+                                int tailChars)
+{
+  if (output.size() <= thresholdChars) return output;
+  static const QString marker = QStringLiteral(
+      "\n\n[... tool result middle pruned to save context; use read_file offset/limit or re-run to inspect ...]\n\n");
+  const int head = qMax(0, headChars);
+  const int tail = qMax(0, tailChars);
+  if (head + marker.size() + tail >= output.size()) return output;
+  return output.left(head) + marker + output.right(tail);
+}
+
+int pruneModelToolOutputs(QVector<Message> &messages, int thresholdChars, int headChars,
+                          int tailChars)
+{
+  int pruned = 0;
+  for (Message &message : messages) {
+    for (ToolCall &call : message.toolCalls) {
+      const QString next = pruneToolOutputForModel(call.output, thresholdChars, headChars, tailChars);
+      if (next == call.output) continue;
+      call.output = next;
+      ++pruned;
+    }
+  }
+  return pruned;
 }
 
 int shrinkKeptMessagesForCompaction(QVector<Message> &messages, int maxContentChars,

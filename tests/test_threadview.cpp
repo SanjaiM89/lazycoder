@@ -219,9 +219,9 @@ private slots:
     ThemeManager::instance().setTheme(QStringLiteral("charcoal-dark"));
   }
 
-  // The stylesheet hover wash on finished-row heads must actually paint
-  // (property selector + WA_Hover), not just exist as a string.
-  void hoverWashOnRowHead()
+  // Tool rows respond to hover through their text and chevron, never a
+  // full-row button wash; leaving eases the ink back instead of snapping.
+  void rowHeadHoverLiftsTextWithoutWash()
   {
     ThreadView view;
     view.resize(900, 1000);
@@ -229,26 +229,52 @@ private slots:
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
 
-    QWidget *head = nullptr;
-    for (QWidget *widget : view.findChildren<QWidget *>()) {
-      if (widget->property("hoverWash").toBool() && widget->isVisible()
-          && widget->height() >= 28 && widget->height() <= 32) {
-        head = widget;
-        break;
-      }
-    }
+    QWidget *group = rowWithProperty(&view, "rowKind", QStringLiteral("group"));
+    QVERIFY(group);
+    QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, QPoint(10, 14));
+    QTest::qWait(60);
+    QWidget *row = rowWithProperty(&view, "toolCallId", QStringLiteral("call_1"));
+    QVERIFY(row);
+    QVERIFY(row->isVisible());
+    QWidget *head = headOf(row);
     QVERIFY(head);
+    QVERIFY(head->isVisible());
+    QVERIFY(!head->property("hoverWash").isValid());
 
-    const QPoint probe(60, 4);
-    const QColor before = head->grab().toImage().pixelColor(probe);
-    QHoverEvent hover(QEvent::HoverEnter, QPointF(10, 12), QPointF(10, 12), QPointF(10, 12));
-    QCoreApplication::sendEvent(head, &hover);
-    QTest::qWait(40);
-    const QColor after = head->grab().toImage().pixelColor(probe);
-    const int gain = (after.red() - before.red()) + (after.green() - before.green())
-        + (after.blue() - before.blue());
-    QVERIFY2(gain > 10, qPrintable(QStringLiteral("hover wash gain %1 (%2 -> %3)")
-                                       .arg(gain).arg(before.name()).arg(after.name())));
+    const auto brightest = [](const QImage &image, const QRect &area) {
+      int best = 0;
+      for (int y = area.top(); y <= area.bottom() && y < image.height(); ++y) {
+        for (int x = area.left(); x <= area.right() && x < image.width(); ++x) {
+          const QColor color = image.pixelColor(x, y);
+          best = qMax(best, color.red() + color.green() + color.blue());
+        }
+      }
+      return best;
+    };
+    const QRect titleRect(30, 6, 34, 16);
+    const QPoint blankProbe(head->width() - 60, 4);
+    const QImage before = head->grab().toImage();
+    const int baseline = brightest(before, titleRect);
+    const QColor blankBefore = before.pixelColor(blankProbe);
+
+    QHoverEvent enter(QEvent::HoverEnter, QPointF(40, 14), QPointF(40, 14), QPointF(40, 14));
+    QCoreApplication::sendEvent(head, &enter);
+    QTest::qWait(180);
+    const QImage hovered = head->grab().toImage();
+    const int lit = brightest(hovered, titleRect);
+    QVERIFY2(lit > baseline + 8,
+             qPrintable(QStringLiteral("hover text lift %1 -> %2").arg(baseline).arg(lit)));
+    QCOMPARE(hovered.pixelColor(blankProbe), blankBefore);
+
+    QHoverEvent leave(QEvent::HoverLeave, QPointF(40, 14), QPointF(40, 14), QPointF(40, 14));
+    QCoreApplication::sendEvent(head, &leave);
+    const int justLeft = brightest(head->grab().toImage(), titleRect);
+    QVERIFY2(justLeft >= lit - 2,
+             qPrintable(QStringLiteral("leave snapped: %1 -> %2").arg(lit).arg(justLeft)));
+    QTest::qWait(240);
+    const int settled = brightest(head->grab().toImage(), titleRect);
+    QVERIFY2(settled <= baseline + 2,
+             qPrintable(QStringLiteral("hover settle %1 -> %2").arg(baseline).arg(settled)));
   }
 
   // Regression: the usage popover is a translucent popup whose card fill
